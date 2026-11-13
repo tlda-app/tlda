@@ -5,7 +5,7 @@ import path from 'node:path'
 import vm from 'node:vm'
 import test, { after } from 'node:test'
 import { withOutputOption, withToolOutput } from './lib/tool-output.mjs'
-import { SOURCE_TOOL, VIEW_TOOL } from './lib/document-tools.mjs'
+import { ATTEND_TOOL, REHEARSE_TOOL, SOURCE_TOOL, VIEW_TOOL } from './lib/document-tools.mjs'
 import { createDocumentReader } from './lib/document-reader.mjs'
 import * as deck from './lib/deck-capture.mjs'
 import { operationMailboxStartedResult } from '../shared/operation-mailbox.mjs'
@@ -75,10 +75,15 @@ let dispatch
 const reader = createDocumentReader({ serverFetch: async url => url.includes('/source/') ? event.text : { mainFile: 'paper.md' } })
 const states = [1, 2].map(frame => ({ slideIndex: 1, frame, totalFrames: 2, title: 'Accepted text', slideId: 'accepted', text: event.text }))
 const context = vm.createContext({
-  withOutputOption, withToolOutput, SOURCE_TOOL, VIEW_TOOL, getFleetTools,
+  withOutputOption, withToolOutput, SOURCE_TOOL, VIEW_TOOL, REHEARSE_TOOL, ATTEND_TOOL, getFleetTools,
   CallToolRequestSchema: {}, server: { setRequestHandler: (_, handler) => { dispatch = handler } },
   noteClientRequest() {}, educationGate: async () => null, TOOLS_NEEDING_BUILD: new Set(),
-  documentReader: reader, handleFleetTool, getActiveEnvName: () => 'output-test',
+  documentReader: reader, handleFleetTool,
+  // rehearse/attend behaviour is covered in lib/deck-rehearsal.test.mjs; here only dispatch parity.
+  deckRehearsal: {
+    rehearse: async args => ({ content: [{ type: 'text', text: `rehearse ${args.action}` }, { type: 'image', data: 'cG5n', mimeType: 'image/png' }] }),
+    attend: async args => ({ content: [{ type: 'text', text: `attend ${args.action}` }] }),
+  }, getActiveEnvName: () => 'output-test',
   listAnnotations: async () => ({ annotations: [] }), collectDrawnShapes: async () => [],
   // Only the 'deck' project is a slide deck, as on a real server; a screenshot
   // of a deck is refused (the canvas cannot draw slides), so 'paper' is not one.
@@ -126,6 +131,7 @@ const toolCases = [
   ['report', { task_id: 'task', summary: 'Read accepted text.' }], ['delegate', { help: true }],
   ['propose_lecture_interval', { project: 'paper', recording_id: 'recording', start_ms: 0, end_ms: 1000 }],
   ['login', {}], ['chat', { amend_id: 12, message: 'Accepted' }],
+  ['rehearse', { action: 'status', rehearsalId: 'deck-1' }], ['attend', { action: 'status', attendanceId: 'deck-1-att-1' }],
   ['region_transfer', { source_file: path.join(dir, 'source.md'), source_start_line: 1, source_end_line: 1, target_file: path.join(dir, 'target.md'), target_start_line: 1, target_end_line: 1, expected: 'before' }],
 ]
 test('every advertised tool has a dispatch parity/failure case or the asynchronous view completion test', () => {

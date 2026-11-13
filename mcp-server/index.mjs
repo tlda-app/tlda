@@ -68,7 +68,8 @@ import { uploadBufferToServer, uploadFileToServer } from '../shared/chat-file-pr
 import { sha256Buffer } from '../shared/inbox-reference-materialization.mjs'
 import { startViewPreparation } from './lib/view-result.mjs'
 import { createDocumentReader } from './lib/document-reader.mjs'
-import { SOURCE_TOOL, VIEW_TOOL } from './lib/document-tools.mjs'
+import { ATTEND_TOOL, REHEARSE_TOOL, SOURCE_TOOL, VIEW_TOOL } from './lib/document-tools.mjs'
+import { createDeckRehearsal } from './lib/deck-rehearsal.mjs'
 import { withOutputOption, withToolOutput } from './lib/tool-output.mjs'
 import { daemonLifecycleSocketPath } from '../shared/daemon-socket-path.mjs'
 import { callLocalDaemonRpc } from '../shared/local-daemon-rpc.mjs'
@@ -2329,6 +2330,8 @@ const listTools = () => ({
       },
     },
     VIEW_TOOL,
+    REHEARSE_TOOL,
+    ATTEND_TOOL,
     ...getFleetTools(),
   ].filter(tool => ![
     'reply_note',
@@ -2551,6 +2554,11 @@ const documentReader = createDocumentReader({ serverFetch, serverUrl: TLDA_SERVE
   configDir: CONFIG_DIR, environment: getActiveEnvName, projectRoot: INVOKED_PROJECT_ROOT,
   correlateMetadataRequests: true });
 const { resolveDeckForRead } = documentReader;
+// rehearse/attend: stateful podium walk and audience playback over the same
+// deck captures; state and the folded document live in ./lib/deck-rehearsal.mjs.
+const deckRehearsal = createDeckRehearsal({ reader: documentReader, serverFetch,
+  configDir: CONFIG_DIR, environment: getActiveEnvName, publicUrl: getServerUrl,
+  caller: () => ({ id: activeAgentId() || process.env.FLEET_ID || null, name: process.env.FLEET_NAME || null }) });
 
 server.setRequestHandler(CallToolRequestSchema, (request) => {
   // Proof the harness is running turns, which is what queued-mail announcement
@@ -3560,6 +3568,9 @@ const handleToolWithOutput = withToolOutput(async (request) => {
   // Resolution, capture and uploads all run behind the view receipt. Both
   // paths return bytes and provenance from the completed capture itself;
   // completion never resolves the current document a second time.
+
+  if (name === 'rehearse') return deckRehearsal.rehearse(args);
+  if (name === 'attend') return deckRehearsal.attend(args);
 
   if (name === 'view') {
     if (!args?.project) return { content: [{ type: 'text', text: 'view: `project` is required.' }], isError: true };

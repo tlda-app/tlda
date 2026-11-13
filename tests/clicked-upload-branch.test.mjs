@@ -224,6 +224,23 @@ test('a click with no upload and no binding reports the legacy chain error', asy
   assert.equal(calls.filter(([op]) => op === 'submitFiles').length, 0)
 })
 
+test('a relative path is checked segment by segment before the accepted source is consulted', async () => {
+  const { app, calls } = stubApp()
+  for (const sourcePath of ['../outside.md', 'notes/../../outside.md', '.hidden/x.md', 'notes/.x.md', 'notes/x.txt', '']) {
+    const res = await postParts(app, { sourcePath, title: 'x' })
+    assert.equal(res.status, 400, `${JSON.stringify(sourcePath)}: ${JSON.stringify(res.body)}`)
+    assert.match(res.body.error, /not a project-relative Markdown path/)
+  }
+  // A dot run inside a name is not a parent segment; backslashes and a leading
+  // ./ normalise. These reach the accepted-source lookup and are absent there.
+  for (const sourcePath of ['notes/a..b.md', './notes\\a..b.md']) {
+    const res = await postParts(app, { sourcePath, title: 'x' })
+    assert.equal(res.status, 404, `${JSON.stringify(sourcePath)}: ${JSON.stringify(res.body)}`)
+    assert.match(res.body.error, /notes\/a\.\.b\.md is not in the accepted source/)
+  }
+  assert.equal(calls.filter(([op]) => op === 'submitFiles').length, 0)
+})
+
 test('an unknown project is a 404', async () => {
   const { app } = stubApp()
   const server = await new Promise(resolve => {
@@ -334,6 +351,43 @@ test('accepted branch markdown (such as a voice recording transcript) files into
     // Declaring an already-accepted branch markdown file does not re-submit bytes.
     assert.equal(calls.filter(([op]) => op === 'submitFiles').length, 1)
   })))
+})
+
+test('a project-relative file already in the accepted source is declared as it stands', async () => {
+  // rehearse files rehearsals/<id>.md through source-room/files, then declares it.
+  const { readProject } = await import('../server/lib/project-store.mjs')
+  const { liveMarkdownColumnForPage } = await import('../server/lib/historical-markdown.mjs')
+  const name = 'rehearsal-deck-probe'
+  const originalRoots = [{ path: 'deck.qmd', format: 'qmd' }]
+  createProject({ name, mainFile: 'deck.qmd', format: 'qmd', documentRoots: originalRoots })
+  writeFileSync(join(projectsDir, name, 'source', 'deck.qmd'), '# Deck\n')
+  const { app, calls } = stubApp()
+  const content = '# Rehearsal: Deck (deck-1)\n\n<details>\n<summary>Slide 1</summary>\n\nclean\n\n</details>\n'
+  await app.locals.sourceRoomDaemon.submitFiles(name, { files: [{ path: 'rehearsals/deck-1.md', content, encoding: 'utf8' }], expectedRevision: null })
+  const server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)) })
+  try {
+    const post = body => fetch(`http://127.0.0.1:${server.address().port}/api/projects/${name}/parts`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    }).then(async r => ({ status: r.status, body: await r.json() }))
+    const filed = await post({ sourcePath: 'rehearsals/deck-1.md', title: 'Rehearsal: Deck (deck-1)' })
+    assert.equal(filed.status, 200, JSON.stringify(filed.body))
+    assert.equal(filed.body.projectPath, 'rehearsals/deck-1.md')
+    assert.equal(filed.body.outputFile, 'rehearsals/deck-1.html')
+    assert.equal(filed.body.branchAdd.added, false)
+    const project = await readProject(name)
+    assert.deepEqual(project.documentRoots, [...originalRoots, { path: 'rehearsals/deck-1.md', format: 'markdown' }])
+    const column = await liveMarkdownColumnForPage(name, project, filed.body.outputFile)
+    assert.equal(column?.sourceFile, 'rehearsals/deck-1.md')
+    assert.equal(calls.filter(([op]) => op === 'submitFiles').length, 1, 'declaring submits nothing')
+    // Counterfactual: a relative path the accepted source does not hold is refused, not uploaded.
+    const missing = await post({ sourcePath: 'rehearsals/absent.md', title: 'absent' })
+    assert.equal(missing.status, 404, JSON.stringify(missing.body))
+    assert.match(missing.body.error, /not in the accepted source/)
+    assert.equal(calls.filter(([op]) => op === 'submitFiles').length, 1)
+  } finally {
+    server.closeAllConnections()
+    server.close()
+  }
 })
 
 test.after(async () => {

@@ -62,3 +62,55 @@ export const VIEW_TOOL = {
         required: ['project'],
       },
     };
+export const REHEARSE_TOOL = {
+      name: 'rehearse',
+      description: 'Rehearse a Reveal deck at the podium, one frame at a time. start returns slide 1, frame 1 as you would see it presenting: the rendered image, its visible text and the targets on screen (columns, revealed fragments, display equations, figures or their panels). You never see the source, the speaker notes, or a later slide or frame. Each step records what you say aloud on the current frame and what you point at, then returns the next frame. Speak only from what the slides so far have shown: do not supply a definition, explanation or reading of a plot that the slides have not given; where the slide does not support what you would need to say, flag it ⚠. Leaving a slide\'s last frame is refused until every target on the slide was pointed at, dismissed with a reason, or flagged. The last step files a folded rehearsal document, rehearsals/<rehearsalId>.md in the project, which attend later replays.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['start', 'step', 'status', 'finish'], description: 'start a rehearsal, step to the next frame, status of the current frame, or finish (idempotent; files the document).' },
+          project: { type: 'string', description: 'start: the deck project.' },
+          file: { type: 'string', description: 'start: the deck file, when the project holds more than one deck.' },
+          deckFile: { type: 'string', description: 'start: alias of file.' },
+          version: { type: 'string', description: 'start: a recorded build to rehearse instead of the current one (the hash project_version lists).' },
+          range: { type: 'string', description: 'start: 1-based slides to rehearse, e.g. "1-12"; default the whole deck.' },
+          resolution: { type: 'string', enum: ['half', 'full'], description: 'start: capture resolution, "half" (default) or "full".' },
+          human: { type: 'string', description: 'start: whose open viewer takes the captures, as in view.' },
+          fileToProject: { type: 'boolean', description: 'start: file the rehearsal document into the project (default true); false writes it on this box only.' },
+          rehearsalId: { type: 'string', description: 'step, status, finish: the id start returned.' },
+          say: { type: 'string', description: 'step: the words you say aloud on this frame, as spoken at the podium.' },
+          point: { type: 'array', items: { type: 'string' }, description: 'step: target ids you point at while saying them.' },
+          dismiss: {
+            type: 'array',
+            description: 'step: targets you deliberately pass over, grouped with the reason, e.g. { targets: ["s4-fig-1-panel-2", "s4-fig-1-panel-3"], why: "3x3 grid: margins and diagonal cover the interior cells" }.',
+            items: { type: 'object', properties: { targets: { type: 'array', items: { type: 'string' } }, why: { type: 'string' } }, required: ['targets', 'why'] },
+          },
+          flag: {
+            type: 'array',
+            description: 'step: ⚠ defects seen on this frame, each a string or { target, issue }. Flagging a target accounts for it.',
+            items: { anyOf: [{ type: 'string' }, { type: 'object', properties: { target: { type: 'string' }, issue: { type: 'string' } }, required: ['issue'] }] },
+          },
+          abort: { type: 'boolean', description: 'finish: file what was walked even though slides remain.' },
+        },
+        required: ['action'],
+      },
+    };
+export const ATTEND_TOOL = {
+      name: 'attend',
+      description: 'Attend a recorded rehearsal, beat by beat, as an audience member watching a recorded lecture. Each beat shows the rendered frame, its visible text and what the presenter said, pointed at, passed over and flagged; later beats stay hidden. On an ordinary beat pass, or raise a hand with question when the presenter uses a symbol or term not introduced so far, refers to a plot mark nobody keyed, says something the slide does not support, or a reveal does not match its prompt. On a question-prompt beat an answer is required before the next reveal, in your own words (for "why is this true?", point at the step and name the reason). Respond from what the rehearsal has shown, not from what you already know. The last beat merges your responses into the rehearsal document.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['start', 'step', 'status', 'finish'], description: 'start attending, step to the next beat, status of the current beat, or finish (idempotent; merges into the document).' },
+          rehearsalId: { type: 'string', description: 'start: the rehearsal to attend.' },
+          attendee: { type: 'string', description: 'start: your name as an attendee (default: this agent).' },
+          attendanceId: { type: 'string', description: 'step, status, finish: the id start returned.' },
+          pass: { type: 'boolean', description: 'step: keep watching with nothing to say (not accepted on a question prompt).' },
+          answer: { type: 'string', description: 'step: your answer at a question prompt.' },
+          question: { type: 'string', description: 'step: a hand raised on this beat.' },
+          flag: { type: 'string', description: 'step: a defect noticed on this beat.' },
+          abort: { type: 'boolean', description: 'finish: merge what was watched even though beats remain.' },
+        },
+        required: ['action'],
+      },
+    };

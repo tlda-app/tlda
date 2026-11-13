@@ -749,19 +749,26 @@ async function submitClickedProjectFile(req, name, sourcePath) {
 }
 
 // A Markdown file already committed in the project's accepted source revision
-// (such as a voice recording transcript created through /source-room/files)
-// is filed into the project by declaring it in documentRoots on that revision.
+// (a voice recording transcript, or a rehearsal document, written through
+// /source-room/files) is filed into the project by declaring it in
+// documentRoots on that revision; nothing is uploaded or resubmitted. A path the
+// accepted tree does not hold is an error, never a silent upload fallback.
 async function findAcceptedBranchMarkdown(name, sourcePath) {
-  const relative = typeof sourcePath === 'string' ? sourcePath.trim().replace(/^\.\/+/, '') : ''
-  if (!relative || relative.startsWith('/') || relative.startsWith('.') || relative.includes('..') || !/\.(md|markdown)$/i.test(relative)) {
-    return null
+  const relative = typeof sourcePath === 'string' ? sourcePath.trim().replace(/\\/g, '/').replace(/^(\.\/)+/, '') : ''
+  if (relative.startsWith('/')) {
+    // An absolute path reaches here only when no checkout binding owns it.
+    throw new Error(`${name}: ${relative} is not owned by a checkout binding, and the click carried no uploaded attachment URL`)
   }
-  const lifecycle = await sourceLifecycleStore(name)
-  const git = await lifecycle.gitRepository()
+  const parts = relative.split('/')
+  if (!relative || parts.includes('..') || parts.some(part => part.startsWith('.')) || !/\.(md|markdown)$/i.test(relative)) {
+    throw Object.assign(new Error(`${name}: ${JSON.stringify(sourcePath ?? null)} is not a project-relative Markdown path`), { status: 400 })
+  }
+  const git = await (await sourceLifecycleStore(name)).gitRepository()
   const revision = (await git.head(name)) || null
-  if (!revision) return null
-  const manifest = await git.readManifest(revision)
-  if (!manifest.some(entry => entry.path === relative)) return null
+  const manifest = revision ? await git.readManifest(revision) : []
+  if (!manifest.some(entry => entry.path === relative)) {
+    throw Object.assign(new Error(`${name}: ${relative} is not in the accepted source${revision ? ` at ${revision}` : ''}; submit it through source-room/files before declaring it`), { status: 404 })
+  }
   return { projectPath: relative, added: false, revision }
 }
 
@@ -870,9 +877,11 @@ router.post('/:name/parts', requireOperatorWrite, async (req, res) => {
     // Once the checkout identifies the file, a failed submission is an error;
     // falling back to the upload would silently replace the reader's source.
     const local = await submitClickedProjectFile(req, name, req.body?.sourcePath)
-    const branchFile = local || req.body?.sourceUrl ? null : await findAcceptedBranchMarkdown(name, req.body?.sourcePath)
-    const attachment = local || branchFile ? null : await addClickedAttachment(req, name, req.body)
-    const filed = branchFile || attachment
+    const filed = local
+      ? null
+      : req.body?.sourceUrl
+        ? await addClickedAttachment(req, name, req.body)
+        : await findAcceptedBranchMarkdown(name, req.body?.sourcePath)
     const projectPath = local?.path || filed.projectPath
     if (filed) {
       // The filed upload or accepted branch markdown is a project document. Declare it
