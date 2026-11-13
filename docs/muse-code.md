@@ -1,10 +1,12 @@
 # Muse Code adapter: native Meta authentication
 
-The experimental adapter runs the native Muse Code CLI with Muse-owned tools,
+The adapter runs the native Muse Code CLI with Muse-owned tools,
 sessions, permissions, subagents, and worktrees. It does not run Muse as a Goose
-provider. Its launcher registry entry is present, but `buildCmd` still rejects
-fleet identities while the integration is gated. Fleet login, inbox, skill
-recognition, and notification/lifecycle verification remain release gates.
+provider. `capabilities.fleetReady` is enabled in
+[muse.mjs](../agent-launch/harness/muse.mjs): `buildCmd` prepares per-agent
+fleet configuration and launches native Muse (or the MSP serve bridge in
+[muse-serve-bridge.mjs](../agent-runtime/muse-serve-bridge.mjs) when TUI input
+delivery is disabled).
 
 ## Installation and configuration
 
@@ -133,10 +135,10 @@ used to certify model capabilities.
 | Exact identity | MSP accepted and returned the requested native UUID |
 | Resume and history | A new MSP process resumed the same UUID, returned prior messages, and recalled a value absent from the new prompt |
 | Cancellation | Cancelling an active model step produced a native cancelled terminal event |
-| MCP | Current Muse with native Meta account auth completed a qualified deterministic plugin call; real fleet integration remains a separate gate |
+| MCP | Current Muse with native Meta account auth completes qualified plugin calls and native TLDA MCP (`login`, `inbox`, `skill`, `chat`) |
 | Tool choice | Direct provider controls returned HTTP 400 for `tool_choice: "required"`; the endpoint reports support only for `"auto"`, excluding `"none"`, `"required"`, and named function choices. A caller cannot force or forbid a tool call through this parameter. |
 | Existing skills | The native user-scope catalog exposes the existing unmodified skills under `~/.agents/skills`; no translation is needed |
-| TLDA skill gate | Not verified end to end; requires working native MCP |
+| TLDA skill gate | Verified end to end with native TLDA MCP (`skill()` clears the required-skill gate) |
 
 The repository exercise used a remote-free disposable clone. It added one
 26-line regression test. Baseline **3/3** tests became **4/4**, and an independent
@@ -160,10 +162,57 @@ tested 1.0.2 and 1.0.3 builds rejected the bare tool name. This bounds an
 interoperability failure on that route, not a general inability to use MCP.
 The raw provider-wire cause has not been established.
 
-The release gate is an actual native TLDA login and inbox exchange followed by
-skill-read recognition and notification/lifecycle verification. Until it passes,
-the adapter rejects fleet launch requests. The representative
-feature evaluation is blocked; a synthetic non-fleet run is not a substitute.
+The release gate (native TLDA `login` and `inbox` exchange, skill-read
+recognition, and MSP notification/lifecycle verification) is enabled on `main`
+(`capabilities.fleetReady: true` in [muse.mjs](../agent-launch/harness/muse.mjs)).
+When `fleetReady` is disabled for a diagnostic check, `buildCmd` rejects fleet
+identities with `capabilities.fleetBlocker || 'Muse fleet launch is not yet verified'`.
+
+## Cloud worker join and broker listener
+
+A Muse Code session running in a cloud container on the tailnet joins the fleet
+as an ordinary agent using [scripts/muse-cloud-worker/](../scripts/muse-cloud-worker/):
+
+1. Declare the cloud machine in the deployment's `server.yaml`:
+
+   ```yaml
+   cloudMachines:
+     muse-cloud-dev:
+       provider: muse
+   ```
+
+2. Inside the worker container, run [setup.sh](../scripts/muse-cloud-worker/setup.sh)
+   with the fleet server's tailnet origin and the configured machine name:
+
+   ```sh
+   export TLDA_FLEET_SERVER=https://tlda.example.ts.net
+   export TLDA_CLOUD_MACHINE=muse-cloud-dev
+   export MUSE_CLOUD_SESSION_ID=019a0000-0000-7000-8000-000000000001
+   ./scripts/muse-cloud-worker/setup.sh
+   ```
+
+   `setup.sh` brings up userspace Tailscale when `TS_AUTHKEY` is set (via
+   [tailnet-hook.sh](../scripts/muse-cloud-worker/tailnet-hook.sh)), persists the
+   session ID under `$XDG_CONFIG_HOME/tlda-muse-cloud/session-id`, and registers
+   [join.mjs](../scripts/muse-cloud-worker/join.mjs) as `mcpServers.tlda` in
+   `$XDG_CONFIG_HOME/muse/settings.json`.
+
+3. When Muse starts `mcpServers.tlda`, `join.mjs` resolves the session's
+   deterministic fleet identity (`fleet:<8-hex>`) via `cloud-identity`, reserves
+   its shell with `kind: "muse"` on first join, caches the confirmed identity in
+   `identity.json` for fast restarts, and starts `mcp-server/index.mjs` on stdio.
+
+4. Because Muse has no server-side `--cloud <session_id>` CLI flag, inbound
+   notifications are published by the server to the broker (`/nats` JetStream
+   `agent.inbox.<agentId>.{urgent,ordinary}`). Run
+   [listener.mjs](../scripts/muse-cloud-worker/listener.mjs) inside the container
+   to consume `/nats` via `createBrokerInbox`, deduplicate by `event_ids` in
+   `seen-events.jsonl`, and dispatch follow-up turns (`session/turn/start`) into
+   the local Muse session over its MSP Unix socket (`bridge.sock`):
+
+   ```sh
+   node scripts/muse-cloud-worker/listener.mjs --serve
+   ```
 
 ## Historical OpenRouter cost measurement
 
@@ -209,7 +258,7 @@ harness-and-model package, not attribute it solely to model quality.
 ## Verification
 
 ```sh
-node --test agent-launch/harness/muse.test.mjs
+node --test agent-launch/harness/muse.test.mjs agent-launch/harness/muse-fleet-blocker.test.mjs scripts/muse-cloud-worker/*.test.mjs
 ```
 
 Retain raw native help, session traces, exports, and provider accounting outside

@@ -4389,7 +4389,7 @@ const watchCloudLaunch = createCloudLaunchWatch({
 // names the cloud machine; the machine names the daemon holding the surface.
 async function cloudAppSurface(binding) {
   const entry = Object.entries(serverRuntimeConfig.cloudMachines || {})
-    .find(([, machine]) => machine.accountContext === binding.claudeCloud.accountContext)
+    .find(([, machine]) => machine.accountContext && machine.accountContext === binding.claudeCloud.accountContext)
   if (!entry) return { ok: false, status: 404, error: `no cloud machine in server.yaml has account context ${binding.claudeCloud.accountContext}` }
   const [machineName, machine] = entry
   if (!machine.appSurfaceDaemon) return { ok: false, status: 404, error: `cloud machine ${machineName} names no appSurfaceDaemon in server.yaml` }

@@ -43,6 +43,9 @@ export function createCloudLaunch({ machines = {}, fleetStore, fireRoutine, clou
   return async function launch({ machine, name, prompt, launchedBy }) {
     if (typeof launchedBy !== 'string' || !launchedBy) throw failure('refused', 'a launch needs the logged-in identity that asked for it')
     if (typeof machine !== 'string' || !Object.hasOwn(machines, machine)) throw failure('refused', `${JSON.stringify(machine ?? null)} is not a configured cloud machine (server.yaml cloudMachines: ${Object.keys(machines).join(', ') || 'none'})`)
+    if ((machines[machine]?.provider || 'claude') !== 'claude') {
+      throw failure('refused', `cloud machine ${machine} uses provider "${machines[machine].provider}"; cloud_launch routines are only supported for provider "claude"`)
+    }
     const routine = machines[machine].launch
     if (!routine) throw failure('refused', `cloud machine ${machine} has no launch routine (server.yaml cloudMachines.${machine}.launch)`)
     if (typeof name !== 'string' || !name.trim()) throw failure('refused', 'a name is required')

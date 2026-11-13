@@ -7,12 +7,15 @@ import { isCloudSessionId } from '../../shared/cloud-session-identity.mjs'
 // session under the account's own login — the same supported call a hosted
 // Claude binding uses — rather than reporting a symptom nobody will act on.
 export function createCloudMachineWake({ machines = {}, fleetStore, queueCli }) {
-  // Null when the agent's route is not a configured cloud machine. A cloud route
-  // without a joined session still answers, so its wake fails by name.
+  // Null when the agent's route is not a configured Claude cloud machine. A
+  // Claude cloud route without a joined session still answers, so its wake
+  // fails by name. Muse cloud workers receive notices over /nats via their
+  // in-VM listener rather than server-side CLI turn queuing.
   async function route(agentId) {
     const daemonRoute = await fleetStore.getAgentDaemonRoute(agentId)
     const machine = typeof daemonRoute?.daemon_key === 'string' ? daemonRoute.daemon_key.split(':')[0] : null
     if (!machine || !Object.hasOwn(machines, machine)) return null
+    if ((machines[machine]?.provider || 'claude') !== 'claude') return null
     const metadata = (await fleetStore.getAgent(agentId))?.metadata || {}
     // The route is whatever the agent last logged in with; the account is only
     // the one its row joined under. A mismatch is reported, never followed.

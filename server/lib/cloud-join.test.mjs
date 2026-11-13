@@ -272,3 +272,30 @@ test('the migration command needs an explicit existing database and its dry run 
   // A WAL-mode reader may create the -wal/-shm pair; it must hold no frames.
   assert.ok(!existsSync(db + '-wal') || readFileSync(db + '-wal').length === 0, 'and writes nothing to the write-ahead log')
 })
+
+test('a Muse cloud machine joins with a Muse session id, records kind: muse, and refuses cross-machine claims or reassociation', async t => {
+  const store = new FleetStore(join(root, randomBytes(5).toString('hex') + '.db'), { taskDoc: false })
+  t.after(() => store.close())
+  const museMachines = {
+    ...machines,
+    'muse-cloud-a': { provider: 'muse' },
+    'muse-cloud-b': { provider: 'muse' },
+  }
+  const cloud = createCloudJoin({ machines: museMachines, fleetStore: store, readSession: ownership })
+  const sessionId = '019a0000-0000-7000-8000-000000000042'
+  const id = cloudSessionFleetId(sessionId, 'muse')
+  assert.notEqual(id, 'fleet:019a0000')
+  assert.deepEqual(await cloud.identity(sessionId, 'muse-cloud-a'), { agent_id: id, joined: false })
+  await cloud.claim(id, sessionId, 'muse-cloud-a')
+  const row = await store.getAgent(id)
+  assert.equal(row.metadata.kind, 'muse')
+  assert.equal(row.metadata.cloud_session_id, sessionId)
+  assert.equal(row.metadata.cloud_machine, 'muse-cloud-a')
+  assert.equal(row.metadata.shell, true)
+  await store.updateAgentMeta(id, { mintSubscriptionsWrittenAt: '2026-11-12T00:00:00.000Z' })
+  assert.deepEqual(await cloud.identity(sessionId, 'muse-cloud-a'), { agent_id: id, joined: true })
+  await assert.rejects(cloud.identity(sessionId, 'muse-cloud-b'), /joined under cloud machine muse-cloud-a, not muse-cloud-b/)
+  await assert.rejects(cloud.claim(id, sessionId, 'muse-cloud-b'), /joined under cloud machine muse-cloud-a, not muse-cloud-b/)
+  await assert.rejects(cloud.identity('bad session with spaces', 'muse-cloud-a'), /Muse cloud session id/)
+  await assert.rejects(cloud.reassociate({ agentId: id, sessionId, fromMachine: 'muse-cloud-a', toMachine: 'muse-cloud-b', apply: true }), /only supported for Claude cloud machines/)
+})

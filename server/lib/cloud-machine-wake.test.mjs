@@ -32,10 +32,18 @@ test('a session derives one stable fleet id; cse_ and session_ forms agree', () 
 
 test('cloudMachines is a closed, validated server.yaml key', () => {
   assert.deepEqual(validateServerConfigTopLevel({ cloudMachines: machines }).cloudMachines, machines)
+  assert.deepEqual(
+    validateCloudMachinesConfig({ 'muse-cloud-dev': { provider: 'muse', appSurfaceDaemon: 'mini:testing' } }),
+    { 'muse-cloud-dev': { provider: 'muse', appSurfaceDaemon: 'mini:testing' } },
+  )
   assert.throws(() => validateCloudMachinesConfig({ 'Bad Name': machines['claude-cloud-test'] }), /machine name/)
   assert.throws(() => validateCloudMachinesConfig({ x: { provider: 'codex', accountContext: '/a' } }), /provider must be "claude"/)
   assert.throws(() => validateCloudMachinesConfig({ x: { provider: 'claude', accountContext: 'relative' } }), /absolute path/)
   assert.throws(() => validateCloudMachinesConfig({ x: { provider: 'claude', accountContext: '/a', token: 't' } }), /supports only/)
+  assert.throws(
+    () => validateCloudMachinesConfig({ x: { provider: 'muse', launch: { routineId: 'trig_a', tokenEnv: 'TLDA_LAUNCH_TOKEN' } } }),
+    /launch is only supported for provider "claude"/,
+  )
 })
 
 test('only an agent routed to a configured cloud machine is a cloud agent', async t => {
@@ -89,4 +97,18 @@ test('a route under a machine other than the one the row joined under is reporte
   assert.equal(result.ok, false)
   assert.match(result.reason, /routed to cloud machine claude-cloud-test joined under "claude-cloud-elsewhere"/)
   assert.equal(calls.length, 0)
+})
+
+test('a Muse cloud machine route is not claimed by Claude CLI wake so broker delivery handles it', async t => {
+  const store = new FleetStore(join(root, randomBytes(5).toString('hex') + '.db'), { taskDoc: false })
+  t.after(() => store.close())
+  const wake = createCloudMachineWake({
+    machines: { ...machines, 'muse-cloud-test': { provider: 'muse' } },
+    fleetStore: store,
+    queueCli: async () => assert.fail('Muse cloud worker must not invoke Claude CLI wake'),
+  })
+  const id = cloudSessionFleetId('019a0000-0000-7000-8000-000000000099', 'muse')
+  await store.upsertAgent({ id, friendly_name: 'muse-cloud', human: false, dead: false, metadata: { kind: 'muse', cloud_session_id: '019a0000-0000-7000-8000-000000000099', cloud_machine: 'muse-cloud-test' } })
+  await store.setAgentDaemonRoute(id, 'muse-cloud-test:cloud')
+  assert.equal(await wake.route(id), null)
 })

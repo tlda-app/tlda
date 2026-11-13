@@ -93,8 +93,14 @@ export function buildArgs({
   return args
 }
 
+export function assertMuseFleetReady(options = {}, caps = capabilities) {
+  if (!caps.fleetReady && (options.fleetId || options.localAgentId)) {
+    throw new Error(caps.fleetBlocker || 'Muse fleet launch is not yet verified')
+  }
+}
+
 export function buildCmd(options = {}) {
-  if (!capabilities.fleetReady && (options.fleetId || options.localAgentId)) throw new Error(capabilities.fleetBlocker)
+  assertMuseFleetReady(options, options._capabilities || capabilities)
   const fleet = !!(options.fleetId || options.localAgentId)
   const args = buildArgs({ ...options, prompt: options.prompt ?? (fleet && options.includePrompt !== false && !options.resumeId ? loginPrompt() : undefined) })
   const launchEnv = { ...(options.harnessOptions?.env || {}) }

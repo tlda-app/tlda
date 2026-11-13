@@ -16,6 +16,7 @@ const { FleetStore } = await import('./fleet-store.mjs')
 const machines = {
   'claude-cloud-a': { provider: 'claude', accountContext: '/accounts/a', launch: { routineId: 'trig_launchA', tokenEnv: 'TLDA_LAUNCH_TOKEN_A' } },
   'claude-cloud-nolaunch': { provider: 'claude', accountContext: '/accounts/b' },
+  'muse-cloud-dev': { provider: 'muse' },
 }
 const SECRET = 'prompt-or-token-sk-should-never-appear'
 const BY = 'fleet:launcher'
@@ -51,6 +52,7 @@ test('refusals before any fire: no caller, no machine, no launch routine, no pro
   for (const [request, pattern] of [
     [{ ...args('anon'), launchedBy: undefined }, /^refused: a launch needs the logged-in identity that asked for it$/],
     [args('x', { machine: 'claude-cloud-typo' }), /^refused: "claude-cloud-typo" is not a configured cloud machine/],
+    [args('x', { machine: 'muse-cloud-dev' }), /^refused: cloud machine muse-cloud-dev uses provider "muse"; cloud_launch routines are only supported for provider "claude"$/],
     [args('x', { machine: 'claude-cloud-nolaunch' }), /^refused: cloud machine claude-cloud-nolaunch has no launch routine \(server.yaml cloudMachines.claude-cloud-nolaunch.launch\)$/],
     [args('x', { prompt: ' ' }), /^refused: a first prompt is required/],
     [args('x', { prompt: 'x'.repeat(65537) }), /^refused: the first prompt is 65537 characters; the routine fire API accepts at most 65536$/],

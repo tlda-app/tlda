@@ -22,7 +22,7 @@ export async function migrateHostedBindings({ serverConfig, fleetStore, apply = 
   const bindings = (serverConfig.hostedEvents?.bindings || []).filter(binding => binding.claudeCloud)
   const rows = []
   for (const binding of bindings) {
-    const machine = Object.keys(machines).filter(name => machines[name].accountContext === binding.claudeCloud.accountContext)
+    const machine = Object.keys(machines).filter(name => (machines[name].provider || 'claude') === 'claude' && machines[name].accountContext === binding.claudeCloud.accountContext)
     const agent = await fleetStore.getAgent(binding.recipientId)
     const session = isCloudSessionId(binding.hostedThreadId) ? canonicalCloudSession(binding.hostedThreadId) : null
     const recorded = session ? (await fleetStore.getAgentsByCloudSession(session)).filter(row => row.id !== binding.recipientId) : []
