@@ -9,7 +9,7 @@ const projectsDir = join(root, 'projects')
 
 const { initProjectStore, closeProjectStore } = await import('./project-store.mjs')
 await initProjectStore(projectsDir)
-const { listLazyMarkdownColumns } = await import('./document-columns.mjs')
+const { listLazyMarkdownColumns, undeclaredMarkdownPage } = await import('./document-columns.mjs')
 
 function seedSource(name, files) {
   const srcDir = join(projectsDir, name, 'source')
@@ -106,6 +106,25 @@ test('a requested page excludes unrelated Markdown roots and included files', as
     project, srcDir, outputFile: 'upper.html',
   })
   assert.deepEqual(uppercase.map(column => column.file), ['upper.html'])
+})
+
+test('an existing undeclared Markdown page gets an explicit refusal without reading its contents', async () => {
+  const srcDir = seedSource('unlisted-notes', {
+    'main.tex': '\\documentclass{article}\n',
+    'notes/old.MD': 'Unlisted note.\n',
+    'outline.md': '# Declared outline\n',
+  })
+  const project = { format: 'svg', mainFile: 'main.tex', documentRoots: ['main.tex', 'outline.md'] }
+  assert.deepEqual(await undeclaredMarkdownPage('unlisted-notes', 'notes/old.html', { project, srcDir }), {
+    error: 'notes/old.MD exists in project "unlisted-notes"\'s source tree, but is not reached as a document by its declared roots.',
+    code: 'DOCUMENT_NOT_DECLARED', project: 'unlisted-notes', sourceFile: 'notes/old.MD',
+  })
+  for (const outputFile of ['absent.html', 'outline.html', '../notes/old.html', '/notes/old.html', 'main.pdf']) {
+    assert.equal(await undeclaredMarkdownPage('unlisted-notes', outputFile, { project, srcDir }), null)
+  }
+  assert.equal(await undeclaredMarkdownPage('unlisted-notes', 'notes/old.html', {
+    project: { ...project, format: 'markdown' }, srcDir,
+  }), null)
 })
 
 test.after(async () => {

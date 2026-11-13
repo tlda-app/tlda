@@ -6937,7 +6937,9 @@ app.use('/docs', async (req, res, next) => {
     return res.sendFile(resolve(projectPath), { dotfiles: 'allow' })
   }
 
-  res.status(404).json({ error: 'Not found' })
+  const { undeclaredMarkdownPage } = await import('./lib/document-columns.mjs')
+  const undeclared = await undeclaredMarkdownPage(name, filePath)
+  res.status(404).json(undeclared || { error: 'Not found' })
 })
 
 // ---------- API routes ----------

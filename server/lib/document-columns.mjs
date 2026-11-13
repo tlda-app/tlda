@@ -5,6 +5,7 @@ import { readProject, sourceDir as getSourceDir, projectPartsRoot, projectDocume
 import { readProjectPartsManifestAsync } from './project-parts-scanner.mjs'
 import { scanMarkdownDependencyClosureAsync } from '../../shared/markdown-deps.mjs'
 import { readSourceScanText } from './source-scan-text.mjs'
+import { normalizeDocumentRoots } from '../../shared/document-roots.mjs'
 
 const DEFAULT_COLUMN_WIDTH = 800
 const DEFAULT_COLUMN_HEIGHT = 1200
@@ -22,6 +23,23 @@ async function markdownSourceForOutputFile(srcDir, outputFile) {
   const sibling = siblings.find(entry => (entry.isFile() || entry.isSymbolicLink()) && /\.(md|markdown)$/i.test(entry.name)
     && markdownColumnFileForSource(entry.name) === basename(outputFile))
   return sibling ? join(dirname(outputFile), sibling.name).replace(/\\/g, '/') : null
+}
+
+// Called only after both lazy rendering and built output failed to resolve the
+// requested page. A file on disk is not necessarily a standalone document.
+// Name that distinction without reading the rejected file's contents.
+export async function undeclaredMarkdownPage(name, outputFile, { project = null, srcDir = getSourceDir(name) } = {}) {
+  if (!outputFile.endsWith('.html')) return null
+  project ||= await readProject(name)
+  if (!project || project.format === 'markdown') return null
+  const sourceFile = await markdownSourceForOutputFile(srcDir, outputFile)
+  if (!sourceFile || normalizeDocumentRoots(project.documentRoots, project).some(root => root.path === sourceFile)) return null
+  return {
+    error: `${sourceFile} exists in project "${name}"'s source tree, but is not reached as a document by its declared roots.`,
+    code: 'DOCUMENT_NOT_DECLARED',
+    project: name,
+    sourceFile,
+  }
 }
 
 export function markdownColumnFileForSource(path, { defaultColumn = false } = {}) {
