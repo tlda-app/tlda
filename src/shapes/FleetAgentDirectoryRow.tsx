@@ -9,6 +9,7 @@ import {
 } from './FleetAgentDirectoryModel'
 export {
   type FleetAgentDirectoryRowModel,
+  displayParentAgentId,
   fleetAgentCategory,
   fleetAgentLabelColor,
   formatFleetAgentActivityHealth,
@@ -20,7 +21,10 @@ export {
   fleetAgentVisibleName,
   getFleetAgentDirectoryRows,
   getFleetAgentNickColor,
+  isHumanPrincipalAgent,
   isNativeFleetSubagent,
+  isPersistentBotAgent,
+  orderFleetAgentsByParent,
   projectFleetAgentDirectoryFolding,
   sortFleetAgentDirectoryRows,
   sortFleetAgentDirectoryRowsByRecency,
@@ -198,6 +202,7 @@ export function FleetAgentDirectoryRow({
   unreadCount = 0,
   contextPct,
   expanded = false,
+  isChild = false,
   childCount = 0,
   childrenFolded = false,
   knownProjects = [],
@@ -216,6 +221,7 @@ export function FleetAgentDirectoryRow({
   unreadCount?: number
   contextPct?: number
   expanded?: boolean
+  isChild?: boolean
   childCount?: number
   childrenFolded?: boolean
   knownProjects?: readonly string[]
@@ -250,6 +256,7 @@ export function FleetAgentDirectoryRow({
     }
   }
   const isNativeChild = isNativeFleetSubagent(row.agent)
+  const isChildRow = isChild || isNativeChild
   const hasChildren = childCount > 0
   const stateLabel = expanded ? 'details' : hasChildren && !childrenFolded ? 'subtree' : 'collapsed'
   const nextLabel = expanded ? 'collapse' : hasChildren && childrenFolded ? 'show subagents' : 'show details'
@@ -275,7 +282,7 @@ export function FleetAgentDirectoryRow({
   const detailLabels = salientLabels.slice(2)
   return (
     <div
-      className={`fleet-agents-row${isNativeChild ? ' native-child' : ''}${row.dimmed ? ' dimmed' : ''}${expanded ? ' expanded' : ''}`}
+      className={`fleet-agents-row${isChildRow ? ' native-child' : ''}${row.dimmed ? ' dimmed' : ''}${expanded ? ' expanded' : ''}`}
       data-agent-id={row.id}
       data-agent-name={row.exactName}
       data-agent-row-state={stateLabel}

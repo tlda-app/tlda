@@ -95,7 +95,8 @@ test('duplicate titles show distinct project names without relabeling unique tit
 
 test('a primary book whose own project is gone still orders its items', () => {
   // The carrier can be a project the picker cannot offer — it may be archived
-  // or filtered away. Its items must not vanish with it.
+  // or filtered away. Its items must not vanish with it, and must still follow
+  // the book's manifest order rather than falling back to alphabetical order.
   const projects = ['chapter-two', 'chapter-one']
   const collections = [{
     owner: 'absent-carrier',
@@ -103,7 +104,17 @@ test('a primary book whose own project is gone still orders its items', () => {
     members: [{ name: 'chapter-one', state: 'linked' }, { name: 'chapter-two', state: 'linked' }],
   }]
   assert.deepEqual(bookPickerRows(projects, {}, collections), [
-    { project: 'chapter-two', depth: 0 },
     { project: 'chapter-one', depth: 0 },
+    { project: 'chapter-two', depth: 0 },
+  ])
+  // When an enclosing parent remains in the picker while the book carrier is
+  // filtered out, the book's items stay nested under that parent in book order.
+  assert.deepEqual(bookPickerRows(['chapter-two', 'course', 'chapter-one'], {
+    'chapter-one': 'course',
+    'chapter-two': 'course',
+  }, collections), [
+    { project: 'course', depth: 0 },
+    { project: 'chapter-one', depth: 1 },
+    { project: 'chapter-two', depth: 1 },
   ])
 })

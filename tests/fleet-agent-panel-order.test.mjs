@@ -77,3 +77,62 @@ test('endReached paging stops on a folded tail group or a page that adds zero vi
   assert.equal(shouldPageMoreAgentRows(unfoldedOtherPage2, unfoldedOtherPage1.length), true,
     'normal unfolded scrolling pages again once visible rowItems grows')
 })
+
+test('agentPanelGroups keeps child subagents and delegated children grouped with their parent across priority and project folding', () => {
+  const parentInConversation = { id: 'fleet:parent', metadata: { project: 'course' } }
+  const childWithoutProject = { id: 'fleet:child', parent_agent_id: 'fleet:parent', route_present: false, metadata: {} }
+  const delegatedChildInProject = { id: 'fleet:delegated', metadata: { project: 'course' } }
+  const quietParent = { id: 'fleet:quiet-parent', metadata: { project: 'app' } }
+  const parentByChildId = new Map([
+    [childWithoutProject.id, parentInConversation.id],
+    [delegatedChildInProject.id, quietParent.id],
+  ])
+
+  const priorityGroups = agentPanelGroups(
+    [parentInConversation, childWithoutProject, quietParent, delegatedChildInProject, unrelated],
+    {
+      sort: 'priority',
+      foldProjects: false,
+      project: 'course',
+      knownProjects: context.knownProjects,
+      priority: new Map([
+        [parentInConversation.id, 4],
+        [childWithoutProject.id, 0],
+        [quietParent.id, 0],
+        [delegatedChildInProject.id, 1],
+        [unrelated.id, 0],
+      ]),
+      overrides: {},
+      parentByChildId,
+    },
+  )
+  assert.deepEqual(
+    priorityGroups.map(g => [g.key, g.agents.map(a => a.id)]),
+    [
+      ['priority', [parentInConversation.id, childWithoutProject.id, quietParent.id, delegatedChildInProject.id]],
+      ['other', [unrelated.id]],
+    ],
+    'children stay attached to their parent in priority view whether the parent or the child carries priority',
+  )
+
+  const projectGroups = agentPanelGroups(
+    [parentInConversation, childWithoutProject, quietParent, delegatedChildInProject],
+    {
+      sort: 'project',
+      foldProjects: true,
+      project: 'course',
+      knownProjects: context.knownProjects,
+      priority: new Map(),
+      overrides: {},
+      parentByChildId,
+    },
+  )
+  assert.deepEqual(
+    projectGroups.map(g => [g.key, g.agents.map(a => a.id)]),
+    [
+      ['project:course', [parentInConversation.id, childWithoutProject.id]],
+      ['project:app', [quietParent.id, delegatedChildInProject.id]],
+    ],
+    'children stay in their root parent project group when folding by project',
+  )
+})

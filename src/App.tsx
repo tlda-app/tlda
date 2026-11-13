@@ -1384,7 +1384,7 @@ function DocumentPicker({
   const visibleDirectoryRows = directoryRows.filter(({ project, depth }) => {
     if (!search.trim() && depth > foldedDepth) return false
     foldedDepth = Infinity
-    if (!search.trim() && associationOnlyKeys.has(project) && !expandedBooks.has(project)) foldedDepth = depth
+    if (!search.trim() && (associationOnlyKeys.has(project) || Boolean(anchoredByOwner[project])) && !expandedBooks.has(project)) foldedDepth = depth
     return true
   })
   const renderedRows = visibleDirectoryRows.flatMap(({ project, depth }) =>

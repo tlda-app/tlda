@@ -12774,8 +12774,11 @@ async function generateManifest() {
           const project = JSON.parse(readFileSync(projectJsonPath, 'utf8'))
           if (project.archived) continue
           const durableStatus = projectRevisionStatus((await sourceLifecycleStore(name)).listRevisionLifecycles(name))
+          const displayTitle = project.titleEdited
+            ? project.title
+            : (servedMemberTitle(name) || project.title || project.name || name)
           documents[name] = {
-            name: project.title || project.name || name,
+            name: displayTitle,
             pages: project.pages || 0,
             format: project.format || 'svg',
             ...(durableStatus.status !== 'success' && { buildStatus: durableStatus.status }),

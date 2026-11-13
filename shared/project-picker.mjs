@@ -57,13 +57,17 @@ export function bookPickerRows(projects, parents, collections, matches = () => t
     .map(member => member.name))]
   const memberSet = new Set(members)
   const bookParents = { ...parents }
-  for (const member of members) bookParents[member] = primary.owner
-  // The book leads the list rather than nesting under whatever directory
-  // encloses its checkout.
-  if (names.has(primary.owner)) bookParents[primary.owner] = null
-  const ordered = names.has(primary.owner)
-    ? [primary.owner, ...members, ...projects.filter(project => project !== primary.owner && !memberSet.has(project))]
-    : projects
+  if (names.has(primary.owner)) {
+    for (const member of members) bookParents[member] = primary.owner
+    // The book leads the list rather than nesting under whatever directory
+    // encloses its checkout.
+    bookParents[primary.owner] = null
+  }
+  const ordered = [
+    ...(names.has(primary.owner) ? [primary.owner] : []),
+    ...members,
+    ...projects.filter(project => project !== primary.owner && !memberSet.has(project)),
+  ]
   return projectPickerRows(ordered, bookParents, matches)
 }
 

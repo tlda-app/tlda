@@ -52,7 +52,7 @@ import {
   formatFleetAgentModel,
   formatFleetAgentRelativeTime,
   getFleetAgentNickColor,
-  isNativeFleetSubagent,
+  orderFleetAgentsByParent,
   projectFleetAgentDirectoryFolding,
   toFleetAgentDirectoryRow,
 } from './FleetAgentDirectoryRow'
@@ -254,6 +254,7 @@ type FleetAgentListItemProps = {
   tasks: any[]
   contextPct: number | undefined
   expanded: boolean
+  isChild?: boolean
   childCount: number
   childrenFolded: boolean
   knownProjects: readonly string[]
@@ -265,7 +266,7 @@ type FleetAgentListItemProps = {
 // One agent's row, re-rendered only when its agent, its tasks, its expand state
 // or the row clock changes, not on every agents update.
 const FleetAgentListItem = memo(function FleetAgentListItem({
-  agent, capability, spawnModels, tasks, contextPct, expanded, childCount, childrenFolded, knownProjects, clock, onCycle, startDrag,
+  agent, capability, spawnModels, tasks, contextPct, expanded, isChild, childCount, childrenFolded, knownProjects, clock, onCycle, startDrag,
 }: FleetAgentListItemProps) {
   // The clock is a dependency so relative times are formatted afresh on its
   // tick, and the daemon entry so a daemon going down shows at once.
@@ -280,6 +281,7 @@ const FleetAgentListItem = memo(function FleetAgentListItem({
       tasks={tasks}
       contextPct={contextPct}
       expanded={expanded}
+      isChild={isChild}
       childCount={childCount}
       childrenFolded={childrenFolded}
       knownProjects={knownProjects}
@@ -643,7 +645,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     const liveIds = new Set(agents.map((a: any) => a.id))
     return [...agents, ...deadAgents.filter((a: any) => a && !liveIds.has(a.id))]
   }, [agents, showDead, deadAgents])
-  const directoryContext = useMemo(() => projectFleetAgentDirectoryContext(listedAgents, showDead), [listedAgents, showDead])
+  const directoryContext = useMemo(() => projectFleetAgentDirectoryContext(listedAgents, showDead, { tasks }), [listedAgents, showDead, tasks])
   useEffect(() => {
     if (!frameId?.startsWith('shape:')) ensureFleetAgentsHeld(directoryContext.missingParentIds)
   }, [directoryContext, frameId])
@@ -728,7 +730,13 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   // newly-created project shows up here without a manual reload.
   const allProjectChoices = useFleetProjectChoices()
   const { projects: projectChoices, loading: mintProjectsLoading, error: mintProjectsError, refresh: refreshMintProjects } = useFleetMintProjects(userId)
-  const projectList = useMemo(() => projectChoices.map(project => project.name), [projectChoices])
+  const rawProjectList = useMemo(() => projectChoices.map(project => project.name), [projectChoices])
+  const projectParents = useMemo(() => Object.fromEntries(projectChoices.map(project => [project.name, project.pickerParent])), [projectChoices])
+  const bookCollections = useFleetBookCollections()
+  const projectList = useMemo(
+    () => bookPickerRows(rawProjectList, projectParents, bookCollections).map(row => row.project),
+    [rawProjectList, projectParents, bookCollections],
+  )
   const projectContextKey = useMemo(() => allProjectChoices.map(project => project.name).join('\0'), [allProjectChoices])
   const projectContextNames = useMemo(() => projectContextKey ? projectContextKey.split('\0') : [], [projectContextKey])
   const defaultMintProject = projectList.includes(currentDoc) ? currentDoc : ''
@@ -799,8 +807,6 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     }
     return result
   }, [listedAgents, currentDoc, viewedDocument, conversation, projectContextNames, orderKeys])
-  const projectParents = useMemo(() => Object.fromEntries(projectChoices.map(project => [project.name, project.pickerParent])), [projectChoices])
-  const bookCollections = useFleetBookCollections()
   const parsedSpawn = useMemo(() => parseMintInput(spawnDoc), [spawnDoc])
   const spawnAvailabilityProject = parsedSpawn.project || currentDoc
   const spawnModelInfo = useAvailableSpawnModels(userId, { project: spawnAvailabilityProject })
@@ -958,37 +964,8 @@ function FleetAgentsInner({ shape }: { shape: any }) {
       // and nothing else reshuffles while the display is identical.
       return agentPanelActivityOrder(a, b, dir) || a.id.localeCompare(b.id)
     })
-    const byId = new Map(list.map(agent => [agent.id, agent]))
-    const childrenByParent = new Map<string, any[]>()
-    for (const agent of list) {
-      if (!isNativeFleetSubagent(agent) || !byId.has(agent.parent_agent_id)) continue
-      const children = childrenByParent.get(agent.parent_agent_id) || []
-      children.push(agent)
-      childrenByParent.set(agent.parent_agent_id, children)
-    }
-    const visited = new Set<string>()
-    const families: any[][] = []
-    const appendFamily = (agent: any, family: any[]) => {
-      if (!agent || visited.has(agent.id)) return
-      visited.add(agent.id)
-      family.push(agent)
-      for (const child of childrenByParent.get(agent.id) || []) appendFamily(child, family)
-    }
-    for (const agent of list) {
-      if (isNativeFleetSubagent(agent) && byId.has(agent.parent_agent_id)) continue
-      const family: any[] = []
-      appendFamily(agent, family)
-      families.push(family)
-    }
-    // Keep malformed/cyclic lineage visible instead of dropping rows.
-    for (const agent of list) {
-      if (visited.has(agent.id)) continue
-      const family: any[] = []
-      appendFamily(agent, family)
-      families.push(family)
-    }
-    return families.flat()
-  }, [directoryContext, sortKey, sortAsc, priority, contacts, orderKeys])
+    return orderFleetAgentsByParent(list, { tasks })
+  }, [directoryContext, sortKey, sortAsc, priority, contacts, orderKeys, tasks])
 
   // Playback has its own fixed roster; live panels use server-provided totals
   // that remain stable as virtualized pages materialize.
@@ -1001,8 +978,8 @@ function FleetAgentsInner({ shape }: { shape: any }) {
 
   const [childFoldOverrides, setChildFoldOverrides] = useState<Record<string, boolean>>({})
   const childFolding = useMemo(
-    () => projectFleetAgentDirectoryFolding(sortedAgents, childFoldOverrides),
-    [sortedAgents, childFoldOverrides],
+    () => projectFleetAgentDirectoryFolding(sortedAgents, childFoldOverrides, { tasks }),
+    [sortedAgents, childFoldOverrides, tasks],
   )
 
   const contextPercent = useFleetContext(null, frameId)
@@ -1050,13 +1027,13 @@ function FleetAgentsInner({ shape }: { shape: any }) {
       ...agentPanelGroups(childFolding.visibleAgents.filter(agent => !unfoldedAgentIds.has(agent.id)), {
         sort: sortKey, foldProjects: view.foldProjects, project: currentDoc,
         knownProjects: projectContextNames, priority, overrides: groupOverrides,
-        projects: orderKeys.projects,
+        projects: orderKeys.projects, parentByChildId: childFolding.parentByChildId,
       }).flatMap((group): AgentListItem[] => [
         ...(group.title ? [{ type: 'group' as const, key: group.key, title: group.title, count: group.agents.length, folded: group.folded }] : []),
         ...(group.folded ? [] : group.agents.map(agent => ({ type: 'agent' as const, agent }))),
       ]),
     ]
-  }, [optimisticAgents, agents, childFolding.visibleAgents, sortKey, view.foldProjects, currentDoc, projectContextNames, priority, groupOverrides, orderKeys])
+  }, [optimisticAgents, agents, childFolding, sortKey, view.foldProjects, currentDoc, projectContextNames, priority, groupOverrides, orderKeys])
 
   const lastPagedRowCountRef = useRef(-1)
   useEffect(() => {
@@ -1210,6 +1187,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                   tasks={getTasksForAgent(item.agent.id)}
                   contextPct={contextPercent.get(item.agent.id)}
                   expanded={expandedId === item.agent.id}
+                  isChild={childFolding.parentByChildId.has(item.agent.id)}
                   childCount={childFolding.childCounts.get(item.agent.id) || 0}
                   childrenFolded={childFolding.foldedParentIds.has(item.agent.id)}
                   knownProjects={projectContextNames}

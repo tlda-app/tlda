@@ -35,4 +35,43 @@ equal(formatFleetAgentModel('claude-opus-5-x', catalog), 'opus5x', 'unknown keep
 equal(formatFleetAgentModel(null), '', 'null stays empty')
 equal(formatFleetAgentModel(''), '', 'blank stays empty')
 
-console.log('FleetAgentDirectoryModel: 8/8 ok')
+const {
+  displayParentAgentId,
+  isPersistentBotAgent,
+  orderFleetAgentsByParent,
+  projectFleetAgentDirectoryContext,
+  projectFleetAgentDirectoryFolding,
+} = await import('./FleetAgentDirectoryModel')
+
+const parentAgent = {
+  id: 'fleet:parent-1',
+  friendly_name: 'chief-alpha',
+  human: false,
+  runtime_status: { kind: 'ai', status: 'awake' },
+}
+const childAgent = {
+  id: 'fleet:child-1',
+  friendly_name: 'worker-beta',
+  human: false,
+  runtime_status: { kind: 'ai', status: 'awake' },
+}
+const tasks = [{ id: 'task-1', assignee: 'fleet:child-1', delegated_by: 'chief-alpha', status: 'in_progress' }]
+equal(displayParentAgentId(childAgent, [parentAgent, childAgent], { tasks }), 'fleet:parent-1', 'delegated child resolves parent id')
+const ordered = orderFleetAgentsByParent([childAgent, parentAgent], { tasks })
+equal(ordered[0].id, 'fleet:parent-1', 'parent ordered before delegated child')
+equal(ordered[1].id, 'fleet:child-1', 'delegated child ordered immediately after parent')
+const folded = projectFleetAgentDirectoryFolding(ordered, {}, { tasks })
+equal(folded.childCounts.get('fleet:parent-1'), 1, 'parent childCount includes delegated child')
+
+// 8-hex parent IDs do not truncate to 4-hex prefix
+const live548d = { id: 'fleet:548d9999', friendly_name: 'live-548d', human: false, runtime_status: { kind: 'ai', status: 'awake' } }
+const orphan548d = { id: 'fleet:99990001', friendly_name: 'orphan', parent_agent_id: 'fleet:548d1111', route_present: false, runtime_status: { kind: 'ai', status: 'awake' } }
+equal(displayParentAgentId(orphan548d, [live548d, orphan548d]), null, '8-hex parent id does not collide on 4-hex prefix')
+const ctx548d = projectFleetAgentDirectoryContext([live548d, orphan548d])
+equal(ctx548d.missingParentIds.includes('fleet:548d1111'), true, 'missing 8-hex parent id is reported')
+
+// Bot shapes: metadata.kind === 'bot' and local_agent_id: 'bot:...'
+equal(isPersistentBotAgent({ id: 'fleet:b1', metadata: { kind: 'bot' } }), true, 'metadata.kind === bot is persistent bot')
+equal(isPersistentBotAgent({ id: 'fleet:b2', local_agent_id: 'bot:mayor' }), true, 'local_agent_id bot:* is persistent bot')
+
+console.log('FleetAgentDirectoryModel: 16/16 ok')

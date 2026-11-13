@@ -52,12 +52,45 @@ export function agentPanelGroups(agents: any[], options: {
   priority: ReadonlyMap<string, number>
   overrides: Record<string, boolean>
   projects?: ReadonlyMap<string, string>
+  parentByChildId?: ReadonlyMap<string, string>
 }): AgentPanelGroup[] {
+  const byId = new Map(agents.map(agent => [agent?.id, agent]))
+  const resolveParentId = (agent: any): string | null => {
+    if (!agent?.id) return null
+    const explicit = options.parentByChildId?.get(agent.id)
+    if (explicit) return explicit
+    if (agent.parent_agent_id && (agent.metadata?.native_subagent === true || agent.route_present === false)) {
+      return agent.parent_agent_id
+    }
+    return null
+  }
+  const rootByAgentId = new Map<string, any>()
+  const familyPriority = new Map<string, number>()
+  for (const agent of agents) {
+    if (!agent?.id) continue
+    const seen = new Set<string>()
+    let curr = agent
+    while (curr?.id && !seen.has(curr.id)) {
+      seen.add(curr.id)
+      const parentId = resolveParentId(curr)
+      if (!parentId || !byId.has(parentId) || parentId === curr.id) break
+      curr = byId.get(parentId)
+    }
+    const root = curr || agent
+    rootByAgentId.set(agent.id, root)
+    const ownPriority = options.priority.get(agent.id) || 0
+    const prevFamilyPriority = familyPriority.get(root.id) || 0
+    if (ownPriority > prevFamilyPriority || !familyPriority.has(root.id)) {
+      familyPriority.set(root.id, Math.max(prevFamilyPriority, ownPriority))
+    }
+  }
   const groups = new Map<string, AgentPanelGroup>()
   for (const agent of agents) {
-    const project = options.projects?.get(agent.id) ?? fleetAgentProject(agent, options.knownProjects)
+    const root = (agent?.id && rootByAgentId.get(agent.id)) || agent
+    const project = options.projects?.get(root.id) ?? fleetAgentProject(root, options.knownProjects)
+    const effectivePriority = familyPriority.get(root.id) ?? (options.priority.get(agent.id) || 0)
     const key = options.foldProjects ? `project:${project}`
-      : options.sort === 'priority' ? ((options.priority.get(agent.id) || 0) > 0 ? 'priority' : 'other') : 'all'
+      : options.sort === 'priority' ? (effectivePriority > 0 ? 'priority' : 'other') : 'all'
     let group = groups.get(key)
     if (!group) {
       const folded = options.foldProjects ? project !== options.project : key === 'other'

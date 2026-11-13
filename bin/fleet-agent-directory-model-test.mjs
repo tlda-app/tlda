@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict'
 
 import {
+  displayParentAgentId,
   fleetAgentCategory,
   fleetAgentVisibleName,
   formatFleetAgentActivityHealthForAgent,
+  isHumanPrincipalAgent,
+  isPersistentBotAgent,
+  orderFleetAgentsByParent,
   projectFleetAgentDirectoryFolding,
   projectFleetAgentDirectoryContext,
   toFleetAgentDirectoryRow,
@@ -176,6 +180,182 @@ const cyclicParent = { ...parent, id: 'fleet:cyclic-parent', parent_agent_id: 'f
 const cyclicChild = { ...sleepingChild, id: 'fleet:cyclic-child', parent_agent_id: cyclicParent.id }
 const cyclicFamily = projectFleetAgentDirectoryFolding([cyclicParent, cyclicChild])
 assert.equal(cyclicFamily.childCounts.get(cyclicParent.id), 1)
-assert.equal(cyclicFamily.childCounts.get(cyclicChild.id), 1)
+assert.equal(cyclicFamily.childCounts.has(cyclicChild.id), false)
+assert.deepEqual(cyclicFamily.visibleAgents.map(agent => agent.id), [cyclicParent.id])
+
+// Defect #4 regression: two hibernating native subagents in a cycle must not fold each other into an empty visibleAgents list
+const natA = { ...sleepingChild, id: 'fleet:nat-a', friendly_name: 'chief13:NatA', parent_agent_id: 'fleet:nat-b' }
+const natB = { ...sleepingChild, id: 'fleet:nat-b', friendly_name: 'chief13:NatB', parent_agent_id: 'fleet:nat-a' }
+const natCycleFolding = projectFleetAgentDirectoryFolding([natA, natB])
+assert.deepEqual(natCycleFolding.visibleAgents.map(agent => agent.id), [natA.id])
+assert.equal(natCycleFolding.childCounts.get(natA.id), 1)
+assert.equal(natCycleFolding.foldedParentIds.has(natA.id), true)
+assert.deepEqual(projectFleetAgentDirectoryFolding([natA, natB], { [natA.id]: false }).visibleAgents.map(agent => agent.id), [natA.id, natB.id])
+
+// Non-human agent-delegated / minted fleet child agents group under their parent
+const leadAgent = {
+  id: 'fleet:daac9052-lead',
+  friendly_name: 'app-lead-carbon',
+  human: false,
+  route_present: true,
+  runtime_status: { kind: 'ai', status: 'awake', route_state: 'routable' },
+}
+const delegatedWorker = {
+  id: 'fleet:7d086e16-worker',
+  friendly_name: 'overnight-worker',
+  human: false,
+  route_present: true,
+  runtime_status: { kind: 'ai', status: 'awake', route_state: 'routable' },
+}
+const metadataSpawnedWorker = {
+  id: 'fleet:8899aabb-worker',
+  friendly_name: 'spawned-helper',
+  human: false,
+  route_present: true,
+  metadata: { spawned_by: 'app-lead-carbon' },
+  runtime_status: { kind: 'ai', status: 'hibernating', route_state: 'routable' },
+}
+const delegationTasks = [
+  { id: 'fleet:7d08-task1', assignee: 'fleet:7d08', delegated_by: 'fleet:daac9052-lead', status: 'in_progress' },
+]
+
+assert.equal(displayParentAgentId(delegatedWorker, [leadAgent, delegatedWorker], { tasks: delegationTasks }), leadAgent.id)
+assert.equal(displayParentAgentId(metadataSpawnedWorker, [leadAgent, metadataSpawnedWorker]), leadAgent.id)
+
+const orderedDelegated = orderFleetAgentsByParent([delegatedWorker, leadAgent, metadataSpawnedWorker], { tasks: delegationTasks })
+assert.deepEqual(orderedDelegated.map(a => a.id), [leadAgent.id, delegatedWorker.id, metadataSpawnedWorker.id])
+
+const delegatedFolding = projectFleetAgentDirectoryFolding(orderedDelegated, {}, { tasks: delegationTasks })
+assert.equal(delegatedFolding.childCounts.get(leadAgent.id), 2)
+assert.equal(delegatedFolding.foldedParentIds.has(leadAgent.id), false)
+assert.equal(delegatedFolding.parentByChildId.get(delegatedWorker.id), leadAgent.id)
+assert.equal(delegatedFolding.parentByChildId.get(metadataSpawnedWorker.id), leadAgent.id)
+
+// Human principals and persistent bots are never parents or children in panel folding
+const skipHuman = {
+  id: 'fleet:skip',
+  friendly_name: 'skip',
+  human: true,
+  runtime_status: { kind: 'human', status: 'here' },
+}
+const humanMintedWorker = {
+  id: 'fleet:11223344-worker',
+  friendly_name: 'skip-minted-worker',
+  human: false,
+  parent_agent_id: 'fleet:skip',
+  route_present: true,
+  metadata: { spawned_by: 'fleet:skip' },
+  runtime_status: { kind: 'ai', status: 'awake', route_state: 'routable' },
+}
+const persistentBot = {
+  id: 'fleet:bot-librarian',
+  friendly_name: 'librarian-bot',
+  human: false,
+  labels: ['bot'],
+  metadata: { spawned_by: leadAgent.id },
+  runtime_status: { kind: 'ai', status: 'awake', route_state: 'routable' },
+}
+const botDelegatedWorker = {
+  id: 'fleet:bot-child',
+  friendly_name: 'bot-child',
+  human: false,
+  metadata: { spawned_by: persistentBot.id },
+  runtime_status: { kind: 'ai', status: 'awake', route_state: 'routable' },
+}
+assert.equal(isHumanPrincipalAgent(skipHuman), true)
+assert.equal(isPersistentBotAgent(persistentBot), true)
+assert.equal(isPersistentBotAgent({ id: 'fleet:bot-meta-kind', metadata: { kind: 'bot' } }), true)
+assert.equal(isPersistentBotAgent({ id: 'fleet:bot-local-id', local_agent_id: 'bot:town-crier' }), true)
+assert.equal(displayParentAgentId(humanMintedWorker, [skipHuman, humanMintedWorker], {
+  tasks: [{ assignee: humanMintedWorker.id, delegated_by: 'fleet:skip', status: 'in_progress' }],
+}), null)
+assert.equal(displayParentAgentId(persistentBot, [leadAgent, persistentBot]), null)
+assert.equal(displayParentAgentId(botDelegatedWorker, [persistentBot, botDelegatedWorker]), null)
+assert.equal(displayParentAgentId(
+  { id: 'fleet:bot-meta-child', metadata: { spawned_by: 'fleet:bot-meta-kind' } },
+  [{ id: 'fleet:bot-meta-kind', metadata: { kind: 'bot' } }, { id: 'fleet:bot-meta-child', metadata: { spawned_by: 'fleet:bot-meta-kind' } }],
+), null)
+assert.equal(displayParentAgentId(
+  { id: 'fleet:bot-local-child', metadata: { spawned_by: 'fleet:bot-local-id' } },
+  [{ id: 'fleet:bot-local-id', local_agent_id: 'bot:town-crier' }, { id: 'fleet:bot-local-child', metadata: { spawned_by: 'fleet:bot-local-id' } }],
+), null)
+
+// Defect #2 regression: full 8-hex parent ID must NOT truncate to 4-hex prefix and attach onto an unrelated live agent
+const liveSame4Hex = {
+  id: 'fleet:548d9999',
+  friendly_name: 'unrelated-live',
+  human: false,
+  route_present: true,
+  runtime_status: { kind: 'ai', status: 'awake', route_state: 'routable' },
+}
+const orphanWithUnloaded8HexParent = {
+  id: 'fleet:99990001',
+  friendly_name: 'orphan-child',
+  human: false,
+  parent_agent_id: 'fleet:548d1111',
+  route_present: false,
+  runtime_status: { kind: 'ai', status: 'awake', route_state: 'routable' },
+}
+assert.equal(displayParentAgentId(orphanWithUnloaded8HexParent, [liveSame4Hex, orphanWithUnloaded8HexParent]), null)
+const missing8HexCtx = projectFleetAgentDirectoryContext([liveSame4Hex, orphanWithUnloaded8HexParent])
+assert.deepEqual(missing8HexCtx.missingParentIds, ['fleet:548d1111'])
+
+// Defect #3 regression: mutual task delegation (lead <-> worker) + subworker keeps lead as root, worker under lead, and subworker under worker
+const mutualLead = {
+  id: 'fleet:aaaa1111',
+  friendly_name: 'lead-alpha',
+  human: false,
+  route_present: true,
+  runtime_status: { kind: 'ai', status: 'awake', route_state: 'routable' },
+}
+const mutualWorker = {
+  id: 'fleet:bbbb2222',
+  friendly_name: 'worker-beta',
+  human: false,
+  route_present: true,
+  runtime_status: { kind: 'ai', status: 'awake', route_state: 'routable' },
+}
+const subworker = {
+  id: 'fleet:cccc3333',
+  friendly_name: 'worker-beta:sub',
+  human: false,
+  parent_agent_id: mutualWorker.id,
+  route_present: false,
+  runtime_status: { kind: 'ai', status: 'awake', route_state: 'routable' },
+}
+const mutualTasks = [
+  { id: 't1', assignee: mutualWorker.id, delegated_by: mutualLead.id, status: 'in_progress', delegated_at: '2026-11-13T00:00:00Z' },
+  { id: 't2', assignee: mutualLead.id, delegated_by: mutualWorker.id, status: 'in_progress', delegated_at: '2026-11-13T00:05:00Z' },
+]
+assert.equal(displayParentAgentId(mutualLead, [mutualLead, mutualWorker, subworker], { tasks: mutualTasks }), null)
+assert.equal(displayParentAgentId(mutualWorker, [mutualLead, mutualWorker, subworker], { tasks: mutualTasks }), mutualLead.id)
+assert.equal(displayParentAgentId(subworker, [mutualLead, mutualWorker, subworker], { tasks: mutualTasks }), mutualWorker.id)
+const mutualOrdered = orderFleetAgentsByParent([subworker, mutualWorker, mutualLead], { tasks: mutualTasks })
+assert.deepEqual(mutualOrdered.map(a => a.id), [mutualLead.id, mutualWorker.id, subworker.id])
+
+// Even if explicit metadata forms a mutual cycle (lead <-> worker), subworker -> worker stays attached to worker and worker stays under lead
+const metaCycleLead = { ...mutualLead, metadata: { spawned_by: mutualWorker.id } }
+const metaCycleWorker = { ...mutualWorker, metadata: { spawned_by: mutualLead.id } }
+assert.equal(displayParentAgentId(metaCycleLead, [metaCycleLead, metaCycleWorker, subworker]), null)
+assert.equal(displayParentAgentId(metaCycleWorker, [metaCycleLead, metaCycleWorker, subworker]), metaCycleLead.id)
+assert.equal(displayParentAgentId(subworker, [metaCycleLead, metaCycleWorker, subworker]), metaCycleWorker.id)
+
+// Self-parenting and 3-way cycle protection
+const selfParented = {
+  id: 'fleet:self-parent',
+  friendly_name: 'self-parent',
+  parent_agent_id: 'fleet:self-parent',
+  route_present: false,
+  runtime_status: { kind: 'ai', status: 'awake', route_state: 'routable' },
+}
+assert.equal(displayParentAgentId(selfParented, [selfParented]), null)
+
+const cycleA = { id: 'fleet:cycle-a', friendly_name: 'cycle-a', metadata: { spawned_by: 'fleet:cycle-c' }, runtime_status: { kind: 'ai', status: 'awake' } }
+const cycleB = { id: 'fleet:cycle-b', friendly_name: 'cycle-b', metadata: { spawned_by: 'fleet:cycle-a' }, runtime_status: { kind: 'ai', status: 'awake' } }
+const cycleC = { id: 'fleet:cycle-c', friendly_name: 'cycle-c', metadata: { spawned_by: 'fleet:cycle-b' }, runtime_status: { kind: 'ai', status: 'awake' } }
+const cycleOrdered = orderFleetAgentsByParent([cycleA, cycleB, cycleC])
+assert.deepEqual(cycleOrdered.map(a => a.id), [cycleA.id, cycleB.id, cycleC.id])
+const cycleFolded = projectFleetAgentDirectoryFolding(cycleOrdered)
+assert.equal(cycleFolded.visibleAgents.length, 3)
 
 console.log('fleet-agent-directory-model-test: ok')

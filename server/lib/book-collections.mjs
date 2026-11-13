@@ -210,7 +210,8 @@ async function deriveOne(name, records, boundProjects, primary = configuredPrima
   // Inheriting the course config does not make an item project a book. Its
   // document roots must include the book's index. Testing for later members
   // misses new decks that the inherited chapter list does not name yet.
-  if (name !== primary && !rootsOf(records.get(name)).includes(items[0])) return null
+  const roots = rootsOf(records.get(name))
+  if (name !== primary && !roots.includes('index.qmd') && !roots.includes(items[0])) return null
   let levels = config ? bookRootLevelsFrom(config.parsed) : new Map()
   if (name === primary) {
     const live = await boundIndexManifest(name, items, records, boundProjects)
