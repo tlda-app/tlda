@@ -752,7 +752,6 @@ export const CANDY_ROLE_FIGURES: FigureDescriptor[] = [
   selector,
   ojsName,
   labelBy: 'x' as const,
-  ...(ojsName === 'candy_potential' ? { mode: 'potential-outcomes' as const } : {}),
   // The legacy slide marker does not identify these separate role grids.
   pageMarker: undefined,
 }))
@@ -974,9 +973,7 @@ export function declaredFigureDescriptors(
           ? 'potential-outcomes'
           : modeAttr === 'standard'
             ? 'standard'
-            : /potential/i.test(ojsName)
-              ? 'potential-outcomes'
-              : undefined
+            : undefined
       const defaultR = el.getAttribute('data-default-r')?.trim() || undefined
       figures.push({
         key: `declared:${ojsName}`,

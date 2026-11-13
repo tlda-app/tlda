@@ -1,7 +1,8 @@
 import { readdir, readFile, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 
-const MAX_VFS_FILE_BYTES = 2 * 1024 * 1024
+const MAX_VFS_FILE_BYTES = 8 * 1024 * 1024
+const STAGEABLE_DIR_EXT = /\.(?:[Rr]|csv|tsv|txt|rds|rda|RData)$/
 
 function isInsideRoot(root, candidate) {
   const rel = path.relative(root, candidate)
@@ -53,7 +54,14 @@ async function expandQuartoIncludes(filePath, sourceRoot, seen = new Set()) {
     const idx = match.index ?? 0
     result += text.slice(lastIndex, idx)
     lastIndex = idx + match[0].length
-    const resolved = resolveInside(sourceRoot, dir, String(match[1]))
+    const rawTarget = String(match[1])
+    let resolved = resolveInside(sourceRoot, dir, rawTarget)
+    if (!resolved || !(await isRegularFile(resolved))) {
+      const rootFallback = resolveInside(sourceRoot, sourceRoot, rawTarget)
+      if (rootFallback && (await isRegularFile(rootFallback))) {
+        resolved = rootFallback
+      }
+    }
     if (resolved) {
       result += await expandQuartoIncludes(resolved, sourceRoot, seen)
     }
@@ -65,12 +73,16 @@ async function expandQuartoIncludes(filePath, sourceRoot, seen = new Set()) {
 function transformChunkForWebR(code) {
   let out = code
   out = out.replace(/knitr::current_input\([^)]*\)/g, '"deck.qmd"')
-  out = out.replace(/\blibrary\((?:tidyverse|kableExtra|gt)\)/g, 'invisible(NULL)')
+  out = out.replace(/\blibrary\(\s*['"]?(?:tidyverse|kableExtra|gt)['"]?\s*\)/g, 'invisible(NULL)')
+  out = out.replace(
+    /\blibrary\(\s*['"]?([A-Za-z][A-Za-z0-9.]*)['"]?\s*\)/g,
+    'if (requireNamespace("$1", quietly = TRUE)) suppressPackageStartupMessages(library("$1", character.only = TRUE))',
+  )
   return out
 }
 
 function isSetupOrBindingChunk(code) {
-  return /(^|\n)[a-zA-Z0-9._]+\s*(<-|=)\s*[^=]|(^|\n)\s*(library|set\.seed|options|theme_)\(/m.test(
+  return /(^|\n)[a-zA-Z0-9._]+\s*(<-|=)\s*[^=]|(^|\n)\s*(library|set\.seed|options|theme_|source|load)\(/m.test(
     code,
   )
 }
@@ -157,12 +169,35 @@ export async function extractDeckRContext({ sourceRoot, projectDir = '', docFile
   const chunkRegex = /```\{(r|webr)[^}]*\}\r?\n([\s\S]*?)```/g
   const chunks = []
   const referencedPaths = new Set()
+  const referencedDirs = new Set()
 
   for (const match of expanded.matchAll(chunkRegex)) {
+    const engine = (match[1] || 'r').toLowerCase()
     const body = match[2] || ''
     const lines = body.split(/\r?\n/)
     const opts = lines.filter(l => l.trim().startsWith('#|')).map(l => l.trim())
-    if (opts.some(o => /\beval:\s*(false|!expr\b)/i.test(o))) {
+    if (opts.some(o => /^#\|\s*eval:\s*false\b/i.test(o))) {
+      continue
+    }
+    let evalGuard = null
+    const evalExprOpt = opts.find(o => /^#\|\s*eval:\s*!expr\s+/i.test(o))
+    if (evalExprOpt) {
+      const rawExpr = evalExprOpt.replace(/^#\|\s*eval:\s*!expr\s+/i, '').trim()
+      const unquoted = rawExpr.replace(/^(['"])([\s\S]*)\1$/, '$2').trim()
+      if (/^(?:false|FALSE)$/.test(unquoted)) continue
+      if (unquoted && !/^(?:true|TRUE)$/.test(unquoted)) {
+        evalGuard = unquoted
+      }
+    }
+    const hasIncludeFalse = opts.some(o => /^#\|\s*include:\s*false\b/i.test(o))
+    const hasContextSetup = opts.some(o => /^#\|\s*context:\s*setup\b/i.test(o))
+    if (engine === 'webr' && !hasIncludeFalse && !hasContextSetup) {
+      continue
+    }
+    const hasFigDisplayOpt = opts.some(o =>
+      /^#\|\s*(?:fig-(?:width|height|asp|cap|subcap|align)|layout(?:-ncol|-nrow)?)\s*:/i.test(o),
+    )
+    if (hasFigDisplayOpt && !hasIncludeFalse) {
       continue
     }
     const rawCode = lines
@@ -173,19 +208,50 @@ export async function extractDeckRContext({ sourceRoot, projectDir = '', docFile
     if (!isSetupOrBindingChunk(rawCode)) continue
 
     for (const fileMatch of rawCode.matchAll(
-      /\bread(?:\.csv|_csv|RDS|\.delim|\.table)\(\s*(['"])([^'"]+)\1/g,
+      /\b(?:read(?:\.csv|_csv|RDS|\.delim|\.table)|source|load)\(\s*(['"])([^'"]+)\1/g,
     )) {
       referencedPaths.add(fileMatch[2])
     }
 
-    chunks.push(transformChunkForWebR(rawCode))
+    for (const dirMatch of rawCode.matchAll(/\blist\.files\(\s*(['"])([^'"]+)\1/g)) {
+      referencedDirs.add(dirMatch[2])
+    }
+
+    const transformed = transformChunkForWebR(rawCode)
+    chunks.push(evalGuard ? `if (${evalGuard}) {\n${transformed}\n}` : transformed)
   }
 
   const qmdDir = path.dirname(qmdPath)
+  for (const rawDir of referencedDirs) {
+    const cleanDir = rawDir.replace(/^\.?\//, '').replace(/\/+$/, '')
+    if (!cleanDir || cleanDir.startsWith('..') || path.isAbsolute(cleanDir)) continue
+    const dirCandidates = [path.resolve(qmdDir, cleanDir), path.resolve(realRoot, cleanDir)]
+    let foundDir = null
+    for (const d of dirCandidates) {
+      if (isInsideRoot(realRoot, d) && (await isDirectory(d))) {
+        foundDir = d
+        break
+      }
+    }
+    if (!foundDir) continue
+    try {
+      const entries = (await readdir(foundDir)).sort()
+      for (const entry of entries) {
+        if (!STAGEABLE_DIR_EXT.test(entry)) continue
+        referencedPaths.add(`${cleanDir}/${entry}`)
+      }
+    } catch {
+      // Skip unreadable directory
+    }
+  }
+
   const files = []
+  const stagedRelPaths = new Set()
   for (const relPath of referencedPaths) {
     const cleanRel = relPath.replace(/^\.?\//, '')
-    if (!cleanRel || cleanRel.startsWith('..') || path.isAbsolute(cleanRel)) continue
+    if (!cleanRel || cleanRel.startsWith('..') || path.isAbsolute(cleanRel) || stagedRelPaths.has(cleanRel)) {
+      continue
+    }
     const candidatesForFile = [
       path.resolve(qmdDir, cleanRel),
       path.resolve(realRoot, cleanRel),
@@ -202,6 +268,7 @@ export async function extractDeckRContext({ sourceRoot, projectDir = '', docFile
       const st = await safeStat(found)
       if (!st || st.size > MAX_VFS_FILE_BYTES) continue
       const bytes = await readFile(found)
+      stagedRelPaths.add(cleanRel)
       files.push({ path: cleanRel, base64: bytes.toString('base64') })
     } catch {
       // Skip unreadable file

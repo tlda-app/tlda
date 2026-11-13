@@ -865,7 +865,23 @@ throws(() => pairGuideDots([{ cx: 1, cy: 1, r: 1 }]), 'expected 6', 'wrong count
 // --- potential-outcome pairing, segments & cluster position-dodge -----
 {
   const candyPot = CANDY_ROLE_FIGURES.find(f => f.ojsName === 'candy_potential')!
-  equal(candyPot.mode, 'potential-outcomes', 'candy_potential uses potential-outcomes mode')
+  equal(candyPot.mode, undefined, 'legacy candy_potential stays 1-dot-per-person (mode === undefined)')
+  const div = (attrs: Record<string, string>) => ({
+    getAttribute: (k: string) => (k in attrs ? attrs[k] : null),
+  })
+  const docOf = (...divs: unknown[]) => ({ querySelectorAll: () => divs })
+  const [declaredPO] = declaredFigureDescriptors(
+    docOf(
+      div({
+        'data-ojs-name': 'po_grid',
+        'data-guides': '1,0 2,0 3,0 4,1 5,1 6,1',
+        'data-x-ticks': '1:6',
+        'data-y-ticks': '0,1',
+        'data-mode': 'potential-outcomes',
+      }),
+    ) as never,
+  )
+  equal(declaredPO.mode, 'potential-outcomes', 'declared figure with data-mode="potential-outcomes" uses PO mode')
   close(computePotentialOutcomeSep([1, 2, 3, 4, 5, 6]), 0.08, 1e-6, '6-unit lattice uses sep=0.08')
   close(computePotentialOutcomeSep([8, 20]), 0.15, 1e-6, 'wider covariate axis uses sep=0.15')
 
@@ -888,7 +904,7 @@ throws(() => pairGuideDots([{ cx: 1, cy: 1, r: 1 }]), 'expected 6', 'wrong count
   equal(paired.pairs[1].y0, 1, 'unpaired w=0 has y0=1')
   equal(paired.pairs[1].y1, null, 'unpaired w=0 has y1=null')
 
-  // Multiple repeat pairs at the same discrete x cluster (e.g. x=12 in conditioning-nov12)
+  // Multiple repeat pairs at the same discrete x cluster
   const repeatRows = [
     { j: 1, x: 12, y: 40, w: 0 },
     { j: 2, x: 12, y: 60, w: 1 },
@@ -923,7 +939,11 @@ throws(() => pairGuideDots([{ cx: 1, cy: 1, r: 1 }]), 'expected 6', 'wrong count
 // --- manual WebR fallback default code & R data.frame parsing ---------
 {
   const candyPot = CANDY_ROLE_FIGURES.find(f => f.ojsName === 'candy_potential')!
-  const poCode = defaultRCodeForFigure(candyPot)
+  const candyPotCode = defaultRCodeForFigure(candyPot)
+  equal(/data\.frame/.test(candyPotCode) && /w =/.test(candyPotCode) && !/y0 =/.test(candyPotCode), true,
+    'legacy candy_potential synthesizes standard x/y/w data.frame R code')
+  const poFig = { ...CANDY_FIGURE, ojsName: 'po_grid', mode: 'potential-outcomes' as const }
+  const poCode = defaultRCodeForFigure(poFig)
   equal(/data\.frame/.test(poCode) && /y0 =/.test(poCode) && /y1 =/.test(poCode), true,
     'potential-outcomes figure synthesizes wide y0/y1 data.frame R code')
   const stdCode = defaultRCodeForFigure(CANDY_FIGURE)
@@ -936,7 +956,7 @@ throws(() => pairGuideDots([{ cx: 1, cy: 1, r: 1 }]), 'expected 6', 'wrong count
       { j: 1, y0: 0, y1: 1 },
       { j: 2, y0: 1, y1: 1 },
     ],
-    candyPot,
+    poFig,
   )
   equal(wideParsed.length, 4, '2 wide PO rows expand into 4 (w=0 and w=1) DotRows')
   equal(wideParsed[0].w, 0, 'first row is w=0')
