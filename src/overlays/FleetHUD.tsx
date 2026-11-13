@@ -35,7 +35,7 @@ import { isDeckWritingShape } from '../loaders/deckWriting'
 import { documentPageFlowAxis as documentFlowAxis, getFleetLayoutDocumentBounds } from '../shapes/fleet-layout-context'
 import { isTwoMarginLayoutShape } from '../shapes/fleet-layout-plan'
 import { crossAxis, type Axis } from '../shapes/document-flow-axis'
-import { ANCHOR_RULES, hudAnyPanelOnScreen, readStoredAnchor, resolveAnchorAfterFlowFlip, shouldTrackDeckTops, type HudAnchorBounds } from './fleet-hud-anchor-rule'
+import { ANCHOR_RULES, hudAnyPanelOnScreen, readStoredAnchor, resolveAnchorAfterFlowFlip, type HudAnchorBounds } from './fleet-hud-anchor-rule'
 import { fleetTouchGestureActiveRef, postTouchTelemetry, setTouchDiagStatus, useFleetGestures } from './useFleetGestures'
 import { shouldRenderLockedFleetViewportShape } from './fleet-viewport-predicate'
 import { SuggestionTip } from '../shapes/FleetChatShape'
@@ -1084,7 +1084,9 @@ export function FleetHUD({
       if (cancelled) return
       const nextBounds = resetFleetBoundsTracker()
       if (!nextBounds) return
-      recenterHudForBounds(nextBounds)
+      if (hudAnchorRef.current === null) {
+        recenterHudForBounds(nextBounds)
+      }
       setFleetBounds(nextBounds)
     }, delay))
     return () => {
@@ -1442,23 +1444,11 @@ export function FleetHUD({
             hudBaseCameraRef.current = cam
           }
         }
-        // Pre-grab deck tracking: the held anchor is a derived default, not
-        // his position, so re-derive its across-flow component from the live
-        // strip-top projection on every camera update. Base is rebased with
-        // it so the ride delta below doesn't double-apply. His first
-        // deliberate strip pan saves and positions, which stops the tracking.
-        const writingDefault = !hudAnchorPositionedRef.current && isDeckWritingShape(spatialDeckStripInView(mainEditor)?.shape)
-        if ((shouldTrackDeckTops(hudAnchorPositionedRef.current, flowAxis) || writingDefault) && fleetBounds && hudAnchorRef.current) {
-          const fresh = defaultAnchorForBounds(fleetBounds)
-          if (fresh) {
-            // A writing deck has the same zoom/refit behavior, with its margin
-            // on x. Track that live edge until the user positions the HUD.
-            const anchorKey = flowAxis === 'x' ? 'cameraY' : 'panOffset'
-            const marginAxis = crossAxis(flowAxis)
-            hudAnchorRef.current = { ...hudAnchorRef.current, [anchorKey]: fresh[anchorKey] }
-            hudBaseCameraRef.current = { ...hudBaseCameraRef.current, [marginAxis]: cam[marginAxis] }
-          }
-        }
+        // Hold hudAnchorRef across same-zoom camera updates and rebase across
+        // zoom via rebaseFleetHudAnchorOnZoom above. Do not re-derive from
+        // fleetBounds on camera updates: adding, removing, or resizing shapes
+        // on the canvas (or slide height updates mutating docBounds) must
+        // never shift the HUD on the user's screen.
         logHudAnchorStateChange('camera-update', flowAxis)
         configureFleetHudOverlayLayer(hudWm, {
           flowAxis,

@@ -534,17 +534,17 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
           landingResolvedRef.current = { total: reportedTotal, rects: true }
         }
         const heights = layout.rects.map(r => r.height)
-        const prev = lastFitHeightsRef.current
-        const moved = initialLandingPending ||
-          inRangeSlide !== currentSlide ||
-          (hasMeasuredHeights && (
-            !prev || prev.length !== heights.length ||
-            heights.some((h, i) => Math.abs(h - prev[i]) > 5)
-          ))
-        if (moved) {
+        lastFitHeightsRef.current = heights
+        // Updating slides (rebuild adding/removing slides or changing measured
+        // slide heights) must never move the user's canvas viewport. Only the
+        // initial pre-layout landing (!landing.rects at mount) may adjust the
+        // camera when the resolved initial slide index changed or mount had no
+        // deckLayout rects yet, and only if the camera is still at the
+        // navigator's mount target.
+        if (initialLandingPending) {
           const target = lastNavTargetRef.current
           const cam = editor.getCamera()
-          const userMovedCamera = target !== null && (
+          const userMovedCamera = target === null || (
             Math.abs(cam.x - target.x) > 0.5 ||
             Math.abs(cam.y - target.y) > 0.5 ||
             Math.abs(cam.z - target.z) > 1e-3
@@ -553,8 +553,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
           // measured sizes must not pull that view back into the preview.
           const viewed: unknown = spatialDeckStripInView(editor)?.shape
           const viewingWriting = isDeckWritingShape(viewed) && viewed.meta.canonicalDeckShapeId === document.pages[0]?.shapeId
-          if (!userMovedCamera && !viewingWriting) {
-            lastFitHeightsRef.current = heights
+          if (!userMovedCamera && !viewingWriting && (aimIndex !== currentSlide || !document.deckLayout?.rects?.length)) {
             const fittedDocument = documentForFit(document, layout.rects)
             const refit = navigateToSlide(editor, fittedDocument, aimIndex, false)
             if (refit) {
@@ -695,15 +694,22 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         // landing re-resolution is what corrects the aim once the deck's own
         // count arrives. Reading the live total here instead would re-run
         // this effect on that arrival and bounce the deck-nav handshake.
+        const slideParam = new URLSearchParams(window.location.search).get('slide')
         const initial = resolveInitialSlide(
-          new URLSearchParams(window.location.search).get('slide'),
+          slideParam,
           readStoredSlide(positionKey),
           parsedSlideCount,
         )
-        landingResolvedRef.current = { total: parsedSlideCount, rects: reportedRectsRef.current !== null }
+        landingResolvedRef.current = { total: parsedSlideCount, rects: reportedRectsRef.current !== null || !!document.deckLayout?.rects?.length }
         setCurrentSlide(initial)
         storeSlide(positionKey, initial)
-        const initialTarget = writingInView ? null : navigateToSlide(editor, documentForFit(document, reportedRectsRef.current), initial, false)
+        const sessionCameraAlreadyRestored =
+          slideParam === null &&
+          typeof window !== 'undefined' &&
+          Boolean((window as Window & { __tldaCameraRestoredAt?: number }).__tldaCameraRestoredAt)
+        const initialTarget = (writingInView || sessionCameraAlreadyRestored)
+          ? null
+          : navigateToSlide(editor, documentForFit(document, reportedRectsRef.current), initial, false)
         if (writingInView) {
           const writing: unknown = spatialDeckStripInView(editor)?.shape
           if (isDeckWritingShape(writing)) keepDeckPresentation(editor, writing.id, presentationShapeId)

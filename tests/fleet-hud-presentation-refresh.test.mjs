@@ -216,6 +216,28 @@ test('Bug 2a & 2b: SlidesNavigator keeps navKey stable across slide-count growth
   assert.equal(context.landingResolvedRef.current.total, 30)
   assert.equal(context.landingResolvedRef.current.rects, true)
   assert.equal(cameraMoves.length, 0, 'user-panned camera (y=2133.61) must not be yanked back to y=12 on 29->30 reload')
+
+  // 3) Even when sitting at lastNavTargetRef (or when lastNavTargetRef is null, e.g. embedded/restored session),
+  //    slide updates (height changes or slide additions/removals after landing) must NEVER move the canvas camera.
+  camera = { ...navCamera }
+  context.lastNavTargetRef.current = { ...navCamera }
+  const slides30Taller = makeSlides(30, 28, 1320)
+  context.handleExtent({
+    source: frame.contentWindow,
+    data: { type: 'tlda-deck-extent', shapeId: 'shape:deck', width, height, slides: slides30Taller },
+  })
+  assert.equal(cameraMoves.length, 0, 'slide height update after landing must not move the camera even at lastNavTargetRef')
+  assert.equal(context.lastFitHeightsRef.current[28], 1320, 'updated slide height is recorded for future explicit navigation')
+
+  // 4) When lastNavTargetRef is null (embedded or session camera restored), even initialLandingPending must not move camera.
+  context.landingResolvedRef.current = { total: 30, rects: false }
+  context.lastNavTargetRef.current = null
+  camera = { x: -42449.31, y: 2133.61, z: 0.98691198 }
+  context.handleExtent({
+    source: frame.contentWindow,
+    data: { type: 'tlda-deck-extent', shapeId: 'shape:deck', width, height, slides: slides30Taller },
+  })
+  assert.equal(cameraMoves.length, 0, 'null lastNavTargetRef must never be treated as unmoved navigator camera')
 })
 
 test('Bug 3: horizontal deck y-pans do not count as deliberate HUD reposition, while vertical paper x-pans still do', () => {
@@ -256,5 +278,17 @@ test('Bug 3: horizontal deck y-pans do not count as deliberate HUD reposition, w
     ctx.isDeliberateReposition({ x: 100, y: -900 }, { x: 100, y: -500 }, 'y'),
     false,
     'scrolling along vertical paper does not reposition the HUD',
+  )
+
+  // Verify updateFromCamera does not re-derive hudAnchorRef from defaultAnchorForBounds(fleetBounds)
+  // on camera updates (so adding/removing/resizing canvas shapes never shifts HUD panels on screen).
+  const updateStart = hudSource.indexOf('const updateFromCamera =')
+  const updateEnd = hudSource.indexOf('const flushCamera =', updateStart)
+  assert.ok(updateStart >= 0 && updateEnd > updateStart)
+  const updateBody = hudSource.slice(updateStart, updateEnd)
+  assert.equal(
+    updateBody.includes('defaultAnchorForBounds('),
+    false,
+    'updateFromCamera must not re-derive HUD anchor from mutated fleetBounds/docBounds on camera updates',
   )
 })
