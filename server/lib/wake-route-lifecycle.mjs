@@ -79,3 +79,62 @@ export async function runWakeRouteLifecycle({
   await insertWakeLifecycleEvent({ agentId })
   return { action: spawnResult.alreadyAlive ? 'already-awake' : 'respawned', spawnResult }
 }
+
+export function assertMoveAccountKillSucceeded({ agent, daemonKey, account, killResult }) {
+  const label = agent?.friendly_name || agent?.id || 'agent'
+  if (killResult?.held || killResult?.unknown) {
+    const detail = killResult.error || killResult.reason || (killResult.held ? 'kill-session held' : 'kill-session outcome unknown')
+    throw new Error(`could not hibernate ${label} on ${daemonKey} before moving to account "${account}": ${detail}`)
+  }
+  if (killResult?.terminal_unresolved && agent?.runtime_status?.status !== 'hibernating') {
+    const detail = killResult.reason ? `: ${killResult.reason}` : ''
+    throw new Error(`${daemonKey} has no terminal binding for ${label}; nothing was hibernated before moving to account "${account}"${detail}`)
+  }
+  if (killResult?.ok === false) {
+    const detail = killResult.error || killResult.reason || 'kill-session returned ok:false'
+    throw new Error(`could not hibernate ${label} on ${daemonKey} before moving to account "${account}": ${detail}`)
+  }
+}
+
+export async function runMoveAccountLifecycle({
+  agent,
+  daemonKey,
+  ownerDaemon,
+  account,
+  choices,
+  killPayload,
+  sendDaemonDurable,
+  rpcOptions = null,
+  appendControlTrace = () => {},
+  getAgentDaemonRoute,
+  insertWakeLifecycleEvent = async () => {},
+  broadcastState = () => {},
+}) {
+  const label = agent?.friendly_name || agent?.id || 'agent'
+  const choice = (choices?.accounts || []).find(row => row.name === account)
+  if (!choice) {
+    throw new Error(`${label} cannot move to account "${account}": ${choices?.reason || `${daemonKey} offers ${(choices?.accounts || []).map(row => row.name).join(', ') || 'no accounts'}`}`)
+  }
+  if (!choice.available) {
+    throw new Error(`account "${account}" is unavailable on ${daemonKey}: ${choice.reason}`)
+  }
+  if (choices.current === account) {
+    return { ok: true, agent: label, account, action: 'unchanged' }
+  }
+  const killResult = await sendDaemonDurable(daemonKey, 'kill-session', killPayload)
+  assertMoveAccountKillSucceeded({ agent, daemonKey, account, killResult })
+  const result = await runWakeRouteLifecycle({
+    agentId: agent.id,
+    agent,
+    daemonKey,
+    ownerDaemon,
+    wakeParams: { claudeCenter: account },
+    sendDaemonDurable,
+    rpcOptions,
+    appendControlTrace,
+    getAgentDaemonRoute,
+    insertWakeLifecycleEvent,
+  })
+  broadcastState(agent.id)
+  return { ok: true, agent: label, account, action: result.action }
+}

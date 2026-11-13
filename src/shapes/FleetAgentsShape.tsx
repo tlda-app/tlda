@@ -273,6 +273,8 @@ const FleetAgentListItem = memo(function FleetAgentListItem({
   const row = useMemo(() => toFleetAgentDirectoryRow(agent, { spawnModels }), [agent, capability, spawnModels, clock])
   const taskText = tasks[0]?.title || tasks[0]?.description || ''
   const cycle = useCallback(() => onCycle(agent.id, expanded, childCount, childrenFolded), [onCycle, agent.id, expanded, childCount, childrenFolded])
+  const loadAccounts = useCallback(() => fleetEphemeral('agent-accounts', { agent: agent.id }), [agent.id])
+  const moveAccount = useCallback((account: string) => fleetDurable('move-account', { agent: agent.id, account }), [agent.id])
   return (
     <FleetAgentDirectoryRow
       row={row}
@@ -295,8 +297,8 @@ const FleetAgentListItem = memo(function FleetAgentListItem({
         cycle,
       ) : undefined}
       onHibernate={() => hibernateSession(agent.id)}
-      onLoadAccounts={() => fleetEphemeral('agent-accounts', { agent: agent.id })}
-      onMoveAccount={(account) => fleetDurable('move-account', { agent: agent.id, account })}
+      onLoadAccounts={loadAccounts}
+      onMoveAccount={moveAccount}
       onAgentPointerDown={(e, r) => { e.stopPropagation(); startDrag(e, 'agent', r.exactName, r.displayName, r.color) }}
       onLabelPointerDown={(e, label) => startDrag(e, 'label', label, label, fleetAgentLabelColor(label))}
     />

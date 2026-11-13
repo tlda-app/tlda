@@ -1507,7 +1507,13 @@ terminalRpc = createTerminalRpc({
     const facts = mintStore.getByFleetId(agentId)
     const state = facts?.processState
     if (!state || typeof state !== 'object') return null
-    return { tmuxSession: state.tmux_session || null, daemonKey: state.daemon_key || null }
+    return {
+      tmuxSession: state.tmux_session || null,
+      daemonKey: state.daemon_key || null,
+      sessionId: facts?.sessionId || state.session_id || null,
+      mintId: facts?.mintId || state.mint_id || null,
+      harness: state.harness || facts?.launchRecipe?.kind || null,
+    }
   },
 })
 

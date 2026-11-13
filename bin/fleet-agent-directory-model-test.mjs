@@ -7,7 +7,9 @@ import {
   formatFleetAgentActivityHealthForAgent,
   isHumanPrincipalAgent,
   isPersistentBotAgent,
+  isUnsupportedAgentAccountsError,
   orderFleetAgentsByParent,
+  projectFleetAgentAccountLoadResult,
   projectFleetAgentDirectoryFolding,
   projectFleetAgentDirectoryContext,
   toFleetAgentDirectoryRow,
@@ -357,5 +359,34 @@ const cycleOrdered = orderFleetAgentsByParent([cycleA, cycleB, cycleC])
 assert.deepEqual(cycleOrdered.map(a => a.id), [cycleA.id, cycleB.id, cycleC.id])
 const cycleFolded = projectFleetAgentDirectoryFolding(cycleOrdered)
 assert.equal(cycleFolded.visibleAgents.length, 3)
+
+// Pre-upgrade daemon rollout guard for agent-accounts RPC
+assert.equal(isUnsupportedAgentAccountsError('unknown op: agent-accounts'), true)
+assert.equal(isUnsupportedAgentAccountsError('daemon offline'), false)
+assert.deepEqual(
+  projectFleetAgentAccountLoadResult('worker-beta', { accounts: [], current: null, unsupported: true }),
+  { accounts: null, message: '' },
+)
+assert.deepEqual(
+  projectFleetAgentAccountLoadResult('worker-beta', null, new Error('unknown op: agent-accounts')),
+  { accounts: null, message: '' },
+)
+assert.deepEqual(
+  projectFleetAgentAccountLoadResult('worker-beta', null, new Error('daemon offline')),
+  { accounts: null, message: "Could not read worker-beta's accounts: daemon offline" },
+)
+assert.deepEqual(
+  projectFleetAgentAccountLoadResult('worker-beta', {
+    accounts: [{ name: 'max', available: true }, { name: 'team', available: false, reason: 'missing credentials' }],
+    current: 'max',
+  }),
+  {
+    accounts: {
+      accounts: [{ name: 'max', available: true }, { name: 'team', available: false, reason: 'missing credentials' }],
+      current: 'max',
+    },
+    message: '',
+  },
+)
 
 console.log('fleet-agent-directory-model-test: ok')

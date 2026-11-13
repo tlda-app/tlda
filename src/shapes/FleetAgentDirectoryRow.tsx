@@ -5,9 +5,15 @@ import { fleetAgentProject } from './fleet-agent-panel-order'
 import {
   fleetAgentLabelColor,
   isNativeFleetSubagent,
+  projectFleetAgentAccountLoadResult,
+  type FleetAgentAccounts,
+  type FleetAgentAccountsReply,
   type FleetAgentDirectoryRowModel,
 } from './FleetAgentDirectoryModel'
 export {
+  type FleetAgentAccountChoice,
+  type FleetAgentAccounts,
+  type FleetAgentAccountsReply,
   type FleetAgentDirectoryRowModel,
   displayParentAgentId,
   fleetAgentCategory,
@@ -24,7 +30,9 @@ export {
   isHumanPrincipalAgent,
   isNativeFleetSubagent,
   isPersistentBotAgent,
+  isUnsupportedAgentAccountsError,
   orderFleetAgentsByParent,
+  projectFleetAgentAccountLoadResult,
   projectFleetAgentDirectoryFolding,
   sortFleetAgentDirectoryRows,
   sortFleetAgentDirectoryRowsByRecency,
@@ -194,21 +202,22 @@ function FleetAgentLabelChipView({
   )
 }
 
-type FleetAgentAccountChoice = { name: string; available: boolean; reason?: string }
-type FleetAgentAccounts = { accounts: FleetAgentAccountChoice[]; current: string | null }
-type FleetAgentAccountsReply = { accounts?: FleetAgentAccountChoice[]; current?: string | null; error?: string }
 type FleetAgentMoveReply = { ok?: boolean; queued?: boolean; action?: string; error?: string; reason?: string }
 
 // The account an agent bills to, among the ones its daemon can launch it on.
 // The current one reads as a chip; another is a button. Moving restarts the
 // agent's process (its conversation is kept), so the first press arms the move
 // and says so, and only the second performs it.
-function FleetAgentAccountChips({ row, accounts, onMove }: {
+function FleetAgentAccountChips({ row, accounts, pending = false, onMove }: {
   row: FleetAgentDirectoryRowModel
   accounts: FleetAgentAccounts
+  pending?: boolean
   onMove: (account: string) => void
 }) {
   const [armed, setArmed] = useState<string | null>(null)
+  useEffect(() => {
+    if (pending) setArmed(null)
+  }, [pending])
   return (
     <>
       {accounts.accounts.map(choice => {
@@ -216,9 +225,11 @@ function FleetAgentAccountChips({ row, accounts, onMove }: {
           return <FleetAgentMetadataChipView key={choice.name} chip={{ kind: 'account', glyph: '$', value: choice.name, title: `account: ${choice.name}` }} />
         }
         const title = choice.available
-          ? armed === choice.name
-            ? `Press again to move ${row.exactName} to account ${choice.name}. It restarts and keeps its conversation.`
-            : `Move ${row.exactName} to account ${choice.name}`
+          ? pending
+            ? `Moving ${row.exactName}…`
+            : armed === choice.name
+              ? `Press again to move ${row.exactName} to account ${choice.name}. It restarts and keeps its conversation.`
+              : `Move ${row.exactName} to account ${choice.name}`
           : `account ${choice.name} is unavailable: ${choice.reason || 'no reason given'}`
         return (
           <button
@@ -227,12 +238,14 @@ function FleetAgentAccountChips({ row, accounts, onMove }: {
             className="fleet-agents-metadata-chip fleet-agents-account-choice"
             data-kind="account"
             data-armed={armed === choice.name ? 'true' : undefined}
-            disabled={!choice.available}
+            disabled={!choice.available || pending}
+            aria-busy={pending || undefined}
             title={title}
             aria-label={title}
             onPointerDown={(e) => { e.stopPropagation() }}
             onClick={(e) => {
               e.stopPropagation()
+              if (pending) return
               if (armed !== choice.name) { setArmed(choice.name); return }
               setArmed(null)
               onMove(choice.name)
@@ -314,24 +327,40 @@ export function FleetAgentDirectoryRow({
   }
   const [accounts, setAccounts] = useState<FleetAgentAccounts | null>(null)
   const [accountMessage, setAccountMessage] = useState('')
+  const [movePending, setMovePending] = useState(false)
+  const moveInFlight = useRef(false)
+  const onLoadAccountsRef = useRef(onLoadAccounts)
+  onLoadAccountsRef.current = onLoadAccounts
+  const onMoveAccountRef = useRef(onMoveAccount)
+  onMoveAccountRef.current = onMoveAccount
   const canChooseAccount = expanded && !!onLoadAccounts && !!onMoveAccount && !row.human && !row.agent?.dead && !isNativeFleetSubagent(row.agent)
   useEffect(() => {
-    if (!canChooseAccount) return
+    setAccounts(null)
+    setAccountMessage('')
+    setMovePending(false)
+    moveInFlight.current = false
+    if (!canChooseAccount || !onLoadAccountsRef.current) return
     let live = true
-    onLoadAccounts!().then((result) => {
+    onLoadAccountsRef.current().then((result) => {
       if (!live) return
-      if (result?.error) { setAccountMessage(`Could not read ${row.exactName}'s accounts: ${result.error}`); return }
-      if (Array.isArray(result?.accounts) && result.accounts.length > 0) setAccounts({ accounts: result.accounts, current: result.current || null })
+      const projected = projectFleetAgentAccountLoadResult(row.exactName, result)
+      setAccounts(projected.accounts)
+      setAccountMessage(projected.message)
     }).catch((error: unknown) => {
-      if (live) setAccountMessage(`Could not read ${row.exactName}'s accounts: ${error instanceof Error ? error.message : String(error)}`)
+      if (!live) return
+      const projected = projectFleetAgentAccountLoadResult(row.exactName, null, error)
+      setAccounts(projected.accounts)
+      setAccountMessage(projected.message)
     })
     return () => { live = false }
-  }, [canChooseAccount, onLoadAccounts, row.exactName])
+  }, [canChooseAccount, row.id, row.exactName])
   const moveAccount = async (account: string) => {
-    if (!onMoveAccount) return
+    if (!onMoveAccountRef.current || moveInFlight.current) return
+    moveInFlight.current = true
+    setMovePending(true)
     setAccountMessage(`Moving ${row.exactName} to account ${account}…`)
     try {
-      const result = await onMoveAccount(account)
+      const result = await onMoveAccountRef.current(account)
       if (result?.queued) setAccountMessage(`Move to account ${account} queued; waiting for connection.`)
       else if (result?.ok !== true) setAccountMessage(`Could not move ${row.exactName} to account ${account}: ${result?.error || result?.reason || 'no confirmed result'}`)
       else {
@@ -340,6 +369,9 @@ export function FleetAgentDirectoryRow({
       }
     } catch (error) {
       setAccountMessage(`Could not move ${row.exactName} to account ${account}: ${error instanceof Error ? error.message : String(error)}`)
+    } finally {
+      moveInFlight.current = false
+      setMovePending(false)
     }
   }
   const isNativeChild = isNativeFleetSubagent(row.agent)
@@ -472,7 +504,7 @@ export function FleetAgentDirectoryRow({
           <div className="fleet-agents-detail-top">
             <div className="fleet-agents-detail-meta">
               {metadataChips.map((chip, index) => <FleetAgentMetadataChipView key={`${chip.kind}:${chip.value}:${index}`} chip={chip} />)}
-              {canChooseAccount && accounts && <FleetAgentAccountChips row={row} accounts={accounts} onMove={moveAccount} />}
+              {canChooseAccount && accounts && <FleetAgentAccountChips row={row} accounts={accounts} pending={movePending} onMove={moveAccount} />}
             </div>
             {tasks[1] && (
               <FleetAgentTaskRow task={tasks[1]} index={1} />

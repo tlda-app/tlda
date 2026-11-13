@@ -774,3 +774,62 @@ export function projectFleetAgentDirectoryFolding(
 
   return { visibleAgents, childCounts, foldedParentIds, parentByChildId }
 }
+
+export type FleetAgentAccountChoice = {
+  name: string
+  available: boolean
+  reason?: string
+}
+
+export type FleetAgentAccounts = {
+  accounts: FleetAgentAccountChoice[]
+  current: string | null
+}
+
+export type FleetAgentAccountsReply = {
+  accounts?: FleetAgentAccountChoice[]
+  current?: string | null
+  error?: string
+  unsupported?: boolean
+}
+
+export function isUnsupportedAgentAccountsError(errorText: unknown): boolean {
+  const text = errorText instanceof Error ? errorText.message : String(errorText || '')
+  return /unknown op:\s*agent-accounts/i.test(text)
+}
+
+export function projectFleetAgentAccountLoadResult(
+  exactName: string,
+  result?: FleetAgentAccountsReply | null,
+  error?: unknown,
+): { accounts: FleetAgentAccounts | null; message: string } {
+  if (error != null) {
+    const message = error instanceof Error ? error.message : String(error)
+    if (isUnsupportedAgentAccountsError(message)) {
+      return { accounts: null, message: '' }
+    }
+    return {
+      accounts: null,
+      message: `Could not read ${exactName}'s accounts: ${message}`,
+    }
+  }
+  if (result?.unsupported || isUnsupportedAgentAccountsError(result?.error)) {
+    return { accounts: null, message: '' }
+  }
+  if (result?.error) {
+    return {
+      accounts: null,
+      message: `Could not read ${exactName}'s accounts: ${result.error}`,
+    }
+  }
+  if (Array.isArray(result?.accounts) && result.accounts.length > 0) {
+    return {
+      accounts: {
+        accounts: result.accounts,
+        current: result.current || null,
+      },
+      message: '',
+    }
+  }
+  return { accounts: null, message: '' }
+}

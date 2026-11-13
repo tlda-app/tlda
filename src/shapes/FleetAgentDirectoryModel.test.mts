@@ -38,7 +38,9 @@ equal(formatFleetAgentModel(''), '', 'blank stays empty')
 const {
   displayParentAgentId,
   isPersistentBotAgent,
+  isUnsupportedAgentAccountsError,
   orderFleetAgentsByParent,
+  projectFleetAgentAccountLoadResult,
   projectFleetAgentDirectoryContext,
   projectFleetAgentDirectoryFolding,
 } = await import('./FleetAgentDirectoryModel')
@@ -74,4 +76,29 @@ equal(ctx548d.missingParentIds.includes('fleet:548d1111'), true, 'missing 8-hex 
 equal(isPersistentBotAgent({ id: 'fleet:b1', metadata: { kind: 'bot' } }), true, 'metadata.kind === bot is persistent bot')
 equal(isPersistentBotAgent({ id: 'fleet:b2', local_agent_id: 'bot:mayor' }), true, 'local_agent_id bot:* is persistent bot')
 
-console.log('FleetAgentDirectoryModel: 16/16 ok')
+// Pre-upgrade daemon rollout guard for agent-accounts RPC
+equal(isUnsupportedAgentAccountsError('unknown op: agent-accounts'), true, 'unknown op: agent-accounts recognized as unsupported')
+equal(isUnsupportedAgentAccountsError(new Error('unknown op: agent-accounts')), true, 'Error instance unknown op: agent-accounts recognized as unsupported')
+equal(isUnsupportedAgentAccountsError('daemon offline'), false, 'daemon offline is a real error, not unsupported op')
+
+const unsupportedReply = projectFleetAgentAccountLoadResult('worker-beta', { accounts: [], current: null, unsupported: true })
+equal(unsupportedReply.accounts, null, 'unsupported reply hides accounts')
+equal(unsupportedReply.message, '', 'unsupported reply shows no error message')
+
+const unknownOpThrow = projectFleetAgentAccountLoadResult('worker-beta', null, new Error('unknown op: agent-accounts'))
+equal(unknownOpThrow.accounts, null, 'unknown op throw hides accounts')
+equal(unknownOpThrow.message, '', 'unknown op throw shows no error message')
+
+const realErrorThrow = projectFleetAgentAccountLoadResult('worker-beta', null, new Error('daemon offline'))
+equal(realErrorThrow.accounts, null, 'real error hides accounts')
+equal(realErrorThrow.message, "Could not read worker-beta's accounts: daemon offline", 'real error surfaces message')
+
+const validAccounts = projectFleetAgentAccountLoadResult('worker-beta', {
+  accounts: [{ name: 'max', available: true }, { name: 'team', available: true }],
+  current: 'max',
+})
+equal(validAccounts.accounts?.current, 'max', 'valid accounts preserves current')
+equal(validAccounts.accounts?.accounts.length, 2, 'valid accounts preserves choices')
+equal(validAccounts.message, '', 'valid accounts has empty message')
+
+console.log('FleetAgentDirectoryModel: 28/28 ok')

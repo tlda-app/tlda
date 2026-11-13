@@ -15,6 +15,7 @@ import { assertTerminalTextInputAllowed } from '../shared/terminal-input-policy.
 import { systemMessage } from '../shared/terminal-system-markers.mjs'
 import { exactTmuxTarget, exactTmuxTargets, exactTmuxWindowTarget } from '../shared/tmux-target.mjs'
 import { mspInterruptSession, readMuseServeSessionState } from '../agent-runtime/muse-serve-ops.mjs'
+import { findLiveSessionProcess as defaultFindLiveSessionProcess } from '../agent-launch/tmux.mjs'
 
 const execFileP = promisify(execFile)
 const SAFE_SESSION_RE = /^[^\s:\x00-\x1f]+$/
@@ -120,6 +121,9 @@ export function createTerminalRpc({
   guardAutomaticHibernation = null,
   terminalInputAllowed = false,
   execFileImpl = execFileP,
+  findLiveSessionProcess = null,
+  killExitTimeoutMs = 2500,
+  killExitPollMs = 50,
 }) {
   if (typeof onSessionInventoryChanged !== 'function') {
     throw new Error('createTerminalRpc requires onSessionInventoryChanged')
@@ -154,7 +158,7 @@ export function createTerminalRpc({
       if (allowUnavailable) return { unavailable: true, reason: 'terminal already unavailable', agentId: row.id || fleetId }
       throw new Error(`terminal unavailable for ${fleetId}`)
     }
-    return { tmuxSession: row.tmuxSession, sessionId: row.sessionId, agentId: row.id }
+    return { tmuxSession: row.tmuxSession, sessionId: row.sessionId, agentId: row.id, sessionKind: row.sessionKind || null }
   }
 
   async function tmux(...args) {
@@ -566,13 +570,14 @@ export function createTerminalRpc({
     const { unavailable, reason, agentId } = endpoint
     let tmuxSession = endpoint.tmuxSession
     let resolvedViaMintRow = false
+    let mint = null
     if (unavailable) {
       // F2 mint-row fallback, kill only: no ledger binding — resolve the
       // target from the durable mint row instead of answering unresolved.
       // Ownership is the row's own daemon_key, the check the ledger normally
       // provides; a row for another daemon, or no row, stays unresolved.
       // Conventional names are never guessed — recorded session or nothing.
-      const mint = typeof resolveMintSession === 'function'
+      mint = typeof resolveMintSession === 'function'
         ? resolveMintSession({ agentId: agentId || args?.agent_id || args?.agentId })
         : null
       const mintSession = mint?.tmuxSession || null
@@ -615,6 +620,32 @@ export function createTerminalRpc({
       if (killedAgentId) onSessionKilled?.(killedAgentId)
       await onSessionInventoryChanged('kill-session-already-absent')
       return { ok: true, already_unavailable: true, reason: 'tmux session already absent' }
+    }
+    // `tmux kill-session` sends SIGHUP and returns before the child harness
+    // process finishes exiting in `ps`. A caller that wakes the session right
+    // after `kill-session` (e.g. `move-account` or `restart-agent-mcp`) checks
+    // `assertSessionNotAlreadyRunning` via `findLiveSessionProcess`; wait
+    // briefly for the killed process to leave the process table first.
+    const probeLiveProcess = findLiveSessionProcess ?? (execFileImpl === execFileP ? defaultFindLiveSessionProcess : null)
+    if (typeof probeLiveProcess === 'function') {
+      const targetSessionId = endpoint.sessionId || mint?.sessionId || args?.session_id || args?.sessionId || null
+      const targetMintId = mint?.mintId || args?.mint_id || args?.mintId || null
+      const targetHarness = endpoint.sessionKind || mint?.harness || null
+      if (targetSessionId || targetMintId || killedAgentId) {
+        const deadline = Date.now() + Math.max(0, Number(killExitTimeoutMs) || 0)
+        const pollMs = Math.max(5, Number(killExitPollMs) || 50)
+        while (Date.now() < deadline) {
+          const live = await probeLiveProcess({
+            harness: targetHarness,
+            sessionId: targetSessionId,
+            mintId: targetMintId,
+            fleetId: killedAgentId,
+            daemonKey,
+          }).catch(() => null)
+          if (!live) break
+          await new Promise(resolve => setTimeout(resolve, pollMs))
+        }
+      }
     }
     alivenessCache.set(tmuxSession, false)
     if (killedAgentId) onSessionKilled?.(killedAgentId)

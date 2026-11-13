@@ -174,3 +174,46 @@ test('ledger row present: the mint row is never consulted', async () => {
   assert.equal(result.resolved_via, undefined)
   assert.deepEqual(mintCalls, [], 'a bound agent kills by its binding, not by the mint row')
 })
+
+test('kill-session waits for a lingering OS process with the same sessionId to exit before returning', async () => {
+  let probeCount = 0
+  const rpc = createTerminalRpc({
+    daemonKey: 'mini:testing',
+    resolveMintSession: () => null,
+    tmuxArgs: [],
+    log: { info() {}, warn() {}, error() {} },
+    sendMsg() {},
+    detectPrompt: () => ({ type: 'none' }),
+    stripAnsi: value => String(value || ''),
+    promptCooldowns: new Map(),
+    surfacedPrompts: new Map(),
+    alivenessCache: new Map(),
+    thinkingSpinnerRe: /never-matches/,
+    interruptHintRe: /never-matches/,
+    thinkingScanLines: 20,
+    terminalSizePollMs: 5000,
+    decideTerminalWatchExit: () => ({ terminalDead: false }),
+    onArmBySession() {},
+    onSessionInventoryChanged() {},
+    onPlanModeSeen() {},
+    onPlanModeGone() {},
+    hasPlanMode: () => false,
+    resolveAgentRoute: () => ({ agent_id: 'fleet:test', session_id: 'session-1', tmux_session: 'fleet-test' }),
+    resolveTerminalAgent: () => ({ id: 'fleet:test', sessionId: 'session-1', tmuxSession: 'fleet-test' }),
+    validateTmuxOwner: () => true,
+    execFileImpl: async () => ({ stdout: '' }),
+    findLiveSessionProcess: async ({ sessionId, fleetId }) => {
+      assert.equal(sessionId, 'session-1')
+      assert.equal(fleetId, 'fleet:test')
+      probeCount += 1
+      return probeCount < 3 ? { pid: 42424, args: 'claude --resume session-1' } : null
+    },
+    killExitTimeoutMs: 500,
+    killExitPollMs: 5,
+  })
+
+  const result = await rpc.handlers['kill-session']({ agent_id: 'fleet:test' })
+
+  assert.equal(result.ok, true)
+  assert.equal(probeCount, 3, 'kill-session must poll until the killed session process leaves ps')
+})

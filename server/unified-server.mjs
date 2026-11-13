@@ -197,7 +197,7 @@ import { deliverWakeCompletion } from './lib/wake-completion.mjs'
 import { resolveFreshSpawnAvailabilityModels } from './lib/spawn-availability-models.mjs'
 import { appendTaskLifecycle, completeTaskLifecycle, transferTaskLifecycle } from './lib/task-lifecycle.mjs'
 import { writeCandidateClip } from './lib/recording-publication.mjs'
-import { livenessFromCheckAliveResult, runWakeRouteLifecycle } from './lib/wake-route-lifecycle.mjs'
+import { livenessFromCheckAliveResult, runMoveAccountLifecycle, runWakeRouteLifecycle } from './lib/wake-route-lifecycle.mjs'
 import { rejectMatchingWsRequests } from '../shared/fleet-transport.mjs'
 import {
   createDaemonRpcSender,
@@ -11120,23 +11120,25 @@ async function dispatchFleetWsMessage(ws, msg) {
       return
     }
     try {
-      const choices = await sendDaemonDurable(seat.daemon_key, 'agent-accounts', { fleet_id: agent.id })
+      let choices
+      try {
+        choices = await sendDaemonDurable(seat.daemon_key, 'agent-accounts', { fleet_id: agent.id })
+      } catch (rpcErr) {
+        if (type === 'agent-accounts' && /^unknown op:\s*agent-accounts$/i.test(String(rpcErr?.message || ''))) {
+          reply({ ok: true, agent: agent.friendly_name || agent.id, accounts: [], current: null, unsupported: true, reason: rpcErr.message })
+          return
+        }
+        throw rpcErr
+      }
       if (type === 'agent-accounts') { reply({ agent: agent.friendly_name || agent.id, ...choices }); return }
       const account = typeof msg.account === 'string' ? msg.account : ''
-      const choice = (choices?.accounts || []).find(row => row.name === account)
-      if (!choice) {
-        error(`${agent.friendly_name || agent.id} cannot move to account "${account}": ${choices?.reason || `${seat.daemon_key} offers ${(choices?.accounts || []).map(row => row.name).join(', ') || 'no accounts'}`}`)
-        return
-      }
-      if (!choice.available) { error(`account "${account}" is unavailable on ${seat.daemon_key}: ${choice.reason}`); return }
-      if (choices.current === account) { reply({ ok: true, agent: agent.friendly_name || agent.id, account, action: 'unchanged' }); return }
-      await sendDaemonDurable(seat.daemon_key, 'kill-session', terminalRpcPayload(agent, seat))
-      const result = await runWakeRouteLifecycle({
-        agentId: agent.id,
+      const moved = await runMoveAccountLifecycle({
         agent,
         daemonKey: seat.daemon_key,
         ownerDaemon,
-        wakeParams: { claudeCenter: account },
+        account,
+        choices,
+        killPayload: terminalRpcPayload(agent, seat),
         sendDaemonDurable,
         rpcOptions: wakeRpcOptions(),
         appendControlTrace: (event) => controlPlaneTraces.append(event),
@@ -11151,9 +11153,9 @@ async function dispatchFleetWsMessage(ws, msg) {
             unread: false,
           }, { notify: false })
         },
+        broadcastState,
       })
-      broadcastState()
-      reply({ ok: true, agent: agent.friendly_name || agent.id, account, action: result.action })
+      reply(moved)
     } catch (e) { error(e.message) }
     return
   }
