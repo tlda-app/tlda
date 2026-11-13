@@ -11,6 +11,7 @@ import { deckLayout, deckArrangementOptions, withMeasuredHeights, type DeckSlide
 import type { SvgDocument } from './loaders/types'
 import { effectiveDepth, bindWalkthroughs, slideSources, sourceAtDepth, sourceSlideOrder } from '../shared/deck-workflow.mjs'
 import { applyDeckDepths, clearDeckDepths, dependencyChangeNotice, depthContentNotices, depthSelections, depthSequenceNotices, type DeckDepthChoice, type Depth, type DepthSelection } from './deck-display-depth'
+import { onOutsidePointerDown } from './outside-pointerdown'
 import './classroom/BookLayersControl.css'
 import './DeckWorkflow.css'
 
@@ -41,13 +42,15 @@ export function DeckWorkflowControls({ document, currentSlide, deckLoads, arrang
 }) {
   const controlsRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    const dismiss = (event: PointerEvent) => {
-      controlsRef.current?.querySelectorAll<HTMLDetailsElement>('details[open]').forEach(menu => {
-        if (!menu.contains(event.target as Node)) menu.open = false
-      })
-    }
-    window.document.addEventListener('pointerdown', dismiss, true)
-    return () => window.document.removeEventListener('pointerdown', dismiss, true)
+    let pressed: EventTarget | null = null
+    return onOutsidePointerDown(
+      target => { pressed = target; return false },
+      () => {
+        controlsRef.current?.querySelectorAll<HTMLDetailsElement>('details[open]').forEach(menu => {
+          if (!pressed || !menu.contains(pressed as Node)) menu.open = false
+        })
+      },
+    )
   }, [])
   const page = document.pages[0]
   // The deck's page route, which a slide link names: `/docs/<project>/<file>.html`.

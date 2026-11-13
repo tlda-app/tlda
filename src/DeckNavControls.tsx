@@ -273,6 +273,9 @@ export function DeckNavControls({
   </>
 }
 
+/** The ghost set's enabled controls at rest. */
+const GHOST_REST_OPACITY = 0.45
+
 export type GhostClickerAnchor = 'prev-slide' | 'prev-fragment' | 'advance' | 'next-slide'
 
 /** The ghost set the pen wheel leaves at its lift point: the deck clicker's
@@ -301,7 +304,9 @@ export function GhostDeckClicker({ x, y, anchor, currentSlide, totalSlides, frag
     const next = { x: slot.offsetLeft + slot.offsetWidth / 2, y: row.current.offsetHeight / 2 }
     setOffset(prev => prev && prev.x === next.x && prev.y === next.y ? prev : next)
   })
-  const ghostButton: CSSProperties = { ...btnStyle, ...inCluster }
+  // Stronger than the deck clicker's 0.14 rest tone: over slide text that was
+  // close to invisible. Hover and press still lift it as on the deck clicker.
+  const ghostButton: CSSProperties = { ...btnStyle, ...inCluster, opacity: GHOST_REST_OPACITY }
   const ghostDisabled: CSSProperties = { ...disabledBtnStyle, ...inCluster }
   return <div ref={row} className="slides-nav-ghost" style={{
     position: 'fixed', left: x - (offset?.x ?? 0), top: y - (offset?.y ?? 0),

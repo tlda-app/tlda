@@ -3,7 +3,7 @@
  * Icon: two stacked layers. Bottom (own) always filled. Top (others) fill = mode:
  *   visible → filled, faint → half-filled (clip), hidden → outline only.
  */
-import { useState, useEffect, useRef, useSyncExternalStore } from 'react'
+import { useState, useRef, useSyncExternalStore } from 'react'
 import { useUniqueSafeId } from 'tldraw'
 import {
   getVisibilityMode,
@@ -11,6 +11,7 @@ import {
   subscribeVisibility,
   type VisibilityMode,
 } from '../annotationVisibility'
+import { useOutsidePointerDown, within } from '../outside-pointerdown'
 import './AnnotationVisibilityPill.css'
 
 const MODE_LABELS: Record<VisibilityMode, string> = {
@@ -54,16 +55,7 @@ export function AnnotationVisibilityPill() {
   const containerRef = useRef<HTMLDivElement>(null)
   const mode = useSyncExternalStore(subscribeVisibility, getVisibilityMode)
 
-  useEffect(() => {
-    if (!showPopup) return
-    function handleClick(e: MouseEvent) {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setShowPopup(false)
-      }
-    }
-    document.addEventListener('pointerdown', handleClick, true)
-    return () => document.removeEventListener('pointerdown', handleClick, true)
-  }, [showPopup])
+  useOutsidePointerDown(showPopup, within(containerRef), () => setShowPopup(false))
 
   return (
     <div className="annot-vis-container" ref={containerRef}>

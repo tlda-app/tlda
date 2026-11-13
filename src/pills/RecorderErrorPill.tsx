@@ -36,6 +36,7 @@ import { getRecorderState, subscribeRecorder } from '../recording/recorder'
 import { canPublishRecording, isPresentPermissionKnown, subscribeCanPresent } from '../authToken'
 import { classroomApi } from '../classroom/api'
 import { isClassroomSurface } from '../classroom/classroomSurface'
+import { useOutsidePointerDown, within } from '../outside-pointerdown'
 import './RecorderErrorPill.css'
 
 export function RecorderErrorPill() {
@@ -46,14 +47,7 @@ export function RecorderErrorPill() {
   const [showMessage, setShowMessage] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
 
-  useEffect(() => {
-    if (!showMessage) return
-    function handleClick(e: PointerEvent) {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) setShowMessage(false)
-    }
-    document.addEventListener('pointerdown', handleClick, true)
-    return () => document.removeEventListener('pointerdown', handleClick, true)
-  }, [showMessage])
+  useOutsidePointerDown(showMessage, within(containerRef), () => setShowMessage(false))
 
   useEffect(() => {
     if (!isClassroomSurface()) return

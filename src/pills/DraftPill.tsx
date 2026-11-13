@@ -2,7 +2,7 @@
  * DraftPill — draft mode toggle + publish control.
  * Shows when draft mode is on or there are pending drafts.
  */
-import { useState, useEffect, useRef, useMemo, useSyncExternalStore } from 'react'
+import { useState, useRef, useMemo, useSyncExternalStore } from 'react'
 import { useEditor, useUniqueSafeId, useValue } from 'tldraw'
 import {
   getDraftCount,
@@ -15,6 +15,7 @@ import {
   toggleDraftMode,
   subscribeDraftMode,
 } from '../annotationVisibility'
+import { useOutsidePointerDown, within } from '../outside-pointerdown'
 import './DraftPill.css'
 
 export function DraftPill() {
@@ -31,16 +32,7 @@ export function DraftPill() {
     [selectedIds, draftCount]
   )
 
-  useEffect(() => {
-    if (!showPopup) return
-    function handleClick(e: MouseEvent) {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setShowPopup(false)
-      }
-    }
-    document.addEventListener('pointerdown', handleClick, true)
-    return () => document.removeEventListener('pointerdown', handleClick, true)
-  }, [showPopup])
+  useOutsidePointerDown(showPopup, within(containerRef), () => setShowPopup(false))
 
   const hasSelection = selectedDraftIds.length > 0
 

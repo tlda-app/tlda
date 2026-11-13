@@ -38,9 +38,9 @@ export const penToolWheel = {
   holePx: 28,
   /** A color hole's diameter, in the color turn. */
   colorHolePx: 20,
-  /** The band's opacity: reading A of "thicker, higher alpha lines"
-   * (`--ui-tone-dormant`). Reading B is 0.55 (`--ui-tone-rest`). */
-  bandOpacity: 0.2,
+  /** The band's opacity: lighter than `--ui-tone-dormant` (0.2), which sat
+   * visibly over the words it crossed on a dense slide. */
+  bandOpacity: 0.12,
   /** While ghosted (still, not yet solid), the band is drawn at this fraction of `bandOpacity`. */
   ghostOpacityFactor: 0.4,
   /** Icons at rest (`--ui-tone-rest`), and under the pen or current (`--ui-tone-active`). */

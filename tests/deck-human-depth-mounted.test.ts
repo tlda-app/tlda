@@ -159,8 +159,19 @@ test('late own human row enables mounted depth controls; loading and nonhuman st
   assert.match(statuses(), /Reviewed slide order changed/)
   const deckMenu = document.querySelector<HTMLDetailsElement>('.deck-options')!
   deckMenu.open = true
+  deckMenu.querySelector('summary')!.dispatchEvent(new dom.window.MouseEvent('pointerdown', { bubbles: true }))
+  assert.equal(deckMenu.open, true, 'press inside the popup keeps it open')
+  const stopOnDoc = (event: Event) => event.stopImmediatePropagation()
+  window.document.addEventListener('pointerdown', stopOnDoc, true)
   window.document.body.dispatchEvent(new dom.window.MouseEvent('pointerdown', { bubbles: true }))
-  assert.equal(deckMenu.open, false, 'outside pointer dismisses the popup')
+  window.document.removeEventListener('pointerdown', stopOnDoc, true)
+  assert.equal(deckMenu.open, false, 'outside pointer dismisses the popup past document capture listeners')
+  const slideFrame = window.document.createElement('iframe')
+  window.document.body.appendChild(slideFrame)
+  deckMenu.open = true
+  window.dispatchEvent(new dom.window.MessageEvent('message', { data: { type: 'tlda-pointerdown' }, source: slideFrame.contentWindow }))
+  assert.equal(deckMenu.open, false, 'press inside a slide iframe dismisses the popup')
+  slideFrame.remove()
   let escapedKeys = 0
   const onKey = () => { escapedKeys++ }
   window.addEventListener('keydown', onKey)

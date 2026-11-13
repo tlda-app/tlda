@@ -47,8 +47,8 @@ export function useOutsidePointerDown(active: boolean, inside: (target: EventTar
 
 /** The common `inside`: the press is within one of these elements. */
 export function within(...elements: Array<{ current: Element | null } | Element | null>) {
-  return (target: EventTarget | null) => target instanceof Node && elements.some(element => {
+  return (target: EventTarget | null) => Boolean(target && typeof (target as Node).nodeType === 'number') && elements.some(element => {
     const node = element && 'current' in element ? element.current : element
-    return !!node && node.contains(target)
+    return !!node && node.contains(target as Node)
   })
 }

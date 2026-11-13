@@ -17,6 +17,7 @@ import { listenToProjectEvents } from '../projectEvents'
 import { isMyFleetShape } from '../shapes/fleet-utils'
 import { dispatchFleetHudReset, dispatchFleetHudToggle } from '../wm/editor-host-bridge'
 import { writeFleetHudExpanded } from '../wm/fleet-hud-state'
+import { useOutsidePointerDown, within } from '../outside-pointerdown'
 import './SyncErrorPill.css'
 
 interface SyncError { message?: string; file?: string; kind?: 'source-conflict' | 'sync-error'; owner?: any; holder?: string | null }
@@ -143,16 +144,7 @@ export function SyncErrorPill() {
     setShowList(false)
   }
 
-  useEffect(() => {
-    if (!showList) return
-    function handleClick(e: MouseEvent) {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setShowList(false)
-      }
-    }
-    document.addEventListener('pointerdown', handleClick, true)
-    return () => document.removeEventListener('pointerdown', handleClick, true)
-  }, [showList])
+  useOutsidePointerDown(showList, within(containerRef), () => setShowList(false))
 
   if (errors.length === 0) return null
 

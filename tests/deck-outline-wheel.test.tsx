@@ -112,7 +112,7 @@ test('Scrollable outline wheel under the clicker and shared deckProtocol in Deck
   Object.assign(globalThis, { React })
   const { act, createElement } = React
   const { createRoot } = await import('react-dom/client')
-  const { DeckNavControls } = await import('../src/DeckNavControls.tsx')
+  const { DeckNavControls, GhostDeckClicker } = await import('../src/DeckNavControls.tsx')
   const { SlidesNavigator } = await import('../src/SlidesNavigator.tsx')
   const { ClassroomDeckNavigator } = await import('../src/classroom/ClassroomDeck.tsx')
 
@@ -227,6 +227,29 @@ test('Scrollable outline wheel under the clicker and shared deckProtocol in Deck
   fragRows[0].dispatchEvent(new dom.window.Event('pointerdown', { bubbles: true }))
   assert.equal(parentWheelFired, false, 'wheel event propagation stopped at outline wheel')
   assert.equal(parentPointerDownFired, false, 'pointerdown propagation stopped at outline row')
+
+  await act(async () => {
+    root.render(
+      createElement(GhostDeckClicker, {
+        x: 200,
+        y: 120,
+        anchor: 'advance',
+        currentSlide: 0,
+        totalSlides: 4,
+        fragment: { current: 1, total: 2 },
+        onPrevSlide: () => {},
+        onNextSlide: () => {},
+        onAdvance: () => {},
+        onPrevFragment: () => {},
+      }),
+    )
+  })
+  const ghostPrevSlide = document.querySelector<HTMLButtonElement>('.slides-nav-ghost [data-ghost-anchor="prev-slide"]')!
+  const ghostAdvance = document.querySelector<HTMLButtonElement>('.slides-nav-ghost [data-ghost-anchor="advance"]')!
+  assert.equal(ghostPrevSlide.disabled, true)
+  assert.equal(ghostPrevSlide.style.opacity, '0.1', 'disabled ghost button keeps 0.1 opacity')
+  assert.equal(ghostAdvance.disabled, false)
+  assert.equal(ghostAdvance.style.opacity, '0.45', 'enabled ghost button uses 0.45 rest opacity')
 
   // --- Part B: SlidesNavigator & ClassroomDeckNavigator integration ---
   const primaryId = 'shape:deck-main' as TLShapeId

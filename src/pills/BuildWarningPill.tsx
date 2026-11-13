@@ -9,6 +9,7 @@ import type { TLShapeId } from 'tldraw'
 import { ProjectContext } from '../PanelContext'
 import { openSource } from '../sourceEditorJump'
 import type { BuildWarning } from '../useYjsSync'
+import { useOutsidePointerDown, within } from '../outside-pointerdown'
 import './BuildWarningPill.css'
 
 interface BuildWarningPillProps {
@@ -71,16 +72,7 @@ export function BuildWarningPill({ warnings, children }: BuildWarningPillProps) 
     [sentinelWarnings, warnings],
   )
 
-  useEffect(() => {
-    if (!showList) return
-    function handleClick(e: MouseEvent) {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setShowList(false)
-      }
-    }
-    document.addEventListener('pointerdown', handleClick, true)
-    return () => document.removeEventListener('pointerdown', handleClick, true)
-  }, [showList])
+  useOutsidePointerDown(showList, within(containerRef), () => setShowList(false))
 
   // Always render container (for children like BuildProgressPill even with 0 warnings)
   return (
