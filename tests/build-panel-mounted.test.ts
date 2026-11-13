@@ -11,6 +11,7 @@ registerHooks({ load(url, context, next) {
   if (/\/src\/useYjsSync\.tsx?$/.test(url)) return module(`
     export const onBuildProgressSignal = fn => { globalThis.panelHarness.progress = fn; return () => {} }
     export const onBuildQueueSignal = fn => { globalThis.panelHarness.queue = fn; return () => {} }
+    export const onReloadSignal = () => () => {}
   `)
   if (url.endsWith('/src/fleet-data-adapter.ts')) return module('export const useFleetEvents = () => globalThis.panelHarness.events')
   if (url.endsWith('/src/fleet/fleet-data.mjs')) return module('export const getAgents = () => []')
@@ -20,9 +21,26 @@ registerHooks({ load(url, context, next) {
 test('mounted build panel exposes full diagnostics, current log link, and terminal recovery', async t => {
   const { JSDOM } = await import('jsdom')
   const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'https://tlda.test/', pretendToBeVisual: true })
+  Object.assign(dom.window, {
+    __TLDA_CONFIG__: {
+      name: 'test',
+      database: { http: '', ws: '' },
+      store: { http: '', ws: '' },
+      licenseKey: '',
+      pages: 'store',
+      basePath: '/',
+    },
+  })
   Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true })
   const harness = {
-    editor: { getCurrentPageId: () => 'page', store: { listen: () => () => {} } },
+    sentinel: null,
+    editor: {
+      getCurrentPageId: () => 'page',
+      store: {
+        get: () => harness.sentinel,
+        listen: () => () => {},
+      },
+    },
     events: [] as any[], progress: (_: any) => {}, queue: (_: any) => {},
   }
   Object.assign(globalThis, { panelHarness: harness })

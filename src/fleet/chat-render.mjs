@@ -598,13 +598,34 @@ export function renderChatLine(m, ctx) {
     const fromLabel = m._fromLabel || agentLabel(m.from)
     // A delegation addresses exactly one agent, so its recipient set has one
     // member — this is not a primary recipient of a group.
-    const toId = recipients[0] || ''
-    const toLabel = m._toLabel || agentLabel(toId)
+    const toId = recipients[0] || m._agentId || m.metadata?.agentId || ''
+    const toLabel = m._toLabel || m._agentName || m.metadata?.agentName || agentLabel(toId)
     const fromCls = getNickClass(m.from)
     const toCls = getNickClass(toId)
-    const desc = esc(m._description || m.text || '')
-    const taskId = m._taskId || ''
-    const criteria = m._criteria || []
+    const taskId = m._taskId || m.metadata?.taskId || ''
+    const taskObj = taskId && typeof ctx.getTasks === 'function'
+      ? (ctx.getTasks() || []).find(t => t && t.id === taskId)
+      : null
+    const rawDesc = String(m.metadata?.description || m._description || m.text || '')
+    const inlineMsg = String(m._message || m.metadata?.message || '')
+    // transferTaskLifecycle sets event.text to `${taskDesc}\n\n${taskMsg}`.
+    // Keep the card header to the one-line task description and put the body in .lc-more.
+    let cleanDesc = rawDesc
+    let splitBody = ''
+    if (inlineMsg && rawDesc.endsWith(`\n\n${inlineMsg}`)) {
+      cleanDesc = rawDesc.slice(0, rawDesc.length - inlineMsg.length - 2)
+    } else if (!inlineMsg && rawDesc.includes('\n\n')) {
+      const nlIdx = rawDesc.indexOf('\n\n')
+      cleanDesc = rawDesc.slice(0, nlIdx)
+      splitBody = rawDesc.slice(nlIdx + 2)
+    }
+    const desc = esc(cleanDesc || taskObj?.description || '')
+    const taskMessage = typeof taskObj?.message === 'string' ? taskObj.message : ''
+    const candidateBody = inlineMsg || splitBody
+    const message = taskMessage.length > candidateBody.length ? taskMessage : candidateBody
+    const criteria = Array.isArray(m._criteria) && m._criteria.length > 0
+      ? m._criteria
+      : (Array.isArray(taskObj?.acceptance_criteria) && taskObj.acceptance_criteria.length > 0 ? taskObj.acceptance_criteria : [])
     const criteriaHtml = criteria.length > 0
       ? `<div class="lc-criteria">${criteria.map(c => `<div class="lc-criterion">\u2610 ${esc(c)}</div>`).join('')}</div>`
       : ''
@@ -613,11 +634,12 @@ export function renderChatLine(m, ctx) {
     // toggle reveals what was actually asked. Skip, 2026-09-26: the always-
     // open card wrapped its title a letter per line on his phone, and the
     // old tap-the-message toggle did nothing (its class had no CSS at all).
-    const message = m._message || ''
     const messageHtml = message
       ? `<div class="lc-message">${linkifyCodeUrls(renderMarkdown(message))}</div>`
+      : taskId
+      ? `<div class="lc-message"><div class="semantic-operation-body task-brief-body" data-semantic-operation="${esc(JSON.stringify({ kind: 'task', task_id: taskId }))}"></div></div>`
       : ''
-    const hasBody = Boolean(message || criteria.length)
+    const hasBody = Boolean(messageHtml || criteria.length)
     const toggleHtml = hasBody
       ? `<button type="button" class="lc-expand-btn" data-lc-collapsed-label="show full task">show full task</button>`
       : ''
@@ -652,10 +674,36 @@ export function renderChatLine(m, ctx) {
     const agentCls = getNickClass(agentId)
     const desc = esc(m._description || '')
     const taskId = m._taskId || ''
+    const summary = m._summary || ''
+    const summaryHtml = summary
+      ? `<div class="lc-message">${linkifyCodeUrls(renderMarkdown(esc(summary)))}</div>`
+      : ''
     return `<div class="chat-line" data-msg-ts="${esc(m.timestamp || '')}" data-msg-from="${esc(m.from || '')}" data-msg-id="${esc(String(m._dbId || ''))}"><span class="chat-ts" draggable="true">${ts}</span>
       <div class="lifecycle-card lc-done" data-task-id="${esc(taskId)}" data-lc-type="done">
         <div class="drag-handle" title="Drag"></div>
         <div class="lc-header"><span class="lc-icon">\u2713</span> <span class="lc-title">${desc}</span> <span class="lc-chain"></span> <span class="lc-routing"><span class="agent-nick ${agentCls}" data-agent-id="${esc(agentId)}"${agentNameTitle(agentId, ctx)}>${esc(agentName)}</span>${agentLaunchWarningIcon(agentId, ctx)}</span></div>
+        ${summaryHtml}
+      </div></div>`
+  }
+  if (m._evType === 'report' || m.type === 'report') {
+    const ts = timeShort(m.timestamp)
+    const agentId = m._agent || m.from
+    const agentName = agentLabel(agentId)
+    const agentCls = getNickClass(agentId)
+    const taskId = m._taskId || m.task_id || m.metadata?.taskId || ''
+    const taskObj = taskId && typeof ctx.getTasks === 'function'
+      ? (ctx.getTasks() || []).find(t => t && t.id === taskId)
+      : null
+    const desc = esc(m._description || taskObj?.description || (taskId ? `Task ${taskId}` : 'Report'))
+    const summary = m._summary || m.text || ''
+    const summaryHtml = summary
+      ? `<div class="lc-message">${linkifyCodeUrls(renderMarkdown(esc(summary)))}</div>`
+      : ''
+    return `<div class="chat-line" data-msg-ts="${esc(m.timestamp || '')}" data-msg-from="${esc(m.from || '')}" data-msg-id="${esc(String(m._dbId || ''))}"><span class="chat-ts" draggable="true">${ts}</span>
+      <div class="lifecycle-card lc-done lc-report" data-task-id="${esc(taskId)}" data-lc-type="report">
+        <div class="drag-handle" title="Drag"></div>
+        <div class="lc-header"><span class="lc-icon">\u2713</span> <span class="lc-title">${desc}</span> <span class="lc-chain"></span> <span class="lc-routing"><span class="agent-nick ${agentCls}" data-agent-id="${esc(agentId)}"${agentNameTitle(agentId, ctx)}>${esc(agentName)}</span>${agentLaunchWarningIcon(agentId, ctx)}</span></div>
+        ${summaryHtml}
       </div></div>`
   }
   if (/^\*\*Task bounced back:\*\*/.test(m.text || '')) {
@@ -956,4 +1004,199 @@ export function renderChatLine(m, ctx) {
     line += `<hr class="${cls}" data-ts="${m.timestamp}">`
   }
   return line
+}
+
+function normalizeTaskToolCall(toolName, rawInput) {
+  let raw = String(toolName || '')
+  let input = rawInput
+  if (
+    (raw === 'call_mcp_tool' || raw.endsWith(':call_mcp_tool')) &&
+    input &&
+    typeof input === 'object' &&
+    input.ServerName === 'tlda' &&
+    typeof input.ToolName === 'string'
+  ) {
+    raw = `tlda/${input.ToolName}`
+    input = input.Arguments && typeof input.Arguments === 'object' ? input.Arguments : {}
+  }
+  let n = raw.replace(/^mcp[/_]+/, '').replace(/__/g, '/').replace(/^tlda\./, 'tlda/')
+  if (n === 'report') n = 'tlda/report'
+  if (n === 'tlda/delegate') n = 'delegate'
+  return { tool: n, input: input && typeof input === 'object' ? input : null }
+}
+
+function extractTaskIdFromCall(input, prettyResult = '', resultTaskId = '') {
+  if (input?.task_id) return String(input.task_id)
+  if (resultTaskId) return String(resultTaskId)
+  const match = String(prettyResult || '').match(/\bfleet:[0-9a-f]{4}-[0-9a-z]{6,}\b/)
+  return match ? match[0] : ''
+}
+
+/**
+ * @param {any[]} messages
+ * @param {{ tasks?: any[], agents?: any[] }} [options]
+ */
+export function reconcileTaskAndReportCards(messages, options = {}) {
+  const { tasks = [], agents = [] } = options
+  if (!Array.isArray(messages) || messages.length === 0) return messages
+  const tsMs = (m) => {
+    const t = m?.timestamp ? Date.parse(m.timestamp) : NaN
+    return Number.isFinite(t) ? t : null
+  }
+  const nearInTime = (a, b, windowMs = 20000) => {
+    const ta = tsMs(a)
+    const tb = tsMs(b)
+    return ta !== null && tb !== null ? Math.abs(ta - tb) <= windowMs : true
+  }
+  const taskById = new Map((tasks || []).filter(t => t && t.id).map(t => [t.id, t]))
+  const findAgent = (ref) => {
+    if (!ref) return null
+    return (agents || []).find(a => a && (a.id === ref || a.friendly_name === ref)) || null
+  }
+
+  const existingDelegates = messages.filter(m => m && (m.type === 'delegate' || m._evType === 'delegate'))
+  const existingReports = messages.filter(m => m && (m.type === 'report' || m._evType === 'report'))
+  const chatReports = messages.filter(m => m && m.type === 'chat' && (
+    m.metadata?.type === 'report' ||
+    /^\*\*[^*\n]+ report(?:\s*\(closed\))?:\*\*/.test(String(m.text || ''))
+  ))
+
+  const expanded = []
+  for (const m of messages) {
+    expanded.push(m)
+    if (!m || !(m.type === 'activity' || m._activity)) continue
+    if (m._toolStatus !== 'completed' || m._toolResult?.error) continue
+    const { tool, input } = normalizeTaskToolCall(m._toolName, m._toolInput)
+    if (!input || input.help) continue
+    if (tool === 'delegate') {
+      const taskId = extractTaskIdFromCall(
+        input,
+        m._prettyResult || m._toolResult?.pretty || m._toolResult?.line || '',
+        m._resultTaskId || m._toolResult?.task_id || '',
+      )
+      const hasCard = existingDelegates.some(d =>
+        d.from === m.from && (
+          (taskId && (d._taskId || d.metadata?.taskId) === taskId && nearInTime(d, m, 60000)) ||
+          nearInTime(d, m, 20000)
+        )
+      )
+      if (!hasCard) {
+        const taskObj = taskId ? taskById.get(taskId) : null
+        const rawTarget = taskObj?.agent || input.agent || input.mint?.name || ''
+        const targetAgent = findAgent(rawTarget)
+        const toId = targetAgent?.id || (String(rawTarget).startsWith('fleet:') ? String(rawTarget) : String(rawTarget))
+        const toLabel = targetAgent?.friendly_name || String(rawTarget).replace(/^fleet:/, '')
+        const inlineMsg = typeof input.message === 'string' ? input.message : ''
+        const taskMsg = typeof taskObj?.message === 'string' ? taskObj.message : ''
+        const message = taskMsg.length > inlineMsg.length ? taskMsg : inlineMsg
+        const criteria = Array.isArray(input.acceptance_criteria) && input.acceptance_criteria.length
+          ? input.acceptance_criteria
+          : (Array.isArray(taskObj?.acceptance_criteria) ? taskObj.acceptance_criteria : [])
+        const card = {
+          type: 'delegate',
+          _evType: 'delegate',
+          from: m.from,
+          recipients: toId ? [toId] : [],
+          timestamp: m.timestamp,
+          _dbId: m._dbId ? `${m._dbId}:delegate` : undefined,
+          _taskId: taskId,
+          _toLabel: toLabel,
+          _description: input.description || taskObj?.description || (taskId ? `Task ${taskId}` : 'Task delegated'),
+          _message: message,
+          _criteria: criteria,
+        }
+        expanded.push(card)
+        existingDelegates.push(card)
+      }
+    } else if (tool === 'tlda/report' && typeof input.summary === 'string' && input.summary) {
+      const taskId = String(input.task_id || '')
+      const matchingExisting = existingReports.find(r =>
+        r.from === m.from && ((taskId && (r._taskId || r.task_id || r.metadata?.taskId) === taskId) || nearInTime(r, m, 20000))
+      )
+      if (matchingExisting && taskId && !matchingExisting._taskId && !matchingExisting.task_id) {
+        matchingExisting._taskId = taskId
+      }
+      const hasReport = Boolean(matchingExisting) || chatReports.some(c =>
+        c.from === m.from && ((taskId && c.metadata?.taskId === taskId) || String(c.text || '').includes(input.summary) || nearInTime(c, m, 20000))
+      )
+      if (!hasReport) {
+        const card = {
+          type: 'report',
+          _evType: 'report',
+          from: m.from,
+          recipients: [],
+          text: input.summary,
+          _summary: input.summary,
+          _taskId: taskId,
+          timestamp: m.timestamp,
+          _dbId: m._dbId ? `${m._dbId}:report` : undefined,
+        }
+        expanded.push(card)
+        existingReports.push(card)
+      }
+    }
+  }
+
+  const summaryByDoneIndex = new Map()
+  const dropIndices = new Set()
+
+  for (let i = 0; i < expanded.length; i++) {
+    const r = expanded[i]
+    if (!r || !(r.type === 'report' || r._evType === 'report')) continue
+    const summary = String(r._summary || r.text || '').trim()
+    const taskId = String(r._taskId || r.task_id || r.metadata?.taskId || '')
+    const coveredByChat = chatReports.some(c =>
+      c.from === r.from && (
+        (taskId && c.metadata?.taskId === taskId && nearInTime(c, r, 60000)) ||
+        (summary && String(c.text || '').includes(summary)) ||
+        nearInTime(c, r, 20000)
+      )
+    )
+    if (coveredByChat) {
+      dropIndices.add(i)
+      continue
+    }
+    let matchedDoneIdx = -1
+    for (let j = 0; j < expanded.length; j++) {
+      const d = expanded[j]
+      if (!d || !(d.type === 'task_done' || d._evType === 'task_done')) continue
+      const dAgent = d._agent || d.from
+      if (dAgent !== r.from) continue
+      const dTaskId = String(d._taskId || d.task_id || d.metadata?.taskId || '')
+      if ((taskId && dTaskId && taskId === dTaskId && nearInTime(d, r, 60000)) || (!taskId && nearInTime(d, r, 20000)) || (taskId && !dTaskId && nearInTime(d, r, 20000))) {
+        if (!summaryByDoneIndex.has(j) && !d._summary) {
+          matchedDoneIdx = j
+          break
+        }
+      }
+    }
+    if (matchedDoneIdx !== -1 && summary) {
+      summaryByDoneIndex.set(matchedDoneIdx, summary)
+      dropIndices.add(i)
+    }
+  }
+
+  const result = []
+  for (let i = 0; i < expanded.length; i++) {
+    if (dropIndices.has(i)) continue
+    const m = expanded[i]
+    if (summaryByDoneIndex.has(i)) {
+      result.push({ ...m, _summary: summaryByDoneIndex.get(i) })
+    } else if (m && (m.type === 'report' || m._evType === 'report')) {
+      let resolvedTaskId = m._taskId || m.task_id || m.metadata?.taskId || ''
+      if (!resolvedTaskId) {
+        const agentTasks = (tasks || []).filter(t => t && t.agent === m.from)
+        if (agentTasks.length === 1) resolvedTaskId = agentTasks[0].id
+      }
+      result.push({
+        ...m,
+        _evType: 'report',
+        _summary: m._summary || m.text || '',
+        _taskId: resolvedTaskId,
+      })
+    } else {
+      result.push(m)
+    }
+  }
+  return result
 }

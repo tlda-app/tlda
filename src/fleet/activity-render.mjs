@@ -451,8 +451,27 @@ export function renderThreadRows(msgs, ctx, headerText = '') {
 
 // --- Tool helpers ---
 
+export function unwrapToolCall(toolName, input) {
+  const raw = String(toolName || '')
+  if (
+    (raw === 'call_mcp_tool' || raw.endsWith(':call_mcp_tool')) &&
+    input &&
+    typeof input === 'object' &&
+    input.ServerName === 'tlda' &&
+    typeof input.ToolName === 'string'
+  ) {
+    return {
+      toolName: `tlda/${input.ToolName}`,
+      input: input.Arguments && typeof input.Arguments === 'object' ? input.Arguments : {},
+    }
+  }
+  return { toolName: raw, input }
+}
+
 export function humanizeToolName(name) {
-  let n = (name || '').replace(/^mcp__/, '').replace(/__/g, '/')
+  let n = (name || '').replace(/^mcp[/_]+/, '').replace(/__/g, '/').replace(/^tlda\./, 'tlda/')
+  if (n === 'report') n = 'tlda/report'
+  if (n === 'task-append' || n === 'task_append') n = 'tlda/task-append'
   const shorts = { 'tlda/chat': 'chat', 'tlda/delegate': 'delegate', 'tlda/task_done': 'done',
     'tlda/interrupt': 'interrupt', 'tlda/label_agent': 'label', 'tlda/respawn': 'respawn',
     'tlda/spawn': 'spawn', 'tlda/name_agent': 'name', 'tlda/search': 'search' }
@@ -492,8 +511,9 @@ export function callTaskId(input, prettyResult = '', resultTaskId = '') {
 // What a report or delegate call says, drawn as the thing itself: the report's
 // summary, or the delegation's brief. A brief given as a file never reaches the
 // call's arguments, so it is read from the task the call created.
-function renderTaskCallBody(toolName, input, prettyResult, ctx, resultTaskId = '') {
-  const tool = humanizeToolName(toolName)
+function renderTaskCallBody(toolName, rawInput, prettyResult, ctx, resultTaskId = '') {
+  const { toolName: unwrappedName, input } = unwrapToolCall(toolName, rawInput)
+  const tool = humanizeToolName(unwrappedName)
   if (!input || typeof input !== 'object') return ''
   if (tool === 'tlda/report' && typeof input.summary === 'string' && input.summary) {
     return renderMarkdownBlock('report', input.summary, ctx)
@@ -513,8 +533,9 @@ function renderTaskCallBody(toolName, input, prettyResult, ctx, resultTaskId = '
 }
 
 // The act a report or delegation performed, in one line.
-export function taskCallActLine(toolName, input, resultTaskId = '') {
-  const tool = humanizeToolName(toolName)
+export function taskCallActLine(toolName, rawInput, resultTaskId = '') {
+  const { toolName: unwrappedName, input } = unwrapToolCall(toolName, rawInput)
+  const tool = humanizeToolName(unwrappedName)
   if (!input || typeof input !== 'object') return ''
   if ((tool === 'tlda/task-append' || tool === 'tlda/task_append') && input.task_id) {
     return `appended to task ${input.task_id}`
@@ -529,7 +550,7 @@ export function taskCallActLine(toolName, input, resultTaskId = '') {
     if (input.mint && typeof input.mint === 'object') {
       return `minted ${input.mint.name || 'an agent'}${input.mint.model ? ` (${input.mint.model}${input.mint.effort ? `, ${input.mint.effort}` : ''})` : ''}${desc}${task}`
     }
-    if (input.agent) return `${input.task_id && input.message ? 'handed task to' : 'delegated to'} ${input.agent}${desc}${task}`
+    if (input.agent) return `${input.task_id ? 'handed task to' : 'delegated to'} ${input.agent}${desc}${task}`
   }
   return ''
 }
@@ -1189,9 +1210,10 @@ export function dedupTools(toolItems) {
 // something that already existed and looked good?"). A call that succeeded
 // is left to its card; one that failed made no card and stays.
 function drawnByItsCard(t) {
-  const tool = humanizeToolName(t._toolName)
+  const { toolName, input } = unwrapToolCall(t._toolName, t._toolInput)
+  const tool = humanizeToolName(toolName)
   if (tool !== 'delegate' && tool !== 'tlda/report') return false
-  if (t._toolInput?.help) return false
+  if (input?.help) return false
   // Only a call that completed made its card. A started call, or one with no
   // status yet, stays as its row until it completes, and so does a failure
   // (trust review of aaf4bdeb6: a pending or failed call vanished).

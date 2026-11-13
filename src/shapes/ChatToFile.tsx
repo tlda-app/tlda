@@ -5,9 +5,9 @@ import { chatTranscriptMarkdown, readChatRange } from '../fleet/chat-transcript.
 
 const localTime = (date: Date) => new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 19)
 
-// Dump a chat range to a markdown file and share it in this chat as an
-// ordinary file chip. Clicking the chip adds it to the open project and opens
-// it, the same as any markdown file an agent shares.
+// Dump a chat range to a markdown file, file it into the open project as a
+// project document when inside a project, and share it in this chat as an
+// ordinary file chip.
 export function ChatToFile({ recipients, project }: { recipients: string[]; project?: string }) {
   const [filter, setFilter] = useState(() => recipients.length ? `me <> (${recipients.join(' | ')})` : 'from:me')
   const [since, setSince] = useState(() => localTime(new Date(Date.now() - 3600000)))
@@ -32,11 +32,26 @@ export function ChatToFile({ recipients, project }: { recipients: string[]; proj
       const upload = await fetch(`${DATABASE_HTTP}/api/upload`, { method: 'POST', body: form })
       const stored = await upload.json()
       if (!upload.ok) throw new Error(stored.error || `Upload failed: ${upload.status}`)
-      const sent = await sendMessage(recipients.join('|'), '{{att:0}}', {
-        inlineAttachments: [{ type: 'file', id: 0, name: file, path: file, url: stored.url }],
-      })
-      if (!sent.ok) throw new Error('The file was saved but the chat message was not sent')
-      setStatus(`Shared ${file} (${events.length} messages)`)
+      let savedPath = file
+      if (project) {
+        const partResponse = await fetch(`${DATABASE_HTTP}/api/projects/${encodeURIComponent(project)}/parts`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sourcePath: file, title: file, sourceUrl: stored.url }),
+        })
+        const filed = await partResponse.json().catch(() => null)
+        if (!partResponse.ok || !filed?.ok) {
+          throw new Error(filed?.error || `Could not save ${file} into ${project} (${partResponse.status})`)
+        }
+        savedPath = filed.render?.projectPath || filed.branchAdd?.projectPath || file
+      }
+      if (recipients.length) {
+        const sent = await sendMessage(recipients.join('|'), '{{att:0}}', {
+          inlineAttachments: [{ type: 'file', id: 0, name: savedPath, path: savedPath, url: stored.url }],
+        })
+        if (!sent.ok) throw new Error('The file was saved but the chat message was not sent')
+      }
+      setStatus(`${project ? 'Saved' : 'Shared'} ${savedPath} (${events.length} messages)`)
     } catch (error) {
       setStatus(error instanceof Error ? error.message : String(error))
     }
@@ -47,7 +62,7 @@ export function ChatToFile({ recipients, project }: { recipients: string[]; proj
     <input aria-label="From" type="datetime-local" step="1" value={since} onChange={e => setSince(e.target.value)} />
     <input aria-label="Until" type="datetime-local" step="1" value={until} onChange={e => setUntil(e.target.value)} />
     <input aria-label="Filename" value={file} onChange={e => setFile(e.target.value)} />
-    <button type="button" disabled={!recipients.length} onClick={save}>Save and share</button>
+    <button type="button" disabled={!recipients.length && !project} onClick={save}>Save and share</button>
     {status && <span role="status">{status}</span>}
   </details>
 }

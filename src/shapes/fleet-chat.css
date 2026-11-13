@@ -347,7 +347,19 @@ body.phone-mode .fleet-chat-shape:has(.fleet-filter-mode) .fleet-btn-group .flee
   display: grid;
   gap: 4px;
 }
-.fleet-chat-shape .fleet-chat-to-file input { min-width: 0; font: inherit; }
+/* The fleet search box's input styling, so the fields sit in the theme. */
+.fleet-chat-shape .fleet-chat-to-file input,
+.fleet-chat-shape .fleet-chat-to-file button {
+  min-width: 0;
+  font: inherit;
+  color: inherit;
+  background: rgba(128, 128, 128, 0.08);
+  border: 1px solid rgba(128, 128, 128, 0.15);
+  border-radius: 4px;
+  padding: 4px 8px;
+  outline: none;
+}
+.tl-theme__dark .fleet-chat-shape .fleet-chat-to-file input { color-scheme: dark; }
 /* --- Filter AND group boxes (ported from dashboard .filter-and-group) --- */
 .fleet-chat-shape .fleet-filter-group-container,
 .fleet-inbox-shape .fleet-filter-group-container {
@@ -5398,6 +5410,7 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
 .fleet-chat-shape .build-result-warning {
   margin: 0 0 4px;
   color: var(--yellow, #dca03c);
+  white-space: pre-wrap;
 }
 .fleet-chat-shape .build-result-sources {
   margin: 4px 0 0;

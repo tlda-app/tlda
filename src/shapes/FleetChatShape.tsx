@@ -32,7 +32,7 @@ import { buildFailureRetentionText } from '../fleet/build-failure-retention.mjs'
 import { ANCHORED_BOTTOM_TOLERANCE_PX, ANCHORED_FOLLOW_OFF_TOLERANCE_PX } from './anchoredBottomEps.mjs'
 
 // @ts-ignore — vanilla JS module
-import { renderChatLine, resolveInlineAttachments, esc, chatLineAttachmentRenderSignature, agentNameTitle, agentLaunchWarningIcon } from '../fleet/chat-render.mjs'
+import { renderChatLine, reconcileTaskAndReportCards, resolveInlineAttachments, esc, chatLineAttachmentRenderSignature, agentNameTitle, agentLaunchWarningIcon } from '../fleet/chat-render.mjs'
 // @ts-ignore — vanilla JS module
 import { sortChatMessagesChronologically } from '../fleet/chat-ordering.mjs'
 // @ts-ignore — vanilla JS module
@@ -2335,11 +2335,9 @@ function TaskBriefView({ taskId, renderCtx }: { taskId: string; renderCtx: any }
       if (!task) throw new Error(`Task ${taskId} not found`)
       const text = String(task.message || task.description || '')
       const md = renderCtx?.renderMarkdown ? renderCtx.renderMarkdown(esc(text)) : esc(text)
-      const lines = text.split('\n').length
       const drawn = `<div class="tool-pretty-result tool-pretty-markdown code-block-wrap">`
         + `<div class="code-block-header"><span class="code-block-lang">brief · ${esc(taskId)}</span></div>`
-        + `<div class="pretty-msg-body fold-body${lines > 12 ? ' code-collapsed' : ''}"${lines > 12 ? ' style="max-height:16.8em"' : ''}>${md}</div>`
-        + (lines > 12 ? `<div class="code-block-header"><span class="code-block-toggle" onclick="(function(e){var p=e.closest('.code-block-wrap').querySelector('.fold-body');if(p.classList.contains('code-collapsed')){p.classList.remove('code-collapsed');p.style.maxHeight='';e.textContent='collapse'}else{p.classList.add('code-collapsed');p.style.maxHeight='16.8em';e.textContent='${lines} lines — show all'}})(this)">${lines} lines — show all</span></div>` : '')
+        + `<div class="pretty-msg-body fold-body">${md}</div>`
         + `</div>`
       TASK_BRIEF_CACHE.set(taskId, drawn)
       if (live) setHtml(drawn)
@@ -4082,11 +4080,17 @@ function FleetChatInner({ shape }: { shape: any }) {
   )
   const ctxTasks = useMemo(() => {
     if (!ctxRelevantAgentIds) return tasks
+    const eventTaskIds = new Set<string>()
+    for (const ev of events) {
+      const tid = ev?._taskId || ev?.task_id || ev?.metadata?.taskId || ev?._toolInput?.task_id || ev?._resultTaskId
+      if (typeof tid === 'string' && tid) eventTaskIds.add(tid)
+    }
     return tasks.filter((task: any) =>
       ctxRelevantAgentIds.has(task.agent) ||
-      ctxRelevantAgentIds.has(task.delegated_by)
+      ctxRelevantAgentIds.has(task.delegated_by) ||
+      eventTaskIds.has(task.id)
     )
-  }, [tasks, ctxRelevantAgentIds])
+  }, [tasks, ctxRelevantAgentIds, events])
   const ctxRenderKey = useMemo(() => JSON.stringify({
     viewerIsHuman,
     agents: ctxAgents.map(agentRenderSignature),
@@ -4154,7 +4158,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       .filter((m: any) => {
         const t = m.type
         if (quietDmTraffic && (t === 'activity' || m._activity)) return false
-        return t === 'chat' || t === 'delegate' || t === 'task_done' || t === 'activity' || t === 'kill-session' || t === 'interrupt' || t === 'terminal_attention' || t === 'terminal_card' || t === 'plan_approval' || t === 'timer'
+        return t === 'chat' || t === 'delegate' || t === 'task_done' || t === 'report' || t === 'activity' || t === 'kill-session' || t === 'interrupt' || t === 'terminal_attention' || t === 'terminal_card' || t === 'plan_approval' || t === 'timer'
       })
       .filter((m: any) => !m._timer) // skip legacy timer-expired messages (fired→_timerFired and cancelled→_timerCancelled still render)
     // Match the server history contract: chronological by event timestamp,
@@ -4184,8 +4188,11 @@ function FleetChatInner({ shape }: { shape: any }) {
       filterKey,
       bufferKey: chatEventBufferKey,
     })
-    return foldToolCompletions(projectViewResults(sorted))
-  }, [events, quietDmTraffic, viewerIsHuman])
+    return reconcileTaskAndReportCards(foldToolCompletions(projectViewResults(sorted)), {
+      tasks: ctxTasks,
+      agents: ctxAgents,
+    })
+  }, [events, quietDmTraffic, viewerIsHuman, ctxTasks, ctxAgents])
   const chatMessagesRef = useRef(chatMessages)
   chatMessagesRef.current = chatMessages
 
@@ -4424,7 +4431,18 @@ function FleetChatInner({ shape }: { shape: any }) {
         const lastGoodHtml = buildFailed
           ? `<p class="build-result-last-good">${esc(buildFailureRetentionText(lastBuildSuccess))}</p>`
           : ''
-        const errorHtml = errors.map((e: any) => renderCtx.renderMarkdown(esc(e.message || String(e)))).join('')
+        const errorHtml = errors
+          .filter((e: any) => {
+            const msg = typeof e === 'string' ? e : (e?.message || String(e))
+            return !failureText || msg !== failureText || e?.line != null || e?.context
+          })
+          .map((e: any) => {
+            const loc = e?.file && e?.line != null ? `${e.file}:${e.line}: ` : e?.line != null ? `line ${e.line}: ` : ''
+            const body = typeof e === 'string' ? e : (e?.message || String(e))
+            const ctxText = e?.context ? `\n${e.context}` : ''
+            return `<p class="build-result-error">${esc(`${loc}${body}${ctxText}`)}</p>`
+          })
+          .join('')
         const warningHtml = warnings.map((w: any) => `<p class="build-result-warning">${esc(w.message || String(w))}</p>`).join('')
         // What the build read, which is the answer to "is this build of the
         // thing I just changed". Absolute paths inside the project say nothing
@@ -4445,7 +4463,7 @@ function FleetChatInner({ shape }: { shape: any }) {
         // card for a doc you're not currently viewing).
         const builtHash = String(hash || '').slice(0, 7)
         let statusCls = 'build-result-neutral'
-        if (mirrorFailed || buildFailed || katexError || runtimeError) statusCls = 'build-result-failed'
+        if (mirrorFailed || buildFailed || katexError || runtimeError || errors.length > 0) statusCls = 'build-result-failed'
         else if (projectName === doc) statusCls = (viewingVersion && viewingVersion === builtHash) ? 'build-result-current' : 'build-result-stale'
         const title = buildFailed
           ? `Build failed — <strong>${esc(projectName)}</strong>`
@@ -4575,6 +4593,9 @@ function FleetChatInner({ shape }: { shape: any }) {
           itemKey,
           participantRenderKey,
           renderM.text || '',
+          renderM._summary || '',
+          renderM._description || '',
+          renderM._message || '',
           renderM._amendStepper || '',
           renderM._failed ? 'failed' : '',
           renderM._queued ? 'queued' : '',
@@ -8807,8 +8828,28 @@ const INTERRUPT_TIER_LABEL = ['', '⏸ soft interrupt', '⏹ interrupt', '💀 k
 // the kill now also needs this much pull in all and this much clearance above
 // the edge, so neither a scroll-sized swipe nor an overshoot of the second
 // detent reaches it.
-const KILL_PULL_MIN = 480
-const KILL_PAST_TOP_MIN = 80
+export const KILL_PULL_MIN = 480
+export const KILL_PAST_TOP_MIN = 80
+
+export function computeInterruptDragTier({
+  startY,
+  clientY,
+  step,
+  chatTop,
+}: {
+  startY: number
+  clientY: number
+  step: number
+  chatTop: number | null
+}): number {
+  const pulled = startY - clientY
+  const safeStep = Number.isFinite(step) && step > 0 ? step : 16
+  const lines = Math.max(0, Math.min(2, Math.floor(pulled / safeStep)))
+  if (chatTop === null) return lines
+  const killCeiling = Math.min(chatTop, Math.max(4, chatTop - KILL_PAST_TOP_MIN))
+  const pastTop = clientY < killCeiling && pulled >= KILL_PULL_MIN
+  return pastTop ? 3 : lines
+}
 
 function SendHint({
   filter: _filter,
@@ -8844,10 +8885,9 @@ function SendHint({
   // a slightly long pull. Skip, 2026-11-10, after a collaborator's accidental
   // kill: "same gesture---pull up---but make the magnitude fucking huge ...
   // like you have to pull up like past the top of the chat". The edge is read
-  // at pointer-down from the enclosing tldraw shape box (.tl-shape), which is
-  // the chat as drawn on the canvas; .fleet-chat-shape itself is
-  // display:contents and has no box. With no such ancestor the kill tier is
-  // unreachable rather than guessed.
+  // at pointer-down from the enclosing chat panel (.fleet-chat-shape or
+  // .tl-shape). With no such ancestor the kill tier is unreachable rather than
+  // guessed.
   const onPointerDown = useCallback((e: React.PointerEvent) => {
     stopEventPropagation(e)
     onActivateVoice?.()
@@ -8858,7 +8898,7 @@ function SendHint({
     }
     const lh = ta ? parseFloat(getComputedStyle(ta).lineHeight) : NaN
     const step = Number.isFinite(lh) && lh > 0 ? lh : 16
-    const chatEl = (e.currentTarget as HTMLElement).closest('.tl-shape') as HTMLElement | null
+    const chatEl = (e.currentTarget as HTMLElement).closest('.fleet-chat-shape, .tl-shape') as HTMLElement | null
     const chatRect = chatEl ? chatEl.getBoundingClientRect() : null
     const chatTop = chatRect && chatRect.height > 0 ? chatRect.top : null
     dragRef.current = { startY: e.clientY, step, tier: 0, chatTop }
@@ -8869,10 +8909,12 @@ function SendHint({
     const d = dragRef.current
     if (!d) return
     stopEventPropagation(e)
-    const pulled = d.startY - e.clientY
-    const lines = Math.max(0, Math.min(2, Math.floor(pulled / d.step)))
-    const pastTop = d.chatTop !== null && e.clientY < d.chatTop - KILL_PAST_TOP_MIN && pulled >= KILL_PULL_MIN
-    const tier = pastTop ? 3 : lines
+    const tier = computeInterruptDragTier({
+      startY: d.startY,
+      clientY: e.clientY,
+      step: d.step,
+      chatTop: d.chatTop,
+    })
     if (tier !== d.tier) { d.tier = tier; setDragTier(tier) }
   }, [])
 

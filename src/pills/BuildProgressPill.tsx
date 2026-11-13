@@ -245,6 +245,21 @@ export function BuildProgressPill({ document }: { document: SvgDocument }) {
                   <span className="build-list-col-detail">{row.errors.length ? splitErrorMessage(row.errors[0].message).head : ''}</span>
                   <span className="build-list-col-seen">{agoLabel(row.at)}</span>
                 </div>
+                {row.errors.map((err, i) => {
+                  const hasLine = err.line != null
+                  const { head, rest } = splitErrorMessage(err.message)
+                  const loc = hasLine ? `${(err.file || row.path || '').split('/').pop()}:${err.line} ` : ''
+                  return (
+                    <div
+                      key={i}
+                      className={'build-list-row-error' + (hasLine ? ' clickable' : '')}
+                      onClick={hasLine ? () => { void showBuildErrorInReferenceDocviews(editor, document.name, err) } : undefined}
+                    >
+                      <div className="build-list-row-error-head">{loc}{head}</div>
+                      {rest ? <div className="build-list-row-error-rest">{rest}</div> : null}
+                    </div>
+                  )
+                })}
               </div>
             )
           })}
