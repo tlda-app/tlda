@@ -61,8 +61,16 @@ test('fence launch environment preserves the inherited PATH when Homebrew Git is
   assert.equal(Object.hasOwn(env, 'xcrun_nocache'), false)
 })
 
+function sandboxUsable() {
+  try {
+    return execFileSync('/usr/bin/sandbox-exec', ['-p', '(version 1)(allow default)', '/bin/echo', 'ok'], { encoding: 'utf8', timeout: 10000 }).trim() === 'ok'
+  } catch {
+    return false
+  }
+}
+
 test('repeated fleet-context Git probes use Homebrew Git and create no xcrun database', {
-  skip: process.platform !== 'darwin' || !fs.existsSync('/opt/homebrew/bin/git'),
+  skip: process.platform !== 'darwin' || !fs.existsSync('/opt/homebrew/bin/git') || !sandboxUsable(),
 }, async () => {
   const userTemp = darwinUserTemp()
   let redResults = []

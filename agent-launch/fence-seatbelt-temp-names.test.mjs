@@ -35,7 +35,7 @@ function denyLine(profile, needle) {
 }
 
 test('fenceSettings exempts temp from name-only secret patterns, including config-carried ones', () => {
-  const settings = fenceSettings(policy({ deny_read_roots: ['**/*.secret', '~/.ssh/id_*'] }))
+  const settings = fenceSettings(policy({ deny_read_roots: ['**/*.pem', '**/*.secret', '~/.ssh/id_*'] }))
   const { roots, patterns } = settings.filesystem.nameExempt
   assert.ok(roots.includes('/tmp/**') && roots.includes('/private/var/folders/*/*/T/**'), `temp roots missing: ${roots}`)
   for (const p of ['**/.env', '**/*.pem', '**/*.key', '**/*.secret']) assert.ok(patterns.includes(p), `${p} not exempt under temp`)

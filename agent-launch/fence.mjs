@@ -237,6 +237,7 @@ export function fenceSettings(policy, { api, dnsAlias, env = process.env } = {})
   // capture caches, and the rehearse/attend state it keeps beside them.
   const configDir = path.resolve(policy.workspace || process.cwd(), env.TLDA_CONFIG_DIR || path.join(os.homedir(), '.config', 'tlda'))
   const deckArtifacts = path.join(configDir, 'deck-capture-artifacts')
+  const docViewArtifacts = path.join(configDir, 'document-view-artifacts')
   const deckRehearsals = path.join(configDir, 'deck-rehearsals')
   const allowRead = uniqueSorted([...(policy.read_roots || []), ...(emptyPermission ? [] : FENCE_AGENT_READ_ROOTS)].map(expandPathPattern))
   const broadWriteRoots = []
@@ -244,7 +245,16 @@ export function fenceSettings(policy, { api, dnsAlias, env = process.env } = {})
     ...(policy.write_roots || []),
     ...harnessStateWriteRoots(env),
     ...(emptyPermission ? [] : FENCE_AGENT_WRITE_ROOTS),
-    ...(emptyPermission ? [] : [deckArtifacts, `${deckArtifacts}/**`, deckRehearsals, `${deckRehearsals}/**`, path.join(configDir, 'deck-capture.*.json'), path.join(configDir, 'document-view.*.json')]),
+    ...(emptyPermission ? [] : [
+      deckArtifacts,
+      `${deckArtifacts}/**`,
+      docViewArtifacts,
+      `${docViewArtifacts}/**`,
+      deckRehearsals,
+      `${deckRehearsals}/**`,
+      path.join(configDir, 'deck-capture.*.json'),
+      path.join(configDir, 'document-view.*.json'),
+    ]),
     ...(emptyPermission ? [] : broadWriteRoots),
   ].map(expandPathPattern))
   const denyRead = [...FENCE_DENY_READ, ...(policy.deny_read_roots || [])]
