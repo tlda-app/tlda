@@ -462,7 +462,25 @@ export type DotDatum = {
   xr?: number
   yr?: number
 }
-export type DotRow = { j: number; x: number | null; y: number | null; w: number | null }
+export type DotRow = {
+  j: number
+  x: number | null
+  y: number | null
+  w: number | null
+  y0?: number | null
+  y1?: number | null
+  plotX?: number | null
+  pairJ?: number
+}
+
+export type PotentialOutcomePair = {
+  j: number
+  x: number
+  y0: number | null
+  y1: number | null
+  x0: number
+  x1: number
+}
 
 /**
  * Assign display indices: existing dots keep theirs; each new dot takes
@@ -639,6 +657,14 @@ export type FigureDescriptor = {
    * are still found by `selector` anywhere on the page.
    */
   containerSelector?: string
+  /**
+   * Optional figure mode. `'potential-outcomes'` pairs w=0 (Y(0)) and w=1
+   * (Y(1)) marks at the same unit/x coordinate, dodges them horizontally
+   * (`plotX`), and draws a subtle gray connecting segment between them.
+   */
+  mode?: 'potential-outcomes' | 'standard'
+  /** Optional default R expression for the manual WebR fallback input panel. */
+  defaultR?: string
 }
 
 /** Reveal leaves later slides' images in data-src until navigation. */
@@ -726,6 +752,7 @@ export const CANDY_ROLE_FIGURES: FigureDescriptor[] = [
   selector,
   ojsName,
   labelBy: 'x' as const,
+  ...(ojsName === 'candy_potential' ? { mode: 'potential-outcomes' as const } : {}),
   // The legacy slide marker does not identify these separate role grids.
   pageMarker: undefined,
 }))
@@ -941,6 +968,16 @@ export function declaredFigureDescriptors(
     try {
       const guides = el.getAttribute('data-guides')
       if (!guides) throw new Error('data-guides is required: six "x,y" points')
+      const modeAttr = el.getAttribute('data-mode')?.trim()
+      const mode: 'potential-outcomes' | 'standard' | undefined =
+        modeAttr === 'potential-outcomes'
+          ? 'potential-outcomes'
+          : modeAttr === 'standard'
+            ? 'standard'
+            : /potential/i.test(ojsName)
+              ? 'potential-outcomes'
+              : undefined
+      const defaultR = el.getAttribute('data-default-r')?.trim() || undefined
       figures.push({
         key: `declared:${ojsName}`,
         selector: '',
@@ -953,10 +990,332 @@ export function declaredFigureDescriptors(
         },
         annotate: el.getAttribute('data-annotate') === 'true',
         labelBy: el.getAttribute('data-label-by') === 'x' ? 'x' : undefined,
+        ...(mode ? { mode } : {}),
+        ...(defaultR ? { defaultR } : {}),
       })
     } catch (e) {
       onBadDeclaration(`${where}: ${e instanceof Error ? e.message : String(e)}`)
     }
   }
   return figures
+}
+
+const round4 = (v: number): number => Math.round(v * 10000) / 10000
+
+/**
+ * Horizontal dodge distance (`sep` in `plotX = x + sep * (2*w - 1)`) scaled to
+ * the figure's x-axis span: 0.08 on small integer unit grids (e.g. 1:6 in
+ * `candy_potential_plot`), 0.15 on wider covariate axes (e.g. 8:20 in
+ * `potential.outcome.plot`).
+ */
+export function computePotentialOutcomeSep(
+  latticeX?: number[] | null,
+  guideRows?: VPoint[],
+): number {
+  let span = 0
+  if (latticeX && latticeX.length >= 2) {
+    span = Math.abs(latticeX[latticeX.length - 1] - latticeX[0])
+  } else if (guideRows && guideRows.length >= 2) {
+    const xs = guideRows.map(g => g.x)
+    span = Math.max(...xs) - Math.min(...xs)
+  }
+  if (span <= 0) return 0.08
+  if (span <= 1.5) return 0.04
+  if (span <= 6) return 0.08
+  if (span >= 10) return 0.15
+  return round4(Math.min(0.15, Math.max(0.08, span * 0.015)))
+}
+
+/**
+ * Pair w=0 (Y(0), red) and w=1 (Y(1), green) rows that share the same snapped
+ * x coordinate, computing horizontal position-dodge (`plotX = x + clusterOffset ± sep`)
+ * and paired potential-outcome records `{ j, x, y0, y1, x0, x1 }`.
+ *
+ * When multiple pairs land on the same discrete `x` (repeat observations at a
+ * cluster), each pair k is also symmetrically dodged across the cluster so
+ * neither the points nor their connecting segments stack on top of each other.
+ */
+export function pairPotentialOutcomes(
+  rows: DotRow[],
+  opts?: { sep?: number; latticeX?: number[] | null; guideRows?: VPoint[] },
+): { rows: DotRow[]; pairs: PotentialOutcomePair[] } {
+  const sep = opts?.sep ?? computePotentialOutcomeSep(opts?.latticeX, opts?.guideRows)
+  const cloned: DotRow[] = rows.map(r => ({ ...r }))
+  const byX = new Map<number, { zeros: DotRow[]; ones: DotRow[] }>()
+
+  for (const r of cloned) {
+    if (typeof r.x !== 'number' || typeof r.y !== 'number' || (r.w !== 0 && r.w !== 1)) continue
+    let group = byX.get(r.x)
+    if (!group) {
+      group = { zeros: [], ones: [] }
+      byX.set(r.x, group)
+    }
+    if (r.w === 0) group.zeros.push(r)
+    else group.ones.push(r)
+  }
+
+  const sortedXs = [...byX.keys()].sort((a, b) => a - b)
+  const pairs: PotentialOutcomePair[] = []
+  let seqJ = 1
+
+  for (const x of sortedXs) {
+    const group = byX.get(x)!
+    const m = Math.max(group.zeros.length, group.ones.length)
+    for (let k = 0; k < m; k++) {
+      const r0 = group.zeros[k] ?? null
+      const r1 = group.ones[k] ?? null
+      const clusterOffset = m > 1 ? (k - (m - 1) / 2) * (sep * 0.9) : 0
+      const x0 = round4(x + clusterOffset - sep)
+      const x1 = round4(x + clusterOffset + sep)
+      const y0 = r0 ? r0.y : null
+      const y1 = r1 ? r1.y : null
+      const pairJ =
+        m === 1 &&
+        opts?.latticeX &&
+        opts.latticeX.includes(x) &&
+        Number.isInteger(x) &&
+        opts.latticeX[0] === 1
+          ? x
+          : seqJ
+      seqJ++
+      pairs.push({ j: pairJ, x, y0, y1, x0, x1 })
+      if (r0) {
+        r0.y0 = y0
+        r0.y1 = y1
+        r0.plotX = x0
+        r0.pairJ = pairJ
+      }
+      if (r1) {
+        r1.y0 = y0
+        r1.y1 = y1
+        r1.plotX = x1
+        r1.pairJ = pairJ
+      }
+    }
+  }
+
+  return { rows: cloned, pairs }
+}
+
+export type OverlaySegment = { x1: number; y1: number; x2: number; y2: number }
+export type OverlayPoint = { x: number; y: number; w: number; dodged: boolean }
+
+/**
+ * Compute overlay segments and dodged point positions for `#canvas-marks-annotations`.
+ * - In `'potential-outcomes'` mode: returns gray connecting segments between
+ *   paired (x0, y0) and (x1, y1) and dodged endpoint positions.
+ * - In `'standard'` mode: when multiple marks share the same snapped (x, y)
+ *   cluster, dodges them symmetrically along x so repeat observations stay visible.
+ */
+export function computeDodgedPoints(
+  dots: { x: number; y: number; w: number }[],
+  fig: Pick<FigureDescriptor, 'mode' | 'lattice' | 'guideRows'>,
+): { segments: OverlaySegment[]; points: OverlayPoint[] } {
+  const sep = computePotentialOutcomeSep(fig.lattice?.x, fig.guideRows)
+  if (fig.mode === 'potential-outcomes') {
+    const asRows: DotRow[] = dots.map((d, idx) => ({
+      j: idx + 1,
+      x: d.x,
+      y: d.y,
+      w: d.w,
+    }))
+    const { pairs } = pairPotentialOutcomes(asRows, {
+      sep,
+      latticeX: fig.lattice?.x,
+      guideRows: fig.guideRows,
+    })
+    const segments: OverlaySegment[] = []
+    const points: OverlayPoint[] = []
+    for (const p of pairs) {
+      if (p.y0 !== null && p.y1 !== null) {
+        segments.push({ x1: p.x0, y1: p.y0, x2: p.x1, y2: p.y1 })
+      }
+      if (p.y0 !== null) {
+        points.push({ x: p.x0, y: p.y0, w: 0, dodged: true })
+      }
+      if (p.y1 !== null) {
+        points.push({ x: p.x1, y: p.y1, w: 1, dodged: true })
+      }
+    }
+    return { segments, points }
+  }
+
+  // Standard mode: cluster repeat observations at identical (x, y)
+  const byXY = new Map<string, { x: number; y: number; w: number }[]>()
+  for (const d of dots) {
+    if (d.w !== 0 && d.w !== 1) continue
+    if (!Number.isFinite(d.x) || !Number.isFinite(d.y)) continue
+    const key = `${d.x}:${d.y}`
+    let bucket = byXY.get(key)
+    if (!bucket) {
+      bucket = []
+      byXY.set(key, bucket)
+    }
+    bucket.push(d)
+  }
+
+  const points: OverlayPoint[] = []
+  for (const bucket of byXY.values()) {
+    const m = bucket.length
+    for (let k = 0; k < m; k++) {
+      const d = bucket[k]
+      const offset = m > 1 ? (k - (m - 1) / 2) * sep : 0
+      points.push({
+        x: round4(d.x + offset),
+        y: d.y,
+        w: d.w,
+        dodged: m > 1,
+      })
+    }
+  }
+  return { segments: [], points }
+}
+
+/**
+ * Synthesize a clean, immediately runnable default R `data.frame(...)`
+ * expression for the manual WebR fallback input panel on a `.canvas-marks` figure.
+ */
+export function defaultRCodeForFigure(fig: FigureDescriptor): string {
+  if (fig.defaultR && fig.defaultR.trim()) return fig.defaultR.trim()
+
+  const xs =
+    fig.lattice.x && fig.lattice.x.length > 0
+      ? fig.lattice.x.slice(0, 6)
+      : [...new Set(fig.guideRows.map(g => g.x))].sort((a, b) => a - b).slice(0, 6)
+  const n = Math.max(2, xs.length || 6)
+  const xList = xs.length > 0 ? xs : Array.from({ length: n }, (_, i) => i + 1)
+
+  const ys =
+    fig.lattice.y && fig.lattice.y.length > 0
+      ? [...fig.lattice.y].sort((a, b) => a - b)
+      : [...new Set(fig.guideRows.map(g => g.y))].sort((a, b) => a - b)
+  const yLow = ys[0] ?? 0
+  const yHigh = ys[ys.length - 1] ?? 1
+  const yMid = ys[Math.floor(ys.length / 2)] ?? yLow
+
+  if (fig.mode === 'potential-outcomes') {
+    const y0s = xList.map((_, i) => (i % 2 === 0 ? yLow : yMid))
+    const y1s = xList.map((_, i) => (i % 2 === 0 ? yHigh : yMid))
+    const isSeq = xList.every((v, i) => v === i + 1)
+    const xLine = isSeq ? `  j = 1:${xList.length},` : `  x = c(${xList.join(', ')}),`
+    return [
+      'data.frame(',
+      xLine,
+      `  y0 = c(${y0s.join(', ')}),`,
+      `  y1 = c(${y1s.join(', ')})`,
+      ')',
+    ].join('\n')
+  }
+
+  const yVals = xList.map((_, i) => (i % 2 === 0 ? yLow : yHigh))
+  const wVals = xList.map((_, i) => i % 2)
+  return [
+    'data.frame(',
+    `  x = c(${xList.join(', ')}),`,
+    `  y = c(${yVals.join(', ')}),`,
+    `  w = c(${wVals.join(', ')})`,
+    ')',
+  ].join('\n')
+}
+
+function toFiniteNumber(v: unknown): number | null {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null
+  if (typeof v === 'string' && v.trim() !== '') {
+    const n = Number(v)
+    return Number.isFinite(n) ? n : null
+  }
+  return null
+}
+
+function toWValue(v: unknown): 0 | 1 | null {
+  if (v === 0 || v === '0' || v === false) return 0
+  if (v === 1 || v === '1' || v === true) return 1
+  if (typeof v === 'string') {
+    const s = v.trim().toLowerCase()
+    if (s === 'red' || s === 'control' || s === 'a') return 0
+    if (s === 'green' || s === 'treated' || s === 'treatment' || s === 'b') return 1
+  }
+  return null
+}
+
+/**
+ * Convert an R `data.frame` (serialized either as an array of row objects or a
+ * column-oriented object) into `DotRow[]` snapped to `fig.lattice` (and paired
+ * when `fig.mode === 'potential-outcomes'`).
+ *
+ * Supports both:
+ * - Standard long schema: `(x, y, w)` or `(j, y, w)`
+ * - Potential-outcomes wide schema: `(j, y0, y1)` or `(x, y0, y1)`
+ */
+export function parseRDataFrameToDots(raw: unknown, fig: FigureDescriptor): DotRow[] {
+  let records: Record<string, unknown>[] = []
+  if (Array.isArray(raw)) {
+    records = raw.filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
+  } else if (raw && typeof raw === 'object') {
+    const cols = raw as Record<string, unknown>
+    const keys = Object.keys(cols)
+    const len = keys.reduce((max, k) => {
+      const val = cols[k]
+      return Array.isArray(val) ? Math.max(max, val.length) : max
+    }, 0)
+    for (let i = 0; i < len; i++) {
+      const rec: Record<string, unknown> = {}
+      for (const k of keys) {
+        const val = cols[k]
+        rec[k] = Array.isArray(val) ? val[i] : val
+      }
+      records.push(rec)
+    }
+  }
+
+  const out: DotRow[] = []
+  let nextJ = 1
+
+  for (let i = 0; i < records.length; i++) {
+    const rec = records[i]
+    const hasWidePO =
+      'y0' in rec || 'Y0' in rec || 'y1' in rec || 'Y1' in rec
+    const rawX = toFiniteNumber(rec.x ?? rec.X ?? rec.j ?? rec.J ?? i + 1)
+    if (rawX === null) continue
+    const x = snapToLattice(rawX, fig.lattice.x)
+
+    if (hasWidePO) {
+      const rawY0 = toFiniteNumber(rec.y0 ?? rec.Y0)
+      const rawY1 = toFiniteNumber(rec.y1 ?? rec.Y1)
+      if (rawY0 !== null) {
+        out.push({
+          j: nextJ++,
+          x,
+          y: snapToLattice(rawY0, fig.lattice.y),
+          w: 0,
+        })
+      }
+      if (rawY1 !== null) {
+        out.push({
+          j: nextJ++,
+          x,
+          y: snapToLattice(rawY1, fig.lattice.y),
+          w: 1,
+        })
+      }
+    } else {
+      const rawY = toFiniteNumber(rec.y ?? rec.Y)
+      const w = toWValue(rec.w ?? rec.W ?? 0)
+      if (rawY === null || w === null) continue
+      out.push({
+        j: nextJ++,
+        x,
+        y: snapToLattice(rawY, fig.lattice.y),
+        w,
+      })
+    }
+  }
+
+  if (fig.mode === 'potential-outcomes') {
+    return pairPotentialOutcomes(out, {
+      latticeX: fig.lattice.x,
+      guideRows: fig.guideRows,
+    }).rows
+  }
+  return out
 }

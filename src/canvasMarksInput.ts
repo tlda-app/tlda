@@ -80,13 +80,17 @@ import {
   claimColor,
   compactJ,
   computeAnnotations,
+  computeDodgedPoints,
   dataToViewBox,
+  defaultRCodeForFigure,
   dotMetaKey,
   dotRows,
   fitAffine,
   isDot,
   pairGuideDots,
+  pairPotentialOutcomes,
   parseFigureSvg,
+  parseRDataFrameToDots,
   snapToLattice,
   viewBoxToData,
   wOfClaim,
@@ -97,8 +101,10 @@ import type {
   DotRow,
   ParsedFigure,
   PlacedStroke,
+  PotentialOutcomePair,
   VPoint,
 } from './canvasMarksCore'
+import { evalDeckRDataFrame } from './deckRSession'
 
 
 export type StoredDot = DotDatum & { id: string }
@@ -209,7 +215,10 @@ function collectStrokes(editor: Editor): PlacedStroke[] {
  * styles, no framework classes: it renders inside the quarto iframe
  * and must not depend on the host page's CSS.
  */
-export function buildLiveTable(rows: DotRow[]): HTMLTableElement {
+export function buildLiveTable(
+  rows: DotRow[],
+  fig?: Pick<FigureDescriptor, 'mode' | 'labelBy' | 'lattice' | 'guideRows'>,
+): HTMLTableElement {
   const table = document.createElement('table')
   table.setAttribute(
     'style',
@@ -217,7 +226,14 @@ export function buildLiveTable(rows: DotRow[]): HTMLTableElement {
   )
   const thead = document.createElement('thead')
   const headRow = document.createElement('tr')
-  for (const h of ['j', 'x_j', 'y_j']) {
+  const isPO = fig?.mode === 'potential-outcomes'
+  const showXCol = !isPO || fig?.labelBy !== 'x'
+  const headers = isPO
+    ? showXCol
+      ? ['j', 'x_j', 'y_j(0)', 'y_j(1)']
+      : ['j', 'y_j(0)', 'y_j(1)']
+    : ['j', 'x_j', 'y_j']
+  for (const h of headers) {
     const th = document.createElement('th')
     th.textContent = h
     th.setAttribute(
@@ -229,6 +245,32 @@ export function buildLiveTable(rows: DotRow[]): HTMLTableElement {
   thead.append(headRow)
   table.append(thead)
   const tbody = document.createElement('tbody')
+  if (isPO) {
+    const { pairs } = pairPotentialOutcomes(rows, {
+      latticeX: fig?.lattice?.x,
+      guideRows: fig?.guideRows,
+    })
+    for (const p of pairs) {
+      const tr = document.createElement('tr')
+      const empty = p.y0 === null && p.y1 === null
+      if (empty) tr.setAttribute('style', 'opacity: 0.45;')
+      const cells: { text: string; color: string | null }[] = [
+        { text: String(fig?.labelBy === 'x' ? p.x : p.j), color: null },
+        ...(showXCol ? [{ text: p.x.toFixed(2), color: null }] : []),
+        { text: p.y0 === null ? '' : p.y0.toFixed(2), color: GROUP_COLORS[0] },
+        { text: p.y1 === null ? '' : p.y1.toFixed(2), color: GROUP_COLORS[1] },
+      ]
+      for (const c of cells) {
+        const td = document.createElement('td')
+        td.textContent = c.text
+        td.setAttribute('style', `padding: 0.1em 1.2em 0.1em 0;${c.color ? ` color: ${c.color};` : ''}`)
+        tr.append(td)
+      }
+      tbody.append(tr)
+    }
+    table.append(tbody)
+    return table
+  }
   for (const r of rows) {
     const tr = document.createElement('tr')
     // An emptied row keeps its j with blank cells, no group color, and
@@ -255,10 +297,10 @@ export function buildLiveTable(rows: DotRow[]): HTMLTableElement {
 // figure is genuinely absent. Decks finish in well under a second warm;
 // this is generous for a cold load without leaving a real selector bug
 // unreported for long.
-const FIGURE_WAIT_ATTEMPTS = 40
+const FIGURE_WAIT_ATTEMPTS = 120
 const FIGURE_WAIT_INTERVAL_MS = 250
 
-const OJS_WAIT_ATTEMPTS = 40
+const OJS_WAIT_ATTEMPTS = 120
 const OJS_WAIT_INTERVAL_MS = 250
 
 const attached = new WeakMap<HTMLIFrameElement, () => void>()
@@ -438,6 +480,7 @@ function attachResolvedFigure(
   // Both OJS names derive from the one declared base, so a figure cannot
   // half-rename itself and leave a table bound to another figure's rows.
   const marksName = `${fig.ojsName}_marks`
+  const pairsName = `${fig.ojsName}_pairs`
   const tableName = `${fig.ojsName}_live_table`
   // Says the drawable grid is live, so a page can offer drawing when it is
   // and typed entry when it is not. A copy of the page opened away from the
@@ -458,10 +501,20 @@ function attachResolvedFigure(
   if (!doc?.body) return noop
   const img: Element = figureImg
 
+  // Reveal leaves off-screen slide images with `data-src` and no `src`, which
+  // keeps `figureImg.getBoundingClientRect()` at 0x0 so `pageToViewBox` and
+  // `repositionOverlay` fail on cold deck loads. Promote `data-src` on attach.
+  const deferredSrc = figureImg.getAttribute('data-src')
+  if (!figureImg.getAttribute('src') && deferredSrc) {
+    figureImg.setAttribute('src', deferredSrc)
+  }
+
   let disposed = false
   let cancelOjsWait: (() => void) | null = null
   let removeStoreListener: (() => void) | null = null
   let removeTabListener: (() => void) | null = null
+  let removeLayoutListeners: (() => void) | null = null
+  let removeManualRPanel: (() => void) | null = null
   let pendingFrame: number | null = null
   let figure: ParsedFigure | null = null
   let fit: AffineFit | null = null
@@ -486,6 +539,9 @@ function attachResolvedFigure(
   let pushMarks: (() => void) | null = null
   let livePanel: HTMLDivElement | null = null
   let liveTableVariable: { delete?: () => void } | null = null
+  // Manual WebR fallback override: when non-null, its rows replace canvas-drawn
+  // dots in `<ojsName>_marks`, `<ojsName>_pairs`, the live table, and overlay.
+  let manualOverrideRows: DotRow[] | null = null
 
   const ensureFigure = (): Promise<void> => {
     if (figurePromise) return figurePromise
@@ -765,7 +821,17 @@ function attachResolvedFigure(
       px: d.px,
       py: d.py,
     })))
-    updateAnnotations(dots)
+    const activeAnnotationDots = manualOverrideRows
+      ? manualOverrideRows
+          .filter(
+            (r): r is DotRow & { x: number; y: number; w: 0 | 1 } =>
+              typeof r.x === 'number' &&
+              typeof r.y === 'number' &&
+              (r.w === 0 || r.w === 1),
+          )
+          .map(r => ({ x: r.x, y: r.y, w: r.w }))
+      : dots
+    updateAnnotations(activeAnnotationDots, manualOverrideRows !== null)
     // Every resolve converges OJS, including a no-write one: a late joiner
     // whose store already matches its meta still needs the push.
     pushMarks?.()
@@ -906,6 +972,7 @@ function attachResolvedFigure(
     if (overlayDiv || !figure) return
     const div = doc.createElement('div')
     div.id = 'canvas-marks-annotations'
+    div.setAttribute('data-figure-key', fig.key)
     div.setAttribute('style', 'position:absolute;pointer-events:none;overflow:visible;')
     const svg = doc.createElementNS(SVGNS, 'svg')
     const vb = figure.viewBox
@@ -924,7 +991,10 @@ function attachResolvedFigure(
     overlayResize.observe(figureImg)
   }
 
-  const updateAnnotations = (dots: { x: number; y: number; w: number }[]) => {
+  const updateAnnotations = (
+    dots: { x: number; y: number; w: number }[],
+    manualActive = false,
+  ) => {
     if (!figure || !fit) return
     ensureOverlay()
     if (!overlaySvg || !overlayDiv) return
@@ -932,6 +1002,7 @@ function attachResolvedFigure(
     const { pointranges, hlines } = fig.annotate
       ? computeAnnotations(dots)
       : { pointranges: [], hlines: [] }
+    const { segments, points } = computeDodgedPoints(dots, fig)
     while (overlaySvg.firstChild) overlaySvg.firstChild.remove()
     // Mean points take the guides' own radius: same visual weight as
     // the dots they summarize, measured not assumed.
@@ -939,9 +1010,10 @@ function attachResolvedFigure(
     const pr = rs.length > 0 ? rs.reduce((a, r) => a + r, 0) / rs.length : 5
     const line = (
       x1: number, y1: number, x2: number, y2: number,
-      color: string, width: number, alpha: number, dash?: string,
+      color: string, width: number, alpha: number, dash?: string, cls?: string,
     ) => {
       const el = doc.createElementNS(SVGNS, 'line')
+      if (cls) el.setAttribute('class', cls)
       el.setAttribute('x1', String(x1))
       el.setAttribute('y1', String(y1))
       el.setAttribute('x2', String(x2))
@@ -952,14 +1024,28 @@ function attachResolvedFigure(
       if (dash) el.setAttribute('stroke-dasharray', dash)
       overlaySvg!.append(el)
     }
-    const dot = (x: number, y: number, color: string) => {
+    const dot = (x: number, y: number, color: string, cls?: string, radius = pr) => {
       const el = doc.createElementNS(SVGNS, 'circle')
+      if (cls) el.setAttribute('class', cls)
       el.setAttribute('cx', String(x))
       el.setAttribute('cy', String(y))
-      el.setAttribute('r', String(pr))
+      el.setAttribute('r', String(radius))
       el.setAttribute('fill', color)
-      el.setAttribute('opacity', '0.8')
+      el.setAttribute('opacity', '0.85')
       overlaySvg!.append(el)
+    }
+    // Potential-outcome pairing segments (subtle gray connecting line between Y(0) and Y(1))
+    for (const seg of segments) {
+      const a = dataToViewBox(fit, seg.x1, seg.y1)
+      const b = dataToViewBox(fit, seg.x2, seg.y2)
+      line(a.cx, a.cy, b.cx, b.cy, '#888888', 1.5, 0.45, undefined, 'canvas-marks-po-segment')
+    }
+    // Dodged endpoints (in potential-outcomes mode, repeat-observation clusters, or manual R input)
+    for (const pt of points) {
+      if (!pt.dodged && !manualActive) continue
+      const pos = dataToViewBox(fit, pt.x, pt.y)
+      const c = GROUP_COLORS[pt.w] ?? '#888'
+      dot(pos.cx, pos.cy, c, 'canvas-marks-dodged-point', Math.max(3.5, pr * 0.85))
     }
     for (const h of hlines) {
       // Across ggplot's default 5% panel expansion. Approximation: the
@@ -982,6 +1068,45 @@ function attachResolvedFigure(
   const scheduleResolve = () => {
     if (disposed || pendingFrame !== null) return
     pendingFrame = requestAnimationFrame(resolve)
+  }
+
+  // Keep `#canvas-marks-annotations` and calibration aligned when lazy slide
+  // images finish loading or when Reveal scroll-strip layout translates slides.
+  const onFigureLoad = () => {
+    if (disposed) return
+    repositionOverlay()
+    scheduleResolve()
+  }
+  figureImg.addEventListener('load', onFigureLoad)
+
+  const win = iframe.contentWindow
+  const onWindowLayoutChange = () => {
+    if (disposed) return
+    repositionOverlay()
+    scheduleResolve()
+  }
+  const onWindowMessage = (event: MessageEvent) => {
+    if (disposed) return
+    const type = (event.data as { type?: unknown } | null)?.type
+    if (typeof type === 'string' && type.startsWith('tlda-')) {
+      repositionOverlay()
+      scheduleResolve()
+      setTimeout(() => {
+        if (!disposed) {
+          repositionOverlay()
+          scheduleResolve()
+        }
+      }, 60)
+    }
+  }
+  win?.addEventListener('scroll', onWindowLayoutChange, { capture: true, passive: true })
+  win?.addEventListener('resize', onWindowLayoutChange, { passive: true })
+  win?.addEventListener('message', onWindowMessage)
+  removeLayoutListeners = () => {
+    figureImg.removeEventListener('load', onFigureLoad)
+    win?.removeEventListener('scroll', onWindowLayoutChange, { capture: true })
+    win?.removeEventListener('resize', onWindowLayoutChange)
+    win?.removeEventListener('message', onWindowMessage)
   }
 
   removeStoreListener = editor.store.listen(
@@ -1032,6 +1157,224 @@ function attachResolvedFigure(
   tabset.addEventListener('click', onTabClick)
   removeTabListener = () => tabset.removeEventListener('click', onTabClick)
 
+  // ---- Manual WebR Fallback Input Toggle & Panel.
+  // Places a subtle `R input` button at the top-right of the figure container.
+  // Clicking toggles open an editable R `data.frame(...)` panel to the right of
+  // the plot without reparenting `figureImg` or disturbing calibration when closed.
+  const installManualRPanel = () => {
+    const container =
+      (fig.containerSelector
+        ? (doc.querySelector(fig.containerSelector) as HTMLElement | null)
+        : null) ??
+      (figureImg.closest('.canvas-marks, .cell-output-display, .quarto-figure') as HTMLElement | null) ??
+      figureImg.parentElement
+    if (!container) return noop
+
+    if (!doc.getElementById('canvas-marks-r-fallback-styles')) {
+      const styleEl = doc.createElement('style')
+      styleEl.id = 'canvas-marks-r-fallback-styles'
+      styleEl.textContent = `
+        @media print { .canvas-marks-r-toggle, .canvas-marks-r-panel { display: none !important; } }
+        .canvas-marks-r-host { position: relative; }
+        .canvas-marks-r-host.canvas-marks-r-open {
+          display: flex !important;
+          flex-direction: row;
+          align-items: flex-start;
+          gap: 12px;
+          flex-wrap: wrap;
+        }
+        .canvas-marks-r-toggle {
+          position: absolute;
+          top: 6px;
+          right: 6px;
+          z-index: 8;
+          font: 500 11px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+          padding: 3px 8px;
+          border-radius: 4px;
+          border: 1px solid rgba(128, 128, 128, 0.35);
+          background: rgba(250, 250, 250, 0.88);
+          color: #444;
+          cursor: pointer;
+          opacity: 0.65;
+          transition: opacity 0.15s ease, background 0.15s ease;
+          pointer-events: auto;
+        }
+        .canvas-marks-r-toggle:hover, .canvas-marks-r-toggle[aria-expanded="true"] {
+          opacity: 1;
+          background: #fff;
+        }
+        .canvas-marks-r-toggle.canvas-marks-r-active {
+          border-color: #00BFC4;
+          color: #0a6c70;
+          opacity: 0.95;
+        }
+        .canvas-marks-r-panel {
+          display: none;
+          flex: 0 0 280px;
+          max-width: 100%;
+          box-sizing: border-box;
+          padding: 8px 10px;
+          border: 1px solid rgba(128, 128, 128, 0.35);
+          border-radius: 6px;
+          background: rgba(250, 250, 252, 0.96);
+          color: #222;
+          font: 12px/1.4 -apple-system, BlinkMacSystemFont, sans-serif;
+          z-index: 7;
+          pointer-events: auto;
+        }
+        .canvas-marks-r-panel.open { display: flex; flex-direction: column; gap: 6px; }
+        .canvas-marks-r-header { display: flex; align-items: center; justify-content: space-between; font-weight: 600; font-size: 11px; color: #555; }
+        .canvas-marks-r-textarea {
+          width: 100%;
+          min-height: 92px;
+          box-sizing: border-box;
+          font: 11.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+          padding: 6px;
+          border: 1px solid rgba(128, 128, 128, 0.4);
+          border-radius: 4px;
+          background: #fff;
+          color: #111;
+          resize: vertical;
+        }
+        .canvas-marks-r-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+        .canvas-marks-r-run, .canvas-marks-r-reset {
+          font: 500 11px/1.2 -apple-system, BlinkMacSystemFont, sans-serif;
+          padding: 4px 9px;
+          border-radius: 4px;
+          border: 1px solid rgba(128, 128, 128, 0.4);
+          cursor: pointer;
+        }
+        .canvas-marks-r-run { background: #118ab2; color: #fff; border-color: #0e7496; }
+        .canvas-marks-r-run:disabled { opacity: 0.5; cursor: default; }
+        .canvas-marks-r-reset { background: transparent; color: #444; }
+        .canvas-marks-r-status { font-size: 11px; color: #555; white-space: pre-wrap; }
+        .canvas-marks-r-status.error { color: #c92a2a; }
+      `
+      ;(doc.head ?? doc.body).append(styleEl)
+    }
+
+    container.classList.add('canvas-marks-r-host')
+    const toggleBtn = doc.createElement('button')
+    toggleBtn.type = 'button'
+    toggleBtn.className = 'canvas-marks-r-toggle'
+    toggleBtn.textContent = 'R input'
+    toggleBtn.setAttribute('aria-expanded', 'false')
+    toggleBtn.setAttribute('aria-label', `Toggle manual R data input for ${fig.ojsName}`)
+
+    const panel = doc.createElement('div')
+    panel.className = 'canvas-marks-r-panel'
+    panel.setAttribute('data-ojs-name', fig.ojsName)
+
+    const header = doc.createElement('div')
+    header.className = 'canvas-marks-r-header'
+    header.textContent = `${fig.ojsName} — R data.frame`
+
+    const textarea = doc.createElement('textarea')
+    textarea.className = 'canvas-marks-r-textarea'
+    textarea.spellcheck = false
+    textarea.value = defaultRCodeForFigure(fig)
+    textarea.setAttribute('aria-label', `R code for ${fig.ojsName}`)
+
+    const actions = doc.createElement('div')
+    actions.className = 'canvas-marks-r-actions'
+
+    const runBtn = doc.createElement('button')
+    runBtn.type = 'button'
+    runBtn.className = 'canvas-marks-r-run'
+    runBtn.textContent = 'Run (WebR)'
+
+    const resetBtn = doc.createElement('button')
+    resetBtn.type = 'button'
+    resetBtn.className = 'canvas-marks-r-reset'
+    resetBtn.textContent = 'Use canvas dots'
+    resetBtn.style.display = 'none'
+
+    const status = doc.createElement('div')
+    status.className = 'canvas-marks-r-status'
+
+    actions.append(runBtn, resetBtn)
+    panel.append(header, textarea, actions, status)
+    container.append(toggleBtn, panel)
+
+    const notifyLayout = () => {
+      repositionOverlay()
+      scheduleResolve()
+      try {
+        win?.dispatchEvent(new Event('resize'))
+      } catch {
+        // Ignore cross-window event dispatch errors
+      }
+      setTimeout(() => {
+        if (!disposed) {
+          repositionOverlay()
+          scheduleResolve()
+        }
+      }, 50)
+    }
+
+    toggleBtn.addEventListener('click', e => {
+      e.stopPropagation()
+      const isOpen = panel.classList.toggle('open')
+      container.classList.toggle('canvas-marks-r-open', isOpen)
+      toggleBtn.setAttribute('aria-expanded', String(isOpen))
+      notifyLayout()
+    })
+
+    const runManualR = async () => {
+      const code = textarea.value.trim()
+      if (!code) return
+      runBtn.disabled = true
+      status.classList.remove('error')
+      status.textContent = 'Running WebR…'
+      try {
+        const rawRows = await evalDeckRDataFrame(iframe, code)
+        const parsedRows = parseRDataFrameToDots(rawRows, fig)
+        manualOverrideRows = parsedRows
+        resetBtn.style.display = ''
+        toggleBtn.classList.add('canvas-marks-r-active')
+        status.textContent = `Applied ${parsedRows.length} rows from R.`
+        resolve()
+        pushMarks?.()
+      } catch (err) {
+        status.classList.add('error')
+        status.textContent = err instanceof Error ? err.message : String(err)
+      } finally {
+        runBtn.disabled = false
+      }
+    }
+
+    runBtn.addEventListener('click', e => {
+      e.stopPropagation()
+      void runManualR()
+    })
+
+    textarea.addEventListener('keydown', e => {
+      e.stopPropagation()
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault()
+        void runManualR()
+      }
+    })
+
+    resetBtn.addEventListener('click', e => {
+      e.stopPropagation()
+      manualOverrideRows = null
+      resetBtn.style.display = 'none'
+      toggleBtn.classList.remove('canvas-marks-r-active')
+      status.classList.remove('error')
+      status.textContent = 'Using canvas dots.'
+      resolve()
+      pushMarks?.()
+    })
+
+    return () => {
+      container.classList.remove('canvas-marks-r-host', 'canvas-marks-r-open')
+      toggleBtn.remove()
+      panel.remove()
+    }
+  }
+  removeManualRPanel = installManualRPanel()
+
   // ---- Stage 2: OJS bridge. Degrades to resolver-only when the page has no
   // usable OJS runtime, loudly: a missing live figure must never read as
   // "no marks" the way a silent no-op would.
@@ -1076,15 +1419,55 @@ function attachResolvedFigure(
     anchor.after(panel)
     livePanel = panel as HTMLDivElement
 
-    const currentValue = (): DotRow[] => dotRows(readDots(editor, shapeId, fig.key))
+    // If this deck deferred Live R (`tlda-live-r-on-demand`), release the
+    // retained startup gate when `.canvas-marks` attaches or publishes marks so
+    // reactive `{webr}` cells consuming `<ojsName>_marks` evaluate instead of
+    // waiting forever for a Run button click.
+    let liveRWoken = false
+    const wakeLiveRIfPresent = () => {
+      if (liveRWoken || disposed) return
+      const hasWebROjs =
+        typeof mainModule?._scope?.has === 'function'
+          ? mainModule._scope.has('webROjs')
+          : Boolean(doc.querySelector('script[type="webr-data"]'))
+      if (!hasWebROjs || typeof mainModule?.value !== 'function') return
+      liveRWoken = true
+      void Promise.resolve(mainModule.value('webROjs'))
+        .then((prelude: { process?: { startConsole?: () => Promise<unknown> } } | null) =>
+          prelude?.process?.startConsole?.(),
+        )
+        .catch(() => {
+          liveRWoken = false
+        })
+    }
+    wakeLiveRIfPresent()
+
+    const currentValue = (): { rows: DotRow[]; pairs: PotentialOutcomePair[] } => {
+      const base = manualOverrideRows ?? dotRows(readDots(editor, shapeId, fig.key))
+      if (fig.mode === 'potential-outcomes') {
+        return pairPotentialOutcomes(base, {
+          latticeX: fig.lattice.x,
+          guideRows: fig.guideRows,
+        })
+      }
+      return { rows: base, pairs: [] }
+    }
     let lastPushedJson = ''
     // Carries our variable between calls, so a re-attach reuses it rather
     // than declaring the name a second time.
     const ownMarks: { variable: OjsVariableLike | null } = { variable: null }
+    const ownPairs: { variable: OjsVariableLike | null } = { variable: null }
     const ownConnected: { variable: OjsVariableLike | null } = { variable: null }
-    const defineFresh = (value: DotRow[]) => {
-      publishOjsValue(mainModule, marksName, value, ownMarks)
-      lastPushedJson = JSON.stringify(value)
+    const defineFresh = (val: { rows: DotRow[]; pairs: PotentialOutcomePair[] }) => {
+      publishOjsValue(mainModule, marksName, val.rows, ownMarks)
+      if (fig.mode === 'potential-outcomes') {
+        try {
+          publishOjsValue(mainModule, pairsName, val.pairs, ownPairs)
+        } catch {
+          // Optional companion variable; never block `_marks`.
+        }
+      }
+      lastPushedJson = JSON.stringify(val.rows)
     }
     // ONCE, not on every push, and on its own. Redefining a value retriggers
     // everything that reads it, so publishing this beside the marks would
@@ -1134,7 +1517,7 @@ function attachResolvedFigure(
             },
           })
           .define(tableName, [marksName], (marks: DotRow[]) =>
-            buildLiveTable(marks),
+            buildLiveTable(marks, fig),
           )
       } catch (error: unknown) {
         log.metric('canvas-marks', 'live table define failed', { shapeId })
@@ -1150,15 +1533,16 @@ function attachResolvedFigure(
     if (livePanel) {
       pushMarks = () => {
         if (disposed) return
-        const value = currentValue()
-        const json = JSON.stringify(value)
+        const val = currentValue()
+        const json = JSON.stringify(val.rows)
         if (json === lastPushedJson) return
         lastPushedJson = json
+        wakeLiveRIfPresent()
         // One path: publishOjsValue already redefines when the name is
         // held and takes it when it is not. The redefine-then-define pair
         // that used to live here was the same decision made twice.
         try {
-          defineFresh(value)
+          defineFresh(val)
         } catch (error: unknown) {
           console.error(`[canvas-marks] ${marksName} push failed`, {
             shapeId,
@@ -1199,6 +1583,8 @@ function attachResolvedFigure(
     confirmedRemovals.clear()
     removeStoreListener?.()
     removeTabListener?.()
+    removeLayoutListeners?.()
+    removeManualRPanel?.()
     if (pendingFrame !== null) cancelAnimationFrame(pendingFrame)
     try {
       liveTableVariable?.delete?.()

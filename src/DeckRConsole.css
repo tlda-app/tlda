@@ -45,4 +45,6 @@
   color: inherit;
   font: 13px/1.45 ui-monospace, monospace;
 }
-.deck-r-output { margin: 0; min-height: 0; flex: 1; overflow: auto; white-space: pre-wrap; font: 12px/1.45 ui-monospace, monospace; }
+.deck-r-output { margin: 0; min-height: 0; flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 6px; }
+.deck-r-output-text { margin: 0; white-space: pre-wrap; font: 12px/1.45 ui-monospace, monospace; }
+.deck-r-plot { max-width: 100%; max-height: 280px; width: auto; height: auto; object-fit: contain; align-self: flex-start; border-radius: 4px; background: #fff; }

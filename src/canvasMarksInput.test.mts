@@ -36,6 +36,11 @@ const {
   waitForValue,
   figureScreenCorners,
   publishOjsValue,
+  computePotentialOutcomeSep,
+  pairPotentialOutcomes,
+  computeDodgedPoints,
+  defaultRCodeForFigure,
+  parseRDataFrameToDots,
 } = await import('./canvasMarksCore')
 
 function equal(actual: unknown, expected: unknown, label: string) {
@@ -855,6 +860,103 @@ throws(() => pairGuideDots([{ cx: 1, cy: 1, r: 1 }]), 'expected 6', 'wrong count
   )
   equal(none.length, 0, 'a padded name is refused rather than silently trimmed')
   equal(/no spaces around it/.test(padded[0]), true, 'and the author is told why')
+}
+
+// --- potential-outcome pairing, segments & cluster position-dodge -----
+{
+  const candyPot = CANDY_ROLE_FIGURES.find(f => f.ojsName === 'candy_potential')!
+  equal(candyPot.mode, 'potential-outcomes', 'candy_potential uses potential-outcomes mode')
+  close(computePotentialOutcomeSep([1, 2, 3, 4, 5, 6]), 0.08, 1e-6, '6-unit lattice uses sep=0.08')
+  close(computePotentialOutcomeSep([8, 20]), 0.15, 1e-6, 'wider covariate axis uses sep=0.15')
+
+  // Single pair at x=1 and unpaired w=0 at x=3
+  const rows = [
+    { j: 1, x: 1, y: 0, w: 0 },
+    { j: 2, x: 1, y: 1, w: 1 },
+    { j: 3, x: 3, y: 1, w: 0 },
+  ]
+  const paired = pairPotentialOutcomes(rows, { latticeX: [1, 2, 3, 4, 5, 6] })
+  equal(paired.pairs.length, 2, 'two distinct x units have marks')
+  equal(paired.pairs[0].j, 1, 'unit at x=1 gets j=1')
+  equal(paired.pairs[0].y0, 0, 'paired y0=0')
+  equal(paired.pairs[0].y1, 1, 'paired y1=1')
+  close(paired.pairs[0].x0, 0.92, 1e-6, 'w=0 dodged left by 0.08')
+  close(paired.pairs[0].x1, 1.08, 1e-6, 'w=1 dodged right by 0.08')
+  equal(paired.rows[0].y0, 0, 'enriched row carries y0')
+  equal(paired.rows[0].y1, 1, 'enriched row carries y1')
+  equal(paired.pairs[1].j, 3, 'unpaired unit at x=3 gets j=3')
+  equal(paired.pairs[1].y0, 1, 'unpaired w=0 has y0=1')
+  equal(paired.pairs[1].y1, null, 'unpaired w=0 has y1=null')
+
+  // Multiple repeat pairs at the same discrete x cluster (e.g. x=12 in conditioning-nov12)
+  const repeatRows = [
+    { j: 1, x: 12, y: 40, w: 0 },
+    { j: 2, x: 12, y: 60, w: 1 },
+    { j: 3, x: 12, y: 50, w: 0 },
+    { j: 4, x: 12, y: 80, w: 1 },
+  ]
+  const repeatPaired = pairPotentialOutcomes(repeatRows, { sep: 0.15 })
+  equal(repeatPaired.pairs.length, 2, 'two pairs at x=12')
+  equal(repeatPaired.pairs[0].x0 !== repeatPaired.pairs[1].x0, true, 'repeat pairs at same x are dodged apart')
+  const overlayPO = computeDodgedPoints(
+    repeatRows.map(r => ({ x: r.x, y: r.y, w: r.w })),
+    { mode: 'potential-outcomes', lattice: { x: null, y: null }, guideRows: GUIDE_DATA_ROWS },
+  )
+  equal(overlayPO.segments.length, 2, 'two connecting segments generated for the two pairs')
+  equal(overlayPO.points.length, 4, 'four dodged endpoints generated')
+
+  // Standard mode repeat-observation cluster dodge at identical (x, y)
+  const stdOverlay = computeDodgedPoints(
+    [
+      { x: 2, y: 1, w: 0 },
+      { x: 2, y: 1, w: 1 },
+      { x: 4, y: 0, w: 0 },
+    ],
+    CANDY_FIGURE,
+  )
+  equal(stdOverlay.segments.length, 0, 'standard mode emits no PO segments')
+  const dodgedAt2 = stdOverlay.points.filter(p => p.dodged)
+  equal(dodgedAt2.length, 2, 'only the two repeat dots at (2, 1) are dodged')
+  equal(dodgedAt2[0].x < 2 && dodgedAt2[1].x > 2, true, 'repeat cluster dodges symmetrically around x=2')
+}
+
+// --- manual WebR fallback default code & R data.frame parsing ---------
+{
+  const candyPot = CANDY_ROLE_FIGURES.find(f => f.ojsName === 'candy_potential')!
+  const poCode = defaultRCodeForFigure(candyPot)
+  equal(/data\.frame/.test(poCode) && /y0 =/.test(poCode) && /y1 =/.test(poCode), true,
+    'potential-outcomes figure synthesizes wide y0/y1 data.frame R code')
+  const stdCode = defaultRCodeForFigure(CANDY_FIGURE)
+  equal(/data\.frame/.test(stdCode) && /w =/.test(stdCode), true,
+    'standard figure synthesizes x/y/w data.frame R code')
+
+  // Parse wide (j, y0, y1) R data.frame rows into paired DotRow[]
+  const wideParsed = parseRDataFrameToDots(
+    [
+      { j: 1, y0: 0, y1: 1 },
+      { j: 2, y0: 1, y1: 1 },
+    ],
+    candyPot,
+  )
+  equal(wideParsed.length, 4, '2 wide PO rows expand into 4 (w=0 and w=1) DotRows')
+  equal(wideParsed[0].w, 0, 'first row is w=0')
+  equal(wideParsed[0].y0, 0, 'carries y0=0')
+  equal(wideParsed[0].y1, 1, 'carries y1=1')
+  equal(wideParsed[1].w, 1, 'second row is w=1')
+
+  // Parse long (x, y, w) R data.frame rows
+  const longParsed = parseRDataFrameToDots(
+    [
+      { x: 1.9, y: 0.1, w: 0 },
+      { x: 3.1, y: 0.9, w: 1 },
+    ],
+    CANDY_FIGURE,
+  )
+  equal(longParsed.length, 2, '2 long rows parse into 2 DotRows')
+  equal(longParsed[0].x, 2, 'snapped x=1.9 to lattice 2')
+  equal(longParsed[0].y, 0, 'snapped y=0.1 to lattice 0')
+  equal(longParsed[1].x, 3, 'snapped x=3.1 to lattice 3')
+  equal(longParsed[1].y, 1, 'snapped y=0.9 to lattice 1')
 }
 
 console.log('canvasMarksInput.test.mts: ok')

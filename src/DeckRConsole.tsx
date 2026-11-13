@@ -1,19 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
 import { stopEventPropagation, useValue, type Editor } from 'tldraw'
 import { slideIframe } from './deckNavHandshake'
-import { runDeckCalculation, type RSession } from './deckRSession'
+import { runDeckConsole, type RSession } from './deckRSession'
 import './DeckRConsole.css'
 
 const rLogo = new URL('./assets/r-logo.svg', import.meta.url).href
 
 type SlideBox = { x: number; y: number; width: number; height: number; shapeId: string }
 const CONSOLE_HEIGHT = 224
+const CONSOLE_PLOT_HEIGHT = 440
 
 export function DeckRConsole({ editor, boxes }: { editor: Editor; boxes: SlideBox[] }) {
   const [openSlide, setOpenSlide] = useState<number | null>(null)
   const box = openSlide === null ? undefined : boxes[openSlide]
   const [code, setCode] = useState('')
   const [output, setOutput] = useState('')
+  const [images, setImages] = useState<string[]>([])
   const [running, setRunning] = useState(false)
   const input = useRef<HTMLTextAreaElement>(null)
   const mounted = useRef(true)
@@ -63,11 +65,18 @@ export function DeckRConsole({ editor, boxes }: { editor: Editor; boxes: SlideBo
     if (!box || running || !code.trim()) return
     setRunning(true)
     setOutput('Running…')
+    setImages([])
     try {
-      const text = await runDeckCalculation(slideIframe(box.shapeId), code, standaloneSession)
-      if (mounted.current) setOutput(text || 'Completed.')
+      const res = await runDeckConsole(slideIframe(box.shapeId), code, standaloneSession)
+      if (mounted.current) {
+        setImages(res.images)
+        setOutput(res.text || (res.images.length > 0 ? '' : 'Completed.'))
+      }
     } catch (error) {
-      if (mounted.current) setOutput(error instanceof Error ? error.message : String(error))
+      if (mounted.current) {
+        setImages([])
+        setOutput(error instanceof Error ? error.message : String(error))
+      }
     } finally { if (mounted.current) setRunning(false) }
   }
 
@@ -80,7 +89,7 @@ export function DeckRConsole({ editor, boxes }: { editor: Editor; boxes: SlideBo
       <img src={rLogo} alt="" width="24" height="19" />
     </button>)}
     {positions.console && <section className="deck-r-console" aria-label="R console below slide"
-      style={{ ...positions.console, height: CONSOLE_HEIGHT }}
+      style={{ ...positions.console, height: images.length > 0 ? CONSOLE_PLOT_HEIGHT : CONSOLE_HEIGHT }}
       onPointerDown={stopEventPropagation} onPointerUp={stopEventPropagation}
       onTouchStart={stopEventPropagation} onTouchEnd={stopEventPropagation}
       onWheel={stopEventPropagation} onKeyDown={stopEventPropagation} onKeyUp={stopEventPropagation}>
@@ -91,7 +100,12 @@ export function DeckRConsole({ editor, boxes }: { editor: Editor; boxes: SlideBo
       <textarea ref={input} aria-label="R code" spellCheck={false} value={code} placeholder="Enter R code"
         onChange={event => setCode(event.target.value)}
         onKeyDown={event => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void run() } }} />
-      <pre className="deck-r-output" aria-live="polite">{output}</pre>
+      <div className="deck-r-output" aria-live="polite">
+        {output && <pre className="deck-r-output-text">{output}</pre>}
+        {images.map((src, idx) => (
+          <img key={idx} className="deck-r-plot" src={src} alt={`R plot ${idx + 1}`} />
+        ))}
+      </div>
     </section>}
   </>
 }

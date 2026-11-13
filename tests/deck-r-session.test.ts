@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { runDeckCalculation, type RSession } from '../src/deckRSession'
+import { evalDeckRDataFrame, runDeckCalculation, runDeckConsole, type RSession } from '../src/deckRSession'
 
 function frame(value?: (name: string) => Promise<unknown>, authoredR = false) {
   return {
@@ -58,4 +58,97 @@ test('a failed or unready authored session never falls back to a second runtime'
   await assert.rejects(runDeckCalculation(frame(undefined, true), '1+1', unused), /not available yet/)
   await assert.rejects(runDeckCalculation(frame(async () => { throw new Error('webROjs is not defined') }, true), '1+1', unused), /webROjs is not defined/)
   await assert.rejects(runDeckCalculation(null, '1+1', unused), /not available yet/)
+})
+
+test('runDeckConsole captures graphics before shelter purge and loads inline deck R context once', async () => {
+  let purgeCount = 0
+  const evalVoidCalls: string[] = []
+  const writtenFiles: Array<{ path: string; bytes: string }> = []
+  const session: RSession = {
+    close() {},
+    async evalRVoid(code: string) {
+      evalVoidCalls.push(code)
+    },
+    FS: {
+      async mkdir() {},
+      async mount() {},
+      async writeFile(path: string, data: Uint8Array) {
+        writtenFiles.push({ path, bytes: Buffer.from(data).toString('utf8') })
+      },
+    },
+    Shelter: class {
+      purged = false
+      constructor() { return Promise.resolve(this) as unknown as this }
+      async captureR(_code: string, options: { withAutoprint: boolean; captureGraphics: unknown }) {
+        assert.deepEqual(options.captureGraphics, { width: 504, height: 360 })
+        return {
+          output: [{ type: 'stdout', data: '[1] "plot ok"' }],
+          images: [
+            {
+              toDataURL: () => {
+                assert.equal(this.purged, false, 'image converted before shelter.purge()')
+                return 'data:image/png;base64,iVBORw0KGgo='
+              },
+            },
+          ],
+        }
+      }
+      async purge() {
+        this.purged = true
+        purgeCount++
+      }
+    },
+  }
+
+  const contextJson = JSON.stringify({
+    chunks: ['pop <- data.frame(x = c(0, 1), y = c(1, 0))'],
+    files: [{ path: 'data/tiny.csv', base64: Buffer.from('x,y\n0,1\n').toString('base64') }],
+  })
+  const deckWithContext = {
+    contentWindow: {},
+    contentDocument: {
+      querySelector: (sel: string) =>
+        sel === '#tlda-deck-r-context' ? { textContent: contextJson } : null,
+    },
+  } as unknown as HTMLIFrameElement
+
+  const res1 = await runDeckConsole(deckWithContext, 'plot(pop$x, pop$y)', async () => session)
+  assert.equal(res1.text, '[1] "plot ok"')
+  assert.deepEqual(res1.images, ['data:image/png;base64,iVBORw0KGgo='])
+  assert.equal(purgeCount, 1)
+  assert.equal(writtenFiles.length, 1)
+  assert.equal(writtenFiles[0].path, 'data/tiny.csv')
+  assert.equal(evalVoidCalls.some(c => c.includes('pop <- data.frame')), true)
+
+  const countAfterFirst = evalVoidCalls.length
+  await runDeckConsole(deckWithContext, 'mean(pop$y)', async () => session)
+  assert.equal(evalVoidCalls.length, countAfterFirst, 'deck setup context runs only once per session')
+  assert.equal(purgeCount, 2)
+})
+
+test('evalDeckRDataFrame parses serialized R data.frame rows from WebR output', async () => {
+  const session: RSession = {
+    close() {},
+    Shelter: class {
+      constructor() { return Promise.resolve(this) as unknown as this }
+      async captureR(code: string) {
+        assert.match(code, /__TLDA_DF_JSON_START__/)
+        return {
+          output: [
+            {
+              type: 'stdout',
+              data: '__TLDA_DF_JSON_START__[{"j":1,"y0":0,"y1":1},{"j":2,"y0":1,"y1":1}]__TLDA_DF_JSON_END__',
+            },
+          ],
+          images: [],
+        }
+      }
+      async purge() {}
+    },
+  }
+  const rows = await evalDeckRDataFrame(frame(), 'data.frame(j=1:2, y0=c(0,1), y1=c(1,1))', async () => session)
+  assert.deepEqual(rows, [
+    { j: 1, y0: 0, y1: 1 },
+    { j: 2, y0: 1, y1: 1 },
+  ])
 })

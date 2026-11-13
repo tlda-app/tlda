@@ -158,6 +158,7 @@ import { classroomRoomAccess } from '../shared/classroom-rooms.mjs'
 import { roomAccessFor } from './lib/room-access.mjs'
 import * as tldaFeedback from './lib/tlda-feedback.mjs'
 import { injectBridge, injectSlidesBridge, injectChapterTitle } from './lib/html-injector.mjs'
+import { resolveProjectDeckRContext } from './lib/deck-r-context.mjs'
 import { DECK_DEPTH_PREF, mayWriteDeckDepth } from '../shared/deck-workflow.mjs'
 import { injectPresentationSwitch } from './lib/presentation-switch.mjs'
 import { markAppReaderShell } from './lib/app-link-access.mjs'
@@ -6395,6 +6396,17 @@ app.use('/docs', async (req, res, next) => {
   if (req.classroomSolutionMetadata?.filePath === filePath) {
     res.set('Cache-Control', 'no-cache')
     return res.type('json').send(req.classroomSolutionMetadata.bytes)
+  }
+  if (filePath === '__tlda-deck-r-context') {
+    const project = await readProject(name)
+    const servedFile = typeof req.query?.file === 'string' ? req.query.file : ''
+    const ctx = await resolveProjectDeckRContext({
+      projectDir: join(PROJECTS_DIR, name),
+      servedFile,
+      mainFile: project?.mainFile || '',
+    })
+    res.set('Cache-Control', 'no-cache')
+    return res.json(ctx)
   }
 
   // Serve derived shadow render cache:
