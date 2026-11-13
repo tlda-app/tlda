@@ -1,5 +1,5 @@
 import { attachBrowsePencilGestures } from '../tools/browsePencilGestures'
-import { attachHtmlSourceClick } from '../htmlSourceClick'
+import { attachHtmlSourceClick } from '../zedSourceJump'
 import {
   BaseBoxShapeUtil,
   HTMLContainer,
@@ -984,7 +984,24 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
     const y = (e.clientY - rect.top) * (iframe.clientHeight / rect.height)
     try {
       const target = doc.elementFromPoint(x, y)
-      if (target instanceof doc.defaultView!.HTMLElement) target.click()
+      if (target instanceof doc.defaultView!.HTMLElement) {
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+          target.dispatchEvent(new doc.defaultView!.MouseEvent('click', {
+            bubbles: true,
+            cancelable: true,
+            view: doc.defaultView,
+            button: e.button,
+            metaKey: e.metaKey,
+            ctrlKey: e.ctrlKey,
+            shiftKey: e.shiftKey,
+            altKey: e.altKey,
+            clientX: x,
+            clientY: y,
+          }))
+        } else {
+          target.click()
+        }
+      }
     } catch {
       // Unreadable document: nothing to hand the tap to.
     }
@@ -2005,8 +2022,13 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
       const doc = iframe.contentDocument
       if (doc) {
         const pencil = attachBrowsePencilGestures(editor, doc, iframe)
-        const source = project?.projectName && shape.props.source
-          ? attachHtmlSourceClick(doc, project.projectName, shape.props.source)
+        const pageSource =
+          shape.props.source ||
+          (project?.pages as Array<{ shapeId: string; source?: string }> | undefined)?.find(p => p.shapeId === shape.id)?.source ||
+          (project?.slideInfo as { slides?: Array<{ file?: string }> } | undefined)?.slides?.find(s => s?.file)?.file ||
+          ''
+        const source = project?.projectName
+          ? attachHtmlSourceClick(doc, project.projectName, pageSource, { doc: window.document })
           : () => {}
         detach = () => { pencil(); source() }
       }

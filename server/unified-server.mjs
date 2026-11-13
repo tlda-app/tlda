@@ -5779,10 +5779,10 @@ app.post('/api/soft-interrupt', requireRead, async (req, res) => {
   if (!fleetStore) return res.status(503).json({ error: 'Fleet not initialized' })
   const agent = await fleetStore.findAgent(agentQuery)
   if (!agent) return res.status(404).json({ error: 'agent not found' })
-  const seat = await agentRouteOrHttpError(res, agent)
-  if (!seat) return
+  const route = resolveRpc('soft-interrupt', agent)
+  if (route.via === 'none') return res.status(route.code).json({ error: route.error })
   try {
-    const result = await sendDaemonDurable(seat.daemon_key, 'soft-interrupt', terminalRpcPayload(agent, seat))
+    const result = await sendDaemonDurable(route.machine_id, 'soft-interrupt', { agent_id: agent.id })
     res.json({ ok: true, agent: agent.friendly_name || agent.id, ...result })
   } catch (e) { res.status(500).json({ error: e.message }) }
 })
@@ -11109,6 +11109,11 @@ async function dispatchFleetWsMessage(ws, msg) {
     if (route.via === 'none') { error(route.error); return }
     try {
       const result = await sendDaemonDurable(route.machine_id, 'interrupt', { agent_id: agent.id })
+      if (result?.stopped) {
+        const interruptEvent = { type: 'interrupt', from: SERVER_OWNER_ID, to: agent.id, text: `Interrupted ${agent.friendly_name || agent.id}` }
+        await fleetStore.share(interruptEvent)
+      }
+      broadcastState(agent)
       reply({ ok: true, agent: agent.friendly_name || agent.id, ...result })
     } catch (e) { error(e.message) }
     return

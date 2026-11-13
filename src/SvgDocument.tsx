@@ -115,7 +115,7 @@ import { initRole, getRole, toggleRole, subscribeRole } from './viewerRole'
 import { AnnotationViewer } from './overlays/AnnotationViewer'
 import { initSnapshots } from './snapshotStore'
 import { PDF_HEIGHT } from './layoutConstants'
-import { openSource } from './sourceEditorJump'
+import { handleSvgSourceClick } from './zedSourceJump'
 import { updateReferenceDocviews } from './docviewReference'
 import { setupSvgEditor, syncDocumentShapes, anchorIdToLabel, type ReloadResult } from './editorSetup'
 import * as sourceMap from './sourceMap'
@@ -1570,7 +1570,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
             slideInfo: document.slideInfo,
           })
 
-          // Cmd-click → open source in editor via texsync:// URL scheme
+          // Cmd-click → open source in Zed via zed://file/... URL scheme
           {
             // Build page index: shapeId → pageIndex (1-based)
             const shapeToPage = new Map<string, number>()
@@ -1580,13 +1580,13 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
 
             setOnSourceClick((shapeId: string, clickYFraction: number) => {
               const page = shapeToPage.get(shapeId)
-              if (!page) return
-
-              const pdfY = clickYFraction * PDF_HEIGHT
-              const match = sourceMap.pageToSource(page, pdfY)
-              if (!match) return
-
-              openSource(document.name, match.file, match.line)
+              void handleSvgSourceClick(
+                document.name,
+                page,
+                clickYFraction,
+                PDF_HEIGHT,
+                sourceMap.pageToSource,
+              )
             })
           }
 

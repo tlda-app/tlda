@@ -15,7 +15,10 @@
 // - approval outcome is `approval/resolved`, not the decide ack.
 // - userInput outcome is `userInput/settled`, not the answer ack.
 
-import { uuid7 } from './muse-serve-host.mjs'
+import fs from 'node:fs'
+import net from 'node:net'
+import path from 'node:path'
+import { createMspChannel, serveStateDir, uuid7 } from './muse-serve-host.mjs'
 
 // clientInfo.name must match ^[a-z0-9_]+$ on 1.3.0 (SS1.4.1: `-32602 invalid
 // initialize params` for dashed names like `tlda-pa`; measured on the pipe
@@ -149,4 +152,76 @@ export async function mspReadOutput(channel, { sessionId, itemId, outputRef } = 
   }
   const { result } = await channel.send('item/readOutput', { sessionId, itemId, outputRef })
   return result
+}
+
+export function readMuseServeSessionState({ tmuxSession, stateDir = null, tmpdir = null } = {}) {
+  const dir = stateDir || (tmuxSession ? serveStateDir(tmuxSession, { tmpdir }) : null)
+  if (!dir) return null
+  const sockPath = path.join(dir, 'bridge.sock')
+  let hasSocket = false
+  try { hasSocket = fs.statSync(sockPath).isSocket() } catch { hasSocket = false }
+  let sessionId = null
+  try {
+    const rawId = fs.readFileSync(path.join(dir, 'session.id'), 'utf8').trim()
+    if (rawId) sessionId = rawId
+  } catch { /* fall through to state.json */ }
+  let turnId = null
+  let status = null
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8'))
+    if (!sessionId && typeof parsed?.sessionId === 'string' && parsed.sessionId.trim()) {
+      sessionId = parsed.sessionId.trim()
+    }
+    if (typeof parsed?.turnId === 'string' && parsed.turnId.trim()) turnId = parsed.turnId.trim()
+    if (typeof parsed?.status === 'string' && parsed.status.trim()) status = parsed.status.trim()
+  } catch { /* state.json is optional */ }
+  if (!hasSocket || !sessionId) return null
+  return { stateDir: dir, sockPath, sessionId, turnId, status }
+}
+
+export async function mspInterruptSession({
+  tmuxSession,
+  stateDir = null,
+  tmpdir = null,
+  connectTimeoutMs = 2000,
+  commandTimeoutMs = 5000,
+} = {}) {
+  const state = readMuseServeSessionState({ tmuxSession, stateDir, tmpdir })
+  if (!state) return null
+  const { sockPath, sessionId, turnId, status } = state
+  if (status === 'idle' && !turnId) {
+    return { ok: true, stopped: false, via: 'msp' }
+  }
+  const sock = await new Promise((resolve, reject) => {
+    const s = net.createConnection(sockPath)
+    const timer = setTimeout(() => {
+      s.destroy()
+      reject(new Error(`muse bridge connect timeout (${connectTimeoutMs}ms): ${sockPath}`))
+    }, connectTimeoutMs)
+    s.once('connect', () => { clearTimeout(timer); resolve(s) })
+    s.once('error', err => { clearTimeout(timer); reject(err) })
+  })
+  const channel = createMspChannel({ input: sock, output: sock, commandTimeoutMs })
+  try {
+    const result = await mspCancel(channel, { sessionId, turnId })
+    if (state.stateDir) {
+      try {
+        fs.writeFileSync(
+          path.join(state.stateDir, 'state.json'),
+          `${JSON.stringify({ sessionId, turnId: null, status: 'idle' })}\n`,
+          { mode: 0o600 },
+        )
+      } catch { /* state file update is best-effort */ }
+    }
+    const noop = result?.status === 'noop' || result?.stopped === false || result?.cancelled === false
+    return { ok: true, stopped: !noop, via: 'msp' }
+  } catch (err) {
+    if (/no active turn|not running|nothing to cancel|idle/i.test(String(err?.message || err))) {
+      return { ok: true, stopped: false, via: 'msp' }
+    }
+    throw err
+  } finally {
+    channel.close()
+    sock.end()
+  }
 }

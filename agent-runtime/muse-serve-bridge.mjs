@@ -52,6 +52,60 @@ export function parseBridgeArgs(argv) {
 
 // One human-readable status line per view notification for the attached pane.
 // Content-bearing text stays in view.jsonl; the pane shows progress, not prose.
+export function updateServeBridgeState(stateDir, state, msg) {
+  if (!msg || typeof msg !== 'object') return false
+  let changed = false
+  const nextSessionId =
+    msg.params?.sessionId ||
+    msg.params?.session?.sessionId ||
+    msg.result?.session?.sessionId ||
+    msg.result?.sessionId ||
+    null
+  if (typeof nextSessionId === 'string' && nextSessionId.trim() && nextSessionId.trim() !== state.sessionId) {
+    state.sessionId = nextSessionId.trim()
+    changed = true
+    if (stateDir) {
+      try {
+        fs.writeFileSync(path.join(stateDir, 'session.id'), `${state.sessionId}\n`, { mode: 0o600 })
+      } catch {
+        // State directory may be torn down during session shutdown; keep bridge stream running.
+      }
+    }
+  }
+  if (msg.method === 'turn/started') {
+    const turnId = msg.params?.turnId || null
+    if (turnId !== state.turnId || state.status !== 'working') {
+      state.turnId = turnId
+      state.status = 'working'
+      changed = true
+    }
+  } else if (msg.method === 'turn/completed') {
+    if (state.turnId !== null || state.status !== 'idle') {
+      state.turnId = null
+      state.status = 'idle'
+      changed = true
+    }
+  } else if (msg.result?.turnId && (msg.result?.status === 'accepted' || msg.result?.status === 'started')) {
+    if (state.turnId !== msg.result.turnId || state.status !== 'working') {
+      state.turnId = msg.result.turnId
+      state.status = 'working'
+      changed = true
+    }
+  }
+  if (changed && stateDir) {
+    try {
+      fs.writeFileSync(
+        path.join(stateDir, 'state.json'),
+        `${JSON.stringify({ sessionId: state.sessionId, turnId: state.turnId, status: state.status })}\n`,
+        { mode: 0o600 },
+      )
+    } catch {
+      // State directory may be torn down during session shutdown; keep bridge stream running.
+    }
+  }
+  return changed
+}
+
 export function summarizeViewNotification(msg) {
   const method = msg?.method
   const params = msg?.params || {}
@@ -93,6 +147,22 @@ export function startBridge({ stateDir, bin = 'muse', serveArgs = [], env = proc
   const pending = new Map()
   let nextId = 1
 
+  const bridgeState = {
+    sessionId: null,
+    turnId: null,
+    status: 'idle',
+  }
+  try {
+    const existingId = fs.readFileSync(path.join(stateDir, 'session.id'), 'utf8').trim()
+    if (existingId) bridgeState.sessionId = existingId
+  } catch { /* no prior session.id */ }
+  try {
+    const existingState = JSON.parse(fs.readFileSync(path.join(stateDir, 'state.json'), 'utf8'))
+    if (existingState?.sessionId) bridgeState.sessionId = existingState.sessionId
+    if (existingState?.turnId) bridgeState.turnId = existingState.turnId
+    if (existingState?.status) bridgeState.status = existingState.status
+  } catch { /* no prior state.json */ }
+
   function broadcast(obj) {
     const line = `${JSON.stringify(obj)}\n`
     for (const sock of sockets) {
@@ -109,6 +179,7 @@ export function startBridge({ stateDir, bin = 'muse', serveArgs = [], env = proc
       if (!line) continue
       let msg
       try { msg = JSON.parse(line) } catch { continue }
+      updateServeBridgeState(stateDir, bridgeState, msg)
       if (msg.id != null && pending.has(msg.id)) {
         const entry = pending.get(msg.id)
         pending.delete(msg.id)

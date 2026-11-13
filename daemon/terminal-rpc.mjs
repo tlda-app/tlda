@@ -14,10 +14,22 @@ import { acquirePaneInputLock } from '../shared/pane-input-lock.mjs'
 import { assertTerminalTextInputAllowed } from '../shared/terminal-input-policy.mjs'
 import { systemMessage } from '../shared/terminal-system-markers.mjs'
 import { exactTmuxTarget, exactTmuxTargets, exactTmuxWindowTarget } from '../shared/tmux-target.mjs'
+import { mspInterruptSession, readMuseServeSessionState } from '../agent-runtime/muse-serve-ops.mjs'
 
 const execFileP = promisify(execFile)
 const SAFE_SESSION_RE = /^[^\s:\x00-\x1f]+$/
 const QUEUED_LINE_RE = /^\s*←\s/
+const ANSI_SGR_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g
+const AGY_QUEUED_HINT_RE = /\(alt\+m to send immediately\)|Press up to edit queued messages/i
+const AGY_QUEUED_ITEM_RE = /^\s*▸\s+\S/m
+const AGY_WORKING_HINT_RE = /esc to cancel|\(alt\+m to send immediately\)|Press up to edit queued messages/i
+const AGY_BRAILLE_SPINNER_RE = /^\s*[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⢿⣻⣽⣾⣷⣯⣟⡿]\s+\S/m
+const AGY_APPROVAL_PROMPT_RE = /Waiting for approval|Allow once/i
+
+function cleanPaneText(pane, stripAnsi = null) {
+  const raw = String(pane || '')
+  return typeof stripAnsi === 'function' ? stripAnsi(raw) : raw.replace(ANSI_SGR_RE, '')
+}
 function tmuxSessionAlreadyGone(error) {
   const text = `${error?.stderr || ''}\n${error?.stdout || ''}\n${error?.message || ''}`
   return /no server running/i.test(text)
@@ -103,6 +115,8 @@ export function createTerminalRpc({
   daemonKey = null,
   resolveMintSession = null,
   resolveMuseServeSend = null,
+  resolveMuseServeInterrupt = mspInterruptSession,
+  resolveMuseServeState = readMuseServeSessionState,
   guardAutomaticHibernation = null,
   terminalInputAllowed = false,
   execFileImpl = execFileP,
@@ -411,9 +425,20 @@ export function createTerminalRpc({
   }
 
   function paneIsWorking(pane, sessionKind = null) {
-    const tail = pane.split('\n').slice(-thinkingScanLines).join('\n')
-    if (sessionKind === 'agy') return /esc to cancel/i.test(tail)
+    const cleaned = cleanPaneText(pane, stripAnsi)
+    const tail = cleaned.split('\n').slice(-thinkingScanLines).join('\n')
+    if (sessionKind === 'agy') {
+      if (AGY_WORKING_HINT_RE.test(tail)) return true
+      if (AGY_BRAILLE_SPINNER_RE.test(tail) && !AGY_APPROVAL_PROMPT_RE.test(tail)) return true
+      return false
+    }
     return thinkingSpinnerRe.test(tail) || interruptHintRe.test(tail)
+  }
+
+  function agyHasQueuedMessage(pane) {
+    const cleaned = cleanPaneText(pane, stripAnsi)
+    const tail = cleaned.split('\n').slice(-thinkingScanLines).join('\n')
+    return AGY_QUEUED_HINT_RE.test(tail) || AGY_QUEUED_ITEM_RE.test(tail)
   }
 
   async function rpcInterrupt(args = {}) {
@@ -423,6 +448,12 @@ export function createTerminalRpc({
     const sessionKind = route.session_kind || null
     const interruptKey = 'Escape'
     checkSession(tmuxSession)
+    if (sessionKind === 'muse' && typeof resolveMuseServeInterrupt === 'function') {
+      const mspResult = await resolveMuseServeInterrupt({ tmuxSession }).catch(() => null)
+      if (mspResult) {
+        return { ok: true, stopped: Boolean(mspResult.stopped) }
+      }
+    }
     try { await tmux('send-keys', '-t', tmuxSession, interruptKey) } catch {
       // Interrupt is best-effort; the capture loop below reports whether it stopped.
     }
@@ -443,7 +474,9 @@ export function createTerminalRpc({
 
   function pendingQueuedIdx(lines) {
     let s = -1
-    for (let i = lines.length - 1; i >= 0; i--) { if (thinkingSpinnerRe.test(lines[i])) { s = i; break } }
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (thinkingSpinnerRe.test(lines[i]) || interruptHintRe.test(lines[i])) { s = i; break }
+    }
     if (s < 0) return -1
     for (let i = s + 1; i < lines.length; i++) if (QUEUED_LINE_RE.test(lines[i])) return i
     return -1
@@ -458,12 +491,22 @@ export function createTerminalRpc({
     const interruptKey = softInterruptKeyForKind(sessionKind)
     checkSession(tmuxSession)
     if (agentId) onArmAgent(agentId); else onArmBySession(tmuxSession)
+    if (sessionKind === 'muse' && typeof resolveMuseServeState === 'function') {
+      const mspState = resolveMuseServeState({ tmuxSession })
+      if (mspState) {
+        return { ok: true, promoted: false, reason: 'nothing-queued' }
+      }
+    }
     let pane = ''
     try { pane = await capturePaneTail(tmuxSession) } catch {
       // Missing capture means there is no queued prompt to promote.
     }
-    let lines = pane.split('\n').slice(-thinkingScanLines)
-    if (!paneIsWorking(pane, sessionKind) || (sessionKind !== 'agy' && pendingQueuedIdx(lines) < 0)) {
+    let lines = cleanPaneText(pane, stripAnsi).split('\n').slice(-thinkingScanLines)
+    if (sessionKind === 'agy') {
+      if (!paneIsWorking(pane, sessionKind) || !agyHasQueuedMessage(pane)) {
+        return { ok: true, promoted: false, reason: 'nothing-queued' }
+      }
+    } else if (!paneIsWorking(pane, sessionKind) || pendingQueuedIdx(lines) < 0) {
       return { ok: true, promoted: false, reason: 'nothing-queued' }
     }
     try { await tmux('send-keys', '-t', tmuxSession, interruptKey) } catch {
@@ -477,7 +520,7 @@ export function createTerminalRpc({
       try { pane = await capturePaneTail(tmuxSession) } catch {
         // Missing capture leaves the queued state unknown for this iteration.
       }
-      lines = pane.split('\n').slice(-thinkingScanLines)
+      lines = cleanPaneText(pane, stripAnsi).split('\n').slice(-thinkingScanLines)
       if (pendingQueuedIdx(lines) < 0) return { ok: true, promoted: true }
     }
     return { ok: true, promoted: false, reason: 'timeout' }

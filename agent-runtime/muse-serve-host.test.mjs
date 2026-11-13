@@ -17,7 +17,10 @@ import {
   mspDecideApproval,
   mspAnswerUserInput,
   mspReadOutput,
+  mspInterruptSession,
+  readMuseServeSessionState,
 } from './muse-serve-ops.mjs'
+import net from 'node:net'
 
 test('uuid7 emits real version-7 ids that sort by time', () => {
   const a = uuid7()
@@ -113,4 +116,50 @@ test('ops refuse to send without the ids the protocol needs', async () => {
   await assert.rejects(mspDecideApproval(channel, { sessionId: 's' }), /approvalId/)
   await assert.rejects(mspAnswerUserInput(channel, { sessionId: 's' }), /userInputId/)
   await assert.rejects(mspReadOutput(channel, { sessionId: 's' }), /outputRef/)
+})
+
+test('mspInterruptSession sends turn/cancel over bridge.sock when a muse serve session is bound', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'muse-serve-int-'))
+  const stateDir = serveStateDir('fleet-muse-1', { tmpdir: dir })
+  mkdirSync(stateDir, { recursive: true })
+  writeFileSync(path.join(stateDir, 'session.id'), 'sess-m1\n', 'utf8')
+  writeFileSync(path.join(stateDir, 'state.json'), JSON.stringify({
+    sessionId: 'sess-m1',
+    turnId: 'turn-m9',
+    status: 'working',
+  }) + '\n', 'utf8')
+
+  const received = []
+  const sockPath = path.join(stateDir, 'bridge.sock')
+  const server = net.createServer(socket => {
+    socket.setEncoding('utf8')
+    let buf = ''
+    socket.on('data', chunk => {
+      buf += chunk
+      let nl
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim()
+        buf = buf.slice(nl + 1)
+        if (!line) continue
+        const msg = JSON.parse(line)
+        received.push(msg)
+        socket.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { cancelled: true } }) + '\n')
+      }
+    })
+  })
+  await new Promise(resolve => server.listen(sockPath, resolve))
+  try {
+    const res = await mspInterruptSession({ tmuxSession: 'fleet-muse-1', tmpdir: dir })
+    assert.deepEqual(res, { ok: true, stopped: true, via: 'msp' })
+    assert.equal(received.length, 1)
+    assert.equal(received[0].method, 'turn/cancel')
+    assert.equal(received[0].params.sessionId, 'sess-m1')
+    assert.equal(received[0].params.turnId, 'turn-m9')
+    const after = readMuseServeSessionState({ tmuxSession: 'fleet-muse-1', tmpdir: dir })
+    assert.equal(after.status, 'idle')
+    assert.equal(after.turnId, null)
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
