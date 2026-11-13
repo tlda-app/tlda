@@ -1554,6 +1554,8 @@ async function deleteAnnotation(doc, id) {
     return { ok: true, id: fullId };
   } catch (e) {
     if (e.message.includes('404')) return { ok: false, error: `Annotation not found: ${fullId}` };
+    // The server refuses a locked source card inside its delete transaction.
+    if (e.status === 409) return { ok: false, status: 409, error: e.message };
     throw e;
   }
 }
@@ -1849,7 +1851,7 @@ const httpServer = http.createServer(async (req, res) => {
       try {
         const { project: doc, id } = JSON.parse(body);
         const result = await deleteAnnotation(doc, id);
-        res.writeHead(result.ok ? 200 : 404, { 'Content-Type': 'application/json' });
+        res.writeHead(result.ok ? 200 : (result.status || 404), { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(result));
       } catch (e) {
         res.writeHead(500, { 'Content-Type': 'application/json' });

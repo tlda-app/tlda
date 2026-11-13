@@ -11,7 +11,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from '
 import { readFile, writeFile, rename, mkdir, appendFile } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import { gzipSync, gunzipSync } from 'node:zlib'
-import { customShapeSchemas } from '../../shared/document-shape-schemas.mjs'
+import { customShapeSchemas, isLockedSourceCard, isLockedSourceCardOverwrite, lockedSourceCardDiagnostic } from '../../shared/document-shape-schemas.mjs'
 import { SIGNAL_REPLAY_WINDOWS } from '../../shared/signals.ts'
 
 
@@ -594,8 +594,28 @@ export async function putShape(docName, shape) {
   assertTypedRoomRecord(shape, docName)
   const room = await getOrCreateRoom(docName)
   room.storage.transaction((txn) => {
+    refuseLockedSourceCardOverwrite(txn.get(shape.id), shape, 'overwrite')
     txn.set(shape.id, shape)
   })
+}
+
+/**
+ * A reader's locked source card (an inline-doc with props.locked) is an edge
+ * only the reader may retarget, unlock or delete, through the canvas, which
+ * writes over the sync socket. Every server-side writer below checks the lock
+ * inside its own transaction, so no REST or MCP caller can get past it by
+ * upserting, retyping or deleting the record.
+ */
+export class LockedSourceCardError extends Error {
+  constructor(shape, action) {
+    super(lockedSourceCardDiagnostic(shape, action))
+    this.name = 'LockedSourceCardError'
+    this.status = 409
+  }
+}
+
+function refuseLockedSourceCardOverwrite(current, next, action) {
+  if (isLockedSourceCardOverwrite(current, next)) throw new LockedSourceCardError(current, action)
 }
 
 /**
@@ -635,6 +655,7 @@ export async function updateShape(docName, shapeId, updater) {
     if (!current) throw new Error(`Shape not found: ${shapeId}`)
     const updated = updater(current)
     assertTypedRoomRecord(updated, docName)
+    refuseLockedSourceCardOverwrite(current, updated, 'retarget')
     txn.set(shapeId, updated)
   })
 }
@@ -643,8 +664,10 @@ export async function updateShape(docName, shapeId, updater) {
 export async function upsertShape(docName, shapeId, updater) {
   const room = await getOrCreateRoom(docName)
   room.storage.transaction((txn) => {
-    const next = updater(txn.get(shapeId) || null)
+    const current = txn.get(shapeId) || null
+    const next = updater(current)
     assertTypedRoomRecord(next, docName)
+    refuseLockedSourceCardOverwrite(current, next, 'overwrite')
     txn.set(shapeId, next)
   })
 }
@@ -856,6 +879,8 @@ export function onGlobalEvent(callback) {
 export async function deleteShape(docName, shapeId) {
   const room = await getOrCreateRoom(docName)
   room.storage.transaction((txn) => {
+    const current = txn.get(shapeId)
+    if (isLockedSourceCard(current)) throw new LockedSourceCardError(current, 'delete')
     txn.delete(shapeId)
   })
 }

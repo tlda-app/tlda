@@ -17,6 +17,7 @@
 
 import { Router } from 'express'
 import { overlaySvgProblem } from '../../shared/overlay-svg.mjs'
+import { isLockedSourceCardRetarget } from '../../shared/document-shape-schemas.mjs'
 import { describeSilent, firstAnsweringViewer, mostRecentConnection, VIEWER_PING_WAIT_MS } from '../lib/viewer-capture-target.mjs'
 import { execFile } from 'child_process'
 import { createHash, randomUUID } from 'crypto'
@@ -76,7 +77,7 @@ export { sendRecordingAudio } from './recordings.mjs'
 import { materializeRecordingAudioClip } from '../lib/recording-audio-clip.mjs'
 import { isManagedSourcePath, normalizeSourceManifest, referencedRootsFromPaths, sourceManifestContext } from '../../shared/source-manifest.mjs'
 import historyRoutes from './history.mjs'
-import { getRoomRecords, getRecord, putShape, updateShape, deleteShape, onShapeChange, getOrCreateRoom, broadcastSignal, getLastSignal, onSignal, replaceRoomSnapshot, getShapesAt, emitGlobalEvent, onGlobalEvent, UntypedRoomRecordError } from '../lib/sync-rooms.mjs'
+import { getRoomRecords, getRecord, putShape, updateShape, deleteShape, onShapeChange, getOrCreateRoom, broadcastSignal, getLastSignal, onSignal, replaceRoomSnapshot, getShapesAt, emitGlobalEvent, onGlobalEvent, UntypedRoomRecordError, LockedSourceCardError } from '../lib/sync-rooms.mjs'
 import { getActiveEnvName, getFleetServerUrl, getServerUrl } from '../../shared/config.mjs'
 import { FORMATS_WITH_OWN_PAGE_INFO } from '../../shared/document-formats.mjs'
 import { gitBlobId } from '../../shared/git-blob-id.mjs'
@@ -2440,6 +2441,7 @@ router.post('/:name/shapes', requireOperatorWrite, async (req, res) => {
     await putShape(syncRoomName(req.params.name), shape)
     res.json({ ok: true, id: shape.id })
   } catch (e) {
+    if (e instanceof LockedSourceCardError) return res.status(409).json({ error: e.message })
     res.status(e instanceof UntypedRoomRecordError ? 400 : 500).json({ error: e.message })
   }
 })
@@ -2454,6 +2456,7 @@ router.put('/:name/shapes/:id', requireOperatorWrite, async (req, res) => {
   const updates = req.body
   try {
     await updateShape(syncRoomName(req.params.name), shapeId, (current) => {
+      if (isLockedSourceCardRetarget(current, updates)) throw new LockedSourceCardError(current, 'retarget')
       // Deep merge props
       const merged = { ...current, ...updates }
       if (updates.props) {
@@ -2470,6 +2473,7 @@ router.put('/:name/shapes/:id', requireOperatorWrite, async (req, res) => {
     })
     res.json({ ok: true, id: shapeId })
   } catch (e) {
+    if (e instanceof LockedSourceCardError) return res.status(409).json({ error: e.message })
     if (e.message.includes('not found')) return res.status(404).json({ error: e.message })
     res.status(500).json({ error: e.message })
   }
@@ -2484,6 +2488,7 @@ router.delete('/:name/shapes/:id', requireOperatorWrite, async (req, res) => {
     await deleteShape(syncRoomName(req.params.name), shapeId)
     res.json({ ok: true })
   } catch (e) {
+    if (e instanceof LockedSourceCardError) return res.status(409).json({ error: e.message })
     res.status(500).json({ error: e.message })
   }
 })

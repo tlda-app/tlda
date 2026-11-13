@@ -41,6 +41,13 @@ import { deckWritingShapeId } from '../loaders/deckWriting'
 import { navigateToPage, navigateToAnchor, parseHeadings, renderTocTitle, stripTex, type TocLevel, type TocEntry } from './helpers'
 import { computeRealLevelFolded } from './tocFoldPolicy'
 import { documentInView } from './tocDocumentInView'
+import {
+  computeSourceDocumentAccounting,
+  parseExternalCardTarget,
+  recognizeExplicitSourcePages,
+  type SourcePageAccountingSummary,
+  type SourceSectionAccountingState,
+} from './tocSourceGraph'
 import { hasSourceMapping } from '../../shared/document-formats.mjs'
 
 
@@ -534,6 +541,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
       h: number
       url: string
       title: string
+      locked: boolean
       targetLine?: number
       targetFile?: string
       anchorShapeId?: string
@@ -557,7 +565,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
       const meta = s.meta as { sourceAnchor?: { shapeId?: string; file?: string; line?: number }; friendly_name?: string; authorId?: string } | undefined
       const anchor = meta?.sourceAnchor
       if ((s.type as string) === 'inline-doc') {
-        const props = s.props as { w?: number; h?: number; url?: string; title?: string; line?: number; file?: string } | undefined
+        const props = s.props as { w?: number; h?: number; url?: string; title?: string; line?: number; file?: string; locked?: boolean } | undefined
         cards.push({
           id: s.id,
           x: s.x,
@@ -566,6 +574,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
           h: props?.h || 420,
           url: String(props?.url || ''),
           title: String(props?.title || ''),
+          locked: Boolean(props?.locked),
           targetLine: typeof props?.line === 'number' ? props.line : undefined,
           targetFile: typeof props?.file === 'string' && props.file ? props.file : undefined,
           anchorShapeId: typeof anchor?.shapeId === 'string' ? anchor.shapeId : undefined,
@@ -601,6 +610,8 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
     badge: string
     title: string
     subtitle?: string
+    cardId?: string
+    locked?: boolean
     clipBounds: ClipBounds | null
     requestedShapeIds: string[]
     nav: () => void
@@ -618,9 +629,19 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
     selfPreview: BipartiteNodePreview | null
   }
 
-  const bipartiteByRow = useMemo(() => {
+  const bipartiteGraph = useMemo(() => {
     const map = new Map<number, BipartiteRowData>()
-    if (!doc || items.length === 0) return map
+    const emptySourcePages = new Set<number>()
+    const emptySectionState = new Map<number, SourceSectionAccountingState>()
+    const emptySummary = new Map<number, SourcePageAccountingSummary>()
+    if (!doc || items.length === 0) {
+      return {
+        byRow: map,
+        sourcePages: emptySourcePages,
+        sectionStateByRow: emptySectionState,
+        summaryByPage: emptySummary,
+      }
+    }
     const normPath = (p?: string) => String(p || '').replace(/^\.\//, '').trim()
     const slides = doc.slideInfo?.[0]?.slides ?? []
     const deckRects = doc.deckLayout?.rects ?? []
@@ -805,28 +826,38 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
 
     const addNeighbor = (rIdx: number, preview: BipartiteNodePreview) => {
       const rowData = ensureRow(rIdx)
-      if (!rowData.neighbors.some(n => n.key === preview.key)) {
+      const existing = rowData.neighbors.find(n => n.key === preview.key)
+      if (!existing) {
         rowData.neighbors.push(preview)
+      } else {
+        if (preview.locked) existing.locked = true
+        if (!existing.cardId && preview.cardId) existing.cardId = preview.cardId
       }
     }
+
+    const cardEndpoints: Array<{ pageA: number | null; rowA: number | null; pageB: number | null; rowB: number | null }> = []
 
     for (const card of canvasAnnotations.cards) {
       const pageA = resolvePageByAnchor(card.anchorShapeId, card.anchorFile)
       const rowA = pageA != null ? findRowForPageAndLine(pageA, card.anchorLine) : null
       const pageB = resolvePageByTarget(card.targetFile, card.url)
       const rowB = pageB != null ? findRowForPageAndLine(pageB, card.targetLine) : null
+      cardEndpoints.push({ pageA, rowA, pageB, rowB })
 
       if (pageA != null && rowA != null && pageB != null) {
         const previewB = buildNodePreview(pageB, card.targetLine, rowB)
-        if (previewB) addNeighbor(rowA, previewB)
+        if (previewB) addNeighbor(rowA, { ...previewB, cardId: card.id, locked: card.locked })
       } else if (pageA != null && rowA != null) {
         // Card pointing to an external project/version
+        const ext = parseExternalCardTarget(card.url, card.targetLine, card.targetFile)
         addNeighbor(rowA, {
           key: `card-${card.id}`,
           kind: 'external',
-          shortLabel: card.targetLine ? `L${card.targetLine}` : 'card',
-          badge: card.targetFile || 'Linked card',
+          shortLabel: ext.shortLabel,
+          badge: ext.badge,
           title: card.title || card.url,
+          cardId: card.id,
+          locked: card.locked,
           clipBounds: { x: card.x, y: card.y, w: card.w, h: card.h },
           requestedShapeIds: [card.id],
           nav: () => editor.centerOnPoint({ x: card.x + card.w / 2, y: card.y + card.h / 2 }, { animation: { duration: 300 } }),
@@ -835,7 +866,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
 
       if (pageB != null && rowB != null && pageA != null && (pageA !== pageB || rowA !== rowB)) {
         const previewA = buildNodePreview(pageA, card.anchorLine, rowA)
-        if (previewA) addNeighbor(rowB, previewA)
+        if (previewA) addNeighbor(rowB, { ...previewA, cardId: card.id, locked: card.locked })
       }
     }
 
@@ -860,8 +891,30 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
       })
     }
 
-    return map
+    const sourcePages = recognizeExplicitSourcePages({
+      docFormat: doc.format,
+      pages: doc.pages,
+      pageInfos: doc.slideInfo,
+      cardEndpoints,
+    })
+    const { sectionStateByRow, summaryByPage } = computeSourceDocumentAccounting({
+      items,
+      sourcePages,
+      rowsByIndex: map,
+    })
+
+    return {
+      byRow: map,
+      sourcePages,
+      sectionStateByRow,
+      summaryByPage,
+    }
   }, [doc, items, canvasAnnotations, editor, activateDeckSlide, handleHtmlNav])
+
+  const bipartiteByRow = bipartiteGraph.byRow
+  const sourcePages = bipartiteGraph.sourcePages
+  const sourceSectionStatus = bipartiteGraph.sectionStateByRow
+  const sourcePageSummary = bipartiteGraph.summaryByPage
 
   const [hoveredBipartite, setHoveredBipartite] = useState<{ rowIdx: number; top: number; left: number; flipLeft: boolean } | null>(null)
   const hoverCloseTimerRef = useRef<number | null>(null)
@@ -894,49 +947,106 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
   }, [bipartiteByRow, clearHoverCloseTimer])
 
   function renderBipartiteBadges(i: number) {
+    const h = items[i]
+    const pageNum = h?.canvasPage ?? h?.page ?? 1
+    const isFoldedSourceTitle = sourcePages.has(pageNum)
+      && isDocumentTitleRow(i)
+      && (isOtherDocument(i) || (!normalizedQuery && (collapsed?.has(i) ?? false)))
+    const summary = isFoldedSourceTitle ? sourcePageSummary.get(pageNum) : undefined
+    const sectionState = sourceSectionStatus.get(i)
     const data = bipartiteByRow.get(i)
-    if (!data || (data.neighbors.length === 0 && data.notes.length === 0)) return null
-    const notesOnly = data.neighbors.length === 0 && data.notes.length > 0
+    const hasEdgesOrNotes = Boolean(data && (data.neighbors.length > 0 || data.notes.length > 0))
+
+    if (!hasEdgesOrNotes) {
+      if (summary && summary.total > 0) {
+        return (
+          <span className="toc-bipartite-badges">
+            <span
+              className="toc-bipartite-chip toc-bipartite-chip--summary"
+              title={`${summary.accounted} of ${summary.total} source sections accounted for (used or disused)`}
+            >
+              {`${summary.accounted}/${summary.total}`}
+            </span>
+          </span>
+        )
+      }
+      if (sectionState === 'unused') {
+        return (
+          <span className="toc-bipartite-badges">
+            <button
+              type="button"
+              className="toc-bipartite-chip toc-bipartite-chip--unused"
+              onClick={(e) => { e.stopPropagation(); h?.nav() }}
+              title="Unused source section (no slide card or disused note)"
+            >
+              unused
+            </button>
+          </span>
+        )
+      }
+      return null
+    }
+
+    const notesOnly = data!.neighbors.length === 0 && data!.notes.length > 0
+    const isDisusedSection = sectionState === 'disused' && notesOnly
     return (
       <span
         className="toc-bipartite-badges"
         onMouseEnter={(e) => { openBipartiteHover(i, e.currentTarget.closest('.toc-item') as HTMLElement || e.currentTarget) }}
         onMouseLeave={scheduleHoverClose}
       >
-        {data.neighbors.slice(0, 2).map(neighbor => (
+        {summary && summary.total > 0 && (
+          <span
+            className="toc-bipartite-chip toc-bipartite-chip--summary"
+            title={`${summary.accounted} of ${summary.total} source sections accounted for (used or disused)`}
+          >
+            {`${summary.accounted}/${summary.total}`}
+          </span>
+        )}
+        {data!.neighbors.slice(0, 2).map(neighbor => (
           <button
             key={neighbor.key}
             type="button"
-            className={`toc-bipartite-chip toc-bipartite-chip--${neighbor.kind}`}
+            className={`toc-bipartite-chip toc-bipartite-chip--${neighbor.kind}${neighbor.locked ? ' toc-bipartite-chip--locked' : ''}`}
             onClick={(e) => { e.stopPropagation(); neighbor.nav() }}
-            title={`${neighbor.badge}: ${neighbor.title}`}
+            title={`${neighbor.badge}: ${neighbor.title}${neighbor.locked ? ' (locked)' : ''}`}
           >
-            {neighbor.kind === 'slide' ? `→ ${neighbor.shortLabel}` : neighbor.shortLabel}
+            {`${neighbor.kind === 'slide' || neighbor.kind === 'external' ? `→ ${neighbor.shortLabel}` : neighbor.shortLabel}${neighbor.locked ? ' 🔒' : ''}`}
           </button>
         ))}
-        {data.neighbors.length > 2 && (
+        {data!.neighbors.length > 2 && (
           <span className="toc-bipartite-chip toc-bipartite-chip--more">
-            +{data.neighbors.length - 2}
+            +{data!.neighbors.length - 2}
           </span>
         )}
-        {notesOnly && (
+        {isDisusedSection && (
           <button
             type="button"
-            className="toc-bipartite-chip toc-bipartite-chip--note"
-            onClick={(e) => { e.stopPropagation(); data.notes[0]?.nav() }}
-            title={data.notes[0]?.text}
+            className="toc-bipartite-chip toc-bipartite-chip--disused"
+            onClick={(e) => { e.stopPropagation(); data!.notes[0]?.nav() }}
+            title={data!.notes[0]?.text ? `Disused: ${data!.notes[0].text}` : 'Disused source section'}
           >
-            {`${data.notes.length} note${data.notes.length > 1 ? 's' : ''}`}
+            disused
           </button>
         )}
-        {!notesOnly && data.notes.length > 0 && (
+        {notesOnly && !isDisusedSection && (
           <button
             type="button"
             className="toc-bipartite-chip toc-bipartite-chip--note"
-            onClick={(e) => { e.stopPropagation(); data.notes[0]?.nav() }}
-            title={data.notes[0]?.text}
+            onClick={(e) => { e.stopPropagation(); data!.notes[0]?.nav() }}
+            title={data!.notes[0]?.text}
           >
-            {data.notes.length}n
+            {`${data!.notes.length} note${data!.notes.length > 1 ? 's' : ''}`}
+          </button>
+        )}
+        {!notesOnly && data!.notes.length > 0 && (
+          <button
+            type="button"
+            className="toc-bipartite-chip toc-bipartite-chip--note"
+            onClick={(e) => { e.stopPropagation(); data!.notes[0]?.nav() }}
+            title={data!.notes[0]?.text}
+          >
+            {data!.notes.length}n
           </button>
         )}
       </span>
@@ -1155,7 +1265,9 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
             <span className="toc-bipartite-fan-meta">
               {activeBipartite.neighbors.length > 0
                 ? `${activeBipartite.neighbors.length} connected node${activeBipartite.neighbors.length > 1 ? 's' : ''}`
-                : `${activeBipartite.notes.length} note${activeBipartite.notes.length > 1 ? 's' : ''}`}
+                : sourceSectionStatus.get(hoveredBipartite.rowIdx) === 'disused'
+                  ? `disused · ${activeBipartite.notes.length} note${activeBipartite.notes.length > 1 ? 's' : ''}`
+                  : `${activeBipartite.notes.length} note${activeBipartite.notes.length > 1 ? 's' : ''}`}
             </span>
           </div>
           <div className="toc-bipartite-fan-scroll">
@@ -1164,6 +1276,26 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
                 <div className="toc-bipartite-node-header" onClick={node.nav}>
                   <span className={`toc-bipartite-chip toc-bipartite-chip--${node.kind}`}>{node.badge}</span>
                   <span className="toc-bipartite-node-title">{node.title}</span>
+                  {node.cardId && (
+                    <button
+                      type="button"
+                      className={`toc-bipartite-node-lock${node.locked ? ' toc-bipartite-node-lock--locked' : ''}`}
+                      title={node.locked ? 'Unlock source edge' : 'Lock source edge'}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        const shape = editor.getShape(node.cardId as TLShapeId) as { id: TLShapeId; type: string; props?: Record<string, unknown> } | undefined
+                        if (shape) {
+                          editor.updateShape({
+                            id: shape.id,
+                            type: shape.type,
+                            props: { ...shape.props, locked: !node.locked },
+                          } as unknown as Parameters<typeof editor.updateShape>[0])
+                        }
+                      }}
+                    >
+                      {node.locked ? '🔒' : '🔓'}
+                    </button>
+                  )}
                   <span className="toc-bipartite-node-jump">Jump ↗</span>
                 </div>
                 {node.clipBounds && (
@@ -1210,7 +1342,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
             {activeBipartite.notes.map(note => (
               <div key={note.id} className="toc-bipartite-note-card" onClick={note.nav}>
                 <div className="toc-bipartite-note-meta">
-                  <span>Note</span>
+                  <span>{sourceSectionStatus.get(hoveredBipartite.rowIdx) === 'disused' ? 'Disused · Note' : 'Note'}</span>
                   {note.line ? <span>L{note.line}</span> : null}
                   {note.author ? <span>{note.author}</span> : null}
                 </div>

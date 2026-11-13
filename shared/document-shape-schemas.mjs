@@ -320,6 +320,7 @@ export const customShapeSchemas = {
       line: T.optional(T.number),
       file: T.optional(T.string),
       collapsed: T.optional(T.boolean),
+      locked: T.optional(T.boolean),
     },
     migrations: createMigrationSequence({
       sequenceId: 'com.tldraw.shape.inline-doc',
@@ -413,4 +414,53 @@ export const customShapeSchemas = {
       sequence: [],
     }),
   },
+}
+
+export function lockedSourceCardDiagnostic(shape, action = 'delete') {
+  const anchor = shape?.meta?.sourceAnchor || {}
+  const sourceFile = anchor.file || shape?.props?.file || 'source'
+  const line = anchor.line ?? shape?.props?.line ?? '?'
+  const title = shape?.props?.title || shape?.props?.url || 'slide'
+  return `Refusing to ${action} locked source card ${shape?.id || 'unknown'} (${sourceFile}:L${line} <-> ${title}); only a human reader can unlock a locked edge`
+}
+
+export function isLockedSourceCard(shape) {
+  return shape?.type === 'inline-doc' && shape?.props?.locked === true
+}
+
+function sameSourceAnchor(a, b) {
+  const prev = a || {}
+  const next = b || {}
+  return next.file === prev.file && next.line === prev.line && next.shapeId === prev.shapeId
+}
+
+// A partial update (REST PUT) to a locked card: it may move, resize or fold the
+// card, but not change what the card points at, swap its type, or unlock it.
+// Unlocking is the reader's lock toggle in the canvas, which writes through
+// the sync socket, never through the server's shape writers.
+export function isLockedSourceCardRetarget(current, updates) {
+  if (!isLockedSourceCard(current)) return false
+  if (updates && 'type' in updates && updates.type !== current.type) return true
+  if (updates?.props) {
+    if (updates.props.locked === false) return true
+    for (const key of ['url', 'file', 'line']) {
+      if (key in updates.props && updates.props[key] !== current.props?.[key]) return true
+    }
+  }
+  if (updates?.meta && 'sourceAnchor' in updates.meta) {
+    if (!sameSourceAnchor(current.meta?.sourceAnchor, updates.meta.sourceAnchor)) return true
+  }
+  return false
+}
+
+// A whole-record write over a locked card (putShape's upsert, updateShape's
+// result): the next record must still be a locked inline-doc pointing at the
+// same target and source anchor.
+export function isLockedSourceCardOverwrite(current, next) {
+  if (!isLockedSourceCard(current)) return false
+  if (!isLockedSourceCard(next)) return true
+  for (const key of ['url', 'file', 'line']) {
+    if (next.props?.[key] !== current.props?.[key]) return true
+  }
+  return !sameSourceAnchor(current.meta?.sourceAnchor, next.meta?.sourceAnchor)
 }

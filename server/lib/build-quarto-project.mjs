@@ -543,6 +543,7 @@ export async function buildQuartoProject(name, log = console.log, {
         retained = await retainArtifact({
           project: name, root, branch, storeRoot, sourceRevision, libraryRevision, buildId,
           referencedSources,
+          tldaRole: readQuartoRootRole(projectDir, root) || null,
           // THIS ROOT'S OWN OUTPUT, not the project's whole render directory.
           // Retaining `_book` wholesale gave every root an artifact containing
           // every other root's pages, so the linker would assemble each chapter
@@ -584,6 +585,9 @@ export async function buildQuartoProject(name, log = console.log, {
   // publication replaces, so it must be complete every time rather than only
   // when something changed.
   const linkStartedAt = Date.now()
+  const sourceRoles = Object.fromEntries(
+    declared.map(root => [root, readQuartoRootRole(projectDir, root)]).filter(([, role]) => Boolean(role)),
+  )
   const toc = linkBook({
     project: name, branch, into: outputDir, storeRoot, log, declaredRoots: declared,
     // The part/chapter classification, from this revision's own config.
@@ -598,6 +602,7 @@ export async function buildQuartoProject(name, log = console.log, {
     // So an item linking one root gets that root's level when the config names it and nothing
     // otherwise. No item is handed the book's root set — that defect was in the set.
     declaredEntries: declaredEntriesOfRevision(projectDir),
+    sourceRoles,
   })
   // THE PHASE SPLIT, on one line, in the same shape as the instance timing the
   // worker already prints. Linking is the phase Skip's model says must stay
@@ -707,6 +712,21 @@ function wantsReaderCompanion(projectDir, root) {
     throw new Error(`[qmd] ${root}: tlda.reader must be true or false`)
   }
   return value === true
+}
+
+export function readQuartoRootRole(projectDir, root) {
+  if (!MARKABLE_QUARTO_ROOT_RE.test(root) || !existsSync(join(projectDir, root))) return undefined
+  const text = readFileSync(join(projectDir, root), 'utf8')
+  const front = text.match(/^---\s*\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)
+  if (!front) return undefined
+  let parsed
+  try {
+    parsed = parseYaml(front[1])
+  } catch {
+    return undefined
+  }
+  const role = parsed?.['tlda-role'] ?? parsed?.tlda?.role
+  return typeof role === 'string' && role.trim() ? role.trim() : undefined
 }
 
 function primaryPageIn(staged) {

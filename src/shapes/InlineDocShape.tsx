@@ -34,6 +34,8 @@ export class InlineDocShapeUtil extends BaseBoxShapeUtil<any> {
     file: T.optional(T.string),
     // Folded to a dot in place, like a sticky note; a tap opens it again.
     collapsed: T.optional(T.boolean),
+    // Locked source-to-slide edge: protected from agent deletion/retargeting.
+    locked: T.optional(T.boolean),
   }
 
   getDefaultProps() {
@@ -75,6 +77,10 @@ const CARD_COLOR = '#9370db'
 
 function setCollapsed(editor: Editor, shape: any, collapsed: boolean) {
   editor.updateShape({ id: shape.id, type: shape.type, props: { collapsed } } as Parameters<Editor['updateShape']>[0])
+}
+
+function setLocked(editor: Editor, shape: any, locked: boolean) {
+  editor.updateShape({ id: shape.id, type: shape.type, props: { locked } } as Parameters<Editor['updateShape']>[0])
 }
 
 /**
@@ -361,20 +367,34 @@ function DocCard({ shape }: { shape: any }) {
     return () => { stopped = true; window.clearTimeout(timer) }
   }, [editor, pageId, pageH, line, file, innerW, readerMoved])
 
+  const locked = Boolean(shape.props.locked)
+
   return (
     <HTMLContainer style={{ pointerEvents: 'all' }}>
       <div className="doc-card" title={title} style={{ width: w, height: h, padding: RIM, boxSizing: 'border-box', position: 'relative' }}>
-        {/* Shown on hover only: fold to a dot (top left, as a sticky note does) and close. */}
+        {/* Shown on hover only: fold to a dot (top left, as a sticky note does), lock, and close. */}
         <div
           className="doc-card-ctl doc-card-fold"
           title="Fold to a dot"
           onPointerDown={(e) => { stopEventPropagation(e); setCollapsed(editor, shape, true) }}
         />
         <div
-          className="doc-card-ctl doc-card-close"
-          title="Close"
-          onPointerDown={(e) => { stopEventPropagation(e); editor.deleteShapes([shape.id]) }}
-        >×</div>
+          className={`doc-card-ctl doc-card-lock${locked ? ' doc-card-lock--locked' : ''}`}
+          title={locked ? 'Unlock source edge (currently protected from agent deletion/retargeting)' : 'Lock source edge against agent deletion/retargeting'}
+          onPointerDown={(e) => {
+            stopEventPropagation(e)
+            setLocked(editor, shape, !locked)
+          }}
+        >
+          {locked ? '🔒' : '🔓'}
+        </div>
+        {!locked && (
+          <div
+            className="doc-card-ctl doc-card-close"
+            title="Close"
+            onPointerDown={(e) => { stopEventPropagation(e); editor.deleteShapes([shape.id]) }}
+          >×</div>
+        )}
         <div
           ref={contentRef}
           className="doc-card-content"

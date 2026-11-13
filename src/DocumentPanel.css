@@ -908,39 +908,93 @@ html[data-theme="dark"] .toc-deck-light--green { color: #22c55e; }
 html[data-theme="dark"] .toc-deck-light--yellow { color: #f59e0b; }
 html[data-theme="dark"] .toc-deck-light--red { color: #ef4444; }
 
-/* Bipartite ToC correspondence badges & scrollable hover fan */
+/* Bipartite ToC correspondence badges & scrollable hover fan.
+   Ultra-subtle monochrome inline markers (chat#10430847: "subtle subtle subtle"):
+   borderless, low-opacity text at the right edge of the row so annotations never
+   overwhelm headings or slide titles. */
 .toc-bipartite-badges {
   margin-left: auto;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   flex: none;
   padding-left: 6px;
+}
+
+.toc-bipartite-badges + .toc-row-timing {
+  margin-left: 0;
 }
 
 .toc-bipartite-chip {
   display: inline-flex;
   align-items: center;
-  padding: 0 5px;
-  border-radius: 3px;
-  font-size: 9px;
-  font-weight: 600;
-  line-height: 1.5;
-  letter-spacing: 0.02em;
-  border: 1px solid currentColor;
+  padding: 0 2px;
+  border: none;
+  border-radius: 2px;
+  font-size: 9.5px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+  letter-spacing: 0.01em;
   background: none;
   color: inherit;
-  opacity: 0.55;
+  opacity: 0.44;
   cursor: pointer;
   white-space: nowrap;
-  max-width: 110px;
+  max-width: 96px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.toc-bipartite-chip--unused {
+  opacity: 0.28;
+  font-style: italic;
+}
+
+.toc-bipartite-chip--disused {
+  opacity: 0.42;
+  font-style: italic;
+}
+
+.toc-bipartite-chip--summary {
+  opacity: 0.38;
+  cursor: default;
 }
 
 .toc-bipartite-chip:hover {
   opacity: 0.85;
   background: none;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.toc-bipartite-chip--summary:hover {
+  opacity: 0.65;
+  text-decoration: none;
+}
+
+.toc-bipartite-node-header .toc-bipartite-chip {
+  opacity: 0.65;
+  font-weight: 600;
+  padding: 0;
+  max-width: none;
+}
+
+.toc-bipartite-node-lock {
+  border: none;
+  background: none;
+  padding: 0 2px;
+  font-size: 9.5px;
+  line-height: 1;
+  color: inherit;
+  opacity: 0.45;
+  cursor: pointer;
+  flex: none;
+}
+
+.toc-bipartite-node-lock:hover,
+.toc-bipartite-node-lock--locked {
+  opacity: 0.85;
 }
 
 .toc-bipartite-hover-fan {

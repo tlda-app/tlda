@@ -22,10 +22,12 @@ export interface HtmlPageEntry {
   tabLabel?: string
   variant?: 'chapter' | 'slides' | 'solutions'
   slides?: DeckSlide[]
+  tldaRole?: string
   source?: {
     type?: string
     format?: string
     file?: string
+    role?: string
   }
 }
 
@@ -219,6 +221,7 @@ export function createHtmlDocumentFromPageInfo(
             materializedFile: info.file,
           }
         : undefined,
+      ...(info.tldaRole ? { tldaRole: info.tldaRole } : {}),
       source: info.source,
     })
   }

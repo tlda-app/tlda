@@ -238,7 +238,8 @@ export interface PageInfoEntry {
   title?: string
   variant?: string
   map?: string
-  source?: { file?: string }
+  tldaRole?: string
+  source?: { file?: string; role?: string }
 }
 
 const pageInfoCache = new Map<string, PageInfoEntry[] | null>()

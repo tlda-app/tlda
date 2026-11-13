@@ -56,10 +56,12 @@ export interface SvgPage {
   targetBasePath?: string  // per-page basePath for multi-target docs
   pageInTarget?: number    // 1-based page number within the target
   targetName?: string      // which target this page belongs to
+  tldaRole?: string
   source?: {
     type?: string
     format?: string
     file?: string
+    role?: string
   }
 }
 
@@ -71,8 +73,9 @@ export interface SlideInfo {
   /** The deck's address space, one entry per slide. See deckLayout.ts. */
   slides?: DeckSlide[]
   variant?: 'slides'
+  tldaRole?: string
   /** The source root rendered by this deck. */
-  source?: { file?: string }
+  source?: { file?: string; role?: string }
   build?: { sourceRevision?: string }
 }
 

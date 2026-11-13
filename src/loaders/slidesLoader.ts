@@ -100,12 +100,14 @@ export function createSlidesDocumentFromPageInfo(
         file: info.file,
         ...(info.variant ? { variant: info.variant } : {}),
         ...(info.source?.file ? { source: info.source } : {}),
+        ...(info.tldaRole ? { tldaRole: info.tldaRole } : {}),
         meta: {
           spatialWorldDocument: true,
           spatialWorldIdentity: info.file,
           spatialWorldTitle: compTitle,
           materializedFile: info.file,
           title: compTitle,
+          ...(info.tldaRole || info.source?.role ? { tldaRole: info.tldaRole || info.source?.role } : {}),
         },
       })
     }

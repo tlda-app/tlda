@@ -59,7 +59,7 @@ export function linkBookOffLoop({ log = console.log, ...options }) {
  * transaction, never one root's raw render — which is what stops a partial
  * state ever being live.
  */
-export function linkBook({ project, branch = 'main', declaredRoots = [], declaredEntries = null, outputs = null, into, storeRoot = null, items = null, log = console.log }) {
+export function linkBook({ project, branch = 'main', declaredRoots = [], declaredEntries = null, sourceRoles = null, outputs = null, into, storeRoot = null, items = null, log = console.log }) {
   if (!project || !into) throw new Error('linkBook requires project and into')
   // A ROOT WHOSE COMPILED BYTES ARE GONE LINKS AS UNBUILT, which is the
   // behaviour already below for a root with no artifact at all: an entry
@@ -103,6 +103,7 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], declare
   // manifest. Levels come from the revision's own config, matched on the exact
   // source path.
   const levelFor = new Map((declaredEntries || []).map(entry => [entry.path, entry.level]))
+  const roleFor = new Map(Object.entries(sourceRoles || {}))
   const selectedBySource = new Map()
   if (outputs !== null) {
     if (!Array.isArray(outputs)) throw new Error('[link] outputs must be an array when supplied')
@@ -151,6 +152,7 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], declare
     // the document manifest REFUSES a page without positive dimensions, so
     // omitting them failed the build after a good render. Not invented here;
     // taken from the path that already serves HTML.
+    const sourceRole = roleFor.get(root) || held.provenance.tldaRole
     for (const rootPage of rootPages) pages.push({
       file: rootPage.file, title: '', width: HTML_PAGE_WIDTH, height: HTML_PAGE_HEIGHT,
       ...(rootPage.variant ? { variant: rootPage.variant } : {}),
@@ -164,7 +166,11 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], declare
       // `source` as a bare path string, which is what `projects.mjs:1481`
       // filters on. I wrote a string into both, so the publication's page
       // selection read `undefined` for every page.
-      source: { file: root },
+      source: {
+        file: root,
+        ...(sourceRole ? { role: sourceRole } : {}),
+      },
+      ...(sourceRole ? { tldaRole: sourceRole } : {}),
       ...(levelFor.get(root) ? { tocLevel: levelFor.get(root) } : {}),
       // WHICH BUILD PRODUCED THIS PAGE, published where a reader of
       // `page-info.json` can reach it. The model records this in the artifact's

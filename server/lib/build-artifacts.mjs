@@ -228,7 +228,7 @@ function readProvenance(dir, label) {
  * artifact under a name something may select. The previous builds of this root
  * are untouched — this adds one.
  */
-export async function retainArtifact({ project, root, branch = 'main', fromDir, sourceRevision, libraryRevision = null, referencedSources = [], storeRoot = null, buildId: providedBuildId = null }) {
+export async function retainArtifact({ project, root, branch = 'main', fromDir, sourceRevision, libraryRevision = null, referencedSources = [], tldaRole = null, storeRoot = null, buildId: providedBuildId = null }) {
   if (!project || !root || !fromDir) throw new Error('retainArtifact requires project, root and fromDir')
   if (!sourceRevision) throw new Error(`[artifact] ${root}: retaining requires the source revision that produced it`)
   if (!existsSync(fromDir)) throw new Error(`[artifact] ${root}: nothing to retain at ${fromDir}`)
@@ -271,6 +271,7 @@ export async function retainArtifact({ project, root, branch = 'main', fromDir, 
       // built against an older library be labelled rather than invalidated.
       libraryRevision,
       ...(referencedSources.length ? { referencedSources } : {}),
+      ...(tldaRole ? { tldaRole } : {}),
       retainedAt: new Date().toISOString(),
     }, null, 2)}\n`)
     // Nothing is removed. The target name is new by construction, so a retain
