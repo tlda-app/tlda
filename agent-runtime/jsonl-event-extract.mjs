@@ -116,13 +116,23 @@ export function parseSessionRecord(obj) {
   return ev
 }
 
-export function createActivityExtractor({ now = () => Date.now() } = {}) {
+export const PENDING_TOOLS_MAX = 2000
+
+export function createActivityExtractor({ now = () => Date.now(), maxPendingTools = PENDING_TOOLS_MAX } = {}) {
   // Pending pretty-print tool_uses waiting for their results. Keyed by
   // tool_use_id. Entries expire after 30s to avoid leaking memory on abandoned
   // tool calls.
   const pendingPrettyPrint = new Map()
   const pendingTools = new Map()
   const pendingOutputParents = new Map()
+
+  function rememberPendingTool(id, entry) {
+    if (pendingTools.has(id)) pendingTools.delete(id)
+    pendingTools.set(id, entry)
+    while (pendingTools.size > maxPendingTools) {
+      pendingTools.delete(pendingTools.keys().next().value)
+    }
+  }
 
   /**
    * The thing a poll is parked on, when the poll itself has one.
@@ -203,7 +213,7 @@ export function createActivityExtractor({ now = () => Date.now() } = {}) {
         if (ev.type === 'user' && block.type === 'text') continue
         if (block.type === 'tool_use') {
           if (block.codexCompletion) {
-            const match = [...pendingTools].find(([, pending]) => pending.scope === correlationScope && matchesCodexCompletion(block, pending))
+            const match = [...pendingTools].reverse().find(([, pending]) => pending.scope === correlationScope && matchesCodexCompletion(block, pending))
             if (match) {
               const [id, pending] = match
               block = { ...block, id, correlationId: id, input: { ...block.input, ...pending.input } }
@@ -259,7 +269,7 @@ export function createActivityExtractor({ now = () => Date.now() } = {}) {
           if (block.correlationId) evt.correlationId = block.correlationId
           if (Object.keys(input).length > 0) evt.input = input
           if (block.id && evt.status !== 'completed' && evt.status !== 'error') {
-            pendingTools.set(block.id, {
+            rememberPendingTool(block.id, {
               tool: humanName, arg, input, ts: ev.timestamp,
               codex: block.codex === true, scope: correlationScope,
               completionExpected: block.completionExpected === true,
@@ -319,7 +329,12 @@ export function createActivityExtractor({ now = () => Date.now() } = {}) {
         }
         // An exec script finishing (or yielding) does not establish that each
         // command it mentioned succeeded. Its completed items carry that fact.
-        if (pending.completionExpected) continue
+        // If the enclosing script itself errored without yielding a cell, any
+        // remaining inner call never ran and can be dropped immediately.
+        if (pending.completionExpected) {
+          if (stored.isError && !yieldedCell) pendingTools.delete(id)
+          continue
+        }
         pendingTools.delete(id)
         result.push({
           tool: pending.tool,
@@ -357,7 +372,11 @@ export function createActivityExtractor({ now = () => Date.now() } = {}) {
     return result
   }
 
-  return { extractActivityEvents, pendingCount: () => pendingPrettyPrint.size }
+  return {
+    extractActivityEvents,
+    pendingCount: () => pendingPrettyPrint.size,
+    pendingToolsCount: () => pendingTools.size,
+  }
 }
 
 export const defaultActivityExtractor = createActivityExtractor()
