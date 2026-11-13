@@ -2803,10 +2803,10 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
 // canvas strip, Classroom and a published deck opened directly size a figure
 // the same way.
 const SLIDE_FIGURE_OWN_SIZE_CSS = [
-  '.reveal .slide>img.quarto-figure-center{display:block;margin-left:auto;margin-right:auto}',
-  '.reveal .slide>img.quarto-figure-left{display:block;margin-left:0;margin-right:auto}',
-  '.reveal .slide>img.quarto-figure-right{display:block;margin-left:auto;margin-right:0}',
-  '.reveal .slides section>img,.reveal .slides section>video{max-height:none!important}',
+  '.reveal .slides section>img,.reveal .slides section>video{max-height:none!important;align-self:flex-start}',
+  '.reveal .slide>img.quarto-figure-center{display:block;margin-left:auto;margin-right:auto;align-self:center}',
+  '.reveal .slide>img.quarto-figure-left{display:block;margin-left:0;margin-right:auto;align-self:flex-start}',
+  '.reveal .slide>img.quarto-figure-right{display:block;margin-left:auto;margin-right:0;align-self:flex-end}',
 ].join('\n')
 const SLIDE_FIGURE_OWN_SIZE_STYLE = `
 <style id="tlda-slide-figure-own-size">
@@ -2818,14 +2818,22 @@ ${SLIDE_FIGURE_OWN_SIZE_CSS}
 // with `position: absolute; bottom: 20px` (and omits `bottom: auto` on
 // `.scrollable`). Under unbounded-height slides, an out-of-flow aside collides
 // with body content near or past the authored slide height and is invisible to
-// `sec.scrollHeight` before growth. Keep Quarto's typography (`font-size`,
-// `color`, `.aside-footnotes`) and restore normal block flow on every deck
-// surface (`_tldaDeck=1`, Classroom, and standalone/published). Speaker notes
-// (`aside.notes`, owned by SPEAKER_NOTES_CSS) and `.reveal > aside.controls`
-// stay untouched.
+// `sec.scrollHeight` before growth, while a plain `position: relative` floats
+// the aside in the middle of a short slide instead of pinning it to the bottom.
+// Make visible non-stack slide sections column flexboxes and give slide asides
+// `margin-top: auto` (`order: 99`) so an aside sits at the bottom of a short
+// slide and below all body content on a tall slide across `_tldaDeck=1`,
+// Classroom, and standalone/published decks. Speaker notes (`aside.notes`,
+// owned by SPEAKER_NOTES_CSS) and `.reveal > aside.controls` stay untouched.
 const SLIDE_ASIDE_FLOW_CSS = [
-  '.reveal .slides section aside:not(.notes),.reveal .slides section div.aside{position:relative!important;bottom:auto!important;top:auto!important;margin-top:1em}',
-  '.reveal .slides section aside:not(.notes):empty,.reveal .slides section div.aside:empty{display:none;margin-top:0}',
+  '.reveal .slides section.present:not(.stack):not([hidden]),.reveal-viewport.reveal-scroll .scroll-page section:not(.stack):not([hidden]){display:flex!important;flex-direction:column;box-sizing:border-box}',
+  '.reveal .slides section.present:not(.stack):not(.center):not([hidden]){min-height:100%}',
+  '.reveal-viewport.reveal-scroll .scroll-page-content>section:not(.stack):not([hidden]){height:calc(var(--slide-height,100%) - var(--tlda-section-top,0px))!important;min-height:0!important}',
+  '.reveal .slides section:not(.stack)>*{flex-shrink:0}',
+  '.reveal .slides section aside:not(.notes),.reveal .slides section div.aside{position:relative!important;bottom:auto!important;top:auto!important;margin-top:auto!important;padding-top:0.75em;order:99}',
+  '.reveal .slides section aside:not(.notes)~aside:not(.notes),.reveal .slides section div.aside~div.aside{margin-top:0.25em!important;padding-top:0}',
+  '.reveal .slides section aside:not(.notes):empty,.reveal .slides section div.aside:empty{display:none;margin-top:0;padding-top:0}',
+  '.reveal .slides section aside.notes{order:100}',
 ].join('\n')
 const SLIDE_ASIDE_FLOW_STYLE = `
 <style id="tlda-slide-aside-flow">
