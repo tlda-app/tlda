@@ -115,7 +115,8 @@ import { initRole, getRole, toggleRole, subscribeRole } from './viewerRole'
 import { AnnotationViewer } from './overlays/AnnotationViewer'
 import { initSnapshots } from './snapshotStore'
 import { PDF_HEIGHT } from './layoutConstants'
-import { handleSvgSourceClick } from './zedSourceJump'
+import { openSource } from './sourceEditorJump'
+import { showSourceJumpNotice } from './texsync'
 import { updateReferenceDocviews } from './docviewReference'
 import { setupSvgEditor, syncDocumentShapes, anchorIdToLabel, type ReloadResult } from './editorSetup'
 import * as sourceMap from './sourceMap'
@@ -1570,7 +1571,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
             slideInfo: document.slideInfo,
           })
 
-          // Cmd-click → open source in Zed via zed://file/... URL scheme
+          // Cmd-click → open source in editor via texsync:// URL scheme
           {
             // Build page index: shapeId → pageIndex (1-based)
             const shapeToPage = new Map<string, number>()
@@ -1580,13 +1581,19 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
 
             setOnSourceClick((shapeId: string, clickYFraction: number) => {
               const page = shapeToPage.get(shapeId)
-              void handleSvgSourceClick(
-                document.name,
-                page,
-                clickYFraction,
-                PDF_HEIGHT,
-                sourceMap.pageToSource,
-              )
+              if (!page) {
+                showSourceJumpNotice(`Could not open this passage in the source editor (${document.name}): no page mapping at this position.`)
+                return
+              }
+
+              const pdfY = clickYFraction * PDF_HEIGHT
+              const match = sourceMap.pageToSource(page, pdfY)
+              if (!match) {
+                showSourceJumpNotice(`Could not open this passage in the source editor (${document.name}): The clicked passage has no source location in this rendered document.`)
+                return
+              }
+
+              void openSource(document.name, match.file, match.line)
             })
           }
 

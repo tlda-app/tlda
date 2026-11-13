@@ -1,5 +1,5 @@
 import { attachBrowsePencilGestures } from '../tools/browsePencilGestures'
-import { attachHtmlSourceClick } from '../zedSourceJump'
+import { attachHtmlSourceClick } from '../htmlSourceClick'
 import {
   BaseBoxShapeUtil,
   HTMLContainer,
@@ -2028,7 +2028,7 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
           (project?.slideInfo as { slides?: Array<{ file?: string }> } | undefined)?.slides?.find(s => s?.file)?.file ||
           ''
         const source = project?.projectName
-          ? attachHtmlSourceClick(doc, project.projectName, pageSource, { doc: window.document })
+          ? attachHtmlSourceClick(doc, project.projectName, pageSource, window.document)
           : () => {}
         detach = () => { pencil(); source() }
       }

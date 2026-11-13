@@ -512,16 +512,15 @@ export function createTerminalRpc({
     try { await tmux('send-keys', '-t', tmuxSession, interruptKey) } catch {
       // Soft interrupt is best-effort; queued-state polling below determines result.
     }
-    if (sessionKind === 'agy') {
-      return { ok: true, promoted: true }
-    }
     for (let i = 0; i < 5; i++) {
       await new Promise(r => setTimeout(r, 700))
       try { pane = await capturePaneTail(tmuxSession) } catch {
         // Missing capture leaves the queued state unknown for this iteration.
       }
       lines = cleanPaneText(pane, stripAnsi).split('\n').slice(-thinkingScanLines)
-      if (pendingQueuedIdx(lines) < 0) return { ok: true, promoted: true }
+      if (sessionKind === 'agy' ? !agyHasQueuedMessage(pane) : pendingQueuedIdx(lines) < 0) {
+        return { ok: true, promoted: true }
+      }
     }
     return { ok: true, promoted: false, reason: 'timeout' }
   }

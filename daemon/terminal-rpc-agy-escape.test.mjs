@@ -86,10 +86,15 @@ test('agy soft-interrupt is a no-op when working with no queued message, and pro
     '────────────────────────────────────────',
     '  Press up to edit queued messages',
   ].join('\n')
-  const { rpc: rpcQueued, keys: keysQueued } = makeRpc('agy', workingQueued)
+  const { rpc: rpcQueued, keys: keysQueued } = makeRpc('agy', [workingQueued, workingUnqueued])
   const queuedRes = await rpcQueued.handlers['soft-interrupt']({ agent: 'fleet:test' })
   assert.deepEqual(queuedRes, { ok: true, promoted: true })
   assert.deepEqual(keysQueued, ['M-m'])
+
+  const { rpc: rpcStuck, keys: keysStuck } = makeRpc('agy', [workingQueued, workingQueued])
+  const stuckRes = await rpcStuck.handlers['soft-interrupt']({ agent: 'fleet:test' })
+  assert.deepEqual(stuckRes, { ok: true, promoted: false, reason: 'timeout' })
+  assert.deepEqual(keysStuck, ['M-m'])
 })
 
 test('codex ANSI-styled working footer and queued prompt are recognized by interrupt and soft-interrupt', async () => {
