@@ -352,6 +352,8 @@ test('read blocks interleave pinned headers with image blocks in order', () => {
   assert.match(content[0].text, /Slide 2 · frame 1\/5 · Grouped · ref grouped:frame-1/)
   assert.match(content[0].text, /source deck\.qmd:20 \(slide-level: rendered heading source association; exact line unverified\)/)
   assert.match(content[0].text, /artifact abc123def456/)
+  assert.match(content[0].text, /Reveal slides have a 1000px base height and stretch downward as needed without vertical clipping\./)
+  assert.doesNotMatch(content[2].text, /Reveal slides have a 1000px base height/, 'format note is emitted once per view response')
   assert.match(content[0].text, /2 figure PNG\(s\)/)
   assert.match(content[2].text, /frame 2\/5/)
   assert.match(content[2].text, /first rendered block source association; exact line unverified/)

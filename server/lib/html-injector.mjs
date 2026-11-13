@@ -1036,16 +1036,12 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
       if (slideRect.width > 0 && slideRect.height > 0
           && [slideRect.left, slideRect.right, slideRect.top, slideRect.bottom].every(Number.isFinite)) {
         var overflowX = 0;
-        var overflowY = 0;
         visibleContentRects.forEach(function(rect) {
           overflowX = Math.max(overflowX, slideRect.left - rect.left, rect.right - slideRect.right);
-          overflowY = Math.max(overflowY, slideRect.top - rect.top, rect.bottom - slideRect.bottom);
         });
         measurement.overflowXPx = Math.max(0, overflowX);
-        measurement.overflowPx = Math.max(0, overflowY);
       } else {
         measurement.overflowXPx = null;
-        measurement.overflowPx = null;
       }
 
       // A plot's Reveal fragment may contain graphics only. Prose synchronized

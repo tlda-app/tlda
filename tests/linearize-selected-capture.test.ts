@@ -345,7 +345,6 @@ test('wide display-math slide Box grows cloneW and re-addresses without clipping
             visibleTextFragments: [],
             figureFragmentText: [],
             boldText: [],
-            overflowPx: 0,
             overflowXPx: 330,
           },
         })

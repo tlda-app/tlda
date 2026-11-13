@@ -4,7 +4,8 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { AGY_STANDBY_MARKER, AGY_WAKE_LOGIN_TEXT, buildCmd as nativeBuildCmd, ensureAgyProjectTrusted, kickoffPrompt, resolveLiveSessionIdentity, resolveModelSelection, resumeId, standbyKickoffPrompt } from './agy.mjs'
+import { AGY_STANDBY_MARKER, AGY_WAKE_LOGIN_TEXT, agyAgentKickoffTag, buildCmd as nativeBuildCmd, ensureAgyProjectTrusted, kickoffPrompt, resolveLiveSessionIdentity, resolveModelSelection, resumeId, standbyKickoffPrompt } from './agy.mjs'
+import { extractAgyOwnerEvidenceFromText } from '../../agent-runtime/agy-session-identity.mjs'
 import { managedMcpCommand } from '../../shared/managed-mcp.mjs'
 import { injectAgyPrompt, rendezvousAgyKickoff } from '../tmux.mjs'
 import { composerState } from '../../agent-runtime/status-classifier.mjs'
@@ -503,4 +504,30 @@ test('availability reports the agy binary and auth from `agy models`', async () 
   const result = await probeSpawnAvailability({ env: {}, deps: { config: cfg, run } })
   assert.equal(result.harnesses.agy.available, true)
   assert.equal(result.harnesses.agy.models[0].id, AGY_MODEL)
+})
+
+test('standby kickoff and buildCmd inject Step-0 agent tag and lane AGENTS.md contract when configured', () => {
+  const laneDir = '/opt/example/.tlda/configs/class/agy'
+  assert.equal(agyAgentKickoffTag('fleet:abc123'), '[tlda-agent:fleet:abc123]')
+  assert.equal(agyAgentKickoffTag(''), '')
+  const prompt = standbyKickoffPrompt('writer-1', { agentTag: 'fleet:abc123', agentConfigDir: laneDir })
+  assert.ok(prompt.includes('[tlda-agent:fleet:abc123]'))
+  assert.ok(prompt.includes(`After login(), read ${path.join(laneDir, 'AGENTS.md')} before acting.`))
+  assert.ok(prompt.endsWith(kickoffPrompt('writer-1')))
+
+  const evidence = extractAgyOwnerEvidenceFromText(prompt)
+  assert.ok(evidence.fleetIds.has('fleet:abc123'))
+  const namedEvidence = extractAgyOwnerEvidenceFromText(standbyKickoffPrompt('writer-1', { agentTag: 'writer-1' }))
+  assert.ok(namedEvidence.names.has('writer-1'))
+
+  const cmd = buildCmd({
+    model: AGY_MODEL,
+    cwd: tmpdir(),
+    fleetId: 'fleet:abc123',
+    name: 'writer-1',
+    env: { TLDA_AGENT_CONFIG_DIR: laneDir },
+  })
+  assert.ok(cmd.includes('[tlda-agent:fleet:abc123]'))
+  assert.ok(cmd.includes(`TLDA_AGENT_CONFIG_DIR='${laneDir}'`))
+  assert.ok(cmd.includes(`After login(), read ${path.join(laneDir, 'AGENTS.md')} before acting.`))
 })

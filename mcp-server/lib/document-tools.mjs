@@ -21,7 +21,7 @@ export const SOURCE_TOOL = {
     };
 export const VIEW_TOOL = {
       name: 'view',
-      description: 'Agent-focused view of one tlda document. Returns a preparation receipt promptly; the completion in chat carries the exact captured images, text, artifact identity and document revision/build. No repeat call is needed. Decks: select exactly one of range/title/slideId; optional fragments, resolution, file, version (a recorded build) and annotations (draw the canvas marks over the slides). Chapters: select exactly one of lines or heading; optional file and state. Chapter state selects existing tab, figure button, callout or explanation-hover controls inside that section; available labels, callout ids, hover indexes and observed state accompany the completed view. Omit state for the initial view.',
+      description: 'Agent-focused view of one tlda document. Returns a preparation receipt promptly; the completion in chat carries the exact captured images, text, artifact identity and document revision/build. No repeat call is needed. Decks: select exactly one of range/title/slideId; optional fragments, resolution, file, version (a recorded build) and annotations (draw the canvas marks over the slides). Reveal slides have a 1000px base height and stretch downward as needed without vertical clipping. Chapters: select exactly one of lines or heading; optional file and state. Chapter state selects existing tab, figure button, callout or explanation-hover controls inside that section; available labels, callout ids, hover indexes and observed state accompany the completed view. Omit state for the initial view.',
       inputSchema: {
         type: 'object',
         properties: {

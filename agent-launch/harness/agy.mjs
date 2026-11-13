@@ -85,8 +85,16 @@ export function kickoffPrompt(name) {
 // (measured); framed as step 1 of 2 it complies (measured).
 export const AGY_STANDBY_MARKER = 'STANDBY42'
 const AGY_STANDBY_PREFIX = 'Your tlda MCP tools arrive about 30 seconds after startup. Step 1, do it now: reply with exactly STANDBY42 and nothing else. Your actual task arrives as my next message; do not act on it until then. --- '
-export function standbyKickoffPrompt(name) {
-  return `${AGY_STANDBY_PREFIX}${kickoffPrompt(name)}`
+export function agyAgentKickoffTag(tag) {
+  const clean = String(tag || '').trim()
+  return clean ? `[tlda-agent:${clean}]` : ''
+}
+export function standbyKickoffPrompt(name, { agentTag = null, agentConfigDir = null } = {}) {
+  const marker = agyAgentKickoffTag(agentTag)
+  const laneContract = agentConfigDir
+    ? `After login(), read ${path.join(agentConfigDir, 'AGENTS.md')} before acting. `
+    : ''
+  return `${AGY_STANDBY_PREFIX}${marker ? `${marker} ` : ''}${laneContract}${kickoffPrompt(name)}`
 }
 // Short follow-up the rendezvous injects once the tools are up. Short on
 // purpose: agy's composer digests ~20 chars/sec and Enter never submits a
@@ -210,7 +218,9 @@ export function buildCmd({
   // the agent after. On resume the same turn replays into the old
   // conversation (measured: --conversation + --prompt-interactive combine),
   // which is what drives the resumed agent to log back in.
-  if (includePrompt) parts.push('--prompt-interactive', sq(standbyKickoffPrompt(name)))
+  const agentTag = fleetId || localAgentId || name || null
+  const agentConfigDir = harnessOptions?.env?.TLDA_AGENT_CONFIG_DIR || env?.TLDA_AGENT_CONFIG_DIR || null
+  if (includePrompt) parts.push('--prompt-interactive', sq(standbyKickoffPrompt(name, { agentTag, agentConfigDir })))
   appendLaunchFlags(parts, harnessOptions)
   return parts.join(' ')
 }

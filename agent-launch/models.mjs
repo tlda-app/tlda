@@ -63,17 +63,22 @@ function defaultModelAlias(config = {}) {
     : ''
 }
 
-export function resolveModelSpec(model, { config = {} } = {}) {
+export function resolveModelSpec(model, { config = {}, harness = null } = {}) {
   const requested = String(model || '').trim() || defaultModelAlias(config)
   if (!requested) {
     throw new Error('spawn model is required: configure and request a daemon model alias; no code default is allowed')
   }
-  const matches = modelSpecs(config).filter(spec => spec.alias === requested || spec.id === requested)
-  if (matches.length === 1) return matches[0]
+  const specs = modelSpecs(config)
+  const aliasMatches = specs.filter(spec => spec.alias === requested)
+  if (aliasMatches.length === 1) return aliasMatches[0]
+  const targetHarness = harness ? String(harness).trim().toLowerCase() : null
+  const idMatches = specs.filter(spec => spec.id === requested && (!targetHarness || spec.harness === targetHarness))
+  if (idMatches.length === 1) return idMatches[0]
+  const matches = aliasMatches.length ? aliasMatches : specs.filter(spec => spec.id === requested)
   if (matches.length > 1) {
     throw new Error(`ambiguous daemon model "${requested}": ${matches.map(spec => `${spec.alias}:${spec.harness}`).join(', ')}`)
   }
-  const known = modelSpecs(config).map(spec => spec.alias).sort().join(', ')
+  const known = specs.map(spec => spec.alias).sort().join(', ')
   throw new Error(`unknown daemon model "${requested}"${known ? `; configured aliases: ${known}` : '; no daemon models are configured'}`)
 }
 
@@ -151,7 +156,7 @@ export function formatModelOptionWarnings(warnings = []) {
 }
 
 function resolveHarnessModel(harness, model, options = {}) {
-  const spec = resolveModelSpec(model, options)
+  const spec = resolveModelSpec(model, { ...options, harness })
   if (spec.harness !== harness) {
     throw new Error(`daemon model "${model}" is configured for harness "${spec.harness}", not "${harness}"`)
   }

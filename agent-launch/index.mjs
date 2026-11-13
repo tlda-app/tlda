@@ -4,6 +4,7 @@ import { botLaunchFromDeclaration } from '../shared/bot-declaration.mjs'
 import { readDaemonConfigForCwd, withDaemonModelAliases } from './permission-ledger.mjs'
 import { createLocalAgentLedger } from './local-agent-ledger.mjs'
 import { MintStore, resolveMintFacts } from '../daemon/mint-store.mjs'
+import { existsSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { normalizeSpawnModelKwargs } from './models.mjs'
@@ -275,6 +276,16 @@ function directModelConfig(kind, model) {
   }
 }
 
+export function resolveHarnessAgentConfigDir(effectiveDir, requestedKind, { existsSync: checkExists = existsSync } = {}) {
+  const candidate = path.join(effectiveDir, requestedKind)
+  if (checkExists(candidate)) return candidate
+  if (requestedKind === 'agy' || requestedKind === 'muse') {
+    const codexFallback = path.join(effectiveDir, 'codex')
+    if (checkExists(codexFallback)) return codexFallback
+  }
+  return candidate
+}
+
 function spawnEnv(params = {}, config = {}, requestedKind = '', { resume = false } = {}) {
   const env = { ...process.env }
   if (params.activeEnvName) env.TLDA_ENV = params.activeEnvName
@@ -315,6 +326,9 @@ function spawnEnv(params = {}, config = {}, requestedKind = '', { resume = false
     if (requestedKind === 'goose') {
       env.TLDA_AGENT_CONFIG_DIR = harnessConfigDir
       env.AGENTS_HOME = harnessConfigDir
+    }
+    if (requestedKind === 'agy' || requestedKind === 'muse') {
+      env.TLDA_AGENT_CONFIG_DIR = resolveHarnessAgentConfigDir(effectiveDir, requestedKind)
     }
   }
   return env

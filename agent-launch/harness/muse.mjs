@@ -14,7 +14,12 @@ import { managedMcpCommand } from '../../shared/managed-mcp.mjs'
 
 const execFileP = promisify(execFile)
 
-export const loginPrompt = () => `${SYSTEM_MARKER} Call mcp__tlda__login with the tlda MCP server. Then call mcp__tlda__inbox to check for a pending task.`
+export const loginPrompt = ({ agentConfigDir = null } = {}) => {
+  const laneContract = agentConfigDir
+    ? ` After login, read ${path.join(agentConfigDir, 'AGENTS.md')} before acting.`
+    : ''
+  return `${SYSTEM_MARKER} Call mcp__tlda__login with the tlda MCP server.${laneContract} Then call mcp__tlda__inbox to check for a pending task.`
+}
 
 export const capabilities = Object.freeze({
   headlessJson: true,
@@ -50,7 +55,7 @@ function sq(value) {
 }
 
 export function resolveModelSelection(model, options = {}) {
-  const spec = resolveModelSpec(model, options)
+  const spec = resolveModelSpec(model, { ...options, harness: 'muse' })
   if (spec.harness !== 'muse') {
     throw new Error(`daemon model "${model}" is configured for harness "${spec.harness}", not "muse"`)
   }
@@ -102,7 +107,8 @@ export function assertMuseFleetReady(options = {}, caps = capabilities) {
 export function buildCmd(options = {}) {
   assertMuseFleetReady(options, options._capabilities || capabilities)
   const fleet = !!(options.fleetId || options.localAgentId)
-  const args = buildArgs({ ...options, prompt: options.prompt ?? (fleet && options.includePrompt !== false && !options.resumeId ? loginPrompt() : undefined) })
+  const agentConfigDir = options.harnessOptions?.env?.TLDA_AGENT_CONFIG_DIR || options.env?.TLDA_AGENT_CONFIG_DIR || null
+  const args = buildArgs({ ...options, prompt: options.prompt ?? (fleet && options.includePrompt !== false && !options.resumeId ? loginPrompt({ agentConfigDir }) : undefined) })
   const launchEnv = { ...(options.harnessOptions?.env || {}) }
   for (const key of ['META_API_KEY', 'OPENROUTER_API_KEY']) {
     if (Object.hasOwn(launchEnv, key)) throw new Error('Provider credentials must come from the deployment environment, not daemon model configuration')
@@ -180,7 +186,7 @@ export function prepareFleetConfig({ fleetId, localAgentId, tmuxSession, name, e
     CLAUDE_SESSION: '',
     TLDA_ENV: activeEnvName(null, sourceEnv),
   }
-  for (const key of ['TLDA_CONFIG_DIR', 'TLDA_MACHINE_ID']) {
+  for (const key of ['TLDA_CONFIG_DIR', 'TLDA_AGENT_CONFIG_DIR', 'TLDA_MACHINE_ID']) {
     if (sourceEnv[key]) mcpEnv[key] = sourceEnv[key]
   }
   if (sourceEnv.TLDA_MACHINE_ID) mcpEnv.FLEET_DAEMON_KEY = `${sourceEnv.TLDA_MACHINE_ID}:${mcpEnv.TLDA_ENV}`

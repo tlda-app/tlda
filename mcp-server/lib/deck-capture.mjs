@@ -430,6 +430,7 @@ export function assembleDeckReadBlocks({ states, manifest, pngBytesFor }) {
         ? [`slide fragment reset: matching reply after ${st.fragmentResetElapsedMs} ms`]
         : []),
       ...(manifest.identity ? [`revision ${manifest.identity.sourceRevision} · build ${manifest.identity.buildId}${Number.isInteger(st.walkVersion ?? manifest.identity.walkVersion) ? ` · walk ${st.walkVersion ?? manifest.identity.walkVersion}` : ''} · figures served live, not pinned`] : []),
+      ...(content.length === 0 ? ['Reveal slides have a 1000px base height and stretch downward as needed without vertical clipping.'] : []),
     ].join('\n')
     const body = st.text ? `\n\n${st.text}` : '\n\n(no measured text on this state)'
     const figures = st.figureCount ? `\n\n(${st.figureCount} figure PNG(s) embedded in the linear export for this state)` : ''

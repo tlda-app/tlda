@@ -27,7 +27,7 @@ export const HARNESS: Record<Kind, HarnessOps> = {
     educationGate: true,
     requiresClaudeSession: false,
     filtersSkillSections: true,
-    skillsDir: '~/.gemini/antigravity-cli/skills',
+    skillsDir: '~/.gemini/config/skills',
   },
   muse: {
     kind: 'muse',

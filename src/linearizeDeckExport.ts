@@ -39,7 +39,7 @@
  * ran, and reuse refuses a manifest whose version differs. Review discipline,
  * enforced by reading the diff — there is no automated staleness check.
  */
-export const WALK_VERSION = 17
+export const WALK_VERSION = 18
 
 export interface LinearLayoutRect {
   left: number
@@ -61,6 +61,7 @@ export interface LinearBlock {
   id: string | null
   text: string
   lines: string[]
+  reflowLines?: number[]
 }
 
 /** Visible bounds of one rendered body-text range after title/graphic exclusions. */
@@ -125,8 +126,6 @@ export interface LinearFrame {
   figureFragmentText: LinearFigureFragmentText[]
   boldText: LinearBoldText[]
   ruleEvidenceComplete: boolean
-  /** Positive CSS px means visible content extends below the authored slide box. */
-  overflowPx: number | null
   /** Positive CSS px means visible content extends beyond the slide horizontally. */
   overflowXPx: number | null
   /** Addressed slide's box in clone-viewport CSS px at measure time, or null
@@ -176,7 +175,6 @@ export interface LinearizeCaptureFrame {
     figureFragmentText: LinearFigureFragmentText[]
     boldText: LinearBoldText[]
     ruleEvidenceComplete: boolean
-    overflowPx: number | null
     overflowXPx: number | null
   }
 }
@@ -346,7 +344,6 @@ export function hasCompleteRuleEvidence(measurement: {
   visibleTextFragments?: LinearTextFragment[]
   figureFragmentText?: LinearFigureFragmentText[]
   boldText?: LinearBoldText[]
-  overflowPx?: number
   overflowXPx?: number
 } | null | undefined): boolean {
   if (!measurement
@@ -356,7 +353,6 @@ export function hasCompleteRuleEvidence(measurement: {
     || !Array.isArray(measurement.visibleTextFragments)
     || !Array.isArray(measurement.figureFragmentText)
     || !Array.isArray(measurement.boldText)
-    || !Number.isFinite(measurement.overflowPx)
     || !Number.isFinite(measurement.overflowXPx)) return false
   return measurement.pictures.every(picture => picture && (
     Number.isInteger(picture.elementIdentity)
@@ -373,7 +369,6 @@ async function measureFrame(driver: CloneDriver): Promise<{
   figureFragmentText: LinearFigureFragmentText[]
   boldText: LinearBoldText[]
   ruleEvidenceComplete: boolean
-  overflowPx: number | null
   overflowXPx: number | null
 }> {
   const requestId = `linearize-${++driver.requestId}`
@@ -386,7 +381,6 @@ async function measureFrame(driver: CloneDriver): Promise<{
       visibleTextFragments?: LinearTextFragment[]
       figureFragmentText?: LinearFigureFragmentText[]
       boldText?: LinearBoldText[]
-      overflowPx?: number
       overflowXPx?: number
     }
   }>(
@@ -406,7 +400,6 @@ async function measureFrame(driver: CloneDriver): Promise<{
     figureFragmentText: Array.isArray(data.measurement?.figureFragmentText) ? data.measurement.figureFragmentText : [],
     boldText: Array.isArray(data.measurement?.boldText) ? data.measurement.boldText : [],
     ruleEvidenceComplete: hasCompleteRuleEvidence(data.measurement),
-    overflowPx: Number.isFinite(data.measurement?.overflowPx) ? Number(data.measurement?.overflowPx) : null,
     overflowXPx: Number.isFinite(data.measurement?.overflowXPx) ? Number(data.measurement?.overflowXPx) : null,
   }
 }
@@ -713,7 +706,6 @@ export async function collectDeckLinear(
             figureFragmentText: measured.figureFragmentText,
             boldText: measured.boldText,
             ruleEvidenceComplete: measured.ruleEvidenceComplete,
-            overflowPx: measured.overflowPx,
             overflowXPx: measured.overflowXPx,
             slideBox,
             ...(rastered ? { pngBase64: rastered.pngBase64, clip: rastered.clip, ground: rastered.ground, ...(opts.captureOverlay ? { marks: rastered.marks } : {}) } : {}),
@@ -748,7 +740,6 @@ export async function collectDeckLinear(
               figureFragmentText: remeasured.figureFragmentText,
               boldText: remeasured.boldText,
               ruleEvidenceComplete: remeasured.ruleEvidenceComplete,
-              overflowPx: remeasured.overflowPx,
               overflowXPx: remeasured.overflowXPx,
             })
             if (!title && remeasured.blocks.length > 0) title = remeasured.blocks[0].text
@@ -761,7 +752,6 @@ export async function collectDeckLinear(
               figureFragmentText: remeasured.figureFragmentText,
               boldText: remeasured.boldText,
               ruleEvidenceComplete: remeasured.ruleEvidenceComplete,
-              overflowPx: remeasured.overflowPx,
               overflowXPx: remeasured.overflowXPx,
             }
           }
@@ -1069,7 +1059,6 @@ export async function runViewerDeckCaptureRequest(req: ViewerDeckCaptureRequest)
         figureFragmentText: f.figureFragmentText,
         boldText: f.boldText,
         ruleEvidenceComplete: f.ruleEvidenceComplete,
-        overflowPx: f.overflowPx,
         overflowXPx: f.overflowXPx,
       },
     }))

@@ -247,6 +247,12 @@ export function extractAgyOwnerEvidenceFromText(text, into = { names: new Set(),
     const id = m[1] || m[2] || m[3]
     if (id) into.fleetIds.add(id)
   }
+  for (const m of src.matchAll(/\[tlda-agent:([^\]\r\n]+)\]/g)) {
+    const tag = (m[1] || '').trim()
+    if (!tag) continue
+    if (tag.startsWith('fleet:')) into.fleetIds.add(tag)
+    else if (!tag.startsWith('local:')) into.names.add(tag)
+  }
   return into
 }
 

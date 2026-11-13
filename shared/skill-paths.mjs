@@ -38,6 +38,8 @@ export function skillNameFromSkillMdPath(filePath) {
   const bases = [
     path.join(home, '.claude', 'skills'),
     path.join(home, '.codex', 'skills'),
+    path.join(home, '.gemini', 'config', 'skills'),
+    path.join(home, '.gemini', 'antigravity-cli', 'skills'),
     SHARED_FLEET_SKILLS_DIR,
     path.join(home, '.agents', 'skills'),
     path.join(path.sep, 'etc', 'codex', 'skills'),
@@ -46,10 +48,12 @@ export function skillNameFromSkillMdPath(filePath) {
     const name = skillNameFromBase(abs, base)
     if (name) return name
   }
-  const generated = path.join(home, '.tlda', 'configs') + path.sep
-  if (abs.startsWith(generated)) {
-    const match = abs.slice(generated.length).match(/^[^/]+\/[^/]+\/skills\/([^/]+)\/SKILL\.md$/)
-    if (match) return match[1]
+  for (const dirName of ['configs', 'configs-team']) {
+    const generated = path.join(home, '.tlda', dirName) + path.sep
+    if (abs.startsWith(generated)) {
+      const match = abs.slice(generated.length).match(/^[^/]+\/[^/]+\/skills\/([^/]+)\/SKILL\.md$/)
+      if (match) return match[1]
+    }
   }
   const refs = normalizePath(process.env.TLDA_INBOX_REFS_DIR || path.join(home, '.config', 'tlda', 'inbox-refs'))
   const relative = path.relative(refs, abs)

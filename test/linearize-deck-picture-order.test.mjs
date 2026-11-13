@@ -20,10 +20,12 @@ test('rule measurements are incomplete when visible text rectangles are absent',
     visibleTextFragments: [],
     figureFragmentText: [],
     boldText: [],
-    overflowPx: 0,
     overflowXPx: 0,
   }
   assert.equal(hasCompleteRuleEvidence(measurement), true)
+  const withoutOverflowX = { ...measurement }
+  delete withoutOverflowX.overflowXPx
+  assert.equal(hasCompleteRuleEvidence(withoutOverflowX), false)
   const withoutTextRects = { ...measurement }
   delete withoutTextRects.visibleTextRects
   assert.equal(hasCompleteRuleEvidence(withoutTextRects), false)
