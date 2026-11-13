@@ -408,3 +408,92 @@ test('unmuted live track sending all-zero Int16 frames keeps HUD at "mic live" w
     __test.resetForVoiceTest()
   }
 })
+
+test('healthy Deepgram idle pause keeps HUD at "mic live" across connected -> idle -> connected while preserving "buffered" for real buffering and "mic dead" for dead mic', async () => {
+  __test.resetForVoiceTest()
+  __test.forceDeepgram()
+  __test.setRecording(true)
+  attachTarget()
+  const relay = { readyState: 1, bufferedAmount: 0, send() {} }
+  __test.setRelaySocket(relay)
+
+  const track = makeMockTrack({
+    label: 'MacBook Air Microphone',
+    muted: false,
+    enabled: true,
+    readyState: 'live',
+  })
+  mockGetUserMedia = async () => makeMockStream([track])
+
+  await __test.startDeepgramMic()
+  const epoch = __test.state().speechEpoch
+  assert.equal(__test.statusLabel(), 'mic live')
+  assert.equal(hudStatusText(), 'mic live -> tlda')
+
+  // Bridge enters idle cutoff: status message arrives with status: 'idle' on the current epoch.
+  // Because deepgramRecognizerAcceptsAudio() is true during 'idle' and PCM frames still stream to the bridge's
+  // pre-roll/RMS wake detector, the HUD must remain 'mic live' and never oscillate to 'buffered'.
+  __test.deepgramMessage({ type: 'status', status: 'idle', epoch })
+  assert.equal(__test.livenessStatus(), 'live')
+  assert.equal(__test.healthLabel(), 'paused; speak to resume')
+  assert.equal(__test.statusLabel(), 'mic live')
+  assert.equal(hudStatusText(), 'mic live -> tlda')
+  assert.equal(hudVoiceState(), 'mic live')
+
+  // 1s liveness watchdog tick while idle must also keep HUD at 'mic live':
+  __test.setLastMicFrameTime(Date.now() - 200)
+  __test.runLivenessWatchdog()
+  assert.equal(__test.statusLabel(), 'mic live')
+  assert.equal(hudStatusText(), 'mic live -> tlda')
+  assert.equal(hudVoiceState(), 'mic live')
+
+  // Bridge wakes back to 'connected' -> still 'mic live':
+  __test.deepgramMessage({ type: 'status', status: 'connected', epoch })
+  assert.equal(__test.statusLabel(), 'mic live')
+  assert.equal(hudStatusText(), 'mic live -> tlda')
+
+  // Real buffering conditions during 'idle' or 'connected' must still report 'buffered':
+  __test.deepgramMessage({ type: 'status', status: 'idle', epoch })
+  assert.equal(__test.statusLabel(), 'mic live')
+
+  // 1) Non-empty client audio backlog:
+  __test.queueBacklogFrame(new Int16Array([1, 2, 3]).buffer)
+  assert.equal(__test.statusLabel(), 'buffered')
+  __test.sendAudioChunk(new Int16Array([4, 5, 6]).buffer) // flushes backlog since idle accepts audio
+  assert.equal(__test.backlogSnapshot().frames, 0)
+  assert.equal(__test.statusLabel(), 'mic live')
+
+  // 2) WebSocket backpressure (bufferedAmount > 16384):
+  relay.bufferedAmount = 32768
+  assert.equal(__test.statusLabel(), 'buffered')
+  relay.bufferedAmount = 0
+  assert.equal(__test.statusLabel(), 'mic live')
+
+  // 3) Recognizer status null (bridge not yet ready):
+  __test.setRecognizerStatus(null)
+  assert.equal(__test.statusLabel(), 'buffered')
+  __test.setRecognizerStatus('idle')
+  assert.equal(__test.statusLabel(), 'mic live')
+
+  // 4) Unacknowledged epoch advance (_deepgramReadyEpoch !== _speechEpoch):
+  voice.resetTranscript()
+  const nextEpoch = __test.state().speechEpoch
+  assert.notEqual(nextEpoch, epoch)
+  assert.equal(__test.statusLabel(), 'buffered')
+  __test.deepgramMessage({ type: 'epoch_ready', epoch: nextEpoch })
+  assert.equal(__test.statusLabel(), 'mic live')
+
+  // Dead mic conditions during 'idle' must still report 'mic dead':
+  __test.deepgramMessage({ type: 'status', status: 'idle', epoch: nextEpoch })
+  __test.setLastMicFrameTime(Date.now() - 2000)
+  assert.equal(__test.statusLabel(), 'mic dead')
+  __test.setLastMicFrameTime(Date.now() - 100)
+  assert.equal(__test.statusLabel(), 'mic live')
+
+  track.muted = true
+  assert.equal(__test.statusLabel(), 'mic dead')
+  track.muted = false
+  assert.equal(__test.statusLabel(), 'mic live')
+
+  __test.resetForVoiceTest()
+})

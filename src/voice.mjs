@@ -904,7 +904,7 @@ function deepgramWsBackpressured(ws = _deepgramWs) {
 function voiceCanReportRawAudioFlowing() {
   if (_backend !== 'deepgram') return true
   return _deepgramRelayConnected &&
-    deepgramRecognizerConnected() &&
+    deepgramRecognizerAcceptsAudio() &&
     _deepgramReadyEpoch === _speechEpoch &&
     !_deepgramPcmPaused &&
     !deepgramWsBackpressured() &&

@@ -32,6 +32,7 @@ const MOCK_SDK = `import { EventEmitter } from 'node:events';
         if (data[0] === 1) result('held words', { is_final: false });
         if (data[0] === 2) result('Fresh words.', { is_final: true, speech_final: true, from_finalize: false });
         if (data[0] === 3) armed = true;
+        if (data[0] === 4) { c.socket.readyState = 3; c.emit('close', {}); }
       } };
       c.connect = () => setTimeout(() => c.emit('open'), 5);
       c.waitForOpen = async () => {};
@@ -156,5 +157,37 @@ test('speech after an idle cutoff reconnects with epoch_ready and delivers the w
     const words = await waitFor(m => m.type === 'transcript' && m.text === 'Fresh words.')
     assert.equal(words.epoch, 1)
     assert.doesNotMatch(output.log, /SUPPRESSED \(stale transition\)/)
+  })
+})
+
+test('speech_epoch after an idle cutoff clears idleClosed so quiet and loud frames flow to the new epoch and unexpected upstream closes are not swallowed', async () => {
+  await withBridge(async ({ ws, messages, waitFor, output }) => {
+    ws.send(JSON.stringify({ type: 'speech_epoch', epoch: 1 }))
+    await waitFor(m => m.type === 'epoch_ready' && m.epoch === 1)
+    ws.send(JSON.stringify({ type: 'start', idleMs: 200 }))
+    await waitFor(m => m.type === 'status' && m.status === 'idle', 400)
+    messages.length = 0
+
+    // Advance epoch while idle (e.g. message send or target switch during idle pause):
+    ws.send(JSON.stringify({ type: 'speech_epoch', epoch: 2 }))
+    await waitFor(m => m.type === 'epoch_ready' && m.epoch === 2)
+    await waitFor(m => m.type === 'status' && m.status === 'connected' && m.epoch === 2)
+
+    // Both a quiet frame (below resumeRms) and a loud frame must flow directly to the live epoch-2 recognizer
+    // instead of getting trapped in idleClosed preroll or dropped when connectDeepgram sees dg already open:
+    ws.send(frame(1, false))
+    const interim = await waitFor(m => m.type === 'transcript' && m.text === 'held words')
+    assert.equal(interim.epoch, 2)
+
+    ws.send(frame(2, true))
+    const finalWords = await waitFor(m => m.type === 'transcript' && m.text === 'Fresh words.')
+    assert.equal(finalWords.epoch, 2)
+
+    // An unexpected upstream close on the live connection must not be ignored as an idle close:
+    ws.send(frame(4, false))
+    for (let i = 0; !output.log.includes('not redialing — waits for audio/start (drop #1)') && i < 100; i++) {
+      await new Promise(r => setTimeout(r, 10))
+    }
+    assert.match(output.log, /upstream closed.*not redialing — waits for audio\/start \(drop #1\)/)
   })
 })

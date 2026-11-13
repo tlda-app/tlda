@@ -665,6 +665,8 @@ wss.on('connection', (browserWs) => {
           enqueueFramesIntoTransition(epochTransition, initialFrames)
         }
         logDiscard('connect-inflight', 'connect request joined an in-flight attempt', { epoch, activeEpoch })
+      } else if (isDeepgramOpen() && initialFrames.length > 0) {
+        for (const f of initialFrames) sendDeepgramAudio(dg, f)
       }
       return connecting
     }
@@ -693,9 +695,11 @@ wss.on('connection', (browserWs) => {
     }
     if (initialFrames.length > 0 && !enqueueFramesIntoTransition(epochTransition, initialFrames)) return null
     lastConnectAt = Date.now()
-    // A fresh connect (incl. voice OFF→ON after a stop-triggered disconnect)
-    // re-arms auto-reconnect: clear the manual-close flag set by disconnectDeepgram().
+    // A fresh connect (incl. voice OFF→ON after a stop-triggered disconnect or
+    // speech_epoch after an idle cutoff) re-arms auto-reconnect and clears the
+    // manual/idle close flags set by disconnectDeepgram() / idleCutoff().
     manuallyClosed = false
+    idleClosed = false
     connecting = (async () => {
       const connection = await client.listen.v1.connect(listenOptions(clientVoiceParams, clientKeyterms))
       // Attempt id is the single staleness notion. Every path that moves the epoch while
@@ -797,7 +801,7 @@ wss.on('connection', (browserWs) => {
       // storm). Resume ONLY when the audio actually contains sound (RMS), not on a
       // silent-but-live mic. Buffer silence as pre-roll so the first words after
       // the pause aren't clipped through the reconnect.
-      if (idleClosed) {
+      if (idleClosed && !isDeepgramOpen() && !connecting) {
         if (rmsOfPcm(frame) < resumeRms) { pushPreroll(frame); return }
         // Real speech → resume. Treat like user intent: clear the gate + backoff.
         console.log('[deepgram-sdk-bridge] resume — speech after idle, reconnecting upstream')
@@ -808,6 +812,7 @@ wss.on('connection', (browserWs) => {
         connectDeepgram(activeEpoch, frames)
         return
       }
+      if (idleClosed) idleClosed = false
       if (isDeepgramOpen()) {
         try { sendDeepgramAudio(dg, frame) } catch (err) { console.warn('[deepgram-sdk-bridge] audio send failed:', err.message) }
         return
@@ -850,6 +855,7 @@ wss.on('connection', (browserWs) => {
         preroll = []; prerollBytes = 0
         epochTransition = createEpochTransition(activeEpoch, connectionAttemptId + 1)
         manuallyClosed = false
+        idleClosed = false
         reconnectFailures = 0
         connectDeepgram(activeEpoch)
       } else if (msg.type === 'start') {
