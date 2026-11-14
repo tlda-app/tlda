@@ -14,7 +14,6 @@ const CONFIG_DIR = process.env.TLDA_CONFIG_DIR || join(homedir(), '.config', 'tl
 
 async function startServer(t, setup) {
   const dir = mkdtempSync(join(tmpdir(), 'qualifications-source-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
   const home = join(dir, 'home')
   const projects = join(dir, 'projects')
   mkdirSync(join(home, '.claude'), { recursive: true })
@@ -47,8 +46,12 @@ async function startServer(t, setup) {
     if (child.exitCode === null) {
       const exited = new Promise(resolve => child.once('exit', resolve))
       child.kill('SIGTERM')
+      const escalate = setTimeout(() => child.kill('SIGKILL'), 5000)
       await exited
+      clearTimeout(escalate)
     }
+    // Only once the server has exited: it writes under `dir` while running.
+    rmSync(dir, { recursive: true, force: true })
   })
   const deadline = Date.now() + 90_000
   while (!output.includes('Unified server running')) {
