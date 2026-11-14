@@ -70,10 +70,11 @@ export function normalizeDaemonActivityEvent(msg, { serverReceivedAtMs = Date.no
       input,
       usage,
       // A result crosses only for the cards that cannot be drawn without it:
-      // unknown Codex natives, and the tools RESULT_BEARING_CARDS names. The
+      // unknown Codex natives, delegate(help: true), and the tools
+      // RESULT_BEARING_CARDS names. The
       // rest of the pretty-print cards re-read what they show at render time,
       // so carrying their output here would be payload nobody reads.
-      prettyResult: input?._unknownCodexToolKind || cardIsBuiltFromResult(tool) ? prettyResult : null,
+      prettyResult: input?._unknownCodexToolKind || cardIsBuiltFromResult(tool, input) ? prettyResult : null,
       // The one fact a delegation's card needs from its result: the task it
       // created, whose stored brief the card reads. A delegation by file names
       // no task in its arguments. The result text itself does not cross.

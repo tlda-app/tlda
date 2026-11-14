@@ -20,6 +20,7 @@
 import katex from 'katex'
 import { agentNameHtml, resolveInlineAttachments } from './chat-render.mjs'
 import { normalizePrettyResult } from '../../shared/activity-pretty-result.mjs'
+import { isDelegationHelpCall } from '../../shared/activity-tool-classification.mjs'
 import { normalizeChatDisplayMathDelimiters } from '../../shared/chat-math-normalize.mjs'
 import { formatShellCommand } from './format-shell-command.mjs'
 import { isFullyMarked } from '../../shared/terminal-system-markers.mjs'
@@ -214,6 +215,11 @@ function renderPrettyResult(toolName, text, ctx, input, ts, arg = '', attachment
   if (MARKDOWN_PRETTY_TOOLS.has(tool)) {
     return renderMarkdownPrettyResult(toolName, text, ctx)
   }
+  // The choices are the whole answer and run to about a dozen lines, so they
+  // are drawn in full rather than folded behind "show all".
+  if (isDelegationHelpCall(toolName, input)) {
+    return renderMarkdownBlock('delegation choices', text, ctx, { fold: false })
+  }
   if (input?._unknownCodexToolKind) {
     recordUnknownCodexToolKind(input._unknownCodexToolKind)
     return renderMarkdownPrettyResult(toolName, text, ctx)
@@ -257,10 +263,10 @@ function renderMarkdownPrettyResult(toolName, text, ctx) {
 
 // A block of markdown under a tool line, folded to a few lines with the
 // existing "N lines — show all" control when it is long.
-function renderMarkdownBlock(label, text, ctx) {
+function renderMarkdownBlock(label, text, ctx, { fold = true } = {}) {
   const lines = String(text || '').split('\n')
   const h = ctx?.foldHeights?.toolMarkdown ?? 12
-  const shouldFold = h > 0 && lines.length > h
+  const shouldFold = fold && h > 0 && lines.length > h
   const maxH = shouldFold ? `max-height:${(h * 1.4).toFixed(1)}em;` : ''
   const foldStyle = shouldFold ? ` style="${maxH}"` : ''
   const foldCls = shouldFold ? ' code-collapsed' : ''
@@ -649,12 +655,18 @@ export function resultActLine(result) {
 }
 
 // The digest drawn under the row: why it failed and what it produced.
-function renderResultDigest(result, ctx, failed) {
+// `shownResult` is the result text when the card draws it in full; its first
+// line is then already on the card, and the digest of it is not repeated.
+function renderResultDigest(result, ctx, failed, shownResult = '') {
   if (!result || typeof result !== 'object') return failed ? '<div class="tool-detail tool-error">✗ failed</div>' : ''
   let html = ''
   if (failed) html += `<div class="tool-detail tool-error">✗ ${esc(result.error || 'failed')}</div>`
-  else if (result.line) html += `<div class="tool-detail">${esc(result.line)}</div>`
+  else if (result.line && !(shownResult && firstNonEmptyLine(shownResult) === result.line)) html += `<div class="tool-detail">${esc(result.line)}</div>`
   return html
+}
+
+function firstNonEmptyLine(text) {
+  return String(text ?? '').split('\n').map(s => s.trim()).find(Boolean) || ''
 }
 
 export function toolCallArgs(input, fallbackArg = '') {
@@ -1503,7 +1515,6 @@ export function renderActivityGroup(group, ctx) {
       const durationStr = formatActivityDuration(t._toolDuration ?? t.duration)
       const durationHtml = durationStr ? `<span class="tool-duration">${esc(durationStr)}</span>` : ''
       const failed = Boolean(t._toolResult?.error) || t._toolStatus === 'error'
-      const resultHtml = renderResultDigest(t._toolResult, ctx, failed)
       // For a propose_edit the diff card already shows the change; its result text
       // ("**Proposal proposal-N**…") is only consumed to extract the id above, so
       // don't also render it as a raw result block under the card.
@@ -1517,6 +1528,7 @@ export function renderActivityGroup(group, ctx) {
         : (t._prettyResult && !isPropose && !regionTransferInput)
           ? renderPrettyResult(t._toolName, t._prettyResult, ctx, t._toolInput, t.timestamp, t._toolArg, t._inlineAttachments)
           : ''
+      const resultHtml = renderResultDigest(t._toolResult, ctx, failed, prettyHtml && isDelegationHelpCall(t._toolName, t._toolInput) ? t._prettyResult : '')
       return `<div class="tool-line${hasDiff}${failed ? ' tool-failed' : ''}${isArgShortened ? ' tool-line-expandable' : ''}"${cmdAttr}${t._toolCallId ? ` data-tool-id="${esc(String(t._toolCallId))}"` : ''} data-line="${num}" data-tool-name="${esc(t._toolName || '')}" data-tool-arg="${esc(t._toolArg || '')}"${expandLineAttrs}>`
         + `<span class="drag-handle" title="Drag tool call"></span>`
         + `<span class="tool-linenum">${num}</span>`

@@ -109,7 +109,22 @@ export const RESULT_BEARING_CARDS = new Set([
   'view',
 ])
 
-export function cardIsBuiltFromResult(name) {
+// `delegate(help: true)` delegates nothing: its result is the list of
+// delegation choices, and that list exists nowhere at render time but the
+// result string. Without it the card could show only the result's first line,
+// one harness's aliases, which Skip read as the whole answer (2026-11-13:
+// "Is this the actual fucking situation? Or is this a poor rendering?").
+// Matched with the call's arguments because only the help form is built from
+// its result; an ordinary delegation's card reads the task it created.
+export function isDelegationHelpCall(name, input) {
+  const raw = String(name || '')
+  if ((raw === 'call_mcp_tool' || raw.endsWith(':call_mcp_tool')) && input?.ServerName === 'tlda') {
+    return input.ToolName === 'delegate' && input.Arguments?.help === true
+  }
+  return humanToolName(raw).split('/').pop() === 'delegate' && input?.help === true
+}
+
+export function cardIsBuiltFromResult(name, input = null) {
   const human = humanToolName(name)
-  return RESULT_BEARING_CARDS.has(human.split('/').pop())
+  return RESULT_BEARING_CARDS.has(human.split('/').pop()) || isDelegationHelpCall(name, input)
 }

@@ -104,3 +104,48 @@ test('the badge counts rows after repeated calls are merged', () => {
   assert.equal(rows, 2)
   assert.equal([...doc.querySelectorAll('.activity-count')].map(badge => badge.textContent).every(count => count === String(rows)), true)
 })
+
+// Skip, 2026-11-13 (chat#10453908): the row for delegate(help: true) showed
+// "listed delegation choices" and one line, "agy: gemini-flash -> ...", and
+// he could not tell whether that was the answer or a clipped rendering of it.
+const HELP = [
+  'agy [effort low|medium|high, default medium]: opus-agy -> claude-opus-5-5',
+  'claude [effort low|medium|high, default medium]: fable -> claude-fable-5-1, opus -> claude-opus-5-5, sonnet',
+  'codex: astra -> gpt-6-astra [effort low|medium|high|max, default medium], luna -> gpt-6-luna [effort low|medium|high|max, default max]',
+  'deepseek [effort low|medium|high|max, default max]: deepseek -> deepseek-flash[1m]',
+  'gemini: argon -> gemini-4-argon [effort low|medium|high, default high], hydrogen -> gemini-4-hydrogen [effort low|medium|high|xhigh, default high]',
+  'goose [effort low|medium|high, default medium]: glm -> z-ai/glm-5.2',
+  'muse [effort low|medium|high|max, default max]: muse -> muse-spark-1.3-contributor',
+  'Default: muse',
+  'Permission profiles: app-dev, writer',
+  'Machines: mini, air',
+  'Mint targets your own machine by default; an operator sets spawn_machine_id per minter.',
+].join('\n')
+
+test('delegate(help: true) draws every choice in full, and its first line once', () => {
+  for (const call of [
+    { _toolName: 'mcp__tlda__delegate', _toolInput: { help: true } },
+    { _toolName: 'call_mcp_tool', _toolInput: { ServerName: 'tlda', ToolName: 'delegate', Arguments: { help: true } } },
+  ]) {
+    // A fold height below the help's line count proves the block is not folded
+    // rather than merely short enough to escape the fold.
+    const html = renderActivityGroup([{ from: 'fleet:scribe', _toolStatus: 'completed', ...call,
+      _toolResult: { line: HELP.split('\n')[0] }, _prettyResult: HELP }], { ...CTX, foldHeights: { toolMarkdown: 4 } })
+    const doc = new JSDOM(html).window.document
+    const block = doc.querySelector('.tool-pretty-markdown')
+    assert.ok(block, call._toolName)
+    assert.equal(block.querySelector('.code-block-lang').textContent, 'delegation choices')
+    assert.equal(block.querySelector('.fold-body').classList.contains('code-collapsed'), false, 'not folded')
+    assert.equal(block.querySelector('.code-block-toggle'), null, 'no show-all control')
+    for (const line of ['muse [effort low|medium|high|max, default max]', 'Machines: mini, air', 'Mint targets your own machine']) {
+      assert.ok(block.textContent.includes(line), `${call._toolName}: ${line}`)
+    }
+    assert.equal(doc.querySelectorAll('.tool-detail').length, 0, 'the first line is not repeated as a digest')
+    assert.equal(doc.body.textContent.split('opus-agy -> claude-opus-5-5').length - 1, 1)
+  }
+})
+
+test('a help row whose result did not cross keeps its one-line digest', () => {
+  const doc = render([{ from: 'fleet:scribe', _toolName: 'mcp__tlda__delegate', _toolInput: { help: true }, _toolStatus: 'completed', _toolResult: { line: 'agy: opus-agy -> claude-opus-5-5' } }])
+  assert.equal(doc.querySelector('.tool-detail').textContent, 'agy: opus-agy -> claude-opus-5-5')
+})
