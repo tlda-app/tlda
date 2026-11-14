@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
 import { constants, createReadStream, existsSync } from 'node:fs'
 import { cp, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { basename, dirname, join, resolve, sep } from 'node:path'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { promisify } from 'node:util'
 import { createCourseDocumentManifest } from './course-document-manifest.mjs'
@@ -13,6 +13,7 @@ import { injectFileAppSwitch } from './presentation-switch.mjs'
 import { deckPageInfo } from './slides-parser.mjs'
 import { markAppReaderShell } from './app-link-access.mjs'
 import { assertNoWalkthrough } from '../../shared/deck-workflow.mjs'
+import { assertNoSolutionLeak, isHomeworkHandoutPage } from '../../shared/solution-pages.mjs'
 import { assertPreviewCourseDeclarationsUnchanged } from './classroom-publication-course.mjs'
 
 
@@ -90,12 +91,46 @@ export function renderPublishedShell(source, config, { destinations = null } = {
   return markAppReaderShell(rebaseShellAssets(withConfig, destinations ? './' : config.basePath), config.pages, readerBase, destinations || [config])
 }
 
+/**
+ * The staged pages a `page-info.json` in the tree declares as solutions, as
+ * staging-relative paths. Those are the only homework pages that may carry a
+ * solution block; their serving is gated by the classroom.
+ */
+async function declaredSolutionPages(staging) {
+  const declared = new Set()
+  async function walk(dir) {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        if (entry.name !== 'site_libs' && !entry.name.endsWith('_files')) await walk(path)
+      } else if (entry.name === 'page-info.json') {
+        let pages
+        try { pages = JSON.parse(await readFile(path, 'utf8')) } catch { continue }
+        if (!Array.isArray(pages)) continue
+        const base = relative(staging, dir).split(sep).filter(Boolean).join('/')
+        for (const page of pages) {
+          if (page?.variant === 'solutions' && typeof page.file === 'string') declared.add(base ? `${base}/${page.file}` : page.file)
+        }
+      }
+    }
+  }
+  await walk(staging)
+  return declared
+}
+
 export async function patchStagedTreeForDestination({ staging, distDir, configDir, publicationConfigDir = null, document = null, frontend }) {
+  const solutionPages = await declaredSolutionPages(staging)
   async function checkPages(dir) {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       const path = join(dir, entry.name)
       if (entry.isDirectory()) await checkPages(path)
-      else if (/\.html?$/i.test(entry.name)) assertNoWalkthrough(await readFile(path, 'utf8'))
+      else if (/\.html?$/i.test(entry.name)) {
+        const html = await readFile(path, 'utf8')
+        assertNoWalkthrough(html)
+        // A homework or exam handout never goes out carrying a solution block.
+        const rel = relative(staging, path).split(sep).join('/')
+        if (isHomeworkHandoutPage(rel) && !solutionPages.has(rel)) assertNoSolutionLeak(html, rel)
+      }
     }
   }
   await checkPages(staging)

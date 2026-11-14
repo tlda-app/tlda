@@ -2,6 +2,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { collectHtmlArtifactPaths } from '../../cli/lib/html-artifact-files.mjs'
 import { resolvePublishedAssetPath } from './site-lib-asset.mjs'
+import { isSolutionPage, mayReadUnregisteredSolutions, solutionGateFailsClosed } from '../../shared/solution-pages.mjs'
 
 // Run before any /docs route. Authorization and disk lookup use the same
 // decoded, normalized project-relative path, including encoded dot segments.
@@ -39,7 +40,10 @@ function assignmentPage(file) {
 // an arbitrary link. Only render dependencies of a permitted page do.
 export async function classroomOutputAssetAccess({ store, name, principal, filePath, outputRoot }) {
   const assignments = store.assignmentsForSolutionBearingDoc(name)
-  if (!assignments.length) return { restricted: false, allowed: true }
+  if (!assignments.length) {
+    if (!solutionGateFailsClosed({ store, principal })) return { restricted: false, allowed: true }
+    return unregisteredSolutionAssetAccess({ store, principal, filePath, outputRoot })
+  }
   if (isPublicFrameworkAsset(filePath)) return { restricted: true, allowed: true, public: true }
   const instructor = assignments.some(assignment => store.isInstructorOf(principal, assignment.courseId))
   if (!PAGE_ASSET.test(filePath) || filePath.startsWith('history/')) return { restricted: true, allowed: instructor, public: false }
@@ -87,6 +91,40 @@ export async function classroomOutputAssetAccess({ store, name, principal, fileP
     return { restricted: true, allowed: instructor || entitled, public: false }
   } catch {
     return { restricted: true, allowed: instructor, public: false }
+  }
+}
+
+/**
+ * An asset of a project no assignment claims, on a classroom server or for a
+ * student. A figure that only solution pages use is refused to all but an
+ * instructor; anything a public page uses, and anything no page uses, is
+ * served as before.
+ */
+async function unregisteredSolutionAssetAccess({ store, principal, filePath, outputRoot }) {
+  const unrestricted = { restricted: false, allowed: true }
+  if (isPublicFrameworkAsset(filePath) || !PAGE_ASSET.test(filePath) || filePath.startsWith('history/')) return unrestricted
+  const refused = { restricted: true, allowed: mayReadUnregisteredSolutions({ store, principal }), public: false }
+  // A solution page's own figure directory is the page's, by name, whatever
+  // the page list says or fails to say.
+  if (/(?:^|\/)[^/]+(?:-|\.)solutions_files\//i.test(filePath)) return refused
+  try {
+    outputRoot = await fs.realpath(outputRoot)
+    const asset = await resolvePublishedAssetPath(outputRoot, filePath)
+    if (!asset) return unrestricted
+    const relative = path.relative(outputRoot, asset).split(path.sep).join('/')
+    const pages = JSON.parse(await fs.readFile(path.join(outputRoot, 'page-info.json'), 'utf8'))
+    if (!Array.isArray(pages)) return unrestricted
+    let usedBySolution = false
+    for (const page of pages) {
+      if (typeof page?.file !== 'string' || !page.file.endsWith('.html')) continue
+      const { paths } = collectHtmlArtifactPaths(outputRoot, { mainFiles: [page.file], followHtmlLinks: false })
+      if (!paths.includes(relative)) continue
+      if (!isSolutionPage({ file: page.file, page })) return unrestricted
+      usedBySolution = true
+    }
+    return usedBySolution ? refused : unrestricted
+  } catch {
+    return unrestricted
   }
 }
 

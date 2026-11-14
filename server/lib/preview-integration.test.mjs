@@ -191,9 +191,15 @@ test('preview selects only ready homework outputs while a direct build links bot
     project: 'homework-project', items: [item], declaredRoots: [item.root],
     into: direct, storeRoot, log: () => {},
   })
+  // Authoring shows the homework once, as the whole assignment; both renders
+  // stay on disk for links into either.
   assert.equal(existsSync(join(direct, 'homework/hw-solutions.html')), true)
-  assert.deepEqual(local.pages.map(page => page.file), ['homework/hw.html', 'homework/hw-solutions.html'])
-  assert.equal(local.pages.find(page => page.variant === 'solutions')?.source.file, item.root)
+  assert.equal(existsSync(join(direct, 'homework/hw.html')), true)
+  assert.deepEqual(local.pages.map(page => page.file), ['homework/hw-solutions.html'])
+  assert.equal(local.pages[0].variant, 'solutions')
+  assert.equal(local.pages[0].source.file, item.root)
+  const toc = JSON.parse(readFileSync(join(direct, 'toc.json'), 'utf8'))
+  assert.equal(toc.filter(row => row.level === 'chapter' || row.level === 'part').length, 1)
 })
 
 test('artifact choice is selected, else newest retained, else none', async () => {

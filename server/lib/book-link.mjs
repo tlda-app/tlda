@@ -135,7 +135,8 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], declare
         for (const file of readdirSync(held.output)) {
           cpSync(join(held.output, file), join(into, file), { recursive: true })
         }
-        return findHtmlPages(held.output).map(file => ({ file, variant: inferVariant(file, root) }))
+        return authoringPages(findHtmlPages(held.output), root)
+          .map(file => ({ file, variant: inferVariant(file, root) }))
       })()
     if (rootPages.length === 0) {
       throw new Error(`[link] ${root}: retained artifact ${held.buildId} contains no HTML page`)
@@ -322,6 +323,23 @@ function inferVariant(file, root) {
   if (file.endsWith('-solutions.html')) return 'solutions'
   if (root.startsWith('decks/')) return 'slides'
   return undefined
+}
+
+/**
+ * The pages an author sees for one root. A homework master renders twice --
+ * the handout (`<stem>.html`) and the whole assignment (`<stem>-solutions.html`)
+ * -- and the author writes one document, so the authoring book shows it once,
+ * as the whole assignment. Skip, chat#10483029: "Why can't I just see what's in
+ * the homework? In a way where I can see the exercises and the template and the
+ * solution". Both files stay on disk for links into either; only the page list
+ * shrinks. A publication selects its outputs and never reaches this.
+ */
+function authoringPages(files, root) {
+  if (!/^homework\/[^/]+\.qmd$/i.test(root) || /\.(?:handout|solutions)\.qmd$/i.test(root)) return files
+  const stem = root.replace(/\.qmd$/i, '')
+  const handout = `${stem}.html`
+  const master = `${stem}-solutions.html`
+  return files.includes(handout) && files.includes(master) ? files.filter(file => file !== handout) : files
 }
 
 /** The linker's ordinary pages, excluding unreleased solution outputs. */

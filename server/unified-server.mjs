@@ -85,6 +85,7 @@ import { viewFormat, hasSourceMapping } from '../shared/document-formats.mjs'
 import { resolveContainedPath } from './lib/path-containment.mjs'
 import { resolvePublishedAssetPath } from './lib/site-lib-asset.mjs'
 import { canonicalizeDocsRequest, createClassroomOutputAssetGate, isPublicFrameworkAsset } from './lib/classroom-doc-assets.mjs'
+import { isHomeworkHandoutPage, isSolutionPage, mayReadUnregisteredSolutions, solutionGateFailsClosed } from '../shared/solution-pages.mjs'
 import { restrictCourseContent } from './lib/course-content-serving.mjs'
 import { servePublishRawApp } from './lib/publish-raw-app.mjs'
 import { collectHtmlArtifactPaths } from '../cli/lib/html-artifact-files.mjs'
@@ -5969,27 +5970,48 @@ async function runDocsAccessCheck(req, res, name) {
   })
 }
 
-async function runSolutionPageAccessCheck(req, res, name, filePath) {
+/**
+ * Refuse a solution page to a reader not entitled to it.
+ *
+ * A page is a solution page by its declared variant or source, by its name,
+ * or -- for a homework or exam handout -- by a solution block in its HTML, so
+ * a page missing from `page-info.json` or an old render under `history/`
+ * still answers. Where no assignment claims the project, a classroom server
+ * (one with any course) and any student token fail closed: only an
+ * instructor reads it. An authoring server with no course and no student
+ * reader serves its author as before. `diskPath` is the file actually served
+ * when it is not `output/<filePath>` (a historical render).
+ */
+async function runSolutionPageAccessCheck(req, res, name, filePath, { diskPath = null } = {}) {
+  if (!/\.html?$/i.test(filePath)) return null
   const assignments = classroomStore.assignmentsForSolutionBearingDoc(name)
-  if (assignments.length === 0 || !filePath.endsWith('.html')) return null
+  const principal = classroomPrincipal(req, classroomStore)
+  if (assignments.length === 0 && !solutionGateFailsClosed({ store: classroomStore, principal })) return null
 
-  let pageInfo
+  let pageInfo = null
   try {
     pageInfo = JSON.parse(await fs.promises.readFile(join(PROJECTS_DIR, name, 'output', 'page-info.json'), 'utf8'))
-  } catch {
-    return null
+  } catch { /* no page list: the name and the HTML still answer */ }
+  const page = Array.isArray(pageInfo) ? pageInfo.find(entry => entry?.file === filePath) || null : null
+  let html = null
+  if (!isSolutionPage({ file: filePath, page }) && isHomeworkHandoutPage(filePath)) {
+    try {
+      html = await fs.promises.readFile(diskPath || resolveContainedPath(join(PROJECTS_DIR, name, 'output'), filePath), 'utf8')
+    } catch { /* not on disk yet: nothing to read a leak from */ }
   }
-  const page = Array.isArray(pageInfo) ? pageInfo.find(entry => entry?.file === filePath) : null
-  const sourceFile = String(page?.source?.file || '')
-  if (page?.variant !== 'solutions' && !/\.solutions\.qmd$/i.test(sourceFile)) return null
+  if (!isSolutionPage({ file: filePath, page, html })) return null
 
-  const bookPageFile = sourceFile
-    .replace(/\.solutions\.qmd$/i, '.html')
-    .replace(/\.qmd$/i, '.html')
-  const assignment = assignments.find(candidate => candidate.bookPageFile === bookPageFile)
-    || (assignments.length === 1 ? assignments[0] : null)
-  const principal = classroomPrincipal(req, classroomStore)
-  if (assignment && classroomStore.maySeeSolutionsFor(assignment, principal)) return null
+  if (assignments.length === 0) {
+    if (mayReadUnregisteredSolutions({ store: classroomStore, principal })) return null
+  } else {
+    const sourceFile = String(page?.source?.file || '')
+    const bookPageFile = sourceFile
+      ? sourceFile.replace(/\.solutions\.qmd$/i, '.html').replace(/\.qmd$/i, '.html')
+      : filePath.replace(/(?:-|\.)solutions(\.html?)$/i, '$1')
+    const assignment = assignments.find(candidate => candidate.bookPageFile === bookPageFile)
+      || (assignments.length === 1 ? assignments[0] : null)
+    if (assignment && classroomStore.maySeeSolutionsFor(assignment, principal)) return null
+  }
 
   logClassroomRefusal(req, principal, `${name}/${filePath}`)
   res.status(403).json({ error: 'Classroom solution access requires instructor access or a submitted assignment' })
@@ -6124,6 +6146,9 @@ if (serveCourseContent) app.get('/static/:project{/*sourcePath}', requireRead, a
   // serves the TLDA reader shell by design. The same render from the same run is
   // mirrored at `static/book/…`, so the door rewrites there — otherwise the
   // fallback for the app being broken lands on the app.
+  // A solution page is refused here rather than after the redirect: the
+  // redirect target names the solutions file.
+  if (await runSolutionPageAccessCheck(req, res, name, String(entry.file))) return undefined
   const servedFile = String(entry.file).replace(/^app\//, 'static/')
   // The door changes which path serves the page, not which course it belongs
   // to: carry `?course=` so a classroom reader who enters here keeps the
@@ -6439,7 +6464,7 @@ app.use('/docs', async (req, res, next) => {
     // demand the way an old TeX page is.
     const quartoMatch = filePath.match(/^history\/shadow-([a-f0-9]{7,40})\/quarto\/(.+)$/)
     if (quartoMatch) {
-      const innerGated = await runSolutionPageAccessCheck(req, res, name, quartoMatch[2])
+      const innerGated = await runSolutionPageAccessCheck(req, res, name, quartoMatch[2], { diskPath: join(PROJECTS_DIR, name, filePath) })
       if (innerGated) return undefined
     }
 

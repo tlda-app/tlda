@@ -4,6 +4,7 @@ import { join, resolve, sep } from 'node:path'
 import { extractHtmlTocAsync } from './html-toc-extractor.mjs'
 import { injectBridge, injectSlidesBridge } from './html-injector.mjs'
 import { assertNoWalkthrough } from '../../shared/deck-workflow.mjs'
+import { assertNoSolutionLeak, isHomeworkHandoutPage } from '../../shared/solution-pages.mjs'
 
 const LOCAL_LINK_REF = /<a\b[^>]*\bhref=(["'])(.*?)\1/gi
 
@@ -37,6 +38,7 @@ export async function instrumentStaticHalfHtml({ staticDir, selectedPages, pages
     const path = join(staticDir, page.file)
     const html = await readFile(path, 'utf8')
     assertNoWalkthrough(html)
+    if (page.variant !== 'solutions' && isHomeworkHandoutPage(page.file)) assertNoSolutionLeak(html, page.file)
     await writeFile(path, page.variant === 'slides'
       ? injectSlidesBridge(html, { publication: true })
       : injectBridge(html, '', '', { publication: true }))

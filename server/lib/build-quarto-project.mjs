@@ -1,5 +1,6 @@
 import { parseCell } from '@observablehq/parser'
 import { assertNoWalkthrough } from '../../shared/deck-workflow.mjs'
+import { assertNoSolutionLeak } from '../../shared/solution-pages.mjs'
 import { execFile } from 'node:child_process'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -501,6 +502,10 @@ export async function buildQuartoProject(name, log = console.log, {
           }
           const templateResult = await withProjectPreRenderDisabled(projectDir, () =>
             renderRoot({ projectDir, root: handoutRoot, name, log }), handoutRoot)
+          // The handout is what students get. A solution block in it is a
+          // leak whatever put it there, so the build refuses rather than
+          // retaining it.
+          assertNoSolutionLeak(readFileSync(templateResult.outputPath, 'utf8'), handoutRoot)
           results = [masterResult, templateResult]
         }
       } finally {
