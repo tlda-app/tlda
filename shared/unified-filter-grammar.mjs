@@ -257,11 +257,26 @@ export function desugarMessageFilter(ast) {
   switch (ast.t) {
     case 'involving':
       return { t: 'or', l: { t: 'from', x: ast.x }, r: { t: 'to', x: ast.x } }
+    // A conversation is what the two said to each other and what each said
+    // in their own terminal while having it. Terminal speech is an `activity`
+    // row its author addresses to itself, so the two directed disjuncts alone
+    // never reach it, and a thread read showed less than the chat panel's DM
+    // view shows for the same pair. This is the history meaning only: live
+    // delivery evaluates `between` itself (evalExprDirectional) and still
+    // requires a recipient on the other side.
     case 'between':
       return {
         t: 'or',
-        l: { t: 'and', l: { t: 'from', x: ast.l }, r: { t: 'to', x: ast.r } },
-        r: { t: 'and', l: { t: 'from', x: ast.r }, r: { t: 'to', x: ast.l } },
+        l: {
+          t: 'or',
+          l: { t: 'and', l: { t: 'from', x: ast.l }, r: { t: 'to', x: ast.r } },
+          r: { t: 'and', l: { t: 'from', x: ast.r }, r: { t: 'to', x: ast.l } },
+        },
+        r: {
+          t: 'and',
+          l: { t: 'type', v: 'activity' },
+          r: { t: 'or', l: { t: 'from', x: ast.l }, r: { t: 'from', x: ast.r } },
+        },
       }
     case 'and': return { t: 'and', l: desugarMessageFilter(ast.l), r: desugarMessageFilter(ast.r) }
     case 'or': return { t: 'or', l: desugarMessageFilter(ast.l), r: desugarMessageFilter(ast.r) }

@@ -10,6 +10,13 @@ import WebSocket from 'ws'
 import { buildFleetSearchFilters, parseSearchQuery } from '../../shared/fleet-search-query.mjs'
 import { FleetStore } from './fleet-store.mjs'
 
+// A name binds lexically: it selects whoever held it when each message was
+// sent, and an agent upserted without `registered_at` holds its name from the
+// moment of the upsert. These fixtures date their messages in August 2026, so
+// the names have to have been held since before then, or every name term
+// selects nobody at the fixture's timestamps.
+const REGISTERED_AT = '2026-08-01T00:00:00.000Z'
+
 async function unusedPort() {
   const server = createServer()
   await new Promise((resolve, reject) => {
@@ -33,11 +40,11 @@ async function waitForServer(child) {
   }
 }
 
-function insertEvent(store, { type, timestamp, from = null, to, text, agentId = null }) {
+function insertEvent(store, { type, timestamp, from = null, to, text, agentId = null, metadata = null }) {
   const event = store.db.prepare(`
-    INSERT INTO events (type, timestamp, from_id, text, agent_id)
-    VALUES (?, ?, ?, ?, ?)
-  `).run(type, timestamp, from, text, agentId)
+    INSERT INTO events (type, timestamp, from_id, text, agent_id, metadata)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).run(type, timestamp, from, text, agentId, metadata ? JSON.stringify(metadata) : null)
   for (const recipient of (Array.isArray(to) ? to : [to]).filter(Boolean)) {
     store.db.prepare(`
       INSERT INTO recipients (event_id, agent_id, timestamp, read)
@@ -88,8 +95,8 @@ test('agent-only search returns resolved agent identities before conversation ro
   const dbPath = join(dir, 'fleet.db')
   const store = new FleetStore(dbPath, { taskDoc: false })
   try {
-    await store.upsertAgent({ id: 'fleet:chief', friendly_name: 'chiefsoso', labels: ['project:randomization-synth'], dead: false })
-    await store.upsertAgent({ id: 'fleet:caller', friendly_name: 'caller', dead: false, human: true })
+    await store.upsertAgent({ id: 'fleet:chief', friendly_name: 'chiefsoso', labels: ['project:randomization-synth'], dead: false, registered_at: REGISTERED_AT })
+    await store.upsertAgent({ id: 'fleet:caller', friendly_name: 'caller', dead: false, human: true, registered_at: REGISTERED_AT })
     insertEvent(store, {
       type: 'chat',
       timestamp: '2026-08-14T10:00:00.000Z',
@@ -156,7 +163,7 @@ test('A <> B search wire returns only messages actually sent between A and B', a
       ['fleet:skip', 'skip'],
       ['fleet:worker', 'unrelated-worker'],
     ]) {
-      await store.upsertAgent({ id, friendly_name: friendlyName, dead: false, human: id === 'fleet:skip' })
+      await store.upsertAgent({ id, friendly_name: friendlyName, dead: false, human: id === 'fleet:skip', registered_at: REGISTERED_AT })
     }
     insertEvent(store, { type: 'chat', timestamp: '2026-08-14T10:00:00.000Z', from: 'fleet:chief', to: 'fleet:skip', text: 'chief to skip' })
     insertEvent(store, { type: 'chat', timestamp: '2026-08-14T10:01:00.000Z', from: 'fleet:skip', to: 'fleet:chief', text: 'skip to chief' })
@@ -197,6 +204,85 @@ test('A <> B search wire returns only messages actually sent between A and B', a
   }
 })
 
+// What `thread` sends when the caller names no types (applyThreadTypeFilter).
+const THREAD_DEFAULT = {
+  historyOnly: true,
+  eventOnly: true,
+  eventTypes: ['chat', 'amend', 'delegate', 'report', 'task_update', 'task_done', 'activity'],
+  excludeToolActivity: true,
+}
+
+test('A <> B history includes each participant\'s terminal speech, not a third agent\'s', async () => {
+  // Terminal speech is an `activity` row its author addresses to itself, which
+  // is how the daemon writes it (buildDaemonActivityRecord: to = agent_id).
+  // The directed halves of `<>` need the OTHER party as recipient, so before
+  // `between` named terminal speech a thread read returned none of it.
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-conversation-terminal-speech-'))
+  const dbPath = join(dir, 'fleet.db')
+  const store = new FleetStore(dbPath, { taskDoc: false })
+  try {
+    for (const [id, friendlyName] of [
+      ['fleet:chief', 'chiefsoso'],
+      ['fleet:skip', 'skip'],
+      ['fleet:worker', 'unrelated-worker'],
+    ]) {
+      await store.upsertAgent({ id, friendly_name: friendlyName, dead: false, human: id === 'fleet:skip', registered_at: REGISTERED_AT })
+    }
+    insertEvent(store, { type: 'chat', timestamp: '2026-08-14T10:00:00.000Z', from: 'fleet:skip', to: 'fleet:chief', text: 'skip to chief' })
+    insertEvent(store, { type: 'activity', timestamp: '2026-08-14T10:01:00.000Z', from: 'fleet:chief', to: 'fleet:chief', text: 'chief terminal prose', metadata: { tool: '_text' } })
+    insertEvent(store, { type: 'activity', timestamp: '2026-08-14T10:02:00.000Z', from: 'fleet:chief', to: 'fleet:chief', text: 'Bash', metadata: { tool: 'Bash' } })
+    insertEvent(store, { type: 'chat', timestamp: '2026-08-14T10:03:00.000Z', from: 'fleet:chief', to: 'fleet:skip', text: 'chief to skip' })
+    insertEvent(store, { type: 'activity', timestamp: '2026-08-14T10:04:00.000Z', from: 'fleet:worker', to: 'fleet:worker', text: 'worker terminal prose', metadata: { tool: '_text' } })
+    insertEvent(store, { type: 'chat', timestamp: '2026-08-14T10:05:00.000Z', from: 'fleet:worker', to: 'fleet:chief', text: 'worker to chief' })
+  } finally {
+    store.close()
+  }
+
+  const port = await unusedPort()
+  const child = spawn(process.execPath, ['server/unified-server.mjs', '--i-am-tlda-cli'], {
+    cwd: join(import.meta.dirname, '..', '..'),
+    env: {
+      ...process.env,
+      HOST: '127.0.0.1',
+      PORT: String(port),
+      PROJECTS_DIR: join(dir, 'projects'),
+      TLDA_FLEET_DB: dbPath,
+      TLDA_DEV_SERVER: '1',
+      TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  try {
+    await waitForServer(child)
+    const texts = (result) => result.results.map(row => row.text).sort()
+
+    // thread(filter: "chiefsoso <> skip") with default types: the prose is
+    // there, the tool call and the third agent are not.
+    const pair = await searchWire(port, 'chiefsoso <> skip', { as: THREAD_DEFAULT })
+    assert.deepEqual(texts(pair), ['chief terminal prose', 'chief to skip', 'skip to chief'])
+
+    // thread(agent: "chiefsoso") read by Skip is `me <> chiefsoso`.
+    const asAgent = await searchWire(port, 'me <> chiefsoso', { me: 'fleet:skip', as: THREAD_DEFAULT })
+    assert.deepEqual(texts(asAgent), ['chief terminal prose', 'chief to skip', 'skip to chief'])
+
+    // A small page still takes the newest rows of the pair, prose included.
+    const page = await searchWire(port, 'chiefsoso <> skip', { limit: 2, as: THREAD_DEFAULT })
+    assert.deepEqual(texts(page), ['chief terminal prose', 'chief to skip'])
+
+    // types: ["activity"] brings the tool calls back.
+    const activity = await searchWire(port, 'chiefsoso <> skip', { as: { historyOnly: true, eventOnly: true, eventType: 'activity' } })
+    assert.deepEqual(texts(activity), ['Bash', 'chief terminal prose'])
+
+    // types: ["chat"] is the addressed messages alone.
+    const chat = await searchWire(port, 'chiefsoso <> skip', { as: { historyOnly: true, eventOnly: true, eventType: 'chat' } })
+    assert.deepEqual(texts(chat), ['chief to skip', 'skip to chief'])
+  } finally {
+    child.kill('SIGTERM')
+    await new Promise(resolve => child.once('exit', resolve))
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('a one-sided filter spends its limit on matching rows, not on the traffic around them', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tlda-search-limit-wire-'))
   const dbPath = join(dir, 'fleet.db')
@@ -206,7 +292,7 @@ test('a one-sided filter spends its limit on matching rows, not on the traffic a
       ['fleet:chief', 'chiefsoso'],
       ['fleet:skip', 'skip'],
     ]) {
-      await store.upsertAgent({ id, friendly_name: friendlyName, dead: false, human: id === 'fleet:skip' })
+      await store.upsertAgent({ id, friendly_name: friendlyName, dead: false, human: id === 'fleet:skip', registered_at: REGISTERED_AT })
     }
     // Skip says one thing, then the agent answers thirty times. Every row here
     // involves Skip, so the id prefilter keeps all of them; only the first is

@@ -85,6 +85,10 @@ const EVENTS = [
   { id: 4, type: 'chat', timestamp: '2026-08-18T04:00:00Z', from: 'fleet:chief', agentId: null, recipients: ['fleet:pm', 'fleet:me'] },
   { id: 5, type: 'report', timestamp: '2026-08-18T05:00:00Z', from: 'fleet:pm', agentId: 'fleet:pm', recipients: [] },
   { id: 6, type: 'chat', timestamp: '2026-08-18T06:00:00Z', from: null, agentId: null, recipients: [] },
+  // Terminal speech: addressed to its author, which `<>` reaches through its
+  // activity disjunct rather than through a recipient.
+  { id: 7, type: 'activity', timestamp: '2026-08-18T00:30:00Z', from: 'fleet:skip', agentId: null, recipients: ['fleet:skip'] },
+  { id: 8, type: 'activity', timestamp: '2026-08-18T08:00:00Z', from: 'fleet:pm', agentId: null, recipients: ['fleet:pm'] },
 ]
 
 const SESSIONS = [

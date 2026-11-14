@@ -7703,7 +7703,8 @@ export class FleetStore {
    *
    * A limit only means something once the constraint that defines the result is
    * inside the query, so both directions are their own branch here, each
-   * bounded on its own index the way the sent/received union already is.
+   * bounded on its own index the way the sent/received union already is. The
+   * participants' own terminal speech is a third branch, for the same reason.
    */
   _queryPairEventsForSearch({ aIds, bIds, types = null, excludeTypes = null, sinceTs = null, untilTs = null, limit = 200, excludeToolActivity = false }) {
     const a = [...new Set(aIds || [])];
@@ -7746,11 +7747,19 @@ export class FleetStore {
       JOIN recipients r ON r.event_id = events.id
       WHERE r.agent_id IN (${ph(to)}) AND events.from_id IN (${ph(from)})${receivedSql}${tailSql}
       ORDER BY r.timestamp ${order}, r.event_id ${order} LIMIT ?)`;
-    const sql = `SELECT * FROM (${sentBranch(a, b)} UNION ${receivedBranch(a, b)})
+    // Each participant's own terminal speech, which is addressed to its author
+    // rather than to the other party (see `between` in desugarMessageFilter).
+    // Bounded on idx_events_from like the sent branch.
+    const participants = [...new Set([...a, ...b])];
+    const terminalBranch = `SELECT * FROM (SELECT ${cols} FROM events
+      WHERE events.from_id IN (${ph(participants)}) AND events.type = 'activity'${tailSql}
+      ORDER BY events.timestamp ${order}, events.id ${order} LIMIT ?)`;
+    const sql = `SELECT * FROM (${sentBranch(a, b)} UNION ${receivedBranch(a, b)} UNION ${terminalBranch})
       ORDER BY timestamp ${order}, id ${order} LIMIT ?`;
     const rows = this.db.prepare(sql).all(
       ...a, ...b, ...tailParams, limit,
       ...a, ...b, ...receivedParams, ...tailParams, limit,
+      ...participants, ...tailParams, limit,
       limit,
     );
     return FleetStore.hydrateEvents(rows);

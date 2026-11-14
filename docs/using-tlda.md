@@ -454,7 +454,9 @@ Useful scopes:
   blended together; a `fleet:` id selects that agent at every instant.
 - Names are matched in full. The search box completes a fragment to a whole
   name as you type, and the query language takes the completed name.
-- `A <> B` means messages between `A` and `B`.
+- `A <> B` means messages between `A` and `B`, together with what each of them
+  said in their own terminal (their `activity` prose). Live notification rules
+  written as `A <> B` still deliver only messages addressed between the two.
 - Parenthesized agent expressions support `|`, `&`, and `!`, as in
   `agent:(reviewer | writer)` or `agent:(reviewer & !writer)`.
 
