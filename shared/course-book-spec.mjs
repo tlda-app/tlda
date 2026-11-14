@@ -260,3 +260,53 @@ export function applyCourseBookRenderSelection(renderSourceDir, membership) {
   }
   return membership
 }
+
+const courseRoot = dir => existsSync(join(dir, '_quarto.yml'))
+  && (existsSync(join(dir, 'bin', 'schedule.json')) || existsSync(join(dir, '_projects')))
+
+/**
+ * Why a project may not be linked from `sourceDir`, or null when it may.
+ *
+ * A course item lives in one place: `<course checkout>/_projects/<name>` on
+ * branch `tlda/<name>`, which `tlda classroom new` creates. The course
+ * checkout is the repository's primary worktree, the one that holds
+ * `_projects/`; course `main` is usually checked out somewhere else. Linked from
+ * anywhere else in a course -- another item's checkout, a copy, a subdirectory,
+ * the wrong branch -- it is a second copy nobody can tell from the first, and
+ * its edits never reach the course (2026-11-14: homework projects linked from
+ * outside `_projects` showed "not what I was working on"). A course is a
+ * repository whose primary worktree has `_quarto.yml` and either a schedule
+ * (`bin/schedule.json`) or `_projects/`; a plain Quarto repository is not one.
+ *
+ * Linked as itself: the course checkout (the book), a source-owner
+ * projection, `tlda classroom setup` staging (`.classroom-projects/`) and
+ * `scratch-*` notes.
+ */
+export function courseItemLinkRefusal({ project, sourceDir, sourceOwner = null, git = localGit }) {
+  if (sourceOwner || String(project).startsWith('scratch-')) return null
+  const canonical = path => { try { return realpathSync(path) } catch { return resolve(path) } }
+  const dir = canonical(sourceDir)
+  if (dir.split('/').includes('.classroom-projects')) return null
+  let mainWorktree = null
+  let branch = null
+  try {
+    mainWorktree = courseWorktrees(dir, git).dirs[0] || git(dir, ['rev-parse', '--show-toplevel']).trim()
+    branch = git(dir, ['symbolic-ref', '--quiet', '--short', 'HEAD']).trim() || null
+  } catch {
+    // Not a Git checkout: a copy of a course is still one when a directory at
+    // or above it is a course.
+    for (let at = dir; ; at = resolve(at, '..')) {
+      if (courseRoot(at)) { mainWorktree = at; break }
+      if (resolve(at, '..') === at) break
+    }
+  }
+  if (!mainWorktree || !courseRoot(canonical(mainWorktree))) return null
+  const main = canonical(mainWorktree)
+  if (dir === main) return null
+  const expected = join(main, '_projects', project)
+  if (dir === expected && branch === `tlda/${project}`) return null
+  return `${project} was not linked: ${sourceDir} is inside the course at ${main}, and a course item is linked only from ${expected} on branch tlda/${project}`
+    + ` (this checkout is ${dir === expected ? 'there' : `at ${dir}`}, on ${branch ? `branch ${branch}` : 'no branch'}).`
+    + ` For a new item run: tlda classroom new <deck|chapter|homework> ${project}.`
+    + ` For an existing one, link its checkout at ${expected} on tlda/${project}.`
+}

@@ -133,20 +133,34 @@ test('classroom new deck, chapter and homework each scaffold a canonical schedul
   assert.equal(deck.code, 0, deck.stderr)
   assert.match(deck.stdout, /scheduled: T Sep 1/)
   assertCanonicalItem(course, link, { kind: 'deck', name: 'chapter-sampling-slides', path: 'decks/chapter-sampling-slides.qmd',
-    frontMatter: '---\ntitle: "Chapter Sampling Slides"\nformat: revealjs\ntlda-role: main\n---\n' })
+    frontMatter: '---\ntitle: "Chapter Sampling Slides"\nformat: revealjs\nready: false\ntlda-role: main\n---\n\n# Chapter Sampling Slides\n' })
+  assert.match(deck.stdout, /Open in tlda: http:\/\/127\.0\.0\.1:\d+\/\?project=chapter-sampling-slides\n/)
 
   const chapter = await run(course, link, 'chapter', 'chapter-point-and-interval-estimates', '--title', 'Point and Interval Estimates')
   assert.equal(chapter.code, 0, chapter.stderr)
   assert.doesNotMatch(chapter.stdout, /not yet listed in book\.chapters/)
   assertCanonicalItem(course, link, { kind: 'chapter', name: 'chapter-point-and-interval-estimates', path: 'chapters/chapter-point-and-interval-estimates.qmd',
-    frontMatter: '---\ntitle: "Point and Interval Estimates"\ntlda-role: main\n---\n' })
+    frontMatter: '---\ntitle: "Point and Interval Estimates"\nready: false\ntlda-role: main\n---\n' })
 
   // Scheduled through its row's links (page and handout zip), not as a primary.
   const homework = await run(course, link, 'homework', 'homework-calibration')
   assert.equal(homework.code, 0, homework.stderr)
   assert.doesNotMatch(homework.stdout, /not yet listed in book\.chapters/)
   assertCanonicalItem(course, link, { kind: 'homework', name: 'homework-calibration', path: 'homework/homework-calibration.qmd',
-    frontMatter: '---\ntitle: "Homework Calibration"\nwithhold-solutions: true\ntlda-role: main\n---\n' })
+    frontMatter: '---\ntitle: "Homework Calibration"\nwithhold-solutions: true\nready: false\ntlda-role: main\n---\n' })
+})
+
+test('a course that has its R helpers on main gets their setup chunk in every new item', async t => {
+  const { root, course } = courseClone(t)
+  mkdirSync(join(course, 'shared', 'qtm285base', 'R'), { recursive: true })
+  writeFileSync(join(course, 'shared', 'qtm285base', 'R', 'helpers.R'), 'helper = function() 1\n')
+  git(course, 'add', 'shared')
+  git(course, 'commit', '-q', '-m', 'class library')
+  const link = await run(course, await transport(t, root), 'homework', 'homework-calibration')
+  assert.equal(link.code, 0, link.stderr)
+  const text = readFileSync(join(course, '_projects', 'homework-calibration', 'homework', 'homework-calibration.qmd'), 'utf8')
+  assert.match(text, /^```\{r\}\n#\| label: class-library\n#\| cache: false\n#\| include: false\n/m)
+  assert.match(text, /for \(f in library\.files\) source\(f\)/)
 })
 
 test('classroom new refuses an item with no session unless it is declared unscheduled or backup', async t => {

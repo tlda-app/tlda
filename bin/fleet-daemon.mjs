@@ -58,6 +58,7 @@ import { createRestart } from '../daemon/restart-core.mjs'
 import { readAppSurface } from '../daemon/app-surface.mjs'
 import { WebSocket } from 'ws'
 import { describeDropped } from '../shared/dropped-documents.mjs'
+import { courseItemLinkRefusal } from '../shared/course-book-spec.mjs'
 import { createDaemonBrokerTransport } from '../daemon/broker-transport.mjs'
 import { createTransportProgress } from '../daemon/transport-progress.mjs'
 import { redactUrlCredentials } from '../shared/redact-url-credentials.mjs'
@@ -907,6 +908,8 @@ async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null
   if (!project || !sourceDir) throw new Error('project and sourceDir are required')
   assertLinkNamesThisDaemonsServer(project, server)
   sourceSync.assertCanBindSource(project, sourceDir, { sourceOwner, documentRoots })
+  const courseRefusal = courseItemLinkRefusal({ project, sourceDir, sourceOwner })
+  if (courseRefusal) throw new Error(courseRefusal)
 
   const status = sourceSync.bindingStatus(project, sourceDir)
   if (preflightOnly || projectMetadata?.name !== project) {

@@ -50,13 +50,30 @@ export function courseDeckFormat(mainDir) {
 
 const quote = value => JSON.stringify(String(value))
 
-/** Front matter only: the course supplies config, includes and math. */
-export function courseItemTemplate(kind, { title, deckFormat = 'revealjs' }) {
+// The course's own setup chunk for its R helpers, as its `bin/new-item.py`
+// writes it for each kind. Without it a new item's first chunk that calls a
+// course helper fails, in tlda and in Positron alike.
+const CLASS_LIBRARY = {
+  chapter: ['```{r}', '#| label: class-library', '#| include: false',
+    'for (f in sort(list.files("shared/qtm285base/R", pattern = "[.][Rr]$", full.names = TRUE))) source(f)', '```'],
+  deck: ['::: {.hidden}', '', '```{r}', '#| label: class-library', '#| include: false',
+    'for (f in sort(list.files("shared/qtm285base/R", pattern = "[.][Rr]$", full.names = TRUE))) source(f)', '```', '', ':::'],
+  homework: ['```{r}', '#| label: class-library', '#| cache: false', '#| include: false',
+    'library.files = sort(list.files("shared/qtm285base/R", pattern = "[.][Rr]$", full.names = TRUE))',
+    'if (!length(library.files)) stop("class library missing at shared/qtm285base/R")',
+    'for (f in library.files) source(f)', '```'],
+}
+
+/** Front matter, and the course's library chunk where it has one: the course supplies config, includes and math. */
+export function courseItemTemplate(kind, { title, deckFormat = 'revealjs', classLibrary = false }) {
   const lines = ['---', `title: ${quote(title)}`]
   if (kind === 'deck') lines.push(`format: ${deckFormat}`)
   // Every homework in the course withholds solutions; a new one starts closed.
   if (kind === 'homework') lines.push('withhold-solutions: true')
-  lines.push('tlda-role: main', '---', '')
+  // The course's release mark: a new item is not linked until it is ready.
+  lines.push('ready: false', 'tlda-role: main', '---', '')
+  if (classLibrary) lines.push(...CLASS_LIBRARY[kind], '')
+  if (kind === 'deck') lines.push(`# ${title}`, '')
   return lines.join('\n')
 }
 
@@ -129,7 +146,11 @@ export function scaffoldCourseItem({ courseDir, kind, name, title = null, schedu
     }
   }
   const itemTitle = title || bookItemTitle(path)
-  const template = courseItemTemplate(kind, { title: itemTitle, deckFormat: kind === 'deck' ? courseDeckFormat(mainDir) : undefined })
+  const template = courseItemTemplate(kind, {
+    title: itemTitle,
+    deckFormat: kind === 'deck' ? courseDeckFormat(mainDir) : undefined,
+    classLibrary: gitOk(mainDir, ['cat-file', '-e', 'main:shared/qtm285base/R']),
+  })
   git(mainDir, ['worktree', 'add', '-b', branch, worktree, 'main'])
   mkdirSync(dirname(join(worktree, path)), { recursive: true })
   writeFileSync(join(worktree, path), template)

@@ -4765,6 +4765,7 @@ async function cmdClassroomNew() {
     server: getFlag('server') || null,
   }).catch(linkFailure('Linking the checkout'))
   console.log(`${green('+')} project ${name} ${dim(`live root ${item.path}`)}`)
+  console.log(`Open in tlda: ${getServer()}/?project=${encodeURIComponent(name)}`)
 }
 
 async function cmdClassroomRepair() {
