@@ -2247,7 +2247,9 @@ html.mousemove .fleet-chat-shape .lifecycle-card:hover > .drag-handle {
 
 /* The column headers are the table's sort controls: buttons that look like
    the header text they replace, so the header reads the same at rest. */
-.fleet-agents-shape .fleet-agents-header .fleet-agents-sort-header {
+/* :where() keeps this reset below the column classes, so the right-aligned
+   Model, Active and Ctx headers stay over their right-aligned cells. */
+:where(.fleet-agents-shape .fleet-agents-header) .fleet-agents-sort-header {
   background: none;
   border: none;
   padding: 0;
@@ -2259,7 +2261,7 @@ html.mousemove .fleet-chat-shape .lifecycle-card:hover > .drag-handle {
   cursor: pointer;
   white-space: nowrap;
 }
-.fleet-agents-shape .fleet-agents-header .fleet-agents-sort-header:focus-visible {
+:where(.fleet-agents-shape .fleet-agents-header) .fleet-agents-sort-header:focus-visible {
   outline: 1px solid currentColor;
   outline-offset: 1px;
 }
