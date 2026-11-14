@@ -82,6 +82,26 @@ try {
       await mkdir(dirname(output), { recursive: true })
       await cp(join(staging, file.path), output)
     }
+    // Writers' `.discussion` blocks and presenter `.notes` come out of the
+    // placed bytes HERE, before anything is added, so the review checkout of
+    // `--stage-only` and the commit of a real post are the same bytes. The
+    // course's publisher used to strip only in its stage-only branch: on
+    // 2026-11-14 the stage of nsw-precision-nov05 was clean and the real post
+    // (site commit d554964, reverted) carried 7 notes asides and 26 discussion
+    // blocks. The strip is the course's own script, named by the publisher.
+    const stripScript = process.env.CLASS_PUBLISH_STRIP
+    if (!stripScript) throw new Error('CLASS_PUBLISH_STRIP names no strip script; nothing placed can be posted unstripped')
+    const placedPages = placed.filter(path => /\.html?$/i.test(path)).map(path => join(target, path))
+    const strip = (...args) => execFileSync('python3', [stripScript, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] })
+    process.stdout.write(strip('--strip', '--strip-notes', ...placedPages))
+    process.stdout.write(strip('--strip-site', target, ...roots))
+    try {
+      strip('--check', '--check-notes', ...placedPages)
+      strip('--check-site', target, ...roots)
+    } catch {
+      throw new Error('discussion/notes gate failed on the placed pages; nothing committed or pushed')
+    }
+    console.log(`discussion/notes gate: clean (${placedPages.length} page(s))`)
     git(target, 'add', '--', ...placed)
     const reader = await refreshPublishedSiteReader(target, { decorateFiles: pages })
     if (reader.files.length) git(target, 'add', '--', ...reader.files)
