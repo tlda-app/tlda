@@ -117,13 +117,15 @@ function fleetEnvEntries({ fleetId, localAgentId, tmuxSession, name, config, env
   return { entries, configName }
 }
 
-// Workspace trust pre-seed, the codex ensureProjectTrusted precedent: agy
-// asks "Do you trust the contents of this project?" on first launch per
-// cwd, and the answer persists in ~/.gemini/antigravity-cli/settings.json
-// under `trustedWorkspaces` (measured: exact paths, no parent-dir
-// inheritance). Pre-writing the cwd keeps the trust dialog out of the mint
-// path. Merge, never overwrite: preserve operators' own settings and only
-// append the project path.
+// Workspace trust and non-interactive defaults pre-seed, the codex
+// ensureProjectTrusted precedent: agy asks "Do you trust the contents of
+// this project?" on first launch per cwd, and the answer persists in
+// ~/.gemini/antigravity-cli/settings.json under `trustedWorkspaces`
+// (measured: exact paths, no parent-dir inheritance); after a turn it can
+// also replace the composer with its proactive feedback survey ("How's the
+// CLI experience so far? Help us improve:") unless `showFeedbackSurvey` is
+// `false` in the same file. Pre-writing both keeps the dialogs out of the
+// mint path. Merge, never overwrite: preserve operators' own settings.
 export function ensureAgyProjectTrusted(cwd, home = os.homedir()) {
   if (!cwd) return false
   const project = fs.realpathSync(cwd)
@@ -144,11 +146,13 @@ export function ensureAgyProjectTrusted(cwd, home = os.homedir()) {
     throw new Error(`agy refuses to overwrite non-array trustedWorkspaces at ${file}`)
   }
   const list = trusted ? [...trusted] : []
-  if (list.includes(project)) return false
-  list.push(project)
+  const needsTrust = !list.includes(project)
+  const needsSurveyDisable = parsed.showFeedbackSurvey !== false
+  if (!needsTrust && !needsSurveyDisable) return false
+  if (needsTrust) list.push(project)
   fs.mkdirSync(path.dirname(file), { recursive: true })
   const tmp = `${file}.tmp-${process.pid}`
-  fs.writeFileSync(tmp, `${JSON.stringify({ ...parsed, trustedWorkspaces: list }, null, 2)}\n`)
+  fs.writeFileSync(tmp, `${JSON.stringify({ ...parsed, showFeedbackSurvey: false, trustedWorkspaces: list }, null, 2)}\n`)
   fs.renameSync(tmp, file)
   return true
 }

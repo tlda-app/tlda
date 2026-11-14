@@ -41,3 +41,8 @@ test('every hook event is one curl to the agent-hook endpoint, with no node proc
 test('a launch with no server or identity installs no hooks', () => {
   assert.doesNotMatch(buildCmd({ ...LAUNCH, api: null }), /--settings/)
 })
+
+test('every claude launch disables interactive feedback surveys', () => {
+  assert.match(buildCmd(LAUNCH), /\bCLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1\b/)
+  assert.match(buildCmd({ ...LAUNCH, api: null }), /\bCLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1\b/)
+})

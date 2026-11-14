@@ -139,8 +139,14 @@ test('trust pre-seed merges into settings and refuses to clobber', t => {
   const parsed = JSON.parse(readFileSync(settings, 'utf8'))
   assert.ok(parsed.trustedWorkspaces.includes(realpathSync(dir)))
   assert.ok(parsed.trustedWorkspaces.includes('/elsewhere'))
+  assert.equal(parsed.showFeedbackSurvey, false, 'disables the proactive feedback survey')
   assert.deepEqual(parsed.other, { keep: true })
   assert.equal(ensureAgyProjectTrusted(dir, home), false, 'second seed is a no-op')
+
+  writeFileSync(settings, JSON.stringify({ trustedWorkspaces: [realpathSync(dir)], showFeedbackSurvey: true }))
+  assert.equal(ensureAgyProjectTrusted(dir, home), true, 'repairs showFeedbackSurvey even when cwd is already trusted')
+  assert.equal(JSON.parse(readFileSync(settings, 'utf8')).showFeedbackSurvey, false)
+  assert.equal(ensureAgyProjectTrusted(dir, home), false)
 
   writeFileSync(settings, '{not json')
   assert.throws(() => ensureAgyProjectTrusted(dir, home), /refuses to overwrite unreadable/)

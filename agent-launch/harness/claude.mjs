@@ -142,6 +142,7 @@ export function buildCmd({
     ...(localAgentId ? [`FLEET_MINT_ID=${sq(localAgentId)}`] : []),
     `FLEET_TMUX_SESSION=${sq(tmuxSession)}`,
     'FLEET_HARNESS=claude',
+    'CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1',
   ]
   // Fresh spawn names can still be tentative before server confirm/rename;
   // GIT_AUTHOR_EMAIL carries the stable fleet id for authoritative attribution.
