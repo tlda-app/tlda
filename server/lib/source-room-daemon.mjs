@@ -117,16 +117,20 @@ async function workingRevisionValue(room, revision) {
   return { present: true, text }
 }
 
-async function acceptedIsBehind(room, accepted, working) {
-  if (!working || working === accepted) return false
-  if (!accepted) return true
+async function isWorkingAncestor(room, ancestor, descendant) {
   try {
-    await execFileAsync('git', ['merge-base', '--is-ancestor', accepted, working], { cwd: join(room.paths.root, 'working') })
+    await execFileAsync('git', ['merge-base', '--is-ancestor', ancestor, descendant], { cwd: join(room.paths.root, 'working') })
     return true
   } catch (error) {
     if (error.code === 1 && !String(error.stderr || '').trim()) return false
     throw error
   }
+}
+
+async function acceptedIsBehind(room, accepted, working) {
+  if (!working || working === accepted) return false
+  if (!accepted) return true
+  return isWorkingAncestor(room, accepted, working)
 }
 
 function hasConflictMarkers(text) {
@@ -373,7 +377,7 @@ export function createSourceRoomDaemon({
         submission: state.submission || null, queued: state.submission?.state === 'dirty',
         publishedHashes: Array.isArray(state.publishedHashes) ? state.publishedHashes.slice(-PUBLISHED_HASH_MEMORY) : [],
         blocked: Boolean(state.blocked), workingPresent: state.workingPresent !== false,
-        writeError: state.writeError || null, guardedPending: false, guardError: null, timer: null,
+        writeError: state.writeError || null, guardedPending: false, guardError: null, timer: null, baseHash: null,
         awaitedRevision: state.awaitedRevision || null, keptOverRequest: false,
       }
     } catch (error) {
@@ -394,7 +398,7 @@ export function createSourceRoomDaemon({
       const beforeValue = before.revision ? await workingRevisionValue(room, before.revision) : { present: false, text: '' }
       if (room.hasRecord && !room.baseVerified) {
         const retainedBase = await workingRevisionValue(room, room.workingRevision)
-        if (sameValue(roomValue(room), retainedBase)) room.baseVerified = true
+        if (sameValue(roomValue(room), retainedBase)) setWorkingBase(room, room.workingRevision, retainedBase)
       }
       if (room.hasRecord) {
         if (!sameValue(disk, roomValue(room)) &&
@@ -403,10 +407,7 @@ export function createSourceRoomDaemon({
         }
       } else {
         room.workingPresent = disk.present
-        if (sameValue(disk, beforeValue)) {
-          room.workingRevision = before.revision
-          room.baseVerified = true
-        }
+        if (sameValue(disk, beforeValue)) setWorkingBase(room, before.revision, beforeValue)
         if (disk.text !== ytext.toString()) replaceYText(ytext, disk.text)
       }
       if (!room.hasRecord && disk.present) persistRoom(room, { writeWorking: false })
@@ -452,8 +453,7 @@ export function createSourceRoomDaemon({
         const settled = await workingGuard(room)
         const settledValue = await workingRevisionValue(room, settled.revision)
         if (sameValue(roomValue(room), settledValue)) {
-          room.workingRevision = settled.revision
-          room.baseVerified = true
+          setWorkingBase(room, settled.revision, settledValue)
         } else if (!room.hasRecord) {
           throw new Error(`${project}:${filePath}: unrecorded local text has no verified settled base; room and disk values are retained`)
         }
@@ -540,6 +540,13 @@ export function createSourceRoomDaemon({
       const authored = roomPublished(room, incoming)
       const base = authored ? incoming : await workingRevisionValue(room, room.workingRevision)
       const guard = await workingGuard(room)
+      // A guarded commit is a pending proposal until the accepted history
+      // contains it. The checkout keeps standing on it after its proposal is
+      // accepted -- that revision is the room's own, so there is nothing to
+      // advance to -- and a later revision from elsewhere fast-forwards it only
+      // when the checkout is clean. Read as pending after that, it held every
+      // later revision away from an editor nobody had typed in.
+      const guardPending = guard.present && !(revision && await isWorkingAncestor(room, guard.revision, revision))
       const headValue = await workingRevisionValue(room, guard.revision)
       const behind = await acceptedIsBehind(room, revision, guard.revision)
       // Socket updates can run through every await above. Read their live value
@@ -565,17 +572,14 @@ export function createSourceRoomDaemon({
       // guarded checkpoint only holds the untouched explicit request; it must
       // not turn a new competing edit into an automatic choice of our side.
       const laterOrdinary = Boolean(room.submission && !sameValue(current, headValue))
-      if (guard.present && guard.revision !== revision && !sameValue(current, incoming) && !laterOrdinary) {
+      if (guardPending && guard.revision !== revision && !sameValue(current, incoming) && !laterOrdinary) {
         room.heldRevision = revision || null
         room.guardedPending = true
         room.blocked = guard.pin !== (revision || null)
         room.guardError = room.blocked
           ? `guarded working revision ${guard.revision} pins ${guard.pin ?? 'absent head'}, but accepted head is ${revision || 'absent'}; current text is retained`
           : null
-        if (sameValue(current, headValue)) {
-          room.workingRevision = guard.revision
-          room.baseVerified = true
-        }
+        if (sameValue(current, headValue)) setWorkingBase(room, guard.revision, headValue)
         if (room.timer) clearTimeout(room.timer)
         room.timer = null
         persistRoom(room, { writeWorking: false })
@@ -627,10 +631,7 @@ export function createSourceRoomDaemon({
       }
       room.workingPresent = present
       room.heldRevision = revision || null
-      if (!merged.conflicted) {
-        room.workingRevision = revision || null
-        room.baseVerified = true
-      }
+      if (!merged.conflicted) setWorkingBase(room, revision, incoming)
       room.guardedPending = false
       room.guardError = null
       room.blocked = merged.conflicted
@@ -796,8 +797,10 @@ export function createSourceRoomDaemon({
       // ones (`acceptedRevision` is set only when they are). Every other write
       // -- an agent's push, a CLI save -- keeps the live text below.
       const resolving = requested && resolveHeld === 'accepted' && acceptedRevision !== undefined
+      // Text still equal to the room's base was never edited here, so an open
+      // editor nobody typed in takes the write like any other reader.
       const unsaved = !temporary && !resolving && room.clients.size > 0 && present
-        && !sameValue(held, current) && !roomPublished(room, held)
+        && !sameValue(held, current) && !roomPublished(room, held) && !roomAtBase(room, held)
       if (unsaved) {
         room.workingPresent = held.present
         if (acceptedRevision !== undefined) room.heldRevision = acceptedRevision
@@ -828,8 +831,7 @@ export function createSourceRoomDaemon({
       // left wanted, the next keystroke would publish it over the choice.
       room.flushWanted = false
       room.workingPresent = present
-      room.workingRevision = revision || null
-      room.baseVerified = true
+      setWorkingBase(room, revision, current)
       if (acceptedRevision !== undefined) room.heldRevision = acceptedRevision
       if (current.text !== room.ytext.toString()) replaceYText(room.ytext, current.text)
       persistRoom(room, { writeWorking: false })
@@ -937,6 +939,23 @@ export function createSourceRoomDaemon({
     if (!Array.isArray(room.publishedHashes)) room.publishedHashes = []
     if (room.publishedHashes.includes(hash)) return
     room.publishedHashes = [...room.publishedHashes, hash].slice(-PUBLISHED_HASH_MEMORY)
+  }
+
+  /**
+   * The base a room's text is judged against: the revision it stands on, and
+   * a hash of that revision's text. The hash is kept beside the revision, set
+   * only here and never persisted, because `adoptMaterialized` runs inside a
+   * synchronous materialization callback and cannot read the revision.
+   */
+  function setWorkingBase(room, revision, value) {
+    room.workingRevision = revision || null
+    room.baseVerified = true
+    room.baseHash = value.present ? contentHash(value.text) : null
+  }
+
+  /** The room holds exactly its base text: nothing was edited in it. */
+  function roomAtBase(room, value) {
+    return value.present && room.baseHash === contentHash(value.text)
   }
 
   /** The room published this exact text, so it is not a peer's change. */

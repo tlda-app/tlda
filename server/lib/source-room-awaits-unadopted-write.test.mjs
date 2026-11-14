@@ -190,3 +190,59 @@ test('"keep your edit" publishes the editor\'s text once, against the peer\'s he
   await pause(500)
   assert.equal(ctx.proposals.length, 2, 'no second publication of the same text')
 })
+
+// Someone with the file open only to watch it: a connected editor, no typing.
+// Every accepted write must reach the open editor, one after another; the
+// first used to be mistaken for held text and every later one for a pending
+// guarded proposal, so the editor stopped updating.
+test('an open editor nobody types in shows every accepted write, one after another', async t => {
+  const ctx = await setup(t)
+  for (const n of [1, 2, 3]) {
+    const text = ORIGINAL.replace('Middle.', `Middle, revision ${n}.`)
+    const written = await ctx.daemon.submitFiles('paper', { expectedRevision: ctx.accepted, files: [{ path: 'doc.qmd', content: text }], editedBy: 'peer-writer' })
+    assert.equal(written.status, 202, JSON.stringify(written.body))
+    await ctx.accept(written.body.revision)
+    assert.equal(await ctx.headText(), text)
+    assert.equal(ctx.room.ytext.toString(), text, `write ${n} reaches the open editor`)
+    assert.equal(ctx.room.blocked, false, `write ${n} does not hold the room`)
+    assert.equal(ctx.room.guardedPending, false, `write ${n} leaves no pending guarded proposal`)
+  }
+  assert.equal(ctx.proposals.length, 3, 'only the three writes were published')
+})
+
+// A write through the room leaves the room checkout standing on its guarded
+// commit after that write is accepted. A later revision from another writer --
+// a checkout's push, arriving only as a head change -- must still reach an
+// open editor nobody types in, not be held as if the accepted write were a
+// pending guarded proposal.
+test('after an accepted write through the room, a native revision still reaches the untouched editor', async t => {
+  const ctx = await setup(t)
+  const first = ORIGINAL.replace('Middle.', 'Middle, written through the room.')
+  const written = await ctx.daemon.submitFiles('paper', { expectedRevision: ctx.accepted, files: [{ path: 'doc.qmd', content: first }, { path: 'notes.qmd', content: 'Notes.\n' }] })
+  assert.equal(written.status, 202, JSON.stringify(written.body))
+  await ctx.accept(written.body.revision)
+  assert.equal(ctx.room.ytext.toString(), first)
+  // Another file in the room checkout holds text not yet published, so the
+  // checkout cannot fast-forward off the guarded commit when the next
+  // revision arrives.
+  writeFileSync(join(ctx.root, 'paper', '.source-room', 'working', 'notes.qmd'), 'Notes, held in the checkout.\n')
+
+  for (const n of [1, 2]) {
+    const text = first.replace('Last sentence.', `Last sentence, native revision ${n}.`)
+    const file = join(ctx.root, `native-${n}.qmd`)
+    writeFileSync(file, text)
+    const blob = await ctx.git('hash-object', '-w', file)
+    const env = { ...process.env, GIT_INDEX_FILE: join(ctx.root, `native-${n}.index`) }
+    const indexed = async (...args) => (await execFile('git', args, { cwd: join(ctx.root, 'paper', '.source-room', 'working'), env, encoding: 'utf8' })).stdout.trim()
+    await indexed('read-tree', ctx.accepted)
+    await indexed('update-index', '--cacheinfo', `100644,${blob},doc.qmd`)
+    const tree = await indexed('write-tree')
+    const inputs = await ctx.git('commit-tree', tree, '-p', ctx.accepted, '-m', `Native inputs ${n}`)
+    const revision = await ctx.git('commit-tree', tree, '-p', ctx.accepted, '-p', inputs, '-m', `Native source ${n}\n\n${buildTreeMessageBody(inputs)}`)
+    await ctx.git('push', join(ctx.root, 'remote.git'), `${revision}:refs/tlda/source/paper`)
+    await ctx.accept(revision)
+    assert.equal(ctx.room.ytext.toString(), text, `native revision ${n} reaches the open editor`)
+    assert.equal(ctx.room.blocked, false, `native revision ${n} does not hold the room`)
+    assert.equal(ctx.room.guardedPending, false, `native revision ${n} is not mistaken for a pending guarded proposal`)
+  }
+})
