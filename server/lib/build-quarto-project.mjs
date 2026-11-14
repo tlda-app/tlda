@@ -1,12 +1,15 @@
 import { parseCell } from '@observablehq/parser'
 import { assertNoWalkthrough } from '../../shared/deck-workflow.mjs'
-import { assertNoSolutionLeak } from '../../shared/solution-pages.mjs'
 import { execFile } from 'node:child_process'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { deckPageInfo, hasSlidesContainer, parseRevealSlides } from './slides-parser.mjs'
 import { assertRootInBuildTree, compileQuartoRoot, runQuartoPreRender } from './build-quarto-root.mjs'
 import { cloneTree } from './build-instance.mjs'
+import {
+  assertCleanHandoutArchive, assertCleanStudentPage, checkCourseMacros, courseBuildsHandouts,
+  readHandoutCompanions, stripStudentArtifacts, writeHandoutCompanions,
+} from './student-companions.mjs'
 import { childFailureDetail, streamChildOutput } from './child-output.mjs'
 import { describeArtifactMiss, newBuildId, retainArtifact, retainedArtifact } from './build-artifacts.mjs'
 import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
@@ -502,14 +505,26 @@ export async function buildQuartoProject(name, log = console.log, {
       // roots like notebooks) render exactly as before.
       // The tolerant metadata and the marked root are separate files, so their
       // order does not matter; both restores run even if the first throws.
+      const isHomeworkMaster = /^homework\/[^/]+\.qmd$/i.test(root)
+        && !/\.(?:handout|solutions)\.qmd$/i.test(root)
+      const stem = root.replace(/\.qmd$/i, '')
+      const preRendered = isHomeworkMaster && !supplementalRoots.includes(root)
+      // Before marking, on the source as written: the macro check reads it,
+      // and the student download is built from it. The pre-render below runs
+      // again on the marked master for the handout page, which needs the
+      // markers; its download would carry them, so this one is kept instead.
+      await checkCourseMacros(projectDir, root)
+      let companions = []
+      if (preRendered) {
+        assertRootInBuildTree(projectDir, root)
+        await runQuartoPreRender({ projectDir, root, config: readQuartoConfig(projectDir), name, log })
+        companions = readHandoutCompanions(projectDir, root)
+      }
       sourceRestored = false
       const tolerant = errorTolerant ? prepareErrorTolerantQuartoRoot(projectDir, root, log) : null
       const marked = prepareMarkedQuartoRoot(projectDir, root, log)
       let results
       try {
-        const isHomeworkMaster = /^homework\/[^/]+\.qmd$/i.test(root)
-          && !/\.(?:handout|solutions)\.qmd$/i.test(root)
-        const stem = root.replace(/\.qmd$/i, '')
         const runMasterRender = () => renderRoot({
           projectDir, root, name, log,
           ...(isHomeworkMaster ? {
@@ -532,7 +547,7 @@ export async function buildQuartoProject(name, log = console.log, {
           // pages are staged from where it rendered them.
           const handoutRoot = `${stem}.handout.qmd`
           assertRootInBuildTree(projectDir, root)
-          if (!supplementalRoots.includes(root)) {
+          if (preRendered) {
             await runQuartoPreRender({ projectDir, root, config: readQuartoConfig(projectDir), name, log })
           }
           if (!existsSync(join(projectDir, handoutRoot))) {
@@ -551,10 +566,19 @@ export async function buildQuartoProject(name, log = console.log, {
           const failed = settled.find(outcome => outcome.status === 'rejected')
           if (failed) throw failed.reason
           const [masterResult, templateResult] = settled.map(outcome => outcome.value)
-          // The handout is what students get. A solution block in it is a
-          // leak whatever put it there, so the build refuses rather than
-          // retaining it.
-          assertNoSolutionLeak(readFileSync(templateResult.outputPath, 'utf8'), handoutRoot)
+          // The handout and its download are what students get. Teaching
+          // notes are stripped the course's way; a solution, a note or a
+          // source-line marker left in either is a leak whatever put it
+          // there, so the build refuses rather than retaining it.
+          writeHandoutCompanions(projectDir, companions)
+          await stripStudentArtifacts(projectDir, [templateResult.outputPath, ...companions.map(c => join(projectDir, c.path))], root)
+          companions = readHandoutCompanions(projectDir, root)
+          assertCleanStudentPage(readFileSync(templateResult.outputPath, 'utf8'), handoutRoot)
+          const download = companions.find(companion => companion.path.endsWith('.zip'))
+          if (preRendered && courseBuildsHandouts(projectDir) && !download?.bytes.length) {
+            throw new Error(`[qmd] ${root}: the course builds a student download for every homework, and ${dirname(root)}/handouts/${basename(stem)}-handout.zip was not produced`)
+          }
+          for (const companion of companions) if (companion.path.endsWith('.zip')) assertCleanHandoutArchive(companion.bytes, companion.path)
           results = [masterResult, templateResult]
         }
       } finally {
@@ -586,6 +610,9 @@ export async function buildQuartoProject(name, log = console.log, {
       // ENOSPC. `stageRootOutput` already cleans its own refusal path; `finally`
       // closes the other two, success and a throwing retention.
       const staged = stageRootOutputs(projectDir, root, results.map(result => result.outputPath), log, buildId)
+      // The downloads travel with the page, at the path it is served beside.
+      writeHandoutCompanions(staged, companions)
+      for (const companion of companions) log(`[qmd] ${root}: staged ${companion.path} (${companion.bytes.length} bytes)`)
       let retained
       try {
         if (readerRoots.includes(root)) {

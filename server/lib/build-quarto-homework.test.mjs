@@ -145,3 +145,87 @@ test('a stale companion tree the handout never names is not staged against the m
     rmSync(base, { recursive: true, force: true })
   }
 })
+
+// A course that builds a student download for every homework, as qtm285's
+// bin/build-handouts.py does: it zips the handout made from whatever master it
+// is handed, under homework/handouts/. Run on the marked master, that zip
+// carried the editor's source-line markers to students (homework-07,
+// 2026-11-14: 49 `<!--tlda:N-->` comments in the zipped .qmd).
+const BUILD_HANDOUTS = `import os, re, sys, zipfile
+root = os.environ['QUARTO_PROJECT_INPUT_FILES'].splitlines()[0]
+text = open(root).read()
+if os.environ.get('HW_TEST_NO_ZIP'): sys.exit(0)
+if not os.environ.get('HW_TEST_ZIP_SOLUTION'):
+    text = re.sub(r'^::: \\{\\.callout-solution\\}\\n.*?^:::\\n', '::: {.callout-answer}\\n:::\\n', text, flags=re.S | re.M)
+os.makedirs('homework/handouts', exist_ok=True)
+with zipfile.ZipFile('homework/handouts/hw-handout.zip', 'w') as z:
+    z.writestr('hw/hw.qmd', text)
+`
+// The course's undefined-macro check: exit 1 naming the macro.
+const CHECK_MACROS = `import { readFileSync } from 'node:fs'
+for (const file of process.argv.slice(2)) {
+  if (readFileSync(file, 'utf8').includes('\\\\undefinedmacro')) { console.error(file + ': undefined macro \\\\undefinedmacro'); process.exit(1) }
+}
+`
+
+function courseHomework(master = MASTER) {
+  const project = homeworkProject()
+  const config = join(project.projectDir, '_quarto.yml')
+  writeFileSync(config, readFileSync(config, 'utf8').replace('  pre-render:\n', '  pre-render:\n    - bin/build-handouts.py\n'))
+  writeFileSync(join(project.projectDir, 'bin', 'build-handouts.py'), BUILD_HANDOUTS)
+  writeFileSync(join(project.projectDir, 'bin', 'check-macros-defined.mjs'), CHECK_MACROS)
+  writeFileSync(join(project.projectDir, 'homework', 'hw.qmd'), master)
+  return project
+}
+
+function withEnv(t, values) {
+  const before = Object.fromEntries(Object.keys(values).map(key => [key, process.env[key]]))
+  Object.assign(process.env, values)
+  t.after(() => { for (const [key, value] of Object.entries(before)) value === undefined ? delete process.env[key] : process.env[key] = value })
+}
+
+test('a homework\'s student download is built from the unmarked master and served beside its page', options, async () => {
+  const { unzipSync } = await import('fflate')
+  const { base, projectDir } = courseHomework()
+  try {
+    const { result, lines } = await build(projectDir, base)
+    assert.equal(result.ok, true, lines.join('\n'))
+    const zipPath = join(base, 'out', 'homework', 'handouts', 'hw-handout.zip')
+    assert.ok(existsSync(zipPath), 'the download is linked into the served output beside the page')
+    const qmd = Buffer.from(unzipSync(new Uint8Array(readFileSync(zipPath)))['hw/hw.qmd']).toString('utf8')
+    assert.doesNotMatch(qmd, /<!--tlda:|data-tlda-line/, 'no editor markers reach a student')
+    assert.match(qmd, /callout-answer/)
+    assert.doesNotMatch(qmd, /The answer is 42/)
+    // The handout page itself still carries the stamps the editor needs.
+    assert.match(readFileSync(join(base, 'out', 'homework', 'hw.html'), 'utf8'), /data-source-line/)
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test('a course homework without its download, or with a solution in it, does not build', options, async t => {
+  for (const [variable, expected] of [['HW_TEST_NO_ZIP', /hw-handout\.zip was not produced/], ['HW_TEST_ZIP_SOLUTION', /student download carries hw\/hw\.qmd: a solution block/]]) {
+    const { base, projectDir } = courseHomework()
+    withEnv(t, { [variable]: '1' })
+    try {
+      const { result } = await build(projectDir, base)
+      assert.equal(result.ok, false, variable)
+      assert.match(result.rootFailures[0].error, expected)
+      assert.equal(existsSync(join(base, 'out', 'homework', 'hw.html')), false)
+    } finally {
+      delete process.env[variable]
+      rmSync(base, { recursive: true, force: true })
+    }
+  }
+})
+
+test('an undefined course macro stops the build of the root that uses it', options, async () => {
+  const { base, projectDir } = courseHomework(MASTER.replace('Say something.', 'Say $\\undefinedmacro$.'))
+  try {
+    const { result } = await build(projectDir, base)
+    assert.equal(result.ok, false)
+    assert.match(result.rootFailures[0].error, /undefined macro check: exited 1:\nhomework\/hw\.qmd: undefined macro \\undefinedmacro/)
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})
