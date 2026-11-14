@@ -63,8 +63,24 @@ function firstHeadingText(html) {
   return match ? decodeHtmlEntities(stripHtmlTags(match[1])).replace(/\s+/g, ' ').trim() : ''
 }
 
+/**
+ * Whether a rendered page is a Reveal deck. A deck's outline is its sections
+ * (`#`) and slides (`##`); every other heading in it is slide content.
+ */
+function isRevealDeck(html) {
+  return /<div\b[^>]*\bclass="[^"]*\breveal\b[^"]*"/i.test(html || '')
+}
+
+/** The `<section>` start tag a heading opens, or null when it opens none. */
+function openingSectionAttrs(html, headingIndex) {
+  const before = html.slice(Math.max(0, headingIndex - 200), headingIndex)
+  const match = before.match(/<section\b([^>]*)>\s*$/)
+  return match ? match[1] || '' : null
+}
+
 function extractHeadings(html, pageNum, chapterTitle, tocLevel) {
   const entries = []
+  const deck = isRevealDeck(html)
 
   // Add chapter/part title from page-info.json
   if (chapterTitle) {
@@ -94,15 +110,14 @@ function extractHeadings(html, pageNum, chapterTitle, tocLevel) {
     // Find the enclosing <section id="..."> if the heading itself doesn't have an id
     let anchor = idFromTag
     let line = lineFromTag
-    if (!anchor || !line) {
-      // Look backwards for <section id="..."> that contains this heading
-      const before = html.slice(Math.max(0, match.index - 200), match.index)
-      const sectionMatch = before.match(/<section\b([^>]*)>\s*$/)
-      if (sectionMatch) {
-        const sectionAttrs = sectionMatch[1] || ''
-        if (!anchor) anchor = sectionAttrs.match(/\bid="([^"]*)"/i)?.[1]
-        if (!line) line = Number(sectionAttrs.match(/\bdata-source-line="(\d+)"/i)?.[1]) || 0
-      }
+    const sectionAttrs = openingSectionAttrs(html, match.index)
+    // In a deck, only the heading that opens a slide names it. An `###` in a
+    // column, a callout title or a tab heading is content on that slide, and
+    // listing it would put a row in the outline that is not a slide.
+    if (deck && (tag === 'h3' || sectionAttrs == null || !/\bclass="[^"]*\bslide\b/i.test(sectionAttrs))) continue
+    if ((!anchor || !line) && sectionAttrs != null) {
+      if (!anchor) anchor = sectionAttrs.match(/\bid="([^"]*)"/i)?.[1]
+      if (!line) line = Number(sectionAttrs.match(/\bdata-source-line="(\d+)"/i)?.[1]) || 0
     }
 
     // Skip headings without anchors (can't navigate to them)

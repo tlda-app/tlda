@@ -19,9 +19,11 @@ test('Radio has one discoverable persistent off control in Preferences', () => {
   assert.match(prefsTabSource, /<span>Agent subtitles<\/span>/)
 })
 
-test('Appearance exposes the document panel hover-region width', () => {
-  assert.match(prefsTabSource, /<ZoneWidthThumbControl className="prefs-zone-width-slider" \/>/)
-  assert.match(prefsTabSource, /<span className="prefs-num-label">ToC hover region<\/span>/)
+test('the hover-region width is offered only while hover opens the panel', () => {
+  // In button mode the hover strip is inert, so the slider would be a control
+  // that changes nothing (docs/settings-controls.md).
+  assert.match(prefsTabSource, /\{!prefs\.tocButtonMode && <div className="prefs-zone-width-control">\s*<span className="prefs-num-label">ToC hover region<\/span>\s*<ZoneWidthThumbControl className="prefs-zone-width-slider" \/>/)
+  assert.match(documentPanelCss, /\.doc-panel\.doc-panel--button-mode:not\(\.doc-panel-open\)::after/)
 })
 
 test('TOC compact controls setting is live and keeps labelled mode as the default', () => {

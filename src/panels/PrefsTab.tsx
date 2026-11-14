@@ -548,10 +548,13 @@ export function PrefsTab({ query = '', identityContent, accountAdditions }: { qu
             <input type="checkbox" checked={prefs.tocControlsCompact} onChange={e => setPref('toc-controls-compact', e.target.checked)} />
             <span>Compact ToC controls</span>
           </label>
-          <div className="prefs-zone-width-control">
+          {/* The hover region is the hover entry path's width. With the button
+              opening the panel, the hover strip is inert (.doc-panel--button-mode)
+              and the slider would change nothing anyone can see. */}
+          {!prefs.tocButtonMode && <div className="prefs-zone-width-control">
             <span className="prefs-num-label">ToC hover region</span>
             <ZoneWidthThumbControl className="prefs-zone-width-slider" />
-          </div>
+          </div>}
         </PrefSubsection>
 
         <PrefSubsection title="Ribbon provenance">
