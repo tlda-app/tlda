@@ -23,15 +23,22 @@ import path from 'node:path'
 // warning to stderr. No agent is ever stopped from answering Skip by a missing
 // file or a down server.
 //
-// `chat` is gated because Skip ordered it gated on `talking-to-people`. A
-// blocked chat delivers nothing, so its block text says so first, in words that
-// cannot be read as a soft warning.
+// `chat` is gated because Skip ordered it gated on `talking-to-people`, and
+// `delegate` on `staffing`. A blocked chat or delegate sends nothing, so its
+// block text says so first, in words that cannot be read as a soft warning.
 export const GATED_MCP_TOOLS = {
   report: { tool: 'tlda/report' },
   chat: { tool: 'tlda/chat', content: args => typeof args?.message === 'string' ? args.message : '' },
+  delegate: { tool: 'tlda/delegate' },
 }
 
-export const CHAT_NOT_SENT_LINE = '⛔ MESSAGE NOT SENT — your chat() call did NOT deliver anything. Clear the required skill(s) below and call chat() again immediately.'
+// First line of a block on a tool whose call would otherwise have sent
+// something, so the block cannot be mistaken for a warning on a sent call.
+export const NOT_SENT_LINES = {
+  chat: '⛔ MESSAGE NOT SENT — your chat() call did NOT deliver anything. Clear the required skill(s) below and call chat() again immediately.',
+  delegate: '⛔ DELEGATION NOT SENT — your delegate() call did NOT delegate anything. Clear the required skill(s) below and call delegate() again immediately.',
+}
+export const CHAT_NOT_SENT_LINE = NOT_SENT_LINES.chat
 
 const addressesSkip = args => /\bskip\b/i.test(String(args?.to || ''))
 
@@ -132,7 +139,7 @@ export function createEducationGate({
           `  The dismissal and reason are recorded and shown to Skip.`,
         ]
     const text = [
-      ...(name === 'chat' ? [CHAT_NOT_SENT_LINE, ``] : []),
+      ...(NOT_SENT_LINES[name] ? [NOT_SENT_LINES[name], ``] : []),
       `⚠️ Before \`${name}\`, you must clear ${owed.length} required skill(s): ${list}.`,
       `These are the same playbook(s) a Claude agent is force-gated into here.`,
       ``,

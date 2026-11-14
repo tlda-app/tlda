@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test, { after } from 'node:test'
 import { harnessFromEnv } from './harness-adapters.mjs'
-import { createEducationGate, CHAT_NOT_SENT_LINE } from './education-gate.mjs'
+import { createEducationGate, CHAT_NOT_SENT_LINE, NOT_SENT_LINES } from './education-gate.mjs'
 
 const root = mkdtempSync(path.join(tmpdir(), 'education-gate-'))
 after(() => rmSync(root, { recursive: true, force: true }))
@@ -116,4 +116,28 @@ test('a blocked message to anyone else still offers dismiss and does not hold it
   const r = await g.gate('chat', { to: 'skipper-bot-not', message: 'm' })
   assert.match(text(r), /Use the tlda `dismiss` tool/)
   assert.equal(await g.gate('dismiss', { reason: 'x' }), null)
+})
+
+test('an owed skill blocks delegate with isError and the DELEGATION NOT SENT retry line', async () => {
+  mkdirSync(path.join(configDir, 'skills', 'staffing'), { recursive: true })
+  writeFileSync(path.join(configDir, 'skills', 'staffing', 'SKILL.md'), '# staffing\n')
+  const { g, calls } = setup({ owed: ['staffing'] })
+  const r = await g.gate('delegate', { task: 'do a thing' })
+  assert.equal(r.isError, true)
+  assert.ok(text(r).startsWith(NOT_SENT_LINES.delegate), text(r))
+  assert.equal(NOT_SENT_LINES.delegate, '⛔ DELEGATION NOT SENT — your delegate() call did NOT delegate anything. Clear the required skill(s) below and call delegate() again immediately.')
+  assert.match(text(r), /staffing: `.*agent-config\/skills\/staffing\/SKILL\.md`/)
+  assert.match(text(r), /Use the tlda `dismiss` tool/)
+  assert.equal(calls[0].searchParams.get('tool'), 'tlda/delegate')
+})
+
+test('delegate fails open on a 500, an unreachable server, and a missing SKILL.md', async () => {
+  for (const respond of [() => new Response('boom', { status: 500 }), () => { throw new TypeError('fetch failed') }]) {
+    const { g, warnings } = setup({ respond })
+    assert.equal(await g.gate('delegate', {}), null)
+    assert.match(warnings.join(''), /tlda\/delegate .*failing open|for tlda\/delegate.*failing open/)
+  }
+  const { g, warnings } = setup({ owed: ['no-such-skill'] })
+  assert.equal(await g.gate('delegate', {}), null)
+  assert.match(warnings.join(''), /delegate: required skill no-such-skill has no readable SKILL\.md/)
 })
