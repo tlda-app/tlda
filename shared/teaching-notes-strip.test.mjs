@@ -18,3 +18,12 @@ test('presenter notes and .discussion blocks are cut out, nested ones with them,
     + '</body></html>\n')
   assert.deepEqual(stripTeachingNotes(html), { html, removed: 0 }, 'stripping again changes nothing')
 })
+
+test('a chapter or homework page\'s notes are a div, and a note callout is not notes', () => {
+  const page = '<main><p>Kept.</p><div class="notes"><p>NOTES-TEXT</p></div>'
+    + '<div class="callout callout-style-simple callout-note"><p>A note callout, kept.</p></div></main>'
+  const { html, removed } = stripTeachingNotes(page)
+  assert.equal(removed, 1)
+  assert.doesNotMatch(html, /NOTES-TEXT/)
+  assert.match(html, /callout-note/)
+})

@@ -4,6 +4,7 @@ import { basename, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { unzipSync } from 'fflate'
 import { assertNoSolutionLeak } from '../../shared/solution-pages.mjs'
+import { stripTeachingNotes } from '../../shared/teaching-notes-strip.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -82,18 +83,28 @@ export function assertCleanHandoutArchive(bytes, label) {
   if (found.length) throw new Error(`${label}: the student download carries ${found.join('; ')}; refusing to build it`)
 }
 
-/** Refuse a student page that carries a solution or a `.discussion` block. */
+const NOTES_HTML = /<(?:aside|div)\b[^>]*\bclass=["'][^"']*(?<![\w-])notes(?![\w-])/i
+
+/** Refuse a student page that carries a solution, a `.discussion` block or presenter notes. */
 export function assertCleanStudentPage(html, label) {
   assertNoSolutionLeak(html, label)
   if (DISCUSSION_HTML.test(html)) throw new Error(`${label}: the student page carries a .discussion block; refusing to build it`)
+  if (NOTES_HTML.test(html)) throw new Error(`${label}: the student page carries presenter notes; refusing to build it`)
 }
 
 /**
- * Strip `.discussion` (the course's own stripper) from a student page and its
- * downloads in place, then check them. Absent the course script, nothing is
- * stripped and the checks above still refuse what remains.
+ * Strip `.discussion` blocks and presenter notes from a student page and its
+ * downloads in place, then check them: the app cuts them from the pages, and
+ * the course's own stripper, where the course has one, strips and checks the
+ * pages and downloads. The checks above refuse whatever remains.
  */
 export async function stripStudentArtifacts(projectDir, files, label) {
+  // The app's own cut first, on the pages, so a course without a stripper
+  // is cleaned too; the course's own then runs on everything it handles.
+  for (const file of files.filter(path => /\.html?$/i.test(path))) {
+    const { html, removed } = stripTeachingNotes(readFileSync(file, 'utf8'))
+    if (removed) writeFileSync(file, html)
+  }
   if (!courseScript(projectDir, 'strip-discussion.py') || !files.length) return false
   await runCourseScript(projectDir, 'python3', ['bin/strip-discussion.py', '--strip', ...files], `${label}: discussion strip`)
   await runCourseScript(projectDir, 'python3', ['bin/strip-discussion.py', '--check', ...files], `${label}: discussion check`)

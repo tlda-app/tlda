@@ -1,7 +1,9 @@
 import { parse } from 'parse5'
 
-// Teaching notes in a rendered page: a deck's presenter notes
-// (`<aside class="notes">`) and any `.discussion` block. They stay in the
+// Teaching notes in a rendered page: presenter notes (`::: {.notes}`, which
+// a deck renders as `<aside class="notes">` and any other page as
+// `<div class="notes">`) and any `.discussion` block. A callout's own
+// `callout-note` class is not `notes` and is left alone. They stay in the
 // authoring page, where the presenter view and the editor read them, and are
 // cut out of what is posted to students. Cut by the parser's own source
 // offsets, outermost element only, so every other byte of the page is kept.
@@ -11,7 +13,7 @@ const classes = node => new Set(String(node.attrs?.find(attr => attr.name === 'c
 function isTeachingNote(node) {
   if (!node.tagName) return false
   const names = classes(node)
-  return names.has('discussion') || (node.tagName === 'aside' && names.has('notes'))
+  return names.has('discussion') || ((node.tagName === 'aside' || node.tagName === 'div') && names.has('notes'))
 }
 
 export function stripTeachingNotes(html) {
