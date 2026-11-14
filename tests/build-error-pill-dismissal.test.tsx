@@ -17,6 +17,7 @@ test('build-error popup dismisses outside and on Escape, preserves inside intera
   Object.assign(globalThis, {
     window: dom.window, document: dom.window.document, location: dom.window.location,
     Event: dom.window.Event, Blob: dom.window.Blob, MutationObserver: dom.window.MutationObserver,
+    localStorage: dom.window.localStorage,
     getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
     ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
     requestAnimationFrame: (fn: FrameRequestCallback) => setTimeout(() => fn(Date.now()), 0),
