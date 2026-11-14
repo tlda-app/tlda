@@ -6,7 +6,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-const { conflictNotice, heldConflictRegions, markerConflictRegions, regionPreviews, sidePreview } = await import('./source-conflict-regions')
+const { conflictNotice, heldConflictRegions, markerConflictRegions, regionPreviews, sidePreview } = await import('../src/shapes/source-conflict-regions')
 
 const MARKED = [
   'intro',
