@@ -166,7 +166,7 @@ function measureCurrentSlideInDom({ slideIndex1Based, domSectionIndex, frameInde
   function isVisibleLayoutElement(element) {
     for (let current = element; current; current = current.parentElement) {
       if (current.matches && current.matches(ASSISTIVE_MATH_SELECTOR)) return false
-      if (current.matches && current.matches('aside.notes')) return false
+      if (current.matches && current.matches('aside.notes, .notes, .discussion, .hidden')) return false
       const style = window.getComputedStyle(current)
       const opacity = parseFloat(style.opacity)
       if (
@@ -870,6 +870,9 @@ export async function checkSlideGeometry(target, options = {}) {
 
       const filtered = []
       allLeafSections.forEach((sec, domIdx) => {
+        if (sec.closest && sec.closest('section.library, section[data-visibility="hidden"]')) {
+          return
+        }
         const isSyntheticTitleSlide =
           sec.id === 'title-slide' || sec.classList.contains('quarto-title-block')
         if (!includeTitle && isSyntheticTitleSlide && allLeafSections.length > 1) {
@@ -879,7 +882,9 @@ export async function checkSlideGeometry(target, options = {}) {
           typeof window.Reveal !== 'undefined' && window.Reveal.getIndices
             ? window.Reveal.getIndices(sec) || { h: domIdx, v: 0 }
             : { h: domIdx, v: 0 }
-        const fragments = Array.from(sec.querySelectorAll('.fragment'))
+        const fragments = Array.from(sec.querySelectorAll('.fragment')).filter(
+          f => !(f.closest && f.closest('aside.notes, .notes, .discussion, .hidden'))
+        )
         const fragKeys = new Set()
         fragments.forEach((f, fIdx) => {
           const attr = f.getAttribute('data-fragment-index')

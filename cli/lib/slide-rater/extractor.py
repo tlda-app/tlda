@@ -267,6 +267,7 @@ class Slide:
     units: list[Unit] = field(default_factory=list)
     source_lines: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    is_deck: bool = True
 
     # -- derived views -----------------------------------------------------
     def bullets(self) -> list[Unit]:
@@ -389,16 +390,107 @@ def _strip_front_matter(lines: list[str]) -> list[str]:
     return lines
 
 
-def _split_slides(lines: list[str]) -> list[list[str]]:
-    """Split a .qmd body into slide chunks.
+def _is_reveal_deck(lines: list[str]) -> bool:
+    """Return False when YAML front matter declares a non-Reveal format (e.g. live-html)."""
+    start = 0
+    while start < len(lines) and not lines[start].strip():
+        start += 1
+    if start < len(lines) and lines[start].strip() == "---":
+        fm_lines: list[str] = []
+        for i in range(start + 1, len(lines)):
+            if lines[i].strip() in ("---", "..."):
+                break
+            fm_lines.append(lines[i])
+        fm_text = "\n".join(fm_lines).lower()
+        if re.search(r"^\s*format\s*:", fm_text, re.MULTILINE):
+            return "reveal" in fm_text
+    return True
+
+
+_NON_STUDENT_DIV_RE = re.compile(
+    r"^:{3,}\s*(?:\{[^}]*\.(?:notes|discussion|hidden)\b[^}]*\}|(?:notes|discussion|hidden)\b)",
+    re.IGNORECASE,
+)
+_DIV_OPENER_RE = re.compile(r"^:{3,}\s*\S")
+_DIV_CLOSER_RE = re.compile(r"^:{3,}\s*$")
+_LIBRARY_HEADING_RE = re.compile(
+    r"^#{1,2}\s+.*\{[^}]*(?:\.library\b|visibility\s*=\s*[\"']hidden[\"'])[^}]*\}\s*$",
+    re.IGNORECASE,
+)
+
+
+def _strip_non_student_lines(lines: list[str]) -> list[str]:
+    """Strip non-student-visible content outside code fences:
+    - Single-line and multi-line HTML comments (<!-- ... -->)
+    - ::: {.notes}, ::: {.discussion ...}, and ::: {.hidden ...} fenced divs
+      (including any nested ::: divs inside them).
+    """
+    out: list[str] = []
+    in_fence = False
+    in_html_comment = False
+    skip_div_depth = 0
+
+    for raw in lines:
+        stripped = raw.strip()
+        if not in_html_comment and _FENCE_RE.match(stripped):
+            in_fence = not in_fence
+            if skip_div_depth == 0:
+                out.append(raw)
+            continue
+
+        if in_fence:
+            if skip_div_depth == 0:
+                out.append(raw)
+            continue
+
+        line = raw
+        if in_html_comment:
+            end_idx = line.find("-->")
+            if end_idx == -1:
+                continue
+            line = line[end_idx + 3:]
+            in_html_comment = False
+
+        # Remove any inline <!-- ... --> segments on this line, and detect
+        # an unclosed <!-- that continues onto subsequent lines.
+        while "<!--" in line:
+            start_idx = line.find("<!--")
+            end_idx = line.find("-->", start_idx + 4)
+            if end_idx != -1:
+                line = line[:start_idx] + line[end_idx + 3:]
+            else:
+                line = line[:start_idx]
+                in_html_comment = True
+                break
+
+        stripped_line = line.strip()
+        if skip_div_depth > 0:
+            if _DIV_CLOSER_RE.match(stripped_line):
+                skip_div_depth -= 1
+            elif _DIV_OPENER_RE.match(stripped_line):
+                skip_div_depth += 1
+            continue
+
+        if _NON_STUDENT_DIV_RE.match(stripped_line):
+            skip_div_depth = 1
+            continue
+
+        out.append(line)
+    return out
+
+
+def _split_slides_with_meta(lines: list[str]) -> tuple[list[list[str]], int]:
+    """Split a .qmd body into student-visible slide chunks and count skipped .library slides.
 
     Quarto/Reveal slide boundaries occur at:
     - ``---`` horizontal rules (outside fenced code blocks and YAML front matter)
     - ``# Title`` level-1 section headings (outside fenced code blocks)
     - ``## Title`` level-2 slide headings (outside fenced code blocks)
+
+    Slides or `#` sections marked `{.library}` or `{visibility="hidden"}` are skipped.
     """
-    body = _strip_front_matter(lines)
-    chunks: list[list[str]] = []
+    body = _strip_non_student_lines(_strip_front_matter(lines))
+    raw_chunks: list[list[str]] = []
     cur: list[str] = []
     in_fence = False
 
@@ -417,20 +509,46 @@ def _split_slides(lines: list[str]) -> list[list[str]]:
         if not in_fence:
             if stripped == "---":
                 if _has_content(cur):
-                    chunks.append(cur)
+                    raw_chunks.append(cur)
                 cur = []
                 continue
             if re.match(r"^#{1,2}\s+\S", ln):
                 if _has_content(cur):
-                    chunks.append(cur)
+                    raw_chunks.append(cur)
                     cur = [ln]
                 else:
                     cur.append(ln)
                 continue
         cur.append(ln)
     if _has_content(cur):
-        chunks.append(cur)
-    return chunks
+        raw_chunks.append(cur)
+
+    chunks: list[list[str]] = []
+    n_library_skipped = 0
+    in_library_section = False
+    for chunk in raw_chunks:
+        heading_line = next(
+            (ln.strip() for ln in chunk if re.match(r"^#{1,2}\s+\S", ln.strip())),
+            None,
+        )
+        if heading_line is not None and heading_line.startswith("# "):
+            in_library_section = bool(_LIBRARY_HEADING_RE.match(heading_line))
+            if in_library_section:
+                n_library_skipped += 1
+                continue
+        if in_library_section:
+            n_library_skipped += 1
+            continue
+        if heading_line is not None and _LIBRARY_HEADING_RE.match(heading_line):
+            n_library_skipped += 1
+            continue
+        chunks.append(chunk)
+    return chunks, n_library_skipped
+
+
+def _split_slides(lines: list[str]) -> list[list[str]]:
+    """Split a .qmd body into student-visible slide chunks."""
+    return _split_slides_with_meta(lines)[0]
 
 
 # ---------------------------------------------------------------------------
@@ -665,6 +783,8 @@ def _classify_chunk(lang: str, fence_rest: str,
         return ("drop", "eval:false/include:false", label)
     if label.startswith("fig-"):
         return ("figure", "label:fig-*", label)
+    if any("<svg" in ln for ln in body):
+        return ("figure", "svg", label or "<svg>")
     ev = _chunk_output_evidence(body)
     for kind in ("widget", "plot", "table"):
         for k, detail in ev:
@@ -734,8 +854,15 @@ def _current_column_pos(div_stack: list) -> tuple[int | None, int | None]:
     return (None, None)
 
 
-def _parse_slide(chunk: list[str], index: int) -> Slide:
-    slide = Slide(index=index, source_lines=list(chunk))
+def _current_rstack_id(div_stack: list) -> int | None:
+    for kind, payload in reversed(div_stack):
+        if kind == "r-stack" and isinstance(payload, int):
+            return payload
+    return None
+
+
+def _parse_slide(chunk: list[str], index: int, is_deck: bool = True) -> Slide:
+    slide = Slide(index=index, source_lines=list(chunk), is_deck=is_deck)
     centered = False
     # (indent step, level) of bullets seen so far in THIS slide, for the
     # relative-indent rule. Reset per slide: levels never carry across
@@ -745,9 +872,11 @@ def _parse_slide(chunk: list[str], index: int) -> Slide:
     # in this slide, for the count-once-per-tabset figure dedupe.
     div_stack: list[tuple[str, object]] = []
     tabset_counter = 0
+    rstack_counter = 0
     columns_group_counter = 0
     column_counter_by_group: dict[int, int] = {}
     seen_figures: dict[int, set[str]] = {}  # tabset id -> figure keys
+    seen_rstack_bullets: dict[int, set[tuple[int, str]]] = {}  # rstack id -> (indent, text)
     # Open r-stacks as [seq_unit, n_fragment_children]; a stack that
     # closes with < 2 fragment children is a singleton, not a sequence,
     # and its [seq] unit is retracted.
@@ -849,7 +978,8 @@ def _parse_slide(chunk: list[str], index: int) -> Slide:
                 div_stack.append(("column", (cg_id, c_idx)))
                 indent_stack = []
             elif dkind == "r-stack":
-                div_stack.append(("r-stack", None))
+                rstack_counter += 1
+                div_stack.append(("r-stack", rstack_counter))
                 seq_unit = Unit(kind="seq", tokens=[SEQ])
                 slide.units.append(seq_unit)
                 rstack_state.append([seq_unit, 0])
@@ -857,6 +987,7 @@ def _parse_slide(chunk: list[str], index: int) -> Slide:
                 in_rstack = any(k == "r-stack" for k, _ in div_stack)
                 div_stack.append(("fragment", None))
                 if in_rstack:
+                    indent_stack = []
                     if rstack_state:
                         rstack_state[-1][1] += 1
                 else:
@@ -904,7 +1035,7 @@ def _parse_slide(chunk: list[str], index: int) -> Slide:
         # Display math: $$ ... $$ possibly spanning lines; opaque [MATH].
         if stripped.startswith("$$"):
             math_lines = [line]
-            if stripped.count("$$") < 2 and not stripped.endswith("$$"):
+            if stripped.count("$$") < 2:
                 j = i + 1
                 while j < len(chunk):
                     math_lines.append(chunk[j].rstrip("\n"))
@@ -951,7 +1082,19 @@ def _parse_slide(chunk: list[str], index: int) -> Slide:
             text = m.group(3)
             unit = _parse_text_unit("bullet", text, indent, centered,
                                     col_group, col_index)
+            rs_id = _current_rstack_id(div_stack)
+            if rs_id is not None:
+                b_key = (indent, unit.text)
+                if b_key in seen_rstack_bullets.setdefault(rs_id, set()):
+                    i += 1
+                    continue
+                seen_rstack_bullets[rs_id].add(b_key)
             slide.units.append(unit)
+            i += 1
+            continue
+
+        # Skip Markdown pipe-table rows (`| col | col |`).
+        if stripped.startswith("|") and stripped.endswith("|"):
             i += 1
             continue
 
@@ -1004,12 +1147,27 @@ def _parse_text_unit(kind: str, text: str, indent: int,
     return unit
 
 
-def parse_qmd(path: str) -> list[Slide]:
-    """Parse a .qmd file into slides (source stage only, no measurement)."""
+def parse_qmd_with_meta(path: str) -> tuple[list[Slide], dict]:
+    """Parse a .qmd file into student-visible slides plus extraction metadata."""
     with open(path, encoding="utf-8") as fh:
         lines = fh.read().splitlines()
-    return [_parse_slide(c, n)
-            for n, c in enumerate(_split_slides(lines))]
+    is_deck = _is_reveal_deck(lines)
+    chunks, n_library_skipped = _split_slides_with_meta(lines)
+    slides = [_parse_slide(c, n, is_deck=is_deck)
+              for n, c in enumerate(chunks)]
+    if len(slides) > 1 and slides[0].title is None and not slides[0].units:
+        slides = slides[1:]
+        for idx, s in enumerate(slides):
+            s.index = idx
+    return slides, {
+        "n_library_skipped": n_library_skipped,
+        "is_deck": is_deck,
+    }
+
+
+def parse_qmd(path: str) -> list[Slide]:
+    """Parse a .qmd file into slides (source stage only, no measurement)."""
+    return parse_qmd_with_meta(path)[0]
 
 
 # ---------------------------------------------------------------------------

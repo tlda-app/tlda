@@ -7,7 +7,12 @@ import {
   checkSlideGeometry,
   toRaterMeasurements,
 } from '../cli/lib/slide-geometry-check.mjs'
-import { DEFAULT_GRAMMAR_PATH, retrainGrammar, scoreQmdDeck } from '../cli/lib/slide-pcfg.mjs'
+import {
+  DEFAULT_GRAMMAR_PATH,
+  formatRankedSlidesSection,
+  retrainGrammar,
+  scoreQmdDeck,
+} from '../cli/lib/slide-pcfg.mjs'
 
 const __filename = fileURLToPath(import.meta.url)
 
@@ -23,6 +28,8 @@ function printUsage(stream = process.stdout) {
       '  --annotations <json>      Pre-measured block annotations/measurements JSON for PCFG scoring',
       '  --measurements <json>     Alias for --annotations <json>',
       '  --grammar <json>          Path to PCFG grammar.json (default: cli/lib/slide-rater/grammar.json)',
+      '  --top <N>                 Number of lowest-scoring slides/sections to rank (default: 5)',
+      '  --all-issues              Also list every per-bullet discouraged rule diagnostic',
       '  --retrain                 Retrain grammar.json on the target .qmd deck',
       '  --json                    Emit machine-readable JSON report',
       '  -h, --help                Show this help text',
@@ -39,6 +46,8 @@ export function parseSlideCheckArgs(argv) {
     slide: null,
     annotations: null,
     grammar: DEFAULT_GRAMMAR_PATH,
+    top: 5,
+    allIssues: false,
     retrain: false,
     json: false,
     help: false,
@@ -52,6 +61,12 @@ export function parseSlideCheckArgs(argv) {
       opts.json = true
     } else if (arg === '--retrain') {
       opts.retrain = true
+    } else if (arg === '--all-issues') {
+      opts.allIssues = true
+    } else if (arg === '--top') {
+      opts.top = Number(argv[++i] ?? 5)
+    } else if (arg.startsWith('--top=')) {
+      opts.top = Number(arg.slice('--top='.length))
     } else if (arg === '--html') {
       opts.html = argv[++i] ?? null
     } else if (arg.startsWith('--html=')) {
@@ -193,11 +208,14 @@ export async function runSlideCheck(rawOptions = {}) {
     target: opts.target || qmdTarget || htmlTarget,
     qmdTarget: qmdTarget ? path.resolve(qmdTarget) : null,
     htmlTarget: htmlTarget ? (isUrl(htmlTarget) ? htmlTarget : path.resolve(htmlTarget)) : null,
+    top: opts.top ?? 5,
+    allIssues: Boolean(opts.allIssues),
     summary: {
       totalIssues: combinedIssues.length,
       forbiddenCount,
       discouragedCount,
       meanLogProbPerBullet: pcfgResult?.meanLogProbPerBullet ?? null,
+      nLibrarySkipped: pcfgResult?.nLibrarySkipped ?? 0,
     },
     retrain: retrainResult,
     pcfg: pcfgResult,
@@ -206,13 +224,20 @@ export async function runSlideCheck(rawOptions = {}) {
   }
 }
 
-export function formatSlideCheckReport(result) {
+export function formatSlideCheckReport(result, options = {}) {
+  const topN = Number(options.top ?? result.top) || 5
+  const showAllIssues = Boolean(options.allIssues ?? result.allIssues)
   const lines = [
-    `tlda-slide-check: ${result.ok ? 'PASS' : 'FAIL'} (${result.summary.forbiddenCount} forbidden, ${result.summary.discouragedCount} discouraged${result.summary.meanLogProbPerBullet != null ? `, mean logprob/bullet: ${result.summary.meanLogProbPerBullet}` : ''})`,
+    `tlda-slide-check: ${result.ok ? 'PASS' : 'FAIL'} (${result.summary.forbiddenCount} forbidden${result.summary.meanLogProbPerBullet != null ? `, mean logprob/unit: ${result.summary.meanLogProbPerBullet}` : ''})`,
     `Observed at: ${result.observedAt}`,
   ]
   if (result.qmdTarget) {
-    lines.push(`Source (.qmd): ${result.qmdTarget} (${result.pcfg?.checkedSlides.length ?? 0}/${result.pcfg?.totalSlides ?? 0} slides checked)`)
+    const scored = result.pcfg?.scoredSlides ?? 0
+    const empty = result.pcfg?.emptySlides ?? 0
+    const libSkip = result.pcfg?.nLibrarySkipped ? `, ${result.pcfg.nLibrarySkipped} .library skipped` : ''
+    lines.push(
+      `Source (.qmd): ${result.qmdTarget} (${scored} scored, ${empty} empty${libSkip})`,
+    )
   }
   if (result.htmlTarget) {
     lines.push(`Rendered (.html): ${result.htmlTarget} (${result.geometry?.checkedSlides.length ?? 0}/${result.geometry?.totalSlides ?? 0} slides measured)`)
@@ -220,13 +245,31 @@ export function formatSlideCheckReport(result) {
   if (result.retrain) {
     lines.push(`Retrained grammar: ${result.retrain.grammar_out} (${result.retrain.n_slides} slides, ${result.retrain.n_bullets} bullets)`)
   }
-  if (result.issues.length > 0) {
-    lines.push('', 'Diagnostics:')
-    for (const issue of result.issues) {
+
+  const forbiddenIssues = (result.issues || []).filter(i => i.severity === 'forbidden')
+  if (forbiddenIssues.length > 0) {
+    lines.push('', 'Forbidden issues:')
+    for (const issue of forbiddenIssues) {
       lines.push(`- ${issue.message}`)
     }
-  } else {
-    lines.push('', 'No forbidden or discouraged slide diagnostics detected.')
+  }
+
+  if (result.pcfg) {
+    const rankedLines = formatRankedSlidesSection(result.pcfg, topN)
+    if (rankedLines.length > 0) {
+      lines.push('', ...rankedLines)
+    }
+  }
+
+  if (showAllIssues || !result.pcfg) {
+    if (result.issues.length > 0) {
+      lines.push('', 'All diagnostics:')
+      for (const issue of result.issues) {
+        lines.push(`- ${issue.message}`)
+      }
+    } else if (!result.pcfg) {
+      lines.push('', 'No forbidden or discouraged slide diagnostics detected.')
+    }
   }
   return lines.join('\n')
 }

@@ -141,13 +141,30 @@ export function scoreQmdDeck(qmdPath, options = {}) {
         allIssues.push(issue)
       }
 
+      const perBullet = (s.per_bullet ?? []).map(b => ({
+        text: b.text ?? '',
+        worstText: b.worst_text || b.text || '',
+        logprob: b.logprob ?? null,
+        worstLogprob: b.worst_logprob ?? b.logprob ?? null,
+        worstProduction: b.worst_production ?? '',
+        lex: b.lex ?? null,
+      }))
+      const worstBullets = [...perBullet]
+        .sort((a, b) => {
+          const lpDiff = (a.logprob ?? 0) - (b.logprob ?? 0)
+          if (lpDiff !== 0) return lpDiff
+          return (a.worstLogprob ?? 0) - (b.worstLogprob ?? 0)
+        })
+        .slice(0, 2)
+
       slides.push({
         slideIndex,
         title: s.title ?? null,
         logprobPerBullet: s.logprob_per_bullet ?? null,
         worstProduction: s.worst_production ?? null,
         features: s.features ?? {},
-        perBullet: s.per_bullet ?? [],
+        perBullet,
+        worstBullets,
         diagnostics: s.diagnostics ?? [],
         issues: slideIssues,
         judgement: s.judgement,
@@ -155,29 +172,43 @@ export function scoreQmdDeck(qmdPath, options = {}) {
     }
 
     const scoredSubset = slides.filter(s => typeof s.logprobPerBullet === 'number')
+    const textScoredSubset = scoredSubset.filter(s => s.perBullet.length > 0)
+    const rankPool = textScoredSubset.length > 0 ? textScoredSubset : scoredSubset
+    const rankedSlides = [...rankPool].sort((a, b) => {
+      const diff = (a.logprobPerBullet ?? 0) - (b.logprobPerBullet ?? 0)
+      if (diff !== 0) return diff
+      return (a.worstProduction?.logprob ?? 0) - (b.worstProduction?.logprob ?? 0)
+    })
+
     const meanLogProbPerBullet = scoredSubset.length > 0
       ? Number((scoredSubset.reduce((acc, s) => acc + s.logprobPerBullet, 0) / scoredSubset.length).toFixed(3))
       : null
     const forbiddenCount = allIssues.filter(i => i.severity === 'forbidden').length
     const discouragedCount = allIssues.filter(i => i.severity === 'discouraged').length
+    const nLibrarySkipped = raw.n_library_skipped ?? 0
+    const isDeck = raw.is_deck !== false
 
     return {
       ok: forbiddenCount === 0,
       deck: resolvedQmd,
+      isDeck,
       observedAt: new Date().toISOString(),
       meanLogProbPerBullet,
       totalSlides: raw.n_slides ?? slides.length,
       checkedSlides: slides.map(s => s.slideIndex),
       scoredSlides: scoredSubset.length,
       emptySlides: slides.length - scoredSubset.length,
+      nLibrarySkipped,
       warnings: raw.warnings || [],
       summary: {
         totalIssues: allIssues.length,
         forbiddenCount,
         discouragedCount,
         meanLogProbPerBullet,
+        nLibrarySkipped,
       },
       slides,
+      rankedSlides,
       issues: allIssues,
     }
   } finally {
@@ -202,19 +233,65 @@ export function scoreQmdContent(qmdContent, options = {}) {
   }
 }
 
-export function formatPcfgReport(result) {
+export function formatRankedSlidesSection(pcfgResult, topN = 5) {
+  const ranked = pcfgResult?.rankedSlides || []
+  const limit = Math.max(1, Number(topN) || 5)
+  const slice = ranked.slice(0, limit)
+  if (slice.length === 0) return []
+
+  const unitLabel = pcfgResult?.isDeck === false ? 'Section' : 'Slide'
+  const pluralLabel = pcfgResult?.isDeck === false ? 'sections' : 'slides'
   const lines = [
-    `Slide PCFG & Source Check: ${result.ok ? 'PASS' : 'FAIL'} (${result.summary.forbiddenCount} forbidden, ${result.summary.discouragedCount} discouraged, mean logprob/bullet: ${result.meanLogProbPerBullet ?? 'N/A'})`,
-    `Deck: ${result.deck} (observed at ${result.observedAt})`,
-    `Checked ${result.checkedSlides.length}/${result.totalSlides} slide(s) (${result.scoredSlides} scored, ${result.emptySlides} empty)`,
+    `Least like Skip's writing (top ${slice.length} of ${ranked.length} scored ${pluralLabel}, lowest logprob/unit first):`,
   ]
-  if (result.issues.length > 0) {
-    lines.push('', 'Findings:')
+  slice.forEach((s, idx) => {
+    const titleLabel = s.title ? `"${s.title}"` : '(untitled)'
+    const wp = s.worstProduction?.production || 'N/A'
+    const wpLp = s.worstProduction?.logprob != null ? ` (${s.worstProduction.logprob})` : ''
+    const lexPart = Array.isArray(s.worstProduction?.lex) && s.worstProduction.lex.length > 0
+      ? `, lex: [${s.worstProduction.lex.join(', ')}]`
+      : ''
+    lines.push(
+      `${idx + 1}. ${unitLabel} ${s.slideIndex} (${titleLabel}) — logprob/unit ${s.logprobPerBullet} [worst: ${wp}${wpLp}${lexPart}]`,
+    )
+    const bulletsToQuote = s.worstBullets && s.worstBullets.length > 0
+      ? s.worstBullets
+      : (s.perBullet || []).slice(0, 2)
+    for (const b of bulletsToQuote) {
+      const quoted = b.worstText || b.text || ''
+      const bProd = b.worstProduction ? `, ${b.worstProduction}` : ''
+      const bLex = Array.isArray(b.lex) && b.lex.length > 0 ? `, lex: [${b.lex.join(', ')}]` : ''
+      lines.push(`   - "${quoted}" (logprob ${b.logprob}${bProd}${bLex})`)
+    }
+  })
+  return lines
+}
+
+export function formatPcfgReport(result, options = {}) {
+  const topN = Number(options.top) || 5
+  const allIssues = Boolean(options.allIssues)
+  const skippedNote = result.nLibrarySkipped ? `, ${result.nLibrarySkipped} .library skipped` : ''
+  const lines = [
+    `Slide PCFG & Source Check: ${result.ok ? 'PASS' : 'FAIL'} (${result.summary.forbiddenCount} forbidden, mean logprob/unit: ${result.meanLogProbPerBullet ?? 'N/A'})`,
+    `Deck: ${result.deck} (observed at ${result.observedAt})`,
+    `Checked ${result.checkedSlides.length}/${result.totalSlides} slide(s) (${result.scoredSlides} scored, ${result.emptySlides} empty${skippedNote})`,
+  ]
+  const forbiddenIssues = (result.issues || []).filter(i => i.severity === 'forbidden')
+  if (forbiddenIssues.length > 0) {
+    lines.push('', 'Forbidden issues:')
+    for (const issue of forbiddenIssues) {
+      lines.push(`- ${issue.message}`)
+    }
+  }
+  const rankedLines = formatRankedSlidesSection(result, topN)
+  if (rankedLines.length > 0) {
+    lines.push('', ...rankedLines)
+  }
+  if (allIssues && result.issues.length > 0) {
+    lines.push('', 'All diagnostics:')
     for (const issue of result.issues) {
       lines.push(`- ${issue.message}`)
     }
-  } else {
-    lines.push('', 'No PCFG or source-level slide issues detected.')
   }
   return lines.join('\n')
 }

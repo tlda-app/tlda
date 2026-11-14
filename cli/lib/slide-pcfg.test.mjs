@@ -287,3 +287,38 @@ test('scoreQmdDeck: held-out David slides outscore agent_style and gamed decks',
   assert.equal(agentStyle.ok, false, 'agent_style has text-above-figure and should fail')
   assert.ok(gamedStyle.issues.some(i => i.rule === 'manual-break-gaming'))
 })
+
+test('scoreQmdContent: skips .notes, .discussion, and .library slides and produces rankedSlides with verbatim quotes', () => {
+  const res = scoreQmdContent([
+    '## Clean Slide',
+    '',
+    '![](figs/pic.png)',
+    '',
+    '- The sample average estimates the population mean.',
+    '',
+    '::: {.notes}',
+    '- In @fig-bad-note (see appendix), this speaker note has a thirty-word sentence that would trigger multiple rules if speaker notes were scored as student-visible slide bullets.',
+    '::: {.discussion #disc-1}',
+    '- Write $X_n = 1$ and define $Y_n = 2$ inside a nested discussion block.',
+    ':::',
+    ':::',
+    '',
+    '## Wordy Slide',
+    '',
+    '- Even allocation is nearly optimal when the two groups have similar variances and costs per observation, but when one group is much more variable or much more expensive to sample than the other, shifting sample toward the noisier or cheaper group can substantially reduce variance for a fixed budget.',
+    '',
+    '## Hidden Library Slide {.library}',
+    '',
+    '- Write $Z_n = 1$ on a library slide that students never see.',
+  ].join('\n'))
+
+  assert.equal(res.ok, true)
+  assert.equal(res.summary.forbiddenCount, 0)
+  assert.equal(res.nLibrarySkipped, 1)
+  assert.equal(res.slides.length, 2)
+  assert.equal(res.rankedSlides.length, 2)
+  assert.equal(res.rankedSlides[0].title, 'Wordy Slide')
+  assert.ok(res.rankedSlides[0].logprobPerBullet < res.rankedSlides[1].logprobPerBullet)
+  assert.ok(res.rankedSlides[0].worstBullets.length >= 1)
+  assert.match(res.rankedSlides[0].worstBullets[0].text, /Even allocation is nearly optimal/)
+})

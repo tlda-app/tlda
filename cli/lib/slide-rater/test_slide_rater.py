@@ -13,7 +13,7 @@ import unittest
 
 from extractor import (BREAK, ELLIPSIS, IMG_INFERRED, MANUAL_BREAK, PAUSE,
                        SEQ, TAB, WRAPPED, inject_measurements,
-                       load_measurements, parse_qmd)
+                       load_measurements, parse_qmd, parse_qmd_with_meta)
 from grammar import KNOWN_RHS, Grammar, build_tree, evaluate_slide_rules
 from rater import load_deck
 
@@ -837,6 +837,101 @@ class TestSkipClarificationsAndBadGallery(unittest.TestCase):
                 (None, None),
             ],
         )
+
+    def test_strips_notes_discussion_nested_divs_and_multiline_comments(self):
+        slides = self._parse(
+            "## Clean Slide\n\n"
+            "<!--\n"
+            "- Hidden commented bullet that should not be scored.\n"
+            "-->\n\n"
+            "- Student-visible bullet on the slide.\n\n"
+            "::: {.notes}\n"
+            "- Speaker note bullet with long transcript quote.\n"
+            "::: {.discussion #disc-1}\n"
+            "- Nested discussion bullet inside speaker notes.\n"
+            ":::\n"
+            "- Another speaker note bullet after the nested discussion block.\n"
+            ":::\n\n"
+            "::: {.discussion #disc-2}\n"
+            "- Top-level discussion block bullet.\n"
+            ":::\n"
+        )
+        self.assertEqual(len(slides), 1)
+        bullets = [b.text for b in slides[0].bullets()]
+        self.assertEqual(bullets, ["Student-visible bullet on the slide."])
+
+    def test_skips_library_slides_and_sections(self):
+        import tempfile
+        qmd = (
+            "---\n"
+            "title: \"Library Test\"\n"
+            "---\n\n"
+            "## Visible Slide\n\n"
+            "- Visible bullet.\n\n"
+            "## Hidden Library Slide {.library}\n\n"
+            "- Library bullet that students never see.\n\n"
+            "# Reference Library {.library}\n\n"
+            "## Nested Under Library Section\n\n"
+            "- Another library bullet under a library section.\n"
+        )
+        with tempfile.NamedTemporaryFile("w", suffix=".qmd", delete=False) as f:
+            f.write(qmd)
+            path = f.name
+        try:
+            slides, meta = parse_qmd_with_meta(path)
+            self.assertEqual(len(slides), 1)
+            self.assertEqual(slides[0].title, "Visible Slide")
+            self.assertEqual(meta["n_library_skipped"], 3)
+        finally:
+            os.unlink(path)
+
+    def test_deduplicates_progressive_rstack_bullets(self):
+        slides = self._parse(
+            "## Progressive Stack\n\n"
+            ":::: {.r-stack}\n"
+            "::: {.fragment .fade-in-then-out}\n"
+            "- First progressive bullet.\n"
+            ":::\n"
+            "::: {.fragment .fade-in}\n"
+            "- First progressive bullet.\n"
+            "- Second progressive bullet.\n"
+            ":::\n"
+            "::::\n"
+        )
+        self.assertEqual(len(slides), 1)
+        bullets = [b.text for b in slides[0].bullets()]
+        self.assertEqual(
+            bullets,
+            ["First progressive bullet.", "Second progressive bullet."],
+        )
+
+    def test_non_reveal_document_scores_prose_paragraphs(self):
+        import tempfile
+        qmd = (
+            "---\n"
+            "title: \"Homework 7\"\n"
+            "format: live-html\n"
+            "---\n\n"
+            "## 1. Read an interval\n\n"
+            "This is a prose paragraph in a homework document. It has two sentences.\n\n"
+            "- And a bullet item below the prose paragraph.\n"
+        )
+        with tempfile.NamedTemporaryFile("w", suffix=".qmd", delete=False) as f:
+            f.write(qmd)
+            path = f.name
+        try:
+            slides, meta = parse_qmd_with_meta(path)
+            self.assertFalse(meta["is_deck"])
+            self.assertEqual(len(slides), 1)
+            self.assertFalse(slides[0].is_deck)
+            g = train()
+            sc = g.score_slide(slides[0])
+            self.assertEqual(len(sc["per_bullet"]), 2)
+            diags = evaluate_slide_rules(slides[0])
+            self.assertFalse(any(d["rule"] == "unbulleted-prose" for d in diags))
+        finally:
+            os.unlink(path)
+
 
 
 def _walk(node):

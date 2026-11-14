@@ -23,7 +23,7 @@ import json
 import sys
 
 from extractor import (annotated_markdown, inject_measurements,
-                       load_measurements, parse_qmd, to_json)
+                       load_measurements, parse_qmd_with_meta, to_json)
 from grammar import Grammar
 
 # Slide-level verdict threshold on logprob/bullet (see phase2/eval.md
@@ -43,8 +43,8 @@ from grammar import Grammar
 THRESHOLD = -7.0
 
 
-def load_deck(qmd_path: str, meas_path: str | None):
-    slides = parse_qmd(qmd_path)
+def load_deck_with_meta(qmd_path: str, meas_path: str | None):
+    slides, meta = parse_qmd_with_meta(qmd_path)
     warnings = []
     if meas_path:
         warnings = inject_measurements(slides, load_measurements(meas_path))
@@ -53,6 +53,11 @@ def load_deck(qmd_path: str, meas_path: str | None):
                     "slides (not assumed clean)"]
         for s in slides:
             s.warnings.append("no measurement")
+    return slides, warnings, meta
+
+
+def load_deck(qmd_path: str, meas_path: str | None):
+    slides, warnings, _meta = load_deck_with_meta(qmd_path, meas_path)
     return slides, warnings
 
 
@@ -71,7 +76,7 @@ def cmd_train(args) -> int:
 
 
 def cmd_score(args) -> int:
-    slides, warnings = load_deck(args.qmd, args.measurements)
+    slides, warnings, meta = load_deck_with_meta(args.qmd, args.measurements)
     with open(args.grammar, encoding="utf-8") as fh:
         g = Grammar.from_json(json.load(fh))
     results = [g.score_slide(s) for s in slides]
@@ -110,13 +115,15 @@ def cmd_score(args) -> int:
             "judgement": ("PARSES LIKE DAVID"
                           if (r["logprob_per_bullet"] > THRESHOLD
                               and not has_forbidden)
-                          else "DOES NOT PARSE LIKE DAVID"),
+                              else "DOES NOT PARSE LIKE DAVID"),
         })
     print(json.dumps({"deck": args.qmd,
                       "mean_logprob_per_bullet": round(mean, 3),
                       "n_slides": len(results),
                       "n_scored": len(scored),
                       "n_empty": len(results) - len(scored),
+                      "n_library_skipped": meta.get("n_library_skipped", 0),
+                      "is_deck": meta.get("is_deck", True),
                       "warnings": warnings,
                       "slides": verdicts}, indent=2))
     if args.annotated:

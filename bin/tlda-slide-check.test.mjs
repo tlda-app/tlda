@@ -6,7 +6,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { RATER_DIR } from '../cli/lib/slide-pcfg.mjs'
-import { parseSlideCheckArgs, runSlideCheck } from './tlda-slide-check.mjs'
+import { parseSlideCheckArgs, runSlideCheck, formatSlideCheckReport } from './tlda-slide-check.mjs'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -160,6 +160,15 @@ test('runSlideCheck bridges live rendered HTML geometry into PCFG measurements (
     assert.equal(res.pcfg.slides[1].features.title_wrapped, true)
     assert.equal(res.pcfg.slides[1].features.n_wrapped_bullets, 1)
     assert.match(res.pcfg.slides[1].worstProduction.production, /WrappedSentence/)
+
+    // Verify human-readable report includes ranked slides with verbatim quotes and suppresses per-bullet discouraged dump by default
+    const defaultReport = formatSlideCheckReport(res)
+    assert.match(defaultReport, /Least like Skip's writing/)
+    assert.match(defaultReport, /"A bullet that wraps in the rendered browser\."/)
+    assert.doesNotMatch(defaultReport, /\[discouraged\] body-wrap/)
+
+    const allIssuesReport = formatSlideCheckReport(res, { allIssues: true })
+    assert.match(allIssuesReport, /\[discouraged\] body-wrap/)
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }

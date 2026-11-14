@@ -182,6 +182,27 @@ def _leaf(label: str, unit: Unit | None = None, words: int = 0) -> Node:
     return Node(label=label, unit=unit, words=words)
 
 
+def _is_scorable_prose_paragraph(u: Unit) -> bool:
+    if u.kind != "paragraph":
+        return False
+    txt = u.text.strip()
+    if not txt or "|" in txt:
+        return False
+    if txt.startswith("*(") and txt.endswith(")*"):
+        return False
+    return True
+
+
+def _scorable_text_units(slide: Slide) -> list[Unit]:
+    is_deck = getattr(slide, "is_deck", True)
+    if is_deck:
+        return [u for u in slide.units if u.kind == "bullet"]
+    return [
+        u for u in slide.units
+        if u.kind == "bullet" or _is_scorable_prose_paragraph(u)
+    ]
+
+
 def build_tree(slide: Slide) -> Node:
     """Convert one tokenized slide to a parse tree.
 
@@ -190,21 +211,25 @@ def build_tree(slide: Slide) -> Node:
     production of its own (it does not silently become a subbullet).
     """
     units = slide.units
+    is_deck = getattr(slide, "is_deck", True)
     has_pic = any(u.kind == "image" for u in units)
     pic_first = False
     if has_pic:
-        img_i = next(i for i, u in enumerate(units) if u.kind == "image")
-        img_unit = units[img_i]
-        first_above_text = next(
-            (i for i, u in enumerate(units[:img_i])
-             if u.kind in ("bullet", "paragraph")
-             and is_text_vertically_above_image(u, img_unit)),
-            None,
-        )
-        pic_first = first_above_text is None
+        if not is_deck:
+            pic_first = True
+        else:
+            img_i = next(i for i, u in enumerate(units) if u.kind == "image")
+            img_unit = units[img_i]
+            first_above_text = next(
+                (i for i, u in enumerate(units[:img_i])
+                 if u.kind in ("bullet", "paragraph")
+                 and is_text_vertically_above_image(u, img_unit)),
+                None,
+            )
+            pic_first = first_above_text is None
 
     math_units = [u for u in units if u.kind == "math"]
-    bullets = [u for u in units if u.kind == "bullet"]
+    bullets = _scorable_text_units(slide)
 
     # Group subbullets under their main bullet.
     groups: list[tuple[Unit, list[Unit]]] = []
@@ -318,10 +343,11 @@ def build_tree(slide: Slide) -> Node:
         # MathBlock goes after bullets if it follows them in the source,
         # before them if it precedes them (position is the production's
         # lexical feature, recorded on the node).
+        scorable_set = set(id(u) for u in bullets)
         first_math = next(i for i, u in enumerate(units)
                           if u.kind == "math")
         first_bullet = next((i for i, u in enumerate(units)
-                             if u.kind == "bullet"), None)
+                             if id(u) in scorable_set), None)
         if first_bullet is None or first_math < first_bullet:
             children = math_nodes + children
         else:
@@ -331,8 +357,9 @@ def build_tree(slide: Slide) -> Node:
 
 def _math_position(slide: Slide, mu: Unit) -> str:
     i = slide.units.index(mu)
-    before = [u for u in slide.units[:i] if u.kind == "bullet"]
-    after = [u for u in slide.units[i + 1:] if u.kind == "bullet"]
+    scorable_set = set(id(u) for u in _scorable_text_units(slide))
+    before = [u for u in slide.units[:i] if id(u) in scorable_set]
+    after = [u for u in slide.units[i + 1:] if id(u) in scorable_set]
     if not before and not after:
         return "standalone"
     if not before:
@@ -422,16 +449,29 @@ class Grammar:
                 worst = (lp, f"{lhs} -> {' '.join(rhs)}", lex)
         # Per-bullet scores: re-score each Bullet subtree on its own.
         for node in _bullet_nodes(tree):
+            sub_prods = node.productions()
             sub = sum(math.log(max(self.p(l, r, x), 1e-12))
-                      for l, r, x, _ in node.productions())
+                      for l, r, x, _ in sub_prods)
+            worst_p = min(
+                ((math.log(max(self.p(l, r, x), 1e-12)),
+                  f"{l} -> {' '.join(r)}", x, p_node)
+                 for l, r, x, p_node in sub_prods),
+                key=lambda item: item[0],
+                default=(0.0, "", None, None))
+            main_text = node.unit.text if node.unit else ""
+            worst_text = (
+                worst_p[3].unit.text
+                if (worst_p[3] is not None and worst_p[3].unit is not None
+                    and worst_p[3].unit.text)
+                else main_text
+            )
             per_bullet.append({
-                "text": (node.unit.text[:80] if node.unit else ""),
+                "text": main_text,
+                "worst_text": worst_text,
                 "logprob": round(sub, 3),
-                "worst_production": min(
-                    ((math.log(max(self.p(l, r, x), 1e-12)),
-                      f"{l} -> {' '.join(r)}") for l, r, x, _
-                     in node.productions()),
-                    default=(0.0, ""))[1],
+                "worst_logprob": round(worst_p[0], 3),
+                "worst_production": worst_p[1],
+                "lex": list(worst_p[2]) if worst_p[2] else None,
             })
         n_b = max(len(per_bullet), 1)
         return {
@@ -522,7 +562,7 @@ _COMPLEX_TITLE_CONNECTORS = {
     "furthermore", "moreover",
 }
 _TITLE_STEP_PREFIX_RE = re.compile(
-    r"^(Step|Part|Case|Example|Question|Answer|Claim|Fact|Rule)\s+[\w.-]+$",
+    r"^(?:(?:Step|Part|Case|Example|Question|Answer|Claim|Fact|Rule)\s+[\w.-]+|\d+[a-z]?)$",
     re.IGNORECASE,
 )
 _KATEX_STARRED_MACRO_RE = re.compile(
@@ -584,6 +624,7 @@ def _is_inside_multiline_math(slide: Slide, unit_idx: int) -> bool:
 def evaluate_slide_rules(slide: Slide) -> list[dict]:
     """Return structured rule/PCFG diagnostics for a parsed slide."""
     diagnostics: list[dict] = []
+    is_deck = getattr(slide, "is_deck", True)
 
     # 1. Title checks (chat#10426722, chat#10426977, low-content-slide-catalog)
     if slide.title:
@@ -637,7 +678,7 @@ def evaluate_slide_rules(slide: Slide) -> list[dict]:
     # 2. Blank titled slide check (low-content-slide-catalog §2 vs §9)
     non_title_units = [u for u in slide.units if u.kind != "title"]
     has_fence = any(ln.strip().startswith("```") for ln in slide.source_lines)
-    if slide.title_level == 2 and not non_title_units and not has_fence:
+    if is_deck and slide.title_level == 2 and not non_title_units and not has_fence:
         diagnostics.append({
             "rule": "blank-titled-slide",
             "severity": "forbidden",
@@ -650,25 +691,26 @@ def evaluate_slide_rules(slide: Slide) -> list[dict]:
     #    _picture_above_text; prose/bullets in an earlier sibling `.column`
     #    are BESIDE the figure (not above it). Only bullet/paragraph units
     #    vertically above a figure trigger text-above-figure.
-    for img_idx, img_unit in enumerate(slide.units):
-        if img_unit.kind != "image":
-            continue
-        pre_text = [
-            u for idx, u in enumerate(slide.units[:img_idx])
-            if u.kind in ("bullet", "paragraph")
-            and not _is_inside_multiline_math(slide, idx)
-            and is_text_vertically_above_image(u, img_unit)
-        ]
-        if pre_text:
-            offending = pre_text[0].text[:100]
-            diagnostics.append({
-                "rule": "text-above-figure",
-                "severity": "forbidden",
-                "message": (f"Text between slide title and figure is forbidden: "
-                            f"'{offending}' appears above figure"),
-                "evidence": offending,
-            })
-            break
+    if is_deck:
+        for img_idx, img_unit in enumerate(slide.units):
+            if img_unit.kind != "image":
+                continue
+            pre_text = [
+                u for idx, u in enumerate(slide.units[:img_idx])
+                if u.kind in ("bullet", "paragraph")
+                and not _is_inside_multiline_math(slide, idx)
+                and is_text_vertically_above_image(u, img_unit)
+            ]
+            if pre_text:
+                offending = pre_text[0].text[:100]
+                diagnostics.append({
+                    "rule": "text-above-figure",
+                    "severity": "forbidden",
+                    "message": (f"Text between slide title and figure is forbidden: "
+                                f"'{offending}' appears above figure"),
+                    "evidence": offending,
+                })
+                break
 
     # 4. Source-level KaTeX and cross-reference checks (bad-slide-gallery #2, #4)
     raw_source = "\n".join(slide.source_lines)
@@ -689,7 +731,7 @@ def evaluate_slide_rules(slide: Slide) -> list[dict]:
             "message": f"Unresolved Quarto cross-reference '{m_bref.group(0)}'",
             "evidence": m_bref.group(0),
         })
-    elif not any(u.kind == "tab" for u in slide.units):
+    elif is_deck and not any(u.kind == "tab" for u in slide.units):
         m_xref = _RAW_CROSSREF_RE.search(raw_source)
         if m_xref:
             diagnostics.append({
@@ -732,7 +774,7 @@ def evaluate_slide_rules(slide: Slide) -> list[dict]:
             break
 
     # 7. Unbulleted prose wall on a non-divider slide (bad-slide-gallery #1)
-    if slide.title_level != 1 and not slide.bullets():
+    if is_deck and slide.title_level != 1 and not slide.bullets():
         prose_paras = [
             u for idx, u in enumerate(slide.units)
             if u.kind == "paragraph"
