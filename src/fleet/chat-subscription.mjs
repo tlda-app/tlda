@@ -112,6 +112,7 @@ export function subscribeChat(filter, window, onEvents, { humanId = null, humanN
     filter, window, onEvents, humanId, humanName, correlationKey,
     filterKey: JSON.stringify(filter ?? null),
     hasMore: true,
+    continuation: null,
   })
   if (_send) {
     // Surfaced, never swallowed: a subscribe that silently fails is a panel that
@@ -203,6 +204,7 @@ export function dispatchFilterEvents(data) {
   // page — so letting it answer would report "nothing older" for every busy
   // chat and dead-end scrolling up on the spot.
   if (!data.error && data.requestBefore != null) sub.hasMore = !!data.hasMore
+  if (!data.error) noteHistoryContinuation(sub, data)
   for (const event of events) noteServerDelivery(sub.correlationKey || data.subId, event.id ?? event._dbId, sub.filterKey)
   sub.onEvents(events, {
     subId: data.subId,
@@ -235,11 +237,13 @@ export function dispatchFilterEvents(data) {
  * @param {string|null|undefined} before
  * @param {number|null} [window]
  */
-export function requestEarlierChatHistory(correlationKey, before, window = null) {
-  if (!correlationKey || !_send || !before) return false
+export function requestEarlierChatHistory(correlationKey, bufferBoundary, window = null) {
+  if (!correlationKey || !_send) return false
   const found = [..._subs.entries()].find(([, sub]) => sub.correlationKey === correlationKey)
   if (!found) return false
   const [subId, sub] = found
+  const before = continuationBoundary(sub, bufferBoundary)
+  if (!before) return false
   // The one thing the buffer cannot derive: whether the server has anything at
   // all below the last boundary we asked about. A request that is never answered
   // leaves this true, so the next startReached asks again and the panel recovers
@@ -261,6 +265,74 @@ export function requestEarlierChatHistory(correlationKey, before, window = null)
   )
   return true
 }
+
+/**
+ * Where the server got to when the buffer did not move.
+ *
+ * The server walks matching rows newest-first, in bounded reads, and a page it
+ * could not fill still reports `nextCursor`: the oldest row it EXAMINED. Every
+ * row between that cursor and the boundary the page was asked about was read
+ * and rejected. When such a page holds nothing — a DM buried under thousands of
+ * the viewer's other rows — the buffer's boundary does not move, and asking
+ * again from it re-reads the same rows forever. With an empty buffer there was
+ * no boundary at all, so the panel showed nothing and could not page: Skip's
+ * "no content and I can't scroll".
+ *
+ * So the cursor is kept, together with the boundary its chain of pages started
+ * from (`anchor`), and is used only while the buffer still ends at that anchor.
+ * That is the condition under which the whole range [cursor, anchor) has been
+ * examined. Once the buffer moves — an older page landed rows, or a live-tail
+ * trim dropped the oldest — the buffer is the fact again and the chain is
+ * abandoned, so the cursor can never skip rows the panel does not hold.
+ */
+function noteHistoryContinuation(sub, data) {
+  const asked = data.requestBefore ?? null
+  const prior = sub.continuation
+  const delivered = Array.isArray(data.events) && data.events.length > 0
+  // Only a page that delivered NOTHING continues by cursor. A page with rows
+  // moved the buffer, and the buffer is the boundary from then on.
+  if (!delivered && data.hasMore && data.nextCursor) {
+    const anchor = prior && asked != null && asked === prior.cursor ? prior.anchor : asked
+    sub.continuation = { anchor, cursor: data.nextCursor }
+  } else if (delivered || asked != null) {
+    sub.continuation = null
+  }
+  _continuationVersion++
+  for (const listener of _continuationListeners) listener()
+}
+
+function continuationBoundary(sub, bufferBoundary) {
+  const held = bufferBoundary || null
+  const c = sub?.continuation
+  if (c && c.anchor === held && (!held || c.cursor < held)) return c.cursor
+  return held
+}
+
+let _continuationVersion = 0
+const _continuationListeners = new Set()
+
+/**
+ * The boundary an older-page request for this chat would use: the buffer's
+ * oldest row, or the server's cursor while that row has not moved. A panel
+ * renders from this so the arrival of a page that held nothing still re-arms
+ * its scroll-up request.
+ * @param {string|null|undefined} correlationKey
+ * @param {string|null|undefined} bufferBoundary
+ */
+export function chatHistoryBoundary(correlationKey, bufferBoundary) {
+  if (!correlationKey) return bufferBoundary || null
+  for (const sub of _subs.values()) {
+    if (sub.correlationKey === correlationKey) return continuationBoundary(sub, bufferBoundary)
+  }
+  return bufferBoundary || null
+}
+
+/** useSyncExternalStore pair: changes whenever a history page is answered. */
+export function subscribeChatHistoryContinuation(listener) {
+  _continuationListeners.add(listener)
+  return () => { _continuationListeners.delete(listener) }
+}
+export function chatHistoryContinuationVersion() { return _continuationVersion }
 
 /**
  * Re-send subscriptions whose identity has changed.

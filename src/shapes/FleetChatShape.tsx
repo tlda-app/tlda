@@ -52,7 +52,7 @@ import { getAgents, getHumanId, getHumanName, getDeviceId, getLastViewingContext
 // of this file tears down every subscription, and a remount whose tail goes
 // BACKWARDS is exactly what that would look like.
 import { noteFollowTransition, notePanelPaint, notePanelTail } from '../fleet/chat-freeze-probe.mjs'
-import { requestEarlierChatHistory, subscribeChat } from '../fleet/chat-subscription.mjs'
+import { chatHistoryBoundary, chatHistoryContinuationVersion, requestEarlierChatHistory, subscribeChat, subscribeChatHistoryContinuation } from '../fleet/chat-subscription.mjs'
 // @ts-ignore — vanilla JS module
 import { installChatImageRetry } from '../fleet/chat-image-retry.mjs'
 // @ts-ignore — vanilla JS module
@@ -2894,11 +2894,18 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   // does not render (agent diagnostics in a human's chat, quiet DM traffic):
   // the rows stay the same, the latch stayed set, and a reader at the top could
   // never ask for anything older again. The boundary moves whatever renders.
+  //
+  // The FIRST boundary counts too. A panel opened on a filter whose buffer is
+  // empty has no boundary when it mounts, so its mount-time request had
+  // nothing to ask from; the first page then gives it one, and if that page
+  // does not fill the viewport (a short DM, or rows that do not render) the
+  // panel must keep paging from there rather than wait for a gesture that a
+  // list with nothing to scroll can never produce.
   const previousHistoryBoundaryRef = useRef(historyBoundary)
   useEffect(() => {
     const previous = previousHistoryBoundaryRef.current
     previousHistoryBoundaryRef.current = historyBoundary
-    if (!previous || !historyBoundary || previous === historyBoundary) return
+    if (!historyBoundary || previous === historyBoundary) return
     didStartReachRef.current = false
     prefetchEarlierHistory(modelTopRef.current)
   }, [historyBoundary, prefetchEarlierHistory])
@@ -3851,8 +3858,14 @@ function FleetChatInner({ shape }: { shape: any }) {
   const liveEvents = useFleetEvents(dnfFilter, frameId, chatEventBufferKey)
   const liveEventsRef = useRef(liveEvents)
   useLayoutEffect(() => { liveEventsRef.current = liveEvents }, [liveEvents])
-  // Read off the same buffer the older-page request reads its boundary from.
-  const historyBoundary = useMemo(() => oldestBufferedEventTimestamp(chatEventBufferKey), [liveEvents, chatEventBufferKey])
+  // Read off the same buffer the older-page request reads its boundary from,
+  // and moved by a history page that held nothing for this buffer: the
+  // server's cursor stands in until the buffer moves (chatHistoryBoundary).
+  const historyContinuationVersion = useSyncExternalStore(subscribeChatHistoryContinuation, chatHistoryContinuationVersion)
+  const historyBoundary = useMemo(
+    () => chatHistoryBoundary(chatEventBufferKey, oldestBufferedEventTimestamp(chatEventBufferKey)),
+    [liveEvents, chatEventBufferKey, historyContinuationVersion],
+  )
   // A sender or recipient the tab does not hold would show as a bare ID; fetch it.
   useEffect(() => {
     const ids: string[] = []

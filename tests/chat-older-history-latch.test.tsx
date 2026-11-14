@@ -132,3 +132,39 @@ test('an older page that renders nothing new still lets a reader at the top ask 
 
   await act(async () => root.unmount())
 })
+
+test('a panel opened on an empty buffer pages from the first boundary it is given', async () => {
+  const React = await import('react')
+  const { act, createElement } = React
+  const { createRoot } = await import('react-dom/client')
+  const { AnchoredChatList } = await import('../src/shapes/FleetChatShape.tsx')
+
+  // Filtering to a DM clears the buffer: no rows, no boundary. The mount-time
+  // request has nothing to ask from, so it issues nothing.
+  const requests: number[] = []
+  let boundary: string | null = null
+  const props = (rows: { key: string }[]) => ({
+    items: rows,
+    resetKey: 'first-boundary-test',
+    renderItem: (item: { key: string }) => createElement('div', null, item.key),
+    onStartReached: (window: number) => { requests.push(window); return boundary !== null },
+    initialHistoryWindow: 5,
+    historyBoundary: boundary,
+  })
+  const root = createRoot(document.getElementById('root')!)
+  await act(async () => { root.render(createElement(AnchoredChatList as any, props([]))) })
+  const afterMount = requests.length
+
+  // The first page arrives and does not fill the viewport — here it held
+  // nothing renderable, only the server's cursor. Nobody can scroll a list
+  // with nothing in it, so the panel must ask for the next page by itself.
+  boundary = '2026-11-13T10:00:00.000Z'
+  await act(async () => { root.render(createElement(AnchoredChatList as any, props([]))) })
+  assert.equal(requests.length, afterMount + 1, 'the first boundary re-arms the request')
+
+  // A genuinely empty conversation ends: no boundary change, no request.
+  await act(async () => { root.render(createElement(AnchoredChatList as any, props([]))) })
+  assert.equal(requests.length, afterMount + 1, 'nothing more is asked once the boundary stops moving')
+
+  await act(async () => root.unmount())
+})
