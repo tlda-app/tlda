@@ -1,23 +1,62 @@
 import assert from 'node:assert/strict'
+import { registerHooks } from 'node:module'
 import test from 'node:test'
-import { JSDOM } from 'jsdom'
 
-const dom = new JSDOM('<!doctype html><body></body>', { url: 'https://example.test' })
-for (const key of ['window', 'document', 'localStorage', 'navigator'] as const) {
-  Object.defineProperty(globalThis, key, { value: dom.window[key], configurable: true, writable: true })
-}
-Object.assign(window, { __TLDA_CONFIG__: { database: { http: 'https://example.test' }, store: { http: 'https://example.test' } } })
-
-const { getPref, setPref } = await import('../src/preferences')
-
-test('motion is elastic for anyone who has not chosen', () => {
-  assert.equal(getPref('source-editor-motion'), 'elastic')
+// The preferences module's transport, answered here: what the server holds,
+// and what the client writes back.
+let stored: Record<string, unknown> = {}
+const writes: Array<{ key: string; value: unknown }> = []
+Object.assign(globalThis, {
+  __motionPrefTransport: {
+    ephemeral: async () => ({ ...stored }),
+    durable: async (_type: string, body: { key: string; value: unknown }) => { writes.push({ key: body.key, value: body.value }); return {} },
+  },
+})
+registerHooks({
+  load(url, context, next) {
+    if (url.endsWith('/src/fleet/fleet-data.mjs')) {
+      return {
+        format: 'module',
+        shortCircuit: true,
+        source: `
+          export const fleetEphemeral = (type, body) => globalThis.__motionPrefTransport.ephemeral(type, body)
+          export const fleetDurable = (type, body) => globalThis.__motionPrefTransport.durable(type, body)
+        `,
+      }
+    }
+    return next(url, context)
+  },
 })
 
-test('a stored choice of follow or off is kept', () => {
-  // A stored preference reaches getPref through the same cache setPref writes.
+const { DEFAULTS, getPref, loadPrefs, setPref } = await import('../src/preferences')
+
+test('Follow is off for anyone who has not chosen', () => {
+  assert.equal(getPref('source-editor-motion'), 'off')
+})
+
+test('Follow has two choices, on and off', () => {
   setPref('source-editor-motion', 'follow')
   assert.equal(getPref('source-editor-motion'), 'follow')
   setPref('source-editor-motion', 'off')
   assert.equal(getPref('source-editor-motion'), 'off')
+})
+
+test('a stored elastic is read as off, and written back as off once', async () => {
+  stored = { 'source-editor-motion': 'elastic' }
+  writes.length = 0
+  await loadPrefs('fleet:test')
+  assert.equal(getPref('source-editor-motion'), 'off')
+  assert.deepEqual(writes.filter(w => w.key === 'source-editor-motion'), [{ key: 'source-editor-motion', value: 'off' }])
+})
+
+test('a stored follow is kept and not rewritten', async () => {
+  stored = { 'source-editor-motion': 'follow' }
+  writes.length = 0
+  await loadPrefs('fleet:test')
+  assert.equal(getPref('source-editor-motion'), 'follow')
+  assert.equal(writes.filter(w => w.key === 'source-editor-motion').length, 0)
+})
+
+test('the fragment-step hover preference is gone', () => {
+  assert.equal('source-hover-fragment-step' in DEFAULTS, false)
 })

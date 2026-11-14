@@ -151,16 +151,13 @@ const DEFAULTS = {
   // mode; this is the third boundary, for when you stop without doing either.
   // Seconds of no typing before the editor commits on its own.
   'source-write-idle-sec': 4 as number,
-  // How the source editor and the rendered document move together.
+  // Whether the source editor and the rendered document follow each other.
   // follow = each follows the other's scrolling (never while you type, never
-  // on a rebuild); elastic = nothing moves on its own, and the editor offers to
-  // bring the two back together when they drift apart; off = nothing moves.
-  // Elastic by default (Skip, chat#10359219: "You can make elastic the default for everyone").
-  // A stored choice of follow or off still wins: the default fills only an unset preference.
-  'source-editor-motion': 'elastic' as 'follow' | 'elastic' | 'off',
-  // Hovering a line inside a fragment steps the deck to that fragment while
-  // the viewer is open, and back when it closes if it is still at that step.
-  'source-hover-fragment-step': true as boolean,
+  // on a rebuild); off = nothing moves on its own, and the editor names where
+  // the document is when the two drift apart, with a click to rejoin.
+  // Off by default: Skip, chat#10448947, "off is just elastic". A stored
+  // 'elastic' from before is read as off (loadPrefs).
+  'source-editor-motion': 'off' as 'follow' | 'off',
   // What sends the editor's text to the app for a build: a typing pause (and
   // leaving the editor), leaving the editor only, or Cmd-S / the status click.
   'source-save-trigger': 'pause' as 'pause' | 'leave' | 'manual',
@@ -284,11 +281,19 @@ export async function loadPrefs(userId: string): Promise<void> {
       resolvedVoiceBackend = serverVoiceBackend
       writeLocalVoiceBackend(serverVoiceBackend)
     }
+    // Elastic and Off were folded into one Off (chat#10448947); a stored
+    // 'elastic' is rewritten once so it reads as the choice it now is.
+    const motionMigrated = restData['source-editor-motion'] === 'elastic'
+    if (motionMigrated) restData['source-editor-motion'] = 'off'
     Object.assign(_cache, {
       ...restData,
       'readability-profiles': readability.profiles,
       'voice-backend': resolvedVoiceBackend,
     })
+    if (motionMigrated) {
+      fleetDurable('prefs-set', { user: userId, key: 'source-editor-motion', value: 'off' })
+        .catch((e: Error) => console.warn('[prefs] motion migration save failed:', e.message))
+    }
     if (readability.migrated) {
       fleetDurable('prefs-set', { user: userId, key: 'readability-profiles', value: readability.profiles })
         .catch((e: Error) => console.warn('[prefs] readability migration save failed:', e.message))

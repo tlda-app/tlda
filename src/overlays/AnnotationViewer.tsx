@@ -13,6 +13,7 @@ import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { stopEventPropagation, useValue, type Editor, type TLShapeId } from 'tldraw'
 import { CanvasClipPanel, type ClipBounds } from '../CanvasClipPanel'
 import type {
+  AnnotationViewerDeckPlace,
   AnnotationViewerSurfaceKind,
   AnnotationViewerSurfacePayload,
 } from '../wm/annotation-viewer-surface'
@@ -35,6 +36,7 @@ import {
 import { annotationViewerCanvasOwnsEvent } from './annotation-viewer-event-ownership'
 import { getReadabilityProfile } from '../readabilityProfile'
 import { subscribePref } from '../preferences'
+import { goToDeckPlace } from '../sourceSlideHover'
 import './AnnotationViewer.css'
 
 type ViewerState = 'hovering' | 'pinned' | 'navigated'
@@ -62,6 +64,7 @@ interface ViewerData {
   useFullBounds?: boolean
   pinned?: boolean
   bulletIdx?: number
+  deckPlace?: AnnotationViewerDeckPlace
 }
 
 export function AnnotationViewer({
@@ -114,6 +117,7 @@ export function AnnotationViewer({
         useFullBounds: payload.useFullBounds,
         pinned: payload.pinned,
         bulletIdx: payload.bulletIdx,
+        deckPlace: payload.deckPlace,
       })
       setSize({ w: request.extent.w, h: request.extent.h })
       setState(request.persistence.pinned ? 'pinned' : 'hovering')
@@ -289,6 +293,9 @@ export function AnnotationViewer({
         { animation: { duration: 300 } }
       )
     }
+    // A deck slide: the live deck goes to that slide and fragment step too,
+    // which the hover that opened the viewer never does.
+    if (data.deckPlace) goToDeckPlace(data.deckPlace)
     window.setTimeout(() => sendCanvasPageShapesToBack(mainEditor), 350)
     forwardViewStackRef.current = []
     syncNavDepth()

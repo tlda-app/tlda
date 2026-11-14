@@ -119,33 +119,3 @@ test('a frame\'s first report names its load as the cause, not a reader', () => 
   assert.match(bridge, /setTimeout\(function\(\) \{ reportFragmentState\(null, 'tlda-frame-load'\); \}, 200\)/)
   assert.doesNotMatch(bridge, /setTimeout\(reportFragmentState, 200\)/, 'an untagged first report reads as the reader stepping')
 })
-
-test('a hover step answers with the place it reached, and a return acts only for the step this document took and only from that place', async () => {
-  const { context, reports, Reveal } = runBridge()
-  const bridge = extractBridge()
-  const code = ['livePlace', 'handleParentMessage'].map(name => extractFunction(bridge, name)).join('\n')
-  Object.assign(context, { addressFragmentTarget: () => {}, reportSlideHeight: () => {}, setTimeout: () => {}, document: { querySelectorAll: () => [] } })
-  vm.runInNewContext(`var hoverStepReached = null;\n${code}\nthis.handleParentMessage = handleParentMessage;`, context)
-  const send = data => context.underCommand(data.requestId, () => context.handleParentMessage({ data }))
-  const answers = () => JSON.parse(JSON.stringify(reports.filter(r => r.type !== 'tlda-fragment-state')))
-  // More steps than the slide has: it stops at its last, and says so.
-  send({ type: 'tlda-hover-step', indexh: 3, indexv: 0, current: 4, requestId: 'slide-hover:1' })
-  assert.deepEqual(answers().at(-1), { type: 'tlda-hover-step-result', shapeId: 'deck', requestId: 'slide-hover:1', reached: { indexh: 3, indexv: 0, current: 2 } })
-  // A return naming a step this document did not take leaves the deck.
-  send({ type: 'tlda-hover-return', requestId: 'slide-hover:2', step: 'slide-hover:9', to: { indexh: 3, indexv: 0, current: 0 } })
-  assert.deepEqual(answers().at(-1), { type: 'tlda-hover-return-result', shapeId: 'deck', requestId: 'slide-hover:2', returned: false })
-  assert.equal(Reveal.getCurrentSlide().querySelectorAll('.fragment.visible').length, 2)
-  // A step, then the reader moving off its place: the return leaves the deck.
-  send({ type: 'tlda-hover-step', indexh: 3, indexv: 0, current: 2, requestId: 'slide-hover:3' })
-  Reveal.prevFragment()
-  send({ type: 'tlda-hover-return', requestId: 'slide-hover:4', step: 'slide-hover:3', to: { indexh: 3, indexv: 0, current: 0 } })
-  assert.equal(answers().at(-1).returned, false)
-  assert.equal(Reveal.getCurrentSlide().querySelectorAll('.fragment.visible').length, 1)
-  // A step left where it put the deck: the return goes back, once.
-  send({ type: 'tlda-hover-step', indexh: 3, indexv: 0, current: 2, requestId: 'slide-hover:5' })
-  send({ type: 'tlda-hover-return', requestId: 'slide-hover:6', step: 'slide-hover:5', to: { indexh: 3, indexv: 0, current: 0 } })
-  assert.equal(answers().at(-1).returned, true)
-  assert.equal(Reveal.getCurrentSlide().querySelectorAll('.fragment.visible').length, 0)
-  send({ type: 'tlda-hover-return', requestId: 'slide-hover:7', step: 'slide-hover:5', to: { indexh: 3, indexv: 0, current: 0 } })
-  assert.equal(answers().at(-1).returned, false)
-})

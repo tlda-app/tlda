@@ -25,11 +25,20 @@ export interface AnnotationViewerSurfaceInput {
 	useFullBounds?: boolean
 	pinned?: boolean
 	bulletIdx?: number
+	deckPlace?: AnnotationViewerDeckPlace
 	owner?: Partial<ManagedSurfaceOwner>
 	source?: string | null
 	viewport?: { w: number; h: number }
 	size?: { w: number; h: number }
 	centerOnAnchor?: boolean
+}
+
+/** A deck slide the viewer shows, and the fragment step its Go takes the deck to. */
+export interface AnnotationViewerDeckPlace {
+	shapeId: string
+	indexh: number
+	indexv: number
+	step: number | null
 }
 
 export interface AnnotationViewerSurfacePayload {
@@ -41,6 +50,7 @@ export interface AnnotationViewerSurfacePayload {
 	useFullBounds: boolean
 	pinned: boolean
 	bulletIdx?: number
+	deckPlace?: AnnotationViewerDeckPlace
 }
 
 export function createAnnotationViewerSurfaceRequest({
@@ -53,6 +63,7 @@ export function createAnnotationViewerSurfaceRequest({
 	useFullBounds = false,
 	pinned = false,
 	bulletIdx,
+	deckPlace,
 	owner,
 	source = null,
 	viewport = { w: 1200, h: 800 },
@@ -118,6 +129,7 @@ export function createAnnotationViewerSurfaceRequest({
 			useFullBounds,
 			pinned,
 			bulletIdx,
+			...(deckPlace ? { deckPlace: { ...deckPlace } } : {}),
 		},
 	}
 }

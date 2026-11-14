@@ -483,3 +483,96 @@ export function htmlMarkedElementNear(doc: Document, pageFile: string, file: str
   }
   return null
 }
+
+/** The source lines a rendered block came from, inclusive. */
+export type HtmlSourceBlock = { file: string; startLine: number; endLine: number }
+
+/**
+ * What a reader would point at for a marked block: the slide for its title,
+ * a callout for its title, a figure for its image, a list item or fragment,
+ * or the block itself. "Shit isn't just lines" (Skip, chat#10448950): the
+ * pointer names rendered things, not y-coordinates.
+ */
+export type HtmlRenderedElementKind = 'slide' | 'callout' | 'figure' | 'item' | 'fragment' | 'block'
+
+function renderedElementFor(marked: HTMLElement): { el: HTMLElement; kind: HtmlRenderedElementKind } {
+  const section = marked.closest('section')
+  if (/^H[1-6]$/.test(marked.tagName) && section && marked.parentElement === section && section.matches('.slide, [data-index-h]')) {
+    return { el: section, kind: 'slide' }
+  }
+  const callout = marked.closest<HTMLElement>('.callout')
+  if (callout && marked.closest('.callout-header, .callout-title-container')) return { el: callout, kind: 'callout' }
+  const figure = marked.closest<HTMLElement>('figure, .quarto-figure')
+  if (figure || marked.tagName === 'IMG') return { el: figure || marked, kind: 'figure' }
+  if (marked.tagName === 'LI') return { el: marked, kind: marked.classList.contains('fragment') ? 'fragment' : 'item' }
+  const fragment = marked.closest<HTMLElement>('.fragment')
+  if (fragment && section?.contains(fragment)) return { el: fragment, kind: 'fragment' }
+  return { el: marked, kind: 'block' }
+}
+
+function blockOfElement(el: HTMLElement, pageFile: string): HtmlSourceBlock | null {
+  const startLine = sourceLineOfElement(el)
+  if (startLine == null) return null
+  const end = Number(el.getAttribute('data-source-end-line'))
+  return { file: sourceFileOfElement(el, pageFile), startLine, endLine: Number.isFinite(end) && end >= startLine ? Math.floor(end) : startLine }
+}
+
+export type HtmlRenderedElementBox = {
+  shapeId: string
+  x: number; y: number; w: number; h: number
+  kind: HtmlRenderedElementKind
+  block: HtmlSourceBlock
+}
+
+/**
+ * The rendered element a source line belongs to, as a canvas box: what the
+ * source cursor points at on a Quarto page or Reveal deck. Only a block that
+ * contains the line (or starts on it) counts, so a line between blocks points
+ * at nothing rather than at a neighbour. Null while the page cannot answer.
+ */
+export function htmlRenderedElementForSourceLine(
+  shape: { id: string; props?: { h?: number; source?: string; url?: string } },
+  file: string,
+  line: number,
+): HtmlRenderedElementBox | null {
+  const context = htmlAnchorContext(shape)
+  if (!context || !context.ok) return null
+  const marked = htmlSourceLineElement(context.doc, context.file, file, line)
+  if (!marked || !isRendered(marked)) return null
+  const { el, kind } = renderedElementFor(marked)
+  const block = blockOfElement(marked, context.file)
+  const rect = el.getBoundingClientRect()
+  if (!block || !(rect.width > 0) || !(rect.height > 0)) return null
+  const sx = context.pageW / (context.iframeW || context.pageW || 1)
+  const sy = context.pageH / (context.iframeH || context.pageH || 1)
+  return {
+    shapeId: context.shapeId,
+    x: context.pageX + rect.left * sx,
+    y: context.pageY + rect.top * sy,
+    w: rect.width * sx,
+    h: rect.height * sy,
+    kind,
+    block,
+  }
+}
+
+/** The source block of the marked element `target` is in, if any. */
+export function htmlSourceBlockOfTarget(target: Element | null, pageFile: string): HtmlSourceBlock | null {
+  const marked = target?.closest<HTMLElement>(SOURCE_LINE_SELECTOR)
+  return marked ? blockOfElement(marked, normalizeSourceFile(pageFile)) : null
+}
+
+/** The source block of the rendered element under a canvas point on this page. */
+export function htmlSourceBlockAtCanvasPoint(
+  shape: { id: string; props?: { h?: number; source?: string; url?: string } },
+  point: { x: number; y: number },
+): HtmlSourceBlock | null {
+  const context = htmlAnchorContext(shape)
+  if (!context || !context.ok) return null
+  const sx = context.pageW / (context.iframeW || context.pageW || 1)
+  const sy = context.pageH / (context.iframeH || context.pageH || 1)
+  const x = (point.x - context.pageX) / sx
+  const y = (point.y - context.pageY) / sy
+  if (x < 0 || y < 0 || x > context.iframeW || y > context.iframeH) return null
+  return htmlSourceBlockOfTarget(context.doc.elementFromPoint(x, y), context.file)
+}

@@ -4892,9 +4892,40 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
 .fleet-source-editor-status button:hover {
   text-decoration: underline;
 }
-.fleet-source-editor-status-elastic {
+/* Follow off, the document elsewhere: a quiet cue over the editor's lower
+   right corner. Absolutely placed so it takes no room; nothing shifts when it
+   comes and goes. */
+.fleet-source-editor-rejoin {
+  position: absolute;
+  right: calc(14px + var(--source-editor-offscreen-right, 0px));
+  bottom: 22px;
+  z-index: 3;
+  display: flex;
+  gap: 2px;
+  max-width: 70%;
+  pointer-events: none;
+  opacity: 0.6;
+  transition: opacity 120ms ease;
+  font: calc(var(--fleet-base-font, 11px) * 0.909091)/1.2 system-ui, sans-serif;
+}
+.fleet-source-editor-rejoin:hover {
+  opacity: var(--ui-tone-full);
+}
+.fleet-source-editor-rejoin button {
+  pointer-events: all;
+  border: 0;
+  border-radius: 3px;
   background: var(--surface, #161625);
-  opacity: 1;
+  color: var(--text-dim, #8888a0);
+  font: inherit;
+  padding: 1px 5px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fleet-source-editor-rejoin button:hover {
+  color: var(--text-bright, #c0c0d4);
 }
 .fleet-source-editor-settings {
   position: absolute;

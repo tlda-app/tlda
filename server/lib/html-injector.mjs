@@ -4138,50 +4138,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       if (!e.data || !e.data.type) return;
       underCommand(e.data.requestId, function() { handleParentMessage(e); });
     });
-    // The place this document's last slide-hover step reached, and the step's
-    // request id. A document that did not carry the step out has none.
-    var hoverStepReached = null;
-    function livePlace() {
-      var live = Reveal.getCurrentSlide && Reveal.getCurrentSlide();
-      var at = live ? (Reveal.getIndices(live) || {}) : null;
-      return at ? { indexh: at.h, indexv: at.v || 0, current: getVisibleFragmentCount().current } : null;
-    }
     function handleParentMessage(e) {
-      // A slide hover's step: to the slide, then to as many of its fragments
-      // as it has, up to the count asked for. The answer names the request and
-      // the place actually reached, which is what the hover then expects; a
-      // bridge without this command never answers, and the hover steps nothing.
-      if (e.data.type === 'tlda-hover-step') {
-        handleParentMessage({ data: { type: 'tlda-slide-goto', indexh: e.data.indexh, indexv: e.data.indexv || 0, requestId: e.data.requestId } });
-        handleParentMessage({ data: { type: 'tlda-fragment-goto', indexh: e.data.indexh, indexv: e.data.indexv || 0, current: e.data.current, requestId: e.data.requestId } });
-        var reached = livePlace();
-        hoverStepReached = reached && typeof e.data.requestId === 'string' ? { requestId: e.data.requestId, at: reached } : null;
-        if (window.parent !== window) {
-          window.parent.postMessage({ type: 'tlda-hover-step-result', shapeId: shapeId, requestId: e.data.requestId || null, reached: reached }, '*');
-        }
-        return;
-      }
-      // A slide hover's return, decided here against Reveal's live state at
-      // the moment it is carried out: back to where the deck was before the
-      // hover only if this document carried out the named step and is still
-      // exactly at the place it reached; otherwise someone moved it since, or
-      // the step was never taken here, and it is left alone. The answer names
-      // the request and says which was done.
-      if (e.data.type === 'tlda-hover-return') {
-        var to = e.data.to || {};
-        var now = livePlace();
-        var expect = hoverStepReached && hoverStepReached.requestId === e.data.step ? hoverStepReached.at : null;
-        var returned = !!now && !!expect && now.indexh === expect.indexh && now.indexv === expect.indexv && now.current === expect.current;
-        hoverStepReached = null;
-        if (returned) {
-          handleParentMessage({ data: { type: 'tlda-slide-goto', indexh: to.indexh, indexv: to.indexv || 0, requestId: e.data.requestId } });
-          handleParentMessage({ data: { type: 'tlda-fragment-goto', indexh: to.indexh, indexv: to.indexv || 0, current: to.current, requestId: e.data.requestId } });
-        }
-        if (window.parent !== window) {
-          window.parent.postMessage({ type: 'tlda-hover-return-result', shapeId: shapeId, requestId: e.data.requestId || null, returned: returned }, '*');
-        }
-        return;
-      }
       // Step the fragment directly rather than through next()/prev(). In the
       // deck strip nothing scrolls, so reveal's scroll view treats next() as a
       // navigation it cannot perform and the fragment never advances -- which
