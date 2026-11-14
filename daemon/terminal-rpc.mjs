@@ -122,6 +122,7 @@ export function createTerminalRpc({
   terminalInputAllowed = false,
   execFileImpl = execFileP,
   findLiveSessionProcess = null,
+  observeSessionOwner = null,
   killExitTimeoutMs = 2500,
   killExitPollMs = 50,
 }) {
@@ -565,6 +566,44 @@ export function createTerminalRpc({
   // running. A tmux session that is already gone means the agent really is down.
   // Callers that mark an agent hibernating on the strength of this reply need to
   // tell those apart, so the unresolved case says so in its own field.
+  // Sessions other than the kill's primary target that this agent is
+  // observed running in. Candidates are the mint row's recorded session and a
+  // name the caller passes (the refused login's own tmux session); each is
+  // killed only when its processes carry this agent's fleet id. Without an
+  // observer nothing extra is killed, so a bound agent still kills by its
+  // binding alone.
+  async function observedExtraSessions({ agentId, primary, resolvedViaMintRow, hint }) {
+    if (typeof observeSessionOwner !== 'function') return []
+    const candidates = []
+    if (!resolvedViaMintRow && typeof resolveMintSession === 'function') {
+      const row = resolveMintSession({ agentId })
+      if (row?.tmuxSession && (!daemonKey || row.daemonKey === daemonKey)) candidates.push(row.tmuxSession)
+    }
+    if (hint) candidates.push(String(hint))
+    const out = []
+    for (const session of candidates) {
+      if (session === primary || out.includes(session) || !SAFE_SESSION_RE.test(session)) continue
+      const observed = await Promise.resolve(observeSessionOwner({ tmuxSession: session })).catch(() => null)
+      if (observed?.fleetId === agentId) out.push(session)
+    }
+    return out
+  }
+
+  async function survivingSessions(sessions) {
+    if (!sessions.length) return []
+    const { sessions: live = [] } = await rpcListSessions().catch(() => ({ sessions: [] }))
+    return sessions.filter(session => live.includes(session))
+  }
+
+  function stillRunning(sessions) {
+    return {
+      ok: false,
+      still_running: sessions,
+      error: `tmux session${sessions.length === 1 ? '' : 's'} ${sessions.join(', ')} still listed after kill-session`,
+      observedAtMs: Date.now(),
+    }
+  }
+
   async function rpcKillSession(args = {}) {
     const endpoint = resolveTerminalEndpoint(args, { allowUnavailable: true })
     const { unavailable, reason, agentId } = endpoint
@@ -582,14 +621,26 @@ export function createTerminalRpc({
         : null
       const mintSession = mint?.tmuxSession || null
       if (!mintSession) {
-        await onSessionInventoryChanged('kill-session-unavailable')
-        return { ok: true, already_unavailable: true, terminal_unresolved: true, reason }
+        // No record of this agent here, but the caller names a session and
+        // the session's own processes say they are this agent: that is
+        // observation, not a guess, and it is what a refused login carries.
+        const observed = await observedExtraSessions({
+          agentId: agentId || args?.agent_id || args?.agentId,
+          primary: null,
+          resolvedViaMintRow: true,
+          hint: args.tmux_session || args.tmuxSession || null,
+        })
+        if (!observed.length) {
+          await onSessionInventoryChanged('kill-session-unavailable')
+          return { ok: true, already_unavailable: true, terminal_unresolved: true, reason }
+        }
+        mint = { tmuxSession: observed[0], daemonKey }
       }
       if (!daemonKey || mint?.daemonKey !== daemonKey) {
         await onSessionInventoryChanged('kill-session-unavailable')
         return { ok: true, already_unavailable: true, terminal_unresolved: true, reason: 'mint row belongs to another daemon' }
       }
-      tmuxSession = mintSession
+      tmuxSession = mint.tmuxSession
       resolvedViaMintRow = true
     }
     checkSession(tmuxSession)
@@ -612,6 +663,25 @@ export function createTerminalRpc({
       checkTmuxOwner(current.agentId, current.sessionId, tmuxSession)
     }
     const killedAgentId = endpoint.agentId || args?.agent_id || args?.agentId || null
+    // The binding names one session, and during startup it is not the only
+    // record of where this agent runs: the mint row names the session the
+    // launch created, and a refused login names the session the process
+    // itself is in. A kill that stopped at the binding answered `ok` while the
+    // agent's real session kept running (2026-11-14, an agy mint killed 30s
+    // after launch went on to log in). Those other names are killed too, but
+    // only once the session's own processes are observed carrying this
+    // agent's fleet id -- a recorded name alone never authorises a kill.
+    const extraSessions = args.automatic_hibernation === undefined && killedAgentId
+      ? await observedExtraSessions({ agentId: killedAgentId, primary: tmuxSession, resolvedViaMintRow, hint: args.tmux_session || args.tmuxSession || null })
+      : []
+    for (const extra of extraSessions) {
+      try {
+        await tmux('kill-session', '-t', extra)
+      } catch (e) {
+        if (!tmuxSessionAlreadyGone(e)) throw e
+      }
+      alivenessCache.set(extra, false)
+    }
     try {
       await tmux('kill-session', '-t', tmuxSession)
     } catch (e) {
@@ -619,6 +689,9 @@ export function createTerminalRpc({
       alivenessCache.set(tmuxSession, false)
       if (killedAgentId) onSessionKilled?.(killedAgentId)
       await onSessionInventoryChanged('kill-session-already-absent')
+      const survivors = await survivingSessions(extraSessions)
+      if (survivors.length) return stillRunning(survivors)
+      if (extraSessions.length) return { ok: true, killed_sessions: extraSessions, reason: `recorded session ${tmuxSession} was already absent` }
       return { ok: true, already_unavailable: true, reason: 'tmux session already absent' }
     }
     // `tmux kill-session` sends SIGHUP and returns before the child harness
@@ -650,6 +723,11 @@ export function createTerminalRpc({
     alivenessCache.set(tmuxSession, false)
     if (killedAgentId) onSessionKilled?.(killedAgentId)
     await onSessionInventoryChanged('kill-session')
+    if (extraSessions.length) {
+      const survivors = await survivingSessions([tmuxSession, ...extraSessions])
+      if (survivors.length) return stillRunning(survivors)
+      return { ok: true, killed_sessions: [tmuxSession, ...extraSessions], ...(resolvedViaMintRow ? { resolved_via: 'mint-row' } : {}) }
+    }
     if (args.automatic_hibernation !== undefined) {
       const inventory = await rpcListSessions()
       if (inventory.sessions.includes(tmuxSession)) {

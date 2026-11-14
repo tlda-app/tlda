@@ -1456,6 +1456,12 @@ terminalRpc = createTerminalRpc({
   log,
   sendMsg,
   resolveMuseServeSend,
+  // A kill reaches past the binding only to sessions whose processes are
+  // observed carrying the agent's fleet id (terminal-rpc observedExtraSessions).
+  observeSessionOwner: async ({ tmuxSession }) => {
+    const state = await sessionRuntimeState(tmuxSession, { tmuxSocket: TMUX_SOCKET })
+    return state.probed && state.runtime ? { fleetId: state.fleetId || null, daemonKey: state.daemonKey || null } : null
+  },
   guardAutomaticHibernation: async ({ agentId, tmuxSession, thresholdSeconds }) => {
     const hold = (reason, detail = {}) => ({ held: true, reason, observedAtMs: Date.now(), ...detail })
     if (!_serverReady) return hold('transport-reconciling')
@@ -1990,6 +1996,8 @@ daemonMintCore = createDaemonMintCore({
   onBeforeLaunch: launch => launchCap.reserve('mint', launch),
   envName: ACTIVE_ENV,
   recoverExistingRuntime: recoverPartialMintRuntime,
+  // The session is this mint's own launch, named by its pre-spawn record.
+  terminateRetiredLaunch: ({ tmuxSession }) => terminateTmuxSession(tmuxSession, { tmuxSocket: TMUX_SOCKET }),
   registrationDeadlineMs: getMintRegistrationDeadlineMs(),
   processAlive: mintProcessAlive,
   launchProcess: async params => {

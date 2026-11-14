@@ -10,10 +10,11 @@ import { createTerminalRpc } from './terminal-rpc.mjs'
 // is what separates "I did nothing and know nothing about this agent" from the
 // two real outcomes; these tests pin that field to those three branches.
 
-function makeRpc({ ledgerRow, execFileImpl, mintRow = null, mintCalls = null, daemonKey = 'mini:testing' }) {
+function makeRpc({ ledgerRow, execFileImpl, mintRow = null, mintCalls = null, daemonKey = 'mini:testing', observeSessionOwner = null }) {
   const calls = []
   const rpc = createTerminalRpc({
     daemonKey,
+    observeSessionOwner,
     resolveMintSession: ({ agentId }) => {
       mintCalls?.push(agentId)
       if (mintRow == null) return null
@@ -216,4 +217,102 @@ test('kill-session waits for a lingering OS process with the same sessionId to e
 
   assert.equal(result.ok, true)
   assert.equal(probeCount, 3, 'kill-session must poll until the killed session process leaves ps')
+})
+
+// Kill during startup (2026-11-14): the binding is not the only record of
+// where a starting agent runs. With an observer, the mint row's session and a
+// session the caller names are killed too -- but only when their processes are
+// observed carrying this agent's fleet id.
+
+const killedSessions = calls => calls.filter(call => call[1] === 'kill-session').map(call => call[3])
+
+test('bound agent: the mint row session is also killed when observed as this agent', async () => {
+  const { rpc, calls } = makeRpc({
+    ledgerRow: { id: 'fleet:test', sessionId: 'session-1', tmuxSession: 'fleet-test' },
+    mintRow: { tmux_session: 'fleet-test-0ca0d934', daemon_key: 'mini:testing' },
+    observeSessionOwner: ({ tmuxSession }) => (tmuxSession === 'fleet-test-0ca0d934' ? { fleetId: 'fleet:test' } : null),
+  })
+
+  const result = await rpc.handlers['kill-session']({ agent_id: 'fleet:test' })
+
+  assert.equal(result.ok, true)
+  assert.deepEqual(killedSessions(calls).sort(), ['=fleet-test', '=fleet-test-0ca0d934'])
+  assert.deepEqual(result.killed_sessions, ['fleet-test', 'fleet-test-0ca0d934'])
+})
+
+test('bound agent: a mint row session running another agent is not killed', async () => {
+  const { rpc, calls } = makeRpc({
+    ledgerRow: { id: 'fleet:test', sessionId: 'session-1', tmuxSession: 'fleet-test' },
+    mintRow: { tmux_session: 'fleet-other', daemon_key: 'mini:testing' },
+    observeSessionOwner: () => ({ fleetId: 'fleet:other' }),
+  })
+
+  const result = await rpc.handlers['kill-session']({ agent_id: 'fleet:test' })
+
+  assert.equal(result.ok, true)
+  assert.deepEqual(killedSessions(calls), ['=fleet-test'])
+})
+
+test('binding already absent but the real session is observed: it is killed and the reply is not already_unavailable', async () => {
+  const { rpc, calls } = makeRpc({
+    ledgerRow: { id: 'fleet:test', sessionId: 'session-1', tmuxSession: 'fleet-test' },
+    mintRow: { tmux_session: 'fleet-test-0ca0d934', daemon_key: 'mini:testing' },
+    observeSessionOwner: ({ tmuxSession }) => (tmuxSession === 'fleet-test-0ca0d934' ? { fleetId: 'fleet:test' } : null),
+    execFileImpl: (_cmd, args) => {
+      if (args.includes('kill-session') && args.includes('=fleet-test')) {
+        const error = new Error("can't find session: fleet-test")
+        error.stderr = "can't find session: fleet-test"
+        throw error
+      }
+      return { stdout: '' }
+    },
+  })
+
+  const result = await rpc.handlers['kill-session']({ agent_id: 'fleet:test' })
+
+  assert.equal(result.ok, true)
+  assert.equal(result.already_unavailable, undefined, 'the agent was running; saying it was already gone is the defect')
+  assert.deepEqual(result.killed_sessions, ['fleet-test-0ca0d934'])
+  assert.ok(killedSessions(calls).includes('=fleet-test-0ca0d934'))
+})
+
+test('no record at all, but the caller names a session observed as this agent: it is killed', async () => {
+  const { rpc, calls } = makeRpc({
+    ledgerRow: null,
+    mintRow: null,
+    observeSessionOwner: ({ tmuxSession }) => (tmuxSession === 'fleet-stale' ? { fleetId: 'fleet:test' } : null),
+  })
+
+  const result = await rpc.handlers['kill-session']({ agent_id: 'fleet:test', tmux_session: 'fleet-stale' })
+
+  assert.equal(result.ok, true)
+  assert.equal(result.terminal_unresolved, undefined)
+  assert.deepEqual(killedSessions(calls), ['=fleet-stale'])
+})
+
+test('a named session observed as someone else is never killed', async () => {
+  const { rpc, calls } = makeRpc({
+    ledgerRow: null,
+    mintRow: null,
+    observeSessionOwner: () => ({ fleetId: 'fleet:other' }),
+  })
+
+  const result = await rpc.handlers['kill-session']({ agent_id: 'fleet:test', tmux_session: 'fleet-other' })
+
+  assert.equal(result.terminal_unresolved, true)
+  assert.deepEqual(killedSessions(calls), [])
+})
+
+test('a session still listed after the kill is reported, not answered ok', async () => {
+  const { rpc } = makeRpc({
+    ledgerRow: { id: 'fleet:test', sessionId: 'session-1', tmuxSession: 'fleet-test' },
+    mintRow: { tmux_session: 'fleet-test-0ca0d934', daemon_key: 'mini:testing' },
+    observeSessionOwner: () => ({ fleetId: 'fleet:test' }),
+    execFileImpl: (_cmd, args) => (args.includes('list-sessions') ? { stdout: 'fleet-test-0ca0d934\t11929\n' } : { stdout: '' }),
+  })
+
+  const result = await rpc.handlers['kill-session']({ agent_id: 'fleet:test' })
+
+  assert.equal(result.ok, false)
+  assert.deepEqual(result.still_running, ['fleet-test-0ca0d934'])
 })

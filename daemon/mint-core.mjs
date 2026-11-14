@@ -87,6 +87,9 @@ export function createDaemonMintCore({
   // and take a rotated session name for it. See partial-mint-runtime-recovery.
   recoverExistingRuntime = null,
   onBeforeLaunch = null,
+  // Stops a session a launch produced after its identity was retired. Without
+  // it the retired flag is still kept, and the launch still fails.
+  terminateRetiredLaunch = null,
 }) {
   if (!store || !launchProcess || !bindSeat) throw new Error('mint core dependencies are required')
   const joins = new Map()
@@ -148,6 +151,12 @@ export function createDaemonMintCore({
 
   async function recordProcess(mintIdValue, process) {
     const current = store.get(mintIdValue)
+    // A kill that lands while the launch runs writes `retired` into the
+    // pre-spawn record. The launch result replaces that record, and replacing
+    // it dropped the flag -- the one thing that refuses the next wake.
+    if (current?.processState?.retired && process && typeof process === 'object' && !process.retired) {
+      process = { ...process, retired: true }
+    }
     if (current?.processState && store.updateProcessState) store.updateProcessState(mintIdValue, process)
     else store.setFact(mintIdValue, 'process_state', process)
     // The launch emission goes to the provisional column, never to the
@@ -163,6 +172,31 @@ export function createDaemonMintCore({
       store.updateProvisionalSession(mintIdValue, provisionalId)
     }
     return recordSession(mintIdValue, process)
+  }
+
+  async function retiredLaunchError(mintIdValue, process) {
+    const session = process?.tmux_session || process?.tmuxSession || store.get(mintIdValue)?.processState?.tmux_session || null
+    // Recorded so the row names what ran, and kept retired; not joined -- a
+    // killed launch has no seat to bind.
+    if (process && typeof process === 'object' && store.updateProcessState) {
+      try { store.updateProcessState(mintIdValue, { ...process, retired: true }) } catch { /* the error below still reports the kill */ }
+    }
+    let stopped = null
+    if (session && terminateRetiredLaunch) {
+      stopped = await Promise.resolve(terminateRetiredLaunch({ mintId: mintIdValue, tmuxSession: session, process }))
+        .then(value => ({ ok: value !== false }), error => ({ error }))
+    }
+    const outcome = !session
+      ? 'no session was recorded'
+      : !stopped
+        ? `its session ${session} was not stopped here (no terminator)`
+        : stopped.error
+          ? `stopping its session ${session} failed: ${stopped.error?.message || stopped.error}`
+          : stopped.ok ? `its session ${session} was stopped` : `its session ${session} could not be confirmed stopped`
+    const error = new Error(`mint ${mintIdValue} was retired (killed) during startup; ${outcome}`)
+    error.code = 'retired-during-launch'
+    error.retired = true
+    return error
   }
 
   async function recordSeat(mintIdValue, seat) {
@@ -306,13 +340,28 @@ export function createDaemonMintCore({
         // connection): the launcher calls it once the session name is final
         // and before anything spawns.
         recordPreSpawnSession: ({ tmuxSession, daemonKey }) => {
+          // Killed before anything spawned: nothing to stop, and nothing
+          // may start. The catch below reports it as the kill.
+          if (store.get(id)?.processState?.retired) throw new Error(`mint ${id} retired before spawn`)
           slot?.setSession(tmuxSession)
           return store.recordPreSpawnSession(id, tmuxSession, daemonKey)
         },
         onBeforeProcessStart: ({ tmuxSession }) => slot?.markStarting?.(tmuxSession),
         onProcessCreated: ({ paneId }) => slot?.setPane?.(paneId),
+      }).catch(async error => {
+        // A launch whose session was killed under it fails on its own terms
+        // (an agy kickoff reports wake-settle-timeout against the vanished
+        // pane). That failure is the kill, not a launch fault, and it is
+        // reported as the kill.
+        if (store.get(id)?.processState?.retired) throw await retiredLaunchError(id, null)
+        throw error
       }))
       .then(async process => {
+        // Retired while launching: the caller killed this agent before its
+        // startup finished. The kill reached whatever session existed then;
+        // a launch that went on to produce one must not leave it running, and
+        // must not go on to register.
+        if (store.get(id)?.processState?.retired) throw await retiredLaunchError(id, process)
         // recordProcess joins through recordSession as soon as both facts exist.
         // That eager attempt is worth making, but the process is already running
         // by now, so a failed binding must not fail the launch and strand a tmux
