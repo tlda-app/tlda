@@ -985,7 +985,8 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
       const t = Math.max(f, Math.min(to, len))
       voiceApplyingRef.current = true
       try {
-        view.dispatch({ changes: { from: f, to: t, insert }, selection: { anchor: f + insert.length } })
+        // The reader's own dictation: typed input, not another editor's edit.
+        view.dispatch({ changes: { from: f, to: t, insert }, selection: { anchor: f + insert.length }, userEvent: 'input.type' })
       } finally {
         requestAnimationFrame(() => { voiceApplyingRef.current = false })
       }

@@ -71,6 +71,10 @@ function beforeDivFence(state: EditorState, range: { from: number; to: number })
 
 const rangeKey = (range: { from: number; to: number }) => `${range.from}:${range.to}`
 
+// A line that opens a fold only Markdown's parse can measure: a heading, a
+// list item, or a code fence.
+const MARKDOWN_FOLD_OPENER = /^\s*(?:#{1,6}(?:\s|$)|(?:[-+*]|\d+[.)])\s|`{3,}|~{3,})/
+
 /**
  * Folds follow the document's structure through every change.
  *
@@ -112,9 +116,13 @@ export const structuralFolds: Extension = EditorState.transactionExtender.of(tr 
         folded.add(rangeKey({ from, to }))
         return
       }
-      // A heading or list fold past the parsed part of a long document has no
-      // fold service answer yet; keep a whole-line fold rather than open it.
-      if (!fold && !syntaxTreeAvailable(state, to) && to === state.doc.lineAt(to).to && to > from) {
+      // A heading, list item or code fence past the parsed part of a long
+      // document has no fold service answer yet; keep a whole-line fold on
+      // such an opener rather than open it. R chunks and `:::` divs are read
+      // from their lines and never wait on the parse, and a prose or blank
+      // line opens nothing, parsed or not.
+      if (!fold && !syntaxTreeAvailable(state, to) && MARKDOWN_FOLD_OPENER.test(startLine.text)
+        && to === state.doc.lineAt(to).to && to > from) {
         folded.add(rangeKey({ from, to }))
         return
       }

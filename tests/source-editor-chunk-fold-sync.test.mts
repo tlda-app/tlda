@@ -179,3 +179,31 @@ test('folds made for the reader by another editor\'s edit pause Follow, as every
   assert.ok(paused > 0, 'an edit that folds a new chunk moves the layout, so it pauses Follow')
   view.destroy()
 })
+
+test('past the parsed part of a long file, a fold on a prose line is opened and one on a heading is kept', async () => {
+  const { foldEffect, syntaxTreeAvailable } = await import('@codemirror/language')
+  const filler = Array.from({ length: 60000 }, (_, i) => `Paragraph line ${i} with some words in it.`).join('\n')
+  const tail = ['', 'A prose line far down.', 'More prose.', 'Still more.', '', '## A heading far down', '', 'Its body.', 'More body.', ''].join('\n')
+  const { view } = await room(`${filler}\n${tail}`)
+  const doc = () => view.state.doc
+  const lineOf = (text: string) => doc().lineAt(doc().toString().indexOf(text))
+  const prose = lineOf('A prose line far down.')
+  const heading = lineOf('## A heading far down')
+  view.dispatch({ effects: [
+    foldEffect.of({ from: prose.to, to: doc().line(prose.number + 2).to }),
+    foldEffect.of({ from: heading.to, to: doc().line(heading.number + 3).to }),
+  ] })
+  assert.equal((await folds(view)).length, 2)
+  assert.equal(syntaxTreeAvailable(view.state, prose.to), false, 'precondition: the parse has not reached the far folds')
+  view.dispatch({ changes: { from: 0, insert: 'x' }, userEvent: 'input.type' })
+  const now = await folds(view)
+  assert.ok(!now.some(f => doc().lineAt(f.from).text.startsWith('A prose line')), 'the fold on the prose line is opened')
+  assert.ok(now.some(f => doc().lineAt(f.from).text.startsWith('## A heading far down')), 'the fold on the heading is kept')
+  view.destroy()
+})
+
+test('the reader\'s own voice dictation is typed input, not another editor\'s edit', () => {
+  const component = readFileSync(new URL('../src/shapes/FleetSourceEditorShape.tsx', import.meta.url), 'utf8')
+  const voice = component.slice(component.indexOf('voiceApplyingRef.current = true'), component.indexOf('voiceApplyingRef.current = false'))
+  assert.match(voice, /view\.dispatch\(\{[^\n]*userEvent: 'input\.type'/)
+})
