@@ -22,20 +22,6 @@ export function createHtmlFrameController(host: HTMLElement, options: {
   address?: (url: string) => FrameAddress | null
   /** How long to wait for the replacement to report that address before revealing it anyway. */
   addressWaitMs?: number
-  /**
-   * A replacement for the visible frame `outgoing` started being prepared
-   * (true), or stopped: committed, failed or set aside (false). The end names
-   * the same frame as its start. Preparation covers every settle attempt. A
-   * slide hover on that frame puts the deck back and lets go when one starts
-   * (src/sourceSlideHover.ts).
-   */
-  onStaging?: (preparing: boolean, outgoing: HTMLIFrameElement) => void
-  /**
-   * Resolves when the outgoing frame is ready to be read for the place to
-   * settle its replacement at: anything the app sent it has been carried out
-   * (a slide hover's return, src/sourceSlideHover.ts). Bounded by its giver.
-   */
-  beforeTarget?: (outgoing: HTMLIFrameElement) => Promise<void>
 }) {
   let active: HTMLIFrameElement | null = null
   let staging: HTMLIFrameElement | null = null
@@ -53,14 +39,7 @@ export function createHtmlFrameController(host: HTMLElement, options: {
     try { if (event.source === staging.contentWindow) reports.set(event.data.type, event) } catch { /* Unreadable frames have no replayable reports. */ }
   }
   view?.addEventListener('message', rememberReport)
-  // The visible frame onStaging(true) was said for, while its replacement is prepared.
-  let announced: HTMLIFrameElement | null = null
-  function stagingEnded() {
-    const outgoing = announced
-    announced = null
-    if (outgoing) options.onStaging?.(false, outgoing)
-  }
-  function discardStaging() { staging?.remove(); staging = null; reports.clear(); stagingEnded() }
+  function discardStaging() { staging?.remove(); staging = null; reports.clear() }
   // Address a hidden frame and wait for its own report of being there. The
   // message is repeated because the frame's bridge may not be listening yet,
   // and the wait is bounded so a frame that never answers is still revealed.
@@ -117,8 +96,6 @@ export function createHtmlFrameController(host: HTMLElement, options: {
     frame.style.cssText = 'width:100%;height:100%;border:none;background:transparent;display:block;position:absolute;inset:0;'
     if (active) {
       frame.style.visibility = 'hidden'; frame.style.pointerEvents = 'none'
-      announced = active
-      options.onStaging?.(true, active)
     }
     const ready = new Promise<void>((resolve, reject) => {
       frame.addEventListener('load', () => resolve(), { once: true })
@@ -133,10 +110,6 @@ export function createHtmlFrameController(host: HTMLElement, options: {
       if (options.isFailed(frame)) throw new Error('The server returned an error document')
       try { await frame.contentDocument?.fonts?.ready } catch { /* Cross-origin documents cannot expose readiness details. */ }
       if (!isCurrent()) return
-      if (active && options.beforeTarget) {
-        await options.beforeTarget(active)
-        if (!isCurrent()) return
-      }
       const first = active ? options.address?.(url) ?? null : null
       let want = first && { ...first }
       const swapped = !!want
@@ -162,7 +135,6 @@ export function createHtmlFrameController(host: HTMLElement, options: {
       // of "the shape's frame" during commit and the replay below sees only
       // the new frame, not the old one that precedes it in document order.
       previous?.remove()
-      stagingEnded()
       options.onCommit(frame, swapped)
       const startupReports = [...reports.values()]
       reports.clear()
