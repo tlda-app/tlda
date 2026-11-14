@@ -1,13 +1,14 @@
 // The explicit item refresh of class-publish copies the build already served.
 // Schedule readiness controls links; selecting an item here is the posting action.
 import { execFileSync } from 'node:child_process'
-import { cp, mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { CONFIG_DIR, getActiveEnvName, getReadToken, getServerUrl } from '../shared/config.mjs'
 import { daemonStateSuffix } from '../shared/daemon-socket-path.mjs'
 import { bookSourceBindings } from '../cli/lib/book-path.mjs'
 import { stagePublishedTree } from '../cli/lib/publish-class-site.mjs'
 import { refreshPublishedSiteReader } from '../server/lib/publish-copy.mjs'
+import { stripTeachingNotes } from '../shared/teaching-notes-strip.mjs'
 
 const [site, remote, ref, url, project, ...flags] = process.argv.slice(2)
 const git = (root, ...args) => execFileSync('git', ['-C', root, ...args], {
@@ -81,6 +82,17 @@ try {
       const output = join(target, 'static/book', file.path)
       await mkdir(dirname(output), { recursive: true })
       await cp(join(staging, file.path), output)
+      // Presenter notes and .discussion blocks are the author's, never the
+      // students'. A build may have carried them (a deck keeps its notes for
+      // the presenter view), so every posted page is stripped here, on every
+      // run, before anything is added.
+      if (/\.html?$/i.test(file.path)) {
+        const { html, removed } = stripTeachingNotes(await readFile(output, 'utf8'))
+        if (removed) {
+          await writeFile(output, html)
+          console.log(`stripped ${removed} presenter note / .discussion block(s) from static/book/${file.path}`)
+        }
+      }
     }
     // Writers' `.discussion` blocks and presenter `.notes` come out of the
     // placed bytes HERE, before anything is added, so the review checkout of
