@@ -19,6 +19,7 @@ import { withBookRenderMetadata } from './book-render-metadata.mjs'
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { parse as parseYaml, parseDocument } from 'yaml'
 import { promisify } from 'node:util'
+import { authoredTldaRole } from '../../shared/course-item-role.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -716,17 +717,7 @@ function wantsReaderCompanion(projectDir, root) {
 
 export function readQuartoRootRole(projectDir, root) {
   if (!MARKABLE_QUARTO_ROOT_RE.test(root) || !existsSync(join(projectDir, root))) return undefined
-  const text = readFileSync(join(projectDir, root), 'utf8')
-  const front = text.match(/^---\s*\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)
-  if (!front) return undefined
-  let parsed
-  try {
-    parsed = parseYaml(front[1])
-  } catch {
-    return undefined
-  }
-  const role = parsed?.['tlda-role'] ?? parsed?.tlda?.role
-  return typeof role === 'string' && role.trim() ? role.trim() : undefined
+  return authoredTldaRole(readFileSync(join(projectDir, root), 'utf8'))
 }
 
 function primaryPageIn(staged) {

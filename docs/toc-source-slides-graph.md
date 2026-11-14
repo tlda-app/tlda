@@ -59,7 +59,7 @@ There is nothing special about homework paths or directory names: a project can 
 1. **Explicit front-matter declaration**: Its Quarto YAML front-matter declares `tlda-role: source` (or `tlda: { role: source }`), which `server/lib/build-quarto-project.mjs` and `server/lib/book-link.mjs` copy onto the page's `page-info.json` entry (`tldaRole: 'source'`, `source.role: 'source'`).
 2. **Explicit graph participation**: At least one `inline-doc` card on the canvas connects that companion document (`canvasPage > 1`) and the target deck (`canvasPage === 1`).
 
-Under this rule, any other companion document in the project (a homework, worksheet, or scratch file with neither `tlda-role: source` nor an `inline-doc` edge to the deck) is not a source document and never displays `unused`, `disused`, or `K/M` source-accounting markers.
+`tlda-role` has three states: `main` (the project's own deliverable), `source`, and absent (neutral). Only `source` makes a page source-accounted. Under this rule, any other companion document in the project (a homework, worksheet, or scratch file with neither `tlda-role: source` nor an `inline-doc` edge to the deck, including one marked `main`) is not a source document and never displays `unused`, `disused`, or `K/M` source-accounting markers.
 
 ### 2. Ultra-subtle section accounting (`used`, `disused`, `unused`, `K/M`) and bidirectional navigation
 

@@ -4,7 +4,7 @@ import { realpathSync } from 'node:fs'
 import { CONFIG_DIR, getActiveEnvName } from '../shared/config.mjs'
 import { daemonStateSuffix } from '../shared/daemon-socket-path.mjs'
 import { bookGit, bookSourceBindings, localMountedPath } from '../cli/lib/book-path.mjs'
-import { courseMainWorktree, deriveCourseBookSpec, liveCourseSources } from '../shared/course-book-spec.mjs'
+import { courseItemPlacement, courseMainWorktree, deriveCourseBookSpec, liveCourseSources } from '../shared/course-book-spec.mjs'
 
 const [directory, ...extra] = process.argv.slice(2)
 if (!directory || extra.length) throw new Error('usage: class-publish-spec.mjs <bound-index-checkout>')
@@ -29,5 +29,15 @@ if (dirty) throw new Error(`Course main worktree ${main} has tracked changes, so
 const { files, paths: sourcePaths, owners: sourceOwners } = liveCourseSources(bindings, main, {
   git: bookGit, resolvePath: path => localMountedPath(path, { allowMissing: true }),
 })
+// A scheduled deliverable whose only copy sits in another item's project is
+// read by nothing here: its own project's source is absent, so the schedule
+// would withhold it with no message. Refuse, naming where it actually is.
+const placement = courseItemPlacement(bindings, main, {
+  git: bookGit, resolvePath: path => localMountedPath(path, { allowMissing: true }),
+})
+if (placement.errors.length) {
+  throw new Error(`Course items are in the wrong projects (observed ${new Date().toISOString()} from ${main} and the source bindings); nothing was prepared:\n`
+    + placement.errors.map(error => `  - ${error.message}`).join('\n'))
+}
 const spec = await deriveCourseBookSpec(root, { sourceFiles: files })
 console.log(JSON.stringify({ ...spec, sourcePaths, sourceOwners }))

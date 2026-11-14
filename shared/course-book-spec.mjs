@@ -9,6 +9,7 @@ import { parseDocument } from 'yaml'
 // decks by the module that carried that responsibility out.
 import { bookItemProjectName, bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from './quarto-project-config.mjs'
 import { qmdDeckRenderRoots } from './qmd-deck-roots.mjs'
+import { authoredTldaRole, courseItemPlacementErrors, scheduledCourseSources } from './course-item-role.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -84,6 +85,78 @@ export function liveCourseSources(bindings, mainDir, { git = localGit, resolvePa
     owners[source] = project
   }
   return { files, paths, owners }
+}
+
+function readIfPresent(path) {
+  try {
+    return readFileSync(path, 'utf8')
+  } catch (error) {
+    if (error.code === 'ENOENT') return null
+    throw error
+  }
+}
+
+const gitLines = text => text.split('\0').filter(Boolean)
+
+/**
+ * The course's schedule as of `main`, readiness ignored: Map<source, dates>.
+ * Empty when the course keeps no `bin/schedule.json`.
+ */
+export function courseScheduledSources(mainDir, { git = localGit } = {}) {
+  const present = gitLines(git(mainDir, ['ls-tree', '-z', '--name-only', 'main', '--', 'bin/schedule.json'])).length > 0
+  if (!present) return new Map()
+  return scheduledCourseSources(git(mainDir, ['show', 'main:bin/schedule.json']), `bin/schedule.json at main of ${mainDir}`)
+}
+
+/**
+ * Where each item project's documents actually live, checked against the
+ * schedule (`courseItemPlacementErrors`). A project's documents are its
+ * declared roots, the `.qmd` files its branch `tlda/<project>` added
+ * relative to course main, and `.qmd` files not yet committed in its checkout.
+ * The checkout is the bound one, else the worktree on its branch.
+ */
+export function courseItemPlacement(bindings, mainDir, { git = localGit, resolvePath = path => path } = {}) {
+  const scheduled = courseScheduledSources(mainDir, { git })
+  const onMain = new Set(gitLines(git(mainDir, ['ls-tree', '-r', '-z', '--name-only', 'main'])))
+  const branches = courseWorktrees(mainDir, git)
+  const names = new Set([
+    ...Object.keys(bindings),
+    ...Object.keys(branches).filter(branch => branch.startsWith('tlda/')).map(branch => branch.slice('tlda/'.length)),
+  ])
+  const checkoutOf = name => {
+    const dir = bindings[name]?.sourceDir || branches[`tlda/${name}`]
+    return dir ? resolvePath(dir) : null
+  }
+  const homedCache = new Map()
+  const homed = { has: source => {
+    if (onMain.has(source)) return true
+    if (!homedCache.has(source)) {
+      const dir = checkoutOf(bookItemProjectName(source))
+      homedCache.set(source, !!dir && existsSync(join(dir, source)))
+    }
+    return homedCache.get(source)
+  } }
+  const projects = []
+  for (const name of names) {
+    const dir = checkoutOf(name)
+    const found = new Map()
+    const note = (path, origin) => { if (/\.qmd$/i.test(path) && !found.has(path)) found.set(path, origin) }
+    for (const entry of bindings[name]?.documentRoots || []) note(typeof entry === 'string' ? entry : entry?.path, 'declared root')
+    if (branches[`tlda/${name}`]) {
+      for (const path of gitLines(git(mainDir, ['diff', '-z', '--name-only', '--diff-filter=A', `main...tlda/${name}`, '--', '*.qmd']))) {
+        note(path, `added on branch tlda/${name}`)
+      }
+    }
+    if (dir && existsSync(dir)) {
+      for (const path of gitLines(git(dir, ['ls-files', '-z', '--others', '--exclude-standard', '--', '*.qmd']))) {
+        note(path, `uncommitted in ${dir}`)
+      }
+    }
+    projects.push({ name, documents: [...found].map(([path, origin]) => ({
+      path, origin, role: dir ? authoredTldaRole(readIfPresent(join(dir, path))) : undefined,
+    })) })
+  }
+  return { scheduled, errors: courseItemPlacementErrors({ scheduled, homed, projects }) }
 }
 
 /**

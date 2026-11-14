@@ -283,3 +283,26 @@ test('linkBook and retainArtifact propagate tldaRole: source onto page-info.json
     rmSync(tmp, { recursive: true, force: true })
   }
 })
+
+test('tlda-role main and an absent role are not source-accounted; only source is', () => {
+  const pages = [
+    { file: 'deck.html', tldaRole: 'main', source: { file: 'decks/lecture.qmd' } },
+    { file: 'homework/old.html', tldaRole: 'source', source: { file: 'homework/old.qmd' } },
+    { file: 'homework/new.html', tldaRole: 'main', source: { file: 'homework/new.qmd' } },
+    { file: 'decks/notes.html', source: { file: 'decks/notes.qmd' } },
+  ]
+  const recognized = recognizeExplicitSourcePages({ docFormat: 'slides', pages, pageInfos: pages, cardEndpoints: [] })
+  assert.deepEqual([...recognized], [2])
+
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-role-states-'))
+  try {
+    writeFileSync(join(dir, 'main.qmd'), '---\ntitle: Deck\ntlda-role: main\n---\n')
+    writeFileSync(join(dir, 'source.qmd'), '---\ntlda:\n  role: source\n---\n')
+    writeFileSync(join(dir, 'notes.qmd'), '---\ntitle: notes\n---\n')
+    assert.equal(readQuartoRootRole(dir, 'main.qmd'), 'main')
+    assert.equal(readQuartoRootRole(dir, 'source.qmd'), 'source')
+    assert.equal(readQuartoRootRole(dir, 'notes.qmd'), undefined)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
