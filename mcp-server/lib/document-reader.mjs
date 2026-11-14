@@ -1239,14 +1239,17 @@ function viewUploadCache(recordPath, artifactId) {
     }
 
     const outline = parseDeckOutline({ source: String(sourceText), slides, sourceFile: cleanSourceFile });
-    const markdown = formatDeckOutlineMarkdown(outline, { depth: rawDepth });
+    // showIds gives the editable form: every line ends in the id of the
+    // section, slide or beat it stands for, with no line-number suffixes.
+    const showIds = args?.showIds === true;
+    const markdown = formatDeckOutlineMarkdown(outline, { depth: rawDepth, editable: showIds });
     const counts = [
       `${outline.stats.sectionCount} section${outline.stats.sectionCount === 1 ? '' : 's'}`,
       `${outline.stats.slideCount} slide${outline.stats.slideCount === 1 ? '' : 's'}`,
       ...(outline.stats.librarySlideCount ? [`${outline.stats.librarySlideCount} library`] : []),
       ...(outline.stats.lockedSlideCount ? [`${outline.stats.lockedSlideCount} locked`] : []),
     ].join(', ');
-    const header = `Deck outline: ${project} (${cleanSourceFile}) · revision ${revisionLabel} · depth ${rawDepth}/5 · ${counts}`;
+    const header = `Deck outline: ${project} (${cleanSourceFile}) · revision ${revisionLabel} · depth ${rawDepth}/5 · ${counts}${showIds ? ' · ids' : ''}`;
     return { content: [{ type: 'text', text: `${header}\n\n${markdown}`.trimEnd() }] };
   }
 

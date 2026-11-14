@@ -113,6 +113,7 @@ export interface ParsedDeckOutline {
   title: string | null
   subtitle: string | null
   sourceFile: string | null
+  source: string
   titleSlide: {
     id: string
     title: string
@@ -161,5 +162,91 @@ export function parseDeckOutline(
 
 export function formatDeckOutlineMarkdown(
   outline: ParsedDeckOutline,
-  options?: { depth?: number; showIds?: boolean; showNotes?: boolean }
+  options?: { depth?: number; showIds?: boolean; showNotes?: boolean; editable?: boolean }
 ): string
+
+export function formatEditableDeckOutline(source: string, options?: { depth?: number }): string
+
+export function formatEditableDeckOutlineEntry(
+  source: string,
+  id: string,
+  options?: { depth?: number; from?: string | null; library?: boolean }
+): string | null
+
+export interface DeckOutlineExternalRef {
+  key: string
+  project: string | null
+  revision: string | null
+}
+
+export function deckOutlineExternalRefs(editedOutlineMarkdown: string): DeckOutlineExternalRef[]
+
+export interface DeckOutlineLockViolation {
+  id: string
+  title: string
+  kind: 'section' | 'slide'
+  reason: string
+}
+
+export interface DeckOutlineEditSummary {
+  moved: Array<{ id: string; title: string; from: string; to: string }>
+  reordered: Array<{ id: string | null; title: string }>
+  renamed: Array<{ id: string; from: string; to: string }>
+  textEdits: Array<{ id: string; from: string; to: string }>
+  added: Array<{ kind: 'section' | 'slide' | 'item'; title: string; line: number }>
+  imported: Array<{ id: string; newId: string; kind: string; title: string; from: string; renamedIds: Record<string, string> }>
+  removed: Array<{ id: string; kind: string; title: string; keptInLibrary: boolean }>
+  libraryChanged: Array<{ id: string; title: string; library: boolean }>
+  lockChanged: Array<{ id: string; title: string; locked: boolean }>
+  empty: Array<{ id: string; title: string; library: boolean }>
+  unchanged: boolean
+}
+
+export interface DeckOutlineEditResult {
+  ok: boolean
+  nextSource: string | null
+  depth?: number
+  errors: string[]
+  warnings: string[]
+  lockViolations: DeckOutlineLockViolation[]
+  lockOverridden?: boolean
+  summary: DeckOutlineEditSummary | null
+}
+
+export interface DeckOutlineEditOptions {
+  baseSource: string
+  editedOutlineMarkdown: string
+  depth?: number
+  externalSources?: Record<string, string>
+  allowLockedEdit?: boolean
+  keepRemovedAsLibrary?: boolean
+}
+
+export function previewDeckOutlineEdits(options: DeckOutlineEditOptions): DeckOutlineEditResult
+export function applyDeckOutlineEdits(options: DeckOutlineEditOptions): DeckOutlineEditResult
+
+export function setDeckEntryLibrary(
+  source: string,
+  id: string,
+  library: boolean,
+  options?: { allowLockedEdit?: boolean }
+): DeckOutlineEditResult
+
+export interface DeckOutlineCommitResult {
+  ok: boolean
+  stale: boolean
+  status?: string | number | null
+  revision?: string | null
+  expectedRevision?: string
+  currentRevision?: string | null
+  error?: string
+}
+
+export function commitDeckOutlineSource(options: {
+  fetchImpl?: typeof fetch
+  url: string
+  file: string
+  expectedRevision: string
+  nextSource: string
+  editedBy?: string
+}): Promise<DeckOutlineCommitResult>

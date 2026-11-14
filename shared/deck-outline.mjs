@@ -198,21 +198,32 @@ function stripHtmlCommentsPreservingLines(source) {
   return chars.join('')
 }
 
-/** Parse trailing `{...}` attributes from a `#` or `##` heading line. */
-function parseHeadingLine(rawRest) {
-  let titlePart = rawRest.trim()
-  let parsedAttrs = { id: null, classes: new Set(), attrs: {} }
-  const attrMatch = titlePart.match(/^(.*?)\s*\{([^{}]*)\}\s*$/)
+/**
+ * Split a trailing Pandoc attribute block `{...}` off a heading or bullet's
+ * text. `attrInner` is null when the text has none; a `{...}` that is LaTeX
+ * (`$...{x}$`) rather than `#id`, `.class` or `key=val` stays in the text.
+ */
+function splitTrailingAttrs(rawRest) {
+  const trimmed = String(rawRest || '').trim()
+  const attrMatch = trimmed.match(/^(.*?)\s*\{([^{}]*)\}\s*$/)
   if (attrMatch) {
-    // Make sure `{...}` is a Pandoc attribute block (`#id`, `.class`, or `key=val`), not LaTeX math `$...{x}$`
     const candidateAttrs = attrMatch[2].trim()
     const beforeAttrs = attrMatch[1]
     const dollarCount = (beforeAttrs.match(/(?<!\\)\$/g) || []).length
     if (dollarCount % 2 === 0 && (candidateAttrs === '' || /^[#.]|[A-Za-z_:][A-Za-z0-9_.:-]*\s*=/.test(candidateAttrs))) {
-      titlePart = beforeAttrs.trim()
-      parsedAttrs = parsePandocAttrs(candidateAttrs)
+      return { text: beforeAttrs.trim(), attrInner: candidateAttrs }
     }
   }
+  return { text: trimmed, attrInner: null }
+}
+
+/** Parse trailing `{...}` attributes from a `#` or `##` heading line. */
+function parseHeadingLine(rawRest) {
+  const split = splitTrailingAttrs(rawRest)
+  const titlePart = split.text
+  const parsedAttrs = split.attrInner !== null
+    ? parsePandocAttrs(split.attrInner)
+    : { id: null, classes: new Set(), attrs: {} }
   return {
     rawTitle: titlePart,
     title: cleanInlineMarkdown(titlePart),
@@ -1418,6 +1429,7 @@ export function parseDeckOutline(input = {}, extraOpts = {}) {
     title: deckTitle,
     subtitle: deckSubtitle,
     sourceFile,
+    source: String(source || ''),
     titleSlide: titleSlide
       ? {
           id: titleSlide.id,
@@ -1517,8 +1529,9 @@ function formatSlideMarkdown(slide, depth, { showIds = false, showNotes = false 
  */
 export function formatDeckOutlineMarkdown(
   outline,
-  { depth = 3, showIds = false, showNotes = false } = {}
+  { depth = 3, showIds = false, showNotes = false, editable = false } = {}
 ) {
+  if (editable) return formatEditableDeckOutline(outline.source ?? '', { depth })
   const d = Math.min(5, Math.max(1, Math.trunc(Number(depth) || 3)))
   const blocks = []
 
@@ -1577,4 +1590,1008 @@ export function formatDeckOutlineMarkdown(
   }
 
   return blocks.join('\n\n').trim() + '\n'
+}
+
+// ===========================================================================
+// Editable outline
+//
+// The editable outline is markdown generated from the deck source at one
+// depth. Every line ends in an id token `{#id}` naming the source block the
+// line stands for: a section or slide by its slide id, a beat by
+// `<slide id>:<n>`, a sub-bullet by `<slide id>:<n>:<m>`. Beat ids are
+// positions in the base source, and that is all they need to be: the outline
+// is regenerated from the deck whenever it is opened, and a commit is checked
+// against the revision it was generated from.
+//
+// Applying an edited outline rebuilds the deck from the base source by id.
+// Each node keeps its own lines (heading, setup chunks, notes, everything
+// below the visible depth) with a slot for each visible child, and the edited
+// outline decides which child fills each slot, so material travels with its
+// line. A line may carry `from=<project>@<revision>` (or `rev=<revision>` for
+// this deck's own history) to copy that entry, with its material, out of
+// another source.
+// ===========================================================================
+
+const clampDepth = depth => Math.min(5, Math.max(1, Math.trunc(Number(depth) || 3)))
+
+const HEADING_LINE_RE = /^(#{1,2})[ \t]+(.+?)[ \t]*$/
+const BULLET_LINE_RE = /^([ \t]*)((?:[-*+]|\d+[.)])[ \t]+)(.*)$/
+const EMPTY_ATTRS = { id: null, classes: new Set(), attrs: {} }
+
+function splitSourceLines(source) {
+  const text = String(source || '')
+  const bom = text.startsWith('﻿') ? '﻿' : ''
+  const body = bom ? text.slice(1) : text
+  return { bom, eol: body.includes('\r\n') ? '\r\n' : '\n', lines: body.split(/\r?\n/) }
+}
+
+function lineIndent(line) {
+  return String(line || '').match(/^[ \t]*/)[0].replace(/\t/g, '  ').length
+}
+
+function shiftIndent(lines, delta) {
+  if (!delta) return lines
+  return lines.map(line => {
+    if (!line.trim()) return line
+    if (delta > 0) return ' '.repeat(delta) + line
+    let removed = 0
+    let i = 0
+    while (i < line.length && removed < -delta && (line[i] === ' ' || line[i] === '\t')) {
+      removed += line[i] === '\t' ? 2 : 1
+      i++
+    }
+    return line.slice(i)
+  })
+}
+
+/** A heading line's own title and attributes, not those it inherits. */
+function headingOwn(line) {
+  const m = String(line || '').match(HEADING_LINE_RE)
+  if (!m) return null
+  const split = splitTrailingAttrs(m[2])
+  const parsed = split.attrInner !== null ? parsePandocAttrs(split.attrInner) : EMPTY_ATTRS
+  return {
+    hashes: m[1],
+    rawTitle: split.text,
+    title: cleanInlineMarkdown(split.text),
+    attrInner: split.attrInner,
+    explicitId: parsed.id,
+    library: isLibraryAttrs(parsed.classes, parsed.attrs),
+    locked: isLockedAttrs(parsed.classes, parsed.attrs),
+  }
+}
+
+function itemDisplay(item) {
+  if (item.kind === 'bullet') return item.text
+  if (item.kind === 'r-stack-frame') return `[${item.tag}] ${item.text}`
+  return item.tag ? `${item.tag} ${item.text}` : item.text
+}
+
+function lastNonBlank(lines, from, to) {
+  let n = to
+  while (n > from && !String(lines[n - 1] ?? '').trim()) n--
+  return n
+}
+
+/**
+ * Index a deck source for editing: the document, its sections, slides and
+ * beats in source order, each with its 1-based inclusive line range and id.
+ */
+function buildDeckEditIndex(source) {
+  const { bom, eol, lines } = splitSourceLines(source)
+  const outline = parseDeckOutline({ source })
+  const total = lines.length
+  const bySourceLine = (a, b) => a.sourceLine - b.sourceLine
+  const sectionSources = [
+    ...outline.sections,
+    ...outline.library.filter(entry => entry.kind === 'section'),
+  ].sort(bySourceLine)
+  const seenSlideLines = new Set()
+  const slideSources = [
+    ...outline.orphanSlides,
+    ...outline.sections.flatMap(sec => sec.slides),
+    ...outline.librarySlides,
+  ]
+    .filter(slide => !seenSlideLines.has(slide.sourceLine) && seenSlideLines.add(slide.sourceLine))
+    .sort(bySourceLine)
+
+  const byId = new Map()
+  const register = node => {
+    if (node.id && !byId.has(node.id)) byId.set(node.id, node)
+  }
+  const doc = { kind: 'doc', id: null, start: 1, end: total, children: [], parent: null, display: '' }
+
+  const sections = sectionSources.map((sec, i) => {
+    const own = headingOwn(lines[sec.sourceLine - 1])
+    const node = {
+      kind: 'section',
+      id: sec.id,
+      start: sec.sourceLine,
+      end: i + 1 < sectionSources.length ? sectionSources[i + 1].sourceLine - 1 : total,
+      own,
+      display: own?.title ?? sec.title,
+      children: [],
+      parent: doc,
+    }
+    register(node)
+    return node
+  })
+
+  const buildItems = (items, prefix, parent) => items.map((item, i) => {
+    const id = `${prefix}:${i + 1}`
+    const node = {
+      kind: 'item',
+      id,
+      itemKind: item.kind,
+      level: item.level ?? 1,
+      start: item.sourceLine,
+      end: item.endLine,
+      indent: lineIndent(lines[item.sourceLine - 1]),
+      display: itemDisplay(item),
+      children: [],
+      parent,
+    }
+    register(node)
+    if (item.kind === 'bullet' && item.children?.length) {
+      node.children = buildItems(item.children, id, node)
+      // A bullet's range covers all its descendants, not only its children.
+      node.end = Math.max(node.end, ...node.children.map(child => child.end))
+      node.ownEnd = lastNonBlank(lines, node.start, node.children[0].start - 1)
+    } else {
+      node.ownEnd = node.end
+    }
+    return node
+  })
+
+  for (const slide of slideSources) {
+    const parent = [...sections].reverse().find(sec => sec.start < slide.sourceLine) || doc
+    const own = headingOwn(lines[slide.sourceLine - 1])
+    const node = {
+      kind: 'slide',
+      id: slide.id,
+      start: slide.sourceLine,
+      end: slide.endLine,
+      own,
+      display: own?.title ?? slide.title,
+      children: [],
+      parent,
+    }
+    register(node)
+    node.children = buildItems(slide.items, slide.id, node)
+    // Beats whose ranges overlap or run out of source order (synchronized
+    // `.r-stack` frames spread across columns) cannot be cut apart by range.
+    node.beatsFixed = node.children.some((child, i) => {
+      const prev = node.children[i - 1]
+      return child.start < node.start || child.end > node.end || (prev && child.start <= prev.end)
+    })
+    if (node.beatsFixed) {
+      const markFixed = item => { item.inFixed = true; item.children.forEach(markFixed) }
+      node.children.forEach(markFixed)
+    }
+    parent.children.push(node)
+  }
+
+  doc.children = [...doc.children, ...sections].sort((a, b) => a.start - b.start)
+  return { bom, eol, lines, doc, byId, outline }
+}
+
+function slotChildren(node, depth) {
+  switch (node.kind) {
+    case 'doc': return depth >= 2 ? node.children : node.children.filter(child => child.kind === 'section')
+    case 'section': return depth >= 2 ? node.children : []
+    case 'slide': return depth >= 3 && !node.beatsFixed ? node.children : []
+    case 'item': return depth >= 4 && !node.inFixed && node.itemKind === 'bullet' && (node.level === 1 || depth >= 5) ? node.children : []
+    default: return []
+  }
+}
+
+function shownChildren(node, depth) {
+  if (node.kind === 'slide') return depth >= 3 ? node.children : []
+  return slotChildren(node, depth)
+}
+
+function headingAttrToken(node, extra = '') {
+  const parts = [`#${node.id}`]
+  if (node.own?.library) parts.push('.library')
+  if (node.own?.locked) parts.push('.locked')
+  if (extra) parts.push(extra)
+  return ` {${parts.join(' ')}}`
+}
+
+function provenanceToken(key) {
+  if (!key) return ''
+  return key.startsWith('@') ? `rev=${key.slice(1)}` : `from=${key}`
+}
+
+function emitEditable(node, depth, out, { indent = '', rootExtra = '', library = false } = {}) {
+  if (node.kind === 'section' || node.kind === 'slide') {
+    if (out.length) out.push('')
+    const own = library && !node.own?.library ? { ...node.own, library: true } : node.own
+    out.push(`${node.kind === 'section' ? '#' : '##'} ${node.display}${headingAttrToken({ ...node, own }, rootExtra)}`)
+  } else if (node.kind === 'item') {
+    out.push(`${indent}- ${node.display} {#${node.id}${rootExtra ? ` ${rootExtra}` : ''}}`)
+  }
+  const childIndent = node.kind === 'item' ? `${indent}  ` : ''
+  for (const child of shownChildren(node, depth)) emitEditable(child, depth, out, { indent: childIndent })
+}
+
+/**
+ * The editable outline of a deck source at `depth` (`1..5`): one line per
+ * visible section, slide and beat, each ending in its id.
+ */
+export function formatEditableDeckOutline(source, { depth = 3 } = {}) {
+  const d = clampDepth(depth)
+  const index = buildDeckEditIndex(source)
+  const out = []
+  for (const child of shownChildren(index.doc, d)) emitEditable(child, d, out)
+  return out.length ? `${out.join('\n')}\n` : ''
+}
+
+/**
+ * The editable lines for one entry (section, slide or beat) of `source`,
+ * stamped with where it came from, ready to paste into another outline.
+ * `from` is `<project>@<revision>`, `<project>`, or `@<revision>` for the
+ * same deck's history; `library` marks a section or slide `.library`.
+ */
+export function formatEditableDeckOutlineEntry(source, id, { depth = 3, from = null, library = false } = {}) {
+  const d = clampDepth(depth)
+  const index = buildDeckEditIndex(source)
+  const node = index.byId.get(id)
+  if (!node) return null
+  const out = []
+  emitEditable(node, d, out, { rootExtra: provenanceToken(from), library })
+  return `${out.join('\n')}\n`
+}
+
+/**
+ * Split the trailing token off an outline line. The outline writes one on
+ * every line, so a final `{...}` holding an id, `from=`/`rev=`, `.library` or
+ * `.locked` is the token whatever the text before it contains (beat text can
+ * carry `$` that is not math).
+ */
+function splitOutlineToken(rest) {
+  const trimmed = String(rest || '').trim()
+  const m = trimmed.match(/^(.*?)\s*\{([^{}]*)\}\s*$/)
+  if (m && /^\s*#|(?:^|\s)(?:from|rev)=|(?:^|\s)\.(?:library|locked)(?:\s|$)/.test(m[2])) {
+    return { text: m[1].trim(), attrInner: m[2].trim() }
+  }
+  return { text: trimmed, attrInner: null }
+}
+
+function provenanceKey(attrs) {
+  if (attrs.from) return String(attrs.from)
+  if (attrs.rev) return `@${attrs.rev}`
+  return null
+}
+
+/** The external sources an edited outline copies from, keyed as `externalSources` expects. */
+export function deckOutlineExternalRefs(editedOutlineMarkdown) {
+  const keys = new Set()
+  for (const raw of String(editedOutlineMarkdown || '').split(/\r?\n/)) {
+    const h = raw.match(HEADING_LINE_RE)
+    const b = h ? null : raw.match(/^[ \t]*[-*+][ \t]+(.*)$/)
+    const rest = h ? h[2] : b?.[1]
+    if (!rest) continue
+    const split = splitOutlineToken(rest)
+    if (split.attrInner === null) continue
+    const key = provenanceKey(parsePandocAttrs(split.attrInner).attrs)
+    if (key) keys.add(key)
+  }
+  return [...keys].map(key => {
+    const at = key.indexOf('@')
+    return {
+      key,
+      project: at === 0 ? null : (at > 0 ? key.slice(0, at) : key),
+      revision: at >= 0 ? key.slice(at + 1) : null,
+    }
+  })
+}
+
+function parseEditedDeckOutline(markdown) {
+  const root = { kind: 'doc', children: [], lineNo: 0, from: null }
+  const warnings = []
+  let section = null
+  let slide = null
+  let stack = []
+  String(markdown || '').split(/\r?\n/).forEach((raw, i) => {
+    const lineNo = i + 1
+    if (!raw.trim()) return
+    const h = raw.match(HEADING_LINE_RE)
+    if (h) {
+      const split = splitOutlineToken(h[2])
+      const attrs = split.attrInner !== null ? parsePandocAttrs(split.attrInner) : EMPTY_ATTRS
+      const node = {
+        kind: h[1].length === 1 ? 'section' : 'slide',
+        title: split.text.replace(/\s*\[empty\]\s*$/, '').trim(),
+        id: attrs.id,
+        library: isLibraryAttrs(attrs.classes, attrs.attrs),
+        locked: isLockedAttrs(attrs.classes, attrs.attrs),
+        from: provenanceKey(attrs.attrs),
+        lineNo,
+        children: [],
+      }
+      if (node.kind === 'section') {
+        root.children.push(node)
+        section = node
+        slide = null
+      } else {
+        (section || root).children.push(node)
+        slide = node
+      }
+      stack = []
+      return
+    }
+    const b = raw.match(/^([ \t]*)[-*+][ \t]+(.*)$/)
+    if (b) {
+      if (!slide) {
+        warnings.push(`Outline line ${lineNo}: a bullet outside any slide is ignored: ${raw.trim().slice(0, 60)}`)
+        return
+      }
+      const split = splitOutlineToken(b[2])
+      const attrs = split.attrInner !== null ? parsePandocAttrs(split.attrInner) : EMPTY_ATTRS
+      const indent = lineIndent(b[1])
+      while (stack.length && stack[stack.length - 1].indent >= indent) stack.pop()
+      const node = {
+        kind: 'item',
+        display: split.text,
+        id: attrs.id,
+        from: provenanceKey(attrs.attrs),
+        lineNo,
+        children: [],
+      }
+      ;(stack.length ? stack[stack.length - 1].node : slide).children.push(node)
+      stack.push({ indent, node })
+      return
+    }
+    warnings.push(`Outline line ${lineNo} is neither a heading nor a bullet and is ignored: ${raw.trim().slice(0, 60)}`)
+  })
+  return { root, warnings }
+}
+
+function setAttrClass(inner, cls, on) {
+  let s = inner ?? ''
+  const tokenRe = new RegExp(`(^|\\s)\\.${cls}(?=\\s|$)`, 'g')
+  if (on) {
+    if (!tokenRe.test(s)) s = `${s} .${cls}`
+  } else {
+    s = s.replace(tokenRe, '$1')
+    if (cls === 'library') {
+      s = s
+        .replace(/(^|\s)\.unplaced(?=\s|$)/g, '$1')
+        .replace(/(^|\s)(?:data-)?visibility\s*=\s*(?:"hidden"|'hidden'|hidden)(?=\s|$)/g, '$1')
+    }
+    if (cls === 'locked') {
+      s = s.replace(/(^|\s)(?:data-)?locked\s*=\s*(?:"true"|'true'|true)(?=\s|$)/g, '$1')
+    }
+  }
+  return s.replace(/\s{2,}/g, ' ').trim()
+}
+
+function rewriteHeadingLine(line, own, edited, nodeId) {
+  const titleChanged = edited.title !== own.title
+  const libraryChanged = edited.library !== own.library
+  const lockChanged = edited.locked !== own.locked
+  if (!titleChanged && !libraryChanged && !lockChanged) return line
+  let inner = own.attrInner ?? ''
+  if (libraryChanged) inner = setAttrClass(inner, 'library', edited.library)
+  if (lockChanged) inner = setAttrClass(inner, 'locked', edited.locked)
+  // A retitled heading keeps the id it had, so links, hovers and pins to it hold.
+  if (titleChanged && !own.explicitId && nodeId) inner = `#${nodeId} ${inner}`.trim()
+  const title = titleChanged ? edited.title : own.rawTitle
+  return `${own.hashes} ${title}${inner ? ` {${inner}}` : ''}`
+}
+
+function rewriteBulletLine(firstLine, newText) {
+  const m = firstLine.match(BULLET_LINE_RE)
+  if (!m) return firstLine
+  const split = splitTrailingAttrs(m[3])
+  const keepsSuffix = split.attrInner !== null && !/\]$/.test(split.text)
+  return `${m[1]}${m[2]}${newText}${keepsSuffix ? ` {${split.attrInner}}` : ''}`
+}
+
+const ID_DEFINITION_RES = [
+  /\{[^{}\n]*?#([A-Za-z][\w:-]*)/g,
+  /^[ \t]*#\|[ \t]*label:[ \t]*["']?([A-Za-z][\w:-]*)/gm,
+]
+
+function definedIds(lines) {
+  const ids = new Set()
+  const text = lines.join('\n')
+  for (const re of ID_DEFINITION_RES) {
+    re.lastIndex = 0
+    let m
+    while ((m = re.exec(text)) !== null) ids.add(m[1])
+  }
+  return ids
+}
+
+function escapeRe(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function renameIds(lines, renames) {
+  if (!renames.size) return lines
+  return lines.map(line => {
+    let next = line
+    for (const [from, to] of renames) {
+      const f = escapeRe(from)
+      next = next
+        .replace(new RegExp(`(\\{[^{}]*?#)${f}(?=[\\s}.])`, 'g'), `$1${to}`)
+        .replace(new RegExp(`^([ \\t]*#\\|[ \\t]*label:[ \\t]*["']?)${f}(?![\\w:-])`), `$1${to}`)
+        .replace(new RegExp(`(^|[^\\w@])@${f}(?![\\w:-])`, 'g'), `$1@${to}`)
+    }
+    return next
+  })
+}
+
+function isListLine(line) {
+  return /^[ \t]*(?:[-*+]|\d+[.)])[ \t]+/.test(line) || /^[ \t]{2,}\S/.test(line)
+}
+
+/** Indices of a longest strictly increasing run of the non-negative values. */
+function longestIncreasingRun(values) {
+  const tails = []
+  const prev = new Array(values.length).fill(-1)
+  values.forEach((v, i) => {
+    if (v < 0) return
+    let lo = 0
+    let hi = tails.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (values[tails[mid]] < v) lo = mid + 1
+      else hi = mid
+    }
+    if (lo > 0) prev[i] = tails[lo - 1]
+    tails[lo] = i
+  })
+  const out = new Set()
+  for (let k = tails.length ? tails[tails.length - 1] : -1; k >= 0; k = prev[k]) out.add(k)
+  return out
+}
+
+function trimTrailingBlank(lines) {
+  let n = lines.length
+  while (n > 0 && !lines[n - 1].trim()) n--
+  return lines.slice(0, n)
+}
+
+/**
+ * Compute the deck source an edited outline describes, without writing it.
+ *
+ * Returns `{ ok, nextSource, errors, warnings, lockViolations, summary }`.
+ * `ok` is false when the outline cannot be applied (unknown or duplicated
+ * ids, frames that cannot be cut apart, a missing external source) or when it
+ * changes a `.locked` region and `allowLockedEdit` is not set.
+ */
+export function previewDeckOutlineEdits({
+  baseSource = '',
+  editedOutlineMarkdown = '',
+  depth = 3,
+  externalSources = {},
+  allowLockedEdit = false,
+  keepRemovedAsLibrary = false,
+} = {}) {
+  const d = clampDepth(depth)
+  const base = buildDeckEditIndex(baseSource)
+  const { root, warnings } = parseEditedDeckOutline(editedOutlineMarkdown)
+  const errors = []
+  const lockViolations = []
+  const summary = {
+    moved: [],
+    reordered: [],
+    renamed: [],
+    textEdits: [],
+    added: [],
+    imported: [],
+    removed: [],
+    libraryChanged: [],
+    lockChanged: [],
+    empty: [],
+    unchanged: false,
+  }
+
+  const baseCtx = { key: null, index: base, used: new Map() }
+  const contexts = new Map([[null, baseCtx]])
+  const ctxFor = key => {
+    if (key === null || key === undefined) return baseCtx
+    if (!contexts.has(key)) {
+      const src = externalSources?.[key]
+      if (typeof src !== 'string') {
+        errors.push(`The outline copies from ${provenanceToken(key)}, but that source was not provided.`)
+        contexts.set(key, null)
+      } else {
+        contexts.set(key, { key, index: buildDeckEditIndex(src), used: new Map() })
+      }
+    }
+    return contexts.get(key)
+  }
+
+  // Pass 1: resolve every outline line to the source block it names.
+  const resolve = (nn, parentCtx, parentBase) => {
+    const ctx = nn.from ? ctxFor(nn.from) : parentCtx
+    nn.ctx = ctx
+    nn.importRoot = Boolean(ctx && ctx !== parentCtx)
+    nn.base = null
+    if (ctx && nn.id) {
+      const found = ctx.index.byId.get(nn.id)
+      if (!found) {
+        if (ctx !== baseCtx || nn.id.includes(':')) {
+          warnings.push(`Outline line ${nn.lineNo}: #${nn.id} is not in ${ctx === baseCtx ? 'this deck' : provenanceToken(ctx.key)}; the line is added as new.`)
+        }
+      } else if (found.kind !== nn.kind) {
+        errors.push(`Outline line ${nn.lineNo}: #${nn.id} is a ${found.kind} in the deck, but this line is a ${nn.kind === 'item' ? 'beat' : nn.kind}.`)
+      } else if (ctx.used.has(found)) {
+        errors.push(`Outline line ${nn.lineNo}: #${nn.id} appears more than once (also on line ${ctx.used.get(found)}).`)
+      } else {
+        ctx.used.set(found, nn.lineNo)
+        nn.base = found
+      }
+    }
+    const b = nn.base
+    if (b && ctx === baseCtx && b.parent && nn.kind !== 'doc') {
+      const newParent = parentBase && parentBase.ctxKey === null ? parentBase.node : null
+      if (newParent !== b.parent) {
+        summary.moved.push({
+          id: b.id,
+          title: b.display,
+          from: b.parent.display || '(top)',
+          to: newParent ? (newParent.display || '(top)') : '(new entry)',
+        })
+      }
+    }
+    if (b && b.kind === 'slide' && b.beatsFixed && d >= 3) {
+      const same = nn.children.length === b.children.length && nn.children.every((child, i) =>
+        child.id === b.children[i].id && !child.from && !child.children.length && child.display.trim() === b.children[i].display)
+      if (!same) {
+        errors.push(`Slide “${b.display}” (outline line ${nn.lineNo}): its beats are synchronized .r-stack frames and cannot be rearranged or edited from the outline.`)
+      }
+      for (const child of b.children) ctx.used.set(child, nn.lineNo)
+      return
+    }
+    for (const child of nn.children) resolve(child, ctx, b ? { node: b, ctxKey: ctx?.key ?? null } : null)
+    if (b && ctx === baseCtx) {
+      const kept = nn.children.filter(child => child.base && child.ctx === baseCtx && child.base.parent === b).map(child => child.base)
+      const original = b.children.filter(child => kept.includes(child))
+      if (kept.some((child, i) => child !== original[i])) summary.reordered.push({ id: b.id, title: b.display || '(top)' })
+    }
+  }
+  root.ctx = baseCtx
+  root.base = base.doc
+  root.importRoot = false
+  for (const child of root.children) resolve(child, baseCtx, { node: base.doc, ctxKey: null })
+  if (root.children.length) {
+    const kept = root.children.filter(child => child.base && child.ctx === baseCtx && child.base.parent === base.doc).map(child => child.base)
+    const original = base.doc.children.filter(child => kept.includes(child))
+    if (kept.some((child, i) => child !== original[i])) summary.reordered.push({ id: null, title: '(top)' })
+  }
+
+  // Entries of the base outline that the edited outline no longer names.
+  const removed = []
+  const walkRemoved = node => {
+    for (const child of shownChildren(node, d)) {
+      if (!baseCtx.used.has(child)) removed.push(child)
+      else walkRemoved(child)
+    }
+  }
+  walkRemoved(base.doc)
+  for (const node of removed) {
+    summary.removed.push({ id: node.id, kind: node.kind, title: node.display, keptInLibrary: keepRemovedAsLibrary && node.kind !== 'item' })
+  }
+  const keptRemoved = keepRemovedAsLibrary ? removed.filter(node => node.kind !== 'item') : []
+
+  // Ids an imported block may not reuse: everything still defined in this deck.
+  const takenIds = new Set()
+  {
+    const dropped = removed.filter(node => !keptRemoved.includes(node))
+    const kept = base.lines.filter((_line, i) => !dropped.some(node => i + 1 >= node.start && i + 1 <= node.end))
+    for (const id of definedIds(kept)) takenIds.add(id)
+    const addNodeIds = node => {
+      if (!dropped.includes(node)) {
+        if (node.kind === 'section' || node.kind === 'slide') takenIds.add(node.id)
+        for (const child of node.children) if (child.kind !== 'item') addNodeIds(child)
+      }
+    }
+    for (const child of base.doc.children) addNodeIds(child)
+  }
+  const uniqueTaken = id => {
+    let n = 2
+    let candidate = `${id}-${n}`
+    while (takenIds.has(candidate)) candidate = `${id}-${++n}`
+    takenIds.add(candidate)
+    return candidate
+  }
+
+  // Pass 2: render.
+  const render = (nn, targetIndent) => {
+    const ctx = nn.ctx
+    const b = nn.base
+    if (!ctx || !b) return renderNew(nn, targetIndent)
+    const src = ctx.index.lines
+    const out = []
+    let lastOrig = null
+    let pendingSeparator = false
+    const separateIfPending = firstLine => {
+      if (pendingSeparator && String(firstLine ?? '').trim() && out.length && out[out.length - 1].trim()) out.push('')
+      pendingSeparator = false
+    }
+    const pushRange = (from, to) => {
+      if (to < from) return
+      separateIfPending(src[from - 1])
+      for (let n = from; n <= to; n++) out.push(src[n - 1])
+      lastOrig = { ctx, line: to }
+    }
+    const appendBlock = block => {
+      separateIfPending(block.lines[0])
+      if (block.startsWithHeading && out.length && out[out.length - 1].trim()) {
+        const adjacent = lastOrig && block.origStart && lastOrig.ctx === block.ctx && block.origStart === lastOrig.line + 1
+        if (!adjacent) out.push('')
+      }
+      out.push(...block.lines)
+      lastOrig = block.origEnd ? { ctx: block.ctx, line: block.origEnd } : null
+    }
+
+    const slots = slotChildren(b, d)
+    const kids = b.kind === 'slide' && b.beatsFixed && d >= 3 ? [] : nn.children
+    const segments = []
+    let cursor = b.start
+    for (const slot of slots) {
+      segments.push({ from: cursor, to: slot.start - 1 })
+      segments.push({ slot })
+      cursor = slot.end + 1
+    }
+    segments.push({ from: cursor, to: b.end })
+
+    // This node's own line(s): heading or bullet text.
+    let ownReplacement = null
+    if (b.kind === 'section' || b.kind === 'slide') {
+      if (b.own) {
+        const line = rewriteHeadingLine(src[b.start - 1], b.own, nn, b.id)
+        if (line !== src[b.start - 1]) {
+          ownReplacement = { from: b.start, to: b.start, lines: [line] }
+          if (nn.title !== b.own.title) summary.renamed.push({ id: b.id, from: b.own.title, to: nn.title })
+          if (nn.library !== b.own.library) summary.libraryChanged.push({ id: b.id, title: nn.title, library: nn.library })
+          if (nn.locked !== b.own.locked) summary.lockChanged.push({ id: b.id, title: nn.title, locked: nn.locked })
+        }
+      }
+    } else if (b.kind === 'item') {
+      const text = nn.display.trim()
+      if (text !== b.display) {
+        if (b.itemKind === 'bullet') {
+          ownReplacement = { from: b.start, to: b.ownEnd, lines: [rewriteBulletLine(src[b.start - 1], text)] }
+          summary.textEdits.push({ id: b.id, from: b.display, to: text })
+        } else {
+          warnings.push(`Outline line ${nn.lineNo}: the text of a ${b.display.match(/^\[[^\]]+\]/)?.[0] || 'non-bullet'} beat comes from its block and is not editable from the outline; it is left as it was.`)
+        }
+      }
+    }
+    const pushGlue = (from, to) => {
+      if (ownReplacement && from <= ownReplacement.from && ownReplacement.from <= to) {
+        pushRange(from, ownReplacement.from - 1)
+        out.push(...ownReplacement.lines)
+        lastOrig = null
+        pushRange(ownReplacement.to + 1, to)
+      } else {
+        pushRange(from, to)
+      }
+    }
+
+    const defaultIndent = () => {
+      if (b.kind !== 'item') return 0
+      const m = src[b.start - 1].match(BULLET_LINE_RE)
+      return b.indent + (m ? m[2].length : 2)
+    }
+    const isBulletBlock = kid => kid.kind === 'item' && (!kid.base || kid.base.itemKind === 'bullet')
+    // A block that did not sit here before is set off from different kinds of
+    // content around it: a bullet from a code chunk, a chunk from a paragraph.
+    const insertBlock = (block, isBullet) => {
+      const last = out[out.length - 1]
+      if (out.length && last.trim() && (block.startsWithHeading || isListLine(last) !== isBullet)) out.push('')
+      out.push(...block.lines)
+      lastOrig = block.origEnd ? { ctx: block.ctx, line: block.origEnd } : null
+      pendingSeparator = !isBullet && !block.startsWithHeading
+    }
+
+    if (!slots.length) {
+      const seg = segments[0]
+      if (kids.length) {
+        let insertAfter
+        if (b.kind === 'slide') insertAfter = b.children.length ? b.children[b.children.length - 1].end : b.start
+        else if (b.kind === 'item') insertAfter = b.end
+        else insertAfter = lastNonBlank(src, seg.from, seg.to)
+        pushGlue(seg.from, insertAfter)
+        for (const kid of kids) insertBlock(render(kid, defaultIndent()), isBulletBlock(kid))
+        pushGlue(insertAfter + 1, seg.to)
+      } else {
+        pushGlue(seg.from, seg.to)
+      }
+    } else {
+      // Children still in their original order keep their own slots; a child
+      // moved or added here goes right after the kept child it follows.
+      const slotPos = new Map(slots.map((slot, i) => [slot, i]))
+      const positions = kids.map(kid => (kid.ctx === ctx && kid.base && slotPos.has(kid.base) ? slotPos.get(kid.base) : -1))
+      const anchored = longestIncreasingRun(positions)
+      const anchorAtSlot = new Map()
+      const leading = []
+      const following = new Map()
+      let lastAnchor = null
+      kids.forEach((_kid, i) => {
+        if (anchored.has(i)) {
+          anchorAtSlot.set(positions[i], i)
+          following.set(i, [])
+          lastAnchor = i
+        } else if (lastAnchor === null) {
+          leading.push(i)
+        } else {
+          following.get(lastAnchor).push(i)
+        }
+      })
+      const firstAnchorSlot = anchorAtSlot.size ? Math.min(...anchorAtSlot.keys()) : 0
+      let slotIdx = 0
+      for (const seg of segments) {
+        if (!seg.slot) {
+          pushGlue(seg.from, seg.to)
+          continue
+        }
+        const j = slotIdx++
+        const indent = seg.slot.indent ?? null
+        if (j === firstAnchorSlot) {
+          for (const i of leading) insertBlock(render(kids[i], indent), isBulletBlock(kids[i]))
+        }
+        const anchorKid = anchorAtSlot.get(j)
+        if (anchorKid !== undefined) {
+          appendBlock(render(kids[anchorKid], indent))
+          for (const i of following.get(anchorKid)) insertBlock(render(kids[i], indent), isBulletBlock(kids[i]))
+        }
+      }
+    }
+
+    let lines = out
+    if (b.kind === 'item' && b.itemKind === 'bullet' && targetIndent !== null && targetIndent !== undefined) {
+      lines = shiftIndent(lines, targetIndent - b.indent)
+    }
+    if (nn.importRoot) lines = finishImport(nn, b, ctx, lines)
+    return {
+      lines,
+      ctx,
+      origStart: nn.importRoot ? null : b.start,
+      origEnd: nn.importRoot ? null : (lastOrig && lastOrig.ctx === ctx ? lastOrig.line : null),
+      startsWithHeading: b.kind === 'section' || b.kind === 'slide',
+    }
+  }
+
+  const finishImport = (nn, b, ctx, lines) => {
+    const blockIds = definedIds(lines)
+    if (b.kind === 'section' || b.kind === 'slide') blockIds.add(b.id)
+    const renames = new Map()
+    for (const id of blockIds) {
+      if (takenIds.has(id)) renames.set(id, uniqueTaken(id))
+      else takenIds.add(id)
+    }
+    let next = renameIds(lines, renames)
+    if ((b.kind === 'section' || b.kind === 'slide') && renames.has(b.id) && b.own && !b.own.explicitId) {
+      const own = headingOwn(next[0])
+      if (own) next = [`${own.hashes} ${own.rawTitle} {${`#${renames.get(b.id)} ${own.attrInner ?? ''}`.trim()}}`, ...next.slice(1)]
+    }
+    summary.imported.push({
+      id: b.id,
+      newId: renames.get(b.id) || b.id,
+      kind: b.kind,
+      title: b.display,
+      from: provenanceToken(ctx.key),
+      renamedIds: Object.fromEntries(renames),
+    })
+    return next
+  }
+
+  const renderNew = (nn, targetIndent) => {
+    const out = []
+    const keepId = nn.id && /^[A-Za-z][\w-]*$/.test(nn.id) && !takenIds.has(nn.id) ? nn.id : null
+    if (keepId) takenIds.add(keepId)
+    if (nn.kind === 'section' || nn.kind === 'slide') {
+      const attrs = [keepId ? `#${keepId}` : null, nn.library ? '.library' : null, nn.locked ? '.locked' : null].filter(Boolean)
+      out.push(`${nn.kind === 'section' ? '#' : '##'} ${nn.title}${attrs.length ? ` {${attrs.join(' ')}}` : ''}`, '')
+    } else {
+      out.push(`${' '.repeat(targetIndent ?? 0)}- ${nn.display.trim()}`)
+    }
+    summary.added.push({ kind: nn.kind, title: nn.kind === 'item' ? nn.display.trim() : nn.title, line: nn.lineNo })
+    const childIndent = nn.kind === 'item' ? (targetIndent ?? 0) + 2 : 0
+    for (const child of nn.children) {
+      const block = render(child, childIndent)
+      if (block.startsWithHeading && out.length && out[out.length - 1].trim()) out.push('')
+      out.push(...block.lines)
+    }
+    return { lines: out, ctx: null, origStart: null, origEnd: null, startsWithHeading: nn.kind !== 'item' }
+  }
+
+  let docLines = errors.length ? [] : render(root, null).lines
+
+  if (!errors.length && keptRemoved.length) {
+    const slides = keptRemoved.filter(node => node.kind === 'slide')
+    const sections = keptRemoved.filter(node => node.kind === 'section')
+    const lastTop = root.children[root.children.length - 1]
+    const endsInLibrary = lastTop?.kind === 'section' && lastTop.library
+    const tail = []
+    if (slides.length && !endsInLibrary) tail.push('# Library {.library}', '')
+    for (const node of slides) {
+      if (tail.length && tail[tail.length - 1].trim()) tail.push('')
+      tail.push(...base.lines.slice(node.start - 1, node.end))
+    }
+    for (const node of sections) {
+      if (tail.length && tail[tail.length - 1].trim()) tail.push('')
+      const own = node.own
+      const heading = own
+        ? `${own.hashes} ${own.rawTitle} {${setAttrClass(own.attrInner, 'library', true)}}`
+        : base.lines[node.start - 1]
+      tail.push(heading, ...base.lines.slice(node.start, node.end))
+    }
+    while (docLines.length && !docLines[docLines.length - 1].trim()) docLines.pop()
+    docLines = [...docLines, '', ...tail]
+  }
+
+  let nextSource = null
+  if (!errors.length) {
+    const baseEndsWithNewline = base.lines.length > 1 && base.lines[base.lines.length - 1] === ''
+    if (baseEndsWithNewline && docLines[docLines.length - 1] !== '') docLines.push('')
+    nextSource = base.bom + docLines.join(base.eol)
+    summary.unchanged = nextSource === String(baseSource || '')
+    const after = buildDeckEditIndex(nextSource)
+    const allSlides = [...after.outline.orphanSlides, ...after.outline.sections.flatMap(sec => sec.slides), ...after.outline.librarySlides]
+    for (const slide of allSlides) {
+      if (slide.empty) summary.empty.push({ id: slide.id, title: slide.title, library: slide.library })
+    }
+
+    // `.locked` regions: a move is allowed, any change inside is not. Each
+    // locked block must come out byte for byte, wherever it now sits.
+    const lockRoots = []
+    const findLockRoots = node => {
+      for (const child of node.children) {
+        if (child.kind === 'item') continue
+        if (child.own?.locked) lockRoots.push(child)
+        else findLockRoots(child)
+      }
+    }
+    findLockRoots(base.doc)
+    for (const node of lockRoots) {
+      const what = node.kind === 'section' ? 'section' : 'slide'
+      const now = after.byId.get(node.id)
+      if (!now || now.kind !== node.kind) {
+        lockViolations.push({ id: node.id, title: node.display, kind: node.kind, reason: `the locked ${what} was removed from the outline` })
+        continue
+      }
+      const before = trimTrailingBlank(base.lines.slice(node.start - 1, node.end))
+      const nowLines = trimTrailingBlank(after.lines.slice(now.start - 1, now.end))
+      if (before.length !== nowLines.length || before.some((line, i) => line !== nowLines[i])) {
+        lockViolations.push({
+          id: node.id,
+          title: node.display,
+          kind: node.kind,
+          reason: node.kind === 'section'
+            ? 'something inside the locked section changed (a slide added, removed, reordered or edited)'
+            : 'the locked slide’s contents changed',
+        })
+      }
+    }
+  }
+
+  const lockBlocks = lockViolations.length > 0 && !allowLockedEdit
+  return {
+    ok: errors.length === 0 && !lockBlocks,
+    nextSource,
+    depth: d,
+    errors,
+    warnings,
+    lockViolations,
+    lockOverridden: lockViolations.length > 0 && allowLockedEdit,
+    summary,
+  }
+}
+
+/** Apply an edited outline; throws when `previewDeckOutlineEdits` would refuse it. */
+export function applyDeckOutlineEdits(options = {}) {
+  const result = previewDeckOutlineEdits(options)
+  if (!result.ok) {
+    const reasons = [
+      ...result.errors,
+      ...(options.allowLockedEdit ? [] : result.lockViolations.map(v => `Locked ${v.kind} “${v.title}”: ${v.reason}.`)),
+    ]
+    const error = new Error(`The outline was not applied:\n${reasons.join('\n')}`)
+    error.result = result
+    throw error
+  }
+  return result
+}
+
+/**
+ * Place or unplace one section or slide (toggle its `.library` status),
+ * through the same id-keyed reconstruction an outline commit uses. A slide
+ * that is unplaced only because its section is `.library` is placed by moving
+ * it to the end of the last placed section.
+ */
+export function setDeckEntryLibrary(source, id, library, options = {}) {
+  const index = buildDeckEditIndex(source)
+  const node = index.byId.get(id)
+  if (!node || (node.kind !== 'section' && node.kind !== 'slide')) {
+    return { ok: false, nextSource: null, errors: [`#${id} is not a section or slide of this deck.`], warnings: [], lockViolations: [], summary: null }
+  }
+  const lines = formatEditableDeckOutline(source, { depth: 2 }).split('\n')
+  const lineOf = lines.findIndex(line => {
+    const h = line.match(HEADING_LINE_RE)
+    if (!h) return false
+    const split = splitOutlineToken(h[2])
+    return split.attrInner !== null && parsePandocAttrs(split.attrInner).id === id
+  })
+  if (lineOf < 0) {
+    return { ok: false, nextSource: null, errors: [`#${id} is not in the outline.`], warnings: [], lockViolations: [], summary: null }
+  }
+  const h = lines[lineOf].match(HEADING_LINE_RE)
+  const split = splitOutlineToken(h[2])
+  const inheritsLibrary = node.kind === 'slide' && node.parent?.kind === 'section' && node.parent.own?.library
+  let edited = lines
+  if (!library && inheritsLibrary) {
+    const target = [...index.doc.children].reverse().find(child => child.kind === 'section' && !child.own?.library)
+    if (!target) {
+      return { ok: false, nextSource: null, errors: ['This deck has no placed section to move the slide into.'], warnings: [], lockViolations: [], summary: null }
+    }
+    const moved = `${h[1]} ${split.text} {${setAttrClass(split.attrInner, 'library', false)}}`
+    edited = lines.filter((_line, i) => i !== lineOf)
+    let insertAt = edited.findIndex(line => {
+      const th = line.match(HEADING_LINE_RE)
+      if (!th) return false
+      const ts = splitOutlineToken(th[2])
+      return th[1] === '#' && ts.attrInner !== null && parsePandocAttrs(ts.attrInner).id === target.id
+    })
+    insertAt++
+    while (insertAt < edited.length && !/^#[ \t]/.test(edited[insertAt])) insertAt++
+    edited = [...edited.slice(0, insertAt), moved, ...edited.slice(insertAt)]
+  } else {
+    edited = [...lines]
+    edited[lineOf] = `${h[1]} ${split.text} {${setAttrClass(split.attrInner, 'library', library)}}`
+  }
+  return previewDeckOutlineEdits({ ...options, baseSource: source, editedOutlineMarkdown: edited.join('\n'), depth: 2 })
+}
+
+/**
+ * Commit a deck source through the revision-checked source-room endpoint
+ * (`POST /api/projects/:name/source-room/files`). A deck that changed after
+ * `expectedRevision` comes back `{ ok: false, stale: true }` and nothing is
+ * written.
+ */
+export async function commitDeckOutlineSource({
+  fetchImpl = globalThis.fetch,
+  url,
+  file,
+  expectedRevision,
+  nextSource,
+  editedBy,
+}) {
+  if (!/^[0-9a-f]{40}$/i.test(String(expectedRevision || ''))) {
+    return {
+      ok: false,
+      stale: false,
+      error: `The revision this outline was opened from is not known (${expectedRevision || 'none'}), so the deck cannot be committed against it. Nothing was written.`,
+    }
+  }
+  const res = await fetchImpl(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      files: [{ path: file, content: nextSource }],
+      expectedRevision,
+      ...(editedBy ? { editedBy } : {}),
+    }),
+  })
+  const payload = await res.json().catch(() => ({}))
+  if (res.status === 409 && payload?.status === 'stale-base') {
+    return {
+      ok: false,
+      stale: true,
+      expectedRevision,
+      currentRevision: payload.sourceRevision ?? null,
+      error: payload.error || 'stale base',
+    }
+  }
+  if (!res.ok || payload?.ok === false) {
+    return { ok: false, stale: false, status: res.status, error: payload?.error || `HTTP ${res.status}` }
+  }
+  return { ok: true, stale: false, status: payload?.status || null, revision: payload?.revision || null }
 }

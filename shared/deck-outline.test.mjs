@@ -4,6 +4,13 @@ import fs from 'node:fs'
 import {
   parseDeckOutline,
   formatDeckOutlineMarkdown,
+  formatEditableDeckOutline,
+  formatEditableDeckOutlineEntry,
+  previewDeckOutlineEdits,
+  applyDeckOutlineEdits,
+  deckOutlineExternalRefs,
+  setDeckEntryLibrary,
+  commitDeckOutlineSource,
   cleanInlineMarkdown,
 } from './deck-outline.mjs'
 
@@ -280,4 +287,390 @@ test('parseDeckOutline parses real 2806-line conditioning-nov12.qmd cleanly acro
     assert.ok(md.length > 100)
     assert.doesNotMatch(md, /<!--/)
   }
+})
+
+// ---------------------------------------------------------------------------
+// Editable outline: id-keyed reconstruction
+// ---------------------------------------------------------------------------
+
+const EDIT_DECK = `---
+title: "Edit Deck"
+format: tlda-revealjs
+---
+
+\`\`\`{r}
+#| include: false
+source('setup.R')
+\`\`\`
+
+# Opening {#opening}
+
+## First Slide {#first-slide}
+
+- Alpha beat {.fragment}
+  - alpha detail one
+  - alpha detail two
+    - alpha deep detail
+- Beta beat
+  - beta detail
+
+\`\`\`{r}
+#| label: fig-first
+#| fig-cap: "First figure"
+plot(1:10)
+\`\`\`
+
+::: {.notes}
+First slide notes.
+:::
+
+## Second Slide
+
+- Gamma beat
+- Delta beat
+
+# Middle {#middle}
+
+## Third Slide {#third-slide}
+
+Plain paragraph beat.
+
+## Locked Slide {#locked-slide .locked}
+
+- Locked beat one
+- Locked beat two
+
+# Frozen {#frozen .locked}
+
+## Frozen A {#frozen-a}
+
+- Frozen beat
+
+## Frozen B {#frozen-b}
+
+- Another frozen beat
+
+# Library {.library}
+
+## Spare Slide {#spare-slide}
+
+- Spare beat
+`
+
+const editAt = (depth, edit) => {
+  const md = formatEditableDeckOutline(EDIT_DECK, { depth })
+  return { md, edited: edit(md) }
+}
+const moveLine = (md, startsWith, beforeStartsWith) => {
+  const lines = md.split('\n')
+  const from = lines.findIndex(l => l.startsWith(startsWith))
+  assert.ok(from >= 0, `no line starting ${startsWith}`)
+  const [line] = lines.splice(from, 1)
+  const to = lines.findIndex(l => l.startsWith(beforeStartsWith))
+  assert.ok(to >= 0, `no line starting ${beforeStartsWith}`)
+  lines.splice(to, 0, line)
+  return lines.join('\n')
+}
+const sliceBetween = (src, a, b) => src.slice(src.indexOf(a), b ? src.indexOf(b) : undefined)
+
+test('editable outline round-trips the deck byte for byte at every depth', () => {
+  for (const depth of [1, 2, 3, 4, 5]) {
+    const md = formatEditableDeckOutline(EDIT_DECK, { depth })
+    const result = previewDeckOutlineEdits({ baseSource: EDIT_DECK, editedOutlineMarkdown: md, depth })
+    assert.equal(result.ok, true, `depth ${depth}: ${result.errors.join('; ')}`)
+    assert.equal(result.nextSource, EDIT_DECK, `depth ${depth} reproduces the source`)
+    assert.equal(result.summary.unchanged, true)
+    assert.deepEqual(result.summary.removed, [])
+  }
+  // Every visible line carries an id token and no line-number suffixes.
+  const md3 = formatEditableDeckOutline(EDIT_DECK, { depth: 3 })
+  for (const line of md3.split('\n').filter(l => l.trim())) assert.match(line, /\{#[^}]+\}$/)
+  assert.doesNotMatch(md3, /\(Slide \d+|\(L\d+\)/)
+  assert.match(md3, /^## Locked Slide \{#locked-slide \.locked\}$/m)
+  assert.match(md3, /^# Library \{#library \.library\}$/m)
+  assert.match(md3, /^- Alpha beat \{#first-slide:1\}$/m)
+})
+
+test('depth 2: moving a slide to another section carries its bullets, figure chunk and notes', () => {
+  const { edited } = editAt(2, md => moveLine(md, '## First Slide', '## Third Slide'))
+  const result = applyDeckOutlineEdits({ baseSource: EDIT_DECK, editedOutlineMarkdown: edited, depth: 2 })
+  const next = result.nextSource
+  assert.ok(next.indexOf('# Middle') < next.indexOf('## First Slide'))
+  assert.ok(next.indexOf('## First Slide') < next.indexOf('## Third Slide'))
+  const block = sliceBetween(next, '## First Slide', '## Third Slide')
+  for (const material of ['alpha deep detail', '#| label: fig-first', 'First slide notes.', '- Alpha beat {.fragment}']) {
+    assert.ok(block.includes(material), `moved slide keeps ${material}`)
+  }
+  assert.deepEqual(result.summary.moved.map(m => [m.id, m.from, m.to]), [['first-slide', 'Opening', 'Middle']])
+  assert.ok(next.startsWith('---\ntitle: "Edit Deck"'), 'frontmatter and setup chunk stay in place')
+  assert.ok(next.indexOf("source('setup.R')") < next.indexOf('# Opening'))
+})
+
+test('depth 1: reordering sections carries all their slides', () => {
+  const { edited } = editAt(1, md => moveLine(md, '# Middle', '# Opening'))
+  const next = applyDeckOutlineEdits({ baseSource: EDIT_DECK, editedOutlineMarkdown: edited, depth: 1 }).nextSource
+  assert.ok(next.indexOf('# Middle') < next.indexOf('# Opening'))
+  assert.ok(next.indexOf('## Locked Slide') < next.indexOf('# Opening'))
+  assert.ok(next.indexOf('# Opening') < next.indexOf('## Second Slide'))
+  assert.equal(next.split('\n').filter(Boolean).sort().join('\n'), EDIT_DECK.split('\n').filter(Boolean).sort().join('\n'))
+})
+
+test('depth 3: reordering and rewriting beats keeps their sub-bullets and fragment classes', () => {
+  const { edited } = editAt(3, md => moveLine(md, '- Beta beat', '- Alpha beat')
+    .replace('- Alpha beat {#first-slide:1}', '- Alpha beat, rewritten {#first-slide:1}'))
+  const result = applyDeckOutlineEdits({ baseSource: EDIT_DECK, editedOutlineMarkdown: edited, depth: 3 })
+  const block = sliceBetween(result.nextSource, '## First Slide', '```{r}\n#| label: fig-first')
+  assert.equal(block, `## First Slide {#first-slide}
+
+- Beta beat
+  - beta detail
+- Alpha beat, rewritten {.fragment}
+  - alpha detail one
+  - alpha detail two
+    - alpha deep detail
+
+`)
+  assert.deepEqual(result.summary.textEdits, [{ id: 'first-slide:1', from: 'Alpha beat', to: 'Alpha beat, rewritten' }])
+  assert.deepEqual(result.summary.reordered.map(r => r.id), ['first-slide'])
+})
+
+test('depth 3: a beat moved to another slide brings what is under it', () => {
+  const { edited } = editAt(3, md => moveLine(md, '- Alpha beat', '- Delta beat'))
+  const next = applyDeckOutlineEdits({ baseSource: EDIT_DECK, editedOutlineMarkdown: edited, depth: 3 }).nextSource
+  const second = sliceBetween(next, '## Second Slide', '# Middle')
+  assert.equal(second, `## Second Slide
+
+- Gamma beat
+- Alpha beat {.fragment}
+  - alpha detail one
+  - alpha detail two
+    - alpha deep detail
+- Delta beat
+
+`)
+  assert.ok(!sliceBetween(next, '## First Slide', '## Second Slide').includes('alpha detail'))
+})
+
+test('depth 4: a sub-bullet promoted to a beat is reindented', () => {
+  const { edited } = editAt(4, md => md.replace('  - beta detail {#first-slide:2:1}', '- beta detail {#first-slide:2:1}'))
+  const next = applyDeckOutlineEdits({ baseSource: EDIT_DECK, editedOutlineMarkdown: edited, depth: 4 }).nextSource
+  assert.ok(next.includes('- Beta beat\n- beta detail\n'), next.slice(0, 600))
+})
+
+test('retitling a heading keeps its id; new slides and bullets are added', () => {
+  const { edited } = editAt(3, md => md
+    .replace('## Second Slide {#second-slide}', '## Second Slide, Renamed {#second-slide}\n- A brand new beat')
+    .replace('# Middle {#middle}', '## Inserted Slide\n- Fresh bullet\n\n# Middle {#middle}'))
+  const result = applyDeckOutlineEdits({ baseSource: EDIT_DECK, editedOutlineMarkdown: edited, depth: 3 })
+  const next = result.nextSource
+  assert.ok(next.includes('## Second Slide, Renamed {#second-slide}\n'), 'auto id becomes explicit')
+  assert.ok(next.includes('## Second Slide, Renamed {#second-slide}\n\n- A brand new beat\n- Gamma beat\n- Delta beat\n'), next)
+  assert.ok(next.includes('## Inserted Slide\n\n- Fresh bullet\n\n# Middle {#middle}'))
+  assert.deepEqual(result.summary.added.map(a => a.title).sort(), ['A brand new beat', 'Fresh bullet', 'Inserted Slide'])
+  assert.equal(result.summary.renamed[0].to, 'Second Slide, Renamed')
+})
+
+test('.library toggles on headings; setDeckEntryLibrary places a slide out of a library section', () => {
+  const { edited } = editAt(2, md => md.replace('## Third Slide {#third-slide}', '## Third Slide {#third-slide .library}'))
+  const result = applyDeckOutlineEdits({ baseSource: EDIT_DECK, editedOutlineMarkdown: edited, depth: 2 })
+  assert.ok(result.nextSource.includes('## Third Slide {#third-slide .library}\n'))
+  assert.deepEqual(result.summary.libraryChanged, [{ id: 'third-slide', title: 'Third Slide', library: true }])
+
+  const unplace = setDeckEntryLibrary(result.nextSource, 'third-slide', false)
+  assert.equal(unplace.ok, true)
+  assert.equal(unplace.nextSource, EDIT_DECK)
+
+  const placed = setDeckEntryLibrary(EDIT_DECK, 'spare-slide', false, { allowLockedEdit: true })
+  assert.equal(placed.ok, true, placed.errors.join('; '))
+  assert.ok(placed.nextSource.indexOf('## Spare Slide') < placed.nextSource.indexOf('# Library'))
+  assert.ok(placed.nextSource.indexOf('## Frozen B') < placed.nextSource.indexOf('## Spare Slide'))
+})
+
+test('omitted entries are reported, deleted by default, or kept as .library', () => {
+  const { edited } = editAt(2, md => md.replace('## Second Slide {#second-slide}\n', ''))
+  const deleted = applyDeckOutlineEdits({ baseSource: EDIT_DECK, editedOutlineMarkdown: edited, depth: 2 })
+  assert.deepEqual(deleted.summary.removed.map(r => r.id), ['second-slide'])
+  assert.ok(!deleted.nextSource.includes('Gamma beat'))
+
+  const kept = applyDeckOutlineEdits({ baseSource: EDIT_DECK, editedOutlineMarkdown: edited, depth: 2, keepRemovedAsLibrary: true })
+  const library = sliceBetween(kept.nextSource, '# Library {.library}')
+  assert.ok(library.includes('## Second Slide\n\n- Gamma beat'))
+  assert.ok(kept.nextSource.indexOf('## Spare Slide') < kept.nextSource.indexOf('## Second Slide'))
+})
+
+test('.locked: moves are allowed, changes inside are refused unless overridden', () => {
+  // Moving a locked slide, and a whole locked section, is fine.
+  const slideMove = editAt(2, md => moveLine(md, '## Locked Slide', '## Third Slide'))
+  const movedSlide = previewDeckOutlineEdits({ baseSource: EDIT_DECK, editedOutlineMarkdown: slideMove.edited, depth: 2 })
+  assert.equal(movedSlide.ok, true, JSON.stringify(movedSlide.lockViolations))
+  const sectionMove = editAt(1, md => moveLine(md, '# Frozen', '# Opening'))
+  const movedSection = previewDeckOutlineEdits({ baseSource: EDIT_DECK, editedOutlineMarkdown: sectionMove.edited, depth: 1 })
+  assert.equal(movedSection.ok, true, JSON.stringify(movedSection.lockViolations))
+  assert.ok(movedSection.nextSource.indexOf('## Frozen B') < movedSection.nextSource.indexOf('# Opening'))
+  // At depth 2 a section line moved alone leaves its slides behind: that changes the locked section.
+  const sectionLineOnly = editAt(2, md => moveLine(md, '# Frozen', '# Opening'))
+  assert.equal(previewDeckOutlineEdits({ baseSource: EDIT_DECK, editedOutlineMarkdown: sectionLineOnly.edited, depth: 2 }).ok, false)
+
+  // Editing a beat inside a locked slide is refused.
+  const beatEdit = editAt(3, md => md.replace('- Locked beat one {#locked-slide:1}', '- Locked beat changed {#locked-slide:1}'))
+  const refused = previewDeckOutlineEdits({ baseSource: EDIT_DECK, editedOutlineMarkdown: beatEdit.edited, depth: 3 })
+  assert.equal(refused.ok, false)
+  assert.deepEqual(refused.lockViolations.map(v => v.id), ['locked-slide'])
+  assert.throws(() => applyDeckOutlineEdits({ baseSource: EDIT_DECK, editedOutlineMarkdown: beatEdit.edited, depth: 3 }), /Locked slide “Locked Slide”/)
+  const overridden = previewDeckOutlineEdits({ baseSource: EDIT_DECK, editedOutlineMarkdown: beatEdit.edited, depth: 3, allowLockedEdit: true })
+  assert.equal(overridden.ok, true)
+  assert.equal(overridden.lockOverridden, true)
+  assert.ok(overridden.nextSource.includes('- Locked beat changed\n'))
+
+  // Reordering slides inside a locked section, or adding one, is refused.
+  const reorder = editAt(2, md => moveLine(md, '## Frozen B', '## Frozen A'))
+  assert.deepEqual(previewDeckOutlineEdits({ baseSource: EDIT_DECK, editedOutlineMarkdown: reorder.edited, depth: 2 }).lockViolations.map(v => v.id), ['frozen'])
+  const add = editAt(2, md => md.replace('## Frozen B {#frozen-b}', '## Frozen B {#frozen-b}\n\n## Sneaked In'))
+  assert.equal(previewDeckOutlineEdits({ baseSource: EDIT_DECK, editedOutlineMarkdown: add.edited, depth: 2 }).ok, false)
+  // Removing .locked is a change to the locked slide; removing the slide is too.
+  const unlock = editAt(2, md => md.replace('{#locked-slide .locked}', '{#locked-slide}'))
+  assert.equal(previewDeckOutlineEdits({ baseSource: EDIT_DECK, editedOutlineMarkdown: unlock.edited, depth: 2 }).ok, false)
+  const drop = editAt(2, md => md.replace('## Locked Slide {#locked-slide .locked}\n', ''))
+  assert.match(previewDeckOutlineEdits({ baseSource: EDIT_DECK, editedOutlineMarkdown: drop.edited, depth: 2 }).lockViolations[0].reason, /removed/)
+})
+
+const OTHER_DECK = `---
+title: Other Deck
+---
+
+# Elsewhere
+
+## First Slide {#first-slide}
+
+\`\`\`{r}
+#| label: fig-first
+plot(cars)
+\`\`\`
+
+See @fig-first.
+
+## Lonely Figure {#lonely-figure}
+
+\`\`\`{r}
+#| label: fig-lonely
+hist(rnorm(100))
+\`\`\`
+`
+
+test('copying from another deck or version brings the material and avoids id collisions', () => {
+  const entry = formatEditableDeckOutlineEntry(OTHER_DECK, 'first-slide', { depth: 2, from: 'other-deck@abc1234' })
+  assert.equal(entry, '## First Slide {#first-slide from=other-deck@abc1234}\n')
+  const lonely = formatEditableDeckOutlineEntry(OTHER_DECK, 'lonely-figure', { depth: 2, from: 'other-deck', library: true })
+  assert.equal(lonely, '## Lonely Figure {#lonely-figure .library from=other-deck}\n')
+
+  const md = formatEditableDeckOutline(EDIT_DECK, { depth: 2 })
+  const edited = md.replace('## Third Slide {#third-slide}', `${entry}\n## Third Slide {#third-slide}`) + `\n${lonely}`
+  assert.deepEqual(deckOutlineExternalRefs(edited).map(r => r.key).sort(), ['other-deck', 'other-deck@abc1234'])
+
+  const missing = previewDeckOutlineEdits({ baseSource: EDIT_DECK, editedOutlineMarkdown: edited, depth: 2 })
+  assert.equal(missing.ok, false)
+  assert.match(missing.errors.join(' '), /from=other-deck@abc1234, but that source was not provided/)
+
+  const result = applyDeckOutlineEdits({
+    baseSource: EDIT_DECK,
+    editedOutlineMarkdown: edited,
+    depth: 2,
+    externalSources: { 'other-deck@abc1234': OTHER_DECK, 'other-deck': OTHER_DECK },
+  })
+  const copied = sliceBetween(result.nextSource, '## First Slide {#first-slide-2}', '## Third Slide')
+  assert.equal(copied, `## First Slide {#first-slide-2}
+
+\`\`\`{r}
+#| label: fig-first-2
+plot(cars)
+\`\`\`
+
+See @fig-first-2.
+
+`)
+  assert.ok(result.nextSource.includes('## Lonely Figure {#lonely-figure .library}\n'), 'the library copy is marked .library')
+  assert.ok(result.nextSource.indexOf('# Library') < result.nextSource.indexOf('## Lonely Figure'))
+  assert.ok(result.nextSource.includes('#| label: fig-lonely\nhist(rnorm(100))'))
+  assert.deepEqual(result.summary.imported.map(i => [i.id, i.newId, i.from]), [
+    ['first-slide', 'first-slide-2', 'from=other-deck@abc1234'],
+    ['lonely-figure', 'lonely-figure', 'from=other-deck'],
+  ])
+  assert.ok(result.nextSource.includes('#| label: fig-first\n#| fig-cap'), 'the original figure keeps its label')
+
+  // Restoring a deleted slide from this deck's own history keeps its id.
+  const restore = formatEditableDeckOutline(EDIT_DECK, { depth: 2 }).replace('## Second Slide {#second-slide}', '## Second Slide {#second-slide rev=0123abc}')
+  const restored = applyDeckOutlineEdits({
+    baseSource: EDIT_DECK.replace(/## Second Slide\n\n- Gamma beat\n- Delta beat\n\n/, ''),
+    editedOutlineMarkdown: restore.replace('## Second Slide {#second-slide rev=0123abc}\n', '') + '## Second Slide {#second-slide rev=0123abc}\n',
+    depth: 2,
+    externalSources: { '@0123abc': EDIT_DECK },
+  })
+  assert.ok(restored.nextSource.endsWith('## Second Slide\n\n- Gamma beat\n- Delta beat\n'))
+})
+
+test('synchronized .r-stack frames are shown but cannot be rearranged', () => {
+  const deck = `# S
+
+## Columns {#cols}
+
+:::: {.columns}
+::: {.column}
+::: {.r-stack}
+::: {.fragment .fade-out data-fragment-index="0"}
+left one
+:::
+::: {.fragment .fade-in data-fragment-index="0"}
+left two
+:::
+:::
+:::
+::: {.column}
+::: {.r-stack}
+::: {.fragment .fade-out data-fragment-index="0"}
+right one
+:::
+::: {.fragment .fade-in data-fragment-index="0"}
+right two
+:::
+:::
+:::
+::::
+`
+  const md = formatEditableDeckOutline(deck, { depth: 3 })
+  assert.equal(previewDeckOutlineEdits({ baseSource: deck, editedOutlineMarkdown: md, depth: 3 }).nextSource, deck)
+  const swapped = moveLine(md, '- [Frame 2]', '- [Frame 1]')
+  const result = previewDeckOutlineEdits({ baseSource: deck, editedOutlineMarkdown: swapped, depth: 3 })
+  assert.equal(result.ok, false)
+  assert.match(result.errors[0], /synchronized \.r-stack frames/)
+})
+
+test('empty slides are flagged in the preview', () => {
+  const { edited } = editAt(2, md => md.replace('# Middle {#middle}', '## To Be Written\n\n# Middle {#middle}'))
+  const result = previewDeckOutlineEdits({ baseSource: EDIT_DECK, editedOutlineMarkdown: edited, depth: 2 })
+  assert.deepEqual(result.summary.empty.map(e => e.title), ['To Be Written'])
+})
+
+test('commitDeckOutlineSource refuses a stale base and reports what the server said', async () => {
+  const sha = 'a'.repeat(40)
+  const calls = []
+  const reply = (status, body) => async (url, init) => {
+    calls.push({ url, body: JSON.parse(init.body) })
+    return { ok: status < 400, status, json: async () => body }
+  }
+  const stale = await commitDeckOutlineSource({
+    fetchImpl: reply(409, { ok: false, status: 'stale-base', expectedRevision: sha, sourceRevision: 'b'.repeat(40), error: 'stale base: caller pinned a…' }),
+    url: '/api/projects/deck/source-room/files',
+    file: 'decks/deck.qmd',
+    expectedRevision: sha,
+    nextSource: 'x',
+  })
+  assert.deepEqual([stale.ok, stale.stale, stale.currentRevision], [false, true, 'b'.repeat(40)])
+  assert.deepEqual(calls[0].body, { files: [{ path: 'decks/deck.qmd', content: 'x' }], expectedRevision: sha })
+
+  const done = await commitDeckOutlineSource({ fetchImpl: reply(202, { ok: true, status: 'submitted', revision: 'c'.repeat(40) }), url: '/u', file: 'f', expectedRevision: sha, nextSource: 'y' })
+  assert.deepEqual([done.ok, done.revision], [true, 'c'.repeat(40)])
+
+  const unknown = await commitDeckOutlineSource({ fetchImpl: reply(202, {}), url: '/u', file: 'f', expectedRevision: '', nextSource: 'y' })
+  assert.equal(unknown.ok, false)
+  assert.equal(calls.length, 2, 'no request without a known base revision')
 })

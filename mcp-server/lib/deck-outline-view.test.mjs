@@ -156,3 +156,27 @@ test('withToolOutput writes view(outline: true, output) synchronously to disk ra
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
 })
+
+test('view(outline: true, showIds: true) gives the editable outline with a stable id on every line', async () => {
+  const tool = withOutputOption(VIEW_TOOL)
+  assert.equal(tool.inputSchema.properties.showIds.type, 'boolean')
+  const { reader } = createMockReader()
+  const res = await reader.runDeckOutline({ project: 'cond-deck', outline: true, depth: 3, showIds: true })
+  assert.ok(!res.isError, JSON.stringify(res))
+  const [header, ...rest] = res.content[0].text.split('\n')
+  assert.match(header, /depth 3\/5 · .* · ids$/)
+  const body = rest.join('\n').trim()
+  assert.equal(body, [
+    '# Randomizing Looks Like Sampling {#randomizing-looks-like-sampling .locked}',
+    '',
+    '## Coin Flip Randomization {#coin-flip}',
+    '- [Frame 1] Initial prompt on $\\hat\\Delta$ {#coin-flip:1}',
+    '- [Frame 2] [display] $$\\mathbb{E}[\\hat\\Delta] = \\Delta$$ {#coin-flip:2}',
+    '',
+    '# Appendix {#appendix .library}',
+    '',
+    '## Extra Proof {#extra-proof}',
+    '- Saved for later {#extra-proof:1}',
+  ].join('\n'))
+  assert.doesNotMatch(body, /\(Slide \d+|\(L\d+\)/)
+})

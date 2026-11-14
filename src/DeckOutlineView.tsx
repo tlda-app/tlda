@@ -19,14 +19,34 @@ import {
 } from './sourceSlideHover'
 import { onBuildProgressSignal } from './useYjsSync'
 import {
+  formatEditableDeckOutline,
+  formatEditableDeckOutlineEntry,
   parseDeckOutline,
   type DeckOutlineItem,
   type DeckOutlineSectionNode,
   type DeckOutlineSlideNode,
+  type ParsedDeckOutline,
 } from '../shared/deck-outline.mjs'
+import {
+  DeckOutlineEditPanel,
+  type OutlineEditSession,
+  type OutlineExternalSource,
+  type OutlinePeekTarget,
+} from './DeckOutlineEdit'
+import { DeckOutlineDiffPanel, DeckOutlineLibraryPanel } from './DeckOutlineLibrary'
+import { deckSlideHref, fetchDeckSource, parseOutlineSourceKey } from './deckOutlineSources'
 import './DeckOutlineView.css'
 
 export type OutlineDepth = 1 | 2 | 3 | 4 | 5
+
+export type OutlineMode = 'read' | 'edit' | 'library' | 'diff'
+
+const MODE_LABELS: Record<OutlineMode, string> = {
+  read: 'Read',
+  edit: 'Edit',
+  library: 'Library',
+  diff: 'Diff',
+}
 
 const DEPTH_LABELS: Record<OutlineDepth, string> = {
   1: 'Sections',
@@ -159,7 +179,7 @@ function computeOutlinePreviewAnchorRect(
   previewSize: { w: number; h: number },
 ): { left: number; top: number; right: number; bottom: number; width: number; height: number } {
   const rowRect = targetEl.getBoundingClientRect()
-  const columnEl = targetEl.closest('.deck-outline-column')
+  const columnEl = targetEl.closest('.deck-outline-column, [data-outline-preview-column]')
   const headerEl = targetEl.closest('.deck-outline-overlay')?.querySelector('.deck-outline-header')
   const columnRight = columnEl ? columnEl.getBoundingClientRect().right : rowRect.right
   const headerBottom = headerEl ? Math.ceil(headerEl.getBoundingClientRect().bottom) : 52
@@ -189,6 +209,101 @@ function computeOutlinePreviewAnchorRect(
     width: 4,
     height: 24,
   }
+}
+
+/** A section heading is a slide of its own; give it the shape the slide previews take. */
+function sectionAsSlide(sec: DeckOutlineSectionNode): DeckOutlineSlideNode {
+  return {
+    kind: 'slide',
+    id: sec.id,
+    explicitId: sec.explicitId,
+    title: sec.title,
+    rawTitle: sec.rawTitle,
+    sectionTitle: sec.title,
+    sectionId: sec.id,
+    sourceLine: sec.sourceLine,
+    endLine: sec.endLine,
+    rawSource: '',
+    slideIndex: sec.slideIndex,
+    slideNumber: sec.slideNumber,
+    frames: 1,
+    locked: sec.locked,
+    library: sec.library,
+    unplaced: sec.unplaced,
+    empty: false,
+    items: sec.epigraphItems,
+    notes: sec.notes,
+    backing: {
+      subBulletCount: 0,
+      deepBulletCount: 0,
+      figureCount: 0,
+      tableCount: 0,
+      setupChunkCount: 0,
+      hasNotes: false,
+      notePreview: null,
+      byId: {},
+      entries: [],
+    },
+  }
+}
+
+/** The slide (or section) and beat an outline id names: `<slide id>` or `<slide id>:<n>[:<m>…]`. */
+function findOutlineEntry(outline: ParsedDeckOutline, id: string): { slide: DeckOutlineSlideNode; item?: DeckOutlineItem } | null {
+  const [slideId, ...path] = id.split(':')
+  const slides = [...outline.orphanSlides, ...outline.sections.flatMap(sec => sec.slides), ...outline.librarySlides]
+  const slide = slides.find(s => s.id === slideId)
+  if (!slide) {
+    const sec = [...outline.sections, ...outline.library].find(entry => entry.kind === 'section' && entry.id === slideId)
+    return sec && sec.kind === 'section' ? { slide: sectionAsSlide(sec) } : null
+  }
+  let items = slide.items
+  let item: DeckOutlineItem | undefined
+  for (const part of path) {
+    item = items[Number(part) - 1]
+    if (!item) break
+    items = item.children || []
+  }
+  return { slide, item }
+}
+
+/**
+ * Put an entry's lines into an editable outline: in place of the slide it
+ * replaces, else after the slide it followed, else at the end of its section,
+ * else at the end.
+ */
+function placeInDraft(draft: string, text: string, replaceId: string | null, anchor: { afterId: string | null; sectionId: string | null }): string {
+  const lines = draft.replace(/\n+$/, '').split('\n')
+  const block = text.replace(/\n+$/, '').split('\n')
+  const headingFor = (id: string) => new RegExp(`^#{1,2}[ \\t].*\\{#${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=[\\s}])`)
+  if (replaceId) {
+    const at = lines.findIndex(line => headingFor(replaceId).test(line))
+    if (at >= 0) {
+      let end = at + 1
+      while (end < lines.length && !/^#{1,2}[ \t]/.test(lines[end])) end++
+      lines.splice(at, end - at, ...block, '')
+      return `${lines.join('\n')}\n`
+    }
+  }
+  if (anchor.afterId) {
+    const at = lines.findIndex(line => /^##[ \t]/.test(line) && headingFor(anchor.afterId!).test(line))
+    if (at >= 0) {
+      let end = at + 1
+      while (end < lines.length && !/^#{1,2}[ \t]/.test(lines[end])) end++
+      lines.splice(end, 0, ...(lines[end - 1]?.trim() ? [''] : []), ...block, '')
+      return `${lines.join('\n')}\n`
+    }
+  }
+  const sectionId = anchor.sectionId
+  if (sectionId) {
+    const at = lines.findIndex(line => /^#[ \t]/.test(line) && headingFor(sectionId).test(line))
+    if (at >= 0) {
+      let end = at + 1
+      while (end < lines.length && !/^#[ \t]/.test(lines[end])) end++
+      lines.splice(end, 0, '', ...block, '')
+      return `${lines.join('\n')}\n`
+    }
+  }
+  return `${[...lines, '', ...block].join('\n')}\n`
 }
 
 function escapeHtml(text: string): string {
@@ -317,6 +432,7 @@ export function DeckOutlineView({
   const projectMacros = useProjectPreambleMacros(doc.name)
   const [includedMacros, setIncludedMacros] = useState<Record<string, string>>({})
 
+  const [mode, setMode] = useState<OutlineMode>('read')
   const [versionKey, setVersionKey] = useState<string>('current')
   const [showNotes, setShowNotes] = useState<boolean>(false)
   const [showIds, setShowIds] = useState<boolean>(false)
@@ -520,6 +636,101 @@ export function DeckOutlineView({
     [includedMacros, inlineMacros, projectMacros],
   )
 
+  // The live deck, for editing, the library and diffs. An edit session keeps
+  // the source it was opened from, so a rebuild mid-edit does not move its base.
+  const [notice, setNotice] = useState('')
+  const [liveReload, setLiveReload] = useState(0)
+  const [live, setLive] = useState<{ source: string; revision: string; error: string } | null>(null)
+  // A commit comes back `submitted` before the deck's head moves to it (seconds
+  // later; measured 7.8s on a local server). Until the live read shows that
+  // revision the outline would regenerate from the deck as it was, so wait for
+  // it, which is also how the outline learns the commit was accepted.
+  const awaitRevisionRef = useRef<{ revision: string; attempts: number } | null>(null)
+  const [awaitingRevision, setAwaitingRevision] = useState<string | null>(null)
+  useEffect(() => {
+    if (mode === 'read' || !doc.name || !sourceFile || PAGES_FROM !== 'store') return
+    const abort = new AbortController()
+    let retry: number | undefined
+    fetchDeckSource(doc.name, sourceFile, null, abort.signal)
+      .then(snapshot => {
+        if (abort.signal.aborted) return
+        const awaiting = awaitRevisionRef.current
+        if (awaiting && snapshot.revision !== awaiting.revision && awaiting.attempts < 120) {
+          awaiting.attempts++
+          retry = window.setTimeout(() => setLiveReload(v => v + 1), 500)
+          return
+        }
+        if (awaiting && snapshot.revision !== awaiting.revision) {
+          setNotice(`The server took the commit as revision ${awaiting.revision.slice(0, 7)}, but a minute later the deck is still at ${snapshot.revision.slice(0, 7)}, so the commit has not been accepted. The outline shows the deck as the server reports it.`)
+        } else if (awaiting) {
+          setNotice(`Committed to the deck as revision ${awaiting.revision.slice(0, 7)}, and the deck now reports it. It is rebuilding; the outline is regenerated from it.`)
+        }
+        awaitRevisionRef.current = null
+        setAwaitingRevision(null)
+        setLive({ ...snapshot, error: '' })
+      })
+      .catch(err => { if (!abort.signal.aborted) setLive({ source: '', revision: '', error: err?.message || String(err) }) })
+    return () => {
+      abort.abort()
+      if (retry) window.clearTimeout(retry)
+    }
+  }, [mode, doc.name, sourceFile, liveReload, sourceReload])
+  const liveOutline = useMemo(() => (live?.source ? parseDeckOutline({ source: live.source, slides: slidesMeta, sourceFile }) : null), [live?.source, slidesMeta, sourceFile])
+
+  const [editSession, setEditSession] = useState<OutlineEditSession | null>(null)
+  const [externalSources, setExternalSources] = useState<Record<string, OutlineExternalSource>>({})
+  const addExternalSource = useCallback((key: string, entry: OutlineExternalSource) => {
+    setExternalSources(prev => (prev[key]?.source === entry.source && (prev[key]?.file || !entry.file) ? prev : { ...prev, [key]: { ...prev[key], ...entry, file: entry.file || prev[key]?.file || '' } }))
+  }, [])
+  const newSession = useCallback((snapshot: { source: string; revision: string }, atDepth: OutlineDepth, nonce = 0): OutlineEditSession => ({
+    baseSource: snapshot.source,
+    baseRevision: snapshot.revision,
+    depth: atDepth,
+    draft: formatEditableDeckOutline(snapshot.source, { depth: atDepth }),
+    nonce,
+  }), [])
+  useEffect(() => {
+    if (mode === 'edit' && !editSession && live && !live.error) setEditSession(newSession(live, depth))
+  }, [mode, editSession, live, depth, newSession])
+  const sessionPristine = editSession
+    ? editSession.draft === formatEditableDeckOutline(editSession.baseSource, { depth: editSession.depth })
+    : true
+  // A pristine draft follows the depth control; an edited one holds its depth until committed or discarded.
+  useEffect(() => {
+    if (editSession && editSession.depth !== depth && sessionPristine) {
+      setEditSession(newSession({ source: editSession.baseSource, revision: editSession.baseRevision }, depth, editSession.nonce + 1))
+    }
+  }, [depth, editSession, sessionPristine, newSession])
+  const draftEdited = Boolean(editSession) && !sessionPristine
+  const changeDepth = useCallback((next: OutlineDepth) => {
+    if (mode === 'edit' && editSession && !sessionPristine && next !== editSession.depth) {
+      setNotice(`This draft is at depth ${editSession.depth}. Commit it or start over before changing depth.`)
+      return
+    }
+    setNotice('')
+    onChangeDepth(next)
+  }, [mode, editSession, sessionPristine, onChangeDepth])
+  const setDraft = useCallback((draft: string) => {
+    setEditSession(prev => (prev && prev.draft !== draft ? { ...prev, draft } : prev))
+  }, [])
+  const restartSession = useCallback(() => {
+    setEditSession(null)
+    setLive(null)
+    setNotice('')
+    setLiveReload(v => v + 1)
+  }, [])
+  const reloadLiveAfter = useCallback((revision: string | null) => {
+    awaitRevisionRef.current = revision ? { revision, attempts: 0 } : null
+    setAwaitingRevision(revision)
+    setLive(null)
+    setLiveReload(v => v + 1)
+  }, [])
+  const afterCommit = useCallback((revision: string | null) => {
+    setNotice(revision ? '' : 'Committed to the deck. It is rebuilding; the outline is regenerated from it.')
+    setEditSession(null)
+    reloadLiveAfter(revision)
+  }, [reloadLiveAfter])
+
   const hoverTokenRef = useRef(0)
 
   const dismissOutlineHover = useCallback(() => {
@@ -531,10 +742,16 @@ export function DeckOutlineView({
   // Keyboard handling: Escape closes; 1..5 switches depth
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      // Keys typed in the outline editor are the editor's.
+      if ((event.target as HTMLElement | null)?.closest?.('.cm-editor')) return
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()
         dismissOutlineHover()
+        if (draftEdited) {
+          setNotice('The outline draft has edits. Commit it, or press Start over, before closing the outline.')
+          return
+        }
         onClose()
         return
       }
@@ -543,12 +760,12 @@ export function DeckOutlineView({
       if (target && /^(INPUT|SELECT|TEXTAREA)$/.test(target.tagName)) return
       if (event.key >= '1' && event.key <= '5') {
         event.preventDefault()
-        onChangeDepth(Number(event.key) as OutlineDepth)
+        changeDepth(Number(event.key) as OutlineDepth)
       }
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [onClose, onChangeDepth, dismissOutlineHover])
+  }, [onClose, changeDepth, dismissOutlineHover, draftEdited])
 
   // Ensure any live slide hover preview closes on unmount
   useEffect(
@@ -604,14 +821,17 @@ export function DeckOutlineView({
     })
   }, [])
 
-  const handleHoverEnter = useCallback(
+  // `live` previews the live deck whatever version the Read view shows.
+  const previewEntry = useCallback(
     (
-      event: ReactMouseEvent<HTMLElement>,
+      targetEl: HTMLElement,
       slide: DeckOutlineSlideNode,
       focusItem?: DeckOutlineItem,
+      live = false,
     ) => {
       const token = ++hoverTokenRef.current
-      const targetEl = event.currentTarget
+      const historical = !live && isHistoricalVersion
+      const versionBadge = live ? undefined : activeVersionBadge || undefined
       const rectObj = targetEl.getBoundingClientRect()
       const columnEl = targetEl.closest('.deck-outline-column')
       const columnRight = columnEl ? columnEl.getBoundingClientRect().right : rectObj.right
@@ -636,7 +856,7 @@ export function DeckOutlineView({
           ? `${slide.id}${explicitStep !== undefined ? `:frame-${explicitStep + 1}` : ''}`
           : `L${targetLine}`
 
-      if (!isHistoricalVersion && !slide.library && canUseAnnotationViewer) {
+      if (!historical && !slide.library && canUseAnnotationViewer) {
         const found =
           (sourceFile ? slideForSourceLine(sourceFile, targetLine) : null) ??
           (pageRoute && slide.id ? slideForId(pageRoute, slide.id) : null)
@@ -666,7 +886,7 @@ export function DeckOutlineView({
                 slide,
                 focusItem,
                 rect: fallbackRect,
-                versionBadge: activeVersionBadge || undefined,
+                versionBadge,
               })
             }
           })
@@ -675,6 +895,7 @@ export function DeckOutlineView({
       }
 
       if (
+        !live &&
         versionKey.startsWith('shadow:') &&
         !slide.library &&
         canUseAnnotationViewer &&
@@ -697,7 +918,7 @@ export function DeckOutlineView({
               slide,
               focusItem,
               rect: fallbackRect,
-              versionBadge: activeVersionBadge || undefined,
+              versionBadge,
             })
           }
         })
@@ -709,7 +930,7 @@ export function DeckOutlineView({
         slide,
         focusItem,
         rect: fallbackRect,
-        versionBadge: activeVersionBadge || undefined,
+        versionBadge,
       })
     },
     [
@@ -722,6 +943,61 @@ export function DeckOutlineView({
       activeVersionBadge,
     ],
   )
+
+  const handleHoverEnter = useCallback(
+    (event: ReactMouseEvent<HTMLElement>, slide: DeckOutlineSlideNode, focusItem?: DeckOutlineItem) =>
+      previewEntry(event.currentTarget, slide, focusItem),
+    [previewEntry],
+  )
+
+  // Hover from the editor, the library or the drawer: an id in this deck, or
+  // in the deck or version a `from=` / `rev=` line names.
+  const peekTarget = useCallback(
+    (anchor: HTMLElement, target: OutlinePeekTarget) => {
+      if (target.key === null) {
+        // The editor's ids name its own base; everywhere else, the live deck.
+        const base = mode === 'edit' && editSession ? parseDeckOutline({ source: editSession.baseSource, slides: slidesMeta, sourceFile }) : liveOutline
+        const found = base ? findOutlineEntry(base, target.id) : null
+        if (found) previewEntry(anchor, found.slide, found.item, true)
+        return
+      }
+      const token = ++hoverTokenRef.current
+      const ext = externalSources[target.key]
+      const { project, revision } = parseOutlineSourceKey(target.key, { project: doc.name })
+      const extOutline = ext ? parseDeckOutline({ source: ext.source }) : null
+      const found = extOutline ? findOutlineEntry(extOutline, target.id) : null
+      const rectObj = anchor.getBoundingClientRect()
+      const fallbackRect = { left: rectObj.left, top: rectObj.top, right: rectObj.right, bottom: rectObj.bottom, width: rectObj.width, height: rectObj.height }
+      const badge = `${project}${revision ? ` @ ${revision.replace(/^build-/, 'build ').slice(0, 13)}` : ' (live)'}`
+      const showCard = () => {
+        if (found && hoverTokenRef.current === token) {
+          setFallbackPreview({ slide: found.slide, focusItem: found.item, rect: fallbackRect, versionBadge: badge })
+        }
+      }
+      const file = project === doc.name ? sourceFile : ext?.file
+      const rendered = !revision || revision.startsWith('build-')
+      if (!rendered || !file || found?.slide.library) {
+        hideSlide()
+        showCard()
+        return
+      }
+      const slideId = target.id.split(':')[0]
+      setFallbackPreview(null)
+      void showAnySlidePreview(
+        deckSlideHref(project, file, slideId, revision),
+        computeOutlinePreviewAnchorRect(anchor, { w: 640, h: 360 }),
+        'deck-outline',
+        () => hoverTokenRef.current === token,
+      ).then(opened => { if (!opened) showCard() })
+    },
+    [mode, editSession, slidesMeta, sourceFile, liveOutline, previewEntry, externalSources, doc.name],
+  )
+  const endPeek = useCallback((event?: MouseEvent) => {
+    hoverTokenRef.current += 1
+    if (event) hideSlideUnlessIntoViewer(event)
+    else hideSlide()
+    setFallbackPreview(null)
+  }, [])
 
   const handleHoverLeave = useCallback((event: ReactMouseEvent<HTMLElement>) => {
     hoverTokenRef.current += 1
@@ -763,6 +1039,58 @@ export function DeckOutlineView({
       return true
     })
   }, [currentSourceRev, renderedRevision, shadowVersions, sourceRevisions])
+
+  // How an outline line names the version the Read view shows, for copies.
+  const versionProvenanceKey = useMemo(() => {
+    if (versionKey.startsWith('shadow:')) return `@build-${versionKey.slice('shadow:'.length)}`
+    if (versionKey.startsWith('source:')) return `@${versionKey.slice('source:'.length)}`
+    if (versionKey === 'rendered' && renderedRevision) return `@${renderedRevision}`
+    return null
+  }, [versionKey, renderedRevision])
+  const [copiedId, setCopiedId] = useState<string | null>(null)
+  const copySlice = useCallback((id: string) => {
+    if (!sourceState.source || !versionProvenanceKey) return
+    const text = formatEditableDeckOutlineEntry(sourceState.source, id, { depth: Math.max(depth, 2), from: versionProvenanceKey })
+    if (!text) return
+    addExternalSource(versionProvenanceKey, {
+      source: sourceState.source,
+      project: doc.name,
+      file: sourceFile,
+      revision: versionProvenanceKey.slice(1),
+    })
+    void navigator.clipboard?.writeText(text).then(
+      () => { setCopiedId(id); window.setTimeout(() => setCopiedId(c => (c === id ? null : c)), 1600) },
+      () => setNotice('The browser refused clipboard access; select the entry in Edit mode instead.'),
+    )
+  }, [sourceState.source, versionProvenanceKey, depth, addExternalSource, doc.name, sourceFile])
+  const renderCopyButton = (id: string, label: string) =>
+    versionProvenanceKey ? (
+      <button
+        type="button"
+        className="deck-outline-jump-btn"
+        title={`Copy this entry's outline lines, stamped with this version, to paste into an outline draft`}
+        aria-label={`Copy slice: ${label}`}
+        onClick={e => {
+          e.stopPropagation()
+          copySlice(id)
+        }}
+      >
+        {copiedId === id ? 'Copied' : 'Copy slice'}
+      </button>
+    ) : null
+
+  const restoreToDraft = useCallback((text: string, replaceId: string | null, anchor: { afterId: string | null; sectionId: string | null }) => {
+    const base = editSession ?? (live && !live.error ? newSession(live, depth) : null)
+    if (!base) {
+      setNotice('The live deck has not loaded yet; try again in a moment.')
+      return
+    }
+    if (versionProvenanceKey && sourceState.source) {
+      addExternalSource(versionProvenanceKey, { source: sourceState.source, project: doc.name, file: sourceFile, revision: versionProvenanceKey.slice(1) })
+    }
+    setEditSession({ ...base, draft: placeInDraft(base.draft, text, replaceId, anchor), nonce: base.nonce + 1 })
+    setMode('edit')
+  }, [editSession, live, newSession, depth, versionProvenanceKey, sourceState.source, addExternalSource, doc.name, sourceFile])
 
   const renderBackingSummaryLabel = (slide: DeckOutlineSlideNode): string | null => {
     if (depth >= 5) return null
@@ -949,6 +1277,7 @@ export function DeckOutlineView({
                 {isExpanded ? 'Collapse details' : backingChip}
               </button>
             )}
+            {renderCopyButton(slide.id, slide.title)}
             {!isHistoricalVersion && slide.slideIndex !== null && !slide.library && (
               <button
                 type="button"
@@ -1027,6 +1356,7 @@ export function DeckOutlineView({
             <span className="deck-outline-section-count">
               {sec.slides.length} slide{sec.slides.length === 1 ? '' : 's'}
             </span>
+            {renderCopyButton(sec.id, sec.title)}
             {!isHistoricalVersion && sec.slideIndex !== null && !sec.library && (
               <button
                 type="button"
@@ -1130,13 +1460,33 @@ export function DeckOutlineView({
                 ? `, ${outline.stats.librarySlideCount} library`
                 : ''}
             </span>
-            {activeVersionBadge && (
+            {activeVersionBadge && (mode === 'read' || mode === 'diff') && (
               <span className="deck-outline-readonly-badge">({activeVersionBadge})</span>
+            )}
+            {(mode === 'edit' || mode === 'library') && (
+              <span className="deck-outline-readonly-badge deck-outline-live-badge">live deck</span>
             )}
           </div>
         </div>
 
         <div className="deck-outline-controls">
+          <div className="deck-outline-depth-group" role="group" aria-label="Outline mode">
+            {(['read', 'edit', 'library', 'diff'] as OutlineMode[]).map(m => (
+              <button
+                key={m}
+                type="button"
+                className={`deck-outline-depth-btn deck-outline-depth-btn--wide${mode === m ? ' deck-outline-depth-btn--active' : ''}`}
+                aria-pressed={mode === m}
+                onClick={() => {
+                  dismissOutlineHover()
+                  setMode(m)
+                }}
+              >
+                {MODE_LABELS[m]}
+              </button>
+            ))}
+          </div>
+
           <div className="deck-outline-depth-group" role="group" aria-label="Outline depth">
             <span className="deck-outline-depth-label">Depth</span>
             {([1, 2, 3, 4, 5] as OutlineDepth[]).map(d => (
@@ -1147,7 +1497,7 @@ export function DeckOutlineView({
                 aria-pressed={depth === d}
                 aria-label={`Outline depth ${d}: ${DEPTH_LABELS[d]}`}
                 title={`${d} · ${DEPTH_LABELS[d]}`}
-                onClick={() => onChangeDepth(d)}
+                onClick={() => changeDepth(d)}
               >
                 {d}
               </button>
@@ -1158,7 +1508,9 @@ export function DeckOutlineView({
           <select
             className="deck-outline-select"
             aria-label="Outline version"
-            value={versionKey}
+            disabled={mode === 'edit' || mode === 'library'}
+            title={mode === 'edit' || mode === 'library' ? 'Editing and the library work on the live deck' : undefined}
+            value={mode === 'edit' || mode === 'library' ? 'current' : versionKey}
             onChange={e => {
               dismissOutlineHover()
               setVersionKey(e.target.value)
@@ -1200,6 +1552,7 @@ export function DeckOutlineView({
             )}
           </select>
 
+          {mode === 'read' && (<>
           <button
             type="button"
             className={`deck-outline-pill-btn${showNotes || depth === 5 ? ' deck-outline-pill-btn--active' : ''}`}
@@ -1220,6 +1573,7 @@ export function DeckOutlineView({
           >
             IDs
           </button>
+          </>)}
 
           <button
             type="button"
@@ -1227,6 +1581,7 @@ export function DeckOutlineView({
             aria-label="Return to slides"
             onClick={() => {
               dismissOutlineHover()
+              if (draftEdited && !window.confirm('Discard the edited outline draft and return to the slides?')) return
               onClose()
             }}
           >
@@ -1235,8 +1590,71 @@ export function DeckOutlineView({
         </div>
       </header>
 
+      {notice && (
+        <div className="deck-outline-notice" role="status">
+          {notice}
+          <button type="button" className="deck-outline-pill-btn" aria-label="Dismiss" onClick={() => setNotice('')}>✕</button>
+        </div>
+      )}
+
+      {mode !== 'read' && (
+        <div className="deck-outline-workspace" onScroll={dismissOutlineHover}>
+          {PAGES_FROM !== 'store' ? (
+            <div className="deck-outline-status deck-outline-status--error">Deck source is unavailable outside store mode.</div>
+          ) : live?.error ? (
+            <div className="deck-outline-status deck-outline-status--error" role="alert">{live.error}</div>
+          ) : !live ? (
+            <div className="deck-outline-status" role="status">
+              {awaitingRevision
+                ? `Committed as revision ${awaitingRevision.slice(0, 7)}; waiting for the deck to accept it…`
+                : 'Loading the live deck…'}
+            </div>
+          ) : mode === 'edit' ? (
+            editSession ? (
+              <DeckOutlineEditPanel
+                key={`${editSession.baseRevision}:${editSession.depth}`}
+                projectName={doc.name}
+                sourceFile={sourceFile}
+                session={editSession}
+                setDraft={setDraft}
+                onRestart={restartSession}
+                onCommitted={afterCommit}
+                externalSources={externalSources}
+                addExternalSource={addExternalSource}
+                peek={peekTarget}
+                endPeek={endPeek}
+                renderRich={text => renderOutlineRichHtml(text, macros)}
+              />
+            ) : (
+              <div className="deck-outline-status" role="status">Preparing the outline draft…</div>
+            )
+          ) : mode === 'library' ? (
+            <DeckOutlineLibraryPanel
+              projectName={doc.name}
+              sourceFile={sourceFile}
+              live={live}
+              onCommitted={reloadLiveAfter}
+              peek={peekTarget}
+              endPeek={endPeek}
+              renderRich={text => renderOutlineRichHtml(text, macros)}
+            />
+          ) : (
+            <DeckOutlineDiffPanel
+              versionLabel={activeVersionBadge}
+              versionSource={versionKey !== 'current' && !sourceState.loading && !sourceState.error ? sourceState.source : null}
+              versionKey={versionProvenanceKey}
+              liveSource={live.source}
+              depth={depth}
+              onRestore={restoreToDraft}
+              renderRich={text => renderOutlineRichHtml(text, macros)}
+            />
+          )}
+        </div>
+      )}
+
       <div
         className="deck-outline-scroll"
+        hidden={mode !== 'read'}
         onScroll={dismissOutlineHover}
       >
         <div className="deck-outline-column">

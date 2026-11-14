@@ -43,6 +43,7 @@ export const VIEW_TOOL = {
           overview: { type: 'boolean', description: 'Decks: return the lightweight slide index (numbers, titles, ids, fragment counts/refs, source lines, prepared capture refs) synchronously without launching a browser.' },
           outline: { type: 'boolean', description: 'Decks: return the multi-resolution outline synchronously without launching a browser (sections, slide titles, beats, .r-stack frames, non-bullet block annotations, and library/locked flags).' },
           depth: { type: 'integer', minimum: 1, maximum: 5, description: 'Decks (with outline: true): outline depth 1..5 (1: sections, 2: slide titles, 3: main beats [default], 4: sub-bullets, 5: full slide + speaker notes).' },
+          showIds: { type: 'boolean', description: 'Decks (with outline: true): give the editable outline, every line ending in the stable id of its section, slide ({#slide-id}) or beat ({#slide-id:n}, sub-bullets {#slide-id:n:m}); ids name source blocks for structural revision.' },
           // Chapter selection
           lines: { type: 'string', description: 'Chapters: source-line window, "120" or "120-186"; selects the overlapping rendered source blocks. Unmapped lines refuse explicitly.' },
           heading: { type: 'string', description: 'Chapters: exact heading text; selects that section.' },
