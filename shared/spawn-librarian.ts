@@ -1,6 +1,6 @@
 import { createLiveStore } from './live-store.ts'
 export type LivenessState = 'alive' | 'dead' | 'spawning' | 'wedged' | 'unknown'
-export type SpawnFailureReason = 'launch-failed' | 'login-timeout' | 'policy-denied' | 'name-bounced'
+export type SpawnFailureReason = 'launch-failed' | 'login-timeout' | 'policy-denied' | 'name-bounced' | 'killed'
 
 export interface AgentRecord {
   id: string

@@ -19,17 +19,15 @@
 // state is unchanged is the same fact, not a new one.
 export const DEAD_LOGIN_MARKER = 'deadIdentityLoginRefused'
 
-// The refusal text. Split from the no-row case deliberately: for a dead row
-// "spawn must create the shell" is not merely unhelpful, it names the wrong
-// operation -- spawn cannot revive a retired identity and reanimate can. A
-// failure message that sends the reader to the wrong verb is worse than one
-// that says nothing.
+// The refusal text, to the refused process. A retired identity's process is
+// one somebody meant to stop -- a kill that did not reach it, typically one
+// made while it was still starting -- so the server stops it rather than
+// inviting it to be revived. Split from the no-row case deliberately: "spawn
+// must create the shell" names the wrong operation for a dead row.
 export function deadIdentityRefusal(agent) {
   const label = agent.friendly_name || agent.id
-  return `Agent "${agent.id}" was retired (marked dead), so no messages are delivered to this process. `
-    + `A process is running for a retired identity. Restore delivery with `
-    + `lifecycle(agent: "${label}", action: "reanimate"), which clears the flag and lets this login through; `
-    + `the process does not need to restart. Until then every message to ${label} is refused "recipient is dead".`
+  return `Agent "${agent.id}" was retired (killed), so this login is refused and no messages are delivered to ${label}. `
+    + `This process outlived the kill; the server is asking its daemon to stop it.`
 }
 
 export function alreadyAnnounced(agent) {
@@ -56,25 +54,47 @@ async function resolveOwner(store, agent) {
   return tasks[0]?.delegated_by || agent.parent_agent_id || null
 }
 
-// `daemonKey` is the box the process is on, read from the agent's live route or
-// the key recorded at mint. It is named rather than a tmux session because the
-// session name is not recorded on this row -- the column was dropped -- and a
-// conventional name reconstructed from the friendly name would be a guess
-// dressed as evidence. The reader needs to know which machine to look on; that
-// much is recorded.
-export async function announceDeadIdentityLogin({ store, chat, event, log }, agent) {
+// `daemonKey` is the box the process is on: the refused login's own route
+// proof, else the agent's live route, else the key recorded at mint.
+// `tmuxSession` is the session the process reports it runs in.
+//
+// `stop` asks that daemon to kill the process (kill-session, which accepts the
+// named session only once it observes the session's processes carrying this
+// agent's fleet id) and resolves to what the daemon answered. The notice says
+// what happened; it no longer tells the owner to reanimate an agent they
+// killed.
+export function stopOutcomeLine(outcome, { daemonKey, tmuxSession }) {
+  const where = `${tmuxSession ? `tmux \`${tmuxSession}\`` : 'its session'}${daemonKey ? ` on \`${daemonKey}\`` : ''}`
+  if (!outcome) return `No daemon could be named for it, so nothing stopped it: ${where} may still be running.`
+  if (outcome.error) return `Stopping it failed: ${outcome.error}. ${where} may still be running.`
+  const result = outcome.result || {}
+  if (result.ok === false) return `Stopping it did not finish: ${result.error || result.reason || 'the daemon answered ok:false'}.`
+  if (result.terminal_unresolved) return `${daemonKey} has no record of it and could not confirm ${where} as this agent, so nothing was stopped: ${result.reason || 'terminal unresolved'}.`
+  if (result.already_unavailable) return `${daemonKey} found ${where} already gone.`
+  const killed = Array.isArray(result.killed_sessions) && result.killed_sessions.length
+    ? result.killed_sessions.map(name => `\`${name}\``).join(', ')
+    : where
+  return `The server had ${daemonKey} stop it: killed ${killed}.`
+}
+
+export async function announceDeadIdentityLogin({ store, chat, event, log, stop = null }, agent, { daemonKey: loginDaemonKey = null, tmuxSession = null } = {}) {
   const warn = message => { try { log?.warn?.(message) } catch { /* log sink is best-effort */ } }
   try {
     if (!agent?.id || !agent.dead) return { announced: false, ignored: 'not-dead' }
-    if (alreadyAnnounced(agent)) return { announced: false, duplicate: true }
+    const route = await store.getAgentDaemonRoute?.(agent.id)
+    const daemonKey = loginDaemonKey || route?.daemon_key || agent.metadata?.spawn_daemon_key || null
+    // Every refused login is a running process, so every one is stopped; the
+    // notice below stays once per death episode.
+    let outcome = null
+    if (stop && daemonKey) {
+      try { outcome = { result: await stop({ daemonKey, agentId: agent.id, tmuxSession }) } } catch (error) { outcome = { error: error?.message || String(error) } }
+    }
+    if (alreadyAnnounced(agent)) return { announced: false, duplicate: true, stopped: outcome }
     const label = agent.friendly_name || agent.id
     const ts = new Date().toISOString()
-    const route = await store.getAgentDaemonRoute?.(agent.id)
-    const daemonKey = route?.daemon_key || agent.metadata?.spawn_daemon_key || null
     const where = daemonKey ? ` a live process on \`${daemonKey}\`` : ' a live process'
-    const text = `**\`${label}\` is running but retired** —${where} just tried to log in and was refused because the identity is marked dead, `
-      + `so every message to it is being dropped and it looks awake on the roster. `
-      + `Restore it with \`lifecycle(agent: "${label}", action: "reanimate")\` — the running process logs in on its own afterwards and keeps its work.\n\n`
+    const text = `**\`${label}\` was killed, but its process was still running** —${where}${tmuxSession ? ` in tmux \`${tmuxSession}\`` : ''} just tried to log in and was refused because the identity is retired. `
+      + `${stopOutcomeLine(outcome, { daemonKey, tmuxSession })}\n\n`
       + `agent_id: \`${agent.id}\` · observed at ${ts}`
 
     await event?.({
@@ -82,14 +102,14 @@ export async function announceDeadIdentityLogin({ store, chat, event, log }, age
       timestamp: ts,
       from: agent.id,
       to: agent.id,
-      text: `${label} refused login: identity retired while its process runs`,
+      text: `${label} refused login: identity retired while its process runs; ${outcome ? 'stop requested' : 'not stopped'}`,
       unread: false,
     })
 
     const ownerId = await resolveOwner(store, agent)
     if (ownerId) {
       await chat?.('fleet:tlda', ownerId, text,
-        { type: 'dead_identity_login', agent_id: agent.id, daemon_key: daemonKey })
+        { type: 'dead_identity_login', agent_id: agent.id, daemon_key: daemonKey, tmux_session: tmuxSession, stop: outcome })
     }
     // Marked only once the announcement is out. Marking first would dedupe a
     // notice that was never sent: a throw in the event or the chat would leave
@@ -98,7 +118,7 @@ export async function announceDeadIdentityLogin({ store, chat, event, log }, age
     // failure costs a duplicate attempt on the next login, which is cheap and
     // self-correcting, and the logins keep coming while the state persists.
     await store.updateAgentMeta?.(agent.id, { [DEAD_LOGIN_MARKER]: { ts, daemon_key: daemonKey } })
-    return { announced: true, ownerId }
+    return { announced: true, ownerId, stopped: outcome }
   } catch (error) {
     // Total by contract, the same contract as `notifyOwningDaemonOfFailure`:
     // this reports a refusal that has already been decided, so a failure here

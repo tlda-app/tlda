@@ -188,6 +188,7 @@ import { pendingNativeSubagentNotifications } from './lib/native-subagent-notifi
 import { resolveSpawnMachine, mintableProjects, SPAWN_MACHINE_PREF_KEY } from './lib/spawn-routing.mjs'
 import { admitNeverJoinedVerdict, notifyOwningDaemonOfFailure } from './lib/never-joined-admission.mjs'
 import { announceDeadIdentityLogin, deadIdentityRefusal } from './lib/dead-identity-login.mjs'
+import { cancelStartupWaiters, isRetiredDuringLaunch } from './lib/kill-during-startup.mjs'
 import { admitWakeBaseResolved } from './lib/wake-base-admission.mjs'
 import { loginReturnNoticeHandover } from './lib/login-return-notice.mjs'
 import { emitAgentDiedEvent } from './lib/agent-died-event.mjs'
@@ -2684,6 +2685,9 @@ function deliverWakeLaunchFailure(entry, detail) {
 // Mint and wake share the spawn outcome path; the failure notice must say
 // which was attempted. pendingAgentId is set only for fresh mints.
 function deliverSpawnOutcomeFailure(entry, detail, pendingAgentId) {
+  // A launch stopped because its agent was killed while starting: the kill
+  // is the outcome, and its requester already has it.
+  if (isRetiredDuringLaunch(detail)) return
   if (pendingAgentId) return deliverSpawnLaunchFailure(entry, detail)
   return deliverWakeLaunchFailure(entry, detail)
 }
@@ -5792,6 +5796,14 @@ app.post('/api/soft-interrupt', requireRead, async (req, res) => {
 // and retiring the identity is the whole kill: delivery stops and the next
 // login is refused. Whatever runs elsewhere -- a cloud session -- is not
 // ended by this, and the result says so rather than claiming it was.
+function cancelKilledAgentStartup(agentId, requestedBy = null) {
+  return cancelStartupWaiters({
+    mailboxLibrarian,
+    spawnLibrarian,
+    record: (entry, status, detail) => deliverSpawnMailboxCompletion(entry, status, detail),
+  }, agentId, { requestedBy })
+}
+
 async function killSession(agent) {
   const { seat, error, noDaemon } = await agentRouteOrError(agent)
   if (seat) return { seat, result: await sendDaemonDurable(seat.daemon_key, 'kill-session', terminalRpcPayload(agent, seat)) }
@@ -5810,6 +5822,7 @@ app.post('/api/kill-session', requireRead, async (req, res) => {
     if (result?.terminal_unresolved) {
       throw new Error(`${seat.daemon_key} has no terminal binding for ${agent.friendly_name || agent.id}; nothing was killed or retired: ${result.reason}`)
     }
+    cancelKilledAgentStartup(agent.id)
     await markAgentDeadAndRetire(agent.id, 'kill-session')
     const killEvent = { type: 'kill-session', from: SERVER_OWNER_ID, to: agent.id, text: `Killed ${agent.friendly_name || agent.id}` }
     await fleetStore.share(killEvent)
@@ -8935,13 +8948,26 @@ async function dispatchFleetWsMessage(ws, msg) {
         // ends here: a process logging in for a retired identity is the only
         // evidence the server ever gets that the two authorities disagree, and
         // it used to be spent on an error the refused process cannot act on.
-        await announceDeadIdentityLogin({
+        //
+        // A retired identity's process is one a kill did not reach, so it is
+        // stopped here through the daemon it logged in from, with the session
+        // it names, rather than left running and offered for reanimation.
+        // Refused first: the stop waits on a daemon and the refusal must not.
+        error(deadIdentityRefusal(existing))
+        let loginDaemonKey = null
+        try { loginDaemonKey = loginDaemonRouteProof(msg)?.daemon_key || null } catch { /* the stop falls back to the recorded route */ }
+        void announceDeadIdentityLogin({
           store: fleetStore,
           chat: (...args) => fleetStore.chat(...args),
           event: record => fleetStore.insertEventRecord(record, { notify: false }),
           log: console,
-        }, existing)
-        error(deadIdentityRefusal(existing))
+          stop: async ({ daemonKey, agentId, tmuxSession }) => {
+            if (daemonless(daemonKey)) throw new Error(`${daemonKey} runs no daemon, so nothing there holds this process`)
+            return sendDaemonDurable(daemonKey, 'kill-session',
+              { agent_id: agentId, ...(tmuxSession ? { tmux_session: tmuxSession } : {}) },
+              { attemptTimeoutMs: 10_000, totalDeadlineMs: 20_000 })
+          },
+        }, existing, { daemonKey: loginDaemonKey, tmuxSession: typeof msg.tmux_session === 'string' ? msg.tmux_session : null })
         return
       }
       let routeProof
@@ -10966,6 +10992,7 @@ async function dispatchFleetWsMessage(ws, msg) {
         error(`${seat.daemon_key} has no terminal binding for ${agent.friendly_name || agent.id}; nothing was killed or retired: ${result.reason}`)
         return
       }
+      cancelKilledAgentStartup(agent.id, ws._tldaAgentId || null)
       await markAgentDeadAndRetire(agent.id, 'kill-session')
       // Killing the parent ends its native subagents too, but this handler has
       // not observed that — it has observed that it asked. The daemon's next
