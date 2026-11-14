@@ -19,7 +19,7 @@ import { bookRootsFrom } from '../../shared/quarto-project-config.mjs'
 import { qmdDeckRenderRoots, qmdSupplementalRenderRoots } from '../../shared/qmd-deck-roots.mjs'
 import { withBookRenderMetadata } from './book-render-metadata.mjs'
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { parse as parseYaml, parseDocument } from 'yaml'
+import { isMap, isScalar, isSeq, parse as parseYaml, parseDocument } from 'yaml'
 import { promisify } from 'node:util'
 import { authoredTldaRole } from '../../shared/course-item-role.mjs'
 
@@ -308,7 +308,26 @@ export function ordinaryRootsToCompile(declared, projectDir, changedFiles, hasRe
   })
 }
 
-export async function withProjectPreRenderDisabled(projectDir, render, derivedRoot = null) {
+// Put `derivedRoot` where `masterRoot` stands in a book's chapter list, or at
+// its end when the master is not listed. Walks the same entries
+// `bookRootsFrom` reads: chapter strings, and `part` / `chapters` maps.
+function substituteBookChapter(document, masterRoot, derivedRoot) {
+  const clean = value => String(value).replace(/\\/g, '/').replace(/^\.?\/+/, '')
+  let replaced = false
+  const visit = node => {
+    if (isSeq(node)) {
+      for (const item of node.items) {
+        if (isScalar(item) && clean(item.value) === masterRoot) { item.value = derivedRoot; replaced = true }
+        else visit(item)
+      }
+    } else if (isMap(node)) visit(node.get('chapters', true))
+  }
+  const chapters = document.getIn(['book', 'chapters'], true)
+  visit(chapters)
+  if (!replaced && isSeq(chapters)) chapters.add(document.createNode(derivedRoot))
+}
+
+export async function withProjectPreRenderDisabled(projectDir, render, derivedRoot = null, masterRoot = null) {
   const configPath = ['_quarto.yml', '_quarto.yaml', '_quarto_book.yml', '_quarto_book.yaml']
     .map(name => join(projectDir, name))
     .find(path => existsSync(path))
@@ -324,6 +343,12 @@ export async function withProjectPreRenderDisabled(projectDir, render, derivedRo
   // losing the project's extensions, filters and format settings. A generated
   // handout belongs to the same project as its master for this render only.
   if (derivedRoot) document.setIn(['project', 'render'], [derivedRoot])
+  // A book resolves its format's extensions (live-html's `live`) only for a
+  // file in its chapter list, and `project.render` alone does not make one.
+  // The generated handout takes its master's place there for this render, so
+  // it keeps the master's position and numbering. The handout is not in the
+  // revision's own chapter list, which the app reads as members.
+  if (derivedRoot && masterRoot && document.hasIn(['book', 'chapters'])) substituteBookChapter(document, masterRoot, derivedRoot)
   writeFileSync(configPath, document.toString())
   try {
     return await render()
@@ -521,7 +546,7 @@ export async function buildQuartoProject(name, log = console.log, {
           const settled = await Promise.allSettled([
             withProjectPreRenderDisabled(projectDir, runMasterRender),
             withProjectPreRenderDisabled(handoutDir, () =>
-              renderRoot({ projectDir: handoutDir, root: handoutRoot, name, log }), handoutRoot),
+              renderRoot({ projectDir: handoutDir, root: handoutRoot, name, log }), handoutRoot, root),
           ])
           const failed = settled.find(outcome => outcome.status === 'rejected')
           if (failed) throw failed.reason

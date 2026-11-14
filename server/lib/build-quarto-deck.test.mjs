@@ -6,6 +6,7 @@ import test from 'node:test'
 
 import { buildQuartoProject, linkedDeck, withProjectPreRenderDisabled } from './build-quarto-project.mjs'
 import { parse as parseYaml } from 'yaml'
+import { bookRootsFrom } from '../../shared/quarto-project-config.mjs'
 import { retainArtifact } from './build-artifacts.mjs'
 import { createDocumentManifest } from './document-manifest.mjs'
 import { finalizeDocumentBuild } from './document-build-finalizer.mjs'
@@ -45,6 +46,46 @@ test('a derived render retains project settings and restores the authored config
       throw failure
     }, 'homework/master.handout.qmd'), error => error === failure)
     assert.equal(readFileSync(configPath, 'utf8'), original)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// A book resolves its format's extensions only for files in its chapter list,
+// so a generated handout outside it failed with "Unable to read the extension
+// 'live'" (homework-07 on testing, 2026-11-14).
+test('a derived render takes its master\'s place in a book\'s chapter list, and the config is restored', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'quarto-derived-book-'))
+  const configPath = join(dir, '_quarto.yml')
+  const original = [
+    '# authored config', 'project:', '  type: tlda', '  pre-render:', '    - bin/build-handouts.py',
+    'book:', '  title: Course', '  chapters:',
+    '    - part: index.qmd', '      chapters:', '        - chapters/intro.qmd', '        - homework/homework-07.qmd # the master',
+    '    - part: part1.qmd', '      chapters:', '        - chapters/later.qmd',
+    '    - references.qmd', 'format: live-html', '',
+  ].join('\n')
+  writeFileSync(configPath, original)
+  try {
+    const failure = new Error('render failed')
+    await assert.rejects(withProjectPreRenderDisabled(dir, async () => {
+      const config = parseYaml(readFileSync(configPath, 'utf8'))
+      assert.deepEqual(bookRootsFrom(config), [
+        'index.qmd', 'chapters/intro.qmd', 'homework/homework-07.handout.qmd', 'part1.qmd', 'chapters/later.qmd', 'references.qmd',
+      ])
+      assert.deepEqual(config.project.render, ['homework/homework-07.handout.qmd'])
+      assert.deepEqual(config.project['pre-render'], [])
+      assert.equal(config.format, 'live-html')
+      throw failure
+    }, 'homework/homework-07.handout.qmd', 'homework/homework-07.qmd'), error => error === failure)
+    assert.equal(readFileSync(configPath, 'utf8'), original)
+
+    // A master the book does not list: the handout joins the end of the list.
+    const unlisted = original.replace('        - homework/homework-07.qmd # the master\n', '')
+    writeFileSync(configPath, unlisted)
+    await withProjectPreRenderDisabled(dir, async () => {
+      assert.deepEqual(bookRootsFrom(parseYaml(readFileSync(configPath, 'utf8'))).at(-1), 'homework/homework-07.handout.qmd')
+    }, 'homework/homework-07.handout.qmd', 'homework/homework-07.qmd')
+    assert.equal(readFileSync(configPath, 'utf8'), unlisted)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
