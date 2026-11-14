@@ -280,7 +280,7 @@ export function ClassroomDocument({ page, beside = null, identity, assignment, s
     })
     return () => { cancelled = true }
   }, [identity, page.documentKey])
-  const navigation = useMemo(() => ({ anchor: page.anchor,
+  const navigation = useMemo(() => ({ anchor: page.anchor, addressShape: shapeId,
     fixedSize: page.fixedSize && page.width && page.height ? { w: page.width, h: page.height } : undefined, open: (source: string, path: string, anchor: string | null, title: string | null) => {
     void (async () => {
       const target = new URL(path, source)
@@ -293,7 +293,7 @@ export function ClassroomDocument({ page, beside = null, identity, assignment, s
       onPage({ documentKey: page.documentKey, file: decodeURIComponent(target.pathname.slice(base.pathname.length)),
         ...(page.sourceUrl ? { sourceUrl: `${target.origin}${target.pathname}` } : {}), title: title || undefined, anchor: anchor || undefined })
     })().catch(failure => setMediaError(failure.message))
-  } }), [page, onPage])
+  } }), [page, onPage, shapeId])
   useEffect(() => {
     if (!editor || !media) return
     const abort = new AbortController()

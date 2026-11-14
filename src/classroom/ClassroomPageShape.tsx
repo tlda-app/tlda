@@ -61,9 +61,9 @@ function ClassroomPage({ shape }: { shape: ClassroomPageShape }) {
   const readingAt = useValue('Classroom chapter heading in view', () => {
     const current = editor.getShape(shape.id) as unknown as ClassroomPageShape | undefined
     const element = frame.current
-    if (!headings || navigation?.fixedSize || !current || !element?.offsetWidth) return null
+    if (!headings || navigation?.fixedSize || navigation?.addressShape !== shape.id || !current || !element?.offsetWidth) return null
     return chapterHeadingInView(headings.positions, headings.outline, { pageTop: current.y, scale: current.props.w / element.offsetWidth }, editor.getViewportPageBounds())
-  }, [editor, shape.id, headings, navigation?.fixedSize])
+  }, [editor, shape.id, headings, navigation?.fixedSize, navigation?.addressShape])
   useEffect(() => {
     if (readingAt === null || pendingAnchor.current || isDeckNavActive(shape.id) || location.hash.startsWith('#/')) return
     const hash = readingAt ? `#${encodeURIComponent(readingAt)}` : ''
