@@ -1,3 +1,5 @@
 # Generated, minified bundle: its trailing spaces are inside string literals,
 # so the whitespace check must not ask for them to be removed.
 extensions/drawable-tldraw/drawable.js -whitespace
+# Captured tmux panes: trailing blank lines are part of the captured screen.
+daemon/fixtures/*.pane.txt -whitespace
