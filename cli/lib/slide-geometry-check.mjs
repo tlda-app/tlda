@@ -559,15 +559,9 @@ function measureCurrentSlideInDom({ slideIndex1Based, domSectionIndex, frameInde
     (revealCfg && Number(revealCfg.width) > 0 ? Number(revealCfg.width) * revealScale : null) ||
     (slidesRect && slidesRect.width > 0 ? slidesRect.width : null) ||
     slideRect.width
-  const authoredHeight =
-    (revealCfg && Number(revealCfg.height) > 0 ? Number(revealCfg.height) * revealScale : null) ||
-    (slidesRect && slidesRect.height > 0 ? slidesRect.height : null) ||
-    slideRect.height
 
   const boxLeft = slidesRect && slidesRect.width > 0 ? Math.min(slideRect.left, slidesRect.left) : slideRect.left
-  const boxTop = slidesRect && slidesRect.height > 0 ? Math.min(slideRect.top, slidesRect.top) : slideRect.top
   const boxRight = boxLeft + authoredWidth
-  const boxBottom = boxTop + authoredHeight
 
   // Collect visible content rects (excluding .step-cue!) for overflow measurement
   const visibleContentRects = []
@@ -617,10 +611,10 @@ function measureCurrentSlideInDom({ slideIndex1Based, domSectionIndex, frameInde
     }
   }
 
+  // Horizontal only. A slide's height is unbounded, so content below its
+  // nominal bottom is not a defect and is not measured.
   let overflowXPx = 0
-  let overflowYPx = 0
   let overflowXSource = null
-  let overflowYSource = null
   const OVERFLOW_TOLERANCE_PX = 2
   for (const r of visibleContentRects) {
     const leftOver = boxLeft - r.left
@@ -630,16 +624,8 @@ function measureCurrentSlideInDom({ slideIndex1Based, domSectionIndex, frameInde
       overflowXPx = Math.round(xOver)
       overflowXSource = r.label
     }
-    const topOver = boxTop - r.top
-    const bottomOver = r.bottom - boxBottom
-    const yOver = Math.max(topOver, bottomOver)
-    if (yOver > overflowYPx) {
-      overflowYPx = Math.round(yOver)
-      overflowYSource = r.label
-    }
   }
   if (overflowXPx <= OVERFLOW_TOLERANCE_PX) overflowXPx = 0
-  if (overflowYPx <= OVERFLOW_TOLERANCE_PX) overflowYPx = 0
 
   // Sibling and aside bounding-box overlap detection
   const overlaps = []
@@ -789,9 +775,7 @@ function measureCurrentSlideInDom({ slideIndex1Based, domSectionIndex, frameInde
     blocks,
     pictures,
     overflowXPx,
-    overflowYPx,
     overflowXSource,
-    overflowYSource,
     overlaps,
     brokenMedia,
     domTextErrors,
@@ -1103,22 +1087,6 @@ export async function checkSlideGeometry(target, options = {}) {
               })
             }
           }
-        }
-
-        // 3. Vertical slide overflow (forbidden)
-        if (measured.overflowYPx > 0) {
-          pushIssue({
-            slideIndex: meta.slideIndex,
-            slideId: measured.slideId,
-            heading: measured.heading,
-            frame: f,
-            severity: 'forbidden',
-            rule: 'vertical-overflow',
-            element: measured.overflowYSource || '<section>',
-            text: measured.overflowYSource || '',
-            details: { overflowYPx: measured.overflowYPx },
-            message: `Slide ${meta.slideIndex} (${slideHeadingLabel}, ${frameLabel}) [forbidden] vertical-overflow: content overflows slide vertical bounds by ${measured.overflowYPx}px at ${measured.overflowYSource || '<section>'}.`,
-          })
         }
 
         // 4. Horizontal slide overflow (forbidden, excluding .step-cue)

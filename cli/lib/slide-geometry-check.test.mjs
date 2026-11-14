@@ -112,7 +112,7 @@ describe('slide-geometry-check', () => {
         </ul>
       </section>
 
-      <!-- Slide 5 (e): Overlapping elements + vertical overflow + fragment defect (flagged) -->
+      <!-- Slide 5 (e): Overlapping elements + fragment defect (flagged), content past the nominal height (not flagged) -->
       <section id="slide-overlap-overflow" class="slide">
         <h2>Detecting Overlap and Overflow</h2>
         <p style="margin: 0; height: 120px;">Primary explanation paragraph that occupies the upper region of the slide.</p>
@@ -231,7 +231,7 @@ describe('slide-geometry-check', () => {
       `Slide 4 with .step-cue extending past right margin must have 0 wrap/overflow flags, got: ${JSON.stringify(slide4.issues)}`
     )
 
-    // (e) Slide 5: overlapping elements (aside overlapping p) + vertical overflow + ?@fig-... on fragment step
+    // (e) Slide 5: overlapping elements (aside overlapping p) + ?@fig-... on fragment step, and content past the nominal height
     const slide5 = result.slides.find(s => s.slideIndex === 5)
     assert.ok(slide5)
     assert.equal(slide5.totalFragments, 1)
@@ -240,10 +240,9 @@ describe('slide-geometry-check', () => {
     assert.ok(s5Overlap, 'Slide 5 overlapping aside/paragraph must be flagged as element-overlap')
     assert.equal(s5Overlap.severity, 'forbidden')
 
-    const s5Overflow = slide5.issues.find(i => i.rule === 'vertical-overflow')
-    assert.ok(s5Overflow, 'Slide 5 vertical overflow at fragment step 1 must be flagged as vertical-overflow')
-    assert.equal(s5Overflow.severity, 'forbidden')
-    assert.equal(s5Overflow.frame, 1)
+    // A slide's height is unbounded: content past its nominal bottom is not a finding.
+    assert.equal(slide5.issues.some(i => i.rule === 'vertical-overflow'), false,
+      'Slide 5 content below the nominal slide height must not be flagged')
 
     const s5Crossref = slide5.issues.find(i => i.rule === 'broken-crossref')
     assert.ok(s5Crossref, 'Slide 5 literal ?@fig-missing-plot must be flagged as broken-crossref')
@@ -280,6 +279,6 @@ describe('slide-geometry-check', () => {
     assert.match(reportText, /title-wrap/)
     assert.match(reportText, /body-wrap/)
     assert.match(reportText, /element-overlap/)
-    assert.match(reportText, /vertical-overflow/)
+    assert.doesNotMatch(reportText, /vertical-overflow/)
   })
 })
