@@ -10,6 +10,8 @@ import { htmlDocumentHasSourceFile, htmlMarkedElementNear, htmlSlideCanvasBox, t
 import { isDeckWritingShape } from './loaders/deckWriting'
 import { normalizeSourceFile } from './sourceLocation'
 import { dispatchManagedAnnotationViewerHide, dispatchManagedAnnotationViewerRequest } from './wm/annotation-viewer-surface'
+import { slidePreviewTarget } from './fleet/reference-preview.mjs'
+import { resolveSlideFrame, slidePlaceLabel } from './overlays/SlideIframePreview'
 
 type DeckShape = { id: string; type?: string; props?: { source?: string; url?: string; h?: number } }
 type CanvasEditor = {
@@ -65,6 +67,28 @@ export function slideForId(docPath: string, slideId: string): FoundSlide | null 
     if (path !== docPath) continue
     const box = htmlSlideCanvasBox(shape, editor.getShapePageBounds?.(shape.id), d => d.getElementById(slideId))
     if (box) return { box, step: null }
+  }
+  return null
+}
+
+/**
+ * The slide holding a source line of the deck page at `docPath`, on the
+ * canvas. `file` is an included file the line is in; without it the line is
+ * the page's own.
+ */
+export function slideForLine(docPath: string, line: number, file?: string): FoundSlide | null {
+  const editor = mainEditor()
+  if (!editor) return null
+  for (const shape of deckShapes(editor)) {
+    let path = ''
+    try { path = new URL(shape.props?.url || '', 'https://tlda.invalid').pathname } catch { continue }
+    if (path !== docPath) continue
+    let marked: Element | null = null
+    const box = htmlSlideCanvasBox(shape, editor.getShapePageBounds?.(shape.id), (d, pageFile) => {
+      marked = htmlMarkedElementNear(d, pageFile, file || pageFile, line)
+      return marked
+    })
+    if (box) return { box, step: fragmentStep(marked) }
   }
   return null
 }
@@ -137,6 +161,60 @@ export function hideSlideUnlessIntoViewer(event: MouseEvent) {
   const into = event.relatedTarget
   if (into instanceof Element && into.closest('.annotation-viewer')) return
   hideSlide()
+}
+
+/**
+ * Show the slide a deck place link names (`/docs/<project>/<file>.html#<slide>`,
+ * `#<slide>:frame-<n>` or `#L<line>`, a past build's route included) in the
+ * annotation viewer, beside `near`. A deck of this build on the canvas shows
+ * its slide live from the canvas; any other deck, another project's or a past
+ * build's, shows the slide from its own page in a frame. A heading link into
+ * a page that is not a deck shows that page at the heading. Answers whether
+ * the viewer was opened: false for a link that names no place, one this page
+ * may not load, and a line of a page that is not a slide deck. `stillWanted` is asked
+ * after the page has been read: a hover that ended meanwhile opens nothing.
+ */
+export async function showAnySlidePreview(hrefOrTarget: string, near: ClientRect, ownerKey: string, stillWanted: () => boolean = () => true): Promise<boolean> {
+  const target = slidePreviewTarget(hrefOrTarget, window.location.href)
+  if (!target) return false
+  const { place } = target
+  if (!target.version) {
+    const found = place.kind === 'slide' ? slideForId(target.path, place.slideId) : slideForLine(target.path, place.line, place.file)
+    if (found) {
+      const frame = place.kind === 'slide' ? place.frame || 0 : 0
+      await showSlide({ ...found, step: frame > 0 ? frame - 1 : found.step }, near, ownerKey)
+      return true
+    }
+  }
+  const owner = isDeviceReady() ? { userId: getHumanId() || '', deviceId: getDeviceId() || '' } : null
+  if (!owner?.userId || !owner.deviceId) return false
+  const framePlace = place.kind === 'slide'
+    ? { kind: 'slide' as const, slideId: place.slideId, ...(place.frame ? { frame: place.frame } : {}) }
+    : { kind: 'line' as const, line: place.line, ...(place.file ? { file: place.file } : {}) }
+  const resolved = await resolveSlideFrame(target.path, framePlace)
+  // A page that is not a deck shows a heading's section, and nothing else.
+  if ((!resolved.deck && !resolved.section) || !stillWanted()) return false
+  const mode = resolved.deck ? 'slide' as const : 'section' as const
+  const what = mode === 'slide' ? slidePlaceLabel(framePlace) : `section #${place.kind === 'slide' ? place.slideId : ''}`
+  const label = `${target.project}${target.version ? ` @ ${target.version.slice(0, 7)}` : ''} · ${target.file} · ${what}`
+  dispatchManagedAnnotationViewerRequest({
+    surfaceKey: `${ownerKey}:slide-frame:${target.href}`,
+    bounds: { x: 0, y: 0, w: 1, h: 1 },
+    shapeIds: [],
+    label,
+    chipRect: near,
+    owner,
+    source: ownerKey,
+    viewport: { w: window.innerWidth, h: window.innerHeight },
+    // A slide at its own 16:9; a section at the viewer's usual size.
+    size: mode === 'slide' ? { w: 640, h: 360 } : { w: 650, h: 450 },
+    frame: {
+      mode, path: target.path, href: target.href, place: framePlace,
+      at: resolved.deck ? resolved.at : null,
+      ...(resolved.deck && resolved.problem ? { problem: resolved.problem } : {}),
+    },
+  })
+  return true
 }
 
 /** The deck pages on the canvas, as `/docs/<project>/<file>.html` routes. */

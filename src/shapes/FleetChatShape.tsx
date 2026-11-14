@@ -84,7 +84,7 @@ import { rankSearchResults } from '../fleet/search-query'
 import { semanticSearchRequest, threadSearchRequests } from '../fleet/thread-search-request.mjs'
 // @ts-ignore — vanilla JS module
 import { CANONICAL_REFERENCE_SOURCE, canonicalEventReference, parseCanonicalEventReference, parseCanonicalSearchReference } from '../../shared/canonical-references.mjs'
-import { loadDocumentLinkPreview, loadReferencePreview, referenceTimeHtml, renderLinkDestinationPreview, renderReferencePreview } from '../fleet/reference-preview.mjs'
+import { loadDocumentLinkPreview, loadReferencePreview, referenceTimeHtml, renderLinkDestinationPreview, renderReferencePreview, slidePreviewTarget } from '../fleet/reference-preview.mjs'
 import { isTerminalAvailableForAgent, visibleChatEvents } from '../fleet/fleet-chat-visibility.mjs'
 import type { Suggestion } from '../fleet-data-adapter'
 import { dropPillOnTarget, chatInsertBus, filterDropPreview, chipContentStore } from './FleetPillShape'
@@ -124,7 +124,7 @@ import {
   dispatchManagedAnnotationViewerHide,
   dispatchManagedAnnotationViewerRequest,
 } from '../wm/annotation-viewer-surface'
-import { hideSlideUnlessIntoViewer, showSlide, slideForId } from '../sourceSlideHover'
+import { hideSlideUnlessIntoViewer, showAnySlidePreview } from '../sourceSlideHover'
 import { createLightboxSurfaceRequest } from '../wm/lightbox-surface'
 import {
   dismissManagedSurface,
@@ -5123,16 +5123,20 @@ function FleetChatInner({ shape }: { shape: any }) {
       if (dragCoordinator.isActive || hasActiveFleetPill()) return
       if (!chip.matches(':hover')) return
       // A place link (shared/doc-place.mjs). Its behaviour follows its data,
-      // not its look: a slide shows itself, live, when its deck is on the
-      // canvas; anything else says whether the document is there.
-      if (chip.dataset.slide && chip.dataset.docUrl) {
-        const frame = Number(chip.dataset.frame || 0)
-        const found = slideForId(chip.dataset.docUrl, chip.dataset.slide)
-        if (found) {
-          void showSlide({ ...found, step: frame > 0 ? frame - 1 : found.step }, chip.getBoundingClientRect(), `${shape.id}:slide-link`)
+      // not its look: a slide, or a line of a deck, shows its slide (live
+      // from the canvas when its deck is there, from its own page otherwise),
+      // and a heading of any other page shows that section; anything else
+      // says whether the document is there.
+      // The address alone decides: a relative route, this origin's absolute
+      // URL and the app route all name the same place.
+      if (chip.tagName === 'A' && !chip.hasAttribute('data-token') && slidePreviewTarget(chip.getAttribute('href') || '', window.location.href)) {
+        const opened = await showAnySlidePreview(chip.getAttribute('href') || '', chip.getBoundingClientRect(), `${shape.id}:slide-link`,
+          () => hoverSeq === chipHoverSeq && chip.isConnected && chip.matches(':hover'))
+        if (opened) {
           chip.addEventListener('mouseleave', hideSlideUnlessIntoViewer, { once: true })
           return
         }
+        if (hoverSeq !== chipHoverSeq || !chip.isConnected || !chip.matches(':hover')) return
       }
       if (chip.dataset.docUrl) {
         const href = chip.getAttribute('href') || chip.dataset.docUrl

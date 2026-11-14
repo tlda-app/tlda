@@ -1,5 +1,6 @@
 import { esc, renderChatLine } from './chat-render.mjs'
 import { convertChatEvent } from './convert-chat-event.mjs'
+import { parseDocPlace } from '../../shared/doc-place.mjs'
 
 // A reference is evidence of a particular recorded message, not the latest
 // amendment shown in the conversation. Keep its own date and time visible.
@@ -105,4 +106,34 @@ export function renderLinkDestinationPreview(value, baseUrl) {
   const fragment = new URLSearchParams(destination.hash.slice(1))
   if (hideCredentials(fragment)) destination.hash = fragment.toString()
   return `<div class="document-link-destination">${esc(destination.href)}</div>`
+}
+
+/**
+ * A deck place a slide preview may show in a frame: this origin's `/docs/`
+ * page route (a past build's `/docs/<project>/history/shadow-<hash>/quarto/`
+ * route included, and the app route `/docs/<project>/app/<file>.html` read as
+ * its page) with a fragment naming a slide, a heading or a line, written
+ * relative or as an absolute URL of this origin. Never another
+ * origin, a URL carrying credentials, or one with a query, which is where
+ * tokens travel. Null for anything else.
+ */
+export function slidePreviewTarget(value, baseUrl) {
+  let base
+  let target
+  try {
+    base = new URL(baseUrl)
+    target = new URL(value, base)
+  } catch { return null }
+  if (target.origin !== base.origin || !/^https?:$/.test(target.protocol)
+    || target.username || target.password || target.search) return null
+  const place = parseDocPlace(`${target.pathname}${target.hash}`)
+  if (!place?.place) return null
+  // The app route (`/docs/<project>/app/<file>.html`) is the editing
+  // workspace around the page `/docs/<project>/<file>.html`: the frame shows
+  // that page, and the link itself still opens the workspace.
+  const app = !place.version && place.file.startsWith('app/')
+  const file = app ? place.file.slice('app/'.length) : place.file
+  const path = app ? `/docs/${place.project}/${file}` : place.url
+  return { path, project: place.project, version: place.version, file, place: place.place,
+    href: `${target.origin}${place.url}#${place.fragment}` }
 }

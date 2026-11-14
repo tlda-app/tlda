@@ -15,6 +15,24 @@ export const ANNOTATION_VIEWER_SURFACE_PREFIX = 'annotation-viewer'
 export const ANNOTATION_VIEWER_LAYER_PREFIX = 'annotation-viewer-panel'
 export type AnnotationViewerSurfaceKind = Extract<TldaManagedSurfaceKind, typeof ANNOTATION_VIEWER_SURFACE_PREFIX>
 
+/**
+ * A place shown from its own page in a frame rather than from the canvas: a
+ * slide of a deck that is not on this canvas, another project's, or a past
+ * build's (`mode: 'slide'`), or a section of a page that is not a deck
+ * (`mode: 'section'`). `path` is the same-origin page route, `place` the slide,
+ * heading or line its link names, `href` the link itself, opened by the
+ * viewer's forward arrow. `at` is a slide's address in the page as served, or
+ * null with `problem` saying why the place was not found there.
+ */
+export interface AnnotationViewerSlideFrame {
+	mode: 'slide' | 'section'
+	path: string
+	href: string
+	at: { indexh: number; indexv: number } | null
+	problem?: string
+	place: { kind: 'slide'; slideId: string; frame?: number } | { kind: 'line'; line: number; file?: string }
+}
+
 export interface AnnotationViewerSurfaceInput {
 	surfaceKey: string
 	bounds: ManagedSurfaceRect
@@ -31,6 +49,7 @@ export interface AnnotationViewerSurfaceInput {
 	viewport?: { w: number; h: number }
 	size?: { w: number; h: number }
 	centerOnAnchor?: boolean
+	frame?: AnnotationViewerSlideFrame
 }
 
 /** A deck slide the viewer shows, and the fragment step its Go takes the deck to. */
@@ -51,6 +70,7 @@ export interface AnnotationViewerSurfacePayload {
 	pinned: boolean
 	bulletIdx?: number
 	deckPlace?: AnnotationViewerDeckPlace
+	frame?: AnnotationViewerSlideFrame
 }
 
 export function createAnnotationViewerSurfaceRequest({
@@ -69,6 +89,7 @@ export function createAnnotationViewerSurfaceRequest({
 	viewport = { w: 1200, h: 800 },
 	size = { w: 650, h: 450 },
 	centerOnAnchor = false,
+	frame,
 }: AnnotationViewerSurfaceInput): ManagedSurfaceRequest<AnnotationViewerSurfacePayload, AnnotationViewerSurfaceKind, ManagedSurfaceOwner, 'session'> {
 	const slug = surfaceSlug(surfaceKey)
 	const resolvedOwner = requireManagedSurfaceOwner(owner, 'managed annotation viewer surface')
@@ -130,6 +151,7 @@ export function createAnnotationViewerSurfaceRequest({
 			pinned,
 			bulletIdx,
 			...(deckPlace ? { deckPlace: { ...deckPlace } } : {}),
+			...(frame ? { frame } : {}),
 		},
 	}
 }

@@ -12,8 +12,10 @@
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { stopEventPropagation, useValue, type Editor, type TLShapeId } from 'tldraw'
 import { CanvasClipPanel, type ClipBounds } from '../CanvasClipPanel'
+import { SlideIframePreview } from './SlideIframePreview'
 import type {
   AnnotationViewerDeckPlace,
+  AnnotationViewerSlideFrame,
   AnnotationViewerSurfaceKind,
   AnnotationViewerSurfacePayload,
 } from '../wm/annotation-viewer-surface'
@@ -65,6 +67,7 @@ interface ViewerData {
   pinned?: boolean
   bulletIdx?: number
   deckPlace?: AnnotationViewerDeckPlace
+  frame?: AnnotationViewerSlideFrame
 }
 
 export function AnnotationViewer({
@@ -118,6 +121,7 @@ export function AnnotationViewer({
         pinned: payload.pinned,
         bulletIdx: payload.bulletIdx,
         deckPlace: payload.deckPlace,
+        frame: payload.frame,
       })
       setSize({ w: request.extent.w, h: request.extent.h })
       setState(request.persistence.pinned ? 'pinned' : 'hovering')
@@ -248,6 +252,11 @@ export function AnnotationViewer({
 
   const handleGo = useCallback((e: React.MouseEvent) => {
     stopEventPropagation(e)
+    // A slide shown from its own page opens that page, at the link's place.
+    if (data?.frame) {
+      window.open(data.frame.href, '_blank', 'noopener')
+      return
+    }
     if (!data || !targetBounds) return
     const cam = mainEditor.getCamera()
     const targetShapeId = data.shapeIds?.[0] as TLShapeId | undefined
@@ -580,6 +589,9 @@ export function AnnotationViewer({
     >
       {/* Canvas — read-only, full page width, click anywhere to pin */}
       <div ref={canvasWrapRef} className="annotation-viewer-canvas" style={{ height: size.h }}>
+        {data.frame ? (
+          <SlideIframePreview frame={data.frame} width={size.w} height={size.h} />
+        ) : (
         <CanvasClipPanel
           mainEditor={mainEditor}
           bounds={clipBounds}
@@ -593,6 +605,7 @@ export function AnnotationViewer({
           interactionMode={state === 'hovering' ? 'preview' : 'pinned'}
           unboundedPanning={data.useFullBounds}
         />
+        )}
       </div>
 
       {/* Nav buttons — positioned on top of the canvas */}

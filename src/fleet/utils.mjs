@@ -477,9 +477,19 @@ function addChatLinkClass(anchor) {
   return anchor.replace(/^<a\b/i, '<a class="chat-link"')
 }
 
+// This tlda's own absolute URL for a document route is the same link as the
+// relative route, and is written as one.
+function localDocHref(href) {
+  if (!/^https?:\/\//i.test(href) || !isTldaUrl(href)) return href
+  try {
+    const url = new URL(href)
+    return url.pathname.startsWith('/docs/') ? `${url.pathname}${url.search}${url.hash}` : href
+  } catch { return href }
+}
+
 function docAppNavigationLink(href) {
   if (!isDocAppRoute(href)) return null
-  return `<a href="${href}" target="_blank" class="chat-link">${href}</a>`
+  return `<a href="${localDocHref(href)}" target="_blank" class="chat-link">${href}</a>`
 }
 
 function docPlaceChip(href, label) {
@@ -501,7 +511,7 @@ function docPlaceChip(href, label) {
 function docPlaceChips(html) {
   // Authored links: `[text](/docs/...#L420)`, and bare URLs linkified above.
   html = html.replace(/<a\b[^>]*\bhref="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g, (whole, href, inner) => {
-    if (isDocAppRoute(href)) return addChatLinkClass(whole)
+    if (isDocAppRoute(href)) return addChatLinkClass(whole.replace(`href="${href}"`, `href="${localDocHref(href)}"`))
     if (/\btitle=/.test(whole)) return addChatLinkClass(whole)
     const bare = inner === href
     return docPlaceChip(href, bare ? '' : inner) || addChatLinkClass(whole)

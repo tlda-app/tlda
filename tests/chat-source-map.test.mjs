@@ -251,6 +251,20 @@ test('a bare docs app route becomes a clickable whole-document navigation link',
   assert.equal(body.querySelector('.ref-chip-place'), null)
 })
 
+test('this origin\'s absolute document URL is written as the same relative route', () => {
+  const route = '/docs/homework-07/app/homework/homework-07.html#warm-up-0'
+  for (const source of [`http://localhost${route}`, `[warm-up](http://localhost${route})`]) {
+    const link = rendered(source).querySelector('a.chat-link')
+    assert.equal(link?.getAttribute('href'), route, source)
+  }
+  const place = rendered('http://localhost/docs/nsw-precision-nov05/decks/nsw-precision-nov05.html#L1394').querySelector('a.chat-link')
+  assert.equal(place?.getAttribute('href'), '/docs/nsw-precision-nov05/decks/nsw-precision-nov05.html#L1394')
+  assert.equal(place?.dataset.line, '1394')
+  // Another origin's is its own link.
+  const other = rendered(`https://elsewhere.example.test${route}`).querySelector('a')
+  assert.equal(other?.getAttribute('href'), `https://elsewhere.example.test${route}`)
+})
+
 test('a passage route renders as a normal clickable link with place metadata', () => {
   const route = '/docs/qtm285-book/chapters/chapter-bootstrap.html#L420'
   const body = rendered(`[the passage](${route})`)

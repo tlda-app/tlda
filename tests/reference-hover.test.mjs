@@ -88,7 +88,7 @@ test('unreadable, missing, malformed and mismatched references report failure wi
 
 // Exercise the actual component effect with its real renderer and record
 // converter. This is a DOM regression test, not native-app acceptance.
-function mountHover(fetcher, events = [], previewBounds = null) {
+function mountHover(fetcher, events = [], previewBounds = null, slidePreview = async () => false) {
   const source = readFileSync(new URL('../src/shapes/FleetChatShape.tsx', import.meta.url), 'utf8')
   const start = source.indexOf('    const logEl = chatLogEl', source.indexOf('const hoverTimerRef'))
   const end = source.indexOf('\n  }, [chatLogEl', start)
@@ -118,6 +118,7 @@ function mountHover(fetcher, events = [], previewBounds = null) {
     parseCanonicalEventReference, parseCanonicalSearchReference, liveEvents: events, liveEventsRef: { current: events }, ctxRef: { current: ctx }, w: 500,
     refResolver: null, shape: { id: 'shape:hover-test' },
     renderChatLine, convertChatEvent, fetch: fetcher,
+    showAnySlidePreview: (...args) => slidePreview(...args), hideSlideUnlessIntoViewer: () => {},
     ...preview,
     loadReferencePreview: (...args) => preview.loadReferencePreview(...args, fetcher),
     loadDocumentLinkPreview: (...args) => preview.loadDocumentLinkPreview(...args, fetcher),
@@ -370,4 +371,82 @@ test('reference and annotation wrappers retain precedence over links inside thei
     else assert.equal(popover, null)
     ui.cleanup()
   }
+})
+
+test('a slide or deck-line link opens the slide preview with its own address, for any project and build', async () => {
+  const links = [
+    { href: '/docs/nsw-precision-nov05/decks/nsw-precision-nov05.html#L1394', data: { line: '1394' } },
+    { href: '/docs/nsw-precision-nov05/decks/nsw-precision-nov05.html#L1422', data: { line: '1422' } },
+    { href: '/docs/course/decks/week.html#their-peers:frame-2', data: { slide: 'their-peers', frame: '2' } },
+    { href: '/docs/course/history/shadow-abcdef0/quarto/decks/week.html#L12', data: { line: '12' } },
+    // A section link, as the app route and as this origin's absolute URL: no place data at all.
+    { href: '/docs/homework-07/app/homework/homework-07.html#warm-up-0', data: {} },
+    { href: 'https://app.example.test/docs/homework-07/homework/homework-07.html#warm-up-0', data: {} },
+  ]
+  for (const link of links) {
+    let fetched = 0
+    const calls = []
+    const ui = mountHover(() => { fetched++; throw Error('An opened slide preview must not also check the document') }, [], null,
+      async (href, rect, owner, stillWanted) => { calls.push({ href, rect, owner, wanted: stillWanted() }); return true })
+    ui.chip.className = 'chat-link'
+    delete ui.chip.dataset.token
+    ui.chip.setAttribute('href', link.href)
+    if (link.data.line || link.data.slide) ui.chip.dataset.docUrl = link.href.split('#')[0]
+    Object.assign(ui.chip.dataset, link.data)
+    ui.enter(); await ui.tick()
+    assert.equal(calls.length, 1, `${link.href} opens the slide preview`)
+    assert.equal(calls[0].href, link.href)
+    assert.equal(calls[0].owner, 'shape:hover-test:slide-link')
+    assert.equal(calls[0].wanted, true)
+    assert.equal(fetched, 0)
+    assert.equal(ui.document.querySelector('.chip-hover-popover'), null)
+    ui.cleanup()
+  }
+})
+
+test('a place that is not a slide falls back to the document check, and an ended hover shows nothing', async () => {
+  let wanted = null
+  const ui = mountHover(async () => ({ ok: true, status: 200 }), [], null, async (_href, _rect, _owner, stillWanted) => {
+    ui.leave()
+    wanted = stillWanted()
+    return false
+  })
+  ui.chip.className = 'chat-link'
+  delete ui.chip.dataset.token
+  ui.chip.setAttribute('href', '/docs/course/chapters/lesson.html#L42')
+  ui.chip.dataset.docUrl = '/docs/course/chapters/lesson.html'
+  ui.chip.dataset.line = '42'
+  ui.enter(); await ui.tick()
+  assert.equal(wanted, false)
+  assert.equal(ui.document.querySelector('.chip-hover-popover'), null)
+  ui.cleanup()
+})
+
+test('a slide preview frame loads only this origin\'s document routes, past builds included', () => {
+  const base = 'https://app.example.test/?project=homework-07'
+  const deck = preview.slidePreviewTarget('/docs/nsw-precision-nov05/decks/nsw-precision-nov05.html#L1394', base)
+  assert.deepEqual(deck, {
+    path: '/docs/nsw-precision-nov05/decks/nsw-precision-nov05.html', project: 'nsw-precision-nov05', version: null,
+    file: 'decks/nsw-precision-nov05.html', place: { kind: 'line', line: 1394 },
+    href: 'https://app.example.test/docs/nsw-precision-nov05/decks/nsw-precision-nov05.html#L1394',
+  })
+  const past = preview.slidePreviewTarget('https://app.example.test/docs/course/history/shadow-abcdef0/quarto/decks/week.html#their-peers:frame-2', base)
+  assert.equal(past.path, '/docs/course/history/shadow-abcdef0/quarto/decks/week.html')
+  assert.equal(past.version, 'abcdef0')
+  assert.deepEqual(past.place, { kind: 'slide', slideId: 'their-peers', frame: 2 })
+  // The app route is the workspace around its page: the frame shows the page, the link opens the workspace.
+  const app = preview.slidePreviewTarget('https://app.example.test/docs/homework-07/app/homework/homework-07.html#warm-up-0', base)
+  assert.equal(app.path, '/docs/homework-07/homework/homework-07.html')
+  assert.equal(app.file, 'homework/homework-07.html')
+  assert.equal(app.href, 'https://app.example.test/docs/homework-07/app/homework/homework-07.html#warm-up-0')
+  assert.deepEqual(app.place, { kind: 'slide', slideId: 'warm-up-0' })
+  for (const href of [
+    'https://elsewhere.example.test/docs/course/decks/week.html#L4',
+    'https://user:secret@app.example.test/docs/course/decks/week.html#L4',
+    '/docs/course/decks/week.html?token=private#L4',
+    '/docs/course/decks/week.html',
+    '/docs/course/decks/week.html#not a place',
+    '/api/projects/course#L4',
+    'javascript:alert(1)//#L4',
+  ]) assert.equal(preview.slidePreviewTarget(href, base), null, href)
 })
