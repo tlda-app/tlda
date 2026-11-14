@@ -9,6 +9,7 @@ import * as Y from 'yjs'
 import { diff } from '@codemirror/merge'
 import { sourceTextDiff } from './source-text-diff.mjs'
 import { parseGuardedSourcePinTrailer } from '../../shared/guarded-source-pin-trailers.mjs'
+import { buildAsQueued } from './project-revision-status.mjs'
 
 const execFileAsync = promisify(execFileCb)
 
@@ -373,6 +374,7 @@ export function createSourceRoomDaemon({
         publishedHashes: Array.isArray(state.publishedHashes) ? state.publishedHashes.slice(-PUBLISHED_HASH_MEMORY) : [],
         blocked: Boolean(state.blocked), workingPresent: state.workingPresent !== false,
         writeError: state.writeError || null, guardedPending: false, guardError: null, timer: null,
+        awaitedRevision: state.awaitedRevision || null, keptOverRequest: false,
       }
     } catch (error) {
       ydoc.destroy()
@@ -655,6 +657,7 @@ export function createSourceRoomDaemon({
       working,
       workingPresent: room.workingPresent,
       writeError: room.writeError,
+      awaitedRevision: room.awaitedRevision || null,
       updatedAt: new Date().toISOString(),
     }
     // ORDER IS LOAD-BEARING: `working` is written LAST, after `snapshot` and
@@ -753,7 +756,7 @@ export function createSourceRoomDaemon({
     }
   }
 
-  function adoptMaterialized(project, { path: filePath, present, mode = null, revision, acceptedRevision = undefined }) {
+  function adoptMaterialized(project, { path: filePath, present, mode = null, revision, acceptedRevision = undefined, requested = false, resolveHeld = undefined }) {
     let room = rooms.get(roomKey(project, filePath))
     const temporary = !room
     if (temporary) room = restoredRoom(project, filePath)
@@ -787,11 +790,22 @@ export function createSourceRoomDaemon({
       // the new head through `reconcileRoomToRevision`, which is the path the
       // editor's conflict controls already exist for.
       const held = roomValue(room)
-      const unsaved = !temporary && room.clients.size > 0 && present
+      // THE PERSON'S OWN CHOICE OF THE ACCEPTED VERSION is the one requested
+      // write that replaces held text: the editor's "take the accepted version"
+      // says so with `resolveHeld: 'accepted'`, and the bytes are the accepted
+      // ones (`acceptedRevision` is set only when they are). Every other write
+      // -- an agent's push, a CLI save -- keeps the live text below.
+      const resolving = requested && resolveHeld === 'accepted' && acceptedRevision !== undefined
+      const unsaved = !temporary && !resolving && room.clients.size > 0 && present
         && !sameValue(held, current) && !roomPublished(room, held)
       if (unsaved) {
         room.workingPresent = held.present
         if (acceptedRevision !== undefined) room.heldRevision = acceptedRevision
+        // A new write this room's text does not include. It is this daemon's
+        // proposal, so a snapshot made now would be chained on it (localRef)
+        // without containing it, and publish over it once it is accepted.
+        // `submitFiles` records its revision; the flush waits for it.
+        else if (requested) room.keptOverRequest = true
         // Put the room's own text back in its working file: the bytes just
         // written there are already in the accepted revision, so nothing is
         // lost by restoring what the person is looking at.
@@ -809,6 +823,10 @@ export function createSourceRoomDaemon({
       room.writeError = null
       room.guardedPending = false
       room.guardError = null
+      room.awaitedRevision = null
+      // A save asked for while the room was holding is answered by this write:
+      // left wanted, the next keystroke would publish it over the choice.
+      room.flushWanted = false
       room.workingPresent = present
       room.workingRevision = revision || null
       room.baseVerified = true
@@ -1011,10 +1029,38 @@ export function createSourceRoomDaemon({
     })
   }
 
+  /**
+   * Whether a write this room kept its text over is still on its way in.
+   *
+   * Null when the room may publish: the accepted head includes the write, so
+   * reconciling against the head merges it or holds a real conflict; or the
+   * write ended without being published (its build failed, was superseded or
+   * cancelled), so there is nothing to wait for and the head is the base.
+   * Otherwise the reason the room is holding, naming the revision.
+   */
+  async function awaitedWriteOutstanding(room, lifecycle, accepted) {
+    const awaited = room.awaitedRevision
+    if (!awaited) return null
+    const repository = await lifecycle.gitRepository()
+    const included = accepted && (accepted === awaited || await repository.isAncestor(awaited, accepted))
+    const row = lifecycle.listRevisionLifecycles?.(room.project)?.find(item => item.sourceRevision === awaited)
+    const build = row ? buildAsQueued(row) : null
+    const ended = ['build_failed', 'superseded', 'cancelled', 'unresolved'].includes(build?.state)
+    if (included || ended) {
+      room.awaitedRevision = null
+      persistRoom(room, { writeWorking: false })
+      return null
+    }
+    return `${room.filePath} was written as ${awaited.slice(0, 12)} while this editor held unpublished text; ` +
+      `holding this editor's text until that write is accepted (head ${accepted ? accepted.slice(0, 12) : 'absent'}, ` +
+      `its build ${build?.state || 'not yet admitted'})`
+  }
+
   async function flushCurrentRoom(room) {
     if (room.writeError || room.blocked || room.submission?.state === 'submitting') return
     // This run answers the request; one arriving while a submission is in
     // flight stays wanted, and is answered when that submission returns.
+    const wanted = room.flushWanted
     room.flushWanted = false
     // Stage timings for the browser-save path, so one real edit can be
     // located by stage (flush received -> reconcile -> queue) from the log
@@ -1023,6 +1069,15 @@ export function createSourceRoomDaemon({
     const lifecycle = await sourceLifecycleStore(room.project)
     const accepted = await (await lifecycle.gitRepository()).head(room.project)
     const stageHead = Date.now()
+    // Publishing now would chain this text on that write without containing
+    // it. The flush stays wanted; the head change that includes the write
+    // answers it (reconcileOpenRooms -> resumeOrdinarySubmission).
+    const outstanding = await awaitedWriteOutstanding(room, lifecycle, accepted)
+    if (outstanding) {
+      room.flushWanted = room.flushWanted || wanted
+      broadcast(room, { type: 'status', status: 'waiting', file: room.filePath, sourceRevision: room.heldRevision, error: outstanding })
+      return
+    }
     const reconciled = await reconcileRoomToRevision(room, lifecycle, accepted)
     const stageReconcile = Date.now()
     if (!reconciled.ok || room.guardedPending || room.blocked || room.writeError) return
@@ -1374,6 +1429,13 @@ export function createSourceRoomDaemon({
       if (stat?.isDirectory()) throw new Error(`source-room path is a directory: ${filePath}`)
     }
     const hasExpectedRevision = payload.expectedRevision !== undefined
+    // The editor's "take the accepted version": the only request that may
+    // replace a live room's held text (adoptMaterialized). Absent for every
+    // other caller.
+    if (payload.resolveHeld !== undefined && (payload.resolveHeld !== 'accepted' || typeof payload.expectedRevision !== 'string')) {
+      return { status: 400, body: { ok: false, error: `resolveHeld must be 'accepted' and requires an expectedRevision; got ${JSON.stringify(payload.resolveHeld)} with expectedRevision ${JSON.stringify(payload.expectedRevision ?? null)}` } }
+    }
+    const resolveHeld = payload.resolveHeld
     let normalizedPin = undefined
     if (hasExpectedRevision) {
       if (payload.expectedRevision === null) normalizedPin = null
@@ -1426,8 +1488,19 @@ export function createSourceRoomDaemon({
         expectedRevision: normalizedPin,
         hasExpectedRevision,
         canMaterialize: change => canMaterialize(project, change),
-        onMaterialized: change => adoptMaterialized(project, change),
+        onMaterialized: change => adoptMaterialized(project, { ...change, resolveHeld }),
       })
+      // A room that kept its own text over this write waits for the write's
+      // revision before it publishes (flushCurrentRoom).
+      for (const filePath of [...filePaths, ...deletedFiles]) {
+        const room = rooms.get(roomKey(project, filePath))
+        if (!room?.keptOverRequest) continue
+        room.keptOverRequest = false
+        if (submitted?.ok && submitted.revision) {
+          room.awaitedRevision = submitted.revision
+          persistRoom(room, { writeWorking: false })
+        }
+      }
       if (!submitted?.ok) {
         const body = submitted?.status === 'WrongHead' && hasExpectedRevision
           ? staleBaseBody({ expectedRevision: normalizedPin, sourceRevision: submitted.head || null })

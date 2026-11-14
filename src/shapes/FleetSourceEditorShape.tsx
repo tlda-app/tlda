@@ -1563,7 +1563,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
     return matches.length === 1 ? matches[0] : normalized
   }
 
-  const writeSourceFile = async (sourceFile: string, nextFullText: string, expectedRevision: string | null) => {
+  const writeSourceFile = async (sourceFile: string, nextFullText: string, expectedRevision: string | null, resolveHeld?: 'accepted') => {
     if (!doc?.projectName || !sourceFile) return null
     const sourcePath = await resolveSourceFilePath(sourceFile)
     if (!projectInfoRef.current) {
@@ -1589,6 +1589,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
         sourceManifest,
         editedBy: shape.props.userId || shape.props.deviceId || 'fleet-source-editor',
         expectedRevision,
+        ...(resolveHeld ? { resolveHeld } : {}),
       }),
     })
     const payload = await res.json().catch(() => ({}))
@@ -1920,6 +1921,11 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
               setConflictHeldTick((n) => n + 1)
               setStatus('dirty')
               setStatusText('Held — someone else changed the same lines. Your text is safe here.')
+            } else if (message.status === 'waiting') {
+              // Another write to this file is on its way in; the room holds this
+              // text until it lands, then merges or reports the conflict.
+              setStatus('dirty')
+              setStatusText(`Not published yet — ${typeof message.error === 'string' ? message.error : 'waiting for another write to this file'}`)
             } else if (message.status === 'error') {
               const reason = typeof message.error === 'string' && message.error.trim() ? ` ${message.error.trim()}` : ''
               setStatus('error')
@@ -2622,7 +2628,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
           // The room transaction preserves held text in its baseline parent,
           // adopts the requested bytes, and refuses if this accepted head moved.
           // Its room updates, rather than a local buffer replacement, show the result.
-          await writeSourceFile(sourcePath, incomingText, revision)
+          await writeSourceFile(sourcePath, incomingText, revision, 'accepted')
         } catch (error: unknown) {
           if (!isCurrentPane()) return
           setStatus('dirty')
