@@ -18,17 +18,14 @@ import {
   type TLShapeId,
 } from 'tldraw'
 import { fleetAgentsProps } from '../../shared/shapes/fleet-panel-schema.mjs'
-import { useState, useCallback, useMemo, useRef, useEffect, useId, memo, forwardRef, useContext, type CSSProperties } from 'react'
+import { useState, useCallback, useMemo, useRef, useEffect, memo, forwardRef, useContext, type CSSProperties } from 'react'
 import { sameListItemProps, sortableAgent } from './fleet-agent-list-item'
 // @ts-ignore — vanilla JS module
 import { daemonCapabilityFor } from '../fleet/daemon-capabilities.mjs'
 import { Virtuoso } from 'react-virtuoso'
-import { useFleetAgents, useFleetAgentTotals, useFleetTasks, useFleetContext, useFleetProjectChoices, useFleetMintProjects, useFleetBookCollections, useFleetIdentity, useFleetEvents, receiveFilterEvents, resolveFleetAgentLabelIds, fleetEphemeral, fleetDurable, hibernateSession, spawnAgent, loadNextAgentsPage } from '../fleet-data-adapter'
-import { subscribeChat } from '../fleet/chat-subscription.mjs'
+import { useFleetAgents, useFleetAgentTotals, useFleetTasks, useFleetContext, useFleetProjectChoices, useFleetMintProjects, useFleetBookCollections, useFleetIdentity, resolveFleetAgentLabelIds, fleetEphemeral, fleetDurable, hibernateSession, spawnAgent, loadNextAgentsPage, loadAwakeFleetAgents } from '../fleet-data-adapter'
 import { useFleetChatAgents } from '../fleet-data-adapter'
-import { fleetParticipantResolver } from '../fleet/participant-resolver'
-import { agentPanelGroups, agentPanelPriority, agentPanelPriorityOrder, agentPanelActivityOrder, fleetAgentProject, shouldPageMoreAgentRows, type AgentPanelSort } from './fleet-agent-panel-order'
-import { currentSpatialDocument, spatialWorldDocuments } from '../spatialDocumentWorld'
+import { agentPanelColumnOrder, clickColumn, fleetAgentProject, normalizeAgentsView, shouldPageMoreAgentRows, type AgentPanelSort, type AgentPanelView } from './fleet-agent-panel-order'
 import { bookPickerRows } from '../../shared/project-picker.mjs'
 import { dropPillOnTarget } from './FleetPillShape'
 import { deleteFleetPill } from './fleet-pill-forensics'
@@ -56,10 +53,19 @@ import {
   projectFleetAgentDirectoryFolding,
   toFleetAgentDirectoryRow,
 } from './FleetAgentDirectoryRow'
-import { fleetTableDeadRowToAgent, projectFleetAgentDirectoryContext } from './FleetAgentDirectoryModel'
+import { fleetTableDeadRowToAgent, isHumanPrincipalAgent, projectFleetAgentDirectoryContext } from './FleetAgentDirectoryModel'
 import { getFleetHttpBase, getSpawnMailbox, ensureFleetAgentsHeld } from '../fleet/fleet-data.mjs'
 import { confirmedMintAgent, mintOutcome, type MintOutcome } from '../fleet/mint-outcome'
 
+
+const SORT_COLUMNS: ReadonlyArray<readonly [AgentPanelSort, string, string]> = [
+  ['name', 'fleet-agents-col-name', 'Agent'],
+  ['model', 'fleet-agents-col-model', 'Model'],
+  ['active', 'fleet-agents-col-seen', 'Active'],
+  ['ctx', 'fleet-agents-col-ctx', 'Ctx'],
+  ['task', 'fleet-agents-col-task', 'Task'],
+  ['project', 'fleet-agents-col-labels', 'Label'],
+]
 
 const DEFAULT_W = 340
 const DEFAULT_H = 400
@@ -193,10 +199,7 @@ function canSubmitSpawn(input: string, projects: string[], currentDoc: string): 
   return !!project && projects.includes(project)
 }
 
-type SortKey = AgentPanelSort
 const currentConversationShape = atom<{ editor: Editor; id: TLShapeId } | null>('agents current conversation', null)
-const panelGroupOverrides = atom<Record<string, Record<string, boolean>>>('agents expanded groups', {})
-const EMPTY_GROUP_OVERRIDES: Record<string, boolean> = {}
 
 // --- Optimistic spawn card ---
 // Appears immediately when the user submits a spawn; disappears when the real
@@ -215,7 +218,6 @@ interface OptimisticAgent extends MintOutcome {
 type AgentListItem =
   | { type: 'optimistic'; opt: OptimisticAgent }
   | { type: 'agent'; agent: any }
-  | { type: 'group'; key: string; title: string; count: number; folded: boolean }
 
 function matchingAgentForOptimistic(opt: OptimisticAgent, agents: any[]): any | undefined {
   return confirmedMintAgent(opt, agents)
@@ -605,14 +607,20 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     if (notice) setSpawnNotice(notice)
   }, [agents, optimisticAgents])
 
-  const [view, setView] = useState(() => getPref('fleet-agents-view'))
-  useEffect(() => subscribePref(() => setView(getPref('fleet-agents-view'))), [])
-  const sortKey = view.sort
-  const setSortKey = (sort: SortKey) => setPref('fleet-agents-view', { ...view, sort })
-  const [settingsOpen, setSettingsOpen] = useState(false)
-  const settingsId = useId()
-  const groupOverrides = useValue('agents expanded groups', () => panelGroupOverrides.get()[shape.id] || EMPTY_GROUP_OVERRIDES, [shape.id])
-  const [sortAsc, setSortAsc] = useState(false)
+  // The table's own state: the sorted column and its direction, and whether it
+  // lists everyone or only the awake. Set by clicking a header or the footer's
+  // filter, nowhere else.
+  const [view, setView] = useState<AgentPanelView>(() => normalizeAgentsView(getPref('fleet-agents-view')))
+  useEffect(() => subscribePref(() => setView(normalizeAgentsView(getPref('fleet-agents-view')))), [])
+  const updateView = (next: AgentPanelView) => { setView(next); setPref('fleet-agents-view', next) }
+  const sortBy = (sort: AgentPanelSort) => updateView(clickColumn(view, sort))
+  // Every awake agent, held at once: the first live page of the roster does
+  // not reach everyone awake in a large fleet, and an awake agent missing from
+  // the panel is the one being looked for.
+  useEffect(() => {
+    if (frameId?.startsWith('shape:')) return
+    loadAwakeFleetAgents().catch((error: Error) => console.warn('[fleet] awake agents unavailable:', error.message))
+  }, [frameId])
 
   // Show-dead toggle (tail-11): hiding the dead is a panel option, default
   // off, not the query. On, the panel merges a dead snapshot — the 200 most
@@ -657,7 +665,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   // Spawn input — always visible, fetches projects for autocomplete.
   // Starts empty/ghosted; the ghost shows the currently viewed project.
   const [spawnDoc, setSpawnDoc] = useState('')
-  const { id: userId, name: userName } = useFleetIdentity()
+  const { id: userId } = useFleetIdentity()
   useEffect(() => {
     const rememberChat = (event: Event) => {
       const target = event.target instanceof Element ? event.target : null
@@ -687,49 +695,12 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   const conversation = useMemo(() => new Set<string>(
     conversationKey ? conversationKey.split('\0') : [],
   ), [conversationKey])
-  const viewedDocument = useValue('agents-viewed-document', () => {
-    const node = currentSpatialDocument(editor, spatialWorldDocuments(editor, currentDoc))
-    return JSON.stringify({ document: node?.documentRef.path || currentDoc, documentAuthor: node?.documentRef.authorId })
-  }, [editor, currentDoc])
-  const usesContactOrder = sortKey === 'contact' || sortKey === 'priority'
-  const contactFilter = useMemo<[string, string][][] | null>(() =>
-    usesContactOrder && userId ? [[['to', userId], ['type', 'chat']]] : null, [usesContactOrder, userId])
-  const contactBuffer = contactFilter ? `chat:agent-contacts:${shape.id}` : null
-  const contactEvents = useFleetEvents(contactFilter, frameId, contactBuffer)
-  const [contactHistory, setContactHistory] = useState<Array<{ agentId: string; timestamp: string }>>([])
-  const [contactError, setContactError] = useState('')
+  // The agents in the conversation being viewed are held, so a reply's sender
+  // is in the table even when it is past the roster's first page.
   useEffect(() => {
-    if (!contactFilter || frameId?.startsWith('shape:')) return
-    let cancelled = false
-    setContactHistory([])
-    setContactError('')
-    fleetEphemeral('agent-contacts', {}).then((result: any) => {
-      if (!cancelled) setContactHistory(result.contacts)
-    }).catch((error: Error) => { if (!cancelled) setContactError(error.message) })
-    return () => { cancelled = true }
-  }, [contactFilter, frameId])
-  useEffect(() => {
-    if (!contactFilter || !contactBuffer) return
-    return subscribeChat(contactFilter, 200, (rows, meta) => receiveFilterEvents(contactBuffer, rows, meta),
-      { humanId: userId, humanName: userName, correlationKey: contactBuffer })
-  }, [contactFilter, contactBuffer, userId, userName])
-  const resolveContact = useMemo(() => fleetParticipantResolver(chatAgents, userId, userName || ''),
-    [chatAgents, userId, userName])
-  const contacts = useMemo(() => {
-    const result = new Map(contactHistory.map(row => [row.agentId, Date.parse(row.timestamp) || 0]))
-    for (const event of contactEvents) {
-      if (event.type !== 'chat') continue
-      const id = resolveContact(event.from || event.from_id || event.agent)
-      if (id && id !== userId) result.set(id, Math.max(result.get(id) || 0, Date.parse(event.ts || event.timestamp) || 0))
-    }
-    return result
-  }, [contactEvents, contactHistory, resolveContact, userId])
-  useEffect(() => {
-    if (frameId?.startsWith('shape:')) return
-    if (usesContactOrder || conversation.size > 0) {
-      ensureFleetAgentsHeld([...contacts.keys(), ...conversation])
-    }
-  }, [contacts, conversation, frameId, usesContactOrder])
+    if (frameId?.startsWith('shape:') || conversation.size === 0) return
+    ensureFleetAgentsHeld([...conversation])
+  }, [conversation, frameId])
   // Live project list — re-fetches on the server's `projects-updated` event so a
   // newly-created project shows up here without a manual reload.
   const allProjectChoices = useFleetProjectChoices()
@@ -749,7 +720,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   const defaultMintProject = projectList.includes(currentDoc) ? currentDoc : ''
   const orderKeyCacheRef = useRef<{
     knownProjects: readonly string[]
-    byAgent: WeakMap<object, { project: string; name: string }>
+    byAgent: WeakMap<object, { project: string; name: string; model: string }>
   }>({ knownProjects: [], byAgent: new WeakMap() })
   const orderKeys = useMemo(() => {
     if (orderKeyCacheRef.current.knownProjects !== projectContextNames) {
@@ -758,62 +729,23 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     const cache = orderKeyCacheRef.current.byAgent
     const projects = new Map<string, string>()
     const names = new Map<string, string>()
+    const models = new Map<string, string>()
     for (const agent of listedAgents) {
       let entry = cache.get(agent)
       if (!entry) {
         entry = {
           project: fleetAgentProject(agent, projectContextNames),
           name: agentDisplayLabel(agent),
+          model: isHumanPrincipalAgent(agent) ? '' : formatFleetAgentModel(agent?.metadata?.model),
         }
         cache.set(agent, entry)
       }
       projects.set(agent.id, entry.project)
       names.set(agent.id, entry.name)
+      models.set(agent.id, entry.model)
     }
-    return { projects, names }
+    return { projects, names, models }
   }, [listedAgents, projectContextNames])
-  const priorityCacheRef = useRef<{
-    project: string
-    viewedDocument: string
-    conversation: ReadonlySet<string>
-    knownProjects: readonly string[]
-    byAgent: WeakMap<object, number>
-  }>({
-    project: '',
-    viewedDocument: '',
-    conversation: new Set(),
-    knownProjects: [],
-    byAgent: new WeakMap(),
-  })
-  const priority = useMemo(() => {
-    const prev = priorityCacheRef.current
-    if (
-      prev.project !== currentDoc ||
-      prev.viewedDocument !== viewedDocument ||
-      prev.conversation !== conversation ||
-      prev.knownProjects !== projectContextNames
-    ) {
-      priorityCacheRef.current = {
-        project: currentDoc,
-        viewedDocument,
-        conversation,
-        knownProjects: projectContextNames,
-        byAgent: new WeakMap(),
-      }
-    }
-    const cache = priorityCacheRef.current.byAgent
-    const context = { project: currentDoc, ...JSON.parse(viewedDocument), conversation, knownProjects: projectContextNames }
-    const result = new Map<string, number>()
-    for (const agent of listedAgents) {
-      let score = cache.get(agent)
-      if (score === undefined) {
-        score = agentPanelPriority(agent, context, orderKeys.projects.get(agent.id))
-        cache.set(agent, score)
-      }
-      result.set(agent.id, score)
-    }
-    return result
-  }, [listedAgents, currentDoc, viewedDocument, conversation, projectContextNames, orderKeys])
   const parsedSpawn = useMemo(() => parseMintInput(spawnDoc), [spawnDoc])
   const spawnAvailabilityProject = parsedSpawn.project || currentDoc
   const spawnModelInfo = useAvailableSpawnModels(userId, { project: spawnAvailabilityProject })
@@ -930,12 +862,18 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   // Each agent's sortable copy, kept while its row object and bucket are the same.
   const sortableRef = useRef<WeakMap<object, any>>(new WeakMap())
 
+  const contextPercent = useFleetContext(null, frameId)
+
   const sortedAgents = useMemo(() => {
     const now = Date.now()
     const liveIds = new Set<string>()
     const list: any[] = []
     for (const a of directoryContext.agents) {
-      const ts = a.last_active ? new Date(a.last_active).getTime() : 0
+      if (view.scope === 'awake' && fleetAgentCategory(a) !== 'awake') continue
+      // The same time the Active column shows (toFleetAgentDirectoryRow).
+      const raw = a.last_active || a.last_seen || a.registered_at
+      const parsed = raw ? new Date(raw).getTime() : 0
+      const ts = Number.isFinite(parsed) ? parsed : 0
       // The band IS the displayed time bucket — same value the row shows.
       const band = formatFleetAgentRelativeTime(ts)
       liveIds.add(a.id)
@@ -950,29 +888,20 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     }
     // Drop state for agents that have left the list so the map doesn't grow.
     for (const id of bandStateRef.current.keys()) if (!liveIds.has(id)) bandStateRef.current.delete(id)
-    const dir = sortAsc ? 1 : -1
-    const name = (agent: any) => orderKeys.names.get(agent.id) || ''
-    list.sort((a, b) => {
-      if (sortKey === 'priority') return agentPanelPriorityOrder(a, b, priority, contacts, name)
-      if (sortKey === 'project') return (orderKeys.projects.get(a.id) || '').localeCompare(orderKeys.projects.get(b.id) || '')
-        || name(a).localeCompare(name(b))
-      if (sortKey === 'contact') return (contacts.get(b.id) || 0) - (contacts.get(a.id) || 0)
-        || name(a).localeCompare(name(b))
-      if (sortKey === 'name') return dir * name(a).localeCompare(name(b))
-      if (sortKey === 'status') {
-        const order: Record<string, number> = { awake: 0, hibernating: 1 }
-        const ca = order[fleetAgentCategory(a)] ?? 2
-        const cb = order[fleetAgentCategory(b)] ?? 2
-        return dir * (ca - cb) || name(a).localeCompare(name(b))
-      }
-      // "Active": stable sort keyed on the displayed time bucket. Different
-      // buckets order by recency (the coarse continuum); within the SAME bucket,
-      // keep order stable by entry time, so a freshly-jumped agent lands on top
-      // and nothing else reshuffles while the display is identical.
-      return agentPanelActivityOrder(a, b, dir) || a.id.localeCompare(b.id)
-    })
+    const taskOf = (agent: any) => {
+      const task = getTasksForAgent(agent.id)[0]
+      if (!task) return null
+      return { rank: fleetAgentCategory(agent) === 'awake' ? 0 : 1, text: String(task.title || task.description || '') }
+    }
+    list.sort((a, b) => agentPanelColumnOrder(a, b, view, {
+      name: agent => orderKeys.names.get(agent.id) || '',
+      model: agent => orderKeys.models.get(agent.id) || '',
+      ctx: agent => contextPercent.get(agent.id),
+      task: taskOf,
+      project: agent => orderKeys.projects.get(agent.id) || '',
+    }))
     return orderFleetAgentsByParent(list, { tasks })
-  }, [directoryContext, sortKey, sortAsc, priority, contacts, orderKeys, tasks])
+  }, [directoryContext, view, orderKeys, tasks, contextPercent, getTasksForAgent])
 
   // Playback has its own fixed roster; live panels use server-provided totals
   // that remain stable as virtualized pages materialize.
@@ -988,8 +917,6 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     () => projectFleetAgentDirectoryFolding(sortedAgents, childFoldOverrides, { tasks }),
     [sortedAgents, childFoldOverrides, tasks],
   )
-
-  const contextPercent = useFleetContext(null, frameId)
 
   // Rows are memoized (FleetAgentListItem), so they no longer re-render on every
   // agents update; their relative times ("now", "3m", "activity unavailable:45s")
@@ -1031,21 +958,16 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     })
     return [
       ...unfoldingItems,
-      ...agentPanelGroups(childFolding.visibleAgents.filter(agent => !unfoldedAgentIds.has(agent.id)), {
-        sort: sortKey, foldProjects: view.foldProjects, project: currentDoc,
-        knownProjects: projectContextNames, priority, overrides: groupOverrides,
-        projects: orderKeys.projects, parentByChildId: childFolding.parentByChildId,
-      }).flatMap((group): AgentListItem[] => [
-        ...(group.title ? [{ type: 'group' as const, key: group.key, title: group.title, count: group.agents.length, folded: group.folded }] : []),
-        ...(group.folded ? [] : group.agents.map(agent => ({ type: 'agent' as const, agent }))),
-      ]),
+      ...childFolding.visibleAgents
+        .filter(agent => !unfoldedAgentIds.has(agent.id))
+        .map((agent): AgentListItem => ({ type: 'agent', agent })),
     ]
-  }, [optimisticAgents, agents, childFolding, sortKey, view.foldProjects, currentDoc, projectContextNames, priority, groupOverrides, orderKeys])
+  }, [optimisticAgents, agents, childFolding])
 
   const lastPagedRowCountRef = useRef(-1)
   useEffect(() => {
     lastPagedRowCountRef.current = -1
-  }, [sortKey, view.foldProjects, groupOverrides, currentDoc, showDead])
+  }, [view, showDead])
 
   // Clean up any permanent pill shapes that were children of this panel (legacy)
   const cleanedRef = useRef(false)
@@ -1083,68 +1005,26 @@ function FleetAgentsInner({ shape }: { shape: any }) {
           position: 'relative',
         }}
       >
-        <FleetPanelButtonGroup editor={editor} shape={shape}>
-          <button className={`fleet-layout-btn${settingsOpen ? ' active' : ''}`}
-            title={settingsOpen ? 'Back to agents' : 'Sort and fold agents'}
-            aria-label={settingsOpen ? 'Back to agents' : 'Sort and fold agents'}
-            aria-expanded={settingsOpen} aria-controls={settingsId}
-            onClick={() => setSettingsOpen(open => !open)}>{settingsOpen ? '▢' : '≡'}</button>
-        </FleetPanelButtonGroup>
-        {settingsOpen && <div id={settingsId} className="docview-sources-overlay"
-          style={{ overflowY: 'auto' }} onPointerDown={stopEventPropagation}
-          onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setSettingsOpen(false) } }}>
-          <div className="docview-sources-header">
-            <span>Sort and fold</span>
-            <button className="docview-sources-back" onClick={() => setSettingsOpen(false)}>Back to agents</button>
-          </div>
-          <div role="radiogroup" aria-label="Sort agents">
-            {([
-              ['priority', 'Priority'], ['project', 'Project'], ['contact', 'Contacted you recently'],
-              ['active', 'Acted recently'], ['name', 'Name'], ['status', 'Status'],
-            ] as const).map(([value, label]) => (
-              <label key={value} className="docview-source-row">
-                <input type="radio" name={`${settingsId}-sort`} value={value} checked={sortKey === value}
-                  onChange={() => { setSortKey(value); setSortAsc(false) }} />
-                <span className="docview-source-label">{label}</span>
-              </label>
-            ))}
-          </div>
-          <label className="docview-source-row"><input type="checkbox" checked={view.foldProjects}
-            onChange={e => setPref('fleet-agents-view', { ...view, foldProjects: e.target.checked })} />
-            <span className="docview-source-label">Fold by project</span>
-          </label>
-          {!frameId?.startsWith('shape:') && <label className="docview-source-row">
-            <input type="checkbox" checked={showDead} onChange={e => setShowDead(e.target.checked)} />
-            <span className="docview-source-label">Show dead agents{showDead && deadTotal != null ? ` (${deadAgents.length}/${deadTotal})` : ''}</span>
-          </label>}
-          {usesContactOrder && contactError && <span role="status">Contact order unavailable: {contactError}</span>}
-        </div>}
+        <FleetPanelButtonGroup editor={editor} shape={shape} />
 
-        {/* Keep the roster mounted so switching views preserves its scroll position. */}
-        <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0,
-          visibility: settingsOpen ? 'hidden' : 'visible' }}>
-        {/* Header with sort toggle */}
+        <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+        {/* Column headers: a click sorts by that column, a second click reverses it. */}
         <div
           className="fleet-agents-header"
           onPointerDown={(e) => stopEventPropagation(e)}
         >
           <span className="fleet-agents-unread-dot" />
           <span className="fleet-agents-row-controls" />
-          <span className="fleet-agents-col-name fleet-agents-sort-header"
-            onPointerUp={(e) => { e.stopPropagation(); if (sortKey === 'name') setSortAsc(p => !p); else { setSortKey('name'); setSortAsc(false) } }}
-            style={{ cursor: 'pointer' }}
-          >Agent {sortKey === 'name' ? (sortAsc ? '▴' : '▾') : ''}</span>
-          <span className="fleet-agents-col-model">Model</span>
-          <span className="fleet-agents-col-seen fleet-agents-sort-header"
-            onPointerUp={(e) => { e.stopPropagation(); if (sortKey === 'active') setSortAsc(p => !p); else { setSortKey('active'); setSortAsc(false) } }}
-            style={{ cursor: 'pointer' }}
-          >Active {sortKey === 'active' ? (sortAsc ? '▴' : '▾') : ''}</span>
-          <span className="fleet-agents-col-ctx">Ctx</span>
-          <span className="fleet-agents-col-task fleet-agents-sort-header"
-            onPointerUp={(e) => { e.stopPropagation(); if (sortKey === 'status') setSortAsc(p => !p); else { setSortKey('status'); setSortAsc(false) } }}
-            style={{ cursor: 'pointer' }}
-          >Task {sortKey === 'status' ? (sortAsc ? '▴' : '▾') : ''}</span>
-          <span className="fleet-agents-col-labels">Label</span>
+          {SORT_COLUMNS.map(([sort, className, label]) => (
+            <button
+              key={sort}
+              type="button"
+              className={`${className} fleet-agents-sort-header${view.sort === sort ? ' is-sorted' : ''}`}
+              aria-sort={view.sort === sort ? (view.asc ? 'ascending' : 'descending') : 'none'}
+              title={`Sort by ${label}`}
+              onClick={(e) => { e.stopPropagation(); sortBy(sort) }}
+            >{label}{view.sort === sort ? (view.asc ? ' ▴' : ' ▾') : ''}</button>
+          ))}
         </div>
 
         {/* Agent rows — scrollable flat list */}
@@ -1164,14 +1044,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
               void loadNextAgentsPage()
             }}
             itemContent={(_, item) => (
-              item.type === 'group' ? (
-                <button className="fleet-agents-group" aria-expanded={!item.folded}
-                  onPointerDown={stopEventPropagation}
-                  onClick={() => panelGroupOverrides.set({ ...panelGroupOverrides.get(),
-                    [shape.id]: { ...panelGroupOverrides.get()[shape.id], [item.key]: !item.folded } })}>
-                  {item.folded ? '▸' : '▾'} {item.title} ({item.count})
-                </button>
-              ) : item.type === 'optimistic' ? (
+              item.type === 'optimistic' ? (
                 <OptimisticAgentRow
                   opt={item.opt}
                   onStartDrag={startDrag}
@@ -1207,20 +1080,33 @@ function FleetAgentsInner({ shape }: { shape: any }) {
           />
         )}
 
-        {/* Footer */}
+        {/* Footer: which agents the table lists. A tap on "awake" lists only
+            the awake and a drag still drops the awake pill onto a chat. */}
         <div className="fleet-agents-footer">
-          <span>
-            <span
-              style={{ cursor: 'grab' }}
-              onPointerDown={(e) => { e.stopPropagation(); startDrag(e, 'label', 'awake', 'awake', fleetAgentLabelColor('awake')) }}
-            >{awakeCount} awake</span>
-            {hibernatingCount > 0 && (
-              <span style={{ marginLeft: 6 }}>·{' '}
-                <span
-                  style={{ cursor: 'grab' }}
-                  onPointerDown={(e) => { e.stopPropagation(); startDrag(e, 'label', 'hibernating', 'hibernating', fleetAgentLabelColor('hibernating')) }}
-                >{hibernatingCount} hibernating</span>
-              </span>
+          <span className="fleet-agents-scope" role="group" aria-label="Show agents" onPointerDown={stopEventPropagation}>
+            <button
+              type="button"
+              className={'fleet-agents-scope-btn' + (view.scope === 'awake' ? ' is-active' : '')}
+              aria-pressed={view.scope === 'awake'}
+              title="Show only awake agents (drag onto a chat to address them)"
+              style={{ touchAction: 'none' }}
+              onPointerDown={(e) => { e.stopPropagation(); startDrag(e, 'label', 'awake', 'awake', fleetAgentLabelColor('awake'), () => updateView({ ...view, scope: view.scope === 'awake' ? 'all' : 'awake' })) }}
+            >{awakeCount} awake</button>
+            <button
+              type="button"
+              className={'fleet-agents-scope-btn' + (view.scope === 'all' ? ' is-active' : '')}
+              aria-pressed={view.scope === 'all'}
+              title={`Show all agents (${awakeCount} awake, ${hibernatingCount} hibernating)`}
+              onClick={() => updateView({ ...view, scope: 'all' })}
+            >all ({awakeCount + hibernatingCount})</button>
+            {!frameId?.startsWith('shape:') && (
+              <button
+                type="button"
+                className={'fleet-agents-scope-btn' + (showDead ? ' is-active' : '')}
+                aria-pressed={showDead}
+                title="Also list the 200 most recently seen dead agents"
+                onClick={() => setShowDead(on => !on)}
+              >dead{showDead && deadTotal != null ? ` (${deadAgents.length}/${deadTotal})` : ''}</button>
             )}
           </span>
           <span className={'fleet-agents-spawn-btns' + (spawnFocused ? ' is-open' : '')} onPointerDown={stopEventPropagation}>

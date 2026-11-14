@@ -2245,6 +2245,25 @@ html.mousemove .fleet-chat-shape .lifecycle-card:hover > .drag-handle {
   opacity: 1;
 }
 
+/* The column headers are the table's sort controls: buttons that look like
+   the header text they replace, so the header reads the same at rest. */
+.fleet-agents-shape .fleet-agents-header .fleet-agents-sort-header {
+  background: none;
+  border: none;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.fleet-agents-shape .fleet-agents-header .fleet-agents-sort-header:focus-visible {
+  outline: 1px solid currentColor;
+  outline-offset: 1px;
+}
+
 .fleet-agents-shape .fleet-agents-sort-toggle {
   margin-left: auto;
   cursor: pointer;
@@ -2325,7 +2344,8 @@ html.mousemove .fleet-chat-shape .lifecycle-card:hover > .drag-handle {
   justify-content: space-between;
   border-top: 1px solid rgba(128, 128, 128, 0.08);
   font-size: calc(var(--fleet-base-font, 11px) * 0.818182);
-  opacity: var(--fleet-agents-chrome-dormant);
+  /* Readable at rest: its left side is the table's awake/all filter. */
+  opacity: var(--fleet-agents-chrome-rest);
   flex-shrink: 0;
   transition: opacity 0.2s;
   position: relative;
@@ -5935,3 +5955,24 @@ html[data-theme="dark"] .message-body .chat-mark-cut-atom { background: rgba(230
 }
 .chip-hover-popover .reference-preview-file-line > span:last-child { white-space: pre-wrap; word-break: break-word; }
 .chip-hover-popover .reference-preview-action { margin-top: 6px; cursor: pointer; }
+
+/* The footer's filter: which agents the table lists. */
+.fleet-agents-shape .fleet-agents-scope {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.fleet-agents-shape .fleet-agents-scope-btn {
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  padding: 0 4px;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0.7;
+}
+.fleet-agents-shape .fleet-agents-scope-btn.is-active {
+  opacity: 1;
+  border-color: rgba(128, 128, 128, 0.45);
+}

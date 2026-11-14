@@ -1,138 +1,68 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { agentPanelGroups, agentPanelPriority, agentPanelPriorityOrder, agentPanelActivityOrder, fleetAgentProject, shouldPageMoreAgentRows } from '../src/shapes/fleet-agent-panel-order.ts'
+import { agentPanelActivityOrder, agentPanelColumnOrder, clickColumn, fleetAgentProject, firstClickAscending, normalizeAgentsView, shouldPageMoreAgentRows } from '../src/shapes/fleet-agent-panel-order.ts'
 
-const context = { project: 'course', document: 'chapter', conversation: new Set(['builder']), knownProjects: ['course', 'chapter', 'app'] }
-const chapter = { id: 'writer', metadata: { project: 'chapter' } }
-const course = { id: 'teacher', metadata: { project: 'course' } }
-const builder = { id: 'builder', metadata: { project: 'app' } }
-const unrelated = { id: 'other', metadata: { project: 'app' }, last_active: '2099-01-01', unread: 99 }
-
-test('priority ties follow contact, stable activity order, then full name', () => {
-  const row = (id, name, ts, band = 'now', entered = ts) => ({ id, name, _ts: ts, _band: band, _bandEnteredAt: entered })
-  const agents = [row('a', 'Alpha', 100), row('z', 'Zulu', 10), row('b', 'Beta', 200), row('c', 'Charlie', 200)]
-  const priority = new Map(agents.map(a => [a.id, 1]))
-  const contacts = new Map([['z', 20], ['a', 10]])
-  const sorted = () => [...agents].sort((a, b) => agentPanelPriorityOrder(a, b, priority, contacts, a => a.name)).map(a => a.id)
-  assert.deepEqual(sorted(), ['z', 'a', 'b', 'c'], 'contact wins over activity and alphabetical order')
-  contacts.clear()
-  assert.deepEqual(sorted(), ['b', 'c', 'a', 'z'], 'activity wins without contact; names settle exact ties')
-  priority.set('z', 4)
-  assert.deepEqual(sorted(), ['z', 'b', 'c', 'a'], 'context priority still wins over activity')
-  const enteredLater = row('later', 'Later', 100, 'now', 300)
-  assert.ok(agentPanelActivityOrder(enteredLater, agents[2]) < 0, 'same-bucket entry order is preserved')
-  assert.ok(agentPanelActivityOrder(row('older', 'Older', 10, '1m', 500), agents[2]) > 0,
-    'different activity buckets use recency, not entry time')
+test('a stored view from before the table sorted by its headers reads as the default', () => {
+  // The two shapes stored on testing on 2026-11-14.
+  assert.deepEqual(normalizeAgentsView({ sort: 'active', foldProjects: false }), { sort: 'active', asc: false, scope: 'all' })
+  assert.deepEqual(normalizeAgentsView({ sort: 'priority', foldProjects: false }), { sort: 'active', asc: false, scope: 'all' })
+  for (const old of ['contact', 'status']) assert.equal(normalizeAgentsView({ sort: old }).sort, 'active')
+  assert.deepEqual(normalizeAgentsView(null), { sort: 'active', asc: false, scope: 'all' })
+  assert.deepEqual(normalizeAgentsView({ sort: 'model', asc: false, scope: 'awake' }), { sort: 'model', asc: false, scope: 'awake' })
+  assert.deepEqual(normalizeAgentsView({ sort: 'name' }), { sort: 'name', asc: true, scope: 'all' }, 'a missing direction is the column\'s natural one')
 })
 
-test('priority uses the viewed document, current project and current conversation only', () => {
-  assert.deepEqual([chapter, course, builder, unrelated].map(a => agentPanelPriority(a, context)), [2, 1, 4, 0])
-  assert.equal(agentPanelPriority({ id: 'author' }, { ...context, documentAuthor: 'author' }), 2)
+test('a header click sorts names A→Z and quantities biggest first; a second click reverses', () => {
+  for (const sort of ['name', 'model', 'project']) assert.equal(firstClickAscending(sort), true, sort)
+  for (const sort of ['active', 'ctx', 'task']) assert.equal(firstClickAscending(sort), false, sort)
+  const view = { sort: 'active', asc: false, scope: 'awake' }
+  const byName = clickColumn(view, 'name')
+  assert.deepEqual(byName, { sort: 'name', asc: true, scope: 'awake' })
+  assert.deepEqual(clickColumn(byName, 'name'), { sort: 'name', asc: false, scope: 'awake' })
+  assert.deepEqual(clickColumn(byName, 'ctx'), { sort: 'ctx', asc: false, scope: 'awake' })
 })
 
-test('priority folds unrelated agents but lets the reader expand them', () => {
-  const agents = [builder, chapter, course, unrelated]
-  const options = { sort: 'priority', foldProjects: false, project: 'course', knownProjects: context.knownProjects,
-    priority: new Map(agents.map(a => [a.id, agentPanelPriority(a, context)])), overrides: {} }
-  const groups = agentPanelGroups(agents, options)
-  assert.deepEqual(groups.map(g => [g.key, g.folded, g.agents.map(a => a.id)]), [
-    ['priority', false, ['builder', 'writer', 'teacher']], ['other', true, ['other']],
-  ])
-  assert.equal(agentPanelGroups(agents, { ...options, overrides: { other: false } })[1].folded, false)
+const agents = [
+  { id: 'a', name: 'alpha', model: 'sonnet', ctx: 40, task: { rank: 1, text: 'later' }, project: 'paper', _ts: 30, _band: '1m', _bandEnteredAt: 30 },
+  { id: 'b', name: 'bravo', model: '', ctx: null, task: null, project: '', _ts: 50, _band: 'now', _bandEnteredAt: 50 },
+  { id: 'c', name: 'charlie', model: 'fable', ctx: 90, task: { rank: 0, text: 'now' }, project: 'course', _ts: 10, _band: '2m', _bandEnteredAt: 10 },
+  { id: 'd', name: 'delta', model: 'opus', ctx: undefined, task: null, project: 'app', _ts: 0, _band: '', _bandEnteredAt: 0 },
+]
+const keys = { name: a => a.name, model: a => a.model, ctx: a => a.ctx, task: a => a.task, project: a => a.project }
+const order = (sort, asc) => [...agents].sort((x, y) => agentPanelColumnOrder(x, y, { sort, asc }, keys)).map(a => a.id)
+
+test('each column orders by what it shows, and blank cells sort last in either direction', () => {
+  assert.deepEqual(order('name', true), ['a', 'b', 'c', 'd'])
+  assert.deepEqual(order('name', false), ['d', 'c', 'b', 'a'])
+  assert.deepEqual(order('model', true), ['c', 'd', 'a', 'b'], 'fable, opus, sonnet, then the blank model')
+  assert.deepEqual(order('model', false), ['a', 'd', 'c', 'b'])
+  assert.deepEqual(order('ctx', false), ['c', 'a', 'b', 'd'], 'highest context first, unknown last')
+  assert.deepEqual(order('ctx', true), ['a', 'c', 'b', 'd'])
+  assert.deepEqual(order('task', false), ['c', 'a', 'b', 'd'], 'an awake agent\'s task, then a hibernating one\'s, then none')
+  assert.deepEqual(order('task', true), ['a', 'c', 'b', 'd'], 'reversed among those with a task; none still last')
+  assert.deepEqual(order('project', true), ['d', 'c', 'a', 'b'])
+  assert.deepEqual(order('project', false), ['a', 'c', 'd', 'b'])
+  assert.deepEqual(order('active', false), ['b', 'a', 'c', 'd'], 'newest first')
+  assert.deepEqual(order('active', true), ['d', 'c', 'a', 'b'])
 })
 
-test('project folding opens the current project first and preserves agents with no project', () => {
-  const agents = [unrelated, chapter, course, { id: 'none' }]
-  const groups = agentPanelGroups(agents, { sort: 'project', foldProjects: true, project: 'course',
-    knownProjects: context.knownProjects, priority: new Map(), overrides: {} })
-  assert.equal(groups[0].title, 'course')
-  assert.equal(groups[0].folded, false)
-  assert.ok(groups.slice(1).every(g => g.folded))
-  assert.equal(groups.flatMap(g => g.agents).length, agents.length)
+test('equal displayed activity buckets keep their order until an agent enters a new one', () => {
+  const row = (id, ts, band = 'now', entered = ts) => ({ id, _ts: ts, _band: band, _bandEnteredAt: entered })
+  const enteredLater = row('later', 100, 'now', 300)
+  assert.ok(agentPanelActivityOrder(enteredLater, row('b', 200)) < 0, 'same-bucket entry order is preserved')
+  assert.ok(agentPanelActivityOrder(row('older', 10, '1m', 500), row('b', 200)) > 0, 'different buckets use recency, not entry time')
+})
+
+test('the project an agent is labelled with', () => {
   assert.equal(fleetAgentProject({ labels: ['project:course'] }), 'course')
-  assert.equal(fleetAgentProject({ labels: ['chapter'] }, context.knownProjects), 'chapter')
+  assert.equal(fleetAgentProject({ labels: ['chapter'] }, ['course', 'chapter']), 'chapter')
+  assert.equal(fleetAgentProject({ metadata: { cwd: '/work/course' } }, ['course']), 'course')
 })
 
-test('endReached paging stops on a folded tail group or a page that adds zero visible rows', () => {
-  assert.equal(shouldPageMoreAgentRows([], -1), false, 'empty list does not page')
-  const foldedOtherTail = [
-    { type: 'agent', agent: builder },
-    { type: 'group', key: 'other', title: 'Other agents', count: 100, folded: true },
-  ]
-  assert.equal(shouldPageMoreAgentRows(foldedOtherTail, -1), false,
-    'folded tail group refuses pagination even when shorter than the viewport')
-
-  const unfoldedOtherPage1 = [
-    { type: 'agent', agent: builder },
-    { type: 'group', key: 'other', title: 'Other agents', count: 2, folded: false },
-    { type: 'agent', agent: chapter },
-    { type: 'agent', agent: unrelated },
-  ]
-  assert.equal(shouldPageMoreAgentRows(unfoldedOtherPage1, -1), true,
-    'unfolded tail group pages when reached for the first time')
-  assert.equal(shouldPageMoreAgentRows(unfoldedOtherPage1, unfoldedOtherPage1.length), false,
-    'a page that only grew folded groups without increasing visible rowItems stops paging')
-
-  const unfoldedOtherPage2 = [...unfoldedOtherPage1, { type: 'agent', agent: course }]
-  assert.equal(shouldPageMoreAgentRows(unfoldedOtherPage2, unfoldedOtherPage1.length), true,
-    'normal unfolded scrolling pages again once visible rowItems grows')
-})
-
-test('agentPanelGroups keeps child subagents and delegated children grouped with their parent across priority and project folding', () => {
-  const parentInConversation = { id: 'fleet:parent', metadata: { project: 'course' } }
-  const childWithoutProject = { id: 'fleet:child', parent_agent_id: 'fleet:parent', route_present: false, metadata: {} }
-  const delegatedChildInProject = { id: 'fleet:delegated', metadata: { project: 'course' } }
-  const quietParent = { id: 'fleet:quiet-parent', metadata: { project: 'app' } }
-  const parentByChildId = new Map([
-    [childWithoutProject.id, parentInConversation.id],
-    [delegatedChildInProject.id, quietParent.id],
-  ])
-
-  const priorityGroups = agentPanelGroups(
-    [parentInConversation, childWithoutProject, quietParent, delegatedChildInProject, unrelated],
-    {
-      sort: 'priority',
-      foldProjects: false,
-      project: 'course',
-      knownProjects: context.knownProjects,
-      priority: new Map([
-        [parentInConversation.id, 4],
-        [childWithoutProject.id, 0],
-        [quietParent.id, 0],
-        [delegatedChildInProject.id, 1],
-        [unrelated.id, 0],
-      ]),
-      overrides: {},
-      parentByChildId,
-    },
-  )
-  assert.deepEqual(
-    priorityGroups.map(g => [g.key, g.agents.map(a => a.id)]),
-    [
-      ['priority', [parentInConversation.id, childWithoutProject.id, quietParent.id, delegatedChildInProject.id]],
-      ['other', [unrelated.id]],
-    ],
-    'children stay attached to their parent in priority view whether the parent or the child carries priority',
-  )
-
-  const projectGroups = agentPanelGroups(
-    [parentInConversation, childWithoutProject, quietParent, delegatedChildInProject],
-    {
-      sort: 'project',
-      foldProjects: true,
-      project: 'course',
-      knownProjects: context.knownProjects,
-      priority: new Map(),
-      overrides: {},
-      parentByChildId,
-    },
-  )
-  assert.deepEqual(
-    projectGroups.map(g => [g.key, g.agents.map(a => a.id)]),
-    [
-      ['project:course', [parentInConversation.id, childWithoutProject.id]],
-      ['project:app', [quietParent.id, delegatedChildInProject.id]],
-    ],
-    'children stay in their root parent project group when folding by project',
-  )
+test('endReached pages once per new row count', () => {
+  assert.equal(shouldPageMoreAgentRows([], -1), false)
+  const rows = [{ type: 'agent' }, { type: 'agent' }]
+  assert.equal(shouldPageMoreAgentRows(rows, -1), true)
+  assert.equal(shouldPageMoreAgentRows(rows, rows.length), false, 'a page that added no rows stops paging')
+  assert.equal(shouldPageMoreAgentRows([...rows, { type: 'agent' }], rows.length), true)
 })

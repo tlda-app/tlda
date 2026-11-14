@@ -1,4 +1,36 @@
-export type AgentPanelSort = 'priority' | 'project' | 'contact' | 'active' | 'name' | 'status'
+/** A sortable column of the agents table: the header that sorts by it names it. */
+export type AgentPanelSort = 'active' | 'name' | 'model' | 'ctx' | 'task' | 'project'
+/** Which agents the table lists: everyone live, or only the awake. */
+export type AgentPanelScope = 'all' | 'awake'
+export type AgentPanelView = { sort: AgentPanelSort; asc: boolean; scope: AgentPanelScope }
+
+const SORTS: readonly AgentPanelSort[] = ['active', 'name', 'model', 'ctx', 'task', 'project']
+
+/** The direction a column sorts in on its first click: names read A→Z, quantities biggest first. */
+export function firstClickAscending(sort: AgentPanelSort): boolean {
+  return sort === 'name' || sort === 'model' || sort === 'project'
+}
+
+/**
+ * The stored view, read as the current shape. Views stored before the table
+ * sorted by its own headers named sorts the table no longer has (`priority`,
+ * `contact`, `status`) and a `foldProjects` flag; they read as the default
+ * Active sort, newest first, over all agents.
+ */
+export function normalizeAgentsView(value: unknown): AgentPanelView {
+  const stored = value && typeof value === 'object' ? value as Record<string, unknown> : {}
+  const sort = SORTS.includes(stored.sort as AgentPanelSort) ? stored.sort as AgentPanelSort : 'active'
+  return {
+    sort,
+    asc: sort === stored.sort && typeof stored.asc === 'boolean' ? stored.asc : firstClickAscending(sort),
+    scope: stored.scope === 'awake' ? 'awake' : 'all',
+  }
+}
+
+/** The view after a click on a column header: a new column takes its natural direction, the same one reverses. */
+export function clickColumn(view: AgentPanelView, sort: AgentPanelSort): AgentPanelView {
+  return view.sort === sort ? { ...view, asc: !view.asc } : { ...view, sort, asc: firstClickAscending(sort) }
+}
 
 type ActivityOrderAgent = { id: string; _band: string; _ts: number; _bandEnteredAt: number }
 
@@ -8,13 +40,49 @@ export function agentPanelActivityOrder(a: ActivityOrderAgent, b: ActivityOrderA
   return direction * (a._bandEnteredAt - b._bandEnteredAt) || direction * (a._ts - b._ts)
 }
 
-export function agentPanelPriorityOrder<T extends ActivityOrderAgent>(a: T, b: T,
-  priority: ReadonlyMap<string, number>, contacts: ReadonlyMap<string, number>, name: (agent: T) => string,
-): number {
-  return (priority.get(b.id) || 0) - (priority.get(a.id) || 0)
-    || (contacts.get(b.id) || 0) - (contacts.get(a.id) || 0)
-    || agentPanelActivityOrder(a, b)
-    || name(a).localeCompare(name(b)) || a.id.localeCompare(b.id)
+/** What each column shows for an agent, as its sort reads it. Empty means the cell is blank. */
+export type AgentPanelSortKeys = {
+  name: (agent: any) => string
+  model: (agent: any) => string
+  ctx: (agent: any) => number | null | undefined
+  /** 0 an awake agent's task, 1 a hibernating agent's task, null no task. */
+  task: (agent: any) => { rank: number; text: string } | null
+  project: (agent: any) => string
+}
+
+const emptyLast = (aEmpty: boolean, bEmpty: boolean) => (aEmpty === bEmpty ? 0 : aEmpty ? 1 : -1)
+
+/**
+ * Order two agents by the sorted column. A blank cell sorts last in either
+ * direction, so reversing a column never puts a screen of blanks first. Ties
+ * fall to the name, then the id, so the order is total.
+ */
+export function agentPanelColumnOrder(a: any, b: any, view: Pick<AgentPanelView, 'sort' | 'asc'>, keys: AgentPanelSortKeys): number {
+  const dir = view.asc ? 1 : -1
+  const byName = () => keys.name(a).localeCompare(keys.name(b)) || String(a.id).localeCompare(String(b.id))
+  const text = (get: (agent: any) => string) => {
+    const x = get(a)
+    const y = get(b)
+    return emptyLast(!x, !y) || dir * x.localeCompare(y) || byName()
+  }
+  switch (view.sort) {
+    case 'name': return dir * keys.name(a).localeCompare(keys.name(b)) || String(a.id).localeCompare(String(b.id))
+    case 'model': return text(keys.model)
+    case 'project': return text(keys.project)
+    case 'ctx': {
+      const x = keys.ctx(a)
+      const y = keys.ctx(b)
+      return emptyLast(x == null, y == null) || (x != null && y != null ? dir * (x - y) : 0) || byName()
+    }
+    case 'task': {
+      const x = keys.task(a)
+      const y = keys.task(b)
+      if (!x || !y) return emptyLast(!x, !y) || byName()
+      // First click (descending) puts the most active task first: rank 0.
+      return -dir * (x.rank - y.rank) || x.text.localeCompare(y.text) || byName()
+    }
+    default: return agentPanelActivityOrder(a, b, dir) || String(a.id).localeCompare(String(b.id))
+  }
 }
 
 /** The same project identity the directory's folder chip displays. */
@@ -28,91 +96,6 @@ export function fleetAgentProject(agent: any, knownProjects: readonly string[] =
     (knownProjects.includes(cwd) ? cwd : '')).trim()
 }
 
-export function agentPanelPriority(agent: any, context: {
-  project: string
-  document: string
-  documentAuthor?: string
-  conversation: ReadonlySet<string>
-  knownProjects: readonly string[]
-}, project = fleetAgentProject(agent, context.knownProjects)): number {
-  const meta = agent?.metadata || {}
-  const documentMatch = !!context.document && [project, meta.document, meta.file, meta.doc].includes(context.document)
-  return (context.conversation.has(agent.id) ? 4 : 0)
-    + (documentMatch || context.documentAuthor === agent.id ? 2 : 0)
-    + (context.project && project === context.project ? 1 : 0)
-}
-
-export type AgentPanelGroup = { key: string; title: string; agents: any[]; folded: boolean }
-
-export function agentPanelGroups(agents: any[], options: {
-  sort: AgentPanelSort
-  foldProjects: boolean
-  project: string
-  knownProjects: readonly string[]
-  priority: ReadonlyMap<string, number>
-  overrides: Record<string, boolean>
-  projects?: ReadonlyMap<string, string>
-  parentByChildId?: ReadonlyMap<string, string>
-}): AgentPanelGroup[] {
-  const byId = new Map(agents.map(agent => [agent?.id, agent]))
-  const resolveParentId = (agent: any): string | null => {
-    if (!agent?.id) return null
-    const explicit = options.parentByChildId?.get(agent.id)
-    if (explicit) return explicit
-    if (agent.parent_agent_id && (agent.metadata?.native_subagent === true || agent.route_present === false)) {
-      return agent.parent_agent_id
-    }
-    return null
-  }
-  const rootByAgentId = new Map<string, any>()
-  const familyPriority = new Map<string, number>()
-  for (const agent of agents) {
-    if (!agent?.id) continue
-    const seen = new Set<string>()
-    let curr = agent
-    while (curr?.id && !seen.has(curr.id)) {
-      seen.add(curr.id)
-      const parentId = resolveParentId(curr)
-      if (!parentId || !byId.has(parentId) || parentId === curr.id) break
-      curr = byId.get(parentId)
-    }
-    const root = curr || agent
-    rootByAgentId.set(agent.id, root)
-    const ownPriority = options.priority.get(agent.id) || 0
-    const prevFamilyPriority = familyPriority.get(root.id) || 0
-    if (ownPriority > prevFamilyPriority || !familyPriority.has(root.id)) {
-      familyPriority.set(root.id, Math.max(prevFamilyPriority, ownPriority))
-    }
-  }
-  const groups = new Map<string, AgentPanelGroup>()
-  for (const agent of agents) {
-    const root = (agent?.id && rootByAgentId.get(agent.id)) || agent
-    const project = options.projects?.get(root.id) ?? fleetAgentProject(root, options.knownProjects)
-    const effectivePriority = familyPriority.get(root.id) ?? (options.priority.get(agent.id) || 0)
-    const key = options.foldProjects ? `project:${project}`
-      : options.sort === 'priority' ? (effectivePriority > 0 ? 'priority' : 'other') : 'all'
-    let group = groups.get(key)
-    if (!group) {
-      const folded = options.foldProjects ? project !== options.project : key === 'other'
-      group = { key, title: options.foldProjects ? project || 'No project' : key === 'other' ? 'Other agents' : '',
-        agents: [], folded: options.overrides[key] ?? folded }
-      groups.set(key, group)
-    }
-    group.agents.push(agent)
-  }
-  const result = [...groups.values()]
-  if (options.foldProjects) result.sort((a, b) =>
-    Number(b.key === `project:${options.project}`) - Number(a.key === `project:${options.project}`)
-      || a.title.localeCompare(b.title))
-  else if (options.sort === 'priority') result.sort((a, b) => Number(b.key === 'priority') - Number(a.key === 'priority'))
-  return result
-}
-
-export function shouldPageMoreAgentRows(
-  rowItems: readonly { type: string; folded?: boolean }[],
-  lastPagedRowCount: number,
-): boolean {
-  const lastItem = rowItems[rowItems.length - 1]
-  if (!lastItem || (lastItem.type === 'group' && lastItem.folded)) return false
-  return rowItems.length !== lastPagedRowCount
+export function shouldPageMoreAgentRows(rowItems: readonly unknown[], lastPagedRowCount: number): boolean {
+  return rowItems.length > 0 && rowItems.length !== lastPagedRowCount
 }

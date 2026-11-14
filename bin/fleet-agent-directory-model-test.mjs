@@ -389,4 +389,47 @@ assert.deepEqual(
   },
 )
 
+// 2026-11-14: app-lead-carbon, awake and active now, holds a standing task
+// delegated two days ago by a predecessor that has since hibernated. The
+// predecessor became its parent, and the family sorted where the hibernating
+// root did, hundreds of rows down. An awake agent never stands under a parent
+// that is not awake.
+{
+  const now = Date.now()
+  const predecessor = {
+    id: 'fleet:548dc1cb', friendly_name: 'app-lead-old', human: false, route_present: true,
+    last_active: new Date(now - 2 * 86400_000).toISOString(),
+    runtime_status: { kind: 'ai', status: 'hibernating', route_state: 'routable' },
+  }
+  const lead = {
+    id: 'fleet:daac9052', friendly_name: 'app-lead-carbon', human: false, route_present: true,
+    last_active: new Date(now).toISOString(),
+    runtime_status: { kind: 'ai', status: 'awake', route_state: 'routable' },
+  }
+  const quietAwake = {
+    id: 'fleet:11112222', friendly_name: 'quiet-awake', human: false, route_present: true,
+    last_active: new Date(now - 3600_000).toISOString(),
+    runtime_status: { kind: 'ai', status: 'awake', route_state: 'routable' },
+  }
+  const standing = [{ id: 'fleet:548d-mwc0udx2', agent: lead.id, delegated_by: predecessor.id, status: 'pending' }]
+  assert.equal(displayParentAgentId(lead, [predecessor, lead], { tasks: standing }), null,
+    'a hibernating delegator does not parent an awake agent')
+  // Sorted newest first, as the Active column shows: the lead stays at the top.
+  const ordered = orderFleetAgentsByParent([lead, quietAwake, predecessor], { tasks: standing })
+  assert.deepEqual(ordered.map(agent => agent.id), [lead.id, quietAwake.id, predecessor.id])
+
+  // An awake parent still groups its children, awake or hibernating, and a
+  // family sorts where its best member does, parent first.
+  const awakeParent = { ...quietAwake, id: 'fleet:33334444', friendly_name: 'awake-parent' }
+  const busyChild = { ...lead, id: 'fleet:55556666', friendly_name: 'busy-child', metadata: { spawned_by: 'fleet:33334444' } }
+  const sleepyChild = { ...predecessor, id: 'fleet:77778888', friendly_name: 'sleepy-child', metadata: { spawned_by: 'fleet:33334444' } }
+  const other = { ...quietAwake, id: 'fleet:9999aaaa', friendly_name: 'other', last_active: new Date(now - 60_000).toISOString() }
+  const family = orderFleetAgentsByParent([busyChild, other, awakeParent, sleepyChild])
+  assert.deepEqual(family.map(agent => agent.id), [awakeParent.id, busyChild.id, sleepyChild.id, other.id],
+    'the quiet awake parent leads its family at its busy child\'s place')
+  // A hibernating parent still groups a hibernating child.
+  const hibernatingChild = { ...predecessor, id: 'fleet:bbbbcccc', friendly_name: 'old-helper', metadata: { spawned_by: 'fleet:548dc1cb' } }
+  assert.equal(displayParentAgentId(hibernatingChild, [predecessor, hibernatingChild]), predecessor.id)
+}
+
 console.log('fleet-agent-directory-model-test: ok')

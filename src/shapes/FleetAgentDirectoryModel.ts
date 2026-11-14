@@ -403,6 +403,12 @@ function rawParentAgentInLookup(agent: any, lookup: PreparedParentLookup): any |
   const parent = resolveAgentInLookup(ref, lookup.byId, lookup.byName, lookup.byShortId)
   if (!parent || !parent.id || parent.id === agent.id) return null
   if (isHumanPrincipalAgent(parent, ref) || isPersistentBotAgent(parent) || parent.metadata?.hidden) return null
+  // An awake agent stands on its own rather than under a parent that is not
+  // awake. A standing task from a predecessor that has since hibernated made
+  // that predecessor the parent, and the family sorted where the hibernating
+  // root did: app-lead-carbon, awake and active now, sat hundreds of rows down
+  // under a two-day-old row (2026-11-14). A native subagent keeps its parent.
+  if (!isNativeFleetSubagent(agent) && fleetAgentCategory(agent) === 'awake' && fleetAgentCategory(parent) !== 'awake') return null
   return parent
 }
 
@@ -487,10 +493,26 @@ export function orderFleetAgentsByParent(
     family.push(agent)
     for (const child of childrenByParent.get(agent.id) || []) appendFamily(child, family)
   }
+  // A family sorts where its best-ranked member sorts: walk the incoming
+  // (already sorted) order and emit each member's whole family at its first
+  // appearance, root first, so a quieter parent never drags a more active
+  // child down to the parent's place.
+  const rootOf = (agent: any): any => {
+    const seen = new Set<string>()
+    let cur = agent
+    while (parentByChild.has(cur.id) && !seen.has(cur.id)) {
+      seen.add(cur.id)
+      const parent = lookup.byId.get(parentByChild.get(cur.id)!)
+      if (!parent) break
+      cur = parent
+    }
+    return parentByChild.has(cur.id) ? agent : cur
+  }
   for (const agent of agents) {
-    if (parentByChild.has(agent.id)) continue
+    const root = rootOf(agent)
+    if (visited.has(root.id)) continue
     const family: any[] = []
-    appendFamily(agent, family)
+    appendFamily(root, family)
     families.push(family)
   }
   // Keep malformed/cyclic lineage visible instead of dropping rows.
