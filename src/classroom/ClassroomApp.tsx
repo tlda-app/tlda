@@ -214,7 +214,7 @@ export function ClassroomApp() {
       {assignment && <span>{assignment.dueAt ? `Due ${new Date(assignment.dueAt).toLocaleString()}` : 'No recorded deadline'}</span>}
       {page && ACTIVE_CONFIG.publicationUrl && !page.file.startsWith('received/') && !page.documentKey.startsWith('submission-')
         && <a href={new URL(page.file.replace(/^(?:app|_book)\//, ''), ACTIVE_CONFIG.publicationUrl).href}
-          onClick={event => { if (location.hash.startsWith('#/')) event.currentTarget.hash = location.hash }}>Static</a>}
+          onClick={event => { event.currentTarget.hash = location.hash }}>Static</a>}
       {!identity && <form className="classroom-credential" onSubmit={event => { event.preventDefault(); rememberClassroomToken(courseId, heldCredential.trim()); setHeldCredential(''); reload() }}>
         <label>Continue with your existing Classroom credential <input aria-label="Existing Classroom credential" type="password" value={heldCredential} onChange={event => setHeldCredential(event.target.value)} autoComplete="off" /></label>
         <button type="submit" disabled={!heldCredential.trim()}>Continue</button>

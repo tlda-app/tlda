@@ -7,6 +7,7 @@ import { htmlIframeElements, noteHtmlIframeLoaded } from '../htmlIframeRegistry'
 import { applyIframeDarkMode } from '../iframeTheme'
 import { ClassroomNavigation } from './ClassroomNavigation'
 import { isDeckNavActive } from '../deckNavHandshake'
+import { chapterHeadingInView } from './chapterHeadingInView'
 
 /** The shared HTML frame and bridge, without the writing workspace composition. */
 type ClassroomPageShape = TLBaseShape<'html-page', { w: number; h: number; url: string }>
@@ -32,6 +33,7 @@ function ClassroomPage({ shape }: { shape: ClassroomPageShape }) {
   const frame = useRef<HTMLIFrameElement | null>(null)
   const [error, setError] = useState('')
   const [retry, setRetry] = useState(0)
+  const [headings, setHeadings] = useState<{ positions: Record<string, number>; outline: { id?: string }[] } | null>(null)
   const active = useValue('Classroom document interaction', () => editor.getCurrentToolId() === 'select', [editor])
   const dark = useValue('Classroom document theme', () => editor.user.getIsDarkMode(), [editor])
   const source = new URL(shape.props.url, window.location.href)
@@ -54,6 +56,19 @@ function ClassroomPage({ shape }: { shape: ClassroomPageShape }) {
     }
   }, [navigation?.anchor])
   useEffect(() => { if (frame.current) applyIframeDarkMode(frame.current, dark) }, [dark])
+  // A chapter's address follows the heading being read, as a deck's follows
+  // its slide (ClassroomDeck), so the Static link and a copied URL open there.
+  const readingAt = useValue('Classroom chapter heading in view', () => {
+    const current = editor.getShape(shape.id) as unknown as ClassroomPageShape | undefined
+    const element = frame.current
+    if (!headings || navigation?.fixedSize || !current || !element?.offsetWidth) return null
+    return chapterHeadingInView(headings.positions, headings.outline, { pageTop: current.y, scale: current.props.w / element.offsetWidth }, editor.getViewportPageBounds())
+  }, [editor, shape.id, headings, navigation?.fixedSize])
+  useEffect(() => {
+    if (readingAt === null || pendingAnchor.current || isDeckNavActive(shape.id) || location.hash.startsWith('#/')) return
+    const hash = readingAt ? `#${encodeURIComponent(readingAt)}` : ''
+    if (location.hash !== hash) history.replaceState(history.state, '', `${location.pathname}${location.search}${hash}`)
+  }, [readingAt, shape.id])
   // The reader's saved canvas loads after the page is created, so a deck's
   // declared size is restored here, on the shape as it was loaded, until
   // ClassroomDeck sizes the shape to its full slide strip.
@@ -79,6 +94,7 @@ function ClassroomPage({ shape }: { shape: ClassroomPageShape }) {
       }
       if (data.type === 'tlda-headings' && data.positions) {
         positions.current = data.positions
+        setHeadings({ positions: data.positions, outline: Array.isArray(data.outline) ? data.outline : [] })
         if (pendingAnchor.current && move(pendingAnchor.current)) pendingAnchor.current = ''
       }
       if (data.type === 'tlda-navigate') {
