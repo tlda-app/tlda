@@ -99,7 +99,7 @@ const sourcePointer = [
 // gutter bar. `initial` seeds a freshly built editor with the regions already
 // known; `onDocChanged` lets the notice re-read where the regions are.
 const setConflictLines = StateEffect.define<{ from: number; to: number }[]>()
-function conflictRegionMarks(initial: () => { from: number; to: number }[], onDocChanged: () => void) {
+function conflictRegionMarks(initial: () => { from: number; to: number }[], onDocChanged: (text: string) => void) {
   const field = StateField.define<{ from: number; to: number }[]>({
     create: initial,
     update(value, tr) {
@@ -124,7 +124,7 @@ function conflictRegionMarks(initial: () => { from: number; to: number }[], onDo
     field,
     EditorView.decorations.compute([field], state => ranges(state, pointedLine) as DecorationSet),
     gutterLineClass.compute([field], state => ranges(state, pointedGutterMarker)),
-    EditorView.updateListener.of((update) => { if (update.docChanged) onDocChanged() }),
+    EditorView.updateListener.of((update) => { if (update.docChanged) onDocChanged(update.state.doc.toString()) }),
   ]
 }
 function showPointedBlock(view: EditorView | null, block: { from: number; to: number } | null) {
@@ -924,11 +924,14 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   const [sourceHasConflictMarkers, setSourceHasConflictMarkers] = useState(false)
   const [conflictMergeActive, setConflictMergeActive] = useState(false)
   // What the notice says about a held conflict: the server's rows for the
-  // project, the accepted text a marker-free hold is held against, and a tick
-  // bumped on each edit and each held-conflict status so it re-reads the regions.
+  // project, the accepted text a marker-free hold is held against, the editor's
+  // text, the marker text behind a merge view and the side it shows, the head a
+  // stale-base rejection named, and a tick bumped on each held-conflict status.
   const [serverConflictRows, setServerConflictRows] = useState<ServerConflictRow[]>([])
   const [conflictAccepted, setConflictAccepted] = useState<{ key: string; text: string | null; revision: string | null; error: string | null } | null>(null)
-  const [conflictDocTick, setConflictDocTick] = useState(0)
+  const [conflictDocText, setConflictDocText] = useState('')
+  const [conflictRaw, setConflictRaw] = useState<{ text: string; side: ConflictSide }>({ text: '', side: 'ours' })
+  const [conflictRevision, setConflictRevision] = useState<string | null>(null)
   const [conflictHeldTick, setConflictHeldTick] = useState(0)
   const conflictLinesRef = useRef<{ from: number; to: number }[]>([])
   const conflictScrolledRef = useRef<string | null>(null)
@@ -1639,6 +1642,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
       // The write landed, so whatever this editor was holding is resolved.
       setHeldConflictFile((held) => (held === normalizeFile(file) ? null : held))
       conflictRawTextRef.current = ''
+      setConflictRaw((raw) => ({ ...raw, text: '' }))
       savedTextRef.current = nextFullText
       fullSourceRef.current = nextFullText
       if (typeof payload?.sourceRevision === 'string') loadedSourceRevisionRef.current = payload.sourceRevision
@@ -1684,6 +1688,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
           return
         }
         if (typeof err?.sourceRevision === 'string') loadedSourceRevisionRef.current = err.sourceRevision
+        setConflictRevision(typeof err?.sourceRevision === 'string' ? err.sourceRevision : null)
         loadConflictIntoEditor(err.conflictText)
         setStatus('dirty')
         setStatusText('Conflict — resolve the markers, then it syncs')
@@ -1700,6 +1705,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   const loadConflictIntoEditor = (conflictText: string) => {
     fullSourceRef.current = conflictText
     conflictRawTextRef.current = conflictText
+    setConflictRaw((raw) => ({ ...raw, text: conflictText }))
     setSourceHasConflictMarkers(true)
     const conflictFile = normalizeFile(file)
     // The CodeMirror dispatch below runs its update listener synchronously,
@@ -2062,6 +2068,8 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
         const editorText = mergeDocs?.currentText ?? text
         conflictRawTextRef.current = mergeDocs ? text : ''
         setConflictMergeActive(!!mergeDocs)
+        setConflictRaw({ text: mergeDocs ? text : '', side: conflictSideRef.current })
+        setConflictDocText(editorText)
         const sourceWindow = sourceWindowForText(editorText, Math.max(1, Number(trackedAnchorRef.current.line || shape.props.line || 1)))
         fullSourceRef.current = editorText
         sourceWindowRef.current = sourceWindow
@@ -2082,7 +2090,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
             yCollab(ytext, null),
             slideHover(() => fileRef.current),
             sourcePointer,
-            conflictRegionMarks(() => conflictLinesRef.current, () => setConflictDocTick((n) => n + 1)),
+            conflictRegionMarks(() => conflictLinesRef.current, setConflictDocText),
             ...(mergeDocs
               ? [unifiedMergeView({
                   original: mergeDocs.originalText,
@@ -2370,21 +2378,17 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   // editor's text against the accepted text it is held against.
   const conflictMode: ConflictMode = sourceHasConflictMarkers
     ? 'markers'
-    : conflictMergeActive && hasConflictMarkers(conflictRawTextRef.current) ? 'merge-view' : 'held'
+    : conflictMergeActive && hasConflictMarkers(conflictRaw.text) ? 'merge-view' : 'held'
   // The accepted text read for this hold; a later hold or file reads it again.
   const conflictAcceptedKey = `${normalizeFile(file)}:${conflictHeldTick}`
   const heldAccepted = conflictAccepted?.key === conflictAcceptedKey ? conflictAccepted : null
   const conflictRegions = useMemo<ConflictRegion[] | null>(() => {
     if (!currentFileConflicted) return []
-    const view = cmViewRef.current
-    if (!view) return null
-    const shown = view.state.doc.toString()
-    if (conflictMode === 'markers') return markerConflictRegions(shown)
-    if (conflictMode === 'merge-view') return markerConflictRegions(conflictRawTextRef.current, conflictSideRef.current)
+    if (conflictMode === 'markers') return markerConflictRegions(conflictDocText)
+    if (conflictMode === 'merge-view') return markerConflictRegions(conflictRaw.text, conflictRaw.side)
     if (!heldAccepted || heldAccepted.text === null) return null
-    return heldConflictRegions(shown, heldAccepted.text)
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentFileConflicted, conflictMode, heldAccepted, conflictDocTick, file, status])
+    return heldConflictRegions(conflictDocText, heldAccepted.text)
+  }, [currentFileConflicted, conflictMode, heldAccepted, conflictDocText, conflictRaw])
   useEffect(() => {
     if (!currentFileConflicted || conflictMode !== 'held' || !doc?.projectName || !file) return
     let cancelled = false
@@ -2430,7 +2434,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
         file: normalizeFile(file),
         mode: conflictMode,
         regions: conflictRegions,
-        acceptedRevision: conflictMode === 'held' ? heldAccepted?.revision : loadedSourceRevisionRef.current,
+        acceptedRevision: conflictMode === 'held' ? heldAccepted?.revision : conflictRevision,
         serverRows: serverConflictRows.map((row) => ({ ...row, file: row?.file ? normalizeFile(row.file) : row?.file })),
         acceptedError: heldAccepted?.error ?? null,
       })
@@ -2634,6 +2638,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
       return
     }
     conflictSideRef.current = side
+    setConflictRaw((raw) => ({ ...raw, side }))
     const original = getOriginalDoc(view.state)
     const originalChanges = ChangeSet.of(
       { from: 0, to: original.length, insert: mergeDocs.originalText },
