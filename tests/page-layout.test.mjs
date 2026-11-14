@@ -202,3 +202,35 @@ test('liveCameraBounds and refreshPageShapes use live measured shape geometry ra
     'refreshPageShapes computes targetBounds via liveCameraBounds',
   )
 })
+
+// TLDraw's own rule, which the fake above does not keep: deleteShapes drops
+// locked ids unless run with ignoreShapeLock.
+function withShapeLocks(editor, byId) {
+  let ignoring = false
+  editor.run = (fn, options = {}) => {
+    const before = ignoring
+    ignoring = before || options.ignoreShapeLock === true
+    try { return fn() } finally { ignoring = before }
+  }
+  editor.deleteShapes = ids => { for (const id of ids) if (ignoring || !byId.get(id)?.isLocked) byId.delete(id) }
+  return editor
+}
+
+test('a rebuild that drops a page removes its locked frame and the sub-page it stood on', () => {
+  const kept = 'shape:homework-07-page-0'
+  const stale = 'shape:homework-07-page-1'
+  const { editor, byId } = makeHtmlEditor([
+    { id: kept, type: 'html-page', x: 0, y: 0, isLocked: true, props: { w: 900, h: 1200, url: '/docs/homework-07/homework/homework-07-solutions.html', source: 'homework/homework-07.qmd' } },
+    { id: stale, type: 'html-page', x: 0, y: 0, isLocked: true, parentId: 'page:homework-07-ch-1', props: { w: 900, h: 1200, url: '/docs/homework-07/proposals-hw7.html', source: 'proposals-hw7.md' } },
+  ])
+  const pages = editor.getPages()
+  pages.push({ id: 'page:homework-07-ch-1', name: 'Proposal: Homework 7 passages' })
+  withShapeLocks(editor, byId)
+  createHtmlShapes(editor, {
+    name: 'homework-07', format: 'html',
+    pages: [{ shapeId: kept, src: '/docs/homework-07/homework/homework-07-solutions.html', bounds: new Box(0, 0, 900, 1200), tldrawPageId: 'page:homework-07-ch-0', tldrawPageName: 'Homework 7', source: { file: 'homework/homework-07.qmd' } }],
+  })
+  assert.equal(byId.has(stale), false, 'the locked frame of the dropped page is deleted')
+  assert.deepEqual(editor.getPages().map(page => page.id), ['page:page'], 'and its now-empty sub-page with it')
+  assert.equal(byId.has(kept), true)
+})

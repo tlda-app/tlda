@@ -276,7 +276,7 @@ export function createHtmlShapes(
       }
       return { noteId: note.id, chapterIdx: bestIdx, relY: note.y - sortedOld[bestIdx].y }
     })
-    editor.deleteShapes([...oldHtmlShapes.map(s => s.id), ...oldFigShapes.map(s => s.id)])
+    editor.run(() => editor.deleteShapes([...oldHtmlShapes.map(s => s.id), ...oldFigShapes.map(s => s.id)]), { ignoreShapeLock: true })
     changed = true
   }
 
@@ -318,7 +318,13 @@ export function createHtmlShapes(
   const staleHtmlShapes = getAllHtmlPageShapes(editor)
     .filter(shape => String(shape.id).startsWith(ownedPrefix) && !expectedIds.has(shape.id))
   if (staleHtmlShapes.length > 0) {
-    editor.deleteShapes(staleHtmlShapes.map(shape => shape.id))
+    // Page shapes are created locked, and `deleteShapes` silently drops locked
+    // ids, so a page this document no longer has kept its frame -- an iframe
+    // that never loads, "Loading..." -- and the sub-page holding it was never
+    // empty enough for the orphan sweep below to remove. Same bypass as
+    // `createSvgShapes`. Measured 2026-11-14 on homework-07: a tab restored
+    // onto `Proposal: Homework 7 passages` showed only "Loading...".
+    editor.run(() => editor.deleteShapes(staleHtmlShapes.map(shape => shape.id)), { ignoreShapeLock: true })
     changed = true
   }
 

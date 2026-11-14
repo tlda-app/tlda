@@ -7,6 +7,7 @@ import { getHtmlHeadingY } from '../shapes/HtmlPageShape'
 import { releaseDeckPresentation } from '../deckNavHandshake'
 import { wrapFleetLayoutAroundDocument } from '../shapes/fleet-layout-wrap'
 import { dispatchFleetHudWrap } from '../wm/editor-host-bridge'
+import { existingDocumentPageId } from './document-page-target'
 
 // --- Helpers ---
 
@@ -83,7 +84,7 @@ export function navigateToPage(editor: Editor, doc: Pick<ProjectContextValue, 'p
   if (pageIndex < 0 || pageIndex >= doc.pages.length) return
   const page = doc.pages[pageIndex]
   const pageShape = page.shapeId ? htmlPageNavShape(editor.getShape(page.shapeId as TLShapeId)) : undefined
-  const tlPageId = pageShape?.parentId || (page.tldrawPageId as TLPageId | undefined)
+  const tlPageId = (pageShape?.parentId as TLPageId | undefined) || existingDocumentPageId(editor, page.tldrawPageId, pageNum)
 
   if (tlPageId) {
     recordAnnotationViewerNavigationStart()
@@ -116,7 +117,7 @@ export function navigateToAnchor(editor: Editor, doc: Pick<ProjectContextValue, 
   if (pageIndex < 0 || pageIndex >= doc.pages.length) return
   const page = doc.pages[pageIndex]
   const pageShape = page.shapeId ? htmlPageNavShape(editor.getShape(page.shapeId as TLShapeId)) : undefined
-  const tlPageId = pageShape?.parentId || (page.tldrawPageId as TLPageId | undefined)
+  const tlPageId = (pageShape?.parentId as TLPageId | undefined) || existingDocumentPageId(editor, page.tldrawPageId, pageNum)
 
   if (!tlPageId) {
     return navigateToPage(editor, doc, pageNum)

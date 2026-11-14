@@ -101,6 +101,7 @@ import { PAGES_FROM, STORE_HTTP } from './activeConfig'
 import { ScrollyOverlay } from './overlays/ScrollyOverlay'
 import { ScreenshotCapture } from './overlays/ScreenshotCapture'
 import { navigateToAnchor, navigateToPage } from './panels/helpers'
+import { existingDocumentPageId } from './panels/document-page-target'
 import { routedAppPageNumber } from './routedAppPageNumber'
 
 import { BuildWarningPill } from './pills/BuildWarningPill'
@@ -1639,7 +1640,14 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
               if (session?.pageId) {
                 // Restore TLDraw page (multipage HTML) before restoring camera
                 const pages = editor.getPages()
-                if (pages.some(p => p.id === session.pageId)) {
+                // A document's own sub-page that none of its pages stands on
+                // is left over from an earlier layout: restoring onto it
+                // showed an empty canvas or a frame stuck on "Loading...".
+                const ownSubPage = session.pageId.startsWith(`page:${document.name}-ch-`)
+                  || session.pageId.startsWith(`page:${document.name}-map-`)
+                const orphaned = ownSubPage && !document.pages.some(page =>
+                  (editor.getShape(page.shapeId)?.parentId ?? page.tldrawPageId) === session.pageId)
+                if (!orphaned && pages.some(p => p.id === session.pageId)) {
                   editor.setCurrentPage(session.pageId as any)
                 }
               }
@@ -1659,7 +1667,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
                     const anchor = window.location.hash.slice(1)
                     if (isPresentation && presentationDocument.deckLayout?.rects.length) {
                       const page = document.pages[pageNum - 1]
-                      const targetPage = editor.getShape(page.shapeId)?.parentId ?? page.tldrawPageId
+                      const targetPage = editor.getShape(page.shapeId)?.parentId ?? existingDocumentPageId(editor, page.tldrawPageId, pageNum)
                       const pageChanged = targetPage && targetPage !== editor.getCurrentPageId()
                       if (pageChanged) editor.setCurrentPage(targetPage as TLPageId)
                       // The navigator owns slide geometry, fragments and margins.
