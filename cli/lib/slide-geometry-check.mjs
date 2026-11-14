@@ -897,6 +897,12 @@ export async function checkSlideGeometry(target, options = {}) {
           indexv: indices.v ?? 0,
           slideId: sec.id || null,
           totalFragments: fragKeys.size,
+          // Non-default panes of Quarto tabsets: hidden until their tab is
+          // clicked, so the fragment walk alone never renders them.
+          extraTabPanes: Array.from(sec.querySelectorAll('.panel-tabset [role="tab"][aria-controls]'))
+            .filter(a => a.getAttribute('aria-selected') !== 'true')
+            .filter(a => !(a.closest && a.closest('aside.notes, .notes, .discussion, .hidden')))
+            .map(a => a.getAttribute('aria-controls')),
         })
       })
       return filtered
@@ -912,9 +918,16 @@ export async function checkSlideGeometry(target, options = {}) {
       const slideIssues = []
       const seenIssueKeys = new Set()
 
-      for (let f = 0; f <= meta.totalFragments; f++) {
+      // Every fragment frame in order, then each non-default tab pane with
+      // all fragments shown.
+      const states = []
+      for (let f = 0; f <= meta.totalFragments; f++) states.push({ f, tabPane: null })
+      for (const tabPane of meta.extraTabPanes || []) states.push({ f: meta.totalFragments, tabPane })
+
+      for (const { f, tabPane } of states) {
+        const frameLabel = tabPane ? `frame ${f}, tab ${tabPane}` : `frame ${f}`
         await page.evaluate(
-          async ({ domSectionIndex, indexh, indexv, frame }) => {
+          async ({ domSectionIndex, indexh, indexv, frame, tabPane }) => {
             const leafSections = Array.from(
               document.querySelectorAll('.reveal .slides section, section.slide')
             ).filter(sec => !sec.querySelector('section'))
@@ -973,6 +986,12 @@ export async function checkSlideGeometry(target, options = {}) {
               })
             }
 
+            if (tabPane) {
+              const toggle = Array.from(sec.querySelectorAll('[role="tab"][aria-controls]'))
+                .find(a => a.getAttribute('aria-controls') === tabPane)
+              if (toggle) toggle.click()
+            }
+
             // Wait for any images on this slide to settle (up to 1500ms)
             const imgs = Array.from(sec.querySelectorAll('img')).filter(img => img.getAttribute('src'))
             await Promise.race([
@@ -991,7 +1010,7 @@ export async function checkSlideGeometry(target, options = {}) {
             ])
             await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
           },
-          { domSectionIndex: meta.domSectionIndex, indexh: meta.indexh, indexv: meta.indexv, frame: f }
+          { domSectionIndex: meta.domSectionIndex, indexh: meta.indexh, indexv: meta.indexv, frame: f, tabPane }
         )
 
         const measured = await page.evaluate(measureCurrentSlideInDom, {
@@ -999,6 +1018,7 @@ export async function checkSlideGeometry(target, options = {}) {
           domSectionIndex: meta.domSectionIndex,
           frameIndex: f,
         })
+        measured.tabPane = tabPane
         frames.push(measured)
 
         const slideHeadingLabel = measured.heading
@@ -1027,7 +1047,7 @@ export async function checkSlideGeometry(target, options = {}) {
             text: measured.heading || measured.titleLines.join(' '),
             breakBoundary: boundary,
             lines: measured.titleLines,
-            message: `Slide ${meta.slideIndex} (${slideHeadingLabel}, frame ${f}) [forbidden] title-wrap: <${measured.headingTag || 'h2'}> wraps across ${measured.titleLines.length} visual lines at "${boundary}" (${measured.titleLines.map((l, idx) => `line ${idx + 1}: "${l}"`).join(' ↵ ')}).`,
+            message: `Slide ${meta.slideIndex} (${slideHeadingLabel}, ${frameLabel}) [forbidden] title-wrap: <${measured.headingTag || 'h2'}> wraps across ${measured.titleLines.length} visual lines at "${boundary}" (${measured.titleLines.map((l, idx) => `line ${idx + 1}: "${l}"`).join(' ↵ ')}).`,
           })
         }
 
@@ -1047,7 +1067,7 @@ export async function checkSlideGeometry(target, options = {}) {
               text: block.text,
               breakBoundary: boundary,
               lines: block.lines,
-              message: `Slide ${meta.slideIndex} (${slideHeadingLabel}, frame ${f}) [discouraged] body-wrap: <${block.tag}> wraps across ${block.lines.length} visual lines at "${boundary}" (${block.lines.map((l, idx) => `line ${idx + 1}: "${l}"`).join(' ↵ ')}).`,
+              message: `Slide ${meta.slideIndex} (${slideHeadingLabel}, ${frameLabel}) [discouraged] body-wrap: <${block.tag}> wraps across ${block.lines.length} visual lines at "${boundary}" (${block.lines.map((l, idx) => `line ${idx + 1}: "${l}"`).join(' ↵ ')}).`,
             })
           }
         }
@@ -1079,7 +1099,7 @@ export async function checkSlideGeometry(target, options = {}) {
                 rule: 'text-above-figure',
                 element: off?.tag ? `<${off.tag}>` : '<p>',
                 text: offText,
-                message: `Slide ${meta.slideIndex} (${slideHeadingLabel}, frame ${f}) [forbidden] text-above-figure: non-title text "${offText}" appears above figure ${pic?.label || `<picture ${rel.picture}>`}.`,
+                message: `Slide ${meta.slideIndex} (${slideHeadingLabel}, ${frameLabel}) [forbidden] text-above-figure: non-title text "${offText}" appears above figure ${pic?.label || `<picture ${rel.picture}>`}.`,
               })
             }
           }
@@ -1097,7 +1117,7 @@ export async function checkSlideGeometry(target, options = {}) {
             element: measured.overflowYSource || '<section>',
             text: measured.overflowYSource || '',
             details: { overflowYPx: measured.overflowYPx },
-            message: `Slide ${meta.slideIndex} (${slideHeadingLabel}, frame ${f}) [forbidden] vertical-overflow: content overflows slide vertical bounds by ${measured.overflowYPx}px at ${measured.overflowYSource || '<section>'}.`,
+            message: `Slide ${meta.slideIndex} (${slideHeadingLabel}, ${frameLabel}) [forbidden] vertical-overflow: content overflows slide vertical bounds by ${measured.overflowYPx}px at ${measured.overflowYSource || '<section>'}.`,
           })
         }
 
@@ -1113,7 +1133,7 @@ export async function checkSlideGeometry(target, options = {}) {
             element: measured.overflowXSource || '<section>',
             text: measured.overflowXSource || '',
             details: { overflowXPx: measured.overflowXPx },
-            message: `Slide ${meta.slideIndex} (${slideHeadingLabel}, frame ${f}) [forbidden] horizontal-overflow: content overflows slide horizontal bounds by ${measured.overflowXPx}px at ${measured.overflowXSource || '<section>'}.`,
+            message: `Slide ${meta.slideIndex} (${slideHeadingLabel}, ${frameLabel}) [forbidden] horizontal-overflow: content overflows slide horizontal bounds by ${measured.overflowXPx}px at ${measured.overflowXSource || '<section>'}.`,
           })
         }
 
@@ -1129,7 +1149,7 @@ export async function checkSlideGeometry(target, options = {}) {
             element: `${ov.first} ∩ ${ov.second}`,
             text: `${ov.first} overlaps ${ov.second}`,
             details: ov,
-            message: `Slide ${meta.slideIndex} (${slideHeadingLabel}, frame ${f}) [forbidden] element-overlap: ${ov.isAsideOverlap ? 'aside/footnote ' : ''}${ov.first} overlaps ${ov.second} by ${ov.overlapWidthPx}×${ov.overlapHeightPx}px.`,
+            message: `Slide ${meta.slideIndex} (${slideHeadingLabel}, ${frameLabel}) [forbidden] element-overlap: ${ov.isAsideOverlap ? 'aside/footnote ' : ''}${ov.first} overlaps ${ov.second} by ${ov.overlapWidthPx}×${ov.overlapHeightPx}px.`,
           })
         }
 
@@ -1145,7 +1165,7 @@ export async function checkSlideGeometry(target, options = {}) {
             element: `<${bm.tag}>`,
             text: bm.src || bm.id || bm.tag,
             details: bm,
-            message: `Slide ${meta.slideIndex} (${slideHeadingLabel}, frame ${f}) [forbidden] broken-media: ${bm.reason}.`,
+            message: `Slide ${meta.slideIndex} (${slideHeadingLabel}, ${frameLabel}) [forbidden] broken-media: ${bm.reason}.`,
           })
         }
 
@@ -1160,7 +1180,7 @@ export async function checkSlideGeometry(target, options = {}) {
             rule: dt.rule,
             element: dt.element,
             text: dt.text,
-            message: `Slide ${meta.slideIndex} (${slideHeadingLabel}, frame ${f}) [forbidden] ${dt.rule}: ${dt.detail}.`,
+            message: `Slide ${meta.slideIndex} (${slideHeadingLabel}, ${frameLabel}) [forbidden] ${dt.rule}: ${dt.detail}.`,
           })
         }
       }

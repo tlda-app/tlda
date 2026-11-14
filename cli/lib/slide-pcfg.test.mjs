@@ -322,3 +322,24 @@ test('scoreQmdContent: skips .notes, .discussion, and .library slides and produc
   assert.ok(res.rankedSlides[0].worstBullets.length >= 1)
   assert.match(res.rankedSlides[0].worstBullets[0].text, /Even allocation is nearly optimal/)
 })
+
+test('scoreQmdDeck: wrapSummary reports the measured wrap rate and is null without measurements', () => {
+  const samplesDir = path.join(RATER_DIR, 'samples')
+  const measDir = path.join(samplesDir, 'measurements')
+  const agent = scoreQmdDeck(path.join(samplesDir, 'agent_style.qmd'), {
+    measurements: path.join(measDir, 'agent_style.json'),
+  })
+  assert.deepEqual(agent.wrapSummary, { measuredBullets: 6, wrappedBullets: 4, wrapRate: 0.6667 })
+  const david = scoreQmdDeck(path.join(samplesDir, 'heldout_david.qmd'), {
+    measurements: path.join(measDir, 'heldout_david.json'),
+  })
+  assert.ok(david.wrapSummary.measuredBullets > 0)
+  assert.equal(david.wrapSummary.wrappedBullets, 0)
+  assert.equal(david.wrapSummary.wrapRate, 0)
+  const unmeasured = scoreQmdDeck(path.join(samplesDir, 'agent_style.qmd'))
+  assert.equal(unmeasured.wrapSummary, null)
+  // Additive only: every key the ranked card reads is still there.
+  for (const key of ['ok', 'meanLogProbPerBullet', 'summary', 'slides', 'rankedSlides', 'issues']) {
+    assert.ok(key in agent, `missing ${key}`)
+  }
+})

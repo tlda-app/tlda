@@ -23,7 +23,8 @@ import json
 import sys
 
 from extractor import (annotated_markdown, inject_measurements,
-                       load_measurements, parse_qmd_with_meta, to_json)
+                       load_measurements, parse_qmd_with_meta, to_json,
+                       wrap_summary)
 from grammar import Grammar
 
 # Slide-level verdict threshold on logprob/bullet (see phase2/eval.md
@@ -35,11 +36,14 @@ from grammar import Grammar
 # of held-out David (55/58) and 99.3% of training, and still fails all
 # synthetic agent/gamed slides (best -7.90, margin 0.90) -- but the
 # margin is thin on both sides (worst passing David slide -6.99) and
-# the threshold is a ranking aid, not a clean gate. The robust signal
-# is the NAMED worst production: every agent/gamed slide's worst
-# production is a zero-count production (WrappedSentence /
-# ManualBreakSentence, -9.41); no held-out David slide has one.
-# Revisit this threshold when real agent data exists.
+# the threshold is a ranking aid, not a clean gate.
+# Measured Nov 14 2026 (eval.md): with rendered wraps for the gold
+# decks, David's own slides wrap (3.1% of measured train bullets), so
+# WrappedSentence is attested, not zero-count, and the "no David slide
+# has a zero-count worst production" signal held only because nothing
+# was measured. With measurements -7.0 passes 86.2% of held-out David
+# and 88.9% of six real fall-2026 agent decks: no slide-level cut
+# separates them (AUC 0.54). Kept at -7.0 as a ranking aid only.
 THRESHOLD = -7.0
 
 
@@ -125,6 +129,7 @@ def cmd_score(args) -> int:
                       "n_library_skipped": meta.get("n_library_skipped", 0),
                       "is_deck": meta.get("is_deck", True),
                       "warnings": warnings,
+                      "wrapSummary": wrap_summary(slides),
                       "slides": verdicts}, indent=2))
     if args.annotated:
         print("\n" + annotated_markdown(slides))

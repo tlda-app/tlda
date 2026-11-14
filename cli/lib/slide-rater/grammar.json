@@ -1,13 +1,13 @@
 {
-  "n_slides": 351,
-  "n_bullets": 2548,
+  "n_slides": 405,
+  "n_bullets": 2536,
   "prod_counts": [
     [
       "Slide",
       [
         "Bullets"
       ],
-      11
+      13
     ],
     [
       "Bullets",
@@ -15,7 +15,7 @@
         "Bullet",
         "Bullets"
       ],
-      1124
+      1125
     ],
     [
       "Bullet",
@@ -23,7 +23,7 @@
         "ShortSentence",
         "Subbullets"
       ],
-      334
+      316
     ],
     [
       "Subbullets",
@@ -31,21 +31,21 @@
         "Subbullet",
         "Subbullets"
       ],
-      618
+      615
     ],
     [
       "Subbullet",
       [
         "ShortSentence"
       ],
-      849
+      821
     ],
     [
       "Subbullets",
       [
         "Subbullet"
       ],
-      508
+      502
     ],
     [
       "Bullet",
@@ -59,7 +59,7 @@
       [
         "Bullet"
       ],
-      298
+      294
     ],
     [
       "Bullet",
@@ -67,7 +67,7 @@
         "LongSentence",
         "Subbullets"
       ],
-      114
+      112
     ],
     [
       "Subbullet",
@@ -81,7 +81,7 @@
       [
         "LongSentence"
       ],
-      213
+      202
     ],
     [
       "Slide",
@@ -89,35 +89,35 @@
         "Picture",
         "Bullets"
       ],
-      126
+      125
     ],
     [
       "Picture",
       [
         "[IMG]"
       ],
-      270
+      265
     ],
     [
       "Bullet",
       [
         "ShortSentence"
       ],
-      458
+      456
     ],
     [
       "Bullet",
       [
         "LongSentence"
       ],
-      212
+      204
     ],
     [
       "Bullet",
       [
         "CompoundBroken"
       ],
-      165
+      160
     ],
     [
       "CompoundBroken",
@@ -125,7 +125,7 @@
         "ShortSentence",
         "ShortSentence"
       ],
-      202
+      199
     ],
     [
       "Bullet",
@@ -133,7 +133,7 @@
         "CompoundBroken",
         "Subbullets"
       ],
-      60
+      58
     ],
     [
       "Slide",
@@ -142,21 +142,21 @@
         "Bullets",
         "MathBlock"
       ],
-      71
+      72
     ],
     [
       "MathBlock",
       [
         "[MATH]"
       ],
-      195
+      193
     ],
     [
       "Slide",
       [
         "Picture"
       ],
-      6
+      5
     ],
     [
       "Slide",
@@ -165,7 +165,7 @@
         "Picture",
         "Bullets"
       ],
-      34
+      33
     ],
     [
       "Slide",
@@ -198,62 +198,64 @@
         "MathBlock",
         "Picture"
       ],
-      23
+      25
     ],
     [
       "Slide",
       [
         "MathBlock"
       ],
-      15
+      14
     ],
     [
       "Slide",
       [
         "Bullets",
         "Picture"
-      ],
-      4
-    ],
-    [
-      "CompoundBroken",
-      [
-        "ShortSentence",
-        "ShortSentence",
-        "ShortSentence"
-      ],
-      21
-    ],
-    [
-      "Slide",
-      [
-        "MathBlock",
-        "Bullets",
-        "Picture"
-      ],
-      3
-    ],
-    [
-      "CompoundBroken",
-      [
-        "ShortSentence",
-        "ShortSentence",
-        "ShortSentence",
-        "ShortSentence",
-        "ShortSentence"
       ],
       2
+    ],
+    [
+      "CompoundBroken",
+      [
+        "ShortSentence",
+        "ShortSentence",
+        "ShortSentence"
+      ],
+      19
+    ],
+    [
+      "Bullet",
+      [
+        "WrappedSentence"
+      ],
+      18
+    ],
+    [
+      "Subbullet",
+      [
+        "WrappedSentence"
+      ],
+      30
+    ],
+    [
+      "Bullet",
+      [
+        "WrappedSentence",
+        "Subbullets"
+      ],
+      16
     ]
   ],
   "lhs_counts": {
-    "Slide": 342,
-    "Bullets": 1422,
-    "Bullet": 1422,
-    "Subbullets": 1126,
-    "Subbullet": 1126,
-    "Picture": 270,
-    "CompoundBroken": 225,
-    "MathBlock": 195
+    "Slide": 338,
+    "Bullets": 1419,
+    "Bullet": 1419,
+    "Subbullets": 1117,
+    "Subbullet": 1117,
+    "Picture": 265,
+    "CompoundBroken": 218,
+    "MathBlock": 193
   },
   "lex_counts": [
     [
@@ -334,7 +336,7 @@
         "when",
         "when"
       ],
-      13
+      12
     ],
     [
       "Subbullet",
@@ -356,7 +358,7 @@
         "and",
         "and"
       ],
-      58
+      57
     ],
     [
       "Bullet",
@@ -458,7 +460,7 @@
         "but",
         "but"
       ],
-      27
+      26
     ],
     [
       "Subbullet",
@@ -825,7 +827,7 @@
         "let's",
         "for"
       ],
-      3
+      2
     ],
     [
       "Subbullet",
@@ -1119,7 +1121,7 @@
         "how",
         null
       ],
-      5
+      4
     ],
     [
       "Bullet",
@@ -1458,7 +1460,7 @@
         "summary",
         null
       ],
-      2
+      1
     ],
     [
       "CompoundBroken",
@@ -1470,7 +1472,7 @@
         "summary",
         null
       ],
-      2
+      1
     ],
     [
       "Subbullet",
@@ -1481,7 +1483,7 @@
         "can",
         "as"
       ],
-      5
+      4
     ],
     [
       "Bullet",
@@ -1493,7 +1495,7 @@
         "what",
         null
       ],
-      7
+      6
     ],
     [
       "Subbullet",
@@ -1504,7 +1506,7 @@
         "ie",
         "if"
       ],
-      2
+      1
     ],
     [
       "Subbullet",
@@ -1515,7 +1517,7 @@
         "eg",
         "if"
       ],
-      3
+      2
     ],
     [
       "Subbullet",
@@ -1526,7 +1528,7 @@
         "perhaps",
         null
       ],
-      2
+      1
     ],
     [
       "Bullet",
@@ -1538,7 +1540,7 @@
         "what's",
         null
       ],
-      4
+      3
     ],
     [
       "Subbullet",
@@ -1549,7 +1551,7 @@
         "we're",
         "if"
       ],
-      2
+      1
     ],
     [
       "Bullet",
@@ -1618,7 +1620,7 @@
         "and",
         "and"
       ],
-      13
+      12
     ],
     [
       "Subbullet",
@@ -1868,7 +1870,7 @@
         "to",
         null
       ],
-      3
+      2
     ],
     [
       "Bullet",
@@ -2205,7 +2207,7 @@
         "and",
         "and"
       ],
-      18
+      17
     ],
     [
       "Bullet",
@@ -2440,7 +2442,7 @@
         "before-bullets",
         "left"
       ],
-      62
+      58
     ],
     [
       "Bullet",
@@ -2902,7 +2904,7 @@
         "to",
         null
       ],
-      11
+      10
     ],
     [
       "Subbullet",
@@ -3410,7 +3412,7 @@
         "we'll",
         null
       ],
-      7
+      8
     ],
     [
       "Bullet",
@@ -3489,7 +3491,7 @@
         "each",
         null
       ],
-      7
+      2
     ],
     [
       "Subbullet",
@@ -3521,7 +3523,7 @@
       [
         "below-text"
       ],
-      10
+      5
     ],
     [
       "MathBlock",
@@ -3532,7 +3534,7 @@
         "after-bullets",
         "left"
       ],
-      25
+      26
     ],
     [
       "MathBlock",
@@ -3543,7 +3545,7 @@
         "standalone",
         "left"
       ],
-      38
+      39
     ],
     [
       "Bullet",
@@ -4324,7 +4326,7 @@
         "but",
         "but"
       ],
-      7
+      6
     ],
     [
       "Subbullet",
@@ -4874,7 +4876,7 @@
     [
       "Bullet",
       [
-        "ShortSentence"
+        "WrappedSentence"
       ],
       [
         "didn't",
@@ -4885,36 +4887,35 @@
     [
       "Bullet",
       [
-        "ShortSentence"
+        "WrappedSentence"
       ],
       [
         "but",
         "but"
       ],
-      13
+      1
     ],
     [
       "Bullet",
       [
-        "CompoundBroken"
+        "WrappedSentence"
       ],
       [
         "that's",
         null
       ],
-      4
+      1
     ],
     [
-      "CompoundBroken",
+      "Bullet",
       [
-        "ShortSentence",
-        "ShortSentence"
+        "WrappedSentence"
       ],
       [
-        "that's",
-        null
+        "and",
+        "and"
       ],
-      4
+      1
     ],
     [
       "Bullet",
@@ -4959,7 +4960,7 @@
         "have",
         "and"
       ],
-      4
+      1
     ],
     [
       "Bullet",
@@ -5298,7 +5299,7 @@
         "start",
         "with"
       ],
-      7
+      1
     ],
     [
       "Bullet",
@@ -5880,6 +5881,17 @@
     [
       "Bullet",
       [
+        "WrappedSentence"
+      ],
+      [
+        "how",
+        null
+      ],
+      1
+    ],
+    [
+      "Bullet",
+      [
         "LongSentence"
       ],
       [
@@ -5902,7 +5914,7 @@
     [
       "Subbullet",
       [
-        "LongSentence"
+        "WrappedSentence"
       ],
       [
         "repeat",
@@ -6100,6 +6112,29 @@
         null
       ],
       1
+    ],
+    [
+      "Bullet",
+      [
+        "CompoundBroken"
+      ],
+      [
+        "that's",
+        null
+      ],
+      3
+    ],
+    [
+      "CompoundBroken",
+      [
+        "ShortSentence",
+        "ShortSentence"
+      ],
+      [
+        "that's",
+        null
+      ],
+      3
     ],
     [
       "Bullet",
@@ -6736,6 +6771,17 @@
       1
     ],
     [
+      "Bullet",
+      [
+        "ShortSentence"
+      ],
+      [
+        "but",
+        "but"
+      ],
+      12
+    ],
+    [
       "Subbullet",
       [
         "LongSentence"
@@ -7105,7 +7151,7 @@
         "because",
         "because"
       ],
-      4
+      5
     ],
     [
       "Bullet",
@@ -7242,7 +7288,7 @@
         "because",
         "because"
       ],
-      2
+      1
     ],
     [
       "Bullet",
@@ -7378,7 +7424,7 @@
         "so",
         "so"
       ],
-      6
+      7
     ],
     [
       "Bullet",
@@ -8230,6 +8276,29 @@
     [
       "Bullet",
       [
+        "WrappedSentence",
+        "Subbullets"
+      ],
+      [
+        "when",
+        "when"
+      ],
+      2
+    ],
+    [
+      "Subbullet",
+      [
+        "WrappedSentence"
+      ],
+      [
+        "but",
+        "but"
+      ],
+      1
+    ],
+    [
+      "Bullet",
+      [
         "LongSentence",
         "Subbullets"
       ],
@@ -8237,7 +8306,7 @@
         "when",
         "when"
       ],
-      3
+      2
     ],
     [
       "Subbullet",
@@ -8359,6 +8428,17 @@
       [
         "to",
         "and"
+      ],
+      1
+    ],
+    [
+      "Subbullet",
+      [
+        "WrappedSentence"
+      ],
+      [
+        "to",
+        null
       ],
       1
     ],
@@ -9387,7 +9467,7 @@
         "use",
         null
       ],
-      2
+      3
     ],
     [
       "Bullet",
@@ -9969,7 +10049,7 @@
     [
       "Bullet",
       [
-        "LongSentence"
+        "WrappedSentence"
       ],
       [
         "national",
@@ -10318,8 +10398,7 @@
     [
       "Bullet",
       [
-        "ShortSentence",
-        "Subbullets"
+        "ShortSentence"
       ],
       [
         "rewrite",
@@ -10328,21 +10407,9 @@
       1
     ],
     [
-      "Subbullet",
-      [
-        "ShortSentence"
-      ],
-      [
-        "textcolorgreeneqty",
-        null
-      ],
-      1
-    ],
-    [
       "Bullet",
       [
-        "ShortSentence",
-        "Subbullets"
+        "ShortSentence"
       ],
       [
         "distribute",
@@ -10351,47 +10418,12 @@
       1
     ],
     [
-      "Subbullet",
-      [
-        "ShortSentence"
-      ],
-      [
-        "textcolorgreene",
-        null
-      ],
-      1
-    ],
-    [
       "Bullet",
       [
-        "ShortSentence",
-        "Subbullets"
+        "ShortSentence"
       ],
       [
         "cancel",
-        null
-      ],
-      1
-    ],
-    [
-      "Subbullet",
-      [
-        "ShortSentence"
-      ],
-      [
-        "textcolorgreencancele",
-        null
-      ],
-      2
-    ],
-    [
-      "Bullet",
-      [
-        "ShortSentence",
-        "Subbullets"
-      ],
-      [
-        "use",
         null
       ],
       1
@@ -10485,7 +10517,7 @@
         "as",
         "as"
       ],
-      3
+      2
     ],
     [
       "Bullet",
@@ -12601,7 +12633,7 @@
     [
       "Subbullet",
       [
-        "LongSentence"
+        "WrappedSentence"
       ],
       [
         "average",
@@ -12674,6 +12706,17 @@
       [
         "what",
         "so"
+      ],
+      1
+    ],
+    [
+      "Subbullet",
+      [
+        "WrappedSentence"
+      ],
+      [
+        "because",
+        "because"
       ],
       1
     ],
@@ -12981,7 +13024,7 @@
         "at",
         null
       ],
-      3
+      2
     ],
     [
       "Subbullet",
@@ -13474,7 +13517,7 @@
     [
       "Bullet",
       [
-        "LongSentence"
+        "WrappedSentence"
       ],
       [
         "we've",
@@ -13560,7 +13603,7 @@
         "is",
         "so"
       ],
-      2
+      1
     ],
     [
       "Bullet",
@@ -13756,17 +13799,6 @@
         "and"
       ],
       1
-    ],
-    [
-      "Bullet",
-      [
-        "ShortSentence"
-      ],
-      [
-        "undersettextcovariate",
-        null
-      ],
-      2
     ],
     [
       "Bullet",
@@ -13981,17 +14013,6 @@
         null
       ],
       2
-    ],
-    [
-      "Bullet",
-      [
-        "LongSentence"
-      ],
-      [
-        "undersettextcovariate",
-        null
-      ],
-      1
     ],
     [
       "Subbullet",
@@ -15003,18 +15024,18 @@
     [
       "Bullet",
       [
-        "LongSentence"
+        "WrappedSentence"
       ],
       [
         "let's",
         "when"
       ],
-      2
+      1
     ],
     [
       "Bullet",
       [
-        "LongSentence"
+        "WrappedSentence"
       ],
       [
         "let's",
@@ -15025,7 +15046,7 @@
     [
       "Bullet",
       [
-        "LongSentence"
+        "WrappedSentence"
       ],
       [
         "everyone",
@@ -15034,9 +15055,21 @@
       1
     ],
     [
+      "Bullet",
+      [
+        "WrappedSentence",
+        "Subbullets"
+      ],
+      [
+        "start",
+        "with"
+      ],
+      6
+    ],
+    [
       "Subbullet",
       [
-        "ShortSentence"
+        "WrappedSentence"
       ],
       [
         "people",
@@ -15047,7 +15080,30 @@
     [
       "Subbullet",
       [
-        "ShortSentence"
+        "WrappedSentence"
+      ],
+      [
+        "is",
+        "so"
+      ],
+      1
+    ],
+    [
+      "Bullet",
+      [
+        "WrappedSentence",
+        "Subbullets"
+      ],
+      [
+        "each",
+        null
+      ],
+      6
+    ],
+    [
+      "Subbullet",
+      [
+        "WrappedSentence"
       ],
       [
         "olcross",
@@ -15058,24 +15114,46 @@
     [
       "Subbullet",
       [
-        "ShortSentence"
+        "WrappedSentence"
       ],
       [
         "have",
         null
       ],
-      5
+      4
     ],
     [
       "Subbullet",
       [
-        "ShortSentence"
+        "WrappedSentence"
+      ],
+      [
+        "and",
+        "and"
+      ],
+      2
+    ],
+    [
+      "Subbullet",
+      [
+        "WrappedSentence"
       ],
       [
         "can",
         "and"
       ],
-      5
+      4
+    ],
+    [
+      "Subbullet",
+      [
+        "WrappedSentence"
+      ],
+      [
+        "have",
+        "and"
+      ],
+      3
     ],
     [
       "Bullet",
@@ -15181,7 +15259,7 @@
     [
       "Bullet",
       [
-        "LongSentence"
+        "WrappedSentence"
       ],
       [
         "identification",
@@ -15294,24 +15372,23 @@
     [
       "Bullet",
       [
-        "CompoundBroken",
+        "WrappedSentence",
         "Subbullets"
       ],
       [
-        "each",
+        "to",
         null
       ],
       1
     ],
     [
-      "CompoundBroken",
+      "Bullet",
       [
-        "ShortSentence",
-        "ShortSentence"
+        "WrappedSentence"
       ],
       [
-        "each",
-        null
+        "as",
+        "as"
       ],
       1
     ],
@@ -15347,6 +15424,17 @@
         null
       ],
       2
+    ],
+    [
+      "Subbullet",
+      [
+        "WrappedSentence"
+      ],
+      [
+        "at",
+        null
+      ],
+      1
     ],
     [
       "Subbullet",
@@ -15391,17 +15479,6 @@
         "for"
       ],
       1
-    ],
-    [
-      "Bullet",
-      [
-        "ShortSentence"
-      ],
-      [
-        "qtyundersettextcovariate",
-        null
-      ],
-      2
     ],
     [
       "Subbullet",
@@ -15687,7 +15764,7 @@
     [
       "Subbullet",
       [
-        "LongSentence"
+        "WrappedSentence"
       ],
       [
         "we've",
@@ -15809,7 +15886,7 @@
     [
       "Bullet",
       [
-        "LongSentence",
+        "WrappedSentence",
         "Subbullets"
       ],
       [
@@ -16184,7 +16261,7 @@
         "if",
         "if"
       ],
-      2
+      1
     ],
     [
       "CompoundBroken",
@@ -16196,7 +16273,7 @@
         "if",
         "if"
       ],
-      2
+      1
     ],
     [
       "Bullet",
@@ -16480,6 +16557,17 @@
         "ShortSentence"
       ],
       [
+        "have",
+        null
+      ],
+      1
+    ],
+    [
+      "Subbullet",
+      [
+        "ShortSentence"
+      ],
+      [
         "say",
         "when"
       ],
@@ -16685,7 +16773,7 @@
         "let's",
         "if"
       ],
-      2
+      1
     ],
     [
       "Bullet",
@@ -16892,6 +16980,17 @@
       1
     ],
     [
+      "Subbullet",
+      [
+        "WrappedSentence"
+      ],
+      [
+        "let's",
+        "if"
+      ],
+      1
+    ],
+    [
       "Bullet",
       [
         "LongSentence",
@@ -16973,20 +17072,7 @@
     [
       "Bullet",
       [
-        "CompoundBroken"
-      ],
-      [
-        "we'll",
-        "and"
-      ],
-      1
-    ],
-    [
-      "CompoundBroken",
-      [
-        "ShortSentence",
-        "ShortSentence",
-        "ShortSentence"
+        "WrappedSentence"
       ],
       [
         "we'll",
@@ -17074,6 +17160,17 @@
       1
     ],
     [
+      "Bullet",
+      [
+        "LongSentence"
+      ],
+      [
+        "let's",
+        "when"
+      ],
+      1
+    ],
+    [
       "Subbullet",
       [
         "ShortSentence"
@@ -17143,6 +17240,17 @@
     [
       "Bullet",
       [
+        "WrappedSentence"
+      ],
+      [
+        "if",
+        "if"
+      ],
+      1
+    ],
+    [
+      "Bullet",
+      [
         "ShortSentence",
         "Subbullets"
       ],
@@ -17177,7 +17285,7 @@
     [
       "Subbullet",
       [
-        "LongSentence"
+        "WrappedSentence"
       ],
       [
         "use",
@@ -18182,7 +18290,7 @@
     [
       "Bullet",
       [
-        "LongSentence"
+        "WrappedSentence"
       ],
       [
         "interval's",
@@ -18315,22 +18423,7 @@
     [
       "Bullet",
       [
-        "CompoundBroken"
-      ],
-      [
-        "q",
-        "for"
-      ],
-      1
-    ],
-    [
-      "CompoundBroken",
-      [
-        "ShortSentence",
-        "ShortSentence",
-        "ShortSentence",
-        "ShortSentence",
-        "ShortSentence"
+        "WrappedSentence"
       ],
       [
         "q",
@@ -18364,22 +18457,7 @@
     [
       "Bullet",
       [
-        "CompoundBroken"
-      ],
-      [
-        "red",
-        "for"
-      ],
-      1
-    ],
-    [
-      "CompoundBroken",
-      [
-        "ShortSentence",
-        "ShortSentence",
-        "ShortSentence",
-        "ShortSentence",
-        "ShortSentence"
+        "WrappedSentence"
       ],
       [
         "red",
@@ -18390,20 +18468,7 @@
     [
       "Bullet",
       [
-        "CompoundBroken"
-      ],
-      [
-        "blue",
-        "and"
-      ],
-      1
-    ],
-    [
-      "CompoundBroken",
-      [
-        "ShortSentence",
-        "ShortSentence",
-        "ShortSentence"
+        "WrappedSentence"
       ],
       [
         "blue",
@@ -18579,6 +18644,17 @@
       [
         "differ",
         "when"
+      ],
+      1
+    ],
+    [
+      "Subbullet",
+      [
+        "ShortSentence"
+      ],
+      [
+        "can",
+        "and"
       ],
       1
     ],
@@ -19063,6 +19139,63 @@
       [
         "want",
         "when"
+      ],
+      1
+    ],
+    [
+      "Bullet",
+      [
+        "CompoundBroken"
+      ],
+      [
+        "key",
+        null
+      ],
+      1
+    ],
+    [
+      "CompoundBroken",
+      [
+        "ShortSentence",
+        "ShortSentence"
+      ],
+      [
+        "key",
+        null
+      ],
+      1
+    ],
+    [
+      "Bullet",
+      [
+        "ShortSentence",
+        "Subbullets"
+      ],
+      [
+        "because",
+        "because"
+      ],
+      1
+    ],
+    [
+      "Subbullet",
+      [
+        "ShortSentence"
+      ],
+      [
+        "minimizes",
+        "for"
+      ],
+      1
+    ],
+    [
+      "Bullet",
+      [
+        "ShortSentence"
+      ],
+      [
+        "follows",
+        "for"
       ],
       1
     ],
@@ -19598,7 +19731,7 @@
         "but",
         "but"
       ],
-      35
+      34
     ],
     [
       "Subbullet",
@@ -19661,7 +19794,7 @@
         "so",
         "so"
       ],
-      20
+      21
     ],
     [
       "Subbullet",
@@ -19853,7 +19986,7 @@
         "let's",
         "for"
       ],
-      3
+      2
     ],
     [
       "Subbullet",
@@ -20261,7 +20394,7 @@
         "what",
         null
       ],
-      19
+      18
     ],
     [
       "MathBlock",
@@ -20277,7 +20410,7 @@
         "summary",
         null
       ],
-      2
+      1
     ],
     [
       "CompoundBroken",
@@ -20285,7 +20418,7 @@
         "summary",
         null
       ],
-      2
+      1
     ],
     [
       "Subbullet",
@@ -20293,7 +20426,7 @@
         "can",
         "as"
       ],
-      6
+      5
     ],
     [
       "Subbullet",
@@ -20301,7 +20434,7 @@
         "ie",
         "if"
       ],
-      4
+      3
     ],
     [
       "Subbullet",
@@ -20309,7 +20442,7 @@
         "eg",
         "if"
       ],
-      5
+      4
     ],
     [
       "Subbullet",
@@ -20317,7 +20450,7 @@
         "perhaps",
         null
       ],
-      2
+      1
     ],
     [
       "Bullet",
@@ -20325,7 +20458,7 @@
         "what's",
         null
       ],
-      5
+      4
     ],
     [
       "Subbullet",
@@ -20333,7 +20466,7 @@
         "we're",
         "if"
       ],
-      2
+      1
     ],
     [
       "CompoundBroken",
@@ -20845,7 +20978,7 @@
         "before-bullets",
         "left"
       ],
-      62
+      58
     ],
     [
       "Bullet",
@@ -21197,7 +21330,7 @@
         "we'll",
         null
       ],
-      17
+      18
     ],
     [
       "Subbullet",
@@ -21476,7 +21609,7 @@
       [
         "below-text"
       ],
-      10
+      5
     ],
     [
       "MathBlock",
@@ -21484,7 +21617,7 @@
         "after-bullets",
         "left"
       ],
-      25
+      26
     ],
     [
       "MathBlock",
@@ -21492,7 +21625,7 @@
         "standalone",
         "left"
       ],
-      38
+      39
     ],
     [
       "CompoundBroken",
@@ -22255,14 +22388,6 @@
       1
     ],
     [
-      "CompoundBroken",
-      [
-        "that's",
-        null
-      ],
-      4
-    ],
-    [
       "Bullet",
       [
         "let's",
@@ -22967,6 +23092,14 @@
       1
     ],
     [
+      "CompoundBroken",
+      [
+        "that's",
+        null
+      ],
+      3
+    ],
+    [
       "Bullet",
       [
         "usually",
@@ -23532,7 +23665,7 @@
         "because",
         "because"
       ],
-      6
+      7
     ],
     [
       "Bullet",
@@ -24540,7 +24673,7 @@
         "because",
         "because"
       ],
-      6
+      7
     ],
     [
       "Bullet",
@@ -25303,25 +25436,9 @@
       1
     ],
     [
-      "Subbullet",
-      [
-        "textcolorgreeneqty",
-        null
-      ],
-      1
-    ],
-    [
       "Bullet",
       [
         "distribute",
-        null
-      ],
-      1
-    ],
-    [
-      "Subbullet",
-      [
-        "textcolorgreene",
         null
       ],
       1
@@ -25333,14 +25450,6 @@
         null
       ],
       1
-    ],
-    [
-      "Subbullet",
-      [
-        "textcolorgreencancele",
-        null
-      ],
-      2
     ],
     [
       "Bullet",
@@ -25996,7 +26105,7 @@
         "if",
         "if"
       ],
-      3
+      2
     ],
     [
       "Subbullet",
@@ -27185,14 +27294,6 @@
     [
       "Bullet",
       [
-        "undersettextcovariate",
-        null
-      ],
-      3
-    ],
-    [
-      "Bullet",
-      [
         "covariate",
         "with"
       ],
@@ -28031,14 +28132,6 @@
       1
     ],
     [
-      "CompoundBroken",
-      [
-        "each",
-        null
-      ],
-      1
-    ],
-    [
       "Bullet",
       [
         "most",
@@ -28069,14 +28162,6 @@
         "when"
       ],
       1
-    ],
-    [
-      "Bullet",
-      [
-        "qtyundersettextcovariate",
-        null
-      ],
-      2
     ],
     [
       "Subbullet",
@@ -28871,14 +28956,6 @@
       1
     ],
     [
-      "CompoundBroken",
-      [
-        "we'll",
-        "and"
-      ],
-      1
-    ],
-    [
       "Bullet",
       [
         "subtracting",
@@ -29591,14 +29668,6 @@
       1
     ],
     [
-      "CompoundBroken",
-      [
-        "q",
-        "for"
-      ],
-      1
-    ],
-    [
       "Bullet",
       [
         "q",
@@ -29623,23 +29692,7 @@
       1
     ],
     [
-      "CompoundBroken",
-      [
-        "red",
-        "for"
-      ],
-      1
-    ],
-    [
       "Bullet",
-      [
-        "blue",
-        "and"
-      ],
-      1
-    ],
-    [
-      "CompoundBroken",
       [
         "blue",
         "and"
@@ -30011,6 +30064,38 @@
       [
         "want",
         "when"
+      ],
+      1
+    ],
+    [
+      "Bullet",
+      [
+        "key",
+        null
+      ],
+      1
+    ],
+    [
+      "CompoundBroken",
+      [
+        "key",
+        null
+      ],
+      1
+    ],
+    [
+      "Subbullet",
+      [
+        "minimizes",
+        "for"
+      ],
+      1
+    ],
+    [
+      "Bullet",
+      [
+        "follows",
+        "for"
       ],
       1
     ],

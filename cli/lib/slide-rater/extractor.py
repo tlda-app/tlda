@@ -98,6 +98,7 @@ Only the Python standard library is used.
 
 from __future__ import annotations
 
+import collections
 import json
 import re
 from dataclasses import dataclass, field
@@ -136,16 +137,19 @@ _DISPLAY_MATH_RE = re.compile(r"\$\$(.+?)\$\$", re.DOTALL)
 _INLINE_MATH_RE = re.compile(r"\$(.+?)\$")
 _BR_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
 _FENCE_RE = re.compile(r"^```")
+# Spans that are never slide text: [.step-cue] presenter cues and
+# [.agent-tag] provenance badges such as [AGENT TEXT]{.agent-tag}.
 _STEP_CUE_RE = re.compile(
-    r"\[[^\]]*\]\{[^}]*\bstep-cue\b[^}]*\}"
-    r"|<span[^>]*class=[\"'][^\"']*\bstep-cue\b[^\"']*[\"'][^>]*>.*?</span>",
+    r"\[[^\]]*\]\{[^}]*\b(?:step-cue|agent-tag)\b[^}]*\}"
+    r"|<span[^>]*class=[\"'][^\"']*\b(?:step-cue|agent-tag)\b[^\"']*[\"'][^>]*>.*?</span>",
     re.IGNORECASE,
 )
 _INLINE_FOOTNOTE_RE = re.compile(r"\^\[[^\]]*\]")
 
 
 def strip_step_cues(s: str) -> str:
-    """Remove [.step-cue] spans so step cues never count toward length or wraps."""
+    """Remove [.step-cue] and [.agent-tag] spans so they never count toward
+    length, wraps or lexical heads."""
     return _STEP_CUE_RE.sub("", s)
 
 
@@ -432,13 +436,17 @@ def _strip_non_student_lines(lines: list[str]) -> list[str]:
 
     for raw in lines:
         stripped = raw.strip()
-        if not in_html_comment and _FENCE_RE.match(stripped):
-            in_fence = not in_fence
+        # A fence closes only on a bare ``` line (CommonMark): a ```{r}
+        # line inside an open fence is content, not a closer.
+        if in_fence:
+            if stripped == "```":
+                in_fence = False
             if skip_div_depth == 0:
                 out.append(raw)
             continue
 
-        if in_fence:
+        if not in_html_comment and _FENCE_RE.match(stripped):
+            in_fence = True
             if skip_div_depth == 0:
                 out.append(raw)
             continue
@@ -502,8 +510,16 @@ def _split_slides_with_meta(lines: list[str]) -> tuple[list[list[str]], int]:
 
     for ln in body:
         stripped = ln.strip()
+        # A fence closes only on a bare ``` line (CommonMark; the same rule
+        # the unit parser uses). A ```{r} line inside an open fence is
+        # content, not a closer.
+        if in_fence:
+            if stripped == "```":
+                in_fence = False
+            cur.append(ln)
+            continue
         if _FENCE_RE.match(stripped):
-            in_fence = not in_fence
+            in_fence = True
             cur.append(ln)
             continue
         if not in_fence:
@@ -1222,13 +1238,87 @@ def inject_measurements(slides: list[Slide],
                   if b.get("tag") in ("li", "p")]
         units = [u for u in slide.units
                  if u.kind in ("bullet", "paragraph")]
-        if len(blocks) != len(units):
+        pairs = _align_units_to_blocks(units, blocks)
+        if len(blocks) != len(units) or len(pairs) != len(units):
             warnings.append(
                 f"slide {slide.index}: {len(blocks)} measured blocks vs "
-                f"{len(units)} source units; pairing by order, verify")
-        for unit, block in zip(units, blocks):
+                f"{len(units)} source units; {len(pairs)} paired by text, "
+                f"{len(units) - len(pairs)} source unit(s) left unmeasured")
+        for unit, block in pairs:
             _inject_block(slide, unit, block, warnings)
     return warnings
+
+
+def wrap_summary(slides: list[Slide]) -> dict | None:
+    """Deck-level wrap rate over bullets paired with a rendered block.
+
+    ``None`` when no bullet was measured (no measurement file, or
+    nothing paired): an unmeasured deck has no wrap rate, not a zero one.
+    """
+    bullets = [u for s in slides for u in s.units if u.kind == "bullet"]
+    measured = [u for u in bullets if u.match_quality != "unmeasured"]
+    if not measured:
+        return None
+    wrapped = sum(1 for u in measured if u.has_wrapped)
+    return {"measuredBullets": len(measured), "wrappedBullets": wrapped,
+            "wrapRate": round(wrapped / len(measured), 4)}
+
+
+# Minimum word-overlap (Dice) for a source unit and a rendered block to be
+# the same text. Rendered text has no Markdown, renders math as [math] and
+# expands inline R and citations, so exact equality almost never holds.
+PAIR_MIN_SIMILARITY = 0.5
+
+
+def _pair_words(text: str) -> collections.Counter:
+    text = _INLINE_MATH_RE.sub(" M ", strip_step_cues(text))
+    text = text.replace("[math]", " M ")
+    return collections.Counter(w.lower() for w in re.findall(r"[A-Za-z]+", text))
+
+
+def _pair_similarity(a: collections.Counter, b: collections.Counter) -> float:
+    total = sum(a.values()) + sum(b.values())
+    if total == 0:
+        return 0.0
+    return 2 * sum((a & b).values()) / total
+
+
+def _align_units_to_blocks(units: list, blocks: list[dict]) -> list:
+    """Pair source units with measured blocks in order, by text.
+
+    A monotone alignment (each unit and block used at most once, order
+    kept) maximising total word overlap; pairs below
+    ``PAIR_MIN_SIMILARITY`` are never made. A source unit with no
+    rendered counterpart (a bullet's continuation line parsed as its own
+    paragraph, the interior of multi-line ``$$`` math) stays unmeasured
+    instead of shifting every later bullet onto the wrong block.
+    """
+    uw = [_pair_words(u.text) for u in units]
+    bw = [_pair_words(b.get("text") or " ".join(b.get("lines") or []))
+          for b in blocks]
+    n, m = len(units), len(blocks)
+    score = [[0.0] * (m + 1) for _ in range(n + 1)]
+    for i in range(1, n + 1):
+        for j in range(1, m + 1):
+            best = max(score[i - 1][j], score[i][j - 1])
+            sim = _pair_similarity(uw[i - 1], bw[j - 1])
+            if sim >= PAIR_MIN_SIMILARITY:
+                best = max(best, score[i - 1][j - 1] + sim)
+            score[i][j] = best
+    pairs = []
+    i, j = n, m
+    while i > 0 and j > 0:
+        sim = _pair_similarity(uw[i - 1], bw[j - 1])
+        if (sim >= PAIR_MIN_SIMILARITY
+                and score[i][j] == score[i - 1][j - 1] + sim):
+            pairs.append((units[i - 1], blocks[j - 1]))
+            i, j = i - 1, j - 1
+        elif score[i][j] == score[i - 1][j]:
+            i -= 1
+        else:
+            j -= 1
+    pairs.reverse()
+    return pairs
 
 
 def _inject_block(slide: Slide, unit: Unit, block: dict,
@@ -1244,7 +1334,7 @@ def _inject_block(slide: Slide, unit: Unit, block: dict,
         unit.match_quality = "mismatch"
         warnings.append(
             f"slide {slide.index}: measurement text mismatch for "
-            f"{unit.kind} '{unit.text[:40]}...' -- paired by order")
+            f"{unit.kind} '{unit.text[:40]}...' -- paired by text")
     else:
         unit.match_quality = "exact" if block_text else "unmeasured"
 

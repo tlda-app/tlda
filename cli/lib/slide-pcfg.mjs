@@ -199,6 +199,8 @@ export function scoreQmdDeck(qmdPath, options = {}) {
       scoredSlides: scoredSubset.length,
       emptySlides: slides.length - scoredSubset.length,
       nLibrarySkipped,
+      // Deck wrap rate over measured bullets; null when nothing was measured.
+      wrapSummary: raw.wrapSummary ?? null,
       warnings: raw.warnings || [],
       summary: {
         totalIssues: allIssues.length,

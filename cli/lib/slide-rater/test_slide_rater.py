@@ -12,8 +12,9 @@ import os
 import unittest
 
 from extractor import (BREAK, ELLIPSIS, IMG_INFERRED, MANUAL_BREAK, PAUSE,
-                       SEQ, TAB, WRAPPED, inject_measurements,
-                       load_measurements, parse_qmd, parse_qmd_with_meta)
+                       SEQ, TAB, WRAPPED, head_word, inject_measurements,
+                       load_measurements, parse_qmd, parse_qmd_with_meta,
+                       wrap_summary)
 from grammar import KNOWN_RHS, Grammar, build_tree, evaluate_slide_rules
 from rater import load_deck
 
@@ -228,6 +229,85 @@ class TestPhase2RealDataFixes(unittest.TestCase):
             return parse_qmd(path)
         finally:
             os.unlink(path)
+
+    def test_fence_closes_only_on_bare_backticks(self):
+        # A gold lecture opens a chunk with a doubled ```{r} line.
+        # Pandoc treats the second ```{r} as chunk content; the splitter
+        # must too, or every later slide is swallowed into one.
+        slides = self._parse(
+            "## Fit a Line\n\n```{r}\n```{r}\nm = lm(y ~ x)\n```\n\n"
+            "## Next Slide\n\n- A bullet.\n"
+        )
+        self.assertEqual([s.title for s in slides],
+                         ["Fit a Line", "Next Slide"])
+        self.assertEqual(len(slides[1].bullets()), 1)
+
+    def test_measurement_pairs_by_text_not_order(self):
+        # The continuation line of the first bullet parses as its own
+        # paragraph unit; the render has one <li> for it. Order pairing
+        # would put the second bullet's wrap on the paragraph.
+        slides = self._parse(
+            "## Pairing\n\n"
+            "- First bullet that keeps going \\\n"
+            "  onto a second source line.\n"
+            "- Second bullet is the one that wraps when rendered here.\n"
+        )
+        units = [u for u in slides[0].units
+                 if u.kind in ("bullet", "paragraph")]
+        self.assertEqual(len(units), 3)
+        inject_measurements(slides, {"slides": [{
+            "slide_index": 0,
+            "blocks": [
+                {"tag": "h2", "text": "Pairing", "lines": ["Pairing"],
+                 "reflowLines": []},
+                {"tag": "li",
+                 "text": "First bullet that keeps going onto a second "
+                         "source line.",
+                 "lines": ["First bullet that keeps going", "onto a second "
+                           "source line."], "reflowLines": []},
+                {"tag": "li",
+                 "text": "Second bullet is the one that wraps when "
+                         "rendered here.",
+                 "lines": ["Second bullet is the one that wraps",
+                           "when rendered here."], "reflowLines": [1]},
+            ]}]})
+        second = [u for u in units if u.text.startswith("Second")][0]
+        cont = [u for u in units if u.kind == "paragraph"][0]
+        self.assertTrue(second.has_wrapped)
+        self.assertFalse(cont.has_wrapped)
+        # The split bullet's two source halves compete for one <li>; one
+        # of them is paired, the other stays unmeasured.
+        self.assertEqual(sorted(u.match_quality for u in units
+                                if u is not second).count("unmeasured"), 1)
+
+    def test_agent_tag_badge_is_not_slide_text(self):
+        # Fall-2026 agent decks mark agent-written text with a badge span;
+        # it is provenance, never words the audience reads.
+        tagged = self._parse(
+            "## Variance\n\n"
+            "- [AGENT TEXT]{.agent-tag} **Why?** Apply the law directly.\n"
+            "- One summary. <span class=\"agent-tag\">AGENT TEXT</span>\n"
+        )
+        plain = self._parse(
+            "## Variance\n\n"
+            "- **Why?** Apply the law directly.\n"
+            "- One summary.\n"
+        )
+        tb, pb = tagged[0].bullets(), plain[0].bullets()
+        self.assertEqual([u.tokens for u in tb], [u.tokens for u in pb])
+        self.assertEqual([u.word_count for u in tb], [u.word_count for u in pb])
+        self.assertEqual(head_word(tb[0].text), "why")
+        self.assertNotIn("AGENT", " ".join(tb[0].tokens))
+
+    def test_wrap_summary_counts_measured_bullets_only(self):
+        slides, _w = load_deck(os.path.join(S, "agent_style.qmd"),
+                               os.path.join(S, "measurements",
+                                            "agent_style.json"))
+        self.assertEqual(wrap_summary(slides), {
+            "measuredBullets": 6, "wrappedBullets": 4, "wrapRate": 0.6667})
+        unmeasured, _w = load_deck(os.path.join(S, "agent_style.qmd"),
+                                   None)
+        self.assertIsNone(wrap_summary(unmeasured))
 
     def test_empty_slide_is_unscorable_not_crash(self):
         # A slide whose only chunk produces no visible output (pure
