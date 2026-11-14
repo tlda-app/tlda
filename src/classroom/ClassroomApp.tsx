@@ -28,8 +28,11 @@ import { PAGE_GAP } from '../layoutConstants'
 import { ClassroomNavigation } from './ClassroomNavigation'
 import { solutionEntry } from './solutionEntry'
 import { ClassroomDeckNavigator } from './ClassroomDeck'
+import { handedInBeside, receivedPage } from './handedInBeside'
 
-export interface ClassroomPage { documentKey: string; file: string; width?: number; height?: number; fixedSize?: boolean; title?: string; sourceUrl?: string; anchor?: string }
+export interface ClassroomPage { documentKey: string; file: string; width?: number; height?: number; fixedSize?: boolean; title?: string; sourceUrl?: string; anchor?: string;
+  /** The page's published declaration, as page-info records it: a posted solution says `variant: 'solutions'` and names its source. */
+  variant?: string; source?: { file?: string } }
 const params = () => new URLSearchParams(window.location.search)
 const documentUrl = (page: ClassroomPage) => page.sourceUrl || `${STORE_HTTP}/docs/${encodeURIComponent(page.documentKey)}/${page.file.split('/').map(encodeURIComponent).join('/')}`
 const annotationVisibility = (shape: TLShape) => ['html-page', 'svg-page', 'doc-version', 'doc-clip', 'inline-doc'].includes(shape.type as string) || (shape.type as string).startsWith('fleet-') ? 'hidden' as const : 'inherit' as const
@@ -37,10 +40,6 @@ const annotationVisibility = (shape: TLShape) => ['html-page', 'svg-page', 'doc-
 // cursor chat, and the compact layout that folds the style panel into the toolbar.
 const readerComponents = { PageMenu: null, MainMenu: null, SharePanel: null, CursorChatBubble: null,
   Toolbar: () => <DefaultToolbar><SelectToolbarItem /><DrawToolbarItem /><HighlightToolbarItem /><EraserToolbarItem /></DefaultToolbar> }
-
-function receivedPage(submission: Submission): ClassroomPage | null {
-  return submission.pagePath ? { documentKey: submission.contentRef, file: submission.pagePath, width: 1041, height: 1000 } : null
-}
 
 export async function openClassroomPage(): Promise<ClassroomPage | null> {
   const documentKey = params().get('document')
@@ -63,6 +62,9 @@ export async function openClassroomPage(): Promise<ClassroomPage | null> {
   const declared = Array.isArray(pageInfo) ? pageInfo.find(entry => entry?.file === location) : null
   if (declared?.variant === 'slides' && declared.width > 0 && declared.height > 0)
     return { documentKey: names[0], file: location, sourceUrl: target.href, width: declared.width, height: declared.height, fixedSize: true, anchor }
+  // A posted solution keeps its declaration, which pairs it with the reader's own hand-in.
+  if (declared?.variant === 'solutions')
+    return { documentKey: names[0], file: location, sourceUrl: target.href, width: 1041, anchor, variant: declared.variant, source: declared.source }
   return { documentKey: names[0], file: location, sourceUrl: target.href, width: 1041, anchor }
 }
 
@@ -225,7 +227,7 @@ export function ClassroomApp() {
         const cell = row.assignments.find(cell => cell.assignmentId === assignment.id)
         return <td key={assignment.id}><button type="button" disabled={!cell?.contentRef} onClick={() => { setStudentId(row.id); setAssignmentId(assignment.id); reload() }}>{cell?.state === 'not-submitted' || !cell ? 'Not handed in' : cell.state}</button></td>
       })}</tr>)}</tbody></table></section>}
-    {page && <ClassroomDocument key={`${page.documentKey}/${page.file}`} page={page} identity={identity} assignment={assignment}
+    {page && <ClassroomDocument key={`${page.documentKey}/${page.file}`} page={page} beside={handedInBeside(page, identity?.role, assignment, submission)} identity={identity} assignment={assignment}
       submission={submission} status={status} onStudent={setStudentId} onPage={setPage}
       onOpenSolution={() => assignment ? openSolutions(assignment) : Promise.resolve()} />}
   </main></ClassroomReaderConnection>
@@ -241,8 +243,8 @@ function SyncedLayer({ roomId, documentEditor, target, onEditor, visible = true 
     shapeVisibility={annotationVisibility} visible={visible} isWriteTarget={target} onEditorMount={editor => { setEditor(editor); onEditor?.(editor) }} />
 }
 
-export function ClassroomDocument({ page, identity, assignment, submission, status, onStudent, onPage, onOpenSolution }: {
-  page: ClassroomPage; identity: ClassroomIdentity | null; assignment?: Assignment; submission: Submission | null; status: CourseStatus | null;
+export function ClassroomDocument({ page, beside = null, identity, assignment, submission, status, onStudent, onPage, onOpenSolution }: {
+  page: ClassroomPage; beside?: ClassroomPage | null; identity: ClassroomIdentity | null; assignment?: Assignment; submission: Submission | null; status: CourseStatus | null;
   onStudent: (studentId: string) => void; onPage: (page: ClassroomPage) => void; onOpenSolution: () => Promise<void>;
 }) {
   const [editor, setEditor] = useState<Editor | null>(null)
@@ -264,6 +266,9 @@ export function ClassroomDocument({ page, identity, assignment, submission, stat
   const writeTarget = commonActive && classAccess === 'write' && target === 'common' ? 'common' : 'mine'
   const mineRoom = owner ? studentOverlayRoomId(roomId, owner) : null
   const shapeId = useMemo(() => createShapeId(`classroom-${encodeURIComponent(page.file)}`), [page.file])
+  const besideShapeId = useMemo(() => createShapeId(`classroom-beside-${encodeURIComponent(page.file)}`), [page.file])
+  const besideUrl = beside && !media ? appendToken(documentUrl(beside)) : ''
+  const besideWidth = beside?.width || 800
   const targetMine = useCallback(() => setTarget('mine'), [])
   useEffect(() => {
     let cancelled = false
@@ -325,6 +330,22 @@ export function ClassroomDocument({ page, identity, assignment, submission, stat
     })().catch(failure => { if (!abort.signal.aborted) setMediaError(failure.message) })
     return () => abort.abort()
   }, [editor, media, page, shapeId, mediaAttempt])
+  // The handed-in page sits to the LEFT of the solution, so the solution page
+  // keeps the place its returned marks were drawn against.
+  useEffect(() => {
+    if (!editor) return
+    const existing = editor.getShape(besideShapeId)
+    if (!besideUrl) { if (existing) editor.run(() => editor.deleteShape(besideShapeId), { ignoreShapeLock: true }); return }
+    const main = editor.getShape(shapeId) as unknown as { props: { w: number; h: number } } | undefined
+    const x = 16 - besideWidth - PAGE_GAP
+    if (existing) editor.run(() => editor.updateShape({ id: besideShapeId, type: 'html-page', x, y: 16, props: { url: besideUrl } } as unknown as TLShapePartial), { ignoreShapeLock: true })
+    else {
+      editor.createShape({ id: besideShapeId, type: 'html-page', x, y: 16, isLocked: true,
+        props: { w: besideWidth, h: main?.props.h || 1100, url: besideUrl } } as unknown as TLShapePartial)
+      const span = besideWidth + PAGE_GAP + (page.width || 800)
+      editor.setCamera({ x: besideWidth + PAGE_GAP, y: 0, z: Math.max(0.1, Math.min(1, (editor.getViewportScreenBounds().w - 220) / span)) })
+    }
+  }, [editor, besideShapeId, besideUrl, besideWidth, shapeId, page.width])
   useEffect(() => {
     if (identity?.role !== 'instructor' || !mine) return
     setMarkingLayerEditor(mine)

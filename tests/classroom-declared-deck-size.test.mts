@@ -28,6 +28,7 @@ test('published slides deck takes declared page-info size, restores a shrunk per
   const pageInfo = [
     { file: 'slides/lecture-01.html', variant: 'slides', width: 1290, height: 1000 },
     { file: 'chapters/intro.html', variant: 'book', width: 1290, height: 1000 },
+    { file: 'homework/hw-solutions.html', variant: 'solutions', width: 1290, height: 1000, source: { file: 'homework/hw.qmd' } },
   ]
   Object.assign(dom.window, {
     __TLDA_CONFIG__: {
@@ -95,6 +96,19 @@ test('published slides deck takes declared page-info size, restores a shrunk per
     anchor: '',
   })
   assert.equal(chapterPage?.fixedSize, undefined)
+
+  // A posted solution keeps its declaration, which is what pairs it with the
+  // student's own hand-in (handedInBeside).
+  dom.window.history.replaceState(null, '', '/course/app.html?course=qtm285&location=homework/hw-solutions.html')
+  assert.deepEqual(await openClassroomPage(), {
+    documentKey: 'qtm285',
+    file: 'homework/hw-solutions.html',
+    sourceUrl: 'https://reader.example.test/course/homework/hw-solutions.html',
+    width: 1041,
+    anchor: '',
+    variant: 'solutions',
+    source: { file: 'homework/hw.qmd' },
+  })
 
   // (b) & (c) Persisted shape restoration, tlda-resize suppression on fixedSize decks,
   // and ClassroomDeckNavigator multi-slide strip sizing without being clobbered back to 1000.
