@@ -28,3 +28,7 @@ html,body,#root{margin:0;width:100%;height:100%;font-family:system-ui,sans-serif
 .classroom-device-settings{padding:4px 12px}
 .classroom-media-progress{position:absolute;left:12px;top:48px;z-index:510;background:var(--tl-color-panel,#fff);padding:4px}
 .classroom-reader>.classroom-message{position:absolute;left:12px;top:48px;z-index:530;background:var(--tl-color-panel,#fff)}
+/* The deck's slide counter sits at bottom:3px, under testing's voice HUD. Here
+   the forceMobile drawing toolbar spans the bottom 62px of the reader at every
+   iPad size, so the counter rests just above it. */
+.classroom-reader .slides-nav-counter{bottom:calc(66px + env(safe-area-inset-bottom))}
