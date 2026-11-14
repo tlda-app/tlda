@@ -291,11 +291,10 @@ async function main() {
 
   try {
     const result = await runSlideCheck(opts)
-    if (opts.json) {
-      process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
-    } else {
-      process.stdout.write(`${formatSlideCheckReport(result)}\n`)
-    }
+    const text = opts.json ? JSON.stringify(result, null, 2) : formatSlideCheckReport(result)
+    // A pipe takes a large report in pieces; exiting before the write has
+    // flushed cut a 841KB report off at 128KB for the grammar bot.
+    await new Promise((resolve, reject) => process.stdout.write(`${text}\n`, err => (err ? reject(err) : resolve())))
     process.exit(result.ok ? 0 : 1)
   } catch (err) {
     process.stderr.write(`tlda-slide-check failed at ${new Date().toISOString()}: ${err.stack || err.message}\n`)
