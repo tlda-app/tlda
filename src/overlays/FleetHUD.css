@@ -104,6 +104,13 @@ body.fleet-hud-open .fleet-hud-wrap {
 .fleet-hud-wrap .clip-panel-fullvp .tl-shape[data-shape-type="fleet-report-artifact"] * {
   pointer-events: auto !important;
 }
+/* CodeMirror draws its cursors in a layer over the text that must not take
+   clicks. The blanket auto above gave Vim's block cursor the click, so a click
+   on the cursor focused the scroller instead of the text and keys went nowhere. */
+.fleet-hud-wrap .clip-panel-fullvp .tl-shape[data-shape-type="fleet-source-editor"] .cm-cursorLayer,
+.fleet-hud-wrap .clip-panel-fullvp .tl-shape[data-shape-type="fleet-source-editor"] .cm-cursorLayer * {
+  pointer-events: none !important;
+}
 /* A docview with a stroke tool out keeps its panel hit-testable so the stroke
    reaches the panel's own viewport — but its pan/wheel capture layer must
    still step aside, as its inline style asks. The blanket auto above would

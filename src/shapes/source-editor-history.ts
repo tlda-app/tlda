@@ -67,9 +67,12 @@ export function viewSelectionGuard(view: Pick<EditorView, 'state' | 'dispatch'>)
  * the popup and never reached Vim, so the editor stayed in insert mode, and the
  * event kept bubbling up to tldraw, which took focus away from the editor.
  *
- * Run Vim's Escape first when Vim is in insert or visual mode, and stop the
- * event bubbling as Vim does when it consumes Escape. The handler returns false
- * so the completion binding still closes its popup.
+ * Run Vim's Escape first when Vim is in insert or visual mode. In a Vim editor
+ * Escape is always Vim's key, so it never bubbles out of the editor: tldraw's
+ * container keydown answers Escape with `container.focus()` whatever has focus,
+ * and in normal mode, where Vim treats Escape as a no-op, that took focus out of
+ * the editor and sent every following command to the canvas. The handler
+ * returns false so Vim's own binding and the completion binding still run.
  */
 export function vimEscapeBeforeCompletion(leaveVimMode: (view: EditorView) => boolean): Extension {
   return Prec.highest(EditorView.domEventHandlers({
@@ -82,7 +85,8 @@ export function handleEscapeForVim(
   view: EditorView,
   leaveVimMode: (view: EditorView) => boolean,
 ): boolean {
-  if (event.key !== 'Escape' || !leaveVimMode(view)) return false
+  if (event.key !== 'Escape') return false
+  leaveVimMode(view)
   event.stopPropagation()
   return false
 }
