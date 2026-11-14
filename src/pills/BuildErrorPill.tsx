@@ -105,7 +105,7 @@ export function BuildErrorPill() {
                   void showBuildErrorInReferenceDocviews(editor, doc.projectName, err)
                 } : undefined}
               >
-                {hasLine && <span className="build-error-loc">{(err.file || '').split('/').pop()}:{err.line}</span>}
+                {hasLine && <span className="build-error-loc">{(err.file || '').split('/').pop()}:{err.line}{err.lineEnd != null && err.lineEnd !== err.line ? `-${err.lineEnd}` : ''}</span>}
                 <span className="build-error-head">{head}</span>
                 {rest && <div className="build-error-rest">{rest}</div>}
               </div>

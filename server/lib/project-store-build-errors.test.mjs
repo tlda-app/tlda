@@ -9,6 +9,7 @@ import {
   createProject,
   extractBuildErrors,
   initProjectStore,
+  withKnitrLocation,
   setProjectPathOverride,
 } from './project-store.mjs'
 
@@ -141,4 +142,35 @@ test('a long build error keeps its end, where the reason is', async t => {
   assert.match(errors[0].message, /quarto render failed for week1-homework\.qmd/)
   // And the message stays bounded rather than carrying all 66 progress lines.
   assert.ok(errors[0].message.split('\n').length <= 42, errors[0].message.split('\n').length)
+})
+
+test('a failed R chunk carries its file and line range, in both knitr forms', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-build-log-knitr-'))
+  await initProjectStore(root)
+  t.after(async () => {
+    setProjectPathOverride('deck')
+    await closeProjectStore()
+    rmSync(root, { recursive: true, force: true })
+  })
+  createProject({ name: 'deck', mainFile: 'chapter-telephone-slides.qmd' })
+  // The shape a real render printed, 2026-10-31, on the telephone deck.
+  writeFileSync(join(root, 'deck', 'build.log'), [
+    '[build] quarto render failed for chapter-telephone-slides.qmd: exited with status 1. Its last output was:',
+    'Quitting from lines 21-83 [load-libraries] (chapter-telephone-slides.qmd)',
+    "Error in `library()`:",
+    "! there is no package called 'gt'",
+    'Execution halted',
+  ].join('\n') + '\n')
+  const { errors } = await extractBuildErrors('deck')
+  assert.equal(errors.length, 1)
+  assert.equal(errors[0].file, 'chapter-telephone-slides.qmd')
+  assert.equal(errors[0].line, 21)
+  assert.equal(errors[0].lineEnd, 83)
+  assert.match(errors[0].message, /no package called 'gt'/)
+
+  assert.deepEqual(
+    withKnitrLocation({ message: 'boom\nQuitting from deck.qmd:12-28 [unnamed-chunk-1]\nExecution halted' }),
+    { message: 'boom\nQuitting from deck.qmd:12-28 [unnamed-chunk-1]\nExecution halted', file: 'deck.qmd', line: 12, lineEnd: 28 },
+  )
+  assert.deepEqual(withKnitrLocation({ message: 'no location here' }), { message: 'no location here' })
 })

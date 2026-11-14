@@ -171,6 +171,8 @@ export const onSlideFragment = slideFragmentHandle.on
 export type BuildError = {
   message: string
   line?: number
+  /** Last line of a range, when the error names one (a failed R chunk). */
+  lineEnd?: number
   file: string
   context?: Array<{ line: number; text: string }>
   errorLine?: number

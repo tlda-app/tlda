@@ -1120,11 +1120,28 @@ async function buildLogErrors(name) {
   }
   return {
     errors: errors
-      .map((error) => ({ message: [error.message, ...error.tail].join('\n').trim() }))
+      .map((error) => withKnitrLocation({ message: [error.message, ...error.tail].join('\n').trim() }))
       .filter((error) => error.message),
     warnings,
     logMissing: false,
   }
+}
+
+// A failed R chunk names where it is: knitr writes
+//   Quitting from lines 21-83 [load-libraries] (chapter-telephone-slides.qmd)
+// and newer versions
+//   Quitting from chapter-normal-approximation-slides.qmd:12-28 [unnamed-chunk-1]
+// That is the location the reader wants, so it becomes the error's file and
+// line (the range's start) with the end kept beside it, the way a LaTeX
+// error's `l.<n>` does. Skip, 2026-10-21 (chat#9648324): "clickable shit,
+// like the fucking line ranges".
+const KNITR_QUIT_RE = /^Quitting from (?:lines (\d+)-(\d+)(?: \[[^\]]*\])? \(([^)\s]+)\)|(\S+?):(\d+)-(\d+)(?: \[[^\]]*\])?)\s*$/m
+
+export function withKnitrLocation(error) {
+  const m = String(error.message || '').match(KNITR_QUIT_RE)
+  if (!m) return error
+  const [file, start, end] = m[3] ? [m[3], m[1], m[2]] : [m[4], m[5], m[6]]
+  return { ...error, file, line: Number(start), lineEnd: Number(end) }
 }
 
 // Written only when diagnostic publication cannot remove a previous attempt's
