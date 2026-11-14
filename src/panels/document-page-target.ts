@@ -7,7 +7,7 @@ import type { Editor, TLPageId } from 'tldraw'
  * so its own id names nothing, and switching to it left the viewer on no page
  * at all. A declared page that does not exist is never a target.
  */
-export function existingDocumentPageId(editor: Editor, declared: string | undefined, pageNum: number): TLPageId | undefined {
+export function existingDocumentPageId(editor: Pick<Editor, 'getPages'>, declared: string | undefined, pageNum: number): TLPageId | undefined {
   if (!declared) return undefined
   const pages = editor.getPages()
   if (pages.some(page => page.id === declared)) return declared as TLPageId

@@ -3,7 +3,9 @@ import test from 'node:test'
 
 import { existingDocumentPageId } from '../src/panels/document-page-target'
 
-const editorWith = (pageIds: string[]) => ({ getPages: () => pageIds.map(id => ({ id })) }) as any
+import type { TLPage } from 'tldraw'
+
+const editorWith = (pageIds: string[]) => ({ getPages: () => pageIds.map(id => ({ id }) as TLPage) })
 
 test('the first chapter, placed on the default page, is reached before its shape loads', () => {
   const editor = editorWith(['page:page', 'page:hw-ch-1'])
