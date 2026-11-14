@@ -184,6 +184,7 @@ import { createAgentRuntimeStatusStore, RUNTIME_KIND, RUNTIME_STATUS } from './l
 import { createHumanPresenceTracker } from './lib/human-presence.mjs'
 import { createIdentitySocketPresence } from './lib/identity-socket-presence.mjs'
 import { createMintProgressNotice } from './lib/mint-owner-notice.mjs'
+import { createViewingPresence } from './lib/viewing-presence.mjs'
 import { createPresenceContext } from './lib/presence-context.mjs'
 import { createAgentHookHandler, PRESENCE_HOOK_EVENTS, PRESENCE_FORCED_HOOK_EVENTS } from './lib/agent-hook.mjs'
 import { pendingNativeSubagentNotifications } from './lib/native-subagent-notifications.mjs'
@@ -680,9 +681,10 @@ setBuildHeadNotifier(async (project, revision, acceptSeq = null) => {
 // The build scheduler reads viewed-ness through this: whether `project` —
 // and, for a document row, `document` among its open sources — is viewed
 // right now, off the live viewing presence the browsers report.
-// `_viewingContext` is declared below; this closure only runs at build
+// Every open connection counts, so a second tab never demotes the first's.
+// `viewingPresence` is declared below; this closure only runs at build
 // time, long after module init.
-setBuildIsViewedProvider((project, document) => isViewedFromViewing(_viewingContext, project, document))
+setBuildIsViewedProvider((project, document) => isViewedFromViewing(viewingPresence.connectionContexts(), project, document))
 setAdmissionOutcomeNotifier(detail => publishAdmissionOutcome(detail))
 
 /**
@@ -939,7 +941,7 @@ const presenceContext = createPresenceContext({
   lookupHuman: (agentId, humanIds) => fleetStore.resolveMostRecentSpokenHuman(agentId, humanIds),
   isHere: humanId => humanPresence.connectionCount(humanId) > 0,
   presenceSince: humanId => runtimeStatusStore.evidenceFor(humanId)?.human_presence_at_ms ?? null,
-  viewingFor: humanId => _viewingContext.get(humanId) || null,
+  viewingFor: humanId => viewingPresence.latestFor(humanId),
 })
 
 // Awake, projected from the agent ROW. It used to take an id and call back
@@ -2209,7 +2211,7 @@ const _lastDaemonActivityAt = new Map()  // agentId → timestamp (ms)
 // the consumer's to interpret, and the server never withholds the map
 // for it.
 let _lastDaemonPipeTouchAtMs = null
-const _viewingContext = new Map()   // agentId → { doc, page, sourceLine, ... , updatedAt }
+const viewingPresence = createViewingPresence()   // per browser connection: { doc, page, sourceLine, ... , updatedAt }
 let _lastReaperStatus = null       // latest reaper snapshot from daemon
 // The app lane is one address, the on-call label, sent like any other chat:
 // the chat path resolves who holds it now (a name changes hands, as app-pm's
@@ -5175,15 +5177,15 @@ app.get('/api/playback/stream', requireRead, async (req, res) => {
 app.get('/api/fleet/viewing', requireRead, async (req, res) => {
   const userId = req.query.user
   if (userId) {
-    let ctx = _viewingContext.get(userId)
+    let ctx = viewingPresence.latestFor(userId)
     if (!ctx && fleetStore) {
       const agent = await fleetStore.findAgent(userId)
-      if (agent) ctx = _viewingContext.get(agent.id)
+      if (agent) ctx = viewingPresence.latestFor(agent.id)
     }
     return res.json(ctx || { error: 'no viewing context' })
   }
   const result = {}
-  for (const [id, ctx] of _viewingContext) result[id] = ctx
+  for (const [id, ctx] of viewingPresence.latestByAgent()) result[id] = ctx
   res.json(result)
 })
 
@@ -7954,10 +7956,8 @@ server.on('upgrade', async (req, socket, head) => {
         // disarmed every subscription whose row was still in the table.
         if (ws._tldaAgentId && agentFleetConnections.get(ws._tldaAgentId) === ws) {
           agentFleetConnections.delete(ws._tldaAgentId)
-          if (_viewingContext.delete(ws._tldaAgentId)) {
-            void notifyBuildViewingChanged().catch(() => {})
-          }
         }
+        if (viewingPresence.drop(ws)) void notifyBuildViewingChanged().catch(() => {})
       })
       ws.on('error', () => {
         wsFleetClients.delete(ws)
@@ -7966,10 +7966,8 @@ server.on('upgrade', async (req, socket, head) => {
         daemonlessSeatPresence.detach(ws)
         if (ws._tldaAgentId && agentFleetConnections.get(ws._tldaAgentId) === ws) {
           agentFleetConnections.delete(ws._tldaAgentId)
-          if (_viewingContext.delete(ws._tldaAgentId)) {
-            void notifyBuildViewingChanged().catch(() => {})
-          }
         }
+        if (viewingPresence.drop(ws)) void notifyBuildViewingChanged().catch(() => {})
       })
     })
     return
@@ -10587,7 +10585,7 @@ async function dispatchFleetWsMessage(ws, msg) {
 
   if (type === 'viewing') {
     const { agent, context } = msg
-    if (agent && context) _viewingContext.set(agent, { ...context, updatedAt: Date.now() })
+    if (agent && context) viewingPresence.report(ws, agent, context)
     // Promotion, without delaying the reply: a background build the user just
     // opened changes scheduling class in place. Never throws; failure keeps it running.
     void notifyBuildViewingChanged().catch(() => {})
