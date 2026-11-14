@@ -107,16 +107,158 @@ export async function uniqueSessionName(base, { tmuxSocket = process.env.TMUX_SO
   }
 }
 
+const NODE_FLAGS_WITH_VALUE = new Set([
+  '-r',
+  '--require',
+  '--import',
+  '--loader',
+  '--experimental-loader',
+  '-C',
+  '--conditions',
+  '--input-type',
+  '--title',
+  '--redirect-warnings',
+  '--diagnostic-dir',
+  '--heapsnapshot-signal',
+  '--env-file',
+  '--env-file-if-exists',
+  '--watch-path',
+  '--openssl-config',
+  '--icu-data-dir',
+  '--v8-pool-size',
+])
+
+const NODE_NON_SCRIPT_FLAGS = new Set([
+  '-e',
+  '--eval',
+  '-p',
+  '--print',
+  '-c',
+  '--check',
+  '--test',
+])
+
+function tokenizeLeadingArgs(args, maxTokens = 16) {
+  const tokens = []
+  const text = String(args || '').trimStart()
+  let i = 0
+  while (i < text.length && tokens.length < maxTokens) {
+    while (i < text.length && /\s/.test(text[i])) i += 1
+    if (i >= text.length) break
+    let token = ''
+    while (i < text.length && !/\s/.test(text[i])) {
+      const ch = text[i]
+      if (ch === "'" || ch === '"') {
+        const quote = ch
+        i += 1
+        while (i < text.length && text[i] !== quote) {
+          if (quote === '"' && text[i] === '\\' && i + 1 < text.length) i += 1
+          token += text[i]
+          i += 1
+        }
+        if (i < text.length && text[i] === quote) i += 1
+      } else {
+        token += ch
+        i += 1
+      }
+    }
+    tokens.push(token)
+  }
+  return tokens
+}
+
+function parseProcessCommand(args) {
+  const tokens = tokenizeLeadingArgs(args, 16)
+  let idx = 0
+  if (idx < tokens.length && /(?:^|[/\\])env$/i.test(tokens[idx])) {
+    idx += 1
+    while (idx < tokens.length) {
+      const tok = tokens[idx]
+      if (tok === '--') {
+        idx += 1
+        break
+      }
+      if (tok === '-u' || tok === '--unset') {
+        idx += 2
+        continue
+      }
+      if (tok.startsWith('-')) {
+        idx += 1
+        continue
+      }
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
+        idx += 1
+        continue
+      }
+      break
+    }
+  }
+  const executable = tokens[idx] || ''
+  if (!executable) return { executable: '', entrypoint: '', firstArg: '', isNodeEvalOrTest: false }
+  if (!/(?:^|[/\\])node(?:\.exe)?$/i.test(executable)) {
+    return { executable, entrypoint: '', firstArg: tokens[idx + 1] || '', isNodeEvalOrTest: false }
+  }
+  idx += 1
+  while (idx < tokens.length) {
+    const tok = tokens[idx]
+    if (tok === '--') {
+      idx += 1
+      break
+    }
+    if (
+      NODE_NON_SCRIPT_FLAGS.has(tok)
+      || tok.startsWith('--eval=')
+      || tok.startsWith('--print=')
+      || tok.startsWith('--test-')
+      || tok.startsWith('--test=')
+    ) {
+      return { executable, entrypoint: '', firstArg: '', isNodeEvalOrTest: true }
+    }
+    if (NODE_FLAGS_WITH_VALUE.has(tok)) {
+      idx += 2
+      continue
+    }
+    if (tok.startsWith('-')) {
+      idx += 1
+      continue
+    }
+    return { executable, entrypoint: tok, firstArg: tokens[idx + 1] || '', isNodeEvalOrTest: false }
+  }
+  return { executable, entrypoint: '', firstArg: '', isNodeEvalOrTest: false }
+}
+
+function isTldaInfrastructureOrCliTarget(target) {
+  if (!target) return false
+  return /(?:^|[/\\])(?:mcp-server[/\\](?:index|fleet-server)\.mjs|@playwright[/\\]mcp[/\\][^/\\]+|(?:packages[/\\])?cli[/\\][^/\\]+|tlda(?:-dev)?(?:\.(?:m?js|cjs|exe))?|(?:daemon|bin)[/\\](?:fleet-daemon|fleet-jsonl-ingester|fence-seatbelt|live-watcher|reclaim-build-caches)\.mjs|server[/\\](?:unified-server|fleet-service)\.mjs|packages[/\\]bot[/\\]index\.mjs)$/i.test(target)
+    || /(?:\.test|-test)\.(?:m?js|cjs)$/i.test(target)
+}
+
 function isTldaInfrastructureOrCli(args) {
-  return /(?:^|[\s'"/\\])(?:mcp-server[/\\](?:index|fleet-server)\.mjs|@playwright[/\\]mcp[/\\]|cli[/\\]tlda\.mjs|tlda(?:-dev)?(?:\s|$|['"])|(?:daemon|bin)[/\\]fleet-daemon\.mjs|server[/\\](?:unified-server|fleet-service)\.mjs|bin[/\\]fence-seatbelt\.mjs)/.test(args)
+  const { executable, entrypoint, firstArg, isNodeEvalOrTest } = parseProcessCommand(args)
+  if (isNodeEvalOrTest) return true
+  if (/(?:^|[/\\])codex(?:\.exe)?$/i.test(entrypoint || executable) && firstArg === 'app-server') {
+    return true
+  }
+  return isTldaInfrastructureOrCliTarget(executable) || isTldaInfrastructureOrCliTarget(entrypoint)
+}
+
+function isCliHarnessRuntime(args) {
+  if (isTldaInfrastructureOrCli(args)) return false
+  const { executable, entrypoint } = parseProcessCommand(args)
+  const target = entrypoint || executable
+  return /(?:^|[/\\])(agy|claude|codex|goose|muse(?:-bin-[\w.-]+)?)(?:\.exe)?$/i.test(target)
+}
+
+function isBotRuntime(args) {
+  if (isTldaInfrastructureOrCli(args) || isCliHarnessRuntime(args)) return false
+  const { executable, entrypoint } = parseProcessCommand(args)
+  return /(?:^|[/\\])node(?:\.exe)?$/i.test(executable) && /\.(?:m?js|cjs)$/i.test(entrypoint)
 }
 
 function isHarnessRuntime(args) {
   // A shell can mention the command it will run without having started it.
   // Match the executable (including Node harness launchers), as the census does.
-  if (isTldaInfrastructureOrCli(args)) return false
-  return /^(?:(?:[^\s]*[/\\])?node(?:\.exe)?\s+)?(?:[^\s]*[/\\])?(agy|claude|codex|goose|muse(?:-bin-[\w.-]+)?)(?:\.exe)?(?:\s|$)/.test(args)
-    || /^(?:[^\s]*[/\\])?node(?:\.exe)?(?:\s|$).*?\.mjs\b/.test(args)
+  return isCliHarnessRuntime(args) || isBotRuntime(args)
 }
 
 function escapeRegExp(value) {
@@ -128,16 +270,16 @@ function isTmuxProcess(args) {
 }
 
 function isHarnessRuntimeForKind(args, harness) {
+  if (isTldaInfrastructureOrCli(args)) return false
   if (!harness) return isHarnessRuntime(args)
-  if (harness === 'claude') return /^(?:(?:[^\s]*[/\\])?node(?:\.exe)?\s+)?(?:[^\s]*[/\\])?claude(?:\.exe)?(?:\s|$)/.test(args)
-  if (harness === 'codex') return /^(?:(?:[^\s]*[/\\])?node(?:\.exe)?\s+)?(?:[^\s]*[/\\])?codex(?:\.exe)?(?:\s|$)/.test(args)
-  if (harness === 'muse') return /^(?:(?:[^\s]*[/\\])?node(?:\.exe)?\s+)?(?:[^\s]*[/\\])?muse(?:-bin-[\w.-]+)?(?:\.exe)?(?:\s|$)/.test(args)
-  if (harness === 'agy') return /^(?:(?:[^\s]*[/\\])?node(?:\.exe)?\s+)?(?:[^\s]*[/\\])?agy(?:\.exe)?(?:\s|$)/.test(args)
-  if (harness === 'goose') return /^(?:(?:[^\s]*[/\\])?node(?:\.exe)?\s+)?(?:[^\s]*[/\\])?goose(?:\.exe)?(?:\s|$)/.test(args)
-  if (harness === 'bot') {
-    return /^(?:[^\s]*[/\\])?node(?:\.exe)?(?:\s|$).*?\.(?:m?js|cjs)\b/.test(args)
-      && !isTldaInfrastructureOrCli(args)
-  }
+  const { executable, entrypoint } = parseProcessCommand(args)
+  const target = entrypoint || executable
+  if (harness === 'claude') return /(?:^|[/\\])claude(?:\.exe)?$/i.test(target)
+  if (harness === 'codex') return /(?:^|[/\\])codex(?:\.exe)?$/i.test(target)
+  if (harness === 'muse') return /(?:^|[/\\])muse(?:-bin-[\w.-]+)?(?:\.exe)?$/i.test(target)
+  if (harness === 'agy') return /(?:^|[/\\])agy(?:\.exe)?$/i.test(target)
+  if (harness === 'goose') return /(?:^|[/\\])goose(?:\.exe)?$/i.test(target)
+  if (harness === 'bot') return isBotRuntime(args)
   return isHarnessRuntime(args)
 }
 
@@ -266,7 +408,8 @@ function scanLiveSessionInPs(psText, {
       return { match: { pid, args, matchedBy: 'mint-id' }, openFileCandidatePids, argsByPid }
     }
 
-    const botNeedsEnvDisambiguation = harness === 'bot' && Boolean(effectiveMintId || effectiveEnvName || daemonKey)
+    const procIsBot = harness === 'bot' || (!harness && isBotRuntime(args))
+    const botNeedsEnvDisambiguation = procIsBot && Boolean(effectiveMintId || effectiveEnvName || daemonKey)
     const botEnvConfirmedInArgs = !botNeedsEnvDisambiguation
       || Boolean(
         (effectiveMintId && explicitMintId === effectiveMintId)
@@ -288,7 +431,7 @@ function scanLiveSessionInPs(psText, {
       continue
     }
 
-    if (harness !== 'bot' && sessionId && !explicitSessionId) {
+    if (!procIsBot && sessionId && !explicitSessionId) {
       openFileCandidatePids.push(pid)
     }
   }
@@ -358,16 +501,18 @@ export async function findLiveSessionProcess({
         if (botHeartbeatFile) matchers.push(new RegExp(`${escapeRegExp(botHeartbeatFile)}$`))
         const botName = inferBotName({ mintId, sessionId })
         if (botName && effectiveEnvName) {
-          matchers.push(new RegExp(`(?:^|[/\\\\])${escapeRegExp(botName)}\\.${escapeRegExp(effectiveEnvName)}\\.(?:pid|heartbeat)$`))
+          matchers.push(new RegExp(`(?:^|[/\\\\])${escapeRegExp(botName)}\\.${escapeRegExp(effectiveEnvName)}\\.(?:pid|heartbeat|health\\.sqlite)$`))
         }
       }
       if (matchers.length > 0) {
+        const candidatePidSet = new Set(openFileCandidatePids.map(String))
         let currentPid = null
         for (const rawLine of String(lsofText).split('\n')) {
           const line = rawLine.trim()
           if (!line) continue
           if (line.startsWith('p')) {
-            currentPid = line.slice(1).trim()
+            const parsedPid = line.slice(1).trim()
+            currentPid = candidatePidSet.has(parsedPid) ? parsedPid : null
           } else if (line.startsWith('n') && currentPid && matchers.some(re => re.test(line.slice(1)))) {
             return {
               pid: currentPid,
