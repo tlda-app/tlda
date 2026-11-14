@@ -5971,7 +5971,8 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
           isError: true,
         };
       }
-      if (canonical && event.type !== canonical.type) {
+      // A bare or `event#` id names no type, so any type answers it.
+      if (canonical?.type && event.type !== canonical.type) {
         return {
           content: [{ type: 'text', text: `${raw} does not exist: message ${messageId} is a ${event.type}, not a ${canonical.type}. Read it as ${event.type}#${messageId}, or pass the bare id.` }],
           isError: true,

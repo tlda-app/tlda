@@ -65,6 +65,27 @@ test('a bare id returns the message it names', async () => {
   assert.match(result.content[0].text, /the message an id has to be able to name/)
 })
 
+test('a bare id as a string, or as #<id>, names no type and returns the message', async () => {
+  // parseCanonicalEventReference reads a bare id as { type: null }. A type
+  // check that treated that null as a type refused every bare id with
+  // "is a chat, not a null".
+  for (const message_id of ['2923649', '#2923649', 'event#2923649']) {
+    installTransport()
+    const result = await handleFleetTool('thread', { message_id })
+    assert.equal(result.isError, undefined, `${message_id}: ${result.content?.[0]?.text}`)
+    assert.match(result.content[0].text, /the message an id has to be able to name/)
+  }
+})
+
+test('a typed reference to another type of the same id is still refused', async () => {
+  installTransport()
+
+  const result = await handleFleetTool('thread', { message_id: 'task_done#2923649' })
+
+  assert.equal(result.isError, true)
+  assert.match(result.content[0].text, /is a chat, not a task_done/)
+})
+
 test('the canonical chat#<id> form resolves to the same message', async () => {
   installTransport()
 
