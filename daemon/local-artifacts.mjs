@@ -1,6 +1,6 @@
 import fs from 'fs'
 import path from 'path'
-import { resolveFilePath, uploadFileToServer } from '../shared/chat-file-processing.mjs'
+import { assertChatAttachmentPathAllowed, resolveFilePath, uploadFileToServer } from '../shared/chat-file-processing.mjs'
 import { checkChatRender } from '../shared/chat-render-check.mjs'
 import { MATERIALIZATION_MAX_BYTES, materializeAttachmentBytes } from '../shared/inbox-reference-materialization.mjs'
 import { processMessageText } from '../shared/message-processing.mjs'
@@ -10,6 +10,9 @@ export function createLocalArtifacts({ getServerUrl, getFleetServerUrl, resolveA
     const cwd = resolveAgentCwd?.(agent_id)
     if (!cwd) throw new Error(`agent cwd unavailable for ${agent_id || 'unknown agent'}`)
     const abs = resolveFilePath(filePath, cwd)
+    // A path named in chat is read for whoever opens the message, so the
+    // credential stores a chat attachment may not carry are refused here too.
+    assertChatAttachmentPathAllowed(abs)
     const stat = await fs.promises.stat(abs)
     if (!stat.isFile()) throw new Error(`Document is not a file: ${abs}`)
     if (stat.size > 1_000_000) throw new Error(`Document exceeds similarity index limit: ${stat.size}`)

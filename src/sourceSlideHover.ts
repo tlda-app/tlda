@@ -10,7 +10,7 @@ import { htmlDocumentHasSourceFile, htmlMarkedElementNear, htmlSlideCanvasBox, t
 import { isDeckWritingShape } from './loaders/deckWriting'
 import { normalizeSourceFile } from './sourceLocation'
 import { dispatchManagedAnnotationViewerHide, dispatchManagedAnnotationViewerRequest } from './wm/annotation-viewer-surface'
-import { slidePreviewTarget } from './fleet/reference-preview.mjs'
+import { documentPreviewTarget, slidePreviewTarget } from './fleet/reference-preview.mjs'
 import { resolveSlideFrame, slidePlaceLabel } from './slideFramePlace'
 
 type DeckShape = { id: string; type?: string; props?: { source?: string; url?: string; h?: number } }
@@ -61,11 +61,25 @@ export function slideForSourceLine(file: string, line: number): FoundSlide | nul
 export function slideForId(docPath: string, slideId: string): FoundSlide | null {
   const editor = mainEditor()
   if (!editor) return null
+  const numMatch = slideId.match(/^slide-(\d+)$/i)
+  const wantedIndexH = numMatch ? Math.max(0, Number(numMatch[1]) - 1) : null
   for (const shape of deckShapes(editor)) {
     let path = ''
     try { path = new URL(shape.props?.url || '', 'https://tlda.invalid').pathname } catch { continue }
     if (path !== docPath) continue
-    const box = htmlSlideCanvasBox(shape, editor.getShapePageBounds?.(shape.id), d => d.getElementById(slideId))
+    const box = htmlSlideCanvasBox(shape, editor.getShapePageBounds?.(shape.id), d => {
+      const byId = slideId ? d.getElementById(slideId) : null
+      if (byId) return byId
+      if (wantedIndexH !== null) {
+        return d.querySelector(`.scroll-page section[data-index-h="${wantedIndexH}"]`)
+          || d.querySelectorAll('.scroll-page > section, .scroll-page section[data-index-h]')[wantedIndexH]
+          || null
+      }
+      if (!slideId) {
+        return d.querySelector('.scroll-page section[data-index-h="0"], .scroll-page > section')
+      }
+      return null
+    })
     if (box) return { box, step: null }
   }
   return null
@@ -175,7 +189,7 @@ export function hideSlideUnlessIntoViewer(event: MouseEvent) {
  * after the page has been read: a hover that ended meanwhile opens nothing.
  */
 export async function showAnySlidePreview(hrefOrTarget: string, near: ClientRect, ownerKey: string, stillWanted: () => boolean = () => true): Promise<boolean> {
-  const target = slidePreviewTarget(hrefOrTarget, window.location.href)
+  const target = slidePreviewTarget(hrefOrTarget, window.location.href) || documentPreviewTarget(hrefOrTarget, window.location.href)
   if (!target) return false
   const { place } = target
   if (!target.version) {
@@ -195,7 +209,9 @@ export async function showAnySlidePreview(hrefOrTarget: string, near: ClientRect
   // A page that is not a deck shows a heading's section, and nothing else.
   if ((!resolved.deck && !resolved.section) || !stillWanted()) return false
   const mode = resolved.deck ? 'slide' as const : 'section' as const
-  const what = mode === 'slide' ? slidePlaceLabel(framePlace) : `section #${place.kind === 'slide' ? place.slideId : ''}`
+  const what = mode === 'slide'
+    ? slidePlaceLabel(framePlace)
+    : (place.kind === 'slide' && place.slideId ? `section #${place.slideId}` : slidePlaceLabel(framePlace))
   const label = `${target.project}${target.version ? ` @ ${target.version.slice(0, 7)}` : ''} · ${target.file} · ${what}`
   dispatchManagedAnnotationViewerRequest({
     surfaceKey: `${ownerKey}:slide-frame:${target.href}`,
@@ -215,6 +231,52 @@ export async function showAnySlidePreview(hrefOrTarget: string, near: ClientRect
     },
   })
   return true
+}
+
+/**
+ * Resolve a standalone anchor (`#exr-3`, `@exr-3`, `#<slide-slug>`) or slide
+ * number (`Slide 4`, `slide 4, frame 2`) against the currently open HTML/deck
+ * shape on the canvas when uniquely resolvable.
+ */
+export function resolveCanvasPlaceHref(kind: 'anchor' | 'slide-num', idOrSlide: string, frame?: number | null): string | null {
+  const editor = mainEditor()
+  if (!editor) return null
+  const htmlShapes = (editor.getCurrentPageShapes?.() || [])
+    .filter(shape => shape.type === 'html-page' && shape.props?.url)
+    .sort((a, b) => Number(isDeckWritingShape(b)) - Number(isDeckWritingShape(a)))
+  if (!htmlShapes.length) return null
+
+  const routeOf = (shape: DeckShape): string | null => {
+    try {
+      const p = new URL(shape.props?.url || '', 'https://tlda.invalid').pathname
+      return p.startsWith('/docs/') ? p : null
+    } catch {
+      return null
+    }
+  }
+
+  if (kind === 'slide-num') {
+    const decks = deckShapes(editor)
+    const chosen = decks[0] || (htmlShapes.length === 1 ? htmlShapes[0] : null)
+    const route = chosen ? routeOf(chosen) : null
+    if (!route) return null
+    return `${route}#slide-${idOrSlide}${frame && frame > 0 ? `:frame-${frame}` : ''}`
+  }
+
+  const anchorId = idOrSlide.replace(/^[@#]+/, '')
+  if (!anchorId) return null
+  for (const shape of htmlShapes) {
+    const doc = htmlIframeElements.get(shape.id)?.contentDocument
+    if (doc && doc.getElementById(anchorId)) {
+      const route = routeOf(shape)
+      if (route) return `${route}#${anchorId}`
+    }
+  }
+  const uniqueRoutes = [...new Set(htmlShapes.map(routeOf).filter((r): r is string => !!r))]
+  if (uniqueRoutes.length === 1) {
+    return `${uniqueRoutes[0]}#${anchorId}`
+  }
+  return null
 }
 
 /** The deck pages on the canvas, as `/docs/<project>/<file>.html` routes. */

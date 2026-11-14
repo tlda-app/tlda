@@ -21,3 +21,15 @@ export function fleetFilterForPillDrop(
     [['from', value]],
   ]
 }
+
+// One filter as a set of clauses, each a set of terms: `to:x | from:x` and
+// `from:x | to:x` address the same conversation.
+function filterSetKey(filter: FleetPillDropFilter) {
+  return filter.map(clause => clause.map(([role, label]) => `${role}\0${label}`).sort().join('\n')).sort().join('\n\n')
+}
+
+/** The first of `chats` addressed exactly as `filter` is, whatever its clause order. */
+export function chatWithFilter<T extends { props?: unknown }>(chats: T[], filter: FleetPillDropFilter): T | null {
+  const key = filterSetKey(filter)
+  return chats.find(chat => filterSetKey(((chat.props as { filter?: FleetPillDropFilter } | undefined)?.filter) || []) === key) || null
+}

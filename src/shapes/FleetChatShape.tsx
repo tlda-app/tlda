@@ -46,7 +46,7 @@ import { highlightSyntax, langFromFilePath, renderMarkdown as renderMarkdownUtil
 // @ts-ignore — vanilla JS module
 import { initVoice, setVoiceTarget, resetTranscript, restartRecording, toggleRecording, sendCurrentText, isRecording, onRecordingChange, dumpVoiceTarget } from '../voice.mjs'
 // @ts-ignore — vanilla JS module
-import { getAgents, getHumanId, getHumanName, getDeviceId, getLastViewingContext, isDeviceReady, updateEventById, sendViewingContext, setViewingEnrichFn, setFleetEventsLiveTailPinned, clearFleetEventsLiveTailPinned, oldestBufferedEventTimestamp, recordBrowserActivityRendered, fleetDurable, fleetEphemeral, sendKey, getLastEventId, convertChatEvent, noteRenameFilterRewrite } from '../fleet/fleet-data.mjs'
+import { getAgents, getTasks, getHumanId, getHumanName, getDeviceId, getLastViewingContext, isDeviceReady, updateEventById, sendViewingContext, setViewingEnrichFn, setFleetEventsLiveTailPinned, clearFleetEventsLiveTailPinned, oldestBufferedEventTimestamp, recordBrowserActivityRendered, fleetDurable, fleetEphemeral, sendKey, getLastEventId, convertChatEvent, noteRenameFilterRewrite } from '../fleet/fleet-data.mjs'
 // Deliberately NOT calling forgetPanel() on unmount: a panel's tail state
 // surviving a remount is informative — the viewport-driven unmount at the bottom
 // of this file tears down every subscription, and a remount whose tail goes
@@ -78,16 +78,16 @@ import { labelsForAgent } from '../../shared/fleet-labels.mjs'
 import { chatTargetsInView } from '../fleet/chat-targets-in-view.mjs'
 import { runtimeStatusName } from '../../shared/fleet-runtime-status.mjs'
 import { ACTIVITY_DELIVERY_STAGES } from '../../shared/activity-delivery-counters.mjs'
-import { formatFleetAgentModel, formatFleetAgentSpawnOptions } from './FleetAgentDirectoryModel'
+import { fleetAgentExactName, formatFleetAgentModel, formatFleetAgentSpawnOptions } from './FleetAgentDirectoryModel'
 import { useFleetAgents, useFleetAgentsSelection, useFleetChatAgents, useFleetEvents, useFleetIdentity, useFleetTasks, useFleetThinking, useFleetCompacting, useFleetContext, useFleetStatusTargets, useFleetFilterHasMatchingAgent, useSuggestions, clearGroup, sendMessage, receiveFilterEvents, resolveFleetAgentLabelIds, ensureFleetAgentsHeld, injectOptimisticEvent, updateOptimisticEvent, removeOptimisticEvent, searchFleet } from '../fleet-data-adapter'
 import { rankSearchResults } from '../fleet/search-query'
 import { semanticSearchRequest, threadSearchRequests } from '../fleet/thread-search-request.mjs'
 // @ts-ignore — vanilla JS module
-import { CANONICAL_REFERENCE_SOURCE, canonicalEventReference, parseCanonicalEventReference, parseCanonicalSearchReference } from '../../shared/canonical-references.mjs'
-import { loadDocumentLinkPreview, loadReferencePreview, referenceTimeHtml, renderLinkDestinationPreview, renderReferencePreview, slidePreviewTarget } from '../fleet/reference-preview.mjs'
+import { CANONICAL_REFERENCE_SOURCE, canonicalEventReference, parseCanonicalEventRangeReference, parseCanonicalEventReference, parseCanonicalSearchReference } from '../../shared/canonical-references.mjs'
+import { autoDereferenceChatHtml, documentPreviewTarget, findReferencedAgent, loadCommitReferencePreview, loadDocumentLinkPreview, loadFileReferencePreview, loadGuidanceSkillNames, loadProjectLinkPreview, loadRangeReferencePreview, loadReferencePreview, loadSkillReferencePreview, loadTaskReferencePreview, parseFileReference, projectLinkTarget, referenceTimeHtml, renderAgentReferencePreview, renderLinkDestinationPreview, renderReferencePreview, slidePreviewTarget } from '../fleet/reference-preview.mjs'
 import { isTerminalAvailableForAgent, visibleChatEvents } from '../fleet/fleet-chat-visibility.mjs'
 import type { Suggestion } from '../fleet-data-adapter'
-import { dropPillOnTarget, chatInsertBus, filterDropPreview, chipContentStore } from './FleetPillShape'
+import { dropPillOnTarget, chatInsertBus, filterDropPreview, chipContentStore, openAgentChat } from './FleetPillShape'
 import { fleetFilterForPillDrop } from './fleet-pill-drop-filter'
 import { agentDisplayLabel, agentExactName, consumePendingVoiceClaim, createFleetShape, isFleetShapeForOwnerKey, nudgeFleetPanelResize, nudgeFleetPanelTranslate } from './fleet-utils'
 import { usePillDrag, type FleetPillDropData } from './FleetAgentsShape'
@@ -124,7 +124,7 @@ import {
   dispatchManagedAnnotationViewerHide,
   dispatchManagedAnnotationViewerRequest,
 } from '../wm/annotation-viewer-surface'
-import { hideSlideUnlessIntoViewer, showAnySlidePreview } from '../sourceSlideHover'
+import { hideSlideUnlessIntoViewer, resolveCanvasPlaceHref, showAnySlidePreview } from '../sourceSlideHover'
 import { createLightboxSurfaceRequest } from '../wm/lightbox-surface'
 import {
   dismissManagedSurface,
@@ -1062,8 +1062,14 @@ function SkillHoverPane({ agentId, agentName, agentMetadata, anchorRect, onMouse
 }) {
   const [data, setData] = useState<SkillState | null>(null)
   const [loading, setLoading] = useState(true)
-  const model = formatFleetAgentModel(agentMetadata?.model)
-  const spawnOptions = formatFleetAgentSpawnOptions(agentMetadata)
+  const liveAgent = (getAgents() || []).find((a: any) => a.id === agentId || a.friendly_name === agentName)
+  const model = formatFleetAgentModel(agentMetadata?.model || liveAgent?.model)
+  const spawnOptions = formatFleetAgentSpawnOptions(agentMetadata || liveAgent?.metadata)
+  const status = liveAgent ? (liveAgent.dead ? 'dead' : (runtimeStatusName(liveAgent) || 'awake')) : null
+  const roleLabels = liveAgent ? labelsForAgent(liveAgent).filter((l: string) => l !== agentId && l !== agentName) : []
+  const activeTasks = (getTasks() || []).filter(
+    (t: any) => (t.agent === agentId || t.agent === agentName) && t.status !== 'done' && t.status !== 'retracted'
+  )
 
   useEffect(() => {
     let cancelled = false
@@ -1104,11 +1110,23 @@ function SkillHoverPane({ agentId, agentName, agentMetadata, anchorRect, onMouse
       onMouseLeave={onMouseLeave}
       onPointerDown={stopEventPropagation}
     >
-      <div className="fleet-skill-hover-head">{agentName}</div>
+      <div className="fleet-skill-hover-head">{agentName} ({agentId})</div>
       <div className="fleet-skill-hover-section">
+        {status && <div>status: {status}</div>}
+        {roleLabels.length > 0 && <div>labels: {roleLabels.join(' · ')}</div>}
         <div>model: {model || 'not recorded'}</div>
         <div>options: {spawnOptions.length ? spawnOptions.join(' · ') : 'not recorded'}</div>
       </div>
+      {activeTasks.length > 0 && (
+        <div className="fleet-skill-hover-section">
+          <div className="fleet-skill-hover-label read">active tasks ({activeTasks.length})</div>
+          {activeTasks.slice(0, 3).map((t: any) => (
+            <div key={t.id} style={{ fontSize: 11, marginTop: 2 }}>
+              <code>{t.id}</code>: {String(t.description || '').slice(0, 60)}
+            </div>
+          ))}
+        </div>
+      )}
       {loading && <div className="fleet-skill-hover-empty">…</div>}
       {empty && <div className="fleet-skill-hover-empty">no skill activity yet</div>}
       {cards.length > 0 && (
@@ -2098,6 +2116,28 @@ function taskRenderSignature(task: any) {
   ]
 }
 
+
+// Where a chat opened from this one goes, in screen pixels: beside it, on the
+// first side where a 400 x 600 chat fits the window without covering another
+// panel; failing that, a step down and across from it, so it is never exactly
+// on top of one.
+function agentChatScreenPoint(source: HTMLElement | null) {
+  const w = 400, h = 600, gap = 16
+  const rect = source?.getBoundingClientRect()
+  if (!rect) return { x: window.innerWidth / 2, y: window.innerHeight / 2 }
+  const y = Math.max(h / 2, Math.min(window.innerHeight - h / 2, rect.top + h / 2))
+  const panels = [...document.querySelectorAll('.fleet-shape')]
+    .filter(el => getComputedStyle(el).visibility !== 'hidden')
+    .map(el => el.getBoundingClientRect())
+    .filter(r => r.width && r.height)
+  const free = (x: number) => x - w / 2 >= 0 && x + w / 2 <= window.innerWidth
+    && !panels.some(r => x - w / 2 < r.right && x + w / 2 > r.left && y - h / 2 < r.bottom && y + h / 2 > r.top)
+  const right = rect.right + gap + w / 2
+  const left = rect.left - gap - w / 2
+  if (free(right)) return { x: right, y }
+  if (free(left)) return { x: left, y }
+  return { x: rect.left + w / 2 + 32, y: y + 32 }
+}
 
 // Apply a text transform only to non-code regions of HTML.
 // Iterates alternating tag and text segments; tracks <code>/<pre> nesting depth
@@ -3822,6 +3862,14 @@ function FleetChatInner({ shape }: { shape: any }) {
   const [lookup, setLookup] = useState<LookupData | null>(null)
   const [labelRegions, setLabelRegions] = useState<Record<string, LabelRegionInfo>>({})
   const [theoremMap, setTheoremMap] = useState<Record<string, TheoremMapEntry>>({})
+  // Which bare backticked names are skills: the guidance project's skill files.
+  const [skillNames, setSkillNames] = useState<string[]>([])
+  useEffect(() => {
+    let cancelled = false
+    loadGuidanceSkillNames().then(names => { if (!cancelled) setSkillNames(names) },
+      error => log.warn('chat-reference', 'skill names unavailable; bare skill names stay code', { error: error instanceof Error ? error.message : String(error) }))
+    return () => { cancelled = true }
+  }, [])
   useEffect(() => {
     if (!doc?.projectName) return
     loadLookup(doc.projectName).then(setLookup)
@@ -4722,10 +4770,7 @@ function FleetChatInner({ shape }: { shape: any }) {
   // doc-link resolution to a single item's HTML. Called by ChatMessageRow only
   // for visible items, so the cost scales with the viewport not the message count.
   const postProcess = useCallback((html: string): string => {
-    html = transformNonCode(html, (text) => text.replace(
-      new RegExp(CANONICAL_REFERENCE_SOURCE, 'g'),
-      (reference) => `<span class="ref-chip" data-canonical-event-ref="${reference}" data-token="${reference}">${reference}</span>`,
-    ))
+    html = autoDereferenceChatHtml(html, { agents: getAgents(), skills: skillNames })
     // Turn «type:label» reference tokens into chips — only in non-code regions
     // and not when immediately preceded by a quote character (quoted = literal).
     html = transformNonCode(html, (text) => text.replace(/(?<!["'])«(.+?)»/g, (_match, inner) => {
@@ -4813,7 +4858,7 @@ function FleetChatInner({ shape }: { shape: any }) {
     }
     if (doc) html = linkifyDocRefs(html)
     return html
-  }, [doc, labelRegions, theoremMap, imageSrcs, editor])
+  }, [doc, labelRegions, theoremMap, imageSrcs, editor, skillNames])
 
   // Mark the queue divider position inline — the last non-queued item before
   // the first queued item gets _divider: true. Status/suggestions stay in the
@@ -4900,6 +4945,25 @@ function FleetChatInner({ shape }: { shape: any }) {
     })
   }, [addToast, openMarkdownColumn])
 
+  // An agent named in this chat, clicked: its own chat, opened beside this one
+  // the way dropping its pill there would, or the reader's existing chat with
+  // it brought forward.
+  const openChatWithAgentRef = useCallback(async (ref: string) => {
+    const agent = findReferencedAgent(ref, getAgents())
+    if (!agent) {
+      addToast({ title: `${ref} is not in the roster, so there is no chat to open`, severity: 'error' })
+      return
+    }
+    await openAgentChat(editor, fleetAgentExactName(agent), agentChatScreenPoint(shapeContainerRef.current), interactionFrameRef.current)
+  }, [addToast, editor])
+  const openAgentChatFromTarget = useCallback((target: HTMLElement): boolean => {
+    const ref = (target.closest('[data-agent-ref]') as HTMLElement | null)?.dataset.agentRef
+      || (target.closest('.agent-nick[data-agent-id]') as HTMLElement | null)?.dataset.agentId
+    if (!ref) return false
+    void openChatWithAgentRef(ref)
+    return true
+  }, [openChatWithAgentRef])
+
   // Handle clicks on doc-link spans
   const handleDocLinkClick = useCallback((e: React.MouseEvent) => {
     // Plain URL links — open in new tab (TLDraw intercepts native <a> navigation)
@@ -4911,6 +4975,7 @@ function FleetChatInner({ shape }: { shape: any }) {
     if (chipTarget) { handleRefChipClick(e); return }
 
     if (openMarkdownChipFromTarget(e.target as HTMLElement, () => e.stopPropagation())) return
+    if (openAgentChatFromTarget(e.target as HTMLElement)) { e.stopPropagation(); return }
 
     // Copy button on code blocks
     const copyBtn = (e.target as HTMLElement).closest('.code-block-copy') as HTMLElement | null
@@ -4975,7 +5040,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       }
     }
     editor.centerOnPoint(canvasPos, { animation: { duration: 300 } })
-  }, [doc, refResolver, editor, handleRefChipClick, openMarkdownChipFromTarget])
+  }, [doc, refResolver, editor, handleRefChipClick, openMarkdownChipFromTarget, openAgentChatFromTarget])
 
   const inputAreaRef = useRef<HTMLDivElement>(null)
   const dragClearTimerRef = useRef<number | null>(null)
@@ -5015,7 +5080,7 @@ function FleetChatInner({ shape }: { shape: any }) {
     const logEl = chatLogEl
     if (!logEl) return
     let chipHoverSeq = 0
-    const referenceHoverSelector = '.ref-chip[data-token], .apply-ref[data-token]'
+    const referenceHoverSelector = '.ref-chip[data-token], .apply-ref[data-token], .file-line-ref[data-file], .md-file-card[data-path]'
     function findHoverTarget(target: HTMLElement) {
       // A reference owns its label, even when that label contains a link.
       return target.closest(referenceHoverSelector)
@@ -5122,6 +5187,66 @@ function FleetChatInner({ shape }: { shape: any }) {
       if (hoverSeq !== chipHoverSeq) return
       if (dragCoordinator.isActive || hasActiveFleetPill()) return
       if (!chip.matches(':hover')) return
+      const stillHovered = () => hoverSeq === chipHoverSeq && chip.isConnected && chip.matches(':hover')
+      const showPopover = (html: string) => {
+        const popover = document.createElement('div')
+        popover.className = 'chip-hover-popover fleet-chat-shape'
+        popover.innerHTML = html
+        const chipRect = chip.getBoundingClientRect()
+        Object.assign(popover.style, { position: 'fixed', left: `${chipRect.left}px`,
+          bottom: `${window.innerHeight - chipRect.top + 4}px`, zIndex: '10000' })
+        popover.addEventListener('click', (event) => {
+          const action = (event.target as HTMLElement).closest('[data-message-agent]') as HTMLElement | null
+          if (!action) return
+          event.stopPropagation()
+          popover.remove()
+          void openChatWithAgentRef(action.dataset.messageAgent || '')
+        })
+        mountChipPreview(popover)
+      }
+      const showLoaded = async (load: Promise<string>) => {
+        const html = await load
+        if (stillHovered()) showPopover(html)
+      }
+      const ref = chip.dataset
+      if (ref.agentRef) {
+        const agent = findReferencedAgent(ref.agentRef, getAgents())
+        showPopover(agent
+          ? renderAgentReferencePreview(agent, getTasks())
+          : `<div class="reference-preview-unavailable">${esc(ref.agentRef)} is not in the roster.</div>`)
+        return
+      }
+      if (ref.taskRef) return showLoaded(loadTaskReferencePreview(ref.taskRef, getAgents()))
+      if (ref.canonicalRangeRef) {
+        const range = parseCanonicalEventRangeReference(ref.canonicalRangeRef)
+        if (range) return showLoaded(loadRangeReferencePreview(range, ctxRef.current))
+      }
+      if (ref.skillRef) return showLoaded(loadSkillReferencePreview(ref.skillRef, (md: string) => renderMarkdownUtil(md)))
+      if (ref.commitRef) return showLoaded(loadCommitReferencePreview(ref.commitRef))
+      if (ref.fileRef || chip.classList.contains('file-line-ref') || chip.classList.contains('md-file-card')) {
+        const file = ref.fileRef ? parseFileReference(ref.fileRef)
+          : chip.classList.contains('file-line-ref') ? { path: ref.file || '', line: Number(ref.line) || null, endLine: Number(ref.endLine) || null }
+          : { path: ref.path || '', line: null, endLine: null }
+        const eventId = Number((chip.closest('[data-msg-id]') as HTMLElement | null)?.dataset.msgId) || null
+        return showLoaded(loadFileReferencePreview({ eventId, ...file }))
+      }
+      if (ref.canvasPlaceRef) {
+        const place = ref.canvasPlaceRef
+        const [slide, frame] = place.startsWith('slide-num:') ? place.slice('slide-num:'.length).split(':') : []
+        const href = place.startsWith('anchor:')
+          ? resolveCanvasPlaceHref('anchor', place.slice('anchor:'.length))
+          : resolveCanvasPlaceHref('slide-num', slide, Number(frame) || null)
+        if (href && await showAnySlidePreview(href, chip.getBoundingClientRect(), `${shape.id}:canvas-place`, stillHovered)) {
+          chip.addEventListener('mouseleave', hideSlideUnlessIntoViewer, { once: true })
+          return
+        }
+        if (stillHovered()) {
+          showPopover(`<div class="reference-preview-unavailable">${href
+            ? `${esc(href)} could not be shown.`
+            : `No document open on this canvas has ${esc(chip.textContent || place)}.`}</div>`)
+        }
+        return
+      }
       // A place link (shared/doc-place.mjs). Its behaviour follows its data,
       // not its look: a slide, or a line of a deck, shows its slide (live
       // from the canvas when its deck is there, from its own page otherwise),
@@ -5129,7 +5254,9 @@ function FleetChatInner({ shape }: { shape: any }) {
       // says whether the document is there.
       // The address alone decides: a relative route, this origin's absolute
       // URL and the app route all name the same place.
-      if (chip.tagName === 'A' && !chip.hasAttribute('data-token') && slidePreviewTarget(chip.getAttribute('href') || '', window.location.href)) {
+      const linkHref = chip.getAttribute('href') || ''
+      if (chip.tagName === 'A' && !chip.hasAttribute('data-token')
+        && (slidePreviewTarget(linkHref, window.location.href) || documentPreviewTarget(linkHref, window.location.href))) {
         const opened = await showAnySlidePreview(chip.getAttribute('href') || '', chip.getBoundingClientRect(), `${shape.id}:slide-link`,
           () => hoverSeq === chipHoverSeq && chip.isConnected && chip.matches(':hover'))
         if (opened) {
@@ -5138,6 +5265,8 @@ function FleetChatInner({ shape }: { shape: any }) {
         }
         if (hoverSeq !== chipHoverSeq || !chip.isConnected || !chip.matches(':hover')) return
       }
+      const projectLink = chip.tagName === 'A' && !chip.hasAttribute('data-token') ? projectLinkTarget(linkHref, window.location.href) : null
+      if (projectLink) return showLoaded(loadProjectLinkPreview(projectLink))
       if (chip.dataset.docUrl) {
         const href = chip.getAttribute('href') || chip.dataset.docUrl
         const result = await loadDocumentLinkPreview(href, window.location.href)
@@ -5293,7 +5422,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
       document.querySelector('.chip-hover-popover')?.remove()
     }
-  }, [chatLogEl, doc, refResolver, w, shape.id])
+  }, [chatLogEl, doc, refResolver, w, shape.id, openChatWithAgentRef])
 
   // Native capture handles files and image drops on controls over the textarea,
   // before tldraw can create a canvas image or bookmark. A file only
@@ -7712,6 +7841,20 @@ function FleetChatInner({ shape }: { shape: any }) {
         }
       }
 
+      // Agent reference → drag as that agent's pill, the same as its name
+      if (!drag) {
+        const agentChip = target.closest('[data-agent-ref]') as HTMLElement | null
+        const agent = agentChip ? findReferencedAgent(agentChip.dataset.agentRef, getAgents()) : null
+        if (agent) {
+          drag = {
+            pillId: null, pillType: 'agent', value: fleetAgentExactName(agent),
+            displayName: agent.friendly_name || agent.id, color: '#7a9ec8',
+            startX: e.clientX, startY: e.clientY,
+            started: false, captureEl: logEl, pointerId: e.pointerId,
+          }
+        }
+      }
+
       // File ref-chip → drag as note (creates collapsed math-note on canvas drop)
       if (!drag) {
         const fileChip = target.closest('.ref-chip:not(.ref-chip-annotation)') as HTMLElement
@@ -8067,7 +8210,7 @@ function FleetChatInner({ shape }: { shape: any }) {
         // browser still emits one.
         if (downTargetEl) {
           suppressNativeChipClickUntilRef.current = Date.now() + 700
-          openMarkdownChipFromTarget(downTargetEl, () => {})
+          if (!openAgentChatFromTarget(downTargetEl)) openMarkdownChipFromTarget(downTargetEl, () => {})
         }
         downTargetEl = null
         return
@@ -8134,7 +8277,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       document.removeEventListener('pointerup', clearPendingPointer, { capture: true })
       document.removeEventListener('pointercancel', clearPendingPointer, { capture: true })
     }
-  }, [addToast, chatLogEl, editor, interactionFrame, openMarkdownChipFromTarget, suppressSkillHoverDuringChatDrag])
+  }, [addToast, chatLogEl, editor, interactionFrame, openAgentChatFromTarget, openMarkdownChipFromTarget, suppressSkillHoverDuringChatDrag])
 
   // Deleting an in-flight pill belongs to unmount alone, so it is its own effect.
   // It used to sit in the cleanup above, which re-runs on every dep change --
@@ -8173,11 +8316,21 @@ function FleetChatInner({ shape }: { shape: any }) {
         setVoiceTarget(ta, composerVoiceTargetSnapshotRef.current?.() ?? undefined)
       }
     }
+    // An existing chat chosen as the place to talk to someone takes the input.
+    const focusHandler = (e: Event) => {
+      if ((e as CustomEvent).detail?.chatId !== shape.id) return
+      const ta = inputRef.current as HTMLTextAreaElement | null
+      if (!ta) return
+      ta.focus()
+      setVoiceTarget(ta, composerVoiceTargetSnapshotRef.current?.() ?? undefined)
+    }
     chatInsertBus.addEventListener('insert', handler)
     chatInsertBus.addEventListener('filter-applied', filterHandler)
+    chatInsertBus.addEventListener('focus-input', focusHandler)
     return () => {
       chatInsertBus.removeEventListener('insert', handler)
       chatInsertBus.removeEventListener('filter-applied', filterHandler)
+      chatInsertBus.removeEventListener('focus-input', focusHandler)
     }
   }, [shape.id])
 

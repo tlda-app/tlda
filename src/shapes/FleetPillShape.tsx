@@ -29,6 +29,7 @@ import { requestManagedSurface } from '../wm/managed-surfaces'
 import { parseCanonicalReference } from '../../shared/canonical-references.mjs'
 import { sendCanvasPageShapesToBack } from './document-pages'
 import { createFleetShape, FLEET_SHAPE_TYPES, placeFleetShapeAtScreenPoint } from './fleet-utils'
+import { isMyFleetShape } from './fleet-ownership'
 import { getHudEditor } from '../wm/editor-host-bridge'
 import { FLEET_HUD_VIEWPORT_ID } from '../wm/fleet-hud-layer'
 import { completeFleetAgentChatDrop } from '../fleet/fleet-onboarding'
@@ -49,7 +50,7 @@ import {
   type FleetFilterIntentEditor,
 } from './fleet-filter-intent-telemetry'
 import { filterPreviewForDropRole, inferFleetFilterDropRole } from './fleet-filter-drop-preview'
-import { fleetFilterForPillDrop } from './fleet-pill-drop-filter'
+import { chatWithFilter, fleetFilterForPillDrop } from './fleet-pill-drop-filter'
 import { noteSourceAnchorMeta } from '../noteSourceAnchor'
 import { editorOwningFleetShape } from './fleet-pill-drop-target'
 import { finishFleetPillTranslation } from './fleet-pill-lifecycle'
@@ -812,6 +813,30 @@ export async function dropPillOnTarget(
       filter: fleetFilterForPillDrop(draggedPillType, value),
     })
   }
+}
+
+/**
+ * Open the chat addressed to an agent, as dropping that agent's pill on the
+ * canvas does, or bring forward the one of this reader's chats already
+ * addressed to it. `screenPoint` is where a new chat is centred, in `frame`.
+ */
+export async function openAgentChat(
+  editor: Editor,
+  agentName: string,
+  screenPoint: { x: number; y: number },
+  frame: FleetInteractionFrame,
+): Promise<string | null> {
+  const filter = fleetFilterForPillDrop('agent', agentName)
+  const existing = chatWithFilter(editor.getCurrentPageShapes().filter(s => (s.type as string) === 'fleet-chat' && isMyFleetShape(s)), filter)
+  if (existing) {
+    editor.select(existing.id)
+    chatInsertBus.dispatchEvent(new CustomEvent('focus-input', { detail: { chatId: existing.id } }))
+    return existing.id
+  }
+  editor.markHistoryStoppingPoint?.()
+  const id = await placeFleetShapeAtScreenPoint(editor, 'fleet-chat', screenPoint.x, screenPoint.y, CHAT_W, CHAT_H, { filter }, { frame })
+  if (id) completeFleetAgentChatDrop(getHumanId(), getDeviceId())
+  return id
 }
 
 /**

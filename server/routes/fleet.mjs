@@ -14,7 +14,12 @@ import { announcePageJson } from '../../shared/pagination-announce.mjs'
 import fs from 'fs'
 import path from 'path'
 import os from 'os'
+import { fileURLToPath } from 'url'
 import { randomUUID } from 'crypto'
+import { listProjects } from '../lib/project-store.mjs'
+import { shadowRepoDir } from '../lib/shadow-repo.mjs'
+import { readSharedDocumentThroughOwner } from '../lib/document-association-sources.mjs'
+import { fileWindow, parseCommitReference, resolveCommitReference } from '../lib/chat-reference-lookup.mjs'
 import { DEFAULT_PORT, loadServerConfig, resolveConfig } from '../../shared/config.mjs'
 import { parseFilter, evalExpr, labelsForAgent } from '../../shared/fleet-labels.mjs'
 import { fleetRosterCategory } from '../../shared/fleet-runtime-status.mjs'
@@ -28,6 +33,9 @@ import { projectAgentActivityPage } from '../lib/activity-dashboard-projection.m
 import { parsePermissionMode, permissionModeKeypresses } from '../../agent-runtime/status-classifier.mjs'
 import { requireRead, requireOperatorWrite } from '../lib/auth.mjs'
 import { classroomPrincipal } from './classroom.mjs'
+
+// The app's own checkout: the history a bare app commit hash resolves in.
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 
 // Server owner — the human running this server process. Browser users
 // log in via the WS 'login' message or register via 'register'.
@@ -344,12 +352,114 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
     })
   })
 
+  router.get('/api/events/by-id/:id', requireRead, async (req, res) => {
+    const id = Number(req.params.id)
+    if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ error: 'event id must be a positive integer' })
+    const event = await fleetStore.getEventById(id)
+    if (!event) return res.status(404).json({ error: 'event not found' })
+    res.json({ event })
+  })
+
+  router.get('/api/events/range', requireRead, async (req, res) => {
+    const start = Number(req.query.start)
+    const end = Number(req.query.end)
+    if (!Number.isSafeInteger(start) || start <= 0 || !Number.isSafeInteger(end) || end <= 0) {
+      return res.status(400).json({ error: 'start and end must be positive integers' })
+    }
+    const lo = Math.min(start, end)
+    const hi = Math.max(start, end)
+    const wantType = typeof req.query.type === 'string' && req.query.type.trim() ? req.query.type.trim() : null
+    const maxScan = Math.min(hi, lo + 24)
+    const events = []
+    for (let currId = lo; currId <= maxScan && events.length < 10; currId += 1) {
+      const ev = await fleetStore.getEventById(currId)
+      if (!ev) continue
+      if (wantType && ev.type !== wantType) continue
+      events.push(ev)
+    }
+    res.json({
+      events,
+      start: lo,
+      end: hi,
+      truncated: events.length >= 10 || hi > maxScan,
+    })
+  })
+
   router.get('/api/events/:type/:id', requireRead, async (req, res) => {
     const id = Number(req.params.id)
     if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ error: 'event id must be a positive integer' })
     const event = await fleetStore.getEventById(id)
     if (!event || event.type !== req.params.type) return res.status(404).json({ error: 'event not found' })
     res.json({ event })
+  })
+
+  router.get('/api/fleet/task-preview/:taskId', requireRead, async (req, res) => {
+    const taskId = String(req.params.taskId || '').trim()
+    if (!taskId) return res.status(400).json({ error: 'taskId is required' })
+    const task = await fleetStore.getTask(taskId)
+    if (!task) return res.status(404).json({ error: 'task not found' })
+    const events = await fleetStore.getEventsForTask(taskId, 50)
+    const delegateEvent = (events || []).find(ev => ev.type === 'delegate')
+    const latestReport = [...(events || [])].reverse().find(
+      ev => ev.type === 'report' || ev.type === 'task_done' || ev.type === 'task_append'
+    )
+    res.json({
+      task,
+      brief: delegateEvent?.text || task.description || '',
+      latestReport: latestReport
+        ? {
+            id: latestReport.id,
+            type: latestReport.type,
+            from: latestReport.from,
+            timestamp: latestReport.timestamp,
+            text: latestReport.text,
+          }
+        : null,
+    })
+  })
+
+  // A file named in a message means what it meant to its sender: it is read
+  // through the sender's own daemon, relative to the sender's working
+  // directory, by the same operation shared documents are read with.
+  router.get('/api/file-preview', requireRead, async (req, res) => {
+    const eventId = Number(req.query.event)
+    const filePath = String(req.query.path || '').trim()
+    if (!Number.isSafeInteger(eventId) || eventId <= 0 || !filePath) {
+      return res.status(400).json({ error: 'event (a message id) and path are required' })
+    }
+    const event = await fleetStore.getEventById(eventId)
+    if (!event) return res.status(404).json({ error: `message #${eventId} not found` })
+    let read
+    try {
+      read = await readSharedDocumentThroughOwner({ fleetStore, sendDaemonEphemeral, document: { authorId: event.from, path: filePath } })
+    } catch (error) {
+      const status = error.code === 'NO_ROUTE' ? 404 : 502
+      return res.status(status).json({ error: `${filePath} as sent by ${event.from} in #${eventId}: ${error.message}` })
+    }
+    const line = Number(req.query.line) || null
+    const endLine = Number(req.query.endLine) || null
+    res.json({ path: filePath, ...fileWindow(read.text, line, endLine) })
+  })
+
+  // A version named in a message: the app's own history, or a document's
+  // shadow history. Only repositories this server holds are read.
+  router.get('/api/ref-commit/:ref', requireRead, async (req, res) => {
+    const parsed = parseCommitReference(req.params.ref)
+    if (!parsed) return res.status(400).json({ error: `${req.params.ref} is not a commit reference` })
+    const projects = parsed.project ? [parsed.project] : (await listProjects()).map(project => project.name)
+    const candidates = [
+      ...(parsed.project ? [] : [{ dir: REPO_ROOT, repo: 'tlda' }]),
+      ...projects.map(project => ({ dir: shadowRepoDir(project), repo: `${project} history`, project })),
+    ]
+    try {
+      const found = await resolveCommitReference(parsed, candidates)
+      if (!found) {
+        return res.status(404).json({ error: `${req.params.ref} is in neither the app's history nor ${parsed.project ? `${parsed.project}'s` : `any of ${projects.length} documents'`} shadow history` })
+      }
+      res.json({ ref: req.params.ref, ...found })
+    } catch (error) {
+      res.status(500).json({ error: error.message })
+    }
   })
 
   router.get('/api/search-results/:source/:id', requireRead, async (req, res) => {

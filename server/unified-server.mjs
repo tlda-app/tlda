@@ -38,6 +38,7 @@ import { createSyncWarningNotices } from './lib/sync-warning-notices.mjs'
 import { createFigureProseMemory, figureProseChangesInShadow } from './lib/figure-prose-lint.mjs'
 import { normalizeTaskThreadCursor } from '../shared/task-thread-page.mjs'
 import { fleetSearchLimit } from '../shared/fleet-search-limits.mjs'
+import { GUIDANCE_PROJECT } from '../shared/guidance-project.mjs'
 import { agentRowToSend, changedDaemonCapabilities, createOutageRowLedger, createRoutedDaemonKeys, daemonCapabilityEntries, seedAgentKeys, sendDaemonCapabilities } from './lib/agent-broadcast-key.mjs'
 import { createFilterSubscriptions } from './lib/filter-subscriptions.mjs'
 import { adoptClickedSourceDocument } from './lib/clicked-source-owner.mjs'
@@ -11696,7 +11697,7 @@ async function dispatchInternalChat(payload, { type = 'chat', authorizeRecipient
 //   4. none: 0 rules, and the skill gate fails open.
 // A source that is absent or carries no rules array falls through to the next.
 const QUALIFICATIONS_OVERRIDE_FILE = process.env.TLDA_QUALIFICATIONS_FILE || ''
-const QUALIFICATIONS_MANIFEST_FILE = path.join(PROJECTS_DIR, 'dot-claude', 'source', 'surface-manifest.yml')
+const QUALIFICATIONS_MANIFEST_FILE = path.join(PROJECTS_DIR, GUIDANCE_PROJECT, 'source', 'surface-manifest.yml')
 const HOME_QUALIFICATIONS_FILE = path.join(os.homedir(), '.claude', 'qualifications.json')
 let _qualRules = []
 const _qualAgentReads = new Map()     // agentId → Set of skill keys + file paths

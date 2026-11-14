@@ -5894,3 +5894,34 @@ html[data-theme="dark"] .message-body .chat-mark-yank-atom {
   box-shadow: 0 0 0 1px rgba(230, 230, 230, 0.3);
 }
 html[data-theme="dark"] .message-body .chat-mark-cut-atom { background: rgba(230, 230, 230, 0.12); box-shadow: 0 0 0 1px rgba(230, 230, 230, 0.3); }
+
+/* Chat reference previews (src/fleet/reference-preview.mjs). An agent named in
+   a message opens its chat when clicked, so it takes a pointer and nothing else. */
+.fleet-chat-shape span.ref-chip[data-agent-ref] { cursor: pointer; }
+.chip-hover-popover .reference-preview-divider {
+  border: 0;
+  border-top: 1px solid rgba(128, 128, 128, 0.25);
+  margin: 6px 0;
+}
+.chip-hover-popover .reference-preview-excerpt {
+  margin-top: 4px;
+  white-space: pre-wrap;
+  opacity: 0.85;
+}
+.chip-hover-popover .reference-preview-file-body {
+  font-family: var(--font-mono, monospace);
+  font-size: 11.5px;
+  line-height: 1.4;
+  max-height: 280px;
+  overflow: auto;
+}
+.chip-hover-popover .reference-preview-file-line { display: flex; gap: 8px; padding: 0 4px; }
+.chip-hover-popover .reference-preview-file-line.marked { background: rgba(250, 204, 21, 0.18); }
+.chip-hover-popover .reference-preview-file-number {
+  min-width: 3ch;
+  text-align: right;
+  opacity: 0.5;
+  user-select: none;
+}
+.chip-hover-popover .reference-preview-file-line > span:last-child { white-space: pre-wrap; word-break: break-word; }
+.chip-hover-popover .reference-preview-action { margin-top: 6px; cursor: pointer; }

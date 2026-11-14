@@ -1,6 +1,9 @@
 import { esc, renderChatLine } from './chat-render.mjs'
 import { convertChatEvent } from './convert-chat-event.mjs'
 import { parseDocPlace } from '../../shared/doc-place.mjs'
+import { CANONICAL_RANGE_REFERENCE_SOURCE, CANONICAL_REFERENCE_SOURCE } from '../../shared/canonical-references.mjs'
+import { GUIDANCE_PROJECT, guidanceSkillPath, skillNamesFromManifest } from '../../shared/guidance-project.mjs'
+import { runtimeStatusName } from '../../shared/fleet-runtime-status.mjs'
 
 // A reference is evidence of a particular recorded message, not the latest
 // amendment shown in the conversation. Keep its own date and time visible.
@@ -25,17 +28,17 @@ export function renderReferencePreview(event, ctx) {
 export async function loadReferencePreview(eventRef, searchRef, liveEvents, ctx, fetcher = fetch) {
   const reference = eventRef || searchRef
   try {
-    let event = eventRef && liveEvents.find(ev =>
-      Number(ev._dbId ?? ev.id) === eventRef.id && ev.type === eventRef.type)
+    let event = eventRef && (liveEvents || []).find(ev =>
+      Number(ev._dbId ?? ev.id) === eventRef.id && (!eventRef.type || ev.type === eventRef.type))
     if (!event) {
       const url = eventRef
-        ? `/api/events/${encodeURIComponent(eventRef.type)}/${eventRef.id}`
+        ? (eventRef.type ? `/api/events/${encodeURIComponent(eventRef.type)}/${eventRef.id}` : `/api/events/by-id/${eventRef.id}`)
         : `/api/search-results/${searchRef.source}/${searchRef.id}`
       const response = await fetcher(url)
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
       const data = await response.json()
       const row = eventRef ? data.event : data.result
-      if (!row || Number(row.id) !== reference.id || (eventRef && row.type !== eventRef.type)) {
+      if (!row || Number(row.id) !== reference.id || (eventRef?.type && row.type !== eventRef.type)) {
         throw new Error('record unavailable')
       }
       event = convertChatEvent(searchRef?.source === 'session'
@@ -46,6 +49,200 @@ export async function loadReferencePreview(eventRef, searchRef, liveEvents, ctx,
   } catch (error) {
     return `<div class="reference-preview-unavailable">Reference ${esc(reference.canonical)} unavailable (${esc(error.message)}).</div>`
   }
+}
+
+
+// Each preview below reads the one record its reference names. When it cannot,
+// the card says which record and what the server answered.
+function unavailableHtml(what, error) {
+  return `<div class="reference-preview-unavailable">${esc(what)} unavailable (${esc(error?.message || String(error))}).</div>`
+}
+
+async function fetchOk(fetcher, url) {
+  const response = await fetcher(url)
+  if (response.ok) return response
+  let detail = ''
+  try { detail = (await response.json())?.error || '' } catch { /* the body is not JSON */ }
+  throw new Error(`HTTP ${response.status}${detail ? `: ${detail}` : ''}`)
+}
+
+function excerpt(text, limit) {
+  const value = String(text || '').trim()
+  return value.length > limit ? `${value.slice(0, limit)}…` : value
+}
+
+function agentName(id, agents) {
+  const agent = findReferencedAgent(id, agents)
+  return agent?.friendly_name || id
+}
+
+export async function loadRangeReferencePreview(rangeRef, ctx, fetcher = fetch) {
+  try {
+    const params = new URLSearchParams({ start: String(rangeRef.startId), end: String(rangeRef.endId) })
+    if (rangeRef.type) params.set('type', rangeRef.type)
+    const data = await (await fetchOk(fetcher, `/api/events/range?${params}`)).json()
+    const rows = Array.isArray(data?.events) ? data.events : []
+    if (!rows.length) throw new Error(`no events between #${rangeRef.startId} and #${rangeRef.endId}`)
+    const note = data.truncated
+      ? `<div class="reference-preview-time">The first ${rows.length} events of ${esc(rangeRef.canonical)}</div>`
+      : ''
+    return note + rows.map(row => renderReferencePreview(convertChatEvent(row), ctx)).join('<hr class="reference-preview-divider">')
+  } catch (error) {
+    return unavailableHtml(`Range ${rangeRef.canonical}`, error)
+  }
+}
+
+export async function loadTaskReferencePreview(taskId, agents = [], fetcher = fetch) {
+  try {
+    const data = await (await fetchOk(fetcher, `/api/fleet/task-preview/${encodeURIComponent(taskId)}`)).json()
+    const task = data.task || {}
+    const title = task.description || '(untitled task)'
+    const brief = String(data.brief || '').trim()
+    const report = data.latestReport
+    const from = task.delegated_by ? ` · from ${esc(agentName(task.delegated_by, agents))}` : ''
+    return `<div class="reference-preview-task">`
+      + `<div class="reference-preview-time">Task ${esc(task.id || taskId)} · ${esc(task.status || 'pending')} · ${esc(task.agent ? agentName(task.agent, agents) : 'unassigned')}${from}</div>`
+      + `<div class="chat-line"><strong>${esc(title)}</strong></div>`
+      + (brief && brief !== title ? `<div class="reference-preview-excerpt">${esc(excerpt(brief, 600))}</div>` : '')
+      + (report
+        ? `<div class="reference-preview-time">Latest ${esc(report.type)} #${esc(String(report.id))}${report.from ? ` from ${esc(agentName(report.from, agents))}` : ''}</div>`
+          + `<div class="reference-preview-excerpt">${esc(excerpt(report.text, 400))}</div>`
+        : '')
+      + `</div>`
+  } catch (error) {
+    return unavailableHtml(`Task ${taskId}`, error)
+  }
+}
+
+/** The roster agent a reference names: its fleet id, `fleet:<name>`, or its name. */
+export function findReferencedAgent(ref, agents = []) {
+  const q = String(ref || '').trim()
+  if (!q) return null
+  return (agents || []).find(a => a && (a.id === q || a.friendly_name === q || `fleet:${a.friendly_name}` === q)) || null
+}
+
+export function renderAgentReferencePreview(agent, tasks = []) {
+  const name = agent.friendly_name || agent.id
+  const status = agent.dead ? 'dead' : runtimeStatusName(agent)
+  const labels = (agent.labels || []).filter(label => label && label !== name && label !== agent.id)
+  const open = (tasks || []).filter(t => t && t.agent === agent.id && t.status !== 'done' && t.status !== 'retracted')
+  const model = agent.model || agent.metadata?.model || ''
+  return `<div class="reference-preview-agent">`
+    + `<div class="reference-preview-time"><strong>${esc(name)}</strong> · ${esc(agent.id)} · ${esc(status)}${model ? ` · ${esc(model)}` : ''}</div>`
+    + (labels.length ? `<div class="reference-preview-excerpt">${esc(labels.join(' · '))}</div>` : '')
+    + (open.length
+      ? `<div class="reference-preview-excerpt">${open.slice(0, 4).map(t => `${esc(t.id)}: ${esc(excerpt(t.description, 90))}`).join('<br>')}</div>`
+      : '<div class="reference-preview-excerpt">No open tasks.</div>')
+    + `<button type="button" class="reference-preview-action" data-message-agent="${esc(agent.id)}">Message ${esc(name)}</button>`
+    + `</div>`
+}
+
+function splitFrontMatter(raw) {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(raw)
+  if (!match) return { name: '', description: '', body: raw }
+  const field = key => (new RegExp(`^${key}:\\s*(.+)$`, 'm').exec(match[1])?.[1] || '').trim().replace(/^["']|["']$/g, '')
+  return { name: field('name'), description: field('description'), body: raw.slice(match[0].length) }
+}
+
+let skillNamesRequest = null
+
+/**
+ * The skill names in the guidance project's current source, read once per page.
+ * @returns {Promise<string[]>}
+ */
+export function loadGuidanceSkillNames(fetcher = fetch) {
+  skillNamesRequest ||= fetchOk(fetcher, `/api/projects/${encodeURIComponent(GUIDANCE_PROJECT)}/source-files`)
+    .then(response => response.json())
+    .then(data => skillNamesFromManifest(data?.files))
+    .catch(error => {
+      skillNamesRequest = null
+      throw error
+    })
+  return skillNamesRequest
+}
+
+export async function loadSkillReferencePreview(slug, renderMarkdown, fetcher = fetch) {
+  const file = guidanceSkillPath(slug)
+  try {
+    const raw = await (await fetchOk(fetcher, `/api/projects/${encodeURIComponent(GUIDANCE_PROJECT)}/source/${encodeURIComponent(file)}`)).text()
+    const { name, description, body } = splitFrontMatter(raw)
+    return `<div class="reference-preview-skill">`
+      + `<div class="reference-preview-time">Skill <strong>${esc(name || slug)}</strong>${description ? ` — ${esc(description)}` : ''}</div>`
+      + `<div class="chat-line">${renderMarkdown(excerpt(body, 3000))}</div>`
+      + `</div>`
+  } catch (error) {
+    return unavailableHtml(`Skill ${slug} (${GUIDANCE_PROJECT}/${file})`, error)
+  }
+}
+
+/** Split `path:12` or `path:12-20` into its path and line span. */
+export function parseFileReference(value) {
+  const text = String(value || '').trim()
+  const match = /^(.*?):(\d+)(?:-(\d+))?$/.exec(text)
+  if (!match) return { path: text, line: null, endLine: null }
+  return { path: match[1], line: Number(match[2]), endLine: match[3] ? Number(match[3]) : null }
+}
+
+/**
+ * A file named in a message, read through the daemon of the agent who sent it,
+ * relative to that agent's working directory: the path means what it meant to
+ * its author.
+ * @param {{ eventId: number | null, path: string, line?: number | null, endLine?: number | null }} ref
+ */
+export async function loadFileReferencePreview({ eventId, path, line = null, endLine = null }, fetcher = fetch) {
+  const label = `${path}${line ? `:${line}${endLine ? `-${endLine}` : ''}` : ''}`
+  try {
+    if (!eventId) throw new Error('the reference is not in a recorded message')
+    const params = new URLSearchParams({ event: String(eventId), path })
+    if (line) params.set('line', String(line))
+    if (endLine) params.set('endLine', String(endLine))
+    const data = await (await fetchOk(fetcher, `/api/file-preview?${params}`)).json()
+    const first = Number(data.startLine) || 1
+    const lines = String(data.content || '').split('\n').map((text, index) => {
+      const number = first + index
+      const marked = line && number >= line && number <= (endLine || line)
+      return `<div class="reference-preview-file-line${marked ? ' marked' : ''}"><span class="reference-preview-file-number">${number}</span><span>${esc(text)}</span></div>`
+    }).join('')
+    return `<div class="reference-preview-file">`
+      + `<div class="reference-preview-time">${esc(data.path || label)} · lines ${first}–${esc(String(data.endLineShown))} of ${esc(String(data.totalLines))}</div>`
+      + `<div class="reference-preview-file-body">${lines}</div>`
+      + `</div>`
+  } catch (error) {
+    return unavailableHtml(`File ${label}`, error)
+  }
+}
+
+export async function loadCommitReferencePreview(commitRef, fetcher = fetch) {
+  try {
+    const data = await (await fetchOk(fetcher, `/api/ref-commit/${encodeURIComponent(commitRef)}`)).json()
+    const filesHtml = files => files?.length
+      ? `<div class="reference-preview-excerpt">${esc(files.slice(0, 10).join(', '))}${files.length > 10 ? ` and ${files.length - 10} more` : ''}</div>`
+      : ''
+    if (data.isRange) {
+      return `<div class="reference-preview-commit">`
+        + `<div class="reference-preview-time">${esc(data.repo)} · ${(data.commits || []).length} commits in ${esc(commitRef)}</div>`
+        + (data.commits || []).map(c => `<div class="chat-line">${esc(c.subject || '')} <span class="reference-preview-time">${esc(formatCommitTime(c.isoDate))} · ${esc(c.author || '')}</span></div>`).join('')
+        + filesHtml(data.files)
+        + `</div>`
+    }
+    const rendered = data.shadowPreviewUrl
+      ? `<div><a class="chat-link" href="${esc(data.shadowPreviewUrl)}" target="_blank" data-doc-url="${esc(data.shadowPreviewUrl)}">The rendered ${esc(data.project)} at this version</a></div>`
+      : ''
+    return `<div class="reference-preview-commit">`
+      + `<div class="reference-preview-time">${esc(formatCommitTime(data.isoDate))} · ${esc(data.author || '')} · ${esc(data.repo || '')}</div>`
+      + `<div class="chat-line"><strong>${esc(data.subject || '(no commit message)')}</strong></div>`
+      + filesHtml(data.files)
+      + rendered
+      + `</div>`
+  } catch (error) {
+    return unavailableHtml(`Version ${commitRef}`, error)
+  }
+}
+
+function formatCommitTime(iso) {
+  const date = iso ? new Date(iso) : null
+  if (!date || Number.isNaN(date.getTime())) return iso || 'time unknown'
+  return date.toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })
 }
 
 /** Check only a hovered current document, never a writer/rendering endpoint. */
@@ -136,4 +333,190 @@ export function slidePreviewTarget(value, baseUrl) {
   const path = app ? `/docs/${place.project}/${file}` : place.url
   return { path, project: place.project, version: place.version, file, place: place.place,
     href: `${target.origin}${place.url}#${place.fragment}` }
+}
+
+/**
+ * A whole document named without a place: this origin's
+ * `/docs/<project>/(app/)?<file>.html`, a past build's
+ * `/docs/<project>/history/shadow-<hash>/quarto/<file>.html`, with no query
+ * and no fragment. It previews at its top: a deck's first slide, a page's
+ * opening. Null for anything else.
+ * @returns {{ path: string, project: string, version: string | null, file: string, place: import('../../shared/doc-place.mjs').DocSlidePlace, href: string } | null}
+ */
+export function documentPreviewTarget(value, baseUrl) {
+  let base
+  let target
+  try {
+    base = new URL(baseUrl)
+    target = new URL(value, base)
+  } catch { return null }
+  if (target.origin !== base.origin || !/^https?:$/.test(target.protocol)
+    || target.username || target.password || target.search || target.hash) return null
+  const match = /^\/docs\/([A-Za-z0-9_-]+)\/(?:history\/shadow-([0-9a-f]{7,40})\/quarto\/)?((?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.html)$/.exec(target.pathname)
+  if (!match) return null
+  const [, project, version = null, rawFile] = match
+  const app = !version && rawFile.startsWith('app/')
+  const file = app ? rawFile.slice('app/'.length) : rawFile
+  const path = version ? `/docs/${project}/history/shadow-${version}/quarto/${file}` : `/docs/${project}/${file}`
+  return { path, project, version, file, place: { kind: /** @type {const} */ ('slide'), slideId: '' }, href: `${target.origin}${target.pathname}` }
+}
+
+/** A viewer link `/?project=<name>(&page=N)` on this origin, or null. */
+export function projectLinkTarget(value, baseUrl) {
+  if (!value) return null
+  try {
+    const base = new URL(baseUrl)
+    const target = new URL(value, base)
+    if (target.origin !== base.origin || target.username || target.password) return null
+    if (target.pathname !== '/' && target.pathname !== '/index.html') return null
+    const project = target.searchParams.get('project') || ''
+    if (!/^[A-Za-z0-9_-]+$/.test(project)) return null
+    const page = Number(target.searchParams.get('page'))
+    return { project, page: Number.isSafeInteger(page) && page > 0 ? page : null }
+  } catch { return null }
+}
+
+/** The project a viewer link opens, as the server records it. */
+export async function loadProjectLinkPreview({ project, page }, fetcher = fetch) {
+  try {
+    const data = await (await fetchOk(fetcher, `/api/projects/${encodeURIComponent(project)}`)).json()
+    const facts = [data.format || data.type, data.mainFile, data.buildStatus ? `build ${data.buildStatus}` : '', page ? `page ${page}` : '']
+      .filter(Boolean).map(fact => esc(String(fact))).join(' · ')
+    return `<div class="reference-preview-project">`
+      + `<div class="reference-preview-time">${facts}</div>`
+      + `<div class="chat-line"><strong>${esc(data.title || data.name || project)}</strong></div>`
+      + `</div>`
+  } catch (error) {
+    return unavailableHtml(`Project ${project}`, error)
+  }
+}
+
+// Bare forms that only mean a reference when they are all of an inline code
+// span, the way agents write identifiers: `talking-to-people`, `#exr-2`,
+// `README.md`. Inside longer code, or in prose, they stay as written.
+const WHOLE_CODE_SKILL_RE = /^([a-z0-9][a-z0-9_-]*)$/
+const WHOLE_CODE_ANCHOR_RE = /^#([A-Za-z][\w-]{2,})$/
+const WHOLE_CODE_FILE_RE = /^([\w.-]+\.(?:mjs|cjs|js|jsx|ts|tsx|json|md|qmd|rmd|tex|bib|py|r|sh|yaml|yml|toml|css|html))(?::\d+(?:-\d+)?)?$/i
+
+const FILE_EXT = 'mjs|cjs|js|jsx|ts|tsx|json|jsonl|md|qmd|rmd|tex|bib|sty|cls|py|r|sh|zsh|yaml|yml|toml|css|scss|html|svg|sql'
+const FILE_PATH_RE = new RegExp(String.raw`(?<![\w/:.~&#@;"'-])((?:~\/|\/)?(?:[\w.-]+\/)+[\w.-]+\.(?:${FILE_EXT})(?::\d+(?:-\d+)?)?)(?![\w/-])`, 'g')
+const TASK_ID_RE = /(?<![\w:-])fleet:[0-9a-f]{4}-[0-9a-z]{6,12}(?![\w-])/g
+const FLEET_HANDLE_RE = /(?<![\w:-])fleet:[A-Za-z0-9][\w-]*(?![\w-])/g
+const HEX = '(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}'
+const PROJECT_VERSION_RE = new RegExp(String.raw`(?<![\w/-])[a-z0-9][\w-]*@${HEX}(?![\w-])`, 'gi')
+const COMMIT_RANGE_RE = new RegExp(String.raw`(?<![\w/.-])${HEX}\.\.${HEX}(?![\w.-])`, 'g')
+const AT_VERSION_RE = new RegExp(String.raw`(?<![\w/@-])@${HEX}(?![\w-])`, 'g')
+const BARE_COMMIT_RE = new RegExp(String.raw`(?<![\w#@/.:&;-])${HEX}(?![\w./-])`, 'g')
+const DOC_ANCHOR_RE = /(?<![\w/&#@-])[@#]((?:exr|sec|thm|lem|prop|cor|def|eq|fig|tbl)-[\w:-]+)/g
+const NAME_RE = /(?<![\w@./:-])[A-Za-z0-9][\w-]*(?![\w-])/g
+
+const chip = (attrs, label) => `<span class="ref-chip" ${attrs}>${label}</span>`
+const eventChip = (ref, label = ref) => chip(`data-canonical-event-ref="${ref}" data-token="${ref}"`, label)
+const agentChip = (agent, label) => chip(`data-agent-ref="${esc(agent.id)}" data-token="agent:${esc(agent.id)}"`, label)
+const skillChip = (name, label) => chip(`data-skill-ref="${name}" data-token="skill:${name}"`, label)
+const fileChip = label => chip(`data-file-ref="${label}" data-token="file:${label}"`, label)
+const commitChip = label => chip(`data-commit-ref="${label}" data-token="commit:${label}"`, label)
+const placeChip = (ref, label) => chip(`data-canvas-place-ref="${ref}" data-token="place:${ref}"`, label)
+
+/**
+ * Mark every reference in one run of message text. `mode` is 'code' inside a
+ * longer inline code span (only forms that cannot be ordinary code), 'prose'
+ * for message text, and 'whole' for a code span that may be one bare
+ * reference.
+ */
+function dereferenceText(text, mode, { agentsByName, agents, skills }) {
+  const parked = []
+  const park = markup => `\u0000${String.fromCharCode(0xE000 + parked.push(markup) - 1)}\u0000`
+  const prose = mode !== 'code'
+  let out = text
+  out = out.replace(new RegExp(`(?<!["'])${CANONICAL_RANGE_REFERENCE_SOURCE}`, 'g'), m =>
+    park(chip(`data-canonical-range-ref="${m}" data-token="${m}"`, m)))
+  out = out.replace(new RegExp(`(?<!["'])${CANONICAL_REFERENCE_SOURCE}`, 'g'), m => park(eventChip(m)))
+  out = out.replace(TASK_ID_RE, m => park(chip(`data-task-ref="${m}" data-token="task:${m}"`, m)))
+  out = out.replace(FLEET_HANDLE_RE, m => {
+    const agent = findReferencedAgent(m, agents)
+    return agent ? park(agentChip(agent, m)) : m
+  })
+  out = out.replace(/\[\[([a-z0-9][\w-]*)\]\]/gi, (m, name) => park(skillChip(name, m)))
+  out = out.replace(/(?<![\w/-])(?:skills\/)?([a-z0-9][\w-]*)\/SKILL\.md(?![\w/])/gi, (m, name) => park(skillChip(name, m)))
+  out = out.replace(PROJECT_VERSION_RE, m => park(commitChip(m)))
+  out = out.replace(COMMIT_RANGE_RE, m => park(commitChip(m)))
+  out = out.replace(FILE_PATH_RE, m => park(fileChip(m)))
+  out = out.replace(DOC_ANCHOR_RE, (m, id) => park(placeChip(`anchor:${id}`, m)))
+  if (prose) {
+    out = out.replace(/(?<![\w&#])#(\d{7,8})(?!\d)/g, (m, id) => park(eventChip(`#${id}`, m)))
+    out = out.replace(/\b(messages?\s+)(\d{7,8})\b/gi, (m, words, id) => `${words}${park(eventChip(`#${id}`, id))}`)
+    out = out.replace(/\((\d{7,8})\)/g, (m, id) => `(${park(eventChip(`#${id}`, id))})`)
+    out = out.replace(AT_VERSION_RE, m => park(commitChip(m)))
+    out = out.replace(BARE_COMMIT_RE, m => park(commitChip(m)))
+    out = out.replace(/\b[Ss]lide\s+(\d+)(?:,?\s*frame\s+(\d+))?\b/g, (m, slide, frame) =>
+      park(placeChip(`slide-num:${slide}${frame ? `:${frame}` : ''}`, m)))
+    out = out.replace(NAME_RE, m => {
+      const agent = agentsByName.get(m)
+      return agent ? park(agentChip(agent, m)) : m
+    })
+  }
+  if (mode === 'whole' && !parked.length) {
+    let match
+    if ((match = WHOLE_CODE_SKILL_RE.exec(out)) && skills.has(match[1])) out = park(skillChip(match[1], out))
+    else if ((match = WHOLE_CODE_ANCHOR_RE.exec(out))) out = park(placeChip(`anchor:${match[1]}`, out))
+    else if (WHOLE_CODE_FILE_RE.test(out)) out = park(fileChip(out))
+  }
+  const whole = parked.length === 1 && /^\u0000.\u0000$/u.test(out)
+  return { html: out.replace(/\u0000(.)\u0000/gu, (_, c) => parked[c.charCodeAt(0) - 0xE000]), whole }
+}
+
+/**
+ * Turn the references in rendered chat HTML into hoverable references. Message
+ * text and inline code are read; fenced blocks, links, templates and existing
+ * references are left alone. An inline code span that is nothing but one
+ * reference is that reference: the code formatting is dropped and the markdown
+ * it came from rides on the reference as `data-md-src`, so yanking it returns
+ * the backticks.
+ * @param {string} html
+ * @param {{ agents?: any[], skills?: string[] }} [options]
+ */
+export function autoDereferenceChatHtml(html, { agents = [], skills = [] } = {}) {
+  const agentsByName = new Map()
+  for (const agent of agents || []) {
+    const name = agent?.friendly_name
+    if (typeof name === 'string' && name.length >= 3 && /^[A-Za-z0-9][\w-]*$/.test(name)) agentsByName.set(name, agent)
+  }
+  const ctx = { agentsByName, agents, skills: new Set(skills || []) }
+  const parts = String(html).match(/<[^>]*>|[^<]+/g) || []
+  const out = []
+  let pre = 0
+  let code = 0
+  let skip = 0
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i]
+    if (part.startsWith('<')) {
+      if (/^<pre\b/i.test(part)) pre++
+      else if (/^<\/pre>/i.test(part)) pre = Math.max(0, pre - 1)
+      if (/^<code\b/i.test(part)) code++
+      else if (/^<\/code>/i.test(part)) code = Math.max(0, code - 1)
+      if (skip > 0) {
+        if (/^<(a|template|span)\b/i.test(part)) skip++
+        else if (/^<\/(a|template|span)>/i.test(part)) skip--
+      } else if (/^<(a|template)\b/i.test(part)
+        || /^<span\b[^>]*(?:class="[^"]*\b(?:ref-chip|doc-link|file-line-ref|md-file-card|katex|agent-nick|chat-ts)\b|data-md-src=)/i.test(part)) {
+        skip = 1
+      } else if (pre === 0 && /^<code>$/i.test(part) && parts[i + 2] && /^<\/code>$/i.test(parts[i + 2]) && !parts[i + 1].startsWith('<')) {
+        const text = parts[i + 1]
+        const whole = dereferenceText(text, 'whole', ctx)
+        if (whole.whole) {
+          out.push(whole.html.replace(/^<span class="ref-chip" /, `<span class="ref-chip" data-md-src="\`${text}\`" `))
+        } else {
+          out.push(part, dereferenceText(text, 'code', ctx).html, parts[i + 2])
+        }
+        code = Math.max(0, code - 1)
+        i += 2
+        continue
+      }
+      out.push(part)
+      continue
+    }
+    out.push(pre > 0 || skip > 0 ? part : dereferenceText(part, code > 0 ? 'code' : 'prose', ctx).html)
+  }
+  return out.join('')
 }

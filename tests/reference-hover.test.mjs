@@ -4,9 +4,9 @@ import test from 'node:test'
 import ts from 'typescript'
 import { JSDOM } from 'jsdom'
 import { convertChatEvent } from '../src/fleet/convert-chat-event.mjs'
-import { renderChatLine } from '../src/fleet/chat-render.mjs'
+import { esc, renderChatLine } from '../src/fleet/chat-render.mjs'
 import * as preview from '../src/fleet/reference-preview.mjs'
-import { parseCanonicalEventReference, parseCanonicalSearchReference } from '../shared/canonical-references.mjs'
+import { parseCanonicalEventRangeReference, parseCanonicalEventReference, parseCanonicalSearchReference } from '../shared/canonical-references.mjs'
 
 const ctx = {
   agentLabel: id => id, getNickClass: () => '', isHumanId: () => false,
@@ -88,7 +88,7 @@ test('unreadable, missing, malformed and mismatched references report failure wi
 
 // Exercise the actual component effect with its real renderer and record
 // converter. This is a DOM regression test, not native-app acceptance.
-function mountHover(fetcher, events = [], previewBounds = null, slidePreview = async () => false) {
+function mountHover(fetcher, events = [], previewBounds = null, slidePreview = async () => false, { html = '<a class="ref-chip" data-token="chat#101"><span>chat#101</span></a>', roster = [], tasks = [], openedChats = [] } = {}) {
   const source = readFileSync(new URL('../src/shapes/FleetChatShape.tsx', import.meta.url), 'utf8')
   const start = source.indexOf('    const logEl = chatLogEl', source.indexOf('const hoverTimerRef'))
   const end = source.indexOf('\n  }, [chatLogEl', start)
@@ -96,7 +96,7 @@ function mountHover(fetcher, events = [], previewBounds = null, slidePreview = a
   const body = ts.transpile(source.slice(start, end), { target: ts.ScriptTarget.ES2022 })
   const dependencyList = source.slice(end).match(/^\n  }, (\[[^\n]+\])\)/)?.[1]
   assert.ok(dependencyList, 'Read the production effect dependency list')
-  const dom = new JSDOM('<div id="log"><a class="ref-chip" data-token="chat#101"><span>chat#101</span></a></div>', { url: 'https://app.example.test/?project=course' })
+  const dom = new JSDOM(`<div id="log"><div class="chat-line" data-msg-id="555">${html}</div></div>`, { url: 'https://app.example.test/?project=course' })
   const { document, Node } = dom.window
   if (previewBounds) {
     const getBounds = dom.window.HTMLElement.prototype.getBoundingClientRect
@@ -104,7 +104,7 @@ function mountHover(fetcher, events = [], previewBounds = null, slidePreview = a
       return this.classList.contains('chip-hover-popover') ? previewBounds : getBounds.call(this)
     }
   }
-  const chip = document.querySelector('a')
+  const chip = document.querySelector('#log .chat-line > *')
   let hovered = true
   const matches = chip.matches.bind(chip)
   chip.matches = selector => selector === ':hover' ? hovered : matches(selector)
@@ -122,6 +122,16 @@ function mountHover(fetcher, events = [], previewBounds = null, slidePreview = a
     ...preview,
     loadReferencePreview: (...args) => preview.loadReferencePreview(...args, fetcher),
     loadDocumentLinkPreview: (...args) => preview.loadDocumentLinkPreview(...args, fetcher),
+    loadTaskReferencePreview: (...args) => preview.loadTaskReferencePreview(...args, fetcher),
+    loadRangeReferencePreview: (...args) => preview.loadRangeReferencePreview(...args, fetcher),
+    loadSkillReferencePreview: (...args) => preview.loadSkillReferencePreview(...args, fetcher),
+    loadFileReferencePreview: (...args) => preview.loadFileReferencePreview(...args, fetcher),
+    loadCommitReferencePreview: (...args) => preview.loadCommitReferencePreview(...args, fetcher),
+    loadProjectLinkPreview: (...args) => preview.loadProjectLinkPreview(...args, fetcher),
+    parseCanonicalEventRangeReference, esc, renderMarkdownUtil: md => md,
+    getAgents: () => roster, getTasks: () => tasks,
+    resolveCanvasPlaceHref: () => null,
+    openChatWithAgentRef: async ref => { openedChats.push(ref) },
   }
   const mount = () => new Function(...Object.keys(deps), body)(...Object.values(deps))
   const readDependencies = () => new Function(...Object.keys(deps), `return ${dependencyList}`)(...Object.values(deps))
@@ -449,4 +459,57 @@ test('a slide preview frame loads only this origin\'s document routes, past buil
     '/api/projects/course#L4',
     'javascript:alert(1)//#L4',
   ]) assert.equal(preview.slidePreviewTarget(href, base), null, href)
+})
+
+test("an agent named in chat previews its card, and the card's action opens its chat", async () => {
+  const roster = [{ id: 'fleet:daac9052', friendly_name: 'app-lead-carbon', model: 'opus' }]
+  const tasks = [{ id: 'fleet:daac-x1', agent: 'fleet:daac9052', status: 'pending', description: 'Land the fix' }]
+  const openedChats = []
+  const ui = mountHover(async () => { throw new Error('the agent card reads the roster, not the server') }, [], null, async () => false, {
+    html: '<span class="ref-chip" data-agent-ref="fleet:daac9052" data-token="agent:fleet:daac9052">app-lead-carbon</span>', roster, tasks, openedChats,
+  })
+  ui.enter(); await ui.tick()
+  const popover = ui.document.querySelector('.chip-hover-popover')
+  assert.ok(popover, 'hovering an agent opens its card')
+  assert.match(popover.textContent, /app-lead-carbon · fleet:daac9052 · hibernating · opus/)
+  assert.match(popover.textContent, /fleet:daac-x1: Land the fix/)
+  popover.querySelector('[data-message-agent]').click()
+  await ui.tick()
+  assert.deepEqual(openedChats, ['fleet:daac9052'])
+  assert.equal(ui.document.querySelector('.chip-hover-popover'), null, 'the card closes once its chat opens')
+  ui.cleanup()
+})
+
+test('a task named in chat previews its brief and latest report from the server', async () => {
+  const ui = mountHover(async url => {
+    assert.equal(url, '/api/fleet/task-preview/fleet%3Afec9-mwg8lllu')
+    return json({ task: { id: 'fleet:fec9-mwg8lllu', status: 'pending', agent: 'fleet:x', description: 'Finish it' }, brief: 'Brief text', latestReport: null })
+  }, [], null, async () => false, { html: '<span class="ref-chip" data-task-ref="fleet:fec9-mwg8lllu" data-token="task:fleet:fec9-mwg8lllu">fleet:fec9-mwg8lllu</span>' })
+  ui.enter(); await ui.tick(); await ui.tick()
+  const popover = ui.document.querySelector('.chip-hover-popover')
+  assert.ok(popover)
+  assert.match(popover.textContent, /Task fleet:fec9-mwg8lllu · pending · fleet:x/)
+  assert.match(popover.textContent, /Brief text/)
+  ui.cleanup()
+})
+
+test("a file named in a message is read as its sender meant it, with that message's id", async () => {
+  const ui = mountHover(async url => {
+    assert.equal(url, '/api/file-preview?event=555&path=src%2Fa.ts&line=4')
+    return json({ path: 'src/a.ts', startLine: 3, endLineShown: 5, totalLines: 5, content: 'c\nd\ne' })
+  }, [], null, async () => false, { html: '<span class="ref-chip" data-file-ref="src/a.ts:4" data-token="file:src/a.ts:4">src/a.ts:4</span>' })
+  ui.enter(); await ui.tick(); await ui.tick()
+  assert.match(ui.document.querySelector('.chip-hover-popover').textContent, /src\/a\.ts · lines 3–5 of 5/)
+  ui.cleanup()
+})
+
+test('a whole-document link previews the document itself, not an availability line', async () => {
+  const opened = []
+  const ui = mountHover(async () => { throw new Error('no availability check') }, [], null, async (...args) => { opened.push(args[0]); return true }, {
+    html: '<a class="chat-link" href="/docs/course/decks/d.html" data-doc-url="/docs/course/decks/d.html">deck</a>',
+  })
+  ui.enter(); await ui.tick()
+  assert.deepEqual(opened, ['/docs/course/decks/d.html'])
+  assert.equal(ui.document.querySelector('.chip-hover-popover'), null)
+  ui.cleanup()
 })

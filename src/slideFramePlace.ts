@@ -10,12 +10,27 @@ export type Address = { indexh: number; indexv: number }
 type Place = AnnotationViewerSlideFrame['place']
 
 export function slidePlaceLabel(place: Place) {
-  return place.kind === 'slide' ? `slide #${place.slideId}` : `line ${place.line}${place.file ? ` of ${place.file}` : ''}`
+  if (place.kind === 'slide') return place.slideId ? `slide #${place.slideId}` : 'top'
+  return `line ${place.line}${place.file ? ` of ${place.file}` : ''}`
 }
 
 /** The element the place names in a deck page. */
 export function placeElement(doc: Document, place: Place): Element | null {
-  if (place.kind === 'slide') return doc.getElementById(place.slideId)
+  if (place.kind === 'slide') {
+    if (!place.slideId) {
+      return doc.querySelector('.reveal .slides > section')
+    }
+    const byId = doc.getElementById(place.slideId)
+    if (byId) return byId
+    const numMatch = place.slideId.match(/^slide-(\d+)$/i)
+    if (numMatch) {
+      const idx = Math.max(0, Number(numMatch[1]) - 1)
+      const top = Array.from(doc.querySelectorAll('.reveal .slides > section'))
+        .filter(section => section.getAttribute('data-visibility') !== 'hidden')
+      return top[idx] || null
+    }
+    return null
+  }
   // '' as the page's file: a block with no `data-source-file` is the page's own.
   return htmlMarkedElementNear(doc, '', place.file || '', place.line)
 }
@@ -61,7 +76,9 @@ export async function resolveSlideFrame(path: string, place: Place, fetcher: typ
   if (!response.ok) return { deck: false, section: false, problem: `${path} answered HTTP ${response.status}.` }
   const doc = new DOMParser().parseFromString(await response.text(), 'text/html')
   if (!doc.querySelector('.reveal .slides')) {
-    const section = place.kind === 'slide' && !!doc.getElementById(place.slideId)
+    const section = place.kind === 'slide'
+      ? (!place.slideId || !!doc.getElementById(place.slideId))
+      : !!placeElement(doc, place)
     return { deck: false, section, problem: `${path} is not a slide deck.` }
   }
   const el = placeElement(doc, place)
@@ -70,8 +87,10 @@ export async function resolveSlideFrame(path: string, place: Place, fetcher: typ
 }
 
 export const frameSrc = (path: string, at: Address) => `${path}?_tldaH=${at.indexh}&_tldaV=${at.indexv}`
-// A section: the page itself, at its heading.
+// A section: the page itself, at its heading (or top when fragmentless).
 const sectionSrc = (frame: AnnotationViewerSlideFrame) =>
-  frame.place.kind === 'slide' ? `${frame.path}#${encodeURIComponent(frame.place.slideId)}` : frame.path
+  frame.place.kind === 'slide' && frame.place.slideId
+    ? `${frame.path}#${encodeURIComponent(frame.place.slideId)}`
+    : frame.path
 export const initialSrc = (frame: AnnotationViewerSlideFrame) =>
   frame.mode === 'section' ? sectionSrc(frame) : frame.at ? frameSrc(frame.path, frame.at) : null

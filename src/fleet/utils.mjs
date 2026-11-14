@@ -424,26 +424,43 @@ export function renderMarkdown(html, extraMacros) {
   // links. A chip promises an attached artifact; a link promises navigation.
   result = rewriteBareLocalPaths(result)
 
-  // File:line references (skip inside tags)
+  // File:line references (skip inside <pre> and <a>)
+  let _flPre = 0
+  let _flAnchor = 0
   result = result.replace(/((?:<[^>]*>)|(?:[^<]+))/g, (segment) => {
-    if (segment.startsWith('<')) return segment
-    return segment.replace(/(?<![/"'])(\b[\w.-]+\.(md|txt|mjs|js|ts|py|r|tex)):(\d+)\b/gi, (m, file, ext, line) => {
-      return `<span class="file-line-ref" data-file="${esc(file)}" data-line="${line}" title="${esc(file)}:${line}">${esc(file)}:${line}</span>`
+    if (segment.startsWith('<')) {
+      if (/^<pre\b/i.test(segment)) _flPre++
+      else if (/^<\/pre>/i.test(segment)) _flPre = Math.max(0, _flPre - 1)
+      if (/^<a\b/i.test(segment)) _flAnchor++
+      else if (/^<\/a>/i.test(segment)) _flAnchor = Math.max(0, _flAnchor - 1)
+      return segment
+    }
+    if (_flPre > 0 || _flAnchor > 0) return segment
+    return segment.replace(/(?<![/"'])(\b(?:[\w.-]+\/)*[\w.-]+\.(md|qmd|rmd|txt|mjs|cjs|js|jsx|ts|tsx|py|r|tex|json|yaml|yml|css|html|sh)):(\d+)(?:-(\d+))?\b/gi, (m, file, ext, line, endLine) => {
+      const endAttr = endLine ? ` data-end-line="${endLine}"` : ''
+      const label = `${esc(file)}:${line}${endLine ? `-${endLine}` : ''}`
+      return `<span class="file-line-ref" data-file="${esc(file)}" data-line="${line}"${endAttr} title="${label}">${label}</span>`
     })
   })
 
-  // Linkify bare URLs not already inside <a> tags
-  // Backtick-quoted URLs (<code>https://...</code>) are intentionally left as code spans.
-  // Bare URLs in text (not inside tags, not already linked)
-  let _inTag = false
+  // Linkify bare URLs not already inside <a> tags or <pre> blocks.
+  // Inside inline <code>, linkify tlda document/viewer URLs while leaving other code URLs untouched.
+  let _urlPre = 0
+  let _urlCode = 0
+  let _urlAnchor = 0
   result = result.replace(/((?:<[^>]*>)|(?:[^<]+))/g, (segment) => {
     if (segment.startsWith('<')) {
-      _inTag = /^<a\b/i.test(segment)
-      if (/^<\/a>/i.test(segment)) _inTag = false
+      if (/^<pre\b/i.test(segment)) _urlPre++
+      else if (/^<\/pre>/i.test(segment)) _urlPre = Math.max(0, _urlPre - 1)
+      if (/^<code\b/i.test(segment)) _urlCode++
+      else if (/^<\/code>/i.test(segment)) _urlCode = Math.max(0, _urlCode - 1)
+      if (/^<a\b/i.test(segment)) _urlAnchor++
+      else if (/^<\/a>/i.test(segment)) _urlAnchor = Math.max(0, _urlAnchor - 1)
       return segment
     }
-    if (_inTag) return segment
+    if (_urlPre > 0 || _urlAnchor > 0) return segment
     return segment.replace(/\bhttps?:\/\/[^\s<>"')\]]+/g, url => {
+      if (_urlCode > 0 && !isTldaUrl(url) && !/\/docs\/|[?&]project=/.test(url)) return url
       // `url` is captured from already-rendered HTML, so marked has ALREADY
       // HTML-escaped it once (e.g. a query string's `&` is `&amp;`). The regex
       // excludes <>"' so it's safe in both an attribute and text. Re-`esc()`ing
@@ -516,20 +533,26 @@ function docPlaceChips(html) {
     const bare = inner === href
     return docPlaceChip(href, bare ? '' : inner) || addChatLinkClass(whole)
   })
-  // A bare relative route in text, outside code and links.
-  let inCode = 0
+  // A bare relative route in text or inline <code> (outside <pre> and <a>).
+  let inPre = 0
   let inAnchor = 0
   return html.replace(/((?:<[^>]*>)|(?:[^<]+))/g, (segment) => {
     if (segment.startsWith('<')) {
-      if (/^<(code|pre)\b/i.test(segment)) inCode++
-      else if (/^<\/(code|pre)>/i.test(segment)) inCode = Math.max(0, inCode - 1)
+      if (/^<pre\b/i.test(segment)) inPre++
+      else if (/^<\/pre>/i.test(segment)) inPre = Math.max(0, inPre - 1)
       if (/^<a\b/i.test(segment)) inAnchor++
       else if (/^<\/a>/i.test(segment)) inAnchor = Math.max(0, inAnchor - 1)
       return segment
     }
-    if (inCode > 0 || inAnchor > 0) return segment
-    return segment.replace(/(^|[\s(])(\/docs\/[^<>"')\s]+?\.html(?:\?[^<>"')\s]*)?(?:#[^<>"')\s]*)?)(?=$|[\s).,;!?])/g,
-      (whole, before, href) => `${before}${docAppNavigationLink(href) || docPlaceChip(href, '') || `<a href="${href}" target="_blank" class="chat-link">${href}</a>`}`)
+    if (inPre > 0 || inAnchor > 0) return segment
+    return segment
+      .replace(/(^|[\s(])(\/docs\/[^<>"')\s]+?\.html(?:\?[^<>"')\s]*)?(?:#[^<>"')\s]*)?)(?=$|[\s).,;!?])/g,
+        (whole, before, href) => `${before}${docAppNavigationLink(href) || docPlaceChip(href, '') || `<a href="${href}" target="_blank" class="chat-link">${href}</a>`}`)
+      .replace(/(^|[\s(])(\/?\?project=[a-zA-Z0-9_-]+(?:&(?:amp;)?[a-zA-Z0-9_=-]+)*(?:#[^<>"')\s]*)?)(?=$|[\s).,;!?])/g,
+        (whole, before, href) => {
+          const normHref = href.startsWith('/') ? href : `/${href}`
+          return `${before}<a href="${normHref}" target="_blank" class="chat-link">${href}</a>`
+        })
   })
 }
 

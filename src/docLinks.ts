@@ -177,8 +177,8 @@ export function linkifyDocRefs(html: string): string {
 
   // Track nesting to skip inside <a>, <code>, <pre>, doc-link spans, and ref-chip spans
   let skipDepth = 0
-  const SKIP_OPEN = /^<(a|code|pre)[\s>]/i
-  const SKIP_CLOSE = /^<\/(a|code|pre|span)>/i
+  const SKIP_OPEN = /^<(a|pre)[\s>]/i
+  const SKIP_CLOSE = /^<\/(a|pre|span)>/i
   const SPAN_SKIP_OPEN = /^<span\s[^>]*class="[^"]*(?:doc-link|ref-chip)/i
   const SPAN_OPEN = /^<span[\s>]/i
 
@@ -287,8 +287,8 @@ export function linkifyArrowRefs(
   }
 
   let skipDepth = 0
-  const SKIP_OPEN = /^<(a|code|pre)[\s>]/i
-  const SKIP_CLOSE = /^<\/(a|code|pre)>/i
+  const SKIP_OPEN = /^<(a|pre)[\s>]/i
+  const SKIP_CLOSE = /^<\/(a|pre)>/i
 
   const result: string[] = []
   for (const part of parts) {
@@ -403,8 +403,8 @@ export function linkifyLabelRefs(
 
   // Skip inside <a>, <code>, <pre>, doc-link, ref-chip
   let skipDepth = 0
-  const SKIP_OPEN = /^<(a|code|pre)[\s>]/i
-  const SKIP_CLOSE = /^<\/(a|code|pre|span)>/i
+  const SKIP_OPEN = /^<(a|pre)[\s>]/i
+  const SKIP_CLOSE = /^<\/(a|pre|span)>/i
   const SPAN_SKIP_OPEN = /^<span\s[^>]*class="[^"]*(?:doc-link|ref-chip)/i
   const SPAN_OPEN = /^<span[\s>]/i
 
@@ -477,8 +477,8 @@ export function linkifyAtRefs(
   if (lastIdx < html.length) parts.push({ text: html.slice(lastIdx), isTag: false })
 
   let skipDepth = 0
-  const SKIP_OPEN = /^<(a|code|pre)[\s>]/i
-  const SKIP_CLOSE = /^<\/(a|code|pre|span)>/i
+  const SKIP_OPEN = /^<(a|pre)[\s>]/i
+  const SKIP_CLOSE = /^<\/(a|pre|span)>/i
   const SPAN_SKIP_OPEN = /^<span\s[^>]*class="[^"]*(?:doc-link|ref-chip)/i
   const SPAN_OPEN = /^<span[\s>]/i
 
@@ -632,8 +632,8 @@ export function linkifyRefCommands(
   if (lastIdx < html.length) parts.push({ text: html.slice(lastIdx), isTag: false })
 
   let skipDepth = 0
-  const SKIP_OPEN = /^<(a|code|pre)[\s>]/i
-  const SKIP_CLOSE = /^<\/(a|code|pre|span)>/i
+  const SKIP_OPEN = /^<(a|pre)[\s>]/i
+  const SKIP_CLOSE = /^<\/(a|pre|span)>/i
   const SPAN_SKIP_OPEN = /^<span\s[^>]*class="[^"]*(?:doc-link|ref-chip)/i
   const SPAN_OPEN = /^<span[\s>]/i
 

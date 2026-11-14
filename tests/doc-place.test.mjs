@@ -18,6 +18,12 @@ test('a place link names a line, a range, a line in an include, or a slide at a 
   assert.equal(parseDocPlace('/docs/p/d.html#').place, null, 'an empty fragment is the page itself')
 })
 
+test('a Reveal slash-hash names the same slide', () => {
+  assert.deepEqual(parseDocPlace('/docs/p/decks/d.html#/their-peers').place, { kind: 'slide', slideId: 'their-peers' })
+  assert.deepEqual(parseDocPlace('/docs/p/decks/d.html#/their-peers:frame-2').place, { kind: 'slide', slideId: 'their-peers', frame: 2 })
+  assert.equal(parseDocPlace('/docs/p/decks/d.html#/3'), null, 'a slide index is not a slide id')
+})
+
 test('anything else is not a place', () => {
   assert.equal(parseDocPlace('/docs/p/d.html#1bad'), null)
   assert.equal(parseDocPlace('/elsewhere/d.html#L3'), null)
