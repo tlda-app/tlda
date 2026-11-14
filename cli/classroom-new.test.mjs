@@ -1,0 +1,203 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { spawn, execFileSync } from 'node:child_process'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { createServer as createSocketServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { daemonLifecycleSocketPath } from '../shared/daemon-socket-path.mjs'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const CLI = join(HERE, 'tlda.mjs')
+// The course's own files, copied verbatim: its _quarto.yml, bin/schedule.json
+// and generator, and some of its chapters and homework.
+const COURSE = join(HERE, '..', 'server', 'lib', 'fixtures', 'course-release')
+
+const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' })
+
+// A clone of the course, as an author has it: course main checked out in the
+// canonical checkout, item projects under its _projects/.
+function courseClone(t) {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-classroom-new-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const origin = join(root, 'origin')
+  cpSync(COURSE, origin, { recursive: true })
+  git(origin, 'init', '-q', '-b', 'main')
+  git(origin, 'add', '-A')
+  git(origin, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'course')
+  const course = join(root, 'course')
+  execFileSync('git', ['clone', '-q', origin, course])
+  git(course, 'config', 'user.name', 'Author')
+  git(course, 'config', 'user.email', 'author@example.com')
+  return { root, course }
+}
+
+// The link transport: an HTTP server for /api/projects and the daemon's
+// lifecycle socket. Both record what the command asked for.
+async function transport(t, root) {
+  const projects = new Map()
+  const calls = []
+  const http = createServer((req, res) => {
+    let body = ''
+    req.on('data', chunk => { body += chunk })
+    req.on('end', () => {
+      calls.push({ method: req.method, url: req.url, body: body ? JSON.parse(body) : null })
+      const name = decodeURIComponent(req.url.match(/^\/api\/projects\/([^/?]+)/)?.[1] || '')
+      res.setHeader('content-type', 'application/json')
+      if (req.method === 'GET' && name) {
+        if (!projects.has(name)) { res.statusCode = 404; res.end('{"error":"not found"}'); return }
+        res.end(JSON.stringify(projects.get(name)))
+        return
+      }
+      if (req.method === 'POST' && req.url === '/api/projects') {
+        const project = JSON.parse(body)
+        projects.set(project.name, project)
+        res.end(JSON.stringify(project))
+        return
+      }
+      res.statusCode = 400
+      res.end('{"error":"unexpected"}')
+    })
+  })
+  await new Promise(resolve => http.listen(0, '127.0.0.1', resolve))
+  const configDir = join(root, 'config')
+  mkdirSync(configDir, { recursive: true })
+  execFileSync(process.execPath, [CLI, 'config', 'init'], { env: { ...process.env, TLDA_CONFIG_DIR: configDir }, stdio: 'ignore' })
+  const environment = execFileSync(process.execPath, ['-e', "import('../shared/config.mjs').then(m => process.stdout.write(m.getActiveEnvName()))"],
+    { cwd: HERE, env: { ...process.env, TLDA_CONFIG_DIR: configDir }, encoding: 'utf8' })
+  const socketPath = daemonLifecycleSocketPath(configDir, environment)
+  mkdirSync(dirname(socketPath), { recursive: true })
+  rmSync(socketPath, { force: true })
+  const daemon = createSocketServer(socket => {
+    let body = ''
+    socket.on('data', chunk => { body += chunk })
+    socket.on('end', () => {
+      const request = JSON.parse(body)
+      calls.push({ daemon: request.op, params: request.params })
+      socket.end(`${JSON.stringify({ ok: true, result: { linked: true } })}\n`)
+    })
+  })
+  await new Promise(resolve => daemon.listen(socketPath, resolve))
+  t.after(() => { http.close(); daemon.close(); rmSync(socketPath, { force: true }) })
+  return { server: `http://127.0.0.1:${http.address().port}`, configDir, projects, calls }
+}
+
+function run(cwd, link, ...args) {
+  return new Promise(resolve => {
+    const child = spawn(process.execPath, [CLI, 'classroom', 'new', ...args, '--server', link.server], {
+      cwd, env: { ...process.env, TLDA_CONFIG_DIR: link.configDir, TLDA_DEV_CLI: '' },
+    })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', chunk => { stdout += chunk })
+    child.stderr.on('data', chunk => { stderr += chunk })
+    child.on('close', code => resolve({ code, stdout, stderr }))
+  })
+}
+
+function assertCanonicalItem(course, link, { kind, name, path, frontMatter }) {
+  const worktree = join(course, '_projects', name)
+  assert.equal(readFileSync(join(worktree, path), 'utf8'), frontMatter)
+  assert.match(git(worktree, 'branch', '--show-current'), new RegExp(`^tlda/${name}\\n$`))
+  // One commit on tlda/<name>, on top of course main, touching only the item.
+  assert.equal(git(course, 'rev-parse', `tlda/${name}~1`), git(course, 'rev-parse', 'main'))
+  assert.equal(git(course, 'diff', '--name-only', 'main', `tlda/${name}`), `${path}\n`)
+  assert.equal(git(worktree, 'status', '--porcelain'), '')
+  // No drifted config copy and no math setup of its own: the course supplies both.
+  assert.equal(git(course, 'ls-tree', '-r', '--name-only', `tlda/${name}`).split('\n').filter(file => /_quarto\.ya?ml$/.test(file)).join(','), '_quarto.yml')
+  assert.doesNotMatch(frontMatter, /mathjax|html-math-method|include-in-header/i)
+  assert.deepEqual(link.projects.get(name), { name, title: link.projects.get(name).title, format: 'qmd', mainFile: path })
+  const linkCall = link.calls.find(call => call.daemon === 'project-source-link' && call.params.project === name)
+  assert.equal(linkCall.params.sourceDir, worktree)
+  assert.deepEqual(linkCall.params.documentRoots, [path])
+  assert.equal(kind in { deck: 1, chapter: 1, homework: 1 }, true)
+}
+
+test('classroom new deck, chapter and homework each scaffold a canonical scheduled project', async t => {
+  const { root, course } = courseClone(t)
+  const link = await transport(t, root)
+
+  const deck = await run(course, link, 'deck', 'chapter-sampling-slides')
+  assert.equal(deck.code, 0, deck.stderr)
+  assert.match(deck.stdout, /scheduled: T Sep 1/)
+  assertCanonicalItem(course, link, { kind: 'deck', name: 'chapter-sampling-slides', path: 'decks/chapter-sampling-slides.qmd',
+    frontMatter: '---\ntitle: "Chapter Sampling Slides"\nformat: revealjs\ntlda-role: main\n---\n' })
+
+  const chapter = await run(course, link, 'chapter', 'chapter-point-and-interval-estimates', '--title', 'Point and Interval Estimates')
+  assert.equal(chapter.code, 0, chapter.stderr)
+  assertCanonicalItem(course, link, { kind: 'chapter', name: 'chapter-point-and-interval-estimates', path: 'chapters/chapter-point-and-interval-estimates.qmd',
+    frontMatter: '---\ntitle: "Point and Interval Estimates"\ntlda-role: main\n---\n' })
+
+  // Scheduled through its row's links (page and handout zip), not as a primary.
+  const homework = await run(course, link, 'homework', 'homework-calibration')
+  assert.equal(homework.code, 0, homework.stderr)
+  assertCanonicalItem(course, link, { kind: 'homework', name: 'homework-calibration', path: 'homework/homework-calibration.qmd',
+    frontMatter: '---\ntitle: "Homework Calibration"\nwithhold-solutions: true\ntlda-role: main\n---\n' })
+})
+
+test('classroom new refuses an item with no session unless it is declared unscheduled or backup', async t => {
+  const { root, course } = courseClone(t)
+  const link = await transport(t, root)
+
+  const refused = await run(course, link, 'chapter', 'chapter-not-on-the-schedule')
+  assert.equal(refused.code, 1)
+  assert.match(refused.stderr, /bin\/schedule\.json at main \([0-9a-f]{12}\) names no session for chapters\/chapter-not-on-the-schedule\.qmd/)
+  assert.equal(existsSync(join(course, '_projects', 'chapter-not-on-the-schedule')), false)
+  assert.equal(git(course, 'branch', '--list', 'tlda/*'), '')
+  assert.equal(link.calls.some(call => call.method === 'POST' || call.daemon), false)
+
+  const unscheduled = await run(course, link, 'chapter', 'chapter-not-on-the-schedule', '--unscheduled')
+  assert.equal(unscheduled.code, 0, unscheduled.stderr)
+  assert.match(unscheduled.stdout, /unscheduled: no session/)
+  const backup = await run(course, link, 'deck', 'backup-review-slides', '--backup')
+  assert.equal(backup.code, 0, backup.stderr)
+  assert.ok(link.projects.has('backup-review-slides'))
+
+  const both = await run(course, link, 'deck', 'other-slides', '--backup', '--unscheduled')
+  assert.equal(both.code, 1)
+  // A scheduled item does not take either flag: the schedule already binds it.
+  const contradicted = await run(course, link, 'homework', 'homework-calibration', '--backup')
+  assert.equal(contradicted.code, 1)
+  assert.match(contradicted.stderr, /--backup was given, but bin\/schedule\.json .* schedules homework\/homework-calibration\.qmd on /)
+})
+
+test('classroom new refuses a second copy of an item that exists on main or in another item project', async t => {
+  const { root, course } = courseClone(t)
+  const link = await transport(t, root)
+
+  const onMain = await run(course, link, 'chapter', 'chapter-sampling')
+  assert.equal(onMain.code, 1)
+  assert.match(onMain.stderr, /chapters\/chapter-sampling\.qmd already exists on course main/)
+
+  // The incident: the homework is written inside a deck's project.
+  assert.equal((await run(course, link, 'deck', 'chapter-bootstrap-slides')).code, 0)
+  const deck = join(course, '_projects', 'chapter-bootstrap-slides')
+  writeFileSync(join(deck, 'homework', 'homework-bootstrap.qmd'), '---\ntitle: "Homework: Bootstrap"\n---\n')
+  git(deck, 'add', 'homework/homework-bootstrap.qmd')
+  git(deck, 'commit', '-q', '-m', 'homework in the deck project')
+  const copy = await run(course, link, 'homework', 'homework-bootstrap')
+  assert.equal(copy.code, 1)
+  assert.match(copy.stderr, /homework\/homework-bootstrap\.qmd already exists outside its own project: checkout .*chapter-bootstrap-slides; branch tlda\/chapter-bootstrap-slides/)
+  assert.equal(link.projects.has('homework-bootstrap'), false)
+
+  link.projects.set('homework-descriptive', { name: 'homework-descriptive' })
+  const project = await run(course, link, 'homework', 'homework-descriptive')
+  assert.equal(project.code, 1)
+  assert.match(project.stderr, /Project homework-descriptive already exists/)
+  assert.equal(git(course, 'branch', '--list', 'tlda/homework-descriptive'), '')
+})
+
+test('classroom new on a course with no schedule requires an explicit unscheduled or backup flag', async t => {
+  const { root, course } = courseClone(t)
+  git(course, 'rm', '-q', 'bin/schedule.json')
+  git(course, 'commit', '-q', '-m', 'no schedule')
+  const link = await transport(t, root)
+  const refused = await run(course, link, 'chapter', 'chapter-sampling-without-replacement')
+  assert.equal(refused.code, 1)
+  assert.match(refused.stderr, /Course main \([0-9a-f]{12}\) has no bin\/schedule\.json, so chapters\/chapter-sampling-without-replacement\.qmd cannot be bound to a session/)
+  assert.doesNotMatch(refused.stderr, /fatal:/)
+  const unscheduled = await run(course, link, 'chapter', 'chapter-sampling-without-replacement', '--unscheduled')
+  assert.equal(unscheduled.code, 0, unscheduled.stderr)
+})

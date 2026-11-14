@@ -297,6 +297,30 @@ creates a project standing for the book itself. Books appear as containers in
 the project index; opening one presents one member at a time with tabs to move
 between them. `tlda book link [dir]` creates one project per manifest item.
 
+To start a new course item, use `tlda classroom new <deck|chapter|homework>
+<name>`. It creates `<decks|chapters|homework>/<name>.qmd` on a new branch
+`tlda/<name>` from course `main`, checked out at `_projects/<name>` beside the
+course's main checkout, and links it as project `<name>`. The file starts with
+front matter only: a title, `tlda-role: main`, the course's own deck format for
+a deck, and `withhold-solutions: true` for a homework. The item must already be
+on the schedule (`bin/schedule.json` on `main` names it as a session's primary
+or links it from a row), or the command must be told `--unscheduled` or
+`--backup`. It refuses to create an item that already exists on `main`, on any
+`tlda/*` branch, in any checkout, or as a project.
+
+A course document's `tlda-role` has three states:
+
+- `main`: the project's deliverable. It lives in its own project, named after
+  it.
+- `source`: source material inside a project, such as an old homework read while
+  writing a deck. Source accounting counts it.
+- absent: neutral. Includes, notes, rehearsals and scratch files need no mark.
+
+Preparing the course's publication spec (`bin/class-publish-spec.mjs`) refuses
+when another item's project holds the only copy of a deliverable that is
+scheduled, or marked `main`, and the copy is not marked `source`. The refusal
+names the document, the project that holds it, and where it was found.
+
 ## Markdown documents
 
 Markdown is a versioned document format in tlda. Use it for outlines, proof

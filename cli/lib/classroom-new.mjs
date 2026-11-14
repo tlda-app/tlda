@@ -1,0 +1,134 @@
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { dirname, join } from 'node:path'
+import { parse as parseYaml } from 'yaml'
+import { courseMainWorktree, courseScheduledSources } from '../../shared/course-book-spec.mjs'
+import { courseItemPath } from '../../shared/course-item-role.mjs'
+import { bookItemTitle } from '../../shared/quarto-project-config.mjs'
+
+export const CLASSROOM_NEW_KINDS = ['deck', 'chapter', 'homework']
+
+function git(cwd, args) {
+  const result = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' })
+  if (result.status !== 0) {
+    throw Object.assign(new Error(`git -C ${cwd} ${args.join(' ')} failed: ${(result.stderr || result.error?.message || '').trim()}`),
+      { stderr: result.stderr || '' })
+  }
+  return result.stdout
+}
+
+function gitOk(cwd, args) {
+  return spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).status === 0
+}
+
+/**
+ * The deck format a new deck declares: tlda's own `tlda-revealjs` (this
+ * repository's extensions/tlda-revealjs, installed in a course as
+ * `_extensions/<org>/tlda/`), which supplies the RevealJS defaults tlda's
+ * slides view expects and the course's math; else the one other Quarto
+ * extension on `main` that contributes a revealjs format; else Quarto's own
+ * `revealjs`. Read from the course rather than written into a template, so a
+ * new deck carries no per-deck copy of its math or config.
+ */
+export function courseDeckFormat(mainDir) {
+  const formats = []
+  for (const path of git(mainDir, ['ls-tree', '-r', '--name-only', 'main', '--', '_extensions']).split('\n')) {
+    const match = path.match(/^_extensions\/(?:([^/]+)\/)?([^/]+)\/_extension\.ya?ml$/)
+    if (!match) continue
+    let parsed
+    try { parsed = parseYaml(git(mainDir, ['show', `main:${path}`])) } catch { continue }
+    if (!parsed?.contributes?.formats?.revealjs) continue
+    formats.push({ format: `${match[1] ? `${match[1]}/` : ''}${match[2]}-revealjs`, path, tlda: match[2] === 'tlda' })
+  }
+  const tlda = formats.filter(format => format.tlda)
+  const candidates = tlda.length ? tlda : formats
+  if (candidates.length > 1) {
+    throw new Error(`Course main provides ${candidates.length} ${tlda.length ? 'tlda deck' : 'revealjs'} formats (${candidates.map(f => `${f.format} from ${f.path}`).join('; ')}); a new deck cannot pick one`)
+  }
+  return candidates[0]?.format || 'revealjs'
+}
+
+const quote = value => JSON.stringify(String(value))
+
+/** Front matter only: the course supplies config, includes and math. */
+export function courseItemTemplate(kind, { title, deckFormat = 'revealjs' }) {
+  const lines = ['---', `title: ${quote(title)}`]
+  if (kind === 'deck') lines.push(`format: ${deckFormat}`)
+  // Every homework in the course withholds solutions; a new one starts closed.
+  if (kind === 'homework') lines.push('withhold-solutions: true')
+  lines.push('tlda-role: main', '---', '')
+  return lines.join('\n')
+}
+
+/**
+ * Scaffold one course item: `<dir>/<name>.qmd` on a new branch `tlda/<name>`
+ * from course `main`, checked out at `<main worktree>/_projects/<name>`, with
+ * the template front matter committed. Every refusal happens before any write.
+ *
+ * The item must be on the schedule (`bin/schedule.json` at main names it as a
+ * session's primary or links it from a row), unless `scheduling` says it is
+ * deliberately `unscheduled` or a `backup`.
+ */
+export function scaffoldCourseItem({ courseDir, kind, name, title = null, scheduling = null }) {
+  if (!CLASSROOM_NEW_KINDS.includes(kind)) {
+    throw new Error(`tlda classroom new takes ${CLASSROOM_NEW_KINDS.join(', ')}; got ${JSON.stringify(kind)}`)
+  }
+  const path = courseItemPath(kind, name)
+  const top = git(courseDir, ['rev-parse', '--show-toplevel']).trim()
+  const mainDir = courseMainWorktree(top)
+  if (!mainDir) throw new Error(`No worktree of ${top} has the course's main branch checked out (git -C ${top} worktree list shows none on main)`)
+  const mainRevision = git(mainDir, ['rev-parse', 'main']).trim()
+  if (!['_quarto.yml', '_quarto.yaml'].some(config => gitOk(mainDir, ['cat-file', '-e', `main:${config}`]))) {
+    throw new Error(`${mainDir} main (${mainRevision.slice(0, 12)}) has no _quarto.yml; tlda classroom new scaffolds items of a Quarto course`)
+  }
+  if (gitOk(mainDir, ['cat-file', '-e', `main:${path}`])) {
+    throw new Error(`${path} already exists on course main (${mainRevision.slice(0, 12)}); its project is ${name}, on branch tlda/${name}`)
+  }
+  const branch = `tlda/${name}`
+  if (gitOk(mainDir, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])) {
+    throw new Error(`Branch ${branch} already exists in ${mainDir}; the item has a project already`)
+  }
+  const worktree = join(mainDir, '_projects', name)
+  if (existsSync(worktree)) throw new Error(`${worktree} already exists; nothing was created`)
+  // A copy written in some other item's checkout is the case this command
+  // exists to prevent. The path is not on main, so any item branch or checkout
+  // holding it holds a copy: say where instead of creating a second one.
+  const elsewhere = []
+  for (const block of git(mainDir, ['worktree', 'list', '--porcelain']).split('\n\n')) {
+    const dir = block.match(/^worktree (.+)$/m)?.[1]
+    if (dir && existsSync(join(dir, path))) elsewhere.push(`checkout ${dir}`)
+  }
+  for (const ref of git(mainDir, ['for-each-ref', '--format=%(refname:short)', 'refs/heads/tlda/']).split('\n').filter(Boolean)) {
+    if (gitOk(mainDir, ['cat-file', '-e', `${ref}:${path}`])) elsewhere.push(`branch ${ref}`)
+  }
+  if (elsewhere.length) {
+    throw new Error(`${path} already exists outside its own project: ${elsewhere.join('; ')}. Move that copy to ${worktree} on ${branch}; do not create a second one`)
+  }
+
+  const scheduled = courseScheduledSources(mainDir)
+  const dates = scheduled.get(path) || []
+  if (scheduling !== null && !['unscheduled', 'backup'].includes(scheduling)) throw new Error(`Unknown scheduling ${JSON.stringify(scheduling)}`)
+  if (dates.length && scheduling) {
+    throw new Error(`--${scheduling} was given, but bin/schedule.json at main (${mainRevision.slice(0, 12)}) schedules ${path} on ${dates.join(', ')}`)
+  }
+  if (!dates.length && !scheduling) {
+    const hasSchedule = gitOk(mainDir, ['cat-file', '-e', 'main:bin/schedule.json'])
+    throw new Error(hasSchedule
+      ? `bin/schedule.json at main (${mainRevision.slice(0, 12)}) names no session for ${path}: no session has it as primary and no row links ${path.replace(/\.qmd$/, '.html')}. `
+        + 'Add it to the schedule on main first, or pass --unscheduled or --backup to say it deliberately has no session'
+      : `Course main (${mainRevision.slice(0, 12)}) has no bin/schedule.json, so ${path} cannot be bound to a session; pass --unscheduled or --backup to say it deliberately has none`)
+  }
+
+  const itemTitle = title || bookItemTitle(path)
+  const template = courseItemTemplate(kind, { title: itemTitle, deckFormat: kind === 'deck' ? courseDeckFormat(mainDir) : undefined })
+  git(mainDir, ['worktree', 'add', '-b', branch, worktree, 'main'])
+  mkdirSync(dirname(join(worktree, path)), { recursive: true })
+  writeFileSync(join(worktree, path), template)
+  git(worktree, ['add', '--', path])
+  git(worktree, ['commit', '-q', '-m', `classroom new: ${kind} ${path}`, '--', path])
+  return {
+    kind, name, path, title: itemTitle, branch, worktree, mainDir, mainRevision,
+    commit: git(worktree, ['rev-parse', 'HEAD']).trim(),
+    scheduling: dates.length ? { dates } : { mode: scheduling },
+  }
+}

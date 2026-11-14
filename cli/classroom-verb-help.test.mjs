@@ -11,7 +11,7 @@ const CLI = join(dirname(fileURLToPath(import.meta.url)), 'tlda.mjs')
 // Every verb of `tlda classroom`, from CLASSROOM_COMMANDS and the cmdClassroom
 // switch in tlda.mjs. Each verb's --help must name that verb; only setup's
 // may print the setup help.
-const VERBS = ['setup', 'login', 'repair', 'assignments', 'attach']
+const VERBS = ['setup', 'login', 'repair', 'assignments', 'attach', 'new']
 
 for (const verb of VERBS) {
   test(`classroom ${verb} --help names ${verb}`, async () => {

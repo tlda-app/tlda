@@ -18,6 +18,7 @@ import { collectSourceFiles, collectProjectSourceHashes, readForUpload, splitSer
 import { diffSourceHashes, isIgnoredSourceDir, isQuartoRenderOutput, isSourceFilePath, normalizeSourceManifest } from '../shared/source-manifest.mjs'
 import { collectHtmlArtifactFiles, htmlArtifactMainForSource } from './lib/html-artifact-files.mjs'
 import { classroomSetupRecords, copyClassroomFiles, copyRenderedVariantProject, renderHomeworkVariants } from './lib/classroom-render.mjs'
+import { CLASSROOM_NEW_KINDS, scaffoldCourseItem } from './lib/classroom-new.mjs'
 import {
   loadCliConfig, saveCliConfig, loadServerConfig, initConfig, resolveConfig, listEnvironments, getServerUrl, getFleetServerUrl, getRwToken, getReadToken, saveTokens, getActiveEnvName, DEFAULT_PORT,
   CONFIG_DIR, hasTls, TLS_CA_PATH, getManagedBots, getManagedBotEnvironments, getMachineId,
@@ -160,6 +161,7 @@ const CLASSROOM_COMMANDS = [
   ['repair', 'Print a 7-day link that gets a locked-out student back in'],
   ['assignments', 'List a course\'s assignments and whether each can be marked'],
   ['attach', 'Point an assignment at an already-built solutions project, so it can be marked'],
+  ['new', 'Start a deck, chapter or homework as its own project, bound to the schedule'],
 ]
 const SERVER_COMMANDS = [
   ['start', 'Refuse to override launchd supervision'],
@@ -4689,6 +4691,79 @@ async function cmdClassroomLogin() {
   console.log(dim('The previous instructor token no longer resolves; browsers already signed in stay signed in.'))
 }
 
+const CLASSROOM_NEW_USAGE = `Usage: tlda classroom new <${CLASSROOM_NEW_KINDS.join('|')}> <name> [--course-dir <dir>] [--title "Title"] [--unscheduled | --backup]
+
+  Starts one course item the canonical way: <decks|chapters|homework>/<name>.qmd
+  on a new branch tlda/<name> from course main, checked out at
+  <course main worktree>/_projects/<name>, with template front matter
+  (title, tlda-role: main; a deck takes the course's own revealjs format; a
+  homework starts with withhold-solutions: true) committed on that branch.
+  Then creates project <name> and links it to that checkout, as tlda book link does.
+
+  The item must be on the schedule: bin/schedule.json at main names it as a
+  session's primary or links it from a row. Pass --unscheduled or --backup when
+  it deliberately has no session. Refuses, before writing anything, when the
+  item already exists on main, on any tlda/* branch, in any checkout, or as a project.
+
+  --course-dir  Any checkout of the course repository (default: the current directory).`
+
+async function cmdClassroomNew() {
+  if (hasFlag('help')) {
+    console.log(CLASSROOM_NEW_USAGE)
+    return
+  }
+  const kind = getPositional(1)
+  const name = getPositional(2)
+  if (!kind || !name || getPositional(3)) {
+    console.error(CLASSROOM_NEW_USAGE)
+    process.exit(1)
+  }
+  if (hasFlag('unscheduled') && hasFlag('backup')) {
+    console.error(red('Pass --unscheduled or --backup, not both'))
+    process.exit(1)
+  }
+  const scheduling = hasFlag('unscheduled') ? 'unscheduled' : hasFlag('backup') ? 'backup' : null
+  let exists = false
+  try {
+    await api('GET', `/api/projects/${encodeURIComponent(name)}`)
+    exists = true
+  } catch (error) {
+    if (retryableCliOperationError(error) || error?.status !== 404) throw error
+  }
+  if (exists) {
+    console.error(red(`Project ${name} already exists on ${getServer()}; nothing was created`))
+    process.exit(1)
+  }
+  let item
+  try {
+    item = scaffoldCourseItem({ courseDir: resolve(getFlag('course-dir') || '.'), kind, name, title: getFlag('title') || null, scheduling })
+  } catch (error) {
+    console.error(red(error.message))
+    process.exit(1)
+  }
+  console.log(`${green('+')} ${item.path} on ${item.branch} ${dim(`from main ${item.mainRevision.slice(0, 12)}, commit ${item.commit.slice(0, 12)}`)}`)
+  console.log(`    ${dim(item.worktree)}`)
+  console.log(item.scheduling.dates
+    ? `    scheduled: ${item.scheduling.dates.join(', ')}`
+    : `    ${item.scheduling.mode}: no session in bin/schedule.json`)
+  // The checkout is already made and committed; a failure here leaves a
+  // complete item with no project, and says so with the way to finish it.
+  const linkFailure = what => error => {
+    throw Object.assign(new Error(`${what} failed after ${item.path} was committed on ${item.branch} at ${item.worktree}: ${error?.message || error}. `
+      + `The checkout is complete; to finish: cd ${item.worktree} && tlda project link ${name} ${item.path}`), { status: error?.status, code: error?.code })
+  }
+  await createProjectApi({ name, title: item.title, format: 'qmd', mainFile: item.path }).catch(linkFailure('Creating project'))
+  const projectMetadata = await api('GET', `/api/projects/${encodeURIComponent(name)}`).catch(linkFailure('Reading the new project'))
+  await callLocalDaemonLifecycle('project-source-link', {
+    project: name,
+    sourceDir: item.worktree,
+    projectMetadata,
+    documentRoots: [item.path],
+    server: getFlag('server') || null,
+  }).catch(linkFailure('Linking the checkout'))
+  console.log(`${green('+')} project ${name} ${dim(`live root ${item.path}`)}`)
+}
+
 async function cmdClassroomRepair() {
   if (hasFlag('help')) {
     console.log('Usage: tlda classroom repair --course <id> --student <university login> [--project <project>] [--assignment <id>]')
@@ -4762,6 +4837,7 @@ ${formatCommandRows(CLASSROOM_COMMANDS)}`)
     case 'repair': await cmdClassroomRepair(); break
     case 'assignments': await cmdClassroomAssignments(); break
     case 'attach': await cmdClassroomAttach(); break
+    case 'new': await cmdClassroomNew(); break
     default:
       console.error(`Unknown tlda classroom subcommand: ${sub}`)
       process.exit(1)
