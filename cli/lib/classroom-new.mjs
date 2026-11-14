@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import { parse as parseYaml } from 'yaml'
 import { courseMainWorktree, courseScheduledSources } from '../../shared/course-book-spec.mjs'
 import { courseItemPath } from '../../shared/course-item-role.mjs'
-import { bookItemTitle } from '../../shared/quarto-project-config.mjs'
+import { bookItemTitle, bookRootsFrom } from '../../shared/quarto-project-config.mjs'
 
 export const CLASSROOM_NEW_KINDS = ['deck', 'chapter', 'homework']
 
@@ -78,7 +78,8 @@ export function scaffoldCourseItem({ courseDir, kind, name, title = null, schedu
   const mainDir = courseMainWorktree(top)
   if (!mainDir) throw new Error(`No worktree of ${top} has the course's main branch checked out (git -C ${top} worktree list shows none on main)`)
   const mainRevision = git(mainDir, ['rev-parse', 'main']).trim()
-  if (!['_quarto.yml', '_quarto.yaml'].some(config => gitOk(mainDir, ['cat-file', '-e', `main:${config}`]))) {
+  const quartoConfig = ['_quarto.yml', '_quarto.yaml'].find(config => gitOk(mainDir, ['cat-file', '-e', `main:${config}`]))
+  if (!quartoConfig) {
     throw new Error(`${mainDir} main (${mainRevision.slice(0, 12)}) has no _quarto.yml; tlda classroom new scaffolds items of a Quarto course`)
   }
   if (gitOk(mainDir, ['cat-file', '-e', `main:${path}`])) {
@@ -119,6 +120,14 @@ export function scaffoldCourseItem({ courseDir, kind, name, title = null, schedu
       : `Course main (${mainRevision.slice(0, 12)}) has no bin/schedule.json, so ${path} cannot be bound to a session; pass --unscheduled or --backup to say it deliberately has none`)
   }
 
+  let inBookChapters = null
+  if (kind === 'chapter' || kind === 'homework') {
+    let parsedConfig
+    try { parsedConfig = parseYaml(git(mainDir, ['show', `main:${quartoConfig}`])) } catch { parsedConfig = null }
+    if (parsedConfig?.book) {
+      inBookChapters = bookRootsFrom(parsedConfig).includes(path)
+    }
+  }
   const itemTitle = title || bookItemTitle(path)
   const template = courseItemTemplate(kind, { title: itemTitle, deckFormat: kind === 'deck' ? courseDeckFormat(mainDir) : undefined })
   git(mainDir, ['worktree', 'add', '-b', branch, worktree, 'main'])
@@ -130,5 +139,7 @@ export function scaffoldCourseItem({ courseDir, kind, name, title = null, schedu
     kind, name, path, title: itemTitle, branch, worktree, mainDir, mainRevision,
     commit: git(worktree, ['rev-parse', 'HEAD']).trim(),
     scheduling: dates.length ? { dates } : { mode: scheduling },
+    quartoConfig,
+    inBookChapters,
   }
 }

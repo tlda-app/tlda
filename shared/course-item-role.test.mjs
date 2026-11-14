@@ -115,4 +115,29 @@ test('placement on a course checkout reads roots, branch additions and uncommitt
   // Marked as source material for the deck, it is allowed where it is.
   writeFileSync(join(deck, 'homework', 'homework-bootstrap.qmd'), '---\ntitle: "Homework: Bootstrap"\ntlda-role: source\n---\n')
   assert.deepEqual(courseItemPlacement(bindings, main).errors, [])
+
+  // Unrelated bindings in the machine's registry (a non-git directory, another
+  // repository with a tlda-role: main file, and the index binding on mainDir
+  // itself with an untracked .qmd) are ignored by courseItemPlacement.
+  const nonGitDir = join(root, 'non-git-project')
+  mkdirSync(join(nonGitDir, 'decks'), { recursive: true })
+  writeFileSync(join(nonGitDir, 'decks', 'non-git-deck.qmd'), '---\ntitle: Non-Git\ntlda-role: main\n---\n')
+
+  const otherRepo = join(root, 'other-repo')
+  mkdirSync(join(otherRepo, 'decks'), { recursive: true })
+  writeFileSync(join(otherRepo, 'decks', 'other-main.qmd'), '---\ntitle: Other Main\ntlda-role: main\n---\n')
+  git(otherRepo, 'init', '-q', '-b', 'main')
+  git(otherRepo, 'add', '-A')
+  git(otherRepo, 'commit', '-q', '-m', 'other repo')
+
+  mkdirSync(join(main, 'scratch'), { recursive: true })
+  writeFileSync(join(main, 'scratch', 'main-untracked.qmd'), '---\ntitle: Scratch\ntlda-role: main\n---\n')
+
+  const mixedBindings = {
+    ...bindings,
+    index: { sourceDir: main, documentRoots: ['index.qmd'] },
+    'non-git-project': { sourceDir: nonGitDir, documentRoots: ['decks/non-git-deck.qmd'] },
+    'other-repo-project': { sourceDir: otherRepo, documentRoots: ['decks/other-main.qmd'] },
+  }
+  assert.deepEqual(courseItemPlacement(mixedBindings, main).errors, [])
 })

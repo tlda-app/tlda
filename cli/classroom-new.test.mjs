@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, execFileSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createServer as createSocketServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -20,7 +20,7 @@ const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encodi
 // A clone of the course, as an author has it: course main checked out in the
 // canonical checkout, item projects under its _projects/.
 function courseClone(t) {
-  const root = mkdtempSync(join(tmpdir(), 'tlda-classroom-new-'))
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'tlda-classroom-new-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const origin = join(root, 'origin')
   cpSync(COURSE, origin, { recursive: true })
@@ -64,9 +64,14 @@ async function transport(t, root) {
   await new Promise(resolve => http.listen(0, '127.0.0.1', resolve))
   const configDir = join(root, 'config')
   mkdirSync(configDir, { recursive: true })
-  execFileSync(process.execPath, [CLI, 'config', 'init'], { env: { ...process.env, TLDA_CONFIG_DIR: configDir }, stdio: 'ignore' })
+  const childEnv = { ...process.env, TLDA_CONFIG_DIR: configDir, TLDA_DEV_CLI: '' }
+  delete childEnv.TLDA_ENV
+  delete childEnv.TLDA_SERVER
+  delete childEnv.TLDA_TOKEN
+  delete childEnv.TLDA_CONFIG
+  execFileSync(process.execPath, [CLI, 'config', 'init'], { env: childEnv, stdio: 'ignore' })
   const environment = execFileSync(process.execPath, ['-e', "import('../shared/config.mjs').then(m => process.stdout.write(m.getActiveEnvName()))"],
-    { cwd: HERE, env: { ...process.env, TLDA_CONFIG_DIR: configDir }, encoding: 'utf8' })
+    { cwd: HERE, env: childEnv, encoding: 'utf8' })
   const socketPath = daemonLifecycleSocketPath(configDir, environment)
   mkdirSync(dirname(socketPath), { recursive: true })
   rmSync(socketPath, { force: true })
@@ -80,14 +85,19 @@ async function transport(t, root) {
     })
   })
   await new Promise(resolve => daemon.listen(socketPath, resolve))
-  t.after(() => { http.close(); daemon.close(); rmSync(socketPath, { force: true }) })
+  t.after(() => { http.closeAllConnections?.(); http.close(); daemon.close(); rmSync(socketPath, { force: true }) })
   return { server: `http://127.0.0.1:${http.address().port}`, configDir, projects, calls }
 }
 
 function run(cwd, link, ...args) {
   return new Promise(resolve => {
+    const env = { ...process.env, TLDA_CONFIG_DIR: link.configDir, TLDA_DEV_CLI: '' }
+    delete env.TLDA_ENV
+    delete env.TLDA_SERVER
+    delete env.TLDA_TOKEN
+    delete env.TLDA_CONFIG
     const child = spawn(process.execPath, [CLI, 'classroom', 'new', ...args, '--server', link.server], {
-      cwd, env: { ...process.env, TLDA_CONFIG_DIR: link.configDir, TLDA_DEV_CLI: '' },
+      cwd, env,
     })
     let stdout = ''
     let stderr = ''
@@ -127,12 +137,14 @@ test('classroom new deck, chapter and homework each scaffold a canonical schedul
 
   const chapter = await run(course, link, 'chapter', 'chapter-point-and-interval-estimates', '--title', 'Point and Interval Estimates')
   assert.equal(chapter.code, 0, chapter.stderr)
+  assert.doesNotMatch(chapter.stdout, /not yet listed in book\.chapters/)
   assertCanonicalItem(course, link, { kind: 'chapter', name: 'chapter-point-and-interval-estimates', path: 'chapters/chapter-point-and-interval-estimates.qmd',
     frontMatter: '---\ntitle: "Point and Interval Estimates"\ntlda-role: main\n---\n' })
 
   // Scheduled through its row's links (page and handout zip), not as a primary.
   const homework = await run(course, link, 'homework', 'homework-calibration')
   assert.equal(homework.code, 0, homework.stderr)
+  assert.doesNotMatch(homework.stdout, /not yet listed in book\.chapters/)
   assertCanonicalItem(course, link, { kind: 'homework', name: 'homework-calibration', path: 'homework/homework-calibration.qmd',
     frontMatter: '---\ntitle: "Homework Calibration"\nwithhold-solutions: true\ntlda-role: main\n---\n' })
 })
@@ -151,8 +163,10 @@ test('classroom new refuses an item with no session unless it is declared unsche
   const unscheduled = await run(course, link, 'chapter', 'chapter-not-on-the-schedule', '--unscheduled')
   assert.equal(unscheduled.code, 0, unscheduled.stderr)
   assert.match(unscheduled.stdout, /unscheduled: no session/)
+  assert.match(unscheduled.stdout, /note: chapters\/chapter-not-on-the-schedule\.qmd is not yet listed in book\.chapters of _quarto\.yml on main/)
   const backup = await run(course, link, 'deck', 'backup-review-slides', '--backup')
   assert.equal(backup.code, 0, backup.stderr)
+  assert.doesNotMatch(backup.stdout, /book\.chapters/)
   assert.ok(link.projects.has('backup-review-slides'))
 
   const both = await run(course, link, 'deck', 'other-slides', '--backup', '--unscheduled')

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { execFile, execFileSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
@@ -36,12 +36,15 @@ const localGit = (root, args) => execFileSync('git', ['-C', root, ...args], { en
 function courseWorktrees(anyCheckout, git = localGit) {
   const listing = git(anyCheckout, ['worktree', 'list', '--porcelain'])
   const branches = {}
+  const dirs = []
   for (const block of listing.split('\n\n')) {
     const lines = block.split('\n')
     const dir = lines.find(line => line.startsWith('worktree '))?.slice('worktree '.length)
     const branch = lines.find(line => line.startsWith('branch refs/heads/'))?.slice('branch refs/heads/'.length)
+    if (dir) dirs.push(dir)
     if (dir && branch) branches[branch] = dir
   }
+  Object.defineProperty(branches, 'dirs', { value: dirs })
   return branches
 }
 
@@ -119,13 +122,32 @@ export function courseItemPlacement(bindings, mainDir, { git = localGit, resolve
   const scheduled = courseScheduledSources(mainDir, { git })
   const onMain = new Set(gitLines(git(mainDir, ['ls-tree', '-r', '-z', '--name-only', 'main'])))
   const branches = courseWorktrees(mainDir, git)
+  const canonical = path => {
+    const resolved = resolvePath(path)
+    try { return realpathSync(resolved) } catch { return resolve(resolved) }
+  }
+  const mainWorktree = canonical(branches.main || mainDir)
+  const rootWorktree = canonical(mainDir)
+  const worktreeDirs = new Set(
+    (branches.dirs || Object.values(branches))
+      .map(canonical)
+      .filter(dir => dir !== mainWorktree && dir !== rootWorktree),
+  )
+  const isCourseItemBinding = name => (
+    name !== 'index'
+    && Boolean(bindings[name]?.sourceDir && worktreeDirs.has(canonical(bindings[name].sourceDir)))
+  )
   const names = new Set([
-    ...Object.keys(bindings),
-    ...Object.keys(branches).filter(branch => branch.startsWith('tlda/')).map(branch => branch.slice('tlda/'.length)),
+    ...Object.keys(bindings).filter(isCourseItemBinding),
+    ...Object.keys(branches)
+      .filter(branch => branch.startsWith('tlda/'))
+      .map(branch => branch.slice('tlda/'.length))
+      .filter(name => name !== 'index' && worktreeDirs.has(canonical(branches[`tlda/${name}`]))),
   ])
   const checkoutOf = name => {
-    const dir = bindings[name]?.sourceDir || branches[`tlda/${name}`]
-    return dir ? resolvePath(dir) : null
+    const bound = isCourseItemBinding(name) ? bindings[name].sourceDir : null
+    const dir = bound || branches[`tlda/${name}`]
+    return dir && worktreeDirs.has(canonical(dir)) ? resolvePath(dir) : null
   }
   const homedCache = new Map()
   const homed = { has: source => {
@@ -141,7 +163,9 @@ export function courseItemPlacement(bindings, mainDir, { git = localGit, resolve
     const dir = checkoutOf(name)
     const found = new Map()
     const note = (path, origin) => { if (/\.qmd$/i.test(path) && !found.has(path)) found.set(path, origin) }
-    for (const entry of bindings[name]?.documentRoots || []) note(typeof entry === 'string' ? entry : entry?.path, 'declared root')
+    for (const entry of (isCourseItemBinding(name) ? bindings[name]?.documentRoots : null) || []) {
+      note(typeof entry === 'string' ? entry : entry?.path, 'declared root')
+    }
     if (branches[`tlda/${name}`]) {
       for (const path of gitLines(git(mainDir, ['diff', '-z', '--name-only', '--diff-filter=A', `main...tlda/${name}`, '--', '*.qmd']))) {
         note(path, `added on branch tlda/${name}`)
