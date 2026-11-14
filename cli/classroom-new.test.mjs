@@ -251,3 +251,19 @@ test('classroom new on a course with no schedule requires an explicit unschedule
   const unscheduled = await run(course, link, 'chapter', 'chapter-sampling-without-replacement', '--unscheduled')
   assert.equal(unscheduled.code, 0, unscheduled.stderr)
 })
+
+test('a new deck joins the slides profile render list, as the course adds one', async t => {
+  const { root, course } = courseClone(t)
+  writeFileSync(join(course, '_quarto-slides.yml'), 'project:\n  render:\n    - decks/older-deck.qmd\nformat: revealjs\n')
+  git(course, 'add', '_quarto-slides.yml')
+  git(course, 'commit', '-q', '-m', 'slides profile')
+  const link = await transport(t, root)
+  const deck = await run(course, link, 'deck', 'test-deck-nov14', '--unscheduled')
+  assert.equal(deck.code, 0, deck.stderr)
+  assert.match(deck.stdout, /added decks\/test-deck-nov14\.qmd to project\.render of _quarto-slides\.yml on tlda\/test-deck-nov14/)
+  assert.equal(git(course, 'show', 'tlda/test-deck-nov14:_quarto-slides.yml'), 'project:\n  render:\n    - decks/older-deck.qmd\n    - decks/test-deck-nov14.qmd\nformat: revealjs\n')
+  // A chapter's companion deck is not listed there.
+  const companion = await run(course, link, 'deck', 'chapter-sampling-slides')
+  assert.equal(companion.code, 0, companion.stderr)
+  assert.doesNotMatch(git(course, 'show', 'tlda/chapter-sampling-slides:_quarto-slides.yml'), /chapter-sampling-slides/)
+})

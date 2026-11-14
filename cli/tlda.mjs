@@ -4749,6 +4749,9 @@ async function cmdClassroomNew() {
   if (item.inBookChapters === false) {
     console.log(`    added ${item.path} to book.chapters of ${item.quartoConfig} on ${item.branch}`)
   }
+  if (item.inSlidesRender === false) {
+    console.log(`    added ${item.path} to project.render of _quarto-slides.yml on ${item.branch}`)
+  }
   // The checkout is already made and committed; a failure here leaves a
   // complete item with no project, and says so with the way to finish it.
   const linkFailure = what => error => {

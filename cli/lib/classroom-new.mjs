@@ -88,6 +88,35 @@ const CLASS_LIBRARY = {
     'for (f in library.files) source(f)', '```'],
 }
 
+/**
+ * The slides profile's render list with a new deck added, as the course's
+ * `bin/new-item.py` adds one: after the last entry of `project.render`. A deck
+ * named `*-slides` is a chapter's companion and is not listed there.
+ */
+export function withSlidesRender(configText, path) {
+  if (/-slides\.qmd$/.test(path)) return configText
+  const lines = configText.split(/(?<=\n)/)
+  const listed = new RegExp(`^\\s*-\\s+${path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`)
+  if (lines.some(line => listed.test(line))) return configText
+  let insert = -1
+  let inRender = false
+  for (const [index, line] of lines.entries()) {
+    if (/^  render:\s*$/.test(line)) { inRender = true; continue }
+    if (!inRender) continue
+    if (/^    -\s+\S+/.test(line)) insert = index + 1
+    else if (line.trim() && !line.trimStart().startsWith('#')) break
+  }
+  if (insert < 0) {
+    const document = parseDocument(configText)
+    const render = document.getIn(['project', 'render'], true)
+    if (!render?.items) throw new Error(`the course's slides profile has no project.render list to add ${path} to`)
+    render.add(document.createNode(path))
+    return document.toString()
+  }
+  lines.splice(insert, 0, `    - ${path}\n`)
+  return lines.join('')
+}
+
 // A course whose library is generated at build time rather than tracked on
 // main (qtm285-materials gitignores shared/qtm285base/R) gives its items their
 // R setup through the shared code include instead.
@@ -191,6 +220,16 @@ export function scaffoldCourseItem({ courseDir, kind, name, title = null, schedu
     writeFileSync(join(worktree, quartoConfig), withBookChapter(readFileSync(join(worktree, quartoConfig), 'utf8'), path))
     committed.push(quartoConfig)
   }
+  let inSlidesRender = null
+  if (kind === 'deck' && gitOk(mainDir, ['cat-file', '-e', 'main:_quarto-slides.yml'])) {
+    const before = readFileSync(join(worktree, '_quarto-slides.yml'), 'utf8')
+    const after = withSlidesRender(before, path)
+    inSlidesRender = after === before
+    if (!inSlidesRender) {
+      writeFileSync(join(worktree, '_quarto-slides.yml'), after)
+      committed.push('_quarto-slides.yml')
+    }
+  }
   git(worktree, ['add', '--', ...committed])
   git(worktree, ['commit', '-q', '-m', `classroom new: ${kind} ${path}`, '--', ...committed])
   return {
@@ -199,5 +238,6 @@ export function scaffoldCourseItem({ courseDir, kind, name, title = null, schedu
     scheduling: dates.length ? { dates } : { mode: scheduling },
     quartoConfig,
     inBookChapters,
+    inSlidesRender,
   }
 }
