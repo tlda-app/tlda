@@ -30,7 +30,8 @@ test('(d) the hook gives no dismiss for a chat to Skip, and sends the surface', 
     const child = spawn(process.execPath, [join(import.meta.dirname, '../bin/education-hook.mjs')], {
       cwd: root,
       env: { ...process.env, HOME: home, FLEET_ID: 'fleet:hook-probe', FLEET_DAEMON_KEY: 'mini:hooktest', FLEET_HARNESS: 'claude',
-        TLDA_ENV: 'hooktest', TLDA_CONFIG_DIR: root, CLAUDE_CONFIG_DIR: configDir },
+        TLDA_ENV: 'hooktest', TLDA_CONFIG_DIR: root, CLAUDE_CONFIG_DIR: configDir,
+        TLDA_AGENT_CONFIG_DIR: '', CODEX_HOME: '' },
       stdio: ['pipe', 'pipe', 'pipe'],
     })
     let stdout = '', stderr = ''
