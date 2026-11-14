@@ -24,18 +24,30 @@ function stripHtmlTags(html) {
  * Tag-stripping alone leaves `&nbsp;` etc. in the string, and the serve-time
  * title card escapes `&` again, so an undecoded title renders literally
  * ("7&nbsp; …"). Decode once here so stored titles are real text.
- * `&amp;` decodes LAST: decoding it first would turn `&amp;nbsp;`
- * (a literal "&nbsp;" in the source) into a space — a second decode pass
- * disguised as one.
+ */
+const NAMED_ENTITIES = {
+  lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ',
+  ndash: '–', mdash: '—', hellip: '…', middot: '·', bull: '•',
+  lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”', laquo: '«', raquo: '»',
+  times: '×', divide: '÷', minus: '−', plusmn: '±', deg: '°', sect: '§', para: '¶',
+  copy: '©', reg: '®', trade: '™', thinsp: '\u2009', ensp: '\u2002', emsp: '\u2003',
+}
+
+/**
+ * Decode named and numeric entities in one pass, so `&amp;nbsp;` (a literal "&nbsp;" in the
+ * source) stays "&nbsp;" rather than being decoded twice. A name this table
+ * does not know is left as written.
  */
 export function decodeHtmlEntities(text) {
-  return String(text || '')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
+  return String(text || '').replace(/&(#x[0-9a-f]+|#\d+|[a-z][a-z0-9]*);/gi, (whole, name) => {
+    if (name[0] === '#') {
+      const code = name[1] === 'x' || name[1] === 'X' ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10)
+      if (!Number.isFinite(code) || code < 0 || code > 0x10ffff) return whole
+      return code === 0xa0 ? ' ' : String.fromCodePoint(code)
+    }
+    if (name === 'amp') return '&'
+    return Object.prototype.hasOwnProperty.call(NAMED_ENTITIES, name) ? NAMED_ENTITIES[name] : whole
+  })
 }
 
 /**

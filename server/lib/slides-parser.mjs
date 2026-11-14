@@ -15,6 +15,8 @@
  * Nested sections = vertical slide groups; we flatten them.
  */
 
+import { decodeHtmlEntities } from './html-toc-extractor.mjs'
+
 const SLIDES_CONTAINER = /<div\b(?=[^>]*\bclass\s*=\s*["'][^"']*\bslides\b)[^>]*>/i
 
 /**
@@ -328,7 +330,7 @@ export function parseRevealSlides(html) {
           const afterSection = content.slice(event.pos, event.pos + 2000)
           let title = ''
           const h1Match = afterSection.match(/<h[12][^>]*>([\s\S]*?)<\/h[12]>/)
-          if (h1Match) title = h1Match[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
+          if (h1Match) title = decodeHtmlEntities(h1Match[1].replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim()
           slides.push(slideEntry(slideIndex++, indexh, indexv, title, id, sectionInner(ei, depth), cls))
         } else {
           // Wrapper section — starts a new horizontal group
@@ -343,7 +345,7 @@ export function parseRevealSlides(html) {
         const afterSection = content.slice(event.pos, event.pos + 2000)
         let title = ''
         const h1Match = afterSection.match(/<h[12][^>]*>([\s\S]*?)<\/h[12]>/)
-        if (h1Match) title = h1Match[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
+        if (h1Match) title = decodeHtmlEntities(h1Match[1].replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim()
         slides.push(slideEntry(slideIndex++, indexh, indexv, title, id, sectionInner(ei, depth), cls))
         indexv++
       }
