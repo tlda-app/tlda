@@ -131,6 +131,7 @@ When `grammar` finishes checking a Reveal deck build (`build_result` with `!buil
 | `flags[].rule` | `string` | Stable rule identifier (e.g. `title-wrap`, `box-overflow`, `multi-env`, `leftover-alt-title`, `inline-math-exceeds-2`). |
 | `flags[].severity` | `'forbidden' \| 'discouraged'` | Diagnostic severity from `tlda-slide-check.mjs`. |
 | `flags[].summary` | `string` | Single-line diagnostic summary shown in the slide popover. |
+| `flags[].rank` / `logprobPerBullet` / `quote` | `number` / `number` / `string` | Present on `low-pcfg-logprob` flags: the slide's place in the rater's `rankedSlides`, its score, and its worst sentence. |
 
 #### Superseding Stale Flags on New Builds
 
@@ -178,6 +179,7 @@ When the human reviewer clicks `×` on a lint flag in the deck UI, the client se
 2. **Slide frame top-right margin pill**:
    - On the active slide frame, a compact semi-transparent pill (`opacity: 0.65`, `1.0` on hover) sits on the top-right outside rim of the slide frame, never overlapping slide content:
      - Label: `title-wrap · sent to <authoring agent>`
+     - The pill keeps a constant screen size. When the navigator's fit leaves no room above the frame, it sits just inside the viewport's top edge at the frame's right.
      - Action: Clicking `×` sends the `lint_exception` chat message to the authoring agent and immediately dismisses the flag.
 
 ---

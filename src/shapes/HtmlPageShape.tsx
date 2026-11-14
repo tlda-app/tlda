@@ -16,6 +16,8 @@ import { useContext, useEffect, useRef, useState, useCallback } from 'react'
 import { appendToken, canPresent, isPresentPermissionKnown, subscribeCanPresent } from '../authToken'
 import { isClassroomDocumentWorkspace } from '../classroom/classroomDocumentWorkspace'
 import { isClassroomSurface } from '../classroom/classroomSurface'
+import { DeckLintFlagPills } from '../DeckLintFlags'
+import { lintFlagsSurfaceAllowed } from '../deck-lint-flags.mjs'
 import { presentationLocationMatchesPage, presentationRoute } from '../presentationRoute'
 import { createMeasuredGeometryWriter } from '../measuredGeometryWrite'
 import { ANCHOR_RESOLVE_TIMEOUT_MS, bookMemberLinkPath, createLinkPeekTracker, createNavigateDedupe, docviewInLayoutExtent, findNavigateTargetShape, iframeServesShapeId, isFailedDocumentLoad, htmlPageReloadUrl } from '../html-page-navigation-helpers'
@@ -2221,6 +2223,18 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
               }}
             />
           ))}
+          {/* The reviewer's lint flag on the active slide, outside its frame's
+              top-right rim (docs/deck-lint-flags.md §3). Authoring only: never
+              the classroom, a ?preview=1 view, an export, or a file-served copy. */}
+          {isNearViewport && urlWithParams && isDeckShape && !!deckFrameRects?.length && project?.projectName
+            && PAGES_FROM !== 'files'
+            && lintFlagsSurfaceAllowed({
+              search: window.location.search,
+              classroom: isClassroomSurface() || isClassroomDocumentWorkspace(),
+              exporting: !!exporting,
+            })
+            ? <DeckLintFlagPills shapeId={shape.id} project={project.projectName} rects={deckFrameRects} />
+            : null}
         </div>
         {/* Shown only when something is broken or unmeasurable — a badge on every
             healthy chapter is a badge nobody reads. The title carries the

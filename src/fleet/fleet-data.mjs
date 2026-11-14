@@ -747,6 +747,9 @@ export async function sendMessage(to, text, opts = {}) {
   if (opts.attachments) body.attachments = opts.attachments
   if (opts.inlineAttachments) body.inline_attachments = opts.inlineAttachments
   if (opts.context) body.context = opts.context
+  // Structured messages (a deck lint exception) carry their own metadata, which
+  // the server merges into the stored event.
+  if (opts.metadata) body.metadata = opts.metadata
   // The human's preamble is the document they're viewing — stamp it so readers
   // render this message's math with that doc's macros (mirrors how agents stamp
   // their working-dir doc). { doc, version }; version captured, not yet resolved.
