@@ -46,6 +46,12 @@ Use `chat()` for conversation and bounded context. Use `delegate()` when the
 recipient owns work whose completion must be tracked. A delegation is durable;
 a short request timeout does not erase it.
 
+To leave a task you hold to a successor, hand it off rather than delegating it
+anew: `delegate({ task_id, handoff: true, agent })` for an existing agent, or
+`delegate({ task_id, handoff: true, mint: {...} })` for a fresh one. The task
+keeps its delegator, so the successor's `report()` goes to whoever gave you the
+task. A minted successor that fails to start gives the task back to you.
+
 Chat can take a short inline message or a structural selection from a Markdown
 file. Use the Markdown form for a longer report that should remain editable and
 versioned. The tool schema describes the currently supported selector syntax.

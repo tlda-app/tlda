@@ -34,15 +34,18 @@ export function appendDelegationMessage(task, {
   toAgentId,
   message,
   delegatedAt = new Date().toISOString(),
+  handoff = false,
 }) {
   if (!task?.id) throw new Error('missing task')
   if (!toAgentId) throw new Error('missing target agent')
   if (!message) throw new Error('missing message')
 
   const existing = task.message || task.description || ''
-  const header = `### Delegated to ${toAgentId}`
+  const header = handoff ? `### Handed off to ${toAgentId}` : `### Delegated to ${toAgentId}`
   const details = [
     fromAgentId ? `From: ${fromAgentId}` : null,
+    // The successor reads this to know whom it answers to.
+    handoff && task.delegated_by ? `Reports to: ${task.delegated_by}` : null,
     `At: ${delegatedAt}`,
   ].filter(Boolean).join('\n')
   const addition = `${header}\n\n${details}\n\n${message}`
@@ -57,6 +60,7 @@ export async function transferTaskLifecycle({
   message,
   description,
   delegatedAt = new Date().toISOString(),
+  handoff = false,
   eventMetadata,
   eventOptions,
   taskMetadataPatch,
@@ -73,7 +77,9 @@ export async function transferTaskLifecycle({
     // A re-delegation may restate the task, not only append to it. Omitting
     // `description` keeps the existing one, which is what a plain hand-off wants.
     description: description ?? task.description,
-    message: appendDelegationMessage(task, { fromAgentId, toAgentId, message, delegatedAt }),
+    // `delegated_by` comes through the spread untouched: a transfer, and a
+    // handoff above all, changes who does the task, not whom it answers to.
+    message: appendDelegationMessage(task, { fromAgentId, toAgentId, message, delegatedAt, handoff }),
   }
   if (taskMetadataPatch) {
     const nextMetadata = { ...(task.metadata || {}) }

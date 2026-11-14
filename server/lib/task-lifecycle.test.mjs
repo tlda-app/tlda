@@ -267,3 +267,32 @@ test('the same append operation sent again appends nothing', async () => {
   assert.equal(other.duplicate, undefined, 'a different operation with the same words is a new follow-up')
   assert.equal(stored.message.split('Evidence found.').length - 1, 2)
 })
+
+test('a handoff transfer moves the owner, keeps the delegator, and says whom the successor reports to', async () => {
+  const upserts = []
+  const delegates = []
+  const fleetStore = {
+    upsertTask: async (t) => { upserts.push(t) },
+    delegate: async (...args) => { delegates.push(args); return { id: 7 } },
+  }
+  const original = { id: 't1', agent: 'outgoing', delegated_by: 'upstream', status: 'pending', description: 'the task', message: 'do it' }
+
+  const { task: moved } = await transferTaskLifecycle({
+    fleetStore, task: original, fromAgentId: 'outgoing', toAgentId: 'successor',
+    message: 'finish it', delegatedAt: '2026-11-14T00:00:00.000Z', handoff: true,
+  })
+
+  assert.equal(moved.agent, 'successor')
+  assert.equal(moved.delegated_by, 'upstream')
+  assert.match(moved.message, /### Handed off to successor\n\nFrom: outgoing\nReports to: upstream\nAt: 2026-11-14T00:00:00.000Z\n\nfinish it$/)
+  assert.equal(delegates[0][0], 'outgoing')
+  assert.equal(delegates[0][1], 'successor')
+})
+
+test('a plain transfer keeps the delegation header', () => {
+  const text = appendDelegationMessage({ id: 't1', delegated_by: 'upstream', message: 'do it' }, {
+    fromAgentId: 'outgoing', toAgentId: 'successor', message: 'more', delegatedAt: '2026-11-14T00:00:00.000Z',
+  })
+  assert.match(text, /### Delegated to successor\n\nFrom: outgoing\nAt: /)
+  assert.doesNotMatch(text, /Reports to:/)
+})

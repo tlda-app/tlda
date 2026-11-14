@@ -2940,7 +2940,24 @@ async function failServerMintShell(agentId, reason) {
   // two-call form got this for free by refusing to send leg 2 after a join
   // failure; composing the operation moves that guard here, where it also covers
   // a caller that stopped listening.
+  //
+  // A handed-off task is someone else's work, delegated before this mint, so
+  // retracting it would close the upstream delegator's task because a
+  // successor failed to start. It goes back to the agent that handed it off.
   for (const task of await fleetStore.getActiveTasksForGoneAgent?.(agentId) || []) {
+    const handedOffBy = task.metadata?.handoff_from
+    if (handedOffBy && handedOffBy !== agentId) {
+      await transferTaskLifecycle({
+        fleetStore,
+        task,
+        fromAgentId: null,
+        toAgentId: handedOffBy,
+        message: `The successor minted to take this task (${agentId}) did not start (${reason || 'mint-launch-failed'}), so the task is back with you.`,
+        eventMetadata: { transfer: true, previous_agent: agentId, handoff_returned: true, reason: reason || 'mint-launch-failed' },
+        taskMetadataPatch: { handoff_from: undefined },
+      })
+      continue
+    }
     await fleetStore.retractTask?.(task.id, { retractedBy: 'mint-launch-failed' })
   }
   await markAgentDeadAndRetire(agentId, reason || 'mint-launch-failed')
@@ -2982,9 +2999,11 @@ async function performDelegate(msg) {
     allow_pending_agent,
     operation_id,
     task_id,
+    handoff,
   } = msg
   if (!agentQuery || (!description && !task_id)) return { error: 'missing agent or description' }
   if (task_id && !taskMsg) return { error: 'missing message for existing task delegation' }
+  if (handoff && !task_id) return { error: 'handoff requires task_id: it hands an existing task to a successor' }
   const previous = operation_id ? await fleetStore.getDelegateOperationResult?.(operation_id) : null
   if (previous?.delegateEventId) {
     return {
@@ -3044,7 +3063,7 @@ async function performDelegate(msg) {
     ...(operation_id ? { client_operation_id: operation_id } : {}),
     ...(requires_approval ? { requires_approval: true } : {}),
     ...(allow_pending_agent && !await fleetStore.findAgent(agentQuery) ? { pending_spawn_delegate: true } : {}),
-    ...(task_id ? { transfer: true, previous_agent: existingTask.agent } : {}),
+    ...(task_id ? { transfer: true, previous_agent: existingTask.agent, ...(handoff ? { handoff: true } : {}) } : {}),
     at: new Date(atMs).toISOString(),
     ...(notify_every != null ? { notify_every: Number(notify_every) } : {}),
     ...(expires_at ? { expires_at: new Date(expiresAtMs).toISOString() } : {}),
@@ -3062,7 +3081,7 @@ async function performDelegate(msg) {
       : {}),
     ...(notifyEverySeconds ? { repeat_seconds: notifyEverySeconds } : {}),
     ...(expires_at ? { expires_at: new Date(expiresAtMs).toISOString() } : {}),
-    ...(task_id ? { transfer: true, previous_agent: existingTask.agent } : {}),
+    ...(task_id ? { transfer: true, previous_agent: existingTask.agent, ...(handoff ? { handoff: true } : {}) } : {}),
   }
   let delegateEvent
   if (existingTask) {
@@ -3077,12 +3096,17 @@ async function performDelegate(msg) {
       // headline back. Absent, the existing description stands.
       description,
       delegatedAt: now,
+      handoff: !!handoff,
       eventMetadata: delegateMetadata,
       eventOptions: { unread: atMs <= nowMs },
       taskMetadataPatch: {
         at: new Date(atMs).toISOString(),
         notify_every: notify_every != null ? Number(notify_every) : undefined,
         expires_at: expires_at ? new Date(expiresAtMs).toISOString() : undefined,
+        // Who handed it over, so a successor that never launches can give the
+        // task back (failServerMintShell). The transfer keeps `delegated_by`,
+        // which is what routes the successor's report upstream.
+        handoff_from: handoff ? existingTask.agent : undefined,
       },
     })
     delegateEvent = transfer.event

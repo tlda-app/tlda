@@ -2184,13 +2184,14 @@ export function getFleetTools() {
     // ---- Task Management ----
     {
       name: 'delegate',
-      description: 'Assign a task to an agent. Pass `task_id` to transfer an existing task by appending `message` and changing its owner. Pass `mint: {}` instead of `agent` to mint a fresh agent and delegate in one call — no name required.',
+      description: 'Assign a task to an agent. Pass `task_id` to transfer an existing task by appending `message` and changing its owner. Pass `mint: {}` instead of `agent` to mint a fresh agent and delegate in one call — no name required. To hand your own task to a successor, pass `task_id` and `handoff: true` with `agent` or `mint`: the successor reports to whoever delegated the task, not to you.',
       inputSchema: {
         type: 'object',
         properties: {
           help: { type: 'boolean', description: 'Return valid target-machine, harness, model, and permission-profile choices without delegating.' },
           agent: { type: 'string', description: 'Agent identifier — session UUID, agent name, or friendly name. Omit when using mint.' },
           task_id: { type: 'string', description: 'Existing task ID to transfer to `agent`. The task keeps its identity and history; `message` is appended as the remaining work.' },
+          handoff: { type: 'boolean', description: 'Hand the existing `task_id` to a successor, an existing `agent` or a fresh `mint`, because you are leaving it. The task keeps its delegator, so the successor\'s report() goes to whoever delegated the task to you, not to you. Requires task_id.' },
           mint: {
             type: 'object',
             description: 'Mint a fresh agent and delegate in one call. Mutually exclusive with agent.',
@@ -3735,8 +3736,11 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
     if (args.agent && args.mint) {
       return { content: [{ type: 'text', text: 'Provide agent or mint, not both.' }], isError: true };
     }
-    if (args.task_id && args.mint) {
-      return { content: [{ type: 'text', text: 'Transfer an existing task to an existing agent; provide agent, not mint.' }], isError: true };
+    if (args.handoff && !args.task_id) {
+      return { content: [{ type: 'text', text: 'handoff: true transfers an existing task to a successor, so it needs task_id: the task you are handing over, with agent (an existing successor) or mint (a fresh one).' }], isError: true };
+    }
+    if (args.task_id && args.mint && !args.handoff) {
+      return { content: [{ type: 'text', text: 'task_id with mint hands that task to the agent you are minting. Pass handoff: true to do that, or pass agent instead of mint to transfer it to an existing agent.' }], isError: true };
     }
 
     if (!args.agent && !args.mint) {
@@ -3794,6 +3798,7 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
         from: activeAgentId(),
         agent: targetAgent,
         task_id: args.task_id || undefined,
+        handoff: args.handoff ? true : undefined,
         // Undefined on a transfer the caller did not retitle. The server reads
         // that as "keep the existing description" -- see transferTaskLifecycle.
         description,
@@ -3882,7 +3887,7 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
       // both -- is in the outbox under one operation_id and will be retried. It
       // is no longer a point at which half the work is silently discarded.
       if (spawnResult?.queued) {
-        return { content: [{ type: 'text', text: `Mint of ${agentName} with its task is queued durably (operation_id: ${spawnResult.operation_id}); it will be retried under that id. The delegation travels with the mint, so nothing is lost -- do not re-send.\ntask: ${description}` }] };
+        return { content: [{ type: 'text', text: `Mint of ${agentName} with its task is queued durably (operation_id: ${spawnResult.operation_id}); it will be retried under that id. The delegation travels with the mint, so nothing is lost -- do not re-send.\ntask: ${headline}` }] };
       }
 
       const shellAgentId = spawnResult?.agent_id || spawnResult?.agentId || spawnResult?.agent?.id;
@@ -3891,7 +3896,7 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
         return { content: [{ type: 'text', text: `mint accepted as ${agentName}, but returned no agent id. The task may not have attached; check the roster.` }], isError: true };
       }
       if (!spawnResult?.task_id) {
-        return { content: [{ type: 'text', text: `mint reserved ${assignedName} (${shellAgentId}), but the server returned no task id, so the delegation did not attach: ${description}` }], isError: true };
+        return { content: [{ type: 'text', text: `mint reserved ${assignedName} (${shellAgentId}), but the server returned no task id, so the delegation did not attach: ${headline}` }], isError: true };
       }
       // A mint that collided hands back a different agent than asked for. Say
       // so first, loudly: the caller acts on the assigned name, and the
@@ -3906,7 +3911,7 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
       return {
         content: [{
           type: 'text',
-          text: `${rotationNotice}${mintWarnings.map(line => `${line}\n`).join('')}Minted ${assignedName} and delegated [${spawnResult.task_id}] to ${shellAgentId}: ${description}\nmint_mailbox_id: ${spawnResult.mailbox_id || '(none)'}\nagent_id: ${shellAgentId}\nfriendly_name: ${assignedName}\nThe task is attached now; the agent is still starting and is notified when it joins. A launch failure retracts the task.${waitHint}`,
+          text: `${rotationNotice}${mintWarnings.map(line => `${line}\n`).join('')}Minted ${assignedName} and ${args.handoff ? 'handed off' : 'delegated'} [${spawnResult.task_id}] to ${shellAgentId}: ${headline}\nmint_mailbox_id: ${spawnResult.mailbox_id || '(none)'}\nagent_id: ${shellAgentId}\nfriendly_name: ${assignedName}\nThe task is attached now; the agent is still starting and is notified when it joins. A launch failure retracts the task.${waitHint}`,
         }],
       };
     }
@@ -3920,7 +3925,7 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
       if (spawnedInfo) {
         return { content: [{ type: 'text', text: `Spawned ${spawnedInfo.friendly_name} (${spawnedInfo.agent_id}) and delegated [${data.task_id}]: ${description}\nagent_id: ${spawnedInfo.agent_id}\nfriendly_name: ${spawnedInfo.friendly_name}` }] };
       }
-      const verb = args.task_id ? 'Transferred' : 'Delegated';
+      const verb = args.handoff ? 'Handed off' : args.task_id ? 'Transferred' : 'Delegated';
       return { content: [{ type: 'text', text: `${verb} to ${agent} [${data.task_id}]: ${headline}` }] };
     } catch (e) {
       return { content: [{ type: 'text', text: `Delegate failed before transport ACK: ${e.message}` }], isError: true };
