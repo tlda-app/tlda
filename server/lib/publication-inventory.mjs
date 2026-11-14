@@ -2,11 +2,39 @@ import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { join, posix } from 'node:path'
 import { collectHtmlArtifactPaths } from '../../cli/lib/html-artifact-files.mjs'
+import { isSolutionPage } from '../../shared/solution-pages.mjs'
+
+/**
+ * The page a publication posts for one `page-info.json` entry.
+ *
+ * `page-info.json` is the AUTHORING page list. A homework master renders
+ * twice, the student handout (`<stem>.html`) and the whole assignment
+ * (`<stem>-solutions.html`), and the linker (`book-link.mjs`,
+ * `authoringPages`) lists the whole assignment once so the author sees one
+ * page. A publication is not an author: it posts the handout, so a solutions
+ * entry here names its handout, which the linker left beside it on disk. No
+ * handout means nothing to post, and the inventory refuses by name rather
+ * than falling through to the solutions file. Skip, chat#10483037: "it is not
+ * fucking possible, for anyone to look at a fucking solution." Measured
+ * 2026-11-14: `class-publish live --refresh homework-07 --stage-only` staged
+ * `homework/homework-07-solutions.html` (23 solution blocks) and no student
+ * page, because this function took the authoring list as the posting list.
+ */
+function publishedPageFor(output, page) {
+  const file = page?.file
+  if (typeof file !== 'string' || !/\.html?$/i.test(file)) return null
+  if (!isSolutionPage({ file, page })) return file
+  const handout = file.replace(/(?:-|\.)solutions(\.html?)$/i, '$1')
+  if (handout === file || !existsSync(join(output, handout)) || !statSync(join(output, handout)).isFile()) {
+    throw new Error(`${file} is a solutions page and its student page ${handout} is not in this build; a publication never posts solutions`)
+  }
+  return handout
+}
 
 /** Inventory rendered pages and their referenced assets, excluding the copied source tree. */
 export function inventoryRenderedDocuments(output) {
   const pages = JSON.parse(readFileSync(join(output, 'page-info.json'), 'utf8'))
-  const roots = [...new Set(pages.map(page => page.file).filter(file => /\.html?$/i.test(file || '')))]
+  const roots = [...new Set(pages.map(page => publishedPageFor(output, page)).filter(Boolean))]
   for (const mainFile of roots) {
     if (mainFile.startsWith('/') || mainFile.split(/[\\/]/).includes('..')) {
       throw new Error(`Invalid rendered page path: ${mainFile}`)

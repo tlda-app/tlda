@@ -80,3 +80,38 @@ test('rendered inventory keeps embeds and downloads without following course nav
     assert.equal(result.files.find(file => file.path === 'homework/download.zip').sha256, sha256('embedded download'))
   } finally { rmSync(output, { recursive: true, force: true }) }
 })
+
+// The authoring page list names a homework's whole assignment once; a
+// publication posts its student page instead and never the solutions file.
+test('a homework solutions entry publishes as its student page, never as itself', () => {
+  const output = mkdtempSync(join(tmpdir(), 'rendered-inventory-'))
+  const put = (path, bytes) => {
+    mkdirSync(join(output, path, '..'), { recursive: true })
+    writeFileSync(join(output, path), bytes)
+  }
+  try {
+    put('page-info.json', JSON.stringify([{
+      file: 'homework/homework-07-solutions.html', variant: 'solutions', source: { file: 'homework/homework-07.qmd' },
+    }]))
+    put('homework/homework-07-solutions.html', '<div class="callout-solution">answer</div><img src="homework-07-solutions_files/plot.png">')
+    put('homework/homework-07-solutions_files/plot.png', 'solutions figure')
+    put('homework/homework-07.html', '<div class="callout-starter">template</div><img src="homework-07_files/plot.png">')
+    put('homework/homework-07_files/plot.png', 'handout figure')
+    put('homework/handouts/homework-07-handout.zip', 'student template files')
+    const result = inventoryRenderedDocuments(output)
+    assert.deepEqual(result.missing, [])
+    assert.deepEqual(result.files.map(file => file.path).sort(), [
+      'homework/homework-07.html', 'homework/homework-07_files/plot.png', 'homework/handouts/homework-07-handout.zip',
+    ].sort())
+  } finally { rmSync(output, { recursive: true, force: true }) }
+})
+
+test('a solutions entry with no student page in the build is refused by name', () => {
+  const output = mkdtempSync(join(tmpdir(), 'rendered-inventory-'))
+  try {
+    writeFileSync(join(output, 'page-info.json'), JSON.stringify([{ file: 'homework/homework-07-solutions.html', variant: 'solutions' }]))
+    mkdirSync(join(output, 'homework'))
+    writeFileSync(join(output, 'homework/homework-07-solutions.html'), '<div class="callout-solution">answer</div>')
+    assert.throws(() => inventoryRenderedDocuments(output), /homework\/homework-07\.html is not in this build; a publication never posts solutions/)
+  } finally { rmSync(output, { recursive: true, force: true }) }
+})
