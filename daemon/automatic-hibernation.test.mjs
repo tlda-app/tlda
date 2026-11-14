@@ -3,7 +3,7 @@ import test from 'node:test'
 import { execFileSync } from 'node:child_process'
 import { createAgentStatus as currentAgentStatus } from './agent-status.mjs'
 import { createEvidenceAdmission } from './agent-evidence.mjs'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { connect } from '@nats-io/transport-node'
@@ -15,6 +15,7 @@ import { downSubject } from '../shared/fleet-daemon-subjects.mjs'
 import { NEED_NATS, startTestBroker } from '../server/lib/test-support/broker.mjs'
 import { createTerminalRpc as currentTerminalRpc } from './terminal-rpc.mjs'
 import { paneReadyForInput } from '../agent-runtime/status-classifier.mjs'
+import { claudeRateLimitMenu } from './agent-status.mjs'
 
 // The same behavioral assertion can run against the original kill handler,
 // read from Git in memory. No old service or second runtime is started.
@@ -325,4 +326,46 @@ test('unknown guard, malformed condition, and a binding race all hold without ki
   const race = killHarness(async () => { race.row.sessionId = 'session-b'; return { held: false } })
   assert.equal((await race.rpc.handlers['kill-session'](automatic)).reason, 'terminal-binding-changed')
   assert.equal(race.calls.length, 0)
+})
+
+// Captured from a live Claude Code 2.1.325 pane parked on the rate-limit menu.
+const RATE_LIMIT_MENU_PANE = readFileSync(new URL('./fixtures/claude-rate-limit-menu.pane.txt', import.meta.url), 'utf8')
+
+test('a Claude pane parked on the rate-limit menu is a completed turn eligible for hibernation', async () => {
+  const h = activityHarness({ kind: 'claude', initialPane: RATE_LIMIT_MENU_PANE })
+  h.evidence('thinking', 'turn-1')
+  h.evidence('idle', 'turn-1')
+  await h.inspect()
+  h.advance(1_199_000)
+  assert.equal((await h.inspect()).reason, 'local-idle-threshold')
+  h.advance(1000)
+  const decision = await h.inspect()
+  assert.equal(decision.held, false)
+  assert.equal(decision.reason, 'local-idle-confirmed')
+})
+
+test('only the whole rate-limit menu frame reads as idle', async () => {
+  assert.equal(claudeRateLimitMenu(RATE_LIMIT_MENU_PANE), true)
+  const variants = {
+    'different first option': RATE_LIMIT_MENU_PANE.replace('Stop and wait for limit to reset', 'Yes, allow once'),
+    'trust dialog title': RATE_LIMIT_MENU_PANE.replace('What do you want to do?', 'Do you trust the files in this folder?'),
+    'unparsed line in menu': RATE_LIMIT_MENU_PANE.replace('    \x1b[38;5;246m3. ', 'unparsed text\n    \x1b[38;5;246m3. '),
+    'missing guide': RATE_LIMIT_MENU_PANE.replace(/.*confirm.*\n/, ''),
+    'no rule': RATE_LIMIT_MENU_PANE.replace(/─+/, ''),
+  }
+  for (const [name, pane] of Object.entries(variants)) {
+    assert.notEqual(pane, RATE_LIMIT_MENU_PANE, `${name}: variant must differ`)
+    assert.equal(claudeRateLimitMenu(pane), false, name)
+    const h = activityHarness({ kind: 'claude', initialPane: pane })
+    h.evidence('idle', 'turn-1')
+    await h.inspect()
+    h.advance(25 * 60_000)
+    assert.equal((await h.inspect()).reason, 'local-idle-unconfirmed', name)
+  }
+  // Another harness drawing the same text is not a Claude rate-limit menu.
+  const codex = activityHarness({ kind: 'codex', initialPane: RATE_LIMIT_MENU_PANE })
+  codex.evidence('idle', 'turn-1')
+  await codex.inspect()
+  codex.advance(25 * 60_000)
+  assert.equal((await codex.inspect()).reason, 'local-idle-unconfirmed')
 })

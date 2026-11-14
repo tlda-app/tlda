@@ -25,6 +25,29 @@ function paneActivity(harnessKind, pane, prevState, now) {
   return { activity, state: classified.state || null }
 }
 
+// Claude Code's interactive rate-limit menu (CLI 2.1.325; frame captured from
+// a live pane, daemon/fixtures/claude-rate-limit-menu.pane.txt). The turn has
+// ended; the session waits for a person to pick an option, so the menu is an
+// idle frame. Only the whole frame counts: below the last rule there is the
+// title, numbered options whose first is "Stop and wait for limit to reset",
+// and the input guide -- nothing else.
+const PANE_ANSI_RE = /\x1b\[[0-9;]*[A-Za-z]/g
+const RATE_LIMIT_MENU_TITLE = 'What do you want to do?'
+const RATE_LIMIT_MENU_FIRST_RE = /^(?:❯ )?1\. Stop and wait for limit to reset$/
+const RATE_LIMIT_MENU_OPTION_RE = /^(?:❯ )?\d+\. \S.*$/
+const RATE_LIMIT_MENU_GUIDE = 'Enter to confirm · Esc to cancel'
+export function claudeRateLimitMenu(pane = '') {
+  const lines = String(pane).replace(PANE_ANSI_RE, '').split('\n').map(line => line.trim())
+  const rule = lines.findLastIndex(line => /^─+$/.test(line))
+  if (rule < 0) return false
+  const frame = lines.slice(rule + 1).filter(Boolean)
+  if (frame.length < 3 || frame[0] !== RATE_LIMIT_MENU_TITLE || frame.at(-1) !== RATE_LIMIT_MENU_GUIDE) return false
+  const options = frame.slice(1, -1)
+  return RATE_LIMIT_MENU_FIRST_RE.test(options[0])
+    && options.every((line, i) => RATE_LIMIT_MENU_OPTION_RE.test(line) && line.replace(/^❯ /, '').startsWith(`${i + 1}. `))
+    && options.filter(line => line.startsWith('❯ ')).length === 1
+}
+
 function decideActivityEdge(prev, pending, next, confirm = 2) {
   if (next === prev) return { emit: null, prev, pending: null }
   if (LIVE.has(next)) return { emit: next, prev: next, pending: null }
@@ -337,7 +360,10 @@ export function createAgentStatus({
     // deliberately never supply it (pic-route-reviewer, 9997580).
     if (completedQuiet && endsCompleted) presentTenseReady.add(agent.id)
     else presentTenseReady.delete(agent.id)
-    const ready = paneReadyForInput(harnessForAgent(agent).kind, pane) || !!completedQuiet
+    const kind = harnessForAgent(agent).kind
+    const ready = paneReadyForInput(kind, pane)
+      || (kind === 'claude' && claudeRateLimitMenu(pane))
+      || !!completedQuiet
     // The store says when its completed turn ended. Idle began then, not at
     // this scan: after a restart the scan is the first look, and starting the
     // clock there reset every agent's idle time on every deploy.
