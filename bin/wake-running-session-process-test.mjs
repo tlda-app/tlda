@@ -457,6 +457,44 @@ try {
     assert.match(sameEnvBareOutcome.error?.message || '', /4134/)
   }
 
+  // 6c. Bot wake self-collision & sibling-bot lsof guard (2026-11-13 todd/grammar incident):
+  // Concurrent `tlda agent wake bot:testing:todd`, `tlda agent wake bot:testing:grammar`,
+  // `tlda bot manager`, `fleet-daemon.mjs`, and sibling bots (`chat-lint.testing.pid`)
+  // must NEVER block waking a stopped `bot:testing:todd`.
+  {
+    const toddSid = 'bot:testing:todd'
+    const toddOutcome = await runWakeScenario({
+      mintId: toddSid,
+      fleetId: 'fleet:todd',
+      friendlyName: 'todd',
+      harness: 'bot',
+      modelAlias: 'bot',
+      sessionId: toddSid,
+      botScript: '/Users/skip/work/tlda-bots/todd/todd.mjs',
+      psText: [
+        '  PID  PPID ARGS',
+        '53997     1 /opt/homebrew/bin/node --import tsx /Users/skip/work/deploy/testing-current/bin/fleet-daemon.mjs',
+        '70000     1 /opt/homebrew/Cellar/node/26.3.1/bin/node /opt/homebrew/bin/tlda bot manager',
+        '90851 70000 /opt/homebrew/Cellar/node/26.3.1/bin/node /Users/skip/work/deploy/testing-current/cli/tlda.mjs agent wake bot:testing:todd',
+        '90852 70000 /opt/homebrew/Cellar/node/26.3.1/bin/node /Users/skip/work/deploy/testing-current/cli/tlda.mjs agent wake bot:testing:grammar',
+        '19108  3988 /opt/homebrew/Cellar/node/26.3.1/bin/node /Users/skip/work/tlda-bots/lint/lint-bot.mjs',
+      ].join('\n'),
+      openFilesText: [
+        'p53997',
+        'n/Users/skip/work/deploy/testing-current/bin/fleet-daemon.mjs',
+        'p90851',
+        'n/Users/skip/work/deploy/testing-current/cli/tlda.mjs',
+        'p90852',
+        'n/Users/skip/work/deploy/testing-current/cli/tlda.mjs',
+        'p19108',
+        'n/Users/skip/.config/tlda/chat-lint.testing.pid',
+        'n/Users/skip/.config/tlda/chat-lint.testing.heartbeat',
+      ].join('\n'),
+    })
+    assert.equal(toddOutcome.ok, true, 'wake CLI, fleet-daemon, and sibling bots must not block waking stopped todd')
+    assert.equal(toddOutcome.spawned.length, 1)
+  }
+
   // 7. Control: when only other sessions or non-harness processes (e.g. grep) exist on the box, wake launches normally.
   {
     const sid = '99999999-0000-4000-8000-111111111111'

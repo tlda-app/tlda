@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { createBot, createTransportFixture } from './index.mjs'
+import { appendBoundedHeartbeatLine, createBot, createTransportFixture, trimHeartbeatFile } from './index.mjs'
 
 const turn = () => new Promise(resolve => setImmediate(resolve))
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -131,4 +131,63 @@ test('chat forwards optional metadata on outbound chat frames', async t => {
   assert.ok(sentChat)
   assert.equal(sentChat.to, 'fleet:author')
   assert.deepEqual(sentChat.metadata, lintCardMeta)
+})
+
+test('oversized heartbeat file is trimmed to complete recent JSONL lines on send-state edge', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'send-state-cap-'))
+  const heartbeatFile = join(directory, 'probe.heartbeat')
+  const seed = Array.from({ length: 40 }, (_, i) => JSON.stringify({ ts: 1000 + i, reason: 'tick', seq: i })).join('\n') + '\n'
+  writeFileSync(heartbeatFile, seed)
+  const initialSize = statSync(heartbeatFile).size
+  assert.ok(initialSize > 1000)
+
+  pinEnv()
+  t.after(restoreEnv)
+  const transport = createTransportFixture()
+  const bot = createBot({
+    name: 'sendprobe',
+    fleetId: 'fleet:sendprobe',
+    pidFile: join(directory, 'sendprobe.pid'),
+    server: 'http://fixture.test',
+    WebSocketClass: transport.WebSocketClass,
+    reconnectInitialMs: 1,
+    reconnectMaxMs: 1,
+    heartbeatFile,
+    heartbeatMaxBytes: 512,
+    heartbeatRetainBytes: 256,
+  }).start()
+  t.after(() => bot.stop())
+
+  await login(transport.sockets[0], 'sendprobe')
+  transport.sockets[0].close()
+  bot.chat('fleet:x', 'triggers down edge and trim')
+
+  const afterSize = statSync(heartbeatFile).size
+  assert.ok(afterSize <= 256, `expected trimmed size <= 256, got ${afterSize}`)
+  const lines = heartbeatLines(heartbeatFile)
+  assert.ok(lines.length >= 2)
+  assert.equal(lines.at(-1).reason, 'send-down')
+  assert.equal(lines.at(-1).sendUp, false)
+})
+
+test('trimHeartbeatFile preserves mtime when requested and never creates a missing file', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'heartbeat-trim-'))
+  const missing = join(directory, 'missing.heartbeat')
+  assert.equal(trimHeartbeatFile(missing, { maxBytes: 100, retainBytes: 50 }), false)
+  assert.equal(appendBoundedHeartbeatLine(missing, '{"ts":1}', { requireExisting: true }), false)
+  assert.equal(existsSync(missing), false)
+
+  const file = join(directory, 'stale.heartbeat')
+  const payload = Array.from({ length: 20 }, (_, i) => JSON.stringify({ ts: i, reason: 'tick' })).join('\n') + '\n'
+  writeFileSync(file, payload)
+  const staleDate = new Date('2026-01-01T00:00:00.000Z')
+  utimesSync(file, staleDate, staleDate)
+
+  const trimmed = trimHeartbeatFile(file, { maxBytes: 200, retainBytes: 120, preserveMtime: true })
+  assert.equal(trimmed, true)
+  const st = statSync(file)
+  assert.ok(st.size <= 120)
+  assert.equal(Math.floor(st.mtimeMs / 1000), Math.floor(staleDate.getTime() / 1000))
+  const lines = heartbeatLines(file)
+  assert.equal(lines.at(-1).ts, 19)
 })

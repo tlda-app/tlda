@@ -107,9 +107,14 @@ export async function uniqueSessionName(base, { tmuxSocket = process.env.TMUX_SO
   }
 }
 
+function isTldaInfrastructureOrCli(args) {
+  return /(?:^|[\s'"/\\])(?:mcp-server[/\\](?:index|fleet-server)\.mjs|@playwright[/\\]mcp[/\\]|cli[/\\]tlda\.mjs|tlda(?:-dev)?(?:\s|$|['"])|(?:daemon|bin)[/\\]fleet-daemon\.mjs|server[/\\](?:unified-server|fleet-service)\.mjs|bin[/\\]fence-seatbelt\.mjs)/.test(args)
+}
+
 function isHarnessRuntime(args) {
   // A shell can mention the command it will run without having started it.
   // Match the executable (including Node harness launchers), as the census does.
+  if (isTldaInfrastructureOrCli(args)) return false
   return /^(?:(?:[^\s]*[/\\])?node(?:\.exe)?\s+)?(?:[^\s]*[/\\])?(agy|claude|codex|goose|muse(?:-bin-[\w.-]+)?)(?:\.exe)?(?:\s|$)/.test(args)
     || /^(?:[^\s]*[/\\])?node(?:\.exe)?(?:\s|$).*?\.mjs\b/.test(args)
 }
@@ -131,9 +136,17 @@ function isHarnessRuntimeForKind(args, harness) {
   if (harness === 'goose') return /^(?:(?:[^\s]*[/\\])?node(?:\.exe)?\s+)?(?:[^\s]*[/\\])?goose(?:\.exe)?(?:\s|$)/.test(args)
   if (harness === 'bot') {
     return /^(?:[^\s]*[/\\])?node(?:\.exe)?(?:\s|$).*?\.(?:m?js|cjs)\b/.test(args)
-      && !/mcp-server[/\\](?:index|fleet-server)\.mjs/.test(args)
+      && !isTldaInfrastructureOrCli(args)
   }
   return isHarnessRuntime(args)
+}
+
+function inferBotName({ mintId = null, sessionId = null } = {}) {
+  for (const id of [mintId, sessionId]) {
+    const match = typeof id === 'string' ? id.match(/^bot:[^:]+:([^:\s'"]+)$/) : null
+    if (match?.[1]) return match[1]
+  }
+  return null
 }
 
 function extractExplicitSessionIdFromArgs(lineageArgs) {
@@ -188,17 +201,18 @@ function scanLiveSessionInPs(psText, {
   }
 
   const effectiveEnvName = inferBotEnvName({ envName, daemonKey, mintId, sessionId })
-  const sessionTokenRe = sessionId
+  const effectiveMintId = mintId || (harness === 'bot' ? sessionId : null)
+  const sessionTokenRe = (sessionId && harness !== 'bot')
     ? new RegExp(`(?:^|[\\s'"=/])${escapeRegExp(sessionId)}(?:$|[\\s'"])`)
     : null
-  const mintEnvRe = mintId
-    ? new RegExp(`(?:^|[\\s'"])(?:mcp_servers\\.tlda\\.env\\.)?(?:FLEET_MINT_ID|FLEET_LOCAL_ID)=(?:"${escapeRegExp(mintId)}"|'${escapeRegExp(mintId)}'|${escapeRegExp(mintId)}(?:$|[\\s'"]))|tlda-muse-launch[/\\\\]${escapeRegExp(mintId)}(?:$|[\\s'"/\\\\])`)
+  const mintEnvRe = effectiveMintId
+    ? new RegExp(`(?:^|[\\s'"])(?:mcp_servers\\.tlda\\.env\\.)?(?:FLEET_MINT_ID|FLEET_LOCAL_ID)=(?:"${escapeRegExp(effectiveMintId)}"|'${escapeRegExp(effectiveMintId)}'|${escapeRegExp(effectiveMintId)}(?:$|[\\s'"]))|tlda-muse-launch[/\\\\]${escapeRegExp(effectiveMintId)}(?:$|[\\s'"/\\\\])`)
     : null
   const fleetEnvRe = fleetId
     ? new RegExp(`(?:^|[\\s'"])(?:mcp_servers\\.tlda\\.env\\.)?FLEET_ID=(?:"${escapeRegExp(fleetId)}"|'${escapeRegExp(fleetId)}'|${escapeRegExp(fleetId)}(?:$|[\\s'"]))|agent-hook\\?agent=${escapeRegExp(encodeURIComponent(fleetId))}`)
     : null
-  const gooseShortId = (harness === 'goose' && (fleetId || mintId))
-    ? `fleet-${String(fleetId || mintId).replace(/^fleet:/, '').slice(0, 8)}`
+  const gooseShortId = (harness === 'goose' && (fleetId || effectiveMintId))
+    ? `fleet-${String(fleetId || effectiveMintId).replace(/^fleet:/, '').slice(0, 8)}`
     : null
   const gooseNameRe = gooseShortId
     ? new RegExp(`(?:^|\\s)--name(?:\\s+|=)(?:"${escapeRegExp(gooseShortId)}"|'${escapeRegExp(gooseShortId)}'|${escapeRegExp(gooseShortId)}(?:$|[\\s'"]))`)
@@ -219,13 +233,9 @@ function scanLiveSessionInPs(psText, {
     while (cur && Number(cur) > 1 && !visited.has(cur) && argsByPid.has(cur)) {
       visited.add(cur)
       const parentArgs = argsByPid.get(cur) || ''
-      if (isTmuxProcess(parentArgs)) break
+      if (isTmuxProcess(parentArgs) || isTldaInfrastructureOrCli(parentArgs)) break
       lineageArgs.push(parentArgs)
       cur = parentByPid.get(cur)
-    }
-
-    if (sessionTokenRe && lineageArgs.some(line => sessionTokenRe.test(line))) {
-      return { match: { pid, args, matchedBy: 'session-id' }, openFileCandidatePids, argsByPid }
     }
 
     const explicitSessionId = extractExplicitSessionIdFromArgs(lineageArgs)
@@ -234,7 +244,7 @@ function scanLiveSessionInPs(psText, {
     }
 
     const explicitMintId = extractEnvValueFromArgs(lineageArgs, ['FLEET_MINT_ID', 'FLEET_LOCAL_ID'])
-    if (explicitMintId && mintId && explicitMintId !== mintId) {
+    if (explicitMintId && effectiveMintId && explicitMintId !== effectiveMintId) {
       continue
     }
 
@@ -248,14 +258,18 @@ function scanLiveSessionInPs(psText, {
       continue
     }
 
+    if (sessionTokenRe && lineageArgs.some(line => sessionTokenRe.test(line))) {
+      return { match: { pid, args, matchedBy: 'session-id' }, openFileCandidatePids, argsByPid }
+    }
+
     if (mintEnvRe && lineageArgs.some(line => mintEnvRe.test(line))) {
       return { match: { pid, args, matchedBy: 'mint-id' }, openFileCandidatePids, argsByPid }
     }
 
-    const botNeedsEnvDisambiguation = harness === 'bot' && Boolean(mintId || effectiveEnvName || daemonKey)
+    const botNeedsEnvDisambiguation = harness === 'bot' && Boolean(effectiveMintId || effectiveEnvName || daemonKey)
     const botEnvConfirmedInArgs = !botNeedsEnvDisambiguation
       || Boolean(
-        (mintId && explicitMintId === mintId)
+        (effectiveMintId && explicitMintId === effectiveMintId)
         || (effectiveEnvName && explicitEnvName === effectiveEnvName)
         || (daemonKey && explicitDaemonKey === daemonKey),
       )
@@ -274,7 +288,7 @@ function scanLiveSessionInPs(psText, {
       continue
     }
 
-    if (sessionId && !explicitSessionId) {
+    if (harness !== 'bot' && sessionId && !explicitSessionId) {
       openFileCandidatePids.push(pid)
     }
   }
@@ -336,15 +350,15 @@ export async function findLiveSessionProcess({
     const lsofText = await readFiles(openFileCandidatePids)
     if (lsofText) {
       const matchers = []
-      if (sessionId) {
+      if (sessionId && harness !== 'bot') {
         matchers.push(new RegExp(`(?:^|[/\\\\-])${escapeRegExp(sessionId)}(?:$|[./\\\\])`))
       }
       if (harness === 'bot') {
         if (botPidFile) matchers.push(new RegExp(`${escapeRegExp(botPidFile)}$`))
         if (botHeartbeatFile) matchers.push(new RegExp(`${escapeRegExp(botHeartbeatFile)}$`))
-        if (effectiveEnvName) {
-          matchers.push(new RegExp(`\\.${escapeRegExp(effectiveEnvName)}\\.(?:pid|heartbeat)$`))
-          matchers.push(new RegExp(`[/\\\\]${escapeRegExp(effectiveEnvName)}-(?:current|releases)[/\\\\]`))
+        const botName = inferBotName({ mintId, sessionId })
+        if (botName && effectiveEnvName) {
+          matchers.push(new RegExp(`(?:^|[/\\\\])${escapeRegExp(botName)}\\.${escapeRegExp(effectiveEnvName)}\\.(?:pid|heartbeat)$`))
         }
       }
       if (matchers.length > 0) {

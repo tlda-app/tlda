@@ -16,13 +16,63 @@
 // TLDA_BOT_TMUX_SESSION wire it into normal fleet lifecycle machinery.
 
 import WebSocket from 'ws';
-import { appendFileSync, writeFileSync, readFileSync, existsSync, unlinkSync, mkdirSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { getServerUrl, getRwToken } from '../../shared/config.mjs';
 import { ResilientWS } from '../../shared/resilient-ws.mjs';
 import { createCommandRegistry } from './commands.mjs';
 import { createMuteState } from './mute.mjs';
+
+export const HEARTBEAT_MAX_BYTES = 256 * 1024;
+export const HEARTBEAT_RETAIN_BYTES = 128 * 1024;
+
+export function trimHeartbeatFile(file, {
+  maxBytes = HEARTBEAT_MAX_BYTES,
+  retainBytes = HEARTBEAT_RETAIN_BYTES,
+  preserveMtime = false,
+} = {}) {
+  if (!file || !existsSync(file)) return false;
+  const st = statSync(file);
+  if (st.size <= maxBytes) return false;
+  const keepTarget = Math.max(1, Math.min(maxBytes, retainBytes));
+  const readStart = Math.max(0, st.size - keepTarget);
+  const fd = openSync(file, 'r');
+  let tail;
+  try {
+    const buf = Buffer.alloc(st.size - readStart);
+    const bytesRead = readSync(fd, buf, 0, buf.length, readStart);
+    tail = buf.subarray(0, bytesRead).toString('utf8');
+  } finally {
+    closeSync(fd);
+  }
+  if (readStart > 0) {
+    const firstNewline = tail.indexOf('\n');
+    if (firstNewline >= 0 && firstNewline + 1 < tail.length) {
+      tail = tail.slice(firstNewline + 1);
+    }
+  }
+  const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
+  writeFileSync(tmp, tail);
+  if (preserveMtime) {
+    utimesSync(tmp, st.atime, st.mtime);
+  }
+  renameSync(tmp, file);
+  return true;
+}
+
+export function appendBoundedHeartbeatLine(file, line, {
+  maxBytes = HEARTBEAT_MAX_BYTES,
+  retainBytes = HEARTBEAT_RETAIN_BYTES,
+  requireExisting = false,
+} = {}) {
+  if (!file) return false;
+  if (requireExisting && !existsSync(file)) return false;
+  const payload = String(line).endsWith('\n') ? String(line) : `${line}\n`;
+  appendFileSync(file, payload);
+  trimHeartbeatFile(file, { maxBytes, retainBytes, preserveMtime: false });
+  return true;
+}
 
 // A bot carries `bot`, and it is not the caller's to leave off. Skip, 2026-08-13:
 // "I think all bots should probably carry the bot label … obviously it's the
@@ -65,6 +115,8 @@ export function createBot({
   livenessProbeIntervalMs = 30_000, livenessProbeTimeoutMs = 10_000,
   canonicalRefreshIntervalMs = 30_000, canonicalRefreshTimeoutMs = 10_000,
   heartbeatFile = null,
+  heartbeatMaxBytes = HEARTBEAT_MAX_BYTES,
+  heartbeatRetainBytes = HEARTBEAT_RETAIN_BYTES,
 } = {}) {
   const key = (process.env.TLDA_BOT_NAME || name).toLowerCase();
   const SERVER = server || process.env.TLDA_SERVER || getServerUrl();
@@ -318,8 +370,11 @@ export function createBot({
   function sendStateEdge(up) {
     if (!HEARTBEAT_FILE) return;
     try {
-      if (!existsSync(HEARTBEAT_FILE)) return;
-      appendFileSync(HEARTBEAT_FILE, JSON.stringify({ ts: Date.now(), reason: up ? 'send-up' : 'send-down', sendUp: up }) + '\n');
+      appendBoundedHeartbeatLine(
+        HEARTBEAT_FILE,
+        JSON.stringify({ ts: Date.now(), reason: up ? 'send-up' : 'send-down', sendUp: up }),
+        { maxBytes: heartbeatMaxBytes, retainBytes: heartbeatRetainBytes, requireExisting: true },
+      );
     } catch { /* telemetry — never crash the bot */ }
   }
   function sendRaw(msg) {
