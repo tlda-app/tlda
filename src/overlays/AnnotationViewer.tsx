@@ -590,7 +590,7 @@ export function AnnotationViewer({
       {/* Canvas — read-only, full page width, click anywhere to pin */}
       <div ref={canvasWrapRef} className="annotation-viewer-canvas" style={{ height: size.h }}>
         {data.frame ? (
-          <SlideIframePreview frame={data.frame} width={size.w} height={size.h} />
+          <SlideIframePreview key={data.managedSurfaceId} frame={data.frame} width={size.w} height={size.h} />
         ) : (
         <CanvasClipPanel
           mainEditor={mainEditor}

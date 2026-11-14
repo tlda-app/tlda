@@ -11,7 +11,7 @@ import { isDeckWritingShape } from './loaders/deckWriting'
 import { normalizeSourceFile } from './sourceLocation'
 import { dispatchManagedAnnotationViewerHide, dispatchManagedAnnotationViewerRequest } from './wm/annotation-viewer-surface'
 import { slidePreviewTarget } from './fleet/reference-preview.mjs'
-import { resolveSlideFrame, slidePlaceLabel } from './overlays/SlideIframePreview'
+import { resolveSlideFrame, slidePlaceLabel } from './slideFramePlace'
 
 type DeckShape = { id: string; type?: string; props?: { source?: string; url?: string; h?: number } }
 type CanvasEditor = {
