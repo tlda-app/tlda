@@ -301,7 +301,7 @@ COMMAND_HELP.config += '\n  --authorize-cloud-account <new-machine> explicitly a
 const VALUE_FLAGS = new Set([
   'server', 'dir', 'title', 'main', 'debounce', 'token', 'format',
   'session', 'target', 'timeout', 'id', 'worktree', 'port', 'browser',
-  'model', 'cwd', 'effort', 'mode', 'name', 'kind',
+  'model', 'cwd', 'effort', 'mode', 'name', 'kind', 'course-dir',
   'agent-id', 'policy', 'permissions', 'machine', 'limit', 'poll', 'config',
   'label', 'plist', 'only', 'version', 'project', 'repo', 'into', 'from', 'source-owner', 'authorize-cloud-account', 'role-root',
   'expect-server', 'expect-daemon', 'publication-baseline', 'expect-publication-baseline',
@@ -4695,7 +4695,7 @@ const CLASSROOM_NEW_USAGE = `Usage: tlda classroom new <${CLASSROOM_NEW_KINDS.jo
 
   Starts one course item the canonical way: <decks|chapters|homework>/<name>.qmd
   on a new branch tlda/<name> from course main, checked out at
-  <course main worktree>/_projects/<name>, with template front matter
+  <course checkout>/_projects/<name>, with template front matter
   (title, tlda-role: main; a deck takes the course's own revealjs format; a
   homework starts with withhold-solutions: true) committed on that branch.
   Then creates project <name> and links it to that checkout, as tlda book link does.

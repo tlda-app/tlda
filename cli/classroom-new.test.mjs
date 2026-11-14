@@ -267,3 +267,11 @@ test('a new deck joins the slides profile render list, as the course adds one', 
   assert.equal(companion.code, 0, companion.stderr)
   assert.doesNotMatch(git(course, 'show', 'tlda/chapter-sampling-slides:_quarto-slides.yml'), /chapter-sampling-slides/)
 })
+
+test('--course-dir names the course from anywhere, as the usage says', async t => {
+  const { root, course } = courseClone(t)
+  const link = await transport(t, root)
+  const made = await run(root, link, 'homework', 'homework-calibration', '--course-dir', course)
+  assert.equal(made.code, 0, made.stderr || made.stdout)
+  assert.ok(existsSync(join(course, '_projects', 'homework-calibration', 'homework', 'homework-calibration.qmd')))
+})
