@@ -19,18 +19,25 @@ import { buildErrorPlaceCard } from '../buildErrorPlace'
 import { createDocCardBeside } from '../shapes/InlineDocShape'
 import { fetchDocumentManifest } from '../loaders/documentFormatLoader'
 import { documentBase, joinServedBase } from '../pageSource'
+import { log } from '../logger'
 import type { BuildError } from '../useYjsSync'
 import { distinctErrors, splitErrorMessage } from './build-error-message.mjs'
 import { useOutsidePointerDown, within } from '../outside-pointerdown'
 import './BuildErrorPill.css'
 
 async function buildErrorPlaceCardFor(projectName: string, err: BuildError) {
+  const place = `${err.file}:${err.line}`
+  let served = ''
   try {
     const base = documentBase(projectName)
-    const served = /^https?:\/\//.test(base) ? base : joinServedBase(import.meta.env.BASE_URL, base)
+    served = /^https?:\/\//.test(base) ? base : joinServedBase(import.meta.env.BASE_URL, base)
     const manifest = await fetchDocumentManifest(served)
-    return buildErrorPlaceCard(err, manifest.pages || [], served)
-  } catch {
+    const card = buildErrorPlaceCard(err, manifest.pages || [], served)
+    if (!card) log.warn('build-error', `click on ${place} opens nothing: no page in the manifest at ${served} has ${err.file} as its source`)
+    return card
+  } catch (error) {
+    // A click has no caller to rethrow to; the warning is the report.
+    log.warn('build-error', `click on ${place} opens nothing: reading the manifest at ${served || projectName} failed`, { error: String(error) })
     return null
   }
 }
