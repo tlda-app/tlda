@@ -1896,21 +1896,110 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       };
     }
 
+    function parsePageLinkAnchor(a) {
+      if (!a || !a.getAttribute) return null;
+      if (a.classList && a.classList.contains('doc-link')) return null;
+      if (a.hasAttribute('data-tlda-app-shell')) return null;
+      if (a.hasAttribute('download')) return null;
+      if (a.getAttribute('role') === 'tab' || a.getAttribute('data-bs-toggle') === 'tab') return null;
+      if (a.classList && a.classList.contains('anchorjs-link')) return null;
+      if (a.getAttribute('role') === 'doc-noteref') return null;
+      if (a.closest && a.closest('.reveal .controls, .reveal .progress')) return null;
+      var href = a.getAttribute('href');
+      if (!href || href.startsWith('javascript:') || href.startsWith('mailto:')) return null;
+      if (/^https?:\\/\\//.test(href) && !href.includes(window.location.host)) return null;
+      var parsed = href;
+      if (/^https?:\\/\\//.test(href) && href.includes(window.location.host)) {
+        var hashIdx = href.indexOf('#');
+        try {
+          var linkUrl = new URL(href, window.location.href);
+          var selfUrl = new URL(window.location.href);
+          if (linkUrl.pathname === selfUrl.pathname) {
+            parsed = hashIdx >= 0 ? href.slice(hashIdx) : '';
+          } else {
+            parsed = linkUrl.pathname + (hashIdx >= 0 ? href.slice(hashIdx) : '');
+          }
+        } catch (parseErr) {
+          parsed = hashIdx >= 0 ? href.slice(hashIdx) : '';
+        }
+      }
+      var parts = parsed.split('#');
+      var targetFile = (parts[0] || '').replace(/^\\.\\//,'').replace(/^.*\\//,'') || null;
+      if (targetFile) targetFile = targetFile.split('?')[0] || null;
+      var anchor = (parts[1] || '').replace(/^\\/+/, '') || null;
+      var targetPath = parts[0] || null;
+      var targetTitle = ((a.textContent || '').trim()) || null;
+      return {
+        targetFile: targetFile,
+        targetPath: targetPath,
+        targetTitle: targetTitle,
+        anchor: anchor,
+      };
+    }
+
     document.addEventListener('mouseover', function(e) {
       var link = e.target.closest && e.target.closest('.doc-link');
-      if (!link || link.classList.contains('doc-link-unresolved')) return;
-      var payload = docLinkPayload(link);
-      payload.type = 'tlda-doc-link-hover';
-      if (window.parent !== window) window.parent.postMessage(payload, '*');
+      if (link) {
+        if (link.classList.contains('doc-link-unresolved')) return;
+        var payload = docLinkPayload(link);
+        payload.type = 'tlda-doc-link-hover';
+        if (window.parent !== window) window.parent.postMessage(payload, '*');
+        return;
+      }
+      if (window.location.search.indexOf('_tldaH=') !== -1) return;
+      var a = e.target.closest && e.target.closest('a[href]');
+      if (!a) return;
+      var related = e.relatedTarget;
+      if (related && related.closest && related.closest('a[href]') === a) return;
+      var info = parsePageLinkAnchor(a);
+      if (!info || !info.anchor) return;
+      if (!info.targetFile && a.classList && a.classList.contains('quarto-xref')) return;
+      var rect = a.getBoundingClientRect();
+      if (window.parent !== window) {
+        window.parent.postMessage({
+          type: 'tlda-page-link-hover',
+          shapeId: shapeId,
+          targetFile: info.targetFile,
+          targetPath: info.targetPath,
+          anchor: info.anchor,
+          text: info.targetTitle || '',
+          rect: {
+            left: rect.left,
+            top: rect.top,
+            right: rect.right,
+            bottom: rect.bottom,
+            width: rect.width,
+            height: rect.height,
+          },
+        }, '*');
+      }
     }, true);
 
     document.addEventListener('mouseout', function(e) {
       var link = e.target.closest && e.target.closest('.doc-link');
-      if (!link) return;
-      var related = e.relatedTarget;
-      if (related && related.closest && related.closest('.doc-link') === link) return;
+      if (link) {
+        var related = e.relatedTarget;
+        if (related && related.closest && related.closest('.doc-link') === link) return;
+        if (window.parent !== window) {
+          window.parent.postMessage({ type: 'tlda-doc-link-out', shapeId: shapeId }, '*');
+        }
+        return;
+      }
+      if (window.location.search.indexOf('_tldaH=') !== -1) return;
+      var a = e.target.closest && e.target.closest('a[href]');
+      if (!a) return;
+      var relatedOut = e.relatedTarget;
+      if (relatedOut && relatedOut.closest && relatedOut.closest('a[href]') === a) return;
+      var info = parsePageLinkAnchor(a);
+      if (!info || !info.anchor) return;
+      if (!info.targetFile && a.classList && a.classList.contains('quarto-xref')) return;
       if (window.parent !== window) {
-        window.parent.postMessage({ type: 'tlda-doc-link-out', shapeId: shapeId }, '*');
+        window.parent.postMessage({
+          type: 'tlda-page-link-out',
+          shapeId: shapeId,
+          clientX: e.clientX,
+          clientY: e.clientY,
+        }, '*');
       }
     }, true);
 

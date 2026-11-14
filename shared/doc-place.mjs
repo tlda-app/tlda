@@ -30,7 +30,7 @@ const SLIDE_FRAGMENT_RE = /^([A-Za-z][\w.-]*?)(?::frame-(\d+))?$/
  * @returns {DocLinePlace | DocSlidePlace | null}
  */
 export function parseDocPlaceFragment(fragment) {
-  const text = String(fragment || '')
+  const text = String(fragment || '').replace(/^\/+/, '')
   const line = LINE_FRAGMENT_RE.exec(text)
   if (line) {
     const start = Number(line[1])

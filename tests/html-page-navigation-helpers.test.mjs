@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { JSDOM } from 'jsdom'
+import { injectBridge } from '../server/lib/html-injector.mjs'
 import {
   ANCHOR_RESOLVE_TIMEOUT_MS,
   bookMemberLinkPath,
@@ -10,6 +12,7 @@ import {
   htmlPageUrlMatchesTargetFile,
   iframeServesShapeId,
   isFailedDocumentLoad,
+  resolvePageLinkPreviewHref,
 } from '../src/html-page-navigation-helpers.ts'
 
 // A navigation that resolves to nothing is silent: no error, no motion, and a
@@ -239,6 +242,7 @@ test('an unreadable frame reads as nothing declared, not failed', () => {
 // qtm285-book), trimmed to the members these links reach, plus a non-primary
 // collection that claims the same deck under another project name.
 const HW6_PAGE = '/docs/homework-06/homework/homework-06.html?_tldaShape=shape:homework-06-page-0'
+const HW7_PAGE = '/docs/homework-07/homework/homework-07.html?_tldaShape=shape:homework-07-page-0'
 const BOOKS = [
   { owner: 'index', members: [
     { item: 'decks/georgia-oct29.qmd', name: 'georgia-oct29-stale', state: 'linked' },
@@ -246,7 +250,9 @@ const BOOKS = [
   { owner: 'qtm285-book', primary: true, members: [
     { item: 'homework/homework-random-variables-and-moments.qmd', name: 'homework-random-variables-and-moments', state: 'linked' },
     { item: 'homework/homework-06.qmd', name: 'homework-06', state: 'linked' },
+    { item: 'homework/homework-07.qmd', name: 'homework-07', state: 'linked' },
     { item: 'decks/georgia-oct29.qmd', name: 'georgia-oct29', state: 'linked' },
+    { item: 'decks/nsw-precision-nov05.qmd', name: 'nsw-precision-nov05', state: 'linked' },
     { item: 'chapters/chapter-unbound.qmd', name: 'chapter-unbound', state: 'unbound' },
   ] },
 ]
@@ -255,6 +261,13 @@ test('a sibling homework link opens in the member project that owns the file', (
   assert.equal(
     bookMemberLinkPath('homework-random-variables-and-moments.html', HW6_PAGE, BOOKS),
     '/docs/homework-random-variables-and-moments/homework/homework-random-variables-and-moments.html',
+  )
+})
+
+test('a companion -solutions.html link resolves to the member project that owns the homework', () => {
+  assert.equal(
+    bookMemberLinkPath('homework-06-solutions.html', HW7_PAGE, BOOKS),
+    '/docs/homework-06/homework/homework-06-solutions.html',
   )
 })
 
@@ -267,6 +280,7 @@ test('a parent-relative deck link resolves through the primary book first', () =
 
 test('no book member owns the file: the link is left to its own failure report', () => {
   assert.equal(bookMemberLinkPath('homework-not-in-the-book.html', HW6_PAGE, BOOKS), null)
+  assert.equal(bookMemberLinkPath('homework-not-in-the-book-solutions.html', HW6_PAGE, BOOKS), null)
   assert.equal(bookMemberLinkPath('../chapters/chapter-unbound.html', HW6_PAGE, BOOKS), null)
   assert.equal(bookMemberLinkPath('homework-random-variables-and-moments.html', HW6_PAGE, []), null)
 })
@@ -276,4 +290,113 @@ test('paths the existing handler already understands are not rewritten', () => {
   assert.equal(bookMemberLinkPath('https://example.org/a.html', HW6_PAGE, BOOKS), null)
   assert.equal(bookMemberLinkPath('', HW6_PAGE, BOOKS), null)
   assert.equal(bookMemberLinkPath('a.html', null, BOOKS), null)
+})
+
+test('resolvePageLinkPreviewHref resolves cross-project deck, homework, and solutions links to /docs/<member>/<file>.html#<anchor>', () => {
+  assert.equal(
+    resolvePageLinkPreviewHref('../decks/nsw-precision-nov05.html', 'their-peers', HW7_PAGE, BOOKS),
+    '/docs/nsw-precision-nov05/decks/nsw-precision-nov05.html#their-peers',
+  )
+  assert.equal(
+    resolvePageLinkPreviewHref('../decks/nsw-precision-nov05.html', '/what-do-we-do-about-it', HW7_PAGE, BOOKS),
+    '/docs/nsw-precision-nov05/decks/nsw-precision-nov05.html#what-do-we-do-about-it',
+  )
+  assert.equal(
+    resolvePageLinkPreviewHref('homework-06.html', 'review-power-for-the-turnout-gap', HW7_PAGE, BOOKS),
+    '/docs/homework-06/homework/homework-06.html#review-power-for-the-turnout-gap',
+  )
+  assert.equal(
+    resolvePageLinkPreviewHref('../decks/georgia-oct29.html', 'allocation-optimum', HW7_PAGE, BOOKS),
+    '/docs/georgia-oct29/decks/georgia-oct29.html#allocation-optimum',
+  )
+  assert.equal(
+    resolvePageLinkPreviewHref('homework-06-solutions.html', 'exr-vote-share-allocation', HW7_PAGE, BOOKS),
+    '/docs/homework-06/homework/homework-06-solutions.html#exr-vote-share-allocation',
+  )
+})
+
+test('resolvePageLinkPreviewHref handles same-document anchors, direct /docs/ paths, and rejects anchorless or external links', () => {
+  assert.equal(
+    resolvePageLinkPreviewHref(null, 'sec-intro', HW7_PAGE, BOOKS),
+    '/docs/homework-07/homework/homework-07.html#sec-intro',
+  )
+  assert.equal(
+    resolvePageLinkPreviewHref('/docs/georgia-oct29/decks/georgia-oct29.html', '#/allocation-optimum', HW7_PAGE, []),
+    '/docs/georgia-oct29/decks/georgia-oct29.html#allocation-optimum',
+  )
+  assert.equal(resolvePageLinkPreviewHref('../decks/georgia-oct29.html', '', HW7_PAGE, BOOKS), null)
+  assert.equal(resolvePageLinkPreviewHref('../decks/georgia-oct29.html', '#/', HW7_PAGE, BOOKS), null)
+  assert.equal(resolvePageLinkPreviewHref('https://example.org/deck.html', 'slide-1', HW7_PAGE, BOOKS), null)
+})
+
+const bridgeWindows = []
+test.after(() => {
+  for (const w of bridgeWindows) {
+    try { w.close() } catch { /* already closed */ }
+  }
+})
+
+async function loadInjectedPage(bodyHtml, url = 'https://app.test/docs/homework-07/homework/homework-07.html?_tldaShape=shape:homework-07-page-0') {
+  const html = injectBridge(`<html><head></head><body>${bodyHtml}</body></html>`, '')
+  const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(m => m[1])
+  const dom = new JSDOM(`<!doctype html><html><body>${bodyHtml}</body></html>`, {
+    url,
+    runScripts: 'outside-only',
+  })
+  bridgeWindows.push(dom.window)
+  const posted = []
+  Object.defineProperty(dom.window, 'parent', {
+    value: { postMessage: (data, target) => posted.push({ data, target }) },
+  })
+  for (const script of scripts) {
+    try { dom.window.eval(script) } catch { /* browser-only APIs not under test */ }
+  }
+  if (dom.window.document.readyState !== 'complete') {
+    await new Promise(resolve => dom.window.addEventListener('load', resolve))
+  }
+  await new Promise(resolve => setTimeout(resolve, 20))
+  return { dom, posted }
+}
+
+test('chapter bridge: hovering anchored deck, homework, and cross-file quarto-xref links posts tlda-page-link-hover and tlda-page-link-out', async () => {
+  const { dom, posted } = await loadInjectedPage([
+    '<a id="deck-link" href="../decks/nsw-precision-nov05.html#their-peers"><span>their peers</span></a>',
+    '<a id="sol-xref" class="quarto-xref" href="homework-06-solutions.html#exr-vote-share-allocation">Exercise 6.2</a>',
+    '<a id="local-xref" class="quarto-xref" href="#exr-local">Exercise 7.1</a>',
+    '<a id="bare-link" href="../decks/nsw-precision-nov05.html">bare deck</a>',
+  ].join(''))
+  posted.length = 0
+
+  const deckLink = dom.window.document.getElementById('deck-link')
+  const deckSpan = deckLink.querySelector('span')
+  deckSpan.dispatchEvent(new dom.window.MouseEvent('mouseover', { bubbles: true }))
+  const hoverMsgs = posted.filter(p => p.data?.type === 'tlda-page-link-hover')
+  assert.equal(hoverMsgs.length, 1)
+  assert.equal(hoverMsgs[0].data.shapeId, 'shape:homework-07-page-0')
+  assert.equal(hoverMsgs[0].data.targetFile, 'nsw-precision-nov05.html')
+  assert.equal(hoverMsgs[0].data.targetPath, '../decks/nsw-precision-nov05.html')
+  assert.equal(hoverMsgs[0].data.anchor, 'their-peers')
+  assert.equal(hoverMsgs[0].data.text, 'their peers')
+
+  // Moving between elements inside the same anchor must not emit mouseout or duplicate hover.
+  deckLink.dispatchEvent(new dom.window.MouseEvent('mouseout', { bubbles: true, relatedTarget: deckSpan }))
+  assert.equal(posted.filter(p => p.data?.type === 'tlda-page-link-out').length, 0)
+
+  deckLink.dispatchEvent(new dom.window.MouseEvent('mouseout', { bubbles: true, clientX: 40, clientY: 55 }))
+  const outMsgs = posted.filter(p => p.data?.type === 'tlda-page-link-out')
+  assert.equal(outMsgs.length, 1)
+  assert.equal(outMsgs[0].data.clientX, 40)
+  assert.equal(outMsgs[0].data.clientY, 55)
+
+  // Cross-file quarto-xref posts tlda-page-link-hover, while same-document quarto-xref and anchorless links do not.
+  posted.length = 0
+  dom.window.document.getElementById('sol-xref').dispatchEvent(new dom.window.MouseEvent('mouseover', { bubbles: true }))
+  assert.equal(posted.filter(p => p.data?.type === 'tlda-page-link-hover').length, 1)
+  assert.equal(posted[0].data.targetPath, 'homework-06-solutions.html')
+  assert.equal(posted[0].data.anchor, 'exr-vote-share-allocation')
+
+  posted.length = 0
+  dom.window.document.getElementById('local-xref').dispatchEvent(new dom.window.MouseEvent('mouseover', { bubbles: true }))
+  dom.window.document.getElementById('bare-link').dispatchEvent(new dom.window.MouseEvent('mouseover', { bubbles: true }))
+  assert.equal(posted.filter(p => p.data?.type === 'tlda-page-link-hover').length, 0)
 })

@@ -20,7 +20,8 @@ import { DeckLintFlagPills } from '../DeckLintFlags'
 import { lintFlagsSurfaceAllowed } from '../deck-lint-flags.mjs'
 import { presentationLocationMatchesPage, presentationRoute } from '../presentationRoute'
 import { createMeasuredGeometryWriter } from '../measuredGeometryWrite'
-import { ANCHOR_RESOLVE_TIMEOUT_MS, bookMemberLinkPath, createLinkPeekTracker, createNavigateDedupe, docviewInLayoutExtent, findNavigateTargetShape, iframeServesShapeId, isFailedDocumentLoad, htmlPageReloadUrl } from '../html-page-navigation-helpers'
+import { ANCHOR_RESOLVE_TIMEOUT_MS, bookMemberLinkPath, createLinkPeekTracker, createNavigateDedupe, docviewInLayoutExtent, findNavigateTargetShape, iframeServesShapeId, isFailedDocumentLoad, htmlPageReloadUrl, resolvePageLinkPreviewHref } from '../html-page-navigation-helpers'
+import { hideSlide, showAnySlidePreview } from '../sourceSlideHover'
 import { isMyFleetShape } from './fleet-ownership'
 import { isDocumentPageShape } from './document-pages'
 import { staleFigureShapeIds } from './figureReportInvalidation'
@@ -835,6 +836,9 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
     }
   }, [ownsPageLayout, shape.id])
   const docLinkHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pageLinkHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pageLinkOutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pageLinkHoverSeqRef = useRef(0)
   const measuredGeometryWriterRef = useRef(createMeasuredGeometryWriter())
   const markingDocumentWidthRef = useRef<number | null>(null)
 
@@ -1174,19 +1178,94 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
         const line = e.data?.refLine ? `:${e.data.refLine}` : ''
         return text || e.data?.refLabel || (e.data?.refFile ? `${String(e.data.refFile).split('/').pop()}${line}` : 'reference')
       }
+      const clearPageLinkHover = (hideViewer = false) => {
+        pageLinkHoverSeqRef.current += 1
+        if (pageLinkHoverTimerRef.current) {
+          clearTimeout(pageLinkHoverTimerRef.current)
+          pageLinkHoverTimerRef.current = null
+        }
+        if (pageLinkOutTimerRef.current) {
+          clearTimeout(pageLinkOutTimerRef.current)
+          pageLinkOutTimerRef.current = null
+        }
+        if (hideViewer) hideSlide()
+      }
       const topLevelChipRect = () => {
         const iframe = iframeRef.current
         const rect = e.data?.rect
         if (!iframe || !rect) return undefined
         const iframeRect = iframe.getBoundingClientRect()
+        const scale = iframe.offsetWidth ? iframeRect.width / iframe.offsetWidth : 1
         return {
-          left: iframeRect.left + rect.left,
-          top: iframeRect.top + rect.top,
-          right: iframeRect.left + rect.right,
-          bottom: iframeRect.top + rect.bottom,
-          width: rect.width,
-          height: rect.height,
+          left: iframeRect.left + rect.left * scale,
+          top: iframeRect.top + rect.top * scale,
+          right: iframeRect.left + rect.right * scale,
+          bottom: iframeRect.top + rect.bottom * scale,
+          width: rect.width * scale,
+          height: rect.height * scale,
         }
+      }
+      if (e.data?.type === 'tlda-page-link-hover') {
+        if (e.data.shapeId && e.data.shapeId !== shape.id) return
+        clearPageLinkHover(false)
+        const seq = pageLinkHoverSeqRef.current
+        const chipRect = topLevelChipRect()
+        if (!chipRect) return
+        const targetPath = typeof e.data.targetPath === 'string' ? e.data.targetPath : null
+        const anchor = typeof e.data.anchor === 'string' ? e.data.anchor : null
+        if (!anchor) return
+        pageLinkHoverTimerRef.current = setTimeout(() => {
+          pageLinkHoverTimerRef.current = null
+          void (async () => {
+            const sourceShape = editor.store.get(shape.id) as HtmlPageShapeRecord | undefined
+            const sourceUrl = sourceShape?.props?.url || shape.props.url || null
+            const needsBook = Boolean(targetPath && !/^\/docs\//i.test(targetPath))
+            const collections = needsBook ? await bookMembershipForLinks() : []
+            if (pageLinkHoverSeqRef.current !== seq) return
+            const href = resolvePageLinkPreviewHref(targetPath, anchor, sourceUrl, collections)
+            if (!href) return
+            await showAnySlidePreview(href, chipRect, 'html-page-link', () => pageLinkHoverSeqRef.current === seq)
+          })()
+        }, 300)
+        return
+      }
+      if (e.data?.type === 'tlda-page-link-out') {
+        if (e.data?.shapeId && e.data.shapeId !== shape.id) return
+        pageLinkHoverSeqRef.current += 1
+        if (pageLinkHoverTimerRef.current) {
+          clearTimeout(pageLinkHoverTimerRef.current)
+          pageLinkHoverTimerRef.current = null
+        }
+        if (pageLinkOutTimerRef.current) {
+          clearTimeout(pageLinkOutTimerRef.current)
+          pageLinkOutTimerRef.current = null
+        }
+        const iframe = iframeRef.current
+        const iframeRect = iframe?.getBoundingClientRect()
+        const scale = iframe && iframeRect && iframe.offsetWidth ? iframeRect.width / iframe.offsetWidth : 1
+        const screenX = iframeRect && typeof e.data.clientX === 'number'
+          ? iframeRect.left + e.data.clientX * scale
+          : null
+        const screenY = iframeRect && typeof e.data.clientY === 'number'
+          ? iframeRect.top + e.data.clientY * scale
+          : null
+        if (screenX !== null && screenY !== null) {
+          const under = document.elementFromPoint(screenX, screenY)
+          if (under && typeof under.closest === 'function' && under.closest('.annotation-viewer')) {
+            return
+          }
+        }
+        pageLinkOutTimerRef.current = setTimeout(() => {
+          pageLinkOutTimerRef.current = null
+          if (document.querySelector('.annotation-viewer:hover')) return
+          hideSlide()
+        }, 120)
+        return
+      }
+      if (e.data?.type === 'tlda-pointerdown') {
+        if (e.data?.shapeId && e.data.shapeId !== shape.id) return
+        clearPageLinkHover(true)
+        return
       }
       if (e.data?.type === 'tlda-doc-link-hover') {
         if (docLinkHoverTimerRef.current) clearTimeout(docLinkHoverTimerRef.current)
@@ -1356,6 +1435,7 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
       }
       if (e.data?.type === 'tlda-navigate') {
         if (e.data.shapeId && e.data.shapeId !== shape.id) return
+        clearPageLinkHover(true)
         const navMsgKey = `navigate::${e.data.shapeId ?? ''}::${e.data.targetFile ?? ''}::${e.data.targetPath ?? ''}::${e.data.anchor ?? ''}::${e.data.__tldaOpened ? 1 : 0}::${e.data.__tldaBookResolved ? 1 : 0}`
         if (!navigateDedupe.shouldHandle(navMsgKey)) return
         // Route navigation from iframe links to camera movement + anchor scroll.
@@ -1988,6 +2068,9 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
       window.removeEventListener('pointerdown', noteDocviewTouch, true)
       window.removeEventListener('wheel', noteDocviewTouch, true)
       if (docLinkHoverTimerRef.current) clearTimeout(docLinkHoverTimerRef.current)
+      pageLinkHoverSeqRef.current += 1
+      if (pageLinkHoverTimerRef.current) clearTimeout(pageLinkHoverTimerRef.current)
+      if (pageLinkOutTimerRef.current) clearTimeout(pageLinkOutTimerRef.current)
     }
   }, [shape.id, editor, ownsPageLayout])
 

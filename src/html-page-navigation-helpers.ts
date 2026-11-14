@@ -210,7 +210,61 @@ export function bookMemberLinkPath(
       m.state === 'linked' && m.item.replace(/\.qmd$/, '.html') === coursePath)
     if (member) return `/docs/${encodeURIComponent(member.name)}/${coursePath.split('/').map(encodeURIComponent).join('/')}`
   }
+  // A homework's companion `-solutions.html` is built and served in the same
+  // member project as its `.qmd` (for example `homework-06-solutions.html`
+  // lives in `homework-06` alongside `homework/homework-06.qmd`).
+  if (coursePath.endsWith('-solutions.html')) {
+    const baseCoursePath = coursePath.replace(/-solutions\.html$/, '.html')
+    for (const collection of ordered) {
+      const member = collection.members.find(m =>
+        m.state === 'linked' && m.item.replace(/\.qmd$/, '.html') === baseCoursePath)
+      if (member) return `/docs/${encodeURIComponent(member.name)}/${coursePath.split('/').map(encodeURIComponent).join('/')}`
+    }
+  }
   return null
+}
+
+/**
+ * Resolve an in-page link (`targetPath` + `anchor`) from a document served at
+ * `sourceUrl` into a `/docs/<project>/<file>.html#<anchor>` href that
+ * `showAnySlidePreview` can preview, or null when the link has no previewable
+ * `/docs/...#anchor` target.
+ */
+export function resolvePageLinkPreviewHref(
+  targetPath: string | null | undefined,
+  anchor: string | null | undefined,
+  sourceUrl: string | null | undefined,
+  collections: readonly BookMembershipLike[],
+): string | null {
+  const cleanAnchor = String(anchor || '').replace(/^#/, '').replace(/^\/+/, '').trim()
+  if (!cleanAnchor) return null
+  const cleanTarget = String(targetPath || '').split('#', 1)[0].split('?', 1)[0].trim()
+  if (!cleanTarget) {
+    if (!sourceUrl) return null
+    try {
+      const pathname = new URL(sourceUrl, 'http://tlda.invalid').pathname
+      return /^\/docs\/[^/]+\/.+\.html$/i.test(pathname) ? `${pathname}#${cleanAnchor}` : null
+    } catch {
+      return null
+    }
+  }
+  if (/^\/docs\/[^/]+\/.+\.html$/i.test(cleanTarget)) {
+    return `${cleanTarget}#${cleanAnchor}`
+  }
+  if (/^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(cleanTarget)) {
+    return null
+  }
+  const memberPath = bookMemberLinkPath(cleanTarget, sourceUrl, collections)
+  if (memberPath) {
+    return `${memberPath}#${cleanAnchor}`
+  }
+  if (!sourceUrl) return null
+  try {
+    const pathname = new URL(cleanTarget, new URL(sourceUrl, 'http://tlda.invalid')).pathname
+    return /^\/docs\/[^/]+\/.+\.html$/i.test(pathname) ? `${pathname}#${cleanAnchor}` : null
+  } catch {
+    return null
+  }
 }
 
 export type PageBoundsLike = { x: number; y: number; w: number; h: number }
