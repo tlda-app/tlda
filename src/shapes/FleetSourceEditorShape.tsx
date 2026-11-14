@@ -17,6 +17,7 @@ import { ChangeSet, Compartment, EditorState, Prec, RangeSetBuilder, StateEffect
 import { Decoration, EditorView, GutterMarker, gutterLineClass, keymap, lineNumbers, type DecorationSet } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, redo } from '@codemirror/commands'
 import { getOriginalDoc, unifiedMergeView, updateOriginalDoc } from '@codemirror/merge'
+import { conflictNotice, heldConflictRegions, markerConflictRegions, type ConflictMode, type ConflictRegion, type ServerConflictRow } from './source-conflict-regions'
 import * as Y from 'yjs'
 // @ts-expect-error — sync-core exports this at runtime but omits its internal API from declarations.
 import { ReconnectManager } from '@tldraw/sync-core'
@@ -94,6 +95,38 @@ const sourcePointer = [
   EditorView.decorations.compute([pointedBlock], state => pointedRanges(state, pointedLine) as DecorationSet),
   gutterLineClass.compute([pointedBlock], state => pointedRanges(state, pointedGutterMarker)),
 ]
+// The lines of a held conflict's regions, marked with the pointed-block band and
+// gutter bar. `initial` seeds a freshly built editor with the regions already
+// known; `onDocChanged` lets the notice re-read where the regions are.
+const setConflictLines = StateEffect.define<{ from: number; to: number }[]>()
+function conflictRegionMarks(initial: () => { from: number; to: number }[], onDocChanged: () => void) {
+  const field = StateField.define<{ from: number; to: number }[]>({
+    create: initial,
+    update(value, tr) {
+      for (const effect of tr.effects) if (effect.is(setConflictLines)) value = effect.value
+      return value
+    },
+  })
+  const ranges = <T extends RangeValue>(state: EditorState, value: T) => {
+    const builder = new RangeSetBuilder<T>()
+    let last = 0
+    for (const block of state.field(field)) {
+      const end = Math.min(block.to, state.doc.lines)
+      for (let n = Math.max(1, block.from, last + 1); n <= end; n++) {
+        const from = state.doc.line(n).from
+        builder.add(from, from, value)
+        last = n
+      }
+    }
+    return builder.finish()
+  }
+  return [
+    field,
+    EditorView.decorations.compute([field], state => ranges(state, pointedLine) as DecorationSet),
+    gutterLineClass.compute([field], state => ranges(state, pointedGutterMarker)),
+    EditorView.updateListener.of((update) => { if (update.docChanged) onDocChanged() }),
+  ]
+}
 function showPointedBlock(view: EditorView | null, block: { from: number; to: number } | null) {
   if (!view) return
   const now = view.state.field(pointedBlock, false)
@@ -890,6 +923,15 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   )
   const [sourceHasConflictMarkers, setSourceHasConflictMarkers] = useState(false)
   const [conflictMergeActive, setConflictMergeActive] = useState(false)
+  // What the notice says about a held conflict: the server's rows for the
+  // project, the accepted text a marker-free hold is held against, and a tick
+  // bumped on each edit and each held-conflict status so it re-reads the regions.
+  const [serverConflictRows, setServerConflictRows] = useState<ServerConflictRow[]>([])
+  const [conflictAccepted, setConflictAccepted] = useState<{ key: string; text: string | null; revision: string | null; error: string | null } | null>(null)
+  const [conflictDocTick, setConflictDocTick] = useState(0)
+  const [conflictHeldTick, setConflictHeldTick] = useState(0)
+  const conflictLinesRef = useRef<{ from: number; to: number }[]>([])
+  const conflictScrolledRef = useRef<string | null>(null)
   const [choosingIncoming, setChoosingIncoming] = useState(false)
   const statusRef = useRef(status)
   const lookupRef = useRef<LookupData | null>(null)
@@ -1370,6 +1412,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
           ? info.sourceSyncConflicts.map((conflict: any) => conflict?.file).filter(Boolean).map(normalizeFile)
           : []
         setServerConflictFiles(files)
+        setServerConflictRows(Array.isArray(info?.sourceSyncConflicts) ? info.sourceSyncConflicts : [])
         setHeldConflictFile((held) => {
           const normalizedCurrent = normalizeFile(file)
           if (files.includes(normalizedCurrent)) return normalizedCurrent
@@ -1868,6 +1911,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
               // there, would have been an instruction to do the impossible.
               initialBlocked = true
               setHeldConflictFile(normalizeFile(typeof message.file === 'string' ? message.file : file))
+              setConflictHeldTick((n) => n + 1)
               setStatus('dirty')
               setStatusText('Held — someone else changed the same lines. Your text is safe here.')
             } else if (message.status === 'error') {
@@ -2038,6 +2082,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
             yCollab(ytext, null),
             slideHover(() => fileRef.current),
             sourcePointer,
+            conflictRegionMarks(() => conflictLinesRef.current, () => setConflictDocTick((n) => n + 1)),
             ...(mergeDocs
               ? [unifiedMergeView({
                   original: mergeDocs.originalText,
@@ -2320,6 +2365,76 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   }
   const currentFileConflicted = conflictFiles.includes(normalizeFile(file))
   const canResolveConflict = currentFileConflicted && !sourceHasConflictMarkers && status !== 'syncing'
+  // Where the held conflict is. Markers in the editor are read directly; a merge
+  // view's markers are in the room text it split; a marker-free hold is the
+  // editor's text against the accepted text it is held against.
+  const conflictMode: ConflictMode = sourceHasConflictMarkers
+    ? 'markers'
+    : conflictMergeActive && hasConflictMarkers(conflictRawTextRef.current) ? 'merge-view' : 'held'
+  // The accepted text read for this hold; a later hold or file reads it again.
+  const conflictAcceptedKey = `${normalizeFile(file)}:${conflictHeldTick}`
+  const heldAccepted = conflictAccepted?.key === conflictAcceptedKey ? conflictAccepted : null
+  const conflictRegions = useMemo<ConflictRegion[] | null>(() => {
+    if (!currentFileConflicted) return []
+    const view = cmViewRef.current
+    if (!view) return null
+    const shown = view.state.doc.toString()
+    if (conflictMode === 'markers') return markerConflictRegions(shown)
+    if (conflictMode === 'merge-view') return markerConflictRegions(conflictRawTextRef.current, conflictSideRef.current)
+    if (!heldAccepted || heldAccepted.text === null) return null
+    return heldConflictRegions(shown, heldAccepted.text)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentFileConflicted, conflictMode, heldAccepted, conflictDocTick, file, status])
+  useEffect(() => {
+    if (!currentFileConflicted || conflictMode !== 'held' || !doc?.projectName || !file) return
+    let cancelled = false
+    const key = conflictAcceptedKey
+    void (async () => {
+      try {
+        const sourcePath = await resolveSourceFilePath(file)
+        const response = await fetch(projectApiPath(doc.projectName, `/source/${encodeURIComponent(sourcePath)}`))
+        const body = await response.text()
+        if (cancelled) return
+        if (!response.ok) throw new Error(`GET source/${sourcePath} answered ${response.status}: ${body.slice(0, 200)}`)
+        setConflictAccepted({ key, text: body, revision: response.headers.get('X-TLDA-Source-Revision'), error: null })
+      } catch (error: unknown) {
+        if (!cancelled) setConflictAccepted({ key, text: null, revision: null, error: error instanceof Error ? error.message : String(error) })
+      }
+    })()
+    return () => { cancelled = true }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentFileConflicted, conflictMode, doc?.projectName, file, conflictAcceptedKey])
+  useEffect(() => {
+    const lines = (conflictRegions || []).map((region) => ({ from: region.line, to: region.endLine }))
+    conflictLinesRef.current = lines
+    const view = cmViewRef.current
+    if (view) view.dispatch({ effects: setConflictLines.of(lines) })
+    // A conflict that has just appeared is scrolled to once, at its first region.
+    if (!currentFileConflicted) { conflictScrolledRef.current = null; return }
+    const key = `${normalizeFile(file)}:${conflictMode}`
+    if (view && lines.length && conflictScrolledRef.current !== key) {
+      conflictScrolledRef.current = key
+      const line = view.state.doc.line(Math.max(1, Math.min(lines[0].from, view.state.doc.lines)))
+      view.dispatch({ effects: EditorView.scrollIntoView(line.from, { y: 'center' }) })
+    }
+  }, [conflictRegions, currentFileConflicted, conflictMode, file])
+  const jumpToConflictLine = (lineNumber: number) => {
+    const view = cmViewRef.current
+    if (!view) return
+    const line = view.state.doc.line(Math.max(1, Math.min(lineNumber, view.state.doc.lines)))
+    view.dispatch({ selection: { anchor: line.from }, effects: EditorView.scrollIntoView(line.from, { y: 'center' }) })
+    view.focus()
+  }
+  const notice = currentFileConflicted
+    ? conflictNotice({
+        file: normalizeFile(file),
+        mode: conflictMode,
+        regions: conflictRegions,
+        acceptedRevision: conflictMode === 'held' ? heldAccepted?.revision : loadedSourceRevisionRef.current,
+        serverRows: serverConflictRows.map((row) => ({ ...row, file: row?.file ? normalizeFile(row.file) : row?.file })),
+        acceptedError: heldAccepted?.error ?? null,
+      })
+    : null
   const secondaryFile = sourceSplit
     ? normalizeFile(file) === normalizeFile(sourceSplit.beforeFile)
       ? normalizeFile(sourceSplit.afterFile)
@@ -2694,16 +2809,28 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
           </select>
         </label>
       )}
-      {currentFileConflicted && (
+      {currentFileConflicted && notice && (
         <div className="fleet-source-editor-conflict" onPointerDown={stopEventPropagation}>
+          <div className="fleet-source-editor-conflict-notice" role="status">
+            <div>{notice.title}</div>
+            <div>{notice.regionsLine}</div>
+            {notice.regions.map((region) => (
+              <div key={region.line}>
+                <button type="button" onClick={() => jumpToConflictLine(region.line)} title={`Go to line ${region.line}`}>{region.label}</button>
+                {' '}{notice.yoursName}: {region.yours} · {notice.theirsName}: {region.theirs}
+              </div>
+            ))}
+            {notice.reported && <div>{notice.reported}</div>}
+            <div>{notice.choice}</div>
+          </div>
           {/* Enabled in the held state too, where there are no markers to split
               and 'ours' means "publish what is in front of me" — the same
               condition 'theirs' already uses. Measured on 2026-10-22 in the real
               editor, held on a real collision: ours:disabled, theirs:enabled,
               resolved:enabled. Skip, the same morning: "the 'ours' button is
               unresponsive". */}
-          <button type="button" onClick={() => applyConflictSide('ours')} disabled={choosingIncoming || (!sourceHasConflictMarkers && !conflictMergeActive && !currentFileConflicted)}>ours</button>
-          <button type="button" onClick={() => applyConflictSide('theirs')} disabled={choosingIncoming || (!sourceHasConflictMarkers && !conflictMergeActive && !currentFileConflicted)}>theirs</button>
+          <button type="button" onClick={() => applyConflictSide('ours')} disabled={choosingIncoming || (!sourceHasConflictMarkers && !conflictMergeActive && !currentFileConflicted)}>{conflictMode === 'held' ? 'keep' : 'use'} {notice.yoursName}</button>
+          <button type="button" onClick={() => applyConflictSide('theirs')} disabled={choosingIncoming || (!sourceHasConflictMarkers && !conflictMergeActive && !currentFileConflicted)}>{conflictMode === 'held' ? 'take' : 'use'} {notice.theirsName}</button>
           <button type="button" onClick={resolveConflict} disabled={choosingIncoming || !canResolveConflict}>resolved</button>
         </div>
       )}

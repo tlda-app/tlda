@@ -4970,10 +4970,20 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
   top: 6px;
   z-index: 3;
   display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: calc(100% - 12px);
   gap: 4px;
   padding: 2px;
   background: var(--glass-bg, rgba(0,0,0,0.35));
   pointer-events: all;
+}
+.fleet-source-editor-conflict-notice {
+  flex-basis: 100%;
+  background: var(--surface, #222a2e);
+  color: var(--text-bright, #c0c0d4);
+  font: calc(var(--fleet-base-font, 11px) * 0.909091)/1.4 "SF Mono", Menlo, Monaco, "Courier New", monospace;
+  padding: 2px 4px;
 }
 .fleet-source-editor-conflict button {
   border: 0;
