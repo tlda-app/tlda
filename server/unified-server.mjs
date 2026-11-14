@@ -5982,11 +5982,21 @@ async function runDocsAccessCheck(req, res, name) {
  * reader serves its author as before. `diskPath` is the file actually served
  * when it is not `output/<filePath>` (a historical render).
  */
-async function runSolutionPageAccessCheck(req, res, name, filePath, { diskPath = null } = {}) {
-  if (!/\.html?$/i.test(filePath)) return null
-  const assignments = classroomStore.assignmentsForSolutionBearingDoc(name)
+async function runSolutionPageAccessCheck(req, res, name, filePath, options = {}) {
+  const { refused, principal } = await solutionPageAccessDecision(req, name, filePath, options)
+  if (!refused) return null
+  logClassroomRefusal(req, principal, `${name}/${filePath}`)
+  res.status(403).json({ error: 'Classroom solution access requires instructor access or a submitted assignment' })
+  return 'sent'
+}
+
+/** The gate's decision without the response: `{ refused, principal }`. */
+async function solutionPageAccessDecision(req, name, filePath, { diskPath = null } = {}) {
   const principal = classroomPrincipal(req, classroomStore)
-  if (assignments.length === 0 && !solutionGateFailsClosed({ store: classroomStore, principal })) return null
+  const allowed = { refused: false, principal }
+  if (!/\.html?$/i.test(filePath)) return allowed
+  const assignments = classroomStore.assignmentsForSolutionBearingDoc(name)
+  if (assignments.length === 0 && !solutionGateFailsClosed({ store: classroomStore, principal })) return allowed
 
   let pageInfo = null
   try {
@@ -5999,10 +6009,10 @@ async function runSolutionPageAccessCheck(req, res, name, filePath, { diskPath =
       html = await fs.promises.readFile(diskPath || resolveContainedPath(join(PROJECTS_DIR, name, 'output'), filePath), 'utf8')
     } catch { /* not on disk yet: nothing to read a leak from */ }
   }
-  if (!isSolutionPage({ file: filePath, page, html })) return null
+  if (!isSolutionPage({ file: filePath, page, html })) return allowed
 
   if (assignments.length === 0) {
-    if (mayReadUnregisteredSolutions({ store: classroomStore, principal })) return null
+    if (mayReadUnregisteredSolutions({ store: classroomStore, principal })) return allowed
   } else {
     const sourceFile = String(page?.source?.file || '')
     const bookPageFile = sourceFile
@@ -6010,12 +6020,9 @@ async function runSolutionPageAccessCheck(req, res, name, filePath, { diskPath =
       : filePath.replace(/(?:-|\.)solutions(\.html?)$/i, '$1')
     const assignment = assignments.find(candidate => candidate.bookPageFile === bookPageFile)
       || (assignments.length === 1 ? assignments[0] : null)
-    if (assignment && classroomStore.maySeeSolutionsFor(assignment, principal)) return null
+    if (assignment && classroomStore.maySeeSolutionsFor(assignment, principal)) return allowed
   }
-
-  logClassroomRefusal(req, principal, `${name}/${filePath}`)
-  res.status(403).json({ error: 'Classroom solution access requires instructor access or a submitted assignment' })
-  return 'sent'
+  return { refused: true, principal }
 }
 
 if (serveCourseContent) app.get('/docs/manifest.json', requireRead, async (req, res) => {
@@ -6313,7 +6320,12 @@ app.get('/docs/:project/app{/*coursePath}', async (req, res, next) => {
     if (gated) return gated === 'sent' ? undefined : next(gated)
 
     // Publish carries the canvas bytes themselves, so it asks for them raw;
-    // the shell below would stage the application in place of the page.
+    // the shell below would stage the application in place of the page. Raw
+    // is not a way around the solution gate.
+    if (req.query?._tldaPublishRaw === '1' && (req.path.endsWith('.html') || req.path.endsWith('/'))) {
+      const served = ['app', ...(req.params.coursePath || []).filter(Boolean)].join('/')
+      if (await runSolutionPageAccessCheck(req, res, name, req.path.endsWith('/') ? `${served}/index.html` : served)) return
+    }
     if (await servePublishRawApp(req, res, { outputRoot: join(PROJECTS_DIR, name, 'output') })) return
   }
 
@@ -6557,6 +6569,9 @@ app.use('/docs', async (req, res, next) => {
           resolveAgentNames: () => fleetStore.getAgentDisplayNames(),
           resolved,
         })
+        // The early check ran before this render existed, so a handout's
+        // markup could not be read then; read it now, before sending.
+        if (await runSolutionPageAccessCheck(req, res, name, page, { diskPath: join(rendered.dir, rendered.page) })) return undefined
         return sendHistoricalPage(join(rendered.dir, rendered.page))
       } catch (e) {
         console.error(`[shadow] on-demand historical page failed: ${name}@${hash7} ${root}: ${e.message}`)
@@ -6577,7 +6592,16 @@ app.use('/docs', async (req, res, next) => {
         if (project.format === 'html') {
           const pageInfo = JSON.parse(await fs.promises.readFile(pageInfoPath, 'utf8'))
           // Find chapter list: either from first entry's chapters field, or all entries
-          const chapters = pageInfo[0]?.chapters || pageInfo.map(e => ({ file: e.file, title: e.title }))
+          const listed = pageInfo[0]?.chapters || pageInfo.map(e => ({ file: e.file, title: e.title }))
+          // A combined page carries only the chapters this reader may read: a
+          // solution page the gate would refuse on its own is left out here.
+          const chapters = []
+          for (const ch of listed) {
+            if (!(await solutionPageAccessDecision(req, name, ch.file)).refused) chapters.push(ch)
+          }
+          if (chapters.length === 0) {
+            return res.status(403).json({ error: 'Classroom solution access requires instructor access or a submitted assignment' })
+          }
           // Use head from first chapter
           const firstHtml = await fs.promises.readFile(join(outputDir, chapters[0].file), 'utf8')
           const headMatch = firstHtml.match(/<head[^>]*>([\s\S]*?)<\/head>/i)

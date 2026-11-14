@@ -25,6 +25,8 @@ const COURSE = 'qtm285'
 const STUDENT_TOKEN = 'tok-student-ada'
 const INSTRUCTOR_TOKEN = 'tok-prof'
 const SOLUTION_BLOCK = '<div class="callout callout-style-simple callout-solution no-icon callout-titled"><p>The answer is 4.</p></div>'
+// A chapter shows its worked solutions on purpose; distinct text so a test can tell them apart.
+const CHAPTER_SOLUTION = '<div class="callout callout-style-simple callout-solution no-icon callout-titled"><p>Chapter worked example.</p></div>'
 const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63f8ffff3f0005fe02fea7d6a4bd0000000049454e44ae426082', 'hex')
 
 async function unusedPort() {
@@ -83,9 +85,18 @@ function seedProject(projectsDir) {
   write(output, 'homework/hw-solutions_files/figure/a.png', PNG)
   // A handout that leaked a solution and is in no page list.
   write(output, 'homework/leaky.html', `<html><body>${SOLUTION_BLOCK}</body></html>`)
-  write(output, 'chapters/ch.html', `<html><body><p>Chapter</p>${SOLUTION_BLOCK}<img src="ch_files/figure/c.png"></body></html>`)
+  write(output, 'chapters/ch.html', `<html><body><p>Chapter</p>${CHAPTER_SOLUTION}<img src="ch_files/figure/c.png"></body></html>`)
   write(output, 'chapters/ch_files/figure/c.png', PNG)
   write(join(projectsDir, PROJECT), 'history/shadow-abc1234/quarto/homework/hw-solutions.html', `<html><body>${SOLUTION_BLOCK}</body></html>`)
+  write(join(projectsDir, PROJECT), 'history/shadow-abc1234/quarto/homework/hw-solutions_files/figure/a.png', PNG)
+  // Downloads beside the handout: the key is a solution by name, the handout zip is not.
+  write(output, 'homework/handouts/hw-solutions.zip', 'answers')
+  write(output, 'homework/handouts/hw-handout.zip', 'starter')
+  // The app half a publish fetches raw.
+  write(output, 'app/homework/hw-solutions.html', `<html><body>${SOLUTION_BLOCK}</body></html>`)
+  write(output, 'app/homework/hw.html', '<html><body><p>Exercise 1</p></body></html>')
+  // An html-format project, so `_combined.html` concatenates its pages.
+  write(join(projectsDir, PROJECT), 'project.json', JSON.stringify({ name: PROJECT, format: 'html' }))
 }
 
 function seedClassroom(dbPath) {
@@ -130,12 +141,17 @@ const SOLUTION_PATHS = [
   `/docs/${PROJECT}/homework/hw-solutions_files/figure/a.png`,
   `/docs/${PROJECT}/history/shadow-abc1234/quarto/homework/hw-solutions.html`,
   `/static/${PROJECT}/homework/hw-solutions.html`,
+  `/docs/${PROJECT}/history/shadow-abc1234/quarto/homework/hw-solutions_files/figure/a.png`,
+  `/docs/${PROJECT}/homework/handouts/hw-solutions.zip`,
+  `/docs/${PROJECT}/app/homework/hw-solutions.html?_tldaPublishRaw=1`,
 ]
 const PUBLIC_PATHS = [
   `/docs/${PROJECT}/homework/hw.html`,
   `/docs/${PROJECT}/homework/hw_files/figure/q.png`,
   `/docs/${PROJECT}/chapters/ch.html`,
   `/docs/${PROJECT}/chapters/ch_files/figure/c.png`,
+  `/docs/${PROJECT}/homework/handouts/hw-handout.zip`,
+  `/docs/${PROJECT}/app/homework/hw.html?_tldaPublishRaw=1`,
 ]
 
 test('on a classroom server, an unregistered solution page is refused to the shared read link and to a student', async () => {
@@ -151,6 +167,16 @@ test('on a classroom server, an unregistered solution page is refused to the sha
       const res = await get(port, path)
       assert.equal(res.status, 200, `shared read ${path}: expected 200, got ${res.status} ${res.body.slice(0, 120)}`)
     }
+    // The combined page leaves the solutions page out for them, and keeps the rest.
+    for (const token of [null, STUDENT_TOKEN]) {
+      const combined = await get(port, `/docs/${PROJECT}/_combined.html`, token)
+      assert.equal(combined.status, 200, `${token ? 'student' : 'shared read'} _combined.html: ${combined.status} ${combined.body.slice(0, 120)}`)
+      assert.doesNotMatch(combined.body, /The answer is 4\./)
+      assert.match(combined.body, /Exercise 1/)
+      assert.match(combined.body, /Chapter worked example\./)
+    }
+    const instructorCombined = await get(port, `/docs/${PROJECT}/_combined.html`, INSTRUCTOR_TOKEN)
+    assert.match(instructorCombined.body, /The answer is 4\./, 'an instructor\'s combined page keeps the solutions')
     // An instructor of the course reads the solutions.
     for (const path of [`/docs/${PROJECT}/homework/hw-solutions.html`, `/docs/${PROJECT}/homework/hw-solutions_files/figure/a.png`]) {
       const res = await get(port, path, INSTRUCTOR_TOKEN)
@@ -165,5 +191,7 @@ test('an authoring server with no course serves its author the whole homework as
       const res = await get(port, path)
       assert.equal(res.status, 200, `${path}: expected 200, got ${res.status} ${res.body.slice(0, 120)}`)
     }
+    const combined = await get(port, `/docs/${PROJECT}/_combined.html`)
+    assert.match(combined.body, /The answer is 4\./, 'the author\'s combined page keeps the solutions')
   })
 })

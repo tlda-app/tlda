@@ -102,11 +102,16 @@ export async function classroomOutputAssetAccess({ store, name, principal, fileP
  */
 async function unregisteredSolutionAssetAccess({ store, principal, filePath, outputRoot }) {
   const unrestricted = { restricted: false, allowed: true }
-  if (isPublicFrameworkAsset(filePath) || !PAGE_ASSET.test(filePath) || filePath.startsWith('history/')) return unrestricted
+  if (isPublicFrameworkAsset(filePath)) return unrestricted
   const refused = { restricted: true, allowed: mayReadUnregisteredSolutions({ store, principal }), public: false }
-  // A solution page's own figure directory is the page's, by name, whatever
-  // the page list says or fails to say.
-  if (/(?:^|\/)[^/]+(?:-|\.)solutions_files\//i.test(filePath)) return refused
+  // An old render's files are not mapped to the current page list, so only an
+  // instructor reads them here (the route still admits history separately).
+  if (filePath.startsWith('history/')) return refused
+  // A solution page's own figure directory, and any file named for solutions
+  // (a key download, a `.solutions.qmd`), are solutions by name, whatever the
+  // page list says or fails to say.
+  if (/(?:^|\/)[^/]+(?:-|\.)solutions_files\//i.test(filePath) || /(?:^|\/)[^/]*solutions[^/]*$/i.test(filePath)) return refused
+  if (!PAGE_ASSET.test(filePath)) return unrestricted
   try {
     outputRoot = await fs.realpath(outputRoot)
     const asset = await resolvePublishedAssetPath(outputRoot, filePath)
