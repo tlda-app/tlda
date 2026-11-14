@@ -1105,12 +1105,17 @@ function useFleetProjectListing(mintUserId?: string | null) {
   const [error, setError] = useState('')
   const requestId = useRef(0)
 
+  // A different reader's choices are not this one's: clear them when the
+  // reader changes, and only then. A refetch for the same reader keeps the
+  // list it has; blanking it on every project event disabled the Mint
+  // button during every background rebuild.
+  useEffect(() => { setProjects([]) }, [mintUserId])
+
   const refetch = useCallback(() => {
     const request = ++requestId.current
     if (mintUserId !== undefined && !mintUserId) { setProjects([]); setLoading(false); setError(''); return }
     setLoading(true)
     setError('')
-    if (mintUserId !== undefined) setProjects([])
     const query = mintUserId ? `?purpose=mint&user=${encodeURIComponent(mintUserId)}` : ''
     return fetch(`/api/projects${query}`)
       .then(async r => {
@@ -1132,11 +1137,17 @@ function useFleetProjectListing(mintUserId?: string | null) {
     refetch()
     let unsub: (() => void) | null = null
     let cancelled = false
+    let unsubConnection: (() => void) | null = null
     ensureInit().then(() => {
       if (cancelled) return
       unsub = subscribe('projects', null, refetch)
+      // The server says the list changed (a daemon's hello among others) only
+      // to sockets that are open. A tab that was disconnected through a
+      // server restart missed it and kept the failed fetch's error, so the
+      // Mint button stayed off; it asks again when its socket is back.
+      unsubConnection = subscribe('connection', null, (ev: any) => { if (ev?.connected) refetch() })
     })
-    return () => { cancelled = true; requestId.current++; unsub?.() }
+    return () => { cancelled = true; requestId.current++; unsub?.(); unsubConnection?.() }
   }, [refetch])
 
   return { projects, loading, error, refresh: refetch }

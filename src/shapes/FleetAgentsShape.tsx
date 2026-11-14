@@ -733,7 +733,10 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   // Live project list — re-fetches on the server's `projects-updated` event so a
   // newly-created project shows up here without a manual reload.
   const allProjectChoices = useFleetProjectChoices()
-  const { projects: projectChoices, loading: mintProjectsLoading, error: mintProjectsError, refresh: refreshMintProjects } = useFleetMintProjects(userId)
+  const { projects: projectChoices, loading: mintProjectsFetching, error: mintProjectsError, refresh: refreshMintProjects } = useFleetMintProjects(userId)
+  // Waiting only when there is nothing to choose from yet: a background
+  // refetch keeps the list it has and leaves Mint usable.
+  const mintProjectsLoading = mintProjectsFetching && !projectChoices.length
   const rawProjectList = useMemo(() => projectChoices.map(project => project.name), [projectChoices])
   const projectParents = useMemo(() => Object.fromEntries(projectChoices.map(project => [project.name, project.pickerParent])), [projectChoices])
   const bookCollections = useFleetBookCollections()

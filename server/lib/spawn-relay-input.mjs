@@ -57,3 +57,20 @@ export function normalizeSpawnRelayInput(msg = {}) {
     modelOptions,
   }
 }
+
+/**
+ * Where a fresh mint routed after an existing agent runs, when the caller named
+ * neither a directory nor a project: the anchor's own. A successor minted to
+ * take over a seat (`routeAgent`) belongs where its predecessor works, and a
+ * mint with neither is refused by the daemon after the shell row and any
+ * name hand-over already happened. An explicit `cwd` or `project` is kept.
+ */
+export function inheritedMintPlace(routeTarget, { cwd, project } = {}) {
+  if (cwd || project || !routeTarget) return { cwd, project }
+  const metadata = routeTarget.metadata || {}
+  const label = (routeTarget.labels || []).map(String).find(entry => entry.startsWith('project:'))
+  return {
+    cwd: metadata.cwd || routeTarget.cwd || undefined,
+    project: metadata.project || (label ? label.slice('project:'.length) : undefined),
+  }
+}

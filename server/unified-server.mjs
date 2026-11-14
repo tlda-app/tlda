@@ -196,7 +196,7 @@ import { admitWakeBaseResolved } from './lib/wake-base-admission.mjs'
 import { loginReturnNoticeHandover } from './lib/login-return-notice.mjs'
 import { emitAgentDiedEvent } from './lib/agent-died-event.mjs'
 import { buildSpawnMailboxStatus } from './lib/spawn-mailbox-status.mjs'
-import { normalizeSpawnRelayInput } from './lib/spawn-relay-input.mjs'
+import { inheritedMintPlace, normalizeSpawnRelayInput } from './lib/spawn-relay-input.mjs'
 import { spawnCallerId } from './lib/spawn-caller.mjs'
 import { deliverWakeCompletion } from './lib/wake-completion.mjs'
 import { resolveFreshSpawnAvailabilityModels } from './lib/spawn-availability-models.mjs'
@@ -3171,11 +3171,13 @@ async function performDelegate(msg) {
 async function performSpawnRelay(caller, msg) {
   if (!caller?.id) throw new Error('spawn caller identity is required')
   const {
-    name, agent, model, project, cwd, respawn, fresh, refresh, effort, mode,
+    name, agent, model, project: requestedProject, cwd: requestedCwd, respawn, fresh, refresh, effort, mode,
     permissionRequest, enroll, routeAgent,
     iLikeToLiveDangerously, mailboxTarget, modelOptions,
     pretty_name: requestedPrettyName,
   } = normalizeSpawnRelayInput(msg)
+  let project = requestedProject
+  let cwd = requestedCwd
   if (refresh) {
     throw new Error('refresh is disabled through MCP spawn; recover the original resume handle before respawning')
   }
@@ -3196,6 +3198,7 @@ async function performSpawnRelay(caller, msg) {
   if (fresh && routeAgent) {
     routeTarget = await fleetStore?.findAgent(routeAgent) || null
     if (!routeTarget) throw new Error(`spawn route anchor not found: ${routeAgent}`)
+    ;({ cwd, project } = inheritedMintPlace(routeTarget, { cwd, project }))
   }
   if (!spawnName) throw new Error(fresh ? 'fresh spawn requires name' : 'agent name required')
   if (refresh && !refreshTarget) refreshTarget = await fleetStore?.findAgent(spawnName)
