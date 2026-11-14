@@ -7101,7 +7101,21 @@ export class FleetStore {
    * Each disjunct is bounded and limited on its own so SQLite can walk each
    * agent's `(id, timestamp)` index instead of materialising the range.
    */
-  queryChatHistoryBlocks({ blocks, before = null, limit = 50, order = 'asc' } = {}) {
+  queryChatHistoryBlocks({ blocks, before = null, limit = 50, order = 'asc', continuation = false } = {}) {
+    // RECIPIENT ARM AND EVENT TYPES. `recipients` holds every addressed event,
+    // chat or not, and its index has no type. The recipient arm therefore takes
+    // its top `limit` rows of ANY type and the type is tested on the merged page,
+    // not inside the arm. Testing it inside the arm — after the arm's own LIMIT —
+    // was a hole: a run of non-chat rows (task updates, receipts) filled the arm,
+    // the arm returned fewer chat rows than it had, the sender arm's older rows
+    // then set the page's floor, and every chat row the recipient arm had not
+    // reached above that floor was skipped by the next cursor. A page of only
+    // non-chat rows also read as "no more history".
+    //
+    // `continuation: true` returns a non-chat row on the page as
+    // `{ id, timestamp, _skipped: true }`, so a caller paging by cursor moves past
+    // it. Without the flag those rows are dropped and the page can be short.
+    //
     // `before` is the CONTINUATION cursor and is not the same thing as a block's
     // own upper bound: the blocks come from label history and do not move
     // between reads, so without this a second read re-queries the same ranges
@@ -7193,7 +7207,7 @@ export class FleetStore {
              ORDER BY timestamp DESC LIMIT ?
           ) r
           CROSS JOIN events ON events.id = r.event_id
-           WHERE type IN (${typePh})${range}
+           WHERE 1${range}
            ORDER BY timestamp DESC LIMIT ?`;
 
         // `agent_id` is the actor on an activity-shaped row, which is neither
@@ -7204,7 +7218,7 @@ export class FleetStore {
 
         const subParams = [
           ...CHAT_HISTORY_EVENT_TYPES, ...ids, ...rangeParams, limit,
-          ...ids, ...rangeParams, limit, ...CHAT_HISTORY_EVENT_TYPES, ...rangeParams, limit,
+          ...ids, ...rangeParams, limit, ...rangeParams, limit,
           ...CHAT_HISTORY_EVENT_TYPES, ...ids, ...rangeParams, limit,
         ];
 
@@ -7234,6 +7248,14 @@ export class FleetStore {
     if (!batches.length) return [];
 
     const outer = order === 'desc' ? 'DESC' : 'ASC';
+    const chatPage = rows => {
+      const out = [];
+      for (const row of rows) {
+        if (CHAT_HISTORY_EVENT_TYPES.includes(row.type)) out.push(FleetStore.hydrateEvent(row));
+        else if (continuation) out.push({ id: row.id, timestamp: row.timestamp, _skipped: true });
+      }
+      return out;
+    };
     if (batches.length === 1 && !anyBlockSplit) {
       const [batch] = batches;
       // Same page, same order, same rows — verified against the previous form on
@@ -7249,7 +7271,7 @@ export class FleetStore {
       // Same exit as queryChatHistory: `to_json` becomes the `recipients` array
       // here or not at all. Returning raw rows leaves every `to:` term matching
       // nothing, which is silent history loss rather than an error.
-      return FleetStore.hydrateEvents(rows);
+      return chatPage(rows);
     }
 
     const compareDesc = (a, b) => {
@@ -7303,7 +7325,7 @@ export class FleetStore {
         WHERE e.id IN (${pickPh})
         ORDER BY e.timestamp ${outer}, e.id ${outer}`
     ).all(...picked.map(r => r.id));
-    return FleetStore.hydrateEvents(rows);
+    return chatPage(rows);
   }
 
   queryChatHistory({ before, agents, limit = 50, order = 'asc' } = {}) {

@@ -1,0 +1,171 @@
+// A DM buried behind a busy viewer's other traffic must page all the way back
+// to its first message, through the real store and the real history walker.
+//
+// The history walker and its SQL are the server half of the chat panel's
+// scrollback. A DM with a quiet agent sits under thousands of the viewer's own
+// newer events — other conversations, and non-chat rows addressed to the
+// viewer (task updates, receipts) that share the recipients index. Both used
+// to stop the walk early: the first page came back empty with no cursor the
+// panel could page from, and a recipient read padded with non-chat rows was
+// taken for the end of history.
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+
+import { FleetStore } from './fleet-store.mjs'
+import { createFilterSubscriptions } from './filter-subscriptions.mjs'
+
+const VIEWER = 'fleet:viewer'
+const TARGET = 'fleet:quiet'
+const OTHERS = Array.from({ length: 6 }, (_, i) => `fleet:busy${i}`)
+const DM_COUNT = 120
+const NOISE = 15_000
+
+function seed(store) {
+  store.upsertAgent({ id: VIEWER, friendly_name: 'viewer', human: true })
+  store.upsertAgent({ id: TARGET, friendly_name: 'quiet' })
+  for (const id of OTHERS) store.upsertAgent({ id, friendly_name: id.slice(6) })
+  const insert = store.db.prepare(
+    'INSERT INTO events (type, timestamp, from_id, text, metadata, task_id, agent_id) VALUES (?, ?, ?, ?, NULL, NULL, NULL)')
+  const recipient = store.db.prepare(
+    'INSERT OR IGNORE INTO recipients (event_id, agent_id, timestamp, read) VALUES (?, ?, ?, 1)')
+  let ms = Date.parse('2026-01-01T00:00:00.000Z')
+  const at = () => new Date(ms += 1000).toISOString()
+  const dmIds = []
+  store.db.transaction(() => {
+    // The whole DM, oldest first, alternating direction.
+    for (let i = 0; i < DM_COUNT; i++) {
+      const ts = at()
+      const [from, to] = i % 2 ? [TARGET, VIEWER] : [VIEWER, TARGET]
+      const id = insert.run('chat', ts, from, `dm #${i + 1}`).lastInsertRowid
+      recipient.run(id, to, ts)
+      dmIds.push(Number(id))
+    }
+    // Then a busy viewer's newer life: conversations with other agents, and
+    // runs of non-chat rows addressed to the viewer.
+    for (let i = 0; i < NOISE; i++) {
+      const ts = at()
+      const other = OTHERS[i % OTHERS.length]
+      if (i % 3 === 0) {
+        const id = insert.run('task_update', ts, other, `noise ${i}`).lastInsertRowid
+        recipient.run(id, VIEWER, ts)
+      } else {
+        const [from, to] = i % 2 ? [other, VIEWER] : [VIEWER, other]
+        const id = insert.run('chat', ts, from, `noise ${i}`).lastInsertRowid
+        recipient.run(id, to, ts)
+      }
+    }
+  })()
+  return dmIds
+}
+
+function walker(store) {
+  return createFilterSubscriptions({
+    getAgentsByIds: async ids => store.getAgentsByIds(ids),
+    loadMembershipSpans: async (labels, bounds) => store.filterMembershipSpans(labels, bounds),
+  })
+}
+
+// The server's queryPage, verbatim in shape (unified-server.mjs subscribe-filter).
+const queryPage = store => ({ before, blocks, agentIds, limit }) =>
+  blocks?.length
+    ? store.queryChatHistoryBlocks({ blocks, before, limit, order: 'desc', continuation: true })
+    : store.queryChatHistory({ before, agents: agentIds || [], limit, order: 'desc' })
+
+test('a DM buried behind 15,000 newer events pages back to message #1', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-dm-history-'))
+  const store = new FleetStore(join(dir, 'fleet.db'), { taskDoc: false })
+  try {
+    const dmIds = seed(store)
+    const subs = walker(store)
+    const filter = [[['dm', TARGET]]]
+    subs.subscribe({}, 's1', filter, { humanId: VIEWER, humanName: 'viewer' })
+
+    // The client's paging contract: the boundary is the oldest row held, and a
+    // page that holds nothing continues from the cursor the server reported.
+    const held = []
+    let before = null
+    let requests = 0
+    let page
+    do {
+      page = await subs.history(filter, {
+        humanId: VIEWER, humanName: 'viewer', limit: 50, before, queryPage: queryPage(store),
+      })
+      requests++
+      held.unshift(...page.events.slice().reverse())
+      const boundary = held.length ? held[0].timestamp : null
+      before = page.events.length ? boundary : page.nextCursor
+      assert.ok(requests < 400, 'paging must make progress and end')
+    } while (page.hasMore)
+
+    assert.deepEqual(held.map(e => Number(e.id)), dmIds, 'every DM message, in order, nothing else')
+    assert.equal(held[0].text, 'dm #1')
+  } finally {
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('the first page of a buried DM is not empty', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-dm-history-'))
+  const store = new FleetStore(join(dir, 'fleet.db'), { taskDoc: false })
+  try {
+    const dmIds = seed(store)
+    const subs = walker(store)
+    const filter = [[['dm', TARGET]]]
+    const page = await subs.history(filter, {
+      humanId: VIEWER, humanName: 'viewer', limit: 50, queryPage: queryPage(store),
+    })
+    assert.deepEqual(page.events.map(e => Number(e.id)).reverse(), dmIds.slice(-50))
+    assert.equal(page.hasMore, true)
+  } finally {
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a recipient read padded with non-chat rows is not the end of history', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-dm-history-'))
+  const store = new FleetStore(join(dir, 'fleet.db'), { taskDoc: false })
+  try {
+    store.upsertAgent({ id: VIEWER, friendly_name: 'viewer', human: true })
+    const insert = store.db.prepare(
+      'INSERT INTO events (type, timestamp, from_id, text, metadata, task_id, agent_id) VALUES (?, ?, ?, ?, NULL, NULL, NULL)')
+    const recipient = store.db.prepare(
+      'INSERT OR IGNORE INTO recipients (event_id, agent_id, timestamp, read) VALUES (?, ?, ?, 1)')
+    let ms = Date.parse('2026-01-01T00:00:00.000Z')
+    const at = () => new Date(ms += 1000).toISOString()
+    store.db.transaction(() => {
+      // Older chats the viewer SENT (the sender arm), then one chat TO the
+      // viewer (the recipient arm), then more non-chat rows to the viewer than
+      // a page holds. The recipient arm's page is all non-chat; the sender arm
+      // reaches below the one chat. Testing the type inside the arm skipped it.
+      for (let i = 0; i < 100; i++) insert.run('chat', at(), VIEWER, `sent ${i}`)
+      const ts = at()
+      recipient.run(insert.run('chat', ts, 'fleet:someone', 'old').lastInsertRowid, VIEWER, ts)
+      for (let i = 0; i < 80; i++) {
+        const t = at()
+        recipient.run(insert.run('task_update', t, 'fleet:someone', `u${i}`).lastInsertRowid, VIEWER, t)
+      }
+    })()
+    const blocks = [{ from: null, to: null, agentIds: [VIEWER] }]
+    let before = null
+    const kept = []
+    for (let i = 0; i < 20; i++) {
+      const rows = store.queryChatHistoryBlocks({ blocks, before, limit: 50, order: 'desc', continuation: true })
+      if (!rows.length) break
+      for (const row of rows) if (!row._skipped) kept.push(row)
+      before = rows[rows.length - 1].timestamp
+    }
+    assert.deepEqual(kept.map(r => r.text),
+      ['old', ...Array.from({ length: 100 }, (_, i) => `sent ${99 - i}`)])
+    // Without the continuation flag the store still returns only chat rows.
+    const plain = store.queryChatHistoryBlocks({ blocks, limit: 50, order: 'desc' })
+    assert.ok(plain.every(row => row.type === 'chat'))
+  } finally {
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

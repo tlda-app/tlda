@@ -115,9 +115,9 @@ function oracleQueryChatHistoryBlocks(store, { blocks, before = null, limit = 50
           ORDER BY timestamp DESC, event_id DESC LIMIT ?
        ) r
        CROSS JOIN events ON events.id = r.event_id
-        WHERE type IN (${typePh})${range}
+        WHERE 1${range}
         ORDER BY events.timestamp DESC, events.id DESC LIMIT ?`
-    ).all(idsJson, ...rangeParams, limit, ...CHAT_HISTORY_EVENT_TYPES, ...rangeParams, limit);
+    ).all(idsJson, ...rangeParams, limit, ...rangeParams, limit);
 
     const arm2 = store.db.prepare(
       `SELECT id, timestamp FROM events
@@ -138,7 +138,8 @@ function oracleQueryChatHistoryBlocks(store, { blocks, before = null, limit = 50
       WHERE e.id IN (${pickPh})
       ORDER BY e.timestamp ${outer}, e.id ${outer}`
   ).all(...picked.map(r => r.id));
-  return FleetStore.hydrateEvents(rows);
+  // The recipient arm reads every addressed type; the page drops non-chat rows.
+  return FleetStore.hydrateEvents(rows.filter(row => CHAT_HISTORY_EVENT_TYPES.includes(row.type)));
 }
 
 test('queryChatHistoryBlocks handles >40,000 agent variables and >200 blocks (>600 UNION arms) with byte-identical results and indexed plans', () => {

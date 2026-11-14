@@ -62,7 +62,7 @@ function termKey(term) {
  * A block can legitimately come back with no agents: nobody held the filter's
  * labels then. That is exact, not a failure — nothing in that range can match.
  */
-export function membershipBlocks(spans, labels, { before = null, humanId = null, viewerIsNamed = false } = {}) {
+export function membershipBlocks(spans, labels, { before = null, humanId = null } = {}) {
   const labelSet = new Set(labels || [])
   const relevant = (spans || []).filter(span => labelSet.has(span?.label) && span?.fleet_id)
   const points = new Set()
@@ -74,14 +74,17 @@ export function membershipBlocks(spans, labels, { before = null, humanId = null,
   // A fleet id named directly by the filter belongs to every block: it is not
   // label membership and does not change at a boundary.
   //
-  // The VIEWER's id belongs only when the filter actually reaches for it —
-  // `dm:` is scoped by identity, and `me` names the viewer. Adding it
-  // unconditionally widens every block beyond the agents holding the filter's
-  // labels, which is the superset this function exists to avoid: for a
-  // high-volume viewer it fills the page with rows the predicate then rejects.
+  // The VIEWER's id belongs only when the filter names the viewer (`me`, or
+  // the viewer's own id). `dm:` does not: every row a `dm:<target>` term
+  // accepts has the target as sender, recipient or actor (isDmWithTarget), so
+  // the target's own membership already reaches all of them. Adding the viewer
+  // there widens the block to the viewer's ENTIRE history — for a busy human,
+  // thousands of newer rows with other agents ahead of one quiet DM, every one
+  // of them read and rejected before the DM's first row, and a first page that
+  // came back empty.
   const always = new Set()
   for (const label of labelSet) if (String(label).startsWith('fleet:')) always.add(label)
-  if (humanId && (viewerIsNamed || labelSet.has('me') || labelSet.has(humanId))) always.add(humanId)
+  if (humanId && (labelSet.has('me') || labelSet.has(humanId))) always.add(humanId)
 
   const blocks = []
   for (let i = 0; i < edges.length; i++) {
@@ -370,7 +373,10 @@ export function createFilterSubscriptions({ getAgentsByIds, loadMembershipSpans 
    * exactly how they came to drop different sets of protocol messages.
    *
    * queryPage({ before, agentIds, limit }) -> rows, newest-first. It is the
-   * caller's SQL; this function never interprets it beyond ordering.
+   * caller's SQL; this function never interprets it beyond ordering — and
+   * beyond `_skipped`, a row the read passed over that is not history (a
+   * non-chat event in the recipient index). Such a row only moves the cursor:
+   * a page of them is a page the read got through, not the end of history.
    *
    * BLOCKS, NOT GUESSES. Membership is constant between two label-change
    * events, so the range cuts at span endpoints into blocks over which the
@@ -400,12 +406,7 @@ export function createFilterSubscriptions({ getAgentsByIds, loadMembershipSpans 
     // endpoints are the label-change events, and so the block boundaries.
     const spans = await loadMembershipSpans(labels, { from: null, to: before })
     temporal.extend(spans, null, before)
-    // `dm:` is scoped by the viewer's identity, so its rows involve them even
-    // though no label names them. That is the one case the viewer's own id
-    // belongs in the block's agent list.
-    const viewerIsNamed = (filter || []).some(clause =>
-      Array.isArray(clause) && clause.some(term => Array.isArray(term) && term[0] === 'dm'))
-    const blocks = membershipBlocks(spans, labels, { before, humanId, viewerIsNamed })
+    const blocks = membershipBlocks(spans, labels, { before, humanId })
 
     const kept = []
     let cursor = before
@@ -423,7 +424,7 @@ export function createFilterSubscriptions({ getAgentsByIds, loadMembershipSpans 
       reads++
       const rows = (await queryPage({ before: cursor, blocks, limit })) || []
       if (rows.length === 0) { exhausted = true; break }
-      const participantIds = [...new Set(rows.flatMap(row => [
+      const participantIds = [...new Set(rows.filter(row => !row?._skipped).flatMap(row => [
         row?.from, row?.from_id, ...(row?.recipients || []), row?.agent, row?.agent_id,
       ]).filter(Boolean))]
       temporal.observe(await getAgentsByIds(participantIds) || [])
@@ -431,6 +432,9 @@ export function createFilterSubscriptions({ getAgentsByIds, loadMembershipSpans 
       for (const row of rows) {
         examined++
         cursor = row.timestamp ?? cursor
+        // A row the store read but that is not chat history: it holds the
+        // read's place in time, so the cursor moves past it, and nothing else.
+        if (row._skipped) continue
         const participantLabels = temporal.participantLabels(row)
         if (await verdict(filter, row, { humanId, humanName, participantLabels })) {
           // Internal temporal state never crosses the subscription boundary.
