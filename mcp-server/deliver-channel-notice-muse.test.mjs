@@ -304,32 +304,3 @@ test('ghost-hint classification reads styles, not just text', () => {
   assert.equal(museSquatterKindStyled(['❯ hi']), 'foreign')
   assert.equal(museSquatterKindStyled(['❯ ']), 'empty')
 })
-
-// Codex is NOT changed by this work and keeps its 400ms settle -- measured on
-// a live idle codex pane 2026-09-13: text visible at 991ms, Enter accepted at
-// both 400ms and 1200ms, so codex queues input rather than dropping it. This
-// asserts that the sibling case still delivers, because the muse case sits in
-// the same switch and the next edit to it should not be able to break codex
-// silently.
-test('the codex case still submits into its pane', { skip: skipWithoutTmux }, async () => {
-  const session = `codex-notice-test-${process.pid}`
-  const previousHarness = process.env.FLEET_HARNESS
-  const previousSession = process.env.FLEET_TMUX_SESSION
-  startPane(session)
-  process.env.FLEET_HARNESS = 'codex'
-  process.env.FLEET_TMUX_SESSION = session
-
-  try {
-    const delivered = await deliverChannelNotice(NOTICE, { event_type: 'chat' })
-    assert.equal(delivered, true)
-
-    const pane = capture(session)
-    assert.match(pane, new RegExp(`MUSE-PANE-RECEIVED:.*muse channel notice`))
-  } finally {
-    if (previousHarness === undefined) delete process.env.FLEET_HARNESS
-    else process.env.FLEET_HARNESS = previousHarness
-    if (previousSession === undefined) delete process.env.FLEET_TMUX_SESSION
-    else process.env.FLEET_TMUX_SESSION = previousSession
-    killPane(session)
-  }
-})

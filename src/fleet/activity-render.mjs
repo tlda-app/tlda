@@ -1543,6 +1543,8 @@ export function renderActivityGroup(group, ctx) {
   // dedupTools merges repeats, text blocks that are not empty or fully marked,
   // and no delegate or report call left to its card.
   const drawnCount = drawnTexts + (lineNum - 1)
+  // Nothing drawn (only stripped harness tags, say) is no card at all.
+  if (drawnCount === 0) return ''
   const badge = `<span class="activity-badge">`
     + `<span class="activity-agent ${fromCls}">${esc(nick)}</span> `
     + (drawnCount > 1 ? `<span class="activity-count">${drawnCount}</span> ` : '')

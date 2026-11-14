@@ -330,6 +330,15 @@ export function quietTrafficSuppressesActivity(filter, trafficMode) {
   )
 }
 
+// What the quiet rung hides: tool calls and reasoning. What the agent wrote in
+// its terminal stays, because an agent often addresses the person there
+// instead of in chat (Skip, 2026-11-14, chat#10481280: "I must get terminal
+// text for all agents. Because they sometimes think that's a communication to
+// me.").
+export function quietTrafficHidesEvent(event) {
+  return Boolean(event && (event.type === 'activity' || event._activity) && !event._isText)
+}
+
 function inferFleetComposerTrafficModeFromFilter(filter, trafficMode) {
   if (!Array.isArray(filter)) return 'custom'
   const dmLabel = filter.length === 1 &&

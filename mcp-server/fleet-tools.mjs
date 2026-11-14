@@ -7478,6 +7478,14 @@ async function deliverTerminalNotice(harness, content, hold) {
     const composerEmpty = harness === 'codex' ? codexComposerEmpty : agyComposerEmpty;
     const line = String(content).replace(/\s*\n\s*/g, ' · ').trim();
     const write = hold.write ||= {};
+    // A notice this process typed whose Enter never landed is still ours.
+    // Finish it rather than hold behind it as though it were a draft.
+    if (!write.text && harness === 'codex') {
+      let parked;
+      try { parked = codexParkedNotice(codexComposerText(await tmuxCapturePaneStyled(session))); }
+      catch { return 'hold'; }
+      if (parked) write.text = parked;
+    }
     let attached = false;
     if (write.text) {
       // Attachment can change while a previously typed notice is parked.
@@ -7485,30 +7493,25 @@ async function deliverTerminalNotice(harness, content, hold) {
       catch { return 'hold'; }
     } else {
       if (await waitingForTypist(harness, composerEmpty, hold, { observeAttached: value => { attached = value; } })) return 'hold';
-      if (!attached) return await (harness === 'codex' ? typeNotificationIntoPane(content, 400) : submitNotificationIntoAgyPane(content));
+      if (!attached && harness === 'agy') return await submitNotificationIntoAgyPane(content);
       // A timeout can happen after tmux accepted input. Record the attempt
       // before the input-writing command, so a retry never appends a copy.
-      if (harness === 'codex') {
-        write.text = line;
-        execFileSync('tmux', ['send-keys', '-t', session, '--', line], { timeout: 5000 });
-      } else tmuxPasteNotice(session, line, () => { write.text = line; });
+      if (harness === 'codex') typeCodexNotice(session, line, write);
+      else tmuxPasteNotice(session, line, () => { write.text = line; });
     }
     let outcome;
     if (attached) outcome = await finishAttachedNotice(harness, session, write);
+    else if (harness === 'codex') outcome = await submitCodexNotice(session, write);
     else {
       // An uncertain write may never have reached the composer. Detaching
       // releases a real parked notice; it cannot turn an empty Enter into
       // delivery of text that was never there.
       const pane = await tmuxCapturePaneStyled(session);
-      const current = harness === 'codex' ? codexComposerText(pane) : agyComposerText(pane);
+      const current = agyComposerText(pane);
       if (current === null) return 'hold';
       if (current === '') outcome = write.entered ? true : 'retry';
       else if (!noticeText(current).includes(noticeText(write.text)) && current !== write.rendered) outcome = 'retry';
-      else if (harness === 'agy') outcome = await tmuxSubmitTextVerifiedAgy(session, write.text, { alreadyTyped: true });
-      else {
-        execFileSync('tmux', ['send-keys', '-t', session, 'Enter'], { timeout: 5000 });
-        outcome = true;
-      }
+      else outcome = await tmuxSubmitTextVerifiedAgy(session, write.text, { alreadyTyped: true });
     }
     if (outcome === true || outcome === 'retry') {
       const sameNotice = write.text === line;
@@ -7564,7 +7567,10 @@ export async function finishAttachedNotice(harness, session, state, {
     current = await read();
     if (observe(current)) break;
     if (current === '' && state.seen) return state.entered ? true : 'retry';
-    if (current === null || (current !== '' && !matches(current))) return 'hold';
+    // Typed input renders a few characters at a time; a strict prefix of
+    // the notice is still arriving, not a person's change.
+    const arriving = harness === 'codex' && current && !state.seen && noticeText(line).startsWith(noticeText(current));
+    if (current === null || (current !== '' && !matches(current) && !arriving)) return 'hold';
     await new Promise(resolve => setTimeout(resolve, 150));
   } while (Date.now() < deadline);
   if (!state.seen) {
@@ -7621,14 +7627,102 @@ export function codexComposerText(styledPane) {
   while (end > at && !lines[end - 1].trim()) end--;
   let separator = end - 1;
   while (separator > at && lines[separator].trim()) separator--;
-  if (separator <= at || !codexIdleFooter(lines.slice(separator + 1, end).map(line => line.trim()))) return null;
+  if (separator <= at || !codexComposerFooter(lines.slice(separator + 1, end).map(line => line.trim()))) return null;
   return [stripGhostSpans(raw[at]).replace(/^› ?/, ''), ...lines.slice(at + 1, separator)]
     .join('\n');
+}
+
+// Mid-turn, a Codex composer holding input swaps its footer for
+// `tab to queue message   N% context left`; Enter there submits into the
+// running turn (measured on codex-cli 0.164.0, 2026-11-14). An empty
+// mid-turn composer keeps the idle footer.
+function codexComposerFooter(footer) {
+  return codexIdleFooter(footer)
+    || (footer.length === 1 && /^tab to queue message\s+\d+% context left$/.test(footer[0]));
 }
 
 export function codexComposerEmpty(styledPane) {
   const text = codexComposerText(styledPane);
   return text === null ? null : text === '';
+}
+
+// The notice lines this process typed into its Codex composer, newest last.
+// They are what identifies a parked notice as ours: a 📬 line with anything
+// a person added before or after it matches none of them.
+const CODEX_TYPED_NOTICES = [];
+const CODEX_TYPED_NOTICES_KEPT = 16;
+
+function typeCodexNotice(session, line, state, sendKeys = text => execFileSync('tmux', ['send-keys', '-t', session, '--', text], { timeout: 5000 })) {
+  state.text = line;
+  CODEX_TYPED_NOTICES.push(line);
+  if (CODEX_TYPED_NOTICES.length > CODEX_TYPED_NOTICES_KEPT) CODEX_TYPED_NOTICES.shift();
+  sendKeys(line);
+}
+
+export function codexParkedNotice(composerText, typed = CODEX_TYPED_NOTICES) {
+  if (!composerText) return null;
+  return typed.findLast(line => noticeText(line) === noticeText(composerText)) ?? null;
+}
+
+const CODEX_NOTIFY_TYPE_TIMEOUT_MS = 5000;
+const CODEX_NOTIFY_SUBMIT_TIMEOUT_MS = 5000;
+const CODEX_NOTIFY_SUBMIT_ATTEMPTS = 3;
+// How many failed showings of one Codex notice before the broker gives up.
+export const CODEX_NOTIFY_DELIVERIES = 3;
+
+// Detached Codex submission. Typed input reaches the composer a few
+// characters at a time, slower on a long session: on hw7-writer-astra
+// (2026-11-14) an Enter sent 400ms after the text was lost and the notice
+// sat in the composer. So the Enter waits until the whole notice is shown
+// and has stopped changing, and the notice leaving the composer is the
+// proof it was submitted. Failing that, the error carries what the composer
+// showed; the broker retries a bounded number of times, and a notice that
+// reached the composer is pressed again rather than typed again.
+export async function submitCodexNotice(session, state, {
+  capture = tmuxCapturePaneStyled,
+  sendEnter = () => execFileSync('tmux', ['send-keys', '-t', session, 'Enter'], { timeout: 5000 }),
+  pollMs = 150,
+  stillMs = 300,
+  typeTimeoutMs = CODEX_NOTIFY_TYPE_TIMEOUT_MS,
+  submitTimeoutMs = CODEX_NOTIFY_SUBMIT_TIMEOUT_MS,
+} = {}) {
+  const probe = noticeText(state.text);
+  const read = async () => codexComposerText(await capture(session));
+  const holds = text => text !== null && noticeText(text).includes(probe);
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  let current = null;
+  let still = false;
+  for (const deadline = Date.now() + typeTimeoutMs; ;) {
+    current = await read();
+    if (holds(current)) {
+      state.seen = true;
+      await sleep(stillMs);
+      const again = await read();
+      if (again === current) { still = true; break; }
+      current = again;
+    } else if (current === '' && state.seen) {
+      // It left the composer. Only our own earlier Enter makes that a delivery.
+      return state.entered ? true : 'retry';
+    } else if (current && state.seen) return 'retry';
+    if (Date.now() >= deadline) break;
+    await sleep(pollMs);
+  }
+  if (!state.seen) {
+    for (const key of Object.keys(state)) delete state[key];
+    throw new Error(`notification typed into ${session} never appeared in the composer within ${typeTimeoutMs}ms; composer showed ${current === null ? 'no readable `›` composer' : JSON.stringify(current.slice(-300))}`);
+  }
+  if (!still && !holds(current)) return 'retry';
+  for (let attempt = 1; attempt <= CODEX_NOTIFY_SUBMIT_ATTEMPTS; attempt++) {
+    state.entered = false;
+    sendEnter();
+    state.entered = true;
+    for (const deadline = Date.now() + submitTimeoutMs; Date.now() < deadline;) {
+      await sleep(pollMs);
+      current = await read();
+      if (current !== null && !holds(current)) return true;
+    }
+  }
+  throw new Error(`notification in ${session} not confirmed submitted after ${CODEX_NOTIFY_SUBMIT_ATTEMPTS} Enters; composer showed ${current === null ? 'no readable `›` composer' : JSON.stringify(current.slice(-300))}`);
 }
 
 // agy's composer is its last `>` line and that line's wrapped continuation.
@@ -7693,6 +7787,7 @@ export async function waitingForTypist(harness, composerEmpty, { heldSinceMs = n
 // text.
 let _brokerInbox = null;
 let _brokerInboxAgentId = null;
+const TERMINAL_NOTICE_DELIVERIES = { agy: AGY_NOTIFY_DELIVERIES, codex: CODEX_NOTIFY_DELIVERIES };
 
 async function ensureBrokerInbox() {
   const agentId = activeAgentId();
@@ -7702,6 +7797,7 @@ async function ensureBrokerInbox() {
     _brokerInbox = null;
     await previous.stop();
   }
+  const harness = harnessKindFromEnv();
   const inbox = createBrokerInbox({
     url: brokerSocketUrl(TLDA_FLEET_WS_SERVER, _tldaToken),
     agentId,
@@ -7710,9 +7806,9 @@ async function ensureBrokerInbox() {
     // listener; it is handed back and shown again (see `_clientListedTools`).
     heard: () => _clientHasRequested || !claudeHarness(),
     log: line => process.stderr.write(line + '\n'),
-    ...(harnessKindFromEnv() === 'agy' ? {
-      maxFailedDeliveries: AGY_NOTIFY_DELIVERIES,
-      gaveUp: ({ text, attempts, error }) => logEvent({ type: 'notice-undelivered', agent: agentId, harness: 'agy', tmuxSession: process.env.FLEET_TMUX_SESSION || null, attempts, text, error }),
+    ...(TERMINAL_NOTICE_DELIVERIES[harness] ? {
+      maxFailedDeliveries: TERMINAL_NOTICE_DELIVERIES[harness],
+      gaveUp: ({ text, attempts, error }) => logEvent({ type: 'notice-undelivered', agent: agentId, harness, tmuxSession: process.env.FLEET_TMUX_SESSION || null, attempts, text, error }),
     } : {}),
   });
   _brokerInbox = inbox;

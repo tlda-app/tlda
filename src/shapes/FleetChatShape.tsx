@@ -70,6 +70,7 @@ import {
   filterForFleetComposerTrafficMode,
   matchesFleetFilter,
   nextFleetComposerTrafficMode,
+  quietTrafficHidesEvent,
   quietTrafficSuppressesActivity,
 } from '../../shared/filter-semantics.mjs'
 import { openTerminalTransport, type TerminalTransport } from '../fleet/terminal-transport'
@@ -4242,7 +4243,7 @@ function FleetChatInner({ shape }: { shape: any }) {
     const visible = visibleChatEvents(events, viewerIsHuman)
       .filter((m: any) => {
         const t = m.type
-        if (quietDmTraffic && (t === 'activity' || m._activity)) return false
+        if (quietDmTraffic && quietTrafficHidesEvent(m)) return false
         return t === 'chat' || t === 'delegate' || t === 'task_done' || t === 'report' || t === 'activity' || t === 'kill-session' || t === 'interrupt' || t === 'terminal_attention' || t === 'terminal_card' || t === 'plan_approval' || t === 'timer'
       })
       .filter((m: any) => !m._timer) // skip legacy timer-expired messages (fired→_timerFired and cancelled→_timerCancelled still render)
@@ -4431,8 +4432,8 @@ function FleetChatInner({ shape }: { shape: any }) {
         activityGroup.map(activityRenderCacheIdentity).join(','),
       ].join('::')
       let html = activityGroupCache.current.get(cacheKey)
-      const cached = !!html
-      if (!html) {
+      const cached = html !== undefined
+      if (html === undefined) {
         recordChatRenderProbe('activity-render', key, { groupSize })
         const browserRenderQueuedAtMs = Date.now()
         for (const activity of activityGroup) {
@@ -4442,17 +4443,20 @@ function FleetChatInner({ shape }: { shape: any }) {
             browserRenderQueuedAtMs,
           }
         }
-        html = `<div class="chat-activity-inline-wrap">${renderActivityGroup(activityGroup, activityCtx)}</div>`
+        const card = renderActivityGroup(activityGroup, activityCtx)
+        html = card ? `<div class="chat-activity-inline-wrap">${card}</div>` : ''
         activityGroupCache.current.set(cacheKey, html)
         capRenderCache(activityGroupCache.current, activityGroupCacheLimit)
       } else {
         recordChatRenderProbe('activity-cache-hit', key, { groupSize })
       }
-      items.push({
-        key,
-        html,
-      })
-      activityGroupCount++
+      if (html) {
+        items.push({
+          key,
+          html,
+        })
+        activityGroupCount++
+      }
       if (probe.isEnabled('chat')) {
         const dt = performance.now() - t0
         if (dt > 2) probe.record('chat', 'chat-render-activity-group', dt, { key, groupSize, cached })
