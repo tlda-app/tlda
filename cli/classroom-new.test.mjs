@@ -163,6 +163,24 @@ test('a course that has its R helpers on main gets their setup chunk in every ne
   assert.match(text, /for \(f in library\.files\) source\(f\)/)
 })
 
+test('a course whose library is generated, not tracked, gets the shared code include instead', async t => {
+  const { root, course } = courseClone(t)
+  mkdirSync(join(course, 'shared'), { recursive: true })
+  writeFileSync(join(course, 'shared', 'shared-code.qmd'), '```{r}\nhelper = function() 1\n```\n')
+  git(course, 'add', 'shared')
+  git(course, 'commit', '-q', '-m', 'shared code')
+  const link = await transport(t, root)
+  const homework = await run(course, link, 'homework', 'homework-calibration')
+  assert.equal(homework.code, 0, homework.stderr)
+  const text = readFileSync(join(course, '_projects', 'homework-calibration', 'homework', 'homework-calibration.qmd'), 'utf8')
+  assert.match(text, /^---\n\n\{\{< include shared\/shared-code\.qmd >\}\}\n$/m)
+  assert.doesNotMatch(text, /class-library/)
+  const deck = await run(course, link, 'deck', 'chapter-sampling-slides')
+  assert.equal(deck.code, 0, deck.stderr)
+  assert.match(readFileSync(join(course, '_projects', 'chapter-sampling-slides', 'decks', 'chapter-sampling-slides.qmd'), 'utf8'),
+    /::: \{\.hidden\}\n\n\{\{< include shared\/shared-code\.qmd >\}\}\n\n:::\n/)
+})
+
 test('classroom new refuses an item with no session unless it is declared unscheduled or backup', async t => {
   const { root, course } = courseClone(t)
   const link = await transport(t, root)

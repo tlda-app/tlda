@@ -88,8 +88,14 @@ const CLASS_LIBRARY = {
     'for (f in library.files) source(f)', '```'],
 }
 
-/** Front matter, and the course's library chunk where it has one: the course supplies config, includes and math. */
-export function courseItemTemplate(kind, { title, deckFormat = 'revealjs', classLibrary = false }) {
+// A course whose library is generated at build time rather than tracked on
+// main (qtm285-materials gitignores shared/qtm285base/R) gives its items their
+// R setup through the shared code include instead.
+const SHARED_CODE_INCLUDE = ['{{< include shared/shared-code.qmd >}}']
+const hidden = lines => ['::: {.hidden}', '', ...lines, '', ':::']
+
+/** Front matter, and the course's R setup where it has one: the course supplies config, includes and math. */
+export function courseItemTemplate(kind, { title, deckFormat = 'revealjs', classLibrary = false, sharedCode = false }) {
   const lines = ['---', `title: ${quote(title)}`]
   if (kind === 'deck') lines.push(`format: ${deckFormat}`)
   // Every homework in the course withholds solutions; a new one starts closed.
@@ -97,6 +103,7 @@ export function courseItemTemplate(kind, { title, deckFormat = 'revealjs', class
   // The course's release mark: a new item is not linked until it is ready.
   lines.push('ready: false', 'tlda-role: main', '---', '')
   if (classLibrary) lines.push(...CLASS_LIBRARY[kind], '')
+  else if (sharedCode) lines.push(...(kind === 'deck' ? hidden(SHARED_CODE_INCLUDE) : SHARED_CODE_INCLUDE), '')
   if (kind === 'deck') lines.push(`# ${title}`, '')
   return lines.join('\n')
 }
@@ -174,6 +181,7 @@ export function scaffoldCourseItem({ courseDir, kind, name, title = null, schedu
     title: itemTitle,
     deckFormat: kind === 'deck' ? courseDeckFormat(mainDir) : undefined,
     classLibrary: gitOk(mainDir, ['cat-file', '-e', 'main:shared/qtm285base/R']),
+    sharedCode: gitOk(mainDir, ['cat-file', '-e', 'main:shared/shared-code.qmd']),
   })
   git(mainDir, ['worktree', 'add', '-b', branch, worktree, 'main'])
   mkdirSync(dirname(join(worktree, path)), { recursive: true })
