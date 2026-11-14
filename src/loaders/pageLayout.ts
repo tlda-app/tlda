@@ -15,6 +15,40 @@ export function initialCameraBounds(pages: Array<{ bounds: Box }>): Box {
   )
 }
 
+export type LivePageShapeGeometry = {
+  x?: unknown
+  y?: unknown
+  props?: unknown
+} | null | undefined
+
+/**
+ * Union of page bounds for camera constraints after a rebuild, preferring each
+ * live shape's measured geometry (`x`, `y`, `props.w`, `props.h`) over the
+ * static `page.bounds` from `page-info.json` so a Quarto page or deck whose
+ * iframe measured wider/taller at runtime does not snap its camera constraint
+ * bounds back to the initial unmeasured dimensions.
+ */
+export function liveCameraBounds<T extends { shapeId: string; bounds: Box }>(
+  pages: ReadonlyArray<T>,
+  getShape: (shapeId: T['shapeId']) => LivePageShapeGeometry,
+): Box {
+  return initialCameraBounds(pages.map(page => {
+    const shape = getShape(page.shapeId)
+    const props = shape?.props && typeof shape.props === 'object'
+      ? (shape.props as { w?: unknown; h?: unknown })
+      : null
+    const x = typeof shape?.x === 'number' && Number.isFinite(shape.x) ? shape.x : page.bounds.x
+    const y = typeof shape?.y === 'number' && Number.isFinite(shape.y) ? shape.y : page.bounds.y
+    const w = typeof props?.w === 'number' && Number.isFinite(props.w) && props.w > 0
+      ? props.w
+      : page.bounds.w
+    const h = typeof props?.h === 'number' && Number.isFinite(props.h) && props.h > 0
+      ? props.h
+      : page.bounds.h
+    return { bounds: new Box(x, y, w, h) }
+  }))
+}
+
 export function layoutPageBounds(
   pages: Array<{ width: number; height: number }>,
   axis: PageLayoutAxis,

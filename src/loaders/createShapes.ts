@@ -346,21 +346,27 @@ export function createHtmlShapes(
       changed = true
       continue
     }
-    const isSlide = page.src.includes('_tldaH=') || page.src.includes('_tldaDeck=1')
+    const isSingleSlide = page.src.includes('_tldaH=')
+    const isBookDeck = page.src.includes('_tldaDeck=1')
     const viewport = existing.parentId === editor.getCurrentPageId()
       ? editor.getViewportPageBounds()
       : null
-    const h = isSlide
+    const w = isSingleSlide
+      ? page.bounds.w
+      : Math.max(page.bounds.w, existing.props.w)
+    const h = isSingleSlide
       ? page.bounds.h
-      : viewport && existing.y + existing.props.h < viewport.minY
-        ? Math.max(existing.props.h, viewport.maxY - existing.y + 1)
-        : existing.props.h
+      : isBookDeck
+        ? Math.max(page.bounds.h, existing.props.h)
+        : viewport && existing.y + existing.props.h < viewport.minY
+          ? Math.max(existing.props.h, viewport.maxY - existing.y + 1)
+          : existing.props.h
     if (
       existing.parentId === targetPageId &&
       existing.x === page.bounds.x &&
       existing.y === page.bounds.y &&
       existing.isLocked === true &&
-      existing.props?.w === page.bounds.w &&
+      existing.props?.w === w &&
       existing.props?.h === h &&
       existing.props?.url === page.src &&
       (existing.props?.source || '') === source
@@ -374,7 +380,7 @@ export function createHtmlShapes(
       meta: page.meta ? { ...(existing.meta || {}), ...page.meta } : existing.meta,
       props: {
         ...existing.props,
-        w: page.bounds.w,
+        w,
         h,
         url: page.src,
         source,

@@ -5,7 +5,7 @@ import {
   sortByIndex,
 } from 'tldraw'
 import type { TLShapePartial, Editor, TLShape, TLShapeId, Box } from 'tldraw'
-import { initialCameraBounds } from './loaders/pageLayout'
+import { initialCameraBounds, liveCameraBounds } from './loaders/pageLayout'
 import { PAGES_FROM } from './activeConfig'
 import { fetchDocumentManifest } from './loaders/documentFormatLoader'
 import { pagesForView, documentViewKind } from './loaders/documentFormatRouting'
@@ -1347,7 +1347,7 @@ export function setupSvgEditor(editor: Editor, document: SvgDocument): {
         shapeIdSet.add(page.shapeId)
         shapeIds.push(page.shapeId)
       }
-      targetBounds = initialCameraBounds(document.pages)
+      targetBounds = liveCameraBounds(document.pages, id => editor.getShape(id))
       applyPageConstraints()
       makeSureShapesAreAtBottom()
     },
