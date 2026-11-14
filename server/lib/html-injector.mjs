@@ -4562,11 +4562,21 @@ const STANDALONE_DECK_LAYOUT_STYLE_ID = 'tlda-standalone-deck-layout'
 // that computation with nothing to put it back. It also made the whole
 // argument depend on reveal's viewport element being `body`, which holds for
 // quarto output today only because `.reveal` is a direct child of it.
+//
+// Growing the slide makes the page scroll, and reveal's own chrome -- the
+// arrows, progress bar, slide number and pause overlay -- is positioned
+// absolutely inside `.reveal`, so it scrolled with the content and was drawn
+// across it: on nsw-identification-nov03 at 1280x800, scrolled to the end of
+// slide 18, the progress bar ran through the last displayed equation and the
+// arrows sat at the top of the content. Fixed positioning keeps that chrome on
+// the screen, where reveal places it in an unscrolled page. (Quarto's menu
+// button and footer are already fixed.)
 const SLIDES_STANDALONE_LAYOUT_STYLE = `
 <style id="${STANDALONE_DECK_LAYOUT_STYLE_ID}">
 html, body { overflow-y: auto !important; }
 .reveal { overflow: visible !important; }
 .reveal .slides section:not(.stack) { height: auto !important; min-height: 100% !important; overflow: visible !important; }
+.reveal > .controls, .reveal > .progress, .reveal > .slide-number, .reveal > .pause-overlay { position: fixed !important; }
 </style>
 `
 
