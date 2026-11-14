@@ -7,7 +7,9 @@
  * attributes and `#|` cell options. Those get one fold rule and three marks.
  *
  * R chunks start folded: in a deck, more than half the source can be chunk
- * code that never appears on a slide.
+ * code that never appears on a slide. A chunk that arrives later, from another
+ * editor's edit, folds too, and every fold keeps to the structure it stands
+ * for (`structuralFolds`).
  */
 import { type Extension } from '@codemirror/state'
 import { Decoration, EditorView, MatchDecorator, ViewPlugin, keymap, type DecorationSet, type ViewUpdate } from '@codemirror/view'
@@ -16,7 +18,7 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { autocompletion, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete'
 import { deckPageRoutes, deckSlides } from '../sourceSlideHover'
 import { rChunkRanges } from './source-editor-chunks'
-import { foldDepthKeymap } from './source-editor-fold'
+import { foldDepthKeymap, structuralFolds } from './source-editor-fold'
 
 // legacy-modes types its parsers against @codemirror/streamparser; the parser
 // objects are the ones StreamLanguage takes.
@@ -115,6 +117,7 @@ export function quartoEditing(): Extension {
     quartoDivFold,
     ...quartoMarks.map(m => marksPlugin(m.re, m.cls)),
     foldGutter(),
+    structuralFolds,
     keymap.of(foldKeymap),
     keymap.of(foldDepthKeymap),
     bracketMatching(),

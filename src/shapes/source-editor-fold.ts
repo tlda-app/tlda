@@ -1,7 +1,7 @@
-import type { EditorState, Extension, StateEffect } from '@codemirror/state'
+import { EditorState, Transaction, type Extension, type StateEffect } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
-import { ensureSyntaxTree, foldEffect, foldable, foldedRanges, syntaxTree, unfoldEffect } from '@codemirror/language'
-import { rChunkRanges } from './source-editor-chunks'
+import { ensureSyntaxTree, foldEffect, foldable, foldedRanges, syntaxTree, syntaxTreeAvailable, unfoldEffect } from '@codemirror/language'
+import { rChunkRanges, rChunkStartingAt } from './source-editor-chunks'
 
 /**
  * Fold depth, numbered as the deck's outline counts it: 1 shows sections,
@@ -68,6 +68,75 @@ function beforeDivFence(state: EditorState, range: { from: number; to: number })
   }
   return range
 }
+
+const rangeKey = (range: { from: number; to: number }) => `${range.from}:${range.to}`
+
+/**
+ * Folds follow the document's structure through every change.
+ *
+ * A fold is stored as a character range and mapped through each change, and
+ * nothing tied it back to the structure it stood for: a remote edit that
+ * rewrote around a folded R chunk left the fold on whatever the offsets landed
+ * on -- the middle of a prose sentence through half of a new chunk (Skip,
+ * homework-07 at 9dec1ab4: "folding my fucking text and not folding my
+ * fucking R code") -- and chunks that arrived from elsewhere stayed open,
+ * because R chunks were folded only when the file opened.
+ *
+ * So, in the same transaction as the change:
+ * - every fold must still be a fold of the document as it now is: it starts
+ *   at the end of a line that opens an R chunk, a `:::` div or a Markdown
+ *   heading or list item, and ends where that opener's fold ends. An R chunk
+ *   whose fold drifted while its opening fence stayed is folded to the chunk
+ *   again; anything else is unfolded.
+ * - a change the reader did not make (one with no `userEvent`: another
+ *   editor's edit arriving through the shared document) folds every R chunk,
+ *   as opening the file does, except the chunk holding the cursor and a chunk
+ *   the reader had opened that the change left in place.
+ */
+export const structuralFolds: Extension = EditorState.transactionExtender.of(tr => {
+  if (!tr.docChanged) return null
+  const state = tr.state
+  const effects: StateEffect<unknown>[] = []
+  const folded = new Set<string>()
+  foldedRanges(state).between(0, state.doc.length, (from, to) => {
+    const startLine = state.doc.lineAt(from)
+    if (from === startLine.to) {
+      const chunk = rChunkStartingAt(state, startLine.number)
+      if (chunk) {
+        if (chunk.to !== to) effects.push(unfoldEffect.of({ from, to }), foldEffect.of({ from: chunk.from, to: chunk.to }))
+        folded.add(rangeKey(chunk))
+        return
+      }
+      const fold = foldable(state, startLine.from, startLine.to)
+      if (fold && fold.from === from && (fold.to === to || beforeDivFence(state, fold).to === to)) {
+        folded.add(rangeKey({ from, to }))
+        return
+      }
+      // A heading or list fold past the parsed part of a long document has no
+      // fold service answer yet; keep a whole-line fold rather than open it.
+      if (!fold && !syntaxTreeAvailable(state, to) && to === state.doc.lineAt(to).to && to > from) {
+        folded.add(rangeKey({ from, to }))
+        return
+      }
+    }
+    effects.push(unfoldEffect.of({ from, to }))
+  })
+  if (!tr.annotation(Transaction.userEvent)) {
+    const head = state.selection.main.head
+    const before = new Set<string>()
+    foldedRanges(tr.startState).between(0, tr.startState.doc.length, (from, to) => { before.add(rangeKey({ from, to })) })
+    const keptOpen = new Set(rChunkRanges(tr.startState)
+      .filter(chunk => !before.has(rangeKey(chunk)))
+      .map(chunk => rangeKey({ from: tr.changes.mapPos(chunk.from, 1), to: tr.changes.mapPos(chunk.to, -1) })))
+    for (const chunk of rChunkRanges(state)) {
+      const key = rangeKey(chunk)
+      if (folded.has(key) || keptOpen.has(key) || (head > chunk.from && head <= chunk.to)) continue
+      effects.push(foldEffect.of(chunk))
+      folded.add(key)
+    }
+  }
+  return effects.length ? { effects } : null
+})
 
 /**
  * Stillness for every fold: gutter chevrons, placeholders, CodeMirror's own
