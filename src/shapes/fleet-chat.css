@@ -2339,11 +2339,15 @@ html.mousemove .fleet-chat-shape .lifecycle-card:hover > .drag-handle {
 }
 
 .fleet-agents-shape .fleet-agents-footer {
-  height: 20px;
+  min-height: 20px;
   padding: 0 6px 0 8px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  /* A narrow rail (the 3-col layout's ~157px Agents panel) puts the filter on
+     one row and the mint input on a second; see the @container rule below. */
+  container-type: inline-size;
   border-top: 1px solid rgba(128, 128, 128, 0.08);
   font-size: calc(var(--fleet-base-font, 11px) * 0.818182);
   /* Readable at rest: its left side is the table's awake/all filter. */
@@ -3001,7 +3005,7 @@ body.phone-mode .fleet-agents-shape .fleet-agents-body::-webkit-scrollbar-thumb 
      sits right-of-center with a clear gap from the awake/hibernating count on the
      left (the footer's space-between pushes the capped input toward the right
      edge) — not crowding the whole row. */
-  flex: 1;
+  flex: 1 1 110px;
   min-width: 0;
   max-width: 50%;
   margin-left: 10px;
@@ -5963,6 +5967,7 @@ html[data-theme="dark"] .message-body .chat-mark-cut-atom { background: rgba(230
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex-shrink: 0;
 }
 .fleet-agents-shape .fleet-agents-scope-btn {
   background: none;
@@ -5973,8 +5978,35 @@ html[data-theme="dark"] .message-body .chat-mark-cut-atom { background: rgba(230
   color: inherit;
   cursor: pointer;
   opacity: 0.7;
+  white-space: nowrap;
 }
 .fleet-agents-shape .fleet-agents-scope-btn.is-active {
   opacity: 1;
   border-color: rgba(128, 128, 128, 0.45);
+}
+/* Narrow rail: two 20px rows, the filter above the full-width mint input. At
+   the 14px default the three filter labels alone are ~145px of text, wider than
+   a 157px rail's row, so the filter takes the mint input's smaller type. The
+   open input stays in its row instead of overlaying the footer, so the footer
+   keeps its height while the spec is typed. */
+@container (max-width: 299px) {
+  .fleet-agents-shape .fleet-agents-scope {
+    min-height: 20px;
+    flex-wrap: wrap;
+    gap: 1px;
+    margin-left: -4px;
+    font-size: calc(var(--fleet-base-font, 11px) * 0.727273);
+  }
+  .fleet-agents-shape .fleet-agents-scope-btn {
+    padding: 0 1px;
+  }
+  .fleet-agents-shape .fleet-agents-spawn-btns,
+  .fleet-agents-shape .fleet-agents-spawn-btns.is-open {
+    position: relative;
+    flex-basis: 100%;
+    max-width: none;
+    height: 20px;
+    margin-left: 0;
+    padding: 0;
+  }
 }

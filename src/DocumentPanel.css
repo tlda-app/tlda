@@ -612,14 +612,20 @@ html[data-theme="dark"] .agent-indicator[data-agent="todd"].agent-stale {
 }
 
 /* iOS Safari page-zooms when focusing text controls below 16px. In phone/touch
-   layouts that browser zoom can push fixed recovery controls offscreen. */
+   layouts that browser zoom can push fixed recovery controls offscreen.
+   touch-toc-mode is also set on desktop (button-open ToC is the default), so it
+   takes the 16px floor only on a coarse pointer. */
 body.phone-mode input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
 body.phone-mode textarea,
-body.phone-mode select,
-body.touch-toc-mode input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
-body.touch-toc-mode textarea,
-body.touch-toc-mode select {
+body.phone-mode select {
   font-size: 16px !important;
+}
+@media (pointer: coarse) {
+  body.touch-toc-mode input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  body.touch-toc-mode textarea,
+  body.touch-toc-mode select {
+    font-size: 16px !important;
+  }
 }
 
 .prefs-num-unit {
