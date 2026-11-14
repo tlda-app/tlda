@@ -177,7 +177,11 @@ test('classroom new refuses an item with no session unless it is declared unsche
   const unscheduled = await run(course, link, 'chapter', 'chapter-not-on-the-schedule', '--unscheduled')
   assert.equal(unscheduled.code, 0, unscheduled.stderr)
   assert.match(unscheduled.stdout, /unscheduled: no session/)
-  assert.match(unscheduled.stdout, /note: chapters\/chapter-not-on-the-schedule\.qmd is not yet listed in book\.chapters of _quarto\.yml on main/)
+  assert.match(unscheduled.stdout, /added chapters\/chapter-not-on-the-schedule\.qmd to book\.chapters of _quarto\.yml on tlda\/chapter-not-on-the-schedule/)
+  // The course builds a page for what its book lists, so the new item is added
+  // there on its own branch, beside the item, and nowhere else.
+  assert.equal(git(course, 'diff', '--name-only', 'main', 'tlda/chapter-not-on-the-schedule'), '_quarto.yml\nchapters/chapter-not-on-the-schedule.qmd\n')
+  assert.match(git(course, 'show', 'tlda/chapter-not-on-the-schedule:_quarto.yml'), /^        - chapters\/chapter-not-on-the-schedule\.qmd\n    - chapters\/chapter-programming-reference\.qmd$/m)
   const backup = await run(course, link, 'deck', 'backup-review-slides', '--backup')
   assert.equal(backup.code, 0, backup.stderr)
   assert.doesNotMatch(backup.stdout, /book\.chapters/)

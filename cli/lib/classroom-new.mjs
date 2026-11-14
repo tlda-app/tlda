@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
-import { parse as parseYaml } from 'yaml'
+import { parse as parseYaml, parseDocument } from 'yaml'
 import { courseMainWorktree, courseScheduledSources } from '../../shared/course-book-spec.mjs'
 import { courseItemPath } from '../../shared/course-item-role.mjs'
 import { bookItemTitle, bookRootsFrom } from '../../shared/quarto-project-config.mjs'
@@ -49,6 +49,30 @@ export function courseDeckFormat(mainDir) {
 }
 
 const quote = value => JSON.stringify(String(value))
+
+/**
+ * The book's chapter list with `path` added, as the course's own
+ * `bin/new-item.py` adds a new item: at the end of the last part, before the
+ * closing reference chapters; else at the end of the list. A homework the book
+ * does not list gets no student page (the course's handout build is driven by
+ * the chapter list), so a new one has to be in it to build.
+ */
+export function withBookChapter(configText, path) {
+  const lines = configText.split(/(?<=\n)/)
+  const listed = new RegExp(`^\\s*-\\s+${path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`)
+  if (lines.some(line => listed.test(line))) return configText
+  let anchor = lines.findIndex(line => /^    -\s+(?:chapters\/chapter-programming-reference\.qmd|references\.qmd)\s*$/.test(line))
+  if (anchor >= 0) {
+    const indent = lines.slice(0, anchor).some(line => /^    -\s+part:\s+/.test(line)) ? '        ' : '    '
+    lines.splice(anchor, 0, `${indent}- ${path}\n`)
+    return lines.join('')
+  }
+  const document = parseDocument(configText)
+  const chapters = document.getIn(['book', 'chapters'], true)
+  if (!chapters?.items) throw new Error(`the course's book has no chapters list to add ${path} to`)
+  chapters.add(document.createNode(path))
+  return document.toString()
+}
 
 // The course's own setup chunk for its R helpers, as its `bin/new-item.py`
 // writes it for each kind. Without it a new item's first chunk that calls a
@@ -154,8 +178,13 @@ export function scaffoldCourseItem({ courseDir, kind, name, title = null, schedu
   git(mainDir, ['worktree', 'add', '-b', branch, worktree, 'main'])
   mkdirSync(dirname(join(worktree, path)), { recursive: true })
   writeFileSync(join(worktree, path), template)
-  git(worktree, ['add', '--', path])
-  git(worktree, ['commit', '-q', '-m', `classroom new: ${kind} ${path}`, '--', path])
+  const committed = [path]
+  if (inBookChapters === false) {
+    writeFileSync(join(worktree, quartoConfig), withBookChapter(readFileSync(join(worktree, quartoConfig), 'utf8'), path))
+    committed.push(quartoConfig)
+  }
+  git(worktree, ['add', '--', ...committed])
+  git(worktree, ['commit', '-q', '-m', `classroom new: ${kind} ${path}`, '--', ...committed])
   return {
     kind, name, path, title: itemTitle, branch, worktree, mainDir, mainRevision,
     commit: git(worktree, ['rev-parse', 'HEAD']).trim(),

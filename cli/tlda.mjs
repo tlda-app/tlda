@@ -4747,7 +4747,7 @@ async function cmdClassroomNew() {
     ? `    scheduled: ${item.scheduling.dates.join(', ')}`
     : `    ${item.scheduling.mode}: no session in bin/schedule.json`)
   if (item.inBookChapters === false) {
-    console.log(`    note: ${item.path} is not yet listed in book.chapters of ${item.quartoConfig} on main`)
+    console.log(`    added ${item.path} to book.chapters of ${item.quartoConfig} on ${item.branch}`)
   }
   // The checkout is already made and committed; a failure here leaves a
   // complete item with no project, and says so with the way to finish it.
