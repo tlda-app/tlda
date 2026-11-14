@@ -3298,12 +3298,12 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     // =========================================================================
     // DO NOT CHANGE — SLIDE UNCLIPPING INVARIANT (Skip, 2026-11-05):
     //
-    //   "slide rects shouldn't clip / like if content overflows fking let it.
-    //    if there's a faint line through it who gives a fuck / just make shit
-    //    less brittle plz like designing around correct measurement or wahtever
-    //    like not cool"
-    //   "re unclipping: like this fucking like it was done and then it wasn't.
-    //    so a comment is warranted imo / saying like don't change"
+    // Skip's rule, in his words minus the swearing (this script ships inside
+    // every served and published page, so his exact quote cannot live here):
+    // slide rects must not clip; if content overflows, let it, and a faint
+    // line through it does not matter. Make it less brittle rather than
+    // designing around correct measurement. This was done once and then
+    // undone, so the comment says: don't change it.
     //
     // Every wrapper in the Reveal scroll-view strip (.reveal-viewport, .reveal,
     // .slides, .scroll-page, .scroll-page-sticky, .scroll-page-content, and
@@ -3366,7 +3366,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       // .scroll-page, they inherit the strip's height the same way the boxes
       // above did -- measured at 1290 x 31000, 39 of them -- and being later in
       // DOM order they paint over the slide and take every pointer. That is
-      // Skip's "browse tool doesn't interact with shit": a real click landed on
+      // Skip's report that the browse tool doesn't interact with anything: a real click landed on
       // .scroll-snap-point and never reached the code cell underneath.
       //
       // We drive navigation from the canvas, so reveal's snapping has nothing
