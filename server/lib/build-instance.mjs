@@ -158,7 +158,7 @@ function cloneFailure(from, into, error, retried) {
   return new Error(`[instance] cannot clone ${from} to ${into}: ${detail}${via}`, { cause: error })
 }
 
-async function cloneTree(from, into) {
+export async function cloneTree(from, into) {
   mkdirSync(dirname(into), { recursive: true })
   // NOTHING SYNCHRONOUS ON THE EVENT LOOP. This was `spawnSync` and the deploy
   // guard rejected it, correctly: `bin/sync-on-event-loop-guard.mjs` forbids

@@ -116,14 +116,18 @@ export function assertQuartoOutputHasBody(outputPath, root) {
  * freeze staging and a per-document queue; none of that is here, and none of it
  * is needed to render one file.
  */
+export function assertRootInBuildTree(projectDir, root) {
+  if (!existsSync(join(projectDir, root))) {
+    throw new Error(`[quarto] ${root} is not in the build tree at ${projectDir}`)
+  }
+}
+
 export async function compileQuartoRoot({
   projectDir, root, name = 'quarto', log = console.log,
   outputFile = null, withholdSolutions = null, reader = false,
 }) {
   if (!projectDir || !root) throw new Error('compileQuartoRoot requires projectDir and root')
-  if (!existsSync(join(projectDir, root))) {
-    throw new Error(`[quarto] ${root} is not in the build tree at ${projectDir}`)
-  }
+  assertRootInBuildTree(projectDir, root)
   if (outputFile !== null && (typeof outputFile !== 'string' || !/^[^/\\]+\.html?$/i.test(outputFile))) {
     throw new Error(`[quarto] ${root}: outputFile must be an HTML filename, got ${JSON.stringify(outputFile)}`)
   }
@@ -197,4 +201,61 @@ export async function compileQuartoRoot({
   assertQuartoOutputHasBody(outputPath, root)
   finishDeckWorkflowOutput(outputPath, walkthrough.payloads)
   return { root, ms: Date.now() - startedAt, outputPath }
+}
+
+// Quarto's own word splitting for a `pre-render` entry (core/run/shell.ts):
+// double quotes group words, and nothing else is shell syntax.
+function parseShellRunCommand(line) {
+  let space = '{{space}}'
+  while (line.includes(space)) space += '&'
+  return line.replace(/"([^"]*)"?/g, (_, capture) => capture.replace(/ /g, space))
+    .split(/ +/)
+    .map(word => word.split(space).join(' '))
+}
+
+// The script kinds Quarto runs with its own interpreter (core/run/run.ts);
+// `quarto run` is that same dispatch. Any other entry Quarto executes as a
+// command.
+const QUARTO_RUN_EXTENSIONS = new Set(['.js', '.ts', '.lua', '.py', '.r'])
+
+/**
+ * Run the project's `pre-render` once, as `quarto render <root>` would before
+ * rendering: in order, from the project directory, with the environment Quarto
+ * hands its scripts. Quarto runs pre-render only as the first step of a
+ * render, so a build that needs what it generates BEFORE any render starts --
+ * the handout a homework master's pre-render writes, rendered beside the
+ * master rather than after it -- runs it here and renders with it disabled.
+ */
+export async function runQuartoPreRender({ projectDir, root, config, name = 'quarto', log = console.log }) {
+  const entries = [config?.project?.['pre-render'] ?? []].flat().filter(Boolean)
+  if (!entries.length) return
+  const quarto = await quartoBinary()
+  const render = config.project.render
+  const env = {
+    ...await prepareRenvEnvironment({ projectDir, name, log }),
+    QUARTO_PROJECT_OUTPUT_DIR: config.project['output-dir'] ? join(projectDir, config.project['output-dir']) : projectDir,
+    QUARTO_PROJECT_INPUT_FILES: root,
+    ...(Array.isArray(render) && render.length === 1 && render[0] === root ? { QUARTO_PROJECT_RENDER_ALL: '1' } : {}),
+    QUARTO_PROJECT_SCRIPT_PROGRESS: '0',
+    QUARTO_PROJECT_SCRIPT_QUIET: '0',
+  }
+  for (const entry of entries) {
+    const [script, ...args] = parseShellRunCommand(String(entry))
+    const [command, commandArgs] = QUARTO_RUN_EXTENSIONS.has(extname(script).toLowerCase())
+      ? [quarto, ['run', script, ...args]]
+      : [script, args]
+    log(`[quarto] ${root}: pre-render ${entry}`)
+    const running = execFileAsync(command, commandArgs, { cwd: projectDir, env, maxBuffer: 32 * 1024 * 1024 })
+    const detach = streamChildOutput(running.child, name)
+    try {
+      await running
+    } catch (error) {
+      const wrapped = new Error(`[quarto] ${root}: pre-render ${entry}: ${childFailureDetail(error)}`)
+      wrapped.stderr = error?.stderr
+      wrapped.stdout = error?.stdout
+      throw wrapped
+    } finally {
+      detach()
+    }
+  }
 }

@@ -5,7 +5,8 @@ import { execFile } from 'node:child_process'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { deckPageInfo, hasSlidesContainer, parseRevealSlides } from './slides-parser.mjs'
-import { compileQuartoRoot } from './build-quarto-root.mjs'
+import { assertRootInBuildTree, compileQuartoRoot, runQuartoPreRender } from './build-quarto-root.mjs'
+import { cloneTree } from './build-instance.mjs'
 import { childFailureDetail, streamChildOutput } from './child-output.mjs'
 import { describeArtifactMiss, newBuildId, retainArtifact, retainedArtifact } from './build-artifacts.mjs'
 import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
@@ -448,7 +449,7 @@ export async function buildQuartoProject(name, log = console.log, {
   }
   const referencedSources = bookMetadata.map(({ project, path, sourceRevision }) => ({ project, path, sourceRevision }))
   for (const input of referencedSources) log(`[qmd] native book metadata: ${input.project} ${input.path} at ${input.sourceRevision}`)
-  const renderRoot = options => withBookRenderMetadata(projectDir, [...protectedRoots, options.root],
+  const renderRoot = options => withBookRenderMetadata(options.projectDir, [...protectedRoots, options.root],
     profileRoots.includes(options.root) ? [] : bookMetadata, () => compileQuartoRoot(options))
 
   const compiled = []
@@ -459,6 +460,7 @@ export async function buildQuartoProject(name, log = console.log, {
   const errorTolerant = isSubmissionProjectName(name)
   for (const root of toCompile) {
     let readerSource = null
+    let handoutTree = null
     let sourceRestored = true
     try {
       if (readerRoots.includes(root)) {
@@ -490,18 +492,40 @@ export async function buildQuartoProject(name, log = console.log, {
             withholdSolutions: false,
           } : {}),
         })
-        const masterResult = supplementalRoots.includes(root)
-          ? await withProjectPreRenderDisabled(projectDir, runMasterRender)
-          : await runMasterRender()
         if (!isHomeworkMaster) {
-          results = [masterResult]
+          results = [supplementalRoots.includes(root)
+            ? await withProjectPreRenderDisabled(projectDir, runMasterRender)
+            : await runMasterRender()]
         } else {
+          // The handout is generated from the master by the project's
+          // pre-render, from the MARKED master, so it carries the same
+          // source-line markers. Run that once here, then render master and
+          // handout at the same time in two trees: each is a full knitr run,
+          // and one after the other doubled every homework build. The handout's
+          // tree is an APFS clone of this one taken before either render
+          // writes, so neither render sees the other's intermediates, and its
+          // pages are staged from where it rendered them.
           const handoutRoot = `${stem}.handout.qmd`
+          assertRootInBuildTree(projectDir, root)
+          if (!supplementalRoots.includes(root)) {
+            await runQuartoPreRender({ projectDir, root, config: readQuartoConfig(projectDir), name, log })
+          }
           if (!existsSync(join(projectDir, handoutRoot))) {
             throw new Error(`[qmd] ${root}: pre-render did not generate ${handoutRoot}`)
           }
-          const templateResult = await withProjectPreRenderDisabled(projectDir, () =>
-            renderRoot({ projectDir, root: handoutRoot, name, log }), handoutRoot)
+          handoutTree = mkdtempSync(join(tmpdir(), 'tlda-handout-'))
+          const handoutDir = join(handoutTree, 'tree')
+          await cloneTree(projectDir, handoutDir)
+          // Settled together: a failure in one must not restore the marked
+          // root or remove the handout tree while the other still renders.
+          const settled = await Promise.allSettled([
+            withProjectPreRenderDisabled(projectDir, runMasterRender),
+            withProjectPreRenderDisabled(handoutDir, () =>
+              renderRoot({ projectDir: handoutDir, root: handoutRoot, name, log }), handoutRoot),
+          ])
+          const failed = settled.find(outcome => outcome.status === 'rejected')
+          if (failed) throw failed.reason
+          const [masterResult, templateResult] = settled.map(outcome => outcome.value)
           // The handout is what students get. A solution block in it is a
           // leak whatever put it there, so the build refuses rather than
           // retaining it.
@@ -584,6 +608,7 @@ export async function buildQuartoProject(name, log = console.log, {
       for (const stream of [error?.stdout, error?.stderr]) if (stream) log(stream)
     } finally {
       if (readerSource) rmSync(readerSource, { recursive: true, force: true })
+      if (handoutTree) rmSync(handoutTree, { recursive: true, force: true })
     }
   }
 
