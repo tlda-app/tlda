@@ -1,0 +1,164 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+// ---- education gate for non-Claude agents ----
+//
+// Mirrors Claude's PreToolUse skill mandate at the MCP boundary. Claude agents
+// are gated by their harness hook and never reach this path. Codex, agy, muse
+// and goose agents have no such hook, so the SAME qualifications rules are
+// enforced here, against the tlda server's /api/education/check endpoint. On a
+// gated call the tool is BLOCKED and the owed skill(s) are named. Goose clears
+// that by loading the skill with native Summon; other non-Claude agents clear it
+// by reading the SKILL.md natively. An agent may instead call
+// `dismiss(skills:[…], reason:"…")` if it judges one irrelevant, which records
+// the dismissal and shows Skip the reason — except while a chat to Skip is held
+// by the block: that debt is cleared only by reading the skill. The block is
+// sticky: the server re-derives the owed set each call, so it lifts only once
+// every required skill is loaded/read or dismissed, exactly like the Claude gate.
+//
+// Fail-OPEN by design: when the endpoint is unreachable, times out or answers
+// non-200, or when a required skill's SKILL.md is missing from every candidate
+// path (a block nobody could clear), the gate lets the call through and writes a
+// warning to stderr. No agent is ever stopped from answering Skip by a missing
+// file or a down server.
+//
+// `chat` is gated because Skip ordered it gated on `talking-to-people`. A
+// blocked chat delivers nothing, so its block text says so first, in words that
+// cannot be read as a soft warning.
+export const GATED_MCP_TOOLS = {
+  report: { tool: 'tlda/report' },
+  chat: { tool: 'tlda/chat', content: args => typeof args?.message === 'string' ? args.message : '' },
+}
+
+export const CHAT_NOT_SENT_LINE = '⛔ MESSAGE NOT SENT — your chat() call did NOT deliver anything. Clear the required skill(s) below and call chat() again immediately.'
+
+const addressesSkip = args => /\bskip\b/i.test(String(args?.to || ''))
+
+export function createEducationGate({
+  server,
+  authHeaders = {},
+  harnessFromEnv,
+  sharedSkillsDir,
+  env = process.env,
+  fetchImpl = (...a) => globalThis.fetch(...a),
+  stderr = process.stderr,
+  homedir = os.homedir,
+}) {
+  // Skills owed by the most recent blocked chat to Skip, with their files. While
+  // set, `dismiss` may not clear them: the message to Skip waits on a read.
+  let skipChatHold = null
+
+  async function checkOwedSkills(toolNorm, { file = '', content = '' } = {}) {
+    const agentId = env.FLEET_ID
+    if (!agentId || !server) return []
+    try {
+      const qs = new URLSearchParams({ tool: toolNorm })
+      if (file) qs.set('file', file)
+      if (content) qs.set('content', content.slice(0, 2000))
+      const res = await fetchImpl(`${server}/api/education/check/${encodeURIComponent(agentId)}?${qs}`, { headers: authHeaders, signal: AbortSignal.timeout(3000) })
+      if (!res.ok) { stderr.write(`[education-gate] check returned ${res.status} for ${toolNorm} — failing open\n`); return [] }
+      const j = await res.json()
+      if (Array.isArray(j?.skills) && j.skills.length) return j.skills
+      if (j?.skill) return [j.skill]
+      return []
+    } catch (e) {
+      stderr.write(`[education-gate] check unreachable for ${toolNorm} (${e.message}) — failing open\n`)
+      return []
+    }
+  }
+
+  function skillCandidates(harness, skill) {
+    const nativeDir = harness.skillsDir.startsWith('~/')
+      ? path.join(homedir(), harness.skillsDir.slice(2))
+      : path.resolve(harness.skillsDir)
+    return [
+      env.TLDA_AGENT_CONFIG_DIR && path.join(env.TLDA_AGENT_CONFIG_DIR, 'skills', skill, 'SKILL.md'),
+      path.join(nativeDir, skill, 'SKILL.md'),
+      sharedSkillsDir && path.join(sharedSkillsDir, skill, 'SKILL.md'),
+    ].filter(Boolean)
+  }
+
+  function readableFile(file) {
+    try { return fs.statSync(file).isFile() && (fs.accessSync(file, fs.constants.R_OK), true) } catch { return false }
+  }
+
+  // Returns a blocked-tool result (named owed skills + clearing instructions) or
+  // null to proceed. A `dismiss` is refused here while it would clear the debt
+  // holding a chat to Skip.
+  async function gate(name, args) {
+    const harness = harnessFromEnv(env)
+    if (!harness.educationGate) return null          // claude has its own hook; never double-gate
+    if (name === 'dismiss') return guardDismiss(args)
+    const spec = GATED_MCP_TOOLS[name]
+    if (!spec) return null
+    const toSkip = name === 'chat' && addressesSkip(args)
+    const input = { file: spec.file ? spec.file(args) : '', content: spec.content ? spec.content(args) : '' }
+    let owed = await checkOwedSkills(spec.tool, input)
+    const isGoose = harness.kind === 'goose'
+    const files = new Map()
+    if (!isGoose) {
+      owed = owed.filter(skill => {
+        const candidates = skillCandidates(harness, skill)
+        const found = candidates.find(readableFile)
+        if (found) { files.set(skill, found); return true }
+        stderr.write(`[education-gate] ${name}: required skill ${skill} has no readable SKILL.md at ${candidates.join(', ')} — failing open for it\n`)
+        return false
+      })
+    }
+    if (!owed.length) {
+      if (toSkip) skipChatHold = null
+      return null
+    }
+    if (toSkip) skipChatHold = { skills: owed.slice(), files }
+    const list = owed.map(s => `\`${s}\``).join(', ')
+    const dismissArg = owed.map(s => `"${s}"`).join(', ')
+    const satisfyLines = isGoose
+      ? [
+          `• Load each named skill with Goose Summon.`,
+          `  Example: ask Summon to load ${owed.map(s => `"${s}"`).join(', ')}.`,
+        ]
+      : [
+          '• Read each entire skill file using your native file-reading tools:',
+          ...owed.map(skill => `  ${skill}: \`${files.get(skill)}\``),
+        ]
+    const dismissLines = toSkip
+      ? [
+          `This message is to Skip, so it cannot be dismissed past: read the skill(s), then send it.`,
+        ]
+      : [
+          `• Or, if it genuinely does not apply to what you are doing, decline it —`,
+          `  Use the tlda \`dismiss\` tool with \`skills: [${dismissArg}]\` and a nonempty \`reason\` explaining why.`,
+          `  The dismissal and reason are recorded and shown to Skip.`,
+        ]
+    const text = [
+      ...(name === 'chat' ? [CHAT_NOT_SENT_LINE, ``] : []),
+      `⚠️ Before \`${name}\`, you must clear ${owed.length} required skill(s): ${list}.`,
+      `These are the same playbook(s) a Claude agent is force-gated into here.`,
+      ``,
+      `Do ${toSkip ? 'this' : 'ONE of these'} for each, then call \`${name}\` again:`,
+      ...satisfyLines,
+      ...dismissLines,
+      ``,
+      `The block lifts once every required skill is ${toSkip ? 'loaded/read' : 'loaded/read or dismissed'}.`,
+    ].join('\n')
+    return { content: [{ type: 'text', text }], isError: true }
+  }
+
+  // Refuses a `dismiss` that would clear the debt holding a chat to Skip.
+  // Returns a refusal result, or null to let the dismiss proceed.
+  function guardDismiss(args) {
+    if (!skipChatHold) return null
+    const requested = Array.isArray(args?.skills) ? args.skills.filter(Boolean) : null
+    const held = requested ? skipChatHold.skills.filter(s => requested.includes(s)) : skipChatHold.skills
+    if (!held.length) return null
+    const text = [
+      `Dismiss refused: your message to Skip is waiting on ${held.map(s => `\`${s}\``).join(', ')}, and that cannot be dismissed.`,
+      `Read the skill file(s), then call chat() to Skip again:`,
+      ...held.map(skill => `  ${skill}: \`${skipChatHold.files.get(skill) || skill}\``),
+    ].join('\n')
+    return { content: [{ type: 'text', text }], isError: true }
+  }
+
+  return { gate, guardDismiss, checkOwedSkills }
+}

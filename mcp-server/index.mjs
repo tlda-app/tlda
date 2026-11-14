@@ -48,6 +48,7 @@ import {
 } from './lib/formatCoords.mjs';
 import { harnessFromEnv } from './lib/harness-adapters.mjs';
 import { SHARED_FLEET_SKILLS_DIR } from '../shared/skill-paths.mjs';
+import { createEducationGate } from './lib/education-gate.mjs';
 import {
   extractSlidesBridge,
   findReusableCapture,
@@ -475,50 +476,10 @@ function findLabelLine(sourceDir, sourceMap, mainFile, label) {
   return null;
 }
 
-// ---- education gate for non-Claude agents ----
-//
-// Mirrors Claude's PreToolUse skill mandate at the MCP boundary. Claude agents
-// are gated by their harness hook and never reach this path. Goose/DeepSeek
-// agents have no such hook, so we enforce the SAME qualifications rules here,
-// against the tlda server's existing /api/education/check endpoint. On a gated
-// call we BLOCK and name the owed skill(s). Goose clears that by loading the
-// skill with native Summon; other non-Claude agents clear it by reading the
-// SKILL.md natively. Any agent may instead call
-// `dismiss(skills:[…], reason:"…")` if it judges one irrelevant, which
-// records the dismissal and shows Skip the reason. The block is sticky: the
-// server re-derives the owed set each call, so it lifts only once the agent has
-// loaded/read or dismissed every required skill, exactly like the Claude gate.
-//
-// Fail-OPEN by design: if the endpoint is down/unreachable the gate returns null
-// so a tool is never broken by it. That is not a silent fallback — the gate is
-// advisory infrastructure, not the tool's output — and every fail-open is logged
-// to stderr so an outage is visible rather than swallowed.
-//
-// `chat` is deliberately NOT gated: it is the accessibility-critical channel to
-// Skip, and a dropped retry there would lose a message. Only the producing tools
-// (report), where a missed retry is harmless, gate.
-const GATED_MCP_TOOLS = {
-  report:        { tool: 'tlda/report' },
-};
-
-async function eduCheckOwedSkills(toolNorm, { file = '', content = '' } = {}) {
-  const agentId = process.env.FLEET_ID;
-  if (!agentId || !TLDA_SERVER) return [];
-  try {
-    const qs = new URLSearchParams({ tool: toolNorm });
-    if (file) qs.set('file', file);
-    if (content) qs.set('content', content.slice(0, 2000));
-    const res = await fetch(`${TLDA_SERVER}/api/education/check/${encodeURIComponent(agentId)}?${qs}`, { headers: TLDA_AUTH_HEADERS, signal: AbortSignal.timeout(3000) });
-    if (!res.ok) { process.stderr.write(`[education-gate] check returned ${res.status} for ${toolNorm} — failing open\n`); return []; }
-    const j = await res.json();
-    if (Array.isArray(j?.skills) && j.skills.length) return j.skills;
-    if (j?.skill) return [j.skill];
-    return [];
-  } catch (e) {
-    process.stderr.write(`[education-gate] check unreachable for ${toolNorm} (${e.message}) — failing open\n`);
-    return [];
-  }
-}
+// ---- education gate for non-Claude agents (see lib/education-gate.mjs) ----
+const { gate: educationGate } = createEducationGate({
+  server: TLDA_SERVER, authHeaders: TLDA_AUTH_HEADERS, harnessFromEnv, sharedSkillsDir: SHARED_FLEET_SKILLS_DIR,
+});
 
 async function eduCreditSkillRead(skillName) {
   const agentId = process.env.FLEET_ID;
@@ -528,58 +489,6 @@ async function eduCreditSkillRead(skillName) {
   } catch (e) {
     process.stderr.write(`[education-gate] credit failed for ${skillName} (${e.message})\n`);
   }
-}
-
-// Returns a blocked-tool result (named owed skills + read-or-dismiss instructions)
-// or null to proceed.
-async function educationGate(name, args) {
-  const harness = harnessFromEnv();
-  if (!harness.educationGate) return null;          // claude has its own hook; never double-gate
-  const spec = GATED_MCP_TOOLS[name];
-  if (!spec) return null;
-  const input = { file: spec.file ? spec.file(args) : '', content: spec.content ? spec.content(args) : '' };
-  const owed = await eduCheckOwedSkills(spec.tool, input);
-  if (!owed.length) return null;
-  const list = owed.map(s => `\`${s}\``).join(', ');
-  const dismissArg = owed.map(s => `"${s}"`).join(', ');
-  const isGoose = harness.kind === 'goose';
-  const satisfyLines = isGoose
-    ? [
-        `• Load each named skill with Goose Summon.`,
-        `  Example: ask Summon to load ${owed.map(s => `"${s}"`).join(', ')}.`,
-      ]
-    : [
-        '• Read each entire skill file using your native file-reading tools:',
-        ...owed.map(skill => {
-          const nativeDir = harness.skillsDir.startsWith('~/')
-            ? path.join(os.homedir(), harness.skillsDir.slice(2))
-            : path.resolve(harness.skillsDir);
-          const candidates = [
-            process.env.TLDA_AGENT_CONFIG_DIR && path.join(process.env.TLDA_AGENT_CONFIG_DIR, 'skills', skill, 'SKILL.md'),
-            path.join(nativeDir, skill, 'SKILL.md'),
-            path.join(SHARED_FLEET_SKILLS_DIR, skill, 'SKILL.md'),
-          ].filter(Boolean);
-          const skillFile = candidates.find(file => {
-            try { return fs.statSync(file).isFile(); } catch { return false; }
-          });
-          return skillFile
-            ? `  ${skill}: \`${skillFile}\``
-            : `  ${skill}: no readable SKILL.md found at ${candidates.map(file => `\`${file}\``).join(', ')}; report this skill configuration problem.`;
-        }),
-      ];
-  const text = [
-    `⚠️ Before \`${name}\`, you must clear ${owed.length} required skill(s): ${list}.`,
-    `These are the same playbook(s) a Claude agent is force-gated into here.`,
-    ``,
-    `Do ONE of these for each, then call \`${name}\` again:`,
-    ...satisfyLines,
-    `• Or, if it genuinely does not apply to what you are doing, decline it —`,
-    `  Use the tlda \`dismiss\` tool with \`skills: [${dismissArg}]\` and a nonempty \`reason\` explaining why.`,
-    `  The dismissal and reason are recorded and shown to Skip.`,
-    ``,
-    `The block lifts once every required skill is loaded/read or dismissed.`,
-  ].join('\n');
-  return { content: [{ type: 'text', text }], isError: true };
 }
 
 // ---- @label cross-reference validation ----
