@@ -2202,7 +2202,7 @@ export function getFleetTools() {
               effort: {
                 type: 'string',
                 enum: ['low', 'medium', 'high', 'xhigh', 'max'],
-                description: 'Effort level (default: inherit global config). The selected model must support the chosen value.',
+                description: 'Effort level (default: the model\'s configured default). The selected model must support the chosen value; delegate(help: true) lists each model\'s effort choices and default.',
               },
               permissionRequest: { type: 'string', ...(spawnPermissionText.profileNames.length ? { enum: spawnPermissionText.profileNames } : {}), description: spawnPermissionText.permissionRequest },
             },
@@ -3728,7 +3728,7 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
       return {
         content: [{
           type: 'text',
-          text: `${formatSpawnModelSummary(catalog)}${catalog?.defaultAlias ? `\nDefault: ${catalog.defaultAlias}` : ''}\nPermission profiles: ${profiles.length ? profiles.join(', ') : '(none configured)'}\n${formatSpawnMachinesSummary(machines)}\nMint targets your own machine by default; an operator sets spawn_machine_id per minter.`,
+          text: `${formatSpawnModelSummary(catalog, { showOptions: true })}${catalog?.defaultAlias ? `\nDefault: ${catalog.defaultAlias}` : ''}\nPermission profiles: ${profiles.length ? profiles.join(', ') : '(none configured)'}\n${formatSpawnMachinesSummary(machines)}\nMint targets your own machine by default; an operator sets spawn_machine_id per minter.`,
         }],
       };
     }

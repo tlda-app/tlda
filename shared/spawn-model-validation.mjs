@@ -32,16 +32,35 @@ export function groupSpawnModels(catalog, { verifiedOnly = false, kind = null } 
   return grouped
 }
 
-export function formatSpawnModelSummary(catalog, { verifiedOnly = false, kind = null } = {}) {
+// A model's configured options as the caller passes them: `effort
+// low|medium|high, default medium`. The choices and the default are the
+// daemon's `options.<name>.values` and `options.<name>.default`, so a caller
+// choosing an effort does not have to read daemon.yaml to learn them.
+function formatModelOptions(options) {
+  return Object.entries(options || {})
+    .filter(([, spec]) => spec && typeof spec === 'object' && spec.values && typeof spec.values === 'object')
+    .map(([name, spec]) => {
+      const choices = Object.keys(spec.values).join('|')
+      return spec.default ? `${name} ${choices}, default ${spec.default}` : `${name} ${choices}`
+    })
+    .join('; ')
+}
+
+export function formatSpawnModelSummary(catalog, { verifiedOnly = false, kind = null, showOptions = false } = {}) {
   const grouped = groupSpawnModels(catalog, { verifiedOnly, kind })
   if (grouped.size === 0) return 'No spawn models found.'
   const lines = []
   for (const [groupKind, entries] of [...grouped.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-    const aliases = entries.map((m) => {
+    // Options shared by every model in the group are said once, on the group;
+    // otherwise each model says its own.
+    const optionText = entries.map((m) => (showOptions ? formatModelOptions(m.options) : ''))
+    const shared = optionText.every(text => text === optionText[0]) ? optionText[0] : null
+    const aliases = entries.map((m, i) => {
       const suffix = m.verified ? '' : ' (unverified)'
-      return m.alias === m.id ? `${m.alias}${suffix}` : `${m.alias} -> ${m.id}${suffix}`
+      const own = shared === null && optionText[i] ? ` [${optionText[i]}]` : ''
+      return m.alias === m.id ? `${m.alias}${suffix}${own}` : `${m.alias} -> ${m.id}${suffix}${own}`
     })
-    lines.push(`${groupKind}: ${aliases.join(', ')}`)
+    lines.push(`${groupKind}${shared ? ` [${shared}]` : ''}: ${aliases.join(', ')}`)
   }
   return lines.join('\n')
 }
