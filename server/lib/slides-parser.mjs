@@ -140,6 +140,67 @@ export function isHiddenOnlySlide(inner) {
   return found > 0 && rest.trim() === ''
 }
 
+function classTokens(attrs) {
+  const m = (attrs || '').match(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i)
+  const raw = m ? (m[1] !== undefined ? m[1] : m[2]) : ''
+  return raw ? raw.trim().split(/\s+/) : []
+}
+
+function hasClassToken(attrs, token) {
+  return classTokens(attrs).includes(token)
+}
+
+function hasVisibilityHidden(attrs) {
+  return /\bdata-visibility\s*=\s*["']hidden["']/i.test(attrs || '')
+}
+
+function isSlideSectionAttrs(attrs) {
+  const m = (attrs || '').match(/\bclass\s*=\s*["']([^"']*)["']/i)
+  const cls = m ? m[1] : ''
+  return cls.includes('slide') || cls.includes('quarto-title-block') ||
+    cls.split(/\s+/).includes('footnotes')
+}
+
+function parseSectionTree(content) {
+  const roots = []
+  const stack = []
+  const sectionRegex = /<section([^>]*)>|<\/section>/g
+  let match
+  while ((match = sectionRegex.exec(content)) !== null) {
+    if (match[0] === '</section>') {
+      const node = stack.pop()
+      if (!node) break
+      node.closePos = match.index
+      node.closeEnd = match.index + match[0].length
+    } else {
+      const node = {
+        attrs: match[1] || '',
+        pos: match.index,
+        tagEnd: match.index + match[0].length,
+        closePos: content.length,
+        closeEnd: content.length,
+        depth: stack.length + 1,
+        children: [],
+      }
+      if (stack.length === 0) roots.push(node)
+      else stack[stack.length - 1].children.push(node)
+      stack.push(node)
+    }
+  }
+  return roots
+}
+
+function addClassTokenToAttrs(attrs, token) {
+  if (hasClassToken(attrs, token)) return attrs
+  if (/\bclass\s*=\s*"([^"]*)"/i.test(attrs)) {
+    return attrs.replace(/\bclass\s*=\s*"([^"]*)"/i, (_, c) => `class="${c ? `${c} ${token}` : token}"`)
+  }
+  if (/\bclass\s*=\s*'([^']*)'/i.test(attrs)) {
+    return attrs.replace(/\bclass\s*=\s*'([^']*)'/i, (_, c) => `class='${c ? `${c} ${token}` : token}'`)
+  }
+  return `${attrs} class="${token}"`
+}
+
 /**
  * One slide entry: address + title + identity, plus the fragment frame model
  * and the slide's source stamp. `fragmentSteps` counts distinct fragment
@@ -150,7 +211,7 @@ export function isHiddenOnlySlide(inner) {
  * that stamp sits on the heading (null when unstamped). `sourceKind` identifies
  * generated title blocks from their class, never from a guessed slide ID.
  */
-function slideEntry(index, indexh, indexv, title, id, inner, cls) {
+function slideEntry(index, indexh, indexv, title, id, inner, cls, locked = false) {
   const fragmentSteps = countFragmentSteps(inner)
   const stamp = firstSourceStamp(inner)
   return {
@@ -162,58 +223,113 @@ function slideEntry(index, indexh, indexv, title, id, inner, cls) {
     sourceLine: stamp?.line ?? null,
     sourceLineIsHeading: stamp ? stamp.isHeading : null,
     ...(cls.split(/\s+/).includes('quarto-title-block') ? { sourceKind: 'title-metadata' } : {}),
+    ...(locked ? { locked: true } : {}),
   }
 }
 
 /**
- * Hide the empty page a hidden-only slide makes, in the deck as served.
- *
- * Its hidden content is kept, moved to the start of the next slide: a hidden
- * block holds setup the rest of the deck needs (KaTeX \gdef macros, R and webR
- * includes), and reveal deletes a data-visibility="hidden" section from the
- * DOM at init. The moved block loses its source-line stamps, so the slide it
- * joins keeps its own heading as its source location. The emptied section is
- * marked data-visibility="hidden", which reveal drops in every view and which
- * parseRevealSlides already skips, so the navigator, the deck and the reader
- * agree on the page list. A hidden-only slide with no slide after it keeps its
- * content and is only marked.
+ * Hide non-page sections in the deck as served:
+ * - hidden-only setup slides (`::: {.hidden}`), whose setup content moves to
+ *   the start of the next visible slide so KaTeX \gdef macros and R/OJS setup
+ *   still run when Reveal deletes `data-visibility="hidden"` sections at init;
+ * - `.library` slides and every vertical sub-slide under a `# Section {.library}`
+ *   level-1 title slide (`data-visibility="hidden"`, dropped and uncounted by Reveal);
+ * - horizontal `<section>` wrappers that hold zero visible slides (e.g. an entire
+ *   `.library` section, or an empty `<section></section>` wrapper), so Reveal does
+ *   not render or count the empty wrapper as a blank slide;
+ * - `.locked` on a level-1 section title slide propagates `locked` and
+ *   `data-locked="true"` to its vertical child slides.
  */
 export function foldHiddenOnlySlides(html) {
   const container = SLIDES_CONTAINER.exec(html)
   if (!container) return html
   const base = container.index + container[0].length
   const content = html.slice(base)
-  const events = []
-  const sectionRegex = /<section([^>]*)>|<\/section>/g
-  let match
-  while ((match = sectionRegex.exec(content)) !== null) {
-    if (match[0] === '</section>') events.push({ type: 'close', pos: match.index })
-    else events.push({ type: 'open', attrs: match[1], pos: match.index, tagEnd: match.index + match[0].length })
-  }
-  const isSlideAttrs = attrs => /\bclass\s*=\s*["'][^"']*\bslide\b/i.test(attrs || '')
-  const closeOf = i => {
-    let depth = 0
-    for (let j = i; j < events.length; j++) {
-      depth += events[j].type === 'open' ? 1 : -1
-      if (depth === 0) return j
+  const roots = parseSectionTree(content)
+  if (!roots.length) return html
+
+  const innerOf = node => content.slice(node.tagEnd, node.closePos)
+  const slideNodes = []
+
+  for (const top of roots) {
+    if (isSlideSectionAttrs(top.attrs)) {
+      const explicitHidden = hasVisibilityHidden(top.attrs)
+      const isLib = hasClassToken(top.attrs, 'library')
+      const isLocked = hasClassToken(top.attrs, 'locked') || /\bdata-locked\s*=\s*["']true["']/i.test(top.attrs)
+      const inner = (!explicitHidden && !isLib && /\bclass\s*=\s*["'][^"']*\bslide\b/i.test(top.attrs))
+        ? innerOf(top)
+        : null
+      const hiddenOnly = inner !== null && isHiddenOnlySlide(inner)
+      top._slideMeta = { explicitHidden, isLib, isLocked, hiddenOnly, inner, willHide: explicitHidden || isLib || hiddenOnly }
+      slideNodes.push(top)
+    } else {
+      const wrapperExplicitHidden = hasVisibilityHidden(top.attrs)
+      const level1 = top.children.find(c => isSlideSectionAttrs(c.attrs) && hasClassToken(c.attrs, 'level1'))
+      const wrapperLib = Boolean(level1 && hasClassToken(level1.attrs, 'library'))
+      const wrapperLocked = Boolean(
+        level1 && (hasClassToken(level1.attrs, 'locked') || /\bdata-locked\s*=\s*["']true["']/i.test(level1.attrs)),
+      )
+      for (const child of top.children) {
+        if (!isSlideSectionAttrs(child.attrs)) continue
+        const explicitHidden = wrapperExplicitHidden || hasVisibilityHidden(child.attrs)
+        const isLib = wrapperLib || hasClassToken(child.attrs, 'library')
+        const isLocked = wrapperLocked || hasClassToken(child.attrs, 'locked') || /\bdata-locked\s*=\s*["']true["']/i.test(child.attrs)
+        const inner = (!explicitHidden && !isLib && /\bclass\s*=\s*["'][^"']*\bslide\b/i.test(child.attrs))
+          ? innerOf(child)
+          : null
+        const hiddenOnly = inner !== null && isHiddenOnlySlide(inner)
+        child._slideMeta = { explicitHidden, isLib, isLocked, hiddenOnly, inner, willHide: explicitHidden || isLib || hiddenOnly }
+        slideNodes.push(child)
+      }
     }
-    return -1
   }
+
   const edits = []
-  for (let i = 0; i < events.length; i++) {
-    const event = events[i]
-    if (event.type !== 'open' || !isSlideAttrs(event.attrs)) continue
-    if (/\bdata-visibility\s*=/i.test(event.attrs)) continue
-    const close = closeOf(i)
-    if (close < 0) continue
-    const inner = content.slice(event.tagEnd, events[close].pos)
-    if (!isHiddenOnlySlide(inner)) continue
-    const next = events.findIndex((e, j) => j > close && e.type === 'open' && isSlideAttrs(e.attrs))
-    edits.push({ at: event.tagEnd - 1, text: ' data-visibility="hidden"' })
-    if (next < 0) continue
-    edits.push({ from: event.tagEnd, to: events[close].pos, text: '' })
-    edits.push({ at: events[next].tagEnd, text: inner.replace(/\sdata-source-(?:end-)?line="[^"]*"/g, '') })
+
+  for (let idx = 0; idx < slideNodes.length; idx++) {
+    const node = slideNodes[idx]
+    const meta = node._slideMeta
+    let nextAttrs = node.attrs
+
+    if ((meta.isLib || meta.hiddenOnly) && !/\bdata-visibility\s*=/i.test(nextAttrs)) {
+      nextAttrs = `${nextAttrs} data-visibility="hidden"`
+    }
+    if (meta.isLib && !hasClassToken(nextAttrs, 'library')) {
+      nextAttrs = addClassTokenToAttrs(nextAttrs, 'library')
+    }
+    if (meta.isLocked) {
+      if (!hasClassToken(nextAttrs, 'locked')) {
+        nextAttrs = addClassTokenToAttrs(nextAttrs, 'locked')
+      }
+      if (!/\bdata-locked\s*=/i.test(nextAttrs)) {
+        nextAttrs = `${nextAttrs} data-locked="true"`
+      }
+    }
+    if (nextAttrs !== node.attrs) {
+      edits.push({ from: node.pos, to: node.tagEnd, text: `<section${nextAttrs}>` })
+    }
+
+    if (meta.hiddenOnly) {
+      const nextVisible = slideNodes.find((cand, j) => j > idx && !cand._slideMeta.willHide)
+      if (nextVisible) {
+        edits.push({ from: node.tagEnd, to: node.closePos, text: '' })
+        edits.push({
+          at: nextVisible.tagEnd,
+          text: meta.inner.replace(/\sdata-source-(?:end-)?line="[^"]*"/g, ''),
+        })
+      }
+    }
   }
+
+  for (const top of roots) {
+    if (isSlideSectionAttrs(top.attrs)) continue
+    if (/\bdata-visibility\s*=/i.test(top.attrs)) continue
+    const visibleChildren = top.children.filter(c => c._slideMeta && !c._slideMeta.willHide)
+    if (visibleChildren.length === 0) {
+      edits.push({ from: top.pos, to: top.tagEnd, text: `<section${top.attrs} data-visibility="hidden">` })
+    }
+  }
+
   if (!edits.length) return html
   let out = content
   for (const edit of edits.sort((a, b) => (b.at ?? b.from) - (a.at ?? a.from))) {
@@ -224,9 +340,15 @@ export function foldHiddenOnlySlides(html) {
   return html.slice(0, base) + out
 }
 
+function extractSlideTitle(content, node) {
+  const afterSection = content.slice(node.pos, Math.min(node.closeEnd, node.pos + 2000))
+  const h1Match = afterSection.match(/<h[12][^>]*>([\s\S]*?)<\/h[12]>/)
+  return h1Match ? decodeHtmlEntities(h1Match[1].replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim() : ''
+}
+
 /**
  * @param {string} html - Full reveal.js HTML content
- * @returns {{ slides: Array<{index: number, indexh: number, indexv: number, title: string, id: string, fragmentSteps: number, frames: number, sourceLine: number|null, sourceLineIsHeading: boolean|null, sourceKind?: string}>, width: number, height: number }}
+ * @returns {{ slides: Array<{index: number, indexh: number, indexv: number, title: string, id: string, fragmentSteps: number, frames: number, sourceLine: number|null, sourceLineIsHeading: boolean|null, sourceKind?: string, locked?: boolean}>, width: number, height: number }}
  */
 export function parseRevealSlides(html) {
   const slides = []
@@ -240,119 +362,51 @@ export function parseRevealSlides(html) {
     return { slides, width, height }
   }
 
-  // Extract top-level <section> elements from the slides container.
-  // We can't use a real DOM parser in Node easily, so use a simple
-  // state machine that tracks section nesting depth.
   const content = html.slice(slidesMatch.index + slidesMatch[0].length)
+  const roots = parseSectionTree(content)
+  const innerOf = node => content.slice(node.tagEnd, node.closePos)
+
   let slideIndex = 0
-
-  // Match all <section ...> tags and their nesting
-  const sectionRegex = /<section([^>]*)>|<\/section>/g
-  let match
-  let depth = 0  // depth within .slides div
-  let currentAttrs = null
-
-  // Collect all section open/close events with their positions
-  const events = []
-  while ((match = sectionRegex.exec(content)) !== null) {
-    if (match[0] === '</section>') {
-      events.push({ type: 'close', pos: match.index })
-    } else {
-      events.push({ type: 'open', attrs: match[1], pos: match.index, tagEnd: match.index + match[0].length })
-    }
-  }
-
-  // Inner HTML of the section opened at event index i (open tag excluded,
-  // matching close excluded). Empty string when no matching close exists.
-  const sectionInner = (i, openDepth) => {
-    let dd = openDepth
-    for (let j = i + 1; j < events.length; j++) {
-      if (events[j].type === 'open') dd++
-      else {
-        dd--
-        if (dd < openDepth) return content.slice(events[i].tagEnd, events[j].pos)
-      }
-    }
-    return ''
-  }
-
-  // Walk events to find slides, tracking (indexh, indexv) coordinates.
-  // Depth 1 = direct child of .slides div
-  //   - with "slide" class = standalone horizontal slide (indexh++, indexv=0)
-  //   - without "slide" class = horizontal section wrapper (indexh++)
-  // Depth 2 = inside a wrapper = vertical sub-slide (indexv++)
-  depth = 0
   let indexh = -1
-  let indexv = 0
-  let inWrapper = false  // depth-1 section that is NOT itself a slide
 
-  for (let ei = 0; ei < events.length; ei++) {
-    const event = events[ei]
-    if (event.type === 'open') {
-      depth++
-      const attrs = event.attrs || ''
-      const classMatch = attrs.match(/\bclass\s*=\s*["']([^"']*)["']/i)
-      const idMatch = attrs.match(/\bid\s*=\s*["']([^"']*)["']/i)
-      const cls = classMatch ? classMatch[1] : ''
-      const id = idMatch ? idMatch[1] : ''
-      // Quarto's end-of-document footnotes page carries no `slide` class
-      // ("footnotes footnotes-end-of-document smaller scrollable"), so the walk below
-      // read it as a horizontal WRAPPER and emitted no entry: reveal's scroll view gave
-      // the page a box at runtime, the address space did not, and the navigator's total
-      // came up one short with Next stopping on the slide before it. Named for the same
-      // reason quarto-title-block is -- Quarto generates it and does not class it as a
-      // slide. Exact class token rather than a substring, so `no-footnotes` cannot match.
-      const isSlide = cls.includes('slide') || cls.includes('quarto-title-block') ||
-        cls.split(/\s+/).includes('footnotes')
+  for (const top of roots) {
+    const attrs = top.attrs || ''
+    const classMatch = attrs.match(/\bclass\s*=\s*["']([^"']*)["']/i)
+    const idMatch = attrs.match(/\bid\s*=\s*["']([^"']*)["']/i)
+    const cls = classMatch ? classMatch[1] : ''
+    const id = idMatch ? idMatch[1] : ''
 
-      if (depth === 1) {
-        if (isSlide) {
-          // Skip only what reveal drops, and before it takes an address: a
-          // `{visibility="hidden"}` slide is removed from the DOM at reveal
-          // init, so it has no scroll page and later slides shift down. A
-          // slide whose content is a `::: {.hidden}` div stays a page: reveal's
-          // scroll view keeps every remaining section, so the manifest must
-          // count it or every rect after it lands one page to the left of its
-          // slide. Measured on nsw-identification-nov03: 31 entries against 32
-          // pages, Advance stepping the fragments of the slide to the right of
-          // the one on screen, and the 32-height extent never matching the
-          // 31-rect layout, so tall slides were fitted at the authored height.
-          if (/\bdata-visibility\s*=\s*["']hidden["']/i.test(attrs)) continue
-          // A slide holding only hidden divs is not a page either. The served
-          // deck folds its content into the next slide and marks it
-          // data-visibility="hidden" (foldHiddenOnlySlides), so reveal drops it;
-          // the build's own HTML still has it, so it is skipped here as well.
-          if (isHiddenOnlySlide(sectionInner(ei, depth))) continue
-          // Standalone horizontal slide
-          indexh++
-          indexv = 0
-          inWrapper = false
-          const afterSection = content.slice(event.pos, event.pos + 2000)
-          let title = ''
-          const h1Match = afterSection.match(/<h[12][^>]*>([\s\S]*?)<\/h[12]>/)
-          if (h1Match) title = decodeHtmlEntities(h1Match[1].replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim()
-          slides.push(slideEntry(slideIndex++, indexh, indexv, title, id, sectionInner(ei, depth), cls))
-        } else {
-          // Wrapper section — starts a new horizontal group
-          indexh++
-          indexv = 0
-          inWrapper = true
-        }
-      } else if (depth === 2 && inWrapper && isSlide) {
-        // Vertical sub-slide within a wrapper; a hidden one has no page either.
-        if (/\bdata-visibility\s*=\s*["']hidden["']/i.test(attrs)) continue
-        if (isHiddenOnlySlide(sectionInner(ei, depth))) continue
-        const afterSection = content.slice(event.pos, event.pos + 2000)
-        let title = ''
-        const h1Match = afterSection.match(/<h[12][^>]*>([\s\S]*?)<\/h[12]>/)
-        if (h1Match) title = decodeHtmlEntities(h1Match[1].replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim()
-        slides.push(slideEntry(slideIndex++, indexh, indexv, title, id, sectionInner(ei, depth), cls))
-        indexv++
-      }
+    if (isSlideSectionAttrs(attrs)) {
+      if (hasVisibilityHidden(attrs)) continue
+      if (hasClassToken(attrs, 'library')) continue
+      const inner = innerOf(top)
+      if (isHiddenOnlySlide(inner)) continue
+      const isLocked = hasClassToken(attrs, 'locked') || /\bdata-locked\s*=\s*["']true["']/i.test(attrs)
+      indexh++
+      slides.push(slideEntry(slideIndex++, indexh, 0, extractSlideTitle(content, top), id, inner, cls, isLocked))
     } else {
-      if (depth === 1) inWrapper = false
-      depth--
-      if (depth < 0) break
+      if (hasVisibilityHidden(attrs)) continue
+      const level1 = top.children.find(c => isSlideSectionAttrs(c.attrs) && hasClassToken(c.attrs, 'level1'))
+      if (level1 && hasClassToken(level1.attrs, 'library')) continue
+      const wrapperLocked = Boolean(
+        level1 && (hasClassToken(level1.attrs, 'locked') || /\bdata-locked\s*=\s*["']true["']/i.test(level1.attrs)),
+      )
+      let indexv = 0
+      for (const child of top.children) {
+        const cAttrs = child.attrs || ''
+        if (!isSlideSectionAttrs(cAttrs)) continue
+        if (hasVisibilityHidden(cAttrs)) continue
+        if (hasClassToken(cAttrs, 'library')) continue
+        const inner = innerOf(child)
+        if (isHiddenOnlySlide(inner)) continue
+        const cClassMatch = cAttrs.match(/\bclass\s*=\s*["']([^"']*)["']/i)
+        const cIdMatch = cAttrs.match(/\bid\s*=\s*["']([^"']*)["']/i)
+        const cCls = cClassMatch ? cClassMatch[1] : ''
+        const cId = cIdMatch ? cIdMatch[1] : ''
+        const isLocked = wrapperLocked || hasClassToken(cAttrs, 'locked') || /\bdata-locked\s*=\s*["']true["']/i.test(cAttrs)
+        if (indexv === 0) indexh++
+        slides.push(slideEntry(slideIndex++, indexh, indexv++, extractSlideTitle(content, child), cId, inner, cCls, isLocked))
+      }
     }
   }
 
@@ -400,6 +454,7 @@ export function deckPageInfo(html, filename) {
       sourceLine: s.sourceLine,
       sourceLineIsHeading: s.sourceLineIsHeading,
       ...(s.sourceKind ? { sourceKind: s.sourceKind } : {}),
+      ...(s.locked ? { locked: true } : {}),
     })),
   }
 }

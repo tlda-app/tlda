@@ -25,6 +25,7 @@
 }
 .deck-workflow-controls summary::-webkit-details-marker { display: none; }
 .deck-workflow-controls details[open] > .bookLayersBadge,
+.deck-workflow-controls .bookLayersBadge[aria-pressed="true"],
 .deck-workflow-controls .bookLayersBadge:hover,
 .deck-workflow-controls .bookLayersBadge:focus-visible {
   opacity: var(--ui-tone-active);

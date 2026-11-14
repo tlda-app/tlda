@@ -158,3 +158,68 @@ test('a slide with visible content beside a hidden div stays a page', () => {
   const deck = DECK.replace('<section id="plain"', '<section id="setup" class="slide level2"><h2>Setup</h2><div class="hidden">x</div></section>\n<section id="plain"')
   assert.ok(parseRevealSlides(deck).slides.some(s => s.id === 'setup'))
 })
+
+test('.library slides and # Section {.library} wrappers are hidden, uncounted, and do not advance indexh', async () => {
+  const { foldHiddenOnlySlides } = await import('./slides-parser.mjs')
+  const rawDeck = `<!doctype html><html><body><div class="reveal"><div class="slides">
+<section id="title-slide" class="quarto-title-block"><h1>Deck Title</h1></section>
+<section>
+  <section id="sec-one" class="title-slide slide level1"><h1>Section One</h1></section>
+  <section id="s-open" class="slide level2"><h2>Open</h2></section>
+  <section id="s-lib" class="slide level2 library"><h2>In Library</h2></section>
+  <section id="s-locked" class="slide level2 locked"><h2>Locked Slide</h2></section>
+</section>
+<section>
+  <section id="sec-lib" class="title-slide slide level1 library"><h1>Library Section</h1></section>
+  <section id="sec-lib-c1" class="slide level2"><h2>Lib Child 1</h2></section>
+  <section id="sec-lib-c2" class="slide level2"><h2>Lib Child 2</h2></section>
+</section>
+<section>
+</section>
+<section>
+  <section id="sec-locked" class="title-slide slide level1 locked"><h1>Locked Section</h1></section>
+  <section id="sec-locked-child" class="slide level2"><h2>Inherited Locked</h2></section>
+</section>
+</div></div></body></html>`
+
+  const rawParsed = parseRevealSlides(rawDeck).slides
+  const folded = foldHiddenOnlySlides(rawDeck)
+  const foldedParsed = parseRevealSlides(folded).slides
+
+  assert.deepEqual(
+    rawParsed.map(s => [s.id, s.indexh, s.indexv, Boolean(s.locked)]),
+    [
+      ['title-slide', 0, 0, false],
+      ['sec-one', 1, 0, false],
+      ['s-open', 1, 1, false],
+      ['s-locked', 1, 2, true],
+      ['sec-locked', 2, 0, true],
+      ['sec-locked-child', 2, 1, true],
+    ],
+  )
+  assert.deepEqual(foldedParsed, rawParsed, 'folded HTML and raw HTML produce identical slide addresses')
+  assert.match(folded, /<section id="s-lib" class="slide level2 library" data-visibility="hidden">/)
+  assert.match(folded, /<section id="sec-lib-c1" class="slide level2 library" data-visibility="hidden">/)
+  assert.match(folded, /<section data-visibility="hidden">\s*<section id="sec-lib"/, 'all-hidden horizontal wrapper is marked data-visibility="hidden"')
+  assert.match(folded, /<section id="sec-locked-child" class="slide level2 locked" data-locked="true">/)
+})
+
+test('extractSlideTitle decodes HTML entities in standalone and vertical slides without double-decoding', () => {
+  const html = `<!doctype html><html><body><div class="reveal"><div class="slides">
+<section id="title-slide" class="quarto-title-block"><h1>Residents With vs.&nbsp;Without 4-Year Degrees &amp; More</h1></section>
+<section>
+  <section id="sec-cond" class="title-slide slide level1"><h1>Conditioning &mdash; Overview</h1></section>
+  <section id="unbiased" class="slide level2"><h2>Conditional vs.&nbsp;Unconditional Unbiasedness (&amp;nbsp;)</h2></section>
+</section>
+</div></div></body></html>`
+  const info = deckPageInfo(html, 'conditioning-nov12.html')
+  assert.deepEqual(
+    info.slides.map(s => s.title),
+    [
+      'Residents With vs. Without 4-Year Degrees & More',
+      'Conditioning — Overview',
+      'Conditional vs. Unconditional Unbiasedness (&nbsp;)',
+    ],
+  )
+  assert.equal(info.title, 'Residents With vs. Without 4-Year Degrees & More')
+})

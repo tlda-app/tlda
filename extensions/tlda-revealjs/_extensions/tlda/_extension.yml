@@ -5,6 +5,8 @@ quarto-required: ">=1.2.0"
 contributes:
   formats:
     revealjs:
+      filters:
+        - library-locked.lua
       touch: false
       controls: true
       controls-layout: edges

@@ -145,6 +145,9 @@ export function createHostedDocuments({ serverUrl, configDir, environment,
       return { project: page.project, file: page.file, sourceRevision: page.sourceRevision, version: page.version,
         startLine: page.startLine, endLine: page.endLine, matches: hits, nextLine: page.hasMore ? page.endLine + 1 : null }
     }
+    if (name === 'view' && args?.outline === true) {
+      return reader.runDeckOutline(args)
+    }
     return startViewPreparation({ args, scope: { binding: binding.key, environment },
       start: () => createOperationMailbox(binding.recipientId, 'document-view', { label: args.project, project: args.project }, { timeoutMs: 15 * 60_000 }),
       receipt: mailbox => operationMailboxStartedResult(mailbox),

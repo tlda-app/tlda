@@ -21,7 +21,7 @@ export const SOURCE_TOOL = {
     };
 export const VIEW_TOOL = {
       name: 'view',
-      description: 'Agent-focused view of one tlda document. Returns a preparation receipt promptly; the completion in chat carries the exact captured images, text, artifact identity and document revision/build. No repeat call is needed. Decks: select exactly one of range/title/slideId; optional fragments, resolution, file, version (a recorded build) and annotations (draw the canvas marks over the slides). Reveal slides have a 1000px base height and stretch downward as needed without vertical clipping. Chapters: select exactly one of lines or heading; optional file and state. Chapter state selects existing tab, figure button, callout or explanation-hover controls inside that section; available labels, callout ids, hover indexes and observed state accompany the completed view. Omit state for the initial view.',
+      description: 'Agent-focused view of one tlda document. Returns a preparation receipt promptly; the completion in chat carries the exact captured images, text, artifact identity and document revision/build. No repeat call is needed. Decks: select exactly one of range/title/slideId (or pass overview: true or outline: true for synchronous text without launching a browser); optional fragments, resolution, file, version (a recorded build), depth (1..5 with outline: true) and annotations (draw the canvas marks over the slides). Reveal slides have a 1000px base height and stretch downward as needed without vertical clipping. Chapters: select exactly one of lines or heading; optional file and state. Chapter state selects existing tab, figure button, callout or explanation-hover controls inside that section; available labels, callout ids, hover indexes and observed state accompany the completed view. Omit state for the initial view.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -41,6 +41,8 @@ export const VIEW_TOOL = {
             ],
           },
           overview: { type: 'boolean', description: 'Decks: return the lightweight slide index (numbers, titles, ids, fragment counts/refs, source lines, prepared capture refs) synchronously without launching a browser.' },
+          outline: { type: 'boolean', description: 'Decks: return the multi-resolution outline synchronously without launching a browser (sections, slide titles, beats, .r-stack frames, non-bullet block annotations, and library/locked flags).' },
+          depth: { type: 'integer', minimum: 1, maximum: 5, description: 'Decks (with outline: true): outline depth 1..5 (1: sections, 2: slide titles, 3: main beats [default], 4: sub-bullets, 5: full slide + speaker notes).' },
           // Chapter selection
           lines: { type: 'string', description: 'Chapters: source-line window, "120" or "120-186"; selects the overlapping rendered source blocks. Unmapped lines refuse explicitly.' },
           heading: { type: 'string', description: 'Chapters: exact heading text; selects that section.' },

@@ -8,6 +8,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import lockfile from 'proper-lockfile';
 import { parseRevealSlides } from '../../server/lib/slides-parser.mjs';
+import { parseDeckOutline, formatDeckOutlineMarkdown } from '../../shared/deck-outline.mjs';
 import { readerCompanionPage, READER_COMPANION_FILE } from '../../server/lib/reader-companion.mjs';
 import { annotationShapeTypes, deckAnnotationOverlays, findDeckStripPage, OVERLAY_DEFS } from './deck-annotation-overlay.mjs';
 import {
@@ -226,13 +227,7 @@ export function createDocumentReader({ serverFetch, serverUrl: TLDA_SERVER,
   configDir: CONFIG_DIR, environment, projectRoot: PROJECT_ROOT,
   pinRenderedRevision = false, correlateMetadataRequests = false }) {
   const getActiveEnvName = () => typeof environment === 'function' ? environment() : environment;
-async function resolveDeckForRead(projectName, { deckFile, info: suppliedInfo, pinRevision = pinRenderedRevision, version } = {}) {
-  let info = suppliedInfo;
-  try {
-    if (!info) info = await serverFetch(`/api/projects/${projectName}?include=page-info`);
-  } catch (e) {
-    throw new Error(projectMetadataFailure('deck', projectName, e));
-  }
+function selectEligibleDeckEntry(projectName, info, { deckFile } = {}) {
   const pageInfo = Array.isArray(info?.pageInfo) ? info.pageInfo : [];
   const eligible = pageInfo.filter(p => p?.variant === 'slides' || (typeof p?.file === 'string' && p.file.endsWith('.html') && Array.isArray(p?.slides)));
   if (eligible.length === 0) {
@@ -294,6 +289,17 @@ async function resolveDeckForRead(projectName, { deckFile, info: suppliedInfo, p
   if (!entry?.file) {
     throw new Error(`deck: project "${projectName}" has no slides deck page (format: ${info?.format || 'unknown'}).`);
   }
+  return entry;
+}
+
+async function resolveDeckForRead(projectName, { deckFile, info: suppliedInfo, pinRevision = pinRenderedRevision, version } = {}) {
+  let info = suppliedInfo;
+  try {
+    if (!info) info = await serverFetch(`/api/projects/${projectName}?include=page-info`);
+  } catch (e) {
+    throw new Error(projectMetadataFailure('deck', projectName, e));
+  }
+  const entry = selectEligibleDeckEntry(projectName, info, { deckFile });
   // A version is a recorded build (the hashes `project_version` and
   // `history` list). Its deck is the history render of this same page, which
   // the server makes on demand and keeps.
@@ -1181,5 +1187,68 @@ function viewUploadCache(recordPath, artifactId) {
   }
 
 
-  return { readSource, resolveDeckForRead, runDeckRead, runView };
+  async function runDeckOutline(args) {
+    const project = args?.project;
+    if (!project) return { content: [{ type: 'text', text: 'view: `project` is required.' }], isError: true };
+    const rawDepth = args?.depth === undefined ? 3 : args.depth;
+    if (!Number.isInteger(rawDepth) || rawDepth < 1 || rawDepth > 5) {
+      return { content: [{ type: 'text', text: `view: outline depth must be an integer 1..5; got ${JSON.stringify(args?.depth)}.` }], isError: true };
+    }
+    if (args?.version !== undefined && !/^[0-9a-f]{7,40}$/i.test(String(args.version))) {
+      return { content: [{ type: 'text', text: `deck: version must be a recorded build hash, 7 to 40 hex characters; got ${JSON.stringify(args.version)}.` }], isError: true };
+    }
+
+    let info;
+    try {
+      info = await serverFetch(`/api/projects/${encodeURIComponent(project)}?include=page-info`);
+    } catch (e) {
+      return { content: [{ type: 'text', text: projectMetadataFailure('deck', project, e) }], isError: true };
+    }
+
+    let entry;
+    try {
+      entry = selectEligibleDeckEntry(project, info, { deckFile: args?.file ?? args?.deckFile });
+    } catch (e) {
+      return { content: [{ type: 'text', text: e.message }], isError: true };
+    }
+
+    const sourceFile = entry?.source?.file || info?.mainFile || info?.main || null;
+    if (!sourceFile) {
+      return { content: [{ type: 'text', text: `view: deck "${entry.file}" in project "${project}" has no associated source file.` }], isError: true };
+    }
+    const cleanSourceFile = String(sourceFile).replaceAll('\\', '/').replace(/^\.\/+/, '');
+    if (path.posix.isAbsolute(cleanSourceFile) || cleanSourceFile.split('/').includes('..')) {
+      return { content: [{ type: 'text', text: `view: deck source file must be project-relative: ${sourceFile}` }], isError: true };
+    }
+
+    let sourceText;
+    let revisionLabel;
+    let slides = Array.isArray(entry?.slides) ? entry.slides : [];
+    try {
+      if (args?.version !== undefined) {
+        const snap = await serverFetch(`/api/projects/${encodeURIComponent(project)}/history/shadow/source?version=${encodeURIComponent(args.version)}&file=${encodeURIComponent(cleanSourceFile)}`);
+        sourceText = snap?.content ?? '';
+        revisionLabel = `version ${String(snap?.version || args.version).slice(0, 7).toLowerCase()}`;
+        slides = [];
+      } else {
+        sourceText = await serverFetch(`/api/projects/${encodeURIComponent(project)}/source/${encodeURIComponent(cleanSourceFile)}`);
+        revisionLabel = info?.sourceRevision || entry?.build?.sourceRevision || 'unknown';
+      }
+    } catch (e) {
+      return { content: [{ type: 'text', text: `view: cannot read deck source "${cleanSourceFile}" in project "${project}" (${e.message}).` }], isError: true };
+    }
+
+    const outline = parseDeckOutline({ source: String(sourceText), slides, sourceFile: cleanSourceFile });
+    const markdown = formatDeckOutlineMarkdown(outline, { depth: rawDepth });
+    const counts = [
+      `${outline.stats.sectionCount} section${outline.stats.sectionCount === 1 ? '' : 's'}`,
+      `${outline.stats.slideCount} slide${outline.stats.slideCount === 1 ? '' : 's'}`,
+      ...(outline.stats.librarySlideCount ? [`${outline.stats.librarySlideCount} library`] : []),
+      ...(outline.stats.lockedSlideCount ? [`${outline.stats.lockedSlideCount} locked`] : []),
+    ].join(', ');
+    const header = `Deck outline: ${project} (${cleanSourceFile}) · revision ${revisionLabel} · depth ${rawDepth}/5 · ${counts}`;
+    return { content: [{ type: 'text', text: `${header}\n\n${markdown}`.trimEnd() }] };
+  }
+
+  return { readSource, resolveDeckForRead, runDeckOutline, runDeckRead, runView };
 }
