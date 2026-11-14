@@ -58,13 +58,13 @@ async function startServer(t, setup) {
     if (child.exitCode !== null || Date.now() >= deadline) throw new Error(`Server failed to start: ${output}`)
     await new Promise(resolve => setTimeout(resolve, 25))
   }
-  const check = async tool => {
-    const res = await fetch(`http://127.0.0.1:${port}/api/education/check/probe-qual?${new URLSearchParams({ tool, content: 'hi' })}`)
+  const check = async (tool, extra = {}) => {
+    const res = await fetch(`http://127.0.0.1:${port}/api/education/check/probe-qual?${new URLSearchParams({ tool, content: 'hi', ...extra })}`)
     assert.equal(res.status, 200)
     return res.json()
   }
   const qualLog = () => output.split('\n').filter(line => line.startsWith('[qualification]')).join('\n')
-  return { ...paths, qualLog, check }
+  return { ...paths, qualLog, output: () => output, check }
 }
 
 const STALE_HOME = JSON.stringify({ rules: [{ tool: 'tlda/report', requires: ['verification-before-completion'] }] })
@@ -89,8 +89,8 @@ test('a manifest with no gates.rules falls through to the home file instead of b
     writeStale(homeFile)
     writeFileSync(manifest, 'version: 1\nsurfaces: {}\n')
   })
-  assert.match(server.qualLog(), /loaded 1 rules from .*\.claude\/qualifications\.json \(skipped: .*surface-manifest\.yml has no rules array\)/)
-  assert.deepEqual((await server.check('tlda/report')).skills, ['verification-before-completion'])
+  assert.match(server.qualLog(), /loaded 1 rules from .*\.claude\/qualifications\.json \(skipped: .*surface-manifest\.yml has no rules array\)/, server.qualLog())
+  assert.deepEqual((await server.check('tlda/report')).skills, ['verification-before-completion'], server.qualLog())
   assert.deepEqual(await server.check('tlda/chat'), {})
 })
 
@@ -112,4 +112,36 @@ test('TLDA_QUALIFICATIONS_FILE is read first, ahead of the manifest', async t =>
   assert.ok(server.qualLog().includes(`loaded 1 rules from ${file}`), server.qualLog())
   assert.deepEqual((await server.check('tlda/chat')).skills, ['talking-to-people'])
   assert.deepEqual(await server.check('tlda/report'), {})
+})
+
+// Surface-scoped rules: a non-empty `surfaces` list applies only to a caller
+// whose surface is known and listed; a rule without one applies to everyone.
+const SURFACE_RULES = JSON.stringify({ rules: [
+  { edit: '*.qmd', surfaces: ['class'], requires: ['class-writer'] },
+  { tool: 'tlda/chat', requires: ['talking-to-people'] },
+] })
+
+test('(a) a surfaces:[class] *.qmd rule blocks surface=class only', async t => {
+  const server = await startServer(t, ({ dir }) => {
+    const file = join(dir, 'qualifications.json')
+    writeFileSync(file, SURFACE_RULES)
+    return file
+  })
+  const edit = surface => server.check('Edit', { file: '/work/course/chapters/one.qmd', ...(surface ? { surface } : {}) })
+  assert.deepEqual((await edit('class')).skills, ['class-writer'])
+  for (const surface of ['app', 'math', 'no-such-surface', null]) {
+    assert.deepEqual(await edit(surface), {}, `surface=${surface} must not be held to a class-only rule`)
+  }
+})
+
+test('(b) tlda/chat, with no surfaces, blocks every surface', async t => {
+  const server = await startServer(t, ({ dir }) => {
+    const file = join(dir, 'qualifications.json')
+    writeFileSync(file, SURFACE_RULES)
+    return file
+  })
+  for (const surface of ['class', 'app', 'math', 'guidance', 'no-such-surface', null]) {
+    const owed = await server.check('tlda/chat', surface ? { surface } : {})
+    assert.deepEqual(owed.skills, ['talking-to-people'], `surface=${surface}`)
+  }
 })

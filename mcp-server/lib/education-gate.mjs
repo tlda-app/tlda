@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { resolveAgentSurface } from '../../shared/agent-surface.mjs'
 
 // ---- education gate for non-Claude agents ----
 //
@@ -63,6 +64,8 @@ export function createEducationGate({
       const qs = new URLSearchParams({ tool: toolNorm })
       if (file) qs.set('file', file)
       if (content) qs.set('content', content.slice(0, 2000))
+      const surface = resolveAgentSurface(env)
+      if (surface) qs.set('surface', surface)
       const res = await fetchImpl(`${server}/api/education/check/${encodeURIComponent(agentId)}?${qs}`, { headers: authHeaders, signal: AbortSignal.timeout(3000) })
       if (!res.ok) { stderr.write(`[education-gate] check returned ${res.status} for ${toolNorm} — failing open\n`); return [] }
       const j = await res.json()

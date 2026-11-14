@@ -17,6 +17,7 @@ import http from 'http'
 import https from 'https'
 import { getFleetServerUrl } from '../shared/config.mjs'
 import { skillReadRanges } from '../shared/partial-skill-reads.mjs'
+import { resolveAgentSurface } from '../shared/agent-surface.mjs'
 
 const FLEET_ID = process.env.FLEET_ID
 if (!FLEET_ID) process.exit(0)
@@ -76,6 +77,8 @@ if (filePath) params.set('file', filePath)
 if (toolName === 'Skill' && toolInput.skill) params.set('skill', toolInput.skill)
 if (toolName === 'Bash' && toolInput.command) params.set('command', toolInput.command)
 if (skillReads.length) params.set('skill_reads', JSON.stringify(skillReads))
+const surface = resolveAgentSurface(process.env)
+if (surface) params.set('surface', surface)
 if (toolName === 'mcp__tlda__chat' && toolInput.message) {
   params.set('content', String(toolInput.message).slice(0, 4000))
 }
@@ -177,5 +180,9 @@ for (const { skill, desc, foundPath } of items) {
 }
 
 reason += '\nThen retry the blocked action.'
-reason += '\n\nIf a skill genuinely does not apply to what you are doing, call the tlda `dismiss` tool with `skills: [' + items.map(({ skill }) => '"' + skill + '"').join(', ') + ']` and a nonempty `reason` explaining why, then retry. The dismissal and reason are recorded and shown to Skip.'
+// A chat to Skip offers no dismiss: the message waits on the read (as in
+// mcp-server/lib/education-gate.mjs for non-Claude harnesses).
+const chatToSkip = toolName === 'mcp__tlda__chat' && /\bskip\b/i.test(String(toolInput.to || ''))
+if (chatToSkip) reason += '\n\nThis message is to Skip, so it cannot be dismissed past: read the skill(s), then send it.'
+else reason += '\n\nIf a skill genuinely does not apply to what you are doing, call the tlda `dismiss` tool with `skills: [' + items.map(({ skill }) => '"' + skill + '"').join(', ') + ']` and a nonempty `reason` explaining why, then retry. The dismissal and reason are recorded and shown to Skip.'
 block(reason)

@@ -5336,6 +5336,7 @@ app.get('/api/education/check/:agentId', async (req, res) => {
   }
   if (tool && _qualRules.length > 0) {
     const input = {}
+    const surface = typeof req.query.surface === 'string' && req.query.surface ? req.query.surface : null
     if (file) input.file_path = file
     if (skill) input.skill = skill
     if (content) input.content = content
@@ -5344,7 +5345,7 @@ app.get('/api/education/check/:agentId', async (req, res) => {
     if (command) input.command = command
     // Recompute this call's block rather than returning debt from earlier activity.
     pendingEducation.delete(agentId)
-    await checkQualifications(agentId, tool, file, input, skillReads)
+    await checkQualifications(agentId, tool, file, input, skillReads, surface)
   }
 
   // Return any owed skill(s). The block is STICKY: checkQualifications above
@@ -11747,6 +11748,7 @@ function loadQualifications() {
         rule.re = qualGlobToRegex(r.tool)
       }
       if (r.condition) rule.condition = r.condition
+      if (Array.isArray(r.surfaces)) rule.surfaces = r.surfaces
       return rule
     }).filter(r => r.type)
     console.log(`[qualification] loaded ${_qualRules.length} rules from ${qualPath}${skipped.length ? ` (skipped: ${skipped.join('; ')})` : ''}`)
@@ -11847,7 +11849,14 @@ function qualToolConditionMet(condition, input) {
   return false
 }
 
-async function checkQualifications(agentId, tool, arg, input, readRanges) {
+// A rule with a non-empty `surfaces` list is enforced only for an agent whose
+// surface is known and listed; a rule without one applies to every agent.
+function qualRuleAppliesToSurface(rule, surface) {
+  if (!Array.isArray(rule.surfaces) || rule.surfaces.length === 0) return true
+  return !!surface && rule.surfaces.includes(surface)
+}
+
+async function checkQualifications(agentId, tool, arg, input, readRanges, surface = null) {
   if (_qualRules.length === 0 || !fleetStore) return
 
   const reads = _qualAgentReads.get(agentId) || new Set()
@@ -11897,6 +11906,7 @@ async function checkQualifications(agentId, tool, arg, input, readRanges) {
     const inLatex = await isInLatexProject(fp)
     for (const rule of _qualRules) {
       if (rule.type !== 'edit') continue
+      if (!qualRuleAppliesToSurface(rule, surface)) continue
       if (rule.condition === 'latex-project' && !inLatex) continue
       if (rule.re.test(basename) || rule.re.test(fp)) {
         matchingRules.push({ rule, trigger: fp, triggerShort: basename })
@@ -11911,6 +11921,7 @@ async function checkQualifications(agentId, tool, arg, input, readRanges) {
   const toolNorm = tool && tool.startsWith('mcp__') ? tool.slice(5).replace(/__/g, '/') : tool
   for (const rule of _qualRules) {
     if (rule.type !== 'tool') continue
+    if (!qualRuleAppliesToSurface(rule, surface)) continue
     // Content-conditioned tool rules (e.g. gate `chat` only when the message is
     // math-heavy). A condition that isn't met means the rule doesn't apply.
     if (rule.condition && !qualToolConditionMet(rule.condition, input)) continue

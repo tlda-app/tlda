@@ -141,3 +141,18 @@ test('delegate fails open on a 500, an unreachable server, and a missing SKILL.m
   assert.equal(await g.gate('delegate', {}), null)
   assert.match(warnings.join(''), /delegate: required skill no-such-skill has no readable SKILL\.md/)
 })
+
+test('the gate sends the caller surface from the generated config marker', async () => {
+  const dir = path.join(root, '.tlda', 'configs', 'class', 'codex')
+  mkdirSync(path.join(dir, 'skills', 'talking-to-people'), { recursive: true })
+  writeFileSync(path.join(dir, 'skills', 'talking-to-people', 'SKILL.md'), '# t\n')
+  writeFileSync(path.join(dir, '.guidance-manifest.json'), JSON.stringify({ surface: 'class' }))
+  const calls = []
+  const g = createEducationGate({
+    server: 'http://edu.test', harnessFromEnv, env: { FLEET_ID: 'fleet:test', FLEET_HARNESS: 'codex', TLDA_AGENT_CONFIG_DIR: dir },
+    fetchImpl: async url => { calls.push(new URL(url)); return new Response('{}', { status: 200 }) },
+    stderr: { write() {} }, homedir: () => path.join(root, 'home'),
+  })
+  assert.equal(await g.gate('chat', { to: 'x', message: 'm' }), null)
+  assert.equal(calls[0].searchParams.get('surface'), 'class')
+})
