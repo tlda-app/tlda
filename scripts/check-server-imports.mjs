@@ -44,7 +44,7 @@ const ENTRYPOINTS = [
 const SHIPPED_PATHS = [
   'server/lib', 'server/routes', 'server/unified-server.mjs',
   'server/classroom-server.mjs', 'server/classroom-app.mjs',
-  'server/qualifications-default.json', 'server/build-info.json',
+  'server/build-info.json',
   'shared', 'scripts', 'config/deployments',
   'agent-launch', 'agent-runtime', 'daemon', 'migrations', 'cli/lib',
   'bin/build-worker.mjs', 'bin/reclaim-build-caches.mjs', 'dist',

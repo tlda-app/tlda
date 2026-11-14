@@ -255,6 +255,7 @@ import {
 import { buildVoicePipelineSnapshot } from './lib/observability/voice-pipeline.mjs'
 import { daemonEventFailureIncident } from './lib/daemon-event-failures.mjs'
 import { buildDaemonActivityRecord, configuredAgentPreambleRef, shouldStoreDaemonActivity } from './lib/daemon-activity-ingest.mjs'
+import { parse as parseYaml } from 'yaml'
 import {
   agentLivenessTraceResponse,
   createAgentLivenessTraceStore,
@@ -11685,10 +11686,17 @@ async function dispatchInternalChat(payload, { type = 'chat', authorizeRecipient
 // When an agent hasn't read a required skill, posts to pendingEducation
 // which the hook returns as a blocking response.
 
-// TLDA_QUALIFICATIONS_FILE overrides the default path — used by integration
-// tests to exercise new rules without touching the live ~/.claude config.
-const QUALIFICATIONS_FILE = process.env.TLDA_QUALIFICATIONS_FILE || path.join(os.homedir(), '.claude', 'qualifications.json')
-const DEFAULT_QUALIFICATIONS_FILE = path.join(__dirname, 'qualifications-default.json')
+// Rule sources, in strict order (loadQualifications):
+//   1. TLDA_QUALIFICATIONS_FILE, JSON { rules } — used by integration tests to
+//      exercise rules without touching the live config;
+//   2. the synced dot-claude project's surface-manifest.yml, gates.rules — the
+//      guidance source itself, kept current by tlda's source sync;
+//   3. ~/.claude/qualifications.json, JSON { rules };
+//   4. none: 0 rules, and the skill gate fails open.
+// A source that is absent or carries no rules array falls through to the next.
+const QUALIFICATIONS_OVERRIDE_FILE = process.env.TLDA_QUALIFICATIONS_FILE || ''
+const QUALIFICATIONS_MANIFEST_FILE = path.join(PROJECTS_DIR, 'dot-claude', 'source', 'surface-manifest.yml')
+const HOME_QUALIFICATIONS_FILE = path.join(os.homedir(), '.claude', 'qualifications.json')
 let _qualRules = []
 const _qualAgentReads = new Map()     // agentId → Set of skill keys + file paths
 const _qualAgentPartialSkillReads = new Map()
@@ -11702,12 +11710,32 @@ function qualDismissKey(skillName, scope, trigger) {
   return scope === 'file' ? `${skillName}@${trigger}` : skillName
 }
 
+function readQualificationSource() {
+  const sources = QUALIFICATIONS_OVERRIDE_FILE
+    ? [{ file: QUALIFICATIONS_OVERRIDE_FILE, rules: raw => JSON.parse(raw)?.rules }]
+    : [
+        { file: QUALIFICATIONS_MANIFEST_FILE, rules: raw => parseYaml(raw)?.gates?.rules },
+        { file: HOME_QUALIFICATIONS_FILE, rules: raw => JSON.parse(raw)?.rules },
+      ]
+  const skipped = []
+  for (const source of sources) {
+    if (!fs.existsSync(source.file)) { skipped.push(`${source.file} absent`); continue }
+    const rules = source.rules(fs.readFileSync(source.file, 'utf8'))
+    if (!Array.isArray(rules)) { skipped.push(`${source.file} has no rules array`); continue }
+    return { file: source.file, rules, skipped }
+  }
+  return { file: null, rules: [], skipped }
+}
+
 function loadQualifications() {
   try {
-    const qualPath = fs.existsSync(QUALIFICATIONS_FILE) ? QUALIFICATIONS_FILE : DEFAULT_QUALIFICATIONS_FILE
-    if (!fs.existsSync(qualPath)) return
-    const data = JSON.parse(fs.readFileSync(qualPath, 'utf8'))
-    _qualRules = (data.rules || []).map(r => {
+    const { file: qualPath, rules, skipped } = readQualificationSource()
+    if (!qualPath) {
+      _qualRules = []
+      console.log(`[qualification] no rules source (${skipped.join('; ')}); loaded 0 rules — the skill gate fails open`)
+      return
+    }
+    _qualRules = rules.map(r => {
       const rule = { requires: r.requires || [] }
       if (r.edit) {
         rule.type = 'edit'
@@ -11721,7 +11749,7 @@ function loadQualifications() {
       if (r.condition) rule.condition = r.condition
       return rule
     }).filter(r => r.type)
-    console.log(`[qualification] loaded ${_qualRules.length} rules`)
+    console.log(`[qualification] loaded ${_qualRules.length} rules from ${qualPath}${skipped.length ? ` (skipped: ${skipped.join('; ')})` : ''}`)
   } catch (e) {
     console.error(`[qualification] failed to load: ${e.message}`)
   }
@@ -11924,10 +11952,12 @@ loadQualifications()
 // evaluation of the entire server module for a cache warm. Reported rather
 // than dropped so a store that cannot answer is visible.
 qualLoadReadsFromDb().catch(e => console.error(`[qualification] initial skill-read load failed: ${e?.message || e}`))
-fs.watchFile(QUALIFICATIONS_FILE, { interval: 5000 }, () => {
-  console.log('[qualification] reloading rules')
-  loadQualifications()
-})
+for (const qualFile of QUALIFICATIONS_OVERRIDE_FILE ? [QUALIFICATIONS_OVERRIDE_FILE] : [QUALIFICATIONS_MANIFEST_FILE, HOME_QUALIFICATIONS_FILE]) {
+  fs.watchFile(qualFile, { interval: 5000 }, () => {
+    console.log(`[qualification] ${qualFile} changed; reloading rules`)
+    loadQualifications()
+  })
+}
 
 // ---------- Fleet daemon WS message handler ----------
 //
