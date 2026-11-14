@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { buildQuartoProject } from './build-quarto-project.mjs'
+import { buildQuartoProject, stageRootOutputs } from './build-quarto-project.mjs'
 
 // Real Quarto, real pre-render, real staging and linking: the homework master
 // and its generated handout, rendered by the build exactly as a homework
@@ -108,4 +108,40 @@ test('a handout carrying a solution is refused, and nothing is left behind', opt
     rmSync(base, { recursive: true, force: true })
   }
   assert.deepEqual([...handoutTrees()].filter(name => !before.has(name)), [])
+})
+
+// No Quarto: the two render trees as a warm build leaves them. The handout's
+// tree is a clone of a tree that already held an earlier master render, so it
+// carries a stale `hw_files` the handout page never names, beside the master's
+// fresh one in the other tree.
+test('a stale companion tree the handout never names is not staged against the master\'s fresh one', () => {
+  const base = mkdtempSync(join(tmpdir(), 'homework-stage-test-'))
+  const page = (dir, file, figure) => {
+    mkdirSync(join(dir, '_output', 'homework'), { recursive: true })
+    writeFileSync(join(dir, '_output', 'homework', file), `<html><body><img src="${figure}"></body></html>`)
+  }
+  const figure = (dir, path, bytes) => {
+    mkdirSync(join(dir, '_output', 'homework', path, '..'), { recursive: true })
+    writeFileSync(join(dir, '_output', 'homework', path), bytes)
+  }
+  const master = join(base, 'tree')
+  const handout = join(base, 'handout')
+  page(master, 'hw-solutions.html', 'hw_files/figure-html/plot.svg')
+  figure(master, 'hw_files/figure-html/plot.svg', '<svg>new</svg>')
+  page(handout, 'hw.html', 'hw.handout_files/figure-html/plot.svg')
+  figure(handout, 'hw.handout_files/figure-html/plot.svg', '<svg>handout</svg>')
+  figure(handout, 'hw_files/figure-html/plot.svg', '<svg>old</svg>')
+  let staged = null
+  try {
+    staged = stageRootOutputs(master, 'homework/hw.qmd', [
+      join(master, '_output', 'homework', 'hw-solutions.html'),
+      join(handout, '_output', 'homework', 'hw.html'),
+    ], () => {}, 'build-1')
+    const read = path => readFileSync(join(staged, 'homework', path), 'utf8')
+    assert.equal(read('hw_files/figure-html/plot.svg'), '<svg>new</svg>')
+    assert.equal(read('hw.handout_files/figure-html/plot.svg'), '<svg>handout</svg>')
+  } finally {
+    if (staged) rmSync(staged, { recursive: true, force: true })
+    rmSync(base, { recursive: true, force: true })
+  }
 })

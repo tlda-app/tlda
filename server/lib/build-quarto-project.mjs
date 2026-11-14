@@ -1300,12 +1300,19 @@ export function stageRootOutput(projectDir, root, outputPath, log = () => {}, bu
   }
   const outputStem = basename(page).replace(/\.html?$/i, '')
   const stagedHtml = readFileSync(stagedPage, 'utf8')
-  const supportDirectories = new Set([`${outputStem}_files`])
+  // Only companion trees the page refers to. A render tree carries earlier
+  // builds' output, so a `<stem>_files` this page never names can be another
+  // page's stale figures: the handout renders into `<stem>.handout_files`
+  // beside an old `<stem>_files`, which then collided with the master's fresh
+  // one when the two were merged (homework-06 on testing, 2026-11-14). The
+  // page's own `<stem>_files` counts when named anywhere in it, scripts
+  // included.
+  const supportDirectories = new Set(stagedHtml.includes(`${outputStem}_files/`) ? [`${outputStem}_files`] : [])
   // Quarto may name its companion tree after the source, even when output-file
   // names the HTML differently (the generated .handout.qmd path does this).
   // Follow only the page's actual adjacent *_files references, never its whole
   // parent directory, which also contains other roots' rendered pages.
-  for (const match of stagedHtml.matchAll(/(?:src|href)="(?:\.\/)?([^/"?#]+_files)\//g)) {
+  for (const match of stagedHtml.matchAll(/(?:data-src|src|href)="(?:\.\/)?([^/"?#]+_files)\//g)) {
     supportDirectories.add(match[1])
   }
   const stagedCompanions = []
