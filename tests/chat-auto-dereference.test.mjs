@@ -109,16 +109,25 @@ test('agent names in prose and code use colorized draggable agent-nick spans, ma
   const agent = preview.findReferencedAgent('app-lead-carbon', agents)
   assert.equal(preview.findReferencedAgent('fleet:app-lead-carbon', agents), agent)
   assert.equal(preview.findReferencedAgent('fleet:daac9052', agents), agent)
-  const html = preview.autoDereferenceChatHtml('<p>Ask app-lead-carbon and skip.</p>', {
+  const html = preview.autoDereferenceChatHtml('<p>Ask app-lead-carbon and <code>skip</code>.</p>', {
     agents,
     getNickClass: (id) => id === 'fleet:daac9052' ? 'nick-agent-3' : 'nick-agent-0',
   })
   assert.equal(
     html,
     '<p>Ask <span class="agent-nick nick-agent-3" data-agent-id="fleet:daac9052" data-agent-name="app-lead-carbon">app-lead-carbon</span> and '
-    + '<span class="agent-nick nick-human" data-agent-id="fleet:aaaa1111" data-agent-name="skip">skip</span>.</p>',
+    + '<span class="agent-nick nick-human" data-md-src="`skip`" data-agent-id="fleet:aaaa1111" data-agent-name="skip">skip</span>.</p>',
   )
   assert.doesNotMatch(html, /ref-chip/)
+})
+
+test('bare human friendly names in prose stay plain English while fleet:handle and backticked name resolve', () => {
+  assert.equal(deref('<p>skip post-sort</p>'), '<p>skip post-sort</p>')
+  assert.equal(
+    deref('<p>Ask fleet:skip or <code>skip</code>, then skip post-sort.</p>'),
+    '<p>Ask <span class="agent-nick nick-human" data-agent-id="fleet:aaaa1111" data-agent-name="skip">fleet:skip</span> or '
+    + '<span class="agent-nick nick-human" data-md-src="`skip`" data-agent-id="fleet:aaaa1111" data-agent-name="skip">skip</span>, then skip post-sort.</p>',
+  )
 })
 
 test('task, range, skill, file, version and project previews read their record and report failure inline', async () => {

@@ -453,7 +453,7 @@ function dereferenceText(text, mode, { agentsByName, agents, skills, getNickClas
       park(placeChip(`slide-num:${slide}${frame ? `:${frame}` : ''}`, m)))
     out = out.replace(NAME_RE, m => {
       const agent = agentsByName.get(m)
-      return agent ? park(agentNick(agent, m, getNickClass)) : m
+      return agent && (mode !== 'prose' || !agent.human) ? park(agentNick(agent, m, getNickClass)) : m
     })
   }
   if (mode === 'whole' && !parked.length) {
