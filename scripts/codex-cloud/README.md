@@ -50,6 +50,24 @@ access to its existing `~/.pki/nssdb`. Run `node scripts/codex-cloud/verify-runt
 for native/browser/CDN and executed R-chunk checks. No fresh-worker, saved-snapshot
 publication, or full-course rendering success is implied by a local check.
 
+For a genuine fresh-worker check, retain the provider's original status JSON,
+publish the reviewed setup through the saved-environment UI, and launch a new
+worker from that version. Export that worker's provider status and run:
+
+```sh
+node scripts/codex-cloud/verify-runtime.mjs --require-fresh \
+  --baseline-status /path/to/original-status.json \
+  --status-file /path/to/new-worker-status.json \
+  --published-version '<provider version ID>'
+```
+
+The gate checks a different environment ID, the same configuration, and the
+published version; it cannot publish a configuration or launch a worker. The
+manifest fetches from nodejs.org, cdn.playwright.dev, github.com and
+cloud.r-project.org, including HTTPS redirects. Restricted-host environments
+must permit those download chains and the existing npm registry; no policy is
+changed by setup. Browser verification also requires cdn.jsdelivr.net.
+
 The start command reuses `tlda-dev serve start --loopback --state-dir
 <checkout>/.tlda-codex/previews`. It builds the SPA, starts an HTTP listener only
 on 127.0.0.1, and uses the supported scratch-project API. Actual shell/HTTP
