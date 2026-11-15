@@ -219,7 +219,17 @@ export async function readFleetRoster(fleetStore, query = {}, { allowIds = null,
         ids = []
       }
       if (allowIds) ids = ids.filter(id => allowIds.has(id))
-      if (ids.length) resolvedElsewhere.push({ token, ids })
+      if (ids.length) {
+        let deadIds = []
+        try {
+          const rows = await fleetStore.getAgentsByIds?.(ids) || []
+          deadIds = rows.filter(r => r && r.dead).map(r => r.id)
+        } catch {
+          // Diagnostic only, like the lookup above: without the rows the hint
+          // simply omits dead_ids rather than failing a valid roster read.
+        }
+        resolvedElsewhere.push({ token, ids, ...(deadIds.length ? { dead_ids: deadIds } : {}) })
+      }
     }
   }
 
