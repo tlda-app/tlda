@@ -198,10 +198,7 @@ html[data-theme="dark"] .agent-indicator[data-agent="todd"].agent-stale {
 
 .doc-panel {
   --panel-full-width: 250px;
-  /* Below the two top-right control rows (10px + 44px, then 58px + 44px: the
-     menu button and the deck toolbar), so the open panel and the deck toolbar
-     are usable at once. */
-  --doc-panel-top: calc(104px + env(safe-area-inset-top) + var(--tlda-vv-top, 0px));
+  --doc-panel-top: calc(env(safe-area-inset-top) + var(--tlda-vv-top, 0px));
   position: fixed;
   top: var(--doc-panel-top);
   right: 0;
