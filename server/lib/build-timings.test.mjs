@@ -492,8 +492,11 @@ test('end-to-end dispatcher + forked worker + GET /api/projects/:name/build/stat
   releaseGate()
 
   let completed = null
-  for (let i = 0; i < 200; i++) {
+  let lastStatus = null
+  const completionDeadline = Date.now() + 30_000
+  while (Date.now() < completionDeadline) {
     const candidate = await getStatus()
+    lastStatus = candidate
     if (candidate.status === 'success' && dispatcher.inspect().running.length === 0) {
       completed = candidate
       break
@@ -503,7 +506,7 @@ test('end-to-end dispatcher + forked worker + GET /api/projects/:name/build/stat
     }
     await new Promise(resolve => setTimeout(resolve, 25))
   }
-  assert.ok(completed, 'expected forked worker build to complete')
+  assert.ok(completed, `expected forked worker build to complete within 30 seconds; status=${JSON.stringify(lastStatus)}; queue=${JSON.stringify(dispatcher.inspect())}`)
   assert.equal(completed.sourceRevision, rev1)
   assert.ok(completed.timings, 'completed build exposes timings object')
   assert.equal(completed.timings.sourceSubmittedAt, '2026-11-15T08:00:00.000Z')

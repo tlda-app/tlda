@@ -24,6 +24,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
+import ts from 'typescript'
 
 import { ROOT, discoverTests } from './lib/discover-tests.mjs'
 
@@ -32,8 +33,11 @@ const files = discoverTests().map((file) => path.join(ROOT, file))
 const broken = []
 for (const file of files) {
   const src = fs.readFileSync(file, 'utf8')
-  for (const match of src.matchAll(/^\s*import\s[^'"]*['"](\.[^'"]+)['"]/gm)) {
-    const spec = match[1]
+  const ast = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, false)
+  for (const statement of ast.statements) {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue
+    const spec = statement.moduleSpecifier.text
+    if (!spec.startsWith('.')) continue
     const target = path.resolve(path.dirname(file), spec)
     // Every extension discovery now admits, plus the directory-index form.
     // Resolving fewer than the runner runs would report a working import as
