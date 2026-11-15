@@ -10,6 +10,13 @@ export function isTwoMarginLayout(variant: unknown): boolean {
   return variant === 'both-margins' || variant === 'writing'
 }
 
+/** Width of the two-margin layout's source editor. On a horizontal deck it sits
+ *  in the same band as the other columns, so the fit-to-viewport span counts it
+ *  (fleet-layout-context.ts); both read this one number. */
+export function twoMarginSourceEditorW(columnW: number): number {
+  return Math.round(columnW * 1.5)
+}
+
 /** Only a newly selected shared plan opts in; retained layouts are not migrated. */
 export function isTwoMarginLayoutShape(shape: { meta?: Record<string, unknown> }): boolean {
   return shape.meta?.fleetLayout === 'both-margins'
@@ -279,7 +286,7 @@ function planFleetLayoutInOwnerLane(input: FleetLayoutPlanInput): FleetLayoutPla
     )
   } else {
     const innerWide = innerColumnW
-    const configuredWide = Math.round(columnW * 1.5)
+    const configuredWide = twoMarginSourceEditorW(columnW)
     // Horizontal decks keep every panel above the slide, including the source
     // editor. A lower band covers content when a slide grows downward. Vertical
     // flow still uses both side margins; horizontal flow puts the source beside

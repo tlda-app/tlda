@@ -3,7 +3,7 @@ import { getLayoutReadabilityTokens } from '../readabilityProfile'
 import { isCanvasPageShape, isDocumentPageShape, spatialDeckStripInView } from './document-pages'
 import { CANONICAL_FLOW_LEAD, laneDy, layoutOffset } from './fleet-layout-geometry'
 import { crossAxis, documentFlowAxis, type Axis } from './document-flow-axis'
-import { isTwoMarginLayout, type FleetLayoutPlanInput, type FleetLayoutVariant } from './fleet-layout-plan'
+import { isTwoMarginLayout, twoMarginSourceEditorW, type FleetLayoutPlanInput, type FleetLayoutVariant } from './fleet-layout-plan'
 import { currentDocumentInfo } from '../loaders/types'
 import { deckLayout } from '../loaders/deckLayout'
 import { isDeckWritingShape } from '../loaders/deckWriting'
@@ -116,6 +116,14 @@ export function buildFleetLayoutPlanInput({
     layoutTokens.columnW,
     layoutTokens.columnW,
     gap,
+  ) + (
+    // A horizontal deck puts the two-margin source editor in the top band,
+    // marginGap past the inner column, rather than in a second margin. The
+    // band's span on the pinned axis includes it, or the editor is sized off
+    // the right edge of the screen.
+    flowAxis === 'x' && variant === 'both-margins'
+      ? layoutTokens.marginGap + twoMarginSourceEditorW(layoutTokens.columnW)
+      : 0
   )
   // Deriving column widths from viewport HEIGHT is deliberate, not a defect.
   // Skip, 2026-08-18: "I don't really want to change the panel widths derived
