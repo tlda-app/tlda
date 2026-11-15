@@ -2072,10 +2072,15 @@ function submitNotificationIntoAgyPane(content) {
 
 async function notifyOverClaudeChannel(content, meta = {}) {
   try {
+    // Claude's channel protocol requires string-valued metadata. Keep the
+    // broker's typed values inside the notice gate and encode only at the wire.
+    const channelMeta = Object.fromEntries(Object.entries(meta)
+      .filter(([, value]) => value != null)
+      .map(([key, value]) => [key, typeof value === 'string' ? value : JSON.stringify(value)]));
     await Promise.race([
       server.notification({
         method: 'notifications/claude/channel',
-        params: { content, meta },
+        params: { content, meta: channelMeta },
       }),
       new Promise((_, reject) => setTimeout(() => reject(new Error('notification timeout')), 1000)),
     ]);
