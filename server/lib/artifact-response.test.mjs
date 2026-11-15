@@ -97,10 +97,15 @@ test('memo shares concurrent hashes, notices same-size rewrites with preserved m
   await utimes(file, before.atime, before.mtime)
   assert.notEqual(await artifactContentEtag(file), tags[0])
   assert.equal(reads, 2)
-  for (let i = 0; i < 256; i++) {
+  for (let i = 0; i < 4096; i++) {
     const next = join(dir, `${i}.svg`)
     await writeFile(next, 'data')
     await artifactContentEtag(next)
+    if (i === 512) {
+      const count = reads
+      await artifactContentEtag(join(dir, '0.svg'))
+      assert.equal(reads, count, 'several hundred active assets remain warm')
+    }
   }
   const count = reads
   await artifactContentEtag(file)
@@ -115,4 +120,26 @@ test('a failed hash is not retained as a permanently rejected memo entry', async
   await assert.rejects(artifactContentEtag(file), /read failed/)
   spy.mock.restore()
   assert.match(await artifactContentEtag(file), /^W\/"sha256-/)
+})
+
+test('missing files, directories, and non-directory path components keep sendFile responses', async t => {
+  const dir = await temporary(t)
+  const regular = join(dir, 'regular')
+  await writeFile(regular, 'file')
+  let served = join(dir, 'missing.svg')
+  const app = express()
+  app.get('/figure.svg', async (_req, res) => {
+    res.set('Cache-Control', 'no-cache')
+    return sendArtifactFile(res, served)
+  })
+  app.use((error, _req, res, _next) => res.status(error.status || 500).end())
+  const server = app.listen(0, '127.0.0.1')
+  await new Promise(resolve => server.once('listening', resolve))
+  t.after(() => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())))
+  for (const path of [join(dir, 'missing.svg'), dir, join(regular, 'child.svg')]) {
+    served = path
+    const response = await get(server.address().port)
+    assert.equal(response.status, 404, path)
+    assert.equal(response.headers.etag, undefined, 'no validator for an unreadable artifact')
+  }
 })

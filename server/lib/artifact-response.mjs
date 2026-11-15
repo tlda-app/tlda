@@ -2,7 +2,9 @@ import fs from 'node:fs'
 import { createHash } from 'node:crypto'
 import { resolve } from 'node:path'
 
-const MAX_CACHED_TAGS = 256
+// Several open decks, Library previews, fonts, and site_libs can exceed hundreds
+// of files; keep their small tag records warm without retaining artifact bytes.
+const MAX_CACHED_TAGS = 4096
 const tags = new Map()
 
 /** File metadata invalidates the memo; only artifact bytes determine the ETag. */
@@ -36,6 +38,12 @@ export async function artifactContentEtag(file) {
 // Keep sendFile's conditional, HEAD, and Range handling and the caller's cache
 // policy. Its default size/mtime ETag would retransmit identical rebuilt files.
 export async function sendArtifactFile(res, file, options = {}) {
-  res.set('ETag', await artifactContentEtag(file))
+  try {
+    res.set('ETag', await artifactContentEtag(file))
+  } catch (error) {
+    // Missing/vanished paths and directories still belong to sendFile's existing
+    // response handling; computing a validator must not turn its 404 into a 500.
+    if (!['ENOENT', 'EISDIR', 'ENOTDIR'].includes(error.code)) throw error
+  }
   return res.sendFile(resolve(file), options)
 }
