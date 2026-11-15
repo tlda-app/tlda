@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawn, execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { accessSync, chmodSync, constants, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync, closeSync } from 'node:fs'
+import { accessSync, chmodSync, constants, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, writeSync, closeSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -71,6 +71,26 @@ function identity(pid) {
   }
 }
 function alive(pid, signature) { return Boolean(signature) && identity(pid) === signature }
+// A tab loaded before a deploy still asks for the client chunks of its own
+// build the first time it needs one. Asset names are content hashes, so the
+// previous build's chunks are carried into the candidate's dist/assets beside
+// its own; nothing the candidate built is replaced. A file keeps its original
+// time, and one older than a week is no longer carried.
+const CARRIED_ASSET_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
+function carryPreviousAssets(fromAssets, toAssets, now = Date.now()) {
+  if (!existsSync(fromAssets) || !existsSync(toAssets)) return 0
+  let carried = 0
+  for (const name of readdirSync(fromAssets)) {
+    const from = join(fromAssets, name), to = join(toAssets, name)
+    const stat = statSync(from)
+    if (!stat.isFile() || existsSync(to) || now - stat.mtimeMs > CARRIED_ASSET_MAX_AGE_MS) continue
+    copyFileSync(from, to)
+    utimesSync(to, stat.atime, stat.mtime)
+    carried++
+  }
+  return carried
+}
+
 function emit(message) {
   const line = `${new Date().toISOString()} ${message}\n`
   record(line)
@@ -847,6 +867,7 @@ terminal.onExit(({ exitCode }) => { clearTimeout(timer); if (exitCode !== 0 || !
     attempt.kept = kept.filter(name => stopArgs.includes(`--keep-${name}`))
     save()
     if (attempt.kept.length) emit(`keeping running, unchanged: ${attempt.kept.join(', ')}`)
+    emit(`carried ${carryPreviousAssets(join(checkout, 'dist/assets'), join(attempt.candidate, 'dist/assets'))} client assets from the previous build`)
     await run('stop role and release ports', 'sh', [join(role, 'bin/role-stop.sh'), ...stopArgs])
     renameSync(checkout, attempt.previous)
     renameSync(attempt.candidate, checkout)
