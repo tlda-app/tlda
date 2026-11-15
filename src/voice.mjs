@@ -476,6 +476,7 @@ function advanceSpeechEpoch(reason) {
 // it, so the log says how much speech a tap, keystroke, send, retarget, reset or
 // recording start threw away. A clear that held nothing is not logged.
 function clearDeepgramAudioBacklog(reason) {
+  stopDeepgramBacklogDrain()
   const { frames, bytes } = _deepgramAudioBacklog.clear()
   if (!frames) return
   vlog('discarded queued speech', {
@@ -1199,6 +1200,13 @@ function reconcileUpstream() {
     tabHidden: typeof document !== 'undefined' && document.hidden,
     paused: _dgUpstreamPaused,
   })
+  // Speech already spoken is still queued and this socket can take it: pausing
+  // now would send `stop` ahead of it and strand it. The drain timer reconciles
+  // again once the backlog is empty.
+  if (action === 'pause' && _deepgramAudioBacklog.length > 0 && deepgramBacklogCanDrain()) {
+    scheduleDeepgramBacklogDrain()
+    return
+  }
   if (action === 'pause') {
     try { _deepgramWs.send(JSON.stringify({ type: 'stop' })) } catch { /* WS race; reconcile retries next tick */ }
     _dgUpstreamPaused = true
@@ -1222,6 +1230,7 @@ function sendDeepgramAudioChunk(data, capturedAt = performance.now()) {
       !_deepgramRelayConnected || !deepgramRecognizerAcceptsAudio() || _deepgramReadyEpoch !== _speechEpoch ||
       deepgramWsBackpressured()) {
     _deepgramAudioBacklog.push(_speechEpoch, data)
+    scheduleDeepgramBacklogDrain()
     return true
   }
   // Earlier audio is still queued: this frame goes behind it, never ahead of it.
@@ -1235,6 +1244,7 @@ function sendDeepgramAudioChunk(data, capturedAt = performance.now()) {
   } catch (err) {
     console.warn('voice: deepgram audio send failed', err)
     _deepgramAudioBacklog.push(_speechEpoch, data)
+    scheduleDeepgramBacklogDrain()
     return true
   }
   const now = Date.now()
@@ -1263,7 +1273,41 @@ function flushDeepgramAudioBacklog() {
     _audioChunkCadenceMs = _lastAudioChunkTime ? now - _lastAudioChunkTime : null
     _lastAudioChunkTime = now
   }
+  if (_deepgramAudioBacklog.length > 0) scheduleDeepgramBacklogDrain()
   return drained
+}
+
+// The backlog drains when the socket's send buffer falls, and nothing else
+// announces that: no event fires, and when the speaker pauses or the tab is
+// hidden no new frame arrives to trigger a flush. So while speech is queued a
+// timer retries the flush, and stops the moment the backlog is empty.
+const DEEPGRAM_BACKLOG_DRAIN_MS = 50
+let _deepgramBacklogDrainTimer = null
+
+function deepgramBacklogCanDrain() {
+  return !!_deepgramWs && _deepgramWs.readyState === WebSocket.OPEN && _deepgramRelayConnected &&
+    deepgramRecognizerAcceptsAudio() && _deepgramReadyEpoch === _speechEpoch
+}
+
+function scheduleDeepgramBacklogDrain() {
+  if (_deepgramBacklogDrainTimer || _deepgramAudioBacklog.length === 0) return
+  _deepgramBacklogDrainTimer = setInterval(drainDeepgramBacklogTick, DEEPGRAM_BACKLOG_DRAIN_MS)
+}
+
+function stopDeepgramBacklogDrain() {
+  if (!_deepgramBacklogDrainTimer) return
+  clearInterval(_deepgramBacklogDrainTimer)
+  _deepgramBacklogDrainTimer = null
+}
+
+function drainDeepgramBacklogTick() {
+  if (_deepgramAudioBacklog.length > 0) flushDeepgramAudioBacklog()
+  if (_deepgramAudioBacklog.length > 0) return
+  stopDeepgramBacklogDrain()
+  // Backlog just emptied: let upstream pause if the tab is hidden or unrouted,
+  // and take the HUD off "buffered".
+  reconcileUpstream()
+  if (_recording) showRecordingHud()
 }
 
 // `text` is a string, or a list of strings and DOM nodes when the line carries a
@@ -3954,6 +3998,8 @@ function connectDeepgramBridge(generation) {
       _bridgeTransitions.closed({ code: event?.code, reason: event?.reason, wasClean: event?.wasClean, everOpened: openedAt !== null })
       _deepgramRelayConnected = false
       _deepgramWs = null
+      // The backlog survives the close and replays on the next epoch_ready.
+      stopDeepgramBacklogDrain()
       recordingTranscriptError('The voice connection interrupted transcription; the recording is still available.')
       // WHICH KIND OF CLOSE. Every close logged `{recording}` and nothing else,
       // so a refused connection, an upstream drop after a working session and a
@@ -4002,6 +4048,7 @@ function disconnectDeepgramBridge() {
       try { _deepgramWs.send(JSON.stringify({ type: 'stop' })) } catch {}
     }
     _deepgramWs.onclose = null
+    stopDeepgramBacklogDrain()
     _bridgeTransitions.closed({ intentional: true, cause: 'voice-stopped', codeAvailable: false })
     _deepgramWs.close()
     _deepgramWs = null
@@ -4986,7 +5033,12 @@ export const __test = {
       hasRoute: voiceHasRoute(),
     }
   },
+  backlogDrainTimerRunning() { return !!_deepgramBacklogDrainTimer },
+  // What the visibilitychange handler runs when the tab is hidden or shown.
+  reconcileUpstream() { reconcileUpstream() },
+  upstreamPaused() { return _dgUpstreamPaused },
   resetForVoiceTest() {
+    stopDeepgramBacklogDrain()
     stopDeepgramMic()
     stopVoiceLivenessWatchdog()
     _recording = false
