@@ -32,7 +32,8 @@ import { injectPublicationBridge } from './html-injector.mjs'
 import { injectFileAppSwitch, injectHomeScreen } from './presentation-switch.mjs'
 import { createCourseDocumentManifest } from './course-document-manifest.mjs'
 import { writeDocumentManifest } from './document-manifest.mjs'
-import { patchStagedTreeForDestination, previewManifest, sendPreviewCopy, swapPreviewCopyIntoPlace } from './publish-copy.mjs'
+import { declaredSolutionPages, patchStagedTreeForDestination, previewManifest, sendPreviewCopy, swapPreviewCopyIntoPlace } from './publish-copy.mjs'
+import { assertNoSolutionLeak, isHomeworkHandoutPage } from '../../shared/solution-pages.mjs'
 import { copyTree } from './clone-tree.mjs'
 import { readAcceptedCourseSources } from './course-preview-sources.mjs'
 
@@ -358,12 +359,45 @@ function previewWebManifest() {
  * stamp every carried page with the publication bridge and the current App
  * control for the course its manifest declares, as the course site's pages are.
  */
-async function installClient({ staging, pages, distDir, configDir, publicationConfigDir = null, document, replaceClient }) {
+/**
+ * Withhold from the Preview tree every homework or exam page that carries a
+ * solution block it is not declared to carry, and log each one. Publication
+ * refuses such a tree outright (patchStagedTreeForDestination); the Preview
+ * leaves the page out instead, so one old artifact cannot hold every other
+ * page at its last delivery while still never serving the solution.
+ */
+export async function withholdLeakingPages(staging, log) {
+  const solutionPages = await declaredSolutionPages(staging)
+  const withheld = []
+  const walk = dir => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name)
+      if (entry.isDirectory()) { walk(path); continue }
+      if (!/\.html?$/i.test(entry.name)) continue
+      const rel = relative(staging, path).split(sep).join('/')
+      if (!isHomeworkHandoutPage(rel) || solutionPages.has(rel)) continue
+      try {
+        assertNoSolutionLeak(readFileSync(path, 'utf8'), rel)
+      } catch (error) {
+        rmSync(path)
+        withheld.push(rel)
+        log(`[preview-integration] withheld ${rel}: ${error.message}`)
+      }
+    }
+  }
+  walk(staging)
+  return withheld
+}
+
+async function installClient({ staging, pages, distDir, configDir, publicationConfigDir = null, document, replaceClient, log = () => {} }) {
   const carried = existsSync(join(staging, 'manifest.json')) ? Object.values(JSON.parse(readFileSync(join(staging, 'manifest.json'), 'utf8')).documents || {}) : []
   const courseId = document.record.classroomCourseId || (carried.length === 1 ? carried[0].classroomCourseId : null)
   const record = courseId ? { ...document.record, classroomCourseId: courseId } : document.record
   const preserved = !replaceClient && updateCarriedPreviewDocument(staging, pages, record.linkedAt)
-  if (!preserved) await patchStagedTreeForDestination({ staging, distDir, configDir, publicationConfigDir, document: { name: document.name, record } })
+  if (!preserved) {
+    await withholdLeakingPages(staging, log)
+    await patchStagedTreeForDestination({ staging, distDir, configDir, publicationConfigDir, document: { name: document.name, record } })
+  }
   if (courseId) {
     for (const page of pages) {
       const file = join(staging, 'static', page.file)
@@ -456,7 +490,7 @@ export async function installPreparedPreview({ spec, items, outputs, contentTime
     writeFileSync(join(incoming, 'page-info.json'), `${JSON.stringify(half.pages.map(page => ({ ...page, file: `static/${page.file}` })), null, 2)}\n`)
     writeFileSync(join(incoming, 'toc.json'), `${JSON.stringify(half.toc, null, 2)}\n`)
     writeDocumentManifest(incoming, createCourseDocumentManifest(half.pages, 'static/'))
-    await installClient({ staging: incoming, pages: half.pages, distDir, configDir, publicationConfigDir, replaceClient,
+    await installClient({ staging: incoming, pages: half.pages, distDir, configDir, publicationConfigDir, replaceClient, log,
       document: { name: document.name, record: { ...document.record, pages: half.pages.length,
         pageFiles: half.pages.map(page => `static/${page.file}`), linkedAt: contentTime } } })
     const manifest = await previewManifest(incoming)
@@ -823,7 +857,7 @@ export async function runPreviewIntegration({
       writeFileSync(join(staging, 'toc.json'), `${JSON.stringify(staticHalf.toc, null, 2)}\n`)
       writeDocumentManifest(staging, createCourseDocumentManifest(staticHalf.pages, 'static/'))
       const skipped = [...notCarried, ...staticHalf.skippedAssets]
-      const clientPreserved = await installClient({ staging, pages: staticHalf.pages, distDir, configDir, replaceClient,
+      const clientPreserved = await installClient({ staging, pages: staticHalf.pages, distDir, configDir, replaceClient, log,
         document: { name: 'qtm285-book', record: integrationManifestEntry({ pages: staticHalf.pages, spec, contentTime }) } })
       const manifest = await previewManifest(staging)
       if (state.rootSha256 && state.rootSha256 === manifest.rootSha256) {

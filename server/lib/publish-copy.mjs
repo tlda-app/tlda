@@ -96,7 +96,7 @@ export function renderPublishedShell(source, config, { destinations = null } = {
  * staging-relative paths. Those are the only homework pages that may carry a
  * solution block; their serving is gated by the classroom.
  */
-async function declaredSolutionPages(staging) {
+export async function declaredSolutionPages(staging) {
   const declared = new Set()
   async function walk(dir) {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
