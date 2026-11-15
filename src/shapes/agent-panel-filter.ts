@@ -1,0 +1,51 @@
+export type AgentPanelFilter = {
+  name: string
+  model: string
+  project: string
+  activeSince: string
+  activeUntil: string
+  talkedToMe: boolean
+}
+
+export const EMPTY_AGENT_PANEL_FILTER: AgentPanelFilter = {
+  name: '', model: '', project: '', activeSince: '', activeUntil: '', talkedToMe: false,
+}
+
+export function hasAgentPanelFilter(filter: AgentPanelFilter): boolean {
+  return Object.values(filter).some(Boolean)
+}
+
+export function agentPanelFilterSummary(filter: AgentPanelFilter): string {
+  return [filter.name && `name: ${filter.name}`, filter.model && `model: ${filter.model}`,
+    filter.project && `project: ${filter.project} + descendants`,
+    filter.activeSince && `active since ${new Date(filter.activeSince).toLocaleString()}`,
+    filter.activeUntil && `until ${new Date(filter.activeUntil).toLocaleString()}`,
+    filter.talkedToMe && 'talked to me'].filter(Boolean).join(' · ')
+}
+
+export function agentPanelFilterQuery(filter: AgentPanelFilter, userId: string, showDead: boolean): URLSearchParams {
+  const terms: string[] = []
+  for (const [prefix, value] of [['', filter.name], ['model:', filter.model]]) {
+    if (!value) continue
+    if (/[\s&|!()]/.test(value)) throw new Error('Select a name or model supported by the agent filter grammar.')
+    terms.push(prefix + value)
+  }
+  if (showDead) terms.push('(dead | !dead)')
+  const query = new URLSearchParams({ limit: '500', order: 'id' })
+  if (terms.length) query.set('filter', terms.join(' & '))
+  if (filter.project) query.set('project', filter.project)
+  for (const key of ['activeSince', 'activeUntil'] as const) {
+    if (!filter[key]) continue
+    const date = new Date(filter[key])
+    if (!Number.isFinite(date.getTime())) throw new Error('Choose a valid activity date.')
+    query.set(key, date.toISOString())
+  }
+  if (filter.activeSince && filter.activeUntil && Date.parse(filter.activeSince) > Date.parse(filter.activeUntil)) {
+    throw new Error('Activity start must precede activity end.')
+  }
+  if (filter.talkedToMe) {
+    if (!userId) throw new Error('Your identity is needed to find agents you have talked to.')
+    query.set('talkedWith', userId)
+  }
+  return query
+}

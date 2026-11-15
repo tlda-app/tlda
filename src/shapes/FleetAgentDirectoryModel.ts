@@ -67,13 +67,8 @@ export function fleetAgentCategory(agent: any): 'awake' | 'hibernating' {
   return category === 'awake' ? 'awake' : 'hibernating'
 }
 
-// The show-dead toggle fetches dead rows from /api/fleet-table, whose rows
-// are rowForAgent projections ({name, status, last_seen_ago_s, ...}), not the
-// full agent objects the panel otherwise renders. Map one onto the panel's
-// row shape. Lossy by design — a dead row is a listing, not a live agent —
-// but total: every field the directory row model reads is present, and the
-// runtime pair mirrors _hydrateAgent's dead branch (dead humans project
-// away, never human→dead, which the runtime assert rejects).
+// Compact /api/fleet-table rows back the filter while full live agents are
+// being held. Retain their runtime truth: a hibernating match is not dead.
 export function fleetTableDeadRowToAgent(row: any): any {
   if (!row) return row
   const human = !!row.human
@@ -85,12 +80,13 @@ export function fleetTableDeadRowToAgent(row: any): any {
     human,
     labels: Array.isArray(row.labels) ? row.labels : [],
     dead: row.status === 'dead',
+    last_active: row.last_active || null,
     last_seen: agoMs == null ? null : new Date(Date.now() - agoMs).toISOString(),
     registered_at: null,
-    metadata: row.model ? { model: row.model } : {},
-    runtime_status: human
+    metadata: { model: row.model || undefined, project: row.project || undefined, hidden: row.metadata?.hidden || undefined, shell: row.pending || undefined },
+    runtime_status: row.runtime_status || (human
       ? { kind: 'human', status: 'away', activity: row.activity || 'unknown' }
-      : { kind: 'ai', status: 'dead', activity: row.activity || 'unknown' },
+      : { kind: 'ai', status: row.status === 'awake' ? 'awake' : row.status === 'dead' ? 'dead' : 'hibernating', activity: row.activity || 'unknown' }),
   }
 }
 

@@ -7085,6 +7085,31 @@ export class FleetStore {
   // Recent contacts outside the loaded chat page. Bound the index walk BEFORE
   // joining/grouping: a limit on the grouped result still scans all history and
   // blocks every other request on the store worker. Addressing remains historical.
+  getChatCounterpartIds(humanId) {
+    // Historical addressing, in both directions, independent of the loaded
+    // inbox, read state and current subscriptions. UNION removes duplicates.
+    return this.db.prepare(`
+      SELECT r.agent_id AS id
+      FROM events e INDEXED BY idx_events_from_type_ts
+      JOIN recipients r ON r.event_id = e.id
+      WHERE e.from_id = ? AND e.type = 'chat' AND r.agent_id != ?
+      UNION
+      SELECT e.from_id AS id
+      FROM recipients r INDEXED BY idx_recipients_agent_ts
+      CROSS JOIN events e ON e.id = r.event_id
+      WHERE r.agent_id = ? AND e.type = 'chat' AND e.from_id != ?
+    `).all(humanId, humanId, humanId, humanId).map(row => row.id).filter(Boolean);
+  }
+
+  getActiveAgentIdsBetween(since, until) {
+    // A bounded historical interval asks whether activity happened within it,
+    // not whether the agent's *latest* activity still falls inside it.
+    return this.db.prepare(`
+      SELECT DISTINCT from_id AS id FROM events INDEXED BY idx_events_ts
+      WHERE timestamp >= ? AND timestamp <= ? AND from_id IS NOT NULL
+    `).all(since || '', until).map(row => row.id);
+  }
+
   getLatestContactsTo(recipientId) {
     return this.db.prepare(`
       WITH recent AS MATERIALIZED (

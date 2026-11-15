@@ -2,6 +2,7 @@ import { parseFilter, evalExpr, labelsForAgent } from '../../shared/fleet-labels
 import { fleetRosterCategory } from '../../shared/fleet-runtime-status.mjs'
 import { fleetRosterStatus, summarizeFleetRosterTruth } from './fleet-roster-truth.mjs'
 import { announcePageJson } from '../../shared/pagination-announce.mjs'
+import { fleetAgentProject, fleetProjectDescendants } from '../../shared/fleet-agent-project.mjs'
 
 export function fleetTableLabelsForAgent(agent) {
   const labels = rosterTruthLabelsForAgent(agent)
@@ -100,6 +101,7 @@ export function filteredFleetRosterPage(roster, {
   labelsForRow = labelsForAgent,
   limit = 50,
   cursor = null,
+  order = null,
 } = {}) {
   const matchAst = lowerFilterAst(filterAst)
   const matchRow = (agent) => {
@@ -118,7 +120,7 @@ export function filteredFleetRosterPage(roster, {
       lastSeenMs: Date.parse(row.last_seen || 0) || 0,
       id: String(row.id || ''),
     }))
-    .sort((x, y) => x.rank - y.rank || y.lastSeenMs - x.lastSeenMs || y.id.localeCompare(x.id))
+    .sort((x, y) => order === 'id' ? (x.id < y.id ? -1 : x.id > y.id ? 1 : 0) : x.rank - y.rank || y.lastSeenMs - x.lastSeenMs || y.id.localeCompare(x.id))
   const ordered = orderedEntries.map(entry => entry.row)
   let start = 0
   if (cursor) {
@@ -130,23 +132,36 @@ export function filteredFleetRosterPage(roster, {
       error.code = 'INVALID_CURSOR'
       throw error
     }
-    start = orderedEntries.findIndex(entry =>
-      entry.rank === decoded.rank
-        && entry.row.last_seen === decoded.lastSeen
-        && entry.row.id === decoded.id
-    )
-    if (start < 0) {
-      const error = new Error('invalid fleet roster cursor')
-      error.code = 'INVALID_CURSOR'
-      throw error
+    if (order === 'id') {
+      if (decoded.order !== 'id' || typeof decoded.id !== 'string') {
+        const error = new Error('invalid fleet roster cursor')
+        error.code = 'INVALID_CURSOR'
+        throw error
+      }
+      // The panel sorts the complete result locally. Its traversal must not
+      // depend on a heartbeat or on the previous tail still being present.
+      start = orderedEntries.findIndex(entry => entry.id > decoded.id)
+      if (start < 0) start = orderedEntries.length
+    } else {
+      start = orderedEntries.findIndex(entry =>
+        entry.rank === decoded.rank
+          && entry.row.last_seen === decoded.lastSeen
+          && entry.row.id === decoded.id
+      )
+      if (start < 0) {
+        const error = new Error('invalid fleet roster cursor')
+        error.code = 'INVALID_CURSOR'
+        throw error
+      }
+      start += 1
     }
-    start += 1
   }
   const page = ordered.slice(start, start + limit)
   const tailEntry = orderedEntries[start + page.length - 1]
   const tail = page[page.length - 1]
   const nextCursor = start + limit < ordered.length && tail
     ? Buffer.from(JSON.stringify({
+        ...(order === 'id' ? { order: 'id' } : {}),
         rank: tailEntry.rank,
         lastSeen: tail.last_seen,
         id: tail.id,
@@ -157,11 +172,31 @@ export function filteredFleetRosterPage(roster, {
 
 
 // Shared by the ordinary roster route and scoped hosted discovery.
-export async function readFleetRoster(fleetStore, query = {}, { allowIds = null, projectAgent = agent => agent } = {}) {
+export async function readFleetRoster(fleetStore, query = {}, { allowIds = null, projectAgent = agent => agent, knownProjects = [], projectParents = {} } = {}) {
   // No store means nothing was counted, including the dead. `null` says so;
   // `0` would be the same unmeasured zero this route just stopped reporting.
   if (!fleetStore) return { totals: { awake: 0, hibernating: 0, dead: null, total: null }, agents: [], shown: 0, matched: 0 }
   const now = Date.now()
+  const activityBoundary = key => {
+    if (!query[key]) return null
+    const value = Date.parse(query[key])
+    if (!Number.isFinite(value)) throw Object.assign(new Error(`invalid ${key}: expected a date`), { status: 400 })
+    return value
+  }
+  const activeSince = activityBoundary('activeSince')
+  const activeUntil = activityBoundary('activeUntil')
+  if (activeSince !== null && activeUntil !== null && activeSince > activeUntil) {
+    throw Object.assign(new Error('activeSince must not be after activeUntil'), { status: 400 })
+  }
+  let counterparts = null
+  const activeInRange = activeUntil !== null
+    ? new Set(await fleetStore.getActiveAgentIdsBetween(activeSince === null ? null : new Date(activeSince).toISOString(), new Date(activeUntil).toISOString()))
+    : null
+  if (query.talkedWith) {
+    const human = await fleetStore.getAgent(query.talkedWith)
+    if (!human?.human) throw Object.assign(new Error('talkedWith must identify a human'), { status: 400 })
+    counterparts = new Set(await fleetStore.getChatCounterpartIds(human.id))
+  }
   const limit = Math.max(1, Math.min(parseInt(query.limit) || 50, 500))
   // One store call, not three. The worker handles one message at a time, so
   // each separate await was a turn in the queue rather than a query — and
@@ -196,11 +231,27 @@ export async function readFleetRoster(fleetStore, query = {}, { allowIds = null,
   // stay the live fleet; `filter=dead` lists the dead.
   const deadRoster = filterMentionsDead(filterAst) ? withinScope(await fleetStore.getDeadAgents?.() || []) : []
   const servedRoster = [...roster, ...deadRoster]
-  const page = filteredFleetRosterPage(filterAst ? [...servedRoster, ...pendingShells] : roster, {
+  const hasPanelFilter = Boolean(query.project || counterparts || activeSince !== null || activeUntil !== null)
+  const candidates = filterAst || hasPanelFilter ? [...servedRoster, ...pendingShells] : roster
+  const selectedProjects = query.project ? fleetProjectDescendants(String(query.project), projectParents) : null
+  const panelMatches = agent => {
+    if (counterparts && !counterparts.has(agent.id)) return false
+    if (selectedProjects && !selectedProjects.has(fleetAgentProject(agent, knownProjects))) return false
+    if (activeInRange) {
+      if (!activeInRange.has(agent.id)) return false
+    } else if (activeSince !== null) {
+      // last_seen is a heartbeat, not activity; missing activity never matches.
+      const active = Date.parse(agent.last_active)
+      if (!Number.isFinite(active) || active < activeSince) return false
+    }
+    return true
+  }
+  const page = filteredFleetRosterPage(candidates.filter(panelMatches), {
     filterAst,
     labelsForRow: fleetTableLabelsForAgent,
     limit,
     cursor: query.cursor || null,
+    order: query.order === 'id' ? 'id' : null,
   })
 
   // A zero-match filter is the one place the roster's view and the store's
@@ -240,12 +291,22 @@ export async function readFleetRoster(fleetStore, query = {}, { allowIds = null,
   const wholeFleet = scopedAgents ? { dead: scopedAgents.filter(row => row.dead).length, total: scopedAgents.length } : snapshot.wholeFleet
   const summary = summarizeFleetRosterTruth({ roster: servedRoster, matched: page.rows, limit, now, wholeFleet })
   return {
+    ...(String(query.options) === '1' ? { filterOptions: {
+      names: [...new Set([...servedRoster, ...pendingShells].map(a => a.friendly_name || a.id).filter(Boolean))].sort(),
+      models: [...new Set([...servedRoster, ...pendingShells].map(a => a.metadata?.model).filter(Boolean))].sort(),
+      projects: [...new Set([...knownProjects, ...servedRoster.map(a => fleetAgentProject(a, knownProjects))].filter(Boolean))].sort(),
+    } } : {}),
     resolved_elsewhere: resolvedElsewhere,
     totals: { ...summary.totals, pending: pendingShells.length },
     wholeFleet: wholeFleet || null,
     ...(allowIds ? { scope: 'approved messaging destinations', totals_scope: 'approved messaging destinations' } : {}),
     summary: summary.summary,
-    agents: summary.agents,
+    agents: summary.agents.map((row, index) => ({
+      ...row,
+      last_active: page.rows[index].last_active || null,
+      project: fleetAgentProject(page.rows[index], knownProjects),
+      metadata: { hidden: page.rows[index].metadata?.hidden || false },
+    })),
     shown: summary.shown,
     matched: page.matched,
     nextCursor: page.nextCursor,
@@ -261,7 +322,7 @@ export async function readFleetRoster(fleetStore, query = {}, { allowIds = null,
       noun: 'agent row',
       nextCursor: page.nextCursor,
       nextCall: page.nextCursor
-        ? `GET /api/fleet-table?limit=${limit}${query.filter ? `&filter=${encodeURIComponent(query.filter)}` : ''}&cursor=${encodeURIComponent(page.nextCursor)}`
+        ? `GET /api/fleet-table?${new URLSearchParams({ ...Object.fromEntries(['filter', 'project', 'activeSince', 'activeUntil', 'talkedWith', 'order'].filter(key => query[key]).map(key => [key, query[key]])), limit: String(limit), cursor: page.nextCursor })}`
         : null,
     }),
   }

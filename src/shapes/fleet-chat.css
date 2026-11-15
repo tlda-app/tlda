@@ -3196,13 +3196,59 @@ body.phone-mode .fleet-agents-shape .fleet-agents-body::-webkit-scrollbar-thumb 
   flex: 1;
   min-width: 0;
 }
+.fleet-agents-shape .fleet-agents-field-actions {
+  position: absolute;
+  right: 2px;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  z-index: 2;
+  background: var(--surface);
+}
+.fleet-agents-shape .fleet-agents-field-button {
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  padding: 2px 3px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+}
+.fleet-agents-shape .fleet-agents-field-button:hover,
+.fleet-agents-shape .fleet-agents-field-button.is-active {
+  color: var(--text-bright);
+  background: var(--glass-4);
+}
+.fleet-agents-shape .fleet-agents-filter-picker { height: 210px; }
+.fleet-agents-shape .fleet-agents-filter-picker .fleet-agents-mint-fields { overflow-y: auto; }
+.fleet-agents-shape .fleet-agents-filter-date { display: grid; gap: 3px; width: 100%; }
+.fleet-agents-shape .fleet-agents-filter-date input {
+  min-width: 0;
+  max-width: 100%;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  font: inherit;
+}
+.fleet-agents-shape .fleet-agents-applied-filter {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  gap: 4px;
+  padding: 3px 0;
+  color: var(--text);
+}
+.fleet-agents-shape .fleet-agents-applied-filter span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.fleet-agents-shape .fleet-agents-applied-filter button { border: 0; background: transparent; color: inherit; cursor: pointer; }
+.fleet-agents-shape .fleet-agents-footer:has(.fleet-agents-applied-filter) .fleet-agents-spawn-btns.is-open { bottom: 20px; }
 .fleet-agents-shape .fleet-agents-spawn-search {
   background: transparent;
   color: var(--text);
   border: 1px solid rgba(128,128,128,0.2);
   border-radius: 3px;
   font-size: calc(var(--fleet-base-font, 11px) * 0.727273);
-  padding: 2px 4px;
+  padding: 2px 42px 2px 4px;
   width: 100%;
   font-family: inherit;
   outline: none;

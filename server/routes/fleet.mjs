@@ -17,6 +17,8 @@ import os from 'os'
 import { fileURLToPath } from 'url'
 import { randomUUID } from 'crypto'
 import { listProjects } from '../lib/project-store.mjs'
+import { deriveBookCollections } from '../lib/book-collections.mjs'
+import { bookPickerRows } from '../../shared/project-picker.mjs'
 import { shadowRepoDir } from '../lib/shadow-repo.mjs'
 import { readSharedDocumentThroughOwner } from '../lib/document-association-sources.mjs'
 import { fileWindow, parseCommitReference, resolveCommitReference } from '../lib/chat-reference-lookup.mjs'
@@ -678,7 +680,24 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
   //   ?limit=<n>          cap rows (default 50); totals are always whole-fleet
   router.get('/api/fleet-table', async (req, res) => {
     try {
-      res.json(await readFleetRoster(fleetStore, req.query, { projectAgent: projectAgentForClient }))
+      let knownProjects = []
+      let projectParents = {}
+      if (req.query.project || String(req.query.options) === '1') {
+        knownProjects = (await listProjects()).map(project => project.name)
+        projectParents = req.app.locals.projectPickerParents?.() || {}
+        // Use precisely the visible picker's hierarchy, including the primary
+        // book's linked items. Neither path prefixes nor agent lineage is a
+        // project relationship.
+        if (req.query.project) {
+          const { collections } = await deriveBookCollections()
+          const ancestors = []
+          projectParents = Object.fromEntries(bookPickerRows(knownProjects, projectParents, collections).map(row => {
+            ancestors[row.depth] = row.project
+            return [row.project, row.depth ? ancestors[row.depth - 1] : null]
+          }))
+        }
+      }
+      res.json(await readFleetRoster(fleetStore, req.query, { projectAgent: projectAgentForClient, knownProjects, projectParents }))
     } catch (e) { res.status(e.status || 500).json({ error: e.message }) }
   })
 

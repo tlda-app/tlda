@@ -85,16 +85,7 @@ export function agentPanelColumnOrder(a: any, b: any, view: Pick<AgentPanelView,
   }
 }
 
-/** The same project identity the directory's folder chip displays. */
-export function fleetAgentProject(agent: any, knownProjects: readonly string[] = []): string {
-  const meta = agent?.metadata || {}
-  const labels: string[] = agent?.labels || []
-  const cwd = String(meta.cwd || agent?.cwd || labels.find(label => label.startsWith('cwd:'))?.slice(4) || '').split('/').filter(Boolean).at(-1) || ''
-  return String(meta.project || meta.doc || agent?.project ||
-    labels.find(label => label.startsWith('project:'))?.slice(8) ||
-    labels.find(label => knownProjects.includes(label)) ||
-    (knownProjects.includes(cwd) ? cwd : '')).trim()
-}
+export { fleetAgentProject } from '../../shared/fleet-agent-project.mjs'
 
 export function shouldPageMoreAgentRows(rowItems: readonly unknown[], lastPagedRowCount: number): boolean {
   return rowItems.length > 0 && rowItems.length !== lastPagedRowCount
