@@ -157,8 +157,13 @@ function cross(evt) {
   return { message, record, item: convertChatEvent(stored) }
 }
 
-function delegateEvent(events) {
-  const evt = events.find(e => /(?:^|\/)delegate$/.test(e.tool))
+// A Claude call emits two rows under one correlation id: the call (which
+// carries a pretty result) and then its completion (which carries the outcome
+// line). The help card is drawn from the row with the result; the task id is
+// read from the completion.
+function delegateEvent(events, { completion = false } = {}) {
+  const delegates = events.filter(e => /(?:^|\/)delegate$/.test(e.tool))
+  const evt = completion ? delegates.at(-1) : (delegates.find(e => e.prettyResult) || delegates[0])
   assert.ok(evt, `no delegate activity among ${JSON.stringify(events.map(e => e.tool))}`)
   return evt
 }
@@ -191,21 +196,41 @@ for (const [name, produce] of Object.entries(PRODUCERS)) {
   test(`${name}: an ordinary delegation's result does not cross`, () => {
     const receipt = 'Delegated to page-scribe [fleet:7340-mw9o6fq2]: Fix the figure caption'
     const events = produce({ agent: 'page-scribe', file: 'brief.md', selector: 'brief' }, receipt)
-    const evt = delegateEvent(events)
-    const { record } = cross(evt)
-    assert.equal(record.metadata.prettyResult, undefined)
+    delegateEvent(events)
+    for (const evt of events) assert.equal(cross(evt).record.metadata.prettyResult, undefined)
   })
 }
 
 // A delegation by file names no task in its arguments; its card reads the task
 // its result names. Ordinary delegations carry no prettyResult, so the id comes
-// from the result's outcome line on the harnesses that send one.
-for (const [name, produce] of Object.entries({ 'Codex rollout': codexEvents, 'Antigravity call_mcp_tool': agyEvents })) {
+// from the result's outcome line.
+for (const [name, produce] of Object.entries({ 'Claude JSONL': claudeEvents, 'Codex rollout': codexEvents, 'Antigravity call_mcp_tool': agyEvents })) {
   test(`${name}: an ordinary delegation keeps the task id its result names`, () => {
     const receipt = 'Delegated to page-scribe [fleet:7340-mw9o6fq2]: Fix the figure caption'
-    const evt = delegateEvent(produce({ agent: 'page-scribe', file: 'brief.md', selector: 'brief' }, receipt))
-    assert.equal(evt.prettyResult, undefined, 'not extracted for an ordinary delegation')
+    const events = produce({ agent: 'page-scribe', file: 'brief.md', selector: 'brief' }, receipt)
+    assert.ok(events.every(e => e.prettyResult === undefined), 'not extracted for an ordinary delegation')
+    const evt = delegateEvent(events, { completion: true })
     const { record } = cross(evt)
     assert.equal(record.metadata.resultTaskId, 'fleet:7340-mw9o6fq2')
   })
 }
+
+// A mint's receipt can follow warning lines; the receipt line is still found.
+test('Claude JSONL: a mint by file keeps the task id its receipt names', () => {
+  const receipt = 'warning: model alias argon is unverified\nMinted nsw-calc-argon and delegated [fleet:7340-mw9o6fq2] to fleet:734068af: Redesign\nmint_mailbox_id: m1'
+  const events = claudeEvents({ mint: { name: 'nsw-calc-argon' }, file: 'brief.md', selector: 'brief' }, receipt)
+  assert.ok(events.every(e => e.prettyResult === undefined))
+  const evt = delegateEvent(events, { completion: true })
+  const { record } = cross(evt)
+  assert.equal(record.metadata.resultTaskId, 'fleet:7340-mw9o6fq2')
+  assert.equal(record.metadata.prettyResult, undefined)
+})
+
+// Arbitrary output that merely mentions a task id is not an outcome line.
+test('Claude JSONL: other output naming a task id is not kept as an outcome line', () => {
+  const events = createActivityExtractor().extractActivityEvents([
+    parseSessionRecord({ type: 'assistant', timestamp: TS, message: { content: [{ type: 'tool_use', name: 'Bash', id: 'toolu_bash', input: { command: 'grep fleet log' } }] } }),
+    parseSessionRecord({ type: 'user', timestamp: TS, message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_bash', content: 'Delegated to x [fleet:7340-mw9o6fq2] was logged' }] } }),
+  ])
+  for (const evt of events) assert.equal(evt.result?.line, undefined)
+})

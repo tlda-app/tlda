@@ -80,9 +80,7 @@ export function normalizeDaemonActivityEvent(msg, { serverReceivedAtMs = Date.no
       // no task in its arguments. The result text itself does not cross. An
       // ordinary delegation carries no prettyResult (only the help form is a
       // card built from its result), so its task id is read from the result's
-      // first line where the extractor sends one (Antigravity and Codex MCP
-      // calls do; a Claude transcript's digest keeps a line only for report
-      // receipts).
+      // outcome line, which the Antigravity, Codex and Claude extractors send.
       result,
       resultTaskId: /delegate$/.test(String(tool || '')) ? delegationResultTaskId(prettyResult || result?.line || result) : null,
       origTool,

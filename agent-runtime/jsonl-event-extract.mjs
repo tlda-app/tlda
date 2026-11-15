@@ -44,6 +44,17 @@ function patchEdit(file, hunks) {
   }
 }
 
+// A delegation's receipt names the task it created; the card reads the task's
+// brief by that id (server/lib/daemon-activity-ingest.mjs resultTaskId). The
+// shapes are the delegate handler's own (mcp-server/fleet-tools.mjs). A mint's
+// receipt can follow warning lines, so the receipt line is found, not assumed
+// first.
+const DELEGATION_RECEIPT = /^(?:(?:Delegated|Transferred|Handed off) to .*|(?:Minted|Spawned) .* (?:delegated|handed off)) \[fleet:[0-9a-f]{4}-[0-9a-z]{6,}\](?::| to )/
+
+function delegationReceiptLine(text) {
+  return String(text || '').split('\n').find(line => DELEGATION_RECEIPT.test(line)) || null
+}
+
 function claudeResultDigest(toolUseResult, text, isError) {
   const edits = (toolUseResult?.bashEditDiff?.files || [])
     .map(file => patchEdit(file.filePath, file.hunks))
@@ -54,7 +65,7 @@ function claudeResultDigest(toolUseResult, text, isError) {
     error: isError ? text || 'failed' : null,
     // A receipt states an outcome. Arbitrary stdout (or a read's first line)
     // does not, so keep it out of the outcome line.
-    line: !isError && /^\s*Report accepted\b/.test(text) ? text : null,
+    line: isError ? null : (/^\s*Report accepted\b/.test(text) ? text : delegationReceiptLine(text)),
     edits,
     read: file?.filePath ? {
       file: file.filePath,
