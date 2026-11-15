@@ -608,19 +608,20 @@ html[data-theme="dark"] .agent-indicator[data-agent="todd"].agent-stale {
   text-align: right;
 }
 
-/* iOS Safari page-zooms when focusing text controls below 16px. In phone/touch
-   layouts that browser zoom can push fixed recovery controls offscreen.
-   touch-toc-mode is also set on desktop (button-open ToC is the default), so it
-   takes the 16px floor only on a coarse pointer. */
+/* iOS Safari page-zooms when focusing text controls below 16px, and the zoom
+   stays after blur; it can push fixed recovery controls offscreen. The floor
+   holds on every page with a coarse pointer, including the index page, which
+   has no document panel to set phone-mode; phone-mode keeps it as well. A
+   desktop pointer keeps its inputs' own sizes. */
 body.phone-mode input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
 body.phone-mode textarea,
 body.phone-mode select {
   font-size: 16px !important;
 }
 @media (pointer: coarse) {
-  body.touch-toc-mode input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
-  body.touch-toc-mode textarea,
-  body.touch-toc-mode select {
+  body input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  body textarea,
+  body select {
     font-size: 16px !important;
   }
 }

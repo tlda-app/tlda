@@ -15,14 +15,15 @@ function declsFor(root, selector) {
   return found
 }
 
-// Button-open ToC is the default, so touch-toc-mode is on for every desktop
-// document. The iOS anti-zoom 16px floor must not reach a fine pointer.
-test('touch-toc-mode takes the 16px input floor only on a coarse pointer', () => {
+// The iOS anti-zoom 16px floor holds on every page with a coarse pointer (the
+// index page has no document panel to set phone-mode) and never reaches a fine
+// pointer.
+test('every page takes the 16px input floor on a coarse pointer, and only there', () => {
   const root = parse('../src/DocumentPanel.css')
   for (const selector of [
-    'body.touch-toc-mode textarea',
-    'body.touch-toc-mode select',
-    'body.touch-toc-mode input:not([type="checkbox"]):not([type="radio"]):not([type="range"])',
+    'body textarea',
+    'body select',
+    'body input:not([type="checkbox"]):not([type="radio"]):not([type="range"])',
   ]) {
     const sizes = declsFor(root, selector).filter(d => d.prop === 'font-size')
     assert.ok(sizes.length > 0, `${selector} keeps its touch floor`)
