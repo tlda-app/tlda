@@ -52,7 +52,7 @@ async function setup(t) {
     await ctx.daemon.headChanged('paper', revision)
   }
   const manager = createGitSyncManager({
-    bindingsFile: join(root, 'bindings.json'), daemonId: 'source-room-test', server: 'http://unused.test',
+    bindingsFile: join(root, 'bindings.json'), daemonId: 'source-room:paper', server: 'http://unused.test',
     remoteUrlFor: () => remote, preserveAcceptedBuildTree: true, automaticEdits: false,
     recoveryOperation: 'edit', log: quiet,
     onProposalSubmitted: async event => {
@@ -76,7 +76,7 @@ async function setup(t) {
     readBlobBytes: async sha => (await execFile('git', ['cat-file', '-p', sha], { cwd: working, encoding: 'buffer' })).stdout,
   }
   let publication = Promise.resolve()
-  ctx.daemon = createSourceRoomDaemon({
+  const roomOptions = {
     projectDir: project => join(root, project),
     readProject: async name => ({ name, mainFile: 'doc.qmd', documentRoots: [{ path: 'doc.qmd', format: 'qmd' }] }),
     sourceLifecycleStore: async () => ({ gitRepository: async () => repository, listRevisionLifecycles: () => ctx.lifecycleRows }),
@@ -87,7 +87,8 @@ async function setup(t) {
     },
     readClientSourceManifest: async () => ['doc.qmd'],
     gitSyncManagerForProject: () => manager, pushDelayMs: 60_000, log: quiet,
-  })
+  }
+  ctx.daemon = createSourceRoomDaemon(roomOptions)
   t.after(async () => { ctx.daemon.closeAll(); await manager.closeAll(); rmSync(root, { recursive: true, force: true }) })
   ctx.room = await ctx.daemon.getRoom('paper', 'doc.qmd')
   // A connected editor: the room holds live text only for someone looking at it.
@@ -97,8 +98,103 @@ async function setup(t) {
   ctx.type = text => ctx.room.ydoc.transact(() => { ctx.room.ytext.delete(0, ctx.room.ytext.length); ctx.room.ytext.insert(0, text) })
   ctx.headText = async () => (await git('show', `${ctx.accepted}:doc.qmd`)) + '\n'
   ctx.flush = async () => { ctx.room.flushWanted = true; await ctx.daemon.flushRoom(ctx.room) }
+  ctx.reopen = async () => {
+    ctx.daemon.closeAll()
+    ctx.daemon = createSourceRoomDaemon(roomOptions)
+    ctx.room = await ctx.daemon.getRoom('paper', 'doc.qmd')
+  }
+  ctx.nativeWrite = async text => {
+    const file = join(root, 'native.qmd')
+    writeFileSync(file, text)
+    const blob = await git('hash-object', '-w', file)
+    const env = { ...process.env, GIT_INDEX_FILE: join(root, 'native.index') }
+    const indexed = async (...args) => (await execFile('git', args, { cwd: working, env, encoding: 'utf8' })).stdout.trim()
+    await indexed('read-tree', ctx.accepted)
+    await indexed('update-index', '--cacheinfo', `100644,${blob},doc.qmd`)
+    const tree = await indexed('write-tree')
+    const inputs = await git('commit-tree', tree, '-p', ctx.accepted, '-m', 'Native inputs')
+    const revision = await git('commit-tree', tree, '-p', ctx.accepted, '-p', inputs, '-m', `Native source\n\n${buildTreeMessageBody(inputs)}`)
+    await git('push', remote, `${revision}:refs/tlda/source/paper`)
+    await ctx.accept(revision)
+    return revision
+  }
   return ctx
 }
+
+for (const draft of [false, true]) test(`a native restoration of earlier browser bytes reaches the room${draft ? ' while preserving an unsent title' : ''}`, async t => {
+  const ctx = await setup(t)
+  const first = ORIGINAL.replace('# Paper', '# Browser title')
+  ctx.type(first)
+  await ctx.flush()
+  await ctx.accept(ctx.accepted)
+  const second = first.replace('Middle.', 'Middle, changed from the checkout.')
+  await ctx.nativeWrite(second)
+  assert.equal(ctx.room.ytext.toString(), second)
+  if (draft) ctx.type(second.replace('# Browser title', '# Unsent title'))
+
+  await ctx.nativeWrite(first)
+  const expected = draft ? first.replace('# Browser title', '# Unsent title') : first
+  assert.equal(ctx.room.ytext.toString(), expected, 'the restore is not mistaken for an earlier save returning')
+  assert.equal(ctx.room.blocked, false)
+  ctx.type(expected.replace('Last sentence.', 'Last sentence, edited afterward.'))
+  await ctx.flush()
+  assert.equal(await ctx.headText(), expected.replace('Last sentence.', 'Last sentence, edited afterward.'), 'the next browser save preserves the restoration')
+})
+
+for (const reopen of [false, true]) test(`a returning browser save preserves later typing on the same line${reopen ? ' across a room restart' : ''}`, async t => {
+  const ctx = await setup(t)
+  ctx.acceptProposals = false
+  const sent = ORIGINAL.replace('# Paper', '# Browser title')
+  ctx.type(sent)
+  await ctx.flush()
+  const revision = ctx.proposals.at(-1)
+  const continued = sent.replace('# Browser title', '# Browser title, still typing')
+  ctx.type(continued)
+  if (reopen) await ctx.reopen()
+  await ctx.accept(revision)
+  assert.equal(ctx.room.ytext.toString(), continued)
+  assert.equal(ctx.room.blocked, false, 'its own save does not become a same-line conflict')
+  assert.equal(ctx.proposals.length, 1, 'later typing is not sent without another flush')
+})
+
+test('successive browser saves are recognized separately while later typing stays unsent', async t => {
+  const ctx = await setup(t)
+  ctx.acceptProposals = false
+  const first = ORIGINAL.replace('# Paper', '# First title')
+  ctx.type(first)
+  await ctx.flush()
+  const firstRevision = ctx.proposals.at(-1)
+  const second = first.replace('# First title', '# Second title')
+  ctx.type(second)
+  await ctx.flush()
+  const secondRevision = ctx.proposals.at(-1)
+  assert.notEqual(secondRevision, firstRevision)
+  const third = second.replace('# Second title', '# Unsent third title')
+  ctx.type(third)
+  await ctx.reopen()
+  for (const revision of [firstRevision, secondRevision]) {
+    await ctx.accept(revision)
+    assert.equal(ctx.room.ytext.toString(), third)
+    assert.equal(ctx.room.blocked, false)
+  }
+  assert.equal(ctx.proposals.length, 2)
+})
+
+for (const guarded of [true, false]) test(`a ${guarded ? 'guarded' : 'legacy unguarded'} restoration through the same daemon is not an old browser save returning`, async t => {
+  const ctx = await setup(t)
+  const first = ORIGINAL.replace('# Paper', '# Browser title')
+  ctx.type(first)
+  await ctx.flush()
+  await ctx.accept(ctx.accepted)
+  const second = first.replace('Middle.', 'Middle, changed from the checkout.')
+  await ctx.nativeWrite(second)
+  ctx.type(second.replace('# Browser title', '# Unsent title'))
+  const restored = await ctx.daemon.submitFiles('paper', { ...(guarded ? { expectedRevision: ctx.accepted } : {}), files: [{ path: 'doc.qmd', content: first }] })
+  assert.equal(restored.status, 202, JSON.stringify(restored.body))
+  await ctx.accept(restored.body.revision)
+  assert.equal(ctx.room.ytext.toString(), first.replace('# Browser title', '# Unsent title'))
+  assert.equal(ctx.room.blocked, false)
+})
 
 // The editor types; the peer writes the same line; the peer's proposal is not
 // yet accepted when the editor's save arrives.

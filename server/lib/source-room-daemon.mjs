@@ -17,12 +17,9 @@ const SERVER_ORIGIN = Symbol('tlda-source-room-server')
 const CLIENT_ORIGIN = Symbol('tlda-source-room-client')
 const SOURCE_ROOM_DAEMON_PREFIX = 'source-room'
 const MAX_RETRY_DELAY_MS = 30_000
-// How many of a room's own published texts it remembers, so that an accepted
-// revision carrying one of them is recognised as the room's own writing rather
-// than merged against as a peer's. A typing session publishes every couple of
-// seconds and several revisions can be accepted before the room hears about
-// the first, so this is a short history, not just the last one.
-const PUBLISHED_HASH_MEMORY = 16
+// Several saves can be in flight before the room hears an acceptance. Keep
+// their identities, not just their bytes: restoring old bytes is a new write.
+const PUBLISHED_REVISION_MEMORY = 16
 
 function readJson(path) {
   return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null
@@ -375,7 +372,13 @@ export function createSourceRoomDaemon({
         workingRevision: Object.hasOwn(state, 'workingRevision') ? state.workingRevision : (state.heldRevision || null),
         sourceManifest: Array.isArray(state.sourceManifest) ? state.sourceManifest : null,
         submission: state.submission || null, queued: state.submission?.state === 'dirty',
-        publishedHashes: Array.isArray(state.publishedHashes) ? state.publishedHashes.slice(-PUBLISHED_HASH_MEMORY) : [],
+        // Older snapshots retain the last queued submission's exact identity.
+        // Their historical content hashes cannot identify a returning save.
+        publishedSubmissions: Array.isArray(state.publishedSubmissions)
+          ? state.publishedSubmissions.slice(-PUBLISHED_REVISION_MEMORY)
+          : state.submission?.submittedRevision
+            ? [{ revision: state.submission.submittedRevision, contentHash: state.submission.contentHash }]
+            : [],
         blocked: Boolean(state.blocked), workingPresent: state.workingPresent !== false,
         writeError: state.writeError || null, guardedPending: false, guardError: null, timer: null, baseHash: null,
         awaitedRevision: state.awaitedRevision || null, keptOverRequest: false,
@@ -533,11 +536,10 @@ export function createSourceRoomDaemon({
     try {
       const repository = await lifecycle.gitRepository()
       const incoming = await revisionValue(repository, revision, room.filePath)
-      // The room's own published text is its base, not something to merge
-      // against. `rememberPublishedText` says why the working revision cannot
-      // serve: it never moves, so after the first save the text at it is older
-      // than everything on both sides of the merge.
-      const authored = roomPublished(room, incoming)
+      // Only the exact save this room submitted can be the base of typing
+      // that continued while it built. Another write can restore the same
+      // bytes, including a whole-file request carried by this same daemon.
+      const authored = room.publishedSubmissions.some(item => item.revision === revision)
       const base = authored ? incoming : await workingRevisionValue(room, room.workingRevision)
       const guard = await workingGuard(room)
       // A guarded commit is a pending proposal until the accepted history
@@ -653,7 +655,7 @@ export function createSourceRoomDaemon({
       sourceManifest: room.sourceManifest,
       blocked: room.blocked,
       submission: room.submission,
-      publishedHashes: room.publishedHashes,
+      publishedSubmissions: room.publishedSubmissions,
       yjs: yjs.toString('base64'),
       working,
       workingPresent: room.workingPresent,
@@ -913,32 +915,10 @@ export function createSourceRoomDaemon({
     return createHash('sha256').update(content).digest('hex')
   }
 
-  /**
-   * Remember a text this room handed to Git, so that the revision it becomes is
-   * recognised later as the room's own writing.
-   *
-   * The room needs this because its working branch deliberately does not
-   * advance: `commitSettledTree`'s `preserveAcceptedBuildTree` leg overlays the
-   * room's delta onto the accepted build tree and "keeps both the room branch
-   * and revision membership as they were", and `headChanged` skips
-   * `mergeAcceptedInputs` for the same reason. So `room.workingRevision` stays
-   * at the commit the room was standing on when it opened, and the text at that
-   * commit is what `reconcileRoomToRevision` otherwise uses as a three-way base
-   * for the whole session.
-   *
-   * That base goes stale on the first save, and then every accepted revision —
-   * including the room's OWN, coming back around — differs from it on exactly
-   * the line being typed, which is a textbook conflict for `git merge-file`.
-   * Measured on `stale-editor-concentration-0330` 2026-10-22 14:41, one typist
-   * and no other writer: ten submissions, every one of them parented on the
-   * same `372dbaf`, and three `conflict` statuses — the editor's "Held —
-   * someone else changed the same lines", with nobody else there.
-   */
-  function rememberPublishedText(room, hash) {
-    if (!hash) return
-    if (!Array.isArray(room.publishedHashes)) room.publishedHashes = []
-    if (room.publishedHashes.includes(hash)) return
-    room.publishedHashes = [...room.publishedHashes, hash].slice(-PUBLISHED_HASH_MEMORY)
+  function rememberPublishedSubmission(room, revision, hash) {
+    if (!revision || !hash) throw new Error('a published room submission needs its revision and content hash')
+    if (room.publishedSubmissions.some(item => item.revision === revision)) return
+    room.publishedSubmissions = [...room.publishedSubmissions, { revision, contentHash: hash }].slice(-PUBLISHED_REVISION_MEMORY)
   }
 
   /**
@@ -958,10 +938,11 @@ export function createSourceRoomDaemon({
     return value.present && room.baseHash === contentHash(value.text)
   }
 
-  /** The room published this exact text, so it is not a peer's change. */
+  /** Whether the held bytes were submitted; this does not identify an incoming revision. */
   function roomPublished(room, value) {
     if (!value.present) return false
-    return Array.isArray(room.publishedHashes) && room.publishedHashes.includes(contentHash(value.text))
+    const hash = contentHash(value.text)
+    return room.publishedSubmissions.some(item => item.contentHash === hash)
   }
 
   function newSubmission(room) {
@@ -1141,7 +1122,7 @@ export function createSourceRoomDaemon({
       if (!submitted?.ok) throw new Error(submitted?.reason || `${room.project}: save was refused (${submitted?.status || 'unknown'})`)
       submission.state = 'queued'
       submission.submittedRevision = submitted.revision
-      rememberPublishedText(room, submission.contentHash)
+      rememberPublishedSubmission(room, submitted.revision, submission.contentHash)
       // Socket edits can continue while Git is constructing the snapshot.
       // Keep them dirty and arm their own ordinary save, rather than treating
       // the older submitted bytes as the current buffer.

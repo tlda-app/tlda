@@ -110,7 +110,7 @@ async function connectedRoom(t, publishHeld, options = {}) {
   assert.equal(room.clients.size, 1)
   assert.equal(room.blocked, true)
   const heldHash = createHash('sha256').update(room.ytext.toString()).digest('hex')
-  assert.equal(room.publishedHashes.includes(heldHash), publishHeld)
+  assert.equal(room.publishedSubmissions.some(item => item.contentHash === heldHash), publishHeld)
   const advance = async text => {
     const blobFile = join(root, 'incoming.qmd')
     writeFileSync(blobFile, text)
