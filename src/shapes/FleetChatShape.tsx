@@ -2391,6 +2391,27 @@ function LcCollapseButton({ host, onCollapse }: {
   return <button ref={ref} type="button" className="semantic-operation-collapse" onPointerUp={onCollapse}>Collapse</button>
 }
 
+// A search card's first page, kept for the page's life the way THREAD_HTML_CACHE
+// keeps a thread card. Chat rows remount their cards whenever the row or its
+// render context changes, and each mount used to search again: one burst sent
+// 48 requests for 6 distinct searches to the shared search workers. A card is
+// the record of a search, so a remount shows the page it already loaded;
+// "show more" still asks the server.
+const SEARCH_CARD_CACHE = new Map<string, any[]>()
+const SEARCH_CARD_CACHE_MAX = 50
+
+async function searchCardFirstPage(request: { query: string; limit: number; filters: any }) {
+  const key = JSON.stringify([request.query, request.limit, request.filters])
+  const cached = SEARCH_CARD_CACHE.get(key)
+  if (cached) return cached
+  const fetched = await searchFleet(request.query, request.limit, request.filters)
+  SEARCH_CARD_CACHE.set(key, fetched)
+  while (SEARCH_CARD_CACHE.size > SEARCH_CARD_CACHE_MAX) {
+    SEARCH_CARD_CACHE.delete(SEARCH_CARD_CACHE.keys().next().value as string)
+  }
+  return fetched
+}
+
 function SemanticChatOperationView({
   descriptor,
   renderCtx,
@@ -2450,7 +2471,7 @@ function SemanticChatOperationView({
       const displayLimit = reset ? pageSize : searchVisibleLimitRef.current + pageSize
       searchVisibleLimitRef.current = displayLimit
       const request = semanticSearchRequest(descriptor, displayLimit + 1, currentProject, null)
-      const fetched = await searchFleet(request.query, request.limit, request.filters)
+      const fetched = await searchCardFirstPage(request)
       const continuation = getFleetSearchContinuation(fetched)
       const page = fetched.slice(0, displayLimit)
       const ordered = dedupeRows(rankSearchResults(page, request.query))
