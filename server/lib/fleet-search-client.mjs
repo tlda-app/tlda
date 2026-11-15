@@ -44,7 +44,9 @@ export function lowerChildPriority(pid) {
   }
 }
 
-// How long a request may sit in the child before we give up on it.
+// How long a request may wait in the client queue for a worker before we give
+// up on it. It no longer bounds execution; DEFAULT_QUERY_TIMEOUT_MS does that,
+// from the moment a request is handed to a child.
 //
 // There was no bound here at all. `_pending` entries were removed on a reply, or
 // by `_fail` when the child ERRORED or EXITED -- so a child that was alive but
@@ -67,6 +69,32 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 30_000
 function requestTimeoutMs() {
   const configured = Number(process.env.TLDA_SEARCH_REQUEST_TIMEOUT_MS)
   return Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_REQUEST_TIMEOUT_MS
+}
+
+// How long one search may RUN in a child, from the handoff to that child.
+//
+// A child runs one query at a time (better-sqlite3 is synchronous), and this
+// binding has no sqlite3_interrupt or progress handler, so the only way to stop
+// a query is to kill its process. Requests used to be sent to a child as they
+// arrived and queue in its IPC buffer, so the kill that stopped one slow query
+// at 30 s took every request queued behind it: 58% of the timeouts in
+// search-recycles.log were those bystanders (2026-11-15). Now the client holds
+// the queue and hands each child one request at a time, so a kill takes only
+// the query that was running, and that query fails after this bound instead of
+// holding its worker for 30 s.
+const DEFAULT_QUERY_TIMEOUT_MS = 5_000
+
+function queryTimeoutMs() {
+  const configured = Number(process.env.TLDA_SEARCH_QUERY_TIMEOUT_MS)
+  return Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_QUERY_TIMEOUT_MS
+}
+
+// A request context as it can be read in one line of an error.
+function describeContext(context) {
+  if (!context) return 'no request context'
+  let text
+  try { text = JSON.stringify(context) } catch { return 'an unprintable request context' }
+  return text.length > 400 ? `${text.slice(0, 400)}…` : text
 }
 
 // Where a search timeout or worker death is recorded durably, as JSON lines.
@@ -118,20 +146,36 @@ function logSearchRecycle(entry) {
 // The timeout now cancels, by killing the child and letting the exit handler
 // respawn it, so that text would describe a state that can no longer happen.
 // What the bound still cannot do is tell you WHY, so it does not guess.
-function searchTimeoutError(what, timeoutMs) {
+//
+// It used to add that every other search in flight on the worker was cancelled
+// with it. While requests queued inside the child that was true; the client now
+// gives a child one request at a time, so the killed query is the only one.
+function searchTimeoutError({ method, timeoutMs, worker, queuedMs, context }) {
   return new Error(
-    `the fleet search child did not answer ${what} within ${timeoutMs}ms, `
-    + `so it was killed and restarted — the query is no longer running and is no longer `
-    + `holding the search worker. Any other searches in flight on that same worker `
-    + `were cancelled with it, because each worker is one child and there is no way `
-    + `to interrupt a single query inside it — searches on other workers were not affected. `
+    `search timed out: the fleet search child did not answer ${method}() within ${timeoutMs}ms of `
+    + `starting it, on search worker ${worker}, after ${Math.round(queuedMs)}ms waiting in the queue `
+    + `(request: ${describeContext(context)}). That worker was killed and restarted, so the query is no `
+    + `longer running. It was the only search on that worker; searches queued behind it were not `
+    + `cancelled and run on the next free worker. `
     + `Retrying is safe, but the same query will probably take the same time. `
     + `Why it happened, in the order worth suspecting: the query was expensive (an agent `
     + `term resolving to many ids is the usual cause, and a label like project:<name> can `
     + `resolve to hundreds); or the child is starved, since it runs at BELOW_NORMAL `
     + `priority so that communications win the box ahead of search. This bound cannot tell `
-    + `you which. Raise TLDA_SEARCH_REQUEST_TIMEOUT_MS if it is too tight for a `
+    + `you which. Raise TLDA_SEARCH_QUERY_TIMEOUT_MS if it is too tight for a `
     + `legitimately slow search.`,
+  )
+}
+
+// A request that never reached a child: every worker was busy or restarting
+// for the whole queue-wait bound. What each worker was doing is known here, so
+// it is said here.
+function queueTimeoutError({ method, timeoutMs, context, workers }) {
+  return new Error(
+    `search timed out waiting for a worker: ${method}() waited ${timeoutMs}ms in the fleet search queue `
+    + `and never started (request: ${describeContext(context)}). It was removed from the queue; no running `
+    + `search was stopped. Workers at that moment: ${workers}. Raise TLDA_SEARCH_REQUEST_TIMEOUT_MS to let `
+    + `requests wait longer, or searchWorkers in server.yaml to run more at once.`,
   )
 }
 
@@ -171,7 +215,10 @@ export class FleetSearchClient {
   constructor(dbPath, { workers = null } = {}) {
     this.dbPath = dbPath
     this._seq = 0
+    // Every unsettled request, queued or running, by id.
     this._pending = new Map()
+    // Requests not yet handed to a child, oldest first.
+    this._queue = []
     this._closed = false
     this._workers = []
     const count = Number.isFinite(workers) && workers >= 1 ? Math.floor(workers) : searchWorkerCount()
@@ -182,38 +229,53 @@ export class FleetSearchClient {
   _spawn(index) {
     const worker = this._workers[index] || { index, inflight: new Set() }
     this._workers[index] = worker
+    worker.isReady = false
+    worker.spawnedAt = performance.now()
     worker.ready = new Promise((resolve, reject) => {
       worker.resolveReady = resolve
       worker.rejectReady = reject
     })
+    // `ready()` callers may never look; a child that dies before ready must
+    // not become an unhandled rejection.
+    worker.ready.catch(() => {})
     worker.child = fork(new URL('./fleet-search-process.mjs', import.meta.url), [], {
       env: { ...process.env, TLDA_FLEET_DB: this.dbPath },
       serialization: 'advanced',
       stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
     })
     lowerChildPriority(worker.child.pid)
-    worker.child.on('message', message => {
-      if (message?.kind === 'ready') return worker.resolveReady()
-      const waiter = this._pending.get(message?.id)
-      if (!waiter) return
-      this._pending.delete(message.id)
-      worker.inflight.delete(message.id)
-      if (waiter.timer) clearTimeout(waiter.timer)
-      const elapsedMs = performance.now() - waiter.queuedAt
-      if (elapsedMs >= Number(process.env.TLDA_SEARCH_REQUEST_LOG_MS || 1000)) {
-        console.warn(`[fleet-search-request] ${elapsedMs.toFixed(1)}ms ${JSON.stringify(waiter.context || {})}`)
-      }
-      if (message.error) {
-        const error = new Error(message.error.message)
-        error.processStack = message.error.stack
-        waiter.reject(error)
-      } else {
-        waiter.resolve(message.result)
-      }
-    })
+    worker.child.on('message', message => this._onChildMessage(worker, message))
     worker.child.on('error', error => this._fail(worker, error))
     worker.child.on('exit', (code, signal) => this._onChildExit(worker, code, signal))
     return worker
+  }
+
+  // Separate from `_spawn` for the same reason as `_onChildExit`: the tests
+  // stub the child, and must drive this handler rather than a copy of it.
+  _onChildMessage(worker, message) {
+    if (message?.kind === 'ready') {
+      worker.isReady = true
+      worker.resolveReady()
+      this._drain()
+      return
+    }
+    const waiter = this._pending.get(message?.id)
+    if (!waiter) return
+    this._pending.delete(message.id)
+    worker.inflight.delete(message.id)
+    if (waiter.timer) clearTimeout(waiter.timer)
+    const elapsedMs = performance.now() - waiter.queuedAt
+    if (elapsedMs >= Number(process.env.TLDA_SEARCH_REQUEST_LOG_MS || 1000)) {
+      console.warn(`[fleet-search-request] ${elapsedMs.toFixed(1)}ms ${JSON.stringify(waiter.context || {})}`)
+    }
+    if (message.error) {
+      const error = new Error(message.error.message)
+      error.processStack = message.error.stack
+      waiter.reject(error)
+    } else {
+      waiter.resolve(message.result)
+    }
+    this._drain()
   }
 
   // Separate from `_spawn` so a caller that supplies its own child — the tests
@@ -239,33 +301,23 @@ export class FleetSearchClient {
       })
     }
     this._fail(worker, new Error(reason
-      ? `the fleet search child was restarted because ${reason}; searches in flight on that child were cancelled with it`
+      ? `the fleet search child was restarted because ${reason}; the search running on that child was cancelled with it`
       : `fleet search process exited (${code ?? signal})`))
     this._spawn(worker.index)
   }
 
-  // Least busy wins. Nothing cleverer, because the cost of a search is not
-  // knowable before it runs — the query that takes sixteen minutes looks exactly
-  // like the one that takes 40ms until it is running.
-  _pickWorker() {
-    let chosen = this._workers[0]
-    for (const worker of this._workers) {
-      if (worker.inflight.size < chosen.inflight.size) chosen = worker
-    }
-    return chosen
-  }
-
   // Kill one child so an uncancellable query stops consuming the box. Safe to
   // call more than once: the second kill finds no child, and `_closed` keeps
-  // shutdown from respawning. Only this worker's queries are affected — which
-  // is the point of having more than one.
+  // shutdown from respawning. Only this worker's query is affected.
   _recycle(worker, reason) {
     if (this._closed || !worker?.child) return
     worker.recycleReason = reason
+    worker.isReady = false
     try { worker.child.kill('SIGKILL') } catch { /* already gone */ }
   }
 
   _fail(worker, error) {
+    worker.isReady = false
     worker.rejectReady?.(error)
     for (const id of worker.inflight) {
       const waiter = this._pending.get(id)
@@ -277,67 +329,94 @@ export class FleetSearchClient {
     worker.inflight.clear()
   }
 
-  // The ready handshake gets the same bound as a request. `_call` used to await
-  // readiness unguarded, so a child that forked but never sent {kind:'ready'}
-  // hung EVERY call forever, with no timeout and nothing logged. Raced per call
-  // rather than poisoning the promise itself, so a child that comes up late
-  // still serves every later caller.
-  _awaitReady(worker, timeoutMs) {
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        console.warn(`[fleet-search-request] TIMEOUT after ${timeoutMs}ms waiting for child ready`)
-        reject(searchTimeoutError('the ready handshake', timeoutMs))
-      }, timeoutMs)
-      timer.unref?.()
-      worker.ready.then(
-        value => { clearTimeout(timer); resolve(value) },
-        error => { clearTimeout(timer); reject(error) },
-      )
-    })
+  // What each worker is doing, for a queue-timeout message.
+  _describeWorkers() {
+    const now = performance.now()
+    return this._workers.map(worker => {
+      const runningId = [...worker.inflight][0]
+      const running = runningId === undefined ? null : this._pending.get(runningId)
+      if (running) return `worker ${worker.index} running ${running.method}() for ${Math.round(now - running.startedAt)}ms`
+      if (!worker.isReady) return `worker ${worker.index} starting for ${Math.round(now - worker.spawnedAt)}ms`
+      return `worker ${worker.index} idle`
+    }).join('; ')
+  }
+
+  // Hand queued requests, oldest first, to ready workers with nothing running.
+  // Called whenever that can change: a request queued, a reply, a child ready.
+  _drain() {
+    if (this._closed) return
+    for (const worker of this._workers) {
+      if (!this._queue.length) return
+      if (!worker.isReady || worker.inflight.size) continue
+      this._dispatch(worker, this._queue.shift())
+    }
+  }
+
+  _dispatch(worker, waiter) {
+    clearTimeout(waiter.timer)
+    const timeoutMs = queryTimeoutMs()
+    waiter.startedAt = performance.now()
+    const queuedMs = waiter.startedAt - waiter.queuedAt
+    waiter.timer = setTimeout(() => {
+      // Logged durably before the deletes: what timed out, on which worker,
+      // how long it had waited, and how many requests were still queued.
+      logSearchRecycle({
+        kind: 'request-timeout',
+        worker: worker.index,
+        method: waiter.method,
+        timeoutMs,
+        queuedMs: Math.round(queuedMs),
+        context: waiter.context || null,
+        queuedCount: this._queue.length,
+      })
+      this._pending.delete(waiter.id)
+      worker.inflight.delete(waiter.id)
+      console.warn(`[fleet-search-request] TIMEOUT after ${timeoutMs}ms running ${waiter.method} on worker ${worker.index} ${JSON.stringify(waiter.context || {})}`)
+      waiter.reject(searchTimeoutError({ method: waiter.method, timeoutMs, worker: worker.index, queuedMs, context: waiter.context }))
+      // `better-sqlite3` is synchronous, so the child's event loop is inside
+      // the query and cannot read an IPC cancel or run a signal handler.
+      // Killing the process is the only thing that reaches it. The `exit`
+      // handler respawns it, and its `ready` drains the queue.
+      this._recycle(worker, `a ${waiter.method}() request exceeded ${timeoutMs}ms`)
+    }, timeoutMs)
+    waiter.timer.unref?.()
+    worker.inflight.add(waiter.id)
+    worker.child.send({ id: waiter.id, method: waiter.method, args: waiter.args })
   }
 
   _call(method, args) {
     if (this._closed) return Promise.reject(new Error('fleet search client is closed'))
-    const id = ++this._seq
-    const timeoutMs = requestTimeoutMs()
-    const context = requestContext(args)
-    const worker = this._pickWorker()
-    return this._awaitReady(worker, timeoutMs).then(() => new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        // Only this path can report a request that never came back. The elapsed
-        // log below lives in the reply handler, so before this existed a hung
-        // request produced no line at any log retention, ever.
-        // Logged durably before the deletes, so the counts include this
-        // request: what timed out, on which worker, and how many other
-        // searches the recycle takes with it. The exit that follows is a
-        // deliberate recycle and logs nothing further.
-        logSearchRecycle({
-          kind: 'request-timeout',
-          worker: worker.index,
-          method,
-          timeoutMs,
-          context: context || null,
-          inflightOnWorker: worker.inflight.size,
-          totalPending: this._pending.size,
-        })
+    return new Promise((resolve, reject) => {
+      const id = ++this._seq
+      const waitMs = requestTimeoutMs()
+      const waiter = { id, method, args, context: requestContext(args), queuedAt: performance.now(), resolve, reject }
+      // The queue-wait bound. Only a request still in the queue is affected:
+      // it is removed and rejected alone, and no running search is stopped.
+      waiter.timer = setTimeout(() => {
+        const at = this._queue.indexOf(waiter)
+        if (at < 0) return
+        this._queue.splice(at, 1)
         this._pending.delete(id)
-        worker.inflight.delete(id)
-        console.warn(`[fleet-search-request] TIMEOUT after ${timeoutMs}ms ${method} ${JSON.stringify(context || {})}`)
-        reject(searchTimeoutError(`${method}()`, timeoutMs))
-        // Abandoning the request left the scan running: `better-sqlite3` is
-        // synchronous, so the child's event loop is inside the query and cannot
-        // read an IPC cancel or run a signal handler. Killing the process is
-        // the only thing that reaches it. The `exit` handler rejects that
-        // child's remaining waiters and respawns it, so recovery is the path
-        // that already exists rather than a new one.
-        this._recycle(worker, `a ${method}() request exceeded ${timeoutMs}ms`)
-      }, timeoutMs)
+        const workers = this._describeWorkers()
+        logSearchRecycle({
+          kind: 'queue-timeout',
+          worker: null,
+          method,
+          timeoutMs: waitMs,
+          queuedMs: Math.round(performance.now() - waiter.queuedAt),
+          context: waiter.context || null,
+          queuedCount: this._queue.length,
+          workers,
+        })
+        console.warn(`[fleet-search-request] QUEUE TIMEOUT after ${waitMs}ms ${method} ${JSON.stringify(waiter.context || {})}`)
+        reject(queueTimeoutError({ method, timeoutMs: waitMs, context: waiter.context, workers }))
+      }, waitMs)
       // Never hold the process open on account of an in-flight search.
-      timer.unref?.()
-      this._pending.set(id, { resolve, reject, queuedAt: performance.now(), context, timer, worker })
-      worker.inflight.add(id)
-      worker.child.send({ id, method, args })
-    }))
+      waiter.timer.unref?.()
+      this._pending.set(id, waiter)
+      this._queue.push(waiter)
+      this._drain()
+    })
   }
 
   ready() { return Promise.all(this._workers.map(worker => worker.ready)) }
@@ -345,6 +424,15 @@ export class FleetSearchClient {
   async close() {
     if (this._closed) return
     this._closed = true
+    // Requests that never reached a child end now, with their queue time;
+    // nothing is left to hand them to.
+    const now = performance.now()
+    for (const waiter of this._queue.splice(0)) {
+      clearTimeout(waiter.timer)
+      this._pending.delete(waiter.id)
+      waiter.reject(new Error(`the fleet search client closed while ${waiter.method}() was waiting in its queue, `
+        + `after ${Math.round(now - waiter.queuedAt)}ms; it never started (request: ${describeContext(waiter.context)})`))
+    }
     await Promise.all(this._workers.map(worker => new Promise(resolve => {
       const id = ++this._seq
       this._pending.set(id, { resolve, reject: resolve })

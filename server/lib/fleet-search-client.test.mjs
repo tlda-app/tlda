@@ -26,9 +26,18 @@ import { EventEmitter } from 'node:events'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import test from 'node:test'
+import test, { afterEach, beforeEach } from 'node:test'
 
 import { FleetSearchClient, lowerChildPriority } from './fleet-search-client.mjs'
+
+// The client unrefs its timers so a search never holds the server open, and a
+// stub child holds nothing either, so with no other handle Node 22 ends the
+// run while a test is still waiting on a bound ("Promise resolution is still
+// pending but the event loop has already resolved"). In the server, the server
+// holds the loop. Here a test does.
+let keepAlive
+beforeEach(() => { keepAlive = setInterval(() => {}, 1000) })
+afterEach(() => { clearInterval(keepAlive) })
 
 // A child that accepts sends and replies only when the test tells it to.
 class StubChild extends EventEmitter {
@@ -50,28 +59,28 @@ class StubClient extends FleetSearchClient {
   _spawn(index) {
     const worker = this._workers[index] || { index, inflight: new Set() }
     this._workers[index] = worker
-    worker.ready = Promise.resolve()
+    worker.isReady = false
+    worker.spawnedAt = performance.now()
+    worker.ready = new Promise((resolve, reject) => { worker.resolveReady = resolve; worker.rejectReady = reject })
+    worker.ready.catch(() => {})
     worker.child = new StubChild()
-    worker.child.on('message', message => {
-      const waiter = this._pending.get(message?.id)
-      if (!waiter) return
-      this._pending.delete(message.id)
-      worker.inflight.delete(message.id)
-      if (waiter.timer) clearTimeout(waiter.timer)
-      if (message.error) waiter.reject(new Error(message.error.message))
-      else waiter.resolve(message.result)
-    })
-    // Same exit wiring as a real child, via the class rather than a copy.
+    // Same message and exit wiring as a real child, via the class rather than
+    // a copy, and the same `ready` message a real child sends once it is up.
+    worker.child.on('message', message => this._onChildMessage(worker, message))
     worker.child.on('exit', (code, signal) => this._onChildExit(worker, code, signal))
+    const child = worker.child
+    setImmediate(() => { if (worker.child === child && !child.killed) child.emit('message', { kind: 'ready' }) })
     return worker
   }
 }
+
+const tick = () => new Promise(resolve => setImmediate(resolve))
 
 // Bounded so that WITHOUT the fix this fails in five seconds instead of hanging
 // the suite forever -- an unbounded hang is indistinguishable from an infrastructure
 // problem, which is the thing this whole change is about.
 test('a request the child never answers rejects, and does not guess why', { timeout: 5000 }, async () => {
-  process.env.TLDA_SEARCH_REQUEST_TIMEOUT_MS = '150'
+  process.env.TLDA_SEARCH_QUERY_TIMEOUT_MS = '150'
   const client = new StubClient('/nonexistent.db', { workers: 1 })
 
   // Captured before the request: a recycle respawns, so `_workers[0].child` is
@@ -87,10 +96,10 @@ test('a request the child never answers rejects, and does not guess why', { time
       // 2026-09-12 it fired for a query whose agent term resolved to 435 ids
       // while the same box answered a trivial read in 563ms, and a chief spent
       // the night on the wrong cause because this sentence sounded certain.
-      assert.match(error.message, /fleet search child did not answer/)
+      assert.match(error.message, /^search timed out: the fleet search child did not answer searchAll\(\) within 150ms of starting it, on search worker 0, after \d+ms waiting in the queue/)
       assert.match(error.message, /BELOW_NORMAL/)
       assert.match(error.message, /resolving to many ids/)
-      assert.match(error.message, /TLDA_SEARCH_REQUEST_TIMEOUT_MS/)
+      assert.match(error.message, /TLDA_SEARCH_QUERY_TIMEOUT_MS/)
       // It must not re-acquire a confident single cause.
       assert.doesNotMatch(error.message, /not your query being too large/)
 
@@ -122,28 +131,31 @@ test('a request the child never answers rejects, and does not guess why', { time
   assert.ok(childBefore.killed, 'the timeout must kill the child, not just report')
 })
 
-test('the timeout says which searches died with the worker, not that all did', { timeout: 5000 }, async () => {
-  // The pool confines a recycle to its own worker (`recycling one worker does
-  // not cancel queries on the others`), but the error still said "one child",
-  // which reads as every in-flight search dying with it. Same-worker queries
-  // die; searches on other workers do not — the sentence must say that.
-  process.env.TLDA_SEARCH_REQUEST_TIMEOUT_MS = '150'
+test('the timeout names the one search it stopped, and does not claim others died with it', { timeout: 5000 }, async () => {
+  // While requests queued inside the child, a kill took every search queued
+  // there, and the message said so. The client now gives a child one request
+  // at a time, so that sentence would be false.
+  process.env.TLDA_SEARCH_QUERY_TIMEOUT_MS = '150'
   const client = new StubClient('/nonexistent.db', { workers: 1 })
+  const context = { requestId: 'search:named', caller: 'fleet:test', surface: 'search', payload: { query: 'skip <> x' } }
 
   await assert.rejects(
-    client.searchAll({ query: 'anything' }),
+    client.searchAll('anything', { _requestContext: context }),
     (error) => {
-      assert.match(error.message, /on that same worker/)
-      assert.match(error.message, /searches on other workers were not affected/)
-      assert.doesNotMatch(error.message, /there is one child/)
+      assert.match(error.message, /"requestId":"search:named"/)
+      assert.match(error.message, /"query":"skip <> x"/)
+      assert.match(error.message, /It was the only search on that worker; searches queued behind it were not cancelled/)
+      assert.doesNotMatch(error.message, /cancelled with it/)
+      assert.doesNotMatch(error.message, /in flight on that same worker/)
       return true
     },
   )
   assert.equal(client._pending.size, 0)
+  await client.close()
 })
 
 test('CONTROL: a slow-but-live reply still succeeds and is not failed by the bound', async () => {
-  process.env.TLDA_SEARCH_REQUEST_TIMEOUT_MS = '2000'
+  process.env.TLDA_SEARCH_QUERY_TIMEOUT_MS = '2000'
   const client = new StubClient('/nonexistent.db', { workers: 1 })
 
   const pending = client.searchAll({ query: 'anything' })
@@ -159,7 +171,7 @@ test('CONTROL: a slow-but-live reply still succeeds and is not failed by the bou
 })
 
 test('CONTROL: an error from the child still propagates as that error', async () => {
-  process.env.TLDA_SEARCH_REQUEST_TIMEOUT_MS = '2000'
+  process.env.TLDA_SEARCH_QUERY_TIMEOUT_MS = '2000'
   const client = new StubClient('/nonexistent.db', { workers: 1 })
 
   const pending = client.searchAll({ query: 'anything' })
@@ -176,7 +188,7 @@ test('CONTROL: an error from the child still propagates as that error', async ()
 // child meant a single slow query blocked every other search, and recycling it
 // on timeout cancelled queries that had done nothing wrong.
 test('a query occupying one worker does not block a query on another', { timeout: 5000 }, async () => {
-  process.env.TLDA_SEARCH_REQUEST_TIMEOUT_MS = '5000'
+  process.env.TLDA_SEARCH_QUERY_TIMEOUT_MS = '5000'
   const client = new StubClient('/nonexistent.db', { workers: 2 })
 
   // First request goes to a worker and is never answered.
@@ -222,6 +234,7 @@ function withRecycleLog() {
   const dir = mkdtempSync(join(tmpdir(), 'search-recycle-'))
   const logPath = join(dir, 'search-recycles.log')
   const prevTimeout = process.env.TLDA_SEARCH_REQUEST_TIMEOUT_MS
+  const prevQuery = process.env.TLDA_SEARCH_QUERY_TIMEOUT_MS
   const prevLog = process.env.TLDA_SEARCH_RECYCLE_LOG
   process.env.TLDA_SEARCH_RECYCLE_LOG = logPath
   return {
@@ -229,6 +242,8 @@ function withRecycleLog() {
     restore() {
       if (prevTimeout === undefined) delete process.env.TLDA_SEARCH_REQUEST_TIMEOUT_MS
       else process.env.TLDA_SEARCH_REQUEST_TIMEOUT_MS = prevTimeout
+      if (prevQuery === undefined) delete process.env.TLDA_SEARCH_QUERY_TIMEOUT_MS
+      else process.env.TLDA_SEARCH_QUERY_TIMEOUT_MS = prevQuery
       if (prevLog === undefined) delete process.env.TLDA_SEARCH_RECYCLE_LOG
       else process.env.TLDA_SEARCH_RECYCLE_LOG = prevLog
       rmSync(dir, { recursive: true, force: true })
@@ -241,19 +256,31 @@ test('a timed-out request is logged durably, and its recycle logs nothing more',
   // slowquery row (better-sqlite3 never returns) and the TIMEOUT warn goes
   // to stdout, whose Fly buffer rolls in minutes. This line is the count.
   const log = withRecycleLog()
-  process.env.TLDA_SEARCH_REQUEST_TIMEOUT_MS = '150'
+  process.env.TLDA_SEARCH_QUERY_TIMEOUT_MS = '150'
+  process.env.TLDA_SEARCH_REQUEST_TIMEOUT_MS = '5000'
   try {
     const client = new StubClient('/nonexistent.db', { workers: 1 })
     const context = { requestId: 'search:test-timeout', caller: 'fleet:test', surface: 'search', payload: { query: 'anything' } }
-    await assert.rejects(client.searchAll('anything', { _requestContext: context }), /did not answer/)
+    const slow = client.searchAll('anything', { _requestContext: context })
+    // Two more behind it, still queued when the bound fires.
+    const behind = [client.searchAll('next'), client.searchAll('after')]
+    await assert.rejects(slow, /did not answer/)
     const [entry] = await readRecycleLines(log.logPath, { expect: 1 })
+    assert.deepEqual(Object.keys(entry).sort(), ['context', 'kind', 'method', 'queuedCount', 'queuedMs', 'timeoutMs', 'ts', 'worker'])
     assert.equal(entry.kind, 'request-timeout')
     assert.equal(entry.worker, 0)
     assert.equal(entry.method, 'searchAll')
     assert.equal(entry.timeoutMs, 150)
+    assert.equal(typeof entry.queuedMs, 'number')
+    assert.ok(entry.queuedMs >= 0 && entry.queuedMs < 150, `queuedMs ${entry.queuedMs}`)
     assert.deepEqual(entry.context, context)
-    assert.equal(entry.inflightOnWorker, 1)
-    assert.equal(entry.totalPending, 1)
+    assert.equal(entry.queuedCount, 2)
+    // The two behind it run on the restarted worker and answer.
+    for (const query of ['next', 'after']) {
+      const { child, message } = await waitFor(() => sentTo(client, query), `${query} to be handed over`)
+      child.emit('message', { id: message.id, result: [query] })
+    }
+    assert.deepEqual(await Promise.all(behind), [['next'], ['after']])
     // The recycle that follows is the same event wearing an exit: no second
     // line, or every timeout counts twice.
     await new Promise(resolve => setTimeout(resolve, 200))
@@ -268,7 +295,7 @@ test('a worker exit nobody ordered is logged with the cancelled requests', { tim
   // Same hole, other direction: an unordered death rejected its waiters with
   // "exited (code)" and left no durable trace of what was lost with it.
   const log = withRecycleLog()
-  process.env.TLDA_SEARCH_REQUEST_TIMEOUT_MS = '30000'
+  process.env.TLDA_SEARCH_QUERY_TIMEOUT_MS = '30000'
   try {
     const client = new StubClient('/nonexistent.db', { workers: 1 })
     const context = { requestId: 'search:test-exit', caller: 'fleet:test', surface: 'search', payload: { query: 'anything' } }
@@ -289,7 +316,7 @@ test('a worker exit nobody ordered is logged with the cancelled requests', { tim
 })
 
 test('recycling one worker does not cancel queries on the others', { timeout: 5000 }, async () => {
-  process.env.TLDA_SEARCH_REQUEST_TIMEOUT_MS = '5000'
+  process.env.TLDA_SEARCH_QUERY_TIMEOUT_MS = '5000'
   const client = new StubClient('/nonexistent.db', { workers: 2 })
 
   const doomed = client.searchAll({ query: 'doomed' })
@@ -308,6 +335,105 @@ test('recycling one worker does not cancel queries on the others', { timeout: 50
   assert.deepEqual(await survivor, ['still here'], 'a recycle is confined to its own worker')
 
   await client.close()
+})
+
+// Every child the client has had, so a test can find the one a request went to
+// across a recycle.
+function sentTo(client, query) {
+  for (const worker of client._workers) {
+    const message = worker.child.sent.find(m => m.method === 'searchAll' && m.args?.[0] === query)
+    if (message) return { worker, child: worker.child, message }
+  }
+  return null
+}
+
+async function waitFor(predicate, what, timeout = 3000) {
+  const started = Date.now()
+  for (;;) {
+    const value = predicate()
+    if (value) return value
+    if (Date.now() - started > timeout) throw new Error(`timed out waiting for ${what}`)
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
+}
+
+// The defect: one slow query was killed at the bound and took every request
+// queued behind it on that child, which was 58% of the timeouts.
+test('a slow query times out at the execution bound while a fast query queued behind it succeeds', { timeout: 5000 }, async () => {
+  process.env.TLDA_SEARCH_QUERY_TIMEOUT_MS = '150'
+  process.env.TLDA_SEARCH_REQUEST_TIMEOUT_MS = '1000'
+  const client = new StubClient('/nonexistent.db', { workers: 1 })
+  try {
+    const started = Date.now()
+    const slow = client.searchAll('slow')
+    const fast = client.searchAll('fast')
+    const { child: slowChild } = await waitFor(() => sentTo(client, 'slow'), 'the slow query to be handed over')
+    // One request per child: the fast one waits in the client, not in the child.
+    assert.equal(sentTo(client, 'fast'), null, 'the fast query is not sent to a child that is running one')
+
+    await assert.rejects(slow, /search timed out: .* within 150ms of starting it/)
+    const elapsed = Date.now() - started
+    assert.ok(elapsed >= 140 && elapsed < 900, `the slow query failed at its own bound, after ${elapsed}ms`)
+    assert.ok(slowChild.killed, 'the child running it was killed')
+
+    const handed = await waitFor(() => sentTo(client, 'fast'), 'the fast query to reach the restarted worker')
+    assert.notEqual(handed.child, slowChild, 'it ran on the restarted child')
+    handed.child.emit('message', { id: handed.message.id, result: ['fast answer'] })
+    assert.deepEqual(await fast, ['fast answer'])
+    assert.equal(client._pending.size, 0)
+  } finally {
+    await client.close()
+  }
+})
+
+test('a request that waits past the queue bound is rejected alone, and no running search is stopped', { timeout: 5000 }, async () => {
+  const log = withRecycleLog()
+  process.env.TLDA_SEARCH_QUERY_TIMEOUT_MS = '5000'
+  process.env.TLDA_SEARCH_REQUEST_TIMEOUT_MS = '150'
+  const client = new StubClient('/nonexistent.db', { workers: 1 })
+  try {
+    const running = client.searchAll('running')
+    const { child, message } = await waitFor(() => sentTo(client, 'running'), 'the first query to be handed over')
+    const context = { requestId: 'search:queued', caller: 'fleet:test', surface: 'search', payload: { query: 'queued' } }
+    const queued = client.searchAll('queued', { _requestContext: context })
+
+    await assert.rejects(queued, error => {
+      assert.match(error.message, /^search timed out waiting for a worker: searchAll\(\) waited 150ms in the fleet search queue and never started/)
+      assert.match(error.message, /"requestId":"search:queued"/)
+      assert.match(error.message, /no running search was stopped/)
+      assert.match(error.message, /worker 0 running searchAll\(\) for \d+ms/)
+      return true
+    })
+    assert.ok(!child.killed, 'the running query\'s worker was not killed')
+    assert.equal(sentTo(client, 'queued'), null, 'the expired request never reached a child')
+
+    child.emit('message', { id: message.id, result: ['still answered'] })
+    assert.deepEqual(await running, ['still answered'])
+    const [entry] = await readRecycleLines(log.logPath, { expect: 1 })
+    assert.equal(entry.kind, 'queue-timeout')
+    assert.equal(entry.timeoutMs, 150)
+    assert.deepEqual(entry.context, context)
+    assert.equal(client._pending.size, 0)
+  } finally {
+    await client.close()
+    log.restore()
+  }
+})
+
+test('close() rejects the requests still waiting in the client queue', { timeout: 5000 }, async () => {
+  process.env.TLDA_SEARCH_QUERY_TIMEOUT_MS = '5000'
+  process.env.TLDA_SEARCH_REQUEST_TIMEOUT_MS = '5000'
+  const client = new StubClient('/nonexistent.db', { workers: 1 })
+  const running = client.searchAll('running')
+  running.catch(() => {})
+  await waitFor(() => sentTo(client, 'running'), 'the first query to be handed over')
+  const queued = Promise.allSettled([client.searchAll('one'), client.searchAll('two')])
+  await client.close()
+  for (const outcome of await queued) {
+    assert.equal(outcome.status, 'rejected')
+    assert.match(outcome.reason.message, /^the fleet search client closed while searchAll\(\) was waiting in its queue, after \d+ms; it never started/)
+  }
+  assert.equal(client._queue.length, 0)
 })
 
 // Priority lowering is advisory. Under a sandbox fence setPriority throws
