@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { performance } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
 import { createGunzip, createInflate } from 'node:zlib'
 import { installProposalHooks, listProposalRefs } from './git-proposals.mjs'
@@ -72,7 +73,7 @@ function daemonCredentials(req, resolveIdentity) {
 }
 
 
-function runService({ service, gitDir, project, req = null, daemonId = null, advertise = false }) {
+function runService({ service, gitDir, project, req = null, daemonId = null, advertise = false, timing = null }) {
   return new Promise((resolve, reject) => {
     // `-c` is scoped to THIS spawn. See SHA_FETCH_FOR_THIS_REQUEST for why a
     // build's own revision cannot be fetched without it, and why it is not
@@ -81,6 +82,7 @@ function runService({ service, gitDir, project, req = null, daemonId = null, adv
     args.push(service.replace(/^git-/, ''), '--stateless-rpc')
     if (advertise) args.push('--advertise-refs')
     args.push(gitDir)
+    timing?.mark('serviceStart')
     const child = spawn('git', args, {
       env: {
         ...process.env,
@@ -111,7 +113,10 @@ function runService({ service, gitDir, project, req = null, daemonId = null, adv
         if (commands.length < length) return
         const line = commands.subarray(4, length).toString('utf8').split('\0', 1)[0]
         const update = line.match(/^[0-9a-f]{40} ([0-9a-f]{40}) (refs\/\S+)$/)
-        if (update) updatedRefs.add(`${update[1]} ${update[2]}`)
+        if (update) {
+          updatedRefs.add(`${update[1]} ${update[2]}`)
+          if (timing && !timing.record.revisions.includes(update[1])) timing.record.revisions.push(update[1])
+        }
         commands = commands.subarray(length)
       }
     }
@@ -120,12 +125,16 @@ function runService({ service, gitDir, project, req = null, daemonId = null, adv
     child.stdout.on('data', chunk => stdout.push(chunk))
     child.stderr.on('data', chunk => stderr.push(chunk))
     child.on('error', error => { if (!settled) { settled = true; reject(error) } })
-    child.on('close', code => settle({
-      code,
-      stdout: Buffer.concat(stdout),
-      stderr: Buffer.concat(stderr).toString('utf8'),
-      updatedRefs,
-    }))
+    child.on('close', code => {
+      timing?.mark('serviceClose')
+      if (timing) timing.record.serviceExitCode = code
+      settle({
+        code,
+        stdout: Buffer.concat(stdout),
+        stderr: Buffer.concat(stderr).toString('utf8'),
+        updatedRefs,
+      })
+    })
     if (req) {
       // A body that is not the encoding it claims makes the decoder emit
       // `error`, and an unhandled `error` on a stream ends the process. The
@@ -186,9 +195,28 @@ function logServiceFailure({ project, endpoint, service, daemonId, gitDir, resul
 
 export function createGitHttpHandler({ resolveIdentity, repositoryForProject, admitProposal, reportAdmissionOutcome = null }) {
   return async function gitHttp(req, res, next) {
+    const started = performance.now()
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`)
     const match = url.pathname.match(/^\/git\/([^/]+)\/(info\/refs|git-receive-pack|git-upload-pack)$/)
     if (!match) return next()
+    // One completion line per receive request, including early refusals. Null
+    // means a boundary was not reached; discovery/fetch requests are not pushes.
+    // Hook execution remains inside serviceStart..serviceClose: this process
+    // observes the receive-pack child, not its separately spawned hooks.
+    let timing = null
+    if (match[2] === 'git-receive-pack') {
+      const elapsed = () => Number((performance.now() - started).toFixed(3))
+      const record = {
+        project: match[1], revisions: [], serviceExitCode: null,
+        offsetsMs: { requestBodyEnd: null, serviceStart: null, serviceClose: null, proposalEnumerationStart: null, proposalEnumerationEnd: null },
+        admissions: [],
+      }
+      timing = { record, elapsed, mark: name => { record.offsetsMs[name] = elapsed() } }
+      req.once('end', () => timing.mark('requestBodyEnd'))
+      res.once('finish', () => {
+        console.info(`[git-http-receive] ${JSON.stringify({ ...record, status: res.statusCode, completedMs: elapsed() })}`)
+      })
+    }
     const credentials = daemonCredentials(req, resolveIdentity)
     if (!credentials) {
       res.setHeader('WWW-Authenticate', 'Basic realm="tlda git"')
@@ -196,6 +224,7 @@ export function createGitHttpHandler({ resolveIdentity, repositoryForProject, ad
       return
     }
     const project = decodeURIComponent(match[1])
+    if (timing) timing.record.project = project
     const endpoint = match[2]
     const requestedService = url.searchParams.get('service')
     const service = endpoint === 'info/refs' ? requestedService : endpoint
@@ -240,7 +269,7 @@ export function createGitHttpHandler({ resolveIdentity, repositoryForProject, ad
       res.end(Buffer.concat([Buffer.from(pktLine(`# service=${service}\n`) + '0000'), result.stdout]))
       return
     }
-    const result = await runService({ service, gitDir, project, req, daemonId: credentials.daemonId })
+    const result = await runService({ service, gitDir, project, req, daemonId: credentials.daemonId, timing })
     if (service === 'git-receive-pack' && result.code === 0) {
       // Each proposal admits or fails on its own: one invalid immutable ref
       // must not skip the rest. Admission never changes the transport
@@ -251,7 +280,12 @@ export function createGitHttpHandler({ resolveIdentity, repositoryForProject, ad
       // re-lists per project and reports the same way.
       let proposals
       try {
-        proposals = await listProposalRefs(gitDir)
+        timing?.mark('proposalEnumerationStart')
+        try {
+          proposals = await listProposalRefs(gitDir)
+        } finally {
+          timing?.mark('proposalEnumerationEnd')
+        }
         // Enumeration succeeded: clear any standing enumeration alarm for
         // this project. Silent when nothing stands; packet bytes untouched.
         await deliverAdmissionOutcome(reportAdmissionOutcome, { project, ref: null, revision: null, stage: 'proposal-enumeration', error: null })
@@ -268,7 +302,14 @@ export function createGitHttpHandler({ resolveIdentity, repositoryForProject, ad
         if (!result.updatedRefs.has(`${proposal.revision} ${proposal.ref}`)) continue
         try {
           await requireSourceOperation(operation, teaching, project)
-          await admitProposal({ project, ...proposal })
+          const admission = { revision: proposal.revision, startMs: timing?.elapsed(), endMs: null, outcome: 'error' }
+          timing?.record.admissions.push(admission)
+          try {
+            await admitProposal({ project, ...proposal })
+            admission.outcome = 'admitted'
+          } finally {
+            admission.endMs = timing?.elapsed()
+          }
           await deliverAdmissionOutcome(reportAdmissionOutcome, { project, ref: proposal.ref, revision: proposal.revision, error: null })
         } catch (error) {
           await deliverAdmissionOutcome(reportAdmissionOutcome, { project, ref: proposal.ref, revision: proposal.revision, error })
