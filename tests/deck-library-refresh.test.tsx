@@ -2,6 +2,11 @@ import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
 import test from 'node:test'
 import { JSDOM } from 'jsdom'
+import type { FleetDeckLibraryShape } from '../src/shapes/FleetDeckLibraryShape'
+
+declare global {
+  var libraryBuildSignal: (signal: { phase: string }) => void
+}
 
 // Keep the real Library, parser, copy extraction, and frame addressing. Substitute
 // only its surrounding editor/services so pending source reads can be controlled.
@@ -66,16 +71,21 @@ test('Library keeps unchanged previews through pending refreshes and refreshes c
     throw new Error(`Unexpected fetch ${url}`)
   }
   const root = createRoot(document.getElementById('root')!)
-  const shape = { id: 'shape:library', type: 'fleet-deck-library', props: { w: 600, h: 600, layout: 'tiles' } }
+  const shape: FleetDeckLibraryShape = {
+    id: 'shape:library', typeName: 'shape', type: 'fleet-deck-library', parentId: 'page:page',
+    x: 0, y: 0, rotation: 0, index: 'a1' as FleetDeckLibraryShape['index'],
+    isLocked: false, opacity: 1, meta: {},
+    props: { w: 600, h: 600, layout: 'tiles', userId: 'reader', deviceId: 'device' },
+  }
   const render = async (sourceRevision = '') => {
     await act(async () => {
-      root.render(createElement(ProjectContext.Provider, { value: { projectName: 'lesson' } as any },
-        createElement(FleetDeckLibraryComponent, { shape: { ...shape, props: { ...shape.props, sourceRevision } } as any })))
+      root.render(createElement(ProjectContext.Provider, { value: { projectName: 'lesson', pages: [] } },
+        createElement(FleetDeckLibraryComponent, { shape: { ...shape, props: { ...shape.props, sourceRevision } } })))
     })
   }
   const frames = () => Array.from(document.querySelectorAll('iframe'))
   const build = async () => {
-    await act(async () => (globalThis as any).libraryBuildSignal({ phase: 'done' }))
+    await act(async () => globalThis.libraryBuildSignal({ phase: 'done' }))
   }
   const finishSource = async () => {
     assert.ok(pending, 'source request is held')
