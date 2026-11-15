@@ -146,6 +146,21 @@ test('direct Preview carries an unready lesson from its retained build without i
     'the negative is selection, not missing solution bytes')
 })
 
+test('a Preview item whose retained build has no student page is left out, and the other items still deliver', async t => {
+  const h = await harness()
+  t.after(() => rmSync(h.root, { recursive: true, force: true }))
+  const spec = JSON.parse(readFileSync(join(h.courseDir, 'bin/book-spec.json'), 'utf8'))
+  spec.outputs = spec.outputs.filter(output => output.source !== 'homework/hw.qmd')
+  spec.previewRoots = ['homework/hw.qmd']
+  const builds = join(h.storeRoot, '.build-artifacts/hw/main/homework_hw.qmd')
+  for (const buildId of readdirSync(builds).filter(name => name !== 'selected.json')) rmSync(join(builds, buildId, 'output/homework/hw.html'), { force: true })
+  const prepared = await preparePreviewIntegration({ ...h, spec })
+  assert.ok(!prepared.items.some(item => item.project === 'hw'), 'the solutions-only item is not linked')
+  assert.ok(!prepared.outputs.some(output => output.source === 'homework/hw.qmd'))
+  assert.ok(prepared.skipped.some(item => item.root === 'homework/hw.qmd' && /has no student page/.test(item.reason)))
+  assert.ok(prepared.items.some(item => item.project === 'a'), 'other items are still linked')
+})
+
 const LANDING = '<html><head><title>Course</title><link rel="stylesheet" href="css/site.css"></head>'
   + '<body><table><tbody><tr><td>Day</td><td><a href="book/chapters/a.html">Alpha</a> '
   + '<a href="book/homework/handouts/sample-handout.zip">Download</a> '

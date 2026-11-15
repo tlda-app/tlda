@@ -118,15 +118,25 @@ export async function preparePreviewIntegration({ courseDir, projectsDir, storeR
     if (!entry) missing.push({ ...item, reason: miss ? `selected build ${miss.buildId} has no compiled output (${miss.cause})` : 'no retained artifact' })
     else {
       if (via === 'newest') log(`[preview-integration] ${item.project}: ${miss ? `selected build ${miss.buildId} has no compiled output; linking` : 'no selection; linking'} newest retained build ${entry.buildId}`)
+      let lessonOutputs = []
+      if ((selection.previewRoots || []).includes(item.root) && !outputs.some(output => output.source === item.root)) {
+        // Direct Preview availability does not release the lesson or its solutions.
+        // Page names come from this exact retained build, never a guessed filename.
+        lessonOutputs = retainedLessonOutputs(entry.output, item.root)
+        if (lessonOutputs.length === 0) {
+          // A Preview item whose retained build has no student page (an item
+          // built only as its solutions master) has nothing a student may see.
+          // It is left out, not linked: linking it requires a selected page,
+          // and its refusal used to stop every other item's delivery.
+          missing.push({ ...item, reason: `retained build ${entry.buildId} has no student page` })
+          continue
+        }
+      }
       // Carry the artifact just inspected, including a cross-branch reference.
       // The linker must not reread a selection which can move after preparation.
       linked.push({ ...item, branch: entry.heldOn || entry.branch, buildId: entry.buildId })
       artifactByRoot.set(item.root, entry)
-      if ((selection.previewRoots || []).includes(item.root) && !outputs.some(output => output.source === item.root)) {
-        // Direct Preview availability does not release the lesson or its solutions.
-        // Page names come from this exact retained build, never a guessed filename.
-        outputs.push(...retainedLessonOutputs(entry.output, item.root))
-      }
+      outputs.push(...lessonOutputs)
       if (entry.provenance?.retainedAt) retainedAts.push(entry.provenance.retainedAt)
     }
   }
