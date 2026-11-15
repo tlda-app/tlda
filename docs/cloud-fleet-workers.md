@@ -136,7 +136,10 @@ work during the current turn; it does not arrange the next one.
 For repository development, [Codex saved-session setup](../scripts/codex-cloud/README.md)
 documents `node scripts/codex-cloud/install.mjs` and
 `node scripts/codex-cloud/start.mjs`. Those prepare dependencies and a disposable
-local preview. They do not enroll an agent, configure the connector, or subscribe
+local preview. The installer verifies checksum-pinned Node, Chromium, R and
+Quarto into the checkout's private `.tlda-codex/tools` prefix before frozen npm
+installation; the start command uses that runtime. These commands do not publish
+a saved environment or prove a fresh worker. They do not enroll an agent, configure the connector, or subscribe
 to inbox events. Do not use Claude's setup hook or session IDs for Codex.
 
 ## Claude cloud

@@ -3,11 +3,12 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
+import { runtimeFingerprint, targetNodeVersion, runtimeReady, readRuntime, runtimeEnvironment } from './runtime.mjs'
 
 export const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 export const state = root => join(root, '.tlda-codex')
 export function fingerprint(root) {
-  const hash = createHash('sha256').update(`setup-v1:${process.version}:${process.platform}:${process.arch}`)
+  const hash = createHash('sha256').update(`setup-v2:node${targetNodeVersion(root)}:${process.platform}:${process.arch}:${runtimeFingerprint(root)}`)
   for (const file of ['package.json', 'package-lock.json', ...readdirSync(join(root, 'patches')).sort().map(f => `patches/${f}`)]) {
     hash.update(file).update(readFileSync(join(root, file)))
   }
@@ -15,7 +16,7 @@ export function fingerprint(root) {
 }
 export function installed(root) {
   try {
-    return readFileSync(join(root, 'node_modules/.codex-install-receipt'), 'utf8') === fingerprint(root)
+    return runtimeReady(root) && readFileSync(join(root, 'node_modules/.codex-install-receipt'), 'utf8') === fingerprint(root)
       && ['vite', 'tsc'].every(bin => existsSync(join(root, 'node_modules/.bin', bin)))
   } catch { return false }
 }
@@ -38,11 +39,11 @@ export function prepare(root) {
   }
   return config
 }
-export function sessionEnv(root, source = process.env) {
+export function sessionEnv(root, source = process.env, { allowStaleRuntime = false } = {}) {
   // Installation retains the operator's existing registry/proxy configuration.
   // Runtime receives a separate strict allowlist in the preview launcher.
   const env = Object.fromEntries(Object.entries(source).filter(([key]) => !/^(TLDA_|FLEET_|CLAUDE_|VITE_)/.test(key)))
-  return { ...env, TLDA_CONFIG_DIR: prepare(root), TLDA_ENV: 'codex-build', NODE_ENV: 'development',
+  return { ...runtimeEnvironment(readRuntime(root, { fresh: !allowStaleRuntime }), env), TLDA_CONFIG_DIR: prepare(root), TLDA_ENV: 'codex-build', NODE_ENV: 'development',
     npm_config_cache: join(state(root), 'npm-cache'),
     npm_package_config_node_gyp_devdir: join(state(root), 'node-gyp') }
 }
@@ -53,7 +54,8 @@ export function startArgs(root, verb = 'start') {
 export function start(root, verb = 'start', run = spawnSync) {
   if (verb === 'start' && !installed(root)) throw new Error('Dependencies absent or changed: run node scripts/codex-cloud/install.mjs')
   const args = startArgs(root, verb)
-  const result = run(process.execPath, args, { cwd: root, env: sessionEnv(root), stdio: 'inherit' })
+  const runtime = readRuntime(root, { fresh: verb === 'start' })
+  const result = run(runtime?.node || process.execPath, args, { cwd: root, env: sessionEnv(root, process.env, { allowStaleRuntime: verb !== 'start' }), stdio: 'inherit' })
   if (result.error) throw result.error
   return result.status ?? 1
 }

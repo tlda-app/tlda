@@ -6,8 +6,11 @@ events, enroll a machine, start a daemon, or send messages. Claude's cloud hook
 and Claude session identifiers are not a Codex provisioning contract.
 
 Run from the canonical checkout on `main` after integrating this setup. The
-validated cloud toolchain is Node 24.19.0 and npm 11.9.0. Installation uses the
-repository's existing package and lockfile.
+installer fetches and SHA-256 verifies pinned Node, Chromium, R and Quarto from
+`runtime.lock.json`, then uses the repository's frozen npm lockfile. It installs
+privately under `.tlda-codex/tools`; `start.mjs` uses those tools automatically.
+For an interactive shell, source `.tlda-codex/tools/env.sh`; Playwright should use
+`executablePath: process.env.CHROMIUM_PATH` (the separate headless-shell is not installed).
 
 ## Proposed saved-environment fields
 
@@ -31,7 +34,7 @@ Installation runs the repository's frozen `npm ci --foreground-scripts
 --no-audit --no-fund`, including its existing patch-package postinstall and
 Vite/copy prepare lifecycle. It uses a local build configuration instead of
 production configuration. The successful install receipt covers package.json,
-lockfile, patches, Node version, OS and architecture. Start refuses stale
+lockfile, patches, the pinned runtime inputs, Node version, OS and architecture. Start refuses stale
 dependencies; rerun install only when needed. A receipt is an installation
 cache, not runtime acceptance.
 
@@ -39,8 +42,13 @@ Installation is capped at 600 seconds and 6 GiB for the checkout plus its local
 caches. Disk is sampled every two seconds, so it is a cancellation threshold,
 not a filesystem quota. Budget exhaustion kills only the install process group,
 leaves evidence and no successful receipt, and exits nonzero. No automatic
-deletion/retry is performed. Native toolchain installation is an operator step
-if npm reports it missing; this script does not install system packages.
+deletion/retry is performed. The runtime targets Debian 13 x86_64 and still needs a bootstrap Node/Python 3.11+,
+curl, tar, dpkg-deb, make/gcc/g++ and compatible OS runtime libraries; it does not
+install system packages. Official HTTPS downloads retain inherited proxy/CA policy;
+no credentials or TLS bypass is introduced. Chromium may require authorized write
+access to its existing `~/.pki/nssdb`. Run `node scripts/codex-cloud/verify-runtime.mjs`
+for native/browser/CDN and executed R-chunk checks. No fresh-worker, saved-snapshot
+publication, or full-course rendering success is implied by a local check.
 
 The start command reuses `tlda-dev serve start --loopback --state-dir
 <checkout>/.tlda-codex/previews`. It builds the SPA, starts an HTTP listener only
@@ -98,6 +106,7 @@ Focused tests (Node built-ins; no install, listener or browser required):
 
 ```sh
 node --experimental-test-module-mocks --test scripts/codex-cloud/*.test.mjs
+python3 scripts/codex-cloud/runtime_test.py
 ```
 
 These tests mock network/process boundaries. They verify environment isolation,
