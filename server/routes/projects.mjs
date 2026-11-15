@@ -72,6 +72,7 @@ import { isCacheFailure } from '../../shared/cache-failure.mjs'
 import { measureProjectInfoSync, measureProjectInfoWait } from '../lib/http-project-info-observation.mjs'
 import { NO_SOURCE_LOOKUP_MESSAGE, projectHasSourceLookup } from '../../shared/source-lookup.mjs'
 import { markdownColumnFileForSource, markdownProjectRootColumn, listProjectPartColumns, pageInfoFromDocumentColumns, listLazyMarkdownColumns, markdownDocumentColumnForOutputFile } from '../lib/document-columns.mjs'
+import { extractQuartoProjectMacros } from '../lib/quarto-macros.mjs'
 import { createRecordingRouter, recordingDecidesByRoom as decidesByRoom } from './recordings.mjs'
 export { sendRecordingAudio } from './recordings.mjs'
 import { materializeRecordingAudioClip } from '../lib/recording-audio-clip.mjs'
@@ -831,7 +832,7 @@ export async function waitForServedDocument(name, projectPath, outputFile, revis
           || (project.format === 'markdown'
             ? await markdownDocumentColumnForOutputFile(name, outputFile, { srcDir })
             : null)
-        if (column && column.sourceRoot === srcDir && column.sourceFile === projectPath) return
+        if (column && column.sourceRoot === srcDir && column.sourceFile === projectPath) return column
       }
     }
     // Read through the queue: a replaced, cancelled or unresolvable build keeps
@@ -897,12 +898,12 @@ router.post('/:name/parts', requireOperatorWrite, async (req, res) => {
       })
     }
     const outputFile = markdownColumnFileForSource(projectPath)
-    await waitForServedDocument(name, projectPath, outputFile, local?.revision || filed?.revision)
+    const servedColumn = await waitForServedDocument(name, projectPath, outputFile, local?.revision || filed?.revision)
     emitGlobalEvent('project-changed', { name })
     const result = liveDocumentForBranchPath({
       project: name,
       projectPath,
-      title: req.body?.title,
+      title: servedColumn?.title || req.body?.title || null,
       provenance: req.body?.provenance,
     })
     res.json({ ok: true, ...result, adoption: local, branchAdd: filed, outputFile })
@@ -1779,7 +1780,14 @@ router.get('/:name/macros', requireRead, async (req, res) => {
   // for one, so it names which: the project's first declared document, or the
   // one asked for by `?target=`.
   const targets = Array.isArray(project?.targets) ? project.targets : []
-  if (project.format !== 'svg' && targets.length === 0) return res.json({ macros: {} })
+  if (project.format !== 'svg' && targets.length === 0) {
+    const macros = await extractQuartoProjectMacros({
+      srcDir: getSourceDir(req.params.name),
+      outDir: getOutputDir(req.params.name),
+      mainFile: project?.mainFile || null,
+    })
+    return res.json({ macros })
+  }
   const requested = String(req.query.target || '').trim()
   const target = requested ? targets.find(item => item?.texBase === requested) : targets[0]
   if (requested && !target) {

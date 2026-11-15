@@ -16,10 +16,19 @@ const pathRe = new RegExp(
 // A page of a tlda document, `/docs/<project>/<file>.html#L420`, is an app
 // route, not a file on this machine: it names a place for the reader's chat to
 // render as a chip. Only when nothing exists at that path.
-const DOC_ROUTE_RE = /(?<![\w/.])\/docs\/[^\s)<>"']+\.html(?:#L\d+)?/g
+const DOC_ROUTE_RE = /(?<![\w/.])\/docs\/[^\s)<>"']+\.html(?:\?[^\s#)<>"']*)?(?:#[^\s)<>"']*)?/g
 function isDocRoute(target) {
-  const bare = String(target || '').split('#')[0]
+  const bare = String(target || '').split(/[?#]/)[0]
   return /^\/docs\/[^\s]+\.html$/.test(bare) && !fs.existsSync(bare)
+}
+
+function isRelativeAppRoute(target) {
+  const raw = String(target || '').trim()
+  if (!raw) return false
+  if (raw === '/' || raw.startsWith('/?') || raw.startsWith('?')) return true
+  const bare = raw.split(/[?#]/)[0]
+  if (/^\/(?:docs|app|classroom)(?:\/|$)/.test(bare) && !fs.existsSync(bare)) return true
+  return false
 }
 
 function markdownHrefToLocalPath(href, agentCwd) {
@@ -38,7 +47,7 @@ function markdownHrefToLocalPath(href, agentCwd) {
   } catch (err) {
     if (!(err instanceof TypeError)) throw err
   }
-  if (isDocRoute(target)) return null
+  if (isDocRoute(target) || isRelativeAppRoute(target)) return null
   if (/^[a-zA-Z][a-zA-Z\d+.-]*:/.test(target) || target.startsWith('//') || target.startsWith('#')) {
     return null
   }

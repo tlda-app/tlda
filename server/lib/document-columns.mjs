@@ -1,11 +1,14 @@
 import { readdir } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join } from 'node:path'
+import { basename, dirname, isAbsolute, join, posix } from 'node:path'
 
 import { readProject, sourceDir as getSourceDir, projectPartsRoot, projectDocumentRoots } from './project-store.mjs'
 import { readProjectPartsManifestAsync } from './project-parts-scanner.mjs'
 import { scanMarkdownDependencyClosureAsync } from '../../shared/markdown-deps.mjs'
+import { titleFromMarkdown } from '../../shared/markdown-title.mjs'
 import { readSourceScanText } from './source-scan-text.mjs'
 import { normalizeDocumentRoots } from '../../shared/document-roots.mjs'
+
+export { titleFromMarkdown }
 
 const DEFAULT_COLUMN_WIDTH = 800
 const DEFAULT_COLUMN_HEIGHT = 1200
@@ -216,7 +219,7 @@ async function addMarkdownColumn(columns, { sourceFile, outputFile, srcDir, titl
     file: outputFile,
     width: kind === 'task-doc' ? TASK_DOC_COLUMN_WIDTH : DEFAULT_COLUMN_WIDTH,
     height: DEFAULT_COLUMN_HEIGHT,
-    title: title || titleFromMarkdown(source) || sourceFile.replace(/\.(md|markdown)$/i, ''),
+    title: title || titleFromMarkdown(source) || posix.basename(String(sourceFile || '').replace(/\\/g, '/')).replace(/\.(md|markdown)$/i, ''),
     metadata: {
       ...(partId ? { partId } : {}),
       ...(kind ? { kind } : {}),
@@ -260,12 +263,4 @@ export async function markdownDocumentColumnForOutputFile(name, outputFile, { sr
     if (columns.length > 0) return columns[0]
   }
   return null
-}
-
-export function titleFromMarkdown(source) {
-  const body = String(source ?? '').replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, '')
-  const heading = body.match(/^#\s+(.+?)\s*$/m)
-  if (heading) return heading[1].replace(/\s*\{#[\w-]+\}\s*$/, '').trim()
-  const first = body.split(/\r?\n/).map(line => line.trim()).find(Boolean)
-  return first ? first.replace(/[*_`~[\]()]/g, '').slice(0, 80) : null
 }

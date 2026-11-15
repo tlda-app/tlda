@@ -27,6 +27,7 @@ import {
 import { requestManagedSurface } from '../wm/managed-surfaces'
 // @ts-ignore — vanilla JS module
 import { parseCanonicalReference } from '../../shared/canonical-references.mjs'
+import { markdownBasenameFallback, titleFromMarkdown } from '../../shared/markdown-title.mjs'
 import { sendCanvasPageShapesToBack } from './document-pages'
 import { createFleetShape, FLEET_SHAPE_TYPES, placeFleetShapeAtScreenPoint } from './fleet-utils'
 import { isMyFleetShape } from './fleet-ownership'
@@ -205,17 +206,18 @@ function reportArtifactUrl(url?: string, path?: string) {
 // Live-only resolve for dropped markdown: the pill's path opens as the
 // versioned document of the open project, or nothing opens. Drag-carried
 // bytes and upload-URL fetches are never snapshotted anywhere along the way.
-async function resolveLiveMarkdownPart(projectName: string, sourcePath: string, title: string) {
+async function resolveLiveMarkdownPart(projectName: string, sourcePath: string, _title?: string) {
   const res = await fetch(`/api/projects/${projectName}/parts`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sourcePath, title }),
+    body: JSON.stringify({ sourcePath }),
   })
   const result = await res.json().catch(() => null)
   if (!res.ok || !result?.ok || !result?.outputFile) return null
   return {
     url: `/docs/${projectName}/${result.outputFile}?t=${Date.now()}`,
     outputFile: result.outputFile as string,
+    title: typeof result.title === 'string' && result.title ? result.title : undefined,
   }
 }
 
@@ -238,6 +240,7 @@ async function createReportArtifactShapeFromPill(
   const fileUrl = typeof pill.meta.fileUrl === 'string' ? pill.meta.fileUrl : undefined
   const displayName = typeof pill.props.displayName === 'string' ? pill.props.displayName : undefined
   const title = displayName || filePath?.split('/').pop() || 'Report artifact'
+  let resolvedReportTitle = title
   const sourceKind = reportArtifactSourceKind(fileUrl, filePath, title)
   if (!sourceKind) return false
   void content // Drag-carried bytes are never embedded; a markdown drop resolves the live document.
@@ -255,11 +258,12 @@ async function createReportArtifactShapeFromPill(
       return true
     }
     url = resolved.url
+    resolvedReportTitle = resolved.title || markdownBasenameFallback(filePath) || title
   }
   if (!url) return false
   await placeFleetShapeAtScreenPoint(editor, 'fleet-report-artifact', screenPoint.x, screenPoint.y, REPORT_ARTIFACT_W, REPORT_ARTIFACT_H, {
     url,
-    title,
+    title: resolvedReportTitle,
     ...(pill?.props?.value ? { sourceEventId: String(pill.props.value) } : {}),
     generatedAt: new Date().toISOString(),
   }, { frame })
@@ -306,7 +310,7 @@ async function createMarkdownDocviewShapeFromPill(
     }
     createDocCard(editor, pagePoint, {
       url: `/docs/${projectName}/${resolved.outputFile}`,
-      title,
+      title: resolved.title || markdownBasenameFallback(filePath) || title,
       file: resolved.outputFile.replace(/\.html$/i, '.md'),
     })
     return true
@@ -692,16 +696,19 @@ export async function dropPillOnTarget(
     const sourceAgent = pill?.meta?.sourceAgent as string | undefined
     const filePath = pill?.meta?.filePath as string | undefined
     const fileUrl = pill?.meta?.fileUrl as string | undefined
-    const title = pill?.props?.displayName || filePath?.split('/').pop() || 'Markdown chip'
+    const rawFallback = pill?.props?.displayName || filePath?.split('/').pop() || 'Markdown chip'
+    const fallbackTitle = markdownBasenameFallback(rawFallback) || rawFallback
     const fetchUrl = fileUrl || (filePath ? `/api/read-file?path=${encodeURIComponent(filePath)}` : '')
     ;(async () => {
       try {
-        let markdown = content || title
+        let markdown = content || ''
         if (fetchUrl) {
           const res = await fetch(fetchUrl)
           if (res.ok) markdown = await res.text()
         }
-        await createTemporaryMarkdownColumn(createEditor, createPagePoint, title, markdown, {
+        const resolvedTitle = titleFromMarkdown(markdown) || fallbackTitle
+        if (!markdown) markdown = resolvedTitle
+        await createTemporaryMarkdownColumn(createEditor, createPagePoint, resolvedTitle, markdown, {
           ...(sourceAgent ? { authorId: sourceAgent, fromAgent: sourceAgent } : {}),
           ...(filePath ? { sharedDocPath: filePath, sharedDoc: true } : {}),
         })

@@ -27,6 +27,14 @@ function pairedDelimiter(open, close) {
   }
 }
 
+function keepArg(index, count) {
+  return (ctx) => {
+    const args = ctx.consumeArgs(count)
+    ctx.pushTokens(args[index])
+    return ""
+  }
+}
+
 export const baseMacros = {
   // physics: text spacers (\q… family)
   "\\qq": "\\quad\\text{#1}\\quad",
@@ -87,6 +95,9 @@ export const baseMacros = {
   // silently literal at the renderer switch. Found by the used-minus-defined
   // gate rather than by anyone noticing a formula.
   "\\cross": "\\times",
+  "\\rmse": "\\operatorname{rmse}",
+  "\\MSE": "\\operatorname{MSE}",
+  "\\class": keepArg(1, 2),
   "\\tr": "\\operatorname{Tr}",
   "\\Tr": "\\operatorname{Tr}",
   "\\rank": "\\operatorname{rank}",
@@ -118,6 +129,8 @@ export const baseMacros = {
   "\\argmin": "\\operatorname{argmin}",
   "\\invlogit": "\\operatorname{logit}^{-1}",
   "\\hVar": "\\widehat{\\operatorname{V}}",
+  "\\texttip": keepArg(0, 2),
+  "\\mathtip": keepArg(0, 2),
 
   // Paired delimiters. Skip, 2026-09-12: "i said \p \cb \sb".
   //
@@ -129,4 +142,7 @@ export const baseMacros = {
   "\\p": pairedDelimiter("(", ")"),
   "\\sb": pairedDelimiter("[", "]"),
   "\\cb": pairedDelimiter("\\{", "\\}"),
+  "\\pp": "\\left(#1\\right)",
+  "\\sbb": "\\left[#1\\right]",
+  "\\cbb": "\\left\\{#1\\right\\}",
 }

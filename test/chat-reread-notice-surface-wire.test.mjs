@@ -121,6 +121,7 @@ os.setPriority = (...args) => {
       ...process.env, HOST: '127.0.0.1', PORT: String(port),
       PROJECTS_DIR: join(root, 'projects'), TLDA_FLEET_DB: dbPath,
       TLDA_CONFIG_DIR: configDir, TLDA_ENV: ENV_NAME, TLDA_DEV_SERVER: '1',
+      TLDA_TLS_CERT: join(root, 'no-cert.pem'), TLDA_TLS_KEY: join(root, 'no-key.pem'),
       TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1',
       NODE_OPTIONS: [`--require=${shimPath}`, process.env.NODE_OPTIONS].filter(Boolean).join(' '),
     },
@@ -131,7 +132,16 @@ os.setPriority = (...args) => {
     await waitForServer(child)
     initFleet({ notification: async () => {} })
 
-    // 1. A plain chat returns the default text with a usable amend id.
+    // 1. Default config (`DEFAULT_REREAD_NOTICE_SURFACES = ['edit']`) keeps clean chat quiet.
+    const defaultQuiet = await handleFleetTool('chat', {
+      message: 'reread probe default quiet',
+      to: DEAD_RECIPIENT,
+    })
+    assertSent(defaultQuiet)
+    assert.ok(!toolText(defaultQuiet).includes('Reread check:'), `default chat should not print Reread check: ${toolText(defaultQuiet)}`)
+
+    // 1b. Opting chat in (`surfaces: [chat, edit]`) returns the default text with a usable amend id.
+    writeDaemonYaml('rereadNotice:\n  surfaces: [chat, edit]\n')
     const plain = await handleFleetTool('chat', {
       message: 'reread probe one',
       to: DEAD_RECIPIENT,
@@ -142,7 +152,7 @@ os.setPriority = (...args) => {
     const amendId = Number(toolText(plain).match(/message id (\d+)/)?.[1])
     assert.ok(Number.isSafeInteger(amendId), `no amend id in chat result: ${toolText(plain)}`)
 
-    // 2. The amend id edits in place — and the notice fires on the amend too.
+    // 2. The amend id edits in place — and the notice fires on the amend too when chat is enabled.
     const amended = await handleFleetTool('chat', {
       amend_id: amendId,
       message: 'reread probe one, amended',
@@ -168,7 +178,7 @@ os.setPriority = (...args) => {
     )
 
     // 4a. Custom text replaces the default; {amend} expands to the live call.
-    writeDaemonYaml('rereadNotice:\n  text: "CUSTOM NOTICE {amend} done"\n')
+    writeDaemonYaml('rereadNotice:\n  surfaces: [chat]\n  text: "CUSTOM NOTICE {amend} done"\n')
     const custom = await handleFleetTool('chat', {
       message: 'reread probe custom',
       to: DEAD_RECIPIENT,
@@ -183,8 +193,8 @@ os.setPriority = (...args) => {
       `placeholder did not expand to the live amend call: ${toolText(custom)}`,
     )
 
-    // 4b. Empty text removes the section entirely.
-    writeDaemonYaml('rereadNotice:\n  text: ""\n')
+    // 4b. Empty text removes the section entirely even when chat surface is enabled.
+    writeDaemonYaml('rereadNotice:\n  surfaces: [chat]\n  text: ""\n')
     const off = await handleFleetTool('chat', {
       message: 'reread probe off',
       to: DEAD_RECIPIENT,
@@ -213,14 +223,14 @@ os.setPriority = (...args) => {
       `malformed config did not produce its reason: ${toolText(broken)}`,
     )
 
-    // The rewrite cycle ends where it started: the default text is back.
+    // The rewrite cycle ends where it started: default config leaves chat quiet.
     writeDaemonYaml()
     const restored = await handleFleetTool('chat', {
       message: 'reread probe restored',
       to: DEAD_RECIPIENT,
     })
     assertSent(restored)
-    assert.ok(toolText(restored).includes(DEFAULT_REREAD_NOTICE_TEXT), 'default text missing after config restore')
+    assert.ok(!toolText(restored).includes('Reread check:'), 'default config should keep chat quiet after restore')
   } finally {
     // Close the MCP-side channel before killing the server: its reconnect
     // loop would otherwise keep this process alive forever after shutdown.

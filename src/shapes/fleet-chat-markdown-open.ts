@@ -5,6 +5,7 @@ import { getDeviceId, getHumanId, isDeviceReady } from '../fleet/fleet-data.mjs'
 import { dispatchManagedAnnotationViewerRequest } from '../wm/annotation-viewer-surface'
 import { clientPointToPage } from '../wm/viewport-coordinates'
 import { openProjectName } from '../openProjectName'
+import { sourceChipFallbackTitle } from '../../shared/markdown-title.mjs'
 
 type MarkdownColumnOptions = {
   editor: Editor
@@ -109,9 +110,9 @@ type LiveMarkdownViewerOptions = {
 export function resolveLiveMarkdown(
   projectName: string | null,
   sourcePath: string | undefined,
-  title: string,
-  sourceUrl: string | undefined,
-): Promise<{ ok: true; outputFile: string } | { ok: false; error: string }> {
+  _title?: string,
+  sourceUrl?: string | undefined,
+): Promise<{ ok: true; outputFile: string; title?: string } | { ok: false; error: string }> {
   if (!projectName || !sourcePath) {
     return Promise.resolve({ ok: false, error: projectName ? 'no source path' : 'no open document' })
   }
@@ -122,13 +123,18 @@ export function resolveLiveMarkdown(
     // on another machine -- so the chip's uploaded copy travels with the
     // request. It is the only route to the bytes when the clicked document
     // has to be added to this project's branch.
-    body: JSON.stringify({ sourcePath, title, sourceUrl }),
+    body: JSON.stringify({ sourcePath, sourceUrl }),
   }).then(async (res) => {
     const result = await res.json().catch(() => null)
     if (!res.ok || !result?.ok || !result?.outputFile) {
       return { ok: false as const, error: result?.error || `HTTP ${res.status}` }
     }
-    return { ok: true as const, outputFile: result.outputFile as string }
+    const resolvedTitle = typeof result.title === 'string' && result.title ? result.title : undefined
+    return {
+      ok: true as const,
+      outputFile: result.outputFile as string,
+      ...(resolvedTitle ? { title: resolvedTitle } : {}),
+    }
   }).catch((err) => ({
     ok: false as const,
     error: err instanceof Error ? err.message : String(err),
@@ -153,6 +159,7 @@ export function openLiveMarkdownViewer(options: LiveMarkdownViewerOptions): Prom
 
   // Returned, not voided: the caller's re-entrancy guard clears when this
   // settles, so the chip stays marked for exactly as long as the work runs.
+  let resolvedTitle = title
   const resolveLive = resolveLiveMarkdown(projectName, sourcePath, title, sourceUrl)
   return resolveLive.then((resolved) => {
     if (!resolved.ok || !projectName) {
@@ -163,8 +170,9 @@ export function openLiveMarkdownViewer(options: LiveMarkdownViewerOptions): Prom
       showError?.(CHIP_OPEN_FAILED)
       return
     }
+    resolvedTitle = resolved.title || title
     const url = `/docs/${projectName}/${resolved.outputFile}?t=${Date.now()}`
-    return createTemporaryMarkdownColumn(mainEditor, anchor, title, '', {
+    return createTemporaryMarkdownColumn(mainEditor, anchor, resolvedTitle, '', {
       ...(sourceShapeId ? { sourceChatShapeId: sourceShapeId } : {}),
       materializedDoc: projectName,
       materializedFile: resolved.outputFile,
@@ -176,7 +184,7 @@ export function openLiveMarkdownViewer(options: LiveMarkdownViewerOptions): Prom
       surfaceKey: result.surface.surfaceId,
       bounds: { x: result.bounds.x, y: result.bounds.y, w: result.bounds.w, h: result.bounds.h },
       shapeIds: [result.surface.payload.shapeId],
-      label: title || 'Markdown chip',
+      label: resolvedTitle || 'Markdown chip',
       chipRect: {
         left: placement.left,
         top: placement.top,
@@ -238,7 +246,7 @@ export function openMarkdownChipFromTarget(options: OpenMarkdownChipOptions): bo
     // The click is consumed either way — a second click while the first is
     // still running is the same intent, not a second document.
     if (!beginChipOpen(mdChip, openKey)) return true
-    const title = mdChip.getAttribute('title') || mdChip.textContent || 'source'
+    const title = sourceChipFallbackTitle(chipPath, mdChip.textContent)
     // Provenance chips are a shared-file chip plus a section focus. The path
     // opens as the live versioned document; a chip with no path opens nothing
     // and the failure goes to the error surface.

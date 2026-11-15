@@ -829,7 +829,7 @@ export function getSuggestRestartCooldownMs() {
 // "Here's". test/reread-notice-default-text.test.mjs diffs this against the
 // spec; do not paraphrase, rewrap, or "fix" it here.
 export const DEFAULT_REREAD_NOTICE_TEXT = "before you commit to sending a message or making an edit, reread it. Does it contain any vague or broken references? Here's the test. When you refer to something, would a reader immediately know what you were talking about, or would they have to guess or search through the document or chat history."
-export const DEFAULT_REREAD_NOTICE_SURFACES = ['chat', 'edit']
+export const DEFAULT_REREAD_NOTICE_SURFACES = ['edit']
 export const DEFAULT_REREAD_NOTICE_EDIT_EXTENSIONS = ['qmd', 'md', 'tex', 'Rmd']
 
 // The reread notice (docs/spec/reread-notice.md), resolved from daemon.yaml

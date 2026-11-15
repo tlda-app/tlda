@@ -89,6 +89,7 @@ test('nonowner-first click adopts the original file and native edits refresh its
     const body = await res.json()
     assert.equal(res.status, 200, JSON.stringify(body))
     assert.equal(body.projectPath, 'outline.md')
+    assert.equal(body.title, 'Shared outline')
     assert.equal(body.live, true)
     assert.deepEqual(calls, [['nonowner', 'repo-path'], ['owner', 'repo-path'], ['owner', 'adopt-document']])
     assert.equal(git(checkout, 'ls-files', 'outline.md'), 'outline.md')

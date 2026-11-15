@@ -129,7 +129,7 @@ Proposed key, absent = the default text above, empty string = off:
 ```yaml
 rereadNotice:
   text: "<format string; default is Skip's test verbatim>"
-  surfaces: [chat, edit]          # which surfaces print it
+  surfaces: [edit]                # which surfaces print it ([chat, edit] opts chat in)
   editExtensions: [qmd, md, tex, Rmd]
 ```
 

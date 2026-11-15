@@ -102,6 +102,36 @@ export function macRoleConfigTarget(role, envName = 'testing') {
   throw new Error('imac-role config apply supports only the testing and preview-store environments')
 }
 
+/** Parse shell `KEY=VALUE` / `export KEY=VALUE` assignments from `config/imac.env`. */
+export function parseRoleEnv(text) {
+  const values = {}
+  for (const rawLine of String(text || '').split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line || line.startsWith('#')) continue
+    const match = line.match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$/)
+    if (!match) continue
+    const [, key, rest] = match
+    let value = rest.trim()
+    if ((value.startsWith("'") && value.endsWith("'")) || (value.startsWith('"') && value.endsWith('"'))) {
+      value = value.slice(1, -1)
+    } else {
+      value = value.replace(/\s+#.*$/, '').trim()
+    }
+    values[key] = value
+  }
+  return values
+}
+
+export function resolveRoleEnvironment(role, environment = {}) {
+  const envFile = join(role, 'config/imac.env')
+  const fallback = existsSync(envFile) ? parseRoleEnv(readFileSync(envFile, 'utf8')) : {}
+  const resolved = { ...fallback }
+  for (const [key, value] of Object.entries(environment || {})) {
+    if (value !== undefined) resolved[key] = value
+  }
+  return resolved
+}
+
 /** Read the same existing listener declaration as role-start/role-stop. */
 export function macRoleListeners(role) {
   const text = readFileSync(join(role, 'config/imac.env'), 'utf8')
@@ -651,10 +681,10 @@ async function fetchJSON(url, options = {}) {
   return response.json()
 }
 
-async function verifyBindings(origin, config, environment) {
+async function verifyBindings(origin, config, environment, requestJSON = fetchJSON) {
   for (const binding of config.hostedEvents?.bindings || []) {
     const version = '2026-07-28', name = 'hosted_binding'
-    const result = await fetchJSON(origin + '/mcp/hosted', { method: 'POST', headers: {
+    const result = await requestJSON(origin + '/mcp/hosted', { method: 'POST', headers: {
       authorization: 'Bearer ' + environment[binding.tokenEnv], 'content-type': 'application/json',
       'mcp-protocol-version': version, 'mcp-method': 'tools/call', 'mcp-name': name,
       'x-tlda-hosted-thread': binding.hostedThreadId,
@@ -738,7 +768,7 @@ export async function verifyRole(role, sha, configs, environment, priorPids = nu
     const { bootAtStartup: _installedBoot, ...installedConfig } = YAML.parse(readFileSync(target.installed, 'utf8'))
     const { bootAtStartup: _requestedBoot, ...requestedConfig } = config
     if (!isDeepStrictEqual(installedConfig, requestedConfig)) throw new Error(`Installed ${target.name} role configuration differs from the requested configuration`)
-    if (config.serverEntry !== 'classroom') await verifyBindings(origin, config, environment)
+    if (config.serverEntry !== 'classroom') await verifyBindings(origin, config, resolveRoleEnvironment(role, environment), requestJSON)
   }
   console.log(`Verified role listeners ${listeners.join(', ')}, their loops and configured services at ${sha}`)
   return current
@@ -823,8 +853,9 @@ export async function applyMacRoleConfig({ role, envName = 'testing', file, dryR
   const bootPlan = planRoleBoot({ role, target, listeners, config: newConfig, user, home, directory: bootDirectory, exec: bootExec })
   const beforeConfigs = [[target.origin, oldConfig]]
   const afterConfigs = [[target.origin, newConfig]]
+  const roleEnvironment = resolveRoleEnvironment(role, environment)
   for (const binding of newConfig.hostedEvents?.bindings || []) {
-    if (typeof environment[binding.tokenEnv] !== 'string' || environment[binding.tokenEnv].length < 32) throw new Error(`Required role credential is absent: ${binding.tokenEnv}`)
+    if (typeof roleEnvironment[binding.tokenEnv] !== 'string' || roleEnvironment[binding.tokenEnv].length < 32) throw new Error(`Required role credential is absent: ${binding.tokenEnv}`)
   }
   const rows = !isDeepStrictEqual(oldConfig, newConfig) ? [{ source, installed, before, after }] : []
   for (const name of launchChanged) {

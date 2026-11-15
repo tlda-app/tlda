@@ -22,11 +22,11 @@ function writeDaemon(yaml) {
   writeFileSync(join(dir, 'daemon.yaml'), yaml)
 }
 
-test('absent key resolves to Skip\u2019s test on both surfaces', () => {
+test('absent key resolves to Skip\u2019s test on the edit surface only by default', () => {
   writeDaemon('statusScanSeconds: 3\n')
   const resolved = getRereadNotice()
   assert.equal(resolved.text, DEFAULT_REREAD_NOTICE_TEXT)
-  assert.deepEqual(resolved.surfaces, ['chat', 'edit'])
+  assert.deepEqual(resolved.surfaces, ['edit'])
   assert.deepEqual(resolved.editExtensions, ['qmd', 'md', 'tex', 'rmd'])
 })
 
@@ -34,14 +34,14 @@ test('null block resolves to defaults', () => {
   writeDaemon('statusScanSeconds: 3\nrereadNotice:\n')
   const resolved = getRereadNotice()
   assert.equal(resolved.text, DEFAULT_REREAD_NOTICE_TEXT)
-  assert.deepEqual(resolved.surfaces, ['chat', 'edit'])
+  assert.deepEqual(resolved.surfaces, ['edit'])
 })
 
 test('empty text is the off signal and survives resolution', () => {
   writeDaemon('rereadNotice:\n  text: ""\n')
   const resolved = getRereadNotice()
   assert.equal(resolved.text, '')
-  assert.deepEqual(resolved.surfaces, ['chat', 'edit'])
+  assert.deepEqual(resolved.surfaces, ['edit'])
 })
 
 test('a full custom block resolves verbatim with normalized extensions', () => {
@@ -72,7 +72,7 @@ test('resolved lists are copies, not the exported defaults', () => {
   assert.notEqual(resolved.surfaces, DEFAULT_REREAD_NOTICE_SURFACES)
   resolved.surfaces.push('chat')
   resolved.editExtensions.push('chat')
-  assert.deepEqual(getRereadNotice().surfaces, ['chat', 'edit'])
+  assert.deepEqual(getRereadNotice().surfaces, ['edit'])
   assert.deepEqual(DEFAULT_REREAD_NOTICE_EDIT_EXTENSIONS, ['qmd', 'md', 'tex', 'Rmd'])
 })
 

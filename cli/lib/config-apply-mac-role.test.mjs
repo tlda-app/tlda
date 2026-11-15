@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import YAML from 'yaml'
 import { fileURLToPath } from 'node:url'
-import { macRoleConfigTarget, macRoleListeners, macRoleLoops, assertMacRoleCheckout, applyMacRoleConfig, verifyRole, validateHostedRoleAddition, brokerHealthProblem, validateCloudRoleMigration, validateCloudLaunchChange, validateMacRoleConfigChange, checkLaunchToken, planRoleSecrets, installRoleSecrets, installRoleConfiguration, restoreRoleSecrets, runScript, transitionMacRoleConfig, brokerSettingsDrift, prepareNewCloudAccounts, planRoleBoot, roleBootLabel, renderRoleBootPlist, launchdOverride } from './config-apply-mac-role.mjs'
+import { macRoleConfigTarget, macRoleListeners, macRoleLoops, assertMacRoleCheckout, applyMacRoleConfig, verifyRole, validateHostedRoleAddition, brokerHealthProblem, validateCloudRoleMigration, validateCloudLaunchChange, validateMacRoleConfigChange, checkLaunchToken, planRoleSecrets, installRoleSecrets, installRoleConfiguration, restoreRoleSecrets, runScript, transitionMacRoleConfig, brokerSettingsDrift, prepareNewCloudAccounts, planRoleBoot, roleBootLabel, renderRoleBootPlist, launchdOverride, parseRoleEnv, resolveRoleEnvironment } from './config-apply-mac-role.mjs'
 
 const binding = (id, session) => ({ recipientId: id, hostedThreadId: session, tokenEnv: 'OWNER_TOKEN', claudeCloud: { mode: 'cli', accountContext: '/srv/claude/owner' }, fleetChat: { mode: 'local' }, documentRead: true, fleetRead: true })
 const before = { tokenGating: true, hostedEvents: { namespace: 'role', callbackOrigins: [], bindings: [binding('fleet:old', 'session_old')] } }
@@ -1479,4 +1479,158 @@ test('launchd overrides parse both macOS spellings and refuse anything else with
   assert.equal(launchdOverride(`disabled services = {\n\t"${label}" => true\n}`, label), 'disabled')
   assert.equal(launchdOverride(`disabled services = {\n\t"${label}.other" => disabled\n}`, label), 'none')
   assert.throws(() => launchdOverride(`\t"${label}" => maybe`, label), /reported "\\"com\.tlda\.role-boot\.tlda\\" => maybe"/)
+})
+
+test('applyMacRoleConfig and verifyRole fall back to config/imac.env for hostedEvents.bindings while explicit environment still wins', async t => {
+  const envToken = 'imac-env-hosted-events-token-0123456789abcdef'
+  const explicitToken = 'explicit-override-hosted-token-fedcba9876543210'
+  assert.deepEqual(parseRoleEnv([
+    '# role environment',
+    "IMAC_ROLE_LISTENERS='testing'",
+    `export TLDA_HOSTED_EVENTS_TOKEN="${envToken}"`,
+    'PLAIN_VALUE=hello # trailing comment',
+  ].join('\n')), {
+    IMAC_ROLE_LISTENERS: 'testing',
+    TLDA_HOSTED_EVENTS_TOKEN: envToken,
+    PLAIN_VALUE: 'hello',
+  })
+
+  const hostedBinding = (id, session) => ({
+    recipientId: id,
+    hostedThreadId: session,
+    tokenEnv: 'TLDA_HOSTED_EVENTS_TOKEN',
+    claudeCloud: { mode: 'cli', accountContext: '/srv/claude/owner' },
+    fleetChat: { mode: 'local' },
+    documentRead: true,
+    fleetRead: true,
+  })
+  const initialConfig = {
+    tokenGating: true,
+    hostedEvents: { namespace: 'role', callbackOrigins: [], bindings: [hostedBinding('fleet:old', 'session_old')] },
+  }
+  const candidateConfig = {
+    ...structuredClone(initialConfig),
+    hostedEvents: {
+      ...structuredClone(initialConfig.hostedEvents),
+      bindings: [hostedBinding('fleet:old', 'session_old'), hostedBinding('fleet:new', 'session_new')],
+    },
+  }
+
+  const { home, role, target, daemons, directory } = bootRole(t, { config: initialConfig, listeners: 'testing' })
+  writeFileSync(join(role, 'config/deploy.json'), JSON.stringify({ testingOrigin: 'https://testing.example.test' }))
+  const candidateFile = join(home, 'candidate.yaml')
+  writeFileSync(candidateFile, YAML.stringify(candidateConfig))
+  const sha = 'a'.repeat(40)
+
+  // 1. Absent from both environment and config/imac.env -> fails cleanly with absent credential error
+  await assert.rejects(
+    applyMacRoleConfig({
+      role,
+      envName: 'testing',
+      file: candidateFile,
+      dryRun: true,
+      environment: {},
+      readGit: args => (args[0] === 'symbolic-ref' ? 'main' : sha),
+      boot: { directory: daemons, exec: () => 'disabled services = {\n}\n', user: 'operator', home, interactive: false },
+    }),
+    /Required role credential is absent: TLDA_HOSTED_EVENTS_TOKEN/,
+  )
+
+  // 2. Present in config/imac.env, omitted from environment -> dryRun and full apply + verifyRole succeed!
+  writeFileSync(
+    join(role, 'config/imac.env'),
+    `IMAC_ROLE_LISTENERS='testing'\nexport TLDA_HOSTED_EVENTS_TOKEN='${envToken}'\n`,
+  )
+  assert.equal(resolveRoleEnvironment(role, {}).TLDA_HOSTED_EVENTS_TOKEN, envToken)
+  assert.equal(
+    resolveRoleEnvironment(role, { TLDA_HOSTED_EVENTS_TOKEN: explicitToken }).TLDA_HOSTED_EVENTS_TOKEN,
+    explicitToken,
+  )
+
+  const seenAuthHeaders = []
+  let pidEpoch = 300
+  const makeVerifyRole = () => (selectedRole, expectedSha, configs, passedEnv, priorPids) => {
+    const currentPid = ++pidEpoch
+    return verifyRole(selectedRole, expectedSha, configs, passedEnv, priorPids, {
+      readPids: () => ({ testing: currentPid, 'testing.child': currentPid + 1000 }),
+      readProcess: () => '/srv/checkout/server/unified-server.mjs',
+      requestJSON: async (url, options = {}) => {
+        if (url.endsWith('/api/build-info')) return { gitSha: expectedSha, branch: 'main' }
+        if (url.endsWith('/api/health')) return { ok: true, store: 'up', broker: 'off' }
+        if (url.endsWith('/mcp/hosted')) {
+          seenAuthHeaders.push(options.headers?.authorization)
+          const threadId = options.headers?.['x-tlda-hosted-thread']
+          const recipientId = threadId === 'session_new' ? 'fleet:new' : 'fleet:old'
+          return {
+            result: {
+              structuredContent: {
+                recipient_id: recipientId,
+                hosted_thread_id: threadId,
+              },
+            },
+          }
+        }
+        throw new Error(`unexpected url ${url}`)
+      },
+    })
+  }
+
+  // Explicit invalid environment value still overrides imac.env and gets rejected
+  await assert.rejects(
+    applyMacRoleConfig({
+      role,
+      envName: 'testing',
+      file: candidateFile,
+      dryRun: true,
+      environment: { TLDA_HOSTED_EVENTS_TOKEN: 'too-short' },
+      readGit: args => (args[0] === 'symbolic-ref' ? 'main' : sha),
+      boot: { directory: daemons, exec: () => 'disabled services = {\n}\n', user: 'operator', home, interactive: false },
+    }),
+    /Required role credential is absent: TLDA_HOSTED_EVENTS_TOKEN/,
+  )
+
+  // Omitted environment falls back to config/imac.env across planning and verifyBindings
+  await applyMacRoleConfig({
+    role,
+    envName: 'testing',
+    file: candidateFile,
+    environment: {},
+    applyLog: { directory, id: 'imac-env-fallback' },
+    operations: {
+      requireTeachingOperation: async () => {},
+      verifyRole: makeVerifyRole(),
+      runScript: async (_role, script) => {
+        if (script === 'role-start.sh') writeFileSync(target.installed, readFileSync(target.source))
+      },
+    },
+    readGit: args => (args[0] === 'symbolic-ref' ? 'main' : sha),
+    boot: { directory: daemons, exec: () => 'disabled services = {\n}\n', user: 'operator', home, interactive: true },
+  })
+  assert.ok(seenAuthHeaders.length >= 2)
+  assert.ok(seenAuthHeaders.every(h => h === `Bearer ${envToken}`), `expected imac.env bearer token, got ${seenAuthHeaders.join(', ')}`)
+
+  // Explicit valid environment value takes precedence over config/imac.env
+  seenAuthHeaders.length = 0
+  await verifyRole(role, sha, [[target.origin, candidateConfig]], { TLDA_HOSTED_EVENTS_TOKEN: explicitToken }, null, {
+    readPids: () => ({ testing: 500, 'testing.child': 1500 }),
+    readProcess: () => '/srv/checkout/server/unified-server.mjs',
+    requestJSON: async (url, options = {}) => {
+      if (url.endsWith('/api/build-info')) return { gitSha: sha, branch: 'main' }
+      if (url.endsWith('/api/health')) return { ok: true, store: 'up', broker: 'off' }
+      if (url.endsWith('/mcp/hosted')) {
+        seenAuthHeaders.push(options.headers?.authorization)
+        const threadId = options.headers?.['x-tlda-hosted-thread']
+        return {
+          result: {
+            structuredContent: {
+              recipient_id: threadId === 'session_new' ? 'fleet:new' : 'fleet:old',
+              hosted_thread_id: threadId,
+            },
+          },
+        }
+      }
+      throw new Error(`unexpected url ${url}`)
+    },
+  })
+  assert.deepEqual(seenAuthHeaders, [`Bearer ${explicitToken}`, `Bearer ${explicitToken}`])
 })

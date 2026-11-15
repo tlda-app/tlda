@@ -111,7 +111,7 @@ export function DeckNavControls({
   onAdvance,
   onPrevFragment,
   onSelectSlide,
-  onSelectFragment,
+  onSelectFragment: _onSelectFragment,
   counterNote,
 }: {
   currentSlide: number
@@ -165,8 +165,8 @@ export function DeckNavControls({
     </span>
     {/* The forward cluster keeps <, >, and >| in stable slots so > does not
         move between slides with and without fragments. Beneath it sits the
-        scrollable outline wheel with a thumb (›) on the active slide or
-        fragment step. */}
+        scrollable slide-title outline wheel with section bars and active/fragment
+        position marked on the current slide row. */}
     <div className="slides-nav-cluster">
       <button
         className="slides-nav-button slides-nav-button--prev-fragment"
@@ -209,10 +209,14 @@ export function DeckNavControls({
         >
           {outlineSlides.map(slide => {
             const isCurrent = slide.index === currentSlide
+            const fragTotal = Math.max(slide.fragments.length, isCurrent ? (fragment?.total ?? 0) : 0)
             const clampedStep = isCurrent
-              ? Math.max(0, Math.min(activeFragmentStep, slide.fragments.length))
-              : -1
-            const slideActive = isCurrent && clampedStep === 0
+              ? Math.max(0, Math.min(activeFragmentStep, fragTotal))
+              : 0
+            const showFragmentProgress = isCurrent && fragTotal > 0 && clampedStep > 0
+            const thumbOffsetPx = showFragmentProgress
+              ? Math.round((clampedStep / (fragTotal + 1)) * 6 * 10) / 10
+              : 0
             return (
               <div key={slide.index} className="slides-outline-group" data-slide-group={slide.index}>
                 {slide.isSection && slide.index > 0 && (
@@ -224,45 +228,35 @@ export function DeckNavControls({
                 )}
                 <button
                   type="button"
-                  className={`slides-outline-row slides-outline-row--slide${slideActive ? ' is-active' : ''}${isCurrent ? ' is-current-slide' : ''}${slide.isSection ? ' is-section' : ''}`}
+                  className={`slides-outline-row slides-outline-row--slide${isCurrent ? ' is-active is-current-slide' : ''}${slide.isSection ? ' is-section' : ''}${showFragmentProgress ? ' has-fragment-progress' : ''}`}
                   data-outline-kind="slide"
                   data-slide-index={slide.index}
                   data-depth="0"
-                  data-active={slideActive ? 'true' : 'false'}
+                  data-active={isCurrent ? 'true' : 'false'}
                   data-section={slide.isSection ? 'true' : undefined}
-                  aria-current={slideActive ? 'step' : isCurrent ? 'location' : undefined}
+                  data-fragment-current={isCurrent && fragTotal > 0 ? clampedStep : undefined}
+                  data-fragment-total={isCurrent && fragTotal > 0 ? fragTotal : undefined}
+                  aria-current={isCurrent ? 'step' : undefined}
                   onClick={() => onSelectSlide?.(slide.index)}
                   {...swallow}
                 >
-                  <span className="slides-outline-thumb" aria-hidden="true">{slideActive ? '›' : ''}</span>
+                  <span
+                    className="slides-outline-thumb"
+                    aria-hidden="true"
+                    style={thumbOffsetPx ? { transform: `translateY(${thumbOffsetPx}px)` } : undefined}
+                  >
+                    {isCurrent ? '›' : ''}
+                  </span>
                   <span className="slides-outline-label">{slide.title}</span>
-                </button>
-                {slide.fragments.map(frag => {
-                  const fragActive = isCurrent && clampedStep === frag.step
-                  const fragPast = isCurrent && clampedStep > frag.step
-                  const fragLabel = frag.title || `step ${frag.step}`
-                  return (
-                    <button
-                      type="button"
-                      key={frag.step}
-                      className={`slides-outline-row slides-outline-row--fragment${fragActive ? ' is-active' : ''}${fragPast ? ' is-past' : ''}`}
-                      data-outline-kind="fragment"
-                      data-slide-index={slide.index}
-                      data-fragment-step={frag.step}
-                      data-depth="1"
-                      data-active={fragActive ? 'true' : 'false'}
-                      aria-current={fragActive ? 'step' : undefined}
-                      onClick={() => {
-                        if (onSelectFragment) onSelectFragment(slide.index, frag.step)
-                        else onSelectSlide?.(slide.index)
-                      }}
-                      {...swallow}
+                  {showFragmentProgress && (
+                    <span
+                      className="slides-outline-fragment-progress"
+                      aria-label={`Fragment ${clampedStep} of ${fragTotal}`}
                     >
-                      <span className="slides-outline-thumb" aria-hidden="true">{fragActive ? '›' : ''}</span>
-                      <span className="slides-outline-label">{fragLabel}</span>
-                    </button>
-                  )
-                })}
+                      {clampedStep}/{fragTotal}
+                    </span>
+                  )}
+                </button>
               </div>
             )
           })}
@@ -454,14 +448,19 @@ const DECK_NAV_CSS = `
   }
   .slides-outline-label {
     display: inline-block;
+    flex: 0 1 auto;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
-    max-width: 148px;
-  }
-  .slides-outline-row--fragment .slides-outline-label {
-    padding-left: 10px;
-    font-size: 10px;
     max-width: 138px;
+  }
+  .slides-outline-fragment-progress {
+    flex: 0 0 auto;
+    margin-left: 5px;
+    font-size: 9.5px;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.72;
   }
   .tl-theme__dark .slides-navigator {
     color: #e0e0e0 !important;
