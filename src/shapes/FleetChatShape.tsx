@@ -4869,9 +4869,34 @@ function FleetChatInner({ shape }: { shape: any }) {
     }
     await openAgentChat(editor, fleetAgentExactName(agent), agentChatScreenPoint(shapeContainerRef.current), interactionFrameRef.current)
   }, [addToast, editor])
+  // The interaction-mode glyph on an agent's chat name is that agent's mode
+  // control: a tap opens a picker of the three glyphs, and a choice posts the
+  // agent's new mode. A tap anywhere else on the name opens the agent's chat.
+  const [modePicker, setModePicker] = useState<null | {
+    agentId: string
+    mode: string
+    left: number
+    top: number
+    pending: boolean
+    error: string | null
+  }>(null)
   const openAgentChatFromTarget = useCallback((target: HTMLElement): boolean => {
     const ref = (target.closest('.agent-nick[data-agent-id]') as HTMLElement | null)?.dataset.agentId
     if (!ref) return false
+    const glyph = target.closest('.agent-mode-glyph') as HTMLElement | null
+    if (glyph) {
+      const rect = glyph.getBoundingClientRect()
+      // Opening is idempotent: the tap and the browser's follow-up click both land here.
+      setModePicker({
+        agentId: ref,
+        mode: glyph.dataset.mode || '',
+        left: rect.left,
+        top: rect.bottom + 2,
+        pending: false,
+        error: null,
+      })
+      return true
+    }
     void openChatWithAgentRef(ref)
     return true
   }, [openChatWithAgentRef])
@@ -5545,40 +5570,6 @@ function FleetChatInner({ shape }: { shape: any }) {
     }
   }, [chatLogEl, agentHover])
 
-  // The interaction-mode glyph on an agent's chat name is that agent's mode
-  // control: a click opens a picker of the three glyphs, and a choice posts the
-  // agent's new mode. Captured here so the name's drag and hover never start.
-  const [modePicker, setModePicker] = useState<null | {
-    agentId: string
-    mode: string
-    left: number
-    top: number
-    pending: boolean
-    error: string | null
-  }>(null)
-  useEffect(() => {
-    const logEl = chatLogEl
-    if (!logEl) return
-    function onGlyphDown(e: PointerEvent) {
-      const glyph = (e.target as HTMLElement | null)?.closest?.('.agent-mode-glyph') as HTMLElement | null
-      const agentId = (glyph?.closest('.agent-nick[data-agent-id]') as HTMLElement | null)?.dataset.agentId
-      if (!glyph || !agentId) return
-      e.stopPropagation()
-      e.preventDefault()
-      agentHover.scheduleHide()
-      const rect = glyph.getBoundingClientRect()
-      setModePicker(current => current?.agentId === agentId ? null : {
-        agentId,
-        mode: glyph.dataset.mode || '',
-        left: rect.left,
-        top: rect.bottom + 2,
-        pending: false,
-        error: null,
-      })
-    }
-    logEl.addEventListener('pointerdown', onGlyphDown, true)
-    return () => logEl.removeEventListener('pointerdown', onGlyphDown, true)
-  }, [chatLogEl, agentHover])
   useEffect(() => {
     if (!modePicker) return
     function onOutside(e: PointerEvent) {
