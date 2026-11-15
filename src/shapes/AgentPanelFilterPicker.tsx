@@ -30,12 +30,12 @@ export function AgentPanelFilterPicker({ filter, field, query, options, loading,
     <div className="fleet-agents-mint-choices">
       {field === 'activity' ? <>
         {[['Last hour', 1], ['Last day', 24], ['Last week', 168]].map(([label, hours]) => <button key={label} type="button" className="fleet-agents-mint-choice"
-          onClick={() => onChange({ ...filter, activeSince: new Date(Date.now() - Number(hours) * 3600000).toISOString(), activeUntil: '' })}>{label}</button>)}
-        <button type="button" className="fleet-agents-mint-choice" onClick={() => onChange({ ...filter, activeSince: '', activeUntil: '' })}>Any time</button>
+          onClick={() => onChange({ ...filter, activeWithinMs: Number(hours) * 3600000, activeSince: '', activeUntil: '' })}>{label}</button>)}
+        <button type="button" className="fleet-agents-mint-choice" onClick={() => onChange({ ...filter, activeWithinMs: 0, activeSince: '', activeUntil: '' })}>Any time</button>
         {(['activeSince', 'activeUntil'] as const).map(key => <label key={key} className="fleet-agents-filter-date">
           {key === 'activeSince' ? 'From' : 'Until'}
           <input type="datetime-local" aria-label={key === 'activeSince' ? 'Activity from' : 'Activity until'} value={localDateValue(filter[key])}
-            onChange={e => onChange({ ...filter, [key]: e.target.value ? new Date(e.target.value).toISOString() : '' })} />
+            onChange={e => onChange({ ...filter, activeWithinMs: 0, [key]: e.target.value ? new Date(e.target.value).toISOString() : '' })} />
         </label>)}
         <span className="fleet-agents-mint-empty">Actual activity, including hibernating agents</span>
       </> : field === 'talked' ? <>

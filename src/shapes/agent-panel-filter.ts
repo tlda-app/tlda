@@ -4,11 +4,12 @@ export type AgentPanelFilter = {
   project: string
   activeSince: string
   activeUntil: string
+  activeWithinMs: number
   talkedToMe: boolean
 }
 
 export const EMPTY_AGENT_PANEL_FILTER: AgentPanelFilter = {
-  name: '', model: '', project: '', activeSince: '', activeUntil: '', talkedToMe: false,
+  name: '', model: '', project: '', activeSince: '', activeUntil: '', activeWithinMs: 0, talkedToMe: false,
 }
 
 export function hasAgentPanelFilter(filter: AgentPanelFilter): boolean {
@@ -18,12 +19,13 @@ export function hasAgentPanelFilter(filter: AgentPanelFilter): boolean {
 export function agentPanelFilterSummary(filter: AgentPanelFilter): string {
   return [filter.name && `name: ${filter.name}`, filter.model && `model: ${filter.model}`,
     filter.project && `project: ${filter.project} + descendants`,
+    filter.activeWithinMs && `active in the last ${filter.activeWithinMs === 3600000 ? 'hour' : filter.activeWithinMs === 86400000 ? 'day' : 'week'}`,
     filter.activeSince && `active since ${new Date(filter.activeSince).toLocaleString()}`,
     filter.activeUntil && `until ${new Date(filter.activeUntil).toLocaleString()}`,
     filter.talkedToMe && 'talked to me'].filter(Boolean).join(' · ')
 }
 
-export function agentPanelFilterQuery(filter: AgentPanelFilter, userId: string, showDead: boolean): URLSearchParams {
+export function agentPanelFilterQuery(filter: AgentPanelFilter, userId: string, showDead: boolean, now = Date.now()): URLSearchParams {
   const terms: string[] = []
   for (const [prefix, value] of [['', filter.name], ['model:', filter.model]]) {
     if (!value) continue
@@ -40,6 +42,7 @@ export function agentPanelFilterQuery(filter: AgentPanelFilter, userId: string, 
     if (!Number.isFinite(date.getTime())) throw new Error('Choose a valid activity date.')
     query.set(key, date.toISOString())
   }
+  if (filter.activeWithinMs) query.set('activeSince', new Date(now - filter.activeWithinMs).toISOString())
   if (filter.activeSince && filter.activeUntil && Date.parse(filter.activeSince) > Date.parse(filter.activeUntil)) {
     throw new Error('Activity start must precede activity end.')
   }

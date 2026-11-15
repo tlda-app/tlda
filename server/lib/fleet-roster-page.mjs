@@ -171,8 +171,76 @@ export function filteredFleetRosterPage(roster, {
 }
 
 
+// History predicates are evaluated only for this candidate page. A cursor can
+// pause inside one agent's raw activity history without treating it as inactive.
+export async function historyFilteredFleetRosterPage(store, candidates, {
+  filterAst, limit, cursor, human, since, until, signal,
+}) {
+  const check = () => { if (signal?.aborted) throw Object.assign(new Error('Roster request cancelled'), { name: 'AbortError', status: 499 }) }
+  const yieldWorker = async () => { await new Promise(resolve => setImmediate(resolve)); check() }
+  check()
+  let after = '', pending = null
+  if (cursor) {
+    let value
+    try { value = JSON.parse(Buffer.from(String(cursor), 'base64url').toString('utf8')) } catch {}
+    if (value?.order !== 'history-id' || typeof value.id !== 'string'
+      || (value.pending && (typeof value.pending.id !== 'string' || !value.pending.cursor))) {
+      throw Object.assign(new Error('invalid fleet roster cursor'), { code: 'INVALID_CURSOR', status: 400 })
+    }
+    after = value.id
+    pending = value.pending || null
+  }
+  const ordered = filteredFleetRosterPage(candidates, {
+    filterAst, labelsForRow: fleetTableLabelsForAgent, order: 'id', limit: candidates.length,
+  }).rows.filter(row => row.id > after)
+  const budget = Math.min(limit, 10)
+  const rows = []
+  let evaluated = 0, activityPages = 0, activityRawRows = 0, nextPending = null
+  for (const agent of ordered) {
+    if (evaluated >= budget || activityPages >= 4) break
+    check()
+    evaluated++
+    const completes = () => { after = agent.id }
+    let matchingAgent = agent
+    if (since !== null || until !== null) {
+      let activityCursor = pending?.id === agent.id ? pending.cursor : null
+      // A relative cutoff advances between user-requested pages. Everything
+      // remaining after this cursor is older still, so this candidate is done.
+      if (activityCursor && since && activityCursor.timestamp < since) { completes(); continue }
+      let matched = false, matchedAt = null
+      do {
+        check()
+        const result = await store.getAgentActivityPage(agent.id, { since, until, cursor: activityCursor, limit: 250 })
+        activityPages++
+        activityRawRows += result.rawRows
+        await yieldWorker()
+        matched = result.matched
+        matchedAt = result.matchedAt
+        activityCursor = result.nextCursor
+        if (matched || !activityCursor) break
+      } while (activityPages < 4)
+      if (matched) matchingAgent = { ...agent, activityMatchedAt: matchedAt }
+      else if (activityCursor) { nextPending = { id: agent.id, cursor: activityCursor }; break }
+      else { completes(); continue }
+    }
+    // Talked-to is last: names/models/projects and exact activity have already
+    // removed noncandidates before any participant-history probe.
+    if (human) {
+      const contacts = await store.getChatCounterpartIdsForCandidates(human, [agent.id])
+      await yieldWorker()
+      if (!contacts.includes(agent.id)) { completes(); continue }
+    }
+    rows.push(matchingAgent)
+    completes()
+  }
+  check()
+  const hasMore = nextPending || ordered.some(row => row.id > after)
+  const nextCursor = hasMore ? Buffer.from(JSON.stringify({ order: 'history-id', id: after, ...(nextPending ? { pending: nextPending } : {}) })).toString('base64url') : null
+  return { rows, matched: null, nextCursor, evaluatedCandidates: evaluated, activityPages, activityRawRows }
+}
+
 // Shared by the ordinary roster route and scoped hosted discovery.
-export async function readFleetRoster(fleetStore, query = {}, { allowIds = null, projectAgent = agent => agent, knownProjects = [], projectParents = {} } = {}) {
+export async function readFleetRoster(fleetStore, query = {}, { allowIds = null, projectAgent = agent => agent, knownProjects = [], projectParents = {}, signal = null } = {}) {
   // No store means nothing was counted, including the dead. `null` says so;
   // `0` would be the same unmeasured zero this route just stopped reporting.
   if (!fleetStore) return { totals: { awake: 0, hibernating: 0, dead: null, total: null }, agents: [], shown: 0, matched: 0 }
@@ -188,21 +256,23 @@ export async function readFleetRoster(fleetStore, query = {}, { allowIds = null,
   if (activeSince !== null && activeUntil !== null && activeSince > activeUntil) {
     throw Object.assign(new Error('activeSince must not be after activeUntil'), { status: 400 })
   }
-  let counterparts = null
-  const activeInRange = activeUntil !== null
-    ? new Set(await fleetStore.getActiveAgentIdsBetween(activeSince === null ? null : new Date(activeSince).toISOString(), new Date(activeUntil).toISOString()))
-    : null
+  const checkCancelled = () => { if (signal?.aborted) throw Object.assign(new Error('Roster request cancelled'), { name: 'AbortError', status: 499 }) }
+  checkCancelled()
+  let human = null
   if (query.talkedWith) {
-    const human = await fleetStore.getAgent(query.talkedWith)
-    if (!human?.human) throw Object.assign(new Error('talkedWith must identify a human'), { status: 400 })
-    counterparts = new Set(await fleetStore.getChatCounterpartIds(human.id))
+    const actor = await fleetStore.getAgent(query.talkedWith)
+    checkCancelled()
+    if (!actor?.human) throw Object.assign(new Error('talkedWith must identify a human'), { status: 400 })
+    human = actor.id
   }
+  const historyFilter = Boolean(human || activeSince !== null || activeUntil !== null)
   const limit = Math.max(1, Math.min(parseInt(query.limit) || 50, 500))
   // One store call, not three. The worker handles one message at a time, so
   // each separate await was a turn in the queue rather than a query — and
   // one of the three (getAliveAgents) reads an in-memory view and does no
   // query at all. See getFleetTableSnapshot for the measurement.
   const snapshot = await fleetStore.getFleetTableSnapshot?.() || {}
+  checkCancelled()
   // projectAgent puts each daemon's current transport into its agents' health.
   const withinScope = rows => (allowIds ? rows.filter(row => allowIds.has(row.id)) : rows).map(projectAgent)
   const roster = withinScope(snapshot.roster || [])
@@ -231,28 +301,21 @@ export async function readFleetRoster(fleetStore, query = {}, { allowIds = null,
   // stay the live fleet; `filter=dead` lists the dead.
   const deadRoster = filterMentionsDead(filterAst) ? withinScope(await fleetStore.getDeadAgents?.() || []) : []
   const servedRoster = [...roster, ...deadRoster]
-  const hasPanelFilter = Boolean(query.project || counterparts || activeSince !== null || activeUntil !== null)
+  const hasPanelFilter = Boolean(query.project || historyFilter)
   const candidates = filterAst || hasPanelFilter ? [...servedRoster, ...pendingShells] : roster
   const selectedProjects = query.project ? fleetProjectDescendants(String(query.project), projectParents) : null
-  const panelMatches = agent => {
-    if (counterparts && !counterparts.has(agent.id)) return false
-    if (selectedProjects && !selectedProjects.has(fleetAgentProject(agent, knownProjects))) return false
-    if (activeInRange) {
-      if (!activeInRange.has(agent.id)) return false
-    } else if (activeSince !== null) {
-      // last_seen is a heartbeat, not activity; missing activity never matches.
-      const active = Date.parse(agent.last_active)
-      if (!Number.isFinite(active) || active < activeSince) return false
-    }
-    return true
-  }
-  const page = filteredFleetRosterPage(candidates.filter(panelMatches), {
-    filterAst,
-    labelsForRow: fleetTableLabelsForAgent,
-    limit,
-    cursor: query.cursor || null,
-    order: query.order === 'id' ? 'id' : null,
-  })
+  const projectCandidates = candidates.filter(agent => !selectedProjects || selectedProjects.has(fleetAgentProject(agent, knownProjects)))
+  const page = historyFilter
+    ? await historyFilteredFleetRosterPage(fleetStore, projectCandidates, {
+      filterAst, limit, cursor: query.cursor, human, signal,
+      since: activeSince === null ? null : new Date(activeSince).toISOString(),
+      until: activeUntil === null ? null : new Date(activeUntil).toISOString(),
+    })
+    : filteredFleetRosterPage(projectCandidates, {
+      filterAst, labelsForRow: fleetTableLabelsForAgent, limit,
+      cursor: query.cursor || null, order: query.order === 'id' ? 'id' : null,
+    })
+  checkCancelled()
 
   // A zero-match filter is the one place the roster's view and the store's
   // name resolver can disagree. The roster array holds live rows only;
@@ -304,11 +367,13 @@ export async function readFleetRoster(fleetStore, query = {}, { allowIds = null,
     agents: summary.agents.map((row, index) => ({
       ...row,
       last_active: page.rows[index].last_active || null,
+      ...(page.rows[index].activityMatchedAt ? { activityMatchedAt: page.rows[index].activityMatchedAt } : {}),
       project: fleetAgentProject(page.rows[index], knownProjects),
       metadata: { hidden: page.rows[index].metadata?.hidden || false },
     })),
     shown: summary.shown,
     matched: page.matched,
+    ...(historyFilter ? { evaluatedCandidates: page.evaluatedCandidates, activityPages: page.activityPages, activityRawRows: page.activityRawRows } : {}),
     nextCursor: page.nextCursor,
     page_limited: true,
     // `page_limited: true` and a `nextCursor` were already here, and an agent
@@ -316,7 +381,9 @@ export async function readFleetRoster(fleetStore, query = {}, { allowIds = null,
     // fleet had zero dead agents. Machine fields only work on a reader that
     // knows to look for them. This is the same two claims in a sentence, so
     // the response says what it is to anyone who reads it at all.
-    pagination: announcePageJson({
+    pagination: historyFilter
+      ? `Showing ${summary.shown} matching agent rows from ${page.evaluatedCandidates} evaluated candidates; the total matches are not counted.${page.nextCursor ? ` More candidates remain, which may or may not match. Next page: GET /api/fleet-table?${new URLSearchParams({ ...Object.fromEntries(['filter', 'project', 'activeSince', 'activeUntil', 'talkedWith', 'order'].filter(key => query[key]).map(key => [key, query[key]])), limit: String(limit), cursor: page.nextCursor })}` : ' Candidate traversal is complete.'}`
+      : announcePageJson({
       shown: summary.shown,
       total: page.matched,
       noun: 'agent row',

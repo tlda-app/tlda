@@ -105,6 +105,8 @@ export class FleetStoreClient {
       this._recordSettled(waiter, msg.runMs)
       if (msg.error) {
         const err = new Error(msg.error.message)
+        if (msg.error.status) err.status = msg.error.status
+        if (msg.error.code) err.code = msg.error.code
         // Keep the worker-side stack; without it every store failure looks like
         // it originated at this line, which is useless for finding the query.
         err.workerStack = msg.error.stack

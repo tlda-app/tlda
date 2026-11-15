@@ -22,6 +22,8 @@ import path from 'path';
 import os from 'os';
 import { isDeepStrictEqual } from 'node:util';
 import { taskStateDigest } from '../../shared/task-state-digest.mjs';
+import { isActualFleetActivity } from './fleet-event-activity.mjs';
+import { chatCounterpartsForCandidates, agentActivityPage } from './fleet-panel-queries.mjs';
 
 import { createLiveStore } from '../../shared/live-store.ts';
 import { PSEUDO_LABELS, addressTerms, astReadsScopeIdentity, canonicalAstKey, dependencyTerms, parseFilter, evalExpr, evalExprDirectional, astReadsSubscriberLabels, labelsForAgent, walkAgentSetExpr } from '../../shared/fleet-labels.mjs';
@@ -2287,13 +2289,7 @@ export class FleetStore {
     // the agent's MCP reconnecting (every daemon restart re-logs everyone in)
     // and a synthetic event (spawn of an existing agent) is recorded on the
     // agent's behalf; neither is the agent doing anything.
-    const syntheticMeta = typeof metadata === 'string'
-      ? (() => { try { return JSON.parse(metadata) } catch { return null } })()
-      : metadata;
-    const isSyntheticRateLimit = event.type === 'activity'
-      && syntheticMeta?.tool === '_text'
-      && /^You['’]ve hit your (?:session|usage|weekly) limit\b/i.test(String(event.text || '').trim());
-    if (event.from && event.type !== 'login' && !syntheticMeta?.synthetic && !isSyntheticRateLimit) {
+    if (event.from && isActualFleetActivity(event.type, metadata, event.text)) {
       await this._wAwait(this._updateAgentLastActive, [ts, ts, JSON.stringify([event.from])]);
     }
 
@@ -7082,34 +7078,17 @@ export class FleetStore {
     return true;
   }
 
+  getChatCounterpartIdsForCandidates(humanId, candidateIds) {
+    return chatCounterpartsForCandidates(this.db, humanId, candidateIds, this._hasIndex('idx_events_from_type_ts'));
+  }
+
+  getAgentActivityPage(agentId, options) {
+    return agentActivityPage(this.db, agentId, options);
+  }
+
   // Recent contacts outside the loaded chat page. Bound the index walk BEFORE
   // joining/grouping: a limit on the grouped result still scans all history and
   // blocks every other request on the store worker. Addressing remains historical.
-  getChatCounterpartIds(humanId) {
-    // Historical addressing, in both directions, independent of the loaded
-    // inbox, read state and current subscriptions. UNION removes duplicates.
-    return this.db.prepare(`
-      SELECT r.agent_id AS id
-      FROM events e INDEXED BY idx_events_from_type_ts
-      JOIN recipients r ON r.event_id = e.id
-      WHERE e.from_id = ? AND e.type = 'chat' AND r.agent_id != ?
-      UNION
-      SELECT e.from_id AS id
-      FROM recipients r INDEXED BY idx_recipients_agent_ts
-      CROSS JOIN events e ON e.id = r.event_id
-      WHERE r.agent_id = ? AND e.type = 'chat' AND e.from_id != ?
-    `).all(humanId, humanId, humanId, humanId).map(row => row.id).filter(Boolean);
-  }
-
-  getActiveAgentIdsBetween(since, until) {
-    // A bounded historical interval asks whether activity happened within it,
-    // not whether the agent's *latest* activity still falls inside it.
-    return this.db.prepare(`
-      SELECT DISTINCT from_id AS id FROM events INDEXED BY idx_events_ts
-      WHERE timestamp >= ? AND timestamp <= ? AND from_id IS NOT NULL
-    `).all(since || '', until).map(row => row.id);
-  }
-
   getLatestContactsTo(recipientId) {
     return this.db.prepare(`
       WITH recent AS MATERIALIZED (

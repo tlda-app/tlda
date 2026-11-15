@@ -71,7 +71,7 @@ parentPort.on('message', async (msg) => {
     parentPort.postMessage({
       kind: 'result',
       id,
-      error: { message: e?.message || String(e), stack: e?.stack || null },
+      error: { message: e?.message || String(e), stack: e?.stack || null, status: e?.status, code: e?.code },
       // A call that threw still occupied the worker, and a slow failure is
       // exactly the shape that would otherwise be invisible here.
       runMs: performance.now() - startedAt,

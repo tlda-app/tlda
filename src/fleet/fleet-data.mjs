@@ -1488,7 +1488,7 @@ export function connect() {
       if (eventType === 'agents-delta') {
         _lastAgentsDeltaAt = Date.now()
         ensureFleetAgentsHeld.noteDelta((data.changed || []).map(a => a?.id), data.removed)
-        applyAgentDelta(agentDeltaRowsToHold(data.changed, id => _agentsById.has(id)), data.removed || [], data.agentTotals)
+        applyAgentDelta(agentDeltaRowsToHold(data.changed, id => _agentsById.has(id)), data.removed || [], data.agentTotals, data)
         applyTaskDelta(data.task_delta)
         applyFleetEphemeral(data)
         return
@@ -1632,18 +1632,21 @@ function updateAgents(agents) {
   _agents = [..._agentsById.values()]
   replaceFleetAgents(_agents)
   ensureFleetAgentsHeld.reset()
-  notify('agents', { type: 'agents', agents: _agents })
+  notify('agents', { type: 'agents', agents: _agents, reset: true })
 }
 
 // Merge an incremental agent delta into the current list, then notify with the
 // full merged list (same contract subscribers already rely on for 'agents').
-function applyAgentDelta(changed, removed, totals = null) {
+function applyAgentDelta(changed, removed, totals = null, sourceDelta = null) {
+  // Preserve raw changed IDs for roster-filter membership, including unheld
+  // hibernating agents. Hydration and paging are not server invalidations.
+  const delta = sourceDelta ? { changed: sourceDelta.changed || [], removed: sourceDelta.removed || [] } : {}
   // Totals arrive with most deltas; unchanged ones keep their identity and,
   // with no row change, notify no one.
   const totalsChanged = !!totals && !sameAgentTotals(totals, _agentTotals)
   if (totalsChanged) _agentTotals = totals
   if (!(changed?.length || removed?.length)) {
-    if (totalsChanged) notify('agents', { type: 'agents', agents: _agents })
+    if (totalsChanged || sourceDelta?.changed?.length || sourceDelta?.removed?.length) notify('agents', { type: 'agents', agents: _agents, ...delta })
     return
   }
   upsertFleetAgents(changed || [])
@@ -1651,7 +1654,7 @@ function applyAgentDelta(changed, removed, totals = null) {
   for (const a of (changed || [])) _agentsById.set(a.id, a)
   for (const id of (removed || [])) _agentsById.delete(id)
   _agents = [..._agentsById.values()]
-  notify('agents', { type: 'agents', agents: _agents })
+  notify('agents', { type: 'agents', agents: _agents, ...delta })
 }
 
 // Context is the only separate ephemeral state. Runtime status and activity

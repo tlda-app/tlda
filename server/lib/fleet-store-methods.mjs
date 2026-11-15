@@ -18,8 +18,8 @@
 //   onEvent: returns an unsubscribe function; the client implements it locally and forwards worker events
 //   close: lifecycle, not a query: the client must close the store INSIDE the worker and only then terminate the thread, or the thread dies mid-write
 export const FLEET_STORE_METHODS = Object.freeze([
-  'getChatCounterpartIds',
-  'getActiveAgentIdsBetween',
+  'getChatCounterpartIdsForCandidates',
+  'getAgentActivityPage',
   'getLatestContactsTo',
   'resolveHostedOwnerLabel',
   'hostedOwnerLabelActive',

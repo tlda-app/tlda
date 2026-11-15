@@ -679,6 +679,10 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
   //   ?filter=<json DNF>  scope rows (e.g. [[["awake"]]], a label, a name)
   //   ?limit=<n>          cap rows (default 50); totals are always whole-fleet
   router.get('/api/fleet-table', async (req, res) => {
+    const controller = new AbortController()
+    const cancelled = () => controller.abort()
+    req.once('aborted', cancelled)
+    res.once('close', cancelled)
     try {
       let knownProjects = []
       let projectParents = {}
@@ -697,8 +701,14 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
           }))
         }
       }
-      res.json(await readFleetRoster(fleetStore, req.query, { projectAgent: projectAgentForClient, knownProjects, projectParents }))
-    } catch (e) { res.status(e.status || 500).json({ error: e.message }) }
+      const page = await readFleetRoster(fleetStore, req.query, { projectAgent: projectAgentForClient, knownProjects, projectParents, signal: controller.signal })
+      if (!controller.signal.aborted) res.json(page)
+    } catch (e) {
+      if (!controller.signal.aborted) res.status(e.status || 500).json({ error: e.message, ...(e.code ? { code: e.code } : {}) })
+    } finally {
+      req.off('aborted', cancelled)
+      res.off('close', cancelled)
+    }
   })
 
   router.get('/api/fleet-roster-truth', async (req, res) => {

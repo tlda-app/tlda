@@ -1112,9 +1112,9 @@ function FleetAgentsInner({ shape }: { shape: any }) {
               type="button"
               className={`${className} fleet-agents-sort-header${view.sort === sort ? ' is-sorted' : ''}`}
               aria-sort={view.sort === sort ? (view.asc ? 'ascending' : 'descending') : 'none'}
-              title={view.sort === sort
+              title={(view.sort === sort
                 ? `Sorted by ${label}, ${view.asc ? 'ascending' : 'descending'}. Click to reverse.`
-                : `Sort by ${label}`}
+                : `Sort by ${label}`) + (filteredRoster.hasMore ? ' Sorts loaded matches; more agents remain to search.' : '')}
               aria-label={view.sort === sort ? `${label}, sorted ${view.asc ? 'ascending' : 'descending'}` : `Sort by ${label}`}
               onClick={(e) => { e.stopPropagation(); sortBy(sort) }}
             >{label}{view.sort === sort ? (view.asc ? ' ▴' : ' ▾') : ''}</button>
@@ -1122,9 +1122,9 @@ function FleetAgentsInner({ shape }: { shape: any }) {
         </div>
 
         {/* Agent rows — scrollable flat list */}
-        {sortedAgents.length === 0 && optimisticAgents.length === 0 ? (
+        {rowItems.length === 0 ? (
           <div className="fleet-agents-body">
-            <div className="fleet-agents-empty">{filteredRoster.error || (filteredRoster.loading ? 'Loading agents…' : filteredRoster.active ? 'No agents match' : 'No agents')}</div>
+            <div className="fleet-agents-empty">{filteredRoster.error || (filteredRoster.loading ? 'Searching agents…' : filteredRoster.hasMore ? 'More agents to search' : filteredRoster.active ? 'No agents match' : 'No agents')}</div>
           </div>
         ) : (
           <Virtuoso
@@ -1174,6 +1174,12 @@ function FleetAgentsInner({ shape }: { shape: any }) {
             )}
           />
         )}
+
+        {filteredRoster.active && filteredRoster.hasMore && <button type="button" className="fleet-agents-scope-btn"
+          onPointerDown={stopEventPropagation} disabled={filteredRoster.loading} onClick={filteredRoster.loadMore}
+          title="Search the next candidates; column headers sort the matches loaded so far">
+          {filteredRoster.loading ? 'Searching agents…' : 'Search more agents'}
+        </button>}
 
         {/* Footer: which agents the table lists. A tap on "awake" lists only
             the awake and a drag still drops the awake pill onto a chat. */}
@@ -1333,7 +1339,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
             </span>
           </span>
           {filteredRoster.active && <div className="fleet-agents-applied-filter" title={filterSummary}>
-            <span role={filteredRoster.error ? 'alert' : 'status'}>{filterSummary}{filteredRoster.error ? ` · ${filteredRoster.error}` : filteredRoster.loading ? ' · Loading…' : ''}</span>
+            <span role={filteredRoster.error ? 'alert' : 'status'}>{filterSummary}{filteredRoster.error ? ` · ${filteredRoster.error}` : filteredRoster.loading ? ' · Loading…' : filteredRoster.hasMore ? ' · More agents to search' : ''}</span>
             <button type="button" title="Clear agent filter" aria-label="Clear agent filter" onClick={() => setPanelFilter({ ...EMPTY_AGENT_PANEL_FILTER })}>×</button>
           </div>}
         </div>

@@ -1,7 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFleetRoster } from './fleet-roster-page.mjs'
-import { FleetStore } from './fleet-store.mjs'
 import { fleetAgentProject } from '../../shared/fleet-agent-project.mjs'
 
 const old = '2026-10-01T00:00:00.000Z'
@@ -20,16 +19,29 @@ const roster = [
 ]
 const store = {
   getFleetTableSnapshot: async () => ({ roster, pendingShells: [], wholeFleet: { total: roster.length, dead: 0 } }),
+  getAgentsByIds: async ids => roster.filter(a => ids.includes(a.id)),
   getAgent: async id => id === 'human' ? { id, human: true } : { id, human: false },
-  getChatCounterpartIds: async () => ['sleeper', 'other'],
-  getActiveAgentIdsBetween: async (since, until) => roster.filter(a => a.last_active && (!since || a.last_active >= since) && a.last_active <= until).map(a => a.id),
+  getChatCounterpartIdsForCandidates: async (human, candidates) => candidates.filter(id => ['sleeper', 'other'].includes(id)),
+  getAgentActivityPage: async (id, { since, until }) => {
+    const active = roster.find(a => a.id === id)?.last_active
+    return { matched: Boolean(active && (!since || active >= since) && (!until || active <= until)), matchedAt: active, nextCursor: null, rawRows: 1 }
+  },
 }
 const ids = page => page.agents.map(a => a.id).sort()
 const context = { knownProjects: ['course', 'chapter', 'section', 'elsewhere'], projectParents: { chapter: 'course', section: 'chapter' } }
 
+const allIds = async query => {
+  let cursor, found = []
+  do {
+    const page = await readFleetRoster(store, { ...query, ...(cursor ? { cursor } : {}) })
+    found.push(...ids(page)); cursor = page.nextCursor
+  } while (cursor)
+  return found.sort()
+}
+
 test('actual activity range includes a hibernating agent and excludes recent heartbeats without activity', async () => {
-  assert.deepEqual(ids(await readFleetRoster(store, { activeSince: recent, activeUntil: recent })), ['other', 'sleeper'])
-  assert.deepEqual(ids(await readFleetRoster(store, { activeUntil: old })), ['grandchild', 'older'])
+  assert.deepEqual(await allIds({ activeSince: recent, activeUntil: recent }), ['other', 'sleeper'])
+  assert.deepEqual(await allIds({ activeUntil: old }), ['grandchild', 'older'])
   await assert.rejects(readFleetRoster(store, { activeSince: 'nonsense' }), { status: 400 })
   await assert.rejects(readFleetRoster(store, { activeSince: recent, activeUntil: old }), { status: 400 })
 })
@@ -41,13 +53,20 @@ test('project filter includes transitive picker descendants and composes with ex
   assert.deepEqual(ids(await readFleetRoster(store, { project: 'cour' }, context)), [])
 })
 
-test('talked-with composes before pagination and requires a human identity', async () => {
-  const first = await readFleetRoster(store, { talkedWith: 'human', limit: 1 })
-  assert.equal(first.matched, 2)
-  assert.ok(first.nextCursor)
-  assert.match(first.pagination.nextCall || JSON.stringify(first.pagination), /talkedWith/)
-  const second = await readFleetRoster(store, { talkedWith: 'human', limit: 1, cursor: first.nextCursor })
-  assert.deepEqual([...ids(first), ...ids(second)].sort(), ['other', 'sleeper'])
+test('talked-with pages candidates, preserves empty continuation, and requires a human', async () => {
+  let cursor, pages = [], found = []
+  do {
+    const page = await readFleetRoster(store, { talkedWith: 'human', limit: 1, ...(cursor ? { cursor } : {}) })
+    assert.equal(page.matched, null)
+    assert.equal(page.evaluatedCandidates, 1)
+    pages.push(page)
+    found.push(...ids(page))
+    cursor = page.nextCursor
+  } while (cursor)
+  assert.equal(pages[0].agents.length, 0)
+  assert.ok(pages[0].nextCursor)
+  assert.match(pages[0].pagination, /More candidates remain/)
+  assert.deepEqual(found.sort(), ['other', 'sleeper'])
   await assert.rejects(readFleetRoster(store, { talkedWith: 'sleeper' }), { status: 400 })
 })
 
@@ -104,25 +123,86 @@ test('panel ID traversal survives heartbeat changes and removal of its previous 
   assert.equal(removed.nextCursor, null)
 })
 
-test('talked-with reads distinct reciprocal chat counterparts, excluding system/activity/self and unrelated chats', async () => {
-  const db = new FleetStore(':memory:', { taskDoc: false })
-  try {
-    const event = db.db.prepare('INSERT INTO events (type, timestamp, from_id, text) VALUES (?, ?, ?, ?)')
-    const recipient = db.db.prepare('INSERT INTO recipients (event_id, agent_id, timestamp, read) VALUES (?, ?, ?, 1)')
-    const add = (type, from, to) => {
-      const id = event.run(type, old, from, '').lastInsertRowid
-      for (const target of to) recipient.run(id, target, old)
-    }
-    add('chat', 'human', ['outgoing', 'group'])
-    add('chat', 'incoming', ['human'])
-    add('chat', 'incoming', ['human'])
-    add('chat', 'human', ['human'])
-    add('chat', 'unrelated', ['outgoing'])
-    add('activity', 'activity-only', ['human'])
-    add('system', 'system-only', ['human'])
-    assert.deepEqual(db.getChatCounterpartIds('human').sort(), ['group', 'incoming', 'outgoing'])
-    event.run('activity', recent, 'incoming', '')
-    assert.ok(db.getActiveAgentIdsBetween(old, old).includes('incoming'), 'later activity must not erase a match within the interval')
-    assert.ok(!db.getActiveAgentIdsBetween(old, old).includes('outgoing'), 'receiving is not acting')
-  } finally { db.close() }
+test('grammar, parent project, and approved scope narrow candidates before history reads', async () => {
+  const called = []
+  const scoped = { ...store, getChatCounterpartIdsForCandidates: async (human, candidates) => { called.push(...candidates); return candidates } }
+  const page = await readFleetRoster(scoped, { talkedWith: 'human', project: 'course', filter: 'model:opus' }, { ...context, allowIds: new Set(['sleeper', 'other']), })
+  assert.deepEqual(called, ['sleeper'])
+  assert.deepEqual(ids(page), ['sleeper'])
+})
+
+test('history request caps candidate probes, resumes past a removed tail, and ignores heartbeat order', async () => {
+  let current = Array.from({ length: 23 }, (_, i) => row(`agent-${String(i).padStart(2, '0')}`))
+  const called = []
+  const large = { ...store,
+    getFleetTableSnapshot: async () => ({ roster: current }),
+    getChatCounterpartIdsForCandidates: async (human, candidates) => { called.push(...candidates); return candidates.filter(id => id === 'agent-22') },
+  }
+  const first = await readFleetRoster(large, { talkedWith: 'human', limit: 500 })
+  assert.equal(called.length, 10)
+  assert.equal(first.agents.length, 0)
+  current = current.filter(a => a.id !== 'agent-09').map(a => ({ ...a, last_seen: old }))
+  const second = await readFleetRoster(large, { talkedWith: 'human', cursor: first.nextCursor })
+  const third = await readFleetRoster(large, { talkedWith: 'human', cursor: second.nextCursor })
+  assert.deepEqual(ids(third), ['agent-22'])
+  assert.equal(third.nextCursor, null)
+  assert.equal(new Set(called).size, called.length)
+})
+
+test('activity budget resumes inside a synthetic-only history and preserves exact matching time', async () => {
+  let calls = 0
+  const scoped = { ...store,
+    getFleetTableSnapshot: async () => ({ roster: [row('sleeper', { last_active: null })] }),
+    getAgentActivityPage: async (id, { cursor }) => {
+      calls++
+      const offset = cursor?.id || 0
+      return offset === 4 ? { matched: true, matchedAt: recent, nextCursor: null, rawRows: 1 }
+        : { matched: false, nextCursor: { id: offset + 1, timestamp: recent }, rawRows: 250 }
+    },
+  }
+  const first = await readFleetRoster(scoped, { activeSince: old })
+  assert.equal(calls, 4)
+  assert.equal(first.activityRawRows, 1000)
+  assert.deepEqual(ids(first), [])
+  assert.ok(first.nextCursor)
+  const second = await readFleetRoster(scoped, { activeSince: old, cursor: first.nextCursor })
+  assert.deepEqual(ids(second), ['sleeper'])
+  assert.equal(second.agents[0].last_active, null)
+  assert.equal(second.agents[0].activityMatchedAt, recent)
+  assert.equal(second.nextCursor, null)
+})
+
+test('cancellation prevents subsequent candidate or activity reads', async () => {
+  const controller = new AbortController()
+  let calls = 0
+  const scoped = { ...store, getChatCounterpartIdsForCandidates: async () => { calls++; controller.abort(); return [] } }
+  await assert.rejects(readFleetRoster(scoped, { talkedWith: 'human' }, { signal: controller.signal }), { name: 'AbortError' })
+  assert.equal(calls, 1)
+  const activityController = new AbortController()
+  calls = 0
+  const active = { ...store, getAgentActivityPage: async () => { calls++; activityController.abort(); return { matched: false, nextCursor: { id: 1, timestamp: recent }, rawRows: 250 } } }
+  await assert.rejects(readFleetRoster(active, { activeSince: old }, { signal: activityController.signal }), { name: 'AbortError' })
+  assert.equal(calls, 1)
+})
+
+test('rolling cutoff exhausts an older pending activity cursor without a stale-cursor query', async () => {
+  let calls = 0
+  const scoped = { ...store,
+    getFleetTableSnapshot: async () => ({ roster: [row('sleeper')] }),
+    getAgentActivityPage: async () => { calls++; return { matched: false, nextCursor: { timestamp: old, id: calls }, rawRows: 250 } },
+  }
+  const first = await readFleetRoster(scoped, { activeSince: old })
+  assert.equal(calls, 4)
+  const second = await readFleetRoster(scoped, { activeSince: recent, cursor: first.nextCursor })
+  assert.equal(calls, 4)
+  assert.equal(second.nextCursor, null)
+  assert.deepEqual(ids(second), [])
+})
+
+test('exact activity removes noncandidates before talked-to probes', async () => {
+  const calls = []
+  const scoped = { ...store, getChatCounterpartIdsForCandidates: async (human, candidates) => { calls.push(...candidates); return candidates } }
+  const page = await readFleetRoster(scoped, { talkedWith: 'human', activeSince: recent, filter: 'older | sleeper' })
+  assert.deepEqual(calls, ['sleeper'])
+  assert.deepEqual(ids(page), ['sleeper'])
 })
