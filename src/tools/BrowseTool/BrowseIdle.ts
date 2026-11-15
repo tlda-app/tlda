@@ -404,7 +404,7 @@ export class BrowseIdle extends StateNode {
             if (svgPage) {
               const b = this.editor.getShapePageBounds(svgPage.id)!
               const yFraction = (point.y - b.minY) / b.h
-              onSourceClick(svgPage.id, yFraction)
+              onSourceClick(svgPage.id, yFraction, info.shiftKey)
               return
             }
           }

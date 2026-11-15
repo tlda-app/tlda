@@ -19,9 +19,10 @@ export function setNavigateToAnchor(fn: ((anchorId: string, title: string) => vo
 export function getNavigateToAnchor() { return navigateToAnchor }
 
 // Callback for Cmd-click → open source in editor (set by SvgDocument)
-// shapeId identifies which page was clicked, clickY is relative to the shape (0..1 fraction)
-let onSourceClick: ((shapeId: string, clickY: number) => void) | null = null
-export function setOnSourceClick(fn: ((shapeId: string, clickY: number) => void) | null) {
+// shapeId identifies which page was clicked, clickY is relative to the shape (0..1 fraction),
+// alternate is a Cmd-Shift-click: open the other editor than source-click-target names
+let onSourceClick: ((shapeId: string, clickY: number, alternate: boolean) => void) | null = null
+export function setOnSourceClick(fn: ((shapeId: string, clickY: number, alternate: boolean) => void) | null) {
   onSourceClick = fn
 }
 export function getOnSourceClick() { return onSourceClick }

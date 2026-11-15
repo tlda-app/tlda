@@ -1580,7 +1580,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
               shapeToPage.set(document.pages[i].shapeId, i + 1)
             }
 
-            setOnSourceClick((shapeId: string, clickYFraction: number) => {
+            setOnSourceClick((shapeId: string, clickYFraction: number, alternate: boolean) => {
               const page = shapeToPage.get(shapeId)
               if (!page) {
                 showSourceJumpNotice(`Could not open this passage in the source editor (${document.name}): no page mapping at this position.`)
@@ -1594,7 +1594,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
                 return
               }
 
-              void openSource(document.name, match.file, match.line)
+              void openSource(document.name, match.file, match.line, undefined, alternate)
             })
           }
 
