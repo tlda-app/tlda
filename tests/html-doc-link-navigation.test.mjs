@@ -1,0 +1,204 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import ts from 'typescript'
+import { JSDOM } from 'jsdom'
+import * as helpers from '../src/html-page-navigation-helpers.ts'
+import { parseDocPlaceFragment } from '../shared/doc-place.mjs'
+import { documentPreviewTarget } from '../src/fleet/reference-preview.mjs'
+
+const source = readFileSync(new URL('../src/shapes/HtmlPageShape.tsx', import.meta.url), 'utf8')
+const compile = text => ts.transpileModule(text, { compilerOptions: {
+  target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS,
+} }).outputText
+function moduleAt(path, dependencies = {}) {
+  const exports = {}
+  const require = name => {
+    assert.ok(name in dependencies, `Unexpected dependency: ${name}`)
+    return dependencies[name]
+  }
+  new Function('exports', 'require', compile(readFileSync(new URL(path, import.meta.url), 'utf8')))(exports, require)
+  return exports
+}
+const registry = moduleAt('../src/htmlIframeRegistry.ts')
+const anchors = moduleAt('../src/htmlSourceAnchors.ts', {
+  './htmlIframeRegistry': registry, './sourceLocation': moduleAt('../src/sourceLocation.ts'),
+})
+const places = moduleAt('../src/slideFramePlace.ts', { './htmlSourceAnchors': anchors })
+
+// Execute the production resolver and message branches. These are focused
+// regressions; a real app/browser run remains the integration acceptance check.
+function harness({ body = '', anchorY = 99, layoutDocview = false, targetPath = '/docs/course/page.html' } = {}) {
+  const dom = new JSDOM(body, { url: `https://app.example.test${targetPath}` })
+  const target = { id: 'shape:target', typeName: 'shape', type: 'html-page', parentId: 'page:one', x: 10, y: 20,
+    props: { url: targetPath, source: 'page.qmd', w: 800, h: 1200 } }
+  const calls = { opened: [], centers: [], decks: [], previews: [], docviews: [], created: [], renavigated: [], resolved: [] }
+  const timers = [], polls = []
+  const editor = {
+    store: { get: () => target, allRecords: () => [target] },
+    getShape: () => target, getShapePageBounds: () => ({ x: 10, y: 20, w: 800, h: 1200 }),
+    screenToPage: point => ({ x: point.x / 2, y: point.y / 2 }),
+    getCurrentPageId: () => 'page:one', getViewportPageBounds: () => ({ h: 1000, center: { x: 400, y: 500 } }),
+    centerOnPoint: point => calls.centers.push(point),
+  }
+  const frame = {
+    contentDocument: dom.window.document, contentWindow: dom.window, clientHeight: 1200,
+    clientWidth: 800, offsetWidth: 800,
+    getBoundingClientRect: () => ({ left: 20, top: 40, right: 1620, bottom: 2440, width: 1600, height: 2400 }),
+  }
+  registry.htmlIframeElements.set(target.id, frame)
+  const deps = {
+    ...helpers, ...anchors, ...places, ...registry, parseDocPlaceFragment,
+    htmlHeadingPositions: new Map([[target.id, { intro: anchorY }]]),
+    editor, shape: target, iframeRef: { current: frame },
+    window: { location: dom.window.location, open: (...args) => calls.opened.push(args), dispatchEvent() {} },
+    clearPageLinkHover() {}, navigateDedupe: { shouldHandle: () => true },
+    setTimeout: fn => { timers.push(fn); return fn }, clearTimeout() {},
+    setInterval: fn => { polls.push(fn); return fn }, clearInterval() {},
+    memberLayoutDocview: () => layoutDocview ? { id: 'docview' } : null,
+    updateFleetDocview: (_editor, _shape, props) => calls.docviews.push(props),
+    linkPeekTracker: helpers.createLinkPeekTracker(),
+    recordPlaceDeparture() {}, recordHtmlNavigationStart() {}, recordHtmlNavigationEnd() {},
+    goToDeckPlace: place => { calls.decks.push(place); return true },
+    postPaneActivationToShapeIframes() {}, pendingPaneActivations: new Map(), PANE_ACTIVATION_RETRY_MS: 10000,
+    pageLinkHoverSeqRef: { current: 1 }, pageLinkHoverTimerRef: { current: null },
+    topLevelChipRect: () => ({ left: 10, top: 20, width: 30, height: 10 }),
+    showAnySlidePreview: async href => { calls.previews.push(href) },
+    bookMembershipForLinks: async () => [],
+    resolveSlideFrame: async (path, place) => { calls.resolved.push({ path, place }); return { deck: true, at: { indexh: 2, indexv: 0 } } },
+    require: name => {
+      assert.equal(name, './FleetPillShape')
+      return { createTemporaryMarkdownColumn: async (...args) => { calls.created.push(args) } }
+    },
+    renavigate: data => calls.renavigated.push(data),
+  }
+  const positionStart = source.indexOf('function htmlLinkPosition(')
+  const positionEnd = source.indexOf('\n/** Clean up', positionStart)
+  deps.htmlLinkPosition = new Function(...Object.keys(deps), compile(source.slice(positionStart, positionEnd)) + '\nreturn htmlLinkPosition')(...Object.values(deps))
+  const branch = (type, next) => {
+    const start = source.indexOf(`      if (e.data?.type === '${type}') {`)
+    const end = source.indexOf(`      if (e.data?.type === '${next}') {`, start)
+    assert.ok(start >= 0 && end > start)
+    return new Function(...Object.keys(deps), compile(`return (e) => { ${source.slice(start, end)} }`))(...Object.values(deps))
+  }
+  const navigate = branch('tlda-navigate', 'tlda-navigate-rel')
+  const hover = branch('tlda-page-link-hover', 'tlda-page-link-out')
+  return { calls, polls, target, editor, frame, doc: dom.window.document,
+    position: anchor => deps.htmlLinkPosition(editor, target, anchor),
+    navigate: data => navigate({ data: { type: 'tlda-navigate', shapeId: target.id, ...data } }),
+    hover: async data => { hover({ data: { type: 'tlda-page-link-hover', ...data } }); for (const fn of timers.splice(0)) fn(); await new Promise(resolve => setImmediate(resolve)) },
+    close: () => { registry.htmlIframeElements.delete(target.id); dom.window.close() },
+  }
+}
+
+test('workspace links open in a browser tab before document matching or creation', () => {
+  const ui = harness()
+  try {
+    for (const [targetPath, anchor] of [['/?project=other', null], ['/docs/other/app/lesson.html', 'intro'], ['/docs/other/app/lesson.html', null]]) {
+      assert.equal(helpers.findNavigateTargetShape([ui.target], null, ui.target.id, targetPath), null)
+      ui.navigate({ targetPath, targetFile: targetPath.endsWith('.html') ? 'lesson.html' : null, anchor })
+      assert.deepEqual(ui.calls.opened.at(-1), [`${targetPath}${anchor ? `#${anchor}` : ''}`, '_blank'])
+    }
+    assert.equal(ui.calls.centers.length, 0)
+    assert.equal(helpers.findNavigateTargetShape([ui.target], null, ui.target.id), ui.target, 'same-document anchors still resolve')
+  } finally { ui.close() }
+})
+
+test('full paths distinguish projects and historical builds with the same basename', () => {
+  const shapes = ['/docs/one/page.html', '/docs/two/page.html', '/docs/two/history/shadow-abcdef0/quarto/page.html']
+    .map((url, i) => ({ id: `shape:${i}`, props: { url: `${url}?_tldaShape=shape:${i}` } }))
+  for (const shape of shapes) {
+    const path = shape.props.url.split('?')[0]
+    assert.equal(helpers.findNavigateTargetShape(shapes, 'page.html', 'shape:0', path), shape)
+  }
+  assert.equal(helpers.findNavigateTargetShape(shapes, 'page.html', 'shape:0', '/docs/three/page.html'), null)
+})
+
+test('anchorless static and workspace document hovers use the shared top-of-document preview', async () => {
+  const ui = harness()
+  try {
+    for (const path of ['/docs/course/page.html', '/docs/course/app/page.html', '/docs/course/history/shadow-abcdef0/quarto/page.html']) {
+      await ui.hover({ targetPath: path, anchor: null })
+      assert.equal(ui.calls.previews.at(-1), path)
+      assert.deepEqual(documentPreviewTarget(path, 'https://app.example.test/').place, { kind: 'slide', slideId: '' })
+    }
+    await ui.hover({ targetPath: '/?project=course', anchor: null })
+    assert.equal(ui.calls.previews.length, 3)
+  } finally { ui.close() }
+})
+
+test('source-line links measure the marked block, with camera scale and included-file identity', () => {
+  const ui = harness({ body: '<p data-source-line="40" data-source-end-line="45">Own block</p><p data-source-file="shared/note.qmd" data-source-line="42">Included</p>' })
+  try {
+    for (const [i, el] of [...ui.doc.querySelectorAll('p')].entries()) {
+      el.getClientRects = () => [{}]
+      el.getBoundingClientRect = () => ({ top: 250 + i * 100 })
+    }
+    assert.deepEqual(ui.position('L42'), { y: 250 })
+    assert.deepEqual(ui.position('L42@shared/note.qmd'), { y: 350 })
+    ui.navigate({ anchor: 'L42' })
+    assert.deepEqual(ui.calls.centers.at(-1), { x: 410, y: 620 })
+    assert.equal(ui.position('L999'), null)
+  } finally { ui.close() }
+})
+
+test('heading navigation and late source-line resolution retain peek and camera behavior', () => {
+  for (const layoutDocview of [false, true]) {
+    const ui = harness({ layoutDocview })
+    try {
+      ui.navigate({ anchor: 'intro' })
+      assert.equal(layoutDocview ? ui.calls.docviews.at(-1).yTop : ui.calls.centers.at(-1).y, layoutDocview ? 99 : 469)
+      ui.navigate({ anchor: 'L70' })
+      const p = ui.doc.createElement('p')
+      p.dataset.sourceLine = '70'
+      p.getClientRects = () => [{}]
+      p.getBoundingClientRect = () => ({ top: 430 })
+      ui.doc.body.appendChild(p)
+      for (const poll of ui.polls) poll()
+      assert.equal(layoutDocview ? ui.calls.docviews.at(-1).yTop : ui.calls.centers.at(-1).y, layoutDocview ? 430 : 800)
+    } finally { ui.close() }
+  }
+})
+
+test('slide frame and source-line links address the slide and fragment exactly once', () => {
+  const ui = harness({ body: '<div class="reveal"><div class="slides"><section id="intro"><p class="fragment" data-fragment-index="2" data-source-line="50">Beat</p></section></div></div>' })
+  try {
+    ui.frame.contentWindow.Reveal = { isReady: () => true, getIndices: () => ({ h: 4, v: 1 }) }
+    for (const [anchor, step] of [['intro:frame-3', 2], ['L50', 3], ['intro:frame-1', 0]]) {
+      const before = ui.calls.decks.length
+      ui.navigate({ anchor })
+      assert.deepEqual(ui.calls.decks.at(-1), { shapeId: ui.target.id, indexh: 4, indexv: 1, step })
+      for (const poll of ui.polls) poll()
+      assert.equal(ui.calls.decks.length, before + 1, 'geometry convergence must not rewind fragments')
+    }
+  } finally { ui.close() }
+})
+
+test('newly opened deck targets use deck mode and retain the requested place after creation', async () => {
+  const ui = harness()
+  try {
+    for (const anchor of ['intro:frame-3', 'L50']) {
+      const targetPath = '/docs/other/history/shadow-abcdef0/quarto/slides.html'
+      ui.navigate({ targetPath, targetFile: 'slides.html', anchor })
+      await new Promise(resolve => setImmediate(resolve))
+      assert.deepEqual(ui.calls.resolved.at(-1), { path: targetPath, place: parseDocPlaceFragment(anchor) })
+      assert.equal(ui.calls.created.at(-1).at(-1), `${targetPath}?_tldaDeck=1`)
+      assert.equal(ui.calls.renavigated.at(-1).anchor, anchor)
+      assert.equal(ui.calls.renavigated.at(-1).__tldaOpened, true)
+    }
+  } finally { ui.close() }
+})
+
+test('a horizontal deck link centers the addressed slide rather than the whole strip', () => {
+  const ui = harness({ body: '<div class="scroll-page"><section id="second" data-index-h="1"><p data-source-line="80">Target</p></section></div>' })
+  const previousWindow = globalThis.window
+  globalThis.window = { __tldraw_editor__: ui.editor }
+  try {
+    const page = ui.doc.querySelector('.scroll-page')
+    page.getClientRects = () => [{}]
+    page.getBoundingClientRect = () => ({ left: 1200, top: 60, width: 800, height: 450 })
+    ui.navigate({ anchor: 'second:frame-2' })
+    assert.deepEqual(ui.calls.centers.at(-1), { x: 1610, y: 430 })
+    assert.deepEqual(ui.calls.decks.at(-1), { shapeId: ui.target.id, indexh: 1, indexv: 0, step: 1 })
+  } finally { globalThis.window = previousWindow; ui.close() }
+})

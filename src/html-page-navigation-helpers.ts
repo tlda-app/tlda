@@ -1,3 +1,16 @@
+import { presentationRoute } from './presentationRoute.ts'
+
+/** A workspace opens in the top-level browser, never as a document iframe. */
+export function workspaceLinkHref(targetPath: string | null | undefined, anchor?: string | null): string | null {
+  if (!targetPath) return null
+  let url: URL
+  try { url = new URL(targetPath, 'https://tlda.invalid') } catch { return null }
+  const isRelativeAppRoute = url.pathname === '/' && url.searchParams.has('project')
+  const isDocAppRoute = presentationRoute(url.pathname, url.search)?.mode === 'app'
+  if (!isRelativeAppRoute && !isDocAppRoute) return null
+  return `${targetPath.split('#', 1)[0]}${anchor ? `#${anchor.replace(/^#/, '')}` : url.hash}`
+}
+
 /**
  * How long a link navigation waits for the target chapter's anchor positions
  * after switching to it. A cold chapter iframe takes far longer than feels
@@ -156,7 +169,21 @@ export function findNavigateTargetShape(
   shapes: readonly NavigateTargetShape[],
   targetFile: string | null | undefined,
   shapeId: string | null | undefined,
+  targetPath?: string | null,
 ): NavigateTargetShape | null {
+  if (workspaceLinkHref(targetPath)) return null
+  // A fully addressed document includes its project and build. Basename
+  // matching can otherwise send a historical or cross-project link to today's
+  // already-open page with the same filename.
+  if (targetPath?.startsWith('/docs/')) {
+    const target = new URL(targetPath, 'https://tlda.invalid')
+    return shapes.find(s => {
+      if (!s.props?.url) return false
+      const served = new URL(s.props.url, 'https://tlda.invalid')
+      return served.pathname === target.pathname
+        && served.searchParams.get('version') === target.searchParams.get('version')
+    }) ?? null
+  }
   if (targetFile) {
     return shapes.find(s => htmlPageUrlMatchesTargetFile(s.props?.url || '', targetFile)) ?? null
   }
@@ -228,7 +255,7 @@ export function bookMemberLinkPath(
  * Resolve an in-page link (`targetPath` + `anchor`) from a document served at
  * `sourceUrl` into a `/docs/<project>/<file>.html#<anchor>` href that
  * `showAnySlidePreview` can preview, or null when the link has no previewable
- * `/docs/...#anchor` target.
+ * document target. A direct anchorless document link previews its top.
  */
 export function resolvePageLinkPreviewHref(
   targetPath: string | null | undefined,
@@ -237,8 +264,8 @@ export function resolvePageLinkPreviewHref(
   collections: readonly BookMembershipLike[],
 ): string | null {
   const cleanAnchor = String(anchor || '').replace(/^#/, '').replace(/^\/+/, '').trim()
-  if (!cleanAnchor) return null
   const cleanTarget = String(targetPath || '').split('#', 1)[0].split('?', 1)[0].trim()
+  if (!cleanAnchor) return /^\/docs\/[^/]+\/.+\.html$/i.test(cleanTarget) ? cleanTarget : null
   if (!cleanTarget) {
     if (!sourceUrl) return null
     try {

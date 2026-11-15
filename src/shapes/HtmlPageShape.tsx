@@ -20,8 +20,11 @@ import { DeckLintFlagPills } from '../DeckLintFlags'
 import { lintFlagsSurfaceAllowed } from '../deck-lint-flags.mjs'
 import { presentationLocationMatchesPage, presentationRoute } from '../presentationRoute'
 import { createMeasuredGeometryWriter } from '../measuredGeometryWrite'
-import { ANCHOR_RESOLVE_TIMEOUT_MS, bookMemberLinkPath, createLinkPeekTracker, createNavigateDedupe, docviewInLayoutExtent, findNavigateTargetShape, iframeServesShapeId, isFailedDocumentLoad, htmlPageReloadUrl, resolvePageLinkPreviewHref } from '../html-page-navigation-helpers'
-import { hideSlide, showAnySlidePreview } from '../sourceSlideHover'
+import { ANCHOR_RESOLVE_TIMEOUT_MS, bookMemberLinkPath, createLinkPeekTracker, createNavigateDedupe, docviewInLayoutExtent, findNavigateTargetShape, iframeServesShapeId, isFailedDocumentLoad, htmlPageReloadUrl, resolvePageLinkPreviewHref, workspaceLinkHref } from '../html-page-navigation-helpers'
+import { goToDeckPlace, hideSlide, showAnySlidePreview } from '../sourceSlideHover'
+import { htmlMarkedElementNear, htmlSlideCanvasBox } from '../htmlSourceAnchors'
+import { placeElement, placeStep, resolveSlideFrame } from '../slideFramePlace'
+import { parseDocPlaceFragment } from '../../shared/doc-place.mjs'
 import { isMyFleetShape } from './fleet-ownership'
 import { isDocumentPageShape } from './document-pages'
 import { staleFigureShapeIds } from './figureReportInvalidation'
@@ -132,6 +135,44 @@ function retryPendingPaneActivation(shapeId: string) {
 /** Get the Y offset of a heading anchor within an HTML page shape, or undefined if not found. */
 export function getHtmlHeadingY(shapeId: string, anchor: string): number | undefined {
   return htmlHeadingPositions.get(shapeId)?.[anchor]
+}
+
+/** Resolve link places from the target's own live document, including deck beats. */
+function htmlLinkPosition(editor: Editor, target: HtmlPageShapeRecord, anchor: string) {
+  const place = parseDocPlaceFragment(anchor)
+  const heading = place?.kind === 'slide' ? place.slideId : anchor
+  const iframe = htmlIframeElements.get(target.id)
+  const doc = iframe?.contentDocument
+  const element = doc && (place?.kind === 'line'
+    ? htmlMarkedElementNear(doc, target.props.source || '', place.file || target.props.source || '', place.line)
+    : place ? placeElement(doc, place) : doc.getElementById(heading))
+  if (element && doc && iframe) {
+    const box = htmlSlideCanvasBox(target, editor.getShapePageBounds(target.id), () => element)
+    if (!box && target.props.url?.includes('_tldaDeck=1')) return null
+    const section = element.closest('section')
+    const reveal = (iframe.contentWindow as (Window & {
+      Reveal?: { isReady?: () => boolean; getIndices?: (slide: Element) => { h: number; v?: number } }
+    }) | null)?.Reveal
+    const at = section && reveal?.isReady?.() ? reveal.getIndices?.(section) : null
+    if (place && (box || at)) return {
+      y: box ? box.y - target.y : 0,
+      centerX: box ? box.x + box.w / 2 : target.x + target.props.w / 2,
+      deckPlace: {
+        shapeId: target.id,
+        indexh: box?.indexh ?? at!.h,
+        indexv: box?.indexv ?? at!.v ?? 0,
+        step: placeStep(place, element),
+      },
+    }
+    if (place?.kind === 'line' && element.getClientRects().length) {
+      const frameRect = iframe.getBoundingClientRect()
+      const scale = iframe.clientHeight ? frameRect.height / iframe.clientHeight : 1
+      const point = editor.screenToPage({ x: frameRect.left, y: frameRect.top + element.getBoundingClientRect().top * scale })
+      return { y: point.y - target.y }
+    }
+  }
+  const y = htmlHeadingPositions.get(target.id)?.[heading]
+  return y == null ? null : { y }
 }
 
 /** Clean up global maps for a deleted shape. Call from store listener on shape removal. */
@@ -1213,7 +1254,7 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
         if (!chipRect) return
         const targetPath = typeof e.data.targetPath === 'string' ? e.data.targetPath : null
         const anchor = typeof e.data.anchor === 'string' ? e.data.anchor : null
-        if (!anchor) return
+        if (!anchor && !targetPath?.startsWith('/docs/')) return
         pageLinkHoverTimerRef.current = setTimeout(() => {
           pageLinkHoverTimerRef.current = null
           void (async () => {
@@ -1438,6 +1479,11 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
         clearPageLinkHover(true)
         const navMsgKey = `navigate::${e.data.shapeId ?? ''}::${e.data.targetFile ?? ''}::${e.data.targetPath ?? ''}::${e.data.anchor ?? ''}::${e.data.__tldaOpened ? 1 : 0}::${e.data.__tldaBookResolved ? 1 : 0}`
         if (!navigateDedupe.shouldHandle(navMsgKey)) return
+        const workspaceHref = workspaceLinkHref(e.data.targetPath, e.data.anchor)
+        if (workspaceHref) {
+          window.open(workspaceHref, '_blank')
+          return
+        }
         // Route navigation from iframe links to camera movement + anchor scroll.
         const sourceShape = editor.store.get(shape.id) as any
         const isTemporaryMarkdownNavigation = !!sourceShape?.meta?.temporaryMarkdownColumn
@@ -1446,11 +1492,12 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
         const candidateHtmlShapes = isTemporaryMarkdownNavigation
           ? allHtmlShapes.filter((s: any) => s.parentId === sourceShape?.parentId)
           : allHtmlShapes
-        const anchor = e.data.anchor || null
+        const anchor = typeof e.data.anchor === 'string' ? e.data.anchor.replace(/^#/, '').replace(/^\/+/, '') || null : null
         const targetShape: any = findNavigateTargetShape(
           candidateHtmlShapes,
           e.data.targetFile ?? null,
           e.data.shapeId ?? null,
+          e.data.targetPath ?? null,
         )
         if (!targetShape) {
           // A document of this project that has no shape on the canvas yet —
@@ -1479,7 +1526,7 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
             return
           }
           const targetPath = typeof e.data.targetPath === 'string' ? e.data.targetPath : ''
-          const projectDoc = targetPath.match(/^\/docs\/([^/]+)\/(.+\.html)$/)
+          const projectDoc = targetPath.split('?', 1)[0].match(/^\/docs\/([^/]+)\/(.+\.html)$/)
           if (!projectDoc && !e.data.__tldaBookResolved) {
             // A course-relative link to another book member. Ask the book which
             // project owns the file, then navigate again with that document's
@@ -1513,13 +1560,20 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
             || outputFile.replace(/\.html$/, '').split('/').pop()
             || outputFile
           void import('./FleetPillShape').then(async ({ createTemporaryMarkdownColumn }) => {
+            const place = parseDocPlaceFragment(anchor || '') || { kind: 'slide' as const, slideId: '' }
+            const resolved = await resolveSlideFrame(targetPath, place)
+            // An embedded Reveal without deck mode is locked to slide one by
+            // its bridge. Open decks through their existing canvas mode so the
+            // requested slide and fragment can be addressed after they load.
+            const documentUrl = new URL(targetPath, window.location.href)
+            if (resolved.deck) documentUrl.searchParams.set('_tldaDeck', '1')
             await createTemporaryMarkdownColumn(
               editor,
               editor.getViewportPageBounds().center,
               title,
               '',
               { materializedDoc: decodeURIComponent(encodedProject), materializedFile: outputFile },
-              targetPath,
+              `${documentUrl.pathname}${documentUrl.search}`,
             )
             // Finish the navigation the reader asked for. __tldaOpened means the
             // document has been created once, so a target still missing on the
@@ -1527,6 +1581,19 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
             renavigate({ ...e.data, __tldaOpened: true })
           })
           return
+        }
+        // Resolve again as the target loads. Only the first resolved deck place
+        // steps its fragments; subsequent geometry reports must not rewind it.
+        let deckAddressed = false
+        let targetCenterX = targetShape.x + targetShape.props.w / 2
+        const readAnchorY = () => {
+          if (!anchor) return null
+          const fresh = editor.getShape(targetShape.id) as HtmlPageShapeRecord | undefined
+          if (!fresh) return null
+          const position = htmlLinkPosition(editor, fresh, anchor)
+          if (position?.centerX != null) targetCenterX = position.centerX
+          if (position?.deckPlace && !deckAddressed) deckAddressed = goToDeckPlace(position.deckPlace)
+          return position?.y ?? null
         }
         // The reader's layout docview takes the click (peek); without one the
         // main view navigates instead (go). A second click on the same link,
@@ -1549,7 +1616,7 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
               || targetShape.props?.source
               || '',
           })
-          const anchorY = anchor ? htmlHeadingPositions.get(targetShape.id)?.[anchor] : null
+          const anchorY = readAnchorY()
           showTarget(anchorY ?? null)
           if (anchor) {
             // Positions measured mid-load go stale (measured: a figure in a
@@ -1559,7 +1626,7 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
             // moving the camera, so converging repeatedly is safe.
             let shown = anchorY ?? null
             const poll = setInterval(() => {
-              const resolved = htmlHeadingPositions.get(targetShape.id)?.[anchor]
+              const resolved = readAnchorY()
               if (resolved == null || resolved === shown) return
               shown = resolved
               showTarget(resolved)
@@ -1600,14 +1667,14 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
           const vpHeight = editor.getViewportPageBounds().h
           const cx = targetShape.x + targetShape.props.w / 2
           if (anchor) {
-            const yOff = htmlHeadingPositions.get(targetShape.id)?.[anchor]
+            const yOff = readAnchorY()
             // Place heading at ~15% from top (center + 0.35*vh pushes heading up from center)
             const centerOnAnchorY = (y: number | null) => {
               if (y != null) {
-                if (isTemporaryMarkdownNavigation) {
+                if (isTemporaryMarkdownNavigation && !deckAddressed) {
                   setCameraKeepingDocumentMargin(editor, targetShape, targetShape.y + y, 0.15, sourceLeftScreen)
                 } else {
-                  editor.centerOnPoint({ x: cx, y: targetShape.y + y + vpHeight * 0.35 }, { animation: { duration: 300 } })
+                  editor.centerOnPoint({ x: targetCenterX, y: targetShape.y + y + vpHeight * 0.35 }, { animation: { duration: 300 } })
                 }
               } else {
                 // Anchor not resolved yet — center on page top, poll for anchor
@@ -1627,17 +1694,18 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
             // repeated camera corrections would yank a reader who has started
             // scrolling.
             const shown = yOff ?? null
+            const shownCenterX = targetCenterX
             const poll = setInterval(() => {
-              const yOff2 = htmlHeadingPositions.get(targetShape.id)?.[anchor!]
-              if (yOff2 == null || yOff2 === shown) return
+              const yOff2 = readAnchorY()
+              if (yOff2 == null || (yOff2 === shown && targetCenterX === shownCenterX)) return
               clearInterval(poll)
               const fresh = editor.store.get(targetShape.id) as any
               if (fresh) {
                 const vph = editor.getViewportPageBounds().h
-                if (isTemporaryMarkdownNavigation) {
+                if (isTemporaryMarkdownNavigation && !deckAddressed) {
                   setCameraKeepingDocumentMargin(editor, fresh, fresh.y + yOff2, 0.15, sourceLeftScreen)
                 } else {
-                  editor.centerOnPoint({ x: fresh.x + fresh.props.w / 2, y: fresh.y + yOff2 + vph * 0.35 }, { animation: { duration: 300 } })
+                  editor.centerOnPoint({ x: targetCenterX, y: fresh.y + yOff2 + vph * 0.35 }, { animation: { duration: 300 } })
                 }
               }
             }, 200)
