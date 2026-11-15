@@ -18,11 +18,19 @@ test('bounded received history seeks its timestamp index and preserves both conv
     insert.run(id, at(id), from, `message ${id}`)
     receive.run(id, to, at(id))
   }
+  // b also writes to a third party, so b's sent mail outweighs a's received
+  // mail and the pair read walks a's received index for the b -> a direction.
+  // Without it a five-row corpus is walked from the sent side both ways and
+  // the received branch this test is about never runs.
+  for (let id = 6; id <= 8; id++) {
+    insert.run(id, at(id), 'fleet:b', `aside ${id}`)
+    receive.run(id, 'fleet:c', at(id))
+  }
   const prepare = store.db.prepare.bind(store.db)
   const plans = []
   store.db.prepare = sql => {
     const statement = prepare(sql)
-    if (!sql.includes('JOIN recipients r ON r.event_id = events.id')) return statement
+    if (!sql.includes('CROSS JOIN events ON r.event_id = events.id')) return statement
     return { all: (...params) => {
       plans.push(prepare('EXPLAIN QUERY PLAN ' + sql).all(...params))
       return statement.all(...params)

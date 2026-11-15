@@ -71,6 +71,36 @@ export function conjunctiveTimeWindow(node) {
 }
 
 /**
+ * The senders a filter admits, when its top-level AND contains a `from:` term:
+ * every row the filter can match was sent by one of these spans, so the store
+ * can walk those senders' sent rows alone and skip the received-mail walk,
+ * which for `from:skip & type:chat` read every message Skip was ever sent to
+ * find none. Null when no such term exists or its agent expression is not a
+ * plain union of names (a `!` or `&` inside it is left to the general path).
+ * Spans are read from the resolved tree (`node.spans`), so this runs after the
+ * caller has resolved the filter's names.
+ */
+export function conjunctiveSenderSpans(node) {
+  const unionSpans = n => {
+    if (!n) return null
+    if (n.t === 'lit' || n.t === 'me') return Array.isArray(n.spans) ? n.spans : null
+    if (n.t === 'or') {
+      const l = unionSpans(n.l)
+      const r = unionSpans(n.r)
+      return l && r ? [...l, ...r] : null
+    }
+    return null
+  }
+  const walk = n => {
+    if (!n) return null
+    if (n.t === 'and') return walk(n.l) || walk(n.r)
+    if (n.t === 'from') return unionSpans(n.x)
+    return null
+  }
+  return walk(node)
+}
+
+/**
  * Every agent-expression node the filter mentions, in walk order. The caller
  * resolves each to the SPANS it names (async, against the store) and hands the
  * lookup back to `compileMessageFilterSql`.

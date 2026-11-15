@@ -43,7 +43,7 @@ import {
   isFleetRosterAgent,
   runtimeState,
 } from '../../shared/fleet-runtime-status.mjs';
-import { agentSpanPredicate, conjunctiveTimeWindow, messageFilterSqlCompiler } from './message-filter-sql.mjs';
+import { agentSpanPredicate, conjunctiveSenderSpans, conjunctiveTimeWindow, messageFilterSqlCompiler } from './message-filter-sql.mjs';
 import { createTaskDocMaterializer } from './task-doc-materializer.mjs';
 import { CHAT_HISTORY_EVENT_TYPES, agentSpansCover, earlierBound, laterBound, resolveNameAt } from './fleet-history.mjs';
 
@@ -7619,7 +7619,7 @@ export class FleetStore {
   // alias. It belongs in `tail` with the type and time bounds for one reason:
   // everything in `tail` is applied before `LIMIT`, and a filter applied after
   // it turns a page budget into a silent cut. See message-filter-sql.mjs.
-  _queryAgentEventsForSearch({ agent, types = null, excludeTypes = null, sinceTs = null, untilTs = null, afterId = 0, beforeId = null, limit = 200, filterSql = null, excludeToolActivity = false }) {
+  _queryAgentEventsForSearch({ agent, types = null, excludeTypes = null, sinceTs = null, untilTs = null, afterId = 0, beforeId = null, limit = 200, filterSql = null, excludeToolActivity = false, sentOnly = false }) {
     // Aliased back to the bare names the outer UNION and hydrateEvents expect.
     // Qualifying is required, not tidiness: the received branch joins
     // `recipients`, which has its own `timestamp`, and an unqualified one there
@@ -7743,7 +7743,16 @@ export class FleetStore {
     if (sinceTs) { receivedBounds.push('r.timestamp > ?'); receivedParams.push(sinceTs); }
     if (untilTs) { receivedBounds.push('r.timestamp <= ?'); receivedParams.push(untilTs); }
     const receivedSql = receivedBounds.length ? ' AND ' + receivedBounds.join(' AND ') : '';
-    const sentBranch = `SELECT * FROM (SELECT ${cols} FROM events WHERE from_id = ?${tailSql} ORDER BY ${order} LIMIT ?)`;
+    // Each branch names the index that drives it. With a type term and a
+    // compiled filter in `tail`, SQLite's planner preferred idx_events_type_id
+    // for the received branch -- every `chat` event in the store, probed for a
+    // recipient row and then sorted -- and idx_events_from for the received
+    // branch of a `from:` filter, which sorted the whole of the sender's
+    // history before LIMIT (EXPLAIN QUERY PLAN for `type:chat & involving:
+    // skip` and `from: skip & type:chat`, 2026-11-15). Both walks are
+    // index-ordered by construction, so pinning them keeps the read to about
+    // `limit` rows of the one agent's traffic.
+    const sentBranch = `SELECT * FROM (SELECT ${cols} FROM events INDEXED BY idx_events_from WHERE from_id = ?${tailSql} ORDER BY ${order} LIMIT ?)`;
     // `events.id IN (SELECT event_id FROM recipients WHERE agent_id = ?)` had no
     // bound on the subquery, so SQLite materialized EVERY id the agent had ever
     // received (110,759 for fleet:skip), probed `events` by rowid once per id
@@ -7757,12 +7766,20 @@ export class FleetStore {
     // reads ~limit rows rather than the agent's whole history. Ordering on the
     // recipients columns is what keeps it index-ordered — that is what the
     // event timestamp is doing in that table, per queryChatHistory's note.
-    const receivedBranch = `SELECT * FROM (SELECT ${cols} FROM events
-      JOIN recipients r ON r.event_id = events.id
+    // CROSS JOIN fixes the loop order: recipients outside, walked on
+    // idx_recipients_agent_ts, events probed by rowid inside.
+    const receivedBranch = `SELECT * FROM (SELECT ${cols} FROM recipients r INDEXED BY idx_recipients_agent_ts
+      CROSS JOIN events ON r.event_id = events.id
       WHERE r.agent_id = ?${receivedSql}${tailSql}
       ORDER BY ${recvOrder} LIMIT ?)`;
-    const sql = `SELECT * FROM (${sentBranch} UNION ${receivedBranch}) ORDER BY ${order} LIMIT ?`;
-    const params = [agentIds[0], ...tailParams, limit, agentIds[0], ...receivedParams, ...tailParams, limit, limit];
+    // A sender-only filter (`from:X & ...`) can match nothing X received, so
+    // the received walk is skipped rather than run to exhaustion.
+    const sql = sentOnly
+      ? `SELECT * FROM (${sentBranch}) ORDER BY ${order} LIMIT ?`
+      : `SELECT * FROM (${sentBranch} UNION ${receivedBranch}) ORDER BY ${order} LIMIT ?`;
+    const params = sentOnly
+      ? [agentIds[0], ...tailParams, limit, limit]
+      : [agentIds[0], ...tailParams, limit, agentIds[0], ...receivedParams, ...tailParams, limit, limit];
     const rows = this.db.prepare(sql).all(...params);
     if (beforeId) rows.reverse();
     return FleetStore.hydrateEvents(rows);
@@ -7811,35 +7828,81 @@ export class FleetStore {
     // recover older rows that a descending LIMIT already discarded. An
     // unbounded read still returns the most recent page.
     const order = sinceTs || untilTs ? 'ASC' : 'DESC';
-    const sentBranch = (from, to) => `SELECT * FROM (SELECT ${cols} FROM events
-      WHERE events.from_id IN (${ph(from)})
-        AND EXISTS (SELECT 1 FROM recipients rc
-          WHERE rc.event_id = events.id AND rc.agent_id IN (${ph(to)}))${tailSql}
-      ORDER BY events.timestamp ${order}, events.id ${order} LIMIT ?)`;
     const receivedBounds = [];
     const receivedParams = [];
     if (sinceTs) { receivedBounds.push('r.timestamp > ?'); receivedParams.push(sinceTs); }
     if (untilTs) { receivedBounds.push('r.timestamp <= ?'); receivedParams.push(untilTs); }
     const receivedSql = receivedBounds.length ? ' AND ' + receivedBounds.join(' AND ') : '';
-    const receivedBranch = (to, from) => `SELECT * FROM (SELECT ${cols} FROM events
-      JOIN recipients r ON r.event_id = events.id
-      WHERE r.agent_id IN (${ph(to)}) AND events.from_id IN (${ph(from)})${receivedSql}${tailSql}
-      ORDER BY r.timestamp ${order}, r.event_id ${order} LIMIT ?)`;
+    // Each direction of the conversation, X -> Y, can be read from either end:
+    // walking X's sent mail for a Y recipient, or Y's received mail for an X
+    // sender. Both walks are index-ordered and stop at LIMIT once they have a
+    // page, but when the pair said little to each other neither finds one, and
+    // the walk runs to the end of its agent's history. So the walk belongs on
+    // the quieter end. This used to drive both directions from the first
+    // party's ids -- `skip <> X` walked everything Skip ever sent and everything
+    // he was ever sent -- and read the terminal branch with `from_id IN (...)
+    // AND type = 'activity'`, which SQLite served from idx_events_type: every
+    // activity row in the store, sorted (EXPLAIN QUERY PLAN, 2026-11-15).
+    //
+    // One branch per id, each on the index it walks, because `IN (...)` over a
+    // multi-id range cannot come back in timestamp order without a sort of
+    // every row it matched (see _queryAgentEventsForSearch).
+    //
+    // The volume probe reads at most VOLUME_PROBE entries of a covering index,
+    // so it is bounded however busy the agent is; past the cap both ends count
+    // as equally busy and the end with fewer ids is walked.
+    const VOLUME_PROBE = 200_000;
+    const sentVolume = this.db.prepare(
+      `SELECT count(*) AS n FROM (SELECT 1 FROM events INDEXED BY idx_events_from WHERE from_id = ? LIMIT ${VOLUME_PROBE})`);
+    const receivedVolume = this.db.prepare(
+      `SELECT count(*) AS n FROM (SELECT 1 FROM recipients INDEXED BY idx_recipients_agent_ts WHERE agent_id = ? LIMIT ${VOLUME_PROBE})`);
+    const volumes = new Map();
+    const volumeOf = (stmt, id) => {
+      const key = `${stmt === sentVolume ? 's' : 'r'}:${id}`;
+      if (!volumes.has(key)) volumes.set(key, stmt.get(id).n);
+      return volumes.get(key);
+    };
+    const branches = [];
+    const params = [];
+    const sentBranch = (from, to) => {
+      branches.push(`SELECT * FROM (SELECT ${cols} FROM events INDEXED BY idx_events_from
+      WHERE events.from_id = ?
+        AND EXISTS (SELECT 1 FROM recipients rc
+          WHERE rc.event_id = events.id AND rc.agent_id IN (${ph(to)}))${tailSql}
+      ORDER BY events.timestamp ${order}, events.id ${order} LIMIT ?)`);
+      params.push(from, ...to, ...tailParams, limit);
+    };
+    const receivedBranch = (to, from) => {
+      branches.push(`SELECT * FROM (SELECT ${cols} FROM recipients r INDEXED BY idx_recipients_agent_ts
+      CROSS JOIN events ON r.event_id = events.id
+      WHERE r.agent_id = ? AND events.from_id IN (${ph(from)})${receivedSql}${tailSql}
+      ORDER BY r.timestamp ${order}, r.event_id ${order} LIMIT ?)`);
+      params.push(to, ...from, ...receivedParams, ...tailParams, limit);
+    };
+    const direction = (from, to) => {
+      const sent = from.reduce((n, id) => n + volumeOf(sentVolume, id), 0);
+      const received = to.reduce((n, id) => n + volumeOf(receivedVolume, id), 0);
+      if (sent < received || (sent === received && from.length <= to.length)) {
+        for (const id of from) sentBranch(id, to);
+      } else {
+        for (const id of to) receivedBranch(id, from);
+      }
+    };
+    direction(a, b);
+    direction(b, a);
     // Each participant's own terminal speech, which is addressed to its author
     // rather than to the other party (see `between` in desugarMessageFilter).
-    // Bounded on idx_events_from like the sent branch.
+    // Walked on idx_events_from per participant.
     const participants = [...new Set([...a, ...b])];
-    const terminalBranch = `SELECT * FROM (SELECT ${cols} FROM events
-      WHERE events.from_id IN (${ph(participants)}) AND events.type = 'activity'${tailSql}
-      ORDER BY events.timestamp ${order}, events.id ${order} LIMIT ?)`;
-    const sql = `SELECT * FROM (${sentBranch(a, b)} UNION ${receivedBranch(a, b)} UNION ${terminalBranch})
+    for (const id of participants) {
+      branches.push(`SELECT * FROM (SELECT ${cols} FROM events INDEXED BY idx_events_from
+      WHERE events.from_id = ? AND events.type = 'activity'${tailSql}
+      ORDER BY events.timestamp ${order}, events.id ${order} LIMIT ?)`);
+      params.push(id, ...tailParams, limit);
+    }
+    const sql = `SELECT * FROM (${branches.join(' UNION ')})
       ORDER BY timestamp ${order}, id ${order} LIMIT ?`;
-    const rows = this.db.prepare(sql).all(
-      ...a, ...b, ...tailParams, limit,
-      ...a, ...b, ...receivedParams, ...tailParams, limit,
-      ...participants, ...tailParams, limit,
-      limit,
-    );
+    const rows = this.db.prepare(sql).all(...params, limit);
     return FleetStore.hydrateEvents(rows);
   }
 
@@ -8339,6 +8402,12 @@ export class FleetStore {
     let eventRows = [];
     if (includeEvents) {
       const pairRead = between?.a?.length && between?.b?.length;
+      // Who sent every row this query can return, when that is known: the
+      // `from:` term of the filter's top-level AND, or the `fromOnly` option.
+      // Then the read is those senders' sent mail and nothing else -- not the
+      // received mail of every id the filter mentions, which the filter would
+      // reject row by row after reading it.
+      const senderSpans = conjunctiveSenderSpans(messageFilterAst) || (fromOnly && hasAgent ? searchSpans : null);
       if (effectiveHistoryMode && !taskId && (pairRead || hasAgent)) {
         // A pair read is the whole result set, so it is one bounded query rather
         // than a union of each participant's traffic that something downstream
@@ -8365,7 +8434,7 @@ export class FleetStore {
           // walk. Filtering afterwards instead would spend the page budget on
           // rows belonging to a different holder and hand back a short answer
           // with nothing to say what had been cut.
-          : searchSpans.flatMap(span => {
+          : (senderSpans || searchSpans).flatMap(span => {
             const sinceTs = laterBound(since, span.from_ts);
             const untilTs = earlierBound(before, span.to_ts);
             if (sinceTs && untilTs && sinceTs >= untilTs) return [];
@@ -8378,6 +8447,7 @@ export class FleetStore {
               untilTs,
               limit,
               filterSql: messageFilterSql?.events('events') || null,
+              sentOnly: !!senderSpans,
             });
           });
         eventRows = rows.map(r => ({
