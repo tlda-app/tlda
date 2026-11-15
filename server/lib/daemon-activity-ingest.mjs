@@ -77,9 +77,14 @@ export function normalizeDaemonActivityEvent(msg, { serverReceivedAtMs = Date.no
       prettyResult: input?._unknownCodexToolKind || cardIsBuiltFromResult(tool, input) ? prettyResult : null,
       // The one fact a delegation's card needs from its result: the task it
       // created, whose stored brief the card reads. A delegation by file names
-      // no task in its arguments. The result text itself does not cross.
+      // no task in its arguments. The result text itself does not cross. An
+      // ordinary delegation carries no prettyResult (only the help form is a
+      // card built from its result), so its task id is read from the result's
+      // first line where the extractor sends one (Antigravity and Codex MCP
+      // calls do; a Claude transcript's digest keeps a line only for report
+      // receipts).
       result,
-      resultTaskId: /delegate$/.test(String(tool || '')) ? delegationResultTaskId(prettyResult) : null,
+      resultTaskId: /delegate$/.test(String(tool || '')) ? delegationResultTaskId(prettyResult || result?.line || result) : null,
       origTool,
       status,
       duration,

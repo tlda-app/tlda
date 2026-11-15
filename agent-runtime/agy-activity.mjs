@@ -419,7 +419,7 @@ export function agyStepEvents(step, isNoise, now = () => new Date().toISOString(
   const evt = { tool, arg: String(arg), ts, id, correlationId: id, status }
   if (input && Object.keys(input).length > 0) evt.input = input
   if (result) evt.result = result
-  if (status !== 'error' && isPrettyPrintTool(rawName)) {
+  if (status !== 'error' && isPrettyPrintTool(rawName, input)) {
     const prettyBody = stripAgyResultPreamble(rawResultText)
     if (prettyBody) evt.prettyResult = truncatePrettyResult(prettyBody, rawName)
   }

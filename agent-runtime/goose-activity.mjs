@@ -118,7 +118,7 @@ export function gooseMessageEvents(row, isNoise) {
           ? { ...input, edit_operation: editOperation(lower, b.id, [file], [textChange(file, before, after)]) }
           : input
       }
-      if (isPrettyPrintTool(name) && b.id) {
+      if (isPrettyPrintTool(name, input) && b.id) {
         if (responsesInRow.has(b.id)) {
           evt.prettyResult = truncatePrettyResult(responsesInRow.get(b.id), name)
           events.push(evt)

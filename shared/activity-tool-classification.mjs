@@ -81,8 +81,12 @@ export function humanToolName(name) {
   return String(name || '').replace(/^mcp__/, '').replace(/__/g, '/')
 }
 
-export function isPrettyPrintTool(name) {
-  return PRETTY_PRINT_TOOLS.has(name) || PRETTY_PRINT_TOOLS.has(toolBaseName(name))
+// `input` is the call's arguments, for the one card that is carried by its
+// arguments rather than its name: delegate(help: true), below. A producer that
+// gates on the name alone never extracts that result, so ingest has nothing to
+// keep and the browser draws the one-line fallback.
+export function isPrettyPrintTool(name, input = null) {
+  return PRETTY_PRINT_TOOLS.has(name) || PRETTY_PRINT_TOOLS.has(toolBaseName(name)) || isDelegationHelpCall(name, input)
 }
 
 /**

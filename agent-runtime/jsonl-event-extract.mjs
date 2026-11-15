@@ -280,7 +280,7 @@ export function createActivityExtractor({ now = () => Date.now(), maxPendingTool
           // Unknown Codex-native tools use the same result-bearing fallback as
           // established pretty-print cards. The marker is internal adapter
           // metadata; the call's own arguments remain unchanged in the UI.
-          if ((isPrettyPrintTool(name) || input._unknownCodexToolKind) && block.id) {
+          if ((isPrettyPrintTool(name, input) || input._unknownCodexToolKind) && block.id) {
             if (toolResults.has(block.id)) {
               const raw = toolResults.get(block.id).text
               evt.prettyResult = truncatePrettyResult(raw, name)
