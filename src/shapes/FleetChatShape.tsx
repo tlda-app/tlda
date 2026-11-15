@@ -1968,6 +1968,9 @@ function agentRenderSignature(agent: any) {
     agent.metadata?.permissionGrant,
     agent.metadata?.optionsRecorded,
     agent.metadata?.launchWarnings,
+    // The mode glyph on the name reads these two.
+    agent.metadata?.kind,
+    agent.metadata?.interactionMode?.mode,
   ]
 }
 
