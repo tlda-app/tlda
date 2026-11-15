@@ -15,21 +15,21 @@ test('concurrent same-project instances read immutable revisions and cannot shar
     await initProjectStore(root)
     createProject({ name: 'paper', mainFile: 'main.md', format: 'markdown' })
     const lifecycle = await sourceLifecycleStore('paper', { context: { referencedRoots: ['main.md'] } })
-    const old = await lifecycle.bootstrap({
-      expectedRevision: null,
-      sourceManifest: ['main.md'],
+    const git = await lifecycle.gitRepository()
+    const oldRev = await git.acceptRevision({
+      project: 'paper',
       files: [{ path: 'main.md', content: 'old revision' }],
     })
-    const newer = await lifecycle.submit({
-      expectedRevision: old.authority.currentRevision,
-      sourceManifest: ['main.md'],
+    const newerRev = await git.acceptRevision({
+      project: 'paper',
+      parent: oldRev,
       files: [{ path: 'main.md', content: 'new revision' }],
     })
     writeFileSync(join(sourceDir('paper'), 'main.md'), 'mutable working copy')
 
     instances.push(...await Promise.all([
-      materializeBuildInstance({ name: 'paper', sourceRevision: old.authority.currentRevision, buildTree: old.authority.currentRevision, lifecycle }),
-      materializeBuildInstance({ name: 'paper', sourceRevision: newer.authority.currentRevision, buildTree: newer.authority.currentRevision, lifecycle }),
+      materializeBuildInstance({ name: 'paper', sourceRevision: oldRev, buildTree: oldRev, lifecycle }),
+      materializeBuildInstance({ name: 'paper', sourceRevision: newerRev, buildTree: newerRev, lifecycle }),
     ]))
     assert.notEqual(instances[0].project, instances[1].project)
     assert.equal(readFileSync(join(instances[0].source, 'main.md'), 'utf8'), 'old revision')

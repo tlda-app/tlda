@@ -54,7 +54,7 @@
 
 import { spawn, spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, cpSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import lockfile from 'proper-lockfile'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -63,9 +63,9 @@ import { WebSocketServer } from 'ws'
 import { createForkTransport } from '../server/lib/build-transport.mjs'
 import { UTILITY_BUILD_OS_PRIORITY, isSmallFileChange, priorityMode, smallUtilityHold } from '../server/lib/build-priority.mjs'
 import { EXECUTOR_PROTOCOL_VERSION } from '../server/lib/build-executor-protocol.mjs'
+import { cacheFromInstance, reconcileCache } from '../server/lib/build-executor-cache.mjs'
 import { createHandoff, rsyncDaemonModuleConfig } from '../server/lib/build-executor-handoff.mjs'
 import { readBuildInfo } from '../server/lib/build-info.mjs'
-import { CACHED_ITEMS, chunkCacheDirectories, levelsFor } from '../shared/compiler-cache-items.mjs'
 import { run } from '../server/lib/build-executor-run.mjs'
 import { createContinuousProfiler } from '../server/lib/continuous-profiler.mjs'
 
@@ -92,12 +92,6 @@ continuousProfiler.start().catch(error => {
   console.error(`[profiler] build executor profiler failed to start: ${error?.message || error}`)
 })
 
-// What the workspace cache holds, and what the previous build wrote it for.
-// The items are exactly the ones `materializeBuildInstance` seeds from, so this
-// list and that one are the same set said twice — if they diverge, the seed
-// silently stops carrying something and every build gets slower with nothing to
-// read about it.
-const SEED_MARKER = '.executor-seed.json'
 const WORKSPACE_LOCKFILE = '.executor-fetch.lock'
 
 /**
@@ -209,12 +203,6 @@ for (const [signal, code] of [['SIGTERM', 143], ['SIGINT', 130]]) {
 }
 process.on('exit', stopRsyncDaemon)
 
-function readSeedMarker(projectWorkspace) {
-  const path = join(projectWorkspace, SEED_MARKER)
-  if (!existsSync(path)) return null
-  try { return JSON.parse(readFileSync(path, 'utf8')) } catch { return null }
-}
-
 // Serializes one workspace's pre-spawn preparation across concurrent
 // same-project jobs: project record, cache reconcile, revision fetch. Two
 // jobs fetching together collide inside git itself — each fetch reads
@@ -275,109 +263,6 @@ async function withFetchLock(projectWorkspace, fn) {
     throw error
   }
 }
-
-/**
- * Bring the workspace to a state the build can seed from, and say which.
- *
- * The decision is one comparison and it is deliberately not cleverer than that:
- * the cache is usable when it was written for the revision the server currently
- * publishes. Anything else — a first build, a build somewhere else since, a
- * publication that failed after this executor cached its tree — is a cold
- * build, which is correct and slower.
- */
-function reconcileCache(projectWorkspace, publishedHead) {
-  const marker = readSeedMarker(projectWorkspace)
-  if (marker?.revision && publishedHead && marker.revision === publishedHead) {
-    return { warm: true, reason: `cache holds ${publishedHead.slice(0, 12)}` }
-  }
-  // CLEARED AT BOTH LEVELS, symmetric with `cacheFromInstance`. That function
-  // writes each item at whichever level the instance had it — `output` at the top,
-  // `_freeze` and `.quarto/*` under `source/` where Quarto puts them — so
-  // clearing only the top level would leave a stale `source/` cache from a
-  // DIFFERENT revision in place while the marker says the cache is cold. A render
-  // seeded from that is wrong rather than slow, which is the one failure mode
-  // worth more than the whole optimisation.
-  for (const item of CACHED_ITEMS) {
-    for (const relative of levelsFor(item)) {
-      rmSync(join(projectWorkspace, relative, item), { recursive: true, force: true })
-    }
-  }
-  // And the per-document chunk caches, which `CACHED_ITEMS` cannot name. Stale
-  // knitr entries are exactly the kind that reproduce an old computation under a
-  // new revision's prose.
-  for (const relative of chunkCacheDirectories(join(projectWorkspace, 'source'))) {
-    rmSync(join(projectWorkspace, 'source', relative), { recursive: true, force: true })
-  }
-  rmSync(join(projectWorkspace, SEED_MARKER), { force: true })
-  return {
-    warm: false,
-    reason: marker?.revision
-      ? `cache holds ${marker.revision.slice(0, 12)} but the published head is ${publishedHead ? publishedHead.slice(0, 12) : 'unset'}`
-      : 'no cache',
-  }
-}
-
-/**
- * Take the tree this build produced into the workspace cache.
- *
- * Done after the server confirms publication, before its reply releases the
- * worker to remove its instance. A superseded build never enters this path:
- * it must not displace the cache that belongs to the published revision.
- */
-function cacheFromInstance(projectWorkspace, instanceProject, revision) {
-  // Invalidate before replacing any bytes. A failed copy (for example ENOSPC)
-  // must not leave the previous revision's marker certifying a partial tree.
-  rmSync(join(projectWorkspace, SEED_MARKER), { force: true })
-  // THE LEVEL. `output` sits at `<instanceProject>/output`, but Quarto writes
-  // `_freeze` and `.quarto/*` under the PROJECT ROOT, which is
-  // `<instanceProject>/source` — `_quarto.yml` lives there. So reading every
-  // item at the top level cached `output` and silently skipped every cache item,
-  // which is why the seed found nothing to carry and `caches 0ms` survived the
-  // seeding repair: nothing was ever handed back to seed FROM.
-  //
-  // Each item is taken from whichever level the instance actually has it at and
-  // written to the same relative level, so a format whose cache sits at the top
-  // is unchanged.
-  for (const item of CACHED_ITEMS) {
-    for (const relative of levelsFor(item)) {
-      const from = join(instanceProject, relative, item)
-      const to = join(projectWorkspace, relative, item)
-      // ABSENCE IS REPRESENTED, not skipped. `continue` on a missing source left
-      // the destination copy from an EARLIER build in place, so the cache could
-      // hold an item this revision does not produce and the seed could not tell
-      // the difference. Skip-on-absent and remove-on-absent are different
-      // contracts; the cache must mirror the instance, so absent means removed.
-      if (!existsSync(from)) {
-        rmSync(to, { recursive: true, force: true })
-        continue
-      }
-      rmSync(to, { recursive: true, force: true })
-      mkdirSync(join(to, '..'), { recursive: true })
-      cpSync(from, to, { recursive: true, verbatimSymlinks: true })
-    }
-  }
-  // KNITR'S CHUNK CACHE, which `CACHED_ITEMS` cannot name: it is
-  // `<stem>_cache/` beside each document and opt-in per document. Without it an
-  // enabled `cache: true` buys nothing across builds, because the instance that
-  // wrote it is destroyed. Enumerated from the instance's own source tree,
-  // directories only.
-  // MIRROR, not merge. Every chunk cache the workspace holds and the instance does
-  // not is removed first, for the same reason as above: a cache this revision did
-  // not produce must not survive to seed the next build.
-  const produced = new Set(chunkCacheDirectories(join(instanceProject, 'source')))
-  for (const stale of chunkCacheDirectories(join(projectWorkspace, 'source'))) {
-    if (!produced.has(stale)) rmSync(join(projectWorkspace, 'source', stale), { recursive: true, force: true })
-  }
-  for (const relative of produced) {
-    const from = join(instanceProject, 'source', relative)
-    const to = join(projectWorkspace, 'source', relative)
-    rmSync(to, { recursive: true, force: true })
-    mkdirSync(join(to, '..'), { recursive: true })
-    cpSync(from, to, { recursive: true, verbatimSymlinks: true })
-  }
-  writeFileSync(join(projectWorkspace, SEED_MARKER), JSON.stringify({ version: 1, revision }))
-}
-
 
 async function materializeRevision(projectWorkspace, job) {
   const gitDir = join(projectWorkspace, '.source-lifecycle', 'git')

@@ -401,6 +401,17 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
       }
     }
   }
+  // When `reconcileCache` cleared stale `output/` on a `publishedHead` advance,
+  // it preserved `<stem>_files` beside `<stem>_cache` under `source/` so cached
+  // plot chunks still find their figure bytes on hit.
+  if (seedOutput && priorSource && existsSync(priorSource)) {
+    for (const found of chunkCacheDirectories(priorSource)) {
+      const companion = found.replace(/_cache$/, '_files')
+      const from = join(priorSource, ...companion.split('/'))
+      const into = join(source, ...companion.split('/'))
+      if (existsSync(from) && !existsSync(into)) await carry(from, into)
+    }
+  }
   const writeSourceMs = since(mark)
 
   return {

@@ -455,16 +455,26 @@ export async function buildQuartoProject(name, log = console.log, {
     )
   }
 
-  if (toCompile.length > 0) await generateSharedCode(projectDir, name, log)
-
   // Quarto indexes the whole native book even for a one-root render. Absent
   // independently linked siblings supply metadata only, from exact accepted
   // revisions read by the server; they never enter the compile or declared set.
   const protectedRoots = [...new Set([...declared, ...toCompile])]
   const deckRoots = qmdDeckRenderRoots(projectDir, log)
   const supplementalRoots = qmdSupplementalRenderRoots(projectDir)
+  const quartoConfig = readQuartoConfig(projectDir)
+  // When `_quarto.yml` already runs `bin/generate-shared-code.py` in
+  // `project.pre-render`, running it again here executes it twice per build.
+  // Keep the upfront run only when `project.pre-render` does not declare it,
+  // when `copyReaderInputs` snapshots the build tree before any render starts,
+  // or when a supplemental root renders with `project.pre-render` disabled.
+  const preRenderGeneratesSharedCode = projectPreRenderGeneratesSharedCode(quartoConfig)
+    && readerRoots.length === 0
+    && !toCompile.some(root => supplementalRoots.includes(root))
+  if (toCompile.length > 0 && !preRenderGeneratesSharedCode) {
+    await generateSharedCode(projectDir, name, log)
+  }
   const profileRoots = [...deckRoots, ...supplementalRoots]
-  const nativeBookRender = ['book', 'tlda'].includes(readQuartoConfig(projectDir)?.project?.type)
+  const nativeBookRender = ['book', 'tlda'].includes(quartoConfig?.project?.type)
     && toCompile.some(root => !profileRoots.includes(root))
   const missingMembers = nativeBookRender ? declaredRootsOfRevision(projectDir)
     .filter(root => !protectedRoots.includes(root) && !existsSync(join(projectDir, root))) : []
@@ -882,6 +892,11 @@ export function linkedDeck({ outputDir, pages, declaredRoots }) {
       capabilities: { presentation: true, sourceMapping: false, searchableText: true },
     },
   }
+}
+
+export function projectPreRenderGeneratesSharedCode(config) {
+  const entries = [config?.project?.['pre-render'] ?? []].flat().filter(Boolean)
+  return entries.some(entry => /(?:^|\s|["'=/\\])bin\/generate-shared-code\.py(?:\s|["']|$)/.test(String(entry)))
 }
 
 export async function generateSharedCode(projectDir, name, log) {

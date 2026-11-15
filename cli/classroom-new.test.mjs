@@ -156,11 +156,26 @@ test('a course that has its R helpers on main gets their setup chunk in every ne
   writeFileSync(join(course, 'shared', 'qtm285base', 'R', 'helpers.R'), 'helper = function() 1\n')
   git(course, 'add', 'shared')
   git(course, 'commit', '-q', '-m', 'class library')
-  const link = await run(course, await transport(t, root), 'homework', 'homework-calibration')
-  assert.equal(link.code, 0, link.stderr)
-  const text = readFileSync(join(course, '_projects', 'homework-calibration', 'homework', 'homework-calibration.qmd'), 'utf8')
-  assert.match(text, /^```\{r\}\n#\| label: class-library\n#\| cache: false\n#\| include: false\n/m)
-  assert.match(text, /for \(f in library\.files\) source\(f\)/)
+  const server = await transport(t, root)
+
+  const homework = await run(course, server, 'homework', 'homework-calibration')
+  assert.equal(homework.code, 0, homework.stderr)
+  const hwText = readFileSync(join(course, '_projects', 'homework-calibration', 'homework', 'homework-calibration.qmd'), 'utf8')
+  assert.match(hwText, /^```\{r\}\n#\| label: class-library\n#\| cache: false\n#\| include: false\n/m)
+  assert.match(hwText, /for \(f in library\.files\) source\(f\)/)
+  assert.doesNotMatch(hwText.split('---')[1], /\bcache\s*:/)
+
+  const chapter = await run(course, server, 'chapter', 'chapter-point-and-interval-estimates')
+  assert.equal(chapter.code, 0, chapter.stderr)
+  const chText = readFileSync(join(course, '_projects', 'chapter-point-and-interval-estimates', 'chapters', 'chapter-point-and-interval-estimates.qmd'), 'utf8')
+  assert.match(chText, /^```\{r\}\n#\| label: class-library\n#\| cache: false\n#\| include: false\n/m)
+  assert.doesNotMatch(chText.split('---')[1], /\bcache\s*:/)
+
+  const deck = await run(course, server, 'deck', 'chapter-sampling-slides')
+  assert.equal(deck.code, 0, deck.stderr)
+  const deckText = readFileSync(join(course, '_projects', 'chapter-sampling-slides', 'decks', 'chapter-sampling-slides.qmd'), 'utf8')
+  assert.match(deckText, /::: \{\.hidden\}\n\n```\{r\}\n#\| label: class-library\n#\| cache: false\n#\| include: false\n/)
+  assert.doesNotMatch(deckText.split('---')[1], /\bcache\s*:/)
 })
 
 test('a course whose library is generated, not tracked, gets the shared code include instead', async t => {
