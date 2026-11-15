@@ -14,12 +14,15 @@ For an interactive shell, source `.tlda-codex/tools/env.sh`; Playwright should u
 
 ## Proposed saved-environment fields
 
-After source review, the operator should edit the existing tlda-main environment
-and republish it for new tasks. These settings have NOT been applied.
+These are proposed setup values, not verified provider UI field names. They have
+NOT been applied. No saved-configuration edit or publication route is exposed to
+this worker; the provider UI and its controls have not been inspected. Preserve
+the existing repositories, refs, secrets and other configuration when a supported
+publication route is established.
 
 * Working directory: the isolated TLDA checkout containing this reviewed patch.
 * Install command, run in that checkout: `node scripts/codex-cloud/install.mjs`.
-* Session Start skill command, run in that checkout:
+* Start command, run in that checkout:
   `node scripts/codex-cloud/start.mjs`.
 * Subsequent controls: `node scripts/codex-cloud/start.mjs status`, `url`, or
   `stop`. Stop before switching branches; preview state is branch-relative.
@@ -50,20 +53,43 @@ access to its existing `~/.pki/nssdb`. Run `node scripts/codex-cloud/verify-runt
 for native/browser/CDN and executed R-chunk checks. No fresh-worker, saved-snapshot
 publication, or full-course rendering success is implied by a local check.
 
-For a genuine fresh-worker check, retain the provider's original status JSON,
-publish the reviewed setup through the saved-environment UI, and launch a new
-worker from that version. Export that worker's provider status and run:
+The coordinating task reports an available launcher for a **separate user-visible
+task using the existing saved tlda-main configuration**. It does not edit or
+publish that configuration. This worker has not invoked that launcher.
+
+**Operator handoff:** ask the coordinating task to launch one fresh task from the
+existing tlda-main configuration, with this instruction: “Preserve all configured
+repositories and refs. In a clean isolated TLDA checkout, obtain the exact reviewed
+toolchain branch commit, record the checkout SHA and provider environment/configuration
+version IDs, then run `node scripts/codex-cloud/install.mjs` and
+`node scripts/codex-cloud/verify-runtime.mjs`. Exercise `start.mjs` with a disposable
+app document and stop it afterward. Report installation, native/browser/R checks
+and app acceptance separately. Do not merge, deploy or change the saved configuration.”
+This is a fresh-worker **manual recipe test**, not proof that saved setup runs
+automatically. A different directory or resumed instance is not a fresh worker.
+
+Retain the original and new worker's provider status JSON objects (the status tool's
+structured result, not its text/content wrapper). On the new worker, the following
+optional guard checks a different environment ID, the same configuration, the
+expected version ID and current running observations before runtime verification:
 
 ```sh
 node scripts/codex-cloud/verify-runtime.mjs --require-fresh \
   --baseline-status /path/to/original-status.json \
   --status-file /path/to/new-worker-status.json \
-  --published-version '<provider version ID>'
+  --published-version '<expected source_config_version_id from provider status>'
 ```
 
-The gate checks a different environment ID, the same configuration, and the
-published version; it cannot publish a configuration or launch a worker. The
-manifest fetches from nodejs.org, cdn.playwright.dev, github.com and
+Despite its option name, `--published-version` only compares the supplied version
+ID: passing it does not prove publication, automatic setup, or that the setup was
+included in that version. The missing publication step is a verified supported
+route to attach these setup commands and reviewed source to the existing saved
+configuration, preserve its other settings, and obtain the resulting version ID.
+No exact UI click path is currently verified, so none is prescribed. After that
+route is established, a new worker must demonstrate automatic setup from the
+resulting version separately from the manual recipe test.
+
+The manifest fetches from nodejs.org, cdn.playwright.dev, github.com and
 cloud.r-project.org, including HTTPS redirects. Restricted-host environments
 must permit those download chains and the existing npm registry; no policy is
 changed by setup. Browser verification also requires cdn.jsdelivr.net.
