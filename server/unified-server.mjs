@@ -86,6 +86,7 @@ import { BARE_METADATA, resolveAssetAsync } from '../shared/doc-assets.mjs'
 import { viewFormat, hasSourceMapping } from '../shared/document-formats.mjs'
 import { resolveContainedPath } from './lib/path-containment.mjs'
 import { resolvePublishedAssetPath } from './lib/site-lib-asset.mjs'
+import { sendArtifactFile } from './lib/artifact-response.mjs'
 import { canonicalizeDocsRequest, createClassroomOutputAssetGate, isPublicFrameworkAsset } from './lib/classroom-doc-assets.mjs'
 import { isHomeworkHandoutPage, isSolutionPage, mayReadUnregisteredSolutions, solutionGateFailsClosed } from '../shared/solution-pages.mjs'
 import { restrictCourseContent } from './lib/course-content-serving.mjs'
@@ -6470,7 +6471,7 @@ app.get('/docs/:project/app{/*coursePath}', async (req, res, next) => {
 const isPublishedStaticPage = (servedFilePath) => servedFilePath.startsWith('static/')
 
 async function sendPublishedStaticPage(req, res, projectPath, project, servedFilePath) {
-  if (req.query?._tldaPublishRaw === '1') return res.sendFile(resolve(projectPath))
+  if (req.query?._tldaPublishRaw === '1') return sendArtifactFile(res, projectPath)
   const location = servedFilePath.slice('static/'.length)
   // A serve-time switch knows the request it answers: carry `?course=` so a
   // classroom reader who flips to the app keeps the classroom chrome. Course
@@ -6511,7 +6512,7 @@ app.use('/docs', async (req, res, next) => {
             }
             if (assetPath) {
               res.set('Cache-Control', 'public, max-age=3600')
-              return res.sendFile(resolve(assetPath), { dotfiles: 'allow' })
+              return await sendArtifactFile(res, assetPath, { dotfiles: 'allow' })
             }
             next()
           }, name, { solutionPages: await classroomSolutionOutputPages(req, name, filePath) })
@@ -6524,7 +6525,7 @@ app.use('/docs', async (req, res, next) => {
         }
         if (assetPath) {
           res.set('Cache-Control', 'public, max-age=3600')
-          return res.sendFile(resolve(assetPath), { dotfiles: 'allow' })
+          return await sendArtifactFile(res, assetPath, { dotfiles: 'allow' })
         }
       }
     } catch (e) { /* fall through to auth'd route */ }
@@ -6645,7 +6646,7 @@ app.use('/docs', async (req, res, next) => {
       // out unchanged.
       if (quartoMatch && /\.html$/i.test(quartoMatch[2])) return sendHistoricalPage(histPath)
       res.set('Cache-Control', 'public, max-age=86400') // snapshots are immutable
-      return res.sendFile(resolve(histPath), { dotfiles: 'allow' })
+      return sendArtifactFile(res, histPath, { dotfiles: 'allow' })
     }
 
     // On-demand shadow page generation: history/shadow-{hash7}/<texBase>-page-N.svg.
@@ -6659,7 +6660,7 @@ app.use('/docs', async (req, res, next) => {
         const { buildShadowPage } = await import('./lib/shadow-repo.mjs')
         const svgPath = await buildShadowPage(name, hash7, pageNum, texBase)
         res.set('Cache-Control', 'public, max-age=86400')
-        return res.sendFile(resolve(svgPath), { dotfiles: 'allow' })
+        return await sendArtifactFile(res, svgPath, { dotfiles: 'allow' })
       } catch (e) {
         console.error(`[shadow] on-demand page failed: ${name}@${hash7} p${pageNum}: ${e.message}`)
         return res.status(404).json({ error: 'Shadow page unavailable', detail: e.message })
@@ -6786,7 +6787,7 @@ app.use('/docs', async (req, res, next) => {
       const contained = resolveContainedPath(join(PROJECTS_DIR, name, 'output'), `${texBase}-page-${pageNum}.svg`)
       if (contained && existsSync(rendered)) {
         res.set('Cache-Control', 'no-cache')
-        return res.sendFile(resolve(rendered), { dotfiles: 'allow' })
+        return sendArtifactFile(res, rendered, { dotfiles: 'allow' })
       }
     }
 
@@ -6813,7 +6814,7 @@ app.use('/docs', async (req, res, next) => {
       const { buildCurrentPage } = await import('./lib/shadow-repo.mjs')
       const built = await buildCurrentPage(name, pageNum, texBase, { coldPageRender: req.query._tldaCold === '1' })
       res.set('Cache-Control', 'no-cache')
-      return res.sendFile(resolve(built), { dotfiles: 'allow' })
+      return await sendArtifactFile(res, built, { dotfiles: 'allow' })
     } catch (e) {
       console.error(`[live] on-demand page failed: ${name}/${texBase} p${pageNum}: ${e.message}`)
       return res.status(404).json({ error: 'Page unavailable', detail: e.message })
@@ -6846,7 +6847,7 @@ app.use('/docs', async (req, res, next) => {
         const { ensure, currentCtx } = await import('./lib/ensure.mjs')
         const built = await ensure(currentCtx(name, texBase), `${texBase}.pdf`)
         res.set('Cache-Control', 'no-cache')
-        return res.sendFile(resolve(built), { dotfiles: 'allow' })
+        return await sendArtifactFile(res, built, { dotfiles: 'allow' })
       } catch (e) {
         console.error(`[live] PDF export failed: ${name}/${texBase}: ${e.message}`)
         return res.status(502).json({ error: 'PDF unavailable', detail: e.message })
@@ -6861,7 +6862,7 @@ app.use('/docs', async (req, res, next) => {
     const aliased = await resolveAssetAsync(PROJECTS_DIR, name, filePath)
     if (aliased) {
       res.set('Cache-Control', 'no-cache')
-      return res.sendFile(resolve(aliased), { dotfiles: 'allow' })
+      return sendArtifactFile(res, aliased, { dotfiles: 'allow' })
     }
     return res.status(204).end()
   }
@@ -6996,7 +6997,7 @@ app.use('/docs', async (req, res, next) => {
   if (projectPath) {
     res.set('Cache-Control', req.classroomPrivateOutputPages ? 'private, no-store' : 'no-cache')
     if (req.query?._tldaPublishRaw === '1') {
-      return res.sendFile(resolve(projectPath), { dotfiles: 'allow' })
+      return sendArtifactFile(res, projectPath, { dotfiles: 'allow' })
     }
     // For HTML files in html-format projects, inject the tlda bridge script
     if (servedFilePath.endsWith('.html')) {
@@ -7121,7 +7122,7 @@ app.use('/docs', async (req, res, next) => {
         // Fall through to sendFile on error
       }
     }
-    return res.sendFile(resolve(projectPath), { dotfiles: 'allow' })
+    return sendArtifactFile(res, projectPath, { dotfiles: 'allow' })
   }
 
   const { undeclaredMarkdownPage } = await import('./lib/document-columns.mjs')
