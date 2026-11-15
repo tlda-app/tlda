@@ -450,17 +450,27 @@ someone logged in:
 - The standalone Tailscale app runs only once a user is logged in.
 - The role's services start only from `role-start.sh`.
 
-**Boot start.** `role-boot-install.sh` installs one LaunchDaemon per role root,
-from `role-boot.plist.in`. It runs `role-start.sh` at boot as the role's user,
-before any login. Install it once from the role's installed `bin/`; it asks for
-the account's password:
+**Boot start.** Each role root has one LaunchDaemon,
+`/Library/LaunchDaemons/com.tlda.role-boot.<root name>.plist`, rendered from
+`role-boot.plist.in`. It runs the root's `role-start.sh` at boot as the role's
+user, before any login. `tlda config apply --only imac-role` manages it from
+`bootAtStartup` in the root's server.yaml (testing's when the root owns testing,
+otherwise preview's): `true` installs it, `false` removes it, and absent leaves
+whatever is on disk alone.
 
 ```sh
-sh ~/apps/tlda/bin/role-boot-install.sh
+tlda config apply --env testing --only imac-role --from /private/path/server.yaml --dry-run
+tlda config apply --env testing --only imac-role --from /private/path/server.yaml
 ```
 
-It takes effect at the next boot. `role-start.sh` refuses a root that is already
-running, so a manual start afterwards is harmless.
+The dry run renders the plist into the apply log directory and reports the
+add, update or remove; it needs no terminal and changes nothing. The live apply
+refuses without a terminal, because it uses sudo. It stages and lints the plist,
+installs it `root:wheel 0644`, runs `launchctl enable`, then checks the file, its
+owner and mode, the lint and `launchctl print-disabled system`. A failure puts
+back the prior plist and a prior `disabled` override. A change to
+`bootAtStartup` alone restarts no role loop, and nothing runs `role-start.sh`
+now: launchd runs it at the next boot.
 
 **Machine settings**, all in System Settings:
 

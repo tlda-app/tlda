@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import YAML from 'yaml'
 import { fileURLToPath } from 'node:url'
-import { macRoleConfigTarget, macRoleListeners, macRoleLoops, assertMacRoleCheckout, applyMacRoleConfig, verifyRole, validateHostedRoleAddition, brokerHealthProblem, validateCloudRoleMigration, validateCloudLaunchChange, validateMacRoleConfigChange, checkLaunchToken, planRoleSecrets, installRoleSecrets, installRoleConfiguration, restoreRoleSecrets, runScript, transitionMacRoleConfig, brokerSettingsDrift, prepareNewCloudAccounts } from './config-apply-mac-role.mjs'
+import { macRoleConfigTarget, macRoleListeners, macRoleLoops, assertMacRoleCheckout, applyMacRoleConfig, verifyRole, validateHostedRoleAddition, brokerHealthProblem, validateCloudRoleMigration, validateCloudLaunchChange, validateMacRoleConfigChange, checkLaunchToken, planRoleSecrets, installRoleSecrets, installRoleConfiguration, restoreRoleSecrets, runScript, transitionMacRoleConfig, brokerSettingsDrift, prepareNewCloudAccounts, planRoleBoot, roleBootLabel, renderRoleBootPlist, launchdOverride } from './config-apply-mac-role.mjs'
 
 const binding = (id, session) => ({ recipientId: id, hostedThreadId: session, tokenEnv: 'OWNER_TOKEN', claudeCloud: { mode: 'cli', accountContext: '/srv/claude/owner' }, fleetChat: { mode: 'local' }, documentRead: true, fleetRead: true })
 const before = { tokenGating: true, hostedEvents: { namespace: 'role', callbackOrigins: [], bindings: [binding('fleet:old', 'session_old')] } }
@@ -1224,4 +1224,257 @@ test('setting the direct voice URL publishes the route, waits for it, proves the
   assert.equal(applied.error, undefined, applied.error?.stack)
   assert.deepEqual(applied.calls.slice(0, 4), ['guard', 'verify', 'role-serve.sh', 'probe:true'])
   assert.equal(YAML.parse(readFileSync(target.source, 'utf8')).deepgramDirectUrl, 'wss://tlda.example.test/voice')
+})
+
+// The boot daemon. The role, its configuration files, the planner, the apply
+// path, its lock and its receipts are real; only the Mac's privileged tools
+// (sudo, launchctl, plutil, stat) and /Library/LaunchDaemons are replaced, by a
+// directory and an exec seam that perform the same file effects there.
+function bootRole(t, { config = { tokenGating: true }, listeners = 'testing static' } = {}) {
+  const home = mkdtempSync(join(tmpdir(), 'config-role-boot-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const role = join(home, 'apps', 'tlda')
+  for (const directory of ['config/deployments/imac-testing', 'bin', 'run', 'data/tlda-config']) mkdirSync(join(role, directory), { recursive: true })
+  writeFileSync(join(role, 'config/imac.env'), `IMAC_ROLE_LISTENERS='${listeners}'\n`)
+  for (const script of ['role-stop.sh', 'role-start.sh', 'role-ports.sh']) writeFileSync(join(role, 'bin', script), '#!/bin/sh\nexit 99\n')
+  symlinkSync(fileURLToPath(new URL('../..', import.meta.url)), join(role, 'checkout'))
+  const target = macRoleConfigTarget(role, 'testing')
+  writeFileSync(target.source, YAML.stringify(config)); writeFileSync(target.installed, YAML.stringify(config))
+  const daemons = join(home, 'LaunchDaemons'), directory = join(home, 'config-apply'), file = join(home, 'requested.yaml')
+  mkdirSync(daemons); mkdirSync(directory, { mode: 0o700 })
+  const plist = join(daemons, 'com.tlda.role-boot.tlda.plist')
+  const mac = { overrides: {}, owners: {}, fail: new Set(), calls: [], ignoreEnable: false, onVerify: () => {} }
+  const exec = (command, args) => {
+    const call = [command, ...args].join(' ')
+    mac.calls.push(call)
+    for (const step of mac.fail) if (call.includes(step)) throw new Error(`${command} exited 1`)
+    if (command === 'launchctl' && args[0] === 'print-disabled') {
+      return `disabled services = {\n${Object.entries(mac.overrides).map(([label, state]) => `\t"${label}" => ${state}\n`).join('')}}\n`
+    }
+    if (command === 'plutil') {
+      const text = readFileSync(args[1], 'utf8')
+      if (!text.startsWith('<?xml') || !text.trimEnd().endsWith('</plist>')) throw new Error(`${args[1]}: Encountered unexpected character`)
+      return `${args[1]}: OK\n`
+    }
+    if (command === 'stat') return `${mac.owners[args.at(-1)] ?? '501:20:600'}\n`
+    assert.equal(command, 'sudo', `unexpected unprivileged ${call}`)
+    const [tool, ...rest] = args
+    if (tool === 'install') { cpSync(rest.at(-2), rest.at(-1)); mac.owners[rest.at(-1)] = '0:0:644'; return '' }
+    if (tool === 'mv') { cpSync(rest[1], rest[2]); rmSync(rest[1]); mac.owners[rest[2]] = mac.owners[rest[1]]; return '' }
+    if (tool === 'rm') { rmSync(rest[1], { force: true }); return '' }
+    if (tool === 'launchctl' && mac.ignoreEnable) return ''
+    if (tool === 'launchctl') { mac.overrides[rest[1].replace('system/', '')] = rest[0] === 'enable' ? 'enabled' : 'disabled'; return '' }
+    throw new Error(`unexpected ${call}`)
+  }
+  const calls = []
+  const operations = {
+    requireTeachingOperation: async () => { calls.push('guard') },
+    verifyRole: async () => { calls.push('verify'); mac.onVerify(); return {} },
+    runScript: async (_role, script) => {
+      calls.push(script)
+      if (mac.fail.has(script)) throw new Error(`${script} exited 1`)
+      if (script === 'role-start.sh') writeFileSync(target.installed, readFileSync(target.source))
+    },
+  }
+  let sequence = 0
+  const apply = async (wanted, { dryRun = false, interactive = true } = {}) => {
+    calls.length = 0; mac.calls.length = 0
+    writeFileSync(file, YAML.stringify(wanted))
+    const applyLog = { directory, id: String(++sequence) }
+    const lines = [], log = console.log
+    console.log = (...items) => lines.push(items.join(' '))
+    try {
+      await applyMacRoleConfig({ role, envName: 'testing', file, dryRun, environment: {}, applyLog, operations,
+        readGit: args => args[0] === 'symbolic-ref' ? 'main' : 'a'.repeat(40),
+        boot: { directory: daemons, exec, user: 'operator', home, interactive } })
+      return { output: lines.join('\n'), applyLog }
+    } catch (error) {
+      return { output: lines.join('\n'), applyLog, error }
+    } finally { console.log = log }
+  }
+  return { home, role, target, config, daemons, plist, directory, mac, calls, apply }
+}
+
+const sudoCalls = mac => mac.calls.filter(call => call.startsWith('sudo '))
+
+test('a boot dry run from a non-interactive shell renders the plist into the apply log and changes nothing', async t => {
+  const { home, role, target, config, daemons, plist, directory, mac, calls, apply } = bootRole(t)
+  const prior = [target.source, target.installed].map(path => readFileSync(path, 'utf8'))
+  const { output, error, applyLog } = await apply({ ...config, bootAtStartup: true }, { dryRun: true, interactive: false })
+  assert.equal(error, undefined, error?.stack)
+  assert.match(output, new RegExp(`Add boot daemon ${plist.replace(/[.]/g, '\\.')}; launchd override: none\\. It runs role-start\\.sh at the next boot; nothing is started now\\.`))
+  assert.match(output, /Restart scope in .*: none\. No network changes\./)
+  const rendered = readFileSync(join(directory, `${applyLog.id}-com.tlda.role-boot.tlda.plist`), 'utf8')
+  assert.match(rendered, /<string>com\.tlda\.role-boot\.tlda<\/string>/)
+  assert.match(rendered, /<key>UserName<\/key>\s*<string>operator<\/string>/)
+  assert.ok(rendered.includes(`<string>${home}</string>`))
+  assert.ok(rendered.includes(`<string>${role}/bin/role-start.sh</string>`))
+  assert.ok(rendered.includes(`<string>${role}/log/role-boot.log</string>`))
+  assert.doesNotMatch(rendered, /@[A-Z]+@/)
+  assert.deepEqual(readdirSync(daemons), [])
+  assert.deepEqual(sudoCalls(mac), [])
+  assert.deepEqual(mac.calls, ['launchctl print-disabled system'], 'only the read-only enable state is read')
+  assert.deepEqual(calls, [], 'no guard, verification or role script')
+  assert.deepEqual([target.source, target.installed].map(path => readFileSync(path, 'utf8')), prior)
+  assert.deepEqual(readdirSync(join(role, 'run')), [])
+
+  // Update: an installed plist that differs, or one launchd reports disabled.
+  writeFileSync(plist, '<?xml version="1.0"?><plist>old</plist>\n')
+  const changed = await apply({ ...config, bootAtStartup: true }, { dryRun: true, interactive: false })
+  assert.match(changed.output, /Update boot daemon .* \(installed plist differs from the rendered one\); launchd override: none\./)
+  writeFileSync(plist, rendered); mac.overrides['com.tlda.role-boot.tlda'] = 'disabled'
+  assert.match((await apply({ ...config, bootAtStartup: true }, { dryRun: true, interactive: false })).output, /Update boot daemon .* \(launchd reports it disabled\)/)
+  mac.overrides['com.tlda.role-boot.tlda'] = 'enabled'
+  assert.match((await apply({ ...config, bootAtStartup: true }, { dryRun: true, interactive: false })).output, /No change to boot daemon .*; launchd override: enabled\.[\s\S]*Restart scope in .*: none\. No launchd or network changes/)
+  // Remove, and absent means unmanaged.
+  const removal = await apply({ ...config, bootAtStartup: false }, { dryRun: true, interactive: false })
+  assert.match(removal.output, /Remove boot daemon /)
+  assert.ok(!existsSync(join(directory, `${removal.applyLog.id}-com.tlda.role-boot.tlda.plist`)), 'nothing to render for a removal')
+  assert.match((await apply(config, { dryRun: true, interactive: false })).output, /not declared \(bootAtStartup absent\); installed copy left as it is/)
+  assert.deepEqual(sudoCalls(mac), [])
+  assert.equal(readFileSync(plist, 'utf8'), rendered)
+})
+
+test('a live boot change refuses a non-interactive process before verification, sudo or any write', async t => {
+  const { target, config, daemons, mac, calls, apply, role } = bootRole(t)
+  const prior = readFileSync(target.source, 'utf8')
+  const { error } = await apply({ ...config, bootAtStartup: true }, { interactive: false })
+  assert.match(error?.message || '', /needs sudo in the owner's interactive session; this process has no terminal on stdin and stdout.*nothing changed/)
+  assert.deepEqual(calls, ['guard'])
+  assert.deepEqual(sudoCalls(mac), [])
+  assert.deepEqual(readdirSync(daemons), [])
+  assert.equal(readFileSync(target.source, 'utf8'), prior)
+  assert.deepEqual(readdirSync(join(role, 'run')), [], 'no lock taken')
+})
+
+test('a live boot-only apply installs, lints, enables and verifies the daemon without restarting any role loop', async t => {
+  const { target, config, plist, directory, mac, calls, apply } = bootRole(t)
+  const installedBefore = readFileSync(target.installed, 'utf8')
+  const { error, output, applyLog } = await apply({ ...config, bootAtStartup: true })
+  assert.equal(error, undefined, error?.stack)
+  assert.deepEqual(calls, ['guard', 'verify'], 'no role-stop.sh or role-start.sh')
+  const staged = `${plist}.apply-${process.pid}`
+  assert.deepEqual(mac.calls, [
+    'launchctl print-disabled system',
+    `sudo install -o root -g wheel -m 0644 ${join(directory, 'com.tlda.role-boot.tlda.plist')} ${staged}`,
+    `plutil -lint ${staged}`,
+    `sudo mv -f ${staged} ${plist}`,
+    'sudo launchctl enable system/com.tlda.role-boot.tlda',
+    `stat -f %u:%g:%Lp ${plist}`,
+    `plutil -lint ${plist}`,
+    'launchctl print-disabled system',
+  ])
+  assert.ok(!mac.calls.some(call => /bootstrap|kickstart|load|start/.test(call)), 'the job is registered, never run')
+  assert.match(readFileSync(plist, 'utf8'), /com\.tlda\.role-boot\.tlda/)
+  assert.match(output, /Installed and enabled boot daemon .*; verified root:wheel 0644, lint clean, launchd enabled/)
+  assert.equal(YAML.parse(readFileSync(target.source, 'utf8')).bootAtStartup, true)
+  assert.equal(readFileSync(target.installed, 'utf8'), installedBefore, 'the installed copy waits for the next role start')
+  assert.ok(existsSync(join(directory, `${applyLog.id}-role-prior.json`)))
+
+  // Declared but missing on disk: an unchanged declaration reinstalls it.
+  rmSync(plist)
+  const again = await apply({ ...config, bootAtStartup: true })
+  assert.equal(again.error, undefined, again.error?.stack)
+  assert.deepEqual(calls, ['guard', 'verify'])
+  assert.ok(existsSync(plist))
+  // Removal, retaining the prior plist in the apply log.
+  const prior = readFileSync(plist, 'utf8')
+  const removal = await apply({ ...config, bootAtStartup: false })
+  assert.equal(removal.error, undefined, removal.error?.stack)
+  assert.ok(!existsSync(plist))
+  assert.deepEqual(sudoCalls(mac), [`sudo rm -f ${plist}`])
+  assert.equal(readFileSync(join(directory, `${removal.applyLog.id}-com.tlda.role-boot.tlda-prior.plist`), 'utf8'), prior)
+  assert.equal(YAML.parse(readFileSync(target.source, 'utf8')).bootAtStartup, false)
+})
+
+test('a failed boot install or verification restores the prior plist, its disabled override and the configuration', async t => {
+  const { target, config, plist, daemons, mac, calls, apply } = bootRole(t)
+  const prior = readFileSync(target.source, 'utf8')
+  // Lint refuses the staged plist: nothing replaces anything.
+  mac.fail.add(`plutil -lint ${plist}.apply-`)
+  let result = await apply({ ...config, bootAtStartup: true })
+  assert.match(result.error?.message || '', /plutil -lint .* refused the rendered plist.*prior boot daemon state restored/)
+  assert.deepEqual(readdirSync(daemons), [])
+  assert.equal(readFileSync(target.source, 'utf8'), prior)
+  mac.fail.clear()
+
+  // Verification fails after the install (the counterfactual: a wrong owner
+  // is caught), so the update's prior plist and disabled override come back.
+  const old = '<?xml version="1.0"?>\n<plist>previous</plist>\n'
+  writeFileSync(plist, old); mac.overrides['com.tlda.role-boot.tlda'] = 'disabled'
+  const statOwner = mac.owners
+  mac.owners = new Proxy(statOwner, { get: (owners, path) => path === plist ? '501:20:644' : owners[path], set: (owners, path, value) => { owners[path] = value; return true } })
+  result = await apply({ ...config, bootAtStartup: true })
+  assert.match(result.error?.message || '', /is 501:20:644 \(uid:gid:mode\); wanted root:wheel 0644; prior boot daemon state restored/)
+  assert.equal(readFileSync(plist, 'utf8'), old)
+  assert.equal(mac.overrides['com.tlda.role-boot.tlda'], 'disabled')
+  assert.ok(sudoCalls(mac).includes('sudo launchctl disable system/com.tlda.role-boot.tlda'))
+  assert.equal(readFileSync(target.source, 'utf8'), prior)
+  mac.owners = statOwner
+
+  // launchd does not take the enable: caught by print-disabled, rolled back.
+  mac.fail.add('sudo launchctl enable')
+  result = await apply({ ...config, bootAtStartup: true })
+  assert.match(result.error?.message || '', /enable job \(sudo launchctl enable system\/com\.tlda\.role-boot\.tlda\) failed.*prior boot daemon state restored/)
+  assert.equal(readFileSync(plist, 'utf8'), old)
+  mac.fail.clear()
+
+  // launchctl accepts the enable but the override stays disabled: the
+  // print-disabled check, not the exit status, is what proves it.
+  mac.ignoreEnable = true
+  result = await apply({ ...config, bootAtStartup: true })
+  assert.match(result.error?.message || '', /reports com\.tlda\.role-boot\.tlda as disabled; wanted enabled; prior boot daemon state restored/)
+  assert.equal(readFileSync(plist, 'utf8'), old)
+  mac.ignoreEnable = false
+
+  // A plist changed after the plan was read is refused before any sudo.
+  mac.onVerify = () => writeFileSync(plist, '<?xml version="1.0"?>\n<plist>someone else</plist>\n')
+  result = await apply({ ...config, bootAtStartup: true })
+  assert.match(result.error?.message || '', /changed after its plan was read; nothing changed/)
+  assert.deepEqual(sudoCalls(mac), [])
+  assert.match(readFileSync(plist, 'utf8'), /someone else/)
+  assert.equal(readFileSync(target.source, 'utf8'), prior)
+  mac.onVerify = () => {}
+
+  result = await apply({ ...config, bootAtStartup: true })
+  assert.equal(result.error, undefined, result.error?.stack)
+  assert.equal(mac.overrides['com.tlda.role-boot.tlda'], 'enabled')
+  assert.equal(YAML.parse(readFileSync(target.source, 'utf8')).bootAtStartup, true)
+})
+
+test('an unrelated role change that fails after the boot daemon was installed takes the boot daemon back', async t => {
+  const config = { tokenGating: true, bootAtStartup: true }
+  const { target, plist, mac, calls, apply } = bootRole(t, { config })
+  mac.fail.add('role-start.sh')
+  const { error } = await apply({ ...config, diskHealth: { alertsEnabled: true } })
+  assert.match(error?.message || '', /role-start\.sh exited 1.*; boot daemon restored to its prior state/)
+  assert.ok(calls.includes('role-stop.sh'))
+  assert.ok(!existsSync(plist), 'the newly installed plist was removed again')
+  assert.ok(sudoCalls(mac).includes(`sudo rm -f ${plist}`))
+  assert.deepEqual(YAML.parse(readFileSync(target.source, 'utf8')), config)
+})
+
+test('bootAtStartup is a boolean, changes alone, and belongs to the server.yaml of the root\'s first listener', () => {
+  const base = { tokenGating: true }
+  assert.deepEqual(validateMacRoleConfigChange(base, { ...base, bootAtStartup: true }), { added: [], bootChanged: true })
+  assert.deepEqual(validateMacRoleConfigChange({ ...base, bootAtStartup: true }, base), { added: [], bootChanged: true })
+  assert.throws(() => validateMacRoleConfigChange(base, { ...base, bootAtStartup: 'yes' }), /bootAtStartup must be a boolean/)
+  assert.throws(() => validateMacRoleConfigChange(base, { ...base, bootAtStartup: true, diskHealth: { alertsEnabled: true } }), /Boot daemon apply must preserve every unrelated role setting/)
+  const role = '/Users/operator/apps/tlda'
+  const preview = macRoleConfigTarget(role, 'preview-store')
+  assert.throws(() => planRoleBoot({ role, target: preview, listeners: ['testing', 'preview'], config: { bootAtStartup: true }, user: 'operator', home: '/Users/operator', directory: '/nonexistent' }),
+    /bootAtStartup belongs to this root's testing server\.yaml, not preview's; nothing changed/)
+  assert.equal(planRoleBoot({ role: '/Users/operator/apps/tlda-preview', target: preview, listeners: ['preview'], config: { bootAtStartup: false }, user: 'operator', home: '/Users/operator', directory: '/nonexistent' }).action, 'none')
+  assert.throws(() => roleBootLabel('/Users/operator/apps/role with space'), /no name usable as a launchd label/)
+  assert.ok(renderRoleBootPlist({ role: '/Users/a&b/apps/tlda', user: 'operator', home: '/Users/a&b' }).includes('/Users/a&amp;b/apps/tlda/bin/role-start.sh'))
+})
+
+test('launchd overrides parse both macOS spellings and refuse anything else with the line read', () => {
+  const label = 'com.tlda.role-boot.tlda'
+  assert.equal(launchdOverride(`disabled services = {\n\t"${label}" => enabled\n}`, label), 'enabled')
+  assert.equal(launchdOverride(`disabled services = {\n\t"${label}" => disabled\n}`, label), 'disabled')
+  assert.equal(launchdOverride(`disabled services = {\n\t"${label}" => false\n}`, label), 'enabled')
+  assert.equal(launchdOverride(`disabled services = {\n\t"${label}" => true\n}`, label), 'disabled')
+  assert.equal(launchdOverride(`disabled services = {\n\t"${label}.other" => disabled\n}`, label), 'none')
+  assert.throws(() => launchdOverride(`\t"${label}" => maybe`, label), /reported "\\"com\.tlda\.role-boot\.tlda\\" => maybe"/)
 })

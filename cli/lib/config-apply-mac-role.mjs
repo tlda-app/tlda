@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { execFileSync, spawn } from 'node:child_process'
+import { homedir, userInfo } from 'node:os'
 import { createConnection } from 'node:net'
 import YAML from 'yaml'
 import { voiceRouteReachesBridge } from './voice-route-probe.mjs'
@@ -213,6 +214,13 @@ export function validateCloudLaunchChange(before, after) {
 
 export function validateMacRoleConfigChange(before, after) {
   if (isDeepStrictEqual(before, after)) { validateServerConfigTopLevel(after); return { added: [] } }
+  if (!isDeepStrictEqual(before.bootAtStartup, after.bootAtStartup)) {
+    validateServerConfigTopLevel(before); validateServerConfigTopLevel(after)
+    const { bootAtStartup: _oldBoot, ...oldRest } = before
+    const { bootAtStartup: _newBoot, ...newRest } = after
+    if (!isDeepStrictEqual(oldRest, newRest)) throw new Error('Boot daemon apply must preserve every unrelated role setting')
+    return { added: [], bootChanged: true }
+  }
   if (!isDeepStrictEqual(before.classroomPublicationManifest, after.classroomPublicationManifest)) {
     validateServerConfigTopLevel(before); validateServerConfigTopLevel(after)
     const { classroomPublicationManifest: _oldManifest, ...oldRest } = before
@@ -288,6 +296,147 @@ export function validateMacRoleConfigChange(before, after) {
   return cloudMigration
     ? validateCloudRoleMigration(before, after)
     : { added: validateHostedRoleAddition(before, after) }
+}
+
+// The role's boot-time LaunchDaemon: one per role root, labelled by the root's
+// directory name, running the root's own role-start.sh as the role's user
+// before any login. A LaunchDaemon, because a LaunchAgent waits for a login.
+// One server.yaml declares it: testing's when the root owns testing, otherwise
+// preview's, so a root owning both cannot hold two answers.
+export const ROLE_BOOT_DIRECTORY = '/Library/LaunchDaemons'
+const ROLE_BOOT_TEMPLATE = fileURLToPath(new URL('../../scripts/imac-role/role-boot.plist.in', import.meta.url))
+
+export function roleBootLabel(role) {
+  const name = basename(role)
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) throw new Error(`Role root ${role} has no name usable as a launchd label`)
+  return `com.tlda.role-boot.${name}`
+}
+
+export function roleBootOwner(listeners) { return listeners.includes('testing') ? 'testing' : 'preview' }
+
+const xml = text => String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+export function renderRoleBootPlist({ role, user, home, template = readFileSync(ROLE_BOOT_TEMPLATE, 'utf8') }) {
+  const values = { NAME: basename(role), USER: user, HOME: home, ROOT: role }
+  for (const [key, value] of Object.entries(values)) {
+    if (typeof value !== 'string' || !value || /[\0\r\n]/.test(value)) throw new Error(`Role boot daemon ${key} is not a usable value`)
+  }
+  roleBootLabel(role)
+  const text = template.replace(/@(NAME|USER|HOME|ROOT)@/g, (_, key) => xml(values[key]))
+  if (/@[A-Z]+@/.test(text)) throw new Error('Role boot daemon template has an unfilled placeholder')
+  return text
+}
+
+// launchctl print-disabled lists overrides as `"label" => disabled|enabled`
+// (`true|false` on older macOS). Absent means no override: the plist decides.
+export function launchdOverride(output, label) {
+  const line = String(output).split('\n').find(row => row.trim().startsWith(`"${label}"`))
+  if (!line) return 'none'
+  const value = line.split('=>')[1]?.trim()
+  if (value === 'disabled' || value === 'true') return 'disabled'
+  if (value === 'enabled' || value === 'false') return 'enabled'
+  throw new Error(`launchctl print-disabled system reported ${JSON.stringify(line.trim())} for ${label}`)
+}
+
+const runText = (command, args, options = {}) => execFileSync(command, args, { encoding: 'utf8', ...options })
+
+/** What this apply does to the boot daemon: add, update, remove or nothing. */
+export function planRoleBoot({ role, target, listeners, config, user, home, directory = ROLE_BOOT_DIRECTORY, template, exec = runText }) {
+  const declared = config.bootAtStartup
+  const owner = roleBootOwner(listeners)
+  const label = roleBootLabel(role)
+  const path = join(directory, `${label}.plist`)
+  if (declared !== undefined && target.name !== owner) {
+    throw new Error(`bootAtStartup belongs to this root's ${owner} server.yaml, not ${target.name}'s; nothing changed`)
+  }
+  if (isSymlink(path)) throw new Error(`${path} is a symlink; nothing changed`)
+  const current = existsSync(path) ? readFileSync(path, 'utf8') : null
+  if (declared === undefined) return { action: 'none', declared, label, path, current, wanted: null, override: null }
+  const wanted = declared ? renderRoleBootPlist({ role, user, home, template }) : null
+  let override = null, overrideError = null
+  if (declared) {
+    try { override = launchdOverride(exec('launchctl', ['print-disabled', 'system']), label) }
+    catch (error) { overrideError = error.message }
+  }
+  const action = declared
+    ? current === null ? 'add' : current !== wanted || override === 'disabled' ? 'update' : overrideError ? 'unknown' : 'none'
+    : current === null ? 'none' : 'remove'
+  return { action, declared, label, path, current, wanted, override, overrideError }
+}
+
+export function describeRoleBootPlan(plan) {
+  if (plan.declared === undefined) return `Boot daemon ${plan.path}: not declared (bootAtStartup absent); ${plan.current === null ? 'none installed' : 'installed copy left as it is'}.`
+  const state = plan.overrideError ? `launchd enable state unreadable: ${plan.overrideError}` : plan.override ? `launchd override: ${plan.override}` : null
+  const reason = plan.action === 'update'
+    ? plan.current !== plan.wanted ? 'installed plist differs from the rendered one' : 'launchd reports it disabled' : null
+  const verb = { add: 'Add', update: 'Update', remove: 'Remove', none: 'No change to', unknown: 'Cannot confirm' }[plan.action]
+  return `${verb} boot daemon ${plan.path}${reason ? ` (${reason})` : ''}${state ? `; ${state}` : ''}.`
+    + (plan.action === 'add' || plan.action === 'update' ? ' It runs role-start.sh at the next boot; nothing is started now.' : '')
+}
+
+// Owner-session sudo steps, each named in a failure. The plist is linted at a
+// pending path before it replaces anything, and enabling it registers the job
+// without loading or running it: the role's loops are already live.
+export function assertRoleBootRunnable(plan, interactive) {
+  if (plan.action === 'none') return
+  if (plan.action === 'unknown') throw new Error(`Boot daemon ${plan.path} is installed as rendered, but its launchd enable state could not be read (${plan.overrideError}); nothing changed`)
+  if (!interactive) throw new Error(`Changing boot daemon ${plan.path} (${plan.action}) needs sudo in the owner's interactive session; this process has no terminal on stdin and stdout. Run the same tlda config apply command there; nothing changed`)
+}
+
+export function installRoleBoot(plan, { exec = runText, scratch, interactive = !!(process.stdin.isTTY && process.stdout.isTTY) } = {}) {
+  if (plan.action === 'none') return null
+  assertRoleBootRunnable(plan, interactive)
+  const sudo = (step, args) => {
+    try { return exec('sudo', args, { stdio: ['inherit', 'pipe', 'inherit'] }) }
+    catch (error) { throw new Error(`${step} (sudo ${args.join(' ')}) failed: ${error.message}`) }
+  }
+  const current = () => {
+    if (isSymlink(plan.path)) throw new Error(`${plan.path} is a symlink`)
+    return existsSync(plan.path) ? readFileSync(plan.path, 'utf8') : null
+  }
+  if (current() !== plan.current) throw new Error(`${plan.path} changed after its plan was read; nothing changed`)
+  const put = text => {
+    const pending = join(scratch, `${plan.label}.plist`)
+    writeFileSync(pending, text, { mode: 0o600 })
+    const staged = `${plan.path}.apply-${process.pid}`
+    sudo('stage plist', ['install', '-o', 'root', '-g', 'wheel', '-m', '0644', pending, staged])
+    try { exec('plutil', ['-lint', staged]) }
+    catch (error) { sudo('discard unlinted plist', ['rm', '-f', staged]); throw new Error(`plutil -lint ${staged} refused the rendered plist: ${error.message}`) }
+    sudo('install plist', ['mv', '-f', staged, plan.path])
+  }
+  const verify = () => {
+    if (plan.wanted === null) {
+      if (existsSync(plan.path) || isSymlink(plan.path)) throw new Error(`${plan.path} is still present after removal`)
+      return
+    }
+    if (current() !== plan.wanted) throw new Error(`${plan.path} does not read back as rendered`)
+    const owner = exec('stat', ['-f', '%u:%g:%Lp', plan.path]).trim()
+    if (owner !== '0:0:644') throw new Error(`${plan.path} is ${owner} (uid:gid:mode); wanted root:wheel 0644`)
+    exec('plutil', ['-lint', plan.path])
+    const override = launchdOverride(exec('launchctl', ['print-disabled', 'system']), plan.label)
+    if (override !== 'enabled') throw new Error(`launchctl print-disabled system reports ${plan.label} as ${override}; wanted enabled`)
+  }
+  // An enable override cannot be withdrawn, only reversed; a prior `none`
+  // stays `enabled`, which is what a plist without Disabled already means.
+  const restore = () => {
+    if (plan.current === null) sudo('remove new plist', ['rm', '-f', plan.path])
+    else put(plan.current)
+    if (plan.override === 'disabled') sudo('restore disabled override', ['launchctl', 'disable', `system/${plan.label}`])
+    const restored = current()
+    if (restored !== plan.current) throw new Error(`${plan.path} did not read back as its prior content`)
+  }
+  try {
+    if (plan.wanted === null) sudo('remove plist', ['rm', '-f', plan.path])
+    else {
+      put(plan.wanted)
+      sudo('enable job', ['launchctl', 'enable', `system/${plan.label}`])
+    }
+    verify()
+  } catch (error) {
+    try { restore() } catch (rollback) { throw new Error(`${error.message}; boot daemon rollback failed: ${rollback.message}`) }
+    throw new Error(`${error.message}; prior boot daemon state restored`)
+  }
+  console.log(`  ${plan.wanted === null ? 'Removed' : 'Installed and enabled'} boot daemon ${plan.path}; verified${plan.wanted === null ? ' absent' : ' root:wheel 0644, lint clean, launchd enabled'}`)
+  return { restore }
 }
 
 // A launch routine's fire token as the role holds it: one mode-600 file per
@@ -583,7 +732,11 @@ export async function verifyRole(role, sha, configs, environment, priorPids = nu
   for (const [origin, config] of configs) {
     const target = macRoleConfigTarget(role, origin === 'http://127.0.0.1:5176' ? 'testing' : 'preview-store')
     if (!listeners.includes(target.name)) throw new Error(`Selected configuration is outside this role's ${listeners.join(', ')} listeners`)
-    if (!isDeepStrictEqual(YAML.parse(readFileSync(target.installed, 'utf8')), config)) throw new Error(`Installed ${target.name} role configuration differs from the requested configuration`)
+    // bootAtStartup is the apply's, not the server's: a boot-only apply restarts
+    // nothing, so the installed copy gains it only at the next role start.
+    const { bootAtStartup: _installedBoot, ...installedConfig } = YAML.parse(readFileSync(target.installed, 'utf8'))
+    const { bootAtStartup: _requestedBoot, ...requestedConfig } = config
+    if (!isDeepStrictEqual(installedConfig, requestedConfig)) throw new Error(`Installed ${target.name} role configuration differs from the requested configuration`)
     if (config.serverEntry !== 'classroom') await verifyBindings(origin, config, environment)
   }
   console.log(`Verified role listeners ${listeners.join(', ')}, their loops and configured services at ${sha}`)
@@ -591,7 +744,9 @@ export async function verifyRole(role, sha, configs, environment, priorPids = nu
 }
 
 export async function applyMacRoleConfig({ role, envName = 'testing', file, dryRun, applyLog, environment = process.env, teaching = {}, authorizeAccount, readGit = null,
-  publicationBaseline, expectedPublicationBaseline, operations = { requireTeachingOperation, verifyRole, runScript, voiceRouteReachesBridge } }) {
+  publicationBaseline, expectedPublicationBaseline, operations = { requireTeachingOperation, verifyRole, runScript, voiceRouteReachesBridge },
+  boot: { directory: bootDirectory = ROLE_BOOT_DIRECTORY, exec: bootExec = runText, user = userInfo().username, home = homedir(),
+    interactive = !!(process.stdin.isTTY && process.stdout.isTTY) } = {} }) {
   const target = macRoleConfigTarget(role, envName)
   if (!dryRun) await operations.requireTeachingOperation('config-apply', teaching)
   const checkout = assertMacRoleCheckout(role)
@@ -607,7 +762,7 @@ export async function applyMacRoleConfig({ role, envName = 'testing', file, dryR
   const { source, installed } = target
   const before = readFileSync(source, 'utf8'), after = file ? readFileSync(file, 'utf8') : before
   const oldConfig = YAML.parse(before), newConfig = YAML.parse(after)
-  const { added, removed = [], addedMachines = [], launchChanged = [], diskHealthChanged = false, ownerLabelEnrollmentChanged = false, brokerChanged = false, voiceDirectCleared = false, voiceDirectSet = false, serverEntryChanged = false, publicationManifestChanged = false } = validateMacRoleConfigChange(oldConfig, newConfig)
+  const { added, removed = [], addedMachines = [], launchChanged = [], diskHealthChanged = false, ownerLabelEnrollmentChanged = false, brokerChanged = false, bootChanged = false, voiceDirectCleared = false, voiceDirectSet = false, serverEntryChanged = false, publicationManifestChanged = false } = validateMacRoleConfigChange(oldConfig, newConfig)
   if (serverEntryChanged && target.name !== 'preview') throw new Error('Server entry apply is limited to the existing preview role; testing keeps its unified entry')
   if (publicationManifestChanged && target.name !== 'preview') throw new Error('Publication manifest apply is limited to the existing preview role')
   const checkPublicationAssociation = () => {
@@ -664,6 +819,7 @@ export async function applyMacRoleConfig({ role, envName = 'testing', file, dryR
   }
   const brokerDrift = brokerSettingsDrift(oldConfig.broker, liveConfig.broker)
   if (brokerDrift) throw new Error(brokerDrift)
+  const bootPlan = planRoleBoot({ role, target, listeners, config: newConfig, user, home, directory: bootDirectory, exec: bootExec })
   const beforeConfigs = [[target.origin, oldConfig]]
   const afterConfigs = [[target.origin, newConfig]]
   for (const binding of newConfig.hostedEvents?.bindings || []) {
@@ -697,7 +853,16 @@ export async function applyMacRoleConfig({ role, envName = 'testing', file, dryR
       : `  Add cloud machine ${name} for its isolated Claude account`)
   }
   for (const binding of removed) console.log(`  Remove hosted binding ${binding.recipientId} / ${binding.hostedThreadId}; its native cloud join must already be verified`)
-  console.log(`Restart scope in ${role}: ${macRoleLoops(listeners).join(', ')} and their declared brokers. No launchd or network changes.`)
+  console.log(describeRoleBootPlan(bootPlan))
+  if (bootChanged) console.log(`  Change the boot daemon declaration only (bootAtStartup ${newConfig.bootAtStartup ?? 'absent'}); the server does not read it, so no role loop restarts.`)
+  console.log(bootChanged || !rows.length
+    ? `Restart scope in ${role}: none.${bootPlan.action === 'none' ? ' No launchd or network changes.' : ' No network changes.'}`
+    : `Restart scope in ${role}: ${macRoleLoops(listeners).join(', ')} and their declared brokers.${bootPlan.action === 'none' ? ' No launchd or network changes.' : ' No network changes.'}`)
+  if (dryRun && bootPlan.wanted !== null && applyLog) {
+    const rendered = join(applyLog.directory, `${applyLog.id}-${bootPlan.label}.plist`)
+    writeFileSync(rendered, bootPlan.wanted, { mode: 0o600, flag: 'wx' })
+    console.log(`Rendered boot daemon: ${rendered}`)
+  }
   const newAccounts = addedMachines.filter(name => {
     const machine = newConfig.cloudMachines[name]
     if ((machine.provider || 'claude') !== 'claude') return false
@@ -706,7 +871,8 @@ export async function applyMacRoleConfig({ role, envName = 'testing', file, dryR
       && !oldConfig.hostedEvents?.bindings?.some(binding => binding.claudeCloud?.accountContext === account)
   })
   const authorized = prepareNewCloudAccounts(newConfig, newAccounts, { dryRun, environment, authorizeAccount })
-  if (dryRun) { console.log('Dry run: no configuration files or processes changed.'); return }
+  if (dryRun) { console.log(`Dry run: no configuration files, processes${bootPlan.action === 'none' ? '' : ', launchd jobs'} or ${bootPlan.path} changed.`); return }
+  assertRoleBootRunnable(bootPlan, interactive)
   if (authorized) {
     // Browser consent can take time. Recheck the disruption guard and the
     // exact prepared source before taking a lock or changing role authority.
@@ -719,6 +885,20 @@ export async function applyMacRoleConfig({ role, envName = 'testing', file, dryR
     writeFileSync(fd, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }))
     if (existsSync(join(role, 'run/deploy.json'))) throw new Error('A role deployment started before config apply acquired its lock')
     const previous = await operations.verifyRole(role, sha, beforeConfigs, environment)
+    if (bootPlan.action !== 'none' && bootPlan.current !== null) {
+      const prior = join(applyLog.directory, `${applyLog.id}-${bootPlan.label}-prior.plist`)
+      writeFileSync(prior, bootPlan.current, { mode: 0o600, flag: 'wx' })
+      console.log(`Prior boot daemon retained: ${prior}`)
+    }
+    const boot = installRoleBoot(bootPlan, { exec: bootExec, scratch: applyLog?.directory, interactive })
+    try { await applyRoleRows(previous) }
+    catch (error) {
+      if (!boot) throw error
+      try { boot.restore() } catch (rollback) { throw new Error(`${error.message}; boot daemon rollback failed: ${rollback.message}`) }
+      throw new Error(`${error.message}; boot daemon restored to its prior state`)
+    }
+  } finally { closeSync(fd); unlinkSync(lock) }
+  async function applyRoleRows(previous) {
     if (!rows.length) return
     // The direct URL is set only once its route answers from the bridge: the
     // serve entry is published first (role-serve.sh, idempotent and additive)
@@ -756,6 +936,12 @@ export async function applyMacRoleConfig({ role, envName = 'testing', file, dryR
       } while (Date.now() < deadline)
       throw last
     }
+    if (bootChanged) {
+      if (readFileSync(source, 'utf8') !== before || (file && readFileSync(file, 'utf8') !== after)) throw new Error('Role configuration changed after its plan was read')
+      publish(after)
+      console.log(`  Published ${source}; it reaches the installed copy at the next role start. Role loops left running.`)
+      return
+    }
     await transitionMacRoleConfig({
       install: async () => {
         if (readFileSync(source, 'utf8') !== before || (file && readFileSync(file, 'utf8') !== after)) throw new Error('Role configuration changed after its plan was read')
@@ -776,5 +962,5 @@ export async function applyMacRoleConfig({ role, envName = 'testing', file, dryR
         console.error('Previous authority restored before restarting the role.')
       },
     })
-  } finally { closeSync(fd); unlinkSync(lock) }
+  }
 }

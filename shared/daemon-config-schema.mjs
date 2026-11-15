@@ -93,6 +93,11 @@ export const SERVER_CONFIG_TOP_LEVEL_KEYS = Object.freeze([
   'classroomReaderUrls',
   // Optional deployment-owned local publication authority for common rooms only.
   'classroomPublicationManifest',
+  // A Mac role's boot-time LaunchDaemon, managed by `tlda config apply --only
+  // imac-role`: true installs it, false removes it, absent leaves whatever is
+  // on disk alone. The server never reads it. Ships BEFORE any server.yaml
+  // names it: this list is closed.
+  'bootAtStartup',
   'buildMaxConcurrency',
   'buildPriority',
   'buildStallTimeoutMs',
@@ -340,6 +345,9 @@ export function validateServerConfigTopLevel(root, label = 'server config') {
   if (config.deferLiveRProjects !== undefined && (!Array.isArray(config.deferLiveRProjects)
     || config.deferLiveRProjects.some(name => typeof name !== 'string' || !name.trim()))) {
     throw new Error(`${label}: deferLiveRProjects must be an array of nonempty project names`)
+  }
+  if (config.bootAtStartup !== undefined && typeof config.bootAtStartup !== 'boolean') {
+    throw new Error(`${label}: bootAtStartup must be a boolean`)
   }
   if (config.requireFleetAuthentication !== undefined && typeof config.requireFleetAuthentication !== 'boolean') {
     throw new Error(`${label}: requireFleetAuthentication must be a boolean`)
