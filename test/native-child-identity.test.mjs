@@ -24,6 +24,9 @@ store.db.close()
 copyFileSync(join(process.env.TLDA_CONFIG_DIR || join(homedir(), '.config', 'tlda'), 'daemon.yaml'), join(root, 'daemon.yaml'))
 process.env.TLDA_CONFIG_DIR = root
 process.env.FLEET_ID = 'fleet:parent01'
+// A daemon-backed machine, not a Claude cloud session (whose process the
+// lookup skips: test/native-binding-cloud-seat.test.mjs).
+delete process.env.CLAUDE_CODE_REMOTE
 process.env.FLEET_MINT_ID = 'mint-parent'
 process.env.TLDA_NATIVE_LOOKUP_WINDOW_MS = '300'
 

@@ -12,6 +12,9 @@ globalThis.fetch = async (url) => {
   return { status, ok: status >= 200 && status < 300, json: async () => body ?? {} }
 }
 process.env.FLEET_ID = 'fleet:parent01'
+// A daemon-backed machine, not a Claude cloud session (whose process the
+// lookup skips: test/native-binding-cloud-seat.test.mjs).
+delete process.env.CLAUDE_CODE_REMOTE
 
 const { nativeChildBinding } = await import('../mcp-server/fleet-tools.mjs')
 const call = () => nativeChildBinding('thread-not-mine-abc', null, {})

@@ -3335,8 +3335,23 @@ export function inboxViewForArgs(args = {}) {
 // testing, so one attempt may use the whole window.
 export const LOOKUP_RETRY_WINDOW_MS = Number(process.env.TLDA_NATIVE_LOOKUP_WINDOW_MS) || 15000;
 
+// Only a daemon registers native children: its transcript ingestor binds them.
+// A Claude cloud session runs no tlda daemon -- scripts/claude-cloud-worker/
+// join.mjs serves this process only under CLAUDE_CODE_REMOTE=true, and the
+// server treats every cloudMachines route as daemonless and answers this lookup
+// 404 (server/routes/fleet.mjs). So in a cloud session no binding can exist and
+// the caller is BASE_AGENT_ID either way. Asking anyway put a server round trip
+// in front of every tool call, and when that fetch stalled behind the
+// container's tailnet proxy it used the whole window and refused the call.
+// The fact is the environment Claude Code started this process with, which a
+// native subagent sharing the process cannot change.
+function processRunsWithoutDaemon() {
+  return process.env.CLAUDE_CODE_REMOTE === 'true';
+}
+
 export async function nativeChildBinding(threadId, toolUseId, { retry = false } = {}) {
   if ((!threadId && !toolUseId) || !PARENT_AGENT_ID) return null;
+  if (processRunsWithoutDaemon()) return null;
   if (threadId && isLocalParentThread(threadId)) return null;
   if (toolUseId && isLocalParentToolUse(toolUseId)) return null;
   if (!threadId && toolUseId && !sessionMayHaveNativeChildren(parentMintFacts().sessionPath || null)) return null;
