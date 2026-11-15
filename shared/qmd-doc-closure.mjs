@@ -113,6 +113,24 @@ const CHAPTER_QUARTO_KEYS = ['filters', 'format', 'knitr', 'webr', 'execute']
 // dependencies that are not there.
 const CHUNK_DATA_CALL = /\b(?:read\.csv2?|read\.table|read_csv2?|read_tsv|read_delim|readRDS|load|fread)\s*\(\s*(['"])([^'"]+)\1/g
 
+// What a script named by `pre-render`/`post-render` loads, by plain string
+// literal only -- the same policy as the chunk scan above. The build renders from
+// a synced copy, so a module the hook imports must travel with the hook; a path
+// the script computes (`join(ROOT, 'katex-assets', ...)`) is beyond a static scan
+// and is not guessed at.
+// - JavaScript: relative `import`/`export ... from`, `import()`, `require()`;
+//   resolved against the script's directory, as node resolves them.
+// - Python: `Path(__file__).with_name('x')` against the script's directory, and a
+//   top-level `import x` / `from x import` that names a sibling `x.py` (python puts
+//   the script's directory on `sys.path`; anything else is stdlib or installed).
+// - R: `source("x.R")`, resolved against the project root, which is the working
+//   directory quarto runs a project script in.
+const JS_SCRIPT_EXT = /\.(?:mjs|cjs|js|ts|mts|cts)$/i
+const JS_SCRIPT_IMPORT = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)(['"])(\.{1,2}\/[^'"\n]+)\1/g
+const PY_SCRIPT_WITH_NAME = /\.with_name\(\s*(['"])([^'"\n/\\]+)\1\s*\)/g
+const PY_SCRIPT_MODULE = /^[ \t]*(?:from[ \t]+([A-Za-z_]\w*)[ \t.]|import[ \t]+([A-Za-z_]\w*(?:[ \t]*,[ \t]*[A-Za-z_]\w*)*))/gm
+const R_SCRIPT_SOURCE = /(?:^|[^\w.])source\s*\(\s*(['"])([^'"\n]+)\1/g
+
 export class DocClosureError extends Error {
   constructor(message) {
     super(message)
@@ -216,6 +234,7 @@ export class DocClosureBuilder {
     this.outside = []
     this.warnings = []
     this.formatRefs = new Map()
+    this.scannedScripts = new Set()
     this.shortFormatRefs = new Map()
     this.filterRefs = new Map()
   }
@@ -446,6 +465,68 @@ export class DocClosureBuilder {
     }
   }
 
+  /**
+   * Add what a project script loads, transitively (see JS_SCRIPT_IMPORT and
+   * neighbours). A missing import or `source()` target is recorded like any
+   * missing reference, so membership watches for its creation. A reference
+   * leaving the project is a warning, not the containment failure a config
+   * reference gets: a script reaching outside is the script's business at run
+   * time, and refusing would take the whole project's membership down with it.
+   */
+  followScriptRefs(scriptRel, scriptAbs) {
+    const rel = normalizeRel(scriptRel)
+    if (this.scannedScripts.has(rel)) return
+    this.scannedScripts.add(rel)
+    let content
+    try {
+      if (!statSync(scriptAbs).isFile()) return
+      content = readFileSync(scriptAbs, 'utf8')
+    } catch {
+      return
+    }
+    const follow = (ref, refPath, required) => {
+      if (!refPath || refPath.startsWith('../')) {
+        this.warnings.push(`${rel}: script reference leaves the project, not followed: ${ref}`)
+        return
+      }
+      const abs = join(this.root, refPath)
+      if (!required && !existsSync(abs)) return
+      const resolved = this.resolve(rel, `/${refPath}`)
+      if (!resolved) return
+      this.addTreeOrFile(rel, ref, resolved)
+      this.followScriptRefs(resolved.refPath, resolved.realAbs)
+    }
+    const fromScriptDir = ref => normalizeRel(join(dirname(rel), ref))
+    if (JS_SCRIPT_EXT.test(rel)) {
+      for (const match of content.matchAll(JS_SCRIPT_IMPORT)) {
+        let refPath = fromScriptDir(match[2])
+        // CommonJS and TypeScript resolve an extensionless specifier by trying
+        // extensions; the first that exists is the file loaded.
+        if (!/\.[^/]+$/.test(refPath) && !existsSync(join(this.root, refPath))) {
+          refPath = ['.mjs', '.js', '.cjs', '.ts', '/index.js', '/index.mjs']
+            .map(ext => `${refPath}${ext}`)
+            .find(candidate => existsSync(join(this.root, candidate))) || refPath
+        }
+        follow(match[2], refPath, true)
+      }
+    } else if (/\.py$/i.test(rel)) {
+      for (const match of content.matchAll(PY_SCRIPT_WITH_NAME)) follow(match[2], fromScriptDir(match[2]), true)
+      for (const match of content.matchAll(PY_SCRIPT_MODULE)) {
+        const modules = match[1] ? [match[1]] : match[2].split(',').map(name => name.trim())
+        for (const name of modules) follow(`${name}.py`, fromScriptDir(`${name}.py`), false)
+      }
+    } else if (/\.r$/i.test(rel)) {
+      for (const match of content.matchAll(R_SCRIPT_SOURCE)) {
+        const ref = match[2].trim()
+        if (isExternalRef(ref) || ref.startsWith('/') || ref.startsWith('~')) {
+          this.warnings.push(`${rel}: script source() path is absolute or remote, not followed: ${ref}`)
+          continue
+        }
+        follow(ref, normalizeRel(ref), true)
+      }
+    }
+  }
+
   followScssImports(from, content) {
     for (const match of content.matchAll(/@(?:import|use|forward)\s+(['"])([^'"]+)\1/g)) {
       const ref = match[2].trim()
@@ -620,7 +701,10 @@ export class DocClosureBuilder {
               const file = word.replace(/^(['"])(.*)\1$/, '$2')
               if (file.startsWith('-') || file.startsWith('/') || /[$`|;&<>]/.test(file) || !FILE_EXT_REF.test(file)) continue
               const resolved = this.resolve(fromRel, file)
-              if (resolved) this.addTreeOrFile(fromRel, file, resolved)
+              if (resolved) {
+                this.addTreeOrFile(fromRel, file, resolved)
+                this.followScriptRefs(resolved.refPath, resolved.realAbs)
+              }
             }
           }
           continue
