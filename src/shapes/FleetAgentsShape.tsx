@@ -710,11 +710,9 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   // changes except by reanimate-then-retoggle.
   const [showDead, setShowDead] = useState(false)
   const [deadAgents, setDeadAgents] = useState<any[]>([])
-  const [deadTotal, setDeadTotal] = useState<number | null>(null)
   useEffect(() => {
     if (!showDead) {
       setDeadAgents([])
-      setDeadTotal(null)
       return
     }
     let cancelled = false
@@ -723,12 +721,10 @@ function FleetAgentsInner({ shape }: { shape: any }) {
       .then((data: any) => {
         if (cancelled) return
         setDeadAgents(Array.isArray(data?.agents) ? data.agents.map(fleetTableDeadRowToAgent) : [])
-        setDeadTotal(typeof data?.matched === 'number' ? data.matched : null)
       })
       .catch(() => {
         if (cancelled) return
         setDeadAgents([])
-        setDeadTotal(null)
       })
     return () => { cancelled = true }
   }, [showDead])
@@ -990,10 +986,8 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   // Playback has its own fixed roster; live panels use server-provided totals
   // that remain stable as virtualized pages materialize.
   const playbackCounts = useMemo(() => ({
-    hibernating: sortedAgents.filter(a => fleetAgentCategory(a) === 'hibernating').length,
     awake: sortedAgents.filter(a => fleetAgentCategory(a) === 'awake').length,
   }), [sortedAgents])
-  const hibernatingCount = frameId?.startsWith('shape:') ? playbackCounts.hibernating : agentTotals.hibernating
   const awakeCount = frameId?.startsWith('shape:') ? playbackCounts.awake : agentTotals.awake
 
   const [childFoldOverrides, setChildFoldOverrides] = useState<Record<string, boolean>>({})
@@ -1183,9 +1177,9 @@ function FleetAgentsInner({ shape }: { shape: any }) {
               type="button"
               className={'fleet-agents-scope-btn' + (view.scope === 'all' ? ' is-active' : '')}
               aria-pressed={view.scope === 'all'}
-              title={`Show all agents (${awakeCount} awake, ${hibernatingCount} hibernating)`}
+              title="Show all agents"
               onClick={() => updateView({ ...view, scope: 'all' })}
-            >all ({awakeCount + hibernatingCount})</button>
+            >all</button>
             {!frameId?.startsWith('shape:') && (
               <button
                 type="button"
@@ -1193,7 +1187,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                 aria-pressed={showDead}
                 title="Also list the 200 most recently seen dead agents"
                 onClick={() => setShowDead(on => !on)}
-              >dead{showDead && deadTotal != null ? ` (${deadAgents.length}/${deadTotal})` : ''}</button>
+              >dead</button>
             )}
           </span>
           <span className={'fleet-agents-spawn-btns' + (spawnFocused ? ' is-open' : '')} onPointerDown={stopEventPropagation}>
