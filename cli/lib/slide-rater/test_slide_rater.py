@@ -1014,6 +1014,127 @@ class TestSkipClarificationsAndBadGallery(unittest.TestCase):
 
 
 
+class TestWritingGuideRules(unittest.TestCase):
+    """Rules from the slide-writing guide. Each bad case is a before version
+    Skip complained about; each good case is the version he accepted."""
+
+    def _rules(self, body: str, suffix: str = ".qmd") -> dict:
+        import tempfile
+        with tempfile.NamedTemporaryFile(
+                "w", suffix=suffix, delete=False,
+                encoding="utf-8") as fh:
+            fh.write(body)
+            path = fh.name
+        try:
+            out = {}
+            for s in parse_qmd(path):
+                for d in evaluate_slide_rules(s):
+                    out.setdefault(d["rule"], d["severity"])
+            return out
+        finally:
+            os.unlink(path)
+
+    def test_set_subscript_indicator_is_forbidden_and_function_form_passes(self):
+        bad = self._rules(
+            "## The Indicator Trick\n\n"
+            "- When $W \\neq w$, the indicator $1_{\\{W = w\\}}$ is $0$.\n")
+        self.assertEqual(bad.get("subscript-indicator"), "forbidden")
+        good = self._rules(
+            "## The Indicator Trick\n\n"
+            "- When $W \\neq w$, the indicator $1_{=w}(W)$ is $0$.\n")
+        self.assertNotIn("subscript-indicator", good)
+
+    def test_appendix_pointer_is_forbidden(self):
+        bad = self._rules("## Letters\n\n- The other letters are in the appendix.\n")
+        self.assertEqual(bad.get("appendix-pointer"), "forbidden")
+
+    def test_aside_is_forbidden_but_script_text_is_not(self):
+        bad = self._rules("## Solution\n\n- A remark.\n\n::: {.aside}\nMore.\n:::\n")
+        self.assertEqual(bad.get("aside"), "forbidden")
+        good = self._rules(
+            "## Solution\n\n- A remark.^[More.]\n\n"
+            "```{=html}\n<script>\nconst f = () => { el.classList.add('x'); q('.aside'); };\n</script>\n```\n")
+        self.assertNotIn("aside", good)
+
+    def test_explain_column_in_aligned_derivation(self):
+        bad = self._rules(
+            "## Proving Unbiasedness\n\n$$\n\\begin{aligned}\n"
+            "\\hat\\mu(w) &= \\frac{1}{n_w}\\sum_j y_j && \\small\\text{this is our group mean} \\\\\n"
+            "\\end{aligned}\n$$\n")
+        self.assertEqual(bad.get("explain-column"), "discouraged")
+        good = self._rules(
+            "## Proving Unbiasedness\n\n$$\n\\begin{aligned}\n"
+            "\\hat\\mu(w) &\\explain{=}{This is our group mean.} \\frac{1}{n_w}\\sum_j y_j\n"
+            "\\end{aligned}\n$$\n")
+        self.assertNotIn("explain-column", good)
+
+    def test_target_on_whole_equation_is_forbidden(self):
+        bad = self._rules(
+            "## Population and estimand\n\n"
+            "- Our estimand is [$\\Delta=\\mu(1)-\\mu(0)$]{.target}.\n")
+        self.assertEqual(bad.get("target-scope"), "forbidden")
+        good = self._rules(
+            "## Population and estimand\n\n"
+            "- Our estimand is [$\\Delta$]{.target} $= \\mu(1)-\\mu(0)$.\n")
+        self.assertNotIn("target-scope", good)
+
+    def test_purple_background_is_forbidden(self):
+        bad = self._rules(
+            "## What Did Job Training Do?\n\n"
+            "- The size behind [the estimates]{style=\"background-color: #80008055;\"}.\n")
+        self.assertEqual(bad.get("purple-background"), "forbidden")
+        good = self._rules(
+            "## What Did Job Training Do?\n\n"
+            "- The size behind [the estimates]{.purple}.\n")
+        self.assertNotIn("purple-background", good)
+
+    def test_text_drawn_on_a_plot(self):
+        bad = self._rules(
+            "## Turnout\n\n```{r}\n#| label: fig-turnout\n"
+            "ggplot(d) + geom_line(aes(x, y)) + annotate('text', x=1, y=1, label='SB 202')\n```\n")
+        self.assertEqual(bad.get("text-on-plot"), "discouraged")
+
+    def test_slide_without_a_picture(self):
+        bad = self._rules("## Stratified sampling\n\n- We sample each group separately.\n")
+        self.assertEqual(bad.get("no-picture"), "discouraged")
+        good = self._rules(
+            "## Stratified sampling\n\n![](figs/pop.png)\n\n- We sample each group separately.\n")
+        self.assertNotIn("no-picture", good)
+        notation = self._rules("## Notation\n\n- $m_w$ is the size of group $w$.\n")
+        self.assertNotIn("no-picture", notation)
+
+    def test_colon_into_display(self):
+        bad = self._rules(
+            "## Our estimator\n\n![](figs/pop.png)\n\n"
+            "- The difference in sample means is our estimator:\n\n"
+            "$$\n\\hat\\Delta = \\hat\\mu(1) - \\hat\\mu(0)\n$$\n")
+        self.assertEqual(bad.get("colon-into-display"), "discouraged")
+
+    def test_fragment_break_mid_sentence_is_forbidden(self):
+        bad = self._rules(
+            "## Solution Part 1\n\n![](figs/g.png)\n\n"
+            "- Setting the derivative of $g$ to zero, we get\n\n"
+            "::: {.fragment}\n$$f^\\star = 1/2$$\n:::\n")
+        self.assertEqual(bad.get("fragment-mid-sentence"), "forbidden")
+        good = self._rules(
+            "## Solution Part 1\n\n![](figs/g.png)\n\n"
+            "- Setting the derivative of $g$ to zero, we characterize our minimizer.\n\n"
+            "::: {.fragment}\n$$f^\\star = 1/2$$\n:::\n")
+        self.assertNotIn("fragment-mid-sentence", good)
+
+    def test_yes_answer_right_after_question(self):
+        bad = self._rules(
+            "## Unbiasedness\n\n![](figs/d.png)\n\n"
+            "- The sampling distribution is centered on $\\Delta$. Did we know it would be?\n\n"
+            "::: {.fragment}\n- Yes, from the two subpopulations separately.\n:::\n")
+        self.assertEqual(bad.get("yes-no-answer"), "discouraged")
+        good = self._rules(
+            "## Unbiasedness\n\n![](figs/d.png)\n\n"
+            "- How did we know?\n\n"
+            "::: {.fragment}\n- From the two subpopulations separately.\n:::\n")
+        self.assertNotIn("yes-no-answer", good)
+
+
 def _walk(node):
     yield node
     for c in node.children:

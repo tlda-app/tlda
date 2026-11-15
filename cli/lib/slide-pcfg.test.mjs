@@ -242,6 +242,8 @@ test('scoreQmdContent: [.step-cue] spans do not count toward bullet length or wr
   const res = scoreQmdContent([
     '## Animals eat',
     '',
+    '![](figs/trials.png)',
+    '',
     '- We compute the empirical average across all simulated trials. [> Simulation]{.step-cue}',
   ].join('\n'))
   assert.equal(res.ok, true)

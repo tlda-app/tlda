@@ -588,8 +588,20 @@ _BY_WARRANT_RE = re.compile(
     r"independence|iterated\s+expectations|the\s+law\s+of)\b",
     re.IGNORECASE,
 )
-_SUBSCRIPT_INDICATOR_RE = re.compile(r"\b1_\{[^}=]*=[^}]*\}")
+_SUBSCRIPT_INDICATOR_RE = re.compile(r"\b1_\{[^}=]+=[^}]*\}")
 _APPENDIX_RE = re.compile(r"\b(?:in|see)\s+the\s+appendix\b", re.IGNORECASE)
+_ASIDE_RE = re.compile(r"(?:^:{3,}\s*|\])\{[^}\n]*\.aside\b", re.MULTILINE)
+_EXPLAIN_COLUMN_RE = re.compile(r"&&\s*\\(?:small\s*\\)?text\{")
+_TARGET_SPAN_RE = re.compile(r"\[([^\]]*)\]\{\.target\}")
+_PURPLE_BACKGROUND_RE = re.compile(r"background-color:\s*#800080", re.IGNORECASE)
+_TEXT_ON_PLOT_RE = re.compile(
+    r"\bgeom_(?:text|label)\s*\(|\bannotate\s*\(\s*['\"](?:text|label)['\"]")
+_MID_SENTENCE_END_RE = re.compile(
+    r"(?:,|\b(?:we get|that is|and|or|the|a|an|of|to|so|is|are))\s*$",
+    re.IGNORECASE)
+_YES_NO_OPENER_RE = re.compile(r"^(?:Yes|No)\b[,.]?", re.IGNORECASE)
+_NONCLASS_NOTATION_RE = re.compile(r"\\Phi\b|\bpnorm\b")
+_SUPPOSE_RE = re.compile(r"\b(?:suppose|assume)\b", re.IGNORECASE)
 _CONTINUATION_START_RE = re.compile(
     r"^(?:where|which|and|or|with|giving|yielding|gives|give|implies|yields|"
     r"since|because|as)\b"
@@ -870,7 +882,7 @@ def evaluate_slide_rules(slide: Slide) -> list[dict]:
         if _SUBSCRIPT_INDICATOR_RE.search(txt):
             diagnostics.append({
                 "rule": "subscript-indicator",
-                "severity": "discouraged",
+                "severity": "forbidden",
                 "message": (f"Indicator written with condition in subscript "
                             f"instead of 1_{{=1}}(...): '{txt[:80]}'"),
                 "evidence": txt[:80],
@@ -878,9 +890,121 @@ def evaluate_slide_rules(slide: Slide) -> list[dict]:
         if _APPENDIX_RE.search(txt):
             diagnostics.append({
                 "rule": "appendix-pointer",
-                "severity": "discouraged",
+                "severity": "forbidden",
                 "message": f"Prose defers derivation to appendix: '{txt[:80]}'",
                 "evidence": txt[:80],
+            })
+        if _NONCLASS_NOTATION_RE.search(txt):
+            m = _NONCLASS_NOTATION_RE.search(txt)
+            diagnostics.append({
+                "rule": "nonclass-notation",
+                "severity": "discouraged",
+                "message": (f"Notation the class does not use "
+                            f"('{m.group(0)}'): '{txt[:80]}'"),
+                "evidence": txt[:80],
+            })
+        if not is_deck and u.kind == "paragraph" and len(_SUPPOSE_RE.findall(txt)) >= 2:
+            diagnostics.append({
+                "rule": "suppose-run",
+                "severity": "discouraged",
+                "message": (f"Paragraph steps out of its setting with repeated "
+                            f"suppose/assume: '{txt[:80]}'"),
+                "evidence": txt[:80],
+            })
+
+    # 9. Rules from the slide-writing guide built from Skip's before/after
+    #    reactions (Oct 27 - Nov 14 decks and Homework 7).
+    m_aside = _ASIDE_RE.search(raw_source)
+    if m_aside:
+        diagnostics.append({
+            "rule": "aside",
+            "severity": "forbidden",
+            "message": "Aside on slide; a side remark goes in a footnote",
+            "evidence": m_aside.group(0),
+        })
+    m_col = _EXPLAIN_COLUMN_RE.search(raw_source)
+    if m_col:
+        diagnostics.append({
+            "rule": "explain-column",
+            "severity": "discouraged",
+            "message": ("Step justification written as a text column in an "
+                        "aligned derivation instead of an \\explain hover"),
+            "evidence": m_col.group(0),
+        })
+    for m_t in _TARGET_SPAN_RE.finditer(raw_source):
+        if "=" in m_t.group(1):
+            diagnostics.append({
+                "rule": "target-scope",
+                "severity": "forbidden",
+                "message": (f"{{.target}} wraps an equation, not the estimand "
+                            f"symbol alone: '{m_t.group(0)[:80]}'"),
+                "evidence": m_t.group(0)[:100],
+            })
+            break
+    m_bg = _PURPLE_BACKGROUND_RE.search(raw_source)
+    if m_bg:
+        diagnostics.append({
+            "rule": "purple-background",
+            "severity": "forbidden",
+            "message": "Purple background highlight; purple is a text color (.purple)",
+            "evidence": m_bg.group(0),
+        })
+    if is_deck:
+        plot_line = next(
+            (ln.strip() for ln in slide.source_lines
+             if not ln.lstrip().startswith("#") and _TEXT_ON_PLOT_RE.search(ln)),
+            None)
+        if plot_line:
+            diagnostics.append({
+                "rule": "text-on-plot",
+                "severity": "discouraged",
+                "message": f"Text drawn on a slide plot: '{plot_line[:80]}'",
+                "evidence": plot_line[:100],
+            })
+    if (is_deck and slide.title_level == 2
+            and not any(u.kind == "image" for u in slide.units)
+            and any(u.kind in ("bullet", "paragraph") for u in slide.units)
+            and "notation" not in (slide.title or "").lower()):
+        diagnostics.append({
+            "rule": "no-picture",
+            "severity": "discouraged",
+            "message": f"Slide has no picture: '{slide.title or ''}'",
+            "evidence": slide.title or "",
+        })
+    text_kinds = ("title", "bullet", "paragraph")
+    for idx, u in enumerate(slide.units):
+        if (u.kind in ("bullet", "paragraph")
+                and u.text.rstrip().endswith(":")
+                and idx + 1 < len(slide.units)
+                and slide.units[idx + 1].kind == "math"):
+            diagnostics.append({
+                "rule": "colon-into-display",
+                "severity": "discouraged",
+                "message": (f"Colon leads into a display; end the sentence "
+                            f"with a period: '{u.text[:80]}'"),
+                "evidence": u.text[:100],
+            })
+        if u.kind != "pause":
+            continue
+        before = [p for p in slide.units[:idx] if p.kind in text_kinds]
+        after = [p for p in slide.units[idx + 1:] if p.kind in ("bullet", "paragraph")]
+        if before and before[-1].kind != "title" and _MID_SENTENCE_END_RE.search(
+                before[-1].text.rstrip()):
+            diagnostics.append({
+                "rule": "fragment-mid-sentence",
+                "severity": "forbidden",
+                "message": (f"Fragment break in the middle of a sentence: "
+                            f"'{before[-1].text[-80:]}'"),
+                "evidence": before[-1].text[-100:],
+            })
+        if (after and _YES_NO_OPENER_RE.match(after[0].text.strip())
+                and before and "?" in before[-1].text):
+            diagnostics.append({
+                "rule": "yes-no-answer",
+                "severity": "discouraged",
+                "message": (f"Answer opens with Yes/No right after the question: "
+                            f"'{after[0].text[:80]}'"),
+                "evidence": after[0].text[:100],
             })
 
     return diagnostics
