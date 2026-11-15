@@ -487,6 +487,8 @@ export async function applyDeckOutline(options, runtime = {}) {
     fetchImpl = globalThis.fetch,
     envName = null,
     cwd = process.cwd(),
+    acceptTimeoutMs = 30_000,
+    acceptPollIntervalMs = 200,
   } = runtime
 
   const outlinePath = path.resolve(cwd, options.outlineFile)
@@ -615,12 +617,37 @@ export async function applyDeckOutline(options, runtime = {}) {
     throw new Error(`Commit to ${commitUrl} failed: ${commitResult.error}`)
   }
 
-  let newRevision = commitResult.revision
-  if (!newRevision || !/^[0-9a-f]{40}$/i.test(newRevision)) {
-    const refreshedHead = await fetchDeckSourceAt({ server, project, file, authedFetch })
-    if (refreshedHead.revision && /^[0-9a-f]{40}$/i.test(refreshedHead.revision)) {
-      newRevision = refreshedHead.revision
+  // The source-room response names a proposal, not an accepted revision.
+  // Like rehearsal filing, observe the accepted source carrying our exact
+  // text before reporting success or advancing the local outline's pin.
+  const started = Date.now()
+  let newRevision = null
+  let lastRevision = baseRevision
+  while (Date.now() - started < acceptTimeoutMs) {
+    const remainingMs = Math.max(1, acceptTimeoutMs - (Date.now() - started))
+    let accepted
+    try {
+      accepted = await fetchDeckSourceAt({
+        server, project, file,
+        authedFetch: (url, init = {}) => authedFetch(url, {
+          ...init, signal: AbortSignal.timeout(remainingMs),
+        }),
+      })
+    } catch (error) {
+      throw new Error(`Outline submitted for ${project}/${file} (proposal ${commitResult.revision || 'unknown'}), but accepted-source verification failed: ${error.message}. Outline pin remains ${baseRevision}.`)
     }
+    lastRevision = accepted.revision
+    if (accepted.source === preview.nextSource && /^[0-9a-f]{40}$/i.test(accepted.revision || '')) {
+      newRevision = accepted.revision
+      break
+    }
+    if (accepted.source !== live.source) {
+      throw new Error(`Outline submitted for ${project}/${file} (proposal ${commitResult.revision || 'unknown'}), but accepted source changed to different text at ${lastRevision || 'unknown'}. Outline pin remains ${baseRevision}; no second write was attempted.`)
+    }
+    await new Promise(resolve => setTimeout(resolve, Math.min(acceptPollIntervalMs, remainingMs)))
+  }
+  if (!newRevision) {
+    throw new Error(`Outline submitted for ${project}/${file} (proposal ${commitResult.revision || 'unknown'}), but not confirmed in accepted source after ${Date.now() - started} ms (last accepted revision ${lastRevision || 'none'}). Outline pin remains ${baseRevision}.`)
   }
 
   // 5. Refresh the outline file in place with the new baseRevision and canonicalized outline.

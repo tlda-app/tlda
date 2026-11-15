@@ -82,6 +82,67 @@ const DONOR_DECK_QMD = [
   '',
 ].join('\n')
 
+test('apply waits for accepted source before reporting Applied or advancing the outline pin', async t => {
+  for (const outcome of ['accepted', 'pending', 'changed']) {
+    await t.test(outcome, async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'outline-acceptance-'))
+      const outlinePath = path.join(dir, 'deck.outline.md')
+      const base = 'a'.repeat(40)
+      const proposal = 'b'.repeat(40)
+      const accepted = 'c'.repeat(40)
+      let submitted = false
+      let polls = 0
+      let nextSource = null
+      let stdout = ''
+      let stderr = ''
+      let editedOutline
+      const fetchImpl = async (_url, init = {}) => {
+        if (init.method === 'POST') {
+          assert.equal(submitted, false, 'never resubmit a queued write')
+          submitted = true
+          nextSource = JSON.parse(init.body).files[0].content
+          return Response.json({ ok: true, status: 'submitted', revision: proposal }, { status: 202 })
+        }
+        let source = SAMPLE_DECK_QMD
+        let revision = base
+        if (submitted) {
+          polls++
+          assert.equal(stdout, '', 'no Applied message while acceptance is pending')
+          assert.equal(fs.readFileSync(outlinePath, 'utf8'), editedOutline, 'pending proposal must not refresh the outline')
+          if (polls > 1 && outcome !== 'pending') {
+            source = outcome === 'accepted' ? nextSource : `${SAMPLE_DECK_QMD}\nOther writer\n`
+            revision = accepted
+          }
+        }
+        return new Response(source, { headers: { 'x-tlda-source-revision': revision } })
+      }
+      try {
+        await checkoutDeckOutline({ project: 'deck', file: 'deck.qmd', depth: 2, out: outlinePath, server: 'https://example.test', token: 'test' }, { fetchImpl })
+        editedOutline = fs.readFileSync(outlinePath, 'utf8').replace('Coin flips', 'Coin flips revised')
+        fs.writeFileSync(outlinePath, editedOutline)
+        const code = await runDeckOutlineCli(['apply', outlinePath, '--token', 'test'], {
+          fetchImpl, acceptTimeoutMs: 1000, acceptPollIntervalMs: 1,
+          stdout: { write: text => { stdout += text } },
+          stderr: { write: text => { stderr += text } },
+        })
+        assert.ok(polls > 1, 'observed the submitted-but-not-accepted interval')
+        if (outcome === 'accepted') {
+          assert.equal(code, 0, stderr)
+          assert.match(stdout, /Applied outline/)
+          assert.equal(parseMaterializedDeckOutline(fs.readFileSync(outlinePath, 'utf8')).meta.baseRevision, accepted)
+        } else {
+          assert.equal(code, 1)
+          assert.equal(stdout, '')
+          assert.match(stderr, outcome === 'pending' ? /not confirmed in accepted source/ : /accepted source changed to different text/)
+          assert.equal(fs.readFileSync(outlinePath, 'utf8'), editedOutline)
+        }
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+  }
+})
+
 async function startMockTldaServer(initialProjects) {
   const projects = new Map()
   for (const [name, info] of Object.entries(initialProjects)) {
