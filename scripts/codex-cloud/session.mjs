@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { retainPreviewChild } from '../../cli/lib/preview-child.mjs'
 import { runtimeFingerprint, targetNodeVersion, runtimeReady, readRuntime, runtimeEnvironment } from './runtime.mjs'
 
 export const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
@@ -49,13 +50,21 @@ export function sessionEnv(root, source = process.env, { allowStaleRuntime = fal
 }
 export function startArgs(root, verb = 'start') {
   if (!['start', 'stop', 'status', 'url'].includes(verb)) throw new Error('Expected start, stop, status or url')
-  return [join(root, 'cli/tlda-dev.mjs'), 'serve', verb, '--loopback', '--state-dir', join(state(root), 'previews')]
+  return [join(root, 'cli/tlda-dev.mjs'), 'serve', verb, '--loopback', '--state-dir', join(state(root), 'previews'), ...(verb === 'start' ? ['--foreground'] : [])]
 }
 export function start(root, verb = 'start', run = spawnSync) {
   if (verb === 'start' && !installed(root)) throw new Error('Dependencies absent or changed: run node scripts/codex-cloud/install.mjs')
   const args = startArgs(root, verb)
   const runtime = readRuntime(root, { fresh: verb === 'start' })
-  const result = run(runtime?.node || process.execPath, args, { cwd: root, env: sessionEnv(root, process.env, { allowStaleRuntime: verb !== 'start' }), stdio: 'inherit' })
+  const options = { cwd: root, env: sessionEnv(root, process.env, { allowStaleRuntime: verb !== 'start' }), stdio: 'inherit' }
+  if (run === spawnSync) {
+    const child = spawn('python3', [join(root, 'scripts/codex-cloud/foreground.py'), runtime?.node || process.execPath, ...args], options)
+    return retainPreviewChild(child, { graceMs: 10_000 }).exited.then(({ code, signal, error }) => {
+      if (error) throw error
+      return code ?? (signal === 'SIGINT' ? 130 : 143)
+    })
+  }
+  const result = run(runtime?.node || process.execPath, args, options)
   if (result.error) throw result.error
   return result.status ?? 1
 }

@@ -43,6 +43,7 @@ import { hasTls, resolveConfig, loadServerConfig, CONFIG_DIR } from '../../share
 import { daemonLifecycleSocketPath } from '../../shared/daemon-socket-path.mjs'
 import { resolveRepoRoot, findFreePort } from './dev-vite.mjs'
 import { spawnDetachedServer } from './server-start.mjs'
+import { retainPreviewChild } from './preview-child.mjs'
 import { STARTUP_TRACE_FLAG } from '../../shared/startup-trace.mjs'
 import { findTailscaleIPv4 } from './share-url.mjs'
 import { pickReachableHost } from './preview-host.mjs'
@@ -67,6 +68,7 @@ function configurePreviewMode(flags, values) {
   BASE_DIR = DEFAULT_BASE_DIR
   loopbackHeapMiB = undefined
   if (values.has('loopback')) throw new Error('--loopback is a flag; put the subcommand first')
+  if (values.has('foreground') || (flags.has('foreground') && !loopback)) throw new Error('--foreground is a flag requiring --loopback')
   if (values.has('heap-mib') || flags.has('heap-mib')) {
     if (!loopback) throw new Error('--heap-mib requires --loopback')
     const heap = values.get('heap-mib')
@@ -172,6 +174,8 @@ Usage:
   for an HTTP-only disposable preview on 127.0.0.1, without a daemon or credentials.
   Optional --heap-mib N sets the Node old-space limit for build and server children;
   inherited NODE_OPTIONS remain excluded. Omission retains the Node default.
+  Optional --foreground keeps this caller alive to reap its server on stop;
+  use a persistent terminal/tool session when PID 1 does not reap orphaned children.
   This mode refuses --real-fleet, --sandbox, --gated, --project and reap-orphans.
 
 Notes:
@@ -954,6 +958,10 @@ export async function cmdServeWorktree(args) {
   // preview server through it, and its agents are notified through it. A
   // --real-fleet preview has no fleet of its own.
   let broker = null
+  const foreground = flags.has('foreground')
+  let brokerLifetime
+  let serverLifetime
+  try {
   if (!realFleet) {
     const nats = natsServerBinary()
     if (!nats.path) {
@@ -962,9 +970,11 @@ export async function cmdServeWorktree(args) {
       console.error(`warning: ${why} — this preview notifies no agent and accepts no daemon`)
     } else {
       try {
-        broker = await startPreviewBroker({ dir: brokerDir(branch), worktreeDir, binary: nats.path })
+        broker = await startPreviewBroker({ dir: brokerDir(branch), worktreeDir, binary: nats.path,
+          ...(foreground ? { onSpawn: child => { brokerLifetime = retainPreviewChild(child) } } : {}) })
       } catch (error) {
         console.error(error.message)
+        if (brokerLifetime) await brokerLifetime.stop()
         process.exit(1)
       }
       console.log(`preview broker started (pid ${broker.pid}, ${nats.version}) on 127.0.0.1:${broker.port}`)
@@ -984,7 +994,11 @@ export async function cmdServeWorktree(args) {
     logFile: logFile(branch),
     reclaimPort: false,
     pidFile: pidFile(branch),
-    onSpawn: child => { serverFacts = watchSpawnedChild(child) },
+    onSpawn: child => {
+      serverFacts = watchSpawnedChild(child)
+      if (foreground) serverLifetime = retainPreviewChild(child)
+    },
+    keepAlive: foreground,
     ...(loopback ? { baseEnv: loopbackProcessEnv() } : {}),
     env: {
       ...serverEntry.traceEnv,
@@ -1033,6 +1047,8 @@ export async function cmdServeWorktree(args) {
       )
     }
     console.error(JSON.stringify({ ...error.diagnosis, pid, base, discarded }, null, 2))
+    if (serverLifetime) await serverLifetime.stop()
+    if (brokerLifetime) await brokerLifetime.stop()
     process.exit(1)
   }
 
@@ -1121,6 +1137,7 @@ export async function cmdServeWorktree(args) {
     : viewerUrl(base, previewProject)
   const manifest = {
     branch, worktreeDir, base, project: previewProject, port, host: reach.host, kind: reach.kind,
+    ...(foreground ? { foreground: true } : {}),
     url, pid, daemonPid, brokerPid: broker?.pid ?? null, sandbox: flags.has('sandbox'), realFleet, tokenless: !tokens, config: configName(branch), loopback,
     ...(tokens ? { tokens } : {}),
     projectsDir: projectsDir(branch), fleetDb: fleetDb(branch),
@@ -1136,7 +1153,16 @@ export async function cmdServeWorktree(args) {
   // opens, which on a gated preview is the one carrying the read token.
   try { writeFileSync(join(worktreeDir, '.dev-url'), url) } catch { /* non-fatal */ }
 
-  if (json) { console.log(JSON.stringify(manifest, null, 2)); return }
+  const waitForeground = async () => {
+    if (!serverLifetime) return
+    const outcome = await serverLifetime.exited
+    if (brokerLifetime) await brokerLifetime.stop()
+    if (outcome.error) throw outcome.error
+    if (outcome.code !== 0 && outcome.signal !== 'SIGTERM' && outcome.signal !== 'SIGINT') {
+      throw new Error(`Foreground preview exited: code=${outcome.code}, signal=${outcome.signal}`)
+    }
+  }
+  if (json) { console.log(JSON.stringify(manifest, null, 2)); await waitForeground(); return }
   console.log(loopback ? '\nworktree preview up — loopback only, no browser acceptance claimed:' : tokens
     ? `\nworktree preview up — reachable from your other devices, token gating ON:`
     : `\nworktree preview up — reachable from your other devices, no token:`)
@@ -1152,6 +1178,11 @@ export async function cmdServeWorktree(args) {
   }
   if (!loopback) await printQr(url)
   console.log(`\n  stop with: tlda-dev serve stop${loopback ? ` --loopback --state-dir ${JSON.stringify(BASE_DIR)}` : ''}`)
+  await waitForeground()
+  } finally {
+    if (serverLifetime) await serverLifetime.stop()
+    if (brokerLifetime) await brokerLifetime.stop()
+  }
 }
 
 export async function cmdShareWorktree(args) {
@@ -1181,10 +1212,16 @@ export async function cmdShareWorktree(args) {
   await printQr(url)
 }
 
-function stopPreview(branch, json) {
+async function stopPreview(branch, json) {
   const pid = readPid(branch)
-  const hadManifest = !!readManifest(branch)
+  const manifest = readManifest(branch)
+  const hadManifest = !!manifest
   if (pid) { try { process.kill(pid) } catch { /* gone */ } }
+  if (pid && manifest?.foreground) {
+    const deadline = Date.now() + 10_000
+    while (alive(pid) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25))
+    if (alive(pid)) throw new Error(`Foreground preview pid ${pid} has not been reaped within 10s; state retained`)
+  }
   // Tear down the sandbox daemon too, if --sandbox started one.
   if (existsSync(daemonPidFile(branch))) {
     const dpid = parseInt(readFileSync(daemonPidFile(branch), 'utf8').trim(), 10)

@@ -31,7 +31,7 @@ function listening(port) {
  * needs: the `broker:` lines for its server.yaml and the password for its
  * environment. Throws, with the broker's own output, if it does not listen.
  */
-export async function startPreviewBroker({ dir, worktreeDir, binary }) {
+export async function startPreviewBroker({ dir, worktreeDir, binary, onSpawn = null }) {
   mkdirSync(dir, { recursive: true })
   const port = await findFreePort(14222, ['127.0.0.1'])
   const wsPort = await findFreePort(port + 1, ['127.0.0.1'])
@@ -46,6 +46,7 @@ export async function startPreviewBroker({ dir, worktreeDir, binary }) {
   const logFd = openSync(logPath, 'a')
   const child = spawn(binary, ['-c', conf], { detached: true, stdio: ['ignore', logFd, logFd] })
   child.unref()
+  onSpawn?.(child)
   writeFileSync(join(dir, 'broker.pid'), String(child.pid))
   const deadline = Date.now() + 10_000
   while (!(await listening(port) && await listening(wsPort))) {

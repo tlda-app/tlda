@@ -22,14 +22,18 @@ test('detached server honors explicit environment without inherited secrets', as
   const entry = join(root, 'server.mjs')
   writeFileSync(entry, '')
   let captured
+  let unrefs = 0
   mock.module('child_process', { namedExports: {
     execFileSync,
     execSync: () => assert.fail('must not reclaim a port'),
-    spawn: (cmd, args, options) => { captured = options; return { pid: 99999999, unref() {} } },
+    spawn: (cmd, args, options) => { captured = options; return { pid: 99999999, unref() { unrefs++ } } },
   } })
   const { spawnDetachedServer } = await import('../../cli/lib/server-start.mjs')
   spawnDetachedServer({ serverScript: entry, port: 5190, baseEnv: { PATH: '/bin' }, env: { HOST: '127.0.0.1', TLDA_DEV_SERVER: '1' } })
   assert.deepEqual(captured.env, { PATH: '/bin', HOST: '127.0.0.1', TLDA_DEV_SERVER: '1', PORT: '5190', TMUX: undefined, TMUX_PANE: undefined })
   assert.equal(captured.detached, true)
   assert.deepEqual(captured.stdio, ['ignore', 'ignore', 'ignore'])
+  assert.equal(unrefs, 1)
+  spawnDetachedServer({ serverScript: entry, port: 5190, keepAlive: true })
+  assert.equal(unrefs, 1, 'foreground keeps the OS child referenced')
 })

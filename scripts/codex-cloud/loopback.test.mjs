@@ -35,6 +35,7 @@ test('launcher keeps config, home, data, leases and scratch API local without sp
   })
   const { cmdServeWorktree, worktreeBranch, seedScratchProject } = await import('../../cli/lib/dev-worktree.mjs')
   const branch = worktreeBranch()
+  await assert.rejects(cmdServeWorktree(['start', '--foreground']), /requires|requiring --loopback/)
   for (const option of ['--sandbox', '--real-fleet', '--gated', '--project=x']) {
     await assert.rejects(cmdServeWorktree(['start', '--loopback', '--state-dir', state, option]), /refuses/)
   }

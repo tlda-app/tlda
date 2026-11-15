@@ -44,12 +44,22 @@ cache, not runtime acceptance.
 Installation is capped at 600 seconds and 6 GiB for the checkout plus its local
 caches. Disk is sampled every two seconds, so it is a cancellation threshold,
 not a filesystem quota. Budget exhaustion kills only the install process group,
-leaves evidence and no successful receipt, and exits nonzero. No automatic
-deletion/retry is performed. The runtime targets Debian 13 x86_64 and still needs a bootstrap Node/Python 3.11+,
+leaves evidence and no successful receipt, and exits nonzero. No automatic cache
+deletion or whole-install retry is performed. The runtime targets Debian 13 x86_64
+and still needs a bootstrap Node/Python 3.11+,
 curl, tar, dpkg-deb, make/gcc/g++ and compatible OS runtime libraries; it does not
 install system packages. Official HTTPS downloads retain inherited proxy/CA policy;
-no credentials or TLS bypass is introduced. Chromium may require authorized write
-access to its existing `~/.pki/nssdb`. Run `node scripts/codex-cloud/verify-runtime.mjs`
+no credentials or TLS bypass is introduced. Downloads retry transient 5xx, HTTP 408/429,
+connection resets and other transient transport failures up to three attempts per
+URL, with 1s and 2s backoff, inside the same overall installation budget. Permanent
+HTTP failures can use the next pinned URL; checksum mismatches fail immediately.
+
+Before browser verification, grant the browser execution command write access to
+its existing NSS database (`/home/agent/.pki/nssdb` in this managed environment).
+This is a required recipe step here: use the execution tool's filesystem grant
+for that path. Preserve the existing database and CA policy; do not delete it,
+change credentials, or disable TLS verification. Without this grant, the fresh
+worker's Chromium HTTPS check failed with `ERR_CERT_AUTHORITY_INVALID`. Run `node scripts/codex-cloud/verify-runtime.mjs`
 for native/browser/CDN and executed R-chunk checks. No fresh-worker, saved-snapshot
 publication, or full-course rendering success is implied by a local check.
 
@@ -94,7 +104,18 @@ cloud.r-project.org, including HTTPS redirects. Restricted-host environments
 must permit those download chains and the existing npm registry; no policy is
 changed by setup. Browser verification also requires cdn.jsdelivr.net.
 
-The start command reuses `tlda-dev serve start --loopback --state-dir
+The Codex start command stays in the foreground so its launcher remains the
+server's parent and reaps it on exit. Its Linux Python subreaper also adopts and
+reaps orphaned build/server descendants; the foreground caller retains and reaps
+that helper. Run it in a persistent execution-tool session
+or terminal; a returned session ID is expected while the preview is running. Use
+`status`, `url` and `stop` from a separate command. After stop, wait for the start
+session to finish before closing it. Do not detach or abandon that parent: this
+container's PID 1 does not reap orphaned processes, and a detached supervisor would
+only move the zombie problem. Existing PID-1-owned zombies cannot be reaped by
+this task. This does not change the default detached launcher outside Codex.
+
+The start command reuses `tlda-dev serve start --foreground --loopback --state-dir
 <checkout>/.tlda-codex/previews`. It builds the SPA, starts an HTTP listener only
 on 127.0.0.1, and uses the supported scratch-project API. Actual shell/HTTP
 validation must cover launch, health, app-shell serving, source updates through
@@ -107,7 +128,10 @@ For an explicit heap budget, invoke the launcher directly (choose a size that
 fits the environment's memory budget):
 
 ```sh
-node cli/tlda-dev.mjs serve start --loopback --state-dir "$PWD/.tlda-codex/previews" --heap-mib 6144
+. .tlda-codex/tools/env.sh
+python3 scripts/codex-cloud/foreground.py "$PWD/.tlda-codex/tools/node/bin/node" \
+  cli/tlda-dev.mjs serve start --foreground --loopback \
+  --state-dir "$PWD/.tlda-codex/previews" --heap-mib 6144
 ```
 
 `--heap-mib` accepts only a positive integer in MiB and generates only
@@ -146,14 +170,21 @@ OS security sandbox or an outbound-network firewall.
    verification. The setup commands do not deploy, restart shared servers,
    access a production database or edit real documents.
 
-Focused tests (Node built-ins; no install, listener or browser required):
+Focused tests (no listener or browser required): the Node tests import repository
+code that depends on `yaml`, so run the frozen installer first. Node built-ins
+alone are not sufficient. The Python tests use the standard library and can run
+before installation:
 
 ```sh
 node --experimental-test-module-mocks --test scripts/codex-cloud/*.test.mjs
 python3 scripts/codex-cloud/runtime_test.py
+python3 scripts/codex-cloud/foreground_test.py
 ```
 
-These tests mock network/process boundaries. They verify environment isolation,
+The runtime download tests mock network boundaries; the foreground tests launch
+and reap real disposable child processes (including double-forked descendants)
+and require Linux. Other tests mock launcher/process boundaries. They verify
+environment isolation,
 supported scratch API wiring, local leases, rejected unsafe combinations,
 interface probing, inherited-secret exclusion, frozen install arguments,
 failure propagation, input invalidation and reusable start commands. They do

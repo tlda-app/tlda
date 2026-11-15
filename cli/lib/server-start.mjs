@@ -37,7 +37,7 @@ import { resolveServerIsolation } from '../../shared/server-identity.mjs'
 //                 caller that wants to know WHICH death it got has to be
 //                 listening from spawn time, and this is the only moment that
 //                 exists. The pid alone cannot carry those facts back.
-export function spawnDetachedServer({ serverScript, port, logFile = null, env = {}, baseEnv = process.env, extraCaPath = null, nodeArgs = [], reclaimPort = false, pidFile = null, onSpawn = null }) {
+export function spawnDetachedServer({ serverScript, port, logFile = null, env = {}, baseEnv = process.env, extraCaPath = null, nodeArgs = [], reclaimPort = false, pidFile = null, onSpawn = null, keepAlive = false }) {
   if (!existsSync(serverScript)) throw new Error(`server script not found: ${serverScript}`)
   const childEnv = {
     ...baseEnv,
@@ -75,7 +75,7 @@ export function spawnDetachedServer({ serverScript, port, logFile = null, env = 
     env: childEnv,
   })
   if (onSpawn) onSpawn(child)
-  child.unref()
+  if (!keepAlive) child.unref()
   if (pidFile) {
     if (!existsSync(dirname(pidFile))) mkdirSync(dirname(pidFile), { recursive: true })
     writeFileSync(pidFile, String(child.pid))

@@ -88,7 +88,7 @@ test('start uses only existing loopback launcher; status and stop do not require
     assert.equal(start(root, verb, (cmd, args, options) => {
       assert.equal(cmd, prepared.node)
       assert.deepEqual(args, startArgs(root, verb))
-      assert.deepEqual(args.slice(1), ['serve', verb, '--loopback', '--state-dir', join(root, '.tlda-codex/previews')])
+      assert.deepEqual(args.slice(1), ['serve', verb, '--loopback', '--state-dir', join(root, '.tlda-codex/previews'), ...(verb === 'start' ? ['--foreground'] : [])])
       assert.equal(options.cwd, root)
       return { status: 7 }
     }), 7)

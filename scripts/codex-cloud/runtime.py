@@ -9,6 +9,7 @@ import platform
 import shlex
 import subprocess
 import tempfile
+import time
 import zipfile
 
 
@@ -31,16 +32,29 @@ def fetch(urls, target, digest):
     fd, temporary = tempfile.mkstemp(prefix=target.name + '.', dir=target.parent)
     os.close(fd)
     try:
+        # Three attempts per official URL, with bounded exponential backoff.
+        # install.mjs also enforces one 600s deadline across all phases.
+        transient_codes = {5, 6, 7, 18, 28, 52, 55, 56, 92}
         for url in urls:
-            result = subprocess.run(['curl', '--fail', '--location', '--silent', '--show-error',
-                                     '--retry', '2', '--connect-timeout', '20', '--max-time', '300',
-                                     '--proto', '=https', '--proto-redir', '=https', url, '-o', temporary])
-            if result.returncode:
-                continue
-            require(checksum(temporary) == digest, f'Checksum mismatch from official source: {url}')
-            os.replace(temporary, target)
-            print(f'Verified {target.name}', flush=True)
-            return target
+            for attempt in range(3):
+                result = subprocess.run(['curl', '--fail', '--location', '--silent', '--show-error',
+                                         '--connect-timeout', '20', '--max-time', '300',
+                                         '--write-out', '%{http_code}',
+                                         '--proto', '=https', '--proto-redir', '=https', url, '-o', temporary],
+                                        capture_output=True, text=True)
+                if result.returncode == 0:
+                    require(checksum(temporary) == digest, f'Checksum mismatch from official source: {url}')
+                    os.replace(temporary, target)
+                    print(f'Verified {target.name}', flush=True)
+                    return target
+                status = (getattr(result, 'stdout', '') or '').strip()
+                transient = result.returncode in transient_codes or (status.isdigit() and (int(status) in {408, 429} or 500 <= int(status) <= 599))
+                if not transient or attempt == 2:
+                    print(f'Download failed: {url} (curl {result.returncode}, HTTP {status or "unknown"})', flush=True)
+                    break
+                delay = 2 ** attempt
+                print(f'Retrying {target.name} in {delay}s (curl {result.returncode}, HTTP {status or "unknown"})', flush=True)
+                time.sleep(delay)
         raise RuntimeError(f'Official sources unavailable: {urls}')
     finally:
         Path(temporary).unlink(missing_ok=True)
