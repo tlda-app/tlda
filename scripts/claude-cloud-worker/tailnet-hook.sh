@@ -7,6 +7,10 @@
 # Its stdout reaches the session as context, so it ends with one status line.
 set -uo pipefail
 
+# The image's headless shell under the revision this checkout's Playwright
+# expects: see headless-shell-link.mjs. Reports on stderr only.
+node "$(dirname "$0")/headless-shell-link.mjs" >/dev/null || true
+
 [ "${CLAUDE_CODE_REMOTE:-}" = true ] && [ -n "${TS_AUTHKEY:-}" ] && [ -n "${TLDA_FLEET_SERVER:-}" ] || exit 0
 
 PROXY=localhost:1055

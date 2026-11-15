@@ -20,6 +20,10 @@ PROXY=http://localhost:1055
 # root postinstall's patches, and better-sqlite3's native addon.
 (cd "$REPO" && npm ci --ignore-scripts --no-audit --no-fund && npx patch-package --error-on-fail && npm rebuild better-sqlite3)
 
+# The image's headless shell under the revision Playwright expects; the
+# SessionStart hook repeats this for each fresh clone. See headless-shell-link.mjs.
+node "$REPO/scripts/claude-cloud-worker/headless-shell-link.mjs" "$REPO" || true
+
 # The installed hook runs the repository's copy, which is cloned fresh for
 # every session: this script's output is cached with the environment and
 # rebuilt only when the environment's setup script changes or after about seven
