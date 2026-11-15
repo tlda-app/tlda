@@ -144,7 +144,7 @@ import { clientPointToPage } from '../wm/viewport-coordinates'
 import { fleetInteractionFrame, fleetPointerEventPagePoint } from '../wm/fleet-interaction-frame'
 import { useFleetInteractionFrame } from '../wm/useFleetInteractionFrame'
 import { cancelWMDrop, finishWMDrop, registerWMDropTarget, updateWMDrop, type WMDropPayload } from '../wm/drop-targets'
-import { openChatMarkdownColumn, openMarkdownChipFromTarget as openMarkdownChipFromTargetElement } from './fleet-chat-markdown-open'
+import { chatPlaceLink, chatRecordReference, openChatRecordReference, openChatPlaceLink, openChatMarkdownColumn, openMarkdownChipFromTarget as openMarkdownChipFromTargetElement } from './fleet-chat-markdown-open'
 import { MINI_CHAT_TYPE } from './miniChatType'
 import { consumeBulletContexts, subscribeBulletContext, getBulletContexts } from '../stores/bulletContextStore'
 import { clearComposerDraft, peekClearedComposerDraft, stashClearedComposerDraft, takeClearedComposerDraft, dropClearedComposerDraft } from '../stores/composerDraftStore'
@@ -4087,7 +4087,12 @@ function FleetChatInner({ shape }: { shape: any }) {
 
   // One buffer per chat: liveEvents is the id-keyed event view for this chat's
   // buffer. Live websocket events and history loads are inputs to that buffer.
-  const events = liveEvents
+  const homeMessage = shape.type === MINI_CHAT_TYPE ? String(shape.meta?.homeMessage || '') : ''
+  const homeEvent = useReferencedChatMessage(homeMessage)
+  const events = useMemo(() => {
+    if (!homeEvent || liveEvents.some(event => String(event._dbId ?? event.id) === homeMessage)) return liveEvents
+    return [...liveEvents, homeEvent]
+  }, [homeEvent, homeMessage, liveEvents])
 
   // Resolve a friendly name/label to fleet IDs for UI interactions such as
   // drag/drop. Chat/history/status scoping uses the maintained live-store target
@@ -5016,8 +5021,26 @@ function FleetChatInner({ shape }: { shape: any }) {
     return true
   }, [openChatWithAgentRef])
 
+  const openRecordFromTarget = useCallback((target: HTMLElement): boolean => {
+    const reference = chatRecordReference(target)
+    if (!reference) return false
+    const mainEditor = (window as Window & { __tldraw_editor__?: Editor }).__tldraw_editor__ || editor
+    const beside = (shapeContainerRef.current || reference.element).getBoundingClientRect()
+    const at = reference.element.getBoundingClientRect()
+    void openChatRecordReference(mainEditor, clientPointToPage(mainEditor, { x: beside.right + 16, y: at.top }), reference.value)
+      .catch(error => addToast({ title: `Could not open ${reference.value}: ${error instanceof Error ? error.message : String(error)}`, severity: 'error' }))
+    return true
+  }, [addToast, editor])
+
   // Handle clicks on doc-link spans
   const handleDocLinkClick = useCallback((e: React.MouseEvent) => {
+    if (e.button !== 0) return
+    if ((e.target as HTMLElement).closest('a[href]') && (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)) return
+    if (openChatPlaceLink(editor, e.target as HTMLElement, shapeContainerRef.current)) {
+      e.preventDefault()
+      e.stopPropagation()
+      return
+    }
     // Plain URL links — open in new tab (TLDraw intercepts native <a> navigation)
     const chatLink = (e.target as HTMLElement).closest('.chat-link') as HTMLAnchorElement | null
     if (chatLink?.href) { e.preventDefault(); window.open(chatLink.href, '_blank'); return }
@@ -5027,6 +5050,7 @@ function FleetChatInner({ shape }: { shape: any }) {
     if (chipTarget) { handleRefChipClick(e); return }
 
     if (openMarkdownChipFromTarget(e.target as HTMLElement, () => e.stopPropagation())) return
+    if (openRecordFromTarget(e.target as HTMLElement)) { e.stopPropagation(); return }
     if (openAgentChatFromTarget(e.target as HTMLElement)) { e.stopPropagation(); return }
 
     // Copy button on code blocks
@@ -5092,7 +5116,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       }
     }
     editor.centerOnPoint(canvasPos, { animation: { duration: 300 } })
-  }, [doc, refResolver, editor, handleRefChipClick, openMarkdownChipFromTarget, openAgentChatFromTarget])
+  }, [doc, refResolver, editor, handleRefChipClick, openMarkdownChipFromTarget, openAgentChatFromTarget, openRecordFromTarget])
 
   const inputAreaRef = useRef<HTMLDivElement>(null)
   const dragClearTimerRef = useRef<number | null>(null)
@@ -7601,6 +7625,10 @@ function FleetChatInner({ shape }: { shape: any }) {
         if (mouse.metaKey || mouse.ctrlKey || mouse.shiftKey || mouse.altKey || mouse.button !== 0) return
         e.preventDefault()
       }
+      if ((e.target as Element | null)?.closest?.('a.chat-link[data-line]')) {
+        if (mouse.metaKey || mouse.ctrlKey || mouse.shiftKey || mouse.altKey || mouse.button !== 0) return
+        e.preventDefault()
+      }
       if (Date.now() < suppressNativeChipClickUntilRef.current) return
       if (e.timeStamp - lastTouchHandled < 700) return
       handleDocLinkClick(e as any)
@@ -7696,7 +7724,7 @@ function FleetChatInner({ shape }: { shape: any }) {
     let heldTouchActionEl: HTMLElement | null = null
     let heldTouchActionValue = ''
     const isTouchLikePointer = (e: PointerEvent) => e.pointerType === 'touch' || e.pointerType === 'pen'
-    const immediateTouchDragSelector = '.drag-handle, .chat-ts, .pretty-search-ts, .agent-nick, .tool-ref, .md-file-card, .ref-chip'
+    const immediateTouchDragSelector = '.drag-handle, .chat-ts, .pretty-search-ts, .agent-nick, .tool-ref, .md-file-card, .ref-chip, .chat-link[data-line]'
 
     function clearPendingDrag() {
       if (pendingHoldTimer !== null) {
@@ -7735,13 +7763,15 @@ function FleetChatInner({ shape }: { shape: any }) {
     function onPointerDown(e: PointerEvent) {
       const target = e.target as HTMLElement
       if (!logEl!.contains(target)) return
+      if (e.button !== 0) return
+      if (target.closest('a[href]') && (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)) return
 
       // Only proceed with drag logic on draggable elements.
       // Large items (activity cards, code block headers, tool lines) require
       // clicking on their .drag-handle left-edge element. Small inline items
       // (chips, timestamps) are draggable from the whole element.
       const isDraggable = target.closest(
-        '.drag-handle, .chat-ts, .tool-ref, .md-file-card, .tlda-card, .build-result-card, .ref-chip-annotation, .ref-chip:not(.ref-chip-annotation), .pretty-search-ts, .agent-nick'
+        '.drag-handle, .chat-ts, .tool-ref, .md-file-card, .tlda-card, .build-result-card, .ref-chip-annotation, .ref-chip:not(.ref-chip-annotation), .pretty-search-ts, .agent-nick, .chat-link[data-line]'
       )
 
       // With the highlight tool, a drag over message text selects words for a
@@ -7771,10 +7801,30 @@ function FleetChatInner({ shape }: { shape: any }) {
 
       let drag: typeof dragRef.current = null
 
+      const place = chatPlaceLink(target)
+      if (place) {
+        drag = {
+          pillId: null, pillType: 'doc', value: `tlda:${place.placeHref}`,
+          displayName: place.card.title, color: '#9370db', content: place.href,
+          startX: e.clientX, startY: e.clientY,
+          started: false, captureEl: logEl, pointerId: e.pointerId,
+        }
+      }
+      const reference = chatRecordReference(target)
+      if (!drag && reference) {
+        drag = {
+          pillId: null, pillType: reference.pillType, value: reference.value,
+          displayName: reference.element.textContent?.trim() || reference.value,
+          color: '#8888a0', content: reference.value,
+          startX: e.clientX, startY: e.clientY,
+          started: false, captureEl: logEl, pointerId: e.pointerId,
+        }
+      }
+
       // Lifecycle cards (delegate, task_done, bounced) — drag from their drag-handle
       {
         const lcCard = target.closest('.lifecycle-card') as HTMLElement
-        if (lcCard && target.closest('.drag-handle')) {
+        if (!drag && lcCard && target.closest('.drag-handle')) {
           const chatLine = lcCard.closest('.chat-line') as HTMLElement
           const lcDbId = chatLine?.dataset.msgId || ''
           const lcFrom = chatLine?.dataset.msgFrom || ''
@@ -7796,7 +7846,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       // Timestamp → message reference (works in main chat, search results, thread views)
       {
         const tsEl = target.closest('.chat-ts, .pretty-search-ts, .pretty-ts') as HTMLElement
-        if (tsEl) {
+        if (!drag && tsEl) {
           const line = tsEl.closest('.chat-line, .pretty-search-row, .pretty-thread-msg') as HTMLElement
           if (line) {
             const from = line.dataset.msgFrom || ''
@@ -8305,6 +8355,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       if (shapeEl) shapeEl.style.boxShadow = ''
       dragRef.current = null
       restoreHeldTouchAction()
+      suppressNativeChipClickUntilRef.current = Date.now() + 700
       if (!drag.started) {
         if (drag.held) {
           downTargetEl = null
@@ -8316,8 +8367,9 @@ function FleetChatInner({ shape }: { shape: any }) {
         // for every pointer type; suppress a follow-up native mouse click if the
         // browser still emits one.
         if (downTargetEl) {
-          suppressNativeChipClickUntilRef.current = Date.now() + 700
-          if (!openAgentChatFromTarget(downTargetEl)) openMarkdownChipFromTarget(downTargetEl, () => {})
+          if (!openChatPlaceLink(editor, downTargetEl, shapeContainerRef.current)
+            && !openRecordFromTarget(downTargetEl)
+            && !openAgentChatFromTarget(downTargetEl)) openMarkdownChipFromTarget(downTargetEl, () => {})
         }
         downTargetEl = null
         return
@@ -8384,7 +8436,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       document.removeEventListener('pointerup', clearPendingPointer, { capture: true })
       document.removeEventListener('pointercancel', clearPendingPointer, { capture: true })
     }
-  }, [addToast, chatLogEl, editor, interactionFrame, openAgentChatFromTarget, openMarkdownChipFromTarget, suppressSkillHoverDuringChatDrag])
+  }, [addToast, chatLogEl, editor, interactionFrame, openAgentChatFromTarget, openRecordFromTarget, openMarkdownChipFromTarget, suppressSkillHoverDuringChatDrag])
 
   // Deleting an in-flight pill belongs to unmount alone, so it is its own effect.
   // It used to sit in the cleanup above, which re-runs on every dep change --
@@ -9099,6 +9151,31 @@ function useChatFilterSubscription(shape: any) {
       { humanId: getHumanId(), humanName: getHumanName(), correlationKey: bufferKey },
     )
   }, [dnf, shape.id])
+}
+
+// A peeled reference can precede the first history page. Its one named record
+// is rendered alongside the conversation, but is NOT a history page: putting
+// it in the subscription buffer would move the paging boundary past all the
+// unread history between it and that first page. Paging keeps its own boundary.
+function useReferencedChatMessage(homeMessage: string) {
+  const { addToast } = useToasts()
+  const [record, setRecord] = useState<ReturnType<typeof convertChatEvent> | null>(null)
+  useEffect(() => {
+    if (!homeMessage) return
+    const controller = new AbortController()
+    void fetch(`/api/events/by-id/${encodeURIComponent(homeMessage)}`, { signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        const { event } = await response.json()
+        if (!event || String(event.id) !== homeMessage) throw new Error('message unavailable')
+        if (!controller.signal.aborted) setRecord(convertChatEvent(event))
+      })
+      .catch(error => {
+        if (!controller.signal.aborted) addToast({ title: `Could not open message #${homeMessage}: ${error instanceof Error ? error.message : String(error)}`, severity: 'error' })
+      })
+    return () => controller.abort()
+  }, [addToast, homeMessage])
+  return record && String(record._dbId) === homeMessage ? record : null
 }
 
 /**

@@ -26,7 +26,7 @@ import {
 } from '../wm/markdown-surface'
 import { requestManagedSurface } from '../wm/managed-surfaces'
 // @ts-ignore — vanilla JS module
-import { parseCanonicalReference } from '../../shared/canonical-references.mjs'
+import { parseCanonicalEventReference, parseCanonicalReference } from '../../shared/canonical-references.mjs'
 import { markdownBasenameFallback, titleFromMarkdown } from '../../shared/markdown-title.mjs'
 import { sendCanvasPageShapesToBack } from './document-pages'
 import { createFleetShape, FLEET_SHAPE_TYPES, placeFleetShapeAtScreenPoint } from './fleet-utils'
@@ -42,7 +42,7 @@ import {
   frameFromHudPresence,
   type FleetInteractionFrame,
 } from '../wm/fleet-interaction-frame'
-import { CHIP_OPEN_FAILED, resolveLiveMarkdown } from './fleet-chat-markdown-open'
+import { CHIP_OPEN_FAILED, openChatRecordReference, resolveLiveMarkdown } from './fleet-chat-markdown-open'
 import { createDocCard, docPlaceCard } from './InlineDocShape'
 import { createMiniChat } from './MiniChatShape'
 import { type UiIntentTransaction } from '../uiIntentTelemetry'
@@ -597,7 +597,9 @@ export async function dropPillOnTarget(
         ? pillValue : undefined
       const uid = sourceShapeId || pillValue || (Date.now().toString(36) + Math.random().toString(36).slice(2, 5))
       const canonicalReference = parseCanonicalReference(uid)
-      const token = canonicalReference?.canonical || `«${pillType}:${displayName}#${uid}»`
+      const token = pillType === 'task' ? pillValue
+        : pillType === 'doc' && pillValue.startsWith('tlda:') ? pillValue.slice(5)
+        : canonicalReference?.canonical || `«${pillType}:${displayName}#${uid}»`
       if (content) chipContentStore.set(token, content)
       chatInsertBus.dispatchEvent(new CustomEvent('insert', {
         detail: { chatId: hitShape.id, text: token },
@@ -637,6 +639,16 @@ export async function dropPillOnTarget(
   } else {
     const pill: unknown = editor.getShape(pillId)
     const pillType = isFleetPillRecord(pill) ? pill.props.pillType : undefined
+    if (isFleetPillRecord(pill) && !overFleet &&
+        (pillType === 'task' || (pillType === 'msg' && !pill.meta.sourceMessage && parseCanonicalEventReference(pill.props.value)))) {
+      const screen = pagePointToClient(hitEditor, targetPagePoint, frame.viewportId)
+      try {
+        await openChatRecordReference(createEditor, createEditor.screenToPage(screen), String(pill.props.value))
+      } catch (error) {
+        showError?.(`Could not open ${pill.props.value}: ${error instanceof Error ? error.message : String(error)}`)
+      }
+      return
+    }
     // A place in a document → a card of it, opened at its line.
     const placeCard = isFleetPillRecord(pill) && pillType === 'doc' && String(pill.props.value).startsWith('tlda:')
       ? docPlaceCard(String(pill.props.value).slice(5), String(pill.props.displayName || 'document'))
@@ -1102,7 +1114,7 @@ export class FleetPillShapeUtil extends BaseBoxShapeUtil<any> {
   component(shape: any) {
     const editor = useEditor()
     const { displayName, color, pillType } = shape.props
-    const isContent = pillType === 'msg' || pillType === 'code' || pillType === 'activity' || pillType === 'tool'
+    const isContent = pillType === 'msg' || pillType === 'task' || pillType === 'code' || pillType === 'activity' || pillType === 'tool'
     const isFileBackedDoc = pillType === 'doc' && typeof shape.props.value === 'string' && shape.props.value.startsWith('file:')
     const isDotForm = (pillType === 'doc' && !isFileBackedDoc) || pillType === 'annotation' || pillType === 'file'
     const isAgentPill = pillType === 'agent' || pillType === 'label' || pillType === 'team'

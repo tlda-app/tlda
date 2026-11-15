@@ -1,11 +1,84 @@
 import type { Editor } from 'tldraw'
 import { log } from '../logger'
 import { createTemporaryMarkdownColumn } from './FleetPillShape'
-import { getDeviceId, getHumanId, isDeviceReady } from '../fleet/fleet-data.mjs'
+import { getAgents, getDeviceId, getHumanId, isDeviceReady, fleetEphemeral } from '../fleet/fleet-data.mjs'
 import { dispatchManagedAnnotationViewerRequest } from '../wm/annotation-viewer-surface'
 import { clientPointToPage } from '../wm/viewport-coordinates'
 import { openProjectName } from '../openProjectName'
 import { sourceChipFallbackTitle } from '../../shared/markdown-title.mjs'
+import { parseDocPlace } from '../../shared/doc-place.mjs'
+import { createDocCardBeside, docPlaceCard } from './InlineDocShape'
+import { createMiniChat } from './MiniChatShape'
+import { parseCanonicalEventReference } from '../../shared/canonical-references.mjs'
+import { fleetSearchResultAgentChatFilter } from '../../shared/filter-semantics.mjs'
+import { fleetFilterForPillDrop } from './fleet-pill-drop-filter'
+
+export function chatRecordReference(target: HTMLElement) {
+  const element = target.closest<HTMLElement>('.ref-chip[data-token]')
+  if (!element) return null
+  const task = element.dataset.taskRef
+  if (task) return { element, value: task, pillType: 'task' }
+  const event = parseCanonicalEventReference(element.dataset.token)
+  return event ? { element, value: event.canonical, pillType: 'msg' } : null
+}
+
+/** Resolve the named record before opening the existing conversation card. */
+export async function openChatRecordReference(editor: Editor, point: { x: number; y: number }, reference: string) {
+  const eventRef = parseCanonicalEventReference(reference)
+  let event
+  let agent
+  if (eventRef) {
+    const route = eventRef.type ? `${encodeURIComponent(eventRef.type)}/${eventRef.id}` : `by-id/${eventRef.id}`
+    const response = await fetch(`/api/events/${route}`)
+    if (!response.ok) throw new Error(`${reference}: HTTP ${response.status}`)
+    event = (await response.json()).event
+    if (!event || Number(event.id) !== eventRef.id || (eventRef.type && event.type !== eventRef.type)) {
+      throw new Error(`${reference}: message unavailable`)
+    }
+  } else {
+    const [taskResult, history] = await Promise.all([
+      fleetEphemeral('task-by-id', { task_id: reference }),
+      fleetEphemeral('task-events', { task_id: reference }),
+    ])
+    if (!taskResult?.task) throw new Error(`${reference}: task unavailable`)
+    agent = taskResult.task.agent
+    event = (history?.events || []).filter((row: { type: string }) => row.type === 'delegate')
+      .sort((a: { id: number }, b: { id: number }) => a.id - b.id)[0]
+    if (!event) throw new Error(`${reference}: original delegation unavailable`)
+  }
+  const sender = event.from || event.from_id
+  const filter = fleetSearchResultAgentChatFilter({ ...event, from: sender, to: event.to || event.to_id, agentId: agent }, { agents: getAgents() }) as [string, string][][]
+  const conversation = filter.length ? filter : fleetFilterForPillDrop('agent', sender)
+  if (!conversation.length) throw new Error(`${reference}: conversation unavailable`)
+  return createMiniChat(editor, point, conversation, String(event.id))
+}
+
+/** The link stays a browser link; only a primary tap/drag opens its place card. */
+export function chatPlaceLink(target: HTMLElement) {
+  const element = target.closest<HTMLAnchorElement>('a.chat-link[data-line]')
+  if (!element) return null
+  const href = element.getAttribute('href') || ''
+  const address = new URL(href, window.location.href)
+  if (address.origin !== window.location.origin) return null
+  const parsed = parseDocPlace(href)
+  if (!parsed || parsed.file.startsWith('app/') || parsed.place?.kind !== 'line') return null
+  const { line, file } = parsed.place
+  // Cards focus at the first line of a range, using the same included-file
+  // address as a search result. Keep the original build in the page URL.
+  const placeHref = `${parsed.url}#L${line}${file ? `@${file}` : ''}`
+  const title = element.textContent?.trim() || href
+  const card = docPlaceCard(placeHref, title)
+  return card ? { element, href, placeHref, card } : null
+}
+
+export function openChatPlaceLink(editor: Editor, target: HTMLElement, beside?: HTMLElement | null): boolean {
+  const place = chatPlaceLink(target)
+  if (!place) return false
+  const mainEditor = (window as Window & { __tldraw_editor__?: Editor }).__tldraw_editor__ || editor
+  mainEditor.markHistoryStoppingPoint()
+  createDocCardBeside(mainEditor, (beside || place.element).getBoundingClientRect(), place.element.getBoundingClientRect(), place.card)
+  return true
+}
 
 type MarkdownColumnOptions = {
   editor: Editor

@@ -1,0 +1,237 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { runInNewContext } from 'node:vm'
+import ts from 'typescript'
+import { JSDOM } from 'jsdom'
+import { autoDereferenceChatHtml } from '../src/fleet/reference-preview.mjs'
+import { convertChatEvent } from '../src/fleet/convert-chat-event.mjs'
+import { parseDocPlace } from '../shared/doc-place.mjs'
+import * as canonical from '../shared/canonical-references.mjs'
+import { fleetSearchResultAgentChatFilter } from '../shared/filter-semantics.mjs'
+import { fleetFilterForPillDrop } from '../src/shapes/fleet-pill-drop-filter.ts'
+
+const read = name => readFileSync(new URL(`../src/shapes/${name}`, import.meta.url), 'utf8')
+const chatSource = read('FleetChatShape.tsx')
+const compile = source => ts.transpileModule(source, { compilerOptions: {
+  module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React,
+} }).outputText
+
+// Execute production handlers with canvas/transport boundaries replaced. These
+// regression checks are not a substitute for the deployed browser exercise.
+function functionSource(file, name, marker = '') {
+  const ast = ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+  const matches = []
+  const visit = node => {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === name && node.getText(ast).includes(marker)) matches.push(node.getText(ast))
+    ts.forEachChild(node, visit)
+  }
+  visit(ast)
+  assert.equal(matches.length, 1, `${name}: unique production function`)
+  return matches[0].replace(/^export /, '')
+}
+
+function evaluateFunction(file, name, globals, marker) {
+  const out = {}
+  runInNewContext(compile(`${functionSource(file, name, marker)}\nexports.run = ${name}`), { exports: out, ...globals })
+  return out.run
+}
+
+function setup(html = '') {
+  const dom = new JSDOM(`<main>${html}</main>`, { url: 'https://app.example.test/?project=course' })
+  const opened = []
+  const requests = []
+  const agents = [{ id: 'fleet:writer', friendly_name: 'writer' }, { id: 'fleet:reader', friendly_name: 'reader', human: true }]
+  const globals = { window: dom.window, URL, fetch: async url => {
+    requests.push(url)
+    return { ok: true, json: async () => ({ event: { id: 10000001, type: 'chat', from: 'fleet:writer' } }) }
+  } }
+  const docPlaceCard = evaluateFunction('InlineDocShape.tsx', 'docPlaceCard', {
+    isRenderedPageUrl: url => url.startsWith('/docs/'),
+  })
+  const imports = {
+    '../logger': { log: { error() {} } },
+    './FleetPillShape': {},
+    '../fleet/fleet-data.mjs': { getAgents: () => agents, fleetEphemeral: async (operation, args) => {
+      requests.push({ operation, ...args })
+      if (operation === 'task-by-id') return { task: { id: args.task_id, agent: 'fleet:writer' } }
+      return { events: [{ id: 102, type: 'delegate', from: 'fleet:reader' }, { id: 101, type: 'delegate', from: 'fleet:reader' }] }
+    } },
+    '../wm/annotation-viewer-surface': {},
+    '../wm/viewport-coordinates': {},
+    '../openProjectName': {},
+    '../../shared/markdown-title.mjs': {},
+    '../../shared/doc-place.mjs': { parseDocPlace },
+    './InlineDocShape': { docPlaceCard, createDocCardBeside: (...args) => opened.push(args) },
+    './MiniChatShape': { createMiniChat: async (...args) => { opened.push(args); return 'shape:card' } },
+    '../../shared/canonical-references.mjs': canonical,
+    '../../shared/filter-semantics.mjs': { fleetSearchResultAgentChatFilter },
+    './fleet-pill-drop-filter': { fleetFilterForPillDrop },
+  }
+  const api = {}
+  runInNewContext(compile(read('fleet-chat-markdown-open.ts')), { exports: api, ...globals, require: name => {
+    assert.ok(name in imports, name)
+    return imports[name]
+  } })
+  return { dom, globals, imports, api, opened, requests, target: dom.window.document.querySelector('main').firstElementChild }
+}
+
+function pointerHarness(html) {
+  const state = setup(html)
+  const claimed = []
+  const globals = {
+    ...state.globals, chatPlaceLink: state.api.chatPlaceLink, chatRecordReference: state.api.chatRecordReference,
+    logEl: state.dom.window.document.querySelector('main'),
+    editor: { getCurrentToolId: () => 'select', markEventAsHandled() {} },
+    isSelectedRef: { current: false }, agentNamesRef: { current: {} }, agentExactNamesRef: { current: {} },
+    liveEvents: [], isTouchLikePointer: () => false,
+    ctxRef: { current: {} }, getFleetAgentNickColor: () => '#888',
+    claimDrag: drag => claimed.push(drag),
+  }
+  const down = evaluateFunction('FleetChatShape.tsx', 'onPointerDown', globals, 'const isDraggable')
+  return { ...state, claimed, down: (button, extra = {}) => down({ target: state.target, button, clientX: 5, clientY: 6, pointerId: 1, ...extra }) }
+}
+
+test('only primary presses claim agent and reference drags; modified links remain native', () => {
+  for (const html of [
+    '<span class="agent-nick" data-agent-id="fleet:writer">writer</span>',
+    autoDereferenceChatHtml('<p>chat#10000001</p>').slice(3, -4),
+    '<a class="chat-link" data-line="420" href="/docs/course/page.html#L420">place</a>',
+  ]) {
+    const h = pointerHarness(html)
+    h.down(2)
+    h.down(1)
+    assert.equal(h.claimed.length, 0)
+    if (h.target.tagName === 'A') {
+      h.down(0, { ctrlKey: true })
+      h.down(0, { metaKey: true })
+      assert.equal(h.claimed.length, 0)
+    }
+    h.down(0)
+    assert.equal(h.claimed.length, 1, 'positive control: primary press claims the same element')
+  }
+})
+
+test('rendered message and task references carry their own identity through drag', () => {
+  for (const [text, type] of [['chat#10000001', 'msg'], ['#10000001', 'msg'], ['fleet:abcd-mw123456', 'task']]) {
+    const h = pointerHarness(autoDereferenceChatHtml(text))
+    h.down(0)
+    assert.equal(h.claimed[0].pillType, type)
+    assert.equal(h.claimed[0].value, text)
+    assert.equal(h.claimed[0].content, text)
+  }
+})
+
+test('current, historical and included-file place links click and drag to the same card', () => {
+  for (const href of [
+    '/docs/course/decks/lecture.html#L420',
+    '/docs/course/history/shadow-abcdef1/quarto/chapter.html#L420',
+    '/docs/course/chapter.html#L420-L440@shared/example.qmd',
+  ]) {
+    const h = pointerHarness(`<a class="chat-link" data-line="420" href="${href}"><em>this place</em></a>`)
+    h.down(0)
+    const place = h.api.chatPlaceLink(h.target.firstElementChild)
+    assert.equal(h.claimed[0].value, `tlda:${place.placeHref}`)
+    assert.equal(place.card.url, href.split('#')[0])
+    assert.equal(place.card.line, 420)
+    if (href.includes('@')) assert.equal(place.card.file, 'shared/example.qmd')
+    const editor = { markHistoryStoppingPoint() {} }
+    assert.equal(h.api.openChatPlaceLink(editor, h.target), true)
+    assert.deepEqual(h.opened[0][3], place.card)
+    assert.equal(h.target.getAttribute('href'), href, 'native link destination stays intact')
+  }
+})
+
+test('external and workspace links are not place cards', () => {
+  for (const href of ['https://elsewhere.example/docs/course/chapter.html#L420', '/docs/course/app/chapter.html#L420', '/?project=course']) {
+    const h = setup(`<a class="chat-link" data-line="420" href="${href}">link</a>`)
+    assert.equal(h.api.chatPlaceLink(h.target), null)
+  }
+})
+
+test('message clicks resolve the exact event; task clicks resolve the original delegation', async () => {
+  const h = setup()
+  await h.api.openChatRecordReference('editor', { x: 12, y: 13 }, 'chat#10000001')
+  assert.equal(h.requests[0], '/api/events/chat/10000001')
+  assert.equal(h.opened[0][3], '10000001')
+  await h.api.openChatRecordReference('editor', { x: 12, y: 13 }, 'fleet:abcd-mw123456')
+  assert.equal(h.opened[1][3], '101', 'opens original delegation, not a later transfer')
+  assert.equal(h.opened[1][2][0][0][1], 'writer', 'uses the task assignee conversation')
+})
+
+test('unavailable records do not create misleading empty conversations', async () => {
+  const h = setup()
+  await assert.rejects(h.api.openChatRecordReference('editor', { x: 0, y: 0 }, 'chat#10000002'), /message unavailable/)
+  assert.equal(h.opened.length, 0)
+})
+
+function dropHarness(value, pillType, onComposer) {
+  const inserts = [], opened = []
+  const pill = { id: 'shape:pill', type: 'fleet-pill', props: { pillType, value, displayName: value }, meta: {} }
+  const chat = { id: 'shape:chat', type: 'fleet-chat' }
+  const editor = {
+    getShape: () => pill, markHistoryStoppingPoint() {},
+    getCurrentPageShapes: () => onComposer ? [chat] : [],
+    getShapePageBounds: () => ({ x: 0, y: 0, w: 400, h: 600 }),
+    screenToPage: point => point,
+  }
+  const globals = {
+    window: {}, isFleetPillRecord: shape => shape === pill,
+    filterDropPreview: {}, FLEET_TYPES: new Set(['fleet-chat']),
+    fleetShapesUnderPointer: () => onComposer ? [{ shape: chat }] : [],
+    ...canonical, chipContentStore: new Map(),
+    chatInsertBus: { dispatchEvent: event => inserts.push(event.detail.text) },
+    CustomEvent: class { constructor(_, options) { this.detail = options.detail } },
+    pagePointToClient: (_, point) => point,
+    openChatRecordReference: async (...args) => opened.push(args),
+  }
+  const drop = evaluateFunction('FleetPillShape.tsx', 'dropPillOnTarget', globals)
+  return { inserts, opened, run: () => drop(editor, pill.id, value, { x: 10, y: 590 }, { viewportId: 'hud' }, value) }
+}
+
+test('composer drops insert canonical refs; canvas drops open records rather than file columns', async () => {
+  for (const [value, type] of [['chat#10000001', 'msg'], ['#10000001', 'msg'], ['fleet:abcd-mw123456', 'task']]) {
+    const composer = dropHarness(value, type, true)
+    await composer.run()
+    assert.deepEqual(composer.inserts, [value])
+    const canvas = dropHarness(value, type, false)
+    await canvas.run()
+    assert.equal(canvas.opened[0][2], value)
+  }
+  const place = dropHarness('tlda:/docs/course/chapter.html#L420', 'doc', true)
+  await place.run()
+  assert.deepEqual(place.inserts, ['/docs/course/chapter.html#L420'])
+})
+
+test('claimed taps open records and places; a completed drag suppresses the subsequent browser click', () => {
+  const body = functionSource('FleetChatShape.tsx', 'onPointerUp', 'const drag = dragRef.current')
+  assert.match(body, /openRecordFromTarget\(downTargetEl\)/)
+  assert.match(body, /openChatPlaceLink\(editor, downTargetEl/)
+  assert.ok(body.indexOf('suppressNativeChipClickUntilRef.current =') < body.indexOf('if (!drag.started)'), 'both tap and drag consume a synthesized click')
+  const click = chatSource.slice(chatSource.indexOf('const onClick = (e: Event) => {'), chatSource.indexOf("el.addEventListener('pointerdown', onPointerDown)"))
+  assert.ok(click.indexOf("closest?.('a.chat-link[data-line]')") < click.indexOf('suppressNativeChipClickUntilRef.current'), 'cancel navigation even when suppressing a click')
+})
+
+test('a mini chat reads its old home record on remount without changing the subscription paging boundary', async () => {
+  for (let mount = 0; mount < 2; mount++) {
+    const reads = [], received = [], errors = []
+    const hook = evaluateFunction('FleetChatShape.tsx', 'useReferencedChatMessage', {
+      AbortController,
+      useToasts: () => ({ addToast: error => errors.push(error) }),
+      useEffect: fn => fn(), useState: () => [null, event => received.push(event)],
+      convertChatEvent,
+      receiveFilterEvents: () => assert.fail('an isolated record is not a page of subscription history'),
+      fetch: async url => {
+        reads.push(url)
+        return { ok: true, json: async () => ({ event: { id: 10000001, type: 'chat', text: 'referenced message' } }) }
+      },
+    })
+    hook('10000001')
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(reads, ['/api/events/by-id/10000001'])
+    assert.equal(received.length, 1)
+    assert.equal(received[0].text, 'referenced message')
+    assert.equal(received[0]._dbId, 10000001)
+    assert.deepEqual(errors, [])
+  }
+})
