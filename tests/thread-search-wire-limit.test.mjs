@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { threadSearchRequest, threadSearchRequests } from '../src/fleet/thread-search-request.mjs'
+import { semanticSearchRequest, threadSearchRequest, threadSearchRequests } from '../src/fleet/thread-search-request.mjs'
 import { fleetSearchLimit } from '../shared/fleet-search-limits.mjs'
 import { semanticOperationDescriptor } from '../src/fleet/activity-render.mjs'
 
@@ -47,4 +47,17 @@ test('folding pages does not change semantic identity or relative time anchors',
   assert.deepEqual(threadSearchRequests(folded, null, 'document').map(request => request.filters.before), [
     '2026-01-03T00:00:00.000Z', '2026-01-02T00:00:00.000Z',
   ])
+})
+
+test('semanticSearchRequest auto-conjoins space-separated filters like MCP search and the search box', () => {
+  const anchorMs = Date.parse('2026-11-15T06:00:00.000Z')
+  const filterOnly = semanticSearchRequest({ query: 'from:skip type:chat' }, 25, 'doc', null, anchorMs)
+  assert.equal(filterOnly.query, '')
+  assert.equal(filterOnly.filters.filterExpression, 'from: skip & type:chat')
+  assert.equal(filterOnly.filters.eventType, 'chat')
+
+  const mixed = semanticSearchRequest({ query: 'from:skip "read back" type:chat since:1h' }, 25, null, null, anchorMs)
+  assert.equal(mixed.query, 'read back')
+  assert.equal(mixed.filters.filterExpression, 'from: skip & type:chat & since:2026-11-15T05:00:00.000Z')
+  assert.equal(mixed.filters.eventType, 'chat')
 })

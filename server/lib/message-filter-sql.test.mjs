@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import Database from 'better-sqlite3'
 
 import { parseMessageFilter } from '../../shared/fleet-labels.mjs'
+import { FleetStore } from './fleet-store.mjs'
 import { agentNodesInMessageFilter, compileMessageFilterSql } from './message-filter-sql.mjs'
+import { removeTempDir } from './test-support/remove-temp-dir.mjs'
 
 // The spans each name in these filters stands for. Resolution is the server's
 // job; the compiler only ever sees the answer. Both ends null is unconditional
@@ -218,4 +223,67 @@ test('an unresolvable name compiles to a predicate that matches nothing, not to 
 test('an unsupported node refuses the whole filter rather than compiling part of it', () => {
   const ast = { t: 'and', l: { t: 'from', x: { t: 'lit', v: 'skip', ids: ['fleet:skip'] } }, r: { t: 'unknown-node' } }
   assert.equal(compileMessageFilterSql(ast, { spansFor: node => node.spans || [] }), null)
+})
+
+test('searchAll skips dead session_entries_fts scans when from:/to:/id: cannot match sessions, and keeps sessions otherwise', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-session-fts-skip-'))
+  const store = new FleetStore(join(dir, 'fleet.db'), { taskDoc: false })
+  try {
+    store.db.prepare(
+      "INSERT INTO events (type, timestamp, from_id, agent_id, text) VALUES ('chat', '2026-08-18T01:00:00Z', 'fleet:skip', 'fleet:skip', 'read back the chapter')",
+    ).run()
+    store.db.prepare(
+      "INSERT INTO events (type, timestamp, from_id, agent_id, text) VALUES ('report', '2026-08-18T02:00:00Z', 'fleet:pm', 'fleet:pm', 'read back report')",
+    ).run()
+    store.db.prepare(
+      "INSERT INTO session_entries (agent_id, session_id, role, timestamp, text) VALUES ('fleet:skip', 'sess-1', 'user', '2026-08-18T03:00:00Z', 'read back in session transcript')",
+    ).run()
+
+    const prepared = []
+    const origPrepare = store.db.prepare.bind(store.db)
+    store.db.prepare = (sql) => {
+      prepared.push(String(sql))
+      return origPrepare(sql)
+    }
+    const touchedSessionFts = () => prepared.some(sql => sql.includes('session_entries_fts'))
+
+    for (const expr of ['from:skip', 'to:me', 'id:1', 'from:skip & since:2026-08-18T00:00:00Z']) {
+      prepared.length = 0
+      const ast = annotate(expr === 'id:1' ? 'id:1' : expr)
+      const compiled = compileMessageFilterSql(ast, { spansFor: n => n.spans || [] })
+      assert.equal(compiled.sessions.sql, '0', `"${expr}" must fold sessions predicate to constant false`)
+      store.searchAll('read back', { messageFilterAst: ast })
+      assert.equal(touchedSessionFts(), false, `"${expr}" must skip session_entries_fts:\n${prepared.join('\n---\n')}`)
+    }
+
+    // Plain FTS, agent-scoped FTS, bare agent token, and negated sender all
+    // admit session rows and must still query session_entries_fts.
+    prepared.length = 0
+    const plain = store.searchAll('read back')
+    assert.equal(touchedSessionFts(), true, 'plain FTS must search session_entries_fts')
+    assert.ok(plain.some(r => r.source === 'session'), 'plain FTS returns session hit')
+
+    prepared.length = 0
+    const agentScoped = store.searchAll('read back', { agent: ['fleet:skip'] })
+    assert.equal(touchedSessionFts(), true, 'agent-scoped FTS must search session_entries_fts')
+    assert.ok(agentScoped.some(r => r.source === 'session'), 'agent-scoped FTS returns session hit')
+
+    prepared.length = 0
+    const bareAgent = store.searchAll('read back', { messageFilterAst: annotate('skip') })
+    assert.equal(touchedSessionFts(), true, 'bare agent token filter must search session_entries_fts')
+    assert.ok(bareAgent.some(r => r.source === 'session'), 'bare agent token filter returns session hit')
+
+    prepared.length = 0
+    const negatedFrom = store.searchAll('read back', { messageFilterAst: annotate('!from:skip') })
+    assert.equal(touchedSessionFts(), true, '!from:skip must search session_entries_fts')
+    assert.ok(negatedFrom.some(r => r.source === 'session'), '!from:skip returns session hit')
+
+    // Agent history path preserves `agentId` on mapped event rows so
+    // post-filtering (`model:` / bare token owner check) sees the owner.
+    const agentHistory = store.searchAll('', { agent: ['fleet:pm'], historyOnly: true, eventOnly: true })
+    assert.equal(agentHistory[0]?.agentId, 'fleet:pm')
+  } finally {
+    store.close()
+    removeTempDir(dir)
+  }
 })

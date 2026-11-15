@@ -8,7 +8,8 @@ import { join } from 'node:path'
 import test from 'node:test'
 import WebSocket from 'ws'
 
-import { buildFleetSearchFilters, parseSearchQuery } from '../../shared/fleet-search-query.mjs'
+import { buildFleetSearchFilters, parseSearchQuery, resultKindFilter, SEARCH_RESULT_KINDS } from '../../shared/fleet-search-query.mjs'
+import { parseMessageFilter } from '../../shared/fleet-labels.mjs'
 import { FleetStore } from './fleet-store.mjs'
 import { removeTempDir } from './test-support/remove-temp-dir.mjs'
 
@@ -78,11 +79,11 @@ function serverUsesTls() {
   }
 }
 
-async function withServer(fn) {
+async function withServer(fn, seedFn = seed) {
   const dir = mkdtempSync(join(tmpdir(), 'tlda-result-kind-wire-'))
   const dbPath = join(dir, 'fleet.db')
   const store = new FleetStore(dbPath, { taskDoc: false })
-  await seed(store)
+  await seedFn(store)
   await store.close()
   const port = await unusedPort()
   const child = spawn(process.execPath, ['server/unified-server.mjs', '--i-am-tlda-cli'], {
@@ -153,5 +154,66 @@ test('CONTROL: `type:chat` is still the chat event type', async () => {
     const parsed = parseSearchQuery('type:chat widget', { autoConjoin: true })
     const result = await request(ws, 'k4', 'fleet-search', { ...PAGE, ...buildFleetSearchFilters(parsed.filters), query: parsed.query })
     assert.deepEqual(result.results.filter(row => row.source === 'fleet').map(row => row.text), ['widget chatter'])
+  })
+})
+
+test('bare `type:task` walks idx_events_type per type (no idx_events_type_id scan) and fills a full page across noisy tasks', async () => {
+  await withServer(async ws => {
+    const parsed = parseSearchQuery('type:task', { autoConjoin: true })
+    const result = await request(ws, 'k5', 'fleet-search', {
+      me: 'fleet:boss',
+      limit: 5,
+      ...buildFleetSearchFilters(parsed.filters),
+      query: parsed.query,
+      historyOnly: true,
+    })
+    assert.equal(result.results.length, 5, 'deduplication must refill to a full page of distinct tasks')
+    assert.deepEqual(result.results.map(r => r.task_id), ['task:noisy', 'task:older-5', 'task:older-4', 'task:older-3', 'task:older-2'])
+  }, async store => {
+    await store.upsertAgent({ id: 'fleet:boss', friendly_name: 'boss', registered_at: '2026-09-20T00:00:00.000Z' })
+    await store.upsertAgent({ id: 'fleet:worker', friendly_name: 'worker', registered_at: '2026-09-20T00:00:00.000Z' })
+    store.db.prepare("DELETE FROM events WHERE type = 'register'").run()
+    const insert = store.db.prepare('INSERT INTO events (type, timestamp, from_id, text, task_id) VALUES (?, ?, ?, ?, ?)')
+    for (let i = 1; i <= 5; i++) {
+      insert.run('delegate', `2026-09-21T01:0${i}:00.000Z`, 'fleet:boss', `older task ${i}`, `task:older-${i}`)
+    }
+    // 250 updates on one newer task — wider than the initial 200-row history
+    // window, so post-LIMIT deduplication without refill would return 1 task
+    // instead of the requested 5 and suppress `morePossible`.
+    for (let i = 1; i <= 250; i++) {
+      const mm = String(Math.floor(i / 60)).padStart(2, '0')
+      const ss = String(i % 60).padStart(2, '0')
+      insert.run('task_update', `2026-09-21T02:${mm}:${ss}.000Z`, 'fleet:worker', `noisy update ${i}`, 'task:noisy')
+    }
+
+    const plans = []
+    const origPrepare = store.db.prepare.bind(store.db)
+    store.db.prepare = (sql) => {
+      const stmt = origPrepare(sql)
+      if (!String(sql).includes('FROM events e')) return stmt
+      const origAll = stmt.all.bind(stmt)
+      stmt.all = (...params) => {
+        plans.push(...origPrepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params).map(r => r.detail))
+        return origAll(...params)
+      }
+      return stmt
+    }
+    try {
+      const ast = resultKindFilter(parseMessageFilter('type:task'))
+      const direct = store.searchAll('', {
+        limit: 5,
+        types: SEARCH_RESULT_KINDS.task,
+        historyOnly: true,
+        eventOnly: true,
+        distinctTask: true,
+        messageFilterAst: ast,
+      })
+      assert.ok(plans.some(d => d.includes('idx_events_type (type=?)')), `expected idx_events_type walk, got:\n${plans.join('\n')}`)
+      assert.equal(plans.some(d => d.includes('idx_events_type_id')), false, `must not use idx_events_type_id:\n${plans.join('\n')}`)
+      assert.equal(direct.length, 5)
+      assert.deepEqual(direct.map(r => r.task_id), ['task:noisy', 'task:older-5', 'task:older-4', 'task:older-3', 'task:older-2'])
+    } finally {
+      store.db.prepare = origPrepare
+    }
   })
 })

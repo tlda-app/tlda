@@ -9725,6 +9725,7 @@ async function dispatchFleetWsMessage(ws, msg) {
             source: 'fleet',
             type: 'project_agent',
             id: agent.id,
+            agent_id: agent.id,
             agentId: agent.id,
             from: agent.id,
             to: null,
@@ -9770,35 +9771,52 @@ async function dispatchFleetWsMessage(ws, msg) {
         agentOnly: msg.agentOnly ?? (!hasText && !!searchAgent),
         historyOnly: msg.historyOnly,
         eventOnly: msg.eventOnly,
+        distinctTask: resultKind === 'task',
         excludeToolActivity: !!msg.excludeToolActivity,
         fromOnly: msg.fromOnly,
         between: betweenPair,
         messageFilterAst: messageFilter,
         _requestContext: searchRequestContext,
       })
+      let naturalResolvedIds = []
       if (hasText && (msg.naturalAgentQuery || msg.naturalAgentQueries?.length) && !searchAgent && !msg.filterExpression) {
         const naturalQueries = msg.naturalAgentQueries?.length ? msg.naturalAgentQueries : [msg.naturalAgentQuery]
+        const resolvedNaturalTokens = new Set()
         const spans = (await Promise.all(naturalQueries.map(async query => {
-          if (String(query || '').trim() === 'me') return [unconditionalSpan(currentSearchActor())]
-          const resolved = await fleetSearchStore.resolveAgentSpans({
-            ...(parseUnifiedAgentSelector(query) || { fragment: query }),
-            _requestContext: searchRequestContext,
-          })
-          // A bare token that names nobody has to be reported here too. This is
-          // the path a lone `sinse:30m` takes — no filter expression, so the
-          // prefilter never sees it — and it was the last way to get a bare
-          // "No results" out of a term that could never have matched.
-          if (!resolved.length) unresolvedNames.add(query)
+          const trimmed = String(query || '').trim()
+          const resolved = trimmed === 'me'
+            ? [unconditionalSpan(currentSearchActor())]
+            : await fleetSearchStore.resolveAgentSpans({
+                ...(parseUnifiedAgentSelector(trimmed) || { fragment: trimmed }),
+                _requestContext: searchRequestContext,
+              })
+          if (resolved.length) resolvedNaturalTokens.add(trimmed.toLowerCase())
           return resolved
         }))).flat()
+        // Bare words in `naturalAgentQueries` are speculative name guesses on a
+        // filterless search (`voice`, `table of contents`, `chiefsoso history`).
+        // A word that names no agent is ordinary search text — adding it to
+        // `unresolvedNames` made `searchFleet(..., { throwOnError: true })` in
+        // the Search panel reject every text search with `Unknown conversation
+        // names: ...` (chat#10504635). Near-miss filter keys (`sinse:30m`) are
+        // already refused at parse time by `nearestFilterKey`.
         const ids = [...new Set(spans.map(span => span.id))]
+        naturalResolvedIds = ids
         if (ids.length) {
-          const naturalTextQuery = (msg.naturalTextQuery || '').trim()
+          // Strip tokens that actually resolved to an agent so single-word names
+          // without `[-_:~]` (`chiefsoso history`, `skip voice`) narrow that
+          // agent's messages by the remaining text just like `chief~..3 consensus`.
+          const naturalTextQuery = (msg.naturalTextQuery || '')
+            .trim()
+            .split(/\s+/)
+            .filter(token => token && !resolvedNaturalTokens.has(token.toLowerCase()))
+            .join(' ')
           const agentResults = await fleetSearchStore.searchAll(naturalTextQuery, {
             limit: msg.limit, agent: ids, agentSpans: spans, role: msg.role, type: msg.eventType, types: msg.eventTypes, since: msg.since, before: msg.before,
             agentOnly: !naturalTextQuery,
             historyOnly: msg.historyOnly,
             eventOnly: msg.eventOnly,
+            distinctTask: resultKind === 'task',
             excludeToolActivity: !!msg.excludeToolActivity,
             _requestContext: searchRequestContext,
           })
@@ -9843,7 +9861,9 @@ async function dispatchFleetWsMessage(ws, msg) {
       const naturalAgentOnly = !!(msg.naturalAgentQueries?.length || msg.naturalAgentQuery) && !msg.naturalTextQuery && !msg.filterExpression
       // Identity rows, not messages: this list names WHICH agents the query
       // reached, which is an id question with no instant to bind at.
-      if (naturalAgentOnly && !resolvedAgentIds.length) {
+      if (naturalResolvedIds.length && !resolvedAgentIds.length) {
+        resolvedAgentIds = naturalResolvedIds
+      } else if (naturalAgentOnly && !resolvedAgentIds.length) {
         const naturalQueries = msg.naturalAgentQueries?.length ? msg.naturalAgentQueries : [msg.naturalAgentQuery]
         resolvedAgentIds = [...new Set((await Promise.all(naturalQueries.map(async query => {
           if (String(query || '').trim() === 'me') return [currentSearchActor()]
@@ -9853,9 +9873,11 @@ async function dispatchFleetWsMessage(ws, msg) {
           })
         }))).flat())]
       }
-      const agentIdentityQuery = naturalAgentOnly || msg.agentIdentityQuery === true || msg.agentResolve?.scope === 'any'
-      if (agentIdentityQuery && (!hasText || naturalAgentOnly)) {
-        results = [...await agentIdentityRows(resolvedAgentIds), ...results]
+      const naturalMatchedAgent = naturalResolvedIds.length > 0 && !msg.eventType && !resultKind && !msg.eventOnly && !msg.historyOnly
+      const agentIdentityQuery = naturalAgentOnly || naturalMatchedAgent || msg.agentIdentityQuery === true || msg.agentResolve?.scope === 'any'
+      if (agentIdentityQuery && (!hasText || naturalAgentOnly || naturalMatchedAgent)) {
+        const identityLimit = naturalMatchedAgent && !naturalAgentOnly ? 10 : resolvedAgentIds.length
+        results = [...await agentIdentityRows(resolvedAgentIds.slice(0, identityLimit)), ...results]
       }
       if (hasText && !msg.historyOnly && !msg.eventOnly) {
         // The date bound goes to this path too. `since`/`before` arrive as their
@@ -9869,21 +9891,27 @@ async function dispatchFleetWsMessage(ws, msg) {
           before: msg.before || null,
         }))
         if (documentRows.length) {
-          const seen = new Set(results.map(r => `${r.source}:${r.id}`))
+          const identityHead = results.filter(r => r.type === 'project_agent')
+          const bodyRows = results.filter(r => r.type !== 'project_agent')
+          const seen = new Set(bodyRows.map(r => `${r.source}:${r.id}`))
           for (const row of documentRows) {
             const key = `${row.source}:${row.id}`
             if (!seen.has(key)) {
               seen.add(key)
-              results.push(row)
+              bodyRows.push(row)
             }
           }
-          results = results
-            .sort((a, b) => {
-              const scoreDelta = (b.score || 0) - (a.score || 0)
-              if (scoreDelta) return scoreDelta
-              return (b.timestamp ?? '').localeCompare(a.timestamp ?? '')
-            })
-            .slice(0, msg.limit || 50)
+          const bodyBudget = Math.max(0, (msg.limit || 50) - identityHead.length)
+          results = [
+            ...identityHead,
+            ...bodyRows
+              .sort((a, b) => {
+                const scoreDelta = (b.score || 0) - (a.score || 0)
+                if (scoreDelta) return scoreDelta
+                return (b.timestamp ?? '').localeCompare(a.timestamp ?? '')
+              })
+              .slice(0, bodyBudget),
+          ]
         }
       }
       results = await stampNames(results)

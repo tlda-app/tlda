@@ -101,6 +101,45 @@ export function conjunctiveSenderSpans(node) {
 }
 
 /**
+ * Whether every row `node` can match is named by an `id:` term (a top-level
+ * conjunct, or present in every arm of a disjunction). When true, SQLite's
+ * INTEGER PRIMARY KEY lookup beats any secondary index pin.
+ */
+export function hasConjunctiveId(node) {
+  if (!node) return false
+  if (node.t === 'id') return true
+  if (node.t === 'and') return hasConjunctiveId(node.l) || hasConjunctiveId(node.r)
+  if (node.t === 'or') return hasConjunctiveId(node.l) && hasConjunctiveId(node.r)
+  return false
+}
+
+/**
+ * Whether `node` is guaranteed false on every session row (which has `from =
+ * null`, `recipients = []`, and no message `id`), even if another arm contains
+ * an uncompiled node. Used alongside `sFilter.sql === '0'` to skip dead
+ * `session_entries` / `session_entries_fts` scans.
+ */
+export function filterExcludesSessions(node) {
+  const agentMatchesNull = n => {
+    if (!n) return true
+    if (n.t === 'lit' || n.t === 'me') return false
+    if (n.t === 'and') return agentMatchesNull(n.l) && agentMatchesNull(n.r)
+    if (n.t === 'or') return agentMatchesNull(n.l) || agentMatchesNull(n.r)
+    if (n.t === 'not') return !agentMatchesNull(n.x)
+    return true
+  }
+  const excluded = n => {
+    if (!n) return false
+    if (n.t === 'to' || n.t === 'id') return true
+    if (n.t === 'from') return !agentMatchesNull(n.x)
+    if (n.t === 'and') return excluded(n.l) || excluded(n.r)
+    if (n.t === 'or') return excluded(n.l) && excluded(n.r)
+    return false
+  }
+  return excluded(node)
+}
+
+/**
  * Every agent-expression node the filter mentions, in walk order. The caller
  * resolves each to the SPANS it names (async, against the store) and hands the
  * lookup back to `compileMessageFilterSql`.
@@ -227,18 +266,32 @@ export function compileMessageFilterSql(node, { spansFor, eventsAlias = 'e', ses
     switch (n.t) {
       case 'lit':
       case 'me': {
+        if (col === 'NULL') return FALSE
         return agentSpanPredicate(spansFor(n) || [], col, ts) || FALSE
       }
-      case 'and':
+      case 'and': {
+        const l = agentExpr(n.l, col, ts)
+        const r = agentExpr(n.r, col, ts)
+        if (!l || !r) return null
+        if (l === FALSE || r === FALSE) return FALSE
+        if (l === TRUE) return r
+        if (r === TRUE) return l
+        return { sql: `(${l.sql} AND ${r.sql})`, params: [...l.params, ...r.params] }
+      }
       case 'or': {
         const l = agentExpr(n.l, col, ts)
         const r = agentExpr(n.r, col, ts)
         if (!l || !r) return null
-        return { sql: `(${l.sql} ${n.t === 'and' ? 'AND' : 'OR'} ${r.sql})`, params: [...l.params, ...r.params] }
+        if (l === TRUE || r === TRUE) return TRUE
+        if (l === FALSE) return r
+        if (r === FALSE) return l
+        return { sql: `(${l.sql} OR ${r.sql})`, params: [...l.params, ...r.params] }
       }
       case 'not': {
         const x = agentExpr(n.x, col, ts)
         if (!x) return null
+        if (x === FALSE) return TRUE
+        if (x === TRUE) return FALSE
         return { sql: `NOT COALESCE(${x.sql}, 0)`, params: x.params }
       }
       default:
@@ -262,10 +315,12 @@ export function compileMessageFilterSql(node, { spansFor, eventsAlias = 'e', ses
         if (ctx.recipient) parts.push(recipientExists(n, ctx, agentExpr))
         if (ctx.owner) parts.push(agentExpr(n, ctx.owner, ctx.timestamp))
         if (parts.some(p => !p)) return null
-        if (!parts.length) return FALSE
-        return {
-          sql: `(${parts.map(p => p.sql).join(' OR ')})`,
-          params: parts.flatMap(p => p.params),
+        const live = parts.filter(p => p !== FALSE)
+        if (!live.length) return FALSE
+        if (live.some(p => p === TRUE)) return TRUE
+        return live.length === 1 ? live[0] : {
+          sql: `(${live.map(p => p.sql).join(' OR ')})`,
+          params: live.flatMap(p => p.params),
         }
       }
       // A row with no timestamp is not excluded by a time bound, the same way
@@ -293,16 +348,29 @@ export function compileMessageFilterSql(node, { spansFor, eventsAlias = 'e', ses
           params: [...n.models],
         }
       }
-      case 'and':
+      case 'and': {
+        const l = messageExpr(n.l, ctx)
+        const r = messageExpr(n.r, ctx)
+        if (!l || !r) return null
+        if (l === FALSE || r === FALSE) return FALSE
+        if (l === TRUE) return r
+        if (r === TRUE) return l
+        return { sql: `(${l.sql} AND ${r.sql})`, params: [...l.params, ...r.params] }
+      }
       case 'or': {
         const l = messageExpr(n.l, ctx)
         const r = messageExpr(n.r, ctx)
         if (!l || !r) return null
-        return { sql: `(${l.sql} ${n.t === 'and' ? 'AND' : 'OR'} ${r.sql})`, params: [...l.params, ...r.params] }
+        if (l === TRUE || r === TRUE) return TRUE
+        if (l === FALSE) return r
+        if (r === FALSE) return l
+        return { sql: `(${l.sql} OR ${r.sql})`, params: [...l.params, ...r.params] }
       }
       case 'not': {
         const x = messageExpr(n.x, ctx)
         if (!x) return null
+        if (x === FALSE) return TRUE
+        if (x === TRUE) return FALSE
         return { sql: `NOT COALESCE(${x.sql}, 0)`, params: x.params }
       }
       default:
@@ -374,6 +442,7 @@ function recipientExists(agentNode, ctx, agentExpr) {
   // not anything the recipients table carries.
   const inner = agentExpr(agentNode, `rc.${ctx.recipient.col}`, ctx.timestamp)
   if (!inner) return null
+  if (inner === FALSE) return FALSE
   return {
     sql: `EXISTS (SELECT 1 FROM recipients rc WHERE rc.event_id = ${ctx.recipient.eventId} AND ${inner.sql})`,
     params: inner.params,

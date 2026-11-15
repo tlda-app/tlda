@@ -149,7 +149,7 @@ export function semanticSearchRequest(descriptor, limit, currentProject, before,
   let query = rawQuery
   let filters = {}
   try {
-    const parsed = parseSearchQuery(rawQuery, { anchorMs })
+    const parsed = parseSearchQuery(rawQuery, { autoConjoin: true, anchorMs })
     query = parsed.query
     const parsedFilters = { ...(parsed.filters || {}) }
     delete parsedFilters.since

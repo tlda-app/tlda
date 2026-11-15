@@ -36,7 +36,7 @@ const FILTER_OPERATORS = new Set(['&', '|', '!', '(', ')'])
 // grammar requires, and the caller can render `explicitQuery` to show what its
 // space produced. The browser search box and MCP `search` both pass it, so one
 // string gets one answer on either surface. A stored filter re-run by a thread
-// card leaves it off and stays strict (src/fleet/thread-search-request.mjs).
+// card leaves it off and stays strict (threadSearchRequest in src/fleet/thread-search-request.mjs).
 // `anchorMs` is passed straight through to `resolveTimeFilter`, so a caller
 // re-evaluating a recorded query can have its relative time terms count back
 // from the moment that query ran. Omitted, every term resolves against now,

@@ -28,7 +28,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { afterEach, beforeEach } from 'node:test'
 
-import { FleetSearchClient, lowerChildPriority } from './fleet-search-client.mjs'
+import { DEFAULT_QUERY_TIMEOUT_MS, FleetSearchClient, lowerChildPriority } from './fleet-search-client.mjs'
 
 // The client unrefs its timers so a search never holds the server open, and a
 // stub child holds nothing either, so with no other handle Node 22 ends the
@@ -452,4 +452,25 @@ test('a priority denial warns and continues rather than killing the boot', () =>
   }
   assert.equal(warnings.length, 1)
   assert.match(warnings[0], /could not lower search process priority/)
+})
+
+test('default per-query timeout is calibrated to 12s, and close() settles if a worker exits before answering close', { timeout: 5000 }, async () => {
+  assert.equal(DEFAULT_QUERY_TIMEOUT_MS, 12_000)
+  process.env.TLDA_SEARCH_QUERY_TIMEOUT_MS = '5000'
+  process.env.TLDA_SEARCH_REQUEST_TIMEOUT_MS = '5000'
+  const client = new StubClient('/nonexistent.db', { workers: 1 })
+  const running = client.searchAll('running')
+  await waitFor(() => sentTo(client, 'running'), 'the running query to be handed over')
+
+  // Simulate a worker child that crashes/exits on close instead of replying to
+  // `{ kind: 'close' }` (e.g. an in-flight SIGKILL recycle racing close()).
+  const child = client._workers[0].child
+  child.send = (message) => {
+    child.sent.push(message)
+    if (message?.kind === 'close') setImmediate(() => child.emit('exit', null, 'SIGKILL'))
+  }
+
+  await client.close()
+  await assert.rejects(running, /exited/)
+  assert.equal(client._pending.size, 0, 'close() leaves zero dangling waiters when child exits')
 })

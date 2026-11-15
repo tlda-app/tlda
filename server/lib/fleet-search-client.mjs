@@ -79,10 +79,12 @@ function requestTimeoutMs() {
 // arrived and queue in its IPC buffer, so the kill that stopped one slow query
 // at 30 s took every request queued behind it: 58% of the timeouts in
 // search-recycles.log were those bystanders (2026-11-15). Now the client holds
-// the queue and hands each child one request at a time, so a kill takes only
-// the query that was running, and that query fails after this bound instead of
-// holding its worker for 30 s.
-const DEFAULT_QUERY_TIMEOUT_MS = 5_000
+// client holds the queue and hands each child one request at a time, so a kill
+// takes only the query that was running, and that query fails after this bound
+// instead of holding its worker for 30 s. Calibrated above multi-term trigram
+// phrase scans (~3.3-4.4 s on the 43.8 GB store under BELOW_NORMAL priority)
+// while remaining strictly below the 30 s queue-wait bound.
+export const DEFAULT_QUERY_TIMEOUT_MS = 12_000
 
 function queryTimeoutMs() {
   const configured = Number(process.env.TLDA_SEARCH_QUERY_TIMEOUT_MS)
@@ -283,7 +285,10 @@ export class FleetSearchClient {
   // reproducible with a real subprocess — wires the same exit behaviour instead
   // of a copy of it that can drift.
   _onChildExit(worker, code, signal) {
-    if (this._closed) return
+    if (this._closed) {
+      this._fail(worker, new Error(`fleet search process exited (${code ?? signal})`))
+      return
+    }
     // A recycle is a deliberate kill, and the waiters that die with it did
     // nothing wrong — say which it was rather than reporting a bare exit.
     const reason = worker.recycleReason
@@ -434,10 +439,22 @@ export class FleetSearchClient {
         + `after ${Math.round(now - waiter.queuedAt)}ms; it never started (request: ${describeContext(waiter.context)})`))
     }
     await Promise.all(this._workers.map(worker => new Promise(resolve => {
+      if (!worker.child || worker.child.killed || worker.child.exitCode != null || worker.child.signalCode != null) {
+        this._fail(worker, new Error('fleet search client closed'))
+        resolve()
+        return
+      }
       const id = ++this._seq
       this._pending.set(id, { resolve, reject: resolve })
       worker.inflight.add(id)
-      try { worker.child.send({ id, kind: 'close' }) } catch { resolve() }
+      try {
+        worker.child.send({ id, kind: 'close' })
+      } catch {
+        this._pending.delete(id)
+        worker.inflight.delete(id)
+        this._fail(worker, new Error('fleet search client closed'))
+        resolve()
+      }
     })))
     for (const worker of this._workers) {
       try { worker.child.kill() } catch { /* already gone */ }

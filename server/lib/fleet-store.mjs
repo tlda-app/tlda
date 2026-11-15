@@ -43,7 +43,7 @@ import {
   isFleetRosterAgent,
   runtimeState,
 } from '../../shared/fleet-runtime-status.mjs';
-import { agentSpanPredicate, conjunctiveSenderSpans, conjunctiveTimeWindow, messageFilterSqlCompiler } from './message-filter-sql.mjs';
+import { agentSpanPredicate, conjunctiveSenderSpans, conjunctiveTimeWindow, filterExcludesSessions, hasConjunctiveId, messageFilterSqlCompiler } from './message-filter-sql.mjs';
 import { createTaskDocMaterializer } from './task-doc-materializer.mjs';
 import { CHAT_HISTORY_EVENT_TYPES, agentSpansCover, earlierBound, laterBound, resolveNameAt } from './fleet-history.mjs';
 
@@ -7652,7 +7652,7 @@ export class FleetStore {
   // alias. It belongs in `tail` with the type and time bounds for one reason:
   // everything in `tail` is applied before `LIMIT`, and a filter applied after
   // it turns a page budget into a silent cut. See message-filter-sql.mjs.
-  _queryAgentEventsForSearch({ agent, types = null, excludeTypes = null, sinceTs = null, untilTs = null, afterId = 0, beforeId = null, limit = 200, filterSql = null, excludeToolActivity = false, sentOnly = false }) {
+  _queryAgentEventsForSearch({ agent, types = null, excludeTypes = null, sinceTs = null, untilTs = null, afterId = 0, beforeId = null, limit = 200, filterSql = null, excludeToolActivity = false, sentOnly = false, distinctTask = false, excludeTaskIds = null }) {
     // Aliased back to the bare names the outer UNION and hydrateEvents expect.
     // Qualifying is required, not tidiness: the received branch joins
     // `recipients`, which has its own `timestamp`, and an unqualified one there
@@ -7670,6 +7670,13 @@ export class FleetStore {
     // Everything after the type term, for a branch that tests type itself.
     const restAt = tail.length;
     const restParamsAt = tailParams.length;
+    if (distinctTask) {
+      tail.push("events.task_id IS NOT NULL AND events.task_id != ''");
+      if (excludeTaskIds?.length) {
+        tail.push(`events.task_id NOT IN (${excludeTaskIds.map(() => '?').join(',')})`);
+        tailParams.push(...excludeTaskIds);
+      }
+    }
     if (excludeTypes && excludeTypes.length) { tail.push(`events.type NOT IN (${excludeTypes.map(() => '?').join(',')})`); tailParams.push(...excludeTypes); }
     // A tool call and an agent's own terminal prose are the SAME event type, so
     // a caller that wants the conversation cannot say so with a type list. This
@@ -7855,7 +7862,7 @@ export class FleetStore {
    * bounded on its own index the way the sent/received union already is. The
    * participants' own terminal speech is a third branch, for the same reason.
    */
-  _queryPairEventsForSearch({ aIds, bIds, types = null, excludeTypes = null, sinceTs = null, untilTs = null, limit = 200, excludeToolActivity = false }) {
+  _queryPairEventsForSearch({ aIds, bIds, types = null, excludeTypes = null, sinceTs = null, untilTs = null, limit = 200, excludeToolActivity = false, distinctTask = false, excludeTaskIds = null }) {
     const a = [...new Set(aIds || [])];
     const b = [...new Set(bIds || [])];
     if (!a.length || !b.length) return [];
@@ -7869,6 +7876,13 @@ export class FleetStore {
     // Everything after the type term, for a branch that tests type itself.
     const restAt = tail.length;
     const restParamsAt = tailParams.length;
+    if (distinctTask) {
+      tail.push("events.task_id IS NOT NULL AND events.task_id != ''");
+      if (excludeTaskIds?.length) {
+        tail.push(`events.task_id NOT IN (${excludeTaskIds.map(() => '?').join(',')})`);
+        tailParams.push(...excludeTaskIds);
+      }
+    }
     if (excludeTypes && excludeTypes.length) { tail.push(`events.type NOT IN (${excludeTypes.map(() => '?').join(',')})`); tailParams.push(...excludeTypes); }
     // A tool call and an agent's own terminal prose are the SAME event type, so
     // a caller that wants the conversation cannot say so with a type list. This
@@ -8275,11 +8289,41 @@ export class FleetStore {
   static SEARCH_AUTO_WINDOW_DAYS = [7, 90]
 
   searchAll(query, options = {}) {
-    const { limit = 50, since = null, historyOnly, agentOnly } = options
+    const { limit = 50, since = null, historyOnly, agentOnly, distinctTask = false, taskId = null } = options
     // Only a text search with no window of its own. A history listing is
     // already ordered by an index and is not what this is for.
     const eligible = !since && !historyOnly && !agentOnly && typeof query === 'string' && query.trim()
-    if (!eligible || !this._termIsDense(query)) return this._searchAllOnce(query, options)
+    if (!eligible) {
+      if (!distinctTask || taskId) return this._searchAllOnce(query, options)
+      const historyLimit = Math.min(Math.max(Number(limit || 50) * 4, 200), 2000)
+      const rawStats = { rawCount: 0 }
+      const first = this._searchAllOnce(query, { ...options, _rawStats: rawStats })
+      if (first.length >= limit || rawStats.rawCount < historyLimit) return first
+      const collected = [...first]
+      const seenTasks = new Set(collected.map(r => r.task_id).filter(Boolean))
+      for (let pass = 0; pass < 3 && collected.length < limit && seenTasks.size < 900; pass++) {
+        rawStats.rawCount = 0
+        const nextLimit = limit - collected.length
+        const nextHistoryLimit = Math.min(Math.max(nextLimit * 4, 200), 2000)
+        const more = this._searchAllOnce(query, {
+          ...options,
+          limit: nextLimit,
+          excludeTaskIds: [...seenTasks],
+          _rawStats: rawStats,
+        })
+        for (const row of more) {
+          if (row.task_id && !seenTasks.has(row.task_id)) {
+            seenTasks.add(row.task_id)
+            collected.push(row)
+          }
+        }
+        if (rawStats.rawCount < nextHistoryLimit) break
+      }
+      return collected
+        .sort((a, b) => (b.timestamp ?? '').localeCompare(a.timestamp ?? ''))
+        .slice(0, limit)
+    }
+    if (!this._termIsDense(query)) return this._searchAllOnce(query, options)
 
     for (const days of FleetStore.SEARCH_AUTO_WINDOW_DAYS) {
       const from = new Date(Date.now() - days * 86400000).toISOString()
@@ -8306,7 +8350,7 @@ export class FleetStore {
     }
   }
 
-  _searchAllOnce(query, { limit = 50, agent, taskId, taskCursor = null, agentSpans = null, role, type, types, since, before, agentOnly, historyOnly, eventOnly, fromOnly, between = null, messageFilterAst = null, excludeToolActivity = false } = {}) {
+  _searchAllOnce(query, { limit = 50, agent, taskId, taskCursor = null, agentSpans = null, role, type, types, since, before, agentOnly, historyOnly, eventOnly, fromOnly, between = null, messageFilterAst = null, excludeToolActivity = false, distinctTask = false, excludeTaskIds = null, _rawStats = null } = {}) {
     // A window written in the filter expression bounds the query like the
     // options do, so it reaches the full-text rowid bound below.
     if (messageFilterAst) {
@@ -8377,7 +8421,25 @@ export class FleetStore {
     const excludeNotificationAttempts = !eventTypes;
     const explicitActivitySearch = eventTypes?.includes('activity') || false;
     const includeEvents = !sessionRole;
-    const includeSessions = !eventTypes || !!sessionRole;
+    const sFilter = messageFilterSql?.sessions('s');
+    // Session rows have no sender, recipients, or message id (`sFilter.sql === '0'`).
+    // Skipping the branch when no session row can satisfy the filter avoids
+    // scanning `session_entries_fts` to exhaustion (2-34 s on the 43.8 GB store)
+    // for guaranteed-zero rows.
+    const includeSessions = (!eventTypes || !!sessionRole)
+      && !fromOnly
+      && sFilter?.sql !== '0'
+      && !filterExcludesSessions(messageFilterAst);
+    const historyLimit = distinctTask ? Math.min(Math.max(Number(limit || 50) * 4, 200), 2000) : limit;
+    const dedupeByTask = (rows) => {
+      if (!distinctTask) return rows;
+      const seen = new Set();
+      return rows.filter(row => {
+        if (!row.task_id || seen.has(row.task_id)) return false;
+        seen.add(row.task_id);
+        return true;
+      });
+    };
     // The FTS branches below materialize every candidate — join, recipients
     // subquery, full text, hydrate, JSON.parse — and JS ranking then keeps
     // `limit`. 100x headroom made a limit-100 search hydrate 10,000 rows per
@@ -8520,7 +8582,9 @@ export class FleetStore {
             excludeToolActivity,
             sinceTs: since,
             untilTs: before,
-            limit,
+            limit: historyLimit,
+            distinctTask,
+            excludeTaskIds,
           })
           // One ordered, indexed read per agent, merged here. Deliberate — see
           // the measurements in _queryAgentEventsForSearch before collapsing it
@@ -8544,12 +8608,14 @@ export class FleetStore {
               excludeToolActivity,
               sinceTs,
               untilTs,
-              limit,
+              limit: historyLimit,
               filterSql: messageFilterSql?.events('events') || null,
               sentOnly: !!senderSpans,
+              distinctTask,
+              excludeTaskIds,
             });
           });
-        eventRows = rows.map(r => ({
+        const sortedAgentRows = rows.map(r => ({
           source: 'fleet',
           id: r.id,
           type: r.type,
@@ -8562,6 +8628,7 @@ export class FleetStore {
           // match even once it was reading the right field.
           recipients: r.recipients,
           text: r.text,
+          agentId: r.agent_id,
           task_id: r.task_id ?? null,
           metadata: r.metadata ? JSON.parse(r.metadata) : null,
           snippet: r.text?.slice(0, 120),
@@ -8570,7 +8637,9 @@ export class FleetStore {
           // One walk per id: a message between two of the ids is read by both
           // the sender's walk and the recipient's, and is one row.
           .filter(function unseen(row) { return !this.has(row.id) && !!this.add(row.id) }, new Set())
-          .sort((a, b) => (b.timestamp ?? '').localeCompare(a.timestamp ?? '')).slice(0, limit);
+          .sort((a, b) => (b.timestamp ?? '').localeCompare(a.timestamp ?? ''));
+        if (_rawStats) _rawStats.rawCount = sortedAgentRows.length;
+        eventRows = dedupeByTask(sortedAgentRows).slice(0, limit);
       } else {
         const eClauses = [];
         const eParams = [];
@@ -8581,32 +8650,64 @@ export class FleetStore {
           eClauses.push('(e.timestamp > ? OR (e.timestamp = ? AND e.id > ?))');
           eParams.push(taskCursor.timestamp, taskCursor.timestamp, taskCursor.id);
         }
+        if (distinctTask) {
+          eClauses.push("e.task_id IS NOT NULL AND e.task_id != ''");
+          if (excludeTaskIds?.length) {
+            eClauses.push(`e.task_id NOT IN (${excludeTaskIds.map(() => '?').join(',')})`);
+            eParams.push(...excludeTaskIds);
+          }
+        }
         if (hasAgent) {
           const ac = agentClause('e.from_id', 'e.id', 'e.agent_id', 'e.timestamp');
           eClauses.push(ac.clause);
           eParams.push(...ac.params);
         }
+        const nonTypeClauses = [...eClauses];
+        const nonTypeParams = [...eParams];
         if (searchedEventTypes) {
           eClauses.push(`e.type IN (${searchedEventTypes.map(() => '?').join(',')})`);
           eParams.push(...searchedEventTypes);
         } else if (excludeNotificationAttempts) {
           eClauses.push('e.type != ?');
           eParams.push('notification_attempt');
+          nonTypeClauses.push('e.type != ?');
+          nonTypeParams.push('notification_attempt');
         }
+        const pushTailClause = (sql, params = []) => {
+          eClauses.push(sql);
+          eParams.push(...params);
+          nonTypeClauses.push(sql);
+          nonTypeParams.push(...params);
+        };
         if (excludeToolActivity) {
-          eClauses.push(`(e.type != 'activity' OR json_extract(e.metadata, '$.tool') = '_text')`);
+          pushTailClause(`(e.type != 'activity' OR json_extract(e.metadata, '$.tool') = '_text')`);
         }
-        if (since) { eClauses.push('e.timestamp >= ?'); eParams.push(since); }
-        if (before) { eClauses.push('e.timestamp < ?'); eParams.push(before); }
+        if (since) pushTailClause('e.timestamp >= ?', [since]);
+        if (before) pushTailClause('e.timestamp < ?', [before]);
         // Before the LIMIT, for the same reason the type and time bounds are.
         const eFilter = messageFilterSql?.events('e');
-        if (eFilter) { eClauses.push(`(${eFilter.sql})`); eParams.push(...eFilter.params); }
-        eParams.push(effectiveHistoryMode ? limit : candidateLimit);
+        if (eFilter) pushTailClause(`(${eFilter.sql})`, eFilter.params);
+        eParams.push(effectiveHistoryMode ? historyLimit : candidateLimit);
         const eventWhere = eClauses.length ? `WHERE ${eClauses.join(' AND ')}` : '';
         // A global history read still has type/time clauses. Those clauses made
         // SQLite choose a full scan + sort on the live corpus (61.1s for 20
         // rows) instead of walking the existing recency index. Agent-scoped
         // reads retain their dedicated sender/recipient plans.
+        //
+        // When `searchedEventTypes` narrows the global history read (`type:task`
+        // or `type:chat` with no agent), `e.type IN (...)` on `idx_events_type_id`
+        // materialized every event of those types and temp-b-tree sorted them
+        // (12.35s cold / 4.57s warm on the 43.8 GB store). One branch per type
+        // on `idx_events_type(type, timestamp DESC)` walks each type in
+        // timestamp order and stops at `historyLimit`.
+        const perTypeHistory = effectiveHistoryMode
+          && !taskId
+          && !hasAgent
+          && searchedEventTypes?.length > 0
+          && !hasConjunctiveId(messageFilterAst)
+          && this._hasIndex('idx_events_type');
+        const historyTypeList = perTypeHistory ? [...new Set(searchedEventTypes)] : null;
+        const nonTypeWhere = nonTypeClauses.length ? ` AND ${nonTypeClauses.join(' AND ')}` : '';
         const eventHistoryIndex = taskId ? 'INDEXED BY idx_events_task' : effectiveHistoryMode && !hasAgent && !eFilter ? 'INDEXED BY idx_events_ts' : '';
         // Task reads page forward, including the initial unbounded page, so
         // ownership transfers cannot strand the earlier part of the history.
@@ -8663,7 +8764,18 @@ export class FleetStore {
         // under common-chat rows before JS narrowing ever sees it.
         const eventPoolOrder = textExpression ? `${searchTable}.rank` : `${eventBonusOrder}, ${searchTable}.rank`;
         const eventPreWhere = [...eClauses, ...eRowidClauses].join(' AND ');
-        const eventSql = effectiveHistoryMode ? `
+        const perTypeBranchSql = `
+          SELECT e.id, e.type, e.timestamp, e.from_id as "from", e.text, e.metadata, e.agent_id, e.task_id,
+                 (SELECT json_group_array(agent_id) FROM recipients WHERE event_id = e.id) as "to_json",
+                 ${snippetCol}, 0 as fts_rank
+          FROM events e INDEXED BY idx_events_type
+          WHERE e.type = ?${nonTypeWhere}
+          ORDER BY e.timestamp ${eventHistoryOrder} LIMIT ?`;
+        const eventSql = perTypeHistory
+          ? (historyTypeList.length === 1
+            ? perTypeBranchSql
+            : `SELECT * FROM (${historyTypeList.map(() => `SELECT * FROM (${perTypeBranchSql})`).join(' UNION ALL ')}) ORDER BY timestamp ${eventHistoryOrder} LIMIT ?`)
+          : effectiveHistoryMode ? `
         SELECT e.id, e.type, e.timestamp, e.from_id as "from", e.text, e.metadata, e.agent_id, e.task_id,
                (SELECT json_group_array(agent_id) FROM recipients WHERE event_id = e.id) as "to_json",
                ${snippetCol}, 0 as fts_rank
@@ -8694,11 +8806,15 @@ export class FleetStore {
         ${eventWhere}
         LIMIT ?
       `;
-        const eventParams = effectiveHistoryMode
-          ? eParams
-          : hasEventPreFilter
-            ? [...eParams.slice(0, -1), ...eRowidParams, ftsQuery, candidateLimit]
-            : [ftsQuery, candidateLimit, ...eParams];
+        const eventParams = perTypeHistory
+          ? (historyTypeList.length === 1
+            ? [historyTypeList[0], ...nonTypeParams, historyLimit]
+            : [...historyTypeList.flatMap(t => [t, ...nonTypeParams, historyLimit]), historyLimit])
+          : effectiveHistoryMode
+            ? eParams
+            : hasEventPreFilter
+              ? [...eParams.slice(0, -1), ...eRowidParams, ftsQuery, candidateLimit]
+              : [ftsQuery, candidateLimit, ...eParams];
         eventRows = this.db.prepare(eventSql).all(...eventParams).map(r => ({
           source: 'fleet',
           id: r.id,
@@ -8713,6 +8829,7 @@ export class FleetStore {
           snippet: r.snippet?.replace(/<<(.*?)>>/g, '⟨⟨$1⟩⟩'),
           ftsRank: r.fts_rank ?? 0,
         })).filter(row => (effectiveHistoryMode || eventRowMatches(row)) && textMatchesSearchExpression(row, textExpression));
+        if (effectiveHistoryMode && _rawStats) _rawStats.rawCount = eventRows.length;
         if (!effectiveHistoryMode && phraseTopUpQuery && poolExactCount(eventRows) < limit) {
           const have = new Set(eventRows.map(r => r.id));
           const ids = phraseTopUpIds(searchTable, eRowidClauses, eRowidParams).filter(id => !have.has(id));
@@ -8751,8 +8868,8 @@ export class FleetStore {
 
     if (eventOnly) {
       return effectiveHistoryMode
-        ? eventRows.sort((a, b) => (b.timestamp ?? '').localeCompare(a.timestamp ?? '')).slice(0, limit)
-        : attachSnippets(rankUnifiedSearchRows(eventRows, { terms, query, explicitActivitySearch }).slice(0, limit));
+        ? dedupeByTask(eventRows.sort((a, b) => (b.timestamp ?? '').localeCompare(a.timestamp ?? ''))).slice(0, limit)
+        : attachSnippets(dedupeByTask(rankUnifiedSearchRows(eventRows, { terms, query, explicitActivitySearch })).slice(0, limit));
     }
 
     // 2. Session JSONL entries
@@ -8774,8 +8891,7 @@ export class FleetStore {
       // matters here is that it answers before the LIMIT. Session rows the
       // filter was going to discard used to eat the page: `me <> chief-night`
       // at limit 20 returned one of the two messages in the conversation.
-      const sFilter = messageFilterSql?.sessions('s');
-      if (sFilter) { sClauses.push(`(${sFilter.sql})`); sParams.push(...sFilter.params); }
+      if (sFilter && sFilter.sql !== '1') { sClauses.push(`(${sFilter.sql})`); sParams.push(...sFilter.params); }
       sParams.push(effectiveHistoryMode ? limit : candidateLimit);
       const sessionWhere = sClauses.length ? `WHERE ${sClauses.join(' AND ')}` : '';
       // Same deferral as the events branch: no snippet per candidate.
@@ -8870,12 +8986,12 @@ export class FleetStore {
     }
 
     if (effectiveHistoryMode) {
-      return [...eventRows, ...sessionRows]
-        .sort((a, b) => (b.timestamp ?? '').localeCompare(a.timestamp ?? ''))
+      return dedupeByTask([...eventRows, ...sessionRows]
+        .sort((a, b) => (b.timestamp ?? '').localeCompare(a.timestamp ?? '')))
         .slice(0, limit);
     }
 
-    return attachSnippets(rankUnifiedSearchRows([...eventRows, ...sessionRows], { terms, query, explicitActivitySearch }).slice(0, limit));
+    return attachSnippets(dedupeByTask(rankUnifiedSearchRows([...eventRows, ...sessionRows], { terms, query, explicitActivitySearch })).slice(0, limit));
   }
 
   getSearchStats() {

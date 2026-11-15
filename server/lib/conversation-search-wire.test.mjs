@@ -146,6 +146,29 @@ test('agent-only search returns resolved agent identities before conversation ro
       assert.equal(result.results.some(row => row.type === 'project_agent'), false)
       assert.deepEqual(result.results.map(row => row.text), [expectedText])
     }
+    // Filterless text searches in the Search box (`throwOnError: true`) must
+    // never report ordinary non-agent words as `unresolvedNames` (chat#10504635),
+    // while a filterless query containing a real agent name still surfaces its
+    // `project_agent` row alongside matching messages, and an explicit agent
+    // filter naming nobody still reports `unresolvedNames`.
+    const plainText = await searchWire(port, 'history')
+    assert.deepEqual(plainText.unresolvedNames, [])
+    assert.equal(plainText.results.some(row => row.type === 'project_agent'), false)
+    assert.deepEqual(plainText.results.map(row => row.text).sort(), ['caller history', 'chief history'])
+
+    const unmatchedPhrase = await searchWire(port, 'table of contents')
+    assert.deepEqual(unmatchedPhrase.unresolvedNames, [])
+    assert.deepEqual(unmatchedPhrase.results, [])
+
+    const agentAndKeyword = await searchWire(port, 'chiefsoso history')
+    assert.deepEqual(agentAndKeyword.unresolvedNames, [])
+    assert.equal(agentAndKeyword.results[0]?.type, 'project_agent')
+    assert.equal(agentAndKeyword.results[0]?.agentId, 'fleet:chief')
+    assert.equal(agentAndKeyword.results[0]?.agent_id, 'fleet:chief')
+    assert.ok(agentAndKeyword.results.some(row => row.text === 'chief history'))
+
+    const explicitUnknown = await searchWire(port, 'from:nobody-at-all')
+    assert.deepEqual(explicitUnknown.unresolvedNames, ['nobody-at-all'])
   } finally {
     child.kill('SIGTERM')
     await new Promise(resolve => child.once('exit', resolve))
