@@ -12,8 +12,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import Database from 'better-sqlite3'
-import WebSocket from 'ws'
 
+import { ResilientWS, rejectWsRequests, startWsRequest } from '../../shared/fleet-transport.mjs'
 import { FleetStore } from './fleet-store.mjs'
 import { openBrokerDaemon } from './test-support/broker-daemon.mjs'
 
@@ -85,7 +85,7 @@ async function startServer(t) {
   const sockets = []
   const daemons = []
   t.after(async () => {
-    for (const ws of sockets) ws.close()
+    for (const wire of sockets) wire.close()
     for (const daemon of daemons) await daemon.close().catch(() => {})
     if (child.exitCode == null) { child.kill('SIGTERM'); await new Promise(resolve => child.once('exit', resolve)) }
     nats.kill('SIGKILL')
@@ -97,20 +97,31 @@ async function startServer(t) {
     if (Date.now() >= deadline) throw new Error(`server did not start: ${output}`)
     await new Promise(resolve => setTimeout(resolve, 25))
   }
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/fleet?token=${TOKEN}`)
-  sockets.push(ws)
-  await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject) })
+  // The frames under test are `spawn` and `report-close` and their replies;
+  // the transport library carries them unchanged. A reply comes back whole,
+  // error or result, because the assertions read both.
+  const pending = new Map()
+  let resolveOpen, rejectOpen
+  const opened = new Promise((resolve, reject) => { resolveOpen = resolve; rejectOpen = reject })
+  const wire = new ResilientWS({
+    url: () => `ws://127.0.0.1:${port}/ws/fleet?token=${TOKEN}`,
+    label: 'delegate-handoff-wire-test',
+    connectAttemptTimeoutMs: 5000,
+    onOpen: () => resolveOpen(),
+    onMessage: message => pending.get(message.id)?.resolve(message),
+    onClose: reason => {
+      rejectOpen(new Error(`fleet wire closed: ${reason}`))
+      rejectWsRequests(pending, request => new Error(`fleet wire closed during ${request.type}: ${reason}`))
+    },
+  })
+  sockets.push(wire)
+  wire.connect()
+  await opened
   const request = (payload) => {
     const id = randomUUID()
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`no ${payload.type} reply within 60s`)), 60_000)
-      ws.on('message', raw => {
-        const message = JSON.parse(String(raw))
-        if (message.id !== id) return
-        clearTimeout(timer)
-        resolve(message)
-      })
-      ws.send(JSON.stringify({ ...payload, id }))
+    return startWsRequest({
+      pending, id, type: payload.type, deadlineMs: 60_000,
+      send: () => wire.send({ ...payload, id }),
     })
   }
   const openDaemon = async answerMint => {
