@@ -1927,7 +1927,8 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       var targetFile = (parts[0] || '').replace(/^\\.\\//,'').replace(/^.*\\//,'') || null;
       if (targetFile) targetFile = targetFile.split('?')[0] || null;
       var anchor = (parts[1] || '').replace(/^\\/+/, '') || null;
-      var targetPath = parts[0] || null;
+      // Quarto relativizes authored /docs/<project>/ routes against its output root.
+      var targetPath = (parts[0] || '').replace(/^(?:\\.\\.?\\/)+(?=docs\\/[^/]+\\/)/, '/') || null;
       var targetTitle = ((a.textContent || '').trim()) || null;
       return {
         targetFile: targetFile,
@@ -2311,7 +2312,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       // on it. targetPath keeps the whole path, which is what you need to OPEN a
       // document of this project that has no shape on the canvas yet, and
       // targetTitle is what the link called it.
-      var targetPath = parts[0] || null;
+      var targetPath = (parts[0] || '').replace(/^(?:\\.\\.?\\/)+(?=docs\\/[^/]+\\/)/, '/') || null;
       var targetTitle = ((a.textContent || '').trim()) || null;
       // Same-document anchors only: a cross-chapter anchor lives in an iframe
       // this document cannot reach. Re-measure after opening so the parent
@@ -4604,7 +4605,8 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       if (url.origin !== window.location.origin || !/^https?:$/.test(url.protocol)) return null;
       var anchor = url.hash.slice(1).replace(/^\\/+/, '') || null;
       var splitFile = a.getAttribute('data-tlda-target-file');
-      var targetPath = raw.split('#')[0] || null;
+      // Carry the same server-root route to hover and click, including nested outputs.
+      var targetPath = raw.split('#')[0].replace(/^(?:\\.\\.?\\/)+(?=docs\\/[^/]+\\/)/, '/') || null;
       if (/^https?:\\/\\//i.test(raw) || raw.startsWith('//')) {
         targetPath = url.pathname === window.location.pathname && !url.search
           ? null : url.pathname + url.search;

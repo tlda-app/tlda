@@ -46,6 +46,45 @@ test('injectSlidesBridge folds .library slides by default and keeps them visible
   assert.doesNotMatch(withLibrary, /<section id="parked"[^>]*data-visibility="hidden"/)
 })
 
+test('Quarto-relative document routes reach both hover and click as server-root routes', async () => {
+  for (const inject of [injectBridge, injectSlidesBridge]) {
+    const html = inject(`<!doctype html><html><head></head><body><div class="reveal"><div class="slides"><section>
+      <a id="anchored" href="../docs/other/app/decks/lesson.html#people-like-them">Prior lesson</a>
+      <a id="bare" href="../../docs/other/app/decks/lesson.html">Lesson</a>
+      <a id="ordinary" href="../chapters/lesson.html#intro">Relative chapter</a>
+    </section></div></div></body></html>`)
+    const messages = []
+    const dom = new JSDOM(html, {
+      url: 'https://app.example.test/docs/current/decks/current.html?_tldaShape=shape%3Acurrent',
+      runScripts: 'dangerously',
+      beforeParse(win) {
+        win.BroadcastChannel = class { postMessage() {} close() {} }
+        win.ResizeObserver = class { observe() {} disconnect() {} }
+        Object.defineProperty(win, 'parent', { value: { postMessage: message => messages.push(message) } })
+      },
+    })
+    try {
+      await new Promise(resolve => setTimeout(resolve, 20))
+      for (const [id, path, anchor] of [
+        ['anchored', '/docs/other/app/decks/lesson.html', 'people-like-them'],
+        ['bare', '/docs/other/app/decks/lesson.html', null],
+        ['ordinary', '../chapters/lesson.html', 'intro'],
+      ]) {
+        messages.length = 0
+        const link = dom.window.document.getElementById(id)
+        link.dispatchEvent(new dom.window.MouseEvent('mouseover', { bubbles: true }))
+        link.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }))
+        for (const type of ['tlda-page-link-hover', 'tlda-navigate']) {
+          const emitted = messages.filter(message => message.type === type)
+          assert.equal(emitted.length, 1, `${inject.name}: ${id} ${type}`)
+          assert.equal(emitted[0].targetPath, path)
+          assert.equal(emitted[0].anchor, anchor)
+        }
+      }
+    } finally { dom.window.close() }
+  }
+})
+
 test('injectBridge emits anchorless /docs/... hover, preserves linkUrl.search on workspace links, and scrolls _tldaLine previews only', async () => {
   const html = injectBridge(
     `<!doctype html><html><head></head><body><main>
