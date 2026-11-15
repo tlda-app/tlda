@@ -21,6 +21,7 @@
  */
 
 import { decide, readModeForEnv, modeIdentityCandidates, normalizeHookToolCall, MODE_LABELS } from '../shared/agent-mode.mjs'
+import { decideCourseLock, readCourseLockForEnv } from '../shared/course-lock.mjs'
 
 let parsedInput = null
 
@@ -113,8 +114,23 @@ async function main() {
   } catch (e) {
     return deny(`Interaction-mode gate: the policy threw while deciding about \`${toolName}\` (${e.message}). The gate denies rather than allowing a call it failed to evaluate.`)
   }
-  if (verdict.allow) return allow()
-  return deny(verdict.reason)
+  if (!verdict.allow) return deny(verdict.reason)
+
+  // The course lock rides the same local-file gate (shared/course-lock.mjs):
+  // a course agent writes `.qmd` only inside the course checkout.
+  let lock
+  try {
+    lock = decideCourseLock({
+      state: readCourseLockForEnv(),
+      toolName,
+      toolInput,
+      cwd: input.cwd || (Array.isArray(input.workspacePaths) ? input.workspacePaths[0] : null) || process.cwd(),
+    })
+  } catch (e) {
+    return deny(`Course lock: the check threw while deciding about \`${toolName}\` (${e.message}). The gate denies rather than allowing a call it failed to evaluate.`)
+  }
+  if (lock.allow) return allow()
+  return deny(lock.reason)
 }
 
 main().catch((e) => {
