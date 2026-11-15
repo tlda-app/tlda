@@ -2,8 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- Starts one role root at boot, before anyone logs in. role-start.sh refuses
      a root whose loops are already running, so a later manual start is
-     harmless. Filled in and installed by role-boot-install.sh; never edited on
-     the box. -->
+     harmless. Filled in and installed by `tlda config apply --only imac-role`
+     from bootAtStartup; never edited on the box. -->
 <plist version="1.0">
 <dict>
   <key>Label</key>
