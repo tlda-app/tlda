@@ -1609,7 +1609,10 @@ function failPendingRpcsForDaemon(machineId, envName, reason = 'daemon disconnec
     rejectMatchingWsRequests(
       pendingRpcs,
       entry => entry.machine_id === machineId && entry.env_name === envName,
-      () => new Error(reason)
+      // The transport disappeared; no handler returned a failure verdict.
+      // Keep the reason, but classify by the known condition so the durable
+      // sender retries after reconnect regardless of the broker's wording.
+      () => Object.assign(new Error(reason), { code: 'NO_DAEMON' })
     )
   }, DAEMON_RPC_RECONNECT_GRACE_MS)
   timer.unref?.()
