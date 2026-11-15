@@ -1,5 +1,6 @@
 import fs from 'fs'
 import path from 'path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { assertChatAttachmentPathAllowed, resolveFilePath, uploadFileToServer } from '../shared/chat-file-processing.mjs'
 import { checkChatRender } from '../shared/chat-render-check.mjs'
 import { MATERIALIZATION_MAX_BYTES, materializeAttachmentBytes } from '../shared/inbox-reference-materialization.mjs'
@@ -70,21 +71,46 @@ export function createLocalArtifacts({ getServerUrl, getFleetServerUrl, resolveA
     }
     const serverBase = server_url || getFleetServerUrl()
     const target = new URL(url, serverBase).toString()
-    const res = await fetch(target, { signal: AbortSignal.timeout(10000) })
-    if (!res.ok) throw new Error(`attachment fetch failed: HTTP ${res.status}`)
-    const len = Number(res.headers.get('content-length') || 0)
-    if (len > MATERIALIZATION_MAX_BYTES) {
-      throw new Error(`attachment exceeds max size (${len} > ${MATERIALIZATION_MAX_BYTES})`)
+    // Keep transport failures inside this execution: throwing would persist a
+    // terminal RPC reply, which a same-id durable retry would merely replay.
+    let retryDelayMs = 0
+    for (;;) {
+      if (retryDelayMs) await delay(retryDelayMs)
+      retryDelayMs = Math.min(retryDelayMs ? retryDelayMs * 2 : 1000, 10000)
+      let res
+      try {
+        res = await fetch(target, { signal: AbortSignal.timeout(10000) })
+      } catch {
+        continue // No bytes were materialized; retry after yielding above.
+      }
+      const len = Number(res.headers.get('content-length') || 0)
+      if (!res.ok || len > MATERIALIZATION_MAX_BYTES) {
+        // Release an unused body. A failed cancellation cannot change the
+        // HTTP/size verdict or turn a retryable response into a terminal one.
+        await res.body?.cancel().catch(() => {})
+        if (res.status === 404) throw new Error('attachment fetch failed: HTTP 404')
+        if (!res.ok) continue
+        throw new Error(`attachment exceeds max size (${len} > ${MATERIALIZATION_MAX_BYTES})`)
+      }
+      let bytes
+      try {
+        bytes = Buffer.from(await res.arrayBuffer())
+      } catch {
+        continue // A timeout or interrupted body is still a transport failure.
+      }
+      if (size != null && Number.isFinite(Number(size)) && bytes.length !== Number(size)) {
+        throw new Error(`attachment size mismatch (expected ${Number(size)} bytes, received ${bytes.length})`)
+      }
+      // Integrity checks and filesystem effects are outside the retry catches.
+      return await materializeAttachmentBytes({
+        bytes,
+        eventId: event_id,
+        attachmentId: attachment_id,
+        sourceAgent: source_agent,
+        name,
+        expectedSha256: sha256 || null,
+      })
     }
-    const ab = await res.arrayBuffer()
-    return await materializeAttachmentBytes({
-      bytes: Buffer.from(ab),
-      eventId: event_id,
-      attachmentId: attachment_id,
-      sourceAgent: source_agent,
-      name,
-      expectedSha256: sha256 || null,
-    })
   }
 
   return {
