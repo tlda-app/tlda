@@ -71,16 +71,23 @@ export function createLocalArtifacts({ getServerUrl, getFleetServerUrl, resolveA
     }
     const serverBase = server_url || getFleetServerUrl()
     const target = new URL(url, serverBase).toString()
+    const deadline = performance.now() + 300000
+    let attempts = 0
+    let lastError = 'no response'
     // Keep transport failures inside this execution: throwing would persist a
     // terminal RPC reply, which a same-id durable retry would merely replay.
     let retryDelayMs = 0
-    for (;;) {
-      if (retryDelayMs) await delay(retryDelayMs)
+    while (performance.now() < deadline) {
+      if (retryDelayMs) await delay(Math.min(retryDelayMs, deadline - performance.now()))
+      const remaining = deadline - performance.now()
+      if (remaining <= 0) break
       retryDelayMs = Math.min(retryDelayMs ? retryDelayMs * 2 : 1000, 10000)
       let res
+      attempts++
       try {
-        res = await fetch(target, { signal: AbortSignal.timeout(10000) })
-      } catch {
+        res = await fetch(target, { signal: AbortSignal.timeout(Math.min(10000, Math.ceil(remaining))) })
+      } catch (error) {
+        lastError = `${error.name}: ${error.message}`
         continue // No bytes were materialized; retry after yielding above.
       }
       const len = Number(res.headers.get('content-length') || 0)
@@ -88,14 +95,20 @@ export function createLocalArtifacts({ getServerUrl, getFleetServerUrl, resolveA
         // Release an unused body. A failed cancellation cannot change the
         // HTTP/size verdict or turn a retryable response into a terminal one.
         await res.body?.cancel().catch(() => {})
-        if (res.status === 404) throw new Error('attachment fetch failed: HTTP 404')
-        if (!res.ok) continue
+        if (!res.ok) {
+          lastError = `HTTP ${res.status}`
+          if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
+            throw new Error(`attachment fetch failed: ${lastError}`)
+          }
+          continue
+        }
         throw new Error(`attachment exceeds max size (${len} > ${MATERIALIZATION_MAX_BYTES})`)
       }
       let bytes
       try {
         bytes = Buffer.from(await res.arrayBuffer())
-      } catch {
+      } catch (error) {
+        lastError = `${error.name}: ${error.message}`
         continue // A timeout or interrupted body is still a transport failure.
       }
       if (size != null && Number.isFinite(Number(size)) && bytes.length !== Number(size)) {
@@ -111,6 +124,7 @@ export function createLocalArtifacts({ getServerUrl, getFleetServerUrl, resolveA
         expectedSha256: sha256 || null,
       })
     }
+    throw new Error(`attachment download deadline exceeded after 5 minutes and ${attempts} attempts; last error: ${lastError}`)
   }
 
   return {

@@ -54,7 +54,7 @@ test('download faults remain one running durable execution, yield with capped ba
     if (attempts.length === 1) throw new DOMException('download timed out', 'TimeoutError')
     if (attempts.length === 2) throw new TypeError('connection reset')
     if (attempts.length === 3) return { ok: true, headers: new Headers(), arrayBuffer: async () => { throw new TypeError('body interrupted') } }
-    if (attempts.length < 7) return new Response('temporarily unavailable', { status: 503 })
+    if (attempts.length < 7) return new Response('temporarily unavailable', { status: [408, 429, 503][attempts.length - 4] })
     return new Response(bytes)
   })
   const first = h.rpc.handleRpc(h.request)
@@ -80,6 +80,62 @@ test('download faults remain one running durable execution, yield with capped ba
   assert.equal(h.persisted().status, 'terminal')
   await h.rpc.handleRpc(h.request)
   assert.equal(attempts.length, 7, 'settled same-id request replays the success without another download')
+})
+
+function mockDownloadClock(t) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000000 })
+  syncBuiltinESMExports()
+  t.mock.method(performance, 'now', () => Date.now())
+  t.after(() => { t.mock.timers.reset(); syncBuiltinESMExports() })
+}
+
+for (const status of [400, 401, 403, 409, 410, 422]) test(`HTTP ${status} is terminal without a retry`, async t => {
+  const h = setup(t)
+  mockDownloadClock(t)
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response('refused', { status }))
+  const execution = h.rpc.handleRpc(h.request)
+  await turn()
+  assert.equal(h.sent.length, 1)
+  assert.match(h.sent[0].error, new RegExp(`HTTP ${status}`))
+  await execution
+  t.mock.timers.tick(300000); await turn()
+  assert.equal(fetch.mock.callCount(), 1)
+  assert.equal(h.persisted().status, 'terminal')
+})
+
+for (const failure of ['HTTP 500', 'unanswered fetch', 'stalled body']) test(`five-minute overall deadline settles ${failure} with attempts and last error`, async t => {
+  const h = setup(t)
+  mockDownloadClock(t)
+  t.mock.method(AbortSignal, 'timeout', ms => {
+    const controller = new AbortController()
+    setTimeout(() => controller.abort(new DOMException('attempt timed out', 'TimeoutError')), ms)
+    return controller.signal
+  })
+  const fetch = t.mock.method(globalThis, 'fetch', async (_url, { signal }) => {
+    if (failure === 'HTTP 500') return new Response('failed', { status: 500 })
+    const stalled = () => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    })
+    if (failure === 'unanswered fetch') return stalled()
+    return { ok: true, headers: new Headers(), arrayBuffer: stalled }
+  })
+  const execution = h.rpc.handleRpc(h.request)
+  await turn()
+  for (let elapsed = 1000; elapsed < 300000; elapsed += 1000) {
+    t.mock.timers.tick(1000); await turn()
+    assert.deepEqual(h.sent, [], 'the execution stays pending before the overall deadline')
+  }
+  t.mock.timers.tick(1000); await turn()
+  assert.equal(h.sent.length, 1, 'the execution must settle at five minutes even if no request answers')
+  assert.match(h.sent[0].error, /deadline exceeded/)
+  assert.match(h.sent[0].error, new RegExp(`${fetch.mock.callCount()} attempts`))
+  assert.match(h.sent[0].error, failure === 'HTTP 500' ? /last error: HTTP 500/ : /last error: TimeoutError: attempt timed out/)
+  await execution
+  assert.equal(h.persisted().status, 'terminal')
+  assert.equal(existsSync(h.refs), false)
+  const attempts = fetch.mock.callCount()
+  t.mock.timers.tick(600000); await turn()
+  assert.equal(fetch.mock.callCount(), attempts)
 })
 
 for (const [name, patch, response, expected] of [
