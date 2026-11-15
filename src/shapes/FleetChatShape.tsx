@@ -46,7 +46,7 @@ import { highlightSyntax, langFromFilePath, renderMarkdown as renderMarkdownUtil
 // @ts-ignore — vanilla JS module
 import { initVoice, setVoiceTarget, resetTranscript, restartRecording, toggleRecording, sendCurrentText, isRecording, onRecordingChange, dumpVoiceTarget } from '../voice.mjs'
 // @ts-ignore — vanilla JS module
-import { getAgents, getTasks, getHumanId, getHumanName, getDeviceId, getLastViewingContext, isDeviceReady, updateEventById, sendViewingContext, setViewingEnrichFn, setFleetEventsLiveTailPinned, clearFleetEventsLiveTailPinned, oldestBufferedEventTimestamp, recordBrowserActivityRendered, fleetDurable, fleetEphemeral, sendKey, getLastEventId, convertChatEvent, noteRenameFilterRewrite } from '../fleet/fleet-data.mjs'
+import { getAgents, getHumanId, getHumanName, getDeviceId, getLastViewingContext, isDeviceReady, updateEventById, sendViewingContext, setViewingEnrichFn, setFleetEventsLiveTailPinned, clearFleetEventsLiveTailPinned, oldestBufferedEventTimestamp, recordBrowserActivityRendered, fleetDurable, fleetEphemeral, sendKey, getLastEventId, convertChatEvent, noteRenameFilterRewrite } from '../fleet/fleet-data.mjs'
 // Deliberately NOT calling forgetPanel() on unmount: a panel's tail state
 // surviving a remount is informative — the viewport-driven unmount at the bottom
 // of this file tears down every subscription, and a remount whose tail goes
@@ -79,7 +79,7 @@ import { labelsForAgent } from '../../shared/fleet-labels.mjs'
 import { chatTargetsInView } from '../fleet/chat-targets-in-view.mjs'
 import { runtimeStatusName } from '../../shared/fleet-runtime-status.mjs'
 import { ACTIVITY_DELIVERY_STAGES } from '../../shared/activity-delivery-counters.mjs'
-import { fleetAgentExactName, formatFleetAgentHoverOptions, formatFleetAgentModel, formatFleetAgentSpawnOptions, getFleetAgentNickColor } from './FleetAgentDirectoryModel'
+import { fleetAgentExactName, formatFleetAgentSpawnOptions, getFleetAgentNickColor } from './FleetAgentDirectoryModel'
 import { useFleetAgents, useFleetAgentsSelection, useFleetChatAgents, useFleetEvents, useFleetIdentity, useFleetTasks, useFleetThinking, useFleetCompacting, useFleetContext, useFleetStatusTargets, useFleetFilterHasMatchingAgent, useSuggestions, clearGroup, sendMessage, receiveFilterEvents, resolveFleetAgentLabelIds, ensureFleetAgentsHeld, loadAwakeFleetAgents, loadNextAgentsPage, injectOptimisticEvent, updateOptimisticEvent, removeOptimisticEvent, searchFleet, getFleetSearchContinuation } from '../fleet-data-adapter'
 import { rankSearchResults } from '../fleet/search-query'
 import { semanticSearchRequest, threadSearchRequests } from '../fleet/thread-search-request.mjs'
@@ -119,7 +119,8 @@ import { PDF_HEIGHT } from '../layoutConstants'
 import type { Terminal } from 'xterm'
 import { useXterm } from './lazyXterm'
 // @ts-ignore — vanilla JS module
-import { effectiveAgentMetadata, effectiveTerminalInputAllowed } from '../fleet/daemon-capabilities.mjs'
+import { effectiveTerminalInputAllowed } from '../fleet/daemon-capabilities.mjs'
+import { FleetAgentHoverHost, useFleetAgentHoverActions } from './FleetAgentHoverCard'
 // @ts-ignore — vanilla JS module
 import {
   INTERACTION_MODE_OPTIONS,
@@ -1038,156 +1039,6 @@ function TerminalHoverPaneLoaded({ agentId, agentName, pinned, terminalInputAllo
         />
       )}
     </div>
-    </div>
-  ), document.body)
-}
-
-// ---- Skill-state hover popover ----
-// Hovering an agent's name in chat shows what skills they've read / owe /
-// dismissed (with the reason). Data comes from /api/education/skills/:id.
-type SkillState = {
-  read: string[]
-  partial?: { skill: string; percent: number }[]
-  owed: { skill: string; scope: string; trigger: string | null }[]
-  dismissed: { skill: string; reason: string; scope: string; trigger: string | null }[]
-  cards?: { drill: string; gradient: string | null; pass: boolean | null; gradedAt?: string }[]
-}
-
-// The orientation gradient → a colored dot, matching teacher's report-card icons.
-function drillGradeIcon(g: string | null): string {
-  if (g === 'oriented') return '🟢'
-  if (g === 'recovers') return '🟡'
-  if (g == null) return '⚪️'
-  return '🔴' // drifts / drifts-at-<stage> / anything else
-}
-
-function SkillHoverPane({ agentId, agentName, agentMetadata, anchorRect, onMouseEnter, onMouseLeave }: {
-  agentId: string
-  agentName: string
-  agentMetadata?: any
-  anchorRect: { left: number; bottom: number; top: number }
-  onMouseEnter: () => void
-  onMouseLeave: () => void
-}) {
-  const [data, setData] = useState<SkillState | null>(null)
-  const [loading, setLoading] = useState(true)
-  const liveAgent = (getAgents() || []).find((a: any) => a.id === agentId || a.friendly_name === agentName)
-  const mergedMeta = {
-    ...(liveAgent ? effectiveAgentMetadata(liveAgent) : {}),
-    ...(liveAgent?.metadata || {}),
-    ...(agentMetadata || {}),
-  }
-  const model = formatFleetAgentModel(mergedMeta.model || liveAgent?.model)
-  const optionsLabel = formatFleetAgentHoverOptions(mergedMeta)
-  const status = liveAgent ? (liveAgent.dead ? 'dead' : (runtimeStatusName(liveAgent) || 'awake')) : null
-  const roleLabels = liveAgent ? labelsForAgent(liveAgent).filter((l: string) => l !== agentId && l !== agentName) : []
-  const activeTasks = (getTasks() || []).filter(
-    (t: any) => (t.agent === agentId || t.agent === agentName) && t.status !== 'done' && t.status !== 'retracted'
-  )
-
-  useEffect(() => {
-    let cancelled = false
-    setLoading(true)
-    fetch(`/api/education/skills/${encodeURIComponent(agentId)}`)
-      .then(r => r.ok ? r.json() : null)
-      .then(d => { if (!cancelled) { setData(d); setLoading(false) } })
-      .catch(() => { if (!cancelled) { setData(null); setLoading(false) } })
-    return () => { cancelled = true }
-  }, [agentId])
-
-  // Anchor below the name, clamped into the viewport.
-  const PANE_W = 240
-  const left = Math.max(6, Math.min(anchorRect.left, window.innerWidth - PANE_W - 6))
-  const spaceBelow = window.innerHeight - anchorRect.bottom
-  const placeAbove = spaceBelow < 160
-  const style: React.CSSProperties = placeAbove
-    ? { left, bottom: Math.max(6, window.innerHeight - anchorRect.top + 4), width: PANE_W }
-    : { left, top: anchorRect.bottom + 4, width: PANE_W }
-
-  const read = data?.read || []
-  const partial = data?.partial || []
-  const owed = data?.owed || []
-  const dismissed = data?.dismissed || []
-  const cards = data?.cards || []
-  const empty = !loading && read.length === 0 && partial.length === 0 && owed.length === 0 && dismissed.length === 0 && cards.length === 0
-
-  // Portal to <body>: the pane is position:fixed, but a fixed element inside the
-  // TLDraw canvas's CSS transform is positioned relative to that transform, not
-  // the viewport — so it lands far from the hovered name (whose rect is in
-  // viewport coords). Portaling out of the transformed tree makes fixed coords
-  // viewport-relative again (same fix as TerminalHoverPane).
-  return createPortal((
-    <div
-      className="fleet-skill-hover-pane"
-      style={style}
-      onMouseEnter={onMouseEnter}
-      onMouseLeave={onMouseLeave}
-      onPointerDown={stopEventPropagation}
-    >
-      <div className="fleet-skill-hover-head">{agentName} ({agentId})</div>
-      <div className="fleet-skill-hover-section">
-        {status && <div>status: {status}</div>}
-        {roleLabels.length > 0 && <div>labels: {roleLabels.join(' · ')}</div>}
-        <div>model: {model || 'not recorded'}</div>
-        <div>options: {optionsLabel}</div>
-      </div>
-      {activeTasks.length > 0 && (
-        <div className="fleet-skill-hover-section">
-          <div className="fleet-skill-hover-label read">active tasks ({activeTasks.length})</div>
-          {activeTasks.slice(0, 3).map((t: any) => (
-            <div key={t.id} style={{ fontSize: 11, marginTop: 2 }}>
-              <code>{t.id}</code>: {String(t.description || '').slice(0, 60)}
-            </div>
-          ))}
-        </div>
-      )}
-      {loading && <div className="fleet-skill-hover-empty">…</div>}
-      {empty && <div className="fleet-skill-hover-empty">no skill activity yet</div>}
-      {cards.length > 0 && (
-        <div className="fleet-skill-hover-section">
-          <div className="fleet-skill-hover-label read">drills ({cards.length})</div>
-          <div className="fleet-skill-hover-chips">
-            {cards.map(c => (
-              <span key={c.drill} className="fleet-skill-chip read">{drillGradeIcon(c.gradient)} {c.drill}</span>
-            ))}
-          </div>
-        </div>
-      )}
-      {owed.length > 0 && (
-        <div className="fleet-skill-hover-section">
-          <div className="fleet-skill-hover-label owed">skills owed ({owed.length})</div>
-          <div className="fleet-skill-hover-chips">
-            {owed.map(o => <span key={o.skill} className="fleet-skill-chip owed">{o.skill}</span>)}
-          </div>
-        </div>
-      )}
-      {partial.length > 0 && (
-        <div className="fleet-skill-hover-section">
-          <div className="fleet-skill-hover-label owed">skills partial ({partial.length})</div>
-          <div className="fleet-skill-hover-chips">
-            {partial.map(p => <span key={p.skill} className="fleet-skill-chip owed">{p.skill} {p.percent}%</span>)}
-          </div>
-        </div>
-      )}
-      {dismissed.length > 0 && (
-        <div className="fleet-skill-hover-section">
-          <div className="fleet-skill-hover-label dismissed">skills dismissed ({dismissed.length})</div>
-          {dismissed.map(d => (
-            <div key={d.skill} className="fleet-skill-dismissed-row">
-              <span className="fleet-skill-chip dismissed">{d.skill}</span>
-              {d.reason && <span className="fleet-skill-reason">“{d.reason}”</span>}
-            </div>
-          ))}
-        </div>
-      )}
-      {read.length > 0 && (
-        <div className="fleet-skill-hover-section">
-          <div className="fleet-skill-hover-label read">skills read ({read.length})</div>
-          <div className="fleet-skill-hover-chips">
-            {read.map(s => <span key={s} className="fleet-skill-chip read">{s}</span>)}
-          </div>
-        </div>
-      )}
     </div>
   ), document.body)
 }
@@ -4642,9 +4493,10 @@ function FleetChatInner({ shape }: { shape: any }) {
         const agentName = agentObj?.friendly_name || agentId.replace('fleet:', '')
         const planBodyHtml = renderCtx.renderMarkdown(esc(m.text || ''))
         const planResponseCls = m._planResponse === 'approved' ? ' plan-card-approved' : m._planResponse === 'supervised' ? ' plan-card-supervised' : m._planResponse === 'rejected' ? ' plan-card-rejected' : ''
+        const planAgentAttrs = agentId ? ` class="agent-nick" data-agent-id="${esc(agentId)}" data-agent-name="${esc(agentName)}"${agentNameTitle(agentId, renderCtx)}` : agentNameTitle(agentId, renderCtx)
         const html = `<div class="plan-card${planResponseCls}" data-agent-id="${esc(agentId)}">` +
           `<div class="plan-card-header"><span class="plan-card-icon">📋</span>` +
-          `<span class="plan-card-title">Plan from <strong${agentNameTitle(agentId, renderCtx)}>${esc(agentName)}</strong>${agentLaunchWarningIcon(agentId, renderCtx)}</span></div>` +
+          `<span class="plan-card-title">Plan from <strong${planAgentAttrs}>${esc(agentName)}</strong>${agentLaunchWarningIcon(agentId, renderCtx)}</span></div>` +
           `<div class="plan-card-body">${planBodyHtml}</div>` +
           `<div class="plan-card-actions">` +
           `<button class="plan-approve-btn" data-agent-id="${esc(agentId)}">✓ Auto</button>` +
@@ -4667,8 +4519,10 @@ function FleetChatInner({ shape }: { shape: any }) {
         const requesterName = requesterId
           ? (agentObjs.find((a: any) => a.id === requesterId)?.friendly_name || requesterId.replace('fleet:', ''))
           : ''
-        const requesterHtml = requesterName ? ` by <strong${agentNameTitle(requesterId, renderCtx)}>${esc(requesterName)}</strong>` : ''
-        const html = `<div class="kill-session-card"><span class="kill-session-icon">⚡</span><span class="kill-session-text">Session killed: <strong${agentNameTitle(targetId, renderCtx)}>${esc(targetName)}</strong>${agentLaunchWarningIcon(targetId, renderCtx)}${requesterHtml}</span></div>`
+        const requesterAttrs = requesterId ? ` class="agent-nick" data-agent-id="${esc(requesterId)}" data-agent-name="${esc(requesterName)}"${agentNameTitle(requesterId, renderCtx)}` : agentNameTitle(requesterId, renderCtx)
+        const targetAttrs = targetId ? ` class="agent-nick" data-agent-id="${esc(targetId)}" data-agent-name="${esc(targetName)}"${agentNameTitle(targetId, renderCtx)}` : agentNameTitle(targetId, renderCtx)
+        const requesterHtml = requesterName ? ` by <strong${requesterAttrs}>${esc(requesterName)}</strong>` : ''
+        const html = `<div class="kill-session-card"><span class="kill-session-icon">⚡</span><span class="kill-session-text">Session killed: <strong${targetAttrs}>${esc(targetName)}</strong>${agentLaunchWarningIcon(targetId, renderCtx)}${requesterHtml}</span></div>`
         items.push({ key: m._dbId || m._tempId || `${m.timestamp}:${m.from}:kill`, html })
       } else if (m.type === 'interrupt') {
         flushActivity()
@@ -4678,7 +4532,8 @@ function FleetChatInner({ shape }: { shape: any }) {
         const targetId = m.recipients?.[0] || ''
         const targetAgent = agentObjs.find((a: any) => a.id === targetId)
         const targetName = targetAgent?.friendly_name || targetId.replace('fleet:', '')
-        const html = `<div class="kill-session-card"><span class="kill-session-icon">⏸</span><span class="kill-session-text">Interrupted: <strong${agentNameTitle(targetId, renderCtx)}>${esc(targetName)}</strong>${agentLaunchWarningIcon(targetId, renderCtx)}</span></div>`
+        const targetAttrs = targetId ? ` class="agent-nick" data-agent-id="${esc(targetId)}" data-agent-name="${esc(targetName)}"${agentNameTitle(targetId, renderCtx)}` : agentNameTitle(targetId, renderCtx)
+        const html = `<div class="kill-session-card"><span class="kill-session-icon">⏸</span><span class="kill-session-text">Interrupted: <strong${targetAttrs}>${esc(targetName)}</strong>${agentLaunchWarningIcon(targetId, renderCtx)}</span></div>`
         items.push({ key: m._dbId || m._tempId || `${m.timestamp}:${m.from}:interrupt`, html })
       } else {
         flushActivity()
@@ -5644,7 +5499,13 @@ function FleetChatInner({ shape }: { shape: any }) {
     }
   }, [chatLogEl, shape.id])
 
-  // Hover an agent's name in chat → show their skill state (read / owed / dismissed).
+  const agentHover = useFleetAgentHoverActions()
+  const agentByIdRef = useRef(agentById)
+  useEffect(() => {
+    agentByIdRef.current = agentById
+  }, [agentById])
+
+  // Hover an agent's name in chat (header or inline prose) → show unified FleetAgentHoverCard.
   useEffect(() => {
     const logEl = chatLogEl
     if (!logEl) return
@@ -5652,33 +5513,36 @@ function FleetChatInner({ shape }: { shape: any }) {
       // Native tldraw pill translation does not use dragCoordinator. Both drag
       // paths suppress the name hover that would otherwise cover the filter UI.
       if (dragCoordinator.isActive || hasActiveFleetPill()) return
-      const nick = (e.target as HTMLElement).closest('.agent-nick[data-agent-id]') as HTMLElement | null
+      const nick = (e.target as HTMLElement | null)?.closest?.('.agent-nick[data-agent-id]') as HTMLElement | null
       if (!nick) return
+      const related = e.relatedTarget instanceof Node ? e.relatedTarget : null
+      if (related && nick.contains(related)) return
       const agentId = nick.dataset.agentId
       if (!agentId) return
-      if (skillHideTimerRef.current) { clearTimeout(skillHideTimerRef.current); skillHideTimerRef.current = null }
-      if (skillShowTimerRef.current) clearTimeout(skillShowTimerRef.current)
-      skillShowTimerRef.current = setTimeout(() => {
-        skillShowTimerRef.current = null
-        if (dragCoordinator.isActive || hasActiveFleetPill()) return
-        if (!nick.matches(':hover')) return
-        const r = nick.getBoundingClientRect()
-        setSkillHover({ agentId: agentId!, agentName: nick.dataset.agentName || nick.textContent?.trim() || agentId!, rect: { left: r.left, bottom: r.bottom, top: r.top } })
-      }, 450)
+      const knownAgent = agentByIdRef.current.get(agentId)
+      agentHover.schedule(nick, {
+        agentId,
+        agentName: agentHover.extractNickLabel(nick) || agentId,
+        nowName: nick.dataset.agentNow || null,
+        agent: knownAgent || null,
+        agentMetadata: knownAgent?.metadata || null,
+      })
     }
     function onNickOut(e: MouseEvent) {
-      if (!(e.target as HTMLElement).closest?.('.agent-nick[data-agent-id]')) return
-      if (skillShowTimerRef.current) { clearTimeout(skillShowTimerRef.current); skillShowTimerRef.current = null }
-      skillHideTimerRef.current = setTimeout(() => setSkillHover(null), 220)
+      const nick = (e.target as HTMLElement | null)?.closest?.('.agent-nick[data-agent-id]') as HTMLElement | null
+      if (!nick) return
+      const related = e.relatedTarget instanceof HTMLElement ? e.relatedTarget : null
+      if (related && nick.contains(related)) return
+      if (related?.closest('.fleet-skill-hover-pane, .fleet-agent-task-hover-popover')) return
+      agentHover.scheduleHide()
     }
     logEl.addEventListener('mouseover', onNickOver)
     logEl.addEventListener('mouseout', onNickOut)
     return () => {
-      if (skillShowTimerRef.current) { clearTimeout(skillShowTimerRef.current); skillShowTimerRef.current = null }
       logEl.removeEventListener('mouseover', onNickOver)
       logEl.removeEventListener('mouseout', onNickOut)
     }
-  }, [chatLogEl])
+  }, [chatLogEl, agentHover])
 
   // Live countdown ticker: timer-countdown lines render a frozen number, so each
   // second we recompute remaining from data-timer-until and update the text in
@@ -5918,42 +5782,6 @@ function FleetChatInner({ shape }: { shape: any }) {
   const composerVoiceTargetSnapshotRef = useRef<(() => VoiceTargetHandle) | null>(null)
   const imageFileInputRef = useRef<HTMLInputElement | null>(null)
   const termAutoPinnedRef = useRef(false)
-  // Skill-state hover popover (hovering an agent name in chat)
-  const [skillHover, setSkillHover] = useState<{ agentId: string; agentName: string; rect: { left: number; bottom: number; top: number } } | null>(null)
-  const skillShowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const skillHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  // Hover panes are transient even when the element that opened them is replaced
-  // before mouseout fires. Dismiss on the next action away from the source/pane,
-  // or whenever the page loses interaction state.
-  useEffect(() => {
-    if (!skillHover) return
-    const dismiss = () => setSkillHover(null)
-    const onPointerDown = (e: PointerEvent) => {
-      const target = e.target as HTMLElement | null
-      if (target?.closest('.fleet-skill-hover-pane')) return
-      const nick = target?.closest<HTMLElement>('.agent-nick[data-agent-id]')
-      if (nick?.dataset.agentId === skillHover.agentId) return
-      dismiss()
-    }
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') dismiss()
-    }
-    const onVisibilityChange = () => {
-      if (document.hidden) dismiss()
-    }
-    document.addEventListener('pointerdown', onPointerDown, { capture: true })
-    document.addEventListener('keydown', onKeyDown, { capture: true })
-    document.addEventListener('visibilitychange', onVisibilityChange)
-    window.addEventListener('blur', dismiss)
-    window.addEventListener('pagehide', dismiss)
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown, { capture: true })
-      document.removeEventListener('keydown', onKeyDown, { capture: true })
-      document.removeEventListener('visibilitychange', onVisibilityChange)
-      window.removeEventListener('blur', dismiss)
-      window.removeEventListener('pagehide', dismiss)
-    }
-  }, [skillHover])
   const lastAttentionTsRef = useRef<string | null>(null)
   // Tracks which chat rows have been expanded (by item key) so the state
   // survives dangerouslySetInnerHTML re-renders.
@@ -7677,16 +7505,8 @@ function FleetChatInner({ shape }: { shape: any }) {
   // Tears down any hover pane already showing when a drag starts here. Whether a
   // drag is in flight is dragCoordinator.isActive, not a flag of our own.
   const suppressSkillHoverDuringChatDrag = useCallback(() => {
-    if (skillShowTimerRef.current) {
-      clearTimeout(skillShowTimerRef.current)
-      skillShowTimerRef.current = null
-    }
-    if (skillHideTimerRef.current) {
-      clearTimeout(skillHideTimerRef.current)
-      skillHideTimerRef.current = null
-    }
-    setSkillHover(null)
-  }, [])
+    agentHover.dismiss()
+  }, [agentHover])
 
   // Store agent name maps in refs so native listeners can access current values.
   const agentNamesRef = useRef(agentNames)
@@ -8704,7 +8524,7 @@ function FleetChatInner({ shape }: { shape: any }) {
             stopEventPropagation(e)
             const target = e.target as Element | null
             if (!target) return
-            if (target.closest('button, a[href], select, [role="button"], input, .fleet-composer-gutter, .fleet-terminal-hover-pane, .fleet-skill-hover-pane')) return
+            if (target.closest('button, a[href], select, [role="button"], input, .fleet-composer-gutter, .fleet-terminal-hover-pane, .fleet-skill-hover-pane, .fleet-agent-task-hover-popover')) return
             const ta = inputRef.current as HTMLTextAreaElement | null
             if (!ta) return
             setVoiceTarget(ta, composerVoiceTargetSnapshotRef.current?.() ?? undefined)
@@ -8738,17 +8558,8 @@ function FleetChatInner({ shape }: { shape: any }) {
               onMouseLeave={() => setTermHoverVisible(false)}
             />
           )}
-          {/* Skill-state hover popover — viewport-fixed, anchored to the hovered agent name */}
-          {skillHover && (
-            <SkillHoverPane
-              agentId={skillHover.agentId}
-              agentName={skillHover.agentName}
-              agentMetadata={agentById.get(skillHover.agentId)?.metadata}
-              anchorRect={skillHover.rect}
-              onMouseEnter={() => { if (skillHideTimerRef.current) { clearTimeout(skillHideTimerRef.current); skillHideTimerRef.current = null } }}
-              onMouseLeave={() => setSkillHover(null)}
-            />
-          )}
+          {/* Unified agent hover card — shared across chat nicks and agent directory rows */}
+          <FleetAgentHoverHost />
           <SendHint
             filter={filter}
             sendTargets={sendTargets}

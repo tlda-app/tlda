@@ -6341,10 +6341,10 @@ body.phone-mode .fleet-chat-shape .fleet-composer-mode-btn {
   font-size: calc(var(--fleet-base-font, 11px) * 0.909091);
 }
 
-/* ---- Skill-state hover popover (hover an agent name in chat) ---- */
+/* ---- Unified agent hover card (shared across chat nicks & agent directory pills) ---- */
 .fleet-skill-hover-pane {
   position: fixed;
-  z-index: 600;
+  z-index: 10000;
   background: rgb(15, 15, 22);
   border: 1px solid rgba(80, 80, 110, 0.4);
   border-radius: 5px;
@@ -6357,6 +6357,22 @@ body.phone-mode .fleet-chat-shape .fleet-composer-mode-btn {
   max-height: 320px;
   overflow-y: auto;
   pointer-events: auto;
+}
+.fleet-skill-hover-pane .fleet-agents-health {
+  color: rgba(240, 185, 95, 0.92);
+}
+.fleet-skill-hover-task-row {
+  font-size: calc(var(--fleet-base-font, 11px) * 0.909091);
+  margin-top: 2px;
+  padding: 1px 3px;
+  border-radius: 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.fleet-skill-hover-task-row:hover {
+  background: rgba(255, 255, 255, 0.08);
 }
 .fleet-skill-hover-head {
   font-size: calc(var(--fleet-base-font, 11px) * 0.818182);

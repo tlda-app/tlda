@@ -46,6 +46,7 @@ import {
   type FleetAgentDirectoryRowModel,
 } from './shapes/FleetAgentDirectoryModel'
 import { PrettyName } from './shapes/PrettyName'
+import { FleetAgentHoverHost, useFleetAgentHoverActions } from './shapes/FleetAgentHoverCard'
 // @ts-ignore — vanilla JS module
 import { StandaloneChatPanel } from './fleet/StandaloneChatPanel'
 // @ts-ignore — vanilla JS module
@@ -1017,7 +1018,7 @@ async function resolveInitialChatAgent(me: string): Promise<string> {
 // attribution.
 const AGENT_CELL_RENDER_CAP = 8
 
-function ProjectAgentCell({
+export function ProjectAgentCell({
   rows,
   selectedAgentId,
   onSelectAgent,
@@ -1026,6 +1027,7 @@ function ProjectAgentCell({
   selectedAgentId: string | null
   onSelectAgent: (row: FleetAgentDirectoryRowModel) => void
 }) {
+  const agentHover = useFleetAgentHoverActions()
   return (
     <div className="project-index-agents" onPointerDown={e => e.stopPropagation()}>
       {rows.map(row => (
@@ -1033,7 +1035,21 @@ function ProjectAgentCell({
           key={row.id || row.exactName}
           className={selectedAgentId === row.id || selectedAgentId === row.exactName ? 'project-index-agent selected' : 'project-index-agent'}
           style={{ color: row.color, opacity: row.nameOpacity }}
-          title={row.hoverTitle}
+          data-agent-id={row.id || undefined}
+          data-agent-name={row.exactName}
+          onMouseEnter={e => {
+            agentHover.schedule(e.currentTarget, {
+              agentId: row.id || row.exactName,
+              agentName: row.displayName || row.exactName,
+              agent: row.agent,
+            })
+          }}
+          onMouseLeave={e => {
+            const related = e.relatedTarget instanceof HTMLElement ? e.relatedTarget : null
+            if (related?.closest('.fleet-skill-hover-pane, .fleet-agent-task-hover-popover')) return
+            agentHover.scheduleHide()
+          }}
+          onPointerDown={() => { agentHover.dismiss() }}
           onClick={e => { e.stopPropagation(); onSelectAgent(row) }}
         >
           <PrettyName prettyName={row.prettyName} />
@@ -2048,6 +2064,7 @@ function DocumentPicker({
           </div>
         </>
       )}
+      <FleetAgentHoverHost />
     </div>
   )
 }

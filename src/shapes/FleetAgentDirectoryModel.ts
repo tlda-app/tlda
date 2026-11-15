@@ -14,7 +14,7 @@ import { pretty_name_plain_text } from '../../shared/pretty_name.mjs'
 import { machineOfDaemonKey } from '../../shared/agent-move-target.mjs'
 // @ts-ignore - vanilla JS module
 import { resolveModelAlias } from '../../shared/model-alias-history.mjs'
-import { agentPanelColumnOrder, type AgentPanelSortKeys, type AgentPanelView } from './fleet-agent-panel-order'
+import { agentPanelColumnOrder, type AgentPanelSortKeys, type AgentPanelView } from './fleet-agent-panel-order.ts'
 
 const NICK_COLORS = ['#7a9ec8', '#9370db', '#c8956a', '#6aafb0', '#b87a95', '#c8b060']
 const nickMap = new Map<string, string>()
@@ -94,14 +94,14 @@ export function fleetTableDeadRowToAgent(row: any): any {
   }
 }
 
-type SpawnModelCatalogEntry = {
+export type SpawnModelCatalogEntry = {
   alias?: string
   id?: string
   description?: string
 }
 
-type FleetAgentDirectoryFormatOptions = {
-  spawnModels?: SpawnModelCatalogEntry[]
+export type FleetAgentDirectoryFormatOptions = {
+  spawnModels?: readonly SpawnModelCatalogEntry[]
 }
 
 function readableToken(value: string): string {

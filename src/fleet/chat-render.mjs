@@ -364,11 +364,12 @@ function agentNameTextOnly(agentId, getAgents, plainName = '') {
   return a ? prettyNameTextOnly(a.pretty_name, a.friendly_name) : plainName
 }
 
-export function agentNameTitle(id, ctx, existingTitle = '') {
-  const options = ctx.agentSpawnOptions?.(id) || []
-  const lastLaunch = options.length ? `Last launched with: ${options.join(' · ')}` : ''
-  const title = [existingTitle, lastLaunch].filter(Boolean).join(' — ')
-  return title ? ` title="${esc(title)}"` : ''
+function agentNowAttr(nowName) {
+  return nowName != null && String(nowName).trim() ? ` data-agent-now="${esc(String(nowName).trim())}"` : ''
+}
+
+export function agentNameTitle(_id, _ctx, _existingTitle = '') {
+  return ''
 }
 
 export function agentLaunchWarningIcon(id, ctx) {
@@ -433,8 +434,7 @@ function recipientNicksHtml(recipients, ctx, m) {
         ? period.at
         : agentNameTextOnly(id, getAgents, agentLabel(id))
       const now = period?.now ?? null
-      const title = now != null ? `now: ${now} · ${id || ''}` : ''
-      return `<span class="agent-nick ${getNickClass(id)}" data-agent-id="${esc(id)}"${agentNameTitle(id, ctx, title)}>${leadingPrettyGlyphHtml(id, getAgents)}${esc(nick)}</span>${agentLaunchWarningIcon(id, ctx)}`
+      return `<span class="agent-nick ${getNickClass(id)}" data-agent-id="${esc(id)}"${agentNowAttr(now)}>${leadingPrettyGlyphHtml(id, getAgents)}${esc(nick)}</span>${agentLaunchWarningIcon(id, ctx)}`
     })
     .join('<span class="recipient-separator">,</span>')
 }
@@ -458,7 +458,7 @@ export function renderChatLine(m, ctx) {
   const periodNick = (id, stamped) => stamped != null
     ? stamped
     : agentNameTextOnly(id, getAgents, agentLabel(id))
-  const nowTitle = (id, nowName) => agentNameTitle(id, ctx, nowName != null ? `now: ${nowName} · ${id || ''}` : '')
+  const nowTitle = (_id, nowName) => agentNowAttr(nowName)
 
   // Timer countdown: live countdown for active timers. Remaining is computed
   // from data-timer-until at render time and re-ticked each second by the
@@ -581,7 +581,7 @@ export function renderChatLine(m, ctx) {
     return `<div class="chat-line plan-approval-card" data-agent-id="${agentId}" data-msg-ts="${esc(m.timestamp || '')}" data-msg-from="${esc(m.from || '')}">
       <span class="chat-ts">${ts}</span>
       <div class="lifecycle-card lc-plan-approval">
-        <div class="lc-header"><span class="lc-icon">\uD83D\uDCCB</span> <span class="lc-title">Ready to proceed</span> <span class="lc-routing"><span class="${agentCls}"${agentNameTitle(m._agentId || m.from || '', ctx)}>${label}</span>${agentLaunchWarningIcon(m._agentId || m.from || '', ctx)} wants to start implementation</span></div>
+        <div class="lc-header"><span class="lc-icon">\uD83D\uDCCB</span> <span class="lc-title">Ready to proceed</span> <span class="lc-routing"><span class="agent-nick ${agentCls}" data-agent-id="${agentId}">${label}</span>${agentLaunchWarningIcon(m._agentId || m.from || '', ctx)} wants to start implementation</span></div>
         ${planHtml}
         <div class="plan-approval-hint">Reply <strong>yes</strong> / <strong>no</strong> in chat, or use buttons above</div>
       </div></div>`

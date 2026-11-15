@@ -1,7 +1,8 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { PrettyName } from './PrettyName'
+import { useFleetAgentHoverActions } from './FleetAgentHoverCard'
 import { runtimeStatusName } from '../../shared/fleet-runtime-status.mjs'
-import { fleetAgentProject } from './fleet-agent-panel-order'
+import { fleetAgentProject } from './fleet-agent-panel-order.ts'
 import {
   fleetAgentLabelColor,
   isNativeFleetSubagent,
@@ -580,14 +581,31 @@ export function FleetAgentDirectoryNameColumn({
   onAgentPointerDown?: (e: React.PointerEvent, row: FleetAgentDirectoryRowModel) => void
   onAgentPointerUp?: (e: React.PointerEvent, row: FleetAgentDirectoryRowModel) => void
 }) {
+  const agentHover = useFleetAgentHoverActions()
   return (
     <span
       className="fleet-agents-col-name fleet-agents-pill"
       style={{ color: row.color, opacity: row.nameOpacity, display: 'flex', alignItems: 'center' }}
-      title={row.hoverTitle}
+      data-agent-id={row.id || undefined}
+      data-agent-name={row.exactName}
       data-label={row.exactName}
       data-mode="dm"
-      onPointerDown={(e) => onAgentPointerDown?.(e, row)}
+      onMouseEnter={(e) => {
+        agentHover.schedule(e.currentTarget, {
+          agentId: row.id || row.exactName,
+          agentName: row.displayName || row.exactName,
+          agent: row.agent,
+        })
+      }}
+      onMouseLeave={(e) => {
+        const related = e.relatedTarget instanceof HTMLElement ? e.relatedTarget : null
+        if (related?.closest('.fleet-skill-hover-pane, .fleet-agent-task-hover-popover')) return
+        agentHover.scheduleHide()
+      }}
+      onPointerDown={(e) => {
+        agentHover.dismiss()
+        onAgentPointerDown?.(e, row)
+      }}
       onPointerUp={(e) => onAgentPointerUp?.(e, row)}
     >
       <PrettyName prettyName={row.prettyName} slotWidth={15} />

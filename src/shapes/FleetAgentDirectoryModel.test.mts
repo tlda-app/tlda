@@ -1,6 +1,6 @@
 import ts from 'typescript'
-import { clickColumn, normalizeAgentsView, type AgentPanelSortKeys } from './fleet-agent-panel-order'
-import { fleetAgentModelLabel, orderFleetAgentDirectory, toFleetAgentDirectoryRow } from './FleetAgentDirectoryModel'
+import { clickColumn, normalizeAgentsView, type AgentPanelSortKeys } from './fleet-agent-panel-order.ts'
+import { fleetAgentModelLabel, orderFleetAgentDirectory, toFleetAgentDirectoryRow } from './FleetAgentDirectoryModel.ts'
 
 // This test lives under the browser tsconfig. Load its Node-only test tools
 // dynamically so their ambient timer types do not change the application.
@@ -20,7 +20,7 @@ function equal(actual: unknown, expected: unknown, label: string) {
   if (actual !== expected) throw new Error(`${label}: expected ${String(expected)}, got ${String(actual)}`)
 }
 
-const { formatFleetAgentModel } = await import('./FleetAgentDirectoryModel')
+const { formatFleetAgentModel } = await import('./FleetAgentDirectoryModel.ts')
 
 // Live-catalog shape: entries the daemon serves (alias + id, no description).
 const catalog = {
@@ -57,7 +57,7 @@ const {
   projectFleetAgentAccountLoadResult,
   projectFleetAgentDirectoryContext,
   projectFleetAgentDirectoryFolding,
-} = await import('./FleetAgentDirectoryModel')
+} = await import('./FleetAgentDirectoryModel.ts')
 
 const parentAgent = {
   id: 'fleet:parent-1',

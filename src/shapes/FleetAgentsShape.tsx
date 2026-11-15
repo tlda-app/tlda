@@ -53,6 +53,7 @@ import {
   toFleetAgentDirectoryRow,
 } from './FleetAgentDirectoryRow'
 import { fleetAgentModelLabel, fleetTableDeadRowToAgent, orderFleetAgentDirectory, projectFleetAgentDirectoryContext } from './FleetAgentDirectoryModel'
+import { FleetAgentHoverHost, useFleetAgentHoverActions } from './FleetAgentHoverCard'
 import { getFleetHttpBase, getSpawnMailbox, ensureFleetAgentsHeld } from '../fleet/fleet-data.mjs'
 import { confirmedMintAgent, mintOutcome, type MintOutcome } from '../fleet/mint-outcome'
 
@@ -829,6 +830,10 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     }
     return { projects, names, models }
   }, [listedAgents, projectContextNames, spawnModelInfo.models])
+  const agentHover = useFleetAgentHoverActions()
+  useEffect(() => {
+    agentHover.setSpawnModels(spawnModelInfo.models)
+  }, [agentHover, spawnModelInfo.models])
   const spawnModels = spawnModelInfo.aliases
   const defaultSpawnModel = spawnModelInfo.defaultAlias
   const [catName] = useState(() => CAT_NAMES[Math.floor(Math.random() * CAT_NAMES.length)])
@@ -1301,6 +1306,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
         </div>
         </div>
       </div>
+      <FleetAgentHoverHost />
     </HTMLContainer>
   )
 }

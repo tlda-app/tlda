@@ -149,12 +149,11 @@ test('daemon process-liveness attaches launch_metadata on alive transitions and 
   assert.equal(sent[1].launch_metadata, undefined)
 })
 
-test('SkillHoverPane merges liveAgent and caller metadata instead of shadowing, and inline chat agent names use colorized draggable agent-nick spans', () => {
-  const chatSource = read('src/shapes/FleetChatShape.tsx')
-  const hoverPane = chatSource.slice(
-    chatSource.indexOf('function SkillHoverPane('),
-    chatSource.indexOf('function SkillHoverPane(') + 1800,
-  )
+test('FleetAgentHoverCard merges liveAgent and caller metadata instead of shadowing, and inline chat agent names use colorized draggable agent-nick spans', () => {
+  const hoverSource = read('src/shapes/FleetAgentHoverCard.tsx')
+  const start = hoverSource.indexOf('export function FleetAgentHoverCard(')
+  assert.ok(start >= 0, 'FleetAgentHoverCard exported from src/shapes/FleetAgentHoverCard.tsx')
+  const hoverPane = hoverSource.slice(start)
   assert.match(hoverPane, /effectiveAgentMetadata\(liveAgent\)/)
   assert.match(hoverPane, /\.\.\.\(liveAgent\?\.metadata \|\| \{\}\)/)
   assert.match(hoverPane, /\.\.\.\(agentMetadata \|\| \{\}\)/)
