@@ -88,6 +88,16 @@ export function integrationItems(spec, projectsDir) {
   return { items, skipped, assets: [...(spec.assets || [])], outputs: [...(spec.outputs || [])] }
 }
 
+/** The retained build's own file at this course path, or null. */
+function retainedFile(artifact, file) {
+  const path = String(file || '').replace(/\\/g, '/')
+  if (!path || path.startsWith('/') || path.split('/').some(part => part === '..' || part === '')) return null
+  const target = resolve(artifact.output, path)
+  const fromArtifact = relative(resolve(artifact.output), target)
+  if (!fromArtifact || fromArtifact.startsWith(`..${sep}`)) return null
+  return existsSync(target) && statSync(target).isFile() ? target : null
+}
+
 function hasDeclaredOutput(artifact, output) {
   if (!output || typeof output.source !== 'string' || typeof output.file !== 'string') return true
   const file = output.file.replace(/\\/g, '/')
@@ -157,8 +167,18 @@ export async function preparePreviewIntegration({ courseDir, projectsDir, storeR
     const selected = outputs.filter(output => output?.source === item.root)
     return selected.length === 0 || selected.some(output => carriedOutputs.includes(output))
   })
+  // A download a linked item's retained build produced (its handout zip or
+  // PDF) comes from that build, the file testing serves. Only a download no
+  // linked build holds comes from the course checkout.
+  const assetSources = assets.map(path => {
+    for (const item of linkable) {
+      const from = retainedFile(artifactByRoot.get(item.root), path)
+      if (from) return { path, from }
+    }
+    return { path }
+  })
   return {
-    spec: selection, assets, outputs: carriedOutputs, items: linkable,
+    spec: selection, assets: assetSources, outputs: carriedOutputs, items: linkable,
     // These are the exact immutable builds carried by this preparation, not a
     // second read of selections which may have moved while an installer waits.
     inputFingerprint: createHash('sha256').update(JSON.stringify({
@@ -174,8 +194,9 @@ export async function preparePreviewIntegration({ courseDir, projectsDir, storeR
 
 async function copyCourseAssetsToBook(courseDir, bookDir, assets, log) {
   const skipped = []
-  for (const rel of assets) {
-    const source = join(courseDir, rel)
+  for (const asset of assets) {
+    const rel = typeof asset === 'string' ? asset : asset.path
+    const source = typeof asset === 'string' || !asset.from ? join(courseDir, rel) : asset.from
     if (!existsSync(source)) {
       const item = { source: rel, reason: 'asset missing' }
       skipped.push(item)
@@ -443,7 +464,7 @@ export function recordPreviewBlocked(statePath, refusal, at = new Date().toISOSt
 }
 
 /** Install the one bound preparation on the existing local file-host tree. */
-export async function installPreparedPreview({ spec, items, outputs, contentTime, skipped = [], courseDir, storeRoot,
+export async function installPreparedPreview({ spec, items, outputs, assets = spec.assets || [], contentTime, skipped = [], courseDir, storeRoot,
   staticDir, distDir, configDir, publicationConfigDir, document = null, branch = 'main', replaceClient = false, log = console.log }) {
   if (!staticDir || !configDir || !publicationConfigDir) throw new Error('Bound file preview requires its served directory and both deployment configuration directories')
   const release = await lockfile.lock(staticDir, { realpath: false, stale: 120000, update: 15000, retries: { retries: 20, minTimeout: 250, maxTimeout: 2000 } })
@@ -471,7 +492,7 @@ export async function installPreparedPreview({ spec, items, outputs, contentTime
       const report = JSON.parse(readFileSync(reportPath, 'utf8'))
       writeFileSync(reportPath, `${JSON.stringify({ ...report, linkedAt: contentTime }, null, 2)}\n`)
     }
-    const half = await assembleStaticHalf({ linkedBookDir, courseDir, assets: spec.assets || [], staticDir: join(incoming, 'static'),
+    const half = await assembleStaticHalf({ linkedBookDir, courseDir, assets, staticDir: join(incoming, 'static'),
       previousStaticDir: existsSync(join(staticDir, 'static')) ? join(staticDir, 'static') : null,
       previousPages: existsSync(join(staticDir, 'static')) ? readPublicationStaticPages(staticDir) : null,
       indexText: spec.indexText, log })

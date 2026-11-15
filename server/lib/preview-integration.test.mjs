@@ -194,6 +194,29 @@ test('every static assembly withholds a carried or newly selected handout page t
   assert.match(logs.join('\n'), /withheld book\/homework\/hw\.html/)
 })
 
+test('a handout the linked item\'s retained build produced comes from that build, not the course checkout', async t => {
+  const h = await harness()
+  t.after(() => rmSync(h.root, { recursive: true, force: true }))
+  const spec = JSON.parse(readFileSync(join(h.courseDir, 'bin/book-spec.json'), 'utf8'))
+  const { entry } = readIntegrationArtifact('hw', 'homework/hw.qmd', 'main', h.storeRoot)
+  mkdirSync(join(entry.output, 'homework', 'handouts'), { recursive: true })
+  writeFileSync(join(entry.output, 'homework', 'handouts', 'missing-handout.zip'), 'built zip')
+  writeFileSync(join(entry.output, 'homework', 'handouts', 'sample-handout.zip'), 'newer built zip')
+  const prepared = await preparePreviewIntegration({ ...h, spec })
+  assert.deepEqual(prepared.assets.map(asset => [asset.path, asset.from ? 'build' : 'course']), [
+    ['homework/handouts/sample-handout.zip', 'build'],
+    ['homework/handouts/missing-handout.zip', 'build'],
+  ])
+  const linked = join(h.root, 'linked')
+  writePage(linked, 'chapters/a.html', 'Alpha', 'Current Alpha')
+  writeFileSync(join(linked, 'page-info.json'), JSON.stringify([{ file: 'chapters/a.html', width: 1041, height: 1000 }]))
+  const out = join(h.root, 'static-out')
+  const half = await assembleStaticHalf({ linkedBookDir: linked, courseDir: h.courseDir, assets: prepared.assets, staticDir: out })
+  assert.equal(readFileSync(join(out, 'book/homework/handouts/missing-handout.zip'), 'utf8'), 'built zip')
+  assert.equal(readFileSync(join(out, 'book/homework/handouts/sample-handout.zip'), 'utf8'), 'newer built zip')
+  assert.equal(half.skippedAssets.length, 0)
+})
+
 const LANDING = '<html><head><title>Course</title><link rel="stylesheet" href="css/site.css"></head>'
   + '<body><table><tbody><tr><td>Day</td><td><a href="book/chapters/a.html">Alpha</a> '
   + '<a href="book/homework/handouts/sample-handout.zip">Download</a> '
