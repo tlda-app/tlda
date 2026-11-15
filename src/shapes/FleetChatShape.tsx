@@ -19,7 +19,7 @@ import {
 } from 'tldraw'
 import { fleetChatProps } from '../../shared/shapes/fleet-panel-schema.mjs'
 import { timeShort } from '../../shared/time-short.mjs'
-import { Fragment, useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo, useContext, memo, useSyncExternalStore, forwardRef, useImperativeHandle, useId } from 'react'
+import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo, useContext, memo, useSyncExternalStore, forwardRef, useImperativeHandle, useId } from 'react'
 import { createPortal } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { probe } from '../perf-probe'
@@ -124,10 +124,7 @@ import { FleetAgentHoverHost, useFleetAgentHoverActions } from './FleetAgentHove
 // @ts-ignore — vanilla JS module
 import {
   INTERACTION_MODE_OPTIONS,
-  effectiveInteractionModeState,
-  fetchAgentInteractionMode,
   postAgentInteractionMode,
-  resolveInteractionModeTargetAgent,
 } from '../fleet/interaction-mode-control.mjs'
 import { FleetHudRenderGate } from './useIsInViewport'
 import {
@@ -5513,6 +5510,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       // Native tldraw pill translation does not use dragCoordinator. Both drag
       // paths suppress the name hover that would otherwise cover the filter UI.
       if (dragCoordinator.isActive || hasActiveFleetPill()) return
+      if ((e.target as HTMLElement | null)?.closest?.('.agent-mode-glyph')) return
       const nick = (e.target as HTMLElement | null)?.closest?.('.agent-nick[data-agent-id]') as HTMLElement | null
       if (!nick) return
       const related = e.relatedTarget instanceof Node ? e.relatedTarget : null
@@ -5543,6 +5541,75 @@ function FleetChatInner({ shape }: { shape: any }) {
       logEl.removeEventListener('mouseout', onNickOut)
     }
   }, [chatLogEl, agentHover])
+
+  // The interaction-mode glyph on an agent's chat name is that agent's mode
+  // control: a click opens a picker of the three glyphs, and a choice posts the
+  // agent's new mode. Captured here so the name's drag and hover never start.
+  const [modePicker, setModePicker] = useState<null | {
+    agentId: string
+    mode: string
+    left: number
+    top: number
+    pending: boolean
+    error: string | null
+  }>(null)
+  useEffect(() => {
+    const logEl = chatLogEl
+    if (!logEl) return
+    function onGlyphDown(e: PointerEvent) {
+      const glyph = (e.target as HTMLElement | null)?.closest?.('.agent-mode-glyph') as HTMLElement | null
+      const agentId = (glyph?.closest('.agent-nick[data-agent-id]') as HTMLElement | null)?.dataset.agentId
+      if (!glyph || !agentId) return
+      e.stopPropagation()
+      e.preventDefault()
+      agentHover.scheduleHide()
+      const rect = glyph.getBoundingClientRect()
+      setModePicker(current => current?.agentId === agentId ? null : {
+        agentId,
+        mode: glyph.dataset.mode || '',
+        left: rect.left,
+        top: rect.bottom + 2,
+        pending: false,
+        error: null,
+      })
+    }
+    logEl.addEventListener('pointerdown', onGlyphDown, true)
+    return () => logEl.removeEventListener('pointerdown', onGlyphDown, true)
+  }, [chatLogEl, agentHover])
+  useEffect(() => {
+    if (!modePicker) return
+    function onOutside(e: PointerEvent) {
+      const target = e.target as HTMLElement | null
+      if (target?.closest?.('.agent-mode-picker, .agent-mode-glyph')) return
+      setModePicker(null)
+    }
+    function onKey(e: KeyboardEvent) {
+      if (e.key === 'Escape') setModePicker(null)
+    }
+    // The picker is fixed where the glyph was; a pan or scroll moves the glyph.
+    const close = () => setModePicker(null)
+    document.addEventListener('pointerdown', onOutside, true)
+    document.addEventListener('keydown', onKey, true)
+    document.addEventListener('wheel', close, { capture: true, passive: true })
+    return () => {
+      document.removeEventListener('pointerdown', onOutside, true)
+      document.removeEventListener('keydown', onKey, true)
+      document.removeEventListener('wheel', close, true)
+    }
+  }, [modePicker])
+  const chooseAgentMode = useCallback((agentId: string, mode: string) => {
+    setModePicker(current => current && { ...current, pending: true, error: null })
+    postAgentInteractionMode(agentId, mode, {
+      setBy: railIdentity.name || railIdentity.id || 'ui',
+      apiBase: FLEET_API,
+    })
+      .then(() => setModePicker(null))
+      .catch((err: any) => setModePicker(current => current && {
+        ...current,
+        pending: false,
+        error: `Mode not changed: ${err?.message || err}`,
+      }))
+  }, [railIdentity.name, railIdentity.id])
 
   // Live countdown ticker: timer-countdown lines render a frozen number, so each
   // second we recompute remaining from data-timer-until and update the text in
@@ -7273,88 +7340,6 @@ function FleetChatInner({ shape }: { shape: any }) {
   // The chat holds the agents its filter names, dead ones included
   // (holdFleetAgentsForFilter), so the list answers dead or alive.
   const deadTargetAgent = listDeadTargetAgent
-  const modeTargetAgent = useMemo(
-    () => resolveInteractionModeTargetAgent({ sendTargets, filter, agents, resolveTargetAgents }),
-    [sendTargets, filter, agents, resolveTargetAgents],
-  )
-  const [fetchedInteractionModes, setFetchedInteractionModes] = useState<Record<string, any>>({})
-  const [optimisticInteractionMode, setOptimisticInteractionMode] = useState<null | {
-    agentId: string
-    mode: string
-    baseRevision: number
-    pending: boolean
-    error?: string | null
-  }>(null)
-  const modeRequestSeqRef = useRef(0)
-
-  useEffect(() => {
-    const agentId = modeTargetAgent?.id
-    if (!agentId) return
-    if (modeTargetAgent?.metadata?.interactionMode?.mode) return
-    let cancelled = false
-    fetchAgentInteractionMode(agentId, { apiBase: FLEET_API })
-      .then((state: any) => {
-        if (cancelled || !state) return
-        setFetchedInteractionModes(prev => (
-          prev[agentId]?.revision === state.revision && prev[agentId]?.mode === state.mode
-            ? prev
-            : { ...prev, [agentId]: state }
-        ))
-      })
-      .catch(() => { /* live agents store stays primary */ })
-    return () => { cancelled = true }
-  }, [modeTargetAgent?.id, modeTargetAgent?.metadata?.interactionMode?.mode])
-
-  const modeUiState = useMemo(
-    () => effectiveInteractionModeState({
-      agent: modeTargetAgent,
-      fetchedState: modeTargetAgent?.id ? fetchedInteractionModes[modeTargetAgent.id] : null,
-      optimisticState: optimisticInteractionMode,
-    }),
-    [modeTargetAgent, fetchedInteractionModes, optimisticInteractionMode],
-  )
-
-  const selectAgentInteractionMode = useCallback((nextMode: string) => {
-    const target = modeTargetAgent
-    if (!target?.id) return
-    if (modeUiState.mode === nextMode && modeUiState.recorded && !modeUiState.pending) return
-    const baseRevision = Number(
-      target?.metadata?.interactionMode?.revision
-      ?? fetchedInteractionModes[target.id]?.revision
-      ?? 0,
-    ) || 0
-    const seq = ++modeRequestSeqRef.current
-    setOptimisticInteractionMode({
-      agentId: target.id,
-      mode: nextMode,
-      baseRevision,
-      pending: true,
-      error: null,
-    })
-    postAgentInteractionMode(target.id, nextMode, {
-      setBy: railIdentity.name || railIdentity.id || 'ui',
-      apiBase: FLEET_API,
-    })
-      .then((saved: any) => {
-        if (saved) {
-          setFetchedInteractionModes(prev => ({ ...prev, [target.id]: saved }))
-        }
-        if (modeRequestSeqRef.current === seq) {
-          setOptimisticInteractionMode(null)
-        }
-      })
-      .catch((err: any) => {
-        if (modeRequestSeqRef.current === seq) {
-          setOptimisticInteractionMode({
-            agentId: target.id,
-            mode: modeUiState.mode,
-            baseRevision,
-            pending: false,
-            error: err?.message || 'Mode switch failed',
-          })
-        }
-      })
-  }, [modeTargetAgent, modeUiState.mode, modeUiState.recorded, modeUiState.pending, fetchedInteractionModes, railIdentity.name, railIdentity.id])
   const [reanimateStatus, setReanimateStatus] = useState<null | { agentId: string; state: 'pending' | 'queued' | 'error'; message?: string }>(null)
   useEffect(() => {
     setReanimateStatus(current => (
@@ -8560,6 +8545,31 @@ function FleetChatInner({ shape }: { shape: any }) {
           )}
           {/* Unified agent hover card — shared across chat nicks and agent directory rows */}
           <FleetAgentHoverHost />
+          {modePicker && createPortal(
+            <div
+              className="agent-mode-picker"
+              role="menu"
+              aria-label="Interaction mode"
+              style={{ left: modePicker.left, top: modePicker.top }}
+              onPointerDown={(e) => e.stopPropagation()}
+            >
+              {INTERACTION_MODE_OPTIONS.map((opt: any) => (
+                <button
+                  key={opt.mode}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={modePicker.mode === opt.mode}
+                  className={'agent-mode-glyph' + (modePicker.mode === opt.mode ? ' is-active' : '')}
+                  data-mode={opt.mode}
+                  title={opt.label}
+                  disabled={modePicker.pending}
+                  onClick={() => chooseAgentMode(modePicker.agentId, opt.mode)}
+                >{opt.glyph}</button>
+              ))}
+              {modePicker.error && <span className="agent-mode-picker-error" role="alert">{modePicker.error}</span>}
+            </div>,
+            document.body,
+          )}
           <SendHint
             filter={filter}
             sendTargets={sendTargets}
@@ -8858,50 +8868,6 @@ function FleetChatInner({ shape }: { shape: any }) {
               } as any}
             />
           </div>
-          {modeTargetAgent && (
-            <div
-              className="fleet-composer-mode-bar"
-              data-testid="fleet-composer-mode-bar"
-              role="group"
-              aria-label={`Interaction mode for ${agentDisplayName(modeTargetAgent) || modeTargetAgent.id}`}
-              data-active-mode={modeUiState.mode}
-              data-recorded={modeUiState.recorded ? 'true' : 'false'}
-              data-pending={modeUiState.pending ? 'true' : 'false'}
-            >
-              {INTERACTION_MODE_OPTIONS.map((opt: any, idx: number) => {
-                const active = modeUiState.mode === opt.mode
-                const targetLabel = agentDisplayName(modeTargetAgent) || modeTargetAgent.id.replace('fleet:', '')
-                return (
-                  <Fragment key={opt.mode}>
-                    {idx > 0 && <span className="fleet-composer-mode-sep" aria-hidden="true">|</span>}
-                    <button
-                      type="button"
-                      className={`fleet-composer-mode-btn${active ? ' is-active' : ''}`}
-                      data-testid={`fleet-composer-mode-${opt.mode}`}
-                      data-mode={opt.mode}
-                      aria-pressed={active}
-                      title={`${opt.label} (${opt.shortLabel}) — ${targetLabel}`}
-                      aria-label={`${opt.shortLabel} (${opt.label}) for ${targetLabel}`}
-                      onPointerUp={(e) => {
-                        stopEventPropagation(e)
-                        selectAgentInteractionMode(opt.mode)
-                      }}
-                      onClick={(e) => {
-                        stopEventPropagation(e)
-                        if (e.detail === 0) selectAgentInteractionMode(opt.mode)
-                      }}
-                    >
-                      <span className="agent-mode-glyph" aria-hidden="true">{opt.glyph}</span>
-                      <span className="fleet-composer-mode-label">{opt.shortLabel}</span>
-                    </button>
-                  </Fragment>
-                )
-              })}
-              {modeUiState.error && (
-                <span className="fleet-composer-mode-error" role="status" title={modeUiState.error}>!</span>
-              )}
-            </div>
-          )}
           {composerUploads.map(upload => (
             <div key={upload.id} className="fleet-composer-upload-status" role="status">
               {upload.error ? `Upload failed: ${upload.label} (${upload.error})` : `Uploading ${upload.label}…`}
