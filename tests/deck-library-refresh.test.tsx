@@ -1,0 +1,121 @@
+import assert from 'node:assert/strict'
+import { registerHooks } from 'node:module'
+import test from 'node:test'
+import { JSDOM } from 'jsdom'
+
+// Keep the real Library, parser, copy extraction, and frame addressing. Substitute
+// only its surrounding editor/services so pending source reads can be controlled.
+const substitutes: Record<string, string> = {
+  '/src/useYjsSync.ts': 'export const onBuildProgressSignal = fn => { globalThis.libraryBuildSignal = fn; return () => {} }',
+  '/src/wm/editor-host-bridge.ts': 'export const getMainEditor = () => globalThis.libraryEditor',
+  '/src/historyStore.ts': 'export const fetchShadowVersions = async () => []; export const fetchSourceRevisions = async () => []',
+  '/src/fleet/useProjectPreambleMacros.ts': 'export const useProjectPreambleMacros = () => ({})',
+  '/src/preferences.ts': 'export const subscribePref = () => () => {}',
+  '/src/readabilityProfile.ts': 'export const readabilityStyleVars = () => ({})',
+  '/src/katexMacros.ts': 'export const getActiveMacros = () => ({})',
+  '/src/shapes/FleetPanelChrome.tsx': 'export const FleetPanelButtonGroup = () => null',
+  '/src/shapes/fleet-layout-plan.ts': 'export const isTwoMarginLayoutShape = () => false',
+}
+registerHooks({
+  load(url, context, next) {
+    if (url.includes('/node_modules/tldraw/')) return {
+      format: 'module', shortCircuit: true,
+      source: 'export const stopEventPropagation = e => e.stopPropagation(); export const useEditor = () => globalThis.libraryEditor',
+    }
+    const entry = Object.entries(substitutes).find(([suffix]) => url.endsWith(suffix))
+    if (entry) return { format: 'module', shortCircuit: true, source: entry[1] }
+    if (url.endsWith('.css')) return { format: 'module', shortCircuit: true, source: '' }
+    return next(url, context)
+  },
+})
+
+test('Library keeps unchanged previews through pending refreshes and refreshes changed rendered slides', async () => {
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'https://example.test/' })
+  Object.assign(dom.window, { __TLDA_CONFIG__: {
+    name: 'test', database: { http: 'https://example.test', ws: 'wss://example.test' },
+    store: { http: 'https://example.test', ws: 'wss://example.test' },
+    licenseKey: '', pages: 'store', basePath: '/',
+  } })
+  Object.assign(globalThis, {
+    window: dom.window, document: dom.window.document, localStorage: dom.window.localStorage,
+    DOMParser: dom.window.DOMParser, IS_REACT_ACT_ENVIRONMENT: true,
+    libraryEditor: { getCurrentPageShapes: () => [{ type: 'html-page', props: { source: 'decks/lesson.qmd' } }] },
+  })
+  const React = await import('react')
+  Object.assign(globalThis, { React })
+  const { act, createElement } = React
+  const { createRoot } = await import('react-dom/client')
+  const { ProjectContext } = await import('../src/PanelContext')
+  const { FleetDeckLibraryComponent } = await import('../src/shapes/FleetDeckLibraryShape')
+  let source = '## First {#first .library}\n\n- First point\n\n## Second {#second .library}\n\n- Second point\n'
+  let firstHtml = '<h2>First</h2><p>First point</p>'
+  let secondHtml = '<h2>Second</h2><p>Second point</p>'
+  let pending: ((response: Response) => void) | undefined
+  let holdSource = false
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async input => {
+    const url = String(input)
+    if (url.endsWith('/api/projects')) return Response.json({ projects: [] })
+    if (url.includes('/source/') || url.includes('/history/shadow/source')) {
+      if (holdSource) return new Promise(resolve => { pending = resolve })
+      return new Response(source, { headers: { 'X-TLDA-Source-Revision': 'initial' } })
+    }
+    if (url.startsWith('/docs/')) return new Response(
+      `<div class="reveal"><div class="slides"><section id="first" class="library">${firstHtml}</section><section id="second" class="library">${secondHtml}</section></div></div>`,
+    )
+    throw new Error(`Unexpected fetch ${url}`)
+  }
+  const root = createRoot(document.getElementById('root')!)
+  const shape = { id: 'shape:library', type: 'fleet-deck-library', props: { w: 600, h: 600, layout: 'tiles' } }
+  const render = async (sourceRevision = '') => {
+    await act(async () => {
+      root.render(createElement(ProjectContext.Provider, { value: { projectName: 'lesson' } as any },
+        createElement(FleetDeckLibraryComponent, { shape: { ...shape, props: { ...shape.props, sourceRevision } } as any })))
+    })
+  }
+  const frames = () => Array.from(document.querySelectorAll('iframe'))
+  const build = async () => {
+    await act(async () => (globalThis as any).libraryBuildSignal({ phase: 'done' }))
+  }
+  const finishSource = async () => {
+    assert.ok(pending, 'source request is held')
+    await act(async () => pending!(new Response(source, { headers: { 'X-TLDA-Source-Revision': 'next' } })))
+    pending = undefined
+  }
+  try {
+    await render()
+    const initial = frames()
+    assert.equal(initial.length, 2)
+    holdSource = true
+    await build()
+    assert.deepEqual(frames(), initial, 'pending refresh must not unmount either iframe')
+    assert.doesNotMatch(document.body.textContent!, /Loading library/)
+    await finishSource()
+    assert.deepEqual(frames(), initial, 'identical source/rendered content keeps both frames')
+
+    source = source.replace('First point', 'Changed point')
+    firstHtml = firstHtml.replace('First point', 'Changed point')
+    await build()
+    await finishSource()
+    const changed = frames()
+    assert.notEqual(changed[0], initial[0], 'changed slide at the same address must reload')
+    assert.equal(changed[1], initial[1], 'neighbouring unchanged slide must survive')
+
+    secondHtml = secondHtml.replace('Second point', 'Computed result: 42')
+    await build()
+    await finishSource()
+    assert.notEqual(frames()[1], changed[1], 'changed computed output must reload even with unchanged QMD')
+    assert.equal(frames()[0], changed[0])
+
+    await render('build-abcdef0')
+    assert.equal(frames().length, 0, 'revision switches retain the existing loading behavior')
+    assert.match(document.body.textContent!, /Loading library/)
+    assert.ok(pending)
+    await act(async () => pending!(new Response('', { status: 503 })))
+    assert.match(document.body.textContent!, /HTTP 503/, 'source failure stays visible')
+  } finally {
+    await act(async () => root.unmount())
+    globalThis.fetch = originalFetch
+    dom.window.close()
+  }
+})

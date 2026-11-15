@@ -79,7 +79,7 @@ interface CachedDeckHtmlInfo {
   ok: boolean
   width: number
   height: number
-  slidesById: Map<string, { at: Address; library: boolean }>
+  slidesById: Map<string, { at: Address; library: boolean; html: string }>
 }
 
 const deckHtmlInfoCache = new Map<string, Promise<CachedDeckHtmlInfo>>()
@@ -108,7 +108,7 @@ function loadDeckHtmlInfo(deckHtmlPath: string): Promise<CachedDeckHtmlInfo> {
         return { ok: false, width: 960, height: 700, slidesById: new Map() }
       }
       const { width, height } = readDeckDimensions(html)
-      const slidesById = new Map<string, { at: Address; library: boolean }>()
+      const slidesById = new Map<string, { at: Address; library: boolean; html: string }>()
       for (const sec of Array.from(doc.querySelectorAll('.reveal .slides section[id]'))) {
         const id = sec.getAttribute('id')
         if (!id) continue
@@ -124,7 +124,7 @@ function loadDeckHtmlInfo(deckHtmlPath: string): Promise<CachedDeckHtmlInfo> {
         const el = placeElement(doc, { kind: 'slide', slideId: id }) || sec
         const at = sectionAddress(doc, el, isLib)
         if (at) {
-          slidesById.set(id, { at, library: isLib })
+          slidesById.set(id, { at, library: isLib, html: el.outerHTML })
         }
       }
       return { ok: true, width, height, slidesById }
@@ -313,9 +313,10 @@ function DeckLibrarySlidePreviewBox({
   const [resolved, setResolved] = useState<{
     loading: boolean
     src: string | null
+    html: string
     authoredW: number
     authoredH: number
-  }>({ loading: true, src: null, authoredW: 960, authoredH: 700 })
+  }>({ loading: true, src: null, html: '', authoredW: 960, authoredH: 700 })
   const [measuredBoxes, setMeasuredBoxes] = useState<MeasuredBlockBox[]>([])
 
   useEffect(() => {
@@ -332,7 +333,7 @@ function DeckLibrarySlidePreviewBox({
 
   useEffect(() => {
     if (!deckHtmlPath) {
-      setResolved({ loading: false, src: null, authoredW: 960, authoredH: 700 })
+      setResolved({ loading: false, src: null, html: '', authoredW: 960, authoredH: 700 })
       return
     }
     let cancelled = false
@@ -341,12 +342,13 @@ function DeckLibrarySlidePreviewBox({
       if (cancelled) return
       const hit = info.slidesById.get(slide.id)
       if (!info.ok || !hit) {
-        setResolved({ loading: false, src: null, authoredW: info.width, authoredH: info.height })
+        setResolved({ loading: false, src: null, html: '', authoredW: info.width, authoredH: info.height })
         return
       }
       setResolved({
         loading: false,
         src: frameSrc(deckHtmlPath, hit.at, hit.library || slide.library),
+        html: hit.html,
         authoredW: info.width,
         authoredH: info.height,
       })
@@ -396,6 +398,9 @@ function DeckLibrarySlidePreviewBox({
       {resolved.src ? (
         <>
           <iframe
+            // Preserve unchanged previews, but reload changed rendered content even
+            // when its address and QMD are unchanged (for example, computed output).
+            key={resolved.html}
             ref={iframeRef}
             className="fleet-deck-library-slide-iframe"
             src={resolved.src}
@@ -608,6 +613,7 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
     loading: boolean
     error: string | null
   }>({ source: '', revision: '', file: '', loading: true, error: null })
+  const loadedSourceScope = useRef('')
   const [buildEpoch, setBuildEpoch] = useState(0)
 
   useEffect(() => {
@@ -657,7 +663,6 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
       return
     }
     const ctrl = new AbortController()
-    setSourceSnapshot(prev => ({ ...prev, loading: true, error: null }))
     void (async () => {
       try {
         let targetFile = ''
@@ -681,12 +686,22 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
           })
           return
         }
+        const scope = JSON.stringify([effectiveProject, targetFile, selectedRevision])
+        // A refresh of the loaded source keeps its preview frames mounted.
+        // Initial loads and project/file/revision switches retain the loader.
+        setSourceSnapshot(prev => ({
+          ...prev,
+          loading: !prev.file || loadedSourceScope.current !== scope,
+          error: null,
+        }))
         const snap = await fetchDeckSource(
           effectiveProject,
           targetFile,
           selectedRevision || null,
           ctrl.signal,
         )
+        if (ctrl.signal.aborted) return
+        loadedSourceScope.current = scope
         setSourceSnapshot({
           source: snap.source,
           revision: snap.revision,
