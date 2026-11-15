@@ -460,15 +460,47 @@ test('invoked project root follows the deployed symlink across a release flip', 
     'an entry path outside this layout falls back to the module project root')
 })
 
-test('rendered text rejoins a browser wrap and keeps the author\'s breaks, saying nothing about either', () => {
+test('rendered text marks browser soft-wraps inline with [wrap] and keeps authored breaks as plain newlines', () => {
   const text = renderedFrameText([
     { tag: 'h2', text: 'Power', lines: ['Power'], reflowLines: [] },
+    { tag: 'li', text: 'Short single-line bullet.', lines: ['Short single-line bullet.'], reflowLines: [] },
     { tag: 'li', text: 'A bullet long enough to wrap onto a second line', lines: ['A bullet long enough to wrap', 'onto a second line'], reflowLines: [1] },
+    {
+      tag: 'li',
+      text: 'Three visual lines when a bullet wraps twice in the browser',
+      lines: ['Three visual lines when', 'a bullet wraps twice', 'in the browser'],
+      reflowLines: [1, 2],
+    },
+    {
+      tag: 'p',
+      text: 'Lead-in:\nA second line that wraps onto a third',
+      lines: ['Lead-in:', 'A second line that wraps', 'onto a third'],
+      reflowLines: [2],
+    },
     { tag: 'p', text: 'Does it? No.', lines: ['Does it?', 'No.'], reflowLines: [] },
     { tag: 'p', text: 'a b', lines: ['a', 'b'] },
+    // Even if DOM textContent differs slightly from measured line text (e.g. inline math spacing),
+    // a measured browser wrap must never fall back to unwrapped fullText.
+    {
+      tag: 'li',
+      text: 'Conditional variance Var(Y | X) wraps onto line two',
+      lines: ['Conditional variance Var(Y|X) wraps', 'onto line two'],
+      reflowLines: [1],
+    },
   ])
-  assert.equal(text, 'Power\n\nA bullet long enough to wrap onto a second line\n\nDoes it?\nNo.\n\na\nb')
-  assert.doesNotMatch(text, /↪|\[/, 'no mark or note about line breaks')
+  assert.equal(
+    text,
+    [
+      'Power',
+      'Short single-line bullet.',
+      'A bullet long enough to wrap [wrap]\nonto a second line',
+      'Three visual lines when [wrap]\na bullet wraps twice [wrap]\nin the browser',
+      'Lead-in:\nA second line that wraps [wrap]\nonto a third',
+      'Does it?\nNo.',
+      'a\nb',
+      'Conditional variance Var(Y|X) wraps [wrap]\nonto line two',
+    ].join('\n\n'),
+  )
 })
 
 test('rendered text keeps standalone display-math blocks with empty wrap lines and mixed prose+display-math blocks', () => {

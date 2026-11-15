@@ -121,6 +121,7 @@ const CONFIG_SUBS = new Set(['setup', 'mcp-setup', 'auth'])  // config subs that
 const TOP_LEVEL_COMMANDS = [
   ['project', 'work on a project'],
   ['book', 'link a Quarto book or locate an item source directory'],
+  ['deck-outline', 'check out and apply a materialized deck outline'],
   ['classroom', 'set up classroom courses and assignments'],
   ['server', 'run/manage the tlda server'],
   ['daemon', 'fleet daemon (source watch + activity)'],
@@ -8941,6 +8942,12 @@ async function main() {
         else await finishCliOperation('build', cmdBuild)
         break
       case 'classroom': await cmdClassroom(); break
+      case 'deck-outline': {
+        const { runDeckOutlineCli } = await import('../bin/tlda-deck-outline.mjs')
+        const code = await runDeckOutlineCli(args.slice(1))
+        if (code !== 0) process.exit(code)
+        break
+      }
       case 'scratch': await finishCliOperation('project scratch', cmdScratch); break
       case 'book':
         if (args[1] === 'path') await cmdBookPath()
@@ -9005,7 +9012,7 @@ ${formatCommandRows(PROJECT_COMMANDS)}`)
       default:
         console.log(`tlda — collaborative LaTeX paper review
 
-${formatCommandRows(TOP_LEVEL_COMMANDS.map(([name, description]) => [`tlda ${name}${name === 'logs' ? ' [agent]' : name === 'daemon' ? ' [start|stop]' : name === 'doctor' ? ' [--fix]' : name === 'project' || name === 'server' || name === 'agent' || name === 'config' || name === 'bot' ? ' <cmd>' : ''}`, description]))}
+${formatCommandRows(TOP_LEVEL_COMMANDS.map(([name, description]) => [`tlda ${name}${name === 'logs' ? ' [agent]' : name === 'daemon' ? ' [start|stop]' : name === 'doctor' ? ' [--fix]' : name === 'project' || name === 'deck-outline' || name === 'server' || name === 'agent' || name === 'config' || name === 'bot' ? ' <cmd>' : ''}`, description]))}
 
 Run \`tlda <noun>\` (e.g. \`tlda project\`) to list that group's commands.
 Developer commands (hacking on tlda itself): \`tlda-dev --help\`

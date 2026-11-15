@@ -7934,7 +7934,7 @@ export class FleetStore {
     // party; from a busy sender who rarely did, it reads every row of that type
     // they sent. The terminal branch below has no such test and is bounded by the
     // new index alone.
-    const VOLUME_PROBE = 200_000;
+    const VOLUME_PROBE = 20_000;
     const sentVolume = this.db.prepare(
       `SELECT count(*) AS n FROM (SELECT 1 FROM events INDEXED BY idx_events_from WHERE from_id = ? LIMIT ${VOLUME_PROBE})`);
     const receivedVolume = this.db.prepare(
@@ -7997,6 +7997,7 @@ export class FleetStore {
     // can match nothing here, so the branch is not run.
     const participants = [...new Set([...a, ...b])];
     const wantsActivity = (!typeList || typeList.includes('activity')) && !(excludeTypes || []).includes('activity');
+    const isHumanStmt = !fromType ? this.db.prepare('SELECT human FROM agents WHERE id = ?') : null;
     for (const id of wantsActivity ? participants : []) {
       if (fromType) {
         branches.push(`SELECT * FROM (SELECT ${cols} FROM events INDEXED BY idx_events_from_type_ts
@@ -8005,6 +8006,7 @@ export class FleetStore {
         params.push(id, ...restTailParams, limit);
         continue;
       }
+      if (isHumanStmt?.get(id)?.human) continue;
       branches.push(`SELECT * FROM (SELECT ${cols} FROM events INDEXED BY idx_events_from
       WHERE events.from_id = ? AND events.type = 'activity'${tailSql}
       ORDER BY events.timestamp ${order}, events.id ${order} LIMIT ?)`);

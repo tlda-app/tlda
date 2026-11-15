@@ -254,6 +254,20 @@ export function formatSlideCheckReport(result, options = {}) {
     }
   }
 
+  const wrapIssues = (result.issues || []).filter(
+    i => i.severity !== 'forbidden' && (i.rule === 'body-wrap' || String(i.rule || '').endsWith('-wrap')),
+  )
+  if (wrapIssues.length > 0) {
+    lines.push('', 'Line wraps:')
+    for (const issue of wrapIssues) {
+      const inlineWrap =
+        Array.isArray(issue.lines) && issue.lines.length > 1
+          ? ` → "${issue.lines.join(' [wrap] ')}"`
+          : ''
+      lines.push(`- ${issue.message}${inlineWrap}`)
+    }
+  }
+
   if (result.pcfg) {
     const rankedLines = formatRankedSlidesSection(result.pcfg, topN)
     if (rankedLines.length > 0) {

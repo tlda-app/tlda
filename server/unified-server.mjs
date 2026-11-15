@@ -102,7 +102,7 @@ import { readDaemonConfig, readDaemonConfigForCwd, withDaemonModelAliases } from
 import { DEFAULT_SUBSCRIPTION_QUERY, DEFAULT_SUBSCRIPTION_POLICY, MINT_SLOTS } from '../shared/subscriptions.mjs'
 import { labelsForAgent, parseFilter, parseMessageFilter, evalExpr } from '../shared/fleet-labels.mjs'
 import { matchesModelSelector } from '../shared/model-alias-history.mjs'
-import { agentNodesInMessageFilter, conjunctiveTimeWindow } from './lib/message-filter-sql.mjs'
+import { agentNodesInMessageFilter, conjunctiveTimeWindow, filterExcludesSessions } from './lib/message-filter-sql.mjs'
 import { parseAgentSelector as parseUnifiedAgentSelector } from '../shared/unified-filter-grammar.mjs'
 import { resultKindFilter, SEARCH_RESULT_KINDS } from '../shared/fleet-search-query.mjs'
 // See the `model:` resolution in the fleet-search handler.
@@ -9871,7 +9871,8 @@ async function dispatchFleetWsMessage(ws, msg) {
         const identityLimit = naturalMatchedAgent && !naturalAgentOnly ? 10 : resolvedAgentIds.length
         results = [...await agentIdentityRows(resolvedAgentIds.slice(0, identityLimit)), ...results]
       }
-      if (hasText && !msg.historyOnly && !msg.eventOnly) {
+      const excludesDocuments = (msg.eventType && msg.eventType !== 'document') || resultKind === 'task' || (messageFilter && filterExcludesSessions(messageFilter))
+      if (hasText && !msg.historyOnly && !msg.eventOnly && !excludesDocuments) {
         // The date bound goes to this path too. `since`/`before` arrive as their
         // own fields rather than in the filter AST, so nothing else applies them
         // here — a `since: 1d` header sat over rows from weeks earlier. Bounding

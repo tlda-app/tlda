@@ -367,20 +367,20 @@ export const DECK_IMAGE_MAX_BYTES = 10 * 1024 * 1024
  * `pngBytesFor(state)` returns a Buffer per state; callers read files.
  */
 /**
- * A state's text as the agent reads it: blocks separated by a blank line, each
- * block's lines broken where the author broke them. A line the browser wrapped
- * onto the next is rejoined with a space, so the text is the slide's content
- * rather than its layout.
+ * A state's text as the agent reads it: blocks separated by a blank line,
+ * authored line breaks preserved as `\n`, and browser soft-wraps (`reflowLines`)
+ * marked inline as ` [wrap]\n` so rendered wrapping is visible in the text flow.
  */
 export function renderedFrameText(blocks) {
   return blocks.map(block => {
     if (!Array.isArray(block.lines) || !block.lines.length) return String(block.text || '')
     const reflow = new Set(block.reflowLines || [])
-    const joined = block.lines.map((line, index) => index === 0 ? line : `${reflow.has(index) ? ' ' : '\n'}${line}`).join('')
+    const joined = block.lines.map((line, index) => index === 0 ? line : `${reflow.has(index) ? ' [wrap]\n' : '\n'}${line}`).join('')
     const fullText = String(block.text || '').trim()
-    if (fullText && joined.replace(/\s+/g, ' ').trim() !== fullText) {
+    const normalizedJoined = joined.replace(/\s*\[wrap\]\s*/g, ' ').replace(/\s+/g, ' ').trim()
+    if (fullText && normalizedJoined !== fullText) {
       const hasAuthoredBreak = block.lines.length > 1 && Array.isArray(block.reflowLines) && block.reflowLines.length < block.lines.length - 1
-      if (!hasAuthoredBreak) return fullText
+      if (!hasAuthoredBreak && reflow.size === 0) return fullText
     }
     return joined
   }).join('\n\n')

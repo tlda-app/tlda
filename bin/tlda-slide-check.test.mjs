@@ -161,15 +161,83 @@ test('runSlideCheck bridges live rendered HTML geometry into PCFG measurements (
     assert.equal(res.pcfg.slides[1].features.n_wrapped_bullets, 1)
     assert.match(res.pcfg.slides[1].worstProduction.production, /WrappedSentence/)
 
-    // Verify human-readable report includes ranked slides with verbatim quotes and suppresses per-bullet discouraged dump by default
+    // Verify human-readable report always surfaces Line wraps (body-wrap) by default even when PCFG is present,
+    // while keeping non-wrap per-bullet discouraged diagnostics gated behind --all-issues
     const defaultReport = formatSlideCheckReport(res)
+    assert.match(defaultReport, /Forbidden issues:/)
+    assert.match(defaultReport, /Line wraps:/)
+    assert.match(defaultReport, /\[discouraged\] body-wrap: <li> wraps across 2 visual lines/)
+    assert.match(defaultReport, /line 1: "A bullet that wraps in the"/)
+    assert.match(defaultReport, /line 2: "rendered browser\."/)
+    assert.match(defaultReport, /"A bullet that wraps in the \[wrap\] rendered browser\."/)
     assert.match(defaultReport, /Least like Skip's writing/)
     assert.match(defaultReport, /"A bullet that wraps in the rendered browser\."/)
-    assert.doesNotMatch(defaultReport, /\[discouraged\] body-wrap/)
+    assert.doesNotMatch(defaultReport, /All diagnostics:/)
 
     const allIssuesReport = formatSlideCheckReport(res, { allIssues: true })
+    assert.match(allIssuesReport, /All diagnostics:/)
     assert.match(allIssuesReport, /\[discouraged\] body-wrap/)
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
+})
+
+test('formatSlideCheckReport surfaces body-wrap by default alongside PCFG while hiding non-wrap discouraged rules until --all-issues', () => {
+  const sampleResult = {
+    ok: true,
+    observedAt: '2026-11-15T09:00:00.000Z',
+    qmdTarget: '/tmp/deck.qmd',
+    htmlTarget: '/tmp/deck.html',
+    summary: {
+      totalIssues: 2,
+      forbiddenCount: 0,
+      discouragedCount: 2,
+      meanLogProbPerBullet: -2.45,
+      nLibrarySkipped: 0,
+    },
+    pcfg: {
+      scoredSlides: 1,
+      emptySlides: 0,
+      nLibrarySkipped: 0,
+      rankedSlides: [
+        {
+          slideIndex: 1,
+          heading: 'Conditioning',
+          logProbPerBullet: -2.45,
+          worstSentence: 'A bullet that wraps in the rendered browser.',
+          worstProduction: { production: 'Bullet -> WrappedSentence' },
+        },
+      ],
+    },
+    geometry: {
+      checkedSlides: [1],
+      totalSlides: 1,
+    },
+    issues: [
+      {
+        source: 'geometry',
+        slideIndex: 1,
+        heading: 'Conditioning',
+        severity: 'discouraged',
+        rule: 'body-wrap',
+        message: 'Slide 1 ("Conditioning", frame 0) [discouraged] body-wrap: <li> wraps across 2 visual lines at "rendered ↵ browser." (line 1: "A bullet that wraps in the rendered" ↵ line 2: "browser.").',
+      },
+      {
+        source: 'pcfg',
+        slideIndex: 1,
+        heading: 'Conditioning',
+        severity: 'discouraged',
+        rule: 'deep-nesting',
+        message: "Slide 1 (\"Conditioning\") [discouraged] deep-nesting: Bullet nested at depth 2: 'subbullet'",
+      },
+    ],
+  }
+
+  const defaultReport = formatSlideCheckReport(sampleResult)
+  assert.match(defaultReport, /Line wraps:\n- Slide 1 \("Conditioning", frame 0\) \[discouraged\] body-wrap: <li> wraps across 2 visual lines/)
+  assert.doesNotMatch(defaultReport, /deep-nesting/, 'non-wrap discouraged rule remains hidden without --all-issues')
+
+  const fullReport = formatSlideCheckReport(sampleResult, { allIssues: true })
+  assert.match(fullReport, /All diagnostics:/)
+  assert.match(fullReport, /deep-nesting/)
 })
