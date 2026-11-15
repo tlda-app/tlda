@@ -2828,9 +2828,14 @@ body.phone-mode .tlui-toolbar {
   display: none !important;
 }
 
-/* --- Phone: keep vertical scroll responsive across the entire row inside fleet
-   panels; usePillDrag waits for a touch hold before claiming a pill drag, and a
-   tap opens or retargets the agent's chat directly. --- */
+/* Hidden on fine pointers and in other directory surfaces; desktop layout is unchanged. */
+.fleet-directory-scroll-blank {
+  display: none;
+}
+
+/* --- Phone: scrollable fleet surfaces retain native panning and hold-to-drag.
+   Directory rows refine this below into a scroll lane and direct drag handles;
+   a tap still opens or retargets the agent's chat. --- */
 body.phone-mode .fleet-agents-body,
 body.phone-mode .fleet-chat-log,
 body.phone-mode .fleet-inbox-list,
@@ -2879,6 +2884,35 @@ body.phone-mode .fleet-agents-shape .fleet-agents-row-main {
   .fleet-chat-shape .fleet-filter-choices-scope .fleet-agents-scope-btn {
     min-height: 32px;
     padding: 0 6px;
+  }
+
+  /* A real row cell stays aligned while scrolling. Only this lane pans;
+     names and labels are immediate drag handles, including on hybrid iPads. */
+  .fleet-agents-shape {
+    --fleet-filter-scroll-column-bg: rgba(0, 0, 0, 0.025);
+  }
+  .tl-theme__dark .fleet-agents-shape {
+    --fleet-filter-scroll-column-bg: rgba(255, 255, 255, 0.035);
+  }
+  :is(.fleet-agents-shape .fleet-agents-body, .fleet-chat-shape .fleet-filter-choices) .fleet-agents-row-main > *,
+  :is(.fleet-agents-shape .fleet-agents-body, .fleet-chat-shape .fleet-filter-choices) .fleet-agents-row-main > * * {
+    touch-action: none;
+  }
+  .fleet-agents-shape:not(.fleet-filter-choices) .fleet-agents-body .fleet-agents-row-main > .fleet-directory-scroll-blank,
+  .fleet-chat-shape .fleet-filter-choices .fleet-agents-row-main > .fleet-agents-col-seen {
+    display: block;
+    flex: 0 0 44px;
+    width: 44px;
+    min-width: 44px;
+    align-self: stretch;
+    background: var(--fleet-filter-scroll-column-bg);
+    border-radius: 2px;
+    touch-action: pan-y;
+  }
+  .fleet-agents-shape:not(.fleet-filter-choices) .fleet-agents-header > .fleet-directory-scroll-blank {
+    display: block;
+    flex: 0 0 44px;
+    width: 44px;
   }
 }
 body.phone-mode .fleet-agents-shape .fleet-agents-col-name {

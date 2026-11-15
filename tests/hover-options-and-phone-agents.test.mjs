@@ -184,7 +184,7 @@ test('phone agents panel and chat filter choices support tap-to-switch, pan-y sc
   const chatSource = read('src/shapes/FleetChatShape.tsx')
   const css = read('src/shapes/fleet-chat.css')
 
-  // FleetAgentsShape: tap on an agent row opens/retargets its chat, and touch waits for TOUCH_DRAG_HOLD_MS so vertical swipes scroll
+  // FleetAgentsShape: tap opens/retargets chat; non-directory pills retain the touch hold.
   assert.match(agentsSource, /openAgentChat\(editor,\s*r\.exactName/)
   assert.match(agentsSource, /if \(e\.pointerType === 'touch'\)/)
   assert.match(agentsSource, /TOUCH_DRAG_HOLD_MS/)
@@ -204,9 +204,21 @@ test('phone agents panel and chat filter choices support tap-to-switch, pan-y sc
   assert.match(filterMode, /fleet-filter-choices-search/)
   assert.match(filterMode, /updateChatProps\(\{\s*filter:\s*fleetFilterForPillDrop\('agent',\s*agentRow\.exactName\)\s*\}\)/)
 
-  // Phone CSS: pan-y across rows and non-truncated flexible name column
+  // Phone scrolling has an explicit lane; names remain flexible and draggable.
   const phoneCss = css.slice(css.indexOf('body.phone-mode .fleet-agents-body,'), css.indexOf('/* --- Section headers (dead) --- */'))
   assert.match(phoneCss, /body\.phone-mode \.fleet-agents-col-name[\s\S]*?touch-action:\s*pan-y/)
+  assert.match(phoneCss, /fleet-agents-row-main > \*,[\s\S]*?touch-action:\s*none/)
+  assert.match(phoneCss, /fleet-agents-row-main > \.fleet-directory-scroll-blank,[\s\S]*?flex:\s*0 0 44px[\s\S]*?touch-action:\s*pan-y/)
+  // Chat choices also carry fleet-agents-shape: they reuse Seen, never the blank lane.
+  assert.match(css, /\.fleet-directory-scroll-blank\s*\{\s*display:\s*none/)
+  const blankRules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .filter(([, selector, declarations]) => selector.includes('fleet-directory-scroll-blank') && /display:\s*block/.test(declarations))
+  assert.equal(blankRules.length, 2, 'only Agents rows and header reveal the blank lane')
+  for (const [, selector] of blankRules) {
+    assert.match(selector, /\.fleet-agents-shape:not\(\.fleet-filter-choices\)/)
+  }
+  assert.match(agentsSource, /if \(directoryTouch\) \{[\s\S]*?watchDirectoryTouchGesture\(cancelClaim\)/)
+  assert.match(agentsSource, /e\.isPrimary === false\) return/)
   assert.doesNotMatch(phoneCss, /width:\s*104px/)
   assert.match(phoneCss, /body\.phone-mode \.fleet-agents-shape \.fleet-agents-col-name\s*\{[\s\S]*?flex:\s*1 1 auto/)
 })

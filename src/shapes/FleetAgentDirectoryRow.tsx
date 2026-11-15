@@ -474,7 +474,8 @@ export function FleetAgentDirectoryRow({
         >
           {row.human ? '' : (row.model || '–')}
         </span>
-        <span className="fleet-agents-col-seen">{row.ago}</span>
+        <span className="fleet-directory-scroll-cell fleet-directory-scroll-blank" aria-hidden="true" />
+        <span className="fleet-agents-col-seen fleet-directory-scroll-cell">{row.ago}</span>
         <span className="fleet-agents-col-ctx">
           {contextPct != null ? `${contextPct}%` : ''}
         </span>

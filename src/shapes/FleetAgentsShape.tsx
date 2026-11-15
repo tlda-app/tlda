@@ -18,7 +18,7 @@ import {
   type TLShapeId,
 } from 'tldraw'
 import { fleetAgentsProps } from '../../shared/shapes/fleet-panel-schema.mjs'
-import { useState, useCallback, useMemo, useRef, useEffect, memo, forwardRef, useContext, type CSSProperties } from 'react'
+import { Fragment, useState, useCallback, useMemo, useRef, useEffect, memo, forwardRef, useContext, type CSSProperties } from 'react'
 import { sameListItemProps, sortableAgent } from './fleet-agent-list-item'
 // @ts-ignore — vanilla JS module
 import { daemonCapabilityFor } from '../fleet/daemon-capabilities.mjs'
@@ -33,6 +33,7 @@ import { markFleetPillActive, markFleetPillInactive, transientFleetPillProps } f
 import { agentDisplayLabel, nudgeFleetPanelResize, nudgeFleetPanelTranslate } from './fleet-utils'
 import { FleetPanelButtonGroup } from './FleetPanelChrome'
 import { dragCoordinator } from './dragCoordinator'
+import { watchDirectoryTouchGesture } from './directory-touch-drag.mjs'
 import { FleetHudRenderGate, useIsInViewport } from './useIsInViewport'
 import { fleetPointerEventPagePoint } from '../wm/fleet-interaction-frame'
 import { useFleetInteractionFrame } from '../wm/useFleetInteractionFrame'
@@ -378,6 +379,12 @@ export function usePillDrag() {
   const dragRef = useRef<DragState | null>(null)
   const pendingTouchCleanupRef = useRef<(() => void) | null>(null)
   const heldTouchActionRef = useRef<{ el: HTMLElement; prev: string } | null>(null)
+  const directoryTouchCleanupRef = useRef<(() => void) | null>(null)
+
+  const clearDirectoryTouch = useCallback(() => {
+    directoryTouchCleanupRef.current?.()
+    directoryTouchCleanupRef.current = null
+  }, [])
 
   const restoreHeldTouchAction = useCallback(() => {
     const held = heldTouchActionRef.current
@@ -387,6 +394,7 @@ export function usePillDrag() {
   }, [])
 
   const cancelDrag = useCallback(() => {
+    clearDirectoryTouch()
     pendingTouchCleanupRef.current?.()
     restoreHeldTouchAction()
     const drag = dragRef.current
@@ -400,14 +408,14 @@ export function usePillDrag() {
       }, { history: 'ignore' })
       markFleetPillInactive(String(drag.pillId))
     }
-  }, [editor, restoreHeldTouchAction])
+  }, [editor, restoreHeldTouchAction, clearDirectoryTouch])
 
   const claimActiveDrag = useCallback((initialDrag: DragState) => {
     dragRef.current = initialDrag
 
     // Claim the shared drag coordinator — one global listener pair handles
     // move/up events, eliminating capture-phase registration races.
-    dragCoordinator.claim(
+    return dragCoordinator.claim(
       // onMove
       (ev: PointerEvent) => {
         const drag = dragRef.current
@@ -469,6 +477,7 @@ export function usePillDrag() {
       },
       // onUp
       (ev: PointerEvent) => {
+        clearDirectoryTouch()
         restoreHeldTouchAction()
         const drag = dragRef.current
         dragRef.current = null
@@ -498,7 +507,7 @@ export function usePillDrag() {
       },
       cancelDrag,
     )
-  }, [cancelDrag, editor, frame, restoreHeldTouchAction])
+  }, [cancelDrag, editor, frame, restoreHeldTouchAction, clearDirectoryTouch])
 
   const startDrag = useCallback((
     e: React.PointerEvent,
@@ -509,11 +518,24 @@ export function usePillDrag() {
     onTap?: (e: PointerEvent) => void,
   ) => {
     if (e.button !== 0) return
+    if (e.pointerType === 'touch' && e.isPrimary === false) return
     stopEventPropagation(e)
     pendingTouchCleanupRef.current?.()
     const initialDrag: DragState = {
       pillId: null, pillType, value, displayName, color,
       startX: e.clientX, startY: e.clientY, started: false, onTap,
+    }
+
+    // Directory rows have an explicit scroll lane. Names and label handles
+    // can therefore drag immediately; other pills retain hold-to-drag.
+    const directoryTouch = e.pointerType === 'touch'
+      && window.matchMedia('(any-pointer: coarse)').matches
+      && e.currentTarget instanceof HTMLElement
+      && e.currentTarget.closest('.fleet-agents-shape .fleet-agents-body .fleet-agents-row-main, .fleet-chat-shape .fleet-filter-choices .fleet-agents-row-main')
+    if (directoryTouch) {
+      const cancelClaim = claimActiveDrag(initialDrag)
+      directoryTouchCleanupRef.current = watchDirectoryTouchGesture(cancelClaim)
+      return
     }
 
     // On touch inside scrollable directory lists, wait for a brief hold before
@@ -1107,6 +1129,8 @@ function FleetAgentsInner({ shape }: { shape: any }) {
           <span className="fleet-agents-unread-dot" />
           <span className="fleet-agents-row-controls" />
           {SORT_COLUMNS.map(([sort, className, label]) => (
+            <Fragment key={sort}>
+            {sort === 'active' && <span className="fleet-directory-scroll-blank" aria-hidden="true" />}
             <button
               key={sort}
               type="button"
@@ -1118,6 +1142,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
               aria-label={view.sort === sort ? `${label}, sorted ${view.asc ? 'ascending' : 'descending'}` : `Sort by ${label}`}
               onClick={(e) => { e.stopPropagation(); sortBy(sort) }}
             >{label}{view.sort === sort ? (view.asc ? ' ▴' : ' ▾') : ''}</button>
+            </Fragment>
           ))}
         </div>
 
@@ -1412,6 +1437,7 @@ function OptimisticAgentRow({
           <span style={{ opacity: 0.75 }}>{nameText}</span>
         </span>
         <span className="fleet-agents-col-model">{modelStr}</span>
+        <span className="fleet-directory-scroll-cell fleet-directory-scroll-blank" aria-hidden="true" />
         <span className="fleet-agents-col-seen">now</span>
         <span className="fleet-agents-col-ctx" />
         <span className="fleet-agents-col-task" style={{ opacity: isError || unconfirmed ? 1 : 0.6 }} title={opt.errorMessage} role={isError ? 'alert' : undefined}>
