@@ -762,10 +762,8 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
     return items
   }, [outline, sourceSnapshot.source])
 
-  // Auto-fallback to 'all' if current deck has 0 `.library` slides so the panel is immediately useful.
-  const hasAnyLibrarySlides = outline.librarySlides.length > 0
   const effectiveScope: SlideScopeFilter =
-    layout === 'stream' ? 'all' : !hasAnyLibrarySlides ? 'all' : scopeFilter
+    layout === 'stream' ? 'all' : scopeFilter
 
   const matchesQuery = useCallback(
     (slide: DeckOutlineSlideNode, notes: SlideCopyableNote[]) => {
@@ -975,7 +973,7 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
           </select>
         )}
 
-        {layout === 'tiles' && hasAnyLibrarySlides && (
+        {layout === 'tiles' && (
           <div className="fleet-deck-library-seg" role="group" aria-label="Slide scope">
             {(['library', 'all'] as const).map(sc => (
               <button
@@ -1066,7 +1064,9 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
           <div className="fleet-deck-library-empty">
             {trimmedQuery
               ? `No slides or speaker notes match “${trimmedQuery}”.`
-              : 'No slides in this view yet.'}
+              : effectiveScope === 'library'
+                ? 'No parked slides in this library yet.'
+                : 'No slides in this view yet.'}
           </div>
         ) : layout === 'tiles' ? (
           <div className="fleet-deck-library-tiles">
