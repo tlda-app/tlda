@@ -60,3 +60,24 @@ for (const [execution, link] of [['inline', linkBook], ['off loop', linkBookOffL
     assert.equal(existsSync(join(rejected, 'homework/alias/private.svg')), false)
   })
 }
+
+test('a linked student page carries its handout download; a solutions page carries none of its links', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-selected-downloads-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const rendered = join(root, 'rendered')
+  mkdirSync(join(rendered, 'homework/handouts'), { recursive: true })
+  writeFileSync(join(rendered, 'homework/hw.html'), '<h1>Homework</h1><a href="handouts/hw-handout.zip" download="hw-handout.zip">Download</a><a href="hw-solutions.html">Solutions</a>')
+  writeFileSync(join(rendered, 'homework/hw-solutions.html'), '<h1>Private solutions</h1><a href="handouts/hw-key.pdf">Key</a>')
+  writeFileSync(join(rendered, 'homework/handouts/hw-handout.zip'), 'starter archive')
+  writeFileSync(join(rendered, 'homework/handouts/hw-key.pdf'), 'answer key')
+  const storeRoot = join(root, 'store')
+  await retainArtifact({ project: 'hw', root: 'homework/hw.qmd', branch: 'main', fromDir: rendered,
+    sourceRevision: 'c'.repeat(40), storeRoot, buildId: 'download-build' })
+  const into = join(root, 'linked')
+  await linkBookOffLoop({ project: 'course-preview', items: [{ project: 'hw', root: 'homework/hw.qmd', branch: 'main', buildId: 'download-build' }],
+    declaredRoots: ['homework/hw.qmd'], outputs: [{ source: 'homework/hw.qmd', file: 'homework/hw.html' }, { source: 'homework/hw.qmd', file: 'homework/hw-solutions.html' }],
+    into, storeRoot, log: () => {} })
+  assert.equal(readFileSync(join(into, 'homework/handouts/hw-handout.zip'), 'utf8'), 'starter archive')
+  assert.equal(existsSync(join(into, 'homework/hw-solutions.html')), true)
+  assert.equal(existsSync(join(into, 'homework/handouts/hw-key.pdf')), false)
+})

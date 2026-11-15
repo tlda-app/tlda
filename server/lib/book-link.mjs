@@ -395,12 +395,25 @@ function copySelectedOutputs(sourceDir, into, root, selections) {
       mkdirSync(dirname(target), { recursive: true })
       cpSync(dependencySource, target)
     }
+    const variant = selection.variant || inferVariant(file, root)
+    // A student page's own downloads (the homework handout archive) are links,
+    // not render dependencies; a publication posts them, so the linked copy
+    // carries them too. A solutions page's links are never carried.
+    if (variant !== 'solutions' && !/(?:-|\.)solutions\.html?$/i.test(file)) {
+      const downloads = collectHtmlArtifactPaths(sourceDir, { mainFiles: [file], followHtmlLinks: false })
+      for (const download of downloads.paths) {
+        if (!/\.(?:pdf|zip)$/i.test(download) || /solution/i.test(download)) continue
+        const target = resolveContainedPath(into, download)
+        mkdirSync(dirname(target), { recursive: true })
+        cpSync(resolveContainedPath(sourceDir, download), target)
+      }
+    }
     const shared = join(sourceDir, '_assets')
     if (!copiedSharedAssets && existsSync(shared)) {
       cpSync(shared, join(into, '_assets'), { recursive: true })
       copiedSharedAssets = true
     }
-    pages.push({ file, variant: selection.variant || inferVariant(file, root) })
+    pages.push({ file, variant })
   }
   return pages
 }
