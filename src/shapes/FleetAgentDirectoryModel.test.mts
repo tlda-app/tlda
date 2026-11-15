@@ -1,3 +1,14 @@
+import ts from 'typescript'
+import { clickColumn, normalizeAgentsView, type AgentPanelSortKeys } from './fleet-agent-panel-order'
+import { fleetAgentModelLabel, orderFleetAgentDirectory, toFleetAgentDirectoryRow } from './FleetAgentDirectoryModel'
+
+// This test lives under the browser tsconfig. Load its Node-only test tools
+// dynamically so their ambient timer types do not change the application.
+const loadTestTool = (specifier: string) => import(specifier)
+const { default: assert } = await loadTestTool('node:assert/strict')
+const { readFileSync } = await loadTestTool('node:fs')
+const { default: test } = await loadTestTool('node:test')
+
 /**
  * formatFleetAgentModel: the recorded model string is frozen at mint, so a
  * rename leaves old rows holding the retired alias. The panel resolves the
@@ -104,4 +115,89 @@ equal(validAccounts.accounts?.current, 'max', 'valid accounts preserves current'
 equal(validAccounts.accounts?.accounts.length, 2, 'valid accounts preserves choices')
 equal(validAccounts.message, '', 'valid accounts has empty message')
 
-console.log('FleetAgentDirectoryModel: 28/28 ok')
+test('model ordering uses exactly the displayed catalog labels, aliases and runtime fallback', () => {
+  const options = { spawnModels: [
+    { alias: 'z-model', id: 'raw-z', description: 'Alpha' },
+    { alias: 'a-model', id: 'raw-a', description: 'Zulu' },
+  ] }
+  const agents = [
+    { id: '1', friendly_name: 'old', metadata: { model: 'raw-a' } },
+    { id: '2', friendly_name: 'new', model: 'raw-z' },
+    { id: '3', friendly_name: 'missing' },
+    { id: '4', friendly_name: 'human', human: true, metadata: { model: 'raw-z' } },
+    { id: '5', friendly_name: 'alias', metadata: { model: 'z-model' } },
+  ]
+  for (const agent of agents) {
+    assert.equal(fleetAgentModelLabel(agent, options), toFleetAgentDirectoryRow(agent, options).model)
+  }
+  assert.equal(fleetAgentModelLabel({ metadata: { model: 'muse-meta' } }, catalog), 'muse')
+  const keys: AgentPanelSortKeys = {
+    name: a => a.friendly_name,
+    model: a => fleetAgentModelLabel(a, options),
+    ctx: () => null, task: () => null, project: () => '',
+  }
+  assert.deepEqual(orderFleetAgentDirectory(agents, { sort: 'model', asc: true }, keys).map(a => a.id), ['5', '2', '1', '4', '3'])
+  assert.deepEqual(orderFleetAgentDirectory(agents, { sort: 'model', asc: false }, keys).map(a => a.id), ['1', '5', '2', '4', '3'])
+  const renamed = { spawnModels: [{ alias: 'z-model', id: 'raw-z', description: 'Zzz' }] }
+  assert.equal(fleetAgentModelLabel(agents[1], renamed), 'Zzz')
+})
+
+test('explicit non-time sorts keep children in column order; Active retains family grouping', () => {
+  const parent = { ...parentAgent, friendly_name: 'Zulu', _ts: 100, _band: '2m', _bandEnteredAt: 100 }
+  const child = { ...childAgent, friendly_name: 'Alpha', parent_agent_id: parent.id, _ts: 300, _band: 'now', _bandEnteredAt: 300 }
+  const other = { id: 'fleet:other', friendly_name: 'Middle', _ts: 200, _band: '1m', _bandEnteredAt: 200 }
+  const input = [parent, child, other]
+  const keys: AgentPanelSortKeys = {
+    name: a => a.friendly_name, model: a => a.friendly_name,
+    ctx: a => a._ts, task: a => ({ rank: 0, text: a.friendly_name }), project: a => a.friendly_name,
+  }
+  for (const sort of ['name', 'model', 'task', 'project'] as const) {
+    assert.deepEqual(orderFleetAgentDirectory(input, { sort, asc: true }, keys).map(a => a.id), [child.id, other.id, parent.id], sort)
+  }
+  for (const sort of ['name', 'model', 'project', 'ctx'] as const) {
+    const asc = sort === 'ctx'
+    assert.deepEqual(orderFleetAgentDirectory(input, { sort, asc }, keys).map(a => a.id), [parent.id, other.id, child.id], sort)
+  }
+  assert.deepEqual(orderFleetAgentDirectory(input, { sort: 'active', asc: false }, keys).map(a => a.id), [parent.id, child.id, other.id])
+  assert.deepEqual(orderFleetAgentDirectory(input, { sort: 'active', asc: true }, keys).map(a => a.id), [parent.id, child.id, other.id])
+  const oldest = { ...other, id: 'fleet:oldest', _ts: 1, _band: '1d', _bandEnteredAt: 1 }
+  assert.deepEqual(orderFleetAgentDirectory([...input, oldest], { sort: 'active', asc: false }, keys).map(a => a.id), [parent.id, child.id, other.id, oldest.id])
+  assert.deepEqual(orderFleetAgentDirectory([...input, oldest], { sort: 'active', asc: true }, keys).map(a => a.id), [oldest.id, parent.id, child.id, other.id])
+  assert.deepEqual(input, [parent, child, other], 'ordering does not mutate the roster')
+})
+
+test('Active remains the default and header clicks track the chosen column and direction', () => {
+  const initial = normalizeAgentsView(undefined)
+  assert.deepEqual(initial, { sort: 'active', asc: false, scope: 'all' })
+  assert.deepEqual(clickColumn(initial, 'active'), { ...initial, asc: true })
+  const byModel = clickColumn(initial, 'model')
+  assert.deepEqual(byModel, { sort: 'model', asc: true, scope: 'all' })
+  assert.deepEqual(clickColumn(byModel, 'model'), { ...byModel, asc: false })
+  assert.deepEqual(clickColumn(byModel, 'active'), initial)
+})
+
+test('row drag initiation ignores right and middle buttons, while primary still claims the gesture', () => {
+  // Execute the actual callback with gesture collaborators, without loading a
+  // second application or substituting a hand-built UI for the real surface.
+  const source = readFileSync(new URL('./FleetAgentsShape.tsx', import.meta.url), 'utf8')
+  const file = ts.createSourceFile('FleetAgentsShape.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+  let callback: ts.Node | undefined
+  const visit = (node: ts.Node) => {
+    if (ts.isVariableDeclaration(node) && node.name.getText(file) === 'startDrag' && node.initializer && ts.isCallExpression(node.initializer)) callback = node.initializer.arguments[0]
+    ts.forEachChild(node, visit)
+  }
+  visit(file)
+  if (!callback) throw new Error('the real startDrag callback must be found')
+  const js = ts.transpileModule(`const start = ${callback.getText(file)}`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
+  let stops = 0
+  let cleanups = 0
+  let claims = 0
+  const start = new Function('stopEventPropagation', 'pendingTouchCleanupRef', 'claimActiveDrag', `${js}; return start`)(
+    () => stops++, { current: () => cleanups++ }, () => claims++,
+  )
+  for (const button of [1, 2]) start({ button, pointerType: 'mouse' }, 'agent', 'worker', 'Worker', '#fff', () => assert.fail('secondary tap'))
+  assert.deepEqual([stops, cleanups, claims], [0, 0, 0])
+  let prevented = false
+  start({ button: 0, pointerType: 'mouse', preventDefault: () => { prevented = true } }, 'agent', 'worker', 'Worker', '#fff')
+  assert.deepEqual([stops, cleanups, claims, prevented], [1, 1, 1, true])
+})

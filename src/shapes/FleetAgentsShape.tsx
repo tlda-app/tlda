@@ -25,7 +25,7 @@ import { daemonCapabilityFor } from '../fleet/daemon-capabilities.mjs'
 import { Virtuoso } from 'react-virtuoso'
 import { useFleetAgents, useFleetAgentTotals, useFleetTasks, useFleetContext, useFleetProjectChoices, useFleetMintProjects, useFleetBookCollections, useFleetIdentity, resolveFleetAgentLabelIds, fleetEphemeral, fleetDurable, hibernateSession, spawnAgent, loadNextAgentsPage, loadAwakeFleetAgents } from '../fleet-data-adapter'
 import { useFleetChatAgents } from '../fleet-data-adapter'
-import { agentPanelColumnOrder, clickColumn, fleetAgentProject, normalizeAgentsView, shouldPageMoreAgentRows, type AgentPanelSort, type AgentPanelView } from './fleet-agent-panel-order'
+import { clickColumn, fleetAgentProject, normalizeAgentsView, shouldPageMoreAgentRows, type AgentPanelSort, type AgentPanelView } from './fleet-agent-panel-order'
 import { bookPickerRows } from '../../shared/project-picker.mjs'
 import { dropPillOnTarget, openAgentChat } from './FleetPillShape'
 import { deleteFleetPill } from './fleet-pill-forensics'
@@ -49,11 +49,10 @@ import {
   formatFleetAgentModel,
   formatFleetAgentRelativeTime,
   getFleetAgentNickColor,
-  orderFleetAgentsByParent,
   projectFleetAgentDirectoryFolding,
   toFleetAgentDirectoryRow,
 } from './FleetAgentDirectoryRow'
-import { fleetTableDeadRowToAgent, isHumanPrincipalAgent, projectFleetAgentDirectoryContext } from './FleetAgentDirectoryModel'
+import { fleetAgentModelLabel, fleetTableDeadRowToAgent, orderFleetAgentDirectory, projectFleetAgentDirectoryContext } from './FleetAgentDirectoryModel'
 import { getFleetHttpBase, getSpawnMailbox, ensureFleetAgentsHeld } from '../fleet/fleet-data.mjs'
 import { confirmedMintAgent, mintOutcome, type MintOutcome } from '../fleet/mint-outcome'
 
@@ -505,6 +504,7 @@ export function usePillDrag() {
     color: string,
     onTap?: (e: PointerEvent) => void,
   ) => {
+    if (e.button !== 0) return
     stopEventPropagation(e)
     pendingTouchCleanupRef.current?.()
     const initialDrag: DragState = {
@@ -797,13 +797,17 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   const projectContextKey = useMemo(() => allProjectChoices.map(project => project.name).join('\0'), [allProjectChoices])
   const projectContextNames = useMemo(() => projectContextKey ? projectContextKey.split('\0') : [], [projectContextKey])
   const defaultMintProject = projectList.includes(currentDoc) ? currentDoc : ''
+  const parsedSpawn = useMemo(() => parseMintInput(spawnDoc), [spawnDoc])
+  const spawnAvailabilityProject = parsedSpawn.project || currentDoc
+  const spawnModelInfo = useAvailableSpawnModels(userId, { project: spawnAvailabilityProject })
   const orderKeyCacheRef = useRef<{
     knownProjects: readonly string[]
+    spawnModels: typeof spawnModelInfo.models
     byAgent: WeakMap<object, { project: string; name: string; model: string }>
-  }>({ knownProjects: [], byAgent: new WeakMap() })
+  }>({ knownProjects: [], spawnModels: [], byAgent: new WeakMap() })
   const orderKeys = useMemo(() => {
-    if (orderKeyCacheRef.current.knownProjects !== projectContextNames) {
-      orderKeyCacheRef.current = { knownProjects: projectContextNames, byAgent: new WeakMap() }
+    if (orderKeyCacheRef.current.knownProjects !== projectContextNames || orderKeyCacheRef.current.spawnModels !== spawnModelInfo.models) {
+      orderKeyCacheRef.current = { knownProjects: projectContextNames, spawnModels: spawnModelInfo.models, byAgent: new WeakMap() }
     }
     const cache = orderKeyCacheRef.current.byAgent
     const projects = new Map<string, string>()
@@ -815,7 +819,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
         entry = {
           project: fleetAgentProject(agent, projectContextNames),
           name: agentDisplayLabel(agent),
-          model: isHumanPrincipalAgent(agent) ? '' : formatFleetAgentModel(agent?.metadata?.model),
+          model: fleetAgentModelLabel(agent, { spawnModels: spawnModelInfo.models }),
         }
         cache.set(agent, entry)
       }
@@ -824,10 +828,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
       models.set(agent.id, entry.model)
     }
     return { projects, names, models }
-  }, [listedAgents, projectContextNames])
-  const parsedSpawn = useMemo(() => parseMintInput(spawnDoc), [spawnDoc])
-  const spawnAvailabilityProject = parsedSpawn.project || currentDoc
-  const spawnModelInfo = useAvailableSpawnModels(userId, { project: spawnAvailabilityProject })
+  }, [listedAgents, projectContextNames, spawnModelInfo.models])
   const spawnModels = spawnModelInfo.aliases
   const defaultSpawnModel = spawnModelInfo.defaultAlias
   const [catName] = useState(() => CAT_NAMES[Math.floor(Math.random() * CAT_NAMES.length)])
@@ -972,14 +973,13 @@ function FleetAgentsInner({ shape }: { shape: any }) {
       if (!task) return null
       return { rank: fleetAgentCategory(agent) === 'awake' ? 0 : 1, text: String(task.title || task.description || '') }
     }
-    list.sort((a, b) => agentPanelColumnOrder(a, b, view, {
+    return orderFleetAgentDirectory(list, view, {
       name: agent => orderKeys.names.get(agent.id) || '',
       model: agent => orderKeys.models.get(agent.id) || '',
       ctx: agent => contextPercent.get(agent.id),
       task: taskOf,
       project: agent => orderKeys.projects.get(agent.id) || '',
-    }))
-    return orderFleetAgentsByParent(list, { tasks })
+    }, { tasks })
   }, [directoryContext, view, orderKeys, tasks, contextPercent, getTasksForAgent])
 
   // Playback has its own fixed roster; live panels use server-provided totals
@@ -1100,7 +1100,10 @@ function FleetAgentsInner({ shape }: { shape: any }) {
               type="button"
               className={`${className} fleet-agents-sort-header${view.sort === sort ? ' is-sorted' : ''}`}
               aria-sort={view.sort === sort ? (view.asc ? 'ascending' : 'descending') : 'none'}
-              title={`Sort by ${label}`}
+              title={view.sort === sort
+                ? `Sorted by ${label}, ${view.asc ? 'ascending' : 'descending'}. Click to reverse.`
+                : `Sort by ${label}`}
+              aria-label={view.sort === sort ? `${label}, sorted ${view.asc ? 'ascending' : 'descending'}` : `Sort by ${label}`}
               onClick={(e) => { e.stopPropagation(); sortBy(sort) }}
             >{label}{view.sort === sort ? (view.asc ? ' ▴' : ' ▾') : ''}</button>
           ))}
