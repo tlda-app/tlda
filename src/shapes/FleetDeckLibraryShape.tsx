@@ -44,6 +44,7 @@ import { ProjectContext } from '../PanelContext'
 import { subscribePref } from '../preferences'
 import { readabilityStyleVars } from '../readabilityProfile'
 import { frameSrc, placeElement, sectionAddress, type Address } from '../slideFramePlace'
+import { readDeckDimensions } from '../../shared/reveal-dimensions.mjs'
 import { onBuildProgressSignal } from '../useYjsSync'
 import { getMainEditor } from '../wm/editor-host-bridge'
 import { FleetPanelButtonGroup } from './FleetPanelChrome'
@@ -106,10 +107,7 @@ function loadDeckHtmlInfo(deckHtmlPath: string): Promise<CachedDeckHtmlInfo> {
       if (!doc.querySelector('.reveal .slides')) {
         return { ok: false, width: 960, height: 700, slidesById: new Map() }
       }
-      const widthMatch = html.match(/\bwidth\s*:\s*(\d{3,4})\b/)
-      const heightMatch = html.match(/\bheight\s*:\s*(\d{3,4})\b/)
-      const width = widthMatch ? Number(widthMatch[1]) : 960
-      const height = heightMatch ? Number(heightMatch[1]) : 700
+      const { width, height } = readDeckDimensions(html)
       const slidesById = new Map<string, { at: Address; library: boolean }>()
       for (const sec of Array.from(doc.querySelectorAll('.reveal .slides section[id]'))) {
         const id = sec.getAttribute('id')

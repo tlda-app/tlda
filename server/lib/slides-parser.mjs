@@ -16,6 +16,7 @@
  */
 
 import { decodeHtmlEntities } from './html-toc-extractor.mjs'
+import { readDeckDimensions } from '../../shared/reveal-dimensions.mjs'
 
 const SLIDES_CONTAINER = /<div\b(?=[^>]*\bclass\s*=\s*["'][^"']*\bslides\b)[^>]*>/i
 
@@ -89,20 +90,6 @@ export function firstSourceStamp(sectionHtml) {
 
 export function firstSourceLine(sectionHtml) {
   return firstSourceStamp(sectionHtml)?.line ?? null
-}
-
-/** Deck dimensions from Reveal.initialize({ width: N, height: N }), or reveal's defaults. */
-function readDeckDimensions(html) {
-  let width = 960
-  let height = 700
-  const initBlock = html.match(/Reveal\.initialize\(\{[\s\S]*?\}\s*\)/)
-  if (initBlock) {
-    const wMatch = initBlock[0].match(/width:\s*(\d+)/)
-    const hMatch = initBlock[0].match(/height:\s*(\d+)/)
-    if (wMatch) width = parseInt(wMatch[1], 10)
-    if (hMatch) height = parseInt(hMatch[1], 10)
-  }
-  return { width, height }
 }
 
 /**
