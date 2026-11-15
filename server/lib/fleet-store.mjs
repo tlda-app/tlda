@@ -5016,6 +5016,26 @@ export class FleetStore {
     };
   }
 
+  // Every model value recorded on an agent, once each. `model:` resolves NOW,
+  // against the author's present model, so the server matches the selector
+  // against these values and the compiled filter tests the author's row for
+  // one of them -- a short list however many agents run each model.
+  distinctAgentModels() {
+    return this.db.prepare(
+      "SELECT DISTINCT json_extract(metadata, '$.model') AS model FROM agents WHERE json_extract(metadata, '$.model') IS NOT NULL",
+    ).all().map(row => row.model).filter(model => typeof model === 'string' && model);
+  }
+
+  // The agents whose present model is one of `models`, up to `limit + 1` of
+  // them so the caller can tell a short list from a long one.
+  agentIdsWithModels(models = [], limit = 50) {
+    const values = [...new Set((models || []).filter(m => typeof m === 'string' && m))];
+    if (!values.length) return [];
+    return this.db.prepare(
+      `SELECT id FROM agents WHERE json_extract(metadata, '$.model') IN (${values.map(() => '?').join(',')}) LIMIT ?`,
+    ).all(...values, Number(limit) + 1).map(row => row.id);
+  }
+
   getAgentsByIds(ids = []) {
     const unique = [...new Set((ids || []).filter(Boolean).map(String))];
     if (!unique.length) return [];
@@ -8463,10 +8483,15 @@ export class FleetStore {
           // match even once it was reading the right field.
           recipients: r.recipients,
           text: r.text,
+          task_id: r.task_id ?? null,
           metadata: r.metadata ? JSON.parse(r.metadata) : null,
           snippet: r.text?.slice(0, 120),
           ftsRank: 0,
-        })).filter(row => textMatchesSearchExpression(row, textExpression)).sort((a, b) => (b.timestamp ?? '').localeCompare(a.timestamp ?? '')).slice(0, limit);
+        })).filter(row => textMatchesSearchExpression(row, textExpression))
+          // One walk per id: a message between two of the ids is read by both
+          // the sender's walk and the recipient's, and is one row.
+          .filter(function unseen(row) { return !this.has(row.id) && !!this.add(row.id) }, new Set())
+          .sort((a, b) => (b.timestamp ?? '').localeCompare(a.timestamp ?? '')).slice(0, limit);
       } else {
         const eClauses = [];
         const eParams = [];
@@ -8567,7 +8592,7 @@ export class FleetStore {
         ${eventWhere}
         ORDER BY e.timestamp ${eventHistoryOrder}${taskId ? `, e.id ${eventHistoryOrder}` : ''} LIMIT ?
       ` : hasEventPreFilter ? `
-        SELECT e.id, e.type, e.timestamp, e.from_id as "from", e.text, e.metadata, e.agent_id,
+        SELECT e.id, e.type, e.timestamp, e.from_id as "from", e.text, e.metadata, e.agent_id, e.task_id,
                (SELECT json_group_array(agent_id) FROM recipients WHERE event_id = e.id) as "to_json",
                ${snippetCol}, ${searchTable}.rank as fts_rank
         FROM ${searchTable}
@@ -8576,7 +8601,7 @@ export class FleetStore {
         ORDER BY ${eventPoolOrder}
         LIMIT ?
       ` : `
-        SELECT e.id, e.type, e.timestamp, e.from_id as "from", e.text, e.metadata, e.agent_id,
+        SELECT e.id, e.type, e.timestamp, e.from_id as "from", e.text, e.metadata, e.agent_id, e.task_id,
                (SELECT json_group_array(agent_id) FROM recipients WHERE event_id = e.id) as "to_json",
                ${snippetCol}, f.fts_rank
         FROM (
@@ -8604,7 +8629,7 @@ export class FleetStore {
           recipients: FleetStore.hydrateEvent(r).recipients,
           text: r.text,
           agentId: r.agent_id,
-          ...(taskId ? { task_id: r.task_id } : {}),
+          task_id: r.task_id ?? null,
           metadata: r.metadata ? JSON.parse(r.metadata) : null,
           snippet: r.snippet?.replace(/<<(.*?)>>/g, '⟨⟨$1⟩⟩'),
           ftsRank: r.fts_rank ?? 0,
@@ -8619,7 +8644,7 @@ export class FleetStore {
             const inIds = paddedInIds(ids);
             const clauses = [...eClauses, `${searchTable}.rowid IN (${inIds.map(() => '?').join(',')})`, `${searchTable} MATCH ?`];
             const topUp = this.db.prepare(`
-              SELECT DISTINCT e.id, e.type, e.timestamp, e.from_id as "from", e.text, e.metadata, e.agent_id,
+              SELECT DISTINCT e.id, e.type, e.timestamp, e.from_id as "from", e.text, e.metadata, e.agent_id, e.task_id,
                      (SELECT json_group_array(agent_id) FROM recipients WHERE event_id = e.id) as "to_json",
                      NULL as snippet, ${searchTable}.rank as fts_rank
               FROM ${searchTable}
@@ -8634,6 +8659,7 @@ export class FleetStore {
               recipients: FleetStore.hydrateEvent(r).recipients,
               text: r.text,
               agentId: r.agent_id,
+              task_id: r.task_id ?? null,
               metadata: r.metadata ? JSON.parse(r.metadata) : null,
               snippet: null,
               ftsRank: r.fts_rank ?? 0,

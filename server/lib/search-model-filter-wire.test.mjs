@@ -226,3 +226,15 @@ test('`model:gemini` over the wire matches carbon, argon, and hydrogen senders a
     assert.deepEqual(textsOf(result), ['written on argon', 'written on carbon', 'written on hydrogen'])
   })
 })
+
+// The page is cut AFTER `model:` is applied. Seven newer rows from other models
+// sit above the one muse row; at limit 1 a filter applied after the page was
+// read found none of them muse and answered with nothing.
+test('`model:` is applied before the page is cut', async () => {
+  await withServer(async ws => {
+    const result = await request(ws, 'm10', 'fleet-search', { ...EVENT_PAGE, limit: 1, filterExpression: expressionOf('model:muse') })
+    assert.deepEqual(textsOf(result), ['written on muse'])
+    const opus = await request(ws, 'm11', 'fleet-search', { ...EVENT_PAGE, limit: 1, filterExpression: expressionOf('model:opus & type:chat') })
+    assert.deepEqual(textsOf(opus), ['opus to muse'], 'the newest opus row, not an empty page')
+  })
+})

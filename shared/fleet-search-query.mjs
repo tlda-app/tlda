@@ -32,12 +32,11 @@ const FILTER_OPERATORS = new Set(['&', '|', '!', '(', ')'])
 // into the query string as `agent:(X) <query>`, which under a grammar that
 // requires an operator is the caller's query with a juxtaposition prepended to
 // it by us. It is composed onto the parsed expression instead.
-// `autoConjoin` is the editor's affordance and nothing else's: with it, a bare
-// space between two filter terms becomes the `&` the grammar requires, and the
-// caller can render `explicitQuery` to show what its space produced. The API
-// leaves it off, so a query sent programmatically is rejected rather than
-// quietly rewritten — there is one language, and only the box is forgiving about
-// how you type it.
+// `autoConjoin`: a bare space between two filter terms becomes the `&` the
+// grammar requires, and the caller can render `explicitQuery` to show what its
+// space produced. The browser search box and MCP `search` both pass it, so one
+// string gets one answer on either surface. A stored filter re-run by a thread
+// card leaves it off and stays strict (src/fleet/thread-search-request.mjs).
 // `anchorMs` is passed straight through to `resolveTimeFilter`, so a caller
 // re-evaluating a recorded query can have its relative time terms count back
 // from the moment that query ran. Omitted, every term resolves against now,
@@ -770,4 +769,32 @@ function searchResultGroupId(result) {
   if (result?.source === 'session') return 'sessions'
   if (result?.type === 'activity') return 'activity'
   return 'conversation'
+}
+
+/**
+ * `type:` values that name a KIND of result rather than one event type, and
+ * the row types each kind is made of. `type:agent` is answered with identity
+ * rows by the server and is not listed: no store row has that type.
+ */
+export const SEARCH_RESULT_KINDS = Object.freeze({
+  task: Object.freeze(['delegate', 'task_update', 'task_done', 'report']),
+  document: Object.freeze(['document_content']),
+})
+
+/**
+ * A desugared message filter with every `type:<kind>` leaf replaced by the
+ * disjunction of the row types that kind is made of, so the compiled SQL and
+ * the row evaluator both read `type:task` as "any of a task's events" rather
+ * than as an event type no row has. Agent expressions are left untouched.
+ */
+export function resultKindFilter(node) {
+  if (!node) return node
+  if (node.t === 'type' && SEARCH_RESULT_KINDS[node.v]) {
+    return SEARCH_RESULT_KINDS[node.v]
+      .map(v => ({ t: 'type', v }))
+      .reduce((l, r) => ({ t: 'or', l, r }))
+  }
+  if (node.t === 'and' || node.t === 'or') return { ...node, l: resultKindFilter(node.l), r: resultKindFilter(node.r) }
+  if (node.t === 'not') return { ...node, x: resultKindFilter(node.x) }
+  return node
 }

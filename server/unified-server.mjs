@@ -101,8 +101,11 @@ import { readDaemonConfig, readDaemonConfigForCwd, withDaemonModelAliases } from
 import { DEFAULT_SUBSCRIPTION_QUERY, DEFAULT_SUBSCRIPTION_POLICY, MINT_SLOTS } from '../shared/subscriptions.mjs'
 import { labelsForAgent, parseFilter, parseMessageFilter, evalExpr } from '../shared/fleet-labels.mjs'
 import { matchesModelSelector } from '../shared/model-alias-history.mjs'
-import { agentNodesInMessageFilter } from './lib/message-filter-sql.mjs'
+import { agentNodesInMessageFilter, conjunctiveTimeWindow } from './lib/message-filter-sql.mjs'
 import { parseAgentSelector as parseUnifiedAgentSelector } from '../shared/unified-filter-grammar.mjs'
+import { resultKindFilter, SEARCH_RESULT_KINDS } from '../shared/fleet-search-query.mjs'
+// See the `model:` resolution in the fleet-search handler.
+const MODEL_PREFILTER_MAX_AGENTS = 50
 import { daemonHelloDecision } from '../shared/daemon-identity.mjs'
 import { resolveServerIsolation } from '../shared/server-identity.mjs'
 import { initProjectStore, listProjects, readProject, updateProject, getProjectsDir, projectDir as getProjectDir, liveProjectDir, readProjectPartsManifest, readClientSourceManifest, searchProjectContent, sourceLifecycleStore } from './lib/project-store.mjs'
@@ -9423,6 +9426,23 @@ async function dispatchFleetWsMessage(ws, msg) {
       // Refuse oversized requests before resolving filters or starting a
       // worker query. Silent truncation breaks old clients' continuation tests.
       msg.limit = fleetSearchLimit(msg.limit)
+      // `type:` names the KIND of result, the same on every surface that sends
+      // here. `type:agent` is answered below with identity rows. A task is
+      // the events that record it -- its delegation, updates, reports and
+      // completion -- answered one row per task. A document is document
+      // content and nothing from the event store. A message event type
+      // (`type:chat`, `type:delegate`, ...) is that event type, as before.
+      // Before this, `type:task` and `type:document` were compared to an
+      // event's own type, which is never `task` and never `document`, so
+      // both answered with nothing (diagnosis chat#10466576).
+      const resultKind = msg.eventType === 'task' || msg.eventType === 'document' ? msg.eventType : null
+      if (resultKind === 'task') {
+        msg.eventTypes = SEARCH_RESULT_KINDS.task
+        msg.eventType = undefined
+        msg.eventOnly = true
+      } else if (resultKind === 'document') {
+        msg.eventType = 'document_content'
+      }
       const taskCursor = normalizeTaskThreadCursor(msg.task_cursor)
       if (taskCursor && !msg.task_id) throw new Error('A task continuation cursor requires task_id.')
       const searchRequestContext = {
@@ -9508,6 +9528,10 @@ async function dispatchFleetWsMessage(ws, msg) {
           case 'me':
             for (const span of await resolveAgentNode(node)) out.add(span.id)
             break
+          // Authors, so a superset of the rows the leaf admits, like a name.
+          case 'model':
+            for (const id of node.prefilterIds || []) out.add(id)
+            break
           case 'and':
           case 'or':
             await collectPrefilterIds(node.l, out); await collectPrefilterIds(node.r, out)
@@ -9592,7 +9616,7 @@ async function dispatchFleetWsMessage(ws, msg) {
 
       // Support lineage search: agents[] (array of fleet IDs to union)
       let searchAgent = msg.agents?.length ? msg.agents : msg.agent;
-      const messageFilter = msg.filterExpression ? parseMessageFilter(msg.filterExpression) : null
+      const messageFilter = msg.filterExpression ? resultKindFilter(parseMessageFilter(msg.filterExpression)) : null
       // Resolve every agent leaf ONCE, onto the tree, and send the tree to the
       // store so the filter is in the WHERE clause rather than applied to
       // whatever the LIMIT happened to return. `matchesMessageNode` below stays
@@ -9601,6 +9625,40 @@ async function dispatchFleetWsMessage(ws, msg) {
       if (messageFilter) {
         for (const node of agentNodesInMessageFilter(messageFilter)) {
           node.spans = await resolveAgentNode(node)
+        }
+        // `model:` resolves to the recorded model values its selector matches,
+        // so the compiled filter can test it before the page is cut. Without
+        // this the whole filter declined to compile and `model:` dropped rows
+        // after the LIMIT had been spent, with nothing said about them.
+        const modelNodes = []
+        const walkModels = (node) => {
+          if (!node) return
+          if (node.t === 'model') modelNodes.push(node)
+          else if (node.t === 'and' || node.t === 'or') { walkModels(node.l); walkModels(node.r) }
+          else if (node.t === 'not') walkModels(node.x)
+        }
+        walkModels(messageFilter)
+        // Only a `model:` every match must satisfy -- a term of the top-level
+        // AND -- may narrow the read to its agents. Under an OR or a NOT its
+        // agents are not a superset of the answer.
+        const conjunctModels = new Set()
+        const walkConjuncts = (node) => {
+          if (node?.t === 'and') { walkConjuncts(node.l); walkConjuncts(node.r) } else if (node?.t === 'model') conjunctModels.add(node)
+        }
+        walkConjuncts(messageFilter)
+        if (modelNodes.length) {
+          const models = await fleetSearchStore.distinctAgentModels({ _requestContext: searchRequestContext })
+          for (const node of modelNodes) {
+            node.models = models.filter(model => matchesModelSelector(model, node.v))
+            // A model few agents run is read as those agents' traffic: the
+            // ids join the prefilter below, which walks each one on its own
+            // indexes instead of testing every event in the store for an
+            // author with that model. A model many agents run finds its page
+            // quickly in the general walk and is left to it.
+            if (!conjunctModels.has(node)) continue
+            const ids = await fleetSearchStore.agentIdsWithModels(node.models, MODEL_PREFILTER_MAX_AGENTS, { _requestContext: searchRequestContext })
+            if (ids.length <= MODEL_PREFILTER_MAX_AGENTS) node.prefilterIds = ids
+          }
         }
       }
       if (messageFilter) {
@@ -9703,7 +9761,7 @@ async function dispatchFleetWsMessage(ws, msg) {
         return
       }
       const hasText = (msg.query || '').trim().length > 0;
-      let results = await fleetSearchStore.searchAll(msg.query || '', {
+      let results = resultKind === 'document' ? [] : await fleetSearchStore.searchAll(msg.query || '', {
         taskId: msg.task_id,
         taskCursor,
         limit: msg.limit, agent: searchAgent, agentSpans: searchAgentSpans, role: msg.role, type: msg.eventType, types: msg.eventTypes, since: msg.since, before: msg.before,
@@ -9771,6 +9829,16 @@ async function dispatchFleetWsMessage(ws, msg) {
         return out
       }
       results = await applyRowFilters(results)
+      if (resultKind === 'task') {
+        // One row per task: the first row of each task the page reached, which
+        // is its best match for a text query and its newest event otherwise.
+        const seenTasks = new Set()
+        results = results.filter(row => {
+          if (!row.task_id || seenTasks.has(row.task_id)) return false
+          seenTasks.add(row.task_id)
+          return true
+        })
+      }
       if (messageFilter && !resolvedAgentIds.length) resolvedAgentIds = [...await collectPrefilterIds(messageFilter)]
       const naturalAgentOnly = !!(msg.naturalAgentQueries?.length || msg.naturalAgentQuery) && !msg.naturalTextQuery && !msg.filterExpression
       // Identity rows, not messages: this list names WHICH agents the query
@@ -9834,7 +9902,16 @@ async function dispatchFleetWsMessage(ws, msg) {
         await stampNames(ctx.before); await stampNames(ctx.after)
         context[ts] = ctx
       }
-      reply({ results, context, unresolvedNames: [...unresolvedNames], ...(msg.task_id ? { task_id: msg.task_id, ...(taskCursor ? { task_cursor: taskCursor } : {}) } : {}) })
+      // Which end of the matches a full page kept, so a caller can ask for
+      // the rest instead of guessing. A text query is ranked. A history read
+      // over an agent or a pair inside a time bound pages forward from the
+      // bound's oldest row (_queryAgentEventsForSearch, _queryPairEventsForSearch);
+      // every other history read keeps the newest rows.
+      const pageWindow = messageFilter ? conjunctiveTimeWindow(messageFilter) : {}
+      const pageBounded = !!(msg.since || msg.before || pageWindow.since || pageWindow.before)
+      const pageAgentRead = !!betweenPair || (Array.isArray(searchAgent) ? searchAgent.length > 0 : !!searchAgent)
+      const pageKept = hasText ? 'rank' : pageBounded && pageAgentRead ? 'oldest' : 'newest'
+      reply({ results, context, page: { kept: pageKept }, unresolvedNames: [...unresolvedNames], ...(msg.task_id ? { task_id: msg.task_id, ...(taskCursor ? { task_cursor: taskCursor } : {}) } : {}) })
     } catch (e) { error(e.message) }
     return
   }

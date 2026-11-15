@@ -6,6 +6,8 @@ import { join } from 'node:path'
 import { loadServerConfig } from '../../shared/config.mjs'
 
 const METHODS = [
+  'agentIdsWithModels',
+  'distinctAgentModels',
   'getAgentsByIds',
   'getChatContext',
   'getSearchStats',

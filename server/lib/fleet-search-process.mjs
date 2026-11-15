@@ -2,6 +2,8 @@ import { FleetStore } from './fleet-store.mjs'
 
 const store = new FleetStore(process.env.TLDA_FLEET_DB, { readonly: true, taskDoc: false })
 const METHODS = new Set([
+  'agentIdsWithModels',
+  'distinctAgentModels',
   'getAgentsByIds',
   'getChatContext',
   'getSearchStats',

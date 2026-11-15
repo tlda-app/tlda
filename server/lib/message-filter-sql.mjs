@@ -281,6 +281,18 @@ export function compileMessageFilterSql(node, { spansFor, eventsAlias = 'e', ses
       // same way `to:` is, and for the same reason.
       case 'id':
         return ctx.id ? { sql: `${ctx.id} = ?`, params: [n.v] } : FALSE
+      // The author's PRESENT model -- the sender, or the owning agent where the
+      // row has no sender -- is one of the recorded model values the selector
+      // matched (`n.models`, resolved by the caller). Unresolved, the filter
+      // cannot be compiled and the caller falls back to post-filtering.
+      case 'model': {
+        if (!Array.isArray(n.models)) return null
+        if (!n.models.length) return FALSE
+        return {
+          sql: `EXISTS (SELECT 1 FROM agents model_author WHERE model_author.id = ${ctx.author} AND json_extract(model_author.metadata, '$.model') IN (${n.models.map(() => '?').join(',')}))`,
+          params: [...n.models],
+        }
+      }
       case 'and':
       case 'or': {
         const l = messageExpr(n.l, ctx)
@@ -305,6 +317,7 @@ export function compileMessageFilterSql(node, { spansFor, eventsAlias = 'e', ses
     timestamp: `${eventsAlias}.timestamp`,
     type: [`${eventsAlias}.type`],
     id: `${eventsAlias}.id`,
+    author: `COALESCE(NULLIF(${eventsAlias}.from_id, ''), ${eventsAlias}.agent_id)`,
   })
   const sessions = messageExpr(node, {
     // A session row has no sender, which the evaluator reads as a sender of
@@ -319,6 +332,7 @@ export function compileMessageFilterSql(node, { spansFor, eventsAlias = 'e', ses
     timestamp: `${sessionsAlias}.timestamp`,
     type: [`${sessionsAlias}.role`],
     id: null,
+    author: `${sessionsAlias}.agent_id`,
   })
   if (!events || !sessions) return null
   return { events, sessions }

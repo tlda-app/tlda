@@ -2434,11 +2434,12 @@ export function getFleetTools() {
       inputSchema: {
         type: 'object',
         properties: {
-          query: { type: 'string', description: 'Literal text terms plus event filters: from:, to:, involving:, agent:, project:, type:, role:, since:, after:, before:, id:, model:. id: takes the number the system already gave you — inbox() prints `id:2923649` beside a message, so that string IS the query, and its canonical form id:chat#2923649 works too. A row named by id renders whole rather than as a snippet. Agent filters use the fleet expression grammar — |, &, !, parens, names/ids/labels, and me — and A <> B reads messages BETWEEN two parties in both directions. A token one keystroke off a key is refused and told which key it meant, so sinse:2h says "did you mean since:" instead of being searched as the literal text sinse:2h; quote it to search it as text. cwd: is not a filter key and never was. since:/before: here take m as MINUTES, the same as the since/before parameters, and additionally accept 1w, 3mo, today, and yesterday, which the parameters do not. model: matches the sender\'s present model — for session and activity rows, their owner\'s — by exact value, case-insensitive; the value is recorded-or-inferred, inferred by harness and era for agents minted before the model backfill rather than read from a record. model: resolves NOW while from:/to:/involving: bind each name at its message\'s timestamp, so from:X & model:muse means messages from X where X is muse today, not where X was muse then. Precision is exact and recall past the page limit is best-effort: model: filters after the page is read, so further matches are silently absent — narrow with since:, before:, or a name.' },
+          query: { type: 'string', description: 'Literal text terms plus event filters: from:, to:, involving:, agent:, project:, type:, role:, since:, after:, before:, id:, model:. The grammar is the browser search box\'s: a space between terms means &. type: names the kind of result: type:agent (agents), type:task (one row per task), type:document (document content), or a message event type such as type:chat or type:delegate. id: takes the number the system already gave you — inbox() prints `id:2923649` beside a message, so that string IS the query, and its canonical form id:chat#2923649 works too. A row named by id renders whole rather than as a snippet. Agent filters use the fleet expression grammar — |, &, !, parens, names/ids/labels, and me — and A <> B reads messages BETWEEN two parties in both directions. A token one keystroke off a key is refused and told which key it meant, so sinse:2h says "did you mean since:" instead of being searched as the literal text sinse:2h; quote it to search it as text. cwd: is not a filter key and never was. since:/before: here take m as MINUTES, the same as the since/before parameters, and additionally accept 1w, 3mo, today, and yesterday, which the parameters do not. model: matches the sender\'s present model — for session and activity rows, their owner\'s — by exact value, case-insensitive; the value is recorded-or-inferred, inferred by harness and era for agents minted before the model backfill rather than read from a record. model: resolves NOW while from:/to:/involving: bind each name at its message\'s timestamp, so from:X & model:muse means messages from X where X is muse today, not where X was muse then. model: is applied before the page is cut, so a full page means more matches exist and the footer says how to read them.' },
           project: { type: 'string', description: 'List agents who worked in a project/working directory by chronological recency. Accepts a full cwd path or project basename.' },
           agent: { type: 'string', description: 'Filter to a specific agent selector. Uses the same unified fleet search grammar as the browser search box.' },
           role: { type: 'string', description: 'Filter by role: "user" (human messages), "assistant" (agent responses), "chat", "delegate", "task_done"' },
           limit: { type: 'number', description: 'Max results (default 20, max 100; when both since and before are set, default 500 and max 500). Always honoured: a page that fills up says so, and says which end it kept, rather than being silently cut.' },
+          cursor: { type: 'string', description: 'Continue a ranked text search: pass the cursor a previous page\'s footer gave, with the same other arguments. A time-ordered (filter-only) read continues with the since or before value its footer gives instead.' },
           context: { type: 'number', description: 'Number of surrounding messages to include with each chat match (default 0, max 20). Shows N messages before and after each match.' },
           since: { type: 'string', description: 'ISO timestamp or relative shorthand — "30s", "20m", "2h", "1d". Only return matches after this time. An unreadable value is an error, not an unbounded search; weeks and months are query-only, so write 7d or 90d here.' },
           before: { type: 'string', description: 'ISO timestamp, relative shorthand ("30s", "20m", "2h", "1d"), or "now" — only return matches before this time. Use for pagination: pass the oldest timestamp from a previous result set.' },
@@ -5429,7 +5430,15 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
     let parsedSearch;
     let searchFilters;
     try {
-      parsedSearch = parseSearchQuery(rawQuery, { agentSelector: args.agent || null });
+      // The browser search box's grammar, exactly: a bare space between two
+      // filter terms is the `&` the expression requires. MCP used to parse
+      // strictly and refuse what the box accepted -- `from:skip search
+      // type:chat` worked typed into the box and failed here with
+      // "juxtaposition is not valid syntax", 94 refusals across 48 agents --
+      // so the same string had two answers depending on where it was typed.
+      // The header below says how the query was read whenever an `&` was
+      // supplied, which is what the box shows by ghosting it.
+      parsedSearch = parseSearchQuery(rawQuery, { agentSelector: args.agent || null, autoConjoin: true });
       searchFilters = buildFleetSearchFilters(parsedSearch.filters);
     } catch (e) {
       // Counted separately from other rejections. Every search API a model has
@@ -5458,34 +5467,59 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
     }
     const isBoundedSearch = !!(sinceTs && beforeTs);
     const limit = isBoundedSearch ? Math.min(args.limit || 500, 500) : Math.min(args.limit || 20, 100);
+    // `cursor` continues a RANKED page: it is how many of the best matches
+    // earlier pages already showed. A time-ordered read continues with
+    // since/before instead, and its footer names the exact value.
+    const SEARCH_RANKED_REACH = 500;
+    const offset = args.cursor === undefined || args.cursor === null || args.cursor === '' ? 0 : Number(args.cursor);
+    if (!Number.isSafeInteger(offset) || offset < 0) {
+      return { content: [{ type: 'text', text: `Search failed: cursor must be the whole number a previous page's footer gave; received ${JSON.stringify(args.cursor)}.` }], isError: true };
+    }
+    if (offset > 0 && !query) {
+      return { content: [{ type: 'text', text: `Search failed: cursor continues a ranked text search, and "${rawQuery}" has no search text, so its results are ordered by time. Continue it with the since: or before: value its previous page's footer gave.` }], isError: true };
+    }
+    if (offset >= SEARCH_RANKED_REACH) {
+      return { content: [{ type: 'text', text: `Search failed: ranked results are read ${SEARCH_RANKED_REACH} deep, and cursor ${offset} is past that. Narrow the query with since:/before: or more terms to reach matches that rank below the first ${SEARCH_RANKED_REACH}.` }], isError: true };
+    }
+    const fetchLimit = Math.min(offset + limit, SEARCH_RANKED_REACH);
     const contextWindow = Math.min(Math.max(args.context || 0, 0), 20);
 
     // Query the server's unified search (fleet events + session JSONL text)
     let results = [];
     let contextMap = {};
     let unresolvedNames = [];
+    let fetchedCount = 0;
+    let pageKept = null;
     try {
       // One search, not two: the handler derives context timestamps from its
       // own page when context_window arrives without explicit
       // context_timestamps, so the context comes back with this call.
+      // The payload the browser search box sends (FleetSearchShape): every
+      // field buildFleetSearchFilters produced, and a filter-only query read
+      // as history. This used to pick a subset -- no agentResolve, no natural
+      // agent query, no history flag -- so a string the box answered one way
+      // was answered another way here even once both parsed it.
       const searchParams = {
+        ...searchFilters,
         query,
-        limit,
+        limit: fetchLimit,
         me: activeAgentId(),
         role: args.role || searchFilters.role || undefined,
         since: sinceTs,
         before: beforeTs,
-        agent: searchFilters.agent,
-        agentQuery: searchFilters.agentQuery,
-        filterExpression: searchFilters.filterExpression,
-        eventType: searchFilters.eventType,
-        cwd: searchFilters.cwd,
         project: args.project || searchFilters.project,
+        historyOnly: !query,
         context_window: contextWindow > 0 ? contextWindow : undefined,
       };
       const data = await mcpFleetTransport.ephemeral('fleet-search', searchParams);
       results = data?.results || [];
-      unresolvedNames = data?.unresolvedNames || [];
+      fetchedCount = results.length;
+      if (offset > 0) results = results.slice(offset, offset + limit);
+      pageKept = data?.page?.kept || (query ? 'rank' : null);
+      // A bare word is TRIED as an agent name the way the box tries it
+      // (naturalAgentQueries); that it names nobody only means it was text.
+      const guessedNames = new Set(searchFilters.naturalAgentQueries || []);
+      unresolvedNames = (data?.unresolvedNames || []).filter(name => !guessedNames.has(name));
       contextMap = data?.context || {};
     } catch (e) {
       return { content: [{ type: 'text', text: `Search failed: ${e.message}` }], isError: true };
@@ -5682,7 +5716,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
         } else {
           const parts = [];
           if (r.timestamp) parts.push(new Date(r.timestamp).toLocaleString(undefined, displayZoneOptions()));
-          parts.push(`[fleet] [${r.type}] ${direction}`);
+          parts.push(`[fleet] [${r.type}] ${direction}${searchFilters.eventType === 'task' && r.task_id ? ` · task ${r.task_id} — thread(task_id: "${r.task_id}")` : ''}`);
           parts.push(display);
           text = parts.join(' | ');
         }
@@ -5721,19 +5755,6 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       }
     });
 
-    // A bounded call that fills its page reports what was withheld. It used to
-    // refuse outright — `search(query, since, before, limit: 3)` answered
-    // "Bounded query returned ≥3 results — too many to return in one call"
-    // and returned nothing, so a caller could not ask for three hits inside a
-    // window at all. The instinct was right (a bounded read must not truncate
-    // in silence) and the remedy overshot: it converted the caller's page size
-    // into a tripwire, and three descriptions of it disagreed — the tool said
-    // `limit` was ignored on bounded calls, the code capped it at 500, and the
-    // runtime raised an error.
-    //
-    // Saying what was cut satisfies the same requirement without discarding the
-    // answer, and matches the unbounded footer below.
-    const boundedPageFull = isBoundedSearch && results.length >= limit;
 
     // Log search event
     const filters = [];
@@ -5755,7 +5776,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       snippets: results.slice(0, 5).map(r => (r.snippet || '').replace(/⟨⟨/g, '').replace(/⟩⟩/g, '')),
     });
 
-    const fleetCount = results.filter(r => r.source === 'fleet').length;
+    const fleetCount = results.filter(r => r.source === 'fleet' && r.type !== 'project_agent').length;
     const sessionCount = results.filter(r => r.source === 'session').length;
     // Document rows are a third source. The tally covered only the two that
     // searchAll returns, so five printed document rows headed "0 fleet, 0 session".
@@ -5763,13 +5784,17 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
     const projectAgentCount = results.filter(r => r.type === 'project_agent').length;
     const sourceTally = [`${fleetCount} fleet`, `${sessionCount} session`];
     if (documentCount > 0) sourceTally.push(`${documentCount} document`);
-    let header = projectAgentCount > 0
-      ? `${projectAgentCount} project-agent result${projectAgentCount === 1 ? '' : 's'} in chronological recency order`
-      : `${results.length} results (${sourceTally.join(', ')})`;
+    const taskCount = searchFilters.eventType === 'task' ? results.filter(r => r.task_id).length : 0;
+    let header = projectAgentCount > 0 && projectAgentCount === results.length
+      ? `${projectAgentCount} agent result${projectAgentCount === 1 ? '' : 's'} in chronological recency order`
+      : taskCount > 0
+        ? `${taskCount} task${taskCount === 1 ? '' : 's'}, one row each (its best match, or its newest event)`
+        : `${results.length} results (${projectAgentCount > 0 ? `${projectAgentCount} agent, ` : ''}${sourceTally.join(', ')})`;
     if (sinceTs) header += ` — since ${sinceTs}`;
     if (beforeTs) header += ` — before ${beforeTs}`;
     if (contextWindow > 0) header += ` — with ${contextWindow} context messages`;
     if (unresolvedNote) header += `\n⚠️ ${unresolvedNote}`;
+    if (parsedSearch.explicitQuery && parsedSearch.explicitQuery !== rawQuery) header += `\nRead as: ${parsedSearch.explicitQuery}`;
 
     // Apply byte budget so Claude Code never truncates to a JSON file
     const SEARCH_MAX_BYTES = 25_000;
@@ -5786,66 +5811,55 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       searchBytes += entryBytes;
     }
     if (searchTruncated) {
-      header += `\n⚠️ Output truncated (showing ${searchLines.length} of ${formatted.length} results). For full conversation context, use thread(agent) — search returns snippets, not complete conversations.`;
+      header += `\n⚠️ Showing ${searchLines.length} of ${formatted.length} fetched results; the footer says how to read the rest.`;
     }
 
-    // Two different cuts, and they continue differently. The byte budget drops
-    // results already fetched, so the continuation is a narrower query — there is
-    // no cursor to hand back and inventing one would be a call that fails. The
-    // limit is a page and continues by raising it. Both are stated at the bottom,
-    // where a reader who has read the results actually is.
+    // Where the rest is, as a call the reader can make. Two things end a page
+    // early -- the output budget above, which drops rows already fetched, and
+    // the page limit -- and both continue the same way: from the last row
+    // shown, at the end of the matches this page kept. The server says which
+    // end that is (`page.kept`), because it depends on the read: a ranked text
+    // search continues by rank (`cursor`), a history read that kept the newest
+    // rows continues `before` its oldest shown row, and one that paged forward
+    // from a bound continues `since` its newest. The boundary is widened by a
+    // millisecond so rows sharing its timestamp are repeated rather than lost.
     const searchFooters = [];
-    if (searchTruncated) {
-      searchFooters.push(
-        `${formatted.length - searchLines.length} more result(s) fetched but not shown — cut by a ${SEARCH_MAX_BYTES / 1000}k output budget, not by the query. ` +
-        `This surface has no cursor: narrow with since:/before:, or read one conversation with thread(agent).`,
-      );
-    } else if (boundedPageFull) {
-      // A bounded window that filled its page. The window is the caller's own,
-      // so the continuation is a narrower window rather than a bigger limit —
-      // and it must say which end it kept, for the same reason as below.
-      const edge = !query
-        ? `these are the OLDEST ${limit} in your window and everything withheld is newer — move \`since\` forward to the last timestamp above to continue`
-        : `these are the ${limit} best matches for these terms, not the ${limit} newest — narrow the window to see the rest`;
-      searchFooters.push(
-        `Your window holds at least ${limit} matches and ${limit} is your limit, so ${edge}.`,
-      );
-    } else if (!isBoundedSearch && results.length >= limit) {
-      // Say which end was cut, and continue the SAME query.
-      //
-      // This footer used to read "a full page of N, so there may be more" and
-      // hand back `search({ query, limit: N*2 })` — dropping every other
-      // argument the caller passed. Both halves misled. A filter-only read is
-      // ordered oldest-first from `since`, so `search("from:skip", since:"1d",
-      // limit:5)` answers with five hits from the first two minutes of a
-      // twenty-four hour window and says only that there may be more: true, and
-      // it does not say that everything withheld is NEWER. Skip, 01:05:05:
-      // "should say newer fucking messages, although that is just how
-      // pagination works. We paginate forward in this app, and that seems
-      // normal to me." So the order stays and the omission gets named.
-      //
-      // Which end depends on how the page was chosen, and this must not trade
-      // one confident wrong sentence for another: a filter-only read is ordered
-      // by time, while a text search is ordered by FTS rank, where the rows not
-      // shown are the lower-ranked ones rather than the newer ones.
-      const orderedByTime = !query;
-      const omitted = orderedByTime
-        ? `The matches not shown are NEWER than these — this page is the oldest ${limit} in the window, because paging runs forward.`
-        : `The matches not shown ranked lower for these terms, not later in time.`;
-      // Every argument the caller supplied, so the continuation asks their
-      // question and not a wider one.
-      const nextArgs = [`query: ${JSON.stringify(args.query || '')}`];
-      for (const [key, value] of [
-        ['agent', args.agent], ['project', args.project], ['role', args.role],
-        ['since', args.since], ['before', args.before], ['context', args.context],
-      ]) {
-        if (value !== undefined && value !== null && value !== '') nextArgs.push(`${key}: ${JSON.stringify(value)}`);
+    const morePossible = searchTruncated || fetchedCount >= offset + limit;
+    if (morePossible && results.length > 0) {
+      const shown = formatted.slice(0, searchLines.length);
+      const shownTimes = shown
+        .filter((_, i) => results[i]?.type !== 'project_agent')
+        .map(r => Date.parse(r.timestamp))
+        .filter(Number.isFinite);
+      const callWith = (overrides) => {
+        const next = { ...args, ...overrides };
+        const parts = [];
+        for (const key of ['query', 'agent', 'project', 'role', 'since', 'before', 'context', 'limit', 'cursor']) {
+          if (next[key] !== undefined && next[key] !== null && next[key] !== '') parts.push(`${key}: ${JSON.stringify(next[key])}`);
+        }
+        return `search({ ${parts.join(', ')} })`;
+      };
+      const why = searchTruncated
+        ? `${formatted.length - searchLines.length} fetched result(s) were not shown: the ${SEARCH_MAX_BYTES / 1000}k output budget ran out.`
+        : `This page is full (${limit}), so there may be more.`;
+      let next = null;
+      if (pageKept === 'rank') {
+        const nextOffset = offset + searchLines.length;
+        next = nextOffset < SEARCH_RANKED_REACH
+          ? `The rest ranked lower for these terms. Next page: ${callWith({ cursor: String(nextOffset) })}`
+          : `Ranked results are read ${SEARCH_RANKED_REACH} deep and this page reaches that; narrow with since:/before: or more terms for the rest.`;
+      } else if (pageKept === 'oldest' && shownTimes.length) {
+        const from = new Date(Math.max(...shownTimes) - 1).toISOString();
+        next = `This page is the OLDEST matches in the window; the rest are newer. Next page: ${callWith({ since: from })} (the boundary row repeats).`;
+      } else if (shownTimes.length) {
+        const until = new Date(Math.min(...shownTimes) + 1).toISOString();
+        // Not "the next page": an agent or pair read bounded by `before` alone
+        // pages forward from the oldest row under it, while a read over the
+        // whole store keeps the newest. The continuation's own footer says
+        // which, and following those footers reaches every row.
+        next = `This page is the NEWEST matches; the rest are older, and ${callWith({ before: until })} reads them (the boundary row repeats; its footer says which end it kept).`;
       }
-      nextArgs.push(`limit: ${Math.min(limit * 2, 100)}`);
-      searchFooters.push(
-        `This is a full page of ${limit}, so there may be more. ${omitted} ` +
-        `Next page: search({ ${nextArgs.join(', ')} }) — or bound it with since:/before:, which returns the full range.`,
-      );
+      searchFooters.push(next ? `${why} ${next}` : why);
     }
     // Documents and tags are merged with chat rows by score and the page is cut
     // at the limit, so a page can come back as documents only. Say so: chat
