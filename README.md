@@ -190,6 +190,11 @@ install it, render the talk, and link it to tlda. See
 [Using tlda](docs/using-tlda.md#document-formats) for the commands and server
 requirements.
 
+A deck can be worked on through its outline: the source editor folds the deck
+to sections, slide titles and bullets, so a slide moves as one line, and a
+library panel keeps cut slides and speaker notes where you can preview and copy
+from them. See [Working on a deck through its outline](docs/deck-outline-workflow.md).
+
 ### Rebuild and compare
 
 Every successful build enters project history. History can show the current

@@ -14,6 +14,9 @@ the release archive.
   and Claude cloud: connection, identity, notifications, and verification
 - [Reading history and marking up chat](agent-history-and-chat-tools.md) — `thread`, `search`,
   `chat_mark`, `chat_plan`, `card`, and the daily conversation dump
+- [Working on a deck through its outline](deck-outline-workflow.md) — `.locked`,
+  `.library` and `.discussion` in a deck's source, ids and provenance stamps, and
+  the outline, library and lint controls in the app
 
 ## Operator reference
 
