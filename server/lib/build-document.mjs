@@ -4,6 +4,7 @@ import { writeDocumentManifest } from './document-manifest.mjs'
 import { finalizeDocumentBuild } from './document-build-finalizer.mjs'
 import { withBuildLog } from './format-builders.mjs'
 import { buildAdapterFor } from './build-adapter-registry.mjs'
+import { normalizeBuildTimings } from './build-timings.mjs'
 
 /**
  * The one success boundary for every renderer adapter.
@@ -63,9 +64,18 @@ export async function buildDocument(project, context, services = {}) {
   if (result?.disposition === 'superseded') return { adapter: adapter.id, disposition: 'superseded' }
   if (!result?.manifest) throw new Error(`Build adapter ${adapter.id} returned no manifest`)
 
+  const mergedTimings = (context.timings || result?.timings)
+    ? normalizeBuildTimings({
+        ...(context.timings || {}),
+        renderMs: result?.timings?.renderMs ?? context.timings?.renderMs ?? null,
+        stageRetainMs: result?.timings?.stageRetainMs ?? context.timings?.stageRetainMs ?? null,
+        linkMs: result?.timings?.linkMs ?? context.timings?.linkMs ?? null,
+      })
+    : null
+
   if (adapter.ownsCompletion) {
     writeDocumentManifest(outputDir(context.name), result.manifest)
-    return { adapter: adapter.id, manifest: result.manifest }
+    return { adapter: adapter.id, manifest: result.manifest, timings: mergedTimings }
   }
 
   const beforeVersionerAt = Date.now()
@@ -73,6 +83,7 @@ export async function buildDocument(project, context, services = {}) {
     name: context.name,
     sourceRevision: context.sourceRevision,
     acceptSeq: context.acceptSeq,
+    ...(mergedTimings ? { timings: mergedTimings } : {}),
     ...(result.version || {}),
     ...(result.ok === false ? {
       emitSuccessCard: false,
@@ -112,6 +123,7 @@ export async function buildDocument(project, context, services = {}) {
     adapter: adapter.id,
     manifest: result.manifest,
     ok: documentOk,
+    timings: mergedTimings,
     ...(documentOk ? {} : {
       error: result.error ?? null, stubServed: result.stubServed === true,
       ...(result.rootFailures ? { rootFailures: result.rootFailures, publishedRoots: result.publishedRoots } : {}),

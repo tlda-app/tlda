@@ -1,5 +1,6 @@
 import { BuildQueueStore } from './build-queue-store.mjs'
 import { osPriorityForViewed } from './build-priority.mjs'
+import { normalizeIsoTimestamp } from './build-timings.mjs'
 
 /**
  * The build queue: one row per project and revision, drained in order.
@@ -111,6 +112,8 @@ export function createBuildQueue({
     fractionalPriority: row.fractional_priority,
     priority: row.priority,
     startedOnce: row.started_once === 1,
+    queuedAt: normalizeIsoTimestamp(row.created_at),
+    startedAt: row.state === 'running' ? normalizeIsoTimestamp(row.updated_at) : null,
   })
 
   async function settle(row, state, result = null) {

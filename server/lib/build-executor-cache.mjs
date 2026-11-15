@@ -2,6 +2,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } fr
 import { dirname, join } from 'node:path'
 
 import { CACHED_ITEMS, chunkCacheDirectories, levelsFor } from '../../shared/compiler-cache-items.mjs'
+import { normalizeKnitrCacheKept } from './build-timings.mjs'
 
 // What the workspace cache holds, and what the previous build wrote it for.
 // The items are exactly the ones `materializeBuildInstance` seeds from, so this
@@ -34,11 +35,12 @@ function companionFigureRelative(cacheRelative) {
  * emits figure markup without re-rendering plot files.
  */
 export function reconcileCache(projectWorkspace, publishedHead) {
+  const workspaceSource = join(projectWorkspace, 'source')
+  const knitrCacheKept = normalizeKnitrCacheKept(chunkCacheDirectories(workspaceSource))
   const marker = readSeedMarker(projectWorkspace)
   if (marker?.revision && publishedHead && marker.revision === publishedHead) {
-    return { warm: true, reason: `cache holds ${publishedHead.slice(0, 12)}` }
+    return { warm: true, reason: `cache holds ${publishedHead.slice(0, 12)}`, knitrCacheKept }
   }
-  const workspaceSource = join(projectWorkspace, 'source')
   const workspaceOutput = join(projectWorkspace, 'output')
   for (const cacheRelative of chunkCacheDirectories(workspaceSource)) {
     const companion = companionFigureRelative(cacheRelative)
@@ -66,6 +68,7 @@ export function reconcileCache(projectWorkspace, publishedHead) {
     reason: marker?.revision
       ? `cache holds ${marker.revision.slice(0, 12)} but the published head is ${publishedHead ? publishedHead.slice(0, 12) : 'unset'}`
       : 'no cache',
+    knitrCacheKept,
   }
 }
 

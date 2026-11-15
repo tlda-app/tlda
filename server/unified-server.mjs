@@ -34,6 +34,7 @@ if (!process.argv.includes('--i-am-tlda-cli')) {
 // module runs or any worker or child is created. See broker-password.mjs.
 import { brokerPasswordEnvironment } from './lib/broker-password-at-start.mjs'
 import { APP_LANE_ADDRESS, APP_LANE_LABEL, buildCardRecipients, createUnattributedNotice, workingAgentIdsFromStore } from './lib/build-card-recipients.mjs'
+import { buildCardMetadata } from './lib/build-timings.mjs'
 import { launchMetadataDiffPatch, preserveRecordedLaunchMetadata } from './lib/agent-launch-metadata.mjs'
 import { createSyncWarningNotices } from './lib/sync-warning-notices.mjs'
 import { createFigureProseMemory, figureProseChangesInShadow } from './lib/figure-prose-lint.mjs'
@@ -3942,7 +3943,7 @@ onGlobalEvent(async (event) => {
     }
   }
   if (event?.type === 'build-card' && fleetStore && event.name) {
-    const { name: docName, hash, summary, lintFindings = [], mirrorFailed, buildFailed, katexError, errors = [], warnings = [], lastMirrorSuccess, lastBuildSuccess, buildFiles, editedBy, syncRefused } = event
+    const { name: docName, hash, lintFindings = [], mirrorFailed, buildFailed, katexError, errors = [], warnings = [], editedBy, syncRefused } = event
     let cardWarnings = warnings
     if (!buildFailed) {
       try {
@@ -3992,21 +3993,7 @@ onGlobalEvent(async (event) => {
       }
     }
     const cardText = figureFindings.length ? `${text}\n\n${figureFindings.map(finding => finding.text).join('\n\n')}` : text
-    const metadata = {
-      type: 'build_result',
-      name: docName,
-      hash: hash || null,
-      summary: summary || null,
-      lintFindings: [...lintFindings, ...figureFindings],
-      mirrorFailed: mirrorFailed || null,
-      buildFailed: buildFailed || null,
-      katexError: katexError || null,
-      errors,
-      warnings: cardWarnings,
-      lastMirrorSuccess: lastMirrorSuccess || null,
-      lastBuildSuccess: lastBuildSuccess || null,
-      buildFiles: buildFiles || null,
-    }
+    const metadata = buildCardMetadata(event, { cardWarnings, figureFindings })
 
     // Address the card to the agent whose edit triggered this build (resolved by
     // the daemon at proposal time) plus any monitor subscribers. With no saver,
@@ -4973,6 +4960,7 @@ async function emitKatexErrorCard(docName, error, page) {
     lastMirrorSuccess: null,
     lastBuildSuccess: null,
     buildFiles: null,
+    timings: null,
   }
   // The agents working on the document, never an owner address: see
   // build-card-recipients.mjs.
@@ -4990,7 +4978,7 @@ async function emitRuntimeErrorCard(docName, error, page, kind) {
     type: 'build_result', name: docName, hash: null, summary: null,
     lintFindings: [], mirrorFailed: null, buildFailed: null, katexError: null,
     runtimeError: error, runtimeErrorKind: kind, errors: [], warnings: [],
-    lastMirrorSuccess: null, lastBuildSuccess: null, buildFiles: null,
+    lastMirrorSuccess: null, lastBuildSuccess: null, buildFiles: null, timings: null,
   }
   const subs = new Set([...await tldaFeedback.subscribers(docName), ...await workingAgentIdsFromStore(fleetStore, docName)])
   for (const agentId of subs) await fleetStore.chat('fleet:tlda', agentId, text, metadata)

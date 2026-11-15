@@ -43,6 +43,7 @@ test('reconcileCache keeps warm state when publishedHead matches the seed marker
 
     const status = reconcileCache(workspace, 'rev-111111111111')
     assert.equal(status.warm, true)
+    assert.deepEqual(status.knitrCacheKept, ['decks/nsw-precision-nov05'])
     assert.equal(readSeedMarker(workspace)?.revision, 'rev-111111111111')
     assert.equal(existsSync(join(workspace, 'output', 'decks/nsw-precision-nov05.html')), true)
     assert.equal(existsSync(join(workspace, 'source', '.quarto', 'idx', 'index.json')), true)
@@ -67,6 +68,7 @@ test('reconcileCache preserves knitr *_cache and paired figure companions across
     // First publishedHead advance (for example, a source-only relevance.skip commit).
     const first = reconcileCache(workspace, 'rev-222222222222')
     assert.equal(first.warm, false)
+    assert.deepEqual(first.knitrCacheKept, ['decks/nsw-precision-nov05'])
     assert.equal(existsSync(join(workspace, SEED_MARKER)), false)
     assert.equal(existsSync(join(workspace, 'output')), false, 'stale output must be cleared')
     assert.equal(existsSync(join(workspace, '_freeze')), false, 'stale _freeze must be cleared')
@@ -110,6 +112,9 @@ test('reconcileCache preserves knitr *_cache and paired figure companions across
       readFileSync(join(instance.source, 'decks/nsw-precision-nov05_files/figure-revealjs/opener-randomized-plot-2-1.svg'), 'utf8'),
       '<svg>cached-plot</svg>',
     )
+    assert.deepEqual(instance.timings.knitrCacheKept, ['decks/nsw-precision-nov05'])
+    assert.equal(typeof instance.timings.sourceMs, 'number')
+    assert.equal(typeof instance.timings.companionMs, 'number')
 
     // Once a full build publishes again, cacheFromInstance restores output/ and
     // cleans the temporary salvaged *_files under workspace/source.

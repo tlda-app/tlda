@@ -7,6 +7,7 @@ import { dirname, join, posix } from 'node:path'
 import { materializeAcceptedRevision } from './revision-tree-materializer.mjs'
 import { CACHED_ITEMS, chunkCacheDirectories, levelsFor } from '../../shared/compiler-cache-items.mjs'
 import { collectHtmlArtifactPaths } from '../../cli/lib/html-artifact-files.mjs'
+import { normalizeKnitrCacheKept } from './build-timings.mjs'
 
 // Timing is reported because this phase is HALF the wall clock of a build and
 // it logs nothing. Measured 2026-09-12 on a chapter edit: 93s from save to
@@ -304,12 +305,15 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
   // makes an enabled cache survive an instance that is destroyed after every
   // build. Enumerated from the prior tree rather than guessed, and only
   // directories: a stray file ending in `_cache` is not a cache.
+  const keptChunkCaches = []
   const priorSource = seedProject ? join(seedProject, 'source') : null
   if (priorSource && existsSync(priorSource)) {
     for (const found of chunkCacheDirectories(priorSource)) {
       await carry(join(priorSource, found), join(source, found))
+      keptChunkCaches.push(found)
     }
   }
+  const knitrCacheKept = normalizeKnitrCacheKept(keptChunkCaches)
   const seedCachesMs = since(mark)
 
   mark = process.hrtime.bigint()
@@ -373,6 +377,8 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
       byteCount += bytes.length
     }
   }
+  const sourceMs = since(mark)
+  mark = process.hrtime.bigint()
   // FIGURE COMPANIONS THE PRIOR RENDER ACTUALLY REFERENCES. A knitr cache
   // hit returns saved markup without executing, so the fresh render needs
   // figure bytes that exist only in the prior output. One traversal over
@@ -412,7 +418,8 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
       if (existsSync(from) && !existsSync(into)) await carry(from, into)
     }
   }
-  const writeSourceMs = since(mark)
+  const companionMs = since(mark)
+  const writeSourceMs = sourceMs + companionMs
 
   return {
     root: instanceRoot,
@@ -424,10 +431,13 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
     timings: {
       seedOutputMs,
       seedCachesMs,
+      sourceMs,
+      companionMs,
       writeSourceMs,
       totalMs: seedOutputMs + seedCachesMs + writeSourceMs,
       sourceFiles: fileCount,
       sourceBytes: byteCount,
+      knitrCacheKept,
       materializedLinks: materializeLinks,
       clonedTrees,
     },

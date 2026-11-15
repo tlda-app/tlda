@@ -19,6 +19,7 @@ import { projectRevisionStatus as revisionStatusOf, resolveScopeHeads } from '..
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { materializeBuildInstance } from '../server/lib/build-instance.mjs'
+import { assembleBuildTimings, normalizeBuildTimings } from '../server/lib/build-timings.mjs'
 import { parseBuildTreeTrailer } from '../shared/build-tree-trailers.mjs'
 import { installBuildInstanceCleanup } from '../server/lib/build-instance-cleanup.mjs'
 import { reclaimAfterBuild } from '../server/lib/reclaim-after-build.mjs'
@@ -430,12 +431,17 @@ process.on('message', async (msg) => {
   // it so the failure names the render error and what actually serves.
   let documentOk = true
   let documentFailure = null
+  let currentTimings = assembleBuildTimings({ job: msg })
   // Fail the ROW: diagnostics, failure report, failed disposition, failed
   // exit. Shared by the throw path and the adapter-reported-failure path —
   // the latter publishes first (a stub or standing page keeps serving) and
   // then fails here, so the failure reaches the durable row and blocks the
   // revision's aggregate instead of settling complete.
   const failBuild = async e => {
+    const failedTimings = normalizeBuildTimings({
+      ...currentTimings,
+      completedAt: currentTimings?.completedAt ?? new Date().toISOString(),
+    })
     // Diagnostics first, before `finally` removes the instance: the log is
     // the only account of why this failed, and it exists nowhere but
     // inside the instance. Unconditional, and that is the point:
@@ -458,13 +464,19 @@ process.on('message', async (msg) => {
       console.error(`[build-worker] could not preserve diagnostics for ${msg.name}: ${diagError?.message || diagError}`)
     }
     try {
-      await callParent('reportBuildFailure', [msg.name, e?.message || String(e), msg.sourceRevision, msg.acceptSeq,
-        documentFailure?.rootFailures ? { rootFailures: documentFailure.rootFailures, publishedRoots: documentFailure.publishedRoots } : {}])
+      await callParent('reportBuildFailure', [msg.name, e?.message || String(e), msg.sourceRevision, msg.acceptSeq, {
+        ...(documentFailure?.rootFailures ? { rootFailures: documentFailure.rootFailures, publishedRoots: documentFailure.publishedRoots } : {}),
+        timings: failedTimings,
+      }])
     } catch (reportError) {
       e.message = `${e?.message || String(e)}; build failure delivery failed: ${reportError?.message || reportError}`
     }
     try {
-      await callParent('recordBuildResult', [msg.name, msg.sourceRevision, msg.acceptSeq, 'build_failed', { ok: false, error: e?.message || String(e) }])
+      await callParent('recordBuildResult', [msg.name, msg.sourceRevision, msg.acceptSeq, 'build_failed', {
+        ok: false,
+        error: e?.message || String(e),
+        timings: failedTimings,
+      }])
     } catch (recordError) {
       e.message = `${e?.message || String(e)}; build disposition persistence failed: ${recordError?.message || recordError}`
     }
@@ -522,6 +534,10 @@ process.on('message', async (msg) => {
     })
     const materializedAt = Date.now()
     instanceProject = instance.project
+    currentTimings = assembleBuildTimings({
+      job: msg,
+      instanceTimings: instance.timings,
+    })
     if (isQmd) ordinarySourceRelevance(msg, relevance, join(instanceProject, 'source'))
     // Say what the silent half of the build just spent. Without this the gap
     // between "revision accepted" and the first Quarto line is unexplained
@@ -533,8 +549,9 @@ process.on('message', async (msg) => {
       console.log(
         `[build-worker] ${msg.name}: instance ready in ${t.totalMs}ms `
         + `(seed-output ${t.seedOutputMs}ms, caches ${t.seedCachesMs}ms, `
-        + `source ${t.writeSourceMs}ms`
+        + `source ${t.sourceMs}ms, companions ${t.companionMs}ms`
         + `, ${t.sourceFiles} files / ${Math.round(t.sourceBytes / 1024)}KB`
+        + (t.knitrCacheKept?.length ? `, knitr-cache-kept [${t.knitrCacheKept.join(', ')}]` : '')
         + (t.materializedLinks ? ', links materialized' : '')
         + ')',
       )
@@ -630,10 +647,12 @@ process.on('message', async (msg) => {
           // its retained artifact, and only compiles the changed ones.
           liveRoots: relevance?.liveRoots ?? null,
           branch: msg.branch || 'main',
+          timings: currentTimings,
           reporter: getBuildReporter(),
           log: console.log,
         })
         afterBuildDocumentAt = Date.now()
+        if (docResult?.timings) currentTimings = docResult.timings
         // An adapter-reported failure (a chapter whose render failed but
         // staged a standing page or stub): the publish below still runs so
         // the last good output keeps serving, and the row fails after it.
@@ -658,6 +677,7 @@ process.on('message', async (msg) => {
     )
     const publication = await callParent('publishBuildInstance', [msg.name, msg.sourceRevision, msg.acceptSeq, instanceProject, stagedReports, replacedItems])
     const publicationReturnedAt = Date.now()
+    if (publication?.timings) currentTimings = publication.timings
     // Refused is failed, not superseded: the tree this build produced was
     // judged unpublishable (a thin final over a manifested live tree), so
     // throwing takes the catch below — diagnostics out, nothing published,
@@ -704,9 +724,13 @@ process.on('message', async (msg) => {
     // The result carries the row's document identity so the server's
     // disposition path can tell a chapter completion (aggregate-owned whole
     // phase) from a legacy whole-project completion (direct whole phase).
+    const completedTimings = normalizeBuildTimings({
+      ...currentTimings,
+      completedAt: currentTimings?.completedAt ?? new Date().toISOString(),
+    })
     const completion = relevance?.skip
-      ? { state: 'not_required', result: { ok: true } }
-      : { state: 'built', result: { ok: true } }
+      ? { state: 'not_required', result: { ok: true, timings: completedTimings } }
+      : { state: 'built', result: { ok: true, timings: completedTimings } }
     const beforeRecordAt = Date.now()
     await callParent('recordBuildResult', [msg.name, msg.sourceRevision, msg.acceptSeq, completion.state, completion.result])
     console.log(

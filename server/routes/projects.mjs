@@ -60,6 +60,7 @@ import { changedTextRegions } from '../lib/changed-text-regions.mjs'
 import { compareCourseSurfaces, pageBuildCurrency, resolvePublishedBase } from '../lib/course-surface-marks.mjs'
 import { projectRevisionStatus } from '../lib/source-lifecycle.mjs'
 import { buildAsQueued } from '../lib/project-revision-status.mjs'
+import { normalizeBuildTimings } from '../lib/build-timings.mjs'
 import { emitSourceEditEvent } from '../lib/source-edit-event.mjs'
 import { outlineForRegion, regionFromSpan, structuralLeaves } from '../lib/outline/outline.mjs'
 import { buildModel, assertRoundTrip } from '../lib/outline/model.mjs'
@@ -2341,6 +2342,10 @@ router.get('/:name/build/status', requireRead, async (req, res) => {
   if (!project) return res.status(404).json({ error: 'Project not found' })
 
   const durableStatus = projectRevisionStatus((await sourceLifecycleStore(req.params.name)).listRevisionLifecycles(req.params.name))
+  const queued = buildIsQueued(req.params.name, durableStatus)
+  const timings = durableStatus.status === 'building' || queued
+    ? null
+    : normalizeBuildTimings(durableStatus.build?.result?.timings)
   const buildLog = await readBuildLogAsync(req.params.name)
   const logModified = await buildLogModifiedAsync(req.params.name)
   const { errors, warnings, logMissing } = await extractBuildErrors(req.params.name)
@@ -2348,11 +2353,12 @@ router.get('/:name/build/status', requireRead, async (req, res) => {
 
   res.json({
     status: durableStatus.status,
-    queued: buildIsQueued(req.params.name, durableStatus),
+    queued,
     phase: durableStatus.phase,
     sourceRevision: durableStatus.sourceRevision,
     acceptSeq: durableStatus.acceptSeq,
     lastBuild: project.lastBuild,
+    timings,
     log: buildLog,
     // File observation time, not revision provenance: a queued/running attempt
     // can coexist with the previous attempt's retained log.

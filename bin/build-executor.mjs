@@ -398,7 +398,7 @@ function handleJob(socket, frame) {
       // where the daemon serves it. Co-located builds do not need it there —
       // the clone reads any path — but one location for both keeps the one
       // handoff honest about where instances live.
-      { ...job, ...(pendingPriority != null ? { osPriority: pendingPriority } : smallUtility ? { osPriority: UTILITY_BUILD_OS_PRIORITY } : {}), projectsDir: ROOT, workerTmpRoot: RSYNC_PARENT },
+      { ...job, knitrCacheKept: cache.knitrCacheKept, ...(pendingPriority != null ? { osPriority: pendingPriority } : smallUtility ? { osPriority: UTILITY_BUILD_OS_PRIORITY } : {}), projectsDir: ROOT, workerTmpRoot: RSYNC_PARENT },
       {
         onMessage(message, channel) {
           // The channel is this message's own and is needed synchronously

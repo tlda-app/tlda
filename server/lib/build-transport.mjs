@@ -328,6 +328,10 @@ export function createForkTransport(workerPath = WORKER) {
       // exists to prevent. Found by checking that every field the worker reads
       // is actually sent, which is the check that would have caught `liveRoots`.
       branch: job.branch,
+      ...(job.sourceSubmittedAt ? { sourceSubmittedAt: job.sourceSubmittedAt } : {}),
+      ...(job.queuedAt ? { queuedAt: job.queuedAt } : {}),
+      ...(job.startedAt ? { startedAt: job.startedAt } : {}),
+      ...(Array.isArray(job.knitrCacheKept) ? { knitrCacheKept: job.knitrCacheKept } : {}),
     })
 
     return {
@@ -720,6 +724,9 @@ export function createRemoteTransport({
             // back to a journal read for it.
             ...(Array.isArray(job.liveRoots) ? { liveRoots: job.liveRoots } : {}),
             branch: job.branch,
+            ...(job.sourceSubmittedAt ? { sourceSubmittedAt: job.sourceSubmittedAt } : {}),
+            ...(job.queuedAt ? { queuedAt: job.queuedAt } : {}),
+            ...(job.startedAt ? { startedAt: job.startedAt } : {}),
           },
         }))
         socket.on('message', async raw => {

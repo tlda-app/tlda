@@ -50,6 +50,7 @@ import { parseBuildTreeTrailer } from '../../shared/build-tree-trailers.mjs'
 import { parseGuardedSourcePinTrailer } from '../../shared/guarded-source-pin-trailers.mjs'
 import { markdownColumnFileForSource } from './document-columns.mjs'
 import { readLinkedBookRenderMetadata } from './book-render-metadata.mjs'
+import { normalizeIsoTimestamp } from './build-timings.mjs'
 
 // Lazy Markdown has no compiled build to advance the doc-version sentinel.
 // After its source publishes, reload only existing live columns for that diff.
@@ -1284,6 +1285,7 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
       // them only after the same revision owns both published artifacts and
       // the shared head. Old source-lifecycle/mirror reports are not a second
       // queue or source authority and are deliberately not replayed.
+      let publishedTimings = null
       for (const report of reports) {
         if (['publishBuildInstance', 'recordBuildResult', 'mirrorShadow'].includes(report.method)) continue
         if (report.method === 'finalizeBuildVersion') {
@@ -1292,7 +1294,7 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
           const acceptedHistory = await currentVersion(name)
           if (!acceptedHistory?.hash) throw new Error(`Cannot read accepted history tip for ${name} before recording ${sourceRevision}`)
           try {
-            await finalizeBuildVersion({
+            const finalized = await finalizeBuildVersion({
               ...details,
               name,
               projDir: instanceProject,
@@ -1303,6 +1305,7 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
                 console.log(`[build:${name}] ${message}`)
               } },
             })
+            if (finalized?.timings) publishedTimings = finalized.timings
           } catch (error) {
             try {
               lifecycle.recordRevisionPhase(name, sourceRevision, 'version', 'version_failed', { reason: error.message })
@@ -1325,7 +1328,13 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
       // aggregates to built once every required document row succeeds.
       if (!incremental) {
         const rendered = replacedItems.includes('output')
-        lifecycle.recordRevisionPhase(name, sourceRevision, 'build', rendered ? 'built' : 'not_required', { ok: true })
+        lifecycle.recordRevisionPhase(
+          name,
+          sourceRevision,
+          'build',
+          rendered ? 'built' : 'not_required',
+          { ok: true, ...(publishedTimings ? { timings: publishedTimings } : {}) },
+        )
         if (!rendered) {
           try {
             await refreshSourceOnlyMarkdownColumns(name, git, expectedHead, sourceRevision)
@@ -1344,7 +1353,12 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
           console.log(`[build:${name}] publish kept ${assetPlan.carried} live _assets tree(s) still served, newer than this build or superseded under a day ago, by moving them, and dropped ${dropped} superseded for a day`)
         }
       }
-      return { published: true, sourceRevision, previousHead: expectedHead }
+      return {
+        published: true,
+        sourceRevision,
+        previousHead: expectedHead,
+        ...(publishedTimings ? { timings: publishedTimings } : {}),
+      }
     } catch (error) {
       if (!headMoved) {
         try {
@@ -1600,10 +1614,15 @@ export function createDispatcherWithOptions(transport, options = {}) {
     const git = await lifecycle.gitRepository()
     const meta = await git.readCommitMeta(job.sourceRevision)
     const buildTree = parseBuildTreeTrailer(meta?.message)
+    const sourceSubmittedAt = normalizeIsoTimestamp(meta?.date)
     // A revision with no trailer is passed through unchanged and the assembler refuses it by
     // name. Nothing is decided here: this stage reads what the revision says and does not
     // substitute a tree for one that says nothing.
-    return buildTree ? { ...job, buildTree } : job
+    return {
+      ...job,
+      ...(buildTree ? { buildTree } : {}),
+      ...(sourceSubmittedAt ? { sourceSubmittedAt } : {}),
+    }
   }
   async function withScopeHeads(job) {
     try {

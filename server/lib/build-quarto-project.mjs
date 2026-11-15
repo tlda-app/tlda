@@ -786,6 +786,11 @@ export async function buildQuartoProject(name, log = console.log, {
     compiled,
     linked: toc.entries.length,
     unbuilt: toc.entries.filter(entry => !entry.built).map(entry => entry.root),
+    timings: {
+      renderMs,
+      stageRetainMs: retainTotalMs,
+      linkMs,
+    },
     // The finalizer persists this onto the record: the builder recording which
     // of quarto's two outputs it produced. Only decks return it -- a chapter
     // build leaves any stored value untouched, and every other adapter omits it.

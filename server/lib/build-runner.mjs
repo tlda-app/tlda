@@ -80,6 +80,7 @@ import { projectRevisionStatus } from './source-lifecycle.mjs'
 import { latexDocumentRootPaths } from '../../shared/document-roots.mjs'
 import { isCacheFailure } from '../../shared/cache-failure.mjs'
 import { parseActorTrailers } from '../../shared/revision-actor-trailers.mjs'
+import { normalizeBuildTimings } from './build-timings.mjs'
 
 // --- Side-effect reporter ----------------------------------------------------
 // Everything in the build that reaches the live server — client broadcasts
@@ -2110,6 +2111,7 @@ export async function finalizeBuildVersion({
   forceEmpty = false,
   snapshotSourceDir,
   expectedHistoryHead,
+  timings = null,
 }) {
   // Workers prepare immutable inputs; the publication owner chooses the final
   // accepted parent and records the hash. No worker hash is announced early.
@@ -2117,6 +2119,7 @@ export async function finalizeBuildVersion({
     await _reporter.finalizeBuildVersion(name, {
       expectedPages, svgsReadyAt: svgsReadyAt ?? Date.now(), buildErrSnapshot, buildWarnSnapshot,
       sourceRevision, acceptSeq, lastBuildSuccess, forceEmpty, emitSuccessCard,
+      ...(timings ? { timings: normalizeBuildTimings(timings) } : {}),
     })
     return { hash: null, committed: false, deferred: true }
   }
@@ -2124,8 +2127,11 @@ export async function finalizeBuildVersion({
     name, ctx, expectedPages, svgsReadyAt, buildErrSnapshot, buildWarnSnapshot, sourceRevision, acceptSeq, forceEmpty,
     snapshotSourceDir, expectedHistoryHead,
   })
+  const completedTimings = timings
+    ? normalizeBuildTimings({ ...timings, completedAt: timings.completedAt ?? new Date().toISOString() })
+    : null
   if (!recorded.hash) {
-    return recorded
+    return completedTimings ? { ...recorded, timings: completedTimings } : recorded
   }
 
   // Mirroring is no longer a build phase. It is driven by the accept, in
@@ -2148,7 +2154,9 @@ export async function finalizeBuildVersion({
   // which is what made every change summary since throw.
   const hash7 = recorded.hash.slice(0, 7)
 
-  if (!recorded.committed || !emitSuccessCard) return recorded
+  if (!recorded.committed || !emitSuccessCard) {
+    return completedTimings ? { ...recorded, timings: completedTimings } : recorded
+  }
   try {
     // A committed shadow version IS the success record, so the success
     // `build-card` is emitted for every committed version — not only when the
@@ -2255,7 +2263,16 @@ export async function finalizeBuildVersion({
         message: f.text, file: null, line: null, category: 'lint',
       })))
     }
-    const card = { name, hash: hash7, summary, lintFindings, buildFiles, lastBuildSuccess, editedBy }
+    const card = {
+      name,
+      hash: hash7,
+      summary,
+      lintFindings,
+      buildFiles,
+      lastBuildSuccess,
+      editedBy,
+      timings: completedTimings,
+    }
     _reporter.emitGlobalEvent('build-card', card)
   } catch (cardErr) {
     // Last-resort guard only: enrichment above already fails soft, so reaching
@@ -2263,7 +2280,7 @@ export async function finalizeBuildVersion({
     console.error(`[build:${name}] Success build-card failed:`, cardErr.message)
   }
 
-  return recorded
+  return completedTimings ? { ...recorded, timings: completedTimings } : recorded
 }
 
 // ─── Orchestrator ────────────────────────────────────────────────────────────
@@ -2302,7 +2319,7 @@ export function dviPaperSize(dviPath) {
   }
 }
 
-export async function runBuild(name, { sourceRevision = null, acceptSeq = null, view = null } = {}) {
+export async function runBuild(name, { sourceRevision = null, acceptSeq = null, view = null, timings = null } = {}) {
   // Serialize builds per project: wait for any in-flight build to finish before starting.
   while (_buildLocks.has(name)) {
     // Kill the running build so we don't wait for it to complete naturally.
@@ -2320,7 +2337,7 @@ export async function runBuild(name, { sourceRevision = null, acceptSeq = null, 
   const previousActiveBuild = activeBuilds.get(name)
 
   try {
-    return await _runBuildInner(name, { sourceRevision, acceptSeq, view })
+    return await _runBuildInner(name, { sourceRevision, acceptSeq, view, timings })
   } catch (e) {
     // _runBuildInner marks the project building before validating its inputs.
     // Its own catch starts later, after the active-build record is created, so
@@ -2341,7 +2358,7 @@ export async function runBuild(name, { sourceRevision = null, acceptSeq = null, 
   }
 }
 
-async function _runBuildInner(name, { sourceRevision = null, acceptSeq = null, view = null } = {}) {
+async function _runBuildInner(name, { sourceRevision = null, acceptSeq = null, view = null, timings = null } = {}) {
   // Increment version so any in-flight mirror callbacks from previous builds
   // can detect they've been superseded and skip.
 
@@ -2631,6 +2648,7 @@ async function _runBuildInner(name, { sourceRevision = null, acceptSeq = null, v
         sourceRevision,
         acceptSeq,
         lastBuildSuccess,
+        timings,
       })
     } catch (e) {
       ctx.addLog(`build publish/finalize failed: ${e.message}`)
@@ -2712,7 +2730,13 @@ async function _runBuildInner(name, { sourceRevision = null, acceptSeq = null, v
     try { await _reporter.updateProject(name, { buildStatus: 'failed' }) } catch (e2) { console.error(`[build] failed to set failed status for ${name}: ${e2.message}`) }
     try { writeFileSync(join(projDir, 'build.log'), log.join('\n')) } catch (e2) { console.error(`[build] failed to write build.log for ${name}: ${e2.message}`) }
 
-    await reportBuildFailure(name, e.message, sourceRevision, acceptSeq)
+    await reportBuildFailure(
+      name,
+      e.message,
+      sourceRevision,
+      acceptSeq,
+      timings ? { timings: normalizeBuildTimings({ ...timings, completedAt: timings.completedAt ?? new Date().toISOString() }) } : {},
+    )
     emitBuildCompleteWebhook(name, { status: 'failed', elapsed: elapsed(), errors: [e.message] })
     throw e
   } finally {
@@ -2870,6 +2894,7 @@ async function emitBuildFailureCard(name, message, options = {}, sourceRevision 
     buildFiles,
     lastBuildSuccess: options.publishedRoots?.length ? null : (await readProject(name))?.lastBuildSuccess || null,
     editedBy: await resolveEditedBy(name, sourceRevision),
+    timings: normalizeBuildTimings(options.timings),
   })
 }
 
