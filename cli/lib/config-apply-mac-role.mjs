@@ -320,6 +320,7 @@ export function renderRoleBootPlist({ role, user, home, template = readFileSync(
   for (const [key, value] of Object.entries(values)) {
     if (typeof value !== 'string' || !value || /[\0\r\n]/.test(value)) throw new Error(`Role boot daemon ${key} is not a usable value`)
   }
+  if (user === 'root') throw new Error("Role boot daemon USER cannot be root; run tlda config apply as the role's user without sudo")
   roleBootLabel(role)
   const text = template.replace(/@(NAME|USER|HOME|ROOT)@/g, (_, key) => xml(values[key]))
   if (/@[A-Z]+@/.test(text)) throw new Error('Role boot daemon template has an unfilled placeholder')

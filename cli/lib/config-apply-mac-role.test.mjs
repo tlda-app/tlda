@@ -1307,6 +1307,7 @@ test('a boot dry run from a non-interactive shell renders the plist into the app
   const rendered = readFileSync(join(directory, `${applyLog.id}-com.tlda.role-boot.tlda.plist`), 'utf8')
   assert.match(rendered, /<string>com\.tlda\.role-boot\.tlda<\/string>/)
   assert.match(rendered, /<key>UserName<\/key>\s*<string>operator<\/string>/)
+  assert.match(rendered, /<key>AbandonProcessGroup<\/key>\s*<true\/>/)
   assert.ok(rendered.includes(`<string>${home}</string>`))
   assert.ok(rendered.includes(`<string>${role}/bin/role-start.sh</string>`))
   assert.ok(rendered.includes(`<string>${role}/log/role-boot.log</string>`))
@@ -1466,6 +1467,7 @@ test('bootAtStartup is a boolean, changes alone, and belongs to the server.yaml 
     /bootAtStartup belongs to this root's testing server\.yaml, not preview's; nothing changed/)
   assert.equal(planRoleBoot({ role: '/Users/operator/apps/tlda-preview', target: preview, listeners: ['preview'], config: { bootAtStartup: false }, user: 'operator', home: '/Users/operator', directory: '/nonexistent' }).action, 'none')
   assert.throws(() => roleBootLabel('/Users/operator/apps/role with space'), /no name usable as a launchd label/)
+  assert.throws(() => renderRoleBootPlist({ role, user: 'root', home: '/var/root' }), /USER cannot be root; run tlda config apply as the role's user without sudo/)
   assert.ok(renderRoleBootPlist({ role: '/Users/a&b/apps/tlda', user: 'operator', home: '/Users/a&b' }).includes('/Users/a&amp;b/apps/tlda/bin/role-start.sh'))
 })
 

@@ -2,8 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- Starts one role root at boot, before anyone logs in. role-start.sh refuses
      a root whose loops are already running, so a later manual start is
-     harmless. Filled in and installed by `tlda config apply --only imac-role`
-     from bootAtStartup; never edited on the box. -->
+     harmless. AbandonProcessGroup keeps those background loops alive when
+     role-start.sh exits. Filled in and installed by
+     `tlda config apply --only imac-role` from bootAtStartup; never edited on
+     the box. -->
 <plist version="1.0">
 <dict>
   <key>Label</key>
@@ -21,6 +23,8 @@
     <string>@ROOT@/bin/role-start.sh</string>
   </array>
   <key>RunAtLoad</key>
+  <true/>
+  <key>AbandonProcessGroup</key>
   <true/>
   <key>StandardOutPath</key>
   <string>@ROOT@/log/role-boot.log</string>
