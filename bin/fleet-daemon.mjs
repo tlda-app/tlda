@@ -141,7 +141,7 @@ import { evictNoticeFor, exitCodeForEvictNotice } from '../daemon/evict-notice.m
 import { launchMetadataFromRecipe, launchMintProcess, spawnOptionMetadata } from '../agent-launch/index.mjs'
 import { permissionMetadata } from '../agent-launch/permissions.mjs'
 import { ensureModesForLiveAgents, rebuildModeFiles, removeModeFiles, setModeForAgent } from '../agent-launch/agent-mode-file.mjs'
-import { mirrorCourseLock, removeCourseLockFiles } from '../agent-launch/course-lock-file.mjs'
+import { createCourseLockMirror, removeCourseLockFiles } from '../agent-launch/course-lock-file.mjs'
 import { createLocalAgentLedger } from '../agent-launch/local-agent-ledger.mjs'
 import { isEnforcedHarness } from '../shared/agent-mode.mjs'
 import { listRuntimeSessionNames, listRunningSessionNames, listSessionNames, sessionConfirmedDead, sessionRuntimeState, terminateOwnedTmuxPane, terminateTmuxSession } from '../agent-launch/tmux.mjs'
@@ -2608,14 +2608,22 @@ function rpcSyncAgentInteractionModes({ rows }) {
 // The course lock (shared/course-lock.mjs). The server says which of this
 // daemon's agents belong to the course; the course root is this machine's own
 // checkout of the course project, null when it is not linked here.
-function rpcSyncCourseLock({ courseProject = null, rows = [] } = {}) {
+const courseLockMirror = createCourseLockMirror()
+
+async function rpcSyncCourseLock({ courseProject = null, rows = [] } = {}) {
   const courseRoot = courseProject ? sourceSync.getSourceDir(courseProject) || null : null
-  const outcome = withLocalAgentIdResolver(resolveLocalAgentId =>
-    mirrorCourseLock({ courseProject, courseRoot, rows }, { resolveLocalAgentId }))
-  const failed = outcome.filter(row => !row.ok)
-  const course = (Array.isArray(rows) ? rows : []).filter(row => row?.course === true).length
-  log.info(`course lock synced from server: ${courseProject || 'no course'} at ${courseRoot || 'no checkout here'}; ${course} course agent(s) of ${Array.isArray(rows) ? rows.length : 0}; ${outcome.length - failed.length} files written${failed.length ? `, ${failed.length} failed: ${failed.map(row => `${row.id}: ${row.error}`).join('; ')}` : ''}`)
-  return { ok: failed.length === 0, courseProject, courseRoot, written: outcome.length - failed.length, failed }
+  // Local ids are resolved now, for course agents only, while the ledger is
+  // open; the mirror's file work runs after it closes.
+  const courseRows = withLocalAgentIdResolver(resolveLocalAgentId =>
+    (Array.isArray(rows) ? rows : []).filter(row => row?.course === true && row.fleetId).map(row => {
+      let localAgentId = null
+      try { localAgentId = resolveLocalAgentId(row.fleetId) } catch { localAgentId = null }
+      return { ...row, localAgentId }
+    }))
+  const outcome = await courseLockMirror.sync({ courseProject, courseRoot, rows: courseRows })
+  const { failed } = outcome
+  log.info(`course lock synced from server: ${courseProject || 'no course'} at ${courseRoot || 'no checkout here'}; ${outcome.course} course file(s) for ${Array.isArray(rows) ? rows.length : 0} agent(s); ${outcome.written} written, ${outcome.removed} removed${failed.length ? `, ${failed.length} failed: ${failed.map(row => `${row.id}: ${row.error}`).join('; ')}` : ''}`)
+  return { ok: failed.length === 0, courseProject, courseRoot, written: outcome.written, removed: outcome.removed, failed }
 }
 
 async function rpcAgentRetired(params = {}) {

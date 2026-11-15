@@ -7,7 +7,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { decideCourseLock, fileWriteTargets, readCourseLockForEnv } from '../shared/course-lock.mjs'
-import { mirrorCourseLock, removeCourseLockFiles } from '../agent-launch/course-lock-file.mjs'
+import { createCourseLockMirror, removeCourseLockFiles } from '../agent-launch/course-lock-file.mjs'
 import { writeModeFile } from '../agent-launch/agent-mode-file.mjs'
 
 const HOOK = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'agent-mode-hook.mjs')
@@ -36,19 +36,39 @@ function runHook(payload, env) {
     : { allow: true }
 }
 
-test('the mirror writes both identities and the reader finds either one', () => {
+test('the mirror writes both identities of a course agent and the reader finds either one', async () => {
   const { course, env } = world()
-  const outcome = mirrorCourseLock({ courseProject: 'qtm285-book', courseRoot: course, rows: [
-    { fleetId: 'fleet:teacher', course: true },
+  const outcome = await createCourseLockMirror({ env }).sync({ courseProject: 'qtm285-book', courseRoot: course, rows: [
+    { fleetId: 'fleet:teacher', localAgentId: 'local-teacher', course: true },
     { fleetId: 'fleet:app', course: false },
-  ] }, { resolveLocalAgentId: id => (id === 'fleet:teacher' ? 'local-teacher' : null), env })
-  assert.deepEqual(outcome.map(row => [row.id, row.ok]), [['fleet:teacher', true], ['local-teacher', true], ['fleet:app', true]])
+  ] })
+  assert.deepEqual([outcome.course, outcome.written, outcome.failed.length], [2, 2, 0])
   const fresh = readCourseLockForEnv({ env: { ...env, FLEET_LOCAL_ID: 'local-teacher' } })
   assert.equal(fresh.course, true, 'a freshly minted agent carrying only its local id is locked')
   assert.equal(fresh.courseRoot, course)
-  assert.equal(readCourseLockForEnv({ env: { ...env, FLEET_ID: 'fleet:app' } }).course, false)
+  assert.equal(readCourseLockForEnv({ env: { ...env, FLEET_ID: 'fleet:app' } }).fault, 'missing', 'an agent outside the course gets no file')
   removeCourseLockFiles({ fleetId: 'fleet:teacher', localAgentId: 'local-teacher', env })
   assert.equal(readCourseLockForEnv({ env: { ...env, FLEET_ID: 'fleet:teacher' } }).fault, 'missing')
+})
+
+test('the mirror rewrites nothing unchanged, removes an agent that left, and clears files it does not want on its first sync', async () => {
+  const { course, env } = world()
+  const dir = path.join(env.HOME, '.config', 'tlda', 'course-lock')
+  fs.mkdirSync(dir, { recursive: true })
+  for (let i = 0; i < 50; i++) fs.writeFileSync(path.join(dir, `legacy-${i}.json`), '{"schema":1,"course":false}')
+  const mirror = createCourseLockMirror({ env })
+  const update = rows => mirror.sync({ courseProject: 'qtm285-book', courseRoot: course, rows })
+  const first = await update([{ fleetId: 'fleet:a', course: true }, { fleetId: 'fleet:b', course: true }, { fleetId: 'fleet:c', course: false }])
+  assert.deepEqual([first.written, first.removed], [2, 50])
+  assert.deepEqual(fs.readdirSync(dir).sort(), [`${encodeURIComponent('fleet:a')}.json`, `${encodeURIComponent('fleet:b')}.json`])
+  const again = await update([{ fleetId: 'fleet:a', course: true }, { fleetId: 'fleet:b', course: true }, { fleetId: 'fleet:c', course: false }])
+  assert.deepEqual([again.written, again.removed], [0, 0], 'an unchanged membership touches no file')
+  const left = await update([{ fleetId: 'fleet:a', course: true }, { fleetId: 'fleet:b', course: false }])
+  assert.deepEqual([left.written, left.removed], [0, 1])
+  assert.equal(readCourseLockForEnv({ env: { ...env, FLEET_ID: 'fleet:b' } }).fault, 'missing', 'an agent that left the course is no longer locked')
+  const moved = await mirror.sync({ courseProject: 'qtm285-book', courseRoot: path.join(course, 'moved'), rows: [{ fleetId: 'fleet:a', course: true }] })
+  assert.equal(moved.written, 1, 'a changed course root rewrites the file')
+  assert.equal(readCourseLockForEnv({ env: { ...env, FLEET_ID: 'fleet:a' } }).courseRoot, path.join(course, 'moved'))
 })
 
 test('a course agent writes .qmd inside the course root and its item worktrees, and nowhere else', () => {
@@ -88,12 +108,12 @@ test('agents outside the course are unaffected, and a course with no checkout he
   assert.match(away.reason, /qtm285-book is not checked out on this machine/)
 })
 
-test('the hook: course agent refused outside, allowed inside; other agents untouched; a missing or broken mirror refuses nothing', () => {
+test('the hook: course agent refused outside, allowed inside; other agents untouched; a missing or broken mirror refuses nothing', async () => {
   const { dir, course, env } = world()
   for (const id of ['fleet:teacher', 'fleet:app', 'fleet:fresh']) writeModeFile({ id, mode: 'write', env })
-  mirrorCourseLock({ courseProject: 'qtm285-book', courseRoot: course, rows: [
+  await createCourseLockMirror({ env }).sync({ courseProject: 'qtm285-book', courseRoot: course, rows: [
     { fleetId: 'fleet:teacher', course: true }, { fleetId: 'fleet:app', course: false },
-  ] }, { env })
+  ] })
   const call = (id, file_path, tool_name = 'Write') => runHook({ tool_name, tool_input: { file_path, content: 'x' }, cwd: dir }, { ...env, FLEET_ID: id })
 
   const refused = call('fleet:teacher', path.join(dir, 'elsewhere', 'deck.qmd'))
