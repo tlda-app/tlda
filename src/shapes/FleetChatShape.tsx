@@ -79,13 +79,13 @@ import { labelsForAgent } from '../../shared/fleet-labels.mjs'
 import { chatTargetsInView } from '../fleet/chat-targets-in-view.mjs'
 import { runtimeStatusName } from '../../shared/fleet-runtime-status.mjs'
 import { ACTIVITY_DELIVERY_STAGES } from '../../shared/activity-delivery-counters.mjs'
-import { fleetAgentExactName, formatFleetAgentModel, formatFleetAgentSpawnOptions } from './FleetAgentDirectoryModel'
-import { useFleetAgents, useFleetAgentsSelection, useFleetChatAgents, useFleetEvents, useFleetIdentity, useFleetTasks, useFleetThinking, useFleetCompacting, useFleetContext, useFleetStatusTargets, useFleetFilterHasMatchingAgent, useSuggestions, clearGroup, sendMessage, receiveFilterEvents, resolveFleetAgentLabelIds, ensureFleetAgentsHeld, injectOptimisticEvent, updateOptimisticEvent, removeOptimisticEvent, searchFleet } from '../fleet-data-adapter'
+import { fleetAgentExactName, formatFleetAgentHoverOptions, formatFleetAgentModel, formatFleetAgentSpawnOptions, getFleetAgentNickColor } from './FleetAgentDirectoryModel'
+import { useFleetAgents, useFleetAgentsSelection, useFleetChatAgents, useFleetEvents, useFleetIdentity, useFleetTasks, useFleetThinking, useFleetCompacting, useFleetContext, useFleetStatusTargets, useFleetFilterHasMatchingAgent, useSuggestions, clearGroup, sendMessage, receiveFilterEvents, resolveFleetAgentLabelIds, ensureFleetAgentsHeld, loadAwakeFleetAgents, loadNextAgentsPage, injectOptimisticEvent, updateOptimisticEvent, removeOptimisticEvent, searchFleet } from '../fleet-data-adapter'
 import { rankSearchResults } from '../fleet/search-query'
 import { semanticSearchRequest, threadSearchRequests } from '../fleet/thread-search-request.mjs'
 // @ts-ignore — vanilla JS module
 import { CANONICAL_REFERENCE_SOURCE, canonicalEventReference, parseCanonicalEventRangeReference, parseCanonicalEventReference, parseCanonicalSearchReference } from '../../shared/canonical-references.mjs'
-import { autoDereferenceChatHtml, documentPreviewTarget, findReferencedAgent, loadCommitReferencePreview, loadDocumentLinkPreview, loadFileReferencePreview, loadGuidanceSkillNames, loadProjectLinkPreview, loadRangeReferencePreview, loadReferencePreview, loadSkillReferencePreview, loadTaskReferencePreview, parseFileReference, projectLinkTarget, referenceTimeHtml, renderAgentReferencePreview, renderLinkDestinationPreview, renderReferencePreview, slidePreviewTarget } from '../fleet/reference-preview.mjs'
+import { autoDereferenceChatHtml, documentPreviewTarget, findReferencedAgent, loadCommitReferencePreview, loadDocumentLinkPreview, loadFileReferencePreview, loadGuidanceSkillNames, loadProjectLinkPreview, loadRangeReferencePreview, loadReferencePreview, loadSkillReferencePreview, loadTaskReferencePreview, parseFileReference, projectLinkTarget, referenceTimeHtml, renderLinkDestinationPreview, renderReferencePreview, slidePreviewTarget } from '../fleet/reference-preview.mjs'
 import { isTerminalAvailableForAgent, visibleChatEvents } from '../fleet/fleet-chat-visibility.mjs'
 import type { Suggestion } from '../fleet-data-adapter'
 import { dropPillOnTarget, chatInsertBus, filterDropPreview, chipContentStore, openAgentChat } from './FleetPillShape'
@@ -119,7 +119,7 @@ import { PDF_HEIGHT } from '../layoutConstants'
 import type { Terminal } from 'xterm'
 import { useXterm } from './lazyXterm'
 // @ts-ignore — vanilla JS module
-import { effectiveTerminalInputAllowed } from '../fleet/daemon-capabilities.mjs'
+import { effectiveAgentMetadata, effectiveTerminalInputAllowed } from '../fleet/daemon-capabilities.mjs'
 import { FleetHudRenderGate } from './useIsInViewport'
 import {
   dispatchManagedAnnotationViewerHide,
@@ -1064,8 +1064,13 @@ function SkillHoverPane({ agentId, agentName, agentMetadata, anchorRect, onMouse
   const [data, setData] = useState<SkillState | null>(null)
   const [loading, setLoading] = useState(true)
   const liveAgent = (getAgents() || []).find((a: any) => a.id === agentId || a.friendly_name === agentName)
-  const model = formatFleetAgentModel(agentMetadata?.model || liveAgent?.model)
-  const spawnOptions = formatFleetAgentSpawnOptions(agentMetadata || liveAgent?.metadata)
+  const mergedMeta = {
+    ...(liveAgent ? effectiveAgentMetadata(liveAgent) : {}),
+    ...(liveAgent?.metadata || {}),
+    ...(agentMetadata || {}),
+  }
+  const model = formatFleetAgentModel(mergedMeta.model || liveAgent?.model)
+  const optionsLabel = formatFleetAgentHoverOptions(mergedMeta)
   const status = liveAgent ? (liveAgent.dead ? 'dead' : (runtimeStatusName(liveAgent) || 'awake')) : null
   const roleLabels = liveAgent ? labelsForAgent(liveAgent).filter((l: string) => l !== agentId && l !== agentName) : []
   const activeTasks = (getTasks() || []).filter(
@@ -1116,7 +1121,7 @@ function SkillHoverPane({ agentId, agentName, agentMetadata, anchorRect, onMouse
         {status && <div>status: {status}</div>}
         {roleLabels.length > 0 && <div>labels: {roleLabels.join(' · ')}</div>}
         <div>model: {model || 'not recorded'}</div>
-        <div>options: {spawnOptions.length ? spawnOptions.join(' · ') : 'not recorded'}</div>
+        <div>options: {optionsLabel}</div>
       </div>
       {activeTasks.length > 0 && (
         <div className="fleet-skill-hover-section">
@@ -2104,6 +2109,8 @@ function agentRenderSignature(agent: any) {
     agent.metadata?.model,
     agent.metadata?.modelOptions,
     agent.metadata?.effort,
+    agent.metadata?.permissionGrant,
+    agent.metadata?.optionsRecorded,
     agent.metadata?.launchWarnings,
   ]
 }
@@ -4774,7 +4781,7 @@ function FleetChatInner({ shape }: { shape: any }) {
   // doc-link resolution to a single item's HTML. Called by ChatMessageRow only
   // for visible items, so the cost scales with the viewport not the message count.
   const postProcess = useCallback((html: string): string => {
-    html = autoDereferenceChatHtml(html, { agents: getAgents(), skills: skillNames })
+    html = autoDereferenceChatHtml(html, { agents: getAgents(), skills: skillNames, getNickClass: ctxRef.current.getNickClass })
     // Turn «type:label» reference tokens into chips — only in non-code regions
     // and not when immediately preceded by a quote character (quoted = literal).
     html = transformNonCode(html, (text) => text.replace(/(?<!["'])«(.+?)»/g, (_match, inner) => {
@@ -4862,7 +4869,7 @@ function FleetChatInner({ shape }: { shape: any }) {
     }
     if (doc) html = linkifyDocRefs(html)
     return html
-  }, [doc, labelRegions, theoremMap, imageSrcs, editor, skillNames])
+  }, [doc, labelRegions, theoremMap, imageSrcs, editor, skillNames, agents.length])
 
   // Mark the queue divider position inline — the last non-queued item before
   // the first queued item gets _divider: true. Status/suggestions stay in the
@@ -4961,8 +4968,7 @@ function FleetChatInner({ shape }: { shape: any }) {
     await openAgentChat(editor, fleetAgentExactName(agent), agentChatScreenPoint(shapeContainerRef.current), interactionFrameRef.current)
   }, [addToast, editor])
   const openAgentChatFromTarget = useCallback((target: HTMLElement): boolean => {
-    const ref = (target.closest('[data-agent-ref]') as HTMLElement | null)?.dataset.agentRef
-      || (target.closest('.agent-nick[data-agent-id]') as HTMLElement | null)?.dataset.agentId
+    const ref = (target.closest('.agent-nick[data-agent-id]') as HTMLElement | null)?.dataset.agentId
     if (!ref) return false
     void openChatWithAgentRef(ref)
     return true
@@ -5199,13 +5205,6 @@ function FleetChatInner({ shape }: { shape: any }) {
         const chipRect = chip.getBoundingClientRect()
         Object.assign(popover.style, { position: 'fixed', left: `${chipRect.left}px`,
           bottom: `${window.innerHeight - chipRect.top + 4}px`, zIndex: '10000' })
-        popover.addEventListener('click', (event) => {
-          const action = (event.target as HTMLElement).closest('[data-message-agent]') as HTMLElement | null
-          if (!action) return
-          event.stopPropagation()
-          popover.remove()
-          void openChatWithAgentRef(action.dataset.messageAgent || '')
-        })
         mountChipPreview(popover)
       }
       const showLoaded = async (load: Promise<string>) => {
@@ -5213,13 +5212,6 @@ function FleetChatInner({ shape }: { shape: any }) {
         if (stillHovered()) showPopover(html)
       }
       const ref = chip.dataset
-      if (ref.agentRef) {
-        const agent = findReferencedAgent(ref.agentRef, getAgents())
-        showPopover(agent
-          ? renderAgentReferencePreview(agent, getTasks())
-          : `<div class="reference-preview-unavailable">${esc(ref.agentRef)} is not in the roster.</div>`)
-        return
-      }
       if (ref.taskRef) return showLoaded(loadTaskReferencePreview(ref.taskRef, getAgents()))
       if (ref.canonicalRangeRef) {
         const range = parseCanonicalEventRangeReference(ref.canonicalRangeRef)
@@ -5426,7 +5418,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
       document.querySelector('.chip-hover-popover')?.remove()
     }
-  }, [chatLogEl, doc, refResolver, w, shape.id, openChatWithAgentRef])
+  }, [chatLogEl, doc, refResolver, w, shape.id])
 
   // Native capture handles files and image drops on controls over the textarea,
   // before tldraw can create a canvas image or bookmark. A file only
@@ -5605,7 +5597,7 @@ function FleetChatInner({ shape }: { shape: any }) {
         if (dragCoordinator.isActive || hasActiveFleetPill()) return
         if (!nick.matches(':hover')) return
         const r = nick.getBoundingClientRect()
-        setSkillHover({ agentId: agentId!, agentName: nick.textContent?.trim() || agentId!, rect: { left: r.left, bottom: r.bottom, top: r.top } })
+        setSkillHover({ agentId: agentId!, agentName: nick.dataset.agentName || nick.textContent?.trim() || agentId!, rect: { left: r.left, bottom: r.bottom, top: r.top } })
       }, 450)
     }
     function onNickOut(e: MouseEvent) {
@@ -7845,20 +7837,6 @@ function FleetChatInner({ shape }: { shape: any }) {
         }
       }
 
-      // Agent reference → drag as that agent's pill, the same as its name
-      if (!drag) {
-        const agentChip = target.closest('[data-agent-ref]') as HTMLElement | null
-        const agent = agentChip ? findReferencedAgent(agentChip.dataset.agentRef, getAgents()) : null
-        if (agent) {
-          drag = {
-            pillId: null, pillType: 'agent', value: fleetAgentExactName(agent),
-            displayName: agent.friendly_name || agent.id, color: '#7a9ec8',
-            startX: e.clientX, startY: e.clientY,
-            started: false, captureEl: logEl, pointerId: e.pointerId,
-          }
-        }
-      }
-
       // File ref-chip → drag as note (creates collapsed math-note on canvas drop)
       if (!drag) {
         const fileChip = target.closest('.ref-chip:not(.ref-chip-annotation)') as HTMLElement
@@ -7922,11 +7900,12 @@ function FleetChatInner({ shape }: { shape: any }) {
         const nickEl = target.closest('.agent-nick') as HTMLElement
         if (nickEl) {
           const agentId = nickEl.dataset.agentId || ''
-          const displayName = names[agentId] || agentId.replace('fleet:', '')
-          const exactName = exactNames[agentId] || agentId.replace('fleet:', '')
+          const fallbackName = nickEl.dataset.agentName || agentId.replace('fleet:', '')
+          const displayName = names[agentId] || fallbackName
+          const exactName = exactNames[agentId] || fallbackName
           drag = {
             pillId: null, pillType: 'agent' as any, value: exactName,
-            displayName, color: '#7a9ec8',
+            displayName, color: ctxRef.current.getAgentColor?.(agentId) || getFleetAgentNickColor(agentId),
             startX: e.clientX, startY: e.clientY,
             started: false, captureEl: logEl, pointerId: e.pointerId,
           }
@@ -8450,13 +8429,24 @@ function FleetChatInner({ shape }: { shape: any }) {
                 shapeId={shape.id}
                 editor={editor}
                 externalPillOver={pillOver}
+                onClose={() => { setFilterOpen(false); setFilterOpenByPill(false) }}
               />
               <ChatToFile recipients={sendTargets} project={doc?.projectName} />
             </div>
           )}
 
           <>
-              {showUnreadAgentRail && <FleetUnreadAgentRail unreadCounts={unreadRailCounts} displayedUnreadSenderIds={displayedUnreadSenderIds} startDrag={startUnreadRailDrag} />}
+              {showUnreadAgentRail && (
+                <FleetUnreadAgentRail
+                  unreadCounts={unreadRailCounts}
+                  displayedUnreadSenderIds={displayedUnreadSenderIds}
+                  startDrag={startUnreadRailDrag}
+                  onSelectAgent={(exactName) => {
+                    updateFleetChatShapeProps(editor, shape.id, { filter: fleetFilterForPillDrop('agent', exactName) })
+                    chatInsertBus.dispatchEvent(new CustomEvent('focus-input', { detail: { chatId: shape.id } }))
+                  }}
+                />
+              )}
               <AnchoredChatList
                 ref={anchoredListRef}
                 items={allItems}
@@ -9213,10 +9203,25 @@ function SendHint({
   )
 }
 
+function updateFleetChatShapeProps(editor: any, shapeId: any, props: Record<string, unknown>) {
+  const shape = editor.getShape(shapeId)
+  const wasLocked = !!shape?.isLocked
+  // The shape's own type: a mini chat on the canvas is this chat too.
+  const type = shape?.type ?? 'fleet-chat'
+  if (wasLocked) editor.updateShape({ id: shapeId, type, isLocked: false })
+  editor.updateShape({
+    id: shapeId,
+    type,
+    props,
+  })
+  if (wasLocked) editor.updateShape({ id: shapeId, type, isLocked: true })
+}
+
 function FleetUnreadAgentRail({
   unreadCounts,
   displayedUnreadSenderIds,
   startDrag,
+  onSelectAgent,
 }: {
   unreadCounts: Record<string, number>
   displayedUnreadSenderIds: ReadonlySet<string>
@@ -9226,7 +9231,9 @@ function FleetUnreadAgentRail({
     value: string,
     displayName: string,
     color: string,
+    onTap?: (e: PointerEvent) => void,
   ) => void
+  onSelectAgent?: (exactName: string) => void
 }) {
   // Only agents with unread messages become rows, so only they are watched.
   const unreadAgents = useFleetAgentsSelection(
@@ -9245,7 +9252,14 @@ function FleetUnreadAgentRail({
         <FleetAgentDirectoryNameColumn
           key={row.id || row.exactName}
           row={row}
-          onAgentPointerDown={(event, agentRow) => startDrag(event, 'agent', agentRow.exactName, agentRow.displayName, agentRow.color)}
+          onAgentPointerDown={(event, agentRow) => startDrag(
+            event,
+            'agent',
+            agentRow.exactName,
+            agentRow.displayName,
+            agentRow.color,
+            onSelectAgent ? () => onSelectAgent(agentRow.exactName) : undefined,
+          )}
         />
       ))}
     </div>
@@ -9303,32 +9317,46 @@ export function FleetChatFilterMode({
   editor,
   externalPillOver,
   surface = 'body',
+  onClose,
 }: {
   filter: [string, string][][]
   shapeId: any
   editor: any
   externalPillOver?: { role: string; value: string; displayName: string; pillType?: string; clientPoint?: { x: number; y: number } } | null
   surface?: 'body' | 'overlay'
+  onClose?: () => void
 }) {
   // Native pointerup delegation on document capture — bypasses tldraw and works on touch.
   const filterModeRef = useRef<HTMLDivElement>(null)
   const filterRef = useRef(filter)
   filterRef.current = filter
   const updateChatProps = useCallback((props: Record<string, unknown>) => {
-    const shape = editor.getShape(shapeId)
-    const wasLocked = !!shape?.isLocked
-    // The shape's own type: a mini chat on the canvas is this chat too.
-    const type = shape?.type ?? 'fleet-chat'
-    if (wasLocked) editor.updateShape({ id: shapeId, type, isLocked: false })
-    editor.updateShape({
-      id: shapeId,
-      type,
-      props,
-    })
-    if (wasLocked) editor.updateShape({ id: shapeId, type, isLocked: true })
+    updateFleetChatShapeProps(editor, shapeId, props)
   }, [editor, shapeId])
   const choiceAgents = useFleetAgents()
+  const [choiceQuery, setChoiceQuery] = useState('')
+  const [choiceScope, setChoiceScope] = useState<'all' | 'awake'>('all')
+  useEffect(() => {
+    void loadAwakeFleetAgents().catch(() => {
+      /* offline or playback session without live fleet server */
+    })
+  }, [])
   const filterRows = useMemo(() => sortFleetAgentDirectoryRowsByRecency(getFleetAgentDirectoryRows(choiceAgents)), [choiceAgents])
+  const awakeChoiceCount = useMemo(() => filterRows.filter(row => !row.dimmed).length, [filterRows])
+  const visibleFilterRows = useMemo(() => {
+    const q = choiceQuery.trim().toLowerCase()
+    return filterRows.filter((row) => {
+      if (choiceScope === 'awake' && row.dimmed) return false
+      if (!q) return true
+      return (
+        row.displayName.toLowerCase().includes(q) ||
+        row.exactName.toLowerCase().includes(q) ||
+        row.model.toLowerCase().includes(q) ||
+        row.project.toLowerCase().includes(q) ||
+        row.labels.some(label => label.toLowerCase().includes(q))
+      )
+    })
+  }, [filterRows, choiceQuery, choiceScope])
   const { startDrag } = usePillDrag()
 
   useEffect(() => {
@@ -9668,7 +9696,7 @@ export function FleetChatFilterMode({
           </div>
           {filter.length === 0 ? (
             <div className="fleet-filter-empty">
-              No filter — drag agent pills here
+              No filter — tap an agent below or drag pills here
             </div>
           ) : (
             <>
@@ -9679,11 +9707,56 @@ export function FleetChatFilterMode({
             </>
           )}
           <div className="fleet-filter-choices fleet-agents-shape">
-            <div className="fleet-agents-body">
+            <div className="fleet-filter-choices-toolbar" onPointerDown={stopEventPropagation}>
+              <input
+                type="search"
+                className="fleet-filter-choices-search"
+                value={choiceQuery}
+                onChange={(e) => setChoiceQuery(e.target.value)}
+                onKeyDown={(e) => e.stopPropagation()}
+                placeholder="Find agent or label…"
+                aria-label="Filter agent choices"
+                autoCapitalize="off"
+                autoComplete="off"
+                autoCorrect="off"
+                spellCheck={false}
+              />
+              <span className="fleet-filter-choices-scope" role="group" aria-label="Show agents">
+                <button
+                  type="button"
+                  className={'fleet-agents-scope-btn' + (choiceScope === 'awake' ? ' is-active' : '')}
+                  aria-pressed={choiceScope === 'awake'}
+                  onClick={() => setChoiceScope(s => s === 'awake' ? 'all' : 'awake')}
+                >{awakeChoiceCount} awake</button>
+                <button
+                  type="button"
+                  className={'fleet-agents-scope-btn' + (choiceScope === 'all' ? ' is-active' : '')}
+                  aria-pressed={choiceScope === 'all'}
+                  onClick={() => setChoiceScope('all')}
+                >all ({filterRows.length})</button>
+              </span>
+            </div>
+            <div
+              className="fleet-agents-body"
+              onScroll={(e) => {
+                const el = e.currentTarget
+                if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) {
+                  void loadNextAgentsPage()
+                }
+              }}
+            >
               <FleetAgentDirectoryList
-                rows={filterRows}
-                onAgentPointerDown={(e, agentRow) => startDrag(e, 'agent', agentRow.exactName, agentRow.displayName, agentRow.color)}
-                onLabelPointerDown={(e, label) => startDrag(e, 'label', label, label, fleetAgentLabelColor(label))}
+                rows={visibleFilterRows}
+                onAgentPointerDown={(e, agentRow) => startDrag(e, 'agent', agentRow.exactName, agentRow.displayName, agentRow.color, () => {
+                  updateChatProps({ filter: fleetFilterForPillDrop('agent', agentRow.exactName) })
+                  onClose?.()
+                  chatInsertBus.dispatchEvent(new CustomEvent('focus-input', { detail: { chatId: shapeId } }))
+                })}
+                onLabelPointerDown={(e, label) => startDrag(e, 'label', label, label, fleetAgentLabelColor(label), () => {
+                  updateChatProps({ filter: fleetFilterForPillDrop('label', label) })
+                  onClose?.()
+                  chatInsertBus.dispatchEvent(new CustomEvent('focus-input', { detail: { chatId: shapeId } }))
+                })}
               />
             </div>
           </div>

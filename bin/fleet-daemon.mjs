@@ -138,7 +138,8 @@ import { EditOperationStore } from '../daemon/edit-operation-store.mjs'
 import { reconcileDaemonRoster } from '../daemon/roster-reconcile.mjs'
 import { createAgentLauncher } from '../agent-launch/agent-launch.mjs'
 import { evictNoticeFor, exitCodeForEvictNotice } from '../daemon/evict-notice.mjs'
-import { launchMintProcess } from '../agent-launch/index.mjs'
+import { launchMetadataFromRecipe, launchMintProcess, spawnOptionMetadata } from '../agent-launch/index.mjs'
+import { permissionMetadata } from '../agent-launch/permissions.mjs'
 import { listRuntimeSessionNames, listRunningSessionNames, listSessionNames, sessionConfirmedDead, sessionRuntimeState, terminateOwnedTmuxPane, terminateTmuxSession } from '../agent-launch/tmux.mjs'
 import { mintSessionName, repoRoot } from '../agent-launch/identity.mjs'
 import { resolvePartialMintRuntime } from '../daemon/partial-mint-runtime-recovery.mjs'
@@ -1408,6 +1409,7 @@ const agentLiveness = createAgentLiveness({
     return observed
   },
   getAdmit: () => admitEvidence,
+  getLaunchMetadata: agentId => launchMetadataForAgent(agentId),
 })
 
 // One input path for all status evidence. The probe, transcript tails and
@@ -1651,13 +1653,21 @@ async function bindMintSeat(facts, processFact = facts?.processState || {}, crea
 // `facts.fleetId` is guaranteed here and is NOT available when
 // `launchMintProcess` returns -- `processState.fleet_id` is still null at that
 // point, which is why this is not at the launch call sites.
+function launchMetadataForAgent(agentId, factsOverride = null) {
+  const facts = factsOverride || (agentId ? mintStore.getByFleetId(agentId) : null)
+  const ledgerGrant = agentId ? (permissionLedger.get(agentId)?.permissionGrant || null) : null
+  if (!facts?.launchRecipe && !ledgerGrant) return null
+  return launchMetadataFromRecipe(facts?.launchRecipe || {}, { permissionGrant: ledgerGrant })
+}
+
 async function bindMintSeatAndPublishRoute(facts, processFact, createdSource) {
   await bindMintSeat(facts, processFact, createdSource)
   if (!facts?.fleetId) return
+  const launchMeta = launchMetadataForAgent(facts.fleetId, facts)
   await bindAgentRoute({
     agentId: facts.fleetId,
     daemonKey: `${MACHINE_ID}:${ACTIVE_ENV}`,
-    submit: async payload => sendMsg({ type: 'agent-route', ...payload }),
+    submit: async payload => sendMsg({ type: 'agent-route', ...payload, ...(launchMeta ? { launch_metadata: launchMeta } : {}) }),
   })
 }
 
@@ -2071,8 +2081,13 @@ daemonMintCore = createDaemonMintCore({
     // the resolved harness for the same reason.
     model: launch.modelSpec?.alias || launch.model,
     effort: launch.effort,
+    permissionGrant: launch.permissionGrant,
     kind: launch.kind || 'codex',
-    metadata,
+    metadata: {
+      ...permissionMetadata(launch.permissionGrant),
+      ...spawnOptionMetadata(launch, launch.modelSpec),
+      ...(metadata || {}),
+    },
     failIfNotFresh: fail_if_not_fresh,
     machineId: MACHINE_ID,
     envName: ACTIVE_ENV,
@@ -2157,6 +2172,14 @@ const wakeMint = createDaemonWakeCore({
       onBeforeProcessStart: ({ tmuxSession }) => slot?.markStarting(tmuxSession),
       onProcessCreated: ({ paneId }) => slot?.setPane(paneId),
     })
+    facts = {
+      ...facts,
+      launchRecipe: {
+        ...(facts.launchRecipe || {}),
+        ...modelOverride,
+        permissionGrant: wakePermission.permissionGrant || facts.launchRecipe?.permissionGrant || ledgerGrant || null,
+      },
+    }
     await bindMintSeatAndPublishRoute({ ...facts, processState: processFact }, processFact, 'daemon-wake')
     return processFact
   }),
@@ -2270,13 +2293,23 @@ async function rpcMint(params = {}) {
       botName: params.botName || params.bot_name || requestedName,
     }
   }
+  const resolvedEffort = params.effort ?? modelSpec.normalizedOptions?.effort ?? null
+  const resolvedOptionMeta = spawnOptionMetadata(
+    { effort: resolvedEffort, modelOptions: requestedModelOptions },
+    modelSpec,
+  )
+  const mintMetadata = {
+    ...permissionMetadata(grant.permissionGrant),
+    ...resolvedOptionMeta,
+    ...(params.metadata || {}),
+  }
   let facts
   try {
     facts = await daemonMintCore.mint({
       mint_id: params.mint_id || null,
       fleet_id: params.fleet_id || params.agent_id || null,
       name: params.friendly_name || params.name || null,
-      metadata: params.metadata || null,
+      metadata: mintMetadata,
       request_seat: !(params.fleet_id || params.agent_id),
       fail_if_not_fresh: failIfNotFresh,
       onLifecycleEvent: params.onLifecycleEvent,
@@ -2284,6 +2317,8 @@ async function rpcMint(params = {}) {
         name: params.friendly_name || params.name || null,
         model: params.model,
         modelSpec,
+        modelOptions: resolvedOptionMeta.modelOptions,
+        launchWarnings: resolvedOptionMeta.launchWarnings,
         config: spawnConfig,
         kind: params.kind || modelSpec.harness,
         botScript: params.botScript || params.bot_script || params.script || null,
@@ -2298,7 +2333,7 @@ async function rpcMint(params = {}) {
         // same settings rather than starting the bot unconfigured.
         botEnv: params.botEnv || params.bot_env || null,
         cwd,
-        effort: params.effort ?? modelSpec.normalizedOptions?.effort ?? null,
+        effort: resolvedEffort,
         mode: params.mode,
         permissionRequest: params.permissionRequest,
         permissionGrant: grant.permissionGrant,
@@ -2367,6 +2402,15 @@ async function rpcMint(params = {}) {
     // the side that holds the daemon config. The server stamps the mint row
     // from this; its own resolution can only guess, since it has no config.
     model: modelSpec.alias || null,
+    effort: resolvedEffort,
+    model_options: resolvedOptionMeta.modelOptions,
+    launch_warnings: resolvedOptionMeta.launchWarnings || null,
+    options_recorded: true,
+    launch_metadata: {
+      ...(modelSpec.alias ? { model: modelSpec.alias } : {}),
+      ...(grant.permissionGrant ? { permissionGrant: grant.permissionGrant } : {}),
+      ...resolvedOptionMeta,
+    },
   }
 }
 
@@ -2441,7 +2485,9 @@ async function rpcWake(params = {}, { cause = 'unstated' } = {}) {
   recordWakeClaudeCenter({ store: mintStore, mintId: facts?.mintId, center: claudeCenter, result: out })
   await announceWakeBaseResolution(out)
   await recordWakeProvisionalSession(facts?.mintId, out)
-  return out
+  const wokenAgentId = out?.fleet_id || out?.fleetId || facts?.fleetId || null
+  const launchMeta = launchMetadataForAgent(wokenAgentId, mintStore.resolve(identifier) || facts)
+  return launchMeta ? { ...out, launch_metadata: launchMeta } : out
 }
 
 // A wake that relaunched fresh rotated the provisional identity: the launch

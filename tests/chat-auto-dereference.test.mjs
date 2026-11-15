@@ -22,7 +22,7 @@ test('an inline code span that is one reference becomes that reference, keeping 
   assert.equal(html, '<p>see <span class="ref-chip" data-md-src="`chat#10478733`" data-canonical-event-ref="chat#10478733" data-token="chat#10478733">chat#10478733</span></p>')
   for (const [code, attr] of [
     ['fleet:fec9-mwg8lllu', 'data-task-ref="fleet:fec9-mwg8lllu"'],
-    ['app-lead-carbon', 'data-agent-ref="fleet:daac9052"'],
+    ['app-lead-carbon', 'class="agent-nick [^"]+"[^>]*data-agent-id="fleet:daac9052"'],
     ['43dc15166', 'data-commit-ref="43dc15166"'],
     ['src/shapes/FleetChatShape.tsx:5031', 'data-file-ref="src/shapes/FleetChatShape.tsx:5031"'],
     ['README.md', 'data-file-ref="README.md"'],
@@ -34,6 +34,7 @@ test('an inline code span that is one reference becomes that reference, keeping 
     assert.match(out, new RegExp(attr), code)
     assert.match(out, new RegExp(`data-md-src="\`${code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\`"`), code)
   }
+  assert.doesNotMatch(deref('<p><code>app-lead-carbon</code></p>'), /ref-chip/, 'agent names never render as special ref-chip cards')
 })
 
 test('real code stays code', () => {
@@ -49,16 +50,18 @@ test('real code stays code', () => {
 
 test('inside longer code only unmistakable references are marked', () => {
   const out = deref('<p><code>run fleet:daac9052 then skip 43dc15166</code></p>')
-  assert.match(out, /^<p><code>run <span class="ref-chip" data-agent-ref="fleet:daac9052"/)
+  assert.match(out, /^<p><code>run <span class="agent-nick [^"]+" data-agent-id="fleet:daac9052" data-agent-name="app-lead-carbon">fleet:daac9052<\/span>/)
+  assert.doesNotMatch(out, /ref-chip/)
   assert.doesNotMatch(out, /data-commit-ref/)
-  assert.doesNotMatch(out, /data-agent-ref="fleet:aaaa1111"/)
+  assert.doesNotMatch(out, /data-agent-id="fleet:aaaa1111"/)
 })
 
 test('prose forms: events, ranges, tasks, agents, versions, files, skills and places', () => {
   const out = deref('<p>app-lead-carbon asked in #10478733 (message 10478881) about chat#10435572–chat#10435576 and fleet:fec9-mwg8lllu; '
     + 'fixed in 43dc15166, homework-07@61fec7c, ed00c3c0..43dc15166, ~/work/notes/plan.md and [[staffing]]; see Slide 4, frame 2 and #exr-3.</p>')
   for (const attr of [
-    'data-agent-ref="fleet:daac9052"', 'data-canonical-event-ref="#10478733"', 'data-canonical-event-ref="#10478881"',
+    'data-agent-id="fleet:daac9052"', 'data-agent-name="app-lead-carbon"',
+    'data-canonical-event-ref="#10478733"', 'data-canonical-event-ref="#10478881"',
     'data-canonical-range-ref="chat#10435572–chat#10435576"', 'data-task-ref="fleet:fec9-mwg8lllu"',
     'data-commit-ref="43dc15166"', 'data-commit-ref="homework-07@61fec7c"', 'data-commit-ref="ed00c3c0..43dc15166"',
     'data-file-ref="~/work/notes/plan.md"', 'data-skill-ref="staffing"',
@@ -102,16 +105,20 @@ test('a fragmentless document previews at its top; a viewer link names its proje
   assert.equal(preview.projectLinkTarget('https://elsewhere.test/?project=a', base), null)
 })
 
-test('the agent card names the agent, its open tasks, and offers its chat', () => {
-  const tasks = [{ id: 'fleet:daac-x1', agent: 'fleet:daac9052', status: 'pending', description: 'Fix <it>' }, { id: 'fleet:daac-x2', agent: 'fleet:daac9052', status: 'done', description: 'old' }]
+test('agent names in prose and code use colorized draggable agent-nick spans, matching message headers', () => {
   const agent = preview.findReferencedAgent('app-lead-carbon', agents)
   assert.equal(preview.findReferencedAgent('fleet:app-lead-carbon', agents), agent)
   assert.equal(preview.findReferencedAgent('fleet:daac9052', agents), agent)
-  const html = preview.renderAgentReferencePreview(agent, tasks)
-  assert.match(html, /app-lead-carbon<\/strong> · fleet:daac9052 · hibernating · opus/)
-  assert.match(html, /fleet:daac-x1: Fix &lt;it&gt;/)
-  assert.doesNotMatch(html, /old/)
-  assert.match(html, /<button type="button" class="reference-preview-action" data-message-agent="fleet:daac9052">Message app-lead-carbon<\/button>/)
+  const html = preview.autoDereferenceChatHtml('<p>Ask app-lead-carbon and skip.</p>', {
+    agents,
+    getNickClass: (id) => id === 'fleet:daac9052' ? 'nick-agent-3' : 'nick-agent-0',
+  })
+  assert.equal(
+    html,
+    '<p>Ask <span class="agent-nick nick-agent-3" data-agent-id="fleet:daac9052" data-agent-name="app-lead-carbon">app-lead-carbon</span> and '
+    + '<span class="agent-nick nick-human" data-agent-id="fleet:aaaa1111" data-agent-name="skip">skip</span>.</p>',
+  )
+  assert.doesNotMatch(html, /ref-chip/)
 })
 
 test('task, range, skill, file, version and project previews read their record and report failure inline', async () => {

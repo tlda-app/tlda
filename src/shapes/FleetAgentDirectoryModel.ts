@@ -162,6 +162,23 @@ export function formatFleetAgentSpawnOptions(meta: any): string[] {
       : `${readableToken(key)}: ${readableToken(value)}`)
 }
 
+export function hasRecordedFleetAgentSpawnOptions(meta: any): boolean {
+  if (!meta || typeof meta !== 'object') return false
+  if (meta.optionsRecorded === true) return true
+  if (meta.modelOptions && typeof meta.modelOptions === 'object' && !Array.isArray(meta.modelOptions)) return true
+  if (typeof meta.effort === 'string' && meta.effort.trim().length > 0) return true
+  if (formatFleetAgentPermission(meta)) return true
+  return false
+}
+
+export function formatFleetAgentHoverOptions(meta: any): string {
+  const parts = [...formatFleetAgentSpawnOptions(meta)]
+  const permission = formatFleetAgentPermission(meta)
+  if (permission) parts.push(`permission: ${permission}`)
+  if (parts.length > 0) return parts.join(' · ')
+  return hasRecordedFleetAgentSpawnOptions(meta) ? 'none' : 'not recorded'
+}
+
 export function formatFleetAgentRelativeTime(ts: number | undefined): string {
   if (!ts) return ''
   const delta = Date.now() - ts
@@ -668,13 +685,13 @@ export function toFleetAgentDirectoryRow(agent: any, options: FleetAgentDirector
   const exactName = fleetAgentExactName(agent)
   const displayName = fleetAgentDisplayLabel(agent)
   const ts = agentTimestamp(agent)
-  const meta = agent?.metadata || {}
+  const meta = { ...(effectiveAgentMetadata(agent) || {}), ...(agent?.metadata || {}) }
   const ago = formatFleetAgentRelativeTime(ts)
   const machine = machineOfDaemonKey(agent?.route_daemon_key)
   const project = String(meta.project || meta.doc || agent?.project || '').trim()
   const cwd = String(meta.cwd || agent?.cwd || '').trim()
   const cwdLabel = readablePath(cwd)
-  const model = formatFleetAgentModel(meta.model, options)
+  const model = formatFleetAgentModel(meta.model || agent?.model, options)
   const spawnOptions = formatFleetAgentSpawnOptions(meta)
   const permission = formatFleetAgentPermission(meta)
   const activityHealth = formatFleetAgentActivityHealthForAgent(agent)

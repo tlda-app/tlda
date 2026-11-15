@@ -461,22 +461,14 @@ test('a slide preview frame loads only this origin\'s document routes, past buil
   ]) assert.equal(preview.slidePreviewTarget(href, base), null, href)
 })
 
-test("an agent named in chat previews its card, and the card's action opens its chat", async () => {
+test('an agent named in chat renders as an agent-nick and never opens the chip-hover-popover card', async () => {
   const roster = [{ id: 'fleet:daac9052', friendly_name: 'app-lead-carbon', model: 'opus' }]
-  const tasks = [{ id: 'fleet:daac-x1', agent: 'fleet:daac9052', status: 'pending', description: 'Land the fix' }]
-  const openedChats = []
-  const ui = mountHover(async () => { throw new Error('the agent card reads the roster, not the server') }, [], null, async () => false, {
-    html: '<span class="ref-chip" data-agent-ref="fleet:daac9052" data-token="agent:fleet:daac9052">app-lead-carbon</span>', roster, tasks, openedChats,
+  const ui = mountHover(async () => { throw new Error('agent-nick uses SkillHoverPane, never chip-hover-popover') }, [], null, async () => false, {
+    html: '<span class="agent-nick nick-agent-2" data-agent-id="fleet:daac9052" data-agent-name="app-lead-carbon">app-lead-carbon</span>',
+    roster,
   })
   ui.enter(); await ui.tick()
-  const popover = ui.document.querySelector('.chip-hover-popover')
-  assert.ok(popover, 'hovering an agent opens its card')
-  assert.match(popover.textContent, /app-lead-carbon · fleet:daac9052 · hibernating · opus/)
-  assert.match(popover.textContent, /fleet:daac-x1: Land the fix/)
-  popover.querySelector('[data-message-agent]').click()
-  await ui.tick()
-  assert.deepEqual(openedChats, ['fleet:daac9052'])
-  assert.equal(ui.document.querySelector('.chip-hover-popover'), null, 'the card closes once its chat opens')
+  assert.equal(ui.document.querySelector('.chip-hover-popover'), null, 'agent names must not open a special chip-hover card')
   ui.cleanup()
 })
 

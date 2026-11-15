@@ -131,13 +131,20 @@ function applyNormalizedOptions(params = {}, modelSpec = {}) {
   }
 }
 
-function spawnOptionMetadata(params = {}, modelSpec = {}) {
-  const options = params.modelOptions && typeof params.modelOptions === 'object' && !Array.isArray(params.modelOptions)
+export function spawnOptionMetadata(params = {}, modelSpec = {}) {
+  const normalizedOptions = modelSpec?.normalizedOptions && typeof modelSpec.normalizedOptions === 'object' && !Array.isArray(modelSpec.normalizedOptions)
+    ? modelSpec.normalizedOptions
+    : {}
+  const explicitOptions = params.modelOptions && typeof params.modelOptions === 'object' && !Array.isArray(params.modelOptions)
     ? params.modelOptions
     : {}
+  const mergedOptions = { ...normalizedOptions, ...explicitOptions }
   const clean = {}
-  for (const [key, value] of Object.entries(options)) {
+  for (const [key, value] of Object.entries(mergedOptions)) {
     if (value != null && value !== '') clean[key] = String(value)
+  }
+  if (clean.effort == null && params.effort != null && params.effort !== '') {
+    clean.effort = String(params.effort)
   }
   // The launch warnings go on the row for the same reason the options do: the
   // mint is the only place that knows them, and until now the only copy went
@@ -149,7 +156,7 @@ function spawnOptionMetadata(params = {}, modelSpec = {}) {
   // see it afterwards.
   const raw = Array.isArray(modelSpec?.normalizedModelRequest?.warnings)
     ? modelSpec.normalizedModelRequest.warnings
-    : []
+    : (Array.isArray(params.launchWarnings) ? params.launchWarnings : [])
   const launchWarnings = raw
     .filter(w => w && w.message)
     .map(w => ({
@@ -159,8 +166,32 @@ function spawnOptionMetadata(params = {}, modelSpec = {}) {
       message: String(w.message),
     }))
   return {
-    ...(Object.keys(clean).length ? { modelOptions: clean } : {}),
+    optionsRecorded: true,
+    modelOptions: clean,
+    ...(clean.effort ? { effort: clean.effort } : {}),
     ...(launchWarnings.length ? { launchWarnings } : {}),
+  }
+}
+
+export function launchMetadataFromRecipe(recipe = {}, { permissionGrant = null } = {}) {
+  const hasRecipe = Boolean(recipe && typeof recipe === 'object' && Object.keys(recipe).length > 0)
+  const resolvedGrant = permissionGrant || recipe?.permissionGrant || null
+  if (!hasRecipe && !resolvedGrant) return null
+  const model = recipe?.modelSpec?.alias || recipe?.model || null
+  const optionMeta = hasRecipe
+    ? spawnOptionMetadata(
+        {
+          effort: recipe.effort,
+          modelOptions: recipe.modelOptions,
+          launchWarnings: recipe.launchWarnings,
+        },
+        recipe.modelSpec || {},
+      )
+    : {}
+  return {
+    ...(model ? { model: String(model) } : {}),
+    ...(resolvedGrant ? { permissionGrant: resolvedGrant } : {}),
+    ...optionMeta,
   }
 }
 

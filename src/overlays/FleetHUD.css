@@ -134,6 +134,9 @@ body.fleet-hud-open .fleet-hud-wrap {
 }
 /* Preserve native Fleet Chat filter-pills drags in the HUD while the rest of
    the selected shape content remains out of the canvas hit target. */
+.fleet-hud-wrap .clip-panel-fullvp .tl-shape.fleet-drag-mode .fleet-shape.fleet-chat-shape .fleet-filter-choices-toolbar,
+.fleet-hud-wrap .clip-panel-fullvp .tl-shape.fleet-drag-mode .fleet-shape.fleet-chat-shape .fleet-filter-choices-toolbar *,
+.fleet-hud-wrap .clip-panel-fullvp .tl-shape.fleet-drag-mode .fleet-shape.fleet-chat-shape .fleet-filter-choices .fleet-agents-body,
 .fleet-hud-wrap .clip-panel-fullvp .tl-shape.fleet-drag-mode .fleet-shape.fleet-chat-shape .fleet-filter-choices .fleet-agents-col-name,
 .fleet-hud-wrap .clip-panel-fullvp .tl-shape.fleet-drag-mode .fleet-shape.fleet-chat-shape .fleet-filter-choices .fleet-agents-col-name * {
   pointer-events: auto !important;

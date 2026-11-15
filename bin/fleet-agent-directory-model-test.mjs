@@ -5,6 +5,8 @@ import {
   fleetAgentCategory,
   fleetAgentVisibleName,
   formatFleetAgentActivityHealthForAgent,
+  formatFleetAgentHoverOptions,
+  hasRecordedFleetAgentSpawnOptions,
   isHumanPrincipalAgent,
   isPersistentBotAgent,
   isUnsupportedAgentAccountsError,
@@ -430,6 +432,40 @@ assert.deepEqual(
   // A hibernating parent still groups a hibernating child.
   const hibernatingChild = { ...predecessor, id: 'fleet:bbbbcccc', friendly_name: 'old-helper', metadata: { spawned_by: 'fleet:548dc1cb' } }
   assert.equal(displayParentAgentId(hibernatingChild, [predecessor, hibernatingChild]), predecessor.id)
+}
+
+// Hover options formatting: recorded options, default/none vs genuinely unrecorded
+{
+  assert.equal(hasRecordedFleetAgentSpawnOptions(null), false)
+  assert.equal(hasRecordedFleetAgentSpawnOptions({ cwd: '/Users/skip/work/tlda', model: 'astra' }), false)
+  assert.equal(formatFleetAgentHoverOptions({ cwd: '/Users/skip/work/tlda', model: 'astra' }), 'not recorded')
+
+  assert.equal(hasRecordedFleetAgentSpawnOptions({ optionsRecorded: true, modelOptions: {} }), true)
+  assert.equal(formatFleetAgentHoverOptions({ optionsRecorded: true, modelOptions: {} }), 'none')
+
+  assert.equal(
+    formatFleetAgentHoverOptions({
+      optionsRecorded: true,
+      effort: 'xhigh',
+      modelOptions: { fast: 'true' },
+      permissionGrant: 'app-dev',
+    }),
+    'xhigh effort · fast: true · permission: app-dev',
+  )
+  assert.equal(
+    formatFleetAgentHoverOptions({
+      permissionGrant: { type: 'permission-intersection', profiles: ['wd', 'ops'] },
+    }),
+    'permission: wd intersection ops',
+  )
+
+  const topLevelModelRow = toFleetAgentDirectoryRow({
+    id: 'fleet:top-model',
+    friendly_name: 'top-model',
+    model: 'opus48',
+    metadata: {},
+  })
+  assert.equal(topLevelModelRow.model, 'opus48')
 }
 
 console.log('fleet-agent-directory-model-test: ok')

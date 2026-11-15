@@ -34,6 +34,7 @@ if (!process.argv.includes('--i-am-tlda-cli')) {
 // module runs or any worker or child is created. See broker-password.mjs.
 import { brokerPasswordEnvironment } from './lib/broker-password-at-start.mjs'
 import { APP_LANE_ADDRESS, APP_LANE_LABEL, buildCardRecipients, createUnattributedNotice, workingAgentIdsFromStore } from './lib/build-card-recipients.mjs'
+import { launchMetadataDiffPatch, preserveRecordedLaunchMetadata } from './lib/agent-launch-metadata.mjs'
 import { createSyncWarningNotices } from './lib/sync-warning-notices.mjs'
 import { createFigureProseMemory, figureProseChangesInShadow } from './lib/figure-prose-lint.mjs'
 import { normalizeTaskThreadCursor } from '../shared/task-thread-page.mjs'
@@ -3468,21 +3469,18 @@ async function performSpawnRelay(caller, msg) {
             await failServerMintShell(pendingAgentId, result.code || result.reason || 'launch-failed')
           }
         }
-        // The daemon resolved the model against its own config, which the
-        // server does not have, so the daemon's answer is the truth and wins
-        // over the row's initial guess. Fresh mints only: a wake or respawn
-        // keeps the row it already has. An old daemon sends no model, and the
-        // row keeps whatever the mint wrote -- absence is tolerated, not fatal.
-        if (pendingAgentId && result?.ok !== false && result?.model) {
-          const minted = await fleetStore?.getAgent?.(pendingAgentId)
-          if (minted && minted.metadata?.model !== result.model) {
-            await fleetStore.updateAgentMeta?.(pendingAgentId, { model: String(result.model) })
+        const resolvedAgentId = pendingAgentId || targetAgentId || result?.fleet_id || result?.agent_id || null
+        if (resolvedAgentId && result?.ok !== false) {
+          const currentRow = await fleetStore?.getAgent?.(resolvedAgentId)
+          if (currentRow) {
+            const launchPatch = launchMetadataDiffPatch(currentRow.metadata, result)
+            const mintIdPatch = pendingAgentId && result?.mint_id && currentRow.metadata?.daemon_mint_id !== String(result.mint_id)
+              ? { daemon_mint_id: String(result.mint_id) }
+              : null
+            if (launchPatch || mintIdPatch) {
+              await fleetStore.updateAgentMeta?.(resolvedAgentId, { ...(launchPatch || {}), ...(mintIdPatch || {}) })
+            }
           }
-        }
-        // P1 mint linkage: the daemon-allocated mint id for this shell, so a
-        // verdict that names only the mint still resolves. Additive.
-        if (pendingAgentId && result?.ok !== false && result?.mint_id) {
-          await fleetStore.updateAgentMeta?.(pendingAgentId, { daemon_mint_id: String(result.mint_id) })
         }
       } catch (e) {
         // A transport error is not a launch failure. The daemon may still be
@@ -8897,11 +8895,11 @@ async function dispatchFleetWsMessage(ws, msg) {
       // would have been dated by, `registered_at`, was being overwritten by
       // every server restart, so when it arrived is not recoverable.
       metadata: (metadata || existing?.metadata || (kind && !msg.human))
-        ? {
+        ? preserveRecordedLaunchMetadata(existing?.metadata, {
             ...(existing?.metadata || {}),
             ...(metadata || {}),
             ...(kind && !msg.human ? { kind } : {}),
-          }
+          })
         : null,
     }
     // Shell reservation vs claim. The spawn flow reserves the identity as a
@@ -9106,7 +9104,7 @@ async function dispatchFleetWsMessage(ws, msg) {
         // claim carries no role authority, so omission preserves the seat.
         is_manager: manager === undefined ? !!existing.is_manager : !!manager,
         metadata: (metadata || existing.metadata || kind)
-          ? { ...(existing.metadata || {}), ...(metadata || {}), ...(kind ? { kind } : {}) }
+          ? preserveRecordedLaunchMetadata(existing.metadata, { ...(existing.metadata || {}), ...(metadata || {}), ...(kind ? { kind } : {}) })
           : null,
       }
       if (agent.metadata?.shell) {
@@ -12602,6 +12600,11 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
     if (!routeAgentId || !routeDaemonKey) return
     try {
       await fleetStore.setAgentDaemonRoute(routeAgentId, routeDaemonKey)
+      if (msg.launch_metadata) {
+        const currentRow = await fleetStore.getAgent?.(routeAgentId)
+        const launchPatch = currentRow ? launchMetadataDiffPatch(currentRow.metadata, msg.launch_metadata) : null
+        if (launchPatch) await fleetStore.updateAgentMeta(routeAgentId, launchPatch)
+      }
       noteDaemonCapabilitiesChanged({ routes: true })
       broadcastState([routeAgentId])
     } catch (e) {
@@ -12624,7 +12627,14 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
     const { agent_id, alive } = msg
     if (!agent_id || typeof alive !== 'boolean') return
     try {
-      if (alive) markAgentAlive(agent_id, Date.now(), { source: msg.source || 'daemon-liveness' })
+      if (alive) {
+        if (msg.launch_metadata) {
+          const currentRow = await fleetStore.getAgent?.(agent_id)
+          const launchPatch = currentRow ? launchMetadataDiffPatch(currentRow.metadata, msg.launch_metadata) : null
+          if (launchPatch) await fleetStore.updateAgentMeta(agent_id, launchPatch)
+        }
+        markAgentAlive(agent_id, Date.now(), { source: msg.source || 'daemon-liveness' })
+      }
       else await markAgentNotAlive(agent_id, { source: msg.source || 'daemon-liveness', reason: 'daemon reports no process' })
       broadcastState([agent_id])
     } catch (e) {

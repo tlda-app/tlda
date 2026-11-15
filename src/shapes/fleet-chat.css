@@ -564,11 +564,43 @@ body.phone-mode .fleet-chat-shape:has(.fleet-filter-mode) .fleet-btn-group .flee
   border-top: 1px solid rgba(128, 128, 128, 0.1);
   overflow: hidden;
   min-height: 0;
+  flex: 1;
+}
+.fleet-chat-shape .fleet-filter-choices-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px 6px;
+  flex-shrink: 0;
+}
+.fleet-chat-shape .fleet-filter-choices-search {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 3px;
+  border: 1px solid rgba(128, 128, 128, 0.22);
+  background: rgba(128, 128, 128, 0.08);
+  color: inherit;
+  font: inherit;
+  font-size: calc(var(--fleet-base-font, 11px) * 0.909091);
+  outline: none;
+}
+.fleet-chat-shape .fleet-filter-choices-search:focus {
+  border-color: var(--accent, #7a9ec8);
+}
+.fleet-chat-shape .fleet-filter-choices-scope {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  font-size: calc(var(--fleet-base-font, 11px) * 0.818182);
 }
 .fleet-chat-shape .fleet-filter-choices .fleet-agents-body {
   position: relative;
   overflow-y: auto;
   min-height: 0;
+  flex: 1;
   touch-action: pan-y;
 }
 .fleet-chat-shape .fleet-filter-choices .fleet-agents-row-main {
@@ -873,6 +905,7 @@ html.mousemove .fleet-chat-shape .lifecycle-card:hover > .drag-handle {
 
 /* --- Agent nicks are draggable --- */
 .fleet-chat-shape .agent-nick {
+  font-weight: 500;
   cursor: grab;
   user-select: none;
   touch-action: none;
@@ -2750,23 +2783,19 @@ body.phone-mode .tlui-toolbar {
   display: none !important;
 }
 
-/* --- Phone: keep vertical scroll responsive inside fleet panels. --- */
+/* --- Phone: keep vertical scroll responsive across the entire row inside fleet
+   panels; usePillDrag waits for a touch hold before claiming a pill drag, and a
+   tap opens or retargets the agent's chat directly. --- */
 body.phone-mode .fleet-agents-body,
 body.phone-mode .fleet-chat-log,
-body.phone-mode .fleet-inbox-list {
-  touch-action: pan-y;
-}
-
-/* --- Phone: the "Active" time column is the scroll grip for the agents list.
-   The list scroller allows pan-y (above), but every other column is
-   touch-action:none, so only a drag on the Active column scrolls — name/label
-   pills stay grabbable without the list sliding under your thumb. (Skip's
-   split-gesture: time column scrolls, name/labels drag.) --- */
+body.phone-mode .fleet-inbox-list,
 body.phone-mode .fleet-agents-col-name,
 body.phone-mode .fleet-agents-col-task,
 body.phone-mode .fleet-agents-col-ctx,
-body.phone-mode .fleet-agents-col-labels {
-  touch-action: none;
+body.phone-mode .fleet-agents-col-labels,
+body.phone-mode .fleet-agents-body .fleet-agents-pill,
+body.phone-mode .fleet-agents-body .fleet-agents-label-chip {
+  touch-action: pan-y;
 }
 
 /* --- Phone: bigger touch targets + a real scrollbar in the agents panel ---
@@ -2791,10 +2820,31 @@ body.phone-mode .fleet-agents-shape .fleet-agents-row-main {
     min-width: var(--fleet-touch-target, 24px);
     min-height: var(--fleet-touch-target, 24px);
   }
+  .fleet-agents-shape .fleet-agents-body .fleet-agents-col-name,
+  .fleet-agents-shape .fleet-agents-body .fleet-agents-pill,
+  .fleet-agents-shape .fleet-agents-body .fleet-agents-label-chip,
+  .fleet-chat-shape .fleet-filter-choices .fleet-agents-col-name,
+  .fleet-chat-shape .fleet-filter-choices .fleet-agents-pill,
+  .fleet-chat-shape .fleet-filter-choices .fleet-agents-label-chip {
+    touch-action: pan-y;
+  }
+  .fleet-chat-shape .fleet-filter-choices-search {
+    height: 32px;
+  }
+  .fleet-chat-shape .fleet-filter-choices-scope .fleet-agents-scope-btn {
+    min-height: 32px;
+    padding: 0 6px;
+  }
 }
 body.phone-mode .fleet-agents-shape .fleet-agents-col-name {
-  width: 104px;
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 132px;
   font-size: var(--fleet-base-font, 16px);
+}
+body.phone-mode .fleet-agents-shape .fleet-agents-col-ctx,
+body.phone-mode .fleet-agents-shape .fleet-agents-col-task {
+  display: none;
 }
 body.phone-mode .fleet-agents-shape .fleet-agents-col-task,
 body.phone-mode .fleet-agents-shape .fleet-agents-col-seen,
@@ -4025,6 +4075,9 @@ a[data-doc-url][data-link-state="unavailable"],
 
 /* The filter editor's agent-name pills must receive their own drag start;
    keep every other part of the selected chat available for canvas dragging. */
+.fleet-drag-mode .tl-html-container .fleet-chat-shape .fleet-filter-choices-toolbar,
+.fleet-drag-mode .tl-html-container .fleet-chat-shape .fleet-filter-choices-toolbar *,
+.fleet-drag-mode .tl-html-container .fleet-chat-shape .fleet-filter-choices .fleet-agents-body,
 .fleet-drag-mode .tl-html-container .fleet-chat-shape .fleet-filter-choices .fleet-agents-col-name,
 .fleet-drag-mode .tl-html-container .fleet-chat-shape .fleet-filter-choices .fleet-agents-col-name * {
   pointer-events: auto !important;
@@ -5931,9 +5984,7 @@ html[data-theme="dark"] .message-body .chat-mark-yank-atom {
 }
 html[data-theme="dark"] .message-body .chat-mark-cut-atom { background: rgba(230, 230, 230, 0.12); box-shadow: 0 0 0 1px rgba(230, 230, 230, 0.3); }
 
-/* Chat reference previews (src/fleet/reference-preview.mjs). An agent named in
-   a message opens its chat when clicked, so it takes a pointer and nothing else. */
-.fleet-chat-shape span.ref-chip[data-agent-ref] { cursor: pointer; }
+/* Chat reference previews (src/fleet/reference-preview.mjs). */
 .chip-hover-popover .reference-preview-divider {
   border: 0;
   border-top: 1px solid rgba(128, 128, 128, 0.25);

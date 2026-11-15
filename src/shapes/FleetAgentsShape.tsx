@@ -27,7 +27,7 @@ import { useFleetAgents, useFleetAgentTotals, useFleetTasks, useFleetContext, us
 import { useFleetChatAgents } from '../fleet-data-adapter'
 import { agentPanelColumnOrder, clickColumn, fleetAgentProject, normalizeAgentsView, shouldPageMoreAgentRows, type AgentPanelSort, type AgentPanelView } from './fleet-agent-panel-order'
 import { bookPickerRows } from '../../shared/project-picker.mjs'
-import { dropPillOnTarget } from './FleetPillShape'
+import { dropPillOnTarget, openAgentChat } from './FleetPillShape'
 import { deleteFleetPill } from './fleet-pill-forensics'
 import { markFleetPillActive, markFleetPillInactive, transientFleetPillProps } from './fleet-pill-transient'
 import { agentDisplayLabel, nudgeFleetPanelResize, nudgeFleetPanelTranslate } from './fleet-utils'
@@ -262,7 +262,7 @@ type FleetAgentListItemProps = {
   knownProjects: readonly string[]
   clock: number
   onCycle: (agentId: string, expanded: boolean, childCount: number, childrenFolded: boolean) => void
-  startDrag: (e: React.PointerEvent, pillType: 'agent' | 'label' | 'team', value: string, displayName: string, color: string, onTap?: () => void) => void
+  startDrag: (e: React.PointerEvent, pillType: 'agent' | 'label' | 'team', value: string, displayName: string, color: string, onTap?: (ev: PointerEvent) => void) => void
 }
 
 // One agent's row, re-rendered only when its agent, its tasks, its expand state
@@ -270,6 +270,8 @@ type FleetAgentListItemProps = {
 const FleetAgentListItem = memo(function FleetAgentListItem({
   agent, capability, spawnModels, tasks, contextPct, expanded, isChild, childCount, childrenFolded, knownProjects, clock, onCycle, startDrag,
 }: FleetAgentListItemProps) {
+  const editor = useEditor()
+  const frame = useFleetInteractionFrame()
   // The clock is a dependency so relative times are formatted afresh on its
   // tick, and the daemon entry so a daemon going down shows at once.
   const row = useMemo(() => toFleetAgentDirectoryRow(agent, { spawnModels }), [agent, capability, spawnModels, clock])
@@ -301,7 +303,12 @@ const FleetAgentListItem = memo(function FleetAgentListItem({
       onHibernate={() => hibernateSession(agent.id)}
       onLoadAccounts={loadAccounts}
       onMoveAccount={moveAccount}
-      onAgentPointerDown={(e, r) => { e.stopPropagation(); startDrag(e, 'agent', r.exactName, r.displayName, r.color) }}
+      onAgentPointerDown={(e, r) => {
+        e.stopPropagation()
+        startDrag(e, 'agent', r.exactName, r.displayName, r.color, (ev) => {
+          void openAgentChat(editor, r.exactName, { x: ev.clientX, y: ev.clientY }, frame)
+        })
+      }}
       onLabelPointerDown={(e, label) => startDrag(e, 'label', label, label, fleetAgentLabelColor(label))}
     />
   )
@@ -351,6 +358,7 @@ interface DragState {
 }
 
 const DRAG_THRESHOLD = 5
+const TOUCH_DRAG_HOLD_MS = 220
 
 export type FleetPillDropData = {
   editor: Editor
@@ -365,8 +373,19 @@ export function usePillDrag() {
   const editor = useEditor()
   const frame = useFleetInteractionFrame()
   const dragRef = useRef<DragState | null>(null)
+  const pendingTouchCleanupRef = useRef<(() => void) | null>(null)
+  const heldTouchActionRef = useRef<{ el: HTMLElement; prev: string } | null>(null)
+
+  const restoreHeldTouchAction = useCallback(() => {
+    const held = heldTouchActionRef.current
+    if (!held) return
+    held.el.style.touchAction = held.prev
+    heldTouchActionRef.current = null
+  }, [])
 
   const cancelDrag = useCallback(() => {
+    pendingTouchCleanupRef.current?.()
+    restoreHeldTouchAction()
     const drag = dragRef.current
     dragRef.current = null
     cancelWMDrop()
@@ -378,22 +397,10 @@ export function usePillDrag() {
       }, { history: 'ignore' })
       markFleetPillInactive(String(drag.pillId))
     }
-  }, [editor])
+  }, [editor, restoreHeldTouchAction])
 
-  const startDrag = useCallback((
-    e: React.PointerEvent,
-    pillType: 'agent' | 'label' | 'team',
-    value: string,
-    displayName: string,
-    color: string,
-    onTap?: (e: PointerEvent) => void,
-  ) => {
-    stopEventPropagation(e)
-    e.preventDefault()
-    dragRef.current = {
-      pillId: null, pillType, value, displayName, color,
-      startX: e.clientX, startY: e.clientY, started: false, onTap,
-    }
+  const claimActiveDrag = useCallback((initialDrag: DragState) => {
+    dragRef.current = initialDrag
 
     // Claim the shared drag coordinator — one global listener pair handles
     // move/up events, eliminating capture-phase registration races.
@@ -459,6 +466,7 @@ export function usePillDrag() {
       },
       // onUp
       (ev: PointerEvent) => {
+        restoreHeldTouchAction()
         const drag = dragRef.current
         dragRef.current = null
         if (!drag) return
@@ -487,7 +495,78 @@ export function usePillDrag() {
       },
       cancelDrag,
     )
-  }, [cancelDrag, editor, frame])
+  }, [cancelDrag, editor, frame, restoreHeldTouchAction])
+
+  const startDrag = useCallback((
+    e: React.PointerEvent,
+    pillType: 'agent' | 'label' | 'team',
+    value: string,
+    displayName: string,
+    color: string,
+    onTap?: (e: PointerEvent) => void,
+  ) => {
+    stopEventPropagation(e)
+    pendingTouchCleanupRef.current?.()
+    const initialDrag: DragState = {
+      pillId: null, pillType, value, displayName, color,
+      startX: e.clientX, startY: e.clientY, started: false, onTap,
+    }
+
+    // On touch inside scrollable directory lists, wait for a brief hold before
+    // claiming pointer capture so vertical thumb swipes scroll the list cleanly
+    // while a quick tap invokes onTap and a hold-and-move still drags a pill.
+    if (e.pointerType === 'touch') {
+      const pointerId = e.pointerId
+      const targetEl = e.currentTarget instanceof HTMLElement ? e.currentTarget : null
+      let holdTimer: ReturnType<typeof window.setTimeout> | null = null
+      const cleanupPending = () => {
+        if (holdTimer !== null) {
+          window.clearTimeout(holdTimer)
+          holdTimer = null
+        }
+        window.removeEventListener('pointermove', onPendingMove, true)
+        window.removeEventListener('pointerup', onPendingUp, true)
+        window.removeEventListener('pointercancel', onPendingCancel, true)
+        if (pendingTouchCleanupRef.current === cleanupPending) {
+          pendingTouchCleanupRef.current = null
+        }
+      }
+      const onPendingMove = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return
+        const dx = ev.clientX - initialDrag.startX
+        const dy = ev.clientY - initialDrag.startY
+        if (Math.abs(dx) >= DRAG_THRESHOLD || Math.abs(dy) >= DRAG_THRESHOLD) {
+          cleanupPending()
+        }
+      }
+      const onPendingUp = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return
+        cleanupPending()
+        onTap?.(ev)
+      }
+      const onPendingCancel = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return
+        cleanupPending()
+      }
+      pendingTouchCleanupRef.current = cleanupPending
+      window.addEventListener('pointermove', onPendingMove, true)
+      window.addEventListener('pointerup', onPendingUp, true)
+      window.addEventListener('pointercancel', onPendingCancel, true)
+      holdTimer = window.setTimeout(() => {
+        holdTimer = null
+        cleanupPending()
+        if (targetEl) {
+          heldTouchActionRef.current = { el: targetEl, prev: targetEl.style.touchAction }
+          targetEl.style.touchAction = 'none'
+        }
+        claimActiveDrag(initialDrag)
+      }, TOUCH_DRAG_HOLD_MS)
+      return
+    }
+
+    e.preventDefault()
+    claimActiveDrag(initialDrag)
+  }, [claimActiveDrag])
 
   return { startDrag }
 }

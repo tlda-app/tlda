@@ -3,7 +3,6 @@ import { convertChatEvent } from './convert-chat-event.mjs'
 import { parseDocPlace } from '../../shared/doc-place.mjs'
 import { CANONICAL_RANGE_REFERENCE_SOURCE, CANONICAL_REFERENCE_SOURCE } from '../../shared/canonical-references.mjs'
 import { GUIDANCE_PROJECT, guidanceSkillPath, skillNamesFromManifest } from '../../shared/guidance-project.mjs'
-import { runtimeStatusName } from '../../shared/fleet-runtime-status.mjs'
 
 // A reference is evidence of a particular recorded message, not the latest
 // amendment shown in the conversation. Keep its own date and time visible.
@@ -119,22 +118,6 @@ export function findReferencedAgent(ref, agents = []) {
   const q = String(ref || '').trim()
   if (!q) return null
   return (agents || []).find(a => a && (a.id === q || a.friendly_name === q || `fleet:${a.friendly_name}` === q)) || null
-}
-
-export function renderAgentReferencePreview(agent, tasks = []) {
-  const name = agent.friendly_name || agent.id
-  const status = agent.dead ? 'dead' : runtimeStatusName(agent)
-  const labels = (agent.labels || []).filter(label => label && label !== name && label !== agent.id)
-  const open = (tasks || []).filter(t => t && t.agent === agent.id && t.status !== 'done' && t.status !== 'retracted')
-  const model = agent.model || agent.metadata?.model || ''
-  return `<div class="reference-preview-agent">`
-    + `<div class="reference-preview-time"><strong>${esc(name)}</strong> · ${esc(agent.id)} · ${esc(status)}${model ? ` · ${esc(model)}` : ''}</div>`
-    + (labels.length ? `<div class="reference-preview-excerpt">${esc(labels.join(' · '))}</div>` : '')
-    + (open.length
-      ? `<div class="reference-preview-excerpt">${open.slice(0, 4).map(t => `${esc(t.id)}: ${esc(excerpt(t.description, 90))}`).join('<br>')}</div>`
-      : '<div class="reference-preview-excerpt">No open tasks.</div>')
-    + `<button type="button" class="reference-preview-action" data-message-agent="${esc(agent.id)}">Message ${esc(name)}</button>`
-    + `</div>`
 }
 
 function splitFrontMatter(raw) {
@@ -410,9 +393,26 @@ const BARE_COMMIT_RE = new RegExp(String.raw`(?<![\w#@/.:&;-])${HEX}(?![\w./-])`
 const DOC_ANCHOR_RE = /(?<![\w/&#@-])[@#]((?:exr|sec|thm|lem|prop|cor|def|eq|fig|tbl)-[\w:-]+)/g
 const NAME_RE = /(?<![\w@./:-])[A-Za-z0-9][\w-]*(?![\w-])/g
 
+const DEFAULT_NICK_CLASSES = ['nick-agent-0', 'nick-agent-1', 'nick-agent-2', 'nick-agent-3', 'nick-agent-4', 'nick-agent-5']
+
+function defaultAgentNickClass(agent) {
+  if (agent?.human) return 'nick-human'
+  const id = String(agent?.id || '')
+  if (id === 'keepalive') return 'nick-keepalive'
+  let h = 0
+  for (let i = 0; i < id.length; i++) h = ((h << 5) - h + id.charCodeAt(i)) | 0
+  return DEFAULT_NICK_CLASSES[Math.abs(h) % DEFAULT_NICK_CLASSES.length]
+}
+
 const chip = (attrs, label) => `<span class="ref-chip" ${attrs}>${label}</span>`
 const eventChip = (ref, label = ref) => chip(`data-canonical-event-ref="${ref}" data-token="${ref}"`, label)
-const agentChip = (agent, label) => chip(`data-agent-ref="${esc(agent.id)}" data-token="agent:${esc(agent.id)}"`, label)
+const agentNick = (agent, label, getNickClass) => {
+  const cls = agent?.human
+    ? 'nick-human'
+    : (typeof getNickClass === 'function' ? getNickClass(agent.id) : '') || defaultAgentNickClass(agent)
+  const exactName = agent?.friendly_name || agent?.id || ''
+  return `<span class="agent-nick ${esc(cls)}" data-agent-id="${esc(agent.id)}" data-agent-name="${esc(exactName)}">${label}</span>`
+}
 const skillChip = (name, label) => chip(`data-skill-ref="${name}" data-token="skill:${name}"`, label)
 const fileChip = label => chip(`data-file-ref="${label}" data-token="file:${label}"`, label)
 const commitChip = label => chip(`data-commit-ref="${label}" data-token="commit:${label}"`, label)
@@ -424,7 +424,7 @@ const placeChip = (ref, label) => chip(`data-canvas-place-ref="${ref}" data-toke
  * for message text, and 'whole' for a code span that may be one bare
  * reference.
  */
-function dereferenceText(text, mode, { agentsByName, agents, skills }) {
+function dereferenceText(text, mode, { agentsByName, agents, skills, getNickClass }) {
   const parked = []
   const park = markup => `\u0000${String.fromCharCode(0xE000 + parked.push(markup) - 1)}\u0000`
   const prose = mode !== 'code'
@@ -435,7 +435,7 @@ function dereferenceText(text, mode, { agentsByName, agents, skills }) {
   out = out.replace(TASK_ID_RE, m => park(chip(`data-task-ref="${m}" data-token="task:${m}"`, m)))
   out = out.replace(FLEET_HANDLE_RE, m => {
     const agent = findReferencedAgent(m, agents)
-    return agent ? park(agentChip(agent, m)) : m
+    return agent ? park(agentNick(agent, m, getNickClass)) : m
   })
   out = out.replace(/\[\[([a-z0-9][\w-]*)\]\]/gi, (m, name) => park(skillChip(name, m)))
   out = out.replace(/(?<![\w/-])(?:skills\/)?([a-z0-9][\w-]*)\/SKILL\.md(?![\w/])/gi, (m, name) => park(skillChip(name, m)))
@@ -453,7 +453,7 @@ function dereferenceText(text, mode, { agentsByName, agents, skills }) {
       park(placeChip(`slide-num:${slide}${frame ? `:${frame}` : ''}`, m)))
     out = out.replace(NAME_RE, m => {
       const agent = agentsByName.get(m)
-      return agent ? park(agentChip(agent, m)) : m
+      return agent ? park(agentNick(agent, m, getNickClass)) : m
     })
   }
   if (mode === 'whole' && !parked.length) {
@@ -474,15 +474,15 @@ function dereferenceText(text, mode, { agentsByName, agents, skills }) {
  * it came from rides on the reference as `data-md-src`, so yanking it returns
  * the backticks.
  * @param {string} html
- * @param {{ agents?: any[], skills?: string[] }} [options]
+ * @param {{ agents?: any[], skills?: string[], getNickClass?: (id: string) => string }} [options]
  */
-export function autoDereferenceChatHtml(html, { agents = [], skills = [] } = {}) {
+export function autoDereferenceChatHtml(html, { agents = [], skills = [], getNickClass } = {}) {
   const agentsByName = new Map()
   for (const agent of agents || []) {
     const name = agent?.friendly_name
     if (typeof name === 'string' && name.length >= 3 && /^[A-Za-z0-9][\w-]*$/.test(name)) agentsByName.set(name, agent)
   }
-  const ctx = { agentsByName, agents, skills: new Set(skills || []) }
+  const ctx = { agentsByName, agents, skills: new Set(skills || []), getNickClass }
   const parts = String(html).match(/<[^>]*>|[^<]+/g) || []
   const out = []
   let pre = 0
@@ -505,7 +505,7 @@ export function autoDereferenceChatHtml(html, { agents = [], skills = [] } = {})
         const text = parts[i + 1]
         const whole = dereferenceText(text, 'whole', ctx)
         if (whole.whole) {
-          out.push(whole.html.replace(/^<span class="ref-chip" /, `<span class="ref-chip" data-md-src="\`${text}\`" `))
+          out.push(whole.html.replace(/^<span class="([^"]+)" /, `<span class="$1" data-md-src="\`${text}\`" `))
         } else {
           out.push(part, dereferenceText(text, 'code', ctx).html, parts[i + 2])
         }

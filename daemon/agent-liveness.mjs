@@ -39,6 +39,7 @@ export function createAgentLiveness({
   sendMsg,
   log,
   getAdmit,
+  getLaunchMetadata = null,
   source = 'daemon-process-check',
 } = {}) {
   if (typeof getBindings !== 'function') throw new Error('agent liveness requires getBindings')
@@ -54,12 +55,21 @@ export function createAgentLiveness({
   let booted = false
 
   function emit(agentId, alive) {
+    let launchMetadata = null
+    if (alive && typeof getLaunchMetadata === 'function') {
+      try {
+        launchMetadata = getLaunchMetadata(agentId) || null
+      } catch {
+        // Optional metadata lookup must never block a process-liveness verdict.
+      }
+    }
     sendMsg({
       type: 'process-liveness',
       agent_id: agentId,
       alive,
       source,
       ts: new Date().toISOString(),
+      ...(launchMetadata ? { launch_metadata: launchMetadata } : {}),
     })
   }
 

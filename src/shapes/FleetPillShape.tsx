@@ -33,6 +33,7 @@ import { isMyFleetShape } from './fleet-ownership'
 import { getHudEditor } from '../wm/editor-host-bridge'
 import { FLEET_HUD_VIEWPORT_ID } from '../wm/fleet-hud-layer'
 import { completeFleetAgentChatDrop } from '../fleet/fleet-onboarding'
+import { isPhoneViewport } from '../phoneViewport'
 import { pagePointToClient } from '../wm/viewport-coordinates'
 import { openProjectName as sharedOpenProjectName } from '../openProjectName'
 import {
@@ -815,6 +816,20 @@ export async function dropPillOnTarget(
   }
 }
 
+function retargetOwnedFleetChat(editor: Editor, chat: TLShape, filter: [string, string][][]): string {
+  const record: FleetChatShapeRecord = {
+    id: chat.id,
+    type: 'fleet-chat',
+    isLocked: chat.isLocked,
+  }
+  editor.run(() => {
+    applyFilterPreviewWithIntent(editor as unknown as FleetFilterIntentEditor, record, filter, null)
+  })
+  if (!chat.isLocked) editor.select(chat.id)
+  chatInsertBus.dispatchEvent(new CustomEvent('focus-input', { detail: { chatId: chat.id } }))
+  return chat.id
+}
+
 /**
  * Open the chat addressed to an agent, as dropping that agent's pill on the
  * canvas does, or bring forward the one of this reader's chats already
@@ -827,11 +842,23 @@ export async function openAgentChat(
   frame: FleetInteractionFrame,
 ): Promise<string | null> {
   const filter = fleetFilterForPillDrop('agent', agentName)
-  const existing = chatWithFilter(editor.getCurrentPageShapes().filter(s => (s.type as string) === 'fleet-chat' && isMyFleetShape(s)), filter)
+  const indexChat = editor.getShape('shape:index-chat' as TLShapeId)
+  if (indexChat && (indexChat.type as string) === 'fleet-chat') {
+    return retargetOwnedFleetChat(editor, indexChat, filter)
+  }
+  const ownedChats = editor.getCurrentPageShapes().filter(s => (s.type as string) === 'fleet-chat' && isMyFleetShape(s))
+  const existing = chatWithFilter(ownedChats, filter)
   if (existing) {
-    editor.select(existing.id)
+    if (!existing.isLocked) editor.select(existing.id)
     chatInsertBus.dispatchEvent(new CustomEvent('focus-input', { detail: { chatId: existing.id } }))
     return existing.id
+  }
+  const phoneMode = typeof window !== 'undefined' && (document.body?.classList?.contains('phone-mode') || isPhoneViewport())
+  if (phoneMode && ownedChats.length > 0) {
+    const primaryChat = ownedChats.slice().sort((a, b) => a.x - b.x)[0]
+    const retargetedId = retargetOwnedFleetChat(editor, primaryChat, filter)
+    completeFleetAgentChatDrop(getHumanId(), getDeviceId())
+    return retargetedId
   }
   editor.markHistoryStoppingPoint?.()
   const id = await placeFleetShapeAtScreenPoint(editor, 'fleet-chat', screenPoint.x, screenPoint.y, CHAT_W, CHAT_H, { filter }, { frame })
