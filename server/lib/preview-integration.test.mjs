@@ -161,6 +161,39 @@ test('a Preview item whose retained build has no student page is left out, and t
   assert.ok(prepared.items.some(item => item.project === 'a'), 'other items are still linked')
 })
 
+test('every static assembly withholds a carried or newly selected handout page that carries a solution', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-preview-withhold-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const previous = join(root, 'previous')
+  const linked = join(root, 'linked')
+  const courseDir = join(root, 'course')
+  const out = join(root, 'staging')
+  mkdirSync(courseDir, { recursive: true })
+  fixtureCourse(courseDir)
+  const solution = '<div class="callout callout-style-simple callout-solution no-icon callout-titled"><p>Answer</p></div>'
+  writePage(previous, 'book/exams/midterm-1.html', 'Midterm', 'Is your coworker right? Explain.')
+  writeFileSync(join(previous, 'book/exams/midterm-1.html'), readFileSync(join(previous, 'book/exams/midterm-1.html'), 'utf8').replace('</body>', `${solution}</body>`))
+  writePage(previous, 'book/chapters/issued.html', 'Issued', 'Previously reviewed')
+  writeFileSync(join(previous, 'page-info.json'), JSON.stringify([
+    { file: 'book/exams/midterm-1.html', width: 1041, height: 1000 },
+    { file: 'book/chapters/issued.html', width: 1041, height: 1000 },
+  ]))
+  writePage(linked, 'homework/hw.html', 'Homework', 'Question.')
+  writeFileSync(join(linked, 'homework/hw.html'), readFileSync(join(linked, 'homework/hw.html'), 'utf8').replace('</body>', `${solution}</body>`))
+  writePage(linked, 'chapters/a.html', 'Alpha', 'Current Alpha')
+  writeFileSync(join(linked, 'page-info.json'), JSON.stringify([
+    { file: 'homework/hw.html', width: 1041, height: 1000 },
+    { file: 'chapters/a.html', width: 1041, height: 1000 },
+  ]))
+  const logs = []
+  const result = await assembleStaticHalf({ linkedBookDir: linked, courseDir, staticDir: out, previousStaticDir: previous, log: line => logs.push(line) })
+  assert.equal(existsSync(join(out, 'book/exams/midterm-1.html')), false, 'a carried leaking page is withheld on a refresh')
+  assert.equal(existsSync(join(out, 'book/homework/hw.html')), false, 'a newly selected leaking page is withheld')
+  assert.deepEqual(result.pages.map(page => page.file).sort(), ['book/chapters/a.html', 'book/chapters/issued.html'])
+  assert.match(logs.join('\n'), /withheld book\/exams\/midterm-1\.html/)
+  assert.match(logs.join('\n'), /withheld book\/homework\/hw\.html/)
+})
+
 const LANDING = '<html><head><title>Course</title><link rel="stylesheet" href="css/site.css"></head>'
   + '<body><table><tbody><tr><td>Day</td><td><a href="book/chapters/a.html">Alpha</a> '
   + '<a href="book/homework/handouts/sample-handout.zip">Download</a> '
