@@ -621,6 +621,9 @@ export function createBuildQueue({
     isBuilding,
     isBuildKindPending,
     inspect,
+    // Publication can outlive worker exit. Keep it visible while accepted
+    // relays drain, including when cancellation has already been requested.
+    workState: () => ({ active: running.size, pending: store.list('pending').length }),
     store,
     // Every admission records its revision inside this chain, so an operation
     // run here sees no accepted head advance until it finishes.

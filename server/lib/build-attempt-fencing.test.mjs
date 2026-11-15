@@ -80,7 +80,7 @@ test('late prior diagnostic publication cannot erase current retry logs', { time
   assert.equal(lifecycle.listRevisionLifecycles('paper')[0].build.state, 'build_failed')
 })
 
-test('exit drains already accepted relays but rejects deliveries arriving during that drain', { timeout: 10000 }, async t => {
+for (const cancelled of [false, true]) test(`exit drains already accepted relays but rejects deliveries during drain (cancelled: ${cancelled})`, { timeout: 10000 }, async t => {
   const store = new BuildQueueStore(':memory:')
   t.after(() => store.close())
   let worker
@@ -94,13 +94,16 @@ test('exit drains already accepted relays but rejects deliveries arriving during
   }, { stallTimeoutMs: 0 })
   await queue.admitBuild('paper', { revision: 'r1', daemonId: 'd1' })
   const accepted = rpc(worker, 'beforeExit', [])
+  if (cancelled) await queue.killRevision('paper', 'r1')
   const exit = worker.onExit(0)
   const late = await rpc(worker, 'duringExit', [])
   assert.equal(late.ok, false)
+  assert.equal(queue.workState().active, 1, 'publication remains live until accepted relays drain')
   release()
   assert.equal((await accepted).ok, true)
   await exit
+  assert.deepEqual(queue.workState(), { active: 0, pending: 0 })
   await worker.onExit(1)
   assert.deepEqual(relayed, ['beforeExit'])
-  assert.equal(store.get('paper', 'r1').state, 'complete')
+  assert.equal(store.get('paper', 'r1').state, cancelled ? 'killed' : 'complete')
 })

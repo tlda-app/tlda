@@ -17,6 +17,8 @@ const events = []
 const starts = []
 const releases = []
 let server
+let healthHandler
+let workerCallbacks
 let releaseFetch
 const fetching = new Promise(resolve => { releaseFetch = resolve })
 const tick = () => new Promise(resolve => setImmediate(resolve))
@@ -27,7 +29,10 @@ process.env.TLDA_BUILD_EXECUTOR_ROOT = root
 process.env.TLDA_BUILD_UTILITY_SMALL = '0'
 
 mock.module('node:http', { namedExports: {
-  createServer: () => Object.assign(new EventEmitter(), { listen(...args) { args.at(-1)() } }),
+  createServer: handler => {
+    healthHandler = handler
+    return Object.assign(new EventEmitter(), { listen(...args) { args.at(-1)() } })
+  },
 } })
 mock.module('ws', { namedExports: {
   WebSocketServer: class extends EventEmitter {
@@ -56,6 +61,7 @@ mock.module(moduleAt('../server/lib/build-executor-handoff.mjs'), { namedExports
 } })
 mock.module(moduleAt('../server/lib/build-transport.mjs'), { namedExports: {
   createForkTransport: () => ({ async start(job, callbacks) {
+    workerCallbacks = callbacks
     const handle = { pid: starts.length + 1, cancel() {
       events.push(`cancel:${job.name}`)
       if (scenario === 'cancel-failure' && job.name === 'first') throw new Error('group cancellation refused')
@@ -90,7 +96,20 @@ async function settle() { for (let i = 0; i < 12; i++) await tick() }
 try {
   await import(entry.href)
   const first = socket('first')
-  if (scenario === 'close-during-fetch') {
+  if (scenario === 'health-ownership') {
+    const health = async () => {
+      let result
+      await healthHandler({ url: '/health' }, { writeHead() {}, end(body) { result = JSON.parse(body) } })
+      return result
+    }
+    const preparing = await health()
+    assert.equal(preparing.pid, process.pid)
+    assert.equal(preparing.jobs[0].project, 'first')
+    await settle()
+    assert.equal((await health()).jobs[0].workerPid, starts[0].pid)
+    workerCallbacks.onExit(0)
+    assert.deepEqual((await health()).jobs, [])
+  } else if (scenario === 'close-during-fetch') {
     await tick()
     close(first)
     releaseFetch()

@@ -125,7 +125,7 @@ import { createGitSyncManager } from '../daemon/git-sync-manager.mjs'
 import { clearSourceEditsForAgent, recordSourceEditActivity, recordSourceEditTurnEnded } from './lib/source-edit-activity.mjs'
 import { killAllBuilds, setShadowMirrorHandler, adoptShadowHistoryRef, setCacheFailureNotifier } from './lib/build-runner.mjs'
 import { createShadowMirrorRpcHandler } from './lib/shadow-mirror-rpc.mjs'
-import { admitProposal, initBuildDispatcher, keptPublicationTransactions, isViewedFromViewing, killAllDispatchedBuilds, notifyBuildViewingChanged, recoverBuildPublications, recoverProposalBuilds, serializedPublication, setAdmissionOutcomeNotifier, setBuildHeadNotifier, setBuildIsViewedProvider } from './lib/build-dispatch.mjs'
+import { admitProposal, buildWorkState, initBuildDispatcher, keptPublicationTransactions, isViewedFromViewing, killAllDispatchedBuilds, notifyBuildViewingChanged, recoverBuildPublications, recoverProposalBuilds, serializedPublication, setAdmissionOutcomeNotifier, setBuildHeadNotifier, setBuildIsViewedProvider } from './lib/build-dispatch.mjs'
 import { migrateAllProjectParts } from './lib/migrate-project-parts.mjs'
 import { createGitHttpHandler } from './lib/git-http.mjs'
 import { parseHistorySeedRef } from '../shared/history-seed-ref.mjs'
@@ -4508,7 +4508,7 @@ app.use((req, res, next) => {
 
 // Health
 app.get('/health', async (req, res) => {
-  res.json({ ok: true, uptime: process.uptime(), pid: process.pid })
+  res.json({ ok: true, uptime: process.uptime(), pid: process.pid, buildWork: buildWorkState() })
 })
 
 app.get('/api/build-info', async (_req, res) => {

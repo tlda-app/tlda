@@ -1805,6 +1805,7 @@ export function createDispatcher(transport) {
 
 let headNotifier = null
 let activeDispatcher = null
+export const buildWorkState = () => activeDispatcher?.workState() || null
 let admissionOutcomeNotifier = null
 
 /**

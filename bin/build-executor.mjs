@@ -328,6 +328,9 @@ async function changedFileCount(gitDir, revision) {
 
 function handleJob(socket, frame) {
   const job = frame.job || {}
+  // Expose this existing socket's job while preparation or its worker runs.
+  // Reclaimers must not infer ownership from directory or process names.
+  socket.job = { project: job.name, revision: job.sourceRevision }
   const send = payload => { if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(payload)) }
   const projectWorkspace = join(ROOT, job.name)
   let handle = null
@@ -358,6 +361,7 @@ function handleJob(socket, frame) {
   }
 
   const failFast = error => {
+    socket.job = null
     send({ t: 'executor-error', error: error.message })
     send({ t: 'exit', code: 1, signal: null, output: error.message })
   }
@@ -456,6 +460,7 @@ function handleJob(socket, frame) {
         },
         onError(error) { send({ t: 'executor-error', error: error.message }) },
         onExit(code, signal, output) {
+          socket.job = null
           send({ t: 'exit', code, signal, output })
         },
       },
@@ -482,6 +487,10 @@ const httpServer = createServer(async (req, res) => {
       protocol: EXECUTOR_PROTOCOL_VERSION,
       revision: REVISION,
       root: ROOT,
+      pid: process.pid,
+      jobs: [...wss.clients].filter(socket => socket.job).map(socket => ({
+        ...socket.job, workerPid: socket.buildHandle?.pid || null,
+      })),
       rsync: rsyncState.alive ? { port: RSYNC_PORT, module: RSYNC_MODULE } : null,
     }))
     return

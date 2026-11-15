@@ -41,10 +41,19 @@
 // on the server's own fork is its projects directory.
 //
 //   node bin/reclaim-build-caches.mjs --executor-cache <dir> [--project <name>] [--apply]
+//
+// Explicit orphan staging mode (never part of the after-build sweep):
+//   --executor-cache <dir> --staging --executor-url <local URL> --server-url <URL>
+// Keeps trees touched within six hours, and all staging while the executor or
+// server reports live work. Checks local open files/cwds by PID/process group,
+// then repeats ownership and tree identity/age checks before each removal.
+// Missing observation refuses reclamation. Both services must expose the
+// current health fields; no process-name or missing-field fallback is used.
 
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { artifactStoreDir, slug, withArtifactSelectionLock } from '../server/lib/build-artifacts.mjs'
+import { inspectStagingTree, observeStagingOwners, stagingHoldReason } from '../server/lib/reclaim-staging.mjs'
 
 const arg = (name, fallback = null) => {
   const i = process.argv.indexOf(`--${name}`)
@@ -55,8 +64,12 @@ const EXECUTOR = arg('executor-cache')
 const PROJECTS = arg('projects')
 const PROJECT = arg('project')
 const IDLE_DAYS = Number(arg('idle-days', 7))
-if (!EXECUTOR || (PROJECTS && PROJECT)) {
+const STAGING = process.argv.includes('--staging')
+const EXECUTOR_URL = arg('executor-url')
+const SERVER_URL = arg('server-url')
+if (!EXECUTOR || (PROJECTS && PROJECT) || (STAGING && (PROJECTS || PROJECT || !EXECUTOR_URL || !SERVER_URL))) {
   console.error('usage: reclaim-build-caches.mjs --executor-cache <dir> [--projects <dir> [--idle-days 7] | --project <name>] [--apply]')
+  console.error('staging only: --executor-cache <dir> --staging --executor-url <local URL> --server-url <server URL> [--apply] [--list]')
   process.exit(2)
 }
 // Said by the reclaim itself, because the worker that starts it has usually
@@ -110,7 +123,7 @@ const judged = { builds: 0, kept: 0 }
 
 // Rule 1: workspace caches. Only with --projects, which says which exist.
 const projectExists = name => existsSync(join(PROJECTS, name, 'project.json'))
-for (const name of PROJECTS ? readdirSync(EXECUTOR) : []) {
+for (const name of PROJECTS && !STAGING ? readdirSync(EXECUTOR) : []) {
   if (name.startsWith('.')) continue
   const dir = join(EXECUTOR, name)
   let st
@@ -140,10 +153,46 @@ const projectDirs = !existsSync(artifacts) ? []
     return !!st?.isDirectory()
   })
   : safeDirs(artifacts).map(project => join(artifacts, project))
-for (const projectDir of projectDirs) {
+for (const projectDir of STAGING ? [] : projectDirs) {
   const project = projectDir.slice(artifacts.length + 1)
   for (const build of removableBuilds(projectDir, notes, judged)) {
     plan('artifact', build.dir, sizeOf(build.dir), build.why, project)
+  }
+}
+
+// Explicit mode only: do not broaden the automatic selected/newest reclaim.
+// Fresh instances always get new names. No new job can adopt an old tree
+// between the ownership check and removal; activity/identity is rechecked too.
+const ownershipOptions = { executorRoot: EXECUTOR, executorUrl: EXECUTOR_URL, serverUrl: SERVER_URL }
+if (STAGING) {
+  const observed = await observeStagingOwners(ownershipOptions)
+  const candidates = []
+  const instances = join(EXECUTOR, 'rsync-instances')
+  if (existsSync(instances)) for (const name of dirs(instances)) candidates.push(join(instances, name))
+  for (const projectDir of projectDirs) {
+    for (const branch of dirs(projectDir)) for (const root of dirs(join(projectDir, branch))) {
+      const rootDir = join(projectDir, branch, root)
+      for (const name of dirs(rootDir)) {
+        if (/\.incoming-[A-Za-z0-9]+$/.test(name)) candidates.push(join(rootDir, name))
+      }
+    }
+  }
+  for (const dir of candidates) {
+    try {
+      // Readers only serve completed artifact output; an unexpected completed
+      // tree is outside this mode even if its name resembles staging.
+      if (dir.startsWith(artifacts + sep) && (existsSync(join(dir, 'output')) || existsSync(join(dir, 'provenance.json')))) {
+        notes.push(`  keeping ${dir}: completed artifact layout`)
+        continue
+      }
+      const tree = inspectStagingTree(dir)
+      const held = stagingHoldReason(dir, tree, observed)
+      if (held) notes.push(`  keeping ${dir}: ${held} (observed ${observed.observedAt})`)
+      else {
+        plan('staging', dir, tree.bytes, `older than six hours, no live owner or publication (observed ${observed.observedAt})`)
+        removals.at(-1).tree = tree
+      }
+    } catch (error) { notes.push(`  keeping ${dir}: ${error.message}`) }
   }
 }
 
@@ -231,9 +280,9 @@ for (const r of removals) {
   byRule[r.rule].count++
   byRule[r.rule].bytes += r.bytes
 }
-console.log(`${APPLY ? 'APPLY' : 'DRY RUN'}  executor-cache=${EXECUTOR}  ${PROJECTS ? `projects=${PROJECTS}  idle-days=${IDLE_DAYS}` : `artifacts of ${PROJECT ? `project=${PROJECT}` : 'every project'}`}`)
+console.log(`${APPLY ? 'APPLY' : 'DRY RUN'}  executor-cache=${EXECUTOR}  ${STAGING ? 'orphan staging only' : PROJECTS ? `projects=${PROJECTS}  idle-days=${IDLE_DAYS}` : `artifacts of ${PROJECT ? `project=${PROJECT}` : 'every project'}`}`)
 for (const note of notes) console.log(note)
-if (projectDirs.length) {
+if (projectDirs.length && !STAGING) {
   judged.kept = judged.builds - removals.filter(r => r.rule === 'artifact').length
   console.log(`  artifacts  ${judged.builds} builds with a retention time in ${projectDirs.length} project(s); the rule keeps ${judged.kept} (selected, or newest with output)`)
 }
@@ -245,6 +294,15 @@ if (APPLY) {
   let removed = 0
   for (const r of removals) {
     try {
+      if (r.rule === 'staging') {
+        const observed = await observeStagingOwners(ownershipOptions)
+        const tree = inspectStagingTree(r.path)
+        const held = stagingHoldReason(r.path, tree, observed)
+        if (held || tree.dev !== r.tree.dev || tree.ino !== r.tree.ino || tree.newest !== r.tree.newest) {
+          console.log(`  kept ${r.path}: ${held || 'tree changed since the scan'} (observed ${observed.observedAt})`)
+          continue
+        }
+      }
       const went = r.rule === 'artifact'
         ? await withArtifactSelectionLock(r.project, EXECUTOR, () => {
           // Under the lock every selector takes: still removable by the rule
