@@ -69,6 +69,7 @@ export const VIEW_TOOL = {
     };
 export const REHEARSE_TOOL = {
       name: 'rehearse',
+      mutates: 'yes',
       description: 'Rehearse a Reveal deck at the podium, one frame at a time. start returns slide 1, frame 1 as you would see it presenting: the rendered image, its visible text and the targets on screen (columns, revealed fragments, display equations, figures or their panels). You never see the source, the speaker notes, or a later slide or frame. Each step records what you say aloud on the current frame and what you point at, then returns the next frame. Speak only from what the slides so far have shown: do not supply a definition, explanation or reading of a plot that the slides have not given; where the slide does not support what you would need to say, flag it ⚠. Leaving a slide\'s last frame is refused until every target on the slide was pointed at, dismissed with a reason, or flagged. The last step files a folded rehearsal document, rehearsals/<rehearsalId>.md in the project, which attend later replays.',
       inputSchema: {
         type: 'object',
@@ -102,6 +103,7 @@ export const REHEARSE_TOOL = {
     };
 export const ATTEND_TOOL = {
       name: 'attend',
+      mutates: 'yes',
       description: 'Attend a recorded rehearsal, beat by beat, as an audience member watching a recorded lecture. Each beat shows the rendered frame, its visible text and what the presenter said, pointed at, passed over and flagged; later beats stay hidden. On an ordinary beat pass, or raise a hand with question when the presenter uses a symbol or term not introduced so far, refers to a plot mark nobody keyed, says something the slide does not support, or a reveal does not match its prompt. On a question-prompt beat an answer is required before the next reveal, in your own words (for "why is this true?", point at the step and name the reason). Respond from what the rehearsal has shown, not from what you already know. The last beat merges your responses into the rehearsal document.',
       inputSchema: {
         type: 'object',

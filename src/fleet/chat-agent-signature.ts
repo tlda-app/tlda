@@ -27,6 +27,10 @@ export function chatAgentRowSignature(a: any): string {
     a.metadata?.modelOptions,
     a.metadata?.effort,
     a.metadata?.launchWarnings,
+    a.metadata?.kind,
+    a.metadata?.harness,
+    a.metadata?.interactionMode?.mode,
+    a.metadata?.interactionMode?.revision,
   ])
   rowSignatures.set(a, signature)
   return signature

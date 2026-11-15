@@ -95,7 +95,7 @@ export function createBrokerInbox({
         catch (error) { log(`[broker-inbox] could not renew notification: ${error.message}`) }
       }, Math.max(1, Math.floor(ackWaitMs / 3)))
       renewal.unref?.()
-      surfaced = await surface(payload, state)
+      surfaced = await surface(payload, state, m.info)
       if (surfaced === 'hold') {
         state.heldSinceMs ??= Date.now()
         try { m.nak(holdRecheckMs) } catch (error) { if (!stopped) log(`[broker-inbox] could not hand back a held notification (subject ${m.subject}): ${error.message}`) }

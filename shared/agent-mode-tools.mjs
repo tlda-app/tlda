@@ -40,10 +40,10 @@ export const TOOL_MUTATION_CLASS = Object.freeze({
   build: 'yes',
   lookup_theorem: 'no',
   set_preamble: 'yes',
-  deck_overview: 'no',        // explicitly no images, no browser
-  deck_read: 'conditional',   // read-only on a cache hit; browser walk + persisted artifact on a miss
   card: 'yes',                // places a card on the project's canvas
-  view: 'conditional',       // same shape as deck_read: a chapter capture prepares on first use, so a miss drives a browser
+  view: 'conditional',        // overview/outline are pure text reads; slide/chapter captures prepare a browser capture on a miss
+  rehearse: 'yes',            // records rehearsal state and files a rehearsal document
+  attend: 'yes',              // records attendance state and merges into the rehearsal document
 
   // --- mcp-server/fleet-tools.mjs: fleet surface ---
   region_transfer: 'yes',
@@ -68,6 +68,7 @@ export const TOOL_MUTATION_CLASS = Object.freeze({
   roster: 'no',               // documented passive read, wakes no one
   viewer: 'conditional',      // read with no location fields; moves the human's viewport with them
   timer: 'yes',
+  cloud_launch: 'yes',        // fires a cloud machine's launch routine to start a new session
   playback_record: 'yes',
   playback_list: 'no',
   playback_get: 'no',

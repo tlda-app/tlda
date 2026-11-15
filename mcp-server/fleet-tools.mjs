@@ -133,6 +133,7 @@ import { matchesLocalParentThread, parentTranscriptContainsToolUse, sessionMayHa
 import { normalizeThreadFilterExpression } from './lib/thread-filter-normalize.mjs';
 import { regionTransferDiff, transferRegion } from './lib/region-transfer.mjs';
 import { brokerSocketUrl, createBrokerInbox } from './lib/broker-inbox.mjs';
+import { createTerminalNoticeGate, isInboxNoticeText } from './lib/terminal-notice-gate.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BIN = path.join(__dirname, 'bin');
@@ -1791,10 +1792,10 @@ async function runMuseWakeLoop() {
     // read, not undelivered — resubmitting the same line here is the
     // terminal-repeat defect. Only mail that arrived while this submit was in
     // flight earns another pass.
-    const attempted = museWakePendingContent;
+    let attempted = museWakePendingContent;
     let outcome = 'deferred';
     try {
-      outcome = await museWakeTransaction(session);
+      outcome = await museWakeTransaction(session, line => { attempted = line; });
     } catch (e) {
       process.stderr.write(`[fleet-channel] muse wake transaction failed: ${e.message}\n`);
     }
@@ -1820,9 +1821,8 @@ async function runMuseWakeLoop() {
   }
 }
 
-async function museWakeTransaction(session) {
-  const line = museWakePendingContent;
-  if (!line) return 'deferred';
+async function museWakeTransaction(session, onAttempt = () => {}) {
+  if (!museWakePendingContent) return 'deferred';
   let lock = null;
   try {
     lock = await acquirePaneInputLock(session, { timeoutMs: 30000, op: 'muse-wake' });
@@ -1834,8 +1834,9 @@ async function museWakeTransaction(session) {
     throw e;
   }
   try {
-    // Double-checked level: re-read unread inside the lock, so a wake that
-    // became unnecessary while we waited does not type.
+    // Double-checked level: re-read unread and the pending line inside the
+    // lock, so mail coalesced while waiting on the lock submits newest-wins
+    // and a wake that became unnecessary while we waited does not type.
     let unread = null;
     try {
       unread = await museUnreadCount();
@@ -1843,6 +1844,9 @@ async function museWakeTransaction(session) {
       process.stderr.write(`[fleet-channel] muse wake: unread re-check failed (${e.message})\n`);
     }
     if (unread === 0 && !museWakeRequested) return 'caught-up';
+    const line = museWakePendingContent;
+    if (!line) return 'deferred';
+    onAttempt(line);
     let region = null;
     try {
       region = museComposerRegion(await tmuxCapturePaneStyled(session));
@@ -2538,6 +2542,7 @@ export function getFleetTools() {
     },
     {
       name: 'cloud_launch',
+      mutates: 'yes',
       description: 'Start a new Claude cloud session by firing a server cloud machine\'s launch routine (server.yaml cloudMachines.<machine>.launch), with prompt as its first turn. Returns the agent id it joins as, named name, and its session URL. One attempt, never retried; an unknown outcome says so.',
       inputSchema: {
         type: 'object',
@@ -5113,6 +5118,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       const agentId = activeAgentId();
       const sections = [];
       const seen = new Set();
+      const ackedEventIds = [];
       let drained = 0;
       let pages = 0;
       let stopped = null;
@@ -5160,9 +5166,16 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
           stopped = `acknowledgement failed on page ${pages}: ${e.message}`;
           break;
         }
+        for (const m of pageMessages) ackedEventIds.push(m.id);
         drained += pageMessages.length;
       }
       if (pages >= 500 && !stopped) stopped = 'page limit (500) reached; run drain again to continue';
+      if (typeof recordInboxNoticeRead === 'function' && (!stopped || ackedEventIds.length > 0)) {
+        recordInboxNoticeRead({
+          eventIds: ackedEventIds,
+          drainedAll: !stopped,
+        });
+      }
 
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');
       const outPath = path.join(os.tmpdir(), `inbox-drain-${String(agentId).replace(/[^\w-]/g, '_')}-${stamp}.md`);
@@ -5222,6 +5235,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
     if (delivered?.isError) return delivered;
     if (delivered) for (const [id, brief] of briefUpdates) _inboxBriefSeen.set(id, brief);
     if (delivered) text = '';
+    let ackFailed = false;
     if (!args?.peek && data.messages?.length) {
       try {
         await mcpFleetTransport.ephemeral('ack-inbox', {
@@ -5229,8 +5243,15 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
           event_ids: data.messages.map(message => message.id),
         });
       } catch (e) {
+        ackFailed = true;
         text += `\n\n⚠️ Inbox acknowledgement failed; these messages remain unread: ${e.message}`;
       }
+    }
+    if (!args?.peek && !ackFailed && typeof recordInboxNoticeRead === 'function') {
+      recordInboxNoticeRead({
+        eventIds: (data.messages || []).map(message => message.id),
+        drainedAll: view !== 'recent' && !data.counts?.messages_truncated,
+      });
     }
     if (!args?.peek && activeNativeBinding()?.child_agent_id && PARENT_AGENT_ID) {
       try {
@@ -7501,24 +7522,110 @@ function armBrokerInbox() {
   _brokerFallbackTimer.unref?.();
 }
 
+const _terminalNoticeGate = createTerminalNoticeGate();
+
+export function recordInboxNoticeRead({ eventIds = [], drainedAll = false } = {}) {
+  return _terminalNoticeGate.noteInboxRead({
+    agentId: activeAgentId() || null,
+    session: process.env.FLEET_TMUX_SESSION || null,
+    eventIds,
+    drainedAll,
+  });
+}
+
+function recordTerminalNoticeSubmitted({ session = null, text = '', eventIds = [] } = {}) {
+  return _terminalNoticeGate.noteNoticeSubmitted({
+    agentId: activeAgentId() || null,
+    session: session || process.env.FLEET_TMUX_SESSION || null,
+    text,
+    eventIds,
+  });
+}
+
+export function __resetTerminalNoticeGateForTest() {
+  _terminalNoticeGate.reset();
+}
+
+async function queryCanonicalUnreadCount() {
+  const agent = activeAgentId();
+  if (!agent) return null;
+  const data = await mcpFleetTransport.ephemeral('unread-count', { agent }, { deadlineMs: 2000 });
+  const count = Number(data?.count);
+  return Number.isFinite(count) && count >= 0 ? count : null;
+}
+
 // Put one notice in front of the harness, by whatever means its kind has.
 export async function deliverChannelNotice(content, meta = {}, hold = {}) {
   if (!content) return false;
   const kind = harnessKindFromEnv();
   switch (kind) {
-    case 'claude':
+    case 'claude': {
+      const gate = await _terminalNoticeGate.evaluateNotice({
+        agentId: activeAgentId() || null,
+        session: process.env.FLEET_TMUX_SESSION || null,
+        harness: 'claude',
+        text: content,
+        eventIds: meta.eventIds,
+        unread: meta.unread,
+        publishedAtMs: meta.publishedAtMs,
+        fromBroker: !!meta.fromBroker,
+        queryUnreadCount: meta.fromBroker ? queryCanonicalUnreadCount : null,
+      });
+      if (gate.action === 'suppress') {
+        process.stderr.write(`[fleet-channel] claude notice suppressed (${gate.reason})\n`);
+        return true;
+      }
       return notifyOverClaudeChannel(content, meta);
+    }
     case 'codex':
-      return deliverTerminalNotice('codex', content, hold);
+      return deliverTerminalNotice('codex', content, hold, meta);
     // Muse owns the wake into its level-triggered loop: the notice is
     // accepted (and acknowledged) here, and the loop submits while TLDA
     // shows unread work. See `requestMuseWake`.
-    case 'muse':
+    case 'muse': {
+      if (isInboxNoticeText(content)) {
+        const gate = await _terminalNoticeGate.evaluateNotice({
+          agentId: activeAgentId() || null,
+          session: process.env.FLEET_TMUX_SESSION || null,
+          harness: 'muse',
+          text: content,
+          eventIds: meta.eventIds,
+          unread: meta.unread,
+          publishedAtMs: meta.publishedAtMs,
+          fromBroker: !!meta.fromBroker,
+          queryUnreadCount: meta.fromBroker ? queryCanonicalUnreadCount : null,
+        });
+        if (gate.action === 'suppress') {
+          process.stderr.write(`[fleet-channel] muse notice suppressed (${gate.reason})\n`);
+          return true;
+        }
+      }
       return requestMuseWake(content);
-    case 'goose':
-      return typeNotificationIntoPane(content, 0);
+    }
+    case 'goose': {
+      const sess = process.env.FLEET_TMUX_SESSION || null;
+      const gate = await _terminalNoticeGate.evaluateNotice({
+        agentId: activeAgentId() || null,
+        session: sess,
+        harness: 'goose',
+        text: content,
+        eventIds: meta.eventIds,
+        unread: meta.unread,
+        publishedAtMs: meta.publishedAtMs,
+        fromBroker: !!meta.fromBroker,
+        getPaneText: sess ? () => tmuxCapturePane(sess) : null,
+        queryUnreadCount: meta.fromBroker ? queryCanonicalUnreadCount : null,
+      });
+      if (gate.action === 'suppress' || gate.action === 'coalesce') {
+        process.stderr.write(`[fleet-channel] goose notice ${gate.action === 'suppress' ? 'suppressed' : 'coalesced'} (${gate.reason})\n`);
+        return true;
+      }
+      const sent = await typeNotificationIntoPane(content, 0);
+      if (sent) recordTerminalNoticeSubmitted({ session: sess, text: content, eventIds: meta.eventIds });
+      return sent;
+    }
     case 'agy':
-      return deliverTerminalNotice('agy', content, hold);
+      return deliverTerminalNotice('agy', content, hold, meta);
     default:
       throw new Error(`Unhandled harness kind: ${kind}`);
   }
@@ -7527,7 +7634,7 @@ export async function deliverChannelNotice(content, meta = {}, hold = {}) {
 // Serialize the empty-composer check and submission with other synthetic
 // writers. Urgent and ordinary broker consumers can both reach this path.
 // A busy lock hands the notice back to the existing broker, just like typing.
-async function deliverTerminalNotice(harness, content, hold) {
+async function deliverTerminalNotice(harness, content, hold, meta = {}) {
   const session = process.env.FLEET_TMUX_SESSION;
   if (!session) return false;
   let lock;
@@ -7555,8 +7662,30 @@ async function deliverTerminalNotice(harness, content, hold) {
       try { attached = await tmuxClientCount(session) > 0; }
       catch { return 'hold'; }
     } else {
+      const gate = await _terminalNoticeGate.evaluateNotice({
+        agentId: activeAgentId() || null,
+        session,
+        harness,
+        text: line,
+        eventIds: meta.eventIds,
+        unread: meta.unread,
+        publishedAtMs: meta.publishedAtMs,
+        fromBroker: !!meta.fromBroker,
+        getPaneText: () => tmuxCapturePaneStyled(session),
+        queryUnreadCount: meta.fromBroker ? queryCanonicalUnreadCount : null,
+      });
+      if (gate.action === 'suppress' || gate.action === 'coalesce') {
+        process.stderr.write(`[fleet-channel] ${harness} notice in ${session}: ${gate.action === 'suppress' ? 'suppressed' : 'coalesced'} (${gate.reason})\n`);
+        return true;
+      }
       if (await waitingForTypist(harness, composerEmpty, hold, { observeAttached: value => { attached = value; } })) return 'hold';
-      if (!attached && harness === 'agy') return await submitNotificationIntoAgyPane(content);
+      if (!attached && harness === 'agy') {
+        const submitted = await submitNotificationIntoAgyPane(content);
+        if (submitted === true) {
+          recordTerminalNoticeSubmitted({ session, text: line, eventIds: meta.eventIds });
+        }
+        return submitted;
+      }
       // A timeout can happen after tmux accepted input. Record the attempt
       // before the input-writing command, so a retry never appends a copy.
       if (harness === 'codex') typeCodexNotice(session, line, write);
@@ -7581,7 +7710,11 @@ async function deliverTerminalNotice(harness, content, hold) {
       for (const key of Object.keys(write)) delete write[key];
       // A newer ordinary notice may have inherited the old write. Finish
       // that write, then offer the newer pointer normally on the next retry.
-      return outcome === true && sameNotice ? true : 'hold';
+      if (outcome === true && sameNotice) {
+        recordTerminalNoticeSubmitted({ session, text: line, eventIds: meta.eventIds });
+        return true;
+      }
+      return 'hold';
     }
     return outcome;
   } finally {
@@ -7864,7 +7997,17 @@ async function ensureBrokerInbox() {
   const inbox = createBrokerInbox({
     url: brokerSocketUrl(TLDA_FLEET_WS_SERVER, _tldaToken),
     agentId,
-    surface: (payload, hold = {}) => deliverChannelNotice(payload.text, { event_type: 'notification', priority: payload.priority }, hold),
+    surface: (payload, hold = {}, info = null) => deliverChannelNotice(payload.text, {
+      event_type: 'notification',
+      priority: payload.priority,
+      eventIds: payload.event_ids ?? payload.eventIds,
+      unread: payload.unread,
+      msgId: payload.msgId,
+      publishedAtMs: payload.publishedAtMs ?? (Number.isFinite(Number(info?.timestampNanos)) && Number(info.timestampNanos) > 0
+        ? Math.floor(Number(info.timestampNanos) / 1e6)
+        : undefined),
+      fromBroker: true,
+    }, hold),
     // Until a Claude has called a tool, a notice shown may have reached no
     // listener; it is handed back and shown again (see `_clientListedTools`).
     heard: () => _clientHasRequested || !claudeHarness(),

@@ -22,16 +22,29 @@ test('only turn start and session start wait on the status hook; tool and turn-e
 test('prompt hooks wait at most 3 s, because the person waits on them; the rest allow 30 s to start under load', () => {
   const hooks = hooksOf(buildCmd(LAUNCH))
   for (const [event, groups] of Object.entries(hooks)) {
-    const expected = event === 'UserPromptSubmit' ? 3 : 30
-    for (const hook of groups.flatMap(group => group.hooks)) assert.equal(hook.timeout, expected, `${event}: ${hook.command}`)
+    for (const hook of groups.flatMap(group => group.hooks)) {
+      if (hook.command.includes('agent-mode-hook.mjs')) {
+        assert.equal(hook.timeout, 5, `${event}: ${hook.command}`)
+        continue
+      }
+      const expected = event === 'UserPromptSubmit' ? 3 : 30
+      assert.equal(hook.timeout, expected, `${event}: ${hook.command}`)
+    }
   }
 })
 
-test('every hook event is one curl to the agent-hook endpoint, with no node process', () => {
+test('every hook event is one curl to the agent-hook endpoint, with no node process besides the PreToolUse mode gate', () => {
   const hooks = hooksOf(buildCmd(LAUNCH))
   assert.deepEqual(Object.keys(hooks).sort(), ['PreToolUse', 'SessionStart', 'Stop', 'StopFailure', 'UserPromptSubmit'])
   for (const [event, groups] of Object.entries(hooks)) {
     const commands = groups.flatMap(group => group.hooks).map(h => h.command)
+    if (event === 'PreToolUse') {
+      assert.equal(commands.length, 2, event)
+      assert.match(commands[0], /agent-mode-hook\.mjs$/, event)
+      assert.match(commands[1], /^curl -sfk --max-time 2 .*'https:\/\/tlda\.example\.ts\.net\/api\/fleet\/agent-hook\?agent=fleet%3Atest' 2>\/dev\/null \|\| true$/, event)
+      assert.doesNotMatch(commands[1], /node|\.mjs/, event)
+      continue
+    }
     assert.equal(commands.length, 1, event)
     assert.match(commands[0], /^curl -sfk --max-time 2 .*'https:\/\/tlda\.example\.ts\.net\/api\/fleet\/agent-hook\?agent=fleet%3Atest' 2>\/dev\/null \|\| true$/, event)
     assert.doesNotMatch(commands[0], /node|\.mjs/, event)
@@ -39,7 +52,7 @@ test('every hook event is one curl to the agent-hook endpoint, with no node proc
 })
 
 test('a launch with no server or identity installs no hooks', () => {
-  assert.doesNotMatch(buildCmd({ ...LAUNCH, api: null }), /--settings/)
+  assert.doesNotMatch(buildCmd({ ...LAUNCH, api: null, fleetId: null, localAgentId: null }), /--settings/)
 })
 
 test('every claude launch disables interactive feedback surveys', () => {

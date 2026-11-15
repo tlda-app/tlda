@@ -140,7 +140,9 @@ import { createAgentLauncher } from '../agent-launch/agent-launch.mjs'
 import { evictNoticeFor, exitCodeForEvictNotice } from '../daemon/evict-notice.mjs'
 import { launchMetadataFromRecipe, launchMintProcess, spawnOptionMetadata } from '../agent-launch/index.mjs'
 import { permissionMetadata } from '../agent-launch/permissions.mjs'
-import { ensureModesForLiveAgents } from '../agent-launch/agent-mode-file.mjs'
+import { ensureModesForLiveAgents, rebuildModeFiles, removeModeFiles, setModeForAgent } from '../agent-launch/agent-mode-file.mjs'
+import { createLocalAgentLedger } from '../agent-launch/local-agent-ledger.mjs'
+import { isEnforcedHarness } from '../shared/agent-mode.mjs'
 import { listRuntimeSessionNames, listRunningSessionNames, listSessionNames, sessionConfirmedDead, sessionRuntimeState, terminateOwnedTmuxPane, terminateTmuxSession } from '../agent-launch/tmux.mjs'
 import { mintSessionName, repoRoot, sanitizeSessionName } from '../agent-launch/identity.mjs'
 import { resolvePartialMintRuntime } from '../daemon/partial-mint-runtime-recovery.mjs'
@@ -2552,6 +2554,56 @@ async function announceWakeBaseResolution(out) {
 // the other direction. Recording before killing is deliberate: the flag is what
 // stops the NEXT wake, so a kill that fails must still leave the identity
 // refusing to start rather than silently killable-but-wakeable.
+function withLocalAgentIdResolver(fn) {
+  let ownedLedger = null
+  try {
+    const ledgerDb = path.join(CONFIG_DIR, 'fleet-daemon.db')
+    if (fs.existsSync(ledgerDb)) ownedLedger = createLocalAgentLedger(ledgerDb)
+  } catch {
+    ownedLedger = null
+  }
+  const resolveLocalAgentId = fleetId => {
+    if (!fleetId) return null
+    const fromMint = mintStore.getByFleetId(fleetId)?.mintId || null
+    if (fromMint) return fromMint
+    try { return ownedLedger?.get?.(fleetId)?.localAgentId || null } catch { return null }
+  }
+  try {
+    return fn(resolveLocalAgentId)
+  } finally {
+    try { ownedLedger?.close?.() } catch { /* already closed */ }
+  }
+}
+
+function rpcSetAgentInteractionMode({ agent_id, mode, revision, set_by }) {
+  if (!agent_id) throw new Error('set-agent-interaction-mode requires agent_id')
+  return withLocalAgentIdResolver(resolveLocalAgentId => {
+    const localAgentId = resolveLocalAgentId(agent_id)
+    const out = setModeForAgent({
+      fleetId: agent_id,
+      localAgentId,
+      mode,
+      setBy: set_by || 'server',
+      revision: revision ?? null,
+    })
+    if (out.failed?.length) {
+      throw new Error(`interaction mode write failed for ${agent_id}: ${out.failed.map(f => `${f.id}: ${f.error}`).join('; ')}`)
+    }
+    return { ok: true, mode: out.mode, written: out.written }
+  })
+}
+
+function rpcSyncAgentInteractionModes({ rows }) {
+  const list = Array.isArray(rows) ? rows : []
+  const outcome = withLocalAgentIdResolver(resolveLocalAgentId =>
+    rebuildModeFiles(list, { setBy: 'daemon-rebuild', resolveLocalAgentId }),
+  )
+  const wrote = outcome.filter(r => r.ok).length
+  const failed = outcome.filter(r => !r.ok).length
+  log.info(`interaction modes synced from server: ${list.length} agent rows, ${wrote} files written${failed ? `, ${failed} failed` : ''}`)
+  return { ok: true, rows: list.length, wrote, failed }
+}
+
 async function rpcAgentRetired(params = {}) {
   const agentId = params.agent_id || params.agentId
   if (!agentId) throw new Error('agent-retired requires agent_id')
@@ -2561,6 +2613,7 @@ async function rpcAgentRetired(params = {}) {
     // No mint row on this box: nothing to record and nothing of ours to kill.
     // Reported rather than swallowed, because the server chose this daemon from
     // a route and a route pointing at a box with no row is worth seeing.
+    if (retired) removeModeFiles({ fleetId: agentId })
     log.warn(`agent-retired ${agentId}: no mint row on ${MACHINE_ID}:${ACTIVE_ENV}, nothing recorded`)
     return { ok: true, unknown_agent: true }
   }
@@ -2569,6 +2622,7 @@ async function rpcAgentRetired(params = {}) {
     log.info(`agent-retired cleared: ${facts.friendlyName || agentId} may be woken again`)
     return { ok: true, retired: false }
   }
+  removeModeFiles({ fleetId: agentId, localAgentId: facts.mintId })
   const killed = await terminalRpc.handlers['kill-session']({ agent_id: agentId })
   log.info(
     `agent retired: ${facts.friendlyName || agentId} session=${facts.processState?.tmux_session || '(none recorded)'} `
@@ -2616,6 +2670,8 @@ machineRpc.register({
   ...terminalRpc.handlers,
   'launch-failed-server-side': rpcLaunchFailedServerSide,
   'agent-retired': rpcAgentRetired,
+  'set-agent-interaction-mode': rpcSetAgentInteractionMode,
+  'sync-agent-interaction-modes': rpcSyncAgentInteractionModes,
   'notification-symptom': rpcNotificationSymptom,
   ...agentLauncher.handlers,
   'mint': rpcMint,
@@ -2981,28 +3037,36 @@ async function handleServerMessage(msg) {
     // the linger clock when observation becomes possible rather than before
     // the connection exists.
     log.info(`agent status watcher sync: armed=${await agentStatus.armAllObservable()}`)
-    // Interaction modes: make sure every claude agent bound to THIS daemon has
-    // a mode file. `daemon-welcome` fires on first connect and on every
+    // Interaction modes: make sure every live enforced agent bound to THIS daemon
+    // has a mode file. `daemon-welcome` fires on first connect and on every
     // reconnect, so this covers the launchd restart.
     //
     // This is the LOCAL half of a two-source design, not a fallback standing in
     // for the server: the server's agents row is the authority and overrides
-    // whatever this leaves, but a daemon can come back before any server-side
-    // mode exists, and the gate hook denies every call when the file is absent.
-    // Idempotent — an existing mode is kept, so it can never promote an agent
-    // out of Talk.
+    // whatever this leaves (via sync-agent-interaction-modes), but a daemon can
+    // come back before any server-side mode exists, and the gate hook denies
+    // every call when the file is absent. Idempotent — an existing mode is kept,
+    // so it can never promote an agent out of Talk.
     //
-    // Claude only, by `sessionKind`: nothing else installs the gate, and a mode
-    // file for an unenforced harness would show a mode in the UI that nothing
-    // enforces.
+    // Scoped to live tmux sessions and enforced harnesses (`claude`, `codex`,
+    // `muse`, `agy`) so historical dead/hibernating bound rows are not swept.
     try {
+      const liveSessions = new Set(await listRuntimeSessionNames({ tmuxSocket: TMUX_SOCKET }))
       const bindings = permissionLedger.listProcessBindings()
-        .filter(row => row.daemonKey === `${MACHINE_ID}:${ACTIVE_ENV}` && row.sessionKind === 'claude')
-        .map(row => ({ fleetId: row.id, harness: 'claude' }))
-      const ensured = ensureModesForLiveAgents(bindings)
+        .filter(row =>
+          row.daemonKey === `${MACHINE_ID}:${ACTIVE_ENV}`
+          && isEnforcedHarness(row.sessionKind)
+          && row.tmuxSession
+          && liveSessions.has(row.tmuxSession),
+        )
+        .map(row => ({ fleetId: row.id, harness: row.sessionKind }))
+      const ensured = withLocalAgentIdResolver(resolveLocalAgentId =>
+        ensureModesForLiveAgents(bindings, { resolveLocalAgentId }),
+      )
       const wrote = ensured.filter(row => row.written?.length).length
       const failed = ensured.filter(row => row.error).length
-      log.info(`interaction modes: ${ensured.length} claude agents on this daemon, ${wrote} mode files written, ${ensured.length - wrote - failed} already present${failed ? `, ${failed} failed` : ''}`)
+      const skipped = ensured.filter(row => row.skipped).length
+      log.info(`interaction modes: ${ensured.length} live enforced agents on this daemon, ${wrote} mode files written, ${ensured.length - wrote - failed - skipped} already present${skipped ? `, ${skipped} skipped` : ''}${failed ? `, ${failed} failed` : ''}`)
     } catch (error) {
       // Never fatal to the welcome: a daemon that cannot write mode files is a
       // daemon whose agents get a denying gate with a message naming the path

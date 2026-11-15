@@ -113,10 +113,11 @@ test('codex CLI evaluates buildCmd config overrides with features.apps disabled 
 })
 
 test('codex launches fetch the presence line at session start, turn start and before tools with one curl each, without blocking tools', () => {
-  const cmd = buildCmd({ fleetId: 'fleet:test', localAgentId: 'local:test', tmuxSession: 'fleet-test', cwd: process.cwd(), api: 'https://tlda.example.ts.net' })
+  const cmd = buildCmd({ fleetId: 'fleet:test', localAgentId: 'local:test', tmuxSession: 'fleet-test', cwd: process.cwd(), api: 'https://tlda.example.ts.net', env: {} })
   const hook = `command="curl -sfk --max-time 2 [^"]*agent-hook\\?agent=fleet%3Atest&mode=presence-only[^"]*\\|\\| true"`
+  const modeGate = `command="[^"]*agent-mode-hook\\.mjs[^"]*",timeout=5`
   assert.match(cmd, new RegExp(`hooks\\.SessionStart=\\[\\{hooks=\\[\\{type="command",${hook},timeout=30\\}\\]\\}\\]`))
   assert.match(cmd, new RegExp(`hooks\\.UserPromptSubmit=\\[\\{hooks=\\[\\{type="command",${hook},timeout=3\\}\\]\\}\\]`))
-  assert.match(cmd, new RegExp(`hooks\\.PreToolUse=\\[\\{hooks=\\[\\{type="command",${hook},timeout=30,async=true\\}\\]\\}\\]`))
+  assert.match(cmd, new RegExp(`hooks\\.PreToolUse=\\[\\{hooks=\\[\\{type="command",${modeGate}\\}\\]\\},\\{hooks=\\[\\{type="command",${hook},timeout=30,async=true\\}\\]\\}\\]`))
   assert.doesNotMatch(cmd, /notification-hook|status-hook/)
 })

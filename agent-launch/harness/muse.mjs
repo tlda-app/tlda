@@ -11,12 +11,21 @@ import { SYSTEM_MARKER } from '../../shared/terminal-system-markers.mjs'
 import { museSessionIdFromPath, museTranscriptPathForSession, resolveTranscript } from '../../agent-runtime/resolve-transcript.mjs'
 import { soleOwnedRuntime } from '../process-tree.mjs'
 import { managedMcpCommand } from '../../shared/managed-mcp.mjs'
+import { agentModeHookCommand, laneHookBridgeCommand, resolveLaneArtifacts } from './lane-hooks.mjs'
 
 const execFileP = promisify(execFile)
 
+function replaceSymlink(targetPath, sourcePath) {
+  if (!sourcePath) return
+  fs.rmSync(targetPath, { recursive: true, force: true })
+  fs.symlinkSync(sourcePath, targetPath)
+}
+
 export const loginPrompt = ({ agentConfigDir = null } = {}) => {
-  const laneContract = agentConfigDir
-    ? ` After login, read ${path.join(agentConfigDir, 'AGENTS.md')} before acting.`
+  const lane = agentConfigDir ? resolveLaneArtifacts(agentConfigDir) : null
+  const agentsMd = lane?.agentsMdPath || (agentConfigDir ? path.join(agentConfigDir, 'AGENTS.md') : null)
+  const laneContract = agentsMd
+    ? ` After login, read ${agentsMd} before acting.`
     : ''
   return `${SYSTEM_MARKER} Call mcp__tlda__login with the tlda MCP server.${laneContract} Then call mcp__tlda__inbox to check for a pending task.`
 }
@@ -219,7 +228,43 @@ export function prepareFleetConfig({ fleetId, localAgentId, tmuxSession, name, e
   // A denied grant (math) withholds the browser outright: strip an inherited
   // playwright entry too, so the server neither spawns nor is advertised.
   if (!playwrightMcpAllowedForGrant(permissionGrant)) delete settings.mcpServers.playwright
+
+  const agentConfigDir = sourceEnv.TLDA_AGENT_CONFIG_DIR || null
+  const lane = resolveLaneArtifacts(agentConfigDir)
+  if (agentConfigDir) {
+    settings.context = {
+      ...(settings.context && typeof settings.context === 'object' && !Array.isArray(settings.context) ? settings.context : {}),
+      foreign_personal_rules: false,
+      foreign_personal_skills: false,
+    }
+  }
+  const preToolHooks = [
+    {
+      matcher: '',
+      hooks: [{ type: 'command', command: agentModeHookCommand(), timeout: 5 }],
+    },
+    ...(agentConfigDir ? [{
+      matcher: '',
+      hooks: [{ type: 'command', command: laneHookBridgeCommand({ event: 'PreToolUse', harness: 'muse', agentConfigDir }), timeout: 15 }],
+    }] : []),
+  ]
+  const postToolHooks = agentConfigDir ? [{
+    matcher: '',
+    hooks: [{ type: 'command', command: laneHookBridgeCommand({ event: 'PostToolUse', harness: 'muse', agentConfigDir }), timeout: 15 }],
+  }] : []
+  settings.hooks = {
+    ...(settings.hooks && typeof settings.hooks === 'object' && !Array.isArray(settings.hooks) ? settings.hooks : {}),
+    PreToolUse: preToolHooks,
+    ...(postToolHooks.length ? { PostToolUse: postToolHooks } : {}),
+  }
+
   fs.mkdirSync(target, { recursive: true, mode: 0o700 })
+  if (lane.agentsMdPath) replaceSymlink(path.join(target, 'AGENTS.md'), lane.agentsMdPath)
+  if (lane.skillsDir) replaceSymlink(path.join(target, 'skills'), lane.skillsDir)
+  if (lane.qualificationsPath) replaceSymlink(path.join(target, 'qualifications.json'), lane.qualificationsPath)
+  if (agentConfigDir && lane.skillsDir && !fs.existsSync(path.join(agentConfigDir, 'skills'))) {
+    mcpEnv.TLDA_AGENT_CONFIG_DIR = target
+  }
   fs.writeFileSync(path.join(target, 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 })
   if (!usesApiKey) {
     const authLink = path.join(target, 'auth.json')

@@ -5329,13 +5329,36 @@ app.post('/api/fleet/prefs/:key', requireRead, async (req, res) => {
 // Deliberately not an MCP tool: an agent may request a transition, but does not
 // get a route for promoting itself. An agent CAN still edit its own mirrored
 // file, which is accepted by design — in an emergency that is the escape hatch.
+async function mirrorAgentInteractionModeToDaemon(agentId, state) {
+  try {
+    if (!agentId || !state || !fleetStore) return false
+    const route = await fleetStore.getAgentDaemonRoute?.(agentId)
+    const agent = route ? null : await fleetStore.getAgent?.(agentId)
+    const daemonKey = route?.daemon_key || agent?.metadata?.spawn_daemon_key || null
+    if (!daemonKey || daemonless(daemonKey)) return false
+    if (daemonConnections.get(daemonKey)?.readyState !== 1) return false
+    await sendDaemonEphemeral(daemonKey, 'set-agent-interaction-mode', {
+      agent_id: agentId,
+      mode: state.mode,
+      revision: state.revision ?? null,
+      set_by: state.setBy || null,
+    }, { timeoutMs: 5000 })
+    return true
+  } catch (e) {
+    console.warn(`[fleet] interaction mode mirror for ${agentId} failed: ${e?.message || e}`)
+    return false
+  }
+}
+
 app.post('/api/fleet/agents/:id/interaction-mode', requireRead, async (req, res) => {
   if (!fleetStore) return res.status(503).json({ error: 'fleet store unavailable' })
   const { mode, setBy } = req.body || {}
   if (!mode) return res.status(400).json({ error: 'Missing mode in body' })
   try {
-    const next = fleetStore.setAgentInteractionMode(req.params.id, mode, { setBy: setBy || null })
-    res.json({ ok: true, interactionMode: next })
+    const next = await fleetStore.setAgentInteractionMode(req.params.id, mode, { setBy: setBy || null })
+    broadcastState([req.params.id])
+    const mirrored = await mirrorAgentInteractionModeToDaemon(req.params.id, next)
+    res.json({ ok: true, interactionMode: next, mirrored })
   } catch (e) {
     // The store refuses an unknown mode and refuses to invent an agent row.
     // Both are the caller's error, and the message already says which.
@@ -5349,7 +5372,7 @@ app.get('/api/fleet/agents/:id/interaction-mode', requireRead, async (req, res) 
   // null is a real answer: no mode has been set, which is NOT the same as
   // `write`. The mint-time default is written by the daemon at launch; the
   // server having no opinion must not read as a mode.
-  res.json({ ok: true, interactionMode: fleetStore.getAgentInteractionMode(req.params.id) })
+  res.json({ ok: true, interactionMode: await fleetStore.getAgentInteractionMode(req.params.id) })
 })
 
 app.get('/api/runtime-status', requireRead, async (_req, res) => {
@@ -12399,6 +12422,12 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
           agent_id: a.id,
           poll_ms: 500,
         }).catch(e => console.warn(`[server] terminal-watch resume failed for ${a.id}: ${e.message}`))
+      }
+      const modeRows = await fleetStore.interactionModesForDaemon(daemonKey)
+      if (Array.isArray(modeRows) && modeRows.length > 0) {
+        sendDaemonEphemeral(daemonKey, 'sync-agent-interaction-modes', {
+          rows: modeRows,
+        }, { timeoutMs: 10_000 }).catch(e => console.warn(`[server] interaction-mode sync failed for ${daemonKey}: ${e.message}`))
       }
     }
 

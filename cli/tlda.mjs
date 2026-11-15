@@ -6876,7 +6876,7 @@ export async function agentModeCommand(name, mode, {
   }
   const set = await apiImpl('POST', path, { mode, setBy: 'tlda agent mode' })
   log.log(`${label} (${agent.id}): ${describe(set?.interactionMode)}`)
-  log.log('The daemon mirrors this to the agent\'s mode file; the hook enforces it for Claude agents only.')
+  log.log('The daemon mirrors this to the agent\'s mode file; the PreToolUse hook enforces it across claude, codex, muse, and agy.')
   return { ok: true, agent, interactionMode: set?.interactionMode ?? null }
 }
 

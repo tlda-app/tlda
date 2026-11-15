@@ -222,18 +222,25 @@ export function buildCmd({
   })
   // The mode gate runs FIRST: a denied call should not be reported as
   // started. Claude runs every matching PreToolUse entry, so the status
-  // hook still observes the attempt.
-  parts.push(`--settings ${sq(JSON.stringify({
-    hooks: hookCommand ? {
-      UserPromptSubmit: [hookEntry({ timeout: PROMPT_HOOK_TIMEOUT_SECONDS })],
-      SessionStart: [hookEntry()],
-      PreToolUse: [modeHookEntry, hookEntry({ async: true })],
-      Stop: [hookEntry({ async: true })],
-      StopFailure: [hookEntry({ async: true })],
-    } : {
-      PreToolUse: [modeHookEntry],
-    },
-  }))}`)
+  // hook still observes the attempt. A non-fleet launch with neither a server
+  // nor a fleet identity installs no hooks at all.
+  const preToolEntries = [
+    ...(fleet ? [modeHookEntry] : []),
+    ...(hookCommand ? [hookEntry({ async: true })] : []),
+  ]
+  if (hookCommand || preToolEntries.length > 0) {
+    parts.push(`--settings ${sq(JSON.stringify({
+      hooks: hookCommand ? {
+        UserPromptSubmit: [hookEntry({ timeout: PROMPT_HOOK_TIMEOUT_SECONDS })],
+        SessionStart: [hookEntry()],
+        PreToolUse: preToolEntries,
+        Stop: [hookEntry({ async: true })],
+        StopFailure: [hookEntry({ async: true })],
+      } : {
+        PreToolUse: preToolEntries,
+      },
+    }))}`)
+  }
   appendLaunchFlags(parts, effectiveHarnessOptions)
   parts.push(`--mcp-config ${sq(JSON.stringify(mcpConfig({ env: { ...env, ...launchEnv, TLDA_ENV: configName }, permissionGrant })))}`)
   if (resumeId) parts.push(`--resume ${sq(resumeId)}`)

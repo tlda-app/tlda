@@ -91,17 +91,21 @@ test('removal clears both names', () => {
   assert.equal(readMode('fleet:abc', { env }).fault, 'missing')
 })
 
-test('the welcome re-ensure gives every live claude agent a file and skips unenforced harnesses', () => {
+test('the welcome re-ensure gives every live enforced agent a file and skips unenforced harnesses', () => {
   const env = scratchHome()
   const out = ensureModesForLiveAgents([
     { fleetId: 'fleet:c1', harness: 'claude' },
-    { fleetId: 'fleet:c2', harness: 'claude' },
     { fleetId: 'fleet:x1', harness: 'codex' },
     { fleetId: 'fleet:m1', harness: 'muse' },
+    { fleetId: 'fleet:a1', harness: 'agy' },
+    { fleetId: 'fleet:g1', harness: 'goose' },
   ], { env, resolveLocalAgentId: (fleetId) => `local:${fleetId.replace('fleet:', '')}` })
-  assert.deepEqual(out.map(r => r.fleetId), ['fleet:c1', 'fleet:c2'], 'codex and muse install no gate; a mode file for them would show a mode nothing enforces')
+  assert.deepEqual(out.map(r => r.fleetId), ['fleet:c1', 'fleet:x1', 'fleet:m1', 'fleet:a1'], 'claude, codex, muse, and agy enforce modes; retired goose is skipped')
   assert.equal(readMode('fleet:c1', { env }).mode, 'write')
-  assert.equal(readMode('fleet:x1', { env }).fault, 'missing')
+  assert.equal(readMode('fleet:x1', { env }).mode, 'write')
+  assert.equal(readMode('fleet:m1', { env }).mode, 'write')
+  assert.equal(readMode('fleet:a1', { env }).mode, 'write')
+  assert.equal(readMode('fleet:g1', { env }).fault, 'missing')
 })
 
 test('the welcome re-ensure is idempotent and cannot promote an agent out of Talk', () => {

@@ -55,7 +55,7 @@ test('with a mode it posts exactly that mode to the route and reports the stored
     'POST /api/fleet/agents/fleet%3Aabc12345/interaction-mode {"mode":"look","setBy":"tlda agent mode"}',
   ])
   assert.match(w.logs.join('\n'), /Go look \(look\), revision 4/)
-  assert.match(w.logs.join('\n'), /Claude agents only/)
+  assert.match(w.logs.join('\n'), /claude, codex, muse, and agy/)
 })
 
 test('an unknown mode is refused before any call', async () => {

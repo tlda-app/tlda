@@ -10,6 +10,7 @@ import { dnsAliasPreloadPath } from './dns-alias-preload.mjs'
 import { exactTmuxWindowTarget } from '../../shared/tmux-target.mjs'
 import { soleOwnedRuntime } from '../process-tree.mjs'
 import { assertManagedMcpEntry, managedMcpCommand } from '../../shared/managed-mcp.mjs'
+import { agentModeHookCommand, laneHookBridgeCommand, resolveLaneArtifacts } from './lane-hooks.mjs'
 import {
   inspectAgyConversationOwner,
   probeAgyOpenConversations,
@@ -91,8 +92,10 @@ export function agyAgentKickoffTag(tag) {
 }
 export function standbyKickoffPrompt(name, { agentTag = null, agentConfigDir = null } = {}) {
   const marker = agyAgentKickoffTag(agentTag)
-  const laneContract = agentConfigDir
-    ? `After login(), read ${path.join(agentConfigDir, 'AGENTS.md')} before acting. `
+  const lane = agentConfigDir ? resolveLaneArtifacts(agentConfigDir) : null
+  const agentsMd = lane?.agentsMdPath || (agentConfigDir ? path.join(agentConfigDir, 'AGENTS.md') : null)
+  const laneContract = agentsMd
+    ? `After login(), read ${agentsMd} before acting. `
     : ''
   return `${AGY_STANDBY_PREFIX}${marker ? `${marker} ` : ''}${laneContract}${kickoffPrompt(name)}`
 }
@@ -176,6 +179,121 @@ function resolveAgyBinary({ pathValue }) {
   throw new Error(`agy binary not found on PATH (${pathValue || '(empty)'})`)
 }
 
+function replaceSymlink(targetPath, sourcePath) {
+  if (!sourcePath) return
+  fs.rmSync(targetPath, { recursive: true, force: true })
+  fs.symlinkSync(sourcePath, targetPath)
+}
+
+function readExistingTrustedWorkspaces(home = os.homedir()) {
+  const file = path.join(home, '.gemini', 'antigravity-cli', 'settings.json')
+  try {
+    if (!fs.existsSync(file)) return []
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
+    return Array.isArray(parsed?.trustedWorkspaces) ? parsed.trustedWorkspaces : []
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Prepare a per-agent Agy customization workspace bundle under TMPDIR while
+ * keeping HOME (`~/.gemini/antigravity-cli` OAuth login state) intact.
+ *
+ * Mounted via `--add-dir <bundleDir>` and session-trusted via `--settings`,
+ * giving Agy agents:
+ *   - `.agents/hooks.json`: `agent-mode-hook.mjs` + lane `PreToolUse` /
+ *     `PostToolUse` / `PostInvocation` hooks via `lane-hook-bridge.mjs`
+ *   - `.agents/skills` -> lane `skills/` (overriding global `~/.gemini/config/skills` base)
+ *   - `AGENTS.md` -> lane `AGENTS.md`
+ *   - `qualifications.json` -> lane `qualifications.json`
+ */
+export function prepareAgyFleetBundle({
+  fleetId = null,
+  localAgentId = null,
+  name = null,
+  cwd = null,
+  agentConfigDir = null,
+  env = process.env,
+  harnessOptions = {},
+} = {}) {
+  const sourceEnv = { ...env, ...(harnessOptions?.env || {}) }
+  const home = sourceEnv.HOME || os.homedir()
+  const identity = localAgentId || fleetId || name || 'agy'
+  const tmpRoot = sourceEnv.TMPDIR || os.tmpdir()
+  const bundleDir = path.join(tmpRoot, 'tlda-agy-launch', encodeURIComponent(String(identity)))
+  const agentsDir = path.join(bundleDir, '.agents')
+  fs.mkdirSync(path.join(bundleDir, '.git'), { recursive: true, mode: 0o700 })
+  fs.mkdirSync(agentsDir, { recursive: true, mode: 0o700 })
+
+  const lane = resolveLaneArtifacts(agentConfigDir)
+  if (lane.agentsMdPath) replaceSymlink(path.join(bundleDir, 'AGENTS.md'), lane.agentsMdPath)
+  if (lane.skillsDir) replaceSymlink(path.join(agentsDir, 'skills'), lane.skillsDir)
+  if (lane.qualificationsPath) replaceSymlink(path.join(bundleDir, 'qualifications.json'), lane.qualificationsPath)
+
+  const hooksSpec = {
+    'tlda-interaction-mode': {
+      PreToolUse: [
+        {
+          matcher: '',
+          hooks: [
+            { type: 'command', command: agentModeHookCommand(), timeout: 5 },
+          ],
+        },
+      ],
+    },
+    ...(agentConfigDir ? {
+      'tlda-lane-hooks': {
+        PreToolUse: [
+          {
+            matcher: '',
+            hooks: [
+              { type: 'command', command: laneHookBridgeCommand({ event: 'PreToolUse', harness: 'agy', agentConfigDir }), timeout: 15 },
+            ],
+          },
+        ],
+        PostToolUse: [
+          {
+            matcher: '',
+            hooks: [
+              { type: 'command', command: laneHookBridgeCommand({ event: 'PostToolUse', harness: 'agy', agentConfigDir }), timeout: 15 },
+            ],
+          },
+        ],
+        PostInvocation: [
+          {
+            type: 'command',
+            command: laneHookBridgeCommand({ event: 'PostInvocation', harness: 'agy', agentConfigDir }),
+            timeout: 5,
+          },
+        ],
+      },
+    } : {}),
+  }
+  fs.writeFileSync(path.join(agentsDir, 'hooks.json'), `${JSON.stringify(hooksSpec, null, 2)}\n`, { mode: 0o600 })
+
+  const realBundleDir = fs.realpathSync(bundleDir)
+  let realCwd = null
+  if (cwd) {
+    try { realCwd = fs.realpathSync(cwd) } catch { realCwd = cwd }
+  }
+  const trustedWorkspaces = [...new Set([
+    ...readExistingTrustedWorkspaces(home),
+    ...(realCwd ? [realCwd] : []),
+    realBundleDir,
+  ])]
+  return {
+    bundleDir,
+    realBundleDir,
+    lane,
+    hooksSpec,
+    sessionSettings: {
+      showFeedbackSurvey: false,
+      trustedWorkspaces,
+    },
+  }
+}
+
 export function buildCmd({
   fleetId,
   localAgentId,
@@ -192,9 +310,20 @@ export function buildCmd({
   harnessOptions = {},
 } = {}) {
   const { entries } = fleetEnvEntries({ fleetId, localAgentId, tmuxSession, name, config, env })
+  const agentConfigDir = harnessOptions?.env?.TLDA_AGENT_CONFIG_DIR || env?.TLDA_AGENT_CONFIG_DIR || null
+  const fleet = Boolean(fleetId || localAgentId || agentConfigDir)
+  const bundle = fleet
+    ? prepareAgyFleetBundle({ fleetId, localAgentId, name, cwd, agentConfigDir, env, harnessOptions })
+    : null
+  const effectiveEnvEntries = [...entries]
+  if (bundle?.lane?.skillsDir && agentConfigDir && !fs.existsSync(path.join(agentConfigDir, 'skills'))) {
+    const overridden = path.dirname(bundle.lane.skillsDir)
+    const idx = effectiveEnvEntries.findIndex(e => e.startsWith('TLDA_AGENT_CONFIG_DIR='))
+    if (idx >= 0) effectiveEnvEntries[idx] = `TLDA_AGENT_CONFIG_DIR=${sq(overridden)}`
+  }
   const parts = [
     ...Object.entries(harnessOptions.env || {}).map(([key, value]) => `${key}=${sq(value)}`),
-    ...entries,
+    ...effectiveEnvEntries,
   ]
   parts.push(...gitAuthorEnv(fleetId || localAgentId, name).map(v => sqEnv(v)))
   const dnsAliasPreload = dnsAlias ? dnsAliasPreloadPath() : null
@@ -214,6 +343,10 @@ export function buildCmd({
   if (model) parts.push(`--model ${sq(model)}`)
   if (effort) parts.push(`--effort ${sq(effort)}`)
   if (cwd) parts.push(`--add-dir ${sq(fs.realpathSync(cwd))}`)
+  if (bundle) {
+    parts.push(`--add-dir ${sq(bundle.realBundleDir)}`)
+    parts.push(`--settings ${sq(JSON.stringify(bundle.sessionSettings))}`)
+  }
   if (resume) parts.push(`--conversation ${sq(resume)}`)
   // The kickoff rides --prompt-interactive, never the composer: pasted text
   // digests at ~20 chars/sec and Enter submits no long single line (both
@@ -223,7 +356,6 @@ export function buildCmd({
   // conversation (measured: --conversation + --prompt-interactive combine),
   // which is what drives the resumed agent to log back in.
   const agentTag = fleetId || localAgentId || name || null
-  const agentConfigDir = harnessOptions?.env?.TLDA_AGENT_CONFIG_DIR || env?.TLDA_AGENT_CONFIG_DIR || null
   if (includePrompt) parts.push('--prompt-interactive', sq(standbyKickoffPrompt(name, { agentTag, agentConfigDir })))
   appendLaunchFlags(parts, harnessOptions)
   return parts.join(' ')

@@ -22,6 +22,11 @@ import { TOOL_MUTATION_CLASS } from './agent-mode-tools.mjs'
 
 export const MODES = Object.freeze(['talk', 'look', 'write'])
 export const DEFAULT_MINT_MODE = 'write'
+export const ENFORCED_HARNESSES = Object.freeze(['claude', 'codex', 'muse', 'agy'])
+
+export function isEnforcedHarness(harness) {
+  return ENFORCED_HARNESSES.includes(String(harness || '').trim().toLowerCase())
+}
 
 // Mode labels, for the UI and for block messages.
 export const MODE_LABELS = Object.freeze({
@@ -166,7 +171,8 @@ export function readMode(fleetId, { env = process.env, readFileSync = fs.readFil
 //
 export const PARTICIPATION_TOOLS = Object.freeze(['mcp__tlda__login', 'mcp__tlda__inbox', 'mcp__tlda__chat'])
 
-// Native tools that only read, and that Look therefore permits.
+// Native tools that only read, and that Look therefore permits, across all four
+// enforced harnesses (claude, codex, muse, agy).
 //
 // This list being incomplete makes Look MORE restrictive than intended, which
 // is safe and visible. It can no longer break `write`, because write allows
@@ -174,49 +180,145 @@ export const PARTICIPATION_TOOLS = Object.freeze(['mcp__tlda__login', 'mcp__tlda
 // the lesson from `ToolSearch`: an enumeration will always lag the harness, so
 // nothing load-bearing may depend on it being complete.
 //
-// `ToolSearch` is here because it reads tool schemas and is how a deferred
-// tool becomes callable; denying it leaves an agent unable to reach deferred
-// tools at all. `Skill` reads instructions. `TodoWrite` mutates only the
-// agent's own in-session list, which is the same self-state reasoning that
-// puts `inbox` in the participation set.
+// `ToolSearch` / `tool_search` read tool schemas so deferred tools stay
+// callable; `Skill` / `read_skill` read instructions; `TodoWrite` /
+// `update_plan` / `write_todos` mutate only the agent's own in-session list.
 const NATIVE_READ_TOOLS = Object.freeze([
+  // Claude
   'Read', 'Grep', 'Glob', 'NotebookRead', 'TodoWrite',
   'ToolSearch', 'Skill', 'ListAgents', 'EnterPlanMode',
+  // Codex
+  'read_file', 'view_image', 'update_plan', 'tool_search',
+  'read_mcp_resource', 'list_mcp_resources', 'list_mcp_resource_templates',
+  'get_context_remaining', 'current_time',
+  // Muse
+  'cat', 'search', 'glob', 'grep', 'ls', 'skill', 'read_skill', 'read_memory', 'write_todos',
+  // Agy
+  'view_file', 'view_file_outline', 'view_code_item',
+  'grep_search', 'find_by_name', 'list_dir',
+  'list_resources', 'read_resource',
+])
+
+// Shell tools across all four harnesses, routed to decideShell().
+const SHELL_TOOLS = Object.freeze([
+  'Bash',           // Claude & Codex PreToolUse
+  'exec_command',   // Codex
+  'exec',           // Codex
+  'shell',          // Codex / Muse
+  'local_shell',    // Codex
+  'bash',           // Muse
+  'run_command',    // Agy
 ])
 
 // DELIBERATELY NOT read-class, so Look denies them, and each for a reason
 // rather than by omission:
-//   WebFetch, WebSearch   — outbound requests to third parties. Look grants
+//   WebFetch, WebSearch, web_search, web_fetch, fetch, search_web, read_url_content
+//                         — outbound requests to third parties. Look grants
 //                           no external actions, and a web read is not a
 //                           project read.
-//   AskUserQuestion       — interrupts the human with a modal dialog, which a
+//   AskUserQuestion, request_user_input*, ask_question
+//                         — interrupts the human with a modal dialog, which a
 //                           gated agent should not be able to do.
 //   ExitPlanMode          — asks for an approval, which is an action.
 
 // Native tools that put bytes somewhere, start work, or reach outside.
 const NATIVE_WRITE_TOOLS = Object.freeze([
+  // Claude
   'Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'Bash', 'Agent', 'Task',
   'KillShell', 'BashOutput', 'WebFetch', 'WebSearch', 'AskUserQuestion',
   'ExitPlanMode', 'SendMessage', 'Monitor', 'TaskStop', 'ScheduleWakeup',
   'SendFeedback', 'ReportFindings', 'Workflow', 'EndConversation',
   'CronCreate', 'CronDelete', 'CronList', 'PushNotification', 'RemoteTrigger',
   'DesignSync', 'Artifact', 'ArtifactComments', 'ArtifactData',
+  // Codex
+  'apply_patch', 'write_stdin', 'Code',
+  'spawn_agent', 'send_input', 'send_message', 'followup_task',
+  'resume_agent', 'close_agent', 'interrupt_agent', 'wait',
+  'request_permissions', 'request_plugin_install',
+  'request_user_input', 'request_user_input_async',
+  'web_search', 'image_generation',
+  // Muse
+  'write', 'write_file', 'edit_file', 'patch', 'delete_file',
+  'bash_input', 'code_exec',
+  'add_memory', 'edit_memory',
+  'subagent_spawn', 'subagent_wait', 'subagent_cancel', 'task', 'workflow',
+  'cron_create', 'cron_delete', 'cron_list',
+  'create_goal', 'update_goal', 'work_stop',
+  'web_fetch', 'fetch',
+  // Agy
+  'write_to_file', 'replace_file_content', 'multi_replace_file_content',
+  'send_command_input',
+  'invoke_subagent', 'define_subagent', 'manage_subagents',
+  'manage_task', 'schedule', 'run_workflow', 'swarm',
+  'search_web', 'read_url_content', 'ask_question',
 ])
 
+/**
+ * Unwrap harness-specific MCP wrappers and stdin shapes into a canonical
+ * `{ toolName, toolInput }` pair before classification.
+ *
+ * Agy invokes lazy MCP tools via `call_mcp_tool` with
+ * `{ ServerName, ToolName, Arguments }` and registers eager MCP tools as
+ * `mcp_<server>_<tool>` (single underscores). Unwrapping here ensures `tlda`
+ * participation and read/write rules apply identically on Agy.
+ */
+export function unwrapToolCall(toolName, toolInput = {}) {
+  const rawName = String(toolName || '')
+  const rawInput = (toolInput && typeof toolInput === 'object' && !Array.isArray(toolInput)) ? toolInput : {}
+  if (rawName === 'call_mcp_tool') {
+    const server = String(rawInput.ServerName ?? rawInput.serverName ?? rawInput.server ?? '').trim()
+    const tool = String(rawInput.ToolName ?? rawInput.toolName ?? rawInput.tool ?? '').trim()
+    if (!server || !tool) {
+      return { toolName: 'call_mcp_tool', toolInput: rawInput }
+    }
+    const inner = rawInput.Arguments ?? rawInput.arguments ?? {}
+    return {
+      toolName: `mcp__${server}__${tool}`,
+      toolInput: (inner && typeof inner === 'object' && !Array.isArray(inner)) ? inner : {},
+    }
+  }
+  if (!rawName.startsWith('mcp__') && rawName.startsWith('mcp_')) {
+    if (rawName.startsWith('mcp_tlda_') && rawName.length > 'mcp_tlda_'.length) {
+      return { toolName: `mcp__tlda__${rawName.slice('mcp_tlda_'.length)}`, toolInput: rawInput }
+    }
+    const m = rawName.match(/^mcp_([A-Za-z0-9-]+)_(.+)$/)
+    if (m) {
+      return { toolName: `mcp__${m[1]}__${m[2]}`, toolInput: rawInput }
+    }
+  }
+  return { toolName: rawName, toolInput: rawInput }
+}
+
+/**
+ * Extract `{ toolName, toolInput }` from any of the four harnesses' PreToolUse
+ * stdin payloads (`{ tool_name, tool_input }` on Claude/Codex/Muse;
+ * `{ toolCall: { name, args } }` on Agy).
+ */
+export function normalizeHookToolCall(hookInput = {}) {
+  const rawName = hookInput?.tool_name || hookInput?.toolCall?.name || ''
+  const rawInput = hookInput?.tool_input ?? hookInput?.toolCall?.args ?? {}
+  return unwrapToolCall(rawName, rawInput)
+}
+
 export function classifyTool(toolName, toolInput = {}) {
-  const name = String(toolName || '')
-  if (!name) return { class: 'unknown', why: 'the hook received no tool name' }
+  if (!String(toolName || '')) return { class: 'unknown', why: 'the hook received no tool name' }
+  const unwrapped = unwrapToolCall(toolName, toolInput)
+  const name = unwrapped.toolName
+  const args = unwrapped.toolInput
+  if (name === 'call_mcp_tool') {
+    return { class: 'unknown', why: 'call_mcp_tool did not specify both ServerName and ToolName' }
+  }
   if (PARTICIPATION_TOOLS.includes(name)) {
     // `inbox` acknowledges the mail it returns, which is a state change — but
     // it is a change to the agent's OWN mail, and an agent that cannot clear
     // its inbox is re-nudged forever. That much is participation. `drain` is
     // not: it writes a markdown file to disk, which is work by any reading.
-    if (name === 'mcp__tlda__inbox' && toolInput?.drain) {
+    if (name === 'mcp__tlda__inbox' && args?.drain) {
       return { class: 'write', why: 'inbox drain writes a markdown file to disk, which is past participation' }
     }
     return { class: 'participation', why: 'fleet participation' }
   }
-  if (name === 'Bash') return { class: 'shell', why: 'shell command' }
+  if (SHELL_TOOLS.includes(name)) return { class: 'shell', why: 'shell command' }
   if (NATIVE_READ_TOOLS.includes(name)) return { class: 'read', why: 'native read tool' }
   if (NATIVE_WRITE_TOOLS.includes(name)) return { class: 'write', why: 'native write tool' }
   if (name.startsWith('mcp__tlda__')) {
@@ -225,7 +327,7 @@ export function classifyTool(toolName, toolInput = {}) {
     if (!row) return { class: 'unknown', why: `tlda tool "${short}" carries no mutates classification` }
     if (row === 'no') return { class: 'read', why: 'classified mutates: no' }
     if (row === 'yes') return { class: 'write', why: 'classified mutates: yes' }
-    if (row === 'conditional') return conditionalClass(short, toolInput)
+    if (row === 'conditional') return conditionalClass(short, args)
     return { class: 'unknown', why: `tlda tool "${short}" has an unrecognised mutates value ${JSON.stringify(row)}` }
   }
   // Any other MCP server. Driving a browser mutates external state and nothing
@@ -234,7 +336,7 @@ export function classifyTool(toolName, toolInput = {}) {
   return { class: 'unknown', why: `tool "${name}" is not classified` }
 }
 
-// The three tools whose mutation depends on their arguments, not their name.
+// The tools whose mutation depends on their arguments, not their name.
 // A name-based list could never get these right, which is the whole reason the
 // classification is per-call.
 function conditionalClass(short, toolInput) {
@@ -259,11 +361,15 @@ function conditionalClass(short, toolInput) {
       ? { class: 'read', why: 'subscription list is a read' }
       : { class: 'write', why: `subscription ${action} changes server state` }
   }
-  if (short === 'view' || short === 'deck_read') {
-    // Read-only on a cache hit, a browser walk plus a persisted artifact on a
-    // miss, and the caller cannot tell which. Treated as write: the cheap
-    // wrong answer here would let Look start a browser.
-    return { class: 'write', why: `${short} prepares a browser capture on a cache miss` }
+  if (short === 'view') {
+    // Deck overview/outline return synchronous text without launching a browser;
+    // slide/chapter captures prepare a browser capture on a cache miss.
+    const synchronousTextOnly = (toolInput?.overview === true || toolInput?.outline === true)
+      && !['range', 'title', 'slideId', 'fragments', 'annotations', 'lines', 'heading', 'state'].some(k => toolInput?.[k] != null)
+    if (synchronousTextOnly) {
+      return { class: 'read', why: 'view with overview or outline reads deck structure synchronously without a browser' }
+    }
+    return { class: 'write', why: 'view prepares a browser capture on a cache miss' }
   }
   return { class: 'unknown', why: `"${short}" is marked conditional but has no argument rule` }
 }
@@ -300,6 +406,9 @@ export function decide({ mode, toolName, toolInput = {} }) {
   // on an unknown tool the right behaviour. In write there is nothing to fail
   // closed about.
   if (mode === 'write') return { allow: true }
+  const unwrapped = unwrapToolCall(toolName, toolInput)
+  const effectiveName = unwrapped.toolName || String(toolName || '')
+  const effectiveInput = unwrapped.toolInput
   const klass = classifyTool(toolName, toolInput)
   if (klass.class === 'unknown') {
     return {
@@ -308,7 +417,7 @@ export function decide({ mode, toolName, toolInput = {} }) {
     }
   }
   if (klass.class === 'shell') {
-    const shell = decideShell(mode, toolInput)
+    const shell = decideShell(mode, effectiveInput)
     if (!shell.allow) return shell
     return { allow: true }
   }
@@ -316,7 +425,7 @@ export function decide({ mode, toolName, toolInput = {} }) {
   const needed = MODES.find(m => PERMITTED[m].includes(klass.class))
   return {
     allow: false,
-    reason: `Refused in ${MODE_LABELS[mode]} mode: \`${toolName}\` is ${klass.class}-class (${klass.why}). ${needed ? `It is permitted in ${MODE_LABELS[needed]}.` : ''} The mode is set by the human or the manager; asking for a switch is not part of doing the work.`,
+    reason: `Refused in ${MODE_LABELS[mode]} mode: \`${effectiveName}\` is ${klass.class}-class (${klass.why}). ${needed ? `It is permitted in ${MODE_LABELS[needed]}.` : ''} The mode is set by the human or the manager; asking for a switch is not part of doing the work.`,
   }
 }
 
@@ -333,7 +442,8 @@ export function decide({ mode, toolName, toolInput = {} }) {
  */
 export function decideShell(mode, toolInput = {}) {
   if (mode === 'write') return { allow: true }
-  const command = typeof toolInput?.command === 'string' ? toolInput.command : ''
+  const rawCommand = toolInput?.command ?? toolInput?.CommandLine ?? toolInput?.cmd ?? ''
+  const command = typeof rawCommand === 'string' ? rawCommand : ''
   if (mode === 'talk') {
     return { allow: false, reason: `Refused in ${MODE_LABELS.talk} mode: no shell commands at all. ${MODE_LABELS.look} permits a narrow set of read-only \`git\` commands; ${MODE_LABELS.write} permits the shell.` }
   }

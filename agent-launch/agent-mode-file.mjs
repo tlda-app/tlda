@@ -17,9 +17,50 @@
  */
 
 import fs from 'fs'
+import os from 'os'
 import path from 'path'
-import { DEFAULT_MINT_MODE, MODES, modeDir, modeFilePath, readMode } from '../shared/agent-mode.mjs'
+import { DEFAULT_MINT_MODE, MODES, isEnforcedHarness, modeDir, modeFilePath, readMode } from '../shared/agent-mode.mjs'
+import { MintStore } from '../daemon/mint-store.mjs'
 import { createLocalAgentLedger } from './local-agent-ledger.mjs'
+
+function openDefaultLocalIdResolver(env = process.env) {
+  const configDir = env.TLDA_CONFIG_DIR || path.join(env.HOME || os.homedir(), '.config', 'tlda')
+  const mintDb = path.join(configDir, 'daemon-mints.sqlite')
+  let mintStore = null
+  let ownedLedger = null
+  try {
+    if (fs.existsSync(mintDb)) mintStore = new MintStore(mintDb)
+  } catch {
+    mintStore = null
+  }
+  try {
+    const ledgerDb = path.join(configDir, 'fleet-daemon.db')
+    if (fs.existsSync(ledgerDb)) ownedLedger = createLocalAgentLedger(ledgerDb)
+  } catch {
+    ownedLedger = null
+  }
+  return {
+    resolve(fleetId) {
+      if (!fleetId) return null
+      let fromMint = null
+      try {
+        fromMint = mintStore?.getByFleetId?.(fleetId)?.mintId || null
+      } catch {
+        fromMint = null
+      }
+      if (fromMint) return fromMint
+      try {
+        return ownedLedger?.get?.(fleetId)?.localAgentId || null
+      } catch {
+        return null
+      }
+    },
+    close() {
+      try { mintStore?.close?.() } catch { /* already closed */ }
+      try { ownedLedger?.close?.() } catch { /* already closed */ }
+    },
+  }
+}
 
 /** Write one agent's mode file atomically. Returns the path written. */
 export function writeModeFile({ id, mode, setBy, revision = null, env = process.env } = {}) {
@@ -130,9 +171,10 @@ export function setModeForAgent({ fleetId = null, localAgentId = null, mode, set
  * overrides a server row — when a server mode arrives, rebuildModeFiles writes
  * over whatever this left.
  *
- * `liveAgents` is [{ fleetId, localAgentId, harness }]. Claude only: nothing
- * else installs the gate, and a mode file for an unenforced harness would show
- * a mode in the UI that nothing is enforcing.
+ * `liveAgents` is [{ fleetId, localAgentId, harness }]. Enforced harnesses only
+ * (claude, codex, muse, agy): retired harnesses such as goose install no gate,
+ * and a mode file for an unenforced harness would show a mode in the UI that
+ * nothing is enforcing.
  *
  * BOTH identities must be supplied when both are known. Passing only the fleet
  * id is what caused the live promotion defect: ensureModeAtMint could not see
@@ -144,69 +186,80 @@ export function setModeForAgent({ fleetId = null, localAgentId = null, mode, set
  */
 export function ensureModesForLiveAgents(liveAgents = [], { env = process.env, requireBothIdentities = true, resolveLocalAgentId = null } = {}) {
   // The caller (the daemon) knows only fleet ids, from its permission-ledger
-  // bindings. The local id lives in the local agent ledger, which resolves by
-  // either identity. Opened once per call rather than held by the daemon: this
-  // runs on connect and reconnect, not in a loop.
-  let ownedLedger = null
+  // bindings. The local id lives in the daemon mint store or local agent ledger.
+  // Opened once per call rather than held by this helper: this runs on connect
+  // and reconnect, not in a loop.
+  let ownedResolver = null
   let resolve = resolveLocalAgentId
   if (!resolve) {
-    try {
-      ownedLedger = createLocalAgentLedger()
-      resolve = (fleetId) => ownedLedger.get(fleetId)?.localAgentId || null
-    } catch {
-      // No ledger means no local ids, so every fleet-only agent is skipped
-      // below rather than given a half-written mode. Loud by omission.
-      resolve = () => null
-    }
+    ownedResolver = openDefaultLocalIdResolver(env)
+    resolve = (fleetId) => ownedResolver.resolve(fleetId)
   }
   const outcome = []
   try {
-  for (const agent of liveAgents) {
-    if (String(agent?.harness || 'claude').toLowerCase() !== 'claude') continue
-    const fleetId = agent?.fleetId || null
-    let localAgentId = agent?.localAgentId || null
-    if (!localAgentId && fleetId) {
-      try { localAgentId = resolve(fleetId) } catch { localAgentId = null }
+    for (const agent of liveAgents) {
+      if (!isEnforcedHarness(agent?.harness || 'claude')) continue
+      const fleetId = agent?.fleetId || null
+      let localAgentId = agent?.localAgentId || null
+      if (!localAgentId && fleetId) {
+        try { localAgentId = resolve(fleetId) } catch { localAgentId = null }
+      }
+      if (!localAgentId && !fleetId) continue
+      // A fleet id with no resolvable local id is skipped. Writing a fleet-only
+      // file for an agent that may already have a local-id file is the defect.
+      if (requireBothIdentities && fleetId && !localAgentId) {
+        outcome.push({ fleetId, localAgentId: null, skipped: 'local agent id unresolved; refusing to write a fleet-only mode file' })
+        continue
+      }
+      try {
+        const result = ensureModeAtMint({ localAgentId, fleetId, setBy: 'daemon-ready', env })
+        outcome.push({ fleetId, localAgentId, ...result })
+      } catch (e) {
+        outcome.push({ fleetId, localAgentId, error: e.message })
+      }
     }
-    if (!localAgentId && !fleetId) continue
-    // A fleet id with no resolvable local id is skipped. Writing a fleet-only
-    // file for an agent that may already have a local-id file is the defect.
-    if (requireBothIdentities && fleetId && !localAgentId) {
-      outcome.push({ fleetId, localAgentId: null, skipped: 'local agent id unresolved; refusing to write a fleet-only mode file' })
-      continue
-    }
-    try {
-      const result = ensureModeAtMint({ localAgentId, fleetId, setBy: 'daemon-ready', env })
-      outcome.push({ fleetId, localAgentId, ...result })
-    } catch (e) {
-      outcome.push({ fleetId, localAgentId, error: e.message })
-    }
-  }
   } finally {
-    try { ownedLedger?.close?.() } catch { /* a closed ledger is the desired state */ }
+    ownedResolver?.close?.()
   }
   return outcome
 }
 
 /**
  * Daemon start: rebuild files from the server's rows, which are the authority.
- * `rows` is [{ fleetId, localAgentId, mode, revision }]. Returns a per-row
+ * `rows` is [{ fleetId, localAgentId, mode, revision }]. When the server row
+ * carries only `fleetId`, resolve `localAgentId` locally so both identity files
+ * stay equal rather than tripping `identities-disagree`. Returns a per-row
  * outcome so the caller can log what it actually did rather than claim a count.
  */
-export function rebuildModeFiles(rows = [], { setBy = 'daemon-rebuild', env = process.env } = {}) {
+export function rebuildModeFiles(rows = [], { setBy = 'daemon-rebuild', env = process.env, resolveLocalAgentId = null } = {}) {
+  let ownedResolver = null
+  let resolve = resolveLocalAgentId
+  if (!resolve) {
+    ownedResolver = openDefaultLocalIdResolver(env)
+    resolve = (fleetId) => ownedResolver.resolve(fleetId)
+  }
   const outcome = []
-  for (const row of rows) {
-    const ids = [row?.fleetId, row?.localAgentId].map(v => String(v || '').trim()).filter(Boolean)
-    if (!ids.length) { outcome.push({ row, ok: false, error: 'no usable identity' }); continue }
-    const mode = MODES.includes(row?.mode) ? row.mode : DEFAULT_MINT_MODE
-    for (const id of ids) {
-      try {
-        writeModeFile({ id, mode, setBy, revision: row?.revision ?? null, env })
-        outcome.push({ id, mode, ok: true })
-      } catch (e) {
-        outcome.push({ id, mode, ok: false, error: e.message })
+  try {
+    for (const row of rows) {
+      const fleetId = row?.fleetId || null
+      let localAgentId = row?.localAgentId || null
+      if (!localAgentId && fleetId) {
+        try { localAgentId = resolve(fleetId) } catch { localAgentId = null }
+      }
+      const ids = [...new Set([fleetId, localAgentId].map(v => String(v || '').trim()).filter(Boolean))]
+      if (!ids.length) { outcome.push({ row, ok: false, error: 'no usable identity' }); continue }
+      const mode = MODES.includes(row?.mode) ? row.mode : DEFAULT_MINT_MODE
+      for (const id of ids) {
+        try {
+          writeModeFile({ id, mode, setBy, revision: row?.revision ?? null, env })
+          outcome.push({ id, mode, ok: true })
+        } catch (e) {
+          outcome.push({ id, mode, ok: false, error: e.message })
+        }
       }
     }
+  } finally {
+    ownedResolver?.close?.()
   }
   return outcome
 }

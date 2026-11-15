@@ -20,7 +20,14 @@
  * itself as Talk would reintroduce exactly that.
  */
 
-import { decide, readModeForEnv, modeIdentityCandidates, MODE_LABELS } from '../shared/agent-mode.mjs'
+import { decide, readModeForEnv, modeIdentityCandidates, normalizeHookToolCall, MODE_LABELS } from '../shared/agent-mode.mjs'
+
+let parsedInput = null
+
+function usesAgyHookProtocol(env = process.env, input = parsedInput) {
+  if (String(env.FLEET_HARNESS || '').trim().toLowerCase() === 'agy') return true
+  return Boolean(input && typeof input === 'object' && input.toolCall && !input.tool_name)
+}
 
 // Even the watchdog denies. A hook that exits 0 on timeout is a hook that opens
 // the gate whenever the box is slow.
@@ -36,14 +43,20 @@ function emit(payload) {
 
 function allow() {
   clearTimeout(watchdog)
-  // A bare allow is deliberate: PreToolUse with no decision lets the call
-  // proceed to whatever other gates exist (the education gate, the fence).
-  // Returning permissionDecision: "allow" would short-circuit those.
-  emit({ suppressOutput: true })
+  // Pass-through allow per harness wire contract:
+  // - Agy requires `{ decision: "allow" }`.
+  // - Claude, Codex, and Muse accept `{}` (Codex rejects `suppressOutput` on
+  //   PreToolUse; Muse rejects bare `permissionDecision: "allow"` without
+  //   `updatedInput`; `{}` lets subsequent PreToolUse gates run).
+  if (usesAgyHookProtocol()) return emit({ decision: 'allow' })
+  emit({})
 }
 
 function deny(reason) {
   clearTimeout(watchdog)
+  if (usesAgyHookProtocol()) {
+    return emit({ decision: 'deny', reason })
+  }
   emit({
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
@@ -77,14 +90,14 @@ async function main() {
     const chunks = []
     for await (const chunk of process.stdin) chunks.push(chunk)
     input = JSON.parse(Buffer.concat(chunks).toString())
+    parsedInput = input
   } catch (e) {
     // Unparseable input means the hook cannot know what it is being asked
     // about. education-hook exits 0 here; this one cannot.
     return deny(`Interaction-mode gate: the hook could not read its own input (${e.message}), so it cannot tell which tool is being called. The gate denies rather than guessing.`)
   }
 
-  const toolName = input.tool_name || ''
-  const toolInput = input.tool_input || {}
+  const { toolName, toolInput } = normalizeHookToolCall(input)
 
   // Any of FLEET_ID / FLEET_LOCAL_ID / FLEET_MINT_ID identifies the agent.
   // FLEET_ID alone is not enough: it is absent for a freshly minted agent

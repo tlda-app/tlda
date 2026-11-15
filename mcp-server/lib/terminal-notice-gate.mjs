@@ -1,0 +1,397 @@
+// Coalescing and post-inbox() watermark gate for `📬 Check your inbox()` notices.
+//
+// Two defects produced extra empty turns on terminal harnesses (measured most
+// acutely on `agy`, where mid-turn bracketed pastes queue as separate user
+// turns and run back-to-back after the active turn or compaction finishes):
+//   (a) Multiple messages arriving while an agent is mid-turn or compacting
+//       each typed and submitted a separate `📬 Check your inbox()` into the
+//       pane's input queue before `inbox()` had a chance to run once.
+//   (b) Broker notifications arriving or replaying after `inbox()` already
+//       acknowledged those events typed another `📬 Check your inbox()` for
+//       mail the agent had already read.
+//
+// Invariants:
+//   - Only `Check your inbox()` doorbell notices participate; other channel or
+//     directive text passes straight through.
+//   - At most one unconsumed `Check your inbox()` notice is queued into a busy
+//     or compacting terminal pane per `inbox()` cycle. If the pane returns to a
+//     genuinely idle empty prompt without `inbox()` having run (for example if
+//     compaction dropped a queued input) and unread mail remains, one recovery
+//     notice is permitted.
+//   - Any notice whose `eventIds` have all been acknowledged by `inbox()` (or
+//     fall at or below a non-truncated, non-`recent` `inbox()` watermark), or
+//     whose unread-backed mail has already drained on the server after an
+//     `inbox()` read, is suppressed and acknowledged on the broker without
+//     typing into the terminal. Zero-unread wiretaps carry fresh unacked
+//     `eventIds` with `unread: 0` and are never suppressed by `unread === 0`.
+
+import fs from 'node:fs'
+import path from 'node:path'
+import {
+  classifyPane,
+  dialogAwaitingKeypress,
+  paneAllowsCompletedTurn,
+} from '../../agent-runtime/status-classifier.mjs'
+import { paneInputLockDir } from '../../shared/pane-input-lock.mjs'
+
+const ANSI_RE = /\x1b\[[0-9;]*[A-Za-z]/g
+const INBOX_NOTICE_RE = /\bCheck your inbox\s*\(\s*\)/i
+const AGY_CHROME_RE = /^\? for shortcuts\b|esc to cancel|▸ Thought|^\s*●\s+\S/m
+const AGY_COMPACTING_TAIL_RE = /\b(?:Compacting|Summarizing)\b/i
+const CODEX_QUEUE_FOOTER_RE = /\btab to queue message\s+\d+% context left\b/
+const CODEX_BUSY_LINE_RE = /\b(?:Working|Transmuting|Thinking)\b|esc to interrupt/i
+const STATE_STALE_MS = 12 * 60 * 60 * 1000
+
+export const DEFAULT_BURST_COALESCE_MS = 2_500
+export const DEFAULT_MAX_ACKED_EVENT_IDS = 1024
+
+export function isInboxNoticeText(text) {
+  return typeof text === 'string' && INBOX_NOTICE_RE.test(text)
+}
+
+function lastLines(text, count) {
+  return String(text || '').split('\n').slice(-count).join('\n')
+}
+
+function normalizeEventIds(eventIds) {
+  if (!Array.isArray(eventIds)) return []
+  const out = []
+  for (const raw of eventIds) {
+    if (raw == null || raw === '') continue
+    const asNum = Number(raw)
+    if (Number.isInteger(asNum) && asNum > 0) out.push(String(asNum))
+    else if (typeof raw === 'string' && raw.trim()) out.push(raw.trim())
+  }
+  return [...new Set(out)]
+}
+
+/**
+ * True when a terminal pane is mid-turn, compacting, showing an approval/dialog
+ * prompt, or (on measured Agy/Codex TUI chrome) not sitting at an idle empty
+ * composer. Bare shell prompts in unit-test panes (`> ` or `› ` with idle
+ * Codex footer) have no busy chrome and correctly classify as not busy.
+ */
+export function isPaneBusyForInboxCoalesce(harness, rawPane) {
+  if (rawPane == null) return false
+  const text = String(rawPane)
+  if (!text.trim()) return false
+  if (dialogAwaitingKeypress(text)) return true
+
+  const classified = classifyPane(harness, text)
+  if (classified.thinking || classified.compacting || classified.approval) return true
+
+  const clean = text.replace(ANSI_RE, '')
+  if (harness === 'agy') {
+    const tail = lastLines(clean, 12)
+    if (AGY_COMPACTING_TAIL_RE.test(tail)) return true
+    if (AGY_CHROME_RE.test(clean) && !paneAllowsCompletedTurn('agy', text)) return true
+    return false
+  }
+
+  if (harness === 'codex') {
+    const tail = lastLines(clean, 40)
+    if (CODEX_QUEUE_FOOTER_RE.test(tail) || CODEX_BUSY_LINE_RE.test(tail)) return true
+    return false
+  }
+
+  if (harness === 'muse' || harness === 'claude') {
+    if (AGY_COMPACTING_TAIL_RE.test(lastLines(clean, 15))) return true
+  }
+
+  return false
+}
+
+function emptyGateEntry() {
+  return {
+    inboxReadSeq: 0,
+    lastInboxReadAtMs: 0,
+    watermarkEventId: 0,
+    ackedEventIds: [],
+    unconsumedNotice: null,
+    updatedAtMs: 0,
+  }
+}
+
+function sanitizeGateEntry(raw, maxAckedEventIds) {
+  if (!raw || typeof raw !== 'object') return emptyGateEntry()
+  const acked = Array.isArray(raw.ackedEventIds)
+    ? raw.ackedEventIds.filter(x => typeof x === 'string' && x).slice(-maxAckedEventIds)
+    : []
+  const unconsumed = raw.unconsumedNotice && typeof raw.unconsumedNotice === 'object'
+    && Number.isFinite(raw.unconsumedNotice.submittedAtMs)
+    && Number.isInteger(raw.unconsumedNotice.readSeqAtSubmit)
+    ? {
+        session: typeof raw.unconsumedNotice.session === 'string' ? raw.unconsumedNotice.session : '',
+        submittedAtMs: Number(raw.unconsumedNotice.submittedAtMs),
+        readSeqAtSubmit: Number(raw.unconsumedNotice.readSeqAtSubmit),
+        text: typeof raw.unconsumedNotice.text === 'string' ? raw.unconsumedNotice.text : '',
+      }
+    : null
+  return {
+    inboxReadSeq: Number.isInteger(raw.inboxReadSeq) && raw.inboxReadSeq >= 0 ? raw.inboxReadSeq : 0,
+    lastInboxReadAtMs: Number.isFinite(raw.lastInboxReadAtMs) && raw.lastInboxReadAtMs >= 0 ? Number(raw.lastInboxReadAtMs) : 0,
+    watermarkEventId: Number.isInteger(raw.watermarkEventId) && raw.watermarkEventId >= 0 ? raw.watermarkEventId : 0,
+    ackedEventIds: acked,
+    unconsumedNotice: unconsumed,
+    updatedAtMs: Number.isFinite(raw.updatedAtMs) ? Number(raw.updatedAtMs) : 0,
+  }
+}
+
+function mergeGateEntries(a, b, maxAckedEventIds) {
+  if (!a) return sanitizeGateEntry(b, maxAckedEventIds)
+  if (!b) return sanitizeGateEntry(a, maxAckedEventIds)
+  const inboxReadSeq = Math.max(a.inboxReadSeq, b.inboxReadSeq)
+  const lastInboxReadAtMs = Math.max(a.lastInboxReadAtMs, b.lastInboxReadAtMs)
+  const watermarkEventId = Math.max(a.watermarkEventId, b.watermarkEventId)
+  const mergedAcked = [...new Set([...a.ackedEventIds, ...b.ackedEventIds])].slice(-maxAckedEventIds)
+
+  const candidates = [a.unconsumedNotice, b.unconsumedNotice]
+    .filter(u => u && u.readSeqAtSubmit === inboxReadSeq)
+    .sort((x, y) => y.submittedAtMs - x.submittedAtMs)
+  return {
+    inboxReadSeq,
+    lastInboxReadAtMs,
+    watermarkEventId,
+    ackedEventIds: mergedAcked,
+    unconsumedNotice: candidates[0] || null,
+    updatedAtMs: Math.max(a.updatedAtMs || 0, b.updatedAtMs || 0),
+  }
+}
+
+export function noticeGateStateFileFor(key, dir = paneInputLockDir()) {
+  if (!dir || !key) return null
+  return path.join(dir, `${encodeURIComponent(String(key))}.notice-gate.json`)
+}
+
+export function createTerminalNoticeGate({
+  stateDir = undefined,
+  now = Date.now,
+  burstCoalesceMs = DEFAULT_BURST_COALESCE_MS,
+  maxAckedEventIds = DEFAULT_MAX_ACKED_EVENT_IDS,
+} = {}) {
+  const entries = new Map()
+
+  const resolveStateDir = () => (stateDir === undefined ? paneInputLockDir() : stateDir)
+
+  // Key by session when available so multiple sidecars attached to one tmux
+  // pane share state; also cross-link agentId so `inbox()` (which may or may
+  // not carry FLEET_TMUX_SESSION in tests) updates the same logical state.
+  const keysFor = ({ agentId, session }) => {
+    const out = []
+    if (session) out.push(`session:${session}`)
+    if (agentId) out.push(`agent:${agentId}`)
+    if (!out.length) out.push('default')
+    return out
+  }
+
+  function readDiskEntry(key, currentMs) {
+    const dir = resolveStateDir()
+    if (!dir) return null
+    const file = noticeGateStateFileFor(key, dir)
+    if (!file) return null
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
+      const entry = sanitizeGateEntry(parsed, maxAckedEventIds)
+      if (entry.updatedAtMs > 0 && currentMs - entry.updatedAtMs > STATE_STALE_MS) return null
+      return entry
+    } catch {
+      return null
+    }
+  }
+
+  function writeDiskEntry(key, entry) {
+    const dir = resolveStateDir()
+    if (!dir) return
+    const file = noticeGateStateFileFor(key, dir)
+    if (!file) return
+    try {
+      fs.mkdirSync(dir, { recursive: true })
+      const tmp = `${file}.${process.pid}.tmp`
+      fs.writeFileSync(tmp, JSON.stringify(entry))
+      fs.renameSync(tmp, file)
+    } catch {
+      // Best-effort cross-sidecar sync; in-memory state remains authoritative
+      // inside this MCP process.
+    }
+  }
+
+  function loadState(scope) {
+    const currentMs = now()
+    const keys = keysFor(scope)
+    let merged = emptyGateEntry()
+    for (const key of keys) {
+      merged = mergeGateEntries(merged, entries.get(key), maxAckedEventIds)
+      if (key.startsWith('session:')) {
+        merged = mergeGateEntries(merged, readDiskEntry(key, currentMs), maxAckedEventIds)
+      }
+    }
+    return { keys, state: merged, currentMs }
+  }
+
+  function saveState(keys, state) {
+    for (const key of keys) {
+      entries.set(key, state)
+      if (key.startsWith('session:')) writeDiskEntry(key, state)
+    }
+  }
+
+  function noteInboxRead({ agentId = null, session = null, eventIds = [], drainedAll = false } = {}) {
+    const { keys, state, currentMs } = loadState({ agentId, session })
+    const ids = normalizeEventIds(eventIds)
+    const ackedSet = new Set(state.ackedEventIds)
+    let maxNumericId = state.watermarkEventId
+    for (const id of ids) {
+      ackedSet.add(id)
+      const n = Number(id)
+      if (drainedAll && Number.isInteger(n) && n > maxNumericId) {
+        maxNumericId = n
+      }
+    }
+    const next = {
+      inboxReadSeq: state.inboxReadSeq + 1,
+      lastInboxReadAtMs: currentMs,
+      watermarkEventId: drainedAll ? maxNumericId : state.watermarkEventId,
+      ackedEventIds: [...ackedSet].slice(-maxAckedEventIds),
+      unconsumedNotice: null,
+      updatedAtMs: currentMs,
+    }
+    saveState(keys, next)
+    return next
+  }
+
+  function noteNoticeSubmitted({ agentId = null, session = null, text = '', eventIds = [] } = {}) {
+    if (!isInboxNoticeText(text)) return null
+    const { keys, state, currentMs } = loadState({ agentId, session })
+    const next = {
+      ...state,
+      unconsumedNotice: {
+        session: String(session || ''),
+        submittedAtMs: currentMs,
+        readSeqAtSubmit: state.inboxReadSeq,
+        text: String(text),
+        eventIds: normalizeEventIds(eventIds),
+      },
+      updatedAtMs: currentMs,
+    }
+    saveState(keys, next)
+    return next
+  }
+
+  async function evaluateNotice({
+    agentId = null,
+    session = null,
+    harness = null,
+    text = '',
+    eventIds = undefined,
+    unread = undefined,
+    publishedAtMs = undefined,
+    fromBroker = false,
+    getPaneText = null,
+    queryUnreadCount = null,
+  } = {}) {
+    if (!isInboxNoticeText(text)) {
+      return { action: 'deliver', reason: 'not-inbox-notice' }
+    }
+
+    const { keys, state, currentMs } = loadState({ agentId, session })
+    const ids = normalizeEventIds(eventIds)
+    const ackedSet = new Set(state.ackedEventIds)
+
+    // (b) Post-inbox() read / watermark suppression across all harnesses.
+    if (ids.length > 0 && ids.every(id => ackedSet.has(id))) {
+      return { action: 'suppress', reason: 'events-already-acked' }
+    }
+    if (
+      ids.length > 0
+      && state.watermarkEventId > 0
+      && ids.every(id => {
+        const n = Number(id)
+        return Number.isInteger(n) && n > 0 && n <= state.watermarkEventId
+      })
+    ) {
+      return { action: 'suppress', reason: 'below-inbox-watermark' }
+    }
+    if (
+      ids.length === 0
+      && Number.isFinite(publishedAtMs)
+      && state.lastInboxReadAtMs > 0
+      && publishedAtMs <= state.lastInboxReadAtMs
+    ) {
+      return { action: 'suppress', reason: 'older-than-last-inbox-read' }
+    }
+
+    const checkServerDrained = async () => {
+      if (state.lastInboxReadAtMs <= 0) return false
+      if (!(Number(unread) > 0)) return false
+      if (typeof queryUnreadCount !== 'function') return false
+      try {
+        const liveUnread = await queryUnreadCount()
+        if (liveUnread === 0) {
+          if (state.unconsumedNotice) {
+            saveState(keys, { ...state, unconsumedNotice: null, updatedAtMs: currentMs })
+          }
+          return true
+        }
+      } catch {
+        // Transport failure fails open so real mail is not dropped silently.
+      }
+      return false
+    }
+
+    if (await checkServerDrained()) {
+      return { action: 'suppress', reason: 'server-unread-zero' }
+    }
+
+    // (a) Busy-turn / compacting unconsumed-notice coalescing for terminal harnesses.
+    // `unconsumedNotice` belongs to the specific tmux pane (`session`) into which
+    // it was submitted, so a new tmux session after hibernate/wake or in a fresh
+    // test fixture never inherits an earlier pane's queued-input latch.
+    const unconsumed = state.unconsumedNotice
+    const currentSession = String(session || '')
+    const terminalHarness = harness === 'agy' || harness === 'codex' || harness === 'goose'
+    if (
+      terminalHarness
+      && unconsumed
+      && unconsumed.session === currentSession
+      && unconsumed.readSeqAtSubmit === state.inboxReadSeq
+    ) {
+      if (fromBroker && burstCoalesceMs > 0 && currentMs - unconsumed.submittedAtMs < burstCoalesceMs) {
+        return { action: 'coalesce', reason: 'burst-unconsumed-notice' }
+      }
+      if (typeof getPaneText === 'function') {
+        let paneText = null
+        try {
+          paneText = await getPaneText()
+        } catch {
+          paneText = null
+        }
+        if (paneText != null && isPaneBusyForInboxCoalesce(harness, paneText)) {
+          return { action: 'coalesce', reason: 'busy-pane-unconsumed-notice' }
+        }
+      }
+      return { action: 'deliver', reason: 'idle-recovery-after-unconsumed' }
+    }
+
+    return { action: 'deliver', reason: 'fresh-notice' }
+  }
+
+  function reset() {
+    const dir = resolveStateDir()
+    if (dir) {
+      for (const key of entries.keys()) {
+        if (!key.startsWith('session:')) continue
+        const file = noticeGateStateFileFor(key, dir)
+        if (file) fs.rmSync(file, { force: true })
+      }
+    }
+    entries.clear()
+  }
+
+  return {
+    evaluateNotice,
+    noteInboxRead,
+    noteNoticeSubmitted,
+    loadState: scope => loadState(scope).state,
+    reset,
+  }
+}

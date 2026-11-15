@@ -216,7 +216,7 @@ function handlerFields(handlerExpr) {
     const obj = balanced(handlerExpr, handlerExpr.indexOf('{'))
     if (obj) return topLevelKeys(obj)
   }
-  const name = handlerExpr.replace(/^.*\./, '').replace(/[^\w$].*$/, '')
+  const name = handlerExpr.trim().startsWith('(') ? '' : handlerExpr.replace(/^[\s\S]*\./, '').replace(/[^\w$][\s\S]*$/, '')
   if (!name) return null
   for (const [file, text] of sources) {
     if (isTest(file)) continue
@@ -262,7 +262,7 @@ for (const [verb, sites] of sends) {
   // in-process too, so its parameter list describes both callers and the RPC
   // sender legitimately names only some of it. Checking those produced eight
   // confident findings about a function behaving exactly as designed.
-  const fn = at.handler.replace(/^.*\./, '').replace(/[^\w$].*$/, '')
+  const fn = at.handler.trim().startsWith('(') ? '' : at.handler.replace(/^[\s\S]*\./, '').replace(/[^\w$][\s\S]*$/, '')
   // A DECLARATION is not a call. The first version matched
   // `async function mirrorShadowRef({...})` — the definition — and concluded the
   // handler was dual-use, which silently switched off the field check for the

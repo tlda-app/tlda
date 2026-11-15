@@ -4448,6 +4448,85 @@ body.phone-mode .fleet-chat-shape .fleet-composer-gutter svg {
   }
 }
 body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: calc(var(--fleet-base-font, 11px) * 0.981818); }
+
+/* Persistent compact interaction-mode switcher (Talk | Look | Write) near composer */
+.fleet-chat-shape .fleet-composer-mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  margin-top: 2px;
+  padding: 0 2px;
+  font-size: calc(var(--fleet-base-font, 11px) * 0.86);
+  line-height: 1.2;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.fleet-chat-shape .fleet-composer-mode-sep {
+  color: var(--text-dim, #8888a0);
+  opacity: 0.25;
+  font-size: 0.9em;
+  padding: 0 1px;
+  pointer-events: none;
+}
+.fleet-chat-shape .fleet-composer-mode-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-dim, #8888a0);
+  font: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  cursor: pointer;
+  opacity: var(--ui-tone-dormant, 0.38);
+  transition: opacity 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+  touch-action: manipulation;
+}
+.fleet-chat-shape .fleet-composer-mode-btn .agent-mode-glyph {
+  margin-right: 1px;
+  font-size: 1.12em;
+  line-height: 1;
+}
+@media (hover: hover) {
+  .fleet-chat-shape .fleet-composer-mode-bar:hover .fleet-composer-mode-btn {
+    opacity: var(--ui-tone-rest, 0.65);
+  }
+  .fleet-chat-shape .fleet-composer-mode-btn:hover {
+    opacity: var(--ui-tone-full, 1);
+    color: var(--text, inherit);
+  }
+}
+.fleet-chat-shape .fleet-composer-mode-btn.is-active {
+  opacity: var(--ui-tone-full, 1);
+  color: var(--text, inherit);
+  font-weight: 500;
+  background: rgba(128, 128, 128, 0.14);
+}
+.fleet-chat-shape .fleet-composer-mode-btn.is-active[data-mode="talk"],
+.fleet-chat-shape .fleet-composer-mode-btn.is-active[data-mode="look"] {
+  background: rgba(122, 158, 200, 0.18);
+  color: var(--accent, #7a9ec8);
+}
+.fleet-chat-shape .fleet-composer-mode-bar[data-pending="true"] .fleet-composer-mode-btn.is-active {
+  opacity: 0.78;
+}
+.fleet-chat-shape .fleet-composer-mode-error {
+  color: #d06a6a;
+  font-weight: 600;
+  padding-left: 3px;
+}
+body.phone-mode .fleet-chat-shape .fleet-composer-mode-bar {
+  font-size: 12px;
+  gap: 4px;
+  margin-top: 3px;
+}
+body.phone-mode .fleet-chat-shape .fleet-composer-mode-btn {
+  min-height: 26px;
+  padding: 3px 8px;
+}
 .fleet-chat-shape .corner-button-slider-preview {
   position: absolute;
   top: -20px;

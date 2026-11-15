@@ -20,6 +20,7 @@ import {
 } from '../models.mjs'
 import { HOOK_TIMEOUT_SECONDS, PROMPT_HOOK_TIMEOUT_SECONDS, loginPrompt } from './claude.mjs'
 import { agentHookCommand, writeHookAuthHeader } from './agent-hook-command.mjs'
+import { agentModeHookCommand, laneHookBridgeCommand } from './lane-hooks.mjs'
 import { dnsAliasPreloadPath } from './dns-alias-preload.mjs'
 import { exactTmuxWindowTarget } from '../../shared/tmux-target.mjs'
 import { managedMcpCommand } from '../../shared/managed-mcp.mjs'
@@ -280,13 +281,36 @@ export function buildCmd({
     headerFile: fleetId ? writeHookAuthHeader() : null,
     presenceOnly: true,
   })
+  const fleet = Boolean(fleetId || localAgentId)
+  const agentConfigDir = harnessOptions?.env?.TLDA_AGENT_CONFIG_DIR || env?.TLDA_AGENT_CONFIG_DIR || null
+  const preToolEntries = []
+  if (fleet) {
+    const modeHook = tomlBasicString(agentModeHookCommand())
+    preToolEntries.push(`{hooks=[{type="command",command=${modeHook},timeout=5}]}`)
+  }
+  if (agentConfigDir) {
+    const lanePre = tomlBasicString(laneHookBridgeCommand({ event: 'PreToolUse', harness: 'codex', agentConfigDir, codexComplementOnly: true }))
+    preToolEntries.push(`{hooks=[{type="command",command=${lanePre},timeout=15}]}`)
+  }
   if (hookCommand) {
     const hook = tomlBasicString(hookCommand)
+    preToolEntries.push(`{hooks=[{type="command",command=${hook},timeout=${HOOK_TIMEOUT_SECONDS},async=true}]}`)
+  }
+  if (hookCommand || preToolEntries.length > 0 || agentConfigDir) {
     parts.push('--dangerously-bypass-hook-trust')
-    parts.push(`-c ${sq(`features.hooks=true`)}`)
-    parts.push(`-c ${sq(`hooks.UserPromptSubmit=[{hooks=[{type="command",command=${hook},timeout=${PROMPT_HOOK_TIMEOUT_SECONDS}}]}]`)}`)
-    parts.push(`-c ${sq(`hooks.SessionStart=[{hooks=[{type="command",command=${hook},timeout=${HOOK_TIMEOUT_SECONDS}}]}]`)}`)
-    parts.push(`-c ${sq(`hooks.PreToolUse=[{hooks=[{type="command",command=${hook},timeout=${HOOK_TIMEOUT_SECONDS},async=true}]}]`)}`)
+    parts.push(`-c ${sq('features.hooks=true')}`)
+  }
+  if (hookCommand) {
+    const hook = tomlBasicString(hookCommand)
+    parts.push(`-c ${sq(`hooks.UserPromptSubmit=[{hooks=[{type="command",command=${hook},timeout=${PROMPT_HOOK_TIMEOUT_SECONDS}}]}]`) }`)
+    parts.push(`-c ${sq(`hooks.SessionStart=[{hooks=[{type="command",command=${hook},timeout=${HOOK_TIMEOUT_SECONDS}}]}]`) }`)
+  }
+  if (preToolEntries.length > 0) {
+    parts.push(`-c ${sq(`hooks.PreToolUse=[${preToolEntries.join(',')}]`)}`)
+  }
+  if (agentConfigDir) {
+    const lanePost = tomlBasicString(laneHookBridgeCommand({ event: 'PostToolUse', harness: 'codex', agentConfigDir, codexComplementOnly: true }))
+    parts.push(`-c ${sq(`hooks.PostToolUse=[{hooks=[{type="command",command=${lanePost},timeout=15}]}]`)}`)
   }
   const trustOverride = cprojectTrust(cwd)
   if (trustOverride) parts.push(trustOverride)

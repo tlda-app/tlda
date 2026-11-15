@@ -14,6 +14,7 @@ import { findLiveSessionProcess, injectCodexPrompt, rendezvousAgyKickoff, sessio
 import { wrapSandboxCmd } from './fence.mjs'
 import { resolveLaunchPolicy, permissionMetadata } from './permissions.mjs'
 import { ensureModeAtMint } from './agent-mode-file.mjs'
+import { isEnforcedHarness } from '../shared/agent-mode.mjs'
 import { resolveCodexResumeHandle } from '../agent-runtime/codex-resume-resolver.mjs'
 import {
   agentConfigDirForSessionPath,
@@ -389,10 +390,11 @@ async function buildCommand({ requestedKind, adapter, fleetId, localAgentId, tmu
   // resolved until registration lands -- which is why the file is keyed on the
   // local id too and why the hook accepts either.
   //
-  // Claude only: codex and muse install no gate, and writing them a mode file
-  // would show a mode in the UI for an agent nothing is enforcing against.
+  // Enforced harnesses (claude, codex, muse, agy): retired harnesses such as
+  // goose install no gate, and writing them a mode file would show a mode in
+  // the UI for an agent nothing is enforcing against.
   let modeAtLaunch = null
-  if (requestedKind === 'claude') {
+  if (isEnforcedHarness(requestedKind)) {
     modeAtLaunch = ensureModeAtMint({ localAgentId, fleetId, setBy: 'launch', env })
   }
   if (requestedKind === 'codex') {
