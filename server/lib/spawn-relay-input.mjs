@@ -28,6 +28,9 @@ export function normalizeSpawnRelayInput(msg = {}) {
     // Ignored, not accepted: prevent a stale mint caller from forwarding labels
     // to the daemon as model options.
     'labels',
+    // Harness kind metadata from callers (such as Todd's successorSpawnSpec) is
+    // never a daemon model option.
+    'kind',
     'modelOptions',
   ])
   const modelOptions = {

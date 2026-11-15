@@ -52,3 +52,15 @@ test('server spawn relay cannot select a daemon session', () => {
     )
   }
 })
+
+test('server spawn relay strips caller harness kind metadata from modelOptions', () => {
+  const normalized = normalizeSpawnRelayInput({
+    name: 'mittens-successor',
+    fresh: true,
+    model: 'luna',
+    kind: 'codex',
+    effort: 'high',
+  })
+  assert.deepEqual(normalized.modelOptions, { effort: 'high' })
+  assert.equal(Object.hasOwn(normalized.modelOptions, 'kind'), false)
+})
