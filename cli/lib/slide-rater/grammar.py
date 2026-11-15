@@ -590,7 +590,6 @@ _BY_WARRANT_RE = re.compile(
 )
 _SUBSCRIPT_INDICATOR_RE = re.compile(r"\b1_\{[^}=]+=[^}]*\}")
 _APPENDIX_RE = re.compile(r"\b(?:in|see)\s+the\s+appendix\b", re.IGNORECASE)
-_ASIDE_RE = re.compile(r"(?:^:{3,}\s*|\])\{[^}\n]*\.aside\b", re.MULTILINE)
 _EXPLAIN_COLUMN_RE = re.compile(r"&&\s*\\(?:small\s*\\)?text\{")
 _TARGET_SPAN_RE = re.compile(r"\[([^\]]*)\]\{\.target\}")
 _PURPLE_BACKGROUND_RE = re.compile(r"background-color:\s*#800080", re.IGNORECASE)
@@ -914,14 +913,6 @@ def evaluate_slide_rules(slide: Slide) -> list[dict]:
 
     # 9. Rules from the slide-writing guide built from Skip's before/after
     #    reactions (Oct 27 - Nov 14 decks and Homework 7).
-    m_aside = _ASIDE_RE.search(raw_source)
-    if m_aside:
-        diagnostics.append({
-            "rule": "aside",
-            "severity": "forbidden",
-            "message": "Aside on slide; a side remark goes in a footnote",
-            "evidence": m_aside.group(0),
-        })
     m_col = _EXPLAIN_COLUMN_RE.search(raw_source)
     if m_col:
         diagnostics.append({

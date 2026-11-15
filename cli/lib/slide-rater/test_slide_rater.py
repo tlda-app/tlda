@@ -1048,14 +1048,6 @@ class TestWritingGuideRules(unittest.TestCase):
         bad = self._rules("## Letters\n\n- The other letters are in the appendix.\n")
         self.assertEqual(bad.get("appendix-pointer"), "forbidden")
 
-    def test_aside_is_forbidden_but_script_text_is_not(self):
-        bad = self._rules("## Solution\n\n- A remark.\n\n::: {.aside}\nMore.\n:::\n")
-        self.assertEqual(bad.get("aside"), "forbidden")
-        good = self._rules(
-            "## Solution\n\n- A remark.^[More.]\n\n"
-            "```{=html}\n<script>\nconst f = () => { el.classList.add('x'); q('.aside'); };\n</script>\n```\n")
-        self.assertNotIn("aside", good)
-
     def test_explain_column_in_aligned_derivation(self):
         bad = self._rules(
             "## Proving Unbiasedness\n\n$$\n\\begin{aligned}\n"
