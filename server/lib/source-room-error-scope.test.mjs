@@ -18,10 +18,11 @@ function setup(t) {
   for (const [file, text] of Object.entries(content)) writeFileSync(join(working, file), text)
   git('add', '.')
   git('commit', '-qm', 'source base')
-  const revision = git('rev-parse', 'HEAD')
+  let revision = git('rev-parse', 'HEAD')
   const queued = []
   let syncError = null
-  const daemon = createSourceRoomDaemon({
+  let syncCalls = 0
+  const options = {
     projectDir: project => join(root, project),
     readProject: async name => ({ name, mainFile: 'good.md' }),
     sourceLifecycleStore: async () => ({
@@ -34,7 +35,7 @@ function setup(t) {
     readClientSourceManifest: async () => Object.keys(content),
     gitSyncManagerForProject: () => ({
       bindSource() {},
-      sync: async () => { if (syncError) throw new Error(syncError) },
+      sync: async () => { syncCalls += 1; if (syncError) throw new Error(syncError) },
       standOnWorkBranch: async () => ({ ok: true }),
       headChanged: async () => ({ ok: true }),
       submitRoomFiles: async (_project, { files, deletedFiles }) => {
@@ -45,9 +46,31 @@ function setup(t) {
     serializedPublication: async (_project, operation) => operation(),
     pushDelayMs: 60000,
     log: { info() {}, warn() {}, error() {} },
-  })
+  }
+  let daemon = createSourceRoomDaemon(options)
   t.after(() => { daemon.closeAll(); rmSync(root, { recursive: true, force: true }) })
-  return { daemon, working, revision, queued, failSync: error => { syncError = error } }
+  return {
+    get daemon() { return daemon }, working, revision, queued,
+    advance(file, text) {
+      const held = readFileSync(join(working, file))
+      writeFileSync(join(working, file), text)
+      git('add', file)
+      git('commit', '-qm', 'Accepted peer edit')
+      revision = git('rev-parse', 'HEAD')
+      content[file] = text
+      writeFileSync(join(working, file), held)
+    },
+    get syncCalls() { return syncCalls },
+    failSync: error => { syncError = error },
+    restart() { daemon.closeAll(); daemon = createSourceRoomDaemon(options) },
+    snapshot: () => JSON.parse(readFileSync(join(root, 'paper', '.source-room', 'rooms', 'good.md.json'), 'utf8')),
+    legacySnapshot() {
+      const path = join(root, 'paper', '.source-room', 'rooms', 'good.md.json')
+      const state = JSON.parse(readFileSync(path, 'utf8'))
+      delete state.writeErrorKind
+      writeFileSync(path, JSON.stringify(state))
+    },
+  }
 }
 
 test('opening an unverified include reports that file without blocking another editor save', async t => {
@@ -94,4 +117,122 @@ test('failure of shared Git preparation still holds every existing room and reta
   assert.equal(good.blocked, true)
   assert.match(good.writeError, /shared Git preparation failed/)
   assert.equal(good.ytext.toString(), 'good source\nretained browser edit\n')
+})
+
+const connectionFailure = "Command failed: git fetch --no-tags http://127.0.0.1:5176/git/paper\nfatal: unable to access 'http://127.0.0.1:5176/git/paper/': Failed to connect to 127.0.0.1 port 5176 after 0 ms: Couldn't connect to server\n"
+
+for (const error of [connectionFailure, 'fetch failed', 'connect ETIMEDOUT 127.0.0.1:5176', 'spawn EBADF']) {
+  for (const restart of [false, true]) test(`reopening after ${error.split('\n')[0]} preserves unsent text${restart ? ' across restart' : ' in the same process'}`, async t => {
+    const ctx = setup(t)
+    const room = await ctx.daemon.getRoom('paper', 'good.md')
+    room.ytext.insert(room.ytext.length, 'unsent browser draft\n')
+    const expected = room.ytext.toString()
+    ctx.failSync(error)
+    await assert.rejects(ctx.daemon.getRoom('paper', 'next.md'))
+    assert.equal(ctx.snapshot().writeErrorKind, 'transport')
+    if (restart) ctx.restart()
+    ctx.failSync(null)
+
+    const reopened = await ctx.daemon.getRoom('paper', 'good.md')
+    assert.equal(reopened.ytext.toString(), expected)
+    assert.equal(readFileSync(join(ctx.working, 'good.md'), 'utf8'), expected)
+    assert.equal(reopened.writeError, null)
+    assert.equal(reopened.blocked, false)
+    assert.equal(ctx.snapshot().writeError, null)
+    assert.equal(ctx.snapshot().writeErrorKind, null)
+    assert.deepEqual(ctx.queued, [], 'reopening does not publish an unsent draft')
+    if (!restart) assert.equal(reopened, room, 'connected clients keep their existing Y.Doc')
+  })
+}
+
+test('an unclassified retained connection failure recovers through guarded hydration', async t => {
+  const ctx = setup(t)
+  const room = await ctx.daemon.getRoom('paper', 'good.md')
+  room.ytext.insert(room.ytext.length, 'retained draft\n')
+  ctx.failSync(connectionFailure)
+  await assert.rejects(ctx.daemon.getRoom('paper', 'next.md'))
+  ctx.restart()
+  ctx.legacySnapshot()
+  ctx.failSync(null)
+  const reopened = await ctx.daemon.getRoom('paper', 'good.md')
+  assert.equal(reopened.ytext.toString(), 'good source\nretained draft\n')
+  assert.equal(reopened.blocked, false)
+})
+
+for (const conflict of [false, true]) test(`transport recovery reconciles an accepted peer edit${conflict ? ' and holds a real conflict' : ' without losing the unsent draft'}`, async t => {
+  const ctx = setup(t)
+  const room = await ctx.daemon.getRoom('paper', 'good.md')
+  room.ytext.insert(room.ytext.length, 'unsent ending\n')
+  ctx.failSync(connectionFailure)
+  await assert.rejects(ctx.daemon.getRoom('paper', 'next.md'))
+  ctx.restart()
+  ctx.advance('good.md', conflict ? 'good source\ncompeting ending\n' : 'accepted opening\ngood source\n')
+  ctx.failSync(null)
+  const reopened = await ctx.daemon.getRoom('paper', 'good.md')
+  const expected = conflict ? 'good source\nunsent ending\n' : 'accepted opening\ngood source\nunsent ending\n'
+  assert.equal(reopened.ytext.toString(), expected)
+  assert.equal(readFileSync(join(ctx.working, 'good.md'), 'utf8'), expected)
+  assert.equal(reopened.blocked, conflict)
+  assert.equal(reopened.writeError, null)
+  assert.deepEqual(ctx.queued, [])
+})
+
+test('a retry with genuinely divergent working bytes remains held and preserves both values', async t => {
+  const ctx = setup(t)
+  const room = await ctx.daemon.getRoom('paper', 'good.md')
+  room.ytext.insert(room.ytext.length, 'retained draft\n')
+  ctx.failSync(connectionFailure)
+  await assert.rejects(ctx.daemon.getRoom('paper', 'next.md'))
+  ctx.restart()
+  writeFileSync(join(ctx.working, 'good.md'), 'unrelated disk writing\n')
+  ctx.failSync(null)
+  const calls = ctx.syncCalls
+  await assert.rejects(ctx.daemon.getRoom('paper', 'good.md'), /no verified common base/)
+  assert.equal(ctx.syncCalls, calls, 'divergence is refused before Git preparation')
+  assert.equal(ctx.snapshot().working, 'good source\nretained draft\n')
+  assert.equal(readFileSync(join(ctx.working, 'good.md'), 'utf8'), 'unrelated disk writing\n')
+  assert.equal(ctx.snapshot().blocked, true)
+  assert.equal(ctx.snapshot().writeErrorKind, 'integrity')
+})
+
+test('a transport failure during reopen remains held without scheduling a retry loop', async t => {
+  const ctx = setup(t)
+  const room = await ctx.daemon.getRoom('paper', 'good.md')
+  room.ytext.insert(room.ytext.length, 'retained draft\n')
+  ctx.failSync(connectionFailure)
+  await assert.rejects(ctx.daemon.getRoom('paper', 'next.md'))
+  ctx.restart()
+  const calls = ctx.syncCalls
+  await assert.rejects(ctx.daemon.getRoom('paper', 'good.md'), /Failed to connect/)
+  assert.equal(ctx.syncCalls, calls + 1, 'one Git preparation attempt per reopen')
+  assert.equal(ctx.snapshot().writeErrorKind, 'transport')
+  assert.equal(ctx.snapshot().blocked, true)
+  assert.equal(ctx.snapshot().working, 'good source\nretained draft\n')
+  assert.deepEqual(ctx.queued, [])
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.equal(ctx.syncCalls, calls + 1)
+})
+
+for (const error of ['write EBADF', 'fatal: Not a valid commit name missing']) test(`${error} remains an integrity hold`, async t => {
+  const ctx = setup(t)
+  await ctx.daemon.getRoom('paper', 'good.md')
+  ctx.failSync(error)
+  await assert.rejects(ctx.daemon.getRoom('paper', 'next.md'))
+  ctx.restart()
+  ctx.failSync(null)
+  const calls = ctx.syncCalls
+  await assert.rejects(ctx.daemon.getRoom('paper', 'good.md'), /retained room could not save/)
+  assert.equal(ctx.syncCalls, calls)
+  assert.equal(ctx.snapshot().writeErrorKind, 'integrity')
+})
+
+test('a later transport failure does not reclassify an existing conflict as recoverable', async t => {
+  const ctx = setup(t)
+  const room = await ctx.daemon.getRoom('paper', 'good.md')
+  room.ytext.insert(room.ytext.length, 'retained writing\n')
+  room.blocked = true
+  ctx.failSync(connectionFailure)
+  await assert.rejects(ctx.daemon.getRoom('paper', 'next.md'))
+  assert.equal(ctx.snapshot().writeErrorKind, 'integrity')
+  assert.equal(ctx.snapshot().working, 'good source\nretained writing\n')
 })

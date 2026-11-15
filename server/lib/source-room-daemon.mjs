@@ -58,6 +58,19 @@ function sameValue(a, b) {
   return a.present === b.present && a.text === b.text
 }
 
+function roomErrorKind(error) {
+  const message = String(error?.message || error || '')
+  const code = error?.cause?.code || error?.code
+  // A failed connection or child spawn says nothing about the retained bytes.
+  // Keep filesystem failures and Git/object-integrity failures held. The text
+  // forms also classify snapshots written before errors carried a kind.
+  if (['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH'].includes(code)
+      || /^spawn(?: \S+)? EBADF$/.test(message)
+      || /^(?:fetch failed|connect (?:ECONNREFUSED|ECONNRESET|ETIMEDOUT)|getaddrinfo EAI_AGAIN)\b/.test(message)
+      || /(?:^|\n)fatal: unable to access '[^'\n]+': (?:Failed to connect\b|Could not resolve host\b|Connection timed out\b|Operation timed out\b|Recv failure: Connection reset by peer\b)/.test(message)) return 'transport'
+  return 'integrity'
+}
+
 async function revisionValue(repository, revision, filePath) {
   if (!revision) return { present: false, text: '' }
   const entry = (await repository.readManifest(revision)).find(item => item.path === filePath)
@@ -380,7 +393,9 @@ export function createSourceRoomDaemon({
             ? [{ revision: state.submission.submittedRevision, contentHash: state.submission.contentHash }]
             : [],
         blocked: Boolean(state.blocked), workingPresent: state.workingPresent !== false,
-        writeError: state.writeError || null, guardedPending: false, guardError: null, timer: null, baseHash: null,
+        writeError: state.writeError || null,
+        writeErrorKind: state.writeError ? (state.writeErrorKind || roomErrorKind(state.writeError)) : null,
+        guardedPending: false, guardError: null, timer: null, baseHash: null,
         awaitedRevision: state.awaitedRevision || null, keptOverRequest: false,
       }
     } catch (error) {
@@ -389,12 +404,13 @@ export function createSourceRoomDaemon({
     }
   }
 
-  async function createRoom(project, filePath) {
-    const room = restoredRoom(project, filePath)
+  async function createRoom(project, filePath, existing = null) {
+    const room = existing || restoredRoom(project, filePath)
     const { paths, ydoc, ytext } = room
+    const retryTransport = Boolean(room.writeError && room.writeErrorKind === 'transport')
     let sharedGitInFlight = false
     try {
-      if (room.writeError) throw new Error(`${project}:${filePath}: retained room could not save its working file: ${room.writeError}`)
+      if (room.writeError && !retryTransport) throw new Error(`${project}:${filePath}: retained room could not save its working file: ${room.writeError}`)
       const disk = workingValue(paths.working)
       const before = existsSync(join(paths.root, 'working', '.git'))
         ? await workingGuard(room) : { revision: null, present: false }
@@ -466,7 +482,7 @@ export function createSourceRoomDaemon({
         await gitSync.headChanged(project, currentRevision)
         sharedGitInFlight = false
       }
-      const openRooms = await reconcileOpenRooms(project, lifecycle, currentRevision)
+      const openRooms = await reconcileOpenRooms(project, lifecycle, currentRevision, room)
       // Opening this file must not fail because a different file is held.
       // Each failed room has already retained its bytes and reported its own
       // error. The requested room still has to pass reconciliation below.
@@ -483,9 +499,9 @@ export function createSourceRoomDaemon({
     // carried four edits that a FRESHLY MOUNTED editor did not show. Not a stale
     // subscription — the initial load was already old, because the snapshot won
     // over the file. That is what "it doesn't display the code" is.
-      const reconciled = bootstrapEmpty ? { ok: true } : await reconcileRoomToRevision(room, lifecycle, currentRevision)
+      const reconciled = bootstrapEmpty ? { ok: true } : await reconcileRoomToRevision(room, lifecycle, currentRevision, { retryTransport })
       if (!reconciled.ok) throw new Error(reconciled.error)
-      ydoc.on('update', (update, origin) => {
+      if (!existing) ydoc.on('update', (update, origin) => {
         broadcast(room, { type: 'update', update: Buffer.from(update).toString('base64') })
         if (origin === SERVER_ORIGIN) return
         room.workingPresent = true
@@ -504,17 +520,20 @@ export function createSourceRoomDaemon({
       // base check cannot: opening an invalid include used to persist its error
       // onto every healthy editor and silently prevent their later saves.
       if (sharedGitInFlight) for (const open of rooms.values()) if (open.project === project) holdRoomError(open, error)
-      ydoc.destroy()
+      if (retryTransport) holdRoomError(room, error)
+      if (!existing) ydoc.destroy()
       throw error
     }
   }
 
   async function getRoom(project, filePath) {
     const key = roomKey(project, filePath)
-    if (rooms.has(key)) return rooms.get(key)
+    const needsRetry = room => room?.writeError && room.writeErrorKind === 'transport'
+    if (rooms.has(key) && !needsRetry(rooms.get(key))) return rooms.get(key)
     return serializedPublication(project, async () => {
-      if (rooms.has(key)) return rooms.get(key)
-      const room = await createRoom(project, filePath)
+      const existing = rooms.get(key)
+      if (existing && !needsRetry(existing)) return existing
+      const room = await createRoom(project, filePath, existing)
       rooms.set(key, room)
       return room
     })
@@ -532,7 +551,7 @@ export function createSourceRoomDaemon({
    * it was open when a revision landed, or it was closed and reopened later —
    * and they are the same reconciliation. Writing it twice is how the two drift.
    */
-  async function reconcileRoomToRevision(room, lifecycle, revision) {
+  async function reconcileRoomToRevision(room, lifecycle, revision, { retryTransport = false } = {}) {
     try {
       const repository = await lifecycle.gitRepository()
       const incoming = await revisionValue(repository, revision, room.filePath)
@@ -555,11 +574,19 @@ export function createSourceRoomDaemon({
       // now; a Git write to disk is not permission to replace that value.
       const current = roomValue(room)
       const disk = workingValue(room.paths.working)
-      if (room.writeError) throw new Error(room.writeError)
+      if (room.writeError && !retryTransport) throw new Error(room.writeError)
       if (!sameValue(disk, current) &&
           (!room.baseVerified || !sameValue(disk, incoming) && !sameValue(disk, headValue) ||
            sameValue(disk, headValue) && !sameValue(disk, incoming) && room.workingRevision !== guard.revision)) {
         throw new Error(`${room.project}:${room.filePath}: working file and retained room text differ without a common materialized base; both values are retained`)
+      }
+      if (retryTransport) {
+        // Git preparation succeeded and the same materialized-base guard as
+        // an ordinary open has passed. Recompute any real conflict below;
+        // the transport hold itself must not prevent the three-way merge.
+        room.writeError = null
+        room.writeErrorKind = null
+        room.blocked = hasConflictMarkers(current.text)
       }
       // A commit for another file can change this checkout's guarded HEAD.
       // It does not choose a side for an already-held, marker-free draft.
@@ -660,6 +687,7 @@ export function createSourceRoomDaemon({
       working,
       workingPresent: room.workingPresent,
       writeError: room.writeError,
+      writeErrorKind: room.writeErrorKind,
       awaitedRevision: room.awaitedRevision || null,
       updatedAt: new Date().toISOString(),
     }
@@ -700,7 +728,9 @@ export function createSourceRoomDaemon({
         }
       } catch (error) {
         room.writeError = `${room.project}:${room.filePath}: working file was not saved: ${error?.message || error}`
+        room.writeErrorKind = 'integrity'
         state.writeError = room.writeError
+        state.writeErrorKind = room.writeErrorKind
         atomicJson(room.paths.snapshot, state)
         atomicJson(room.paths.state, state)
         throw new Error(room.writeError)
@@ -730,6 +760,10 @@ export function createSourceRoomDaemon({
   }
 
   function holdRoomError(room, error) {
+    // Do not turn an already held integrity/conflict condition into a
+    // recoverable transport hold merely because a later connection failed.
+    room.writeErrorKind = room.blocked && room.writeErrorKind !== 'transport'
+      ? 'integrity' : roomErrorKind(error)
     room.writeError = error?.message || String(error)
     room.blocked = true
     if (room.timer) clearTimeout(room.timer)
@@ -826,6 +860,7 @@ export function createSourceRoomDaemon({
       room.queued = false
       room.blocked = false
       room.writeError = null
+      room.writeErrorKind = null
       room.guardedPending = false
       room.guardError = null
       room.awaitedRevision = null
@@ -1309,10 +1344,10 @@ export function createSourceRoomDaemon({
     armSubmission(room, Math.max(0, due - Date.now()))
   }
 
-  async function reconcileOpenRooms(project, lifecycle, revision) {
+  async function reconcileOpenRooms(project, lifecycle, revision, openingRoom = null) {
     let failure = null
     for (const room of rooms.values()) {
-      if (room.project !== project) continue
+      if (room.project !== project || room === openingRoom) continue
       // Bring the TEXT up to the revision before claiming the room holds it.
       //
       // This stamped `heldRevision` and broadcast `status: 'synced'` while never
