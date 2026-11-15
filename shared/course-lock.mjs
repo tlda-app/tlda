@@ -136,14 +136,12 @@ const CREATE = 'tlda classroom new <deck|chapter|homework> <name>'
 export function decideCourseLock({ state, toolName, toolInput = {}, cwd = process.cwd() }) {
   const qmd = fileWriteTargets(toolName, toolInput).filter(target => /\.qmd$/i.test(target))
   if (!qmd.length) return { allow: true }
-  if (state?.fault) {
-    return {
-      allow: false,
-      reason: `Course lock: this agent's course-lock file could not be read (${state.fault}: ${state.detail}), so the hook cannot tell whether this agent belongs to the course and refuses \`.qmd\` writes. Nothing else is refused.\n\n`
-        + 'This is an infrastructure fault. The daemon writes these files when it connects to the server and when an agent is minted, logs in or changes project; '
-        + 'restarting the fleet daemon on this machine makes the server send them again.',
-    }
-  }
+  // Only an agent the daemon has positively recorded as a course agent is
+  // refused. A missing or unreadable record (an agent minted before the first
+  // sync, a seat with no daemon, a rollout in progress) allows the write: a
+  // lock that fails closed on its own bookkeeping incapacitates every agent,
+  // the way the interaction-mode gate did on 2026-11-15.
+  if (state?.fault) return { allow: true }
   if (!state?.course) return { allow: true }
   const course = state.courseProject || 'the course'
   if (!state.courseRoot) {

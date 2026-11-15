@@ -32,9 +32,11 @@ The server decides membership and sends each daemon its agents' rows
 in or is re-routed, a binding is registered, or a project changes. The daemon
 writes one file per agent identity under `~/.config/tlda/course-lock/`, and the
 interaction-mode hook (`bin/agent-mode-hook.mjs`) reads it on every tool call
-without a network request (`shared/course-lock.mjs`). A missing or unreadable
-file refuses `.qmd` writes only and names the fault. Shell commands are not
-checked: what a shell string writes cannot be decided from the string.
+without a network request (`shared/course-lock.mjs`). Only an agent whose file
+says it belongs to the course is refused; a missing or unreadable file refuses
+nothing, so a sync that has not arrived cannot stop every agent working. Shell
+commands are not checked: what a shell string writes cannot be decided from the
+string.
 
 ## Submissions and marking
 

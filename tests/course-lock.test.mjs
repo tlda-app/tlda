@@ -88,7 +88,7 @@ test('agents outside the course are unaffected, and a course with no checkout he
   assert.match(away.reason, /qtm285-book is not checked out on this machine/)
 })
 
-test('the hook: course agent refused outside, allowed inside; other agents untouched; a missing mirror refuses .qmd only', () => {
+test('the hook: course agent refused outside, allowed inside; other agents untouched; a missing or broken mirror refuses nothing', () => {
   const { dir, course, env } = world()
   for (const id of ['fleet:teacher', 'fleet:app', 'fleet:fresh']) writeModeFile({ id, mode: 'write', env })
   mirrorCourseLock({ courseProject: 'qtm285-book', courseRoot: course, rows: [
@@ -102,16 +102,13 @@ test('the hook: course agent refused outside, allowed inside; other agents untou
   assert.equal(call('fleet:teacher', path.join(course, '_projects', 'homework-07', 'homework-07.qmd'), 'Edit').allow, true)
   assert.equal(call('fleet:app', path.join(dir, 'elsewhere', 'deck.qmd')).allow, true)
 
-  // fleet:fresh has a mode file and no course-lock file.
-  const missing = call('fleet:fresh', path.join(dir, 'elsewhere', 'deck.qmd'))
-  assert.equal(missing.allow, false)
-  assert.match(missing.reason, /course-lock file could not be read \(missing/)
-  assert.match(missing.reason, /restarting the fleet daemon/)
-  assert.equal(call('fleet:fresh', path.join(dir, 'elsewhere', 'notes.md')).allow, true, 'a missing mirror wedges nothing but .qmd writes')
+  // fleet:fresh has a mode file and no course-lock file: not positively a
+  // course agent, so nothing is refused.
+  assert.equal(call('fleet:fresh', path.join(dir, 'elsewhere', 'deck.qmd')).allow, true, 'a missing mirror wedges nothing')
   assert.equal(runHook({ tool_name: 'Bash', tool_input: { command: 'true' }, cwd: dir }, { ...env, FLEET_ID: 'fleet:fresh' }).allow, true)
 
   fs.writeFileSync(path.join(env.HOME, '.config', 'tlda', 'course-lock', `${encodeURIComponent('fleet:app')}.json`), '{')
-  assert.match(call('fleet:app', path.join(dir, 'elsewhere', 'deck.qmd')).reason, /malformed/)
+  assert.equal(call('fleet:app', path.join(dir, 'elsewhere', 'deck.qmd')).allow, true, 'a malformed mirror wedges nothing')
 })
 
 test('fileWriteTargets names the targets of every file-writing tool and nothing else', () => {

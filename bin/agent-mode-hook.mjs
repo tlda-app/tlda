@@ -127,7 +127,11 @@ async function main() {
       cwd: input.cwd || (Array.isArray(input.workspacePaths) ? input.workspacePaths[0] : null) || process.cwd(),
     })
   } catch (e) {
-    return deny(`Course lock: the check threw while deciding about \`${toolName}\` (${e.message}). The gate denies rather than allowing a call it failed to evaluate.`)
+    // The lock refuses only on a positive course record; a failure of the
+    // check itself must not wedge every tool call of every agent. It is
+    // reported on stderr, which each harness records with the hook run.
+    process.stderr.write(`Course lock: the check threw while deciding about ${toolName} (${e.message}); the call was allowed.\n`)
+    return allow()
   }
   if (lock.allow) return allow()
   return deny(lock.reason)
