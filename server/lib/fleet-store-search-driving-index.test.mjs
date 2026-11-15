@@ -83,14 +83,15 @@ test('`type:chat & involving:` walks the agent\'s own indexes, not every chat ev
   assert.equal(rows.length, 20)
   const plan = details(plans)
   assert.ok(plan.some(d => /SEARCH r USING INDEX idx_recipients_agent_ts \(agent_id=\?\)/.test(d)), plan.join('\n'))
-  assert.ok(plan.some(d => /SEARCH events USING INDEX idx_events_from \(from_id=\?\)/.test(d)), plan.join('\n'))
+  // Sent mail of one type: the sender-and-type index a fresh store has.
+  assert.ok(plan.some(d => /SEARCH events USING INDEX idx_events_from_type_ts \(from_id=\? AND type=\?\)/.test(d)), plan.join('\n'))
   assert.ok(!plan.some(d => /idx_events_type/.test(d)), `a type index drives no branch:\n${plan.join('\n')}`)
   // On a corpus this size the planner happens to choose these indexes by
   // itself; on the live store it chose idx_events_type_id. The read has to
   // name its driving index rather than depend on the statistics.
   const read = plans.find(p => /UNION/.test(p.sql))
   assert.match(read.sql, /FROM recipients r INDEXED BY idx_recipients_agent_ts\s+CROSS JOIN events/)
-  assert.match(read.sql, /FROM events INDEXED BY idx_events_from/)
+  assert.match(read.sql, /FROM events INDEXED BY idx_events_from_type_ts/)
 }))
 
 test('`from: X & type:chat` reads X\'s sent mail only', () => withStore(store => {
@@ -102,8 +103,8 @@ test('`from: X & type:chat` reads X\'s sent mail only', () => withStore(store =>
   assert.equal(rows.length, 20)
   assert.ok(rows.every(row => row.from === BUSY))
   const plan = details(plans)
-  assert.ok(plan.some(d => /SEARCH events USING INDEX idx_events_from \(from_id=\?\)/.test(d)), plan.join('\n'))
-  const reads = plans.filter(p => /FROM events INDEXED BY idx_events_from/.test(p.sql))
+  assert.ok(plan.some(d => /SEARCH events USING INDEX idx_events_from_type_ts \(from_id=\? AND type=\?\)/.test(d)), plan.join('\n'))
+  const reads = plans.filter(p => /FROM events INDEXED BY idx_events_from_type_ts/.test(p.sql))
   assert.ok(reads.length, plans.map(p => p.sql).join('\n'))
   assert.ok(!plans.some(p => /JOIN recipients r|recipients r INDEXED BY/.test(p.sql)), `no received-mail walk:\n${plans.map(p => p.sql).join('\n')}`)
 }))

@@ -1,8 +1,13 @@
 #!/usr/bin/env node
 // One-shot index builder, run OUT OF BAND. Default: idx_session_entries_ts.
-// Explicit attended migration for amendment lookup:
+// Explicit attended migrations, one flag each:
 //   node bin/build-session-history-index.mjs <db> --amend-target
-// The server's automatic invocation never supplies this flag. On a populated
+//     idx_events_amend_target, for amendment lookup;
+//   node bin/build-session-history-index.mjs <db> --from-type
+//     idx_events_from_type_ts, for search reads of one sender's events of one
+//     type. A full read and sort of `events`; on a 43.8 GB store, time it on a
+//     copy first.
+// The server's automatic invocation never supplies either flag. On a populated
 // store, schedule it when writes can pause; do not put it on the boot path.
 //
 // Why this is a separate process and not a line in FleetStore's boot-path index
@@ -31,19 +36,39 @@ import path from 'node:path'
 import os from 'node:os'
 import Database from 'better-sqlite3'
 
-const args = process.argv.slice(2)
-if (args.filter(arg => arg === '--amend-target').length > 1
-  || args.some(arg => arg.startsWith('--') && arg !== '--amend-target')
-  || args.filter(arg => arg !== '--amend-target').length > 1) {
-  throw new Error('Usage: build-session-history-index.mjs [database-path] [--amend-target]')
+import { FleetStore } from '../server/lib/fleet-store.mjs'
+
+// `attended` targets are never built by the server's automatic invocation;
+// their absence on a populated store is an error the operator asked about.
+const TARGETS = {
+  '': {
+    index: 'idx_session_entries_ts', table: 'session_entries', tag: '[session-history-index]', attended: false,
+    sql: 'CREATE INDEX IF NOT EXISTS idx_session_entries_ts ON session_entries(timestamp DESC)',
+  },
+  '--amend-target': {
+    index: 'idx_events_amend_target', table: 'events', tag: '[amend-target-index]', attended: true,
+    sql: `CREATE INDEX IF NOT EXISTS idx_events_amend_target ON events(json_extract(metadata, '$.amends'), id DESC)
+       WHERE type = 'amend'`,
+  },
+  '--from-type': {
+    index: 'idx_events_from_type_ts', table: 'events', tag: '[from-type-index]', attended: true,
+    sql: FleetStore.FROM_TYPE_INDEX_SQL,
+  },
 }
-const amendTarget = args.includes('--amend-target')
-const INDEX = amendTarget ? 'idx_events_amend_target' : 'idx_session_entries_ts'
-const TABLE = amendTarget ? 'events' : 'session_entries'
-const dbPath = args.find(arg => arg !== '--amend-target') || process.env.TLDA_FLEET_DB
+
+const args = process.argv.slice(2)
+const flags = args.filter(arg => arg.startsWith('--'))
+const positional = args.filter(arg => !arg.startsWith('--'))
+if (flags.length > 1 || flags.some(flag => !TARGETS[flag]) || positional.length > 1) {
+  throw new Error('Usage: build-session-history-index.mjs [database-path] [--amend-target | --from-type]')
+}
+const target = TARGETS[flags[0] || '']
+const INDEX = target.index
+const TABLE = target.table
+const dbPath = positional[0] || process.env.TLDA_FLEET_DB
   || path.join(os.homedir(), '.config', 'tlda', 'fleet.db')
 
-const log = (...a) => console.log(amendTarget ? '[amend-target-index]' : '[session-history-index]', ...a)
+const log = (...a) => console.log(target.tag, ...a)
 
 // Every exit here sets process.exitCode and returns rather than calling
 // process.exit(), so the close below actually runs and checkpoints the WAL.
@@ -63,16 +88,13 @@ function build(db) {
   ).get(TABLE)
   if (!table) {
     log(`no ${TABLE} table in ${dbPath}; ${INDEX} was not created`)
-    return amendTarget ? 1 : 0
+    return target.attended ? 1 : 0
   }
 
-  log(`building ${INDEX} on ${dbPath} — writes and store calls behind them wait`)
-  const started = Date.now()
-  db.exec(amendTarget
-    ? `CREATE INDEX IF NOT EXISTS ${INDEX} ON events(json_extract(metadata, '$.amends'), id DESC)
-       WHERE type = 'amend'`
-    : `CREATE INDEX IF NOT EXISTS ${INDEX} ON session_entries(timestamp DESC)`)
-  log(`built in ${((Date.now() - started) / 1000).toFixed(2)}s`)
+  log(`building ${INDEX} on ${dbPath}, started ${new Date().toISOString()} — writes and store calls behind them wait`)
+  const started = performance.now()
+  db.exec(target.sql)
+  log(`built in ${((performance.now() - started) / 1000).toFixed(3)}s: ${INDEX}, finished ${new Date().toISOString()}`)
   return 0
 }
 

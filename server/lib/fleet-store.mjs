@@ -886,6 +886,14 @@ export class FleetStore {
       this.db.exec(`CREATE INDEX IF NOT EXISTS idx_events_amend_target
         ON events(json_extract(metadata, '$.amends'), id DESC)
         WHERE type = 'amend'`);
+      // A sender's events of one type, newest first, ending at the id
+      // tiebreak the search reads order by. `idx_events_from` has no type
+      // column, so `from_id = ? AND type = ?` walks every event that sender
+      // ever wrote to find a sparse type: 12-21 s for `fleet:skip` /
+      // `activity` on a 43.8 GB store, returning 0 rows (2026-11-15). Same
+      // attended build as above for existing stores:
+      // bin/build-session-history-index.mjs <db> --from-type.
+      this.db.exec(FleetStore.FROM_TYPE_INDEX_SQL);
     }
 
     // ---- Migrations (idempotent) ----
@@ -1673,6 +1681,11 @@ export class FleetStore {
   // scalar recipient column: `to` is a list, produced by hydrateEvent() below,
   // and it has one entry for an ordinary message and N for a group send.
   // Use _EVT for standalone queries, _EVTE for queries that join (prefixes with e.)
+  // Built at schema time only on an empty store, and otherwise by the attended
+  // `bin/build-session-history-index.mjs <db> --from-type`; see _createTables.
+  static FROM_TYPE_INDEX_SQL = `CREATE INDEX IF NOT EXISTS idx_events_from_type_ts
+    ON events(from_id, type, timestamp DESC, id DESC)`;
+
   static _TO_JSON(alias) {
     return `(SELECT json_group_array(agent_id) FROM recipients WHERE event_id = ${alias}.id) as "to_json"`
   }
@@ -7652,7 +7665,11 @@ export class FleetStore {
     // Every predicate is qualified with `events.` because the received branch
     // joins `recipients`, which carries its own `timestamp` — unqualified it is
     // an ambiguous column, and the sent branch reads the same either way.
-    if (types && types.length) { tail.push(`events.type IN (${types.map(() => '?').join(',')})`); tailParams.push(...types); }
+    const typeList = types && types.length ? [...new Set(types)] : null;
+    if (typeList) { tail.push(`events.type IN (${typeList.map(() => '?').join(',')})`); tailParams.push(...typeList); }
+    // Everything after the type term, for a branch that tests type itself.
+    const restAt = tail.length;
+    const restParamsAt = tailParams.length;
     if (excludeTypes && excludeTypes.length) { tail.push(`events.type NOT IN (${excludeTypes.map(() => '?').join(',')})`); tailParams.push(...excludeTypes); }
     // A tool call and an agent's own terminal prose are the SAME event type, so
     // a caller that wants the conversation cannot say so with a type list. This
@@ -7692,6 +7709,9 @@ export class FleetStore {
       recvOrder = 'r.timestamp DESC, r.event_id DESC';
     }
     const tailSql = tail.length ? ' AND ' + tail.join(' AND ') : '';
+    const restTail = tail.slice(restAt);
+    const restTailSql = restTail.length ? ' AND ' + restTail.join(' AND ') : '';
+    const restTailParams = tailParams.slice(restParamsAt);
     // `agent` is ONE id. A set is served by calling this method once per id and
     // merging in JS, at the call site in searchAll. That looks like a fan-out
     // defect and is not — DO NOT rewrite it as `IN (...)`. It has now been tried
@@ -7772,7 +7792,21 @@ export class FleetStore {
     // skip` and `from: skip & type:chat`, 2026-11-15). Both walks are
     // index-ordered by construction, so pinning them keeps the read to about
     // `limit` rows of the one agent's traffic.
-    const sentBranch = `SELECT * FROM (SELECT ${cols} FROM events INDEXED BY idx_events_from WHERE from_id = ?${tailSql} ORDER BY ${order} LIMIT ?)`;
+    //
+    // With a type list, the sent walk is one branch per type on
+    // idx_events_from_type_ts(from_id, type, timestamp DESC, id DESC), each
+    // `type = ?` and stopping at the page. On idx_events_from a type the sender
+    // rarely wrote walked all of that sender's events to fill it; and
+    // `type IN (...)` on the type index cannot come back in timestamp order, so
+    // SQLite sorts every row it matched (USE TEMP B-TREE FOR ORDER BY). Where a
+    // populated store has not had the attended build yet, the old walk stands.
+    const perType = typeList && this._hasIndex('idx_events_from_type_ts');
+    const sentBranch = perType
+      ? typeList.map(() => `SELECT * FROM (SELECT ${cols} FROM events INDEXED BY idx_events_from_type_ts WHERE from_id = ? AND events.type = ?${restTailSql} ORDER BY ${order} LIMIT ?)`).join(' UNION ')
+      : `SELECT * FROM (SELECT ${cols} FROM events INDEXED BY idx_events_from WHERE from_id = ?${tailSql} ORDER BY ${order} LIMIT ?)`;
+    const sentParams = perType
+      ? typeList.flatMap(type => [agentIds[0], type, ...restTailParams, limit])
+      : [agentIds[0], ...tailParams, limit];
     // `events.id IN (SELECT event_id FROM recipients WHERE agent_id = ?)` had no
     // bound on the subquery, so SQLite materialized EVERY id the agent had ever
     // received (110,759 for fleet:skip), probed `events` by rowid once per id
@@ -7798,8 +7832,8 @@ export class FleetStore {
       ? `SELECT * FROM (${sentBranch}) ORDER BY ${order} LIMIT ?`
       : `SELECT * FROM (${sentBranch} UNION ${receivedBranch}) ORDER BY ${order} LIMIT ?`;
     const params = sentOnly
-      ? [agentIds[0], ...tailParams, limit, limit]
-      : [agentIds[0], ...tailParams, limit, agentIds[0], ...receivedParams, ...tailParams, limit, limit];
+      ? [...sentParams, limit]
+      : [...sentParams, agentIds[0], ...receivedParams, ...tailParams, limit, limit];
     const rows = this.db.prepare(sql).all(...params);
     if (beforeId) rows.reverse();
     return FleetStore.hydrateEvents(rows);
@@ -7830,7 +7864,11 @@ export class FleetStore {
       + `events.task_id as task_id, events.agent_id as agent_id, ${FleetStore._TO_JSON('events')}`;
     const tail = [];
     const tailParams = [];
-    if (types && types.length) { tail.push(`events.type IN (${types.map(() => '?').join(',')})`); tailParams.push(...types); }
+    const typeList = types && types.length ? [...new Set(types)] : null;
+    if (typeList) { tail.push(`events.type IN (${typeList.map(() => '?').join(',')})`); tailParams.push(...typeList); }
+    // Everything after the type term, for a branch that tests type itself.
+    const restAt = tail.length;
+    const restParamsAt = tailParams.length;
     if (excludeTypes && excludeTypes.length) { tail.push(`events.type NOT IN (${excludeTypes.map(() => '?').join(',')})`); tailParams.push(...excludeTypes); }
     // A tool call and an agent's own terminal prose are the SAME event type, so
     // a caller that wants the conversation cannot say so with a type list. This
@@ -7842,6 +7880,9 @@ export class FleetStore {
     if (sinceTs) { tail.push('events.timestamp > ?'); tailParams.push(sinceTs); }
     if (untilTs) { tail.push('events.timestamp <= ?'); tailParams.push(untilTs); }
     const tailSql = tail.length ? ' AND ' + tail.join(' AND ') : '';
+    const restTail = tail.slice(restAt);
+    const restTailSql = restTail.length ? ' AND ' + restTail.join(' AND ') : '';
+    const restTailParams = tailParams.slice(restParamsAt);
     const ph = (n) => n.map(() => '?').join(',');
     // A time-bounded read pages forward from its oldest matching row. The LIMIT
     // must therefore run in ascending order: sorting after this query cannot
@@ -7871,6 +7912,14 @@ export class FleetStore {
     // The volume probe reads at most VOLUME_PROBE entries of a covering index,
     // so it is bounded however busy the agent is; past the cap both ends count
     // as equally busy and the end with fewer ids is walked.
+    //
+    // idx_events_from_type_ts does not make the probe redundant. A direction
+    // branch still carries a recipient test (`EXISTS ... rc.agent_id IN`) that
+    // no events index contains, so a sent walk on (from_id, type) stops at the
+    // page only if the sender wrote that many rows of the type TO the other
+    // party; from a busy sender who rarely did, it reads every row of that type
+    // they sent. The terminal branch below has no such test and is bounded by the
+    // new index alone.
     const VOLUME_PROBE = 200_000;
     const sentVolume = this.db.prepare(
       `SELECT count(*) AS n FROM (SELECT 1 FROM events INDEXED BY idx_events_from WHERE from_id = ? LIMIT ${VOLUME_PROBE})`);
@@ -7884,7 +7933,21 @@ export class FleetStore {
     };
     const branches = [];
     const params = [];
+    // Sender-and-type walks go one branch per type on idx_events_from_type_ts
+    // when the store has it; see _queryAgentEventsForSearch.
+    const fromType = this._hasIndex('idx_events_from_type_ts');
     const sentBranch = (from, to) => {
+      if (fromType && typeList) {
+        for (const type of typeList) {
+          branches.push(`SELECT * FROM (SELECT ${cols} FROM events INDEXED BY idx_events_from_type_ts
+      WHERE events.from_id = ? AND events.type = ?
+        AND EXISTS (SELECT 1 FROM recipients rc
+          WHERE rc.event_id = events.id AND rc.agent_id IN (${ph(to)}))${restTailSql}
+      ORDER BY events.timestamp ${order}, events.id ${order} LIMIT ?)`);
+          params.push(from, type, ...to, ...restTailParams, limit);
+        }
+        return;
+      }
       branches.push(`SELECT * FROM (SELECT ${cols} FROM events INDEXED BY idx_events_from
       WHERE events.from_id = ?
         AND EXISTS (SELECT 1 FROM recipients rc
@@ -7912,9 +7975,22 @@ export class FleetStore {
     direction(b, a);
     // Each participant's own terminal speech, which is addressed to its author
     // rather than to the other party (see `between` in desugarMessageFilter).
-    // Walked on idx_events_from per participant.
+    // Walked per participant on idx_events_from_type_ts, which seeks
+    // (from_id, 'activity') and stops at the page. On idx_events_from this
+    // branch read every event the participant ever wrote looking for activity
+    // rows: 12.3-20.9 s for `skip <> X` on the iMac store, returning 0 rows
+    // (2026-11-15). A type list without `activity`, or an exclusion of it,
+    // can match nothing here, so the branch is not run.
     const participants = [...new Set([...a, ...b])];
-    for (const id of participants) {
+    const wantsActivity = (!typeList || typeList.includes('activity')) && !(excludeTypes || []).includes('activity');
+    for (const id of wantsActivity ? participants : []) {
+      if (fromType) {
+        branches.push(`SELECT * FROM (SELECT ${cols} FROM events INDEXED BY idx_events_from_type_ts
+      WHERE events.from_id = ? AND events.type = 'activity'${restTailSql}
+      ORDER BY events.timestamp ${order}, events.id ${order} LIMIT ?)`);
+        params.push(id, ...restTailParams, limit);
+        continue;
+      }
       branches.push(`SELECT * FROM (SELECT ${cols} FROM events INDEXED BY idx_events_from
       WHERE events.from_id = ? AND events.type = 'activity'${tailSql}
       ORDER BY events.timestamp ${order}, events.id ${order} LIMIT ?)`);
@@ -8023,16 +8099,19 @@ export class FleetStore {
   // bin/build-session-history-index.mjs, not in the boot-path index block, so a
   // database can legitimately be without it. `INDEXED BY` a missing index is a
   // hard SQLite error rather than a slower plan, so anything naming it has to
-  // ask first. Memoized: an index is not dropped under a running store, and the
-  // check would otherwise run on every bounded search.
+  // ask first. idx_events_from_type_ts is in the same position on a populated
+  // store. Presence is remembered, absence is not: an index is not dropped
+  // under a running store, but the attended build adds one under a running
+  // search child, which should start using it without a restart. The absent
+  // check is one sqlite_master lookup.
   _hasIndex(name) {
-    this._indexPresence = this._indexPresence || new Map();
-    if (!this._indexPresence.has(name)) {
-      this._indexPresence.set(name, !!this.db.prepare(
-        "SELECT 1 FROM sqlite_master WHERE type='index' AND name = ?"
-      ).get(name));
-    }
-    return this._indexPresence.get(name);
+    this._indexPresence = this._indexPresence || new Set();
+    if (this._indexPresence.has(name)) return true;
+    const present = !!this.db.prepare(
+      "SELECT 1 FROM sqlite_master WHERE type='index' AND name = ?"
+    ).get(name);
+    if (present) this._indexPresence.add(name);
+    return present;
   }
 
   // A name binds at the point of use. `resolveAgentSpans` is the primitive: it
