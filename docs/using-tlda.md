@@ -612,6 +612,15 @@ models:
             high: {}
 ```
 
+Codex models (`harness.kind: codex`) additionally accept `personality`
+(`friendly`, `pragmatic`, or `none`, either in `options.personality` or under
+`harness`), `effort` (`model_reasoning_effort`), `developer_instructions`, and
+`model_instructions_file`. In Codex's `models_cache.json`, GPT-6 models have no
+`personality` placeholder in `instructions_template` (their `# Personality`
+section is static prose), so `developer_instructions` (or
+`model_instructions_file`) is what steers GPT-6 behavior at developer-message
+priority.
+
 Do not place tokens in YAML. Tokens live in `~/.config/tlda/tokens.json` or the
 corresponding environment variables.
 

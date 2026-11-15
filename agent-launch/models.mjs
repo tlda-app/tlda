@@ -1,9 +1,95 @@
+// Codex CLI `personality` variants accepted by `codex -c personality="..."`.
+// Note: in `~/.codex/models_cache.json`, GPT-5 models interpolate `personality`
+// in `instructions_template`, whereas GPT-6 models (`gpt-6*`, e.g. `gpt-6.1-sol`,
+// `gpt-6-astra`, `gpt-6.1-terra`, `gpt-6-sol`, `gpt-6-luna`) hardcode their
+// `# Personality` prose in `model_messages.instructions_template` with no
+// `{{ personality }}` placeholder (`instructions_variables` is absent). On GPT-6
+// models, `developer_instructions` (or `model_instructions_file`) is what steers
+// behavior and tone at developer-message priority.
+export const CODEX_PERSONALITIES = Object.freeze(['friendly', 'pragmatic', 'none'])
+export const CODEX_PERSONALITY_SET = new Set(CODEX_PERSONALITIES)
+
+export function normalizeCodexPersonality(value, label = 'Codex personality') {
+  if (value == null || value === '') return null
+  const clean = String(value).trim().toLowerCase()
+  if (!CODEX_PERSONALITY_SET.has(clean)) {
+    throw new Error(`invalid ${label} "${value}"; allowed: ${CODEX_PERSONALITIES.join(', ')}`)
+  }
+  return clean
+}
+
+export function normalizeCodexDeveloperInstructions(value, label = 'developer_instructions') {
+  if (value == null || value === '') return null
+  if (typeof value !== 'string') throw new Error(`${label} must be a string`)
+  if (value.includes('\0')) throw new Error(`${label} must not contain NUL bytes`)
+  return value
+}
+
+export function normalizeCodexModelInstructionsFile(value, label = 'model_instructions_file') {
+  if (value == null || value === '') return null
+  if (typeof value !== 'string') throw new Error(`${label} must be a path string`)
+  const clean = value.trim()
+  if (!clean || /[\0\r\n]/.test(clean)) {
+    throw new Error(`${label} must be a single-line file path`)
+  }
+  return clean
+}
+
+function pickDistinctField(source, snakeKey, camelKey, context) {
+  const hasSnake = source && Object.prototype.hasOwnProperty.call(source, snakeKey) && source[snakeKey] != null && source[snakeKey] !== ''
+  const hasCamel = source && Object.prototype.hasOwnProperty.call(source, camelKey) && source[camelKey] != null && source[camelKey] !== ''
+  if (hasSnake && hasCamel && source[snakeKey] !== source[camelKey]) {
+    throw new Error(`${context}: conflicting "${snakeKey}" and "${camelKey}" values`)
+  }
+  if (hasSnake) return source[snakeKey]
+  if (hasCamel) return source[camelKey]
+  return undefined
+}
+
+export function normalizeCodexControls(source = {}, context = 'codex') {
+  if (!source || typeof source !== 'object' || Array.isArray(source)) return {}
+  const personality = normalizeCodexPersonality(source.personality, `${context} personality`)
+  const developerInstructions = normalizeCodexDeveloperInstructions(
+    pickDistinctField(source, 'developer_instructions', 'developerInstructions', context),
+    `${context}.developer_instructions`,
+  )
+  const modelInstructionsFile = normalizeCodexModelInstructionsFile(
+    pickDistinctField(source, 'model_instructions_file', 'modelInstructionsFile', context),
+    `${context}.model_instructions_file`,
+  )
+  return {
+    ...(personality ? { personality } : {}),
+    ...(developerInstructions ? { developerInstructions } : {}),
+    ...(modelInstructionsFile ? { modelInstructionsFile } : {}),
+  }
+}
+
+export function validateCodexOptionDefinitions(options = {}, alias = 'codex') {
+  if (!options?.personality?.values) return
+  for (const key of Object.keys(options.personality.values)) {
+    normalizeCodexPersonality(key, `model option personality for "${alias}"`)
+  }
+}
+
 function normalizeSpec(spec) {
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null
   const alias = String(spec.alias || '').trim()
   const id = String(spec.id || spec.model || '').trim()
   const harness = String(spec.harness || '').trim().toLowerCase()
   if (!alias || !id || !harness) return null
+  const options = normalizeModelOptions(spec.options)
+  let harnessOptions = spec.harnessOptions && typeof spec.harnessOptions === 'object' && !Array.isArray(spec.harnessOptions)
+    ? { ...spec.harnessOptions }
+    : undefined
+  if (harness === 'codex') {
+    validateCodexOptionDefinitions(options, alias)
+    const specControls = normalizeCodexControls(spec, `models.values.${alias}`)
+    const harnessControls = normalizeCodexControls(harnessOptions || {}, `models.values.${alias}.harness`)
+    const mergedControls = { ...specControls, ...harnessControls }
+    if (Object.keys(mergedControls).length > 0 || harnessOptions) {
+      harnessOptions = { ...(harnessOptions || {}), ...mergedControls }
+    }
+  }
   return {
     ...spec,
     alias,
@@ -15,7 +101,8 @@ function normalizeSpec(spec) {
     group: spec.group ? String(spec.group).trim() : (spec.provider ? String(spec.provider).trim().toLowerCase() : harness),
     level: Number.isFinite(Number(spec.level)) ? Number(spec.level) : null,
     description: typeof spec.description === 'string' ? spec.description : '',
-    options: normalizeModelOptions(spec.options),
+    options,
+    ...(harnessOptions ? { harnessOptions } : {}),
     tags: Array.isArray(spec.tags) ? spec.tags.map(tag => String(tag).trim()).filter(Boolean) : [],
     available: spec.available !== false,
     verified: spec.verified !== false,
@@ -91,10 +178,25 @@ export function resolveModelSpec(model, { config = {}, harness = null } = {}) {
 // `effort: undefined`, the seat request sent no effort, and launchMintProcess
 // emitted a command with no --effort. Resolve through here wherever the
 // resolved alias feeds a launch, so the configured default survives.
-export function resolveLaunchModelSpec(model, { config = {}, allowDefaultModel = true, modelOptions = {}, effort } = {}) {
+export function resolveLaunchModelSpec(model, {
+  config = {},
+  allowDefaultModel = true,
+  modelOptions = {},
+  effort,
+  personality,
+  developerInstructions,
+  developer_instructions,
+  modelInstructionsFile,
+  model_instructions_file,
+} = {}) {
   const normalized = normalizeSpawnModelKwargs({
     ...(modelOptions && typeof modelOptions === 'object' && !Array.isArray(modelOptions) ? modelOptions : {}),
     ...(effort != null && effort !== '' ? { effort } : {}),
+    ...(personality != null && personality !== '' ? { personality } : {}),
+    ...(developerInstructions != null && developerInstructions !== '' ? { developerInstructions } : {}),
+    ...(developer_instructions != null && developer_instructions !== '' ? { developer_instructions } : {}),
+    ...(modelInstructionsFile != null && modelInstructionsFile !== '' ? { modelInstructionsFile } : {}),
+    ...(model_instructions_file != null && model_instructions_file !== '' ? { model_instructions_file } : {}),
     model,
   }, { config, allowDefaultModel })
   return {
@@ -107,7 +209,7 @@ export function resolveLaunchModelSpec(model, { config = {}, allowDefaultModel =
 export function normalizeSpawnModelKwargs(kwargs = {}, { config = {}, allowDefaultModel = true } = {}) {
   const source = kwargs && typeof kwargs === 'object' && !Array.isArray(kwargs) ? kwargs : {}
   const model = String(source.model || '').trim() || (allowDefaultModel ? defaultModelAlias(config) : '')
-  const spec = resolveModelSpec(model, { config })
+  const baseSpec = resolveModelSpec(model, { config })
   const options = {}
   const activeOptionSpecs = {}
   const warnings = []
@@ -117,26 +219,69 @@ export function normalizeSpawnModelKwargs(kwargs = {}, { config = {}, allowDefau
     for (const [name, optionSpec] of Object.entries(optionSpecs || {})) {
       knownKeys.add(name)
       activeOptionSpecs[name] = optionSpec
-      const hasValue = Object.prototype.hasOwnProperty.call(source, name)
+      const hasValue = Object.prototype.hasOwnProperty.call(source, name) && source[name] != null
       const value = hasValue ? String(source[name]) : String(optionSpec.default || '')
-      if (!value) throw new Error(`missing required model option "${name}" for "${spec.alias}"`)
+      if (!value) throw new Error(`missing required model option "${name}" for "${baseSpec.alias}"`)
       if (!Object.prototype.hasOwnProperty.call(optionSpec.values || {}, value)) {
         const values = Object.keys(optionSpec.values || {}).join(', ')
-        throw new Error(`invalid model option ${name}="${value}" for "${spec.alias}"${values ? `; allowed: ${values}` : ''}`)
+        throw new Error(`invalid model option ${name}="${value}" for "${baseSpec.alias}"${values ? `; allowed: ${values}` : ''}`)
       }
       options[name] = value
       const selected = optionSpec.values?.[value]
       // Warn on a choice, not on a default. A configured default is the
       // considered setting; the warning exists for someone overriding it.
       if (hasValue && selected?.warn) {
-        warnings.push({ option: name, value, model: spec.alias, message: String(selected.warn) })
+        warnings.push({ option: name, value, model: baseSpec.alias, message: String(selected.warn) })
       }
       if (selected?.options) visit(selected.options)
     }
   }
-  visit(spec.options || {})
+  visit(baseSpec.options || {})
+
+  let codexControls = {}
+  let spec = baseSpec
+  if (baseSpec.harness === 'codex') {
+    for (const key of [
+      'personality',
+      'developer_instructions',
+      'developerInstructions',
+      'model_instructions_file',
+      'modelInstructionsFile',
+    ]) {
+      knownKeys.add(key)
+    }
+    const callerControls = normalizeCodexControls(
+      {
+        ...(Object.prototype.hasOwnProperty.call(options, 'personality') ? {} : { personality: source.personality }),
+        developer_instructions: source.developer_instructions,
+        developerInstructions: source.developerInstructions,
+        model_instructions_file: source.model_instructions_file,
+        modelInstructionsFile: source.modelInstructionsFile,
+      },
+      `model "${baseSpec.alias}"`,
+    )
+    if (callerControls.personality && !options.personality) {
+      options.personality = callerControls.personality
+    }
+    codexControls = {
+      ...(baseSpec.harnessOptions ? normalizeCodexControls(baseSpec.harnessOptions, `models.values.${baseSpec.alias}.harness`) : {}),
+      ...(options.personality ? { personality: normalizeCodexPersonality(options.personality, `model option personality for "${baseSpec.alias}"`) } : {}),
+      ...callerControls,
+    }
+    if (Object.keys(codexControls).length > 0 || options.effort) {
+      spec = {
+        ...baseSpec,
+        harnessOptions: {
+          ...(baseSpec.harnessOptions || {}),
+          ...(options.effort ? { effort: options.effort } : {}),
+          ...codexControls,
+        },
+      }
+    }
+  }
+
   const unknown = Object.keys(source).filter(key => !knownKeys.has(key) && source[key] != null && source[key] !== '')
-  if (unknown.length) throw new Error(`unknown model option(s) for "${spec.alias}": ${unknown.join(', ')}`)
+  if (unknown.length) throw new Error(`unknown model option(s) for "${baseSpec.alias}": ${unknown.join(', ')}`)
   return {
     model: spec.alias,
     alias: spec.alias,
@@ -147,6 +292,7 @@ export function normalizeSpawnModelKwargs(kwargs = {}, { config = {}, allowDefau
     level: spec.level,
     description: spec.description,
     options,
+    ...(baseSpec.harness === 'codex' ? { codexControls } : {}),
     activeOptionSpecs,
     warnings,
     spec,

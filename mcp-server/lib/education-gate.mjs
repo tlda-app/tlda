@@ -3,20 +3,20 @@ import os from 'node:os'
 import path from 'node:path'
 import { resolveAgentSurface } from '../../shared/agent-surface.mjs'
 
-// ---- education gate for non-Claude agents ----
+// ---- MCP-boundary education gate ----
 //
-// Mirrors Claude's PreToolUse skill mandate at the MCP boundary. Claude agents
-// are gated by their harness hook and never reach this path. Codex, agy, muse
-// and goose agents have no such hook, so the SAME qualifications rules are
-// enforced here, against the tlda server's /api/education/check endpoint. On a
-// gated call the tool is BLOCKED and the owed skill(s) are named. Goose clears
-// that by loading the skill with native Summon; other non-Claude agents clear it
-// by reading the SKILL.md natively. An agent may instead call
+// Enforces the fleet's skill qualification rules at the MCP boundary for
+// harnesses whose MCP server owns GATED_MCP_TOOLS (`codex`, `muse`, `agy`, etc.;
+// `claude` enforces them via its PreToolUse hook and skips this gate so tools
+// are never double-gated). Checked against the tlda server's
+// `/api/education/check` endpoint. On a gated call the tool is BLOCKED and the
+// owed skill(s) are named. Agents clear that by reading the SKILL.md natively
+// (or loading it with native Summon when applicable). An agent may instead call
 // `dismiss(skills:[…], reason:"…")` if it judges one irrelevant, which records
 // the dismissal and shows Skip the reason — except while a chat to Skip is held
 // by the block: that debt is cleared only by reading the skill. The block is
 // sticky: the server re-derives the owed set each call, so it lifts only once
-// every required skill is loaded/read or dismissed, exactly like the Claude gate.
+// every required skill is loaded/read or dismissed.
 //
 // Fail-OPEN by design: when the endpoint is unreachable, times out or answers
 // non-200, or when a required skill's SKILL.md is missing from every candidate
@@ -31,6 +31,43 @@ export const GATED_MCP_TOOLS = {
   report: { tool: 'tlda/report' },
   chat: { tool: 'tlda/chat', content: args => typeof args?.message === 'string' ? args.message : '' },
   delegate: { tool: 'tlda/delegate' },
+}
+
+export const GATED_MCP_TOOL_NORMS = new Set(
+  Object.values(GATED_MCP_TOOLS).map(spec => spec.tool),
+)
+
+// Normalize MCP tool names across Claude/Codex/Muse (`mcp__tlda__chat`),
+// Antigravity eager (`mcp_tlda_chat`), and normalized (`tlda/chat`)
+// representations so a PreToolUse hook enabled on harnesses with `educationGate`
+// can skip the exact set this MCP gate already enforces (including `tlda/dismiss`
+// for `skipChatHold`).
+export function normalizeMcpToolName(toolName) {
+  const raw = String(toolName || '').trim()
+  if (!raw) return ''
+  if (raw.startsWith('mcp__')) {
+    const rest = raw.slice('mcp__'.length)
+    const idx = rest.indexOf('__')
+    if (idx > 0) return `${rest.slice(0, idx)}/${rest.slice(idx + 2)}`
+  }
+  if (raw.startsWith('mcp_tlda_')) {
+    return `tlda/${raw.slice('mcp_tlda_'.length)}`
+  }
+  return raw
+}
+
+export function isMcpEducationGatedTool(toolName, toolInput = {}) {
+  const norm = normalizeMcpToolName(toolName)
+  if (GATED_MCP_TOOL_NORMS.has(norm) || norm === 'tlda/dismiss') return true
+  const base = String(toolName || '').split('/').pop()
+  const args = toolInput?.toolCall?.args && typeof toolInput.toolCall.args === 'object'
+    ? { ...toolInput.toolCall.args, ...toolInput }
+    : (toolInput || {})
+  if (base === 'call_mcp_tool' && String(args.ServerName || '') === 'tlda') {
+    const lazyNorm = `tlda/${String(args.ToolName || '').trim()}`
+    if (GATED_MCP_TOOL_NORMS.has(lazyNorm) || lazyNorm === 'tlda/dismiss') return true
+  }
+  return false
 }
 
 // First line of a block on a tool whose call would otherwise have sent
@@ -144,7 +181,6 @@ export function createEducationGate({
     const text = [
       ...(NOT_SENT_LINES[name] ? [NOT_SENT_LINES[name], ``] : []),
       `⚠️ Before \`${name}\`, you must clear ${owed.length} required skill(s): ${list}.`,
-      `These are the same playbook(s) a Claude agent is force-gated into here.`,
       ``,
       `Do ${toSkip ? 'this' : 'ONE of these'} for each, then call \`${name}\` again:`,
       ...satisfyLines,

@@ -11,7 +11,13 @@ import {
   resolveTranscript,
 } from '../../agent-runtime/resolve-transcript.mjs'
 import { activeEnvName, gitAuthorEnv } from '../identity.mjs'
-import { resolveCodexModel, resolveCodexModelSelection } from '../models.mjs'
+import {
+  normalizeCodexDeveloperInstructions,
+  normalizeCodexModelInstructionsFile,
+  normalizeCodexPersonality,
+  resolveCodexModel,
+  resolveCodexModelSelection,
+} from '../models.mjs'
 import { HOOK_TIMEOUT_SECONDS, PROMPT_HOOK_TIMEOUT_SECONDS, loginPrompt } from './claude.mjs'
 import { agentHookCommand, writeHookAuthHeader } from './agent-hook-command.mjs'
 import { dnsAliasPreloadPath } from './dns-alias-preload.mjs'
@@ -152,7 +158,7 @@ function sq(value) {
 }
 
 function tomlBasicString(value) {
-  return `"${String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+  return JSON.stringify(String(value))
 }
 
 function cenv(key, value) {
@@ -221,6 +227,12 @@ export function buildCmd({
   tmuxSession,
   model,
   effort,
+  personality,
+  developerInstructions,
+  developer_instructions,
+  modelInstructionsFile,
+  model_instructions_file,
+  modelOptions = {},
   name,
   cwd,
   api,
@@ -296,8 +308,42 @@ export function buildCmd({
     parts.push(cenv('TLDA_NODE_DNS_ALIAS_HOST', dnsAlias.host))
     parts.push(cenv('TLDA_NODE_DNS_ALIAS_ADDR', dnsAlias.address))
   }
+  const resolvedEffort = effort ?? modelOptions?.effort ?? harnessOptions?.effort ?? null
+  const resolvedPersonality = normalizeCodexPersonality(
+    personality ?? modelOptions?.personality ?? harnessOptions?.personality,
+  )
+  // In `~/.codex/models_cache.json`, GPT-5 models expand `personality`
+  // (`friendly | pragmatic | none`) in `instructions_template`, whereas GPT-6
+  // models (`gpt-6*`) hardcode `# Personality` directly in
+  // `model_messages.instructions_template` with no `{{ personality }}`
+  // placeholder (`instructions_variables` is absent). On GPT-6 models,
+  // `developer_instructions` (or `model_instructions_file`) is what steers
+  // behavior at developer-message priority.
+  const resolvedDeveloperInstructions = normalizeCodexDeveloperInstructions(
+    developerInstructions
+      ?? developer_instructions
+      ?? modelOptions?.developerInstructions
+      ?? modelOptions?.developer_instructions
+      ?? harnessOptions?.developerInstructions
+      ?? harnessOptions?.developer_instructions,
+  )
+  const rawInstructionsFile = normalizeCodexModelInstructionsFile(
+    modelInstructionsFile
+      ?? model_instructions_file
+      ?? modelOptions?.modelInstructionsFile
+      ?? modelOptions?.model_instructions_file
+      ?? harnessOptions?.modelInstructionsFile
+      ?? harnessOptions?.model_instructions_file,
+  )
+  const resolvedInstructionsFile = rawInstructionsFile?.startsWith('~/')
+    ? path.join(env.HOME || os.homedir(), rawInstructionsFile.slice(2))
+    : rawInstructionsFile
+
   if (model) parts.push(`-m ${sq(model)}`)
-  if (effort) parts.push(`-c ${sq(`model_reasoning_effort=${tomlBasicString(effort)}`)}`)
+  if (resolvedEffort) parts.push(`-c ${sq(`model_reasoning_effort=${tomlBasicString(resolvedEffort)}`)}`)
+  if (resolvedPersonality) parts.push(`-c ${sq(`personality=${tomlBasicString(resolvedPersonality)}`)}`)
+  if (resolvedDeveloperInstructions) parts.push(`-c ${sq(`developer_instructions=${tomlBasicString(resolvedDeveloperInstructions)}`)}`)
+  if (resolvedInstructionsFile) parts.push(`-c ${sq(`model_instructions_file=${tomlBasicString(resolvedInstructionsFile)}`)}`)
   if (cwd) parts.push(`-C ${sq(cwd)}`)
   // The code decides no sandbox/permission argument. Every launch flag — including
   // the sandbox setting — comes from the daemon config (harnessOptions) and is
@@ -329,5 +375,5 @@ export function resumeId(handle) {
 }
 
 export function kickoffPrompt(name) {
-  return `${loginPrompt()} Then, before task work, read the project guidance in AGENTS.md if it exists. Do not read CLAUDE.md; in this repo it is a template source for AGENTS.md, not agent-facing guidance. Follow the guidance you find. If a tlda MCP tool blocks on required skill(s), read each named skill with skill("<name>") or dismiss it with a specific reason, then retry the blocked tool. Non-Claude guidance contract: respond in the visible channel before acting when the user is waiting; browser-visible or user-visible reports are ground truth; do not claim fixed or done without checking the right surface; do not ask the user to verify routine fixes you can verify; if corrected, stop and change course before continuing; proof obligations are requirements, not optional suggestions.`
+  return `${loginPrompt()} Then, before task work, read the project guidance in AGENTS.md if it exists. Do not read CLAUDE.md; in this repo it is a template source for AGENTS.md, not agent-facing guidance. Follow the guidance you find. If a tool blocks on required skill(s), read each required SKILL.md path named in the block in full with your native file-reading tool (or call dismiss with a specific reason when a skill genuinely does not apply), then retry the blocked tool.`
 }

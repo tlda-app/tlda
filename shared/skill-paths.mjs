@@ -31,11 +31,12 @@ function skillNameFromAgentsSkills(absPath) {
   return null
 }
 
-export function skillNameFromSkillMdPath(filePath) {
+export function skillNameFromSkillMdPath(filePath, env = process.env) {
   const abs = normalizePath(filePath)
   if (!abs.endsWith(path.sep + 'SKILL.md')) return null
   const home = os.homedir()
   const bases = [
+    env?.TLDA_AGENT_CONFIG_DIR && path.join(env.TLDA_AGENT_CONFIG_DIR, 'skills'),
     path.join(home, '.claude', 'skills'),
     path.join(home, '.codex', 'skills'),
     path.join(home, '.gemini', 'config', 'skills'),
@@ -43,7 +44,7 @@ export function skillNameFromSkillMdPath(filePath) {
     SHARED_FLEET_SKILLS_DIR,
     path.join(home, '.agents', 'skills'),
     path.join(path.sep, 'etc', 'codex', 'skills'),
-  ]
+  ].filter(Boolean)
   for (const base of bases) {
     const name = skillNameFromBase(abs, base)
     if (name) return name

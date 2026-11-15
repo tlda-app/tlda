@@ -149,8 +149,53 @@ function parseTailRange(words, totalLines, cwd) {
   return files.map(filePath => ({ filePath, start, end }))
 }
 
+const SHELL_READ_TOOLS = new Set([
+  'Bash',
+  'bash',
+  'exec',
+  'exec_command',
+  'shell',
+  'shell_command',
+  'local_shell',
+  'run_command',
+])
+
+export function extractShellCommandText(raw) {
+  if (Array.isArray(raw)) {
+    if (
+      raw.length >= 3
+      && /^(?:ba|z|da|k)?sh$/.test(path.basename(String(raw[0] || '')))
+      && /^-[A-Za-z]*c[A-Za-z]*$/.test(String(raw[1] || ''))
+    ) {
+      return String(raw[2] || '')
+    }
+    return raw.map(v => String(v ?? '')).join(' ')
+  }
+  return typeof raw === 'string' ? raw : ''
+}
+
+export function isShellReadTool(tool) {
+  return SHELL_READ_TOOLS.has(String(tool || ''))
+}
+
+export function isFileReadTool(tool) {
+  const raw = String(tool || '')
+  if (raw === 'Read') return true
+  const base = raw.replace(/^mcp__/, '').replace(/__/g, '/').split('/').pop()
+  return base === 'read_file' || base === 'view_file'
+}
+
 export function parsePartialSkillReadCommand(command, options = {}) {
-  const words = shellWords(command)
+  const text = extractShellCommandText(command)
+  const words = shellWords(text)
+  if (
+    words.length === 3
+    && /^(?:ba|z|da|k)?sh$/.test(path.basename(words[0]))
+    && /^-[A-Za-z]*c[A-Za-z]*$/.test(words[1])
+    && options._unwrapped !== true
+  ) {
+    return parsePartialSkillReadCommand(words[2], { ...options, _unwrapped: true })
+  }
   const cwd = options.cwd || process.cwd()
   const ranges = []
   for (let i = 0; i < words.length; i++) {
@@ -189,17 +234,29 @@ export function parsePartialSkillReadCommand(command, options = {}) {
 
 // Resolve on the machine holding the skill. The server may run on another host.
 export function skillReadRanges(tool, input = {}, options = {}) {
-  if (tool === 'Bash') return parsePartialSkillReadCommand(input.command, options)
-  const base = String(tool || '').replace(/^mcp__/, '').replace(/__/g, '/').split('/').pop()
-  if (tool !== 'Read' && base !== 'read_file') return []
-  const filePath = normalizePath(input.file_path || input.path, options.cwd)
+  const args = input?.toolCall?.args && typeof input.toolCall.args === 'object'
+    ? { ...input.toolCall.args, ...input }
+    : (input || {})
+  const cwd = options.cwd || args.workdir || args.cwd || args.Cwd
+  if (isShellReadTool(tool)) {
+    const cmd = extractShellCommandText(args.command ?? args.cmd ?? args.CommandLine)
+    return parsePartialSkillReadCommand(cmd, { ...options, cwd })
+  }
+  if (!isFileReadTool(tool)) return []
+  const rawFile = args.file_path ?? args.path ?? args.AbsolutePath ?? args.Path ?? args.TargetFile
+  const filePath = normalizePath(rawFile, cwd)
   const skillKey = skillKeyFromSkillMdPath(filePath)
   if (!skillKey) return []
   try {
     const totalLines = lineCount(filePath)
-    const start = parsePositiveInt(input.offset) || 1
-    const limit = parsePositiveInt(input.limit)
-    return [{ filePath, skillKey, totalLines, start, end: limit ? Math.min(totalLines, start + limit - 1) : totalLines }]
+    const start = parsePositiveInt(args.offset ?? args.StartLine ?? args.start_line) || 1
+    const endLine = parsePositiveInt(args.EndLine ?? args.end_line)
+    const limit = parsePositiveInt(args.limit ?? args.max_lines)
+    const end = endLine
+      ? Math.min(totalLines, endLine)
+      : (limit ? Math.min(totalLines, start + limit - 1) : totalLines)
+    if (totalLines > 0 && start > end) return []
+    return [{ filePath, skillKey, totalLines, start, end }]
   } catch { return [] }
 }
 

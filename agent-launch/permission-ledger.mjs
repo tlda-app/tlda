@@ -15,6 +15,10 @@ import {
   validateDaemonConfigTopLevel,
   validateProjectDaemonOverrideTopLevel,
 } from '../shared/daemon-config-schema.mjs'
+import {
+  normalizeCodexControls,
+  validateCodexOptionDefinitions,
+} from './models.mjs'
 
 function nowIso() {
   return new Date().toISOString()
@@ -319,11 +323,23 @@ function normalizeDaemonModelRows(models = {}) {
     const id = row.id || row.provider_model || row.providerModel || (typeof value === 'string' ? value : null)
     if (!id) throw new Error(`daemon model "${key}" must specify an id/provider_model`)
     const cap = row.cap || row.permission || row.permissionGrant || row.model_cap || null
-    const ownHarnessOptions = normalizeHarnessOptions(row)
+    const ownHarnessOptions = normalizeHarnessOptions(row, { harness, alias: key })
     const inheritedHarnessOptions = defaults.harnessOptions || { required: [], preferences: [], env: {}, controls: false, options: {} }
     const group = String(row.group || defaults.group || explicitProvider || harness).trim()
     const level = row.level == null ? null : Number(row.level)
     if (row.level != null && !Number.isFinite(level)) throw new Error(`daemon model "${key}" level must be numeric`)
+    const normalizedOptions = normalizeChoiceOptions(row.options, `models.values.${key}.options`)
+    if (harness === 'codex') validateCodexOptionDefinitions(normalizedOptions, key)
+    const hasOwnHarnessOptions = Boolean(
+      ownHarnessOptions.required.length
+      || ownHarnessOptions.preferences.length
+      || Object.keys(ownHarnessOptions.env).length
+      || ownHarnessOptions.controls
+      || Object.keys(ownHarnessOptions.options).length
+      || ownHarnessOptions.personality
+      || ownHarnessOptions.developerInstructions
+      || ownHarnessOptions.modelInstructionsFile,
+    )
     modelSpecs[key] = {
       alias: key,
       id: String(id),
@@ -332,12 +348,12 @@ function normalizeDaemonModelRows(models = {}) {
       group,
       ...(level == null ? {} : { level }),
       ...(typeof row.description === 'string' ? { description: row.description } : {}),
-      options: normalizeChoiceOptions(row.options, `models.values.${key}.options`),
+      options: normalizedOptions,
       ...(Array.isArray(row.tags) ? { tags: row.tags } : {}),
       ...(typeof row.available === 'boolean' ? { available: row.available } : {}),
       ...(typeof row.verified === 'boolean' ? { verified: row.verified } : {}),
       ...(cap ? { cap } : {}),
-      harnessOptions: (ownHarnessOptions.required.length || ownHarnessOptions.preferences.length || Object.keys(ownHarnessOptions.env).length || ownHarnessOptions.controls || Object.keys(ownHarnessOptions.options).length)
+      harnessOptions: hasOwnHarnessOptions
         ? ownHarnessOptions
         : inheritedHarnessOptions,
     }
@@ -379,7 +395,7 @@ function stringList(value, label) {
   return value.map(v => String(v || '').trim()).filter(Boolean)
 }
 
-function normalizeHarnessOptions(row = {}) {
+function normalizeHarnessOptions(row = {}, { harness = '', alias = '' } = {}) {
   const source = row.harness || row.launch || row
   if (!source || typeof source !== 'object' || Array.isArray(source)) {
     return { required: [], preferences: [], env: {}, controls: false, options: {} }
@@ -396,12 +412,21 @@ function normalizeHarnessOptions(row = {}) {
       String(name).trim(),
       stringList(values, `harness option "${name}"`),
     ]).filter(([name, values]) => name && values.length))
+  const kind = String(harness || source.kind || row.kind || '').trim().toLowerCase()
+  const context = alias ? `models.values.${alias}` : 'harness'
+  const codexControls = kind === 'codex'
+    ? {
+        ...normalizeCodexControls(row, context),
+        ...(source !== row ? normalizeCodexControls(source, `${context}.harness`) : {}),
+      }
+    : {}
   return {
     required,
     preferences,
     env,
     controls,
     options,
+    ...codexControls,
   }
 }
 

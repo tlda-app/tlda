@@ -69,8 +69,8 @@ export function resumeId(handle) {
   return handle?.sessionId || null
 }
 
-// Same fleet kickoff contract as the other non-Claude harnesses. The text
-// lives in one place (codex) so the contract cannot drift between adapters.
+// Shared fleet kickoff contract. The text lives in one place (codex) so the
+// contract cannot drift between adapters.
 export function kickoffPrompt(name) {
   return codexKickoffPrompt(name)
 }

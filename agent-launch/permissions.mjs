@@ -120,6 +120,12 @@ function normalizeHarnessOptionRow(row) {
     preferences,
     env: row.env && typeof row.env === 'object' && !Array.isArray(row.env) ? row.env : {},
     controls: row.controls !== false && (row.controls === true || required.length > 0),
+    ...(row.effort ? { effort: row.effort } : {}),
+    ...(row.personality ? { personality: row.personality } : {}),
+    ...(row.developerInstructions ? { developerInstructions: row.developerInstructions } : {}),
+    ...(row.developer_instructions ? { developer_instructions: row.developer_instructions } : {}),
+    ...(row.modelInstructionsFile ? { modelInstructionsFile: row.modelInstructionsFile } : {}),
+    ...(row.model_instructions_file ? { model_instructions_file: row.model_instructions_file } : {}),
   }
 }
 
