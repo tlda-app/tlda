@@ -1,6 +1,16 @@
 import { EditorState, Transaction, type Extension, type StateEffect } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
-import { ensureSyntaxTree, foldEffect, foldable, foldedRanges, syntaxTree, syntaxTreeAvailable, unfoldEffect } from '@codemirror/language'
+import {
+  codeFolding,
+  ensureSyntaxTree,
+  foldEffect,
+  foldable,
+  foldedRanges,
+  syntaxTree,
+  syntaxTreeAvailable,
+  unfoldEffect,
+} from '@codemirror/language'
+import { parseDeckOutline, parsePandocAttrs } from '../../shared/deck-outline.mjs'
 import { rChunkRanges, rChunkStartingAt } from './source-editor-chunks'
 
 /**
@@ -9,7 +19,250 @@ import { rChunkRanges, rChunkStartingAt } from './source-editor-chunks'
  */
 export type FoldDepth = 1 | 2 | 3
 
+export interface DepthFoldOptions {
+  /**
+   * When true (used in the Outline face), speaker notes (`::: {.notes}` and
+   * top-level `::: {.discussion}` divs) fold on their own line underneath
+   * each folded `##` slide heading (and at depth 3) so they can be opened
+   * inline without unfolding the slide's body bullets.
+   */
+  separateNotes?: boolean
+}
+
 const HEADING = /^(?:ATX|Setext)Heading(\d)$/
+const DIV_OPEN_RE = /^[ \t]*(:{3,})[ \t]*(?:\{([^}]*)\}|([A-Za-z][A-Za-z0-9_-]*))[ \t]*$/
+
+export interface NotesDivSpan {
+  openLine: number
+  closeLine: number
+  from: number
+  to: number
+  kind: 'notes' | 'discussion'
+  blockCount: number
+  versions: string[]
+  label: string
+}
+
+function parseNotesFenceLine(text: string): { colons: number; kind: 'notes' | 'discussion'; version: string | null } | null {
+  const m = DIV_OPEN_RE.exec(text)
+  if (!m) return null
+  const colons = m[1].length
+  const attrStr = m[2] !== undefined ? m[2] : `.${m[3]}`
+  const parsed = parsePandocAttrs(attrStr)
+  if (parsed.classes.has('notes')) {
+    return { colons, kind: 'notes', version: parsed.attrs.version || null }
+  }
+  if (parsed.classes.has('discussion')) {
+    return { colons, kind: 'discussion', version: parsed.attrs.version || null }
+  }
+  return null
+}
+
+/**
+ * Scan top-level `::: {.notes}` and `::: {.discussion}` fenced divs inside
+ * `[startLineNo, endLineNo]` (1-based inclusive), respecting fenced code blocks
+ * and nested `:::` divs, and counting inner note/discussion blocks.
+ */
+export function scanNotesDivsInRange(
+  doc: EditorState['doc'],
+  startLineNo = 1,
+  endLineNo = doc.lines,
+): NotesDivSpan[] {
+  const spans: NotesDivSpan[] = []
+  const maxLine = Math.min(doc.lines, endLineNo)
+  let codeFence: { char: string; len: number } | null = null
+
+  for (let n = Math.max(1, startLineNo); n <= maxLine; n++) {
+    const text = doc.line(n).text
+    if (!codeFence) {
+      const cf = text.match(/^[ \t]*(`{3,}|~{3,})/)
+      if (cf) {
+        codeFence = { char: cf[1][0], len: cf[1].length }
+        continue
+      }
+    } else {
+      const closeRe = new RegExp(`^[ \\t]*${codeFence.char}{${codeFence.len},}[ \\t]*$`)
+      if (closeRe.test(text)) codeFence = null
+      continue
+    }
+
+    const opened = parseNotesFenceLine(text)
+    if (!opened) continue
+
+    const openLine = n
+    let depth = 0
+    let innerCode: { char: string; len: number } | null = null
+    let closeLine = -1
+
+    for (let k = n + 1; k <= doc.lines; k++) {
+      const kt = doc.line(k).text
+      if (!innerCode) {
+        const cf = kt.match(/^[ \t]*(`{3,}|~{3,})/)
+        if (cf) {
+          innerCode = { char: cf[1][0], len: cf[1].length }
+          continue
+        }
+        const fence = /^[ \t]*(:{3,})(.*)$/.exec(kt)
+        if (fence) {
+          if (/\S/.test(fence[2])) {
+            depth += 1
+          } else if (depth > 0) {
+            depth -= 1
+          } else if (fence[1].length >= opened.colons) {
+            closeLine = k
+            break
+          }
+        }
+      } else {
+        const closeRe = new RegExp(`^[ \\t]*${innerCode.char}{${innerCode.len},}[ \\t]*$`)
+        if (closeRe.test(kt)) innerCode = null
+      }
+    }
+
+    if (closeLine < 0) continue
+
+    // Count inner blocks (nested `.discussion` divs + top-level prose/list blocks)
+    let blockCount = 0
+    const versions: string[] = []
+    if (opened.kind === 'discussion') {
+      blockCount = 1
+      if (opened.version) versions.push(opened.version)
+    } else {
+      let inPara = false
+      let nestedDepth = 0
+      let nestedCode: { char: string; len: number } | null = null
+      for (let k = openLine + 1; k < closeLine; k++) {
+        const kt = doc.line(k).text
+        if (!nestedCode) {
+          const cf = kt.match(/^[ \t]*(`{3,}|~{3,})/)
+          if (cf) {
+            nestedCode = { char: cf[1][0], len: cf[1].length }
+            if (nestedDepth === 0 && !inPara) {
+              blockCount += 1
+              inPara = true
+            }
+            continue
+          }
+        } else {
+          const closeRe = new RegExp(`^[ \\t]*${nestedCode.char}{${nestedCode.len},}[ \\t]*$`)
+          if (closeRe.test(kt)) nestedCode = null
+          continue
+        }
+
+        const fence = /^[ \t]*(:{3,})(.*)$/.exec(kt)
+        if (fence) {
+          if (/\S/.test(fence[2])) {
+            if (nestedDepth === 0) {
+              inPara = false
+              blockCount += 1
+              const innerParsed = parseNotesFenceLine(kt)
+              if (innerParsed?.version) versions.push(innerParsed.version)
+            }
+            nestedDepth += 1
+          } else if (nestedDepth > 0) {
+            nestedDepth -= 1
+          }
+          continue
+        }
+
+        if (nestedDepth > 0) continue
+        if (!kt.trim()) {
+          inPara = false
+        } else if (!inPara) {
+          blockCount += 1
+          inPara = true
+        }
+      }
+    }
+
+    const countText = blockCount > 0 ? `${blockCount} ${blockCount === 1 ? 'block' : 'blocks'}` : 'empty'
+    const prefix = opened.kind === 'discussion' ? 'discussion' : 'notes'
+    const verSuffix = versions.length > 0 ? ` · ${versions.slice(0, 2).join(', ')}` : ''
+    const label = blockCount > 0 ? `${prefix} (${countText}${verSuffix})` : prefix
+
+    spans.push({
+      openLine,
+      closeLine,
+      from: doc.line(openLine).to,
+      to: doc.line(closeLine).to,
+      kind: opened.kind,
+      blockCount,
+      versions,
+      label,
+    })
+
+    n = closeLine
+  }
+
+  return spans
+}
+
+/**
+ * If `range` is a `##` slide fold that contains a `::: {.notes}` or
+ * `::: {.discussion}` div, return the truncated slide-body fold ending right
+ * before the first notes div (or `null` if there is no non-blank slide body
+ * before the notes div).
+ */
+export function beforeNotesDiv(
+  state: EditorState,
+  range: { from: number; to: number },
+): { bodyRange: { from: number; to: number } | null; notesSpans: NotesDivSpan[] } | null {
+  const startLine = state.doc.lineAt(range.from)
+  const endLine = state.doc.lineAt(range.to)
+  if (endLine.number <= startLine.number) return null
+  const spans = scanNotesDivsInRange(state.doc, startLine.number + 1, endLine.number)
+  if (spans.length === 0) return null
+
+  const firstNotesLine = spans[0].openLine
+  let hasBodyBeforeNotes = false
+  for (let n = startLine.number + 1; n < firstNotesLine; n++) {
+    if (state.doc.line(n).text.trim()) {
+      hasBodyBeforeNotes = true
+      break
+    }
+  }
+  const bodyEnd = state.doc.line(firstNotesLine - 1).to
+  const bodyRange = hasBodyBeforeNotes && bodyEnd > range.from ? { from: range.from, to: bodyEnd } : null
+  return { bodyRange, notesSpans: spans }
+}
+
+/**
+ * Custom CodeMirror `codeFolding` configuration that renders folded
+ * `::: {.notes}` and `::: {.discussion}` blocks as dim `notes (N blocks)` pills,
+ * clickable to unfold just the notes without unfolding the slide's bullets.
+ */
+export function quartoCodeFolding(): Extension {
+  return codeFolding({
+    preparePlaceholder(state, range) {
+      const startLine = state.doc.lineAt(range.from)
+      if (range.from !== startLine.to) return null
+      const opened = parseNotesFenceLine(startLine.text)
+      if (!opened) return null
+      const endLine = state.doc.lineAt(range.to)
+      const spans = scanNotesDivsInRange(state.doc, startLine.number, endLine.number)
+      const match = spans.find(s => s.openLine === startLine.number)
+      return {
+        kind: opened.kind,
+        label: match?.label ?? (opened.kind === 'discussion' ? 'discussion' : 'notes'),
+      }
+    },
+    placeholderDOM(_view, onclick, prepared: { kind?: string; label?: string } | null) {
+      const el = document.createElement('span')
+      if (prepared && prepared.label) {
+        el.className = 'cm-foldPlaceholder cm-foldPlaceholder--notes'
+        el.textContent = prepared.label
+        el.title = 'Click to unfold notes'
+      } else {
+        el.className = 'cm-foldPlaceholder'
+        el.textContent = '…'
+        el.title = 'unfold'
+      }
+      el.setAttribute('aria-label', el.title)
+      el.addEventListener('click', onclick)
+      return el
+    },
+  })
+}
 
 /**
  * The fold ranges for one depth, each the range CodeMirror's own fold
@@ -22,10 +275,15 @@ const HEADING = /^(?:ATX|Setext)Heading(\d)$/
  * nested languages still loading do not matter to it, but without a full
  * tree the caller must not replace the fold set from these ranges.
  */
-export function depthFoldRanges(state: EditorState, depth: FoldDepth): {
+export function depthFoldRanges(
+  state: EditorState,
+  depth: FoldDepth,
+  options?: DepthFoldOptions,
+): {
   ranges: Array<{ from: number; to: number }>
   complete: boolean
 } {
+  const separateNotes = Boolean(options?.separateNotes)
   ensureSyntaxTree(state, state.doc.length, 1000)
   const parsed = state.update({}).state
   const tree = syntaxTree(parsed)
@@ -49,10 +307,33 @@ export function depthFoldRanges(state: EditorState, depth: FoldDepth): {
   })
   const ranges = [...starts].flatMap(start => {
     const range = foldable(parsed, start, parsed.doc.lineAt(start).to)
-    return range ? [depth === 3 ? beforeDivFence(parsed, range) : range] : []
+    if (!range) return []
+    if (depth === 3) return [beforeDivFence(parsed, range)]
+    if (separateNotes && depth === 2) {
+      const split = beforeNotesDiv(parsed, range)
+      if (split) {
+        return [
+          ...(split.bodyRange ? [split.bodyRange] : []),
+          ...split.notesSpans.map(s => ({ from: s.from, to: s.to })),
+        ]
+      }
+    }
+    return [range]
   })
+  const extraNotes =
+    separateNotes && depth === 3
+      ? scanNotesDivsInRange(parsed.doc, 1, parsed.doc.lines).map(s => ({ from: s.from, to: s.to }))
+      : []
+
+  const dedup = new Map<string, { from: number; to: number }>()
+  for (const r of [...ranges, ...extraNotes, ...rChunkRanges(parsed)]) {
+    dedup.set(rangeKey(r), r)
+  }
   // CodeMirror adds folds to its range set in document order.
-  return { ranges: [...ranges, ...rChunkRanges(parsed)].sort((a, b) => a.from - b.from || b.to - a.to), complete }
+  return {
+    ranges: [...dedup.values()].sort((a, b) => a.from - b.from || b.to - a.to),
+    complete,
+  }
 }
 
 // Markdown does not know Quarto's `:::` divs: it reads a closing fence after
@@ -77,25 +358,6 @@ const MARKDOWN_FOLD_OPENER = /^\s*(?:#{1,6}(?:\s|$)|(?:[-+*]|\d+[.)])\s|`{3,}|~{
 
 /**
  * Folds follow the document's structure through every change.
- *
- * A fold is stored as a character range and mapped through each change, and
- * nothing tied it back to the structure it stood for: a remote edit that
- * rewrote around a folded R chunk left the fold on whatever the offsets landed
- * on -- the middle of a prose sentence through half of a new chunk (Skip,
- * homework-07 at 9dec1ab4: "folding my fucking text and not folding my
- * fucking R code") -- and chunks that arrived from elsewhere stayed open,
- * because R chunks were folded only when the file opened.
- *
- * So, in the same transaction as the change:
- * - every fold must still be a fold of the document as it now is: it starts
- *   at the end of a line that opens an R chunk, a `:::` div or a Markdown
- *   heading or list item, and ends where that opener's fold ends. An R chunk
- *   whose fold drifted while its opening fence stayed is folded to the chunk
- *   again; anything else is unfolded.
- * - a change the reader did not make (one with no `userEvent`: another
- *   editor's edit arriving through the shared document) folds every R chunk,
- *   as opening the file does, except the chunk holding the cursor and a chunk
- *   the reader had opened that the change left in place.
  */
 export const structuralFolds: Extension = EditorState.transactionExtender.of(tr => {
   if (!tr.docChanged) return null
@@ -112,7 +374,13 @@ export const structuralFolds: Extension = EditorState.transactionExtender.of(tr 
         return
       }
       const fold = foldable(state, startLine.from, startLine.to)
-      if (fold && fold.from === from && (fold.to === to || beforeDivFence(state, fold).to === to)) {
+      if (
+        fold &&
+        fold.from === from &&
+        (fold.to === to ||
+          beforeDivFence(state, fold).to === to ||
+          beforeNotesDiv(state, fold)?.bodyRange?.to === to)
+      ) {
         folded.add(rangeKey({ from, to }))
         return
       }
@@ -149,13 +417,7 @@ export const structuralFolds: Extension = EditorState.transactionExtender.of(tr 
 /**
  * Stillness for every fold: gutter chevrons, placeholders, CodeMirror's own
  * fold shortcuts, R chunks on open, and the depth commands all dispatch
- * CodeMirror fold effects. The effect-free native paths (the head entering
- * a fold, a delete touching one) only ever remove folds, and adding one
- * always carries foldEffect, so a smaller folded count after the update
- * means a fold closed or opened with no effect. Mapping surviving folds
- * through a document change keeps the count, so typing before a shut fold
- * does nothing. An update that folds nothing fires nothing. A fold pauses
- * Follow until the reader's next wheel.
+ * CodeMirror fold effects.
  */
 export function foldStillness(onFold: () => void): Extension {
   return EditorView.updateListener.of(update => {
@@ -200,8 +462,8 @@ function replaceFolds(view: EditorView, ranges: Array<{ from: number; to: number
  * they are and the command reports false, so the keystroke visibly does
  * nothing rather than half of it.
  */
-export function foldToDepth(view: EditorView, depth: FoldDepth) {
-  const { ranges, complete } = depthFoldRanges(view.state, depth)
+export function foldToDepth(view: EditorView, depth: FoldDepth, options?: DepthFoldOptions) {
+  const { ranges, complete } = depthFoldRanges(view.state, depth, options)
   if (!complete) return false
   replaceFolds(view, ranges)
   return true
@@ -211,6 +473,65 @@ export function foldToDepth(view: EditorView, depth: FoldDepth) {
 export function unfoldToFull(view: EditorView) {
   replaceFolds(view, [])
   return true
+}
+
+/**
+ * Restore Raw-face folding on a Quarto file: unfold heading/bullet/notes folds
+ * while keeping R chunks folded (unless the cursor sits inside one), preserving
+ * the cursor's screen position.
+ */
+export function unfoldOutlineToRaw(view: EditorView) {
+  replaceFolds(view, rChunkRanges(view.state))
+  return true
+}
+
+/**
+ * Find the visible outline anchor line (`#` section at depth 1, `##` slide or
+ * `#` section at depth 2, top-level beat or heading at depth 3) enclosing
+ * `cursorLine` so switching Raw ↔ Outline keeps the active slide/section
+ * folded cleanly and centered in view instead of leaving one slide splayed open.
+ */
+export function anchorLineForOutlineDepth(
+  sourceOrState: string | EditorState,
+  cursorLine: number,
+  depth: FoldDepth,
+): number {
+  const source = typeof sourceOrState === 'string' ? sourceOrState : sourceOrState.doc.toString()
+  const outline = parseDeckOutline({ source })
+  const sections = [
+    ...outline.sections,
+    ...outline.library.filter(e => e.kind === 'section'),
+  ].sort((a, b) => a.sourceLine - b.sourceLine)
+  const slides = [
+    ...outline.orphanSlides,
+    ...outline.sections.flatMap(s => s.slides),
+    ...outline.librarySlides,
+  ].sort((a, b) => a.sourceLine - b.sourceLine)
+
+  if (depth === 1) {
+    const sec = [...sections].reverse().find(s => s.sourceLine <= cursorLine)
+    return sec ? sec.sourceLine : Math.max(1, cursorLine)
+  }
+
+  const slide = [...slides].reverse().find(s => s.sourceLine <= cursorLine && cursorLine <= s.endLine)
+  const sec = [...sections].reverse().find(s => s.sourceLine <= cursorLine && cursorLine <= s.endLine)
+
+  if (depth === 2) {
+    if (slide) return slide.sourceLine
+    if (sec) return sec.sourceLine
+    return Math.max(1, cursorLine)
+  }
+
+  // depth === 3: top-level beat if cursor sits inside a nested bullet or block, else slide/section heading
+  if (slide) {
+    const beat = slide.items.find(it => cursorLine >= it.sourceLine && cursorLine <= it.endLine)
+    if (beat) return beat.sourceLine
+    const note = slide.notes.find(nt => cursorLine >= nt.sourceLine && cursorLine <= nt.endLine)
+    if (note) return note.sourceLine
+    return slide.sourceLine
+  }
+  if (sec) return sec.sourceLine
+  return Math.max(1, cursorLine)
 }
 
 export const foldDepthKeymap = [

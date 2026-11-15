@@ -18,7 +18,7 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { autocompletion, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete'
 import { deckPageRoutes, deckSlides } from '../sourceSlideHover'
 import { rChunkRanges } from './source-editor-chunks'
-import { foldDepthKeymap, structuralFolds } from './source-editor-fold'
+import { foldDepthKeymap, quartoCodeFolding, structuralFolds } from './source-editor-fold'
 
 // legacy-modes types its parsers against @codemirror/streamparser; the parser
 // objects are the ones StreamLanguage takes.
@@ -90,6 +90,20 @@ const quartoTheme = EditorView.theme({
     color: 'var(--text-dim, #8888a0)',
     padding: '0 4px',
   },
+  '.cm-foldPlaceholder--notes': {
+    border: '1px dashed var(--glass-5, rgba(255,255,255,0.14))',
+    borderRadius: '3px',
+    color: 'var(--text-dim, #8888a0)',
+    opacity: '0.78',
+    fontSize: '0.92em',
+    padding: '0 5px',
+    marginLeft: '4px',
+    cursor: 'pointer',
+  },
+  '.cm-foldPlaceholder--notes:hover': {
+    opacity: '1',
+    color: 'var(--text-bright, #c0c0d4)',
+  },
 })
 
 // Completion only inside a place link, never for ordinary words: the deck
@@ -115,6 +129,7 @@ export function quartoEditing(): Extension {
     markdown({ base: markdownLanguage, codeLanguages: chunkLanguage, completeHTMLTags: false }),
     autocompletion({ override: [placeLinkCompletions], icons: false }),
     quartoDivFold,
+    quartoCodeFolding(),
     ...quartoMarks.map(m => marksPlugin(m.re, m.cls)),
     foldGutter(),
     structuralFolds,

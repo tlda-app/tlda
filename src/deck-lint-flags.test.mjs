@@ -7,6 +7,7 @@ import {
   lintFlagsSurfaceAllowed,
   placeFlagsOnSlides,
   slideAtPoint,
+  slideLintIndicator,
   slugifySlideKey,
 } from './deck-lint-flags.mjs'
 
@@ -136,4 +137,19 @@ test('flags show only on the authoring surface', () => {
   assert.equal(lintFlagsSurfaceAllowed({ search: '?doc=week03-slides&preview=1' }), false)
   assert.equal(lintFlagsSurfaceAllowed({ search: '', classroom: true }), false)
   assert.equal(lintFlagsSurfaceAllowed({ search: '', exporting: true }), false)
+})
+
+test('slideLintIndicator derives 6px dot severity, color, and tooltip for SlidesNavigator (§3.2)', () => {
+  assert.equal(slideLintIndicator([]), null)
+  assert.equal(slideLintIndicator(null), null)
+  assert.deepEqual(slideLintIndicator([LOW_PCFG]), {
+    severity: 'discouraged',
+    color: '#64748b',
+    tooltip: 'low-pcfg-logprob: ranks #1',
+  })
+  assert.deepEqual(slideLintIndicator([LOW_PCFG, TITLE_WRAP]), {
+    severity: 'forbidden',
+    color: '#d97706',
+    tooltip: 'low-pcfg-logprob: ranks #1\ntitle-wrap: title wraps',
+  })
 })

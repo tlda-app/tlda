@@ -37,11 +37,24 @@ export interface DeckOutlineItem {
   frameItems?: DeckOutlineItem[]
 }
 
+export interface DeckOutlineNoteBlock {
+  kind: 'discussion' | 'note'
+  version: string | null
+  source: string | null
+  id: string | null
+  text: string
+  raw: string
+  innerRaw: string
+  sourceLine: number
+  endLine: number
+}
+
 export interface DeckOutlineNote {
   sourceLine: number
   endLine: number
   text: string
   raw: string
+  blocks?: DeckOutlineNoteBlock[]
 }
 
 export interface DeckOutlineBackingEntry {
@@ -241,6 +254,40 @@ export interface DeckOutlineCommitResult {
   currentRevision?: string | null
   error?: string
 }
+
+export interface DeckEditIndexNode {
+  kind: 'doc' | 'section' | 'slide' | 'item'
+  id: string | null
+  itemKind?: OutlineItemKind
+  level?: number
+  start: number
+  end: number
+  ownEnd?: number
+  indent?: string
+  display: string
+  own?: {
+    level: number
+    title: string
+    explicitId: string | null
+    library: boolean
+    locked: boolean
+  } | null
+  beatsFixed?: boolean
+  inFixed?: boolean
+  children: DeckEditIndexNode[]
+  parent: DeckEditIndexNode | null
+}
+
+export interface DeckEditIndex {
+  bom: string
+  eol: string
+  lines: string[]
+  doc: DeckEditIndexNode
+  byId: Map<string, DeckEditIndexNode>
+  outline: ParsedDeckOutline
+}
+
+export function buildDeckEditIndex(source: string): DeckEditIndex
 
 export function commitDeckOutlineSource(options: {
   fetchImpl?: typeof fetch

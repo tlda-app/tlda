@@ -100,6 +100,8 @@ body.fleet-hud-open .fleet-hud-wrap {
 .fleet-hud-wrap .clip-panel-fullvp .tl-shape[data-shape-type="fleet-docview"] *,
 .fleet-hud-wrap .clip-panel-fullvp .tl-shape[data-shape-type="fleet-source-editor"],
 .fleet-hud-wrap .clip-panel-fullvp .tl-shape[data-shape-type="fleet-source-editor"] *,
+.fleet-hud-wrap .clip-panel-fullvp .tl-shape[data-shape-type="fleet-deck-library"],
+.fleet-hud-wrap .clip-panel-fullvp .tl-shape[data-shape-type="fleet-deck-library"] *,
 .fleet-hud-wrap .clip-panel-fullvp .tl-shape[data-shape-type="fleet-report-artifact"],
 .fleet-hud-wrap .clip-panel-fullvp .tl-shape[data-shape-type="fleet-report-artifact"] * {
   pointer-events: auto !important;

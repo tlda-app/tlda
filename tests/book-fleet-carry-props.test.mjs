@@ -47,6 +47,19 @@ test('source editor carries no file position', () => {
   )
 })
 
+test('deck library carries layout and showNotes, dropping project-bound source selection and query', () => {
+  assert.deepEqual(
+    carriedPropsFor('fleet-deck-library', {
+      layout: 'stream',
+      showNotes: false,
+      sourceProject: 'old-deck',
+      sourceRevision: 'abc1234',
+      query: 'bootstrap',
+    }),
+    { layout: 'stream', showNotes: false },
+  )
+})
+
 test('agents, inbox, and notifications carry geometry only', () => {
   for (const type of ['fleet-agents', 'fleet-inbox', 'fleet-notifications']) {
     assert.deepEqual(carriedPropsFor(type, { segments: ['a'], w: 1 }), {})

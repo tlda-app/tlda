@@ -35,18 +35,37 @@ export function placeElement(doc: Document, place: Place): Element | null {
   return htmlMarkedElementNear(doc, '', place.file || '', place.line)
 }
 
+function isLibrarySection(slide: Element | null): boolean {
+  if (!slide) return false
+  if (slide.classList.contains('library')) return true
+  const parentStack = slide.parentElement?.closest('section')
+  if (!parentStack) return false
+  return Array.from(parentStack.children).some(
+    child => child.tagName === 'SECTION' && child.classList.contains('level1') && child.classList.contains('library'),
+  )
+}
+
+function slideVisibleInMode(section: Element, includeLibrary: boolean): boolean {
+  if (section.getAttribute('data-visibility') !== 'hidden') return true
+  if (!includeLibrary) return false
+  if (isLibrarySection(section)) return section.innerHTML.trim() !== ''
+  const children = Array.from(section.children).filter(child => child.tagName === 'SECTION')
+  return children.some(child => slideVisibleInMode(child, true))
+}
+
 /** Reveal's address of the slide holding `el`, from the page's own sections. */
-function sectionAddress(doc: Document, el: Element): Address | null {
+export function sectionAddress(doc: Document, el: Element, includeLibrary = false): Address | null {
   const slide = el.closest('section')
   if (!slide) return null
   const top = Array.from(doc.querySelectorAll('.reveal .slides > section'))
-    .filter(section => section.getAttribute('data-visibility') !== 'hidden')
+    .filter(section => slideVisibleInMode(section, includeLibrary))
   const indexh = top.findIndex(section => section === slide || section.contains(slide))
   if (indexh < 0) return null
   const stack = top[indexh]
   if (stack === slide) return { indexh, indexv: 0 }
-  const indexv = Array.from(stack.children).filter(child => child.tagName === 'SECTION')
-    .findIndex(section => section === slide || section.contains(slide))
+  const children = Array.from(stack.children)
+    .filter(child => child.tagName === 'SECTION' && slideVisibleInMode(child, includeLibrary))
+  const indexv = children.findIndex(section => section === slide || section.contains(slide))
   return { indexh, indexv: Math.max(0, indexv) }
 }
 
@@ -58,7 +77,7 @@ export function placeStep(place: Place, el: Element | null): number {
 }
 
 export type SlideFrameResolution =
-  | { deck: true; at: Address | null; problem?: string }
+  | { deck: true; at: Address | null; library?: boolean; problem?: string }
   | { deck: false; section: boolean; problem: string }
 
 /**
@@ -82,15 +101,30 @@ export async function resolveSlideFrame(path: string, place: Place, fetcher: typ
     return { deck: false, section, problem: `${path} is not a slide deck.` }
   }
   const el = placeElement(doc, place)
-  const at = el ? sectionAddress(doc, el) : null
-  return at ? { deck: true, at } : { deck: true, at: null, problem: `No ${slidePlaceLabel(place)} in ${path} as served now.` }
+  const slide = el?.closest('section') || null
+  const library = isLibrarySection(slide)
+  const at = el ? sectionAddress(doc, el, library) : null
+  return at
+    ? { deck: true, at, ...(library ? { library: true } : {}) }
+    : { deck: true, at: null, problem: `No ${slidePlaceLabel(place)} in ${path} as served now.` }
 }
 
-export const frameSrc = (path: string, at: Address) => `${path}?_tldaH=${at.indexh}&_tldaV=${at.indexv}`
-// A section: the page itself, at its heading (or top when fragmentless).
-const sectionSrc = (frame: AnnotationViewerSlideFrame) =>
-  frame.place.kind === 'slide' && frame.place.slideId
-    ? `${frame.path}#${encodeURIComponent(frame.place.slideId)}`
-    : frame.path
+export const frameSrc = (path: string, at: Address, library?: boolean) => {
+  const sep = path.includes('?') ? '&' : '?'
+  return `${path}${sep}${library ? '_tldaLibrary=1&' : ''}_tldaH=${at.indexh}&_tldaV=${at.indexv}`
+}
+// A section: the page itself, at its heading, source line, or top when fragmentless.
+export const sectionSrc = (frame: AnnotationViewerSlideFrame) => {
+  if (frame.place.kind === 'slide' && frame.place.slideId) {
+    return `${frame.path}#${encodeURIComponent(frame.place.slideId)}`
+  }
+  if (frame.place.kind === 'line' && frame.place.line > 0) {
+    const sep = frame.path.includes('?') ? '&' : '?'
+    const fileParam = frame.place.file ? `&_tldaLineFile=${encodeURIComponent(frame.place.file)}` : ''
+    const hashPrefix = frame.place.file ? `${encodeURIComponent(frame.place.file)}:` : ''
+    return `${frame.path}${sep}_tldaLine=${frame.place.line}${fileParam}#${hashPrefix}L${frame.place.line}`
+  }
+  return frame.path
+}
 export const initialSrc = (frame: AnnotationViewerSlideFrame) =>
-  frame.mode === 'section' ? sectionSrc(frame) : frame.at ? frameSrc(frame.path, frame.at) : null
+  frame.mode === 'section' ? sectionSrc(frame) : frame.at ? frameSrc(frame.path, frame.at, frame.library) : null

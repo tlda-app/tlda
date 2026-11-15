@@ -12,6 +12,7 @@ export type FleetPanelType =
   | 'fleet-search'
   | 'fleet-docview'
   | 'fleet-source-editor'
+  | 'fleet-deck-library'
   | 'fleet-inbox'
   | 'fleet-notifications'
   | 'fleet-report-artifact'
@@ -25,6 +26,7 @@ export const FLEET_PANEL_DEFINITIONS = defineHostedPanelApps([
   { type: 'fleet-search', defaultSize: { w: 400, h: 300 } },
   { type: 'fleet-docview', defaultSize: { w: 400, h: 300 }, defaultProps: { sources: '["ref"]' } },
   { type: 'fleet-source-editor', defaultSize: { w: 560, h: 520 }, defaultProps: { file: '', line: 1, title: 'Source' } },
+  { type: 'fleet-deck-library', defaultSize: { w: 480, h: 540 }, defaultProps: { sourceProject: '', sourceRevision: '', layout: 'tiles', showNotes: true, query: '' } },
   { type: 'fleet-inbox', defaultSize: { w: 360, h: 560 } },
   { type: 'fleet-notifications', defaultSize: { w: 360, h: 220 } },
   { type: 'fleet-report-artifact', defaultSize: { w: 520, h: 360 }, defaultProps: { url: '', title: 'Report artifact' } },

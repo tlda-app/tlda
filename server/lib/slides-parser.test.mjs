@@ -202,6 +202,28 @@ test('.library slides and # Section {.library} wrappers are hidden, uncounted, a
   assert.match(folded, /<section id="sec-lib-c1" class="slide level2 library" data-visibility="hidden">/)
   assert.match(folded, /<section data-visibility="hidden">\s*<section id="sec-lib"/, 'all-hidden horizontal wrapper is marked data-visibility="hidden"')
   assert.match(folded, /<section id="sec-locked-child" class="slide level2 locked" data-locked="true">/)
+
+  const unfoldedLibrary = foldHiddenOnlySlides(rawDeck, { includeLibrary: true })
+  assert.doesNotMatch(
+    unfoldedLibrary,
+    /<section id="s-lib"[^>]*data-visibility="hidden"/,
+    'includeLibrary keeps standalone .library slides visible for library preview iframes',
+  )
+  assert.doesNotMatch(
+    unfoldedLibrary,
+    /<section id="sec-lib-c1"[^>]*data-visibility="hidden"/,
+    'includeLibrary keeps # Section {.library} child slides visible for library preview iframes',
+  )
+  assert.doesNotMatch(
+    unfoldedLibrary,
+    /<section data-visibility="hidden">\s*<section id="sec-lib"/,
+    'includeLibrary keeps # Section {.library} horizontal wrapper visible',
+  )
+  assert.match(
+    unfoldedLibrary,
+    /<section id="sec-locked-child" class="slide level2 locked" data-locked="true">/,
+    'includeLibrary still propagates section-inherited locks',
+  )
 })
 
 test('extractSlideTitle decodes HTML entities in standalone and vertical slides without double-decoding', () => {

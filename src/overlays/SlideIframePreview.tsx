@@ -42,7 +42,7 @@ export function SlideIframePreview({ frame, width, height }: { frame: Annotation
       if (live && !correctedRef.current && (live.h !== Number(loaded.get('_tldaH')) || (live.v || 0) !== Number(loaded.get('_tldaV')))) {
         // Reveal numbered the slides differently from the served sections.
         correctedRef.current = true
-        setSrc(frameSrc(frame.path, { indexh: live.h, indexv: live.v || 0 }))
+        setSrc(frameSrc(frame.path, { indexh: live.h, indexv: live.v || 0 }, frame.library))
         return
       }
       const step = placeStep(frame.place, el)
@@ -74,8 +74,16 @@ export function SlideIframePreview({ frame, width, height }: { frame: Annotation
           src={src}
           title={slidePlaceLabel(frame.place)}
           tabIndex={-1}
-          // A section is shown once its page has loaded at its heading.
-          onLoad={frame.mode === 'section' ? () => setShown(true) : undefined}
+          // A section is shown once its page has loaded at its heading or source line.
+          onLoad={frame.mode === 'section' ? () => {
+            if (frame.place.kind === 'line') {
+              try {
+                const doc = iframeRef.current?.contentDocument
+                if (doc) placeElement(doc, frame.place)?.scrollIntoView({ block: 'start' })
+              } catch { /* same-origin best effort */ }
+            }
+            setShown(true)
+          } : undefined}
           style={{ border: 0, width, height, pointerEvents: 'none', opacity: shown ? 1 : 0, transition: 'opacity 120ms' }}
         />
       )}

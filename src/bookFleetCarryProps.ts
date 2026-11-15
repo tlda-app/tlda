@@ -28,6 +28,8 @@ export const FLEET_CARRY_PROP_ALLOWLIST: Readonly<Record<string, readonly string
   'fleet-docview': [],
   // Project-bound: file and line name the chapter left behind.
   'fleet-source-editor': [],
+  // Layout and Notes preference cross chapters; sourceProject/sourceRevision/query reset to the new deck.
+  'fleet-deck-library': ['layout', 'showNotes'],
   // Nothing beyond geometry and ownership.
   'fleet-agents': [],
   'fleet-inbox': [],

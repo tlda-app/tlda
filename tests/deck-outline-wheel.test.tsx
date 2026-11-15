@@ -56,6 +56,16 @@ registerHooks({
         source: 'export const DeckRConsole=()=>null',
       }
     }
+    if (url.endsWith('/src/fleet-data-adapter.ts')) {
+      return {
+        format: 'module',
+        shortCircuit: true,
+        source: [
+          'export const useFleetIdentity = () => ({ id: "fleet:skip", name: "skip" })',
+          'export const sendMessage = async () => {}',
+        ].join('\n'),
+      }
+    }
     if (url.endsWith('.css')) return { format: 'module', source: '', shortCircuit: true }
     return next(url, context)
   },
@@ -115,6 +125,7 @@ test('Scrollable outline wheel under the clicker and shared deckProtocol in Deck
   const { DeckNavControls, GhostDeckClicker } = await import('../src/DeckNavControls.tsx')
   const { SlidesNavigator } = await import('../src/SlidesNavigator.tsx')
   const { ClassroomDeckNavigator } = await import('../src/classroom/ClassroomDeck.tsx')
+  const { dispatchFilterEvents, setChatSubscriptionTransport } = await import('../src/fleet/chat-subscription.mjs')
 
   const root = createRoot(document.getElementById('root')!)
   t.after(async () => {
@@ -189,6 +200,11 @@ test('Scrollable outline wheel under the clicker and shared deckProtocol in Deck
   assert.equal(slideRows[2].getAttribute('data-fragment-total'), '2')
   assert.equal(slideRows[2].querySelector('.slides-outline-fragment-progress'), null, 'no fragment counter before stepping into fragments')
 
+  const slideLintIndicators = new Map([
+    [1, { severity: 'forbidden' as const, color: '#d97706', tooltip: 'title-wrap: title wraps' }],
+    [2, { severity: 'discouraged' as const, color: '#64748b', tooltip: 'low-pcfg-logprob: ranks #1' }],
+  ])
+
   await act(async () => {
     root.render(
       createElement(DeckNavControls, {
@@ -196,6 +212,7 @@ test('Scrollable outline wheel under the clicker and shared deckProtocol in Deck
         totalSlides: 4,
         fragment: { current: 1, total: 2 },
         slides,
+        slideLintIndicators,
         onPrevSlide: () => {},
         onNextSlide: () => {},
         onAdvance: () => {},
@@ -220,6 +237,7 @@ test('Scrollable outline wheel under the clicker and shared deckProtocol in Deck
         totalSlides: 4,
         fragment: { current: 2, total: 2 },
         slides,
+        slideLintIndicators,
         onPrevSlide: () => {},
         onNextSlide: () => {},
         onAdvance: () => {},
@@ -233,8 +251,21 @@ test('Scrollable outline wheel under the clicker and shared deckProtocol in Deck
   assert.equal((slideRows[2].querySelector('.slides-outline-thumb') as HTMLElement).style.transform, 'translateY(4px)')
   assert.equal(slideRows[2].querySelector('.slides-outline-fragment-progress')?.textContent, '2/2')
 
+  const dot0 = wheel.querySelector('[data-outline-lint-dot="0"]')
+  const dot1 = wheel.querySelector<HTMLElement>('[data-outline-lint-dot="1"]')
+  const dot2 = wheel.querySelector<HTMLElement>('[data-outline-lint-dot="2"]')
+  const dot3 = wheel.querySelector('[data-outline-lint-dot="3"]')
+  assert.equal(dot0, null, 'unflagged slide 0 has no lint dot')
+  assert.equal(dot3, null, 'unflagged slide 3 has no lint dot')
+  assert.ok(dot1, 'flagged slide 1 renders 6px lint dot')
+  assert.equal(dot1.getAttribute('data-severity'), 'forbidden')
+  assert.equal(dot1.getAttribute('title'), 'title-wrap: title wraps')
+  assert.ok(dot2, 'flagged slide 2 renders 6px lint dot')
+  assert.equal(dot2.getAttribute('data-severity'), 'discouraged')
+  assert.equal(dot2.getAttribute('title'), 'low-pcfg-logprob: ranks #1')
+
   await act(async () => {
-    slideRows[1].click()
+    dot1.click()
     slideRows[3].click()
   })
   assert.deepEqual(calls, [
@@ -315,7 +346,7 @@ test('Scrollable outline wheel under the clicker and shared deckProtocol in Deck
       camera = next
     },
     store: {
-      get: () => primary,
+      get: (id: string) => (id === 'shape:doc-version--sentinel' ? { props: { commitHash: 'abc1234' } } : primary),
       put: () => {},
       update: () => {},
       listen: (fn: () => void) => {
@@ -324,6 +355,40 @@ test('Scrollable outline wheel under the clicker and shared deckProtocol in Deck
       },
     },
   } as unknown as Editor
+
+  setChatSubscriptionTransport((op: string, payload: { subId?: string; filter?: string[][][] }) => {
+    if (op === 'subscribe-filter' && payload?.subId && payload.filter?.[0]?.[0]?.[1] === 'grammar') {
+      dispatchFilterEvents({
+        subId: payload.subId,
+        events: [
+          {
+            id: 77,
+            type: 'chat',
+            timestamp: new Date(1000).toISOString(),
+            from_id: 'fleet:grammar',
+            recipients: ['fleet:deck-worker'],
+            metadata: {
+              type: 'lint_card',
+              linter: 'slides',
+              project: 'outline-wheel-deck',
+              hash: 'abc1234',
+              flags: [
+                {
+                  slideKey: 'monte-carlo',
+                  slideNumber: 3,
+                  title: 'Monte Carlo',
+                  rule: 'title-wrap',
+                  severity: 'forbidden',
+                  summary: 'title wraps onto two lines',
+                },
+              ],
+            },
+          },
+        ],
+      })
+    }
+    return Promise.resolve()
+  })
 
   const doc = {
     name: 'outline-wheel-deck',
@@ -385,6 +450,13 @@ test('Scrollable outline wheel under the clicker and shared deckProtocol in Deck
   const slide2Btn = document.querySelector<HTMLButtonElement>('.slides-outline-row--slide[data-slide-index="2"]')!
   assert.ok(slide2Btn, 'slide 2 button rendered in SlidesNavigator outline wheel')
   assert.equal(slide2Btn.querySelector('.slides-outline-label')?.textContent, 'Monte Carlo')
+
+  const navLintDot = document.querySelector<HTMLElement>('[data-outline-lint-dot="2"]')
+  assert.ok(navLintDot, 'SlidesNavigator wires useSlideLintIndicators to render 6px dot on flagged slide')
+  assert.equal(navLintDot.getAttribute('data-severity'), 'forbidden')
+  assert.equal(navLintDot.getAttribute('title'), 'title-wrap: title wraps onto two lines')
+  assert.equal(document.querySelector('[data-outline-lint-dot="0"]'), null)
+  assert.equal(document.querySelector('[data-outline-lint-dot="1"]'), null)
 
   messages.length = 0
   await act(async () => {
@@ -462,6 +534,11 @@ test('Scrollable outline wheel under the clicker and shared deckProtocol in Deck
   )!
   assert.ok(classroomSlide2, 'ClassroomDeckNavigator renders slide-title rows')
   assert.equal(classroomSlide2.querySelector('.slides-outline-label')?.textContent, 'Monte Carlo')
+  assert.equal(
+    document.querySelectorAll('[data-outline-lint-dot]').length,
+    0,
+    'ClassroomDeckNavigator never renders authoring lint dots (§3.1)',
+  )
 
   messages.length = 0
   await act(async () => {

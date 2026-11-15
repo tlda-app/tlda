@@ -26,6 +26,9 @@ import { FLEET_HUD_VIEWPORT_ID } from './wm/fleet-hud-layer'
 import { suppressFleetHudCameraTracking } from './wm/fleet-hud-state'
 import { broadcastSlideFragment, broadcastSlideIndex, onSlideFragment, onSlideIndex } from './useYjsSync'
 import { getRole } from './viewerRole'
+import { PAGES_FROM } from './activeConfig'
+import { lintFlagsSurfaceAllowed } from './deck-lint-flags.mjs'
+import { useSlideLintIndicators } from './DeckLintFlags'
 import { DeckWorkflowControls } from './DeckWorkflow'
 import { DeckRConsole } from './DeckRConsole'
 import { DeckNavControls, GhostDeckClicker, type GhostClickerAnchor } from './DeckNavControls'
@@ -48,19 +51,6 @@ import {
   storeSlide,
   useDeckKeys,
 } from './deckProtocol'
-import { DeckOutlineView, type OutlineDepth } from './DeckOutlineView'
-
-function readInitialOutlineState(embedded: boolean): { open: boolean; depth: OutlineDepth } {
-  if (embedded || typeof window === 'undefined') return { open: false, depth: 3 }
-  const params = new URLSearchParams(window.location.search)
-  const open = params.get('view') === 'outline'
-  const rawDepth = Number(params.get('outlineDepth'))
-  const depth: OutlineDepth =
-    rawDepth === 1 || rawDepth === 2 || rawDepth === 3 || rawDepth === 4 || rawDepth === 5
-      ? rawDepth
-      : 3
-  return { open, depth }
-}
 
 /** The ghost control that sits under the pen wheel's lift point, per step. */
 const GHOST_ANCHOR: Record<DeckStep, GhostClickerAnchor> = {
@@ -203,37 +193,9 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
   }, [editor, document])
   const [currentSlide, setCurrentSlide] = useState(0)
   const [fragmentInfo, setFragmentInfo] = useState<{ current: number; total: number } | null>(null)
-  const [outlineOpen, setOutlineOpen] = useState<boolean>(() => readInitialOutlineState(embedded).open)
-  const [outlineDepth, setOutlineDepth] = useState<OutlineDepth>(() => readInitialOutlineState(embedded).depth)
   /** Bumped each time the deck announces itself, i.e. once per deck frame load. */
   const [deckLoads, setDeckLoads] = useState(0)
 
-  useEffect(() => {
-    if (embedded || typeof window === 'undefined') return
-    const url = new URL(window.location.href)
-    if (outlineOpen) {
-      url.searchParams.set('view', 'outline')
-      if (outlineDepth !== 3) url.searchParams.set('outlineDepth', String(outlineDepth))
-      else url.searchParams.delete('outlineDepth')
-    } else {
-      if (url.searchParams.get('view') === 'outline') url.searchParams.delete('view')
-      url.searchParams.delete('outlineDepth')
-    }
-    const next = `${url.pathname}${url.search}${url.hash}`
-    const cur = `${window.location.pathname}${window.location.search}${window.location.hash}`
-    if (next !== cur) window.history.replaceState(window.history.state, '', next)
-  }, [embedded, outlineOpen, outlineDepth])
-
-  useEffect(() => {
-    if (embedded || typeof window === 'undefined') return
-    const onPopState = () => {
-      const state = readInitialOutlineState(false)
-      setOutlineOpen(state.open)
-      setOutlineDepth(state.depth)
-    }
-    window.addEventListener('popstate', onPopState)
-    return () => window.removeEventListener('popstate', onPopState)
-  }, [embedded])
   const pendingFragmentsRef = useRef(new Map<string, { current: number; resume?: boolean }>())
   const resumedFragmentKeysRef = useRef(new Set<string>())
   const applyingRemoteFragmentRef = useRef(false)
@@ -954,7 +916,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       if (target >= 0) goToSlide(target)
       return true
     },
-  }, () => (outlineOpen ? null : (controlBoxes()[currentSlide]?.shapeId ?? '')), `${document.name} ${currentSlide} ${deckLoads} ${writingInView} ${outlineOpen}`)
+  }, () => (controlBoxes()[currentSlide]?.shapeId ?? ''), `${document.name} ${currentSlide} ${deckLoads} ${writingInView}`)
 
   const twoMarginViewBeforeSwitch = () => {
     if (!editor.getCurrentPageShapes().some(shape => isMyFleetShape(shape) && isTwoMarginLayoutShape(shape))) return undefined
@@ -995,7 +957,8 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       if (!isMyFleetShape(shape) || !isTwoMarginLayoutShape(shape)) return []
       const bounds = editor.getShapePageBounds(shape.id)
       if (!bounds) return []
-      return [{ shape, id: shape.id, sourceEditor: String(shape.type) === 'fleet-source-editor',
+      const farMargin = String(shape.type) === 'fleet-source-editor' || String(shape.type) === 'fleet-deck-library'
+      return [{ shape, id: shape.id, sourceEditor: farMargin,
         x: (bounds.x + hud.x) * hud.z, y: (bounds.y + hud.y) * hud.z,
         w: bounds.w * hud.z, h: bounds.h * hud.z,
       }]
@@ -1083,6 +1046,20 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
   const activeBox = boxes[currentSlide]
   const effectiveFragment = fragmentInfo
     ?? (activeBox?.fragments?.length ? { current: 0, total: activeBox.fragments.length } : null)
+  const lintAllowed = !embedded
+    && PAGES_FROM !== 'files'
+    && typeof window !== 'undefined'
+    && lintFlagsSurfaceAllowed({
+      search: window.location.search,
+      classroom: false,
+      exporting: isLinearizeRequested(),
+    })
+  const slideLintIndicators = useSlideLintIndicators({
+    editor,
+    project: document.name,
+    slides: outlineSlides,
+    enabled: lintAllowed,
+  })
 
   const ghost = useSyncExternalStore(penWheelClicker.subscribe, penWheelClicker.get)
   const nav = (
@@ -1095,21 +1072,6 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         document={document}
         currentSlide={currentSlide}
         deckLoads={deckLoads}
-        outlineControl={!embedded ? (
-          <button
-            type="button"
-            className="bookLayersBadge slides-outline-button"
-            aria-pressed={outlineOpen}
-            aria-label="Toggle deck outline"
-            onPointerDown={stopEventPropagation}
-            onPointerUp={stopEventPropagation}
-            onTouchStart={stopEventPropagation}
-            onTouchEnd={stopEventPropagation}
-            onClick={() => setOutlineOpen(open => !open)}
-          >
-            Outline
-          </button>
-        ) : null}
         arrangementControl={!embedded && document.deckLayout?.rects.length ? (
         <button
           className="bookLayersBadge slides-arrangement-button"
@@ -1130,6 +1092,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         totalSlides={totalSlides}
         fragment={effectiveFragment}
         slides={outlineSlides}
+        slideLintIndicators={lintAllowed ? slideLintIndicators : undefined}
         onPrevSlide={() => { penWheelClicker.set(null); handlePrevSlideOnly() }}
         onNextSlide={() => { penWheelClicker.set(null); handleNextSlideOnly() }}
         onAdvance={() => { penWheelClicker.set(null); handleNext() }}
@@ -1169,21 +1132,8 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
   return (
     <>
       {nav}
-      {outlineOpen && !embedded && (
-        <DeckOutlineView
-          document={document}
-          currentSlide={currentSlide}
-          deckLoads={deckLoads}
-          depth={outlineDepth}
-          onChangeDepth={setOutlineDepth}
-          onClose={() => setOutlineOpen(false)}
-          onSelectSlide={index => { penWheelClicker.set(null); handleSelectSlide(index) }}
-          onSelectFragment={(index, step) => { penWheelClicker.set(null); handleSelectFragment(index, step) }}
-        />
-      )}
       <style>{`
-        .slides-arrangement-button,
-        .slides-outline-button {
+        .slides-arrangement-button {
           pointer-events: auto;
         }
         /* Beside the counter that is already there, not a panel of its own:

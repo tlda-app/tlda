@@ -1914,10 +1914,10 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         try {
           var linkUrl = new URL(href, window.location.href);
           var selfUrl = new URL(window.location.href);
-          if (linkUrl.pathname === selfUrl.pathname) {
+          if (linkUrl.pathname === selfUrl.pathname && linkUrl.search === selfUrl.search) {
             parsed = hashIdx >= 0 ? href.slice(hashIdx) : '';
           } else {
-            parsed = linkUrl.pathname + (hashIdx >= 0 ? href.slice(hashIdx) : '');
+            parsed = linkUrl.pathname + linkUrl.search + (hashIdx >= 0 ? href.slice(hashIdx) : '');
           }
         } catch (parseErr) {
           parsed = hashIdx >= 0 ? href.slice(hashIdx) : '';
@@ -1937,6 +1937,15 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       };
     }
 
+    function isPreviewablePageLink(info, a) {
+      if (!info) return false;
+      if (info.anchor) {
+        if (!info.targetFile && a && a.classList && a.classList.contains('quarto-xref')) return false;
+        return true;
+      }
+      return /^\\/docs\\/[^/]+\\/.+\\.html(?:\\?|$)/i.test(info.targetPath || '');
+    }
+
     document.addEventListener('mouseover', function(e) {
       var link = e.target.closest && e.target.closest('.doc-link');
       if (link) {
@@ -1952,8 +1961,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       var related = e.relatedTarget;
       if (related && related.closest && related.closest('a[href]') === a) return;
       var info = parsePageLinkAnchor(a);
-      if (!info || !info.anchor) return;
-      if (!info.targetFile && a.classList && a.classList.contains('quarto-xref')) return;
+      if (!isPreviewablePageLink(info, a)) return;
       var rect = a.getBoundingClientRect();
       if (window.parent !== window) {
         window.parent.postMessage({
@@ -1991,8 +1999,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       var relatedOut = e.relatedTarget;
       if (relatedOut && relatedOut.closest && relatedOut.closest('a[href]') === a) return;
       var info = parsePageLinkAnchor(a);
-      if (!info || !info.anchor) return;
-      if (!info.targetFile && a.classList && a.classList.contains('quarto-xref')) return;
+      if (!isPreviewablePageLink(info, a)) return;
       if (window.parent !== window) {
         window.parent.postMessage({
           type: 'tlda-page-link-out',
@@ -2286,10 +2293,10 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         try {
           var linkUrl = new URL(href, window.location.href);
           var selfUrl = new URL(window.location.href);
-          if (linkUrl.pathname === selfUrl.pathname) {
+          if (linkUrl.pathname === selfUrl.pathname && linkUrl.search === selfUrl.search) {
             parsed = hashIdx >= 0 ? href.slice(hashIdx) : '';
           } else {
-            parsed = linkUrl.pathname + (hashIdx >= 0 ? href.slice(hashIdx) : '');
+            parsed = linkUrl.pathname + linkUrl.search + (hashIdx >= 0 ? href.slice(hashIdx) : '');
           }
         } catch (parseErr) {
           parsed = hashIdx >= 0 ? href.slice(hashIdx) : '';
@@ -2325,6 +2332,8 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         }, '*');
       }
     }, true);
+    // Scroll non-deck HTML preview iframes to [data-source-line] when explicitly addressed via ?_tldaLine=<n>.
+    scrollPreviewToSourceLine();
     // Keep authored content styling. Duplicate embedded TOCs are hidden
     // separately above; these rules are dark-mode states the parent toggles.
     var style = document.createElement('style');
@@ -2506,6 +2515,43 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         markingPositions: markingPositions,
         outline: outline,
       }, '*');
+    }
+    scrollPreviewToSourceLine();
+  }
+
+  function scrollPreviewToSourceLine() {
+    var line = Number(params.get('_tldaLine'));
+    if (!Number.isInteger(line) || line < 1) return;
+    var file = (params.get('_tldaLineFile') || '').replace(/^\\.\\//, '');
+    function findMatch(strictFile) {
+      var best = null;
+      var bestScore = Infinity;
+      document.querySelectorAll('[data-source-line], [id^="line-"]').forEach(function(el) {
+        var sf = (el.getAttribute('data-source-file') || '').replace(/^\\.\\//, '');
+        if (strictFile) {
+          if (file ? (sf !== file && !(sf && sf.slice(-file.length) === file)) : !!sf) return;
+        }
+        var match = el.id ? el.id.match(/^line-(\\d+)$/) : null;
+        var start = Number(match ? match[1] : el.getAttribute('data-source-line'));
+        var end = Number(el.getAttribute('data-source-end-line')) || start;
+        if (!(start > 0)) return;
+        var score;
+        if (start <= line && line <= end) score = 0;
+        else if (start > line && start - line <= 20) score = start - line;
+        else if (start < line) score = 20 + (line - start);
+        else score = 10000 + (start - line);
+        if (score < bestScore) {
+          best = el;
+          bestScore = score;
+        }
+      });
+      return best;
+    }
+    var best = findMatch(true) || (!file ? findMatch(false) : null);
+    if (best) {
+      var pane = best.closest && best.closest('.tab-pane');
+      if (pane && pane.id) openTabPaneById(pane.id, false);
+      if (best.scrollIntoView) best.scrollIntoView({ block: 'start' });
     }
   }
 
@@ -3683,6 +3729,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
 
     bindXrefHovers();
     bindSplitXrefNavigation();
+    bindPageLinkNavigation();
     installDeckStepCues(document, Reveal);
 
     // Legacy per-slide iframes lock to one slide. Deck-mode iframes keep the
@@ -4510,7 +4557,10 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     }
   }
 
+  var splitXrefBound = false;
   function bindSplitXrefNavigation() {
+    if (splitXrefBound) return;
+    splitXrefBound = true;
     document.addEventListener('click', function(e) {
       var link = e.target.closest && e.target.closest('a.quarto-xref');
       if (!link) return;
@@ -4535,6 +4585,88 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     }, true);
   }
 
+  var pageLinkNavBound = false;
+  function bindPageLinkNavigation() {
+    if (pageLinkNavBound) return;
+    if (window.parent === window || params.has('_tldaH')) return;
+    pageLinkNavBound = true;
+    function infoFor(a) {
+      if (!a || !a.getAttribute) return null;
+      if (a.hasAttribute('download') || a.hasAttribute('data-tlda-app-shell') ||
+          a.getAttribute('role') === 'tab' || a.getAttribute('data-bs-toggle') === 'tab' ||
+          a.getAttribute('role') === 'doc-noteref' ||
+          (a.classList && (a.classList.contains('anchorjs-link') || a.classList.contains('doc-link')))) return null;
+      if (a.closest && a.closest('.reveal .controls, .reveal .progress, .reveal .slide-menu')) return null;
+      var raw = a.getAttribute('href') || '';
+      if (!raw || raw.startsWith('javascript:') || raw.startsWith('mailto:') || raw.startsWith('fleet:') || raw.startsWith('chat#')) return null;
+      var url;
+      try { url = new URL(raw, window.location.href); } catch (_) { return null; }
+      if (url.origin !== window.location.origin || !/^https?:$/.test(url.protocol)) return null;
+      var anchor = url.hash.slice(1).replace(/^\\/+/, '') || null;
+      var splitFile = a.getAttribute('data-tlda-target-file');
+      var targetPath = raw.split('#')[0] || null;
+      if (/^https?:\\/\\//i.test(raw) || raw.startsWith('//')) {
+        targetPath = url.pathname === window.location.pathname && !url.search
+          ? null : url.pathname + url.search;
+      }
+      var targetFile = splitFile || (targetPath || '').split('?')[0].split('/').pop() || null;
+      if (splitFile) targetPath = null;
+      return {
+        targetPath: targetPath,
+        targetFile: targetFile,
+        anchor: anchor,
+        targetTitle: ((a.textContent || '').trim()),
+      };
+    }
+    function previewable(info, a) {
+      return Boolean(
+        info &&
+        (info.anchor || /^\\/docs\\/[^/]+\\/.+\\.html(?:\\?|$)/i.test(info.targetPath || '')) &&
+        !((a.classList && a.classList.contains('quarto-xref')) && !info.targetFile)
+      );
+    }
+    document.addEventListener('mouseover', function(e) {
+      var a = e.target.closest && e.target.closest('a[href]');
+      if (!a || (e.relatedTarget && a.contains(e.relatedTarget))) return;
+      var info = infoFor(a);
+      if (!previewable(info, a)) return;
+      var r = a.getBoundingClientRect();
+      window.parent.postMessage(Object.assign({
+        type: 'tlda-page-link-hover',
+        shapeId: shapeId,
+        text: info.targetTitle,
+        rect: {
+          left: r.left,
+          top: r.top,
+          right: r.right,
+          bottom: r.bottom,
+          width: r.width,
+          height: r.height,
+        },
+      }, info), '*');
+    }, true);
+    document.addEventListener('mouseout', function(e) {
+      var a = e.target.closest && e.target.closest('a[href]');
+      if (!a || (e.relatedTarget && a.contains(e.relatedTarget)) || !previewable(infoFor(a), a)) return;
+      window.parent.postMessage({
+        type: 'tlda-page-link-out',
+        shapeId: shapeId,
+        clientX: e.clientX,
+        clientY: e.clientY,
+      }, '*');
+    }, true);
+    document.addEventListener('click', function(e) {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      var a = e.target.closest && e.target.closest('a[href]');
+      var info = infoFor(a);
+      if (!info) return;
+      e.preventDefault();
+      window.parent.postMessage(Object.assign({ type: 'tlda-navigate', shapeId: shapeId }, info), '*');
+    }, true);
+  }
+
+  bindSplitXrefNavigation();
+  bindPageLinkNavigation();
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', function() {
       installDeckStepCues(document, typeof Reveal !== 'undefined' ? Reveal : null);
@@ -4707,11 +4839,11 @@ export function injectPublicationBridge(html) {
   return result
 }
 
-export function injectSlidesBridge(html, { publication = false, deferLiveR = true } = {}) {
+export function injectSlidesBridge(html, { publication = false, deferLiveR = true, includeLibrary = false } = {}) {
   // A hidden block before the deck's first heading gets a slide of its own,
   // an empty page in every view. Skip decided to hide it (Nov 9); its content
   // moves to the next slide so the setup it holds still runs.
-  html = foldHiddenOnlySlides(html)
+  html = foldHiddenOnlySlides(html, { includeLibrary: Boolean(includeLibrary && !publication) })
   html = unstretchSlideFigures(html)
   // App reading/navigation must not allocate a full R runtime. Publications
   // keep their own bytes and behavior; this is the app's served deck path.

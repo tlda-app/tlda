@@ -117,9 +117,10 @@ const HIDDEN_DIV_OPEN = /<div\b(?=[^>]*\bclass\s*=\s*["'](?:[^"']*\s)?hidden(?:\
 function stripHiddenDivs(inner) {
   let rest = inner
   let found = 0
+  const divs = []
   for (;;) {
     const open = HIDDEN_DIV_OPEN.exec(rest)
-    if (!open) return { found, rest }
+    if (!open) return { found, rest, divs }
     const tags = /<div\b[^>]*>|<\/div>/gi
     tags.lastIndex = open.index + open[0].length
     let depth = 1
@@ -129,7 +130,8 @@ function stripHiddenDivs(inner) {
       depth += tag[0][1] === '/' ? -1 : 1
       if (depth === 0) { end = tag.index + tag[0].length; break }
     }
-    if (end < 0) return { found, rest }
+    if (end < 0) return { found, rest, divs }
+    divs.push(rest.slice(open.index, end))
     rest = rest.slice(0, open.index) + rest.slice(end)
     found++
   }
@@ -240,7 +242,7 @@ function slideEntry(index, indexh, indexv, title, id, inner, cls, locked = false
  * - `.locked` on a level-1 section title slide propagates `locked` and
  *   `data-locked="true"` to its vertical child slides.
  */
-export function foldHiddenOnlySlides(html) {
+export function foldHiddenOnlySlides(html, { includeLibrary = false } = {}) {
   const container = SLIDES_CONTAINER.exec(html)
   if (!container) return html
   const base = container.index + container[0].length
@@ -255,12 +257,13 @@ export function foldHiddenOnlySlides(html) {
     if (isSlideSectionAttrs(top.attrs)) {
       const explicitHidden = hasVisibilityHidden(top.attrs)
       const isLib = hasClassToken(top.attrs, 'library')
+      const hideLib = isLib && !includeLibrary
       const isLocked = hasClassToken(top.attrs, 'locked') || /\bdata-locked\s*=\s*["']true["']/i.test(top.attrs)
-      const inner = (!explicitHidden && !isLib && /\bclass\s*=\s*["'][^"']*\bslide\b/i.test(top.attrs))
+      const inner = (!explicitHidden && !hideLib && /\bclass\s*=\s*["'][^"']*\bslide\b/i.test(top.attrs))
         ? innerOf(top)
         : null
       const hiddenOnly = inner !== null && isHiddenOnlySlide(inner)
-      top._slideMeta = { explicitHidden, isLib, isLocked, hiddenOnly, inner, willHide: explicitHidden || isLib || hiddenOnly }
+      top._slideMeta = { explicitHidden, isLib, hideLib, isLocked, hiddenOnly, inner, willHide: explicitHidden || hideLib || hiddenOnly }
       slideNodes.push(top)
     } else {
       const wrapperExplicitHidden = hasVisibilityHidden(top.attrs)
@@ -273,12 +276,13 @@ export function foldHiddenOnlySlides(html) {
         if (!isSlideSectionAttrs(child.attrs)) continue
         const explicitHidden = wrapperExplicitHidden || hasVisibilityHidden(child.attrs)
         const isLib = wrapperLib || hasClassToken(child.attrs, 'library')
+        const hideLib = isLib && !includeLibrary
         const isLocked = wrapperLocked || hasClassToken(child.attrs, 'locked') || /\bdata-locked\s*=\s*["']true["']/i.test(child.attrs)
-        const inner = (!explicitHidden && !isLib && /\bclass\s*=\s*["'][^"']*\bslide\b/i.test(child.attrs))
+        const inner = (!explicitHidden && !hideLib && /\bclass\s*=\s*["'][^"']*\bslide\b/i.test(child.attrs))
           ? innerOf(child)
           : null
         const hiddenOnly = inner !== null && isHiddenOnlySlide(inner)
-        child._slideMeta = { explicitHidden, isLib, isLocked, hiddenOnly, inner, willHide: explicitHidden || isLib || hiddenOnly }
+        child._slideMeta = { explicitHidden, isLib, hideLib, isLocked, hiddenOnly, inner, willHide: explicitHidden || hideLib || hiddenOnly }
         slideNodes.push(child)
       }
     }
@@ -291,7 +295,7 @@ export function foldHiddenOnlySlides(html) {
     const meta = node._slideMeta
     let nextAttrs = node.attrs
 
-    if ((meta.isLib || meta.hiddenOnly) && !/\bdata-visibility\s*=/i.test(nextAttrs)) {
+    if ((meta.hideLib || meta.hiddenOnly) && !/\bdata-visibility\s*=/i.test(nextAttrs)) {
       nextAttrs = `${nextAttrs} data-visibility="hidden"`
     }
     if (meta.isLib && !hasClassToken(nextAttrs, 'library')) {
@@ -317,6 +321,17 @@ export function foldHiddenOnlySlides(html) {
           at: nextVisible.tagEnd,
           text: meta.inner.replace(/\sdata-source-(?:end-)?line="[^"]*"/g, ''),
         })
+      }
+    } else if (meta.hideLib && !meta.explicitHidden) {
+      const { divs } = stripHiddenDivs(innerOf(node))
+      if (divs.length > 0) {
+        const nextVisible = slideNodes.find((cand, j) => j > idx && !cand._slideMeta.willHide)
+        if (nextVisible) {
+          edits.push({
+            at: nextVisible.tagEnd,
+            text: divs.join('\n').replace(/\sdata-source-(?:end-)?line="[^"]*"/g, ''),
+          })
+        }
       }
     }
   }

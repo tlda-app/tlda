@@ -200,6 +200,22 @@ export function lintFlagsSurfaceAllowed({ search = '', classroom = false, export
 const SEVERITY_HUE = { forbidden: '#d97706', default: '#64748b' }
 
 /**
+ * The 6px dot and hover summary for a flagged slide in `SlidesNavigator`
+ * (docs/deck-lint-flags.md §3.2): `#d97706` amber when any flag is
+ * `forbidden`, `#64748b` slate otherwise, with rule name(s) and summary.
+ */
+export function slideLintIndicator(flags) {
+  if (!Array.isArray(flags) || flags.length === 0) return null
+  const severity = flags.some(f => f?.severity === 'forbidden') ? 'forbidden' : 'discouraged'
+  const color = severity === 'forbidden' ? SEVERITY_HUE.forbidden : SEVERITY_HUE.default
+  const tooltip = flags
+    .map(f => (f?.summary ? `${f.rule}: ${f.summary}` : String(f?.rule || '')))
+    .filter(Boolean)
+    .join('\n')
+  return { severity, color, tooltip }
+}
+
+/**
  * A flag pill's colors, drawn from the canvas theme rather than fixed white:
  * the pill is the canvas background, slightly translucent, and its text is the
  * severity hue pulled toward the theme's bright text so it reads on a dark or a

@@ -810,8 +810,76 @@ function countNestedBullets(items) {
   return { subBulletCount: sub, deepBulletCount: deep }
 }
 
+/** Extract structured blocks (including `.discussion` version/source tags) inside notes. */
+function extractNoteBlocks(children, rawLines) {
+  const blocks = []
+  const sliceRaw = (fromLine, toLine) =>
+    Array.isArray(rawLines) && rawLines.length
+      ? rawLines.slice(Math.max(0, fromLine - 1), Math.min(rawLines.length, toLine)).join('\n').trim()
+      : ''
+
+  for (const child of children || []) {
+    if (child.type === 'div' && child.classes?.has('discussion')) {
+      const text = (child.rawLines || [])
+        .filter(l => !/^[ \t]*:{3,}/.test(l))
+        .map(l => cleanInlineMarkdown(l))
+        .filter(Boolean)
+        .join('\n')
+        .trim()
+      const innerRaw = (child.rawLines || []).join('\n').trim()
+      if (text || innerRaw) {
+        blocks.push({
+          kind: 'discussion',
+          version: child.attrs?.version || null,
+          source: child.attrs?.source || null,
+          id: child.id || null,
+          text: text || innerRaw,
+          raw: sliceRaw(child.sourceLine, child.endLine) || innerRaw,
+          innerRaw,
+          sourceLine: child.sourceLine,
+          endLine: child.endLine,
+        })
+      }
+      continue
+    }
+    const raw = sliceRaw(child.sourceLine, child.endLine)
+    let text = ''
+    if (child.type === 'paragraph') {
+      text = cleanInlineMarkdown(child.rawText || child.text || '')
+    } else if (child.type === 'list') {
+      const walkBullets = items =>
+        items.flatMap(it => [`- ${it.text}`, ...walkBullets(it.children || []).map(s => `  ${s}`)])
+      text = walkBullets(child.items || []).join('\n')
+    } else if (child.type === 'display-math') {
+      text = `$$${child.tex}$$`
+    } else if (raw) {
+      text = raw
+        .split(/\r?\n/)
+        .filter(l => !/^[ \t]*:{3,}/.test(l))
+        .map(l => cleanInlineMarkdown(l))
+        .filter(Boolean)
+        .join('\n')
+        .trim()
+    }
+    if (text || raw) {
+      blocks.push({
+        kind: 'note',
+        version: null,
+        source: null,
+        id: child.id || null,
+        text: text || raw,
+        raw: raw || text,
+        innerRaw: raw || text,
+        sourceLine: child.sourceLine,
+        endLine: child.endLine,
+      })
+    }
+  }
+  return blocks
+}
+
 /** Convert block AST of a slide into `items`, `notes`, and `backing`. */
-function extractSlideStructure(blockNodes) {
+function extractSlideStructure(blockNodes, rawLines = null) {
   const notes = []
   const backingEntries = []
   const backingById = {}
@@ -853,19 +921,25 @@ function extractSlideStructure(blockNodes) {
           continue
         }
 
-        // 2. Speaker notes `::: {.notes}`
-        if (node.classes.has('notes')) {
+        // 2. Speaker notes `::: {.notes}` or standalone `::: {.discussion}` block
+        if (node.classes.has('notes') || node.classes.has('discussion')) {
+          const isDiscussion = node.classes.has('discussion') && !node.classes.has('notes')
+          const blocks = isDiscussion
+            ? extractNoteBlocks([node], rawLines)
+            : extractNoteBlocks(node.children, rawLines)
           const noteText = node.rawLines
+            .filter(l => !/^[ \t]*:{3,}/.test(l))
             .map(l => cleanInlineMarkdown(l))
             .filter(Boolean)
             .join('\n')
             .trim()
-          if (noteText) {
+          if (noteText || blocks.length > 0) {
             notes.push({
               sourceLine: node.sourceLine,
               endLine: node.endLine,
-              text: noteText,
+              text: noteText || blocks.map(b => b.text).join('\n'),
               raw: node.rawLines.join('\n').trim(),
+              blocks,
             })
           }
           continue
@@ -1328,7 +1402,7 @@ export function parseDeckOutline(input = {}, extraOpts = {}) {
       const matched = matchRenderedSlide(h, secLibrary)
       const secId = uniqueId(h.explicitId || matched?.id || slugifyHeading(h.rawTitle))
       const bodyNodes = parseBlockTree(cleanLines, h.lineIdx + 1, nextLineIdx)
-      const secStruct = extractSlideStructure(bodyNodes)
+      const secStruct = extractSlideStructure(bodyNodes, rawLines)
 
       currentSection = {
         kind: 'section',
@@ -1368,7 +1442,7 @@ export function parseDeckOutline(input = {}, extraOpts = {}) {
     const matched = matchRenderedSlide(h, isLibrary)
     const slideId = uniqueId(h.explicitId || matched?.id || slugifyHeading(h.rawTitle))
     const bodyNodes = parseBlockTree(cleanLines, h.lineIdx + 1, nextLineIdx)
-    const struct = extractSlideStructure(bodyNodes)
+    const struct = extractSlideStructure(bodyNodes, rawLines)
 
     // Update section endLine to encompass its child slides
     if (currentSection) {
@@ -1677,7 +1751,7 @@ function lastNonBlank(lines, from, to) {
  * Index a deck source for editing: the document, its sections, slides and
  * beats in source order, each with its 1-based inclusive line range and id.
  */
-function buildDeckEditIndex(source) {
+export function buildDeckEditIndex(source) {
   const { bom, eol, lines } = splitSourceLines(source)
   const outline = parseDeckOutline({ source })
   const total = lines.length

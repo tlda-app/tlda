@@ -29,6 +29,7 @@ export interface AnnotationViewerSlideFrame {
 	path: string
 	href: string
 	at: { indexh: number; indexv: number } | null
+	library?: boolean
 	problem?: string
 	place: { kind: 'slide'; slideId: string; frame?: number } | { kind: 'line'; line: number; file?: string }
 }

@@ -37,8 +37,8 @@ function useDeckSource(project: string, file: string, reload: unknown, revision?
   return state
 }
 
-export function DeckWorkflowControls({ document, currentSlide, deckLoads, arrangementControl, outlineControl }: {
-  document: SvgDocument; currentSlide: number; deckLoads: number; arrangementControl?: React.ReactNode; outlineControl?: React.ReactNode
+export function DeckWorkflowControls({ document, currentSlide, deckLoads, arrangementControl }: {
+  document: SvgDocument; currentSlide: number; deckLoads: number; arrangementControl?: React.ReactNode
 }) {
   const controlsRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -177,7 +177,6 @@ export function DeckWorkflowControls({ document, currentSlide, deckLoads, arrang
   const id = slides[currentSlide]?.id || ''
   return <div ref={controlsRef} className="deck-workflow-controls" onPointerDown={stopEventPropagation} onPointerUp={stopEventPropagation} onTouchStart={stopEventPropagation} onTouchEnd={stopEventPropagation} onKeyDown={stopEventPropagation}>
     <div className="deck-options-toolbar">
-      {outlineControl}
       {arrangementControl}
       <details className="bookLayersControl deck-options" data-notices={notices.length > 0}>
         <summary className="bookLayersBadge" aria-label="Deck depth" title={notices.length ? notices.join('\n') : 'Deck depth'}>

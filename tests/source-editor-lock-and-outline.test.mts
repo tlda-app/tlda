@@ -1,0 +1,232 @@
+import assert from 'node:assert/strict'
+import { registerHooks } from 'node:module'
+import test, { after } from 'node:test'
+import { JSDOM } from 'jsdom'
+
+after(() => {
+  setImmediate(() => process.exit(process.exitCode || 0))
+})
+
+const rawSetInterval = globalThis.setInterval
+const rawSetTimeout = globalThis.setTimeout
+globalThis.setInterval = ((...args: Parameters<typeof setInterval>) => {
+  const handle = rawSetInterval(...args)
+  ;(handle as unknown as { unref?: () => void })?.unref?.()
+  return handle
+}) as typeof setInterval
+globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>) => {
+  const handle = rawSetTimeout(...args)
+  ;(handle as unknown as { unref?: () => void })?.unref?.()
+  return handle
+}) as typeof setTimeout
+
+registerHooks({
+  load(url, context, next) {
+    if (url.endsWith('.css')) return { format: 'module', shortCircuit: true, source: '' }
+    return next(url, context)
+  },
+})
+
+const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost:5176/' })
+Object.assign(dom.window, {
+  __TLDA_CONFIG__: {
+    name: 'test',
+    database: { http: 'https://example.test', ws: 'wss://example.test' },
+    store: { http: 'https://example.test', ws: 'wss://example.test' },
+    licenseKey: '',
+    pages: 'store',
+    basePath: '/',
+  },
+})
+Object.assign(globalThis, {
+  window: dom.window,
+  document: dom.window.document,
+  localStorage: dom.window.localStorage,
+})
+
+const { EditorState } = await import('@codemirror/state')
+const { markdown, markdownLanguage } = await import('@codemirror/lang-markdown')
+const {
+  anchorLineForOutlineDepth,
+  depthFoldRanges,
+  scanNotesDivsInRange,
+} = await import('../src/shapes/source-editor-fold')
+const { quartoEditing } = await import('../src/shapes/source-editor-quarto')
+const {
+  quartoLockExtension,
+  scanHeadingLocks,
+  toggleHeadingLockLine,
+  allowLockToggleAnnotation,
+} = await import('../src/shapes/source-editor-lock')
+const { DEFAULT_LASER_ALPHA, readLaserAlpha, writeLaserAlpha } = await import('../src/shapes/source-editor-laser-alpha')
+
+test('toggleHeadingLockLine adds and removes .locked cleanly while preserving #id, .library, and provenance', () => {
+  assert.deepEqual(
+    toggleHeadingLockLine('## Intro Slide'),
+    { nextLine: '## Intro Slide {.locked}', locked: true },
+  )
+  assert.deepEqual(
+    toggleHeadingLockLine('## Intro Slide {.locked}'),
+    { nextLine: '## Intro Slide', locked: false },
+  )
+  assert.deepEqual(
+    toggleHeadingLockLine('## Parked {#s-park .library from=boot@a1b2c3d}'),
+    { nextLine: '## Parked {#s-park .library from=boot@a1b2c3d .locked}', locked: true },
+  )
+  assert.deepEqual(
+    toggleHeadingLockLine('## Parked {#s-park .library .locked from=boot@a1b2c3d}'),
+    { nextLine: '## Parked {#s-park .library from=boot@a1b2c3d}', locked: false },
+  )
+  assert.equal(toggleHeadingLockLine('### Subheading'), null)
+})
+
+test('scanHeadingLocks & quartoLockExtension refuse local edits inside locked # sections and ## slides while allowing gutter unlock', () => {
+  const doc = [
+    '---',
+    'title: "Test Deck"',
+    '---',
+    '',
+    '# Locked Section {.locked}',
+    '',
+    '## Inherited Slide {#s-inh}',
+    '- inherited bullet',
+    '',
+    '# Open Section',
+    '',
+    '## Locked Slide {#s-lock .locked}',
+    '- protected bullet',
+    '',
+    '## Open Slide {#s-open}',
+    '- editable bullet',
+  ].join('\n')
+
+  const notices: string[] = []
+  let state = EditorState.create({
+    doc,
+    extensions: [
+      quartoEditing(),
+      quartoLockExtension({ onLockedRefusal: msg => notices.push(msg) }),
+    ],
+  })
+
+  const locks = scanHeadingLocks(state)
+  const byTitle = Object.fromEntries(locks.map(l => [l.title, l]))
+  assert.equal(byTitle['Locked Section'].ownLocked, true)
+  assert.equal(byTitle['Inherited Slide'].ownLocked, false)
+  assert.equal(byTitle['Inherited Slide'].inheritedLocked, true)
+  assert.equal(byTitle['Inherited Slide'].locked, true)
+  assert.equal(byTitle['Locked Slide'].ownLocked, true)
+  assert.equal(byTitle['Open Slide'].locked, false)
+
+  // 1. Local edit inside inherited-locked slide is refused.
+  const inhBulletLine = state.doc.line(8)
+  const refusedInherited = state.update({
+    changes: { from: inhBulletLine.from, to: inhBulletLine.to, insert: '- tampered' },
+  })
+  assert.equal(refusedInherited.docChanged, false)
+  assert.match(notices.at(-1) || '', /Section “Locked Section” is locked/)
+
+  // 2. Local edit inside own-locked slide is refused.
+  const lockedBulletLine = state.doc.line(13)
+  const refusedOwn = state.update({
+    changes: { from: lockedBulletLine.from, to: lockedBulletLine.to, insert: '- tampered' },
+  })
+  assert.equal(refusedOwn.docChanged, false)
+  assert.match(notices.at(-1) || '', /Slide “Locked Slide” is locked/)
+
+  // 3. Local edit inside open slide succeeds.
+  const openBulletLine = state.doc.line(16)
+  const allowedOpen = state.update({
+    changes: { from: openBulletLine.from, to: openBulletLine.to, insert: '- updated cleanly' },
+  })
+  assert.equal(allowedOpen.docChanged, true)
+  state = allowedOpen.state
+
+  // 4. Explicit gutter lock-toggle annotation unlocks cleanly, after which edits succeed.
+  const heading12 = state.doc.line(12)
+  const toggled = toggleHeadingLockLine(heading12.text)!
+  const unlockTr = state.update({
+    changes: { from: heading12.from, to: heading12.to, insert: toggled.nextLine },
+    annotations: allowLockToggleAnnotation.of(true),
+  })
+  assert.equal(unlockTr.docChanged, true)
+  state = unlockTr.state
+  assert.equal(state.doc.line(12).text, '## Locked Slide {#s-lock}')
+
+  const afterUnlock = state.update({
+    changes: { from: state.doc.line(13).from, to: state.doc.line(13).to, insert: '- now editable' },
+  })
+  assert.equal(afterUnlock.docChanged, true)
+})
+
+test('separateNotes folds slide body separately from ::: {.notes} and place-keeps across depths', () => {
+  const deck = [
+    '# Section 1',
+    '',
+    '## Slide With Notes {#s-notes}',
+    '',
+    '- body bullet 1',
+    '- body bullet 2',
+    '',
+    '::: {.notes}',
+    '::: {.discussion version="v2"}',
+    'First speaker point.',
+    ':::',
+    '',
+    'Second speaker point.',
+    ':::',
+    '',
+    '## Next Slide',
+    '- next bullet',
+  ].join('\n')
+
+  const state = EditorState.create({
+    doc: deck,
+    extensions: [markdown({ base: markdownLanguage }), quartoEditing()],
+  })
+
+  const notesBlocks = scanNotesDivsInRange(state.doc)
+  assert.equal(notesBlocks.length, 1)
+  assert.equal(notesBlocks[0].openLine, 8)
+  assert.equal(notesBlocks[0].closeLine, 14)
+  assert.equal(notesBlocks[0].blockCount, 2)
+  assert.deepEqual(notesBlocks[0].versions, ['v2'])
+
+  const separate = depthFoldRanges(state, 2, { separateNotes: true })
+  const linePairs = separate.ranges.map(r => [
+    state.doc.lineAt(r.from).number,
+    state.doc.lineAt(r.to).number,
+  ])
+  assert.deepEqual(linePairs, [
+    [3, 7],
+    [8, 14],
+    [16, 17],
+  ])
+
+  assert.equal(anchorLineForOutlineDepth(state, 10, 1), 1)
+  assert.equal(anchorLineForOutlineDepth(state, 10, 2), 3)
+  assert.equal(anchorLineForOutlineDepth(state, 10, 3), 8)
+  assert.equal(anchorLineForOutlineDepth(state, 6, 3), 6)
+})
+
+test('Source Editor Highlight alpha defaults to 0.85, persists to storage, and allows 0 to suppress laser', () => {
+  const mem = new Map<string, string>()
+  const storage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mem.set(k, v)
+    },
+  }
+  assert.equal(DEFAULT_LASER_ALPHA, 0.85)
+  assert.equal(readLaserAlpha(storage), 0.85)
+
+  writeLaserAlpha(0.35, storage)
+  assert.equal(readLaserAlpha(storage), 0.35)
+
+  writeLaserAlpha(0, storage)
+  assert.equal(readLaserAlpha(storage), 0)
+
+  writeLaserAlpha(1.5, storage)
+  assert.equal(readLaserAlpha(storage), 1)
+  dom.window.close()
+})

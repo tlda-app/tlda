@@ -227,6 +227,7 @@ export async function showAnySlidePreview(hrefOrTarget: string, near: ClientRect
     frame: {
       mode, path: target.path, href: target.href, place: framePlace,
       at: resolved.deck ? resolved.at : null,
+      ...(resolved.deck && resolved.library ? { library: true } : {}),
       ...(resolved.deck && resolved.problem ? { problem: resolved.problem } : {}),
     },
   })
@@ -275,6 +276,31 @@ export function resolveCanvasPlaceHref(kind: 'anchor' | 'slide-num', idOrSlide: 
   const uniqueRoutes = [...new Set(htmlShapes.map(routeOf).filter((r): r is string => !!r))]
   if (uniqueRoutes.length === 1) {
     return `${uniqueRoutes[0]}#${anchorId}`
+  }
+  return null
+}
+
+/** The `/docs/<project>/<deck>.html` route for a `.qmd` source file. */
+export function deckRouteForSourceFile(file: string, projectName?: string | null): string | null {
+  const wanted = normalizeSourceFile(file)
+  if (!wanted) return null
+  const editor = mainEditor()
+  if (editor) {
+    for (const shape of deckShapes(editor)) {
+      let path = ''
+      try { path = new URL(shape.props?.url || '', 'https://tlda.invalid').pathname } catch { continue }
+      if (!path.startsWith('/docs/')) continue
+      const doc = htmlIframeElements.get(shape.id)?.contentDocument
+      if (normalizeSourceFile(shape.props?.source || '') === wanted || (doc && htmlDocumentHasSourceFile(doc, wanted))) {
+        return path
+      }
+    }
+    const routes = deckPageRoutes()
+    if (routes.length === 1 && /\.qmd$/i.test(wanted)) return routes[0]
+  }
+  if (projectName && /\.qmd$/i.test(wanted)) {
+    const htmlRel = wanted.replace(/\.qmd$/i, '.html').split('/').map(encodeURIComponent).join('/')
+    return `/docs/${encodeURIComponent(projectName)}/${htmlRel}`
   }
   return null
 }

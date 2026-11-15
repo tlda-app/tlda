@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
-import { useEditor, useValue, type TLShapeId } from 'tldraw'
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useEditor, useValue, type Editor, type TLShapeId } from 'tldraw'
+import type { SlideLintIndicator } from './DeckNavControls'
 import { DECK_FRAME_OUTSET, type DeckSlideRect } from './loaders/deckLayout'
 import { docVersionHashFromRecord } from './hooks/docVersionReload'
 import { sendMessage, useFleetIdentity } from './fleet-data-adapter'
@@ -13,6 +14,7 @@ import {
   metadataOf,
   placeFlagsOnSlides,
   slideAtPoint,
+  slideLintIndicator,
 } from './deck-lint-flags.mjs'
 
 // The slide linter is the grammar bot (docs/deck-lint-flags.md §1): its cards
@@ -24,6 +26,29 @@ const PILL_SCREEN_GAP = 4
 
 type FleetRow = { id?: number; event_id?: number; timestamp?: string | number; from_id?: string; from?: string; recipients?: string[]; to_id?: string; to?: string; metadata?: unknown }
 type DeckLintFlag = ReturnType<typeof activeDeckLintFlags>[number]
+
+// Shared local dismissal store so clicking × on the slide rim immediately clears
+// both the rim pill and the 6px indicator dot in SlidesNavigator before the
+// lint_exception chat round-trips back over the wire.
+let dismissedSnapshot: string[] = []
+const dismissedListeners = new Set<() => void>()
+
+function subscribeDismissed(listener: () => void) {
+  dismissedListeners.add(listener)
+  return () => {
+    dismissedListeners.delete(listener)
+  }
+}
+
+function getDismissedSnapshot() {
+  return dismissedSnapshot
+}
+
+function addDismissedFlagKey(key: string) {
+  if (!key || dismissedSnapshot.includes(key)) return
+  dismissedSnapshot = [...dismissedSnapshot, key]
+  for (const listener of dismissedListeners) listener()
+}
 
 function rowId(row: FleetRow): string | null {
   const id = row.id ?? row.event_id
@@ -54,6 +79,108 @@ function useSubscribedRows(filter: [string, string][][] | null, humanId: string 
   return useMemo(() => (held.key === subscriptionKey ? [...held.rows.values()] : []), [held, subscriptionKey])
 }
 
+const EMPTY_PLACED: Map<number, DeckLintFlag[]> = new Map()
+const EMPTY_INDICATORS: ReadonlyMap<number, SlideLintIndicator> = new Map()
+
+/**
+ * Shared subscription and placement for active deck lint flags on `project` at
+ * the currently displayed build hash, used by both `DeckLintFlagPills` (active
+ * slide rim) and `SlidesNavigator` (6px row indicator dots).
+ */
+export function usePlacedDeckLintFlags({
+  editor,
+  project,
+  slides,
+  enabled = true,
+  keySuffix = 'nav',
+}: {
+  editor: Editor | null
+  project: string
+  slides: ReadonlyArray<{ index: number; title?: string }>
+  enabled?: boolean
+  keySuffix?: string
+}): { placed: Map<number, DeckLintFlag[]>; dismissFlag: (flag: DeckLintFlag) => void } {
+  const identity = useFleetIdentity()
+  const humanId = identity.id
+  const active = Boolean(enabled && project && slides.length > 0 && editor?.store?.get)
+
+  const buildHash = useValue(
+    `deck-lint-build-${keySuffix}`,
+    () => (active && editor?.store?.get
+      ? docVersionHashFromRecord(editor.store.get('shape:doc-version--sentinel' as TLShapeId))
+      : null),
+    [editor, active],
+  )
+
+  const cardsFilter = useMemo(
+    () => (active ? ([[['from', LINTER_BOT]]] as [string, string][][]) : null),
+    [active],
+  )
+  const cards = useSubscribedRows(cardsFilter, humanId, identity.name, `deck-lint:${project}:${keySuffix}:cards`)
+  const projectCards = useMemo(() => cards.filter(row => {
+    const meta = metadataOf(row)
+    return meta?.type === 'lint_card' && meta.project === project
+  }), [cards, project])
+
+  // The exceptions are this reviewer's own messages to the agents the cards went to.
+  const recipients = useMemo(
+    () => [...new Set(projectCards.map(row => row.recipients?.[0] || row.to_id || row.to).filter((r): r is string => !!r))].sort(),
+    [projectCards],
+  )
+  const exceptionFilter = active && humanId && recipients.length
+    ? recipients.map(r => [['from', humanId], ['to', r]] as [string, string][])
+    : null
+  const exceptions = useSubscribedRows(exceptionFilter, humanId, identity.name, `deck-lint:${project}:${keySuffix}:exceptions`)
+
+  const dismissed = useSyncExternalStore(subscribeDismissed, getDismissedSnapshot, getDismissedSnapshot)
+  const flags = useMemo(
+    () => (active
+      ? activeDeckLintFlags({ events: [...projectCards, ...exceptions], project, buildHash, ownerId: humanId, dismissed })
+      : []),
+    [active, projectCards, exceptions, project, buildHash, humanId, dismissed],
+  )
+  const placed = useMemo(
+    () => (active && flags.length > 0 ? (placeFlagsOnSlides(flags, slides as Array<{ index: number; title?: string }>) as Map<number, DeckLintFlag[]>) : EMPTY_PLACED),
+    [active, flags, slides],
+  )
+
+  const dismissFlag = useCallback((flag: DeckLintFlag) => {
+    const key = flagDismissKey(flag)
+    if (key) addDismissedFlagKey(key)
+    const { to, text, metadata } = lintExceptionMessage(flag)
+    if (to) void sendMessage(to, text, { metadata })
+  }, [])
+
+  return { placed, dismissFlag }
+}
+
+/**
+ * Per-slide 6px dot indicators (`#d97706` amber for `forbidden`, `#64748b` slate
+ * for `discouraged`) for `SlidesNavigator` (docs/deck-lint-flags.md §3.2).
+ */
+export function useSlideLintIndicators({
+  editor,
+  project,
+  slides,
+  enabled = true,
+}: {
+  editor: Editor | null
+  project: string
+  slides: ReadonlyArray<{ index: number; title?: string }>
+  enabled?: boolean
+}): ReadonlyMap<number, SlideLintIndicator> {
+  const { placed } = usePlacedDeckLintFlags({ editor, project, slides, enabled, keySuffix: 'outline' })
+  return useMemo(() => {
+    if (placed.size === 0) return EMPTY_INDICATORS
+    const map = new Map<number, SlideLintIndicator>()
+    for (const [idx, slideFlags] of placed.entries()) {
+      const ind = slideLintIndicator(slideFlags) as SlideLintIndicator | null
+      if (ind) map.set(idx, ind)
+    }
+    return map
+  }, [placed])
+}
+
 /**
  * The reviewer's lint flag on the active slide of a deck: a quiet pill on the
  * frame's outside top-right rim, `<rule> · sent to <agent> [×]`. The × sends
@@ -62,13 +189,6 @@ function useSubscribedRows(filter: [string, string][][] | null, humanId: string 
  */
 export function DeckLintFlagPills({ shapeId, project, rects }: { shapeId: TLShapeId; project: string; rects: DeckSlideRect[] }) {
   const editor = useEditor()
-  const identity = useFleetIdentity()
-  const humanId = identity.id
-  const buildHash = useValue(
-    `deck-lint-build-${shapeId}`,
-    () => docVersionHashFromRecord(editor.store.get('shape:doc-version--sentinel' as TLShapeId)),
-    [editor],
-  )
   // The active slide, and where the viewport's top edge sits in the shape's own
   // coordinates with the zoom, so the pill can keep a constant screen size and
   // stay on screen.
@@ -87,27 +207,13 @@ export function DeckLintFlagPills({ shapeId, project, rects }: { shapeId: TLShap
     [editor, shapeId, rects],
   )
 
-  const cards = useSubscribedRows([[['from', LINTER_BOT]]], humanId, identity.name, `deck-lint:${project}:cards`)
-  const projectCards = useMemo(() => cards.filter(row => {
-    const meta = metadataOf(row)
-    return meta?.type === 'lint_card' && meta.project === project
-  }), [cards, project])
-  // The exceptions are this reviewer's own messages to the agents the cards went to.
-  const recipients = useMemo(
-    () => [...new Set(projectCards.map(row => row.recipients?.[0] || row.to_id || row.to).filter((r): r is string => !!r))].sort(),
-    [projectCards],
-  )
-  const exceptionFilter = humanId && recipients.length
-    ? recipients.map(r => [['from', humanId], ['to', r]] as [string, string][])
-    : null
-  const exceptions = useSubscribedRows(exceptionFilter, humanId, identity.name, `deck-lint:${project}:exceptions`)
-
-  const [dismissed, setDismissed] = useState<string[]>([])
-  const flags = useMemo(
-    () => activeDeckLintFlags({ events: [...projectCards, ...exceptions], project, buildHash, ownerId: humanId, dismissed }),
-    [projectCards, exceptions, project, buildHash, humanId, dismissed],
-  )
-  const placed = useMemo(() => placeFlagsOnSlides(flags, rects), [flags, rects])
+  const { placed, dismissFlag } = usePlacedDeckLintFlags({
+    editor,
+    project,
+    slides: rects,
+    enabled: rects.length > 0,
+    keySuffix: String(shapeId),
+  })
 
   if (view?.activeIndex == null) return null
   const rect = rects.find(r => r.index === view.activeIndex)
@@ -120,13 +226,6 @@ export function DeckLintFlagPills({ shapeId, project, rects }: { shapeId: TLShap
   const pillHeight = PILL_SCREEN_HEIGHT / zoom
   const gap = PILL_SCREEN_GAP / zoom
   const top = Math.max(rect.y - DECK_FRAME_OUTSET - gap - pillHeight, view.viewportTop + gap)
-
-  const dismiss = (flag: DeckLintFlag) => {
-    const key = flagDismissKey(flag)
-    if (key) setDismissed(prev => [...prev, key])
-    const { to, text, metadata } = lintExceptionMessage(flag)
-    if (to) void sendMessage(to, text, { metadata })
-  }
 
   return (
     <div
@@ -179,7 +278,7 @@ export function DeckLintFlagPills({ shapeId, project, rects }: { shapeId: TLShap
               aria-label={`Mark an exception for ${flag.rule} and tell ${agentName} to leave it`}
               title={`Exception: tell ${agentName} to leave this as is`}
               onPointerDown={e => e.stopPropagation()}
-              onClick={e => { e.stopPropagation(); dismiss(flag) }}
+              onClick={e => { e.stopPropagation(); dismissFlag(flag) }}
               style={{
                 border: 'none',
                 background: 'transparent',

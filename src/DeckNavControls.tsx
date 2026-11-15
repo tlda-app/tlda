@@ -101,11 +101,18 @@ function clickerState(currentSlide: number, totalSlides: number, fragment: { cur
   }
 }
 
+export interface SlideLintIndicator {
+  severity: 'forbidden' | 'discouraged'
+  color: string
+  tooltip: string
+}
+
 export function DeckNavControls({
   currentSlide,
   totalSlides,
   fragment,
   slides,
+  slideLintIndicators,
   onPrevSlide,
   onNextSlide,
   onAdvance,
@@ -118,6 +125,7 @@ export function DeckNavControls({
   totalSlides: number
   fragment: { current: number; total: number } | null
   slides?: ReadonlyArray<DeckOutlineSlideInput | undefined>
+  slideLintIndicators?: ReadonlyMap<number, SlideLintIndicator>
   onPrevSlide: () => void
   onNextSlide: () => void
   onAdvance: () => void
@@ -217,6 +225,7 @@ export function DeckNavControls({
             const thumbOffsetPx = showFragmentProgress
               ? Math.round((clampedStep / (fragTotal + 1)) * 6 * 10) / 10
               : 0
+            const lint = slideLintIndicators?.get(slide.index)
             return (
               <div key={slide.index} className="slides-outline-group" data-slide-group={slide.index}>
                 {slide.isSection && slide.index > 0 && (
@@ -226,37 +235,52 @@ export function DeckNavControls({
                     data-section-slide={slide.index}
                   />
                 )}
-                <button
-                  type="button"
-                  className={`slides-outline-row slides-outline-row--slide${isCurrent ? ' is-active is-current-slide' : ''}${slide.isSection ? ' is-section' : ''}${showFragmentProgress ? ' has-fragment-progress' : ''}`}
-                  data-outline-kind="slide"
-                  data-slide-index={slide.index}
-                  data-depth="0"
-                  data-active={isCurrent ? 'true' : 'false'}
-                  data-section={slide.isSection ? 'true' : undefined}
-                  data-fragment-current={isCurrent && fragTotal > 0 ? clampedStep : undefined}
-                  data-fragment-total={isCurrent && fragTotal > 0 ? fragTotal : undefined}
-                  aria-current={isCurrent ? 'step' : undefined}
-                  onClick={() => onSelectSlide?.(slide.index)}
-                  {...swallow}
-                >
-                  <span
-                    className="slides-outline-thumb"
-                    aria-hidden="true"
-                    style={thumbOffsetPx ? { transform: `translateY(${thumbOffsetPx}px)` } : undefined}
+                <div className="slides-outline-slide-line">
+                  <button
+                    type="button"
+                    className={`slides-outline-row slides-outline-row--slide${isCurrent ? ' is-active is-current-slide' : ''}${slide.isSection ? ' is-section' : ''}${showFragmentProgress ? ' has-fragment-progress' : ''}`}
+                    data-outline-kind="slide"
+                    data-slide-index={slide.index}
+                    data-depth="0"
+                    data-active={isCurrent ? 'true' : 'false'}
+                    data-section={slide.isSection ? 'true' : undefined}
+                    data-fragment-current={isCurrent && fragTotal > 0 ? clampedStep : undefined}
+                    data-fragment-total={isCurrent && fragTotal > 0 ? fragTotal : undefined}
+                    aria-current={isCurrent ? 'step' : undefined}
+                    title={lint?.tooltip}
+                    onClick={() => onSelectSlide?.(slide.index)}
+                    {...swallow}
                   >
-                    {isCurrent ? '›' : ''}
-                  </span>
-                  <span className="slides-outline-label">{slide.title}</span>
-                  {showFragmentProgress && (
                     <span
-                      className="slides-outline-fragment-progress"
-                      aria-label={`Fragment ${clampedStep} of ${fragTotal}`}
+                      className="slides-outline-thumb"
+                      aria-hidden="true"
+                      style={thumbOffsetPx ? { transform: `translateY(${thumbOffsetPx}px)` } : undefined}
                     >
-                      {clampedStep}/{fragTotal}
+                      {isCurrent ? '›' : ''}
                     </span>
+                    <span className="slides-outline-label">{slide.title}</span>
+                    {showFragmentProgress && (
+                      <span
+                        className="slides-outline-fragment-progress"
+                        aria-label={`Fragment ${clampedStep} of ${fragTotal}`}
+                      >
+                        {clampedStep}/{fragTotal}
+                      </span>
+                    )}
+                  </button>
+                  {lint && (
+                    <span
+                      className="slides-outline-lint-dot"
+                      data-outline-lint-dot={slide.index}
+                      data-severity={lint.severity}
+                      title={lint.tooltip}
+                      aria-label={`Lint flag (${lint.severity}): ${lint.tooltip}`}
+                      style={{ backgroundColor: lint.color }}
+                      onClick={() => onSelectSlide?.(slide.index)}
+                      {...swallow}
+                    />
                   )}
-                </button>
+                </div>
               </div>
             )
           })}
@@ -393,6 +417,31 @@ const DECK_NAV_CSS = `
   .slides-outline-group {
     display: flex;
     flex-direction: column;
+  }
+  .slides-outline-slide-line {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+  .slides-outline-slide-line > .slides-outline-row {
+    width: auto;
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .slides-outline-lint-dot {
+    width: 6px;
+    height: 6px;
+    flex: 0 0 6px;
+    border-radius: 999px;
+    opacity: 0.78;
+    cursor: pointer;
+    pointer-events: auto;
+    transition: opacity 0.14s ease, transform 0.14s ease;
+  }
+  .slides-outline-lint-dot:hover {
+    opacity: 1;
+    transform: scale(1.2);
   }
   .slides-outline-section-bar {
     height: 1px;

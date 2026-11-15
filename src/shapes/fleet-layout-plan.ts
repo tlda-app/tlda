@@ -108,7 +108,7 @@ export function planFleetLayoutShapes(input: FleetLayoutPlanInput): FleetLayoutP
   // other owners are still present, not where these panels were placed.
   return {
     ...plan,
-    shapes: plan.shapes.filter(shape => input.variant !== 'writing' || shape.type === 'fleet-docview' || shape.type === 'fleet-source-editor').map(shape => ({
+    shapes: plan.shapes.filter(shape => input.variant !== 'writing' || shape.type === 'fleet-docview' || shape.type === 'fleet-source-editor' || shape.type === 'fleet-deck-library').map(shape => ({
       ...shape,
       meta: {
         fleetLayoutOffset: { x: input.dx, y: input.dy ?? 0 },
@@ -295,6 +295,8 @@ function planFleetLayoutInOwnerLane(input: FleetLayoutPlanInput): FleetLayoutPla
       ? anchorX + leftW + gap + innerWide + marginGap
       : docMaxRight + marginGap + dx
     const rightChatY = anchorY
+    const sourceEditorH = Math.round((totalH - gap) * 0.58)
+    const deckLibraryH = totalH - gap - sourceEditorH
 
     shapes.push(
       panelShape('fleet-chat', {
@@ -309,12 +311,19 @@ function planFleetLayoutInOwnerLane(input: FleetLayoutPlanInput): FleetLayoutPla
         isLocked: false,
         props: { w: innerWide, h: docviewH, mode: 'manual', label: '', page: 1, yTop: 0, yBottom: 300, title: '', sources: '["ref"]' },
       }, myId, myDevice),
-      // Two-margin layout: the right margin holds the source editor sheet.
+      // Two-margin and Writing layouts: the far margin holds the source editor
+      // above the deck library panel.
       panelShape('fleet-source-editor', {
         id: makeSlotId('source-editor'),
         x: rightChatX, y: rightChatY,
         isLocked: false,
-        props: { w: configuredWide, h: totalH, file: '', line: 1, title: 'Source' },
+        props: { w: configuredWide, h: sourceEditorH, file: '', line: 1, title: 'Source' },
+      }, myId, myDevice),
+      panelShape('fleet-deck-library', {
+        id: makeSlotId('deck-library'),
+        x: rightChatX, y: rightChatY + sourceEditorH + gap,
+        isLocked: false,
+        props: { w: configuredWide, h: deckLibraryH, sourceProject: '', sourceRevision: '', layout: 'tiles', showNotes: true, query: '' },
       }, myId, myDevice),
     )
   }

@@ -42,9 +42,12 @@ function project(shapes, flowAxis) {
 test('all horizontal panels stay above the deck in the same owner lane', () => {
   const shapes = layout('both-margins', 'x', 80000)
   const source = shapes.find(s => s.id === 'source-editor')
+  const library = shapes.find(s => s.id === 'deck-library')
   assert.equal(source.y, 79365)
+  assert.ok(library, 'both-margins places deck-library below source-editor')
+  assert.equal(library.x, source.x)
   assert.ok(shapes.every(shape => shape.y + shape.props.h <= 79965))
-  const otherRight = Math.max(...shapes.filter(shape => shape !== source).map(shape => shape.x + shape.props.w))
+  const otherRight = Math.max(...shapes.filter(shape => shape !== source && shape !== library).map(shape => shape.x + shape.props.w))
   assert.equal(source.x - otherRight, 35)
   const panels = shapes.map(shape => ({ bounds: box(shape), offset: shape.meta.fleetLayoutOffset }))
   assert.equal(fleetHudNearMarginFarEdge(panels, 0, 'y'), 79965)
@@ -77,11 +80,11 @@ test('big-chat source remains intentionally above the deck without clamping', ()
   assert.ok(projected.every(shape => shape.y + shape.h <= 15))
 })
 
-test('Writing is the existing two-margin layout with only DocView and source retained', () => {
+test('Writing is the existing two-margin layout with DocView, source, and deck-library retained', () => {
   for (const flow of ['x', 'y']) {
     const shapes = layout('writing', flow, 80000)
     const ordinary = layout('both-margins', flow, 80000)
-      .filter(shape => shape.type === 'fleet-docview' || shape.type === 'fleet-source-editor')
+      .filter(shape => shape.type === 'fleet-docview' || shape.type === 'fleet-source-editor' || shape.type === 'fleet-deck-library')
     assert.deepEqual(shapes, ordinary, 'retain the ordinary shape props, sizing, placement and metadata')
     assert.deepEqual(project(shapes, flow), project(layout('writing', flow, 0), flow), 'owner lane does not change screen placement')
   }

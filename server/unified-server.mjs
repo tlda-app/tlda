@@ -6559,7 +6559,8 @@ app.use('/docs', async (req, res, next) => {
       res.set('Cache-Control', 'public, max-age=86400')
       // Choose from this historical render, never the latest deck's metadata.
       const isDeck = /<div\b[^>]*\bclass=["'][^"']*\breveal\b[^"']*["']/i.test(html)
-      return res.type('html').send(isDeck ? injectSlidesBridge(html) : injectBridge(html, `/docs/${name}/`))
+      const includeLibrary = req.query?._tldaLibrary === '1'
+      return res.type('html').send(isDeck ? injectSlidesBridge(html, { includeLibrary }) : injectBridge(html, `/docs/${name}/`))
     }
     // A CACHED MARKDOWN PAGE IS NOT SERVED STRAIGHT FROM DISK, because the
     // file on disk may be the other renderer's: a page Quarto wrote before
@@ -6991,7 +6992,7 @@ app.use('/docs', async (req, res, next) => {
               return sendPublishedStaticPage(req, res, projectPath, name, servedFilePath)
             }
             const html = await fs.promises.readFile(projectPath, 'utf8')
-            const injected = injectSlidesBridge(html)
+            const injected = injectSlidesBridge(html, { includeLibrary: req.query?._tldaLibrary === '1' })
             res.type('html').send(injected)
             return
           }

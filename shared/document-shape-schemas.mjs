@@ -13,6 +13,7 @@ import {
 import {
   fleetAgentsProps,
   fleetChatProps,
+  fleetDeckLibraryProps,
   fleetDocviewProps,
   fleetInboxProps,
   fleetNotificationsProps,
@@ -271,6 +272,13 @@ export const customShapeSchemas = {
     props: fleetSourceEditorProps,
     migrations: createMigrationSequence({
       sequenceId: 'com.tldraw.shape.fleet-source-editor',
+      sequence: [],
+    }),
+  },
+  'fleet-deck-library': {
+    props: fleetDeckLibraryProps,
+    migrations: createMigrationSequence({
+      sequenceId: 'com.tldraw.shape.fleet-deck-library',
       sequence: [],
     }),
   },
