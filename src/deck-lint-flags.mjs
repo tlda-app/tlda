@@ -196,3 +196,20 @@ export function lintFlagsSurfaceAllowed({ search = '', classroom = false, export
   if (classroom || exporting) return false
   return new URLSearchParams(search).get('preview') !== '1'
 }
+
+const SEVERITY_HUE = { forbidden: '#d97706', default: '#64748b' }
+
+/**
+ * A flag pill's colors, drawn from the canvas theme rather than fixed white:
+ * the pill is the canvas background, slightly translucent, and its text is the
+ * severity hue pulled toward the theme's bright text so it reads on a dark or a
+ * light canvas. The border keeps the plain hue.
+ */
+export function deckLintPillPalette(severity) {
+  const hue = severity === 'forbidden' ? SEVERITY_HUE.forbidden : SEVERITY_HUE.default
+  return {
+    border: hue,
+    color: `color-mix(in srgb, ${hue} 55%, var(--text-bright, var(--tl-color-text, #000000)))`,
+    background: 'color-mix(in srgb, var(--tlda-canvas-background, var(--tl-color-background, #ffffff)) 85%, transparent)',
+  }
+}

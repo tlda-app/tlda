@@ -7,6 +7,7 @@ import { getAgent } from './fleet/fleet-data.mjs'
 import { subscribeChat } from './fleet/chat-subscription.mjs'
 import {
   activeDeckLintFlags,
+  deckLintPillPalette,
   flagDismissKey,
   lintExceptionMessage,
   metadataOf,
@@ -145,7 +146,7 @@ export function DeckLintFlagPills({ shapeId, project, rects }: { shapeId: TLShap
     >
       {here.map(flag => {
         const agentName = flag.recipientName || (flag.recipient ? getAgent(flag.recipient)?.friendly_name : null) || flag.recipient || 'the author'
-        const color = flag.severity === 'forbidden' ? '#d97706' : '#64748b'
+        const palette = deckLintPillPalette(flag.severity)
         return (
           <span
             key={`${flag.rule}:${flag.slideKey}`}
@@ -159,9 +160,9 @@ export function DeckLintFlagPills({ shapeId, project, rects }: { shapeId: TLShap
               gap: 6,
               padding: '2px 4px 2px 8px',
               borderRadius: 999,
-              border: `1px solid ${color}`,
-              color,
-              background: 'rgba(255,255,255,0.85)',
+              border: `1px solid ${palette.border}`,
+              color: palette.color,
+              background: palette.background,
               fontFamily: '-apple-system, sans-serif',
               fontSize: 11,
               lineHeight: '16px',
