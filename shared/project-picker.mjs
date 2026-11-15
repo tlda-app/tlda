@@ -71,6 +71,15 @@ export function bookPickerRows(projects, parents, collections, matches = () => t
   return projectPickerRows(ordered, bookParents, matches)
 }
 
+/** The picker's hierarchy as a child-to-parent map, for following it (fleetProjectDescendants). */
+export function bookPickerParents(projects, parents, collections) {
+  const ancestors = []
+  return Object.fromEntries(bookPickerRows(projects, parents, collections).map(row => {
+    ancestors[row.depth] = row.project
+    return [row.project, row.depth ? ancestors[row.depth - 1] : null]
+  }))
+}
+
 export function duplicateProjectTitles(projects) {
   const namesByTitle = new Map()
   for (const project of projects) {

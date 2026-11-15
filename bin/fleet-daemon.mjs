@@ -141,6 +141,7 @@ import { evictNoticeFor, exitCodeForEvictNotice } from '../daemon/evict-notice.m
 import { launchMetadataFromRecipe, launchMintProcess, spawnOptionMetadata } from '../agent-launch/index.mjs'
 import { permissionMetadata } from '../agent-launch/permissions.mjs'
 import { ensureModesForLiveAgents, rebuildModeFiles, removeModeFiles, setModeForAgent } from '../agent-launch/agent-mode-file.mjs'
+import { mirrorCourseLock, removeCourseLockFiles } from '../agent-launch/course-lock-file.mjs'
 import { createLocalAgentLedger } from '../agent-launch/local-agent-ledger.mjs'
 import { isEnforcedHarness } from '../shared/agent-mode.mjs'
 import { listRuntimeSessionNames, listRunningSessionNames, listSessionNames, sessionConfirmedDead, sessionRuntimeState, terminateOwnedTmuxPane, terminateTmuxSession } from '../agent-launch/tmux.mjs'
@@ -2604,6 +2605,19 @@ function rpcSyncAgentInteractionModes({ rows }) {
   return { ok: true, rows: list.length, wrote, failed }
 }
 
+// The course lock (shared/course-lock.mjs). The server says which of this
+// daemon's agents belong to the course; the course root is this machine's own
+// checkout of the course project, null when it is not linked here.
+function rpcSyncCourseLock({ courseProject = null, rows = [] } = {}) {
+  const courseRoot = courseProject ? sourceSync.getSourceDir(courseProject) || null : null
+  const outcome = withLocalAgentIdResolver(resolveLocalAgentId =>
+    mirrorCourseLock({ courseProject, courseRoot, rows }, { resolveLocalAgentId }))
+  const failed = outcome.filter(row => !row.ok)
+  const course = (Array.isArray(rows) ? rows : []).filter(row => row?.course === true).length
+  log.info(`course lock synced from server: ${courseProject || 'no course'} at ${courseRoot || 'no checkout here'}; ${course} course agent(s) of ${Array.isArray(rows) ? rows.length : 0}; ${outcome.length - failed.length} files written${failed.length ? `, ${failed.length} failed: ${failed.map(row => `${row.id}: ${row.error}`).join('; ')}` : ''}`)
+  return { ok: failed.length === 0, courseProject, courseRoot, written: outcome.length - failed.length, failed }
+}
+
 async function rpcAgentRetired(params = {}) {
   const agentId = params.agent_id || params.agentId
   if (!agentId) throw new Error('agent-retired requires agent_id')
@@ -2613,7 +2627,10 @@ async function rpcAgentRetired(params = {}) {
     // No mint row on this box: nothing to record and nothing of ours to kill.
     // Reported rather than swallowed, because the server chose this daemon from
     // a route and a route pointing at a box with no row is worth seeing.
-    if (retired) removeModeFiles({ fleetId: agentId })
+    if (retired) {
+      removeModeFiles({ fleetId: agentId })
+      removeCourseLockFiles({ fleetId: agentId })
+    }
     log.warn(`agent-retired ${agentId}: no mint row on ${MACHINE_ID}:${ACTIVE_ENV}, nothing recorded`)
     return { ok: true, unknown_agent: true }
   }
@@ -2623,6 +2640,7 @@ async function rpcAgentRetired(params = {}) {
     return { ok: true, retired: false }
   }
   removeModeFiles({ fleetId: agentId, localAgentId: facts.mintId })
+  removeCourseLockFiles({ fleetId: agentId, localAgentId: facts.mintId })
   const killed = await terminalRpc.handlers['kill-session']({ agent_id: agentId })
   log.info(
     `agent retired: ${facts.friendlyName || agentId} session=${facts.processState?.tmux_session || '(none recorded)'} `
@@ -2672,6 +2690,7 @@ machineRpc.register({
   'agent-retired': rpcAgentRetired,
   'set-agent-interaction-mode': rpcSetAgentInteractionMode,
   'sync-agent-interaction-modes': rpcSyncAgentInteractionModes,
+  'sync-course-lock': rpcSyncCourseLock,
   'notification-symptom': rpcNotificationSymptom,
   ...agentLauncher.handlers,
   'mint': rpcMint,

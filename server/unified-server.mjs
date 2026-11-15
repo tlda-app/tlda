@@ -116,6 +116,7 @@ import { sendDaemonHelloProjectHeads } from './lib/daemon-hello-project-heads.mj
 import { bookNeighboursForMember, configuredPrimaryBook, deriveBookCollections, servedMemberTitle } from './lib/book-collections.mjs'
 import { unpostedDecks, withUnpostedDecks } from './lib/unposted-decks.mjs'
 import { courseLocationWarnings } from './lib/course-location-warning.mjs'
+import { courseLockRows } from './lib/course-lock-rows.mjs'
 import { clearSourceSyncConflicts, clearSourceSyncRefusal, describeStuckEntry, recordSourceSyncConflicts, recordSourceSyncRefusal, sourceConflictOwner, staleSourceSyncEntries } from './lib/source-sync-conflicts.mjs'
 import { createSourceRoomDaemon, sourceRoomDaemonKey } from './lib/source-room-daemon.mjs'
 import { requireTeachingOperation } from '../shared/teaching-guard.mjs'
@@ -820,6 +821,36 @@ const daemonTransport = createDaemonTransport({
 // kinds of machine have no daemon.
 function daemonless(daemonKey) {
   return !!daemonKey && daemonTransport.get(daemonKey) === null
+}
+
+// The course lock's mirror (shared/course-lock.mjs). Membership is decided
+// here and sent to each daemon, which writes one file per local agent for the
+// tool hook to read; no tool call reaches the server. Sent when a daemon
+// connects, and again, coalesced per daemon, whenever an input can have moved:
+// an agent minted, logged in or re-routed; a binding set; a project changed.
+const courseLockSyncTimers = new Map()
+
+function scheduleCourseLockSync(daemonKey = null, delayMs = 500) {
+  for (const key of daemonKey ? [daemonKey] : [...daemonConnections.keys()]) {
+    if (!key || courseLockSyncTimers.has(key)) continue
+    courseLockSyncTimers.set(key, setTimeout(() => {
+      courseLockSyncTimers.delete(key)
+      syncCourseLock(key).catch(e => console.warn(`[course-lock] sync to ${key} failed: ${e?.message || e}`))
+    }, delayMs).unref?.() ?? true)
+  }
+}
+
+async function syncCourseLock(daemonKey) {
+  if (!fleetStore || daemonless(daemonKey) || daemonConnections.get(daemonKey)?.readyState !== 1) return
+  const courseProject = configuredPrimaryBook()
+  const knownProjects = (await listProjects()).map(project => project.name)
+  const { collections } = courseProject ? await deriveBookCollections() : { collections: [] }
+  const rows = courseLockRows({
+    daemonKey, courseProject, knownProjects, collections,
+    agents: await fleetStore.getAliveAgents(),
+    parents: app.locals.projectPickerParents?.() || {},
+  })
+  await sendDaemonEphemeral(daemonKey, 'sync-course-lock', { courseProject, rows }, { timeoutMs: 10_000 })
 }
 
 async function processRoute(agentId) {
@@ -3485,6 +3516,8 @@ async function performSpawnRelay(caller, msg) {
               await fleetStore.updateAgentMeta?.(resolvedAgentId, { ...(launchPatch || {}), ...(mintIdPatch || {}) })
             }
           }
+          // The daemon now holds the mint row that names the new agent's local id.
+          scheduleCourseLockSync(`${machineId}:${route.env_name}`)
         }
       } catch (e) {
         // A transport error is not a launch failure. The daemon may still be
@@ -3937,6 +3970,7 @@ onGlobalEvent(async (event) => {
   }
   if (event?.type === 'project-changed') {
     broadcastEvent('projects-updated', { name: event.name })
+    scheduleCourseLockSync()
     const payload = JSON.stringify({ type: 'project-metadata-changed', project: event.name })
     for (const ws of daemonConnections.values()) {
       try { if (ws.readyState === 1) ws.send(payload) } catch { /* reconnect reloads current metadata */ }
@@ -9173,6 +9207,7 @@ async function dispatchFleetWsMessage(ws, msg) {
         await fleetStore.setAgentDaemonRoute(loginAgentId, routeProof.daemon_key)
         await fleetStore.upsertAgent(agent)
       }
+      scheduleCourseLockSync(routeProof.daemon_key)
       noteDaemonCapabilitiesChanged({ routes: true })
       agentFleetConnections.set(loginAgentId, ws)
       ws._tldaAgentId = loginAgentId
@@ -12539,6 +12574,7 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
           rows: modeRows,
         }, { timeoutMs: 10_000 }).catch(e => console.warn(`[server] interaction-mode sync failed for ${daemonKey}: ${e.message}`))
       }
+      scheduleCourseLockSync(daemonKey, 0)
     }
 
     traceGate1('hello-watch-resume-complete', { ...helloPhaseContext, elapsed_ms: performance.now() - watchResumeStartedAt })
@@ -12551,6 +12587,7 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
 
   if (type === 'source-bindings-set') {
     recordDaemonSourceBindings(ws._daemonKey, msg.source_bindings)
+    scheduleCourseLockSync()
     if (msg.id) ws.send(JSON.stringify({ id: msg.id, result: { ok: true } }))
     return
   }
@@ -12777,6 +12814,7 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
     if (!routeAgentId || !routeDaemonKey) return
     try {
       await fleetStore.setAgentDaemonRoute(routeAgentId, routeDaemonKey)
+      scheduleCourseLockSync(routeDaemonKey)
       if (msg.launch_metadata) {
         const currentRow = await fleetStore.getAgent?.(routeAgentId)
         const launchPatch = currentRow ? launchMetadataDiffPatch(currentRow.metadata, msg.launch_metadata) : null

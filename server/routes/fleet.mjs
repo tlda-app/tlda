@@ -18,7 +18,7 @@ import { fileURLToPath } from 'url'
 import { randomUUID } from 'crypto'
 import { listProjects } from '../lib/project-store.mjs'
 import { deriveBookCollections } from '../lib/book-collections.mjs'
-import { bookPickerRows } from '../../shared/project-picker.mjs'
+import { bookPickerParents } from '../../shared/project-picker.mjs'
 import { shadowRepoDir } from '../lib/shadow-repo.mjs'
 import { readSharedDocumentThroughOwner } from '../lib/document-association-sources.mjs'
 import { fileWindow, parseCommitReference, resolveCommitReference } from '../lib/chat-reference-lookup.mjs'
@@ -694,11 +694,7 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
         // project relationship.
         if (req.query.project) {
           const { collections } = await deriveBookCollections()
-          const ancestors = []
-          projectParents = Object.fromEntries(bookPickerRows(knownProjects, projectParents, collections).map(row => {
-            ancestors[row.depth] = row.project
-            return [row.project, row.depth ? ancestors[row.depth - 1] : null]
-          }))
+          projectParents = bookPickerParents(knownProjects, projectParents, collections)
         }
       }
       const page = await readFleetRoster(fleetStore, req.query, { projectAgent: projectAgentForClient, knownProjects, projectParents, signal: controller.signal })

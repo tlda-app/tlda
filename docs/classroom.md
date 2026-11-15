@@ -16,6 +16,26 @@ The published site records issued material. Current source belongs to each item'
 existing bound project checkout. A future schedule entry may refer to unfinished
 material; it does not establish that a page has been issued.
 
+### Course agents write course source only in the course checkout
+
+An agent belongs to the course when its project is the server's configured
+`primaryBook` or a project under it in the Agents filter's book hierarchy. Such
+an agent's file-writing tools (Edit, Write, MultiEdit, NotebookEdit and the
+other harnesses' equivalents) are refused on any `.qmd` path outside the course
+checkout, the primary book's linked checkout on that machine, which holds the
+items' `_projects/<item>` worktrees. A new item starts with
+`tlda classroom new <deck|chapter|homework> <name>`. Agents outside the course
+are unaffected.
+
+The server decides membership and sends each daemon its agents' rows
+(`sync-course-lock`) when the daemon connects and when an agent is minted, logs
+in or is re-routed, a binding is registered, or a project changes. The daemon
+writes one file per agent identity under `~/.config/tlda/course-lock/`, and the
+interaction-mode hook (`bin/agent-mode-hook.mjs`) reads it on every tool call
+without a network request (`shared/course-lock.mjs`). A missing or unreadable
+file refuses `.qmd` writes only and names the fault. Shell commands are not
+checked: what a shell string writes cannot be decided from the string.
+
 ## Submissions and marking
 
 The student's plugin builds the markable page before submission. Pic receives the
