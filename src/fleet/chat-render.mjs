@@ -167,7 +167,7 @@ function attachmentTokenHtml(message, inlineAttachments, idx) {
     }
   }
   if (att?.type === 'file') {
-    const name = esc(att.name || att.path?.split('/').pop() || 'file')
+    const name = esc(att.label || att.name || att.path?.split('/').pop() || 'file')
     const filePath = esc(att.path || '')
     const reason = att.error || att.reason || (att.broken ? 'upload failed or file not found' : '')
     // An attachment that did not upload still renders as the path. It used to

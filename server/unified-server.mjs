@@ -262,7 +262,7 @@ import {
 } from './lib/observability/telemetry-status.mjs'
 import { buildVoicePipelineSnapshot } from './lib/observability/voice-pipeline.mjs'
 import { daemonEventFailureIncident } from './lib/daemon-event-failures.mjs'
-import { buildDaemonActivityRecord, configuredAgentPreambleRef, shouldStoreDaemonActivity } from './lib/daemon-activity-ingest.mjs'
+import { buildDaemonActivityRecord, configuredAgentPreambleRef, shouldStoreDaemonActivity, resolveActivityFileLinks } from './lib/daemon-activity-ingest.mjs'
 import { parse as parseYaml } from 'yaml'
 import {
   agentLivenessTraceResponse,
@@ -9872,7 +9872,7 @@ async function dispatchFleetWsMessage(ws, msg) {
         const identityLimit = naturalMatchedAgent && !naturalAgentOnly ? 10 : resolvedAgentIds.length
         results = [...await agentIdentityRows(resolvedAgentIds.slice(0, identityLimit)), ...results]
       }
-      const excludesDocuments = (msg.eventType && msg.eventType !== 'document') || resultKind === 'task' || (messageFilter && filterExcludesSessions(messageFilter))
+      const excludesDocuments = (msg.eventType && resultKind !== 'document') || resultKind === 'task' || (messageFilter && filterExcludesSessions(messageFilter))
       if (hasText && !msg.historyOnly && !msg.eventOnly && !excludesDocuments) {
         // The date bound goes to this path too. `since`/`before` arrive as their
         // own fields rather than in the filter AST, so nothing else applies them
@@ -12672,8 +12672,16 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
       if (['Edit', 'Write', 'MultiEdit'].includes(tool)) {
         preambleRef = configuredAgentPreambleRef(await fleetStore.getAgent(agent_id))
       }
+      let resolvedMessage = msg
+      try {
+        resolvedMessage = await resolveActivityFileLinks(msg, params => sendDaemonDurable(ws._daemonKey, 'rechat', params, {
+          attemptTimeoutMs: 60_000, totalDeadlineMs: 180_000,
+        }))
+      } catch (error) {
+        await reportDaemonEventFailure(msg, 'activity-file-upload', error)
+      }
       const activity = buildDaemonActivityRecord(
-        preambleRef ? { ...msg, preambleRef } : msg,
+        preambleRef ? { ...resolvedMessage, preambleRef } : resolvedMessage,
         { serverReceivedAtMs, serverBroadcastQueuedAtMs },
       )
       await measureHotOp('daemon-ws activity event insert', `agent=${agent_id} tool=${tool || ''}`, () => fleetStore.share(activity))

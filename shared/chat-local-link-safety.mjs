@@ -2,6 +2,13 @@ function esc(s) {
   return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 }
 
+// Terminal prose does not pass through chat()'s attachment processing. Only
+// explicit file links need that processing; quoted examples stay literal.
+export function hasExplicitLocalFileLink(text = '') {
+  const prose = String(text).replace(/```[\s\S]*?```|`[^`\n]+`/g, '')
+  return /\[[^\]\n]*\]\(<?(?:file:\/\/|~\/|\.{1,2}\/|\/(?![?\/]|(?:docs|app|classroom|api)(?:\/|[?#]|$)))[^\n)]+\)/.test(prose)
+}
+
 function decodeHtmlAttr(s = '') {
   return String(s).replace(/&amp;/g, '&').replace(/&quot;/g, '"')
 }

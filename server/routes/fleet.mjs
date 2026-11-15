@@ -1344,9 +1344,11 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
       }
       if (newText !== event.text || inlineAttachments?.length) {
         const mergedAtts = [...existingAtts, ...(inlineAttachments || [])]
-        const newMeta = { ...existingMeta, inline_attachments: mergedAtts }
+        const newMeta = { ...existingMeta, inline_attachments: mergedAtts,
+          ...(existingMeta.tool === '_text' ? { arg: newText } : {}) }
         await fleetStore.replaceEventTextAndMetadata(evId, newText, newMeta)
-        broadcastEvent('event-update', { id: evId, text: newText, inline_attachments: mergedAtts })
+        broadcastEvent('event-update', { id: evId, text: newText, inline_attachments: mergedAtts,
+          ...(existingMeta.tool === '_text' ? { metadata_patch: { tool: '_text', arg: newText } } : {}) })
       }
     }
 

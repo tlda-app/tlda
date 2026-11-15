@@ -103,14 +103,14 @@ export function detectAttachments(message, agentCwd, serverBaseUrl = null, optio
   // 2b. Markdown links with local file targets are attachment requests. Remote
   // or non-file authored links are masked before bare-path detection so labels
   // like [docs/report.md](https://...) are not validated as files.
-  working = working.replace(/(?<!!)\[[^\]\n]*\]\(((?:\\.|[^)\\\n])+)\)/g, (m, href) => {
+  working = working.replace(/(?<!!)\[([^\]\n]*)\]\(((?:\\.|[^)\\\n])+)\)/g, (m, label, href) => {
     const filePath = apiFileUrlToLocalPath(href, serverBaseUrl) || markdownHrefToLocalPath(href, agentCwd)
     if (!filePath) return maskToken('L', m)
     const id = attIdx++
     if (fs.existsSync(filePath)) {
-      inlineAttachments.push({ type: 'file', id, path: filePath, name: path.basename(filePath) })
+      inlineAttachments.push({ type: 'file', id, path: filePath, name: path.basename(filePath), label })
     } else {
-      inlineAttachments.push({ type: 'file', id, path: filePath, name: path.basename(filePath), broken: true })
+      inlineAttachments.push({ type: 'file', id, path: filePath, name: path.basename(filePath), label, broken: true })
     }
     return `{{att:${id}}}`
   })

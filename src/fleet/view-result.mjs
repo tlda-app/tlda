@@ -50,6 +50,9 @@ export function projectViewResults(messages) {
 
 export function activityRenderCacheIdentity(item) {
   const id = item._dbId ?? item._tempId ?? `${item.from}:${item.timestamp}:${item.text || ''}`
+  // Resolving a file reference preserves this activity's id, but replaces its
+  // text/attachments. The old raw local link must not survive in the cache.
+  if (item._isText) return JSON.stringify([id, item._text, item._inlineAttachments])
   // A completed view keeps its originating row id. Its pixels/text, unlike
   // its identity, change when the already-visible mailbox result arrives.
   if (item._viewMailboxId) return JSON.stringify([id, item._viewMailboxId, item._toolStatus,

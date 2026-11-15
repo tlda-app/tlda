@@ -1,5 +1,12 @@
 import { cardIsBuiltFromResult } from '../../shared/activity-tool-classification.mjs'
 import { boundActivityMetadata, boundActivityPayload } from '../../shared/activity-payload-bounds.mjs'
+import { hasExplicitLocalFileLink } from '../../shared/chat-local-link-safety.mjs'
+
+export async function resolveActivityFileLinks(msg, rechat) {
+  if (msg.tool !== '_text' || !hasExplicitLocalFileLink(msg.arg)) return msg
+  const resolved = await rechat({ agent_id: msg.agent_id, text: msg.arg })
+  return { ...msg, arg: resolved.resolvedMessage, inlineAttachments: resolved.inlineAttachments }
+}
 
 // The task a delegation created, as its result names it: "… delegated
 // [fleet:7340-mw9o6fq2] to …" or "Delegated to x [fleet:…]: …".
@@ -90,6 +97,7 @@ export function normalizeDaemonActivityEvent(msg, { serverReceivedAtMs = Date.no
       project,
       sourceFile,
       preambleRef,
+      ...(msg.inlineAttachments?.length ? { inline_attachments: msg.inlineAttachments } : {}),
       ...(msg?.synthetic ? { synthetic: true } : {}),
       activityLatency,
     }),

@@ -6,6 +6,10 @@ export function eventUpdateFields(data) {
   }
   if (data?.metadata_patch && typeof data.metadata_patch === 'object') {
     fields.metadata = data.metadata_patch
+    if (data.metadata_patch.tool === '_text' && Object.hasOwn(data.metadata_patch, 'arg')) {
+      fields._text = data.metadata_patch.arg
+      fields._toolArg = data.metadata_patch.arg
+    }
     if (Object.hasOwn(data.metadata_patch, 'next_fire_at')) {
       fields._taskNextFireAt = data.metadata_patch.next_fire_at
     }
