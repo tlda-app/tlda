@@ -23,7 +23,7 @@ import { pretty_name_parts, pretty_name_plain_text } from '../../shared/pretty_n
 import { uniqueLiveAgentForLabel } from './send-target-binding.mjs'
 import { isFullyMarked } from '../../shared/terminal-system-markers.mjs'
 import { terminalGlyphHtml } from './terminal-glyph.mjs'
-import { MODE_GLYPHS, MODE_LABELS } from '../../shared/agent-mode.mjs'
+import { DEFAULT_MINT_MODE, MODE_GLYPHS, MODE_LABELS, isEnforcedHarness } from '../../shared/agent-mode.mjs'
 import { timeShort } from '../../shared/time-short.mjs'
 import { isChatEventVisible } from './fleet-chat-visibility.mjs'
 
@@ -342,11 +342,12 @@ function interactionModeGlyphHtml(agentId, getAgents) {
   if (!getAgents) return ''
   const agents = getAgents()
   const agent = agents?.find(x => x.id === agentId)
-  const mode = agent?.metadata?.interactionMode?.mode
+  if (!agent || agent.human || !isEnforcedHarness(agent.metadata?.kind)) return ''
+  // An agent nobody has switched has no server row; its launch wrote the mint
+  // default into the mode file the hook enforces, so that is its mode.
+  const mode = agent.metadata?.interactionMode?.mode || DEFAULT_MINT_MODE
   const glyph = MODE_GLYPHS[mode]
   if (!glyph) return ''
-  // An agent with no mode set renders nothing rather than a default: the
-  // server having no opinion is not the same as `write`.
   return `<span class="agent-mode-glyph" data-mode="${esc(mode)}" title="${esc(MODE_LABELS[mode])}">${glyph}</span>`
 }
 

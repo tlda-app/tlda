@@ -3,9 +3,9 @@
 // This proves the LOGIC only. The rendered appearance cannot be verified under
 // this branch's limits: the authorized push moves the daemon/MCP checkout and
 // does not build the frontend, so the glyph is reported as built-and-not-live.
-// What is provable here is which glyph a mode maps to, that an agent with no
-// mode renders nothing rather than a default, and that the markup carries the
-// font-bearing class without which the browser draws a box.
+// What is provable here is which glyph a mode maps to, that an unswitched agent
+// shows the mint default, and that the markup carries the font-bearing class
+// without which the browser draws a box.
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -28,7 +28,7 @@ function nickHtmlFor(mode) {
   const agents = [{
     id: 'fleet:a1',
     friendly_name: 'a1',
-    ...(mode ? { metadata: { interactionMode: { mode, revision: 1 } } } : {}),
+    metadata: { kind: 'claude', ...(mode ? { interactionMode: { mode, revision: 1 } } : {}) },
   }]
   const out = renderChatLine(
     { id: 1, from: 'fleet:a1', text: 'hello', timestamp: new Date().toISOString(), type: 'chat' },
@@ -63,11 +63,23 @@ test('the nick carries the mode glyph, its mode, and the font-bearing class', ()
   }
 })
 
-test('an agent with no mode set renders no glyph rather than a default one', () => {
+test('an agent nobody has switched shows the mint default its launch enforces', () => {
   const html = nickHtmlFor(null)
-  assert.doesNotMatch(html, /agent-mode-glyph/, 'the server having no opinion must not render as a mode')
-  for (const mode of MODES) {
-    assert.ok(!html.includes(MODE_GLYPHS[mode]), `${mode} glyph leaked onto an agent with no mode`)
+  assert.match(html, /data-mode="write"/)
+  assert.ok(html.includes(MODE_GLYPHS.write))
+})
+
+test('a human or an unenforced harness carries no mode glyph', () => {
+  for (const agent of [
+    { id: 'fleet:a1', friendly_name: 'a1', human: true },
+    { id: 'fleet:a1', friendly_name: 'a1', metadata: { kind: 'bot' } },
+  ]) {
+    const out = renderChatLine(
+      { id: 1, from: 'fleet:a1', text: 'hello', timestamp: new Date().toISOString(), type: 'chat' },
+      ctxFor([agent]),
+    )
+    const html = typeof out === 'string' ? out : String(out?.html ?? JSON.stringify(out))
+    assert.doesNotMatch(html, /agent-mode-glyph/)
   }
 })
 
