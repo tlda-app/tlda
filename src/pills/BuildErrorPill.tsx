@@ -10,7 +10,7 @@
  * synctex table (a .qmd) opens a card of its rendered page at the line instead. Persists until the next
  * build writes a clean (error-free) sentinel.
  */
-import { useState, useEffect, useRef, useContext } from 'react'
+import { useState, useEffect, useRef, useContext, useCallback, useMemo, useSyncExternalStore } from 'react'
 import { useEditor } from 'tldraw'
 import type { TLShapeId } from 'tldraw'
 import { ProjectContext } from '../PanelContext'
@@ -44,25 +44,27 @@ async function buildErrorPlaceCardFor(projectName: string, err: BuildError) {
 
 export function BuildErrorPill() {
   const editor = useEditor()
-  const [errors, setErrors] = useState<BuildError[]>([])
   const [showList, setShowList] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const doc = useContext(ProjectContext)
-  const listVisible = showList && errors.length > 0
 
   // Read errors from the doc-version sentinel and re-read whenever it changes.
-  useEffect(() => {
-    if (!editor) return
-    const read = (): BuildError[] => {
-      const s = editor.store.get('shape:doc-version--sentinel' as TLShapeId)
-      const json = (s as any)?.props?.errorsJson
-      if (!json) return []
-      try { const arr = JSON.parse(json); return Array.isArray(arr) ? arr : [] } catch { return [] }
-    }
-    setErrors(read())
-    return editor.store.listen(() => setErrors(read()), { scope: 'all' })
-  }, [editor])
+  // The snapshot is the sentinel's JSON string, so an unchanged store change
+  // re-renders nothing.
+  const subscribe = useCallback(
+    (onChange: () => void) => (editor ? editor.store.listen(onChange, { scope: 'all' }) : () => {}),
+    [editor],
+  )
+  const errorsJson = useSyncExternalStore(subscribe, () => {
+    const s = editor?.store.get('shape:doc-version--sentinel' as TLShapeId) as { props?: { errorsJson?: string } } | undefined
+    return s?.props?.errorsJson || ''
+  })
+  const errors = useMemo((): BuildError[] => {
+    if (!errorsJson) return []
+    try { const arr = JSON.parse(errorsJson); return Array.isArray(arr) ? arr : [] } catch { return [] }
+  }, [errorsJson])
+  const listVisible = showList && errors.length > 0
 
   useEffect(() => {
     if (!listVisible) return
@@ -81,7 +83,8 @@ export function BuildErrorPill() {
     }
   }, [listVisible])
 
-  useOutsidePointerDown(listVisible, within(containerRef), () => setShowList(false))
+  // The ref is read when a press lands, not during render.
+  useOutsidePointerDown(listVisible, target => within(containerRef)(target), () => setShowList(false))
 
   if (errors.length === 0) return null
   const shown = distinctErrors(errors)

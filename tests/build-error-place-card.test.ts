@@ -5,11 +5,12 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { buildErrorPlaceCard, pageForSourceFile } from '../src/buildErrorPlace.ts'
+import type { HtmlPageEntry } from '../src/loaders/htmlLoader.ts'
 
-const pages = [
+const pages: HtmlPageEntry[] = [
   { file: 'index.html', width: 1, height: 1, source: { file: 'index.qmd' } },
   { file: 'decks/chapter-telephone-slides.html', width: 1, height: 1, source: { file: 'decks/chapter-telephone-slides.qmd' } },
-] as any
+]
 
 test("a knitr error names its file by basename; the deck's page is found", () => {
   assert.equal(pageForSourceFile(pages, 'chapter-telephone-slides.qmd')?.file, 'decks/chapter-telephone-slides.html')
@@ -28,6 +29,6 @@ test('a TeX error keeps the synctex path: no card', () => {
 })
 
 test('an error with no line, or a file with no page, opens nothing', () => {
-  assert.equal(buildErrorPlaceCard({ file: 'index.qmd' } as any, pages, '/docs/x/'), null)
+  assert.equal(buildErrorPlaceCard({ file: 'index.qmd' }, pages, '/docs/x/'), null)
   assert.equal(buildErrorPlaceCard({ file: 'elsewhere.qmd', line: 3 }, pages, '/docs/x/'), null)
 })
