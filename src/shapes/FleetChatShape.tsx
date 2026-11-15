@@ -7453,7 +7453,7 @@ function FleetChatInner({ shape }: { shape: any }) {
         if (mouse.metaKey || mouse.ctrlKey || mouse.shiftKey || mouse.altKey || mouse.button !== 0) return
         e.preventDefault()
       }
-      if ((e.target as Element | null)?.closest?.('a.chat-link[data-line]')) {
+      if ((e.target as Element | null)?.closest?.('a.chat-link[data-line], a.chat-link[data-slide]')) {
         if (mouse.metaKey || mouse.ctrlKey || mouse.shiftKey || mouse.altKey || mouse.button !== 0) return
         e.preventDefault()
       }
@@ -7544,7 +7544,7 @@ function FleetChatInner({ shape }: { shape: any }) {
     let heldTouchActionEl: HTMLElement | null = null
     let heldTouchActionValue = ''
     const isTouchLikePointer = (e: PointerEvent) => e.pointerType === 'touch' || e.pointerType === 'pen'
-    const immediateTouchDragSelector = '.drag-handle, .chat-ts, .pretty-search-ts, .agent-nick, .tool-ref, .md-file-card, .ref-chip, .chat-link[data-line]'
+    const immediateTouchDragSelector = '.drag-handle, .chat-ts, .pretty-search-ts, .agent-nick, .tool-ref, .md-file-card, .ref-chip, .chat-link[data-line], .chat-link[data-slide]'
 
     function clearPendingDrag() {
       if (pendingHoldTimer !== null) {
@@ -7591,7 +7591,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       // clicking on their .drag-handle left-edge element. Small inline items
       // (chips, timestamps) are draggable from the whole element.
       const isDraggable = target.closest(
-        '.drag-handle, .chat-ts, .tool-ref, .md-file-card, .tlda-card, .build-result-card, .ref-chip-annotation, .ref-chip:not(.ref-chip-annotation), .pretty-search-ts, .agent-nick, .chat-link[data-line]'
+        '.drag-handle, .chat-ts, .tool-ref, .md-file-card, .tlda-card, .build-result-card, .ref-chip-annotation, .ref-chip:not(.ref-chip-annotation), .pretty-search-ts, .agent-nick, .chat-link[data-line], .chat-link[data-slide]'
       )
 
       // With the highlight tool, a drag over message text selects words for a

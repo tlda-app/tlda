@@ -21,6 +21,10 @@ import {
 } from '../spatialDocumentWorld'
 import { sendCanvasPageShapesToBack } from './document-pages'
 import { clientPointToPage } from '../wm/viewport-coordinates'
+import { parseDocPlace } from '../../shared/doc-place.mjs'
+import { resolveSlideFrame } from '../slideFramePlace'
+import { SlideIframePreview } from '../overlays/SlideIframePreview'
+import type { AnnotationViewerSlideFrame } from '../wm/annotation-viewer-surface'
 
 export class InlineDocShapeUtil extends BaseBoxShapeUtil<any> {
   static override type = 'inline-doc' as const
@@ -155,6 +159,7 @@ export function createDocCard(
 export function docPlaceCard(ref: string, title: string) {
   const [url, fragment = ''] = ref.split('#')
   if (!isRenderedPageUrl(url)) return null
+  if (parseDocPlace(ref)?.place?.kind === 'slide') return { url: ref, title }
   const m = fragment.match(/^L(\d+)(?:@(.+))?$/)
   const line = Number(m?.[1]) || undefined
   const file = m?.[2] || undefined
@@ -168,6 +173,7 @@ export function createDocCardBeside(editor: Editor, beside: DOMRect, at: DOMRect
 
 function InlineDocComponent({ shape }: { shape: any }) {
   if (shape.props.collapsed) return <CardDot shape={shape} />
+  if (parseDocPlace(shape.props.url)?.place?.kind === 'slide') return <InlineDocFrame shape={shape} />
   if (isRenderedPageUrl(shape.props.url)) return <DocCard shape={shape} />
   return <InlineDocFrame shape={shape} />
 }
@@ -430,6 +436,22 @@ function DocCard({ shape }: { shape: any }) {
 
 function InlineDocFrame({ shape }: { shape: any }) {
   const { w, h, url, title } = shape.props
+  const [frame, setFrame] = useState<AnnotationViewerSlideFrame | null>(null)
+  const place = useMemo(() => parseDocPlace(url), [url])
+  useEffect(() => {
+    if (place?.place?.kind !== 'slide') return
+    let cancelled = false
+    const target = place.place
+    void resolveSlideFrame(place.url, target).then(resolved => {
+      if (cancelled) return
+      setFrame({ mode: resolved.deck ? 'slide' : 'section', path: place.url, href: url,
+        place: target, at: resolved.deck ? resolved.at : null,
+        ...(resolved.deck && resolved.library ? { library: true } : {}),
+        ...('problem' in resolved ? { problem: resolved.problem } : {}),
+      })
+    })
+    return () => { cancelled = true }
+  }, [place, url])
   const hasTitle = !!title
   const titleBarHeight = hasTitle ? 20 : 0
   const iframeH = h - titleBarHeight
@@ -459,7 +481,9 @@ function InlineDocFrame({ shape }: { shape: any }) {
             {title}
           </div>
         )}
-        {srcUrl ? (
+        {place?.place?.kind === 'slide' ? (
+          frame ? <SlideIframePreview key={url} frame={frame} width={w} height={iframeH} /> : <div>Loading document place…</div>
+        ) : srcUrl ? (
           <iframe
             src={srcUrl}
             style={{

@@ -8796,6 +8796,9 @@ export class FleetStore {
         // under common-chat rows before JS narrowing ever sees it.
         const eventPoolOrder = textExpression ? `${searchTable}.rank` : `${eventBonusOrder}, ${searchTable}.rank`;
         const eventPreWhere = [...eClauses, ...eRowidClauses].join(' AND ');
+        // Drive the filtered text read from FTS, then look up each event by id.
+        // A reorder onto the type index probes FTS once per event of that type;
+        // the filters, candidate order and limit must still apply before ranking.
         const perTypeBranchSql = `
           SELECT e.id, e.type, e.timestamp, e.from_id as "from", e.text, e.metadata, e.agent_id, e.task_id,
                  (SELECT json_group_array(agent_id) FROM recipients WHERE event_id = e.id) as "to_json",
@@ -8819,7 +8822,7 @@ export class FleetStore {
                (SELECT json_group_array(agent_id) FROM recipients WHERE event_id = e.id) as "to_json",
                ${snippetCol}, ${searchTable}.rank as fts_rank
         FROM ${searchTable}
-        JOIN events e ON e.id = ${searchTable}.rowid
+        CROSS JOIN events e ON e.id = ${searchTable}.rowid
         WHERE ${eventPreWhere} AND ${searchTable} MATCH ?
         ORDER BY ${eventPoolOrder}
         LIMIT ?

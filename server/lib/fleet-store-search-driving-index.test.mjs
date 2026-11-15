@@ -121,3 +121,35 @@ test('`busy <> quiet` is walked from the quiet end in both directions and finds 
   assert.ok(branchParams.length >= 2, read.sql)
   assert.ok(/INDEXED BY idx_recipients_agent_ts/.test(read.sql), 'busy -> quiet is read from quiet\'s received mail')
 }))
+
+test('filtered text candidates start at FTS and preserve the complete ranked page', () => withStore(store => {
+  const prepare = store.db.prepare.bind(store.db)
+  const queries = [
+    ['busy out', { type: 'chat', since: '2026-01-01T00:01:00.000Z' }],
+    ['busy out', { type: 'chat', since: '2026-01-01T00:01:00.000Z', before: '2026-01-01T00:08:00.000Z' }],
+    ['busy | quiet', { type: 'chat', agent: [QUIET] }],
+    ['other speech', { type: 'activity' }],
+    ['nonexistentterm', { type: 'chat' }],
+  ]
+  const options = extra => ({ limit: 17, eventOnly: true, ...extra })
+  // The old planner is the counterfactual for results, including phrase
+  // top-up, snippets, recipient membership, and the final JS ranking.
+  store.db.prepare = sql => prepare(sql.replace(/CROSS JOIN events e ON e.id = (events_fts|activity_events_fts)\.rowid/g, 'JOIN events e ON e.id = $1.rowid'))
+  const before = queries.map(([query, extra]) => store.searchAll(query, options(extra)))
+  store.db.prepare = prepare
+  const plans = capturePlans(store)
+  const after = queries.map(([query, extra]) => store.searchAll(query, options(extra)))
+  assert.deepEqual(after, before)
+  assert.equal(after[0].length, 17)
+  assert.equal(after[1].length, 17)
+  assert.equal(after[2].length, 2)
+  assert.equal(after[3].length, 17)
+  assert.deepEqual(after[4], [])
+  const candidates = plans.filter(p => /FROM (?:events_fts|activity_events_fts)\s+(?:CROSS )?JOIN events e/.test(p.sql) && /ORDER BY/.test(p.sql))
+  assert.ok(candidates.length >= queries.length)
+  for (const read of candidates) {
+    assert.match(read.sql, /FROM (?:events_fts|activity_events_fts)\s+CROSS JOIN events e/)
+    assert.match(read.plan[0], /SCAN (?:events_fts|activity_events_fts) VIRTUAL TABLE/)
+    assert.ok(read.plan.some(line => /SEARCH e USING .*(?:rowid|id)=\?/.test(line)), read.plan.join('\n'))
+  }
+}))

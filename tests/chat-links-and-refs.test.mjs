@@ -48,6 +48,7 @@ function setup(html = '') {
   } }
   const docPlaceCard = evaluateFunction('InlineDocShape.tsx', 'docPlaceCard', {
     isRenderedPageUrl: url => url.startsWith('/docs/'),
+    parseDocPlace,
   })
   const imports = {
     '../logger': { log: { error() {} } },
@@ -139,6 +140,18 @@ test('current, historical and included-file place links click and drag to the sa
     assert.equal(h.api.openChatPlaceLink(editor, h.target), true)
     assert.deepEqual(h.opened[0][3], place.card)
     assert.equal(h.target.getAttribute('href'), href, 'native link destination stays intact')
+  }
+})
+
+test('slide and fragment links retain their exact place through click and drag', () => {
+  for (const href of ['/docs/course/deck.html#their-peers', '/docs/course/deck.html#their-peers:frame-2', '/docs/course/history/shadow-abcdef1/quarto/deck.html#their-peers:frame-2']) {
+    const h = pointerHarness(`<a class="chat-link" data-slide="their-peers" href="${href}">Peers</a>`)
+    h.down(0)
+    const place = h.api.chatPlaceLink(h.target)
+    assert.equal(h.claimed[0].value, `tlda:${href}`)
+    assert.equal(place.card.url, href)
+    assert.equal(h.api.openChatPlaceLink({ markHistoryStoppingPoint() {} }, h.target), true)
+    assert.equal(h.opened[0][3].url, href)
   }
 })
 

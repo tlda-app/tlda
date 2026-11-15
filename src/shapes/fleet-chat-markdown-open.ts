@@ -55,17 +55,18 @@ export async function openChatRecordReference(editor: Editor, point: { x: number
 
 /** The link stays a browser link; only a primary tap/drag opens its place card. */
 export function chatPlaceLink(target: HTMLElement) {
-  const element = target.closest<HTMLAnchorElement>('a.chat-link[data-line]')
+  const element = target.closest<HTMLAnchorElement>('a.chat-link[data-line], a.chat-link[data-slide]')
   if (!element) return null
   const href = element.getAttribute('href') || ''
   const address = new URL(href, window.location.href)
   if (address.origin !== window.location.origin) return null
   const parsed = parseDocPlace(href)
-  if (!parsed || parsed.file.startsWith('app/') || parsed.place?.kind !== 'line') return null
-  const { line, file } = parsed.place
+  if (!parsed || parsed.file.startsWith('app/') || !parsed.place) return null
   // Cards focus at the first line of a range, using the same included-file
   // address as a search result. Keep the original build in the page URL.
-  const placeHref = `${parsed.url}#L${line}${file ? `@${file}` : ''}`
+  const placeHref = parsed.place.kind === 'line'
+    ? `${parsed.url}#L${parsed.place.line}${parsed.place.file ? `@${parsed.place.file}` : ''}`
+    : `${parsed.url}#${parsed.fragment}`
   const title = element.textContent?.trim() || href
   const card = docPlaceCard(placeHref, title)
   return card ? { element, href, placeHref, card } : null
