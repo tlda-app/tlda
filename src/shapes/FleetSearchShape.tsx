@@ -21,7 +21,7 @@ import { FleetPanelButtonGroup } from './FleetPanelChrome'
 import { fleetSearchProps } from '../../shared/shapes/fleet-panel-schema.mjs'
 import { useState, useCallback, useRef, useMemo, useEffect, useContext, memo } from 'react'
 import { createPortal, flushSync } from 'react-dom'
-import { searchFleet, useFleetChatAgents, useFleetProjects, useFleetTasks } from '../fleet-data-adapter'
+import { getFleetSearchContinuation, searchFleet, useFleetChatAgents, useFleetProjects, useFleetTasks, type FleetSearchFilters } from '../fleet-data-adapter'
 import { fleetSearchResultAgentChatFilter } from '../../shared/filter-semantics.mjs'
 import katex from 'katex'
 import { getActiveMacros } from '../katexMacros'
@@ -370,8 +370,12 @@ function FleetSearchInner({ shape }: { shape: any }) {
   const [results, setResults] = useState<any[]>([])
   const [expandedSearchGroups, setExpandedSearchGroups] = useState<Record<string, boolean>>({})
   const [loading, setLoading] = useState(false)
+  const [loadingOlder, setLoadingOlder] = useState(false)
+  const [nextBefore, setNextBefore] = useState<string | null>(null)
   const [searched, setSearched] = useState(false)
   const [queryError, setQueryError] = useState<string | null>(null)
+  const searchSeqRef = useRef(0)
+  const activeSearchRef = useRef<{ ftsQuery: string; serverFilters: FleetSearchFilters; currentProject?: string } | null>(null)
   // When ↗ is clicked, a real fleet-chat shape is created on top of us
   const [chatShapeId, setChatShapeId] = useState<string | null>(null)
 
@@ -452,8 +456,12 @@ function FleetSearchInner({ shape }: { shape: any }) {
   }, [editor, chatShapeId])
 
   const doSearch = useCallback(async (q: string) => {
+    const seq = ++searchSeqRef.current
     if (!q.trim()) {
+      activeSearchRef.current = null
       setResults([])
+      setNextBefore(null)
+      setLoadingOlder(false)
       setSearched(false)
       setLoading(false)
       setQueryError(null)
@@ -469,7 +477,10 @@ function FleetSearchInner({ shape }: { shape: any }) {
       // the result, so you can see what your space became.
       parsed = parseSearchQuery(q, { autoConjoin: true })
     } catch (e) {
+      activeSearchRef.current = null
       setResults([])
+      setNextBefore(null)
+      setLoadingOlder(false)
       setSearched(false)
       setLoading(false)
       setQueryError((e as Error).message || 'Invalid search query')
@@ -479,16 +490,21 @@ function FleetSearchInner({ shape }: { shape: any }) {
     const { query: ftsQuery, filters } = parsed
     setQueryError(null)
 
-    const serverFilters = buildFleetSearchFilters(filters)
+    const serverFilters = buildFleetSearchFilters(filters) as FleetSearchFilters
     const hasSearchInput = !!ftsQuery || Object.keys(serverFilters).some(key => key !== 'currentProject')
     if (!hasSearchInput) {
+      activeSearchRef.current = null
       setResults([])
+      setNextBefore(null)
+      setLoadingOlder(false)
       setSearched(false)
       setLoading(false)
       return
     }
 
     setLoading(true)
+    setLoadingOlder(false)
+    setNextBefore(null)
     setSearched(true)
     closeChat()
 
@@ -503,18 +519,70 @@ function FleetSearchInner({ shape }: { shape: any }) {
       // empty. The reader cannot tell a broken search from an empty one, which
       // is the whole of the complaint that search is unusable.
       const res = await searchFleet(ftsQuery || '', 100, { ...serverFilters, currentProject, historyOnly: !ftsQuery, throwOnError: true })
+      if (seq !== searchSeqRef.current) return
+      const continuation = getFleetSearchContinuation(res)
+      activeSearchRef.current = { ftsQuery: ftsQuery || '', serverFilters, currentProject }
       setResults(rankSearchResults(res, ftsQuery))
+      setNextBefore(continuation.nextBefore)
       setExpandedSearchGroups({})
     } catch (e) {
+      if (seq !== searchSeqRef.current) return
       // Say it failed and keep the previous results off the screen, so nothing
       // stale reads as an answer to this query. `queryError` already renders
       // above the result list; this is the missing wire, not a new surface.
+      activeSearchRef.current = null
       setResults([])
+      setNextBefore(null)
       setQueryError((e as Error)?.message || 'search failed')
     } finally {
-      setLoading(false)
+      if (seq === searchSeqRef.current) setLoading(false)
     }
   }, [closeChat])
+
+  const loadOlder = useCallback(async () => {
+    const active = activeSearchRef.current
+    if (!active || !nextBefore || loading || loadingOlder) return
+    const seq = searchSeqRef.current
+    setLoadingOlder(true)
+    setQueryError(null)
+    try {
+      const olderRes = await searchFleet(active.ftsQuery, 100, {
+        ...active.serverFilters,
+        before: nextBefore,
+        currentProject: active.currentProject,
+        historyOnly: !active.ftsQuery,
+        throwOnError: true,
+      })
+      if (seq !== searchSeqRef.current) return
+      const continuation = getFleetSearchContinuation(olderRes)
+      const rankedOlder = rankSearchResults(olderRes, active.ftsQuery)
+      const rowKey = (row: Record<string, unknown>) =>
+        `${String(row.source || '')}:${String(row.id || `${String(row.timestamp || '')}:${String(row.text || row.snippet || '')}`)}`
+      setResults(prev => {
+        const seen = new Set(prev.map(r => rowKey(r as Record<string, unknown>)))
+        const merged = [...prev]
+        for (const row of rankedOlder) {
+          const key = rowKey(row as Record<string, unknown>)
+          if (!seen.has(key)) {
+            seen.add(key)
+            merged.push(row)
+          }
+        }
+        return merged
+      })
+      setExpandedSearchGroups(prev => {
+        const next = { ...prev }
+        for (const group of groupFleetSearchResults(rankedOlder)) next[group.id] = true
+        return next
+      })
+      setNextBefore(continuation.nextBefore)
+    } catch (e) {
+      if (seq !== searchSeqRef.current) return
+      setQueryError((e as Error)?.message || 'search failed')
+    } finally {
+      if (seq === searchSeqRef.current) setLoadingOlder(false)
+    }
+  }, [loading, loadingOlder, nextBefore])
 
   // Create a real fleet-chat shape on top of this search shape, filtered to the result's agent
   const openChatForResult = useCallback(async (result: any) => {
@@ -939,6 +1007,9 @@ function FleetSearchInner({ shape }: { shape: any }) {
             onOpenChatForResult={openChatForResult}
             onStartAgentDrag={(e, value, displayName, color) => startCanonicalPillDrag(e, 'agent', value, displayName, color)}
             onStartDrag={startDrag}
+            olderBefore={!loading && !queryError ? nextBefore : null}
+            loadingOlder={loadingOlder}
+            onLoadOlder={() => { void loadOlder() }}
           />
         </div>
         )}
@@ -954,7 +1025,7 @@ function FleetSearchInner({ shape }: { shape: any }) {
           opacity: 0.4,
           flexShrink: 0,
         }}>
-          {searched ? `${visibleResultCount}/${results.length} visible${results.some(r => r.type === 'document_content') ? ` · ${results.filter(r => r.type === 'document_content').length} doc${results.filter(r => r.type === 'document_content').length !== 1 ? 's' : ''}` : ''}` : ''}
+          {searched ? `${visibleResultCount}/${results.length} visible${results.some(r => r.type === 'document_content') ? ` · ${results.filter(r => r.type === 'document_content').length} doc${results.filter(r => r.type === 'document_content').length !== 1 ? 's' : ''}` : ''}${nextBefore ? ` · since ${nextBefore.slice(0, 10)}` : ''}` : ''}
         </div>
 
         </>}

@@ -9,8 +9,10 @@
 //
 //   - a term that is NOT dense must take exactly the path it took before, so
 //     the common case cannot be slowed or altered by the probe;
-//   - a windowed pass that comes back short must fall back to the unbounded
-//     query, so narrowing can never lose a result.
+//   - a windowed pass that finds ANY rows returns them immediately with
+//     `autoWindowSince` (`older results: before <from>`) instead of widening
+//     into a slow scan, while an EMPTY window widens to the next window and
+//     then to the unbounded query so older-only matches are never lost.
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -125,4 +127,67 @@ test('a probe that cannot parse the query declines rather than throwing', () => 
   // not turn it into a 500 on the way past.
   assert.equal(store._termIsDense('"unclosed quote'), false)
   assert.equal(store._termIsDense(''), false)
+}))
+
+test('a dense term with < limit hits in 7d stops without widening to 90d and sets autoWindowSince', () => withStore(async (store) => {
+  store._termIsDense = () => true
+  const baseMs = Date.now()
+  const recentTs = new Date(baseMs - 2 * 86400000).toISOString()
+  const midTs = new Date(baseMs - 10 * 86400000).toISOString()
+  const oldTs = new Date(baseMs - 120 * 86400000).toISOString()
+  for (let i = 1; i <= 5; i++) {
+    store.insertEventRecord({ type: 'chat', from_id: 'fleet:a', text: `read back recent ${i}`, timestamp: recentTs })
+  }
+  store.insertEventRecord({ type: 'chat', from_id: 'fleet:a', text: 'read back ten days ago', timestamp: midTs })
+  store.insertEventRecord({ type: 'chat', from_id: 'fleet:a', text: 'read back four months ago', timestamp: oldTs })
+
+  const calls = []
+  const real = store._searchAllOnce.bind(store)
+  store._searchAllOnce = (query, options = {}) => {
+    calls.push({ since: options.since ?? null, before: options.before ?? null })
+    return real(query, options)
+  }
+
+  const page1 = store.searchAll('read back', { limit: 50 })
+  assert.equal(calls.length, 1, '7d had 5 rows (< 50), so 90d and unbounded must NOT run')
+  assert.equal(page1.length, 5)
+  assert.ok(typeof page1.autoWindowSince === 'string' && page1.autoWindowSince.length > 0)
+  assert.deepEqual(Object.keys(page1), ['0', '1', '2', '3', '4'], 'autoWindowSince stays non-enumerable on the Array')
+
+  // Passing `before: page1.autoWindowSince` anchors the next 7d window at `before`
+  // and finds the 10-day-old row without running 90d or duplicating page1.
+  calls.length = 0
+  const page2 = store.searchAll('read back', { limit: 50, before: page1.autoWindowSince })
+  assert.equal(calls.length, 1, 'the 7d..14d slice had a match, so it stops in one bounded pass')
+  assert.deepEqual(page2.map(r => r.text), ['read back ten days ago'])
+  assert.ok(page2.autoWindowSince < page1.autoWindowSince)
+
+  // Passing `before: page2.autoWindowSince` finds 0 in 7d and 0 in 90d, widens to
+  // unbounded, and retrieves the 120-day-old row with no remaining continuation.
+  calls.length = 0
+  const page3 = store.searchAll('read back', { limit: 50, before: page2.autoWindowSince })
+  assert.equal(calls.length, 3, '7d empty -> 90d empty -> unbounded pass')
+  assert.equal(calls.at(-1).since, null)
+  assert.deepEqual(page3.map(r => r.text), ['read back four months ago'])
+  assert.equal(page3.autoWindowSince, undefined)
+}))
+
+test('an explicit since inside messageFilterAst is respected and never overridden by 7d auto-window', () => withStore(async (store) => {
+  const { parseMessageFilter } = await import('../../shared/fleet-labels.mjs')
+  store._termIsDense = () => true
+  const baseMs = Date.now()
+  const recentTs = new Date(baseMs - 2 * 86400000).toISOString()
+  const twentyDaysAgo = new Date(baseMs - 20 * 86400000).toISOString()
+  const thirtyDaysAgo = new Date(baseMs - 30 * 86400000).toISOString()
+  store.insertEventRecord({ type: 'chat', from_id: 'fleet:a', text: 'read back recent', timestamp: recentTs })
+  store.insertEventRecord({ type: 'chat', from_id: 'fleet:a', text: 'read back twenty days ago', timestamp: twentyDaysAgo })
+
+  const calls = traceWindows(store)
+  const rows = store.searchAll('read back', {
+    limit: 50,
+    messageFilterAst: parseMessageFilter(`since:${thirtyDaysAgo}`),
+  })
+  assert.equal(calls.length, 1)
+  assert.equal(rows.length, 2, 'caller asked for 30d; 7d auto-window must not clip out the 20d row')
+  assert.equal(rows.autoWindowSince, undefined)
 }))

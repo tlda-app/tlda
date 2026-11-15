@@ -1037,6 +1037,26 @@ export interface FleetSearchFilters {
   throwOnError?: boolean
 }
 
+export interface FleetSearchContinuation {
+  autoWindowSince: string | null
+  nextBefore: string | null
+  morePossible: boolean
+}
+
+export function getFleetSearchContinuation(results: unknown): FleetSearchContinuation {
+  if (!results || typeof results !== 'object') {
+    return { autoWindowSince: null, nextBefore: null, morePossible: false }
+  }
+  const meta = results as { autoWindowSince?: unknown; nextBefore?: unknown; morePossible?: unknown }
+  const autoWindowSince = typeof meta.autoWindowSince === 'string' && meta.autoWindowSince ? meta.autoWindowSince : null
+  const nextBefore = typeof meta.nextBefore === 'string' && meta.nextBefore ? meta.nextBefore : autoWindowSince
+  return {
+    autoWindowSince,
+    nextBefore,
+    morePossible: Boolean(meta.morePossible || nextBefore),
+  }
+}
+
 export async function searchFleet(query: string, limit = 50, filters: FleetSearchFilters = {}): Promise<any[]> {
   await ensureInit()
   try {
@@ -1066,7 +1086,19 @@ export async function searchFleet(query: string, limit = 50, filters: FleetSearc
       if (!Array.isArray(data?.results)) throw new Error('Search did not return a complete result page')
       if (data.unresolvedNames?.length) throw new Error(`Unknown conversation names: ${data.unresolvedNames.join(', ')}`)
     }
-    return data?.results || []
+    const results = Array.isArray(data?.results) ? [...data.results] : []
+    const autoWindowSince = data?.page?.autoWindowSince || data?.autoWindowSince || null
+    const nextBefore = data?.page?.nextBefore || data?.nextBefore || autoWindowSince
+    const morePossible = Boolean(data?.page?.morePossible || data?.morePossible || nextBefore)
+    if (autoWindowSince || nextBefore || morePossible || data?.page) {
+      Object.defineProperties(results, {
+        page: { value: data?.page || null, configurable: true },
+        autoWindowSince: { value: autoWindowSince, configurable: true },
+        nextBefore: { value: nextBefore, configurable: true },
+        morePossible: { value: morePossible, configurable: true },
+      })
+    }
+    return results
   } catch (e) {
     console.warn('[fleet] search failed:', (e as Error).message)
     if (filters.throwOnError) throw e

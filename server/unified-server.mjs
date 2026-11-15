@@ -9778,6 +9778,7 @@ async function dispatchFleetWsMessage(ws, msg) {
         messageFilterAst: messageFilter,
         _requestContext: searchRequestContext,
       })
+      let autoWindowSince = results.autoWindowSince || null
       let naturalResolvedIds = []
       if (hasText && (msg.naturalAgentQuery || msg.naturalAgentQueries?.length) && !searchAgent && !msg.filterExpression) {
         const naturalQueries = msg.naturalAgentQueries?.length ? msg.naturalAgentQueries : [msg.naturalAgentQuery]
@@ -9820,6 +9821,9 @@ async function dispatchFleetWsMessage(ws, msg) {
             excludeToolActivity: !!msg.excludeToolActivity,
             _requestContext: searchRequestContext,
           })
+          if (agentResults.autoWindowSince && (!autoWindowSince || agentResults.autoWindowSince > autoWindowSince)) {
+            autoWindowSince = agentResults.autoWindowSince
+          }
           const seen = new Set(results.map(r => `${r.source}:${r.id}`))
           for (const row of agentResults) {
             const key = `${row.source}:${row.id}`
@@ -9939,7 +9943,18 @@ async function dispatchFleetWsMessage(ws, msg) {
       const pageBounded = !!(msg.since || msg.before || pageWindow.since || pageWindow.before)
       const pageAgentRead = !!betweenPair || (Array.isArray(searchAgent) ? searchAgent.length > 0 : !!searchAgent)
       const pageKept = hasText ? 'rank' : pageBounded && pageAgentRead ? 'oldest' : 'newest'
-      reply({ results, context, page: { kept: pageKept }, unresolvedNames: [...unresolvedNames], ...(msg.task_id ? { task_id: msg.task_id, ...(taskCursor ? { task_cursor: taskCursor } : {}) } : {}) })
+      const page = {
+        kept: pageKept,
+        ...(autoWindowSince ? { autoWindowSince, nextBefore: autoWindowSince, morePossible: true } : {}),
+      }
+      reply({
+        results,
+        context,
+        page,
+        ...(autoWindowSince ? { autoWindowSince, nextBefore: autoWindowSince, morePossible: true } : {}),
+        unresolvedNames: [...unresolvedNames],
+        ...(msg.task_id ? { task_id: msg.task_id, ...(taskCursor ? { task_cursor: taskCursor } : {}) } : {}),
+      })
     } catch (e) { error(e.message) }
     return
   }

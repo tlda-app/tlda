@@ -398,3 +398,154 @@ test('a one-sided filter spends its limit on matching rows, not on the traffic a
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('unwindowed dense text search with < limit recent hits returns the 7d page immediately with exact before continuation, and widens when 7d is empty', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-dense-auto-window-wire-'))
+  const dbPath = join(dir, 'fleet.db')
+  const nowMs = Date.now()
+  const yearAgo = new Date(nowMs - 365 * 86400000).toISOString()
+  const store = new FleetStore(dbPath, { taskDoc: false })
+  try {
+    await store.upsertAgent({ id: 'fleet:skip', friendly_name: 'skip', dead: false, human: true, registered_at: yearAgo })
+    await store.upsertAgent({ id: 'fleet:chief', friendly_name: 'chiefsoso', dead: false, registered_at: yearAgo })
+    await store.upsertAgent({ id: 'fleet:older', friendly_name: 'archivist', dead: false, registered_at: yearAgo })
+
+    // 25 hits from skip in the last 7 days (< limit 50), 8 hits 10 days ago,
+    // and 3 hits 120 days ago.
+    for (let i = 1; i <= 25; i++) {
+      insertEvent(store, {
+        type: 'chat',
+        timestamp: new Date(nowMs - (2 * 86400000) + i * 1000).toISOString(),
+        from: 'fleet:skip',
+        to: 'fleet:chief',
+        text: `read back recent hit ${i}`,
+      })
+    }
+    for (let i = 1; i <= 8; i++) {
+      insertEvent(store, {
+        type: 'chat',
+        timestamp: new Date(nowMs - (10 * 86400000) + i * 1000).toISOString(),
+        from: 'fleet:skip',
+        to: 'fleet:chief',
+        text: `read back ten-day hit ${i}`,
+      })
+    }
+    for (let i = 1; i <= 3; i++) {
+      insertEvent(store, {
+        type: 'chat',
+        timestamp: new Date(nowMs - (120 * 86400000) + i * 1000).toISOString(),
+        from: 'fleet:skip',
+        to: 'fleet:chief',
+        text: `read back ancient hit ${i}`,
+      })
+    }
+    // `archivist` has 0 hits in the last 7d, 2 hits 30d ago (inside 90d), and
+    // 1 hit 200d ago (beyond 90d + 90d = 180d, requiring the unbounded fallback).
+    insertEvent(store, {
+      type: 'chat',
+      timestamp: new Date(nowMs - 30 * 86400000).toISOString(),
+      from: 'fleet:older',
+      to: 'fleet:chief',
+      text: 'read back thirty-day archivist hit 1',
+    })
+    insertEvent(store, {
+      type: 'chat',
+      timestamp: new Date(nowMs - 31 * 86400000).toISOString(),
+      from: 'fleet:older',
+      to: 'fleet:chief',
+      text: 'read back thirty-day archivist hit 2',
+    })
+    insertEvent(store, {
+      type: 'chat',
+      timestamp: new Date(nowMs - 200 * 86400000).toISOString(),
+      from: 'fleet:older',
+      to: 'fleet:chief',
+      text: 'read back primordial archivist hit',
+    })
+  } finally {
+    store.close()
+  }
+
+  const port = await unusedPort()
+  const child = spawn(process.execPath, ['server/unified-server.mjs', '--i-am-tlda-cli'], {
+    cwd: join(import.meta.dirname, '..', '..'),
+    env: {
+      ...process.env,
+      HOST: '127.0.0.1',
+      PORT: String(port),
+      PROJECTS_DIR: join(dir, 'projects'),
+      TLDA_FLEET_DB: dbPath,
+      TLDA_DEV_SERVER: '1',
+      TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1',
+      TLDA_SEARCH_DENSE_TERM_PROBE: '5',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  try {
+    await waitForServer(child)
+
+    // 1. Unwindowed `read back & from:skip` at limit 50 stops at the 7d window
+    //    (25 rows < 50) and returns `morePossible: true` + `nextBefore` over IPC.
+    const page1 = await searchWire(port, 'read back & from:skip', { limit: 50, me: 'fleet:skip' })
+    assert.equal(page1.results.length, 25)
+    assert.ok(page1.results.every(r => r.text.startsWith('read back recent hit ')))
+    assert.equal(page1.morePossible, true)
+    assert.equal(page1.page?.morePossible, true)
+    assert.ok(typeof page1.nextBefore === 'string' && page1.nextBefore === page1.autoWindowSince)
+    assert.equal(page1.page?.nextBefore, page1.nextBefore)
+
+    // 2. Passing `before: page1.nextBefore` retrieves the 8 ten-day-old hits with
+    //    zero overlap with page1, and advances `nextBefore` to 14d ago.
+    const page2 = await searchWire(port, 'read back & from:skip', {
+      limit: 50,
+      me: 'fleet:skip',
+      as: { before: page1.nextBefore },
+    })
+    assert.equal(page2.results.length, 8)
+    assert.ok(page2.results.every(r => r.text.startsWith('read back ten-day hit ')))
+    assert.equal(page2.morePossible, true)
+    assert.ok(page2.nextBefore < page1.nextBefore)
+
+    // Writing `before:` inside the query expression produces the identical page.
+    const page2Inline = await searchWire(port, `read back & from:skip & before:${page1.nextBefore}`, {
+      limit: 50,
+      me: 'fleet:skip',
+    })
+    assert.deepEqual(
+      page2Inline.results.map(r => r.id).sort((a, b) => a - b),
+      page2.results.map(r => r.id).sort((a, b) => a - b),
+    )
+
+    // 3. Passing `before: page2.nextBefore` finds 0 hits in 7d and 0 in 90d,
+    //    widens to unbounded, and returns the 3 120-day-old hits with no
+    //    further continuation.
+    const page3 = await searchWire(port, 'read back & from:skip', {
+      limit: 50,
+      me: 'fleet:skip',
+      as: { before: page2.nextBefore },
+    })
+    assert.equal(page3.results.length, 3)
+    assert.ok(page3.results.every(r => r.text.startsWith('read back ancient hit ')))
+    assert.equal(page3.morePossible, undefined)
+    assert.equal(page3.nextBefore, undefined)
+
+    // 4. Unwindowed dense query with 0 hits in 7d (`from:archivist`) widens to
+    //    90d automatically, returns the 2 thirty-day hits, and continues to 150d.
+    const archivist1 = await searchWire(port, 'read back & from:archivist', { limit: 50, me: 'fleet:skip' })
+    assert.equal(archivist1.results.length, 2)
+    assert.ok(archivist1.results.every(r => r.text.startsWith('read back thirty-day archivist hit ')))
+    assert.equal(archivist1.morePossible, true)
+
+    const archivist2 = await searchWire(port, 'read back & from:archivist', {
+      limit: 50,
+      me: 'fleet:skip',
+      as: { before: archivist1.nextBefore },
+    })
+    assert.deepEqual(archivist2.results.map(r => r.text), ['read back primordial archivist hit'])
+    assert.equal(archivist2.morePossible, undefined)
+  } finally {
+    child.kill('SIGTERM')
+    await new Promise(resolve => child.once('exit', resolve))
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

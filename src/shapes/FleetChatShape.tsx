@@ -80,7 +80,7 @@ import { chatTargetsInView } from '../fleet/chat-targets-in-view.mjs'
 import { runtimeStatusName } from '../../shared/fleet-runtime-status.mjs'
 import { ACTIVITY_DELIVERY_STAGES } from '../../shared/activity-delivery-counters.mjs'
 import { fleetAgentExactName, formatFleetAgentHoverOptions, formatFleetAgentModel, formatFleetAgentSpawnOptions, getFleetAgentNickColor } from './FleetAgentDirectoryModel'
-import { useFleetAgents, useFleetAgentsSelection, useFleetChatAgents, useFleetEvents, useFleetIdentity, useFleetTasks, useFleetThinking, useFleetCompacting, useFleetContext, useFleetStatusTargets, useFleetFilterHasMatchingAgent, useSuggestions, clearGroup, sendMessage, receiveFilterEvents, resolveFleetAgentLabelIds, ensureFleetAgentsHeld, loadAwakeFleetAgents, loadNextAgentsPage, injectOptimisticEvent, updateOptimisticEvent, removeOptimisticEvent, searchFleet } from '../fleet-data-adapter'
+import { useFleetAgents, useFleetAgentsSelection, useFleetChatAgents, useFleetEvents, useFleetIdentity, useFleetTasks, useFleetThinking, useFleetCompacting, useFleetContext, useFleetStatusTargets, useFleetFilterHasMatchingAgent, useSuggestions, clearGroup, sendMessage, receiveFilterEvents, resolveFleetAgentLabelIds, ensureFleetAgentsHeld, loadAwakeFleetAgents, loadNextAgentsPage, injectOptimisticEvent, updateOptimisticEvent, removeOptimisticEvent, searchFleet, getFleetSearchContinuation } from '../fleet-data-adapter'
 import { rankSearchResults } from '../fleet/search-query'
 import { semanticSearchRequest, threadSearchRequests } from '../fleet/thread-search-request.mjs'
 // @ts-ignore — vanilla JS module
@@ -2563,26 +2563,58 @@ function SemanticChatOperationView({
   const [expandedSearchGroups, setExpandedSearchGroups] = useState<Record<string, boolean>>({})
   const loadedRef = useRef(false)
   const searchVisibleLimitRef = useRef(pageSize)
+  const nextBeforeRef = useRef<string | null>(null)
+  const accumulatedRowsRef = useRef<unknown[]>([])
 
   const loadSearch = useCallback(async (reset = false) => {
     setLoading(true)
     setError('')
     setSearched(true)
     try {
+      const dedupeRows = (rows: unknown[]) => {
+        const seen = new Set<string>()
+        return rows.filter((result: any) => {
+          const key = `${result.source || ''}:${result.id || `${result.timestamp || ''}:${result.text || result.snippet || ''}`}`
+          if (seen.has(key)) return false
+          seen.add(key)
+          return true
+        })
+      }
+      if (!reset && nextBeforeRef.current) {
+        const request = semanticSearchRequest(descriptor, Math.max(pageSize, 50), currentProject, nextBeforeRef.current)
+        const fetched = await searchFleet(request.query, request.limit, request.filters)
+        const continuation = getFleetSearchContinuation(fetched)
+        const orderedOlder = rankSearchResults(fetched, request.query)
+        const merged = dedupeRows([...accumulatedRowsRef.current, ...orderedOlder])
+        accumulatedRowsRef.current = merged
+        setResults(merged)
+        nextBeforeRef.current = continuation.nextBefore
+        setHasMore(Boolean(continuation.nextBefore))
+        return
+      }
+      if (reset) {
+        nextBeforeRef.current = null
+        accumulatedRowsRef.current = []
+      }
       const displayLimit = reset ? pageSize : searchVisibleLimitRef.current + pageSize
       searchVisibleLimitRef.current = displayLimit
       const request = semanticSearchRequest(descriptor, displayLimit + 1, currentProject, null)
       const fetched = await searchFleet(request.query, request.limit, request.filters)
+      const continuation = getFleetSearchContinuation(fetched)
       const page = fetched.slice(0, displayLimit)
-      const ordered = rankSearchResults(page, request.query)
-      const seen = new Set<string>()
-      setResults(ordered.filter((result: any) => {
-        const key = `${result.source || ''}:${result.id || `${result.timestamp || ''}:${result.text || result.snippet || ''}`}`
-        if (seen.has(key)) return false
-        seen.add(key)
-        return true
-      }))
-      setHasMore(fetched.length > displayLimit)
+      const ordered = dedupeRows(rankSearchResults(page, request.query))
+      accumulatedRowsRef.current = ordered
+      setResults(ordered)
+      if (fetched.length > displayLimit) {
+        nextBeforeRef.current = null
+        setHasMore(true)
+      } else if (continuation.nextBefore) {
+        nextBeforeRef.current = continuation.nextBefore
+        setHasMore(true)
+      } else {
+        nextBeforeRef.current = null
+        setHasMore(false)
+      }
       setExpandedSearchGroups({})
     } catch (err: any) {
       setError(err?.message || 'search failed')
@@ -2599,6 +2631,8 @@ function SemanticChatOperationView({
     setExpandedSearchGroups({})
     loadedRef.current = false
     searchVisibleLimitRef.current = pageSize
+    nextBeforeRef.current = null
+    accumulatedRowsRef.current = []
   }, [descriptor?.semanticKey, currentProject, pageSize])
 
   // Loads on mount, unconditionally. It used to also wait on a

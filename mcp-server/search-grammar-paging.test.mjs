@@ -105,3 +105,28 @@ test('a cursor on a time-ordered read is refused with what to use instead', asyn
   assert.equal(result.isError, true)
   assert.match(result.content[0].text, /since: or before:/)
 })
+
+test('an auto-windowed dense page shorter than limit emits the exact before continuation', async () => {
+  const windowFrom = '2026-11-08T08:05:15.000Z'
+  const calls = stub(() => ({
+    results: [row(1), row(2)],
+    page: { kept: 'rank', autoWindowSince: windowFrom, nextBefore: windowFrom, morePossible: true },
+    autoWindowSince: windowFrom,
+    nextBefore: windowFrom,
+    morePossible: true,
+  }))
+  const first = await handleFleetTool('search', { query: 'read back & from:skip', limit: 50 })
+  const text = first.content[0].text
+  assert.match(text, /since 2026-11-08T08:05:15\.000Z \(auto-window\)/)
+  assert.match(text, /older results: before 2026-11-08T08:05:15\.000Z/)
+  assert.match(text, /search\(\{ query: "read back & from:skip", before: "2026-11-08T08:05:15\.000Z", limit: 50 \}\)/)
+  assert.doesNotMatch(text, /This page is full/)
+
+  // If a caller paged by cursor to the end of an auto-window, slicing to 0 rows
+  // still directs them to `before: windowFrom` instead of claiming no results.
+  const pastWindow = await handleFleetTool('search', { query: 'read back & from:skip', limit: 2, cursor: '2' })
+  assert.match(pastWindow.content[0].text, /older results: before 2026-11-08T08:05:15\.000Z/)
+  assert.match(pastWindow.content[0].text, /before: "2026-11-08T08:05:15\.000Z"/)
+  assert.doesNotMatch(pastWindow.content[0].text, /cursor:/)
+  assert.equal(calls.length, 2)
+})

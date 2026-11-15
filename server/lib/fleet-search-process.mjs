@@ -32,7 +32,8 @@ process.on('message', async message => {
     store._activeSearchContext = args.find(arg => arg?._requestContext)?._requestContext || null
     const result = await store[method](...args)
     store._activeSearchContext = null
-    process.send?.({ kind: 'result', id, result })
+    const meta = result?.autoWindowSince ? { autoWindowSince: result.autoWindowSince } : undefined
+    process.send?.({ kind: 'result', id, result, ...(meta ? { meta } : {}) })
   } catch (error) {
     store._activeSearchContext = null
     process.send?.({ kind: 'result', id, error: { message: error?.message || String(error), stack: error?.stack || null } })

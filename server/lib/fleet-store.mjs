@@ -8275,29 +8275,30 @@ export class FleetStore {
   // for a window. This asks on their behalf when the term is dense enough to
   // need it.
   //
-  // The probe decides which PLAN to try, never what the answer is: if the
-  // windowed pass comes back short of the page, the unbounded query runs and
-  // returns exactly what it returns today. So a wrong guess costs one cheap
-  // bounded read, and no result can be lost by guessing wrong.
-  //
-  // What it does change, for a term this common: the page is the best-ranked
-  // within a recent window rather than over all time. At 480k matches of a
-  // trigram the ranking between them is noise, and a recent answer beats a
-  // ten-second one. A term rare enough for rank to mean something never
-  // triggers this.
+  // The probe decides when to window, and an auto-window with matches returns
+  // them immediately with `autoWindowSince` (`older results: before <from>`)
+  // instead of widening into a multi-second scan: on the live store,
+  // `read back & from:skip` at limit 50 finds 25 rows in 7d in 84ms and timed
+  // out widening to 90d (47s). Only an empty window widens (7d -> 90d ->
+  // unbounded), so older-only terms still find their matches, and a follow-up
+  // `before:` call anchors its own windows at `before`.
   static SEARCH_DENSE_TERM_PROBE = 20_001
   static SEARCH_AUTO_WINDOW_DAYS = [7, 90]
 
   searchAll(query, options = {}) {
-    const { limit = 50, since = null, historyOnly, agentOnly, distinctTask = false, taskId = null } = options
-    // Only a text search with no window of its own. A history listing is
-    // already ordered by an index and is not what this is for.
-    const eligible = !since && !historyOnly && !agentOnly && typeof query === 'string' && query.trim()
-    if (!eligible) {
-      if (!distinctTask || taskId) return this._searchAllOnce(query, options)
+    const { limit = 50, since = null, before = null, historyOnly, agentOnly, distinctTask = false, taskId = null, messageFilterAst = null } = options
+    const astWindow = messageFilterAst ? conjunctiveTimeWindow(messageFilterAst) : {}
+    const effectiveSince = astWindow.since && (!since || Date.parse(astWindow.since) > Date.parse(since))
+      ? astWindow.since
+      : since
+    const effectiveBefore = astWindow.before && (!before || Date.parse(astWindow.before) < Date.parse(before))
+      ? astWindow.before
+      : before
+    const runPass = (passOptions) => {
+      if (!distinctTask || taskId) return this._searchAllOnce(query, passOptions)
       const historyLimit = Math.min(Math.max(Number(limit || 50) * 4, 200), 2000)
       const rawStats = { rawCount: 0 }
-      const first = this._searchAllOnce(query, { ...options, _rawStats: rawStats })
+      const first = this._searchAllOnce(query, { ...passOptions, _rawStats: rawStats })
       if (first.length >= limit || rawStats.rawCount < historyLimit) return first
       const collected = [...first]
       const seenTasks = new Set(collected.map(r => r.task_id).filter(Boolean))
@@ -8306,7 +8307,7 @@ export class FleetStore {
         const nextLimit = limit - collected.length
         const nextHistoryLimit = Math.min(Math.max(nextLimit * 4, 200), 2000)
         const more = this._searchAllOnce(query, {
-          ...options,
+          ...passOptions,
           limit: nextLimit,
           excludeTaskIds: [...seenTasks],
           _rawStats: rawStats,
@@ -8323,14 +8324,25 @@ export class FleetStore {
         .sort((a, b) => (b.timestamp ?? '').localeCompare(a.timestamp ?? ''))
         .slice(0, limit)
     }
-    if (!this._termIsDense(query)) return this._searchAllOnce(query, options)
+    // Only a text search with no lower window of its own. A history listing is
+    // already ordered by an index and is not what this is for.
+    const eligible = !effectiveSince && !historyOnly && !agentOnly && typeof query === 'string' && query.trim()
+    if (!eligible || !this._termIsDense(query)) return runPass(options)
 
+    const parsedBefore = effectiveBefore ? Date.parse(effectiveBefore) : NaN
+    const anchorMs = Number.isFinite(parsedBefore) ? parsedBefore : Date.now()
     for (const days of FleetStore.SEARCH_AUTO_WINDOW_DAYS) {
-      const from = new Date(Date.now() - days * 86400000).toISOString()
-      const rows = this._searchAllOnce(query, { ...options, since: from })
-      if (rows.length >= limit) return rows
+      const from = new Date(anchorMs - days * 86400000).toISOString()
+      const rows = runPass({ ...options, since: from })
+      if (rows.length > 0) {
+        Object.defineProperty(rows, 'autoWindowSince', { value: from, configurable: true })
+        if (options._outMeta && typeof options._outMeta === 'object') {
+          options._outMeta.autoWindowSince = from
+        }
+        return rows
+      }
     }
-    return this._searchAllOnce(query, options)
+    return runPass(options)
   }
 
   // Is this term dense enough that scoring every match is the cost? Bounded, so
@@ -8340,10 +8352,14 @@ export class FleetStore {
     try {
       const ftsQuery = allTermFtsQuery(query)
       if (!ftsQuery) return false
+      const configuredProbe = Number(process.env.TLDA_SEARCH_DENSE_TERM_PROBE)
+      const probe = Number.isFinite(configuredProbe) && configuredProbe >= 1
+        ? Math.floor(configuredProbe)
+        : FleetStore.SEARCH_DENSE_TERM_PROBE
       const rows = this.db.prepare(
         `SELECT 1 FROM events_fts WHERE events_fts MATCH ? LIMIT ?`,
-      ).all(ftsQuery, FleetStore.SEARCH_DENSE_TERM_PROBE)
-      return rows.length >= FleetStore.SEARCH_DENSE_TERM_PROBE
+      ).all(ftsQuery, probe)
+      return rows.length >= probe
     } catch {
       // A query this cannot parse is one the real search will report on.
       return false
@@ -8738,15 +8754,29 @@ export class FleetStore {
         // differ, because id is assigned at insert and timestamp is not, and
         // the second is not a lower bound: it drops in-window rows in 15 of 60
         // day-windows on this corpus, 2016 of them in the worst one.
+        // When both `since` and `before` are present (including auto-window
+        // continuation slices `[before - 7d, before)`), every admissible row
+        // satisfies `timestamp >= since AND timestamp < before`. Intersecting
+        // both bounds inside each subquery keeps `idx_events_ts` on the slice
+        // instead of scanning `[0, before)` across the whole history (11.9s per
+        // subquery on the 43.8 GB store).
         const eRowidClauses = [];
         const eRowidParams = [];
-        if (since) {
-          eRowidClauses.push(`${searchTable}.rowid >= (SELECT min(id) FROM events INDEXED BY idx_events_ts WHERE timestamp >= ?)`);
-          eRowidParams.push(since);
-        }
-        if (before) {
-          eRowidClauses.push(`${searchTable}.rowid <= (SELECT max(id) FROM events INDEXED BY idx_events_ts WHERE timestamp < ?)`);
-          eRowidParams.push(before);
+        if (since || before) {
+          const windowTsWhere = since && before
+            ? 'timestamp >= ? AND timestamp < ?'
+            : since
+              ? 'timestamp >= ?'
+              : 'timestamp < ?';
+          const windowTsParams = since && before ? [since, before] : since ? [since] : [before];
+          if (since) {
+            eRowidClauses.push(`${searchTable}.rowid >= (SELECT min(id) FROM events INDEXED BY idx_events_ts WHERE ${windowTsWhere})`);
+            eRowidParams.push(...windowTsParams);
+          }
+          if (before) {
+            eRowidClauses.push(`${searchTable}.rowid <= (SELECT max(id) FROM events INDEXED BY idx_events_ts WHERE ${windowTsWhere})`);
+            eRowidParams.push(...windowTsParams);
+          }
         }
         const hasEventPreFilter = !effectiveHistoryMode && eClauses.length > 0;
         // The pool cut keeps the ORDER BY's head, so the head must look like
@@ -8901,14 +8931,20 @@ export class FleetStore {
       // itself the scan this is removing.
       const sRowidClauses = [];
       const sRowidParams = [];
-      if (this._hasIndex('idx_session_entries_ts')) {
+      if (this._hasIndex('idx_session_entries_ts') && (since || before)) {
+        const sWindowTsWhere = since && before
+          ? 'timestamp >= ? AND timestamp < ?'
+          : since
+            ? 'timestamp >= ?'
+            : 'timestamp < ?';
+        const sWindowTsParams = since && before ? [since, before] : since ? [since] : [before];
         if (since) {
-          sRowidClauses.push('session_entries_fts.rowid >= (SELECT min(id) FROM session_entries INDEXED BY idx_session_entries_ts WHERE timestamp >= ?)');
-          sRowidParams.push(since);
+          sRowidClauses.push(`session_entries_fts.rowid >= (SELECT min(id) FROM session_entries INDEXED BY idx_session_entries_ts WHERE ${sWindowTsWhere})`);
+          sRowidParams.push(...sWindowTsParams);
         }
         if (before) {
-          sRowidClauses.push('session_entries_fts.rowid <= (SELECT max(id) FROM session_entries INDEXED BY idx_session_entries_ts WHERE timestamp < ?)');
-          sRowidParams.push(before);
+          sRowidClauses.push(`session_entries_fts.rowid <= (SELECT max(id) FROM session_entries INDEXED BY idx_session_entries_ts WHERE ${sWindowTsWhere})`);
+          sRowidParams.push(...sWindowTsParams);
         }
       }
       const hasSessionPreFilter = !effectiveHistoryMode && sClauses.length > 0;

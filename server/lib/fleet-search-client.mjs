@@ -275,6 +275,12 @@ export class FleetSearchClient {
       error.processStack = message.error.stack
       waiter.reject(error)
     } else {
+      if (message.meta?.autoWindowSince && Array.isArray(message.result)) {
+        Object.defineProperty(message.result, 'autoWindowSince', {
+          value: message.meta.autoWindowSince,
+          configurable: true,
+        })
+      }
       waiter.resolve(message.result)
     }
     this._drain()

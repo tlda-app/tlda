@@ -132,6 +132,9 @@ export function FleetSearchResultsView({
   onStartDrag,
   hasMore = false,
   onLoadMore,
+  olderBefore = null,
+  loadingOlder = false,
+  onLoadOlder,
 }: {
   results: any[]
   loading: boolean
@@ -148,6 +151,10 @@ export function FleetSearchResultsView({
    *  passes neither of these and keeps its per-group controls untouched. */
   hasMore?: boolean
   onLoadMore?: () => void
+  /** Auto-window continuation boundary for the search panel (`before: <iso>`). */
+  olderBefore?: string | null
+  loadingOlder?: boolean
+  onLoadOlder?: () => void
 }) {
   const resultGroups = groupFleetSearchResults(results)
   // The card pages and owns one control; the panel does not page and keeps its
@@ -329,6 +336,21 @@ export function FleetSearchResultsView({
           }}
         >
           Show more {loadMoreNoun}
+        </button>
+      )}
+      {!paging && olderBefore && typeof onLoadOlder === 'function' && (
+        <button
+          type="button"
+          className="fleet-search-group-more fleet-search-load-more"
+          disabled={loadingOlder}
+          onPointerDown={(e) => { stopEventPropagation(e); noteSearchPressStart(e) }}
+          onPointerUp={(e) => {
+            stopEventPropagation(e)
+            if (!searchPressVerified(e) || loadingOlder) return
+            onLoadOlder()
+          }}
+        >
+          {loadingOlder ? 'loading older results…' : `older results: before ${olderBefore}`}
         </button>
       )}
     </>

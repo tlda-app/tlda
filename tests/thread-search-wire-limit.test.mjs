@@ -60,4 +60,9 @@ test('semanticSearchRequest auto-conjoins space-separated filters like MCP searc
   assert.equal(mixed.query, 'read back')
   assert.equal(mixed.filters.filterExpression, 'from: skip & type:chat & since:2026-11-15T05:00:00.000Z')
   assert.equal(mixed.filters.eventType, 'chat')
+
+  const olderPage = semanticSearchRequest({ query: 'read back & from:skip' }, 50, 'doc', '2026-11-08T08:05:15.000Z', anchorMs)
+  assert.equal(olderPage.query, 'read back')
+  assert.equal(olderPage.filters.filterExpression, 'from: skip')
+  assert.equal(olderPage.filters.before, '2026-11-08T08:05:15.000Z')
 })

@@ -5490,6 +5490,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
     let unresolvedNames = [];
     let fetchedCount = 0;
     let pageKept = null;
+    let autoWindowSince = null;
     try {
       // One search, not two: the handler derives context timestamps from its
       // own page when context_window arrives without explicit
@@ -5516,6 +5517,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       fetchedCount = results.length;
       if (offset > 0) results = results.slice(offset, offset + limit);
       pageKept = data?.page?.kept || (query ? 'rank' : null);
+      autoWindowSince = data?.page?.autoWindowSince || data?.autoWindowSince || null;
       // A bare word is TRIED as an agent name the way the box tries it
       // (naturalAgentQueries); that it names nobody only means it was text.
       const guessedNames = new Set(searchFilters.naturalAgentQueries || []);
@@ -5558,6 +5560,19 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
     const unresolvedNote = unresolvedParts.join(' ');
 
     if (results.length === 0) {
+      if (offset > 0 && autoWindowSince) {
+        const nextArgs = { ...args, before: autoWindowSince, cursor: undefined };
+        const parts = [];
+        for (const key of ['query', 'agent', 'project', 'role', 'since', 'before', 'context', 'limit']) {
+          if (nextArgs[key] !== undefined && nextArgs[key] !== null && nextArgs[key] !== '') parts.push(`${key}: ${JSON.stringify(nextArgs[key])}`);
+        }
+        return {
+          content: [{
+            type: 'text',
+            text: `No more results past cursor ${offset} in the recent auto-window since ${autoWindowSince} for "${rawQuery}". older results: before ${autoWindowSince} — search({ ${parts.join(', ')} })`,
+          }],
+        };
+      }
       if (unresolvedNote) {
         return { content: [{ type: 'text', text: `No results for "${rawQuery}". ${unresolvedNote}` }] };
       }
@@ -5791,6 +5806,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
         ? `${taskCount} task${taskCount === 1 ? '' : 's'}, one row each (its best match, or its newest event)`
         : `${results.length} results (${projectAgentCount > 0 ? `${projectAgentCount} agent, ` : ''}${sourceTally.join(', ')})`;
     if (sinceTs) header += ` — since ${sinceTs}`;
+    else if (autoWindowSince) header += ` — since ${autoWindowSince} (auto-window)`;
     if (beforeTs) header += ` — before ${beforeTs}`;
     if (contextWindow > 0) header += ` — with ${contextWindow} context messages`;
     if (unresolvedNote) header += `\n⚠️ ${unresolvedNote}`;
@@ -5824,7 +5840,8 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
     // from a bound continues `since` its newest. The boundary is widened by a
     // millisecond so rows sharing its timestamp are repeated rather than lost.
     const searchFooters = [];
-    const morePossible = searchTruncated || fetchedCount >= offset + limit;
+    const pageHasMore = searchTruncated || fetchedCount >= offset + limit;
+    const morePossible = pageHasMore || !!autoWindowSince;
     if (morePossible && results.length > 0) {
       const shown = formatted.slice(0, searchLines.length);
       const shownTimes = shown
@@ -5839,27 +5856,34 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
         }
         return `search({ ${parts.join(', ')} })`;
       };
-      const why = searchTruncated
-        ? `${formatted.length - searchLines.length} fetched result(s) were not shown: the ${SEARCH_MAX_BYTES / 1000}k output budget ran out.`
-        : `This page is full (${limit}), so there may be more.`;
-      let next = null;
-      if (pageKept === 'rank') {
-        const nextOffset = offset + searchLines.length;
-        next = nextOffset < SEARCH_RANKED_REACH
-          ? `The rest ranked lower for these terms. Next page: ${callWith({ cursor: String(nextOffset) })}`
-          : `Ranked results are read ${SEARCH_RANKED_REACH} deep and this page reaches that; narrow with since:/before: or more terms for the rest.`;
-      } else if (pageKept === 'oldest' && shownTimes.length) {
-        const from = new Date(Math.max(...shownTimes) - 1).toISOString();
-        next = `This page is the OLDEST matches in the window; the rest are newer. Next page: ${callWith({ since: from })} (the boundary row repeats).`;
-      } else if (shownTimes.length) {
-        const until = new Date(Math.min(...shownTimes) + 1).toISOString();
-        // Not "the next page": an agent or pair read bounded by `before` alone
-        // pages forward from the oldest row under it, while a read over the
-        // whole store keeps the newest. The continuation's own footer says
-        // which, and following those footers reaches every row.
-        next = `This page is the NEWEST matches; the rest are older, and ${callWith({ before: until })} reads them (the boundary row repeats; its footer says which end it kept).`;
+      if (pageHasMore) {
+        const why = searchTruncated
+          ? `${formatted.length - searchLines.length} fetched result(s) were not shown: the ${SEARCH_MAX_BYTES / 1000}k output budget ran out.`
+          : `This page is full (${limit}), so there may be more.`;
+        let next = null;
+        if (pageKept === 'rank') {
+          const nextOffset = offset + searchLines.length;
+          next = nextOffset < SEARCH_RANKED_REACH
+            ? `The rest ranked lower for these terms. Next page: ${callWith({ cursor: String(nextOffset) })}`
+            : `Ranked results are read ${SEARCH_RANKED_REACH} deep and this page reaches that; narrow with since:/before: or more terms for the rest.`;
+        } else if (pageKept === 'oldest' && shownTimes.length) {
+          const from = new Date(Math.max(...shownTimes) - 1).toISOString();
+          next = `This page is the OLDEST matches in the window; the rest are newer. Next page: ${callWith({ since: from })} (the boundary row repeats).`;
+        } else if (shownTimes.length) {
+          const until = new Date(Math.min(...shownTimes) + 1).toISOString();
+          // Not "the next page": an agent or pair read bounded by `before` alone
+          // pages forward from the oldest row under it, while a read over the
+          // whole store keeps the newest. The continuation's own footer says
+          // which, and following those footers reaches every row.
+          next = `This page is the NEWEST matches; the rest are older, and ${callWith({ before: until })} reads them (the boundary row repeats; its footer says which end it kept).`;
+        }
+        searchFooters.push(next ? `${why} ${next}` : why);
       }
-      searchFooters.push(next ? `${why} ${next}` : why);
+      if (autoWindowSince) {
+        searchFooters.push(
+          `Windowed to recent matches since ${autoWindowSince} so a dense term does not scan the whole corpus; older results: before ${autoWindowSince} — ${callWith({ before: autoWindowSince, cursor: undefined })}`,
+        );
+      }
     }
     // Documents and tags are merged with chat rows by score and the page is cut
     // at the limit, so a page can come back as documents only. Say so: chat

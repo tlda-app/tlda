@@ -105,3 +105,37 @@ test('a window written in the filter expression bounds the full-text walk like t
     assert.ok(!statements.some(sql => /rowid >= \(SELECT min\(id\)/.test(sql)), 'an OR-ed bound must not bound the walk')
   } finally { cleanup() }
 })
+
+test('a two-sided [since, before) window bounds both min(id) and max(id) subqueries to that slice', async () => {
+  const BEFORE = '2026-08-25T00:00:00.000Z'
+  const LATER = '2026-08-30T00:00:00.000Z'
+  // Out-of-order ids across before-window, in-window, and after-window rows.
+  const rows = [
+    [9500, IN, 'needle high-id-in-window'],
+    [4000, LATER, 'needle low-id-after-window'],
+    [9900, OUT, 'needle highest-id-before-window'],
+    [4100, IN, 'needle low-id-in-window'],
+  ]
+  const { store, cleanup } = storeWith(rows)
+  const statements = []
+  const prepare = store.db.prepare.bind(store.db)
+  store.db.prepare = sql => { statements.push(sql); return prepare(sql) }
+  try {
+    const got = await store.searchAll('needle', { limit: 50, since: SINCE, before: BEFORE })
+    assert.deepEqual(got.map(r => r.id).sort((a, b) => a - b), [4100, 9500])
+    assert.ok(
+      statements.some(sql => /SELECT min\(id\) FROM events INDEXED BY idx_events_ts WHERE timestamp >= \? AND timestamp < \?/.test(sql)),
+      'min(id) subquery must bound idx_events_ts on both ends',
+    )
+    assert.ok(
+      statements.some(sql => /SELECT max\(id\) FROM events INDEXED BY idx_events_ts WHERE timestamp >= \? AND timestamp < \?/.test(sql)),
+      'max(id) subquery must bound idx_events_ts on both ends instead of scanning [0, before)',
+    )
+    const empty = await store.searchAll('needle', {
+      limit: 50,
+      since: '2026-08-11T00:00:00.000Z',
+      before: '2026-08-12T00:00:00.000Z',
+    })
+    assert.deepEqual(empty, [])
+  } finally { cleanup() }
+})
