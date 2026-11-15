@@ -183,22 +183,19 @@ test('Scrollable outline wheel under the clicker and shared deckProtocol in Deck
   for (const row of slideRows) {
     assert.equal(row.getAttribute('data-depth'), '0', 'all slide rows sit at flat depth 0')
   }
-  assert.deepEqual(
-    Array.from(slideRows, row => row.querySelector('.slides-outline-label')?.textContent),
-    ['Title Slide', '1. Identification', 'Estimator Variance', 'Conclusion'],
-  )
 
-  const fragRows = wheel.querySelectorAll<HTMLButtonElement>('[data-outline-kind="fragment"], .slides-outline-row--fragment')
-  assert.equal(fragRows.length, 0, 'outline wheel renders slide titles only, with no child fragment rows')
+  const fragRows = wheel.querySelectorAll<HTMLButtonElement>('[data-outline-kind="fragment"]')
+  assert.equal(fragRows.length, 2)
+  assert.equal(fragRows[0].getAttribute('data-depth'), '1')
+  assert.equal(fragRows[0].querySelector('.slides-outline-label')?.textContent, 'Simulation')
+  assert.equal(fragRows[1].getAttribute('data-depth'), '1')
+  assert.equal(fragRows[1].querySelector('.slides-outline-label')?.textContent, 'step 2')
 
   const activeAtZero = wheel.querySelectorAll('[data-active="true"]')
   assert.equal(activeAtZero.length, 1)
   assert.equal(activeAtZero[0], slideRows[2])
   assert.equal(slideRows[2].querySelector('.slides-outline-thumb')?.textContent, '›')
-  assert.equal((slideRows[2].querySelector('.slides-outline-thumb') as HTMLElement).style.transform, '')
-  assert.equal(slideRows[2].getAttribute('data-fragment-current'), '0')
-  assert.equal(slideRows[2].getAttribute('data-fragment-total'), '2')
-  assert.equal(slideRows[2].querySelector('.slides-outline-fragment-progress'), null, 'no fragment counter before stepping into fragments')
+  assert.equal(fragRows[0].querySelector('.slides-outline-thumb')?.textContent, '')
 
   const slideLintIndicators = new Map([
     [1, { severity: 'forbidden' as const, color: '#d97706', tooltip: 'title-wrap: title wraps' }],
@@ -222,34 +219,9 @@ test('Scrollable outline wheel under the clicker and shared deckProtocol in Deck
       }),
     )
   })
-  assert.equal(wheel.querySelectorAll('.slides-outline-row--fragment').length, 0, 'still no child fragment rows partway through fragments')
-  assert.equal(slideRows[2].getAttribute('data-active'), 'true', 'current slide row remains active when partway through fragments')
-  assert.equal(slideRows[2].getAttribute('data-fragment-current'), '1')
-  assert.equal(slideRows[2].getAttribute('data-fragment-total'), '2')
-  assert.equal(slideRows[2].querySelector('.slides-outline-thumb')?.textContent, '›')
-  assert.equal((slideRows[2].querySelector('.slides-outline-thumb') as HTMLElement).style.transform, 'translateY(2px)')
-  assert.equal(slideRows[2].querySelector('.slides-outline-fragment-progress')?.textContent, '1/2')
-
-  await act(async () => {
-    root.render(
-      createElement(DeckNavControls, {
-        currentSlide: 2,
-        totalSlides: 4,
-        fragment: { current: 2, total: 2 },
-        slides,
-        slideLintIndicators,
-        onPrevSlide: () => {},
-        onNextSlide: () => {},
-        onAdvance: () => {},
-        onPrevFragment: () => {},
-        onSelectSlide: slide => calls.push({ kind: 'select-slide', slide }),
-        onSelectFragment: (slide, step) => calls.push({ kind: 'select-fragment', slide, step }),
-      }),
-    )
-  })
-  assert.equal(slideRows[2].getAttribute('data-active'), 'true')
-  assert.equal((slideRows[2].querySelector('.slides-outline-thumb') as HTMLElement).style.transform, 'translateY(4px)')
-  assert.equal(slideRows[2].querySelector('.slides-outline-fragment-progress')?.textContent, '2/2')
+  assert.equal(slideRows[2].getAttribute('data-active'), 'false')
+  assert.equal(fragRows[0].getAttribute('data-active'), 'true')
+  assert.equal(fragRows[0].querySelector('.slides-outline-thumb')?.textContent, '›')
 
   const dot0 = wheel.querySelector('[data-outline-lint-dot="0"]')
   const dot1 = wheel.querySelector<HTMLElement>('[data-outline-lint-dot="1"]')
@@ -266,11 +238,11 @@ test('Scrollable outline wheel under the clicker and shared deckProtocol in Deck
 
   await act(async () => {
     dot1.click()
-    slideRows[3].click()
+    fragRows[1].click()
   })
   assert.deepEqual(calls, [
     { kind: 'select-slide', slide: 1 },
-    { kind: 'select-slide', slide: 3 },
+    { kind: 'select-fragment', slide: 2, step: 2 },
   ])
 
   let parentWheelFired = false
@@ -282,7 +254,7 @@ test('Scrollable outline wheel under the clicker and shared deckProtocol in Deck
     parentPointerDownFired = true
   })
   wheel.dispatchEvent(new dom.window.Event('wheel', { bubbles: true }))
-  slideRows[2].dispatchEvent(new dom.window.Event('pointerdown', { bubbles: true }))
+  fragRows[0].dispatchEvent(new dom.window.Event('pointerdown', { bubbles: true }))
   assert.equal(parentWheelFired, false, 'wheel event propagation stopped at outline wheel')
   assert.equal(parentPointerDownFired, false, 'pointerdown propagation stopped at outline row')
 
@@ -442,14 +414,11 @@ test('Scrollable outline wheel under the clicker and shared deckProtocol in Deck
     )
   })
 
-  assert.equal(
-    document.querySelectorAll('.slides-outline-row--fragment').length,
-    0,
-    'SlidesNavigator outline wheel omits child fragment rows',
+  const fragBtn = document.querySelector<HTMLButtonElement>(
+    '.slides-outline-row--fragment[data-slide-index="2"][data-fragment-step="2"]',
   )
-  const slide2Btn = document.querySelector<HTMLButtonElement>('.slides-outline-row--slide[data-slide-index="2"]')!
-  assert.ok(slide2Btn, 'slide 2 button rendered in SlidesNavigator outline wheel')
-  assert.equal(slide2Btn.querySelector('.slides-outline-label')?.textContent, 'Monte Carlo')
+  assert.ok(fragBtn, 'fragment 2 button rendered in SlidesNavigator outline wheel')
+  assert.equal(fragBtn.querySelector('.slides-outline-label')?.textContent, 'Simulation')
 
   const navLintDot = document.querySelector<HTMLElement>('[data-outline-lint-dot="2"]')
   assert.ok(navLintDot, 'SlidesNavigator wires useSlideLintIndicators to render 6px dot on flagged slide')
@@ -460,35 +429,21 @@ test('Scrollable outline wheel under the clicker and shared deckProtocol in Deck
 
   messages.length = 0
   await act(async () => {
-    slide2Btn.click()
+    fragBtn.click()
   })
 
   assert.ok(
     messages.some(m => m.type === 'tlda-slide-goto' && m.indexh === 1 && m.indexv === 1),
-    'SlidesNavigator posts tlda-slide-goto on slide row click-to-jump',
+    'SlidesNavigator posts tlda-slide-goto for target slide',
   )
-  assert.equal(slide2Btn.getAttribute('data-active'), 'true', 'slide 2 row becomes active on click-to-jump')
-
-  // Report stepping partway through slide 2's fragments (step 1 of 2)
-  await act(async () => {
-    window.dispatchEvent(
-      new dom.window.MessageEvent('message', {
-        source: frame.contentWindow,
-        data: {
-          type: 'tlda-fragment-state',
-          shapeId: primaryId,
-          indexh: 1,
-          indexv: 1,
-          current: 1,
-          total: 2,
-        },
-      }),
-    )
-  })
-  assert.equal(slide2Btn.getAttribute('data-active'), 'true', 'slide 2 row stays active partway through fragments')
-  assert.equal(slide2Btn.querySelector('.slides-outline-fragment-progress')?.textContent, '1/2')
+  assert.ok(
+    messages.some(m => m.type === 'tlda-fragment-goto' && m.indexh === 1 && m.indexv === 1 && m.current === 2),
+    'SlidesNavigator posts tlda-fragment-goto for target fragment step 2',
+  )
+  assert.equal(fragBtn.getAttribute('data-active'), 'true', 'fragment 2 row becomes active immediately')
 
   messages.length = 0
+  const slide2Btn = document.querySelector<HTMLButtonElement>('.slides-outline-row--slide[data-slide-index="2"]')!
   await act(async () => {
     slide2Btn.click()
   })
@@ -497,7 +452,6 @@ test('Scrollable outline wheel under the clicker and shared deckProtocol in Deck
     'tapping current slide row rewinds its fragments to 0',
   )
   assert.equal(slide2Btn.getAttribute('data-active'), 'true')
-  assert.equal(slide2Btn.querySelector('.slides-outline-fragment-progress'), null)
 
   // ClassroomDeckNavigator
   await act(async () => {
@@ -524,16 +478,11 @@ test('Scrollable outline wheel under the clicker and shared deckProtocol in Deck
     )
   })
 
-  assert.equal(
-    document.querySelectorAll('.slides-outline-row--fragment').length,
-    0,
-    'ClassroomDeckNavigator outline wheel omits child fragment rows',
+  const classroomFrag1 = document.querySelector<HTMLButtonElement>(
+    '.slides-outline-row--fragment[data-slide-index="2"][data-fragment-step="1"]',
   )
-  const classroomSlide2 = document.querySelector<HTMLButtonElement>(
-    '.slides-outline-row--slide[data-slide-index="2"]',
-  )!
-  assert.ok(classroomSlide2, 'ClassroomDeckNavigator renders slide-title rows')
-  assert.equal(classroomSlide2.querySelector('.slides-outline-label')?.textContent, 'Monte Carlo')
+  assert.ok(classroomFrag1, 'ClassroomDeckNavigator renders outline wheel fragment rows')
+  assert.equal(classroomFrag1.querySelector('.slides-outline-label')?.textContent, 'Setup')
   assert.equal(
     document.querySelectorAll('[data-outline-lint-dot]').length,
     0,
@@ -542,29 +491,15 @@ test('Scrollable outline wheel under the clicker and shared deckProtocol in Deck
 
   messages.length = 0
   await act(async () => {
-    classroomSlide2.click()
+    classroomFrag1.click()
   })
   assert.ok(
     messages.some(m => m.type === 'tlda-slide-goto' && m.indexh === 1 && m.indexv === 1),
-    'ClassroomDeckNavigator posts tlda-slide-goto on slide row click',
+    'ClassroomDeckNavigator posts tlda-slide-goto on outline fragment click',
   )
-  assert.equal(classroomSlide2.getAttribute('data-active'), 'true')
-
-  await act(async () => {
-    window.dispatchEvent(
-      new dom.window.MessageEvent('message', {
-        source: frame.contentWindow,
-        data: {
-          type: 'tlda-fragment-state',
-          shapeId: primaryId,
-          indexh: 1,
-          indexv: 1,
-          current: 1,
-          total: 2,
-        },
-      }),
-    )
-  })
-  assert.equal(classroomSlide2.getAttribute('data-active'), 'true')
-  assert.equal(classroomSlide2.querySelector('.slides-outline-fragment-progress')?.textContent, '1/2')
+  assert.ok(
+    messages.some(m => m.type === 'tlda-fragment-goto' && m.indexh === 1 && m.indexv === 1 && m.current === 1),
+    'ClassroomDeckNavigator posts tlda-fragment-goto on outline fragment click',
+  )
+  assert.equal(classroomFrag1.getAttribute('data-active'), 'true')
 })
