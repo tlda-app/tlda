@@ -1990,7 +1990,7 @@ export function setVoiceAccumulator(sink) {
   if (_inputListeners && _activeTextarea) {
     _activeTextarea.removeEventListener('input', _inputListeners.input)
     _activeTextarea.removeEventListener('click', _inputListeners.click)
-    _activeTextarea.removeEventListener('keydown', _inputListeners.keydown)
+    _activeTextarea.removeEventListener('keydown', _inputListeners.keydown, true)
     _inputListeners = null
   }
   _activeTextarea = null
@@ -2238,7 +2238,7 @@ export function enterVoiceSink() {
   if (_inputListeners && _activeTextarea) {
     _activeTextarea.removeEventListener('input', _inputListeners.input)
     _activeTextarea.removeEventListener('click', _inputListeners.click)
-    _activeTextarea.removeEventListener('keydown', _inputListeners.keydown)
+    _activeTextarea.removeEventListener('keydown', _inputListeners.keydown, true)
     _inputListeners = null
   }
   _activeTextarea = null
