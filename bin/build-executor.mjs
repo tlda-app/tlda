@@ -116,6 +116,8 @@ const WORKSPACE_LOCKFILE = '.executor-fetch.lock'
  * against that before rendering anything.
  */
 const rsyncState = { child: null, alive: false }
+const wss = new WebSocketServer({ noServer: true })
+let shuttingDown = false
 
 function rsyncDaemonCommandLine(pid) {
   try {
@@ -191,14 +193,25 @@ function stopRsyncDaemon() {
 // A fatal signal does NOT run 'exit' listeners — the process dies from the
 // signal without unwinding to them (measured: SIGTERM left both the daemon
 // and the pidfile behind). So the signals that routinely stop this process
-// stop the daemon first, then exit with the signal's conventional code, and
+// cancel the build groups and daemon, then exit with the conventional code, and
 // the 'exit' listener below covers only process.exit() and natural returns.
-// A SIGKILLed executor runs none of this, which is what the pidfile reap
-// above is for.
+// A SIGKILLed executor runs none of this. The pidfile reap above covers only
+// rsync after such an exit, not build-worker groups.
 for (const [signal, code] of [['SIGTERM', 143], ['SIGINT', 130]]) {
   process.on(signal, () => {
+    shuttingDown = true
+    let cancellationFailed = false
+    // Workers lead detached process groups. Exiting only disconnects their
+    // IPC channel; it does not terminate Quarto/R descendants in those groups.
+    for (const socket of wss.clients) {
+      try { socket.buildHandle?.cancel?.() }
+      catch (error) {
+        cancellationFailed = true
+        console.error(`[build-executor] failed to cancel worker ${socket.buildHandle?.pid} during ${signal}: ${error?.message || error}`)
+      }
+    }
     stopRsyncDaemon()
-    process.exit(code)
+    process.exit(cancellationFailed ? 1 : code)
   })
 }
 process.on('exit', stopRsyncDaemon)
@@ -350,6 +363,8 @@ function handleJob(socket, frame) {
   }
 
   ;(async () => {
+    if (shuttingDown) throw new Error('executor is shutting down; no worker was started')
+    if (socket.readyState !== socket.OPEN) return
     if (frame.version !== EXECUTOR_PROTOCOL_VERSION) {
       throw new Error(`executor speaks protocol ${EXECUTOR_PROTOCOL_VERSION}, server sent ${frame.version}`)
     }
@@ -396,6 +411,9 @@ function handleJob(socket, frame) {
       && pendingPriority == null
       && isSmallFileChange(revisionFileCount)
       && (job.osPriority == null || priorityMode(job.osPriority) === 'background')
+    // Preparation can outlive the request. Do not start a render for a socket
+    // that closed while fetching, reconciling, or choosing scheduling priority.
+    if (shuttingDown || socket.readyState !== socket.OPEN) return
     handle = await createForkTransport().start(
       // The worker's temp sits under the rsync module, so its instance lands
       // where the daemon serves it. Co-located builds do not need it there —
@@ -403,6 +421,12 @@ function handleJob(socket, frame) {
       // handoff honest about where instances live.
       { ...job, knitrCacheKept: cache.knitrCacheKept, ...(pendingPriority != null ? { osPriority: pendingPriority } : smallUtility ? { osPriority: UTILITY_BUILD_OS_PRIORITY } : {}), projectsDir: ROOT, workerTmpRoot: RSYNC_PARENT },
       {
+        onSpawn(spawned) {
+          // Own the group before start() awaits its initial scheduling class.
+          // A shutdown or socket close during that await must reach it too.
+          socket.buildHandle = spawned
+          if (shuttingDown || socket.readyState !== socket.OPEN) spawned.cancel()
+        },
         onMessage(message, channel) {
           // The channel is this message's own and is needed synchronously
           // for the reply path; the handoff awaits the clone. Its known
@@ -437,6 +461,10 @@ function handleJob(socket, frame) {
       },
     )
     socket.buildHandle = handle
+    if (shuttingDown || socket.readyState !== socket.OPEN) {
+      handle.cancel()
+      return
+    }
     // Declare the hold only for a worker that actually started small: the
     // setBuildPriority handler above reads this flag.
     smallUtilityHeld = smallUtility
@@ -461,8 +489,12 @@ const httpServer = createServer(async (req, res) => {
   res.writeHead(404).end('not found')
 })
 
-const wss = new WebSocketServer({ noServer: true })
 httpServer.on('upgrade', (req, socket, head) => {
+  if (shuttingDown) {
+    socket.write('HTTP/1.1 503 Service Unavailable\r\n\r\n')
+    socket.destroy()
+    return
+  }
   if ((req.headers.authorization || '') !== `Bearer ${TOKEN}` || !/^\/build\b/.test(req.url || '')) {
     socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n')
     socket.destroy()

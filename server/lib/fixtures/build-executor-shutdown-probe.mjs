@@ -1,0 +1,130 @@
+// Exercise the actual executor entry's event handlers. Preparation, sockets,
+// and process creation are controlled here; real process-group cancellation
+// is covered separately by build-process-tree.test.mjs and deployed acceptance.
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { mock } from 'node:test'
+import { EXECUTOR_PROTOCOL_VERSION } from '../build-executor-protocol.mjs'
+
+const entry = new URL(process.argv[2])
+const scenario = process.argv[3]
+const root = mkdtempSync(join(tmpdir(), 'tlda-executor-shutdown-'))
+const originalExit = process.exit.bind(process)
+const events = []
+const starts = []
+const releases = []
+let server
+let releaseFetch
+const fetching = new Promise(resolve => { releaseFetch = resolve })
+const tick = () => new Promise(resolve => setImmediate(resolve))
+const moduleAt = path => new URL(path, entry).href
+
+process.env.TLDA_BUILD_EXECUTOR_TOKEN = 'shutdown-test'
+process.env.TLDA_BUILD_EXECUTOR_ROOT = root
+process.env.TLDA_BUILD_UTILITY_SMALL = '0'
+
+mock.module('node:http', { namedExports: {
+  createServer: () => Object.assign(new EventEmitter(), { listen(...args) { args.at(-1)() } }),
+} })
+mock.module('ws', { namedExports: {
+  WebSocketServer: class extends EventEmitter {
+    constructor() { super(); this.clients = new Set(); server = this }
+  },
+} })
+mock.module('node:child_process', { namedExports: {
+  spawn: () => Object.assign(new EventEmitter(), {
+    pid: 12345, exitCode: null, kill() { events.push('rsync-stop') },
+  }),
+  spawnSync: () => ({ status: 1 }),
+} })
+mock.module('proper-lockfile', { defaultExport: { lock: async () => async () => {} } })
+mock.module(moduleAt('../server/lib/build-info.mjs'), { namedExports: { readBuildInfo: () => ({ ok: false }) } })
+mock.module(moduleAt('../server/lib/continuous-profiler.mjs'), { namedExports: {
+  createContinuousProfiler: () => ({ start: async () => {} }),
+} })
+mock.module(moduleAt('../server/lib/build-executor-run.mjs'), { namedExports: {
+  run: async () => { if (scenario === 'close-during-fetch') await fetching; return 'commit' },
+} })
+mock.module(moduleAt('../server/lib/build-executor-cache.mjs'), { namedExports: {
+  reconcileCache: () => ({ warm: false, reason: 'test' }), cacheFromInstanceAsync: async () => {},
+} })
+mock.module(moduleAt('../server/lib/build-executor-handoff.mjs'), { namedExports: {
+  createHandoff: () => ({}), rsyncDaemonModuleConfig: () => '',
+} })
+mock.module(moduleAt('../server/lib/build-transport.mjs'), { namedExports: {
+  createForkTransport: () => ({ async start(job, callbacks) {
+    const handle = { pid: starts.length + 1, cancel() {
+      events.push(`cancel:${job.name}`)
+      if (scenario === 'cancel-failure' && job.name === 'first') throw new Error('group cancellation refused')
+    } }
+    starts.push(handle)
+    if (scenario === 'closed-at-spawn') close([...server.clients][0])
+    callbacks.onSpawn?.(handle)
+    if (scenario === 'signal-during-spawn' || scenario === 'close-during-spawn') {
+      await new Promise(resolve => releases.push(resolve))
+    }
+    return handle
+  } }),
+} })
+mock.method(process, 'exit', code => events.push(`exit:${code}`))
+
+function socket(name) {
+  const connection = Object.assign(new EventEmitter(), { OPEN: 1, readyState: 1, send() {} })
+  server.clients.add(connection)
+  server.emit('connection', connection)
+  connection.emit('message', JSON.stringify({ t: 'job', version: EXECUTOR_PROTOCOL_VERSION,
+    job: { name, sourceRevision: 'source', project: {}, git: { url: 'http://example.invalid' } },
+  }))
+  return connection
+}
+function close(connection) {
+  connection.readyState = 3
+  server.clients.delete(connection)
+  connection.emit('close')
+}
+async function settle() { for (let i = 0; i < 12; i++) await tick() }
+
+try {
+  await import(entry.href)
+  const first = socket('first')
+  if (scenario === 'close-during-fetch') {
+    await tick()
+    close(first)
+    releaseFetch()
+    await settle()
+    assert.equal(starts.length, 0, 'a closed request must not spawn after preparation')
+  } else {
+    await settle()
+    assert.equal(starts.length, 1, 'positive control: first worker spawned')
+    if (scenario === 'close-during-spawn' || scenario === 'closed-at-spawn') {
+      if (scenario === 'close-during-spawn') close(first)
+      for (const release of releases) release()
+      await settle()
+      assert.ok(events.includes('cancel:first'), 'socket close must cancel the pending spawn')
+    } else {
+      socket('second')
+      await settle()
+      assert.equal(starts.length, 2, 'positive control: both workers spawned')
+      const signal = scenario === 'SIGINT' ? 'SIGINT' : 'SIGTERM'
+      process.emit(signal)
+      const exitCode = scenario === 'cancel-failure' ? 1 : signal === 'SIGINT' ? 130 : 143
+      assert.deepEqual(events.slice(0, 4), ['cancel:first', 'cancel:second', 'rsync-stop', `exit:${exitCode}`],
+        'all active groups must be cancelled before executor exit')
+      socket('after-shutdown')
+      await settle()
+      assert.equal(starts.length, 2, 'shutdown must refuse new work')
+      for (const release of releases) release()
+      await settle()
+    }
+  }
+  console.log(`PASS ${scenario}`)
+  rmSync(root, { recursive: true, force: true })
+  originalExit(0)
+} catch (error) {
+  console.error(error)
+  rmSync(root, { recursive: true, force: true })
+  originalExit(1)
+}

@@ -41,3 +41,30 @@ test('transport cancellation terminates the worker and every descendant in its p
   await exited
   await waitForGone(pids)
 })
+
+for (const timing of ['at spawn', 'during priority setup']) {
+  test(`spawn handoff can cancel ${timing} before sending the build`, { timeout: 5000 }, async t => {
+    let spawned
+    const messages = []
+    const errors = []
+    let resolveExit
+    const exited = new Promise(resolve => { resolveExit = resolve })
+    const starting = createForkTransport(fixture).start({ name: 'paper', osPriority: 10 }, {
+      onSpawn(handle) {
+        spawned = handle
+        if (timing === 'at spawn') handle.cancel()
+        else queueMicrotask(() => handle.cancel())
+      },
+      onMessage: message => messages.push(message),
+      onError: error => errors.push(error),
+      onExit: resolveExit,
+    })
+    const handle = await starting
+    t.after(() => handle.cancel())
+    assert.equal(spawned, handle, 'owner receives the real handle before start resolves')
+    await exited
+    await waitForGone([handle.pid])
+    assert.deepEqual(messages, [], 'cancelled worker never receives a build')
+    assert.deepEqual(errors, [], 'no send on a cancelled IPC channel')
+  })
+}
