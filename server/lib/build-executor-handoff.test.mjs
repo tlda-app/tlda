@@ -283,3 +283,64 @@ test('the rsync module transfers as root against 0700 instance dirs', () => {
   assert.match(conf, /^  read only = yes$/m)
   assert.match(conf, /^  auth users = build$/m)
 })
+
+test('an async onCache completes before releasing the worker, and still replies on async cache failure', async () => {
+  const { root, instance } = instanceTree()
+  try {
+    const cache = join(root, 'async-cache.html')
+    const replies = []
+    let releaseCache
+    const cacheGate = new Promise((resolve) => { releaseCache = resolve })
+    const handoff = createHandoff({
+      job: { name: 'course', stagePath: join(root, 'staging') },
+      send: () => {},
+      onCache: async (source) => {
+        await cacheGate
+        writeFileSync(cache, readFileSync(join(source, 'output', 'page.html')))
+      },
+    })
+    const workerChannel = {
+      send: (reply) => {
+        assert.equal(readFileSync(cache, 'utf8'), '<p>rendered</p>')
+        rmSync(instance, { recursive: true, force: true })
+        replies.push(reply)
+      },
+    }
+    await handoff.fromWorker(
+      { t: 'rpc', id: 11, m: 'publishBuildInstance', a: ['course', 'rev', 1, instance, []] },
+      workerChannel,
+    )
+    const pending = handoff.fromServer({ t: 'rpc-result', id: 11, ok: true, result: { published: true } })
+    assert.equal(replies.length, 0, 'worker is held until async cache finishes reading the instance')
+    releaseCache()
+    await pending
+    assert.equal(replies.length, 1)
+
+    // Rejected async onCache still forwards the server rpc-result.
+    const errors = []
+    const originalError = console.error
+    console.error = message => errors.push(String(message))
+    try {
+      const instance2 = join(root, 'instance2', 'project')
+      mkdirSync(join(instance2, 'output'), { recursive: true })
+      writeFileSync(join(instance2, 'output', 'page.html'), '<p>two</p>')
+      const failingHandoff = createHandoff({
+        job: { name: 'course', stagePath: join(root, 'staging2') },
+        send: () => {},
+        onCache: async () => { throw new Error('async clone boom') },
+      })
+      const replies2 = []
+      await failingHandoff.fromWorker(
+        { t: 'rpc', id: 12, m: 'publishBuildInstance', a: ['course', 'rev2', 2, instance2, []] },
+        { send: reply => replies2.push(reply) },
+      )
+      await failingHandoff.fromServer({ t: 'rpc-result', id: 12, ok: true, result: { published: true } })
+      assert.equal(replies2.length, 1)
+      assert.match(errors[0], /could not cache the published tree: async clone boom/)
+    } finally {
+      console.error = originalError
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

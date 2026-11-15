@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { SEED_MARKER, cacheFromInstance, readSeedMarker, reconcileCache } from './build-executor-cache.mjs'
+import { SEED_MARKER, cacheFromInstance, cacheFromInstanceAsync, readSeedMarker, reconcileCache } from './build-executor-cache.mjs'
 import { materializeBuildInstance } from './build-instance.mjs'
 
 const CHUNK_HASH = 'opener-randomized-plot-2_0123456789abcdef0123456789abcdef'
@@ -153,6 +153,53 @@ test('cacheFromInstance removes orphaned *_cache and salvaged *_files when an in
 
     assert.equal(existsSync(join(workspace, 'source', 'decks/nsw-precision-nov05_cache')), false)
     assert.equal(existsSync(join(workspace, 'source', 'decks/nsw-precision-nov05_files')), false)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('cacheFromInstanceAsync clones cached trees, cleans salvaged companions and invalidates seed marker before replacing bytes', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-executor-cache-async-'))
+  try {
+    const workspace = join(root, 'workspace')
+    const first = join(root, 'first')
+    populateRenderedInstance(first)
+    await cacheFromInstanceAsync(workspace, first, 'rev-111111111111')
+    assert.equal(readSeedMarker(workspace)?.revision, 'rev-111111111111')
+    assert.equal(
+      readFileSync(join(workspace, 'source', 'decks/nsw-precision-nov05_cache/revealjs', `${CHUNK_HASH}.rdb`), 'utf8'),
+      'knitr-lazy-load-rdb-v1',
+    )
+
+    // Advance publishedHead so salvaged `*_files` exists in workspace/source, then
+    // verify `cacheFromInstanceAsync` clears salvaged `*_files` and removes stale caches.
+    reconcileCache(workspace, 'rev-222222222222')
+    assert.equal(existsSync(join(workspace, 'source', 'decks/nsw-precision-nov05_files')), true)
+
+    const refreshed = join(root, 'refreshed')
+    populateRenderedInstance(refreshed, {
+      cacheDir: 'decks/other-deck_cache/revealjs',
+      cacheBytes: 'knitr-lazy-load-rdb-v2',
+      figureDir: 'decks/other-deck_files/figure-revealjs',
+      pageFile: 'decks/other-deck.html',
+    })
+    await cacheFromInstanceAsync(workspace, refreshed, 'rev-222222222222')
+    assert.equal(readSeedMarker(workspace)?.revision, 'rev-222222222222')
+    assert.equal(existsSync(join(workspace, 'source', 'decks/nsw-precision-nov05_cache')), false)
+    assert.equal(existsSync(join(workspace, 'source', 'decks/nsw-precision-nov05_files')), false)
+    assert.equal(
+      readFileSync(join(workspace, 'source', 'decks/other-deck_cache/revealjs', `${CHUNK_HASH}.rdb`), 'utf8'),
+      'knitr-lazy-load-rdb-v2',
+    )
+
+    // Mid-clone failure leaves SEED_MARKER absent so the next build never trusts partial bytes.
+    await assert.rejects(
+      cacheFromInstanceAsync(workspace, refreshed, 'rev-333333333333', {
+        cloneImpl: async () => { throw new Error('clone interrupted') },
+      }),
+      /clone interrupted/,
+    )
+    assert.equal(existsSync(join(workspace, SEED_MARKER)), false)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

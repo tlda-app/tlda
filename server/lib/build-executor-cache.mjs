@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 
 import { CACHED_ITEMS, chunkCacheDirectories, levelsFor } from '../../shared/compiler-cache-items.mjs'
 import { normalizeKnitrCacheKept } from './build-timings.mjs'
+import { cloneTree } from './tree-clone.mjs'
 
 // What the workspace cache holds, and what the previous build wrote it for.
 // The items are exactly the ones `materializeBuildInstance` seeds from, so this
@@ -123,6 +124,46 @@ export function cacheFromInstance(projectWorkspace, instanceProject, revision) {
     rmSync(to, { recursive: true, force: true })
     mkdirSync(join(to, '..'), { recursive: true })
     cpSync(from, to, { recursive: true, verbatimSymlinks: true })
+  }
+  writeFileSync(join(projectWorkspace, SEED_MARKER), JSON.stringify({ version: 1, revision }))
+}
+
+/**
+ * Async copy-on-write counterpart to `cacheFromInstance` for the executor event
+ * loop (`cp -cRP` on APFS via `cloneTree` instead of synchronous byte copying
+ * across 50–600 MB of `output/` and `<stem>_cache/`).
+ */
+export async function cacheFromInstanceAsync(projectWorkspace, instanceProject, revision, { cloneImpl = cloneTree } = {}) {
+  rmSync(join(projectWorkspace, SEED_MARKER), { force: true })
+  for (const item of CACHED_ITEMS) {
+    for (const relative of levelsFor(item)) {
+      const from = join(instanceProject, relative, item)
+      const to = join(projectWorkspace, relative, item)
+      if (!existsSync(from)) {
+        rmSync(to, { recursive: true, force: true })
+        continue
+      }
+      rmSync(to, { recursive: true, force: true })
+      mkdirSync(join(to, '..'), { recursive: true })
+      await cloneImpl(from, to)
+    }
+  }
+  const workspaceSource = join(projectWorkspace, 'source')
+  const existing = chunkCacheDirectories(workspaceSource)
+  const produced = new Set(chunkCacheDirectories(join(instanceProject, 'source')))
+  for (const cacheRelative of new Set([...existing, ...produced])) {
+    const companion = companionFigureRelative(cacheRelative)
+    rmSync(join(workspaceSource, ...companion.split('/')), { recursive: true, force: true })
+  }
+  for (const stale of existing) {
+    if (!produced.has(stale)) rmSync(join(workspaceSource, stale), { recursive: true, force: true })
+  }
+  for (const relative of produced) {
+    const from = join(instanceProject, 'source', relative)
+    const to = join(workspaceSource, relative)
+    rmSync(to, { recursive: true, force: true })
+    mkdirSync(join(to, '..'), { recursive: true })
+    await cloneImpl(from, to)
   }
   writeFileSync(join(projectWorkspace, SEED_MARKER), JSON.stringify({ version: 1, revision }))
 }

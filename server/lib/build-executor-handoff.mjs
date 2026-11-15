@@ -94,20 +94,31 @@ export function createHandoff({ job, send, cloneImpl = cloneTree, rsyncParent, o
 
   function fromServer(message, channel) {
     const publication = message.t === 'rpc-result' ? publications.get(message.id) : null
+    const replyChannel = publication?.channel || channel
     if (publication) {
       publications.delete(message.id)
       if (message.ok === true && message.result?.published === true) {
         // The server has verified publication. Cache before releasing the
         // worker, which removes its instance when it receives this reply.
         // Superseded, refused and failed publications leave the old cache alone.
-        try { onCache?.(publication.instanceProject) } catch (error) {
+        try {
+          const pending = onCache?.(publication.instanceProject)
+          if (pending && typeof pending.then === 'function') {
+            return pending
+              .catch((error) => {
+                console.error(`[build-executor] ${job.name}: could not cache the published tree: ${error.message}`)
+              })
+              .then(() => {
+                replyChannel?.send?.(message)
+              })
+          }
+        } catch (error) {
           // Publication already succeeded. A failed cache cannot undo it;
           // cacheFromInstance invalidates its marker before replacing bytes.
           console.error(`[build-executor] ${job.name}: could not cache the published tree: ${error.message}`)
         }
       }
     }
-    const replyChannel = publication?.channel || channel
     replyChannel?.send?.(message)
   }
 

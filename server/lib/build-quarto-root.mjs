@@ -230,15 +230,14 @@ export async function runQuartoPreRender({ projectDir, root, config, name = 'qua
   const entries = [config?.project?.['pre-render'] ?? []].flat().filter(Boolean)
   if (!entries.length) return
   const quarto = await quartoBinary()
-  const render = config.project.render
   const env = {
     ...await prepareRenvEnvironment({ projectDir, name, log }),
     QUARTO_PROJECT_OUTPUT_DIR: config.project['output-dir'] ? join(projectDir, config.project['output-dir']) : projectDir,
     QUARTO_PROJECT_INPUT_FILES: root,
-    ...(Array.isArray(render) && render.length === 1 && render[0] === root ? { QUARTO_PROJECT_RENDER_ALL: '1' } : {}),
     QUARTO_PROJECT_SCRIPT_PROGRESS: '0',
     QUARTO_PROJECT_SCRIPT_QUIET: '0',
   }
+  delete env.QUARTO_PROJECT_RENDER_ALL
   for (const entry of entries) {
     const [script, ...args] = parseShellRunCommand(String(entry))
     const [command, commandArgs] = QUARTO_RUN_EXTENSIONS.has(extname(script).toLowerCase())

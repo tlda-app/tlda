@@ -63,7 +63,7 @@ import { WebSocketServer } from 'ws'
 import { createForkTransport } from '../server/lib/build-transport.mjs'
 import { UTILITY_BUILD_OS_PRIORITY, isSmallFileChange, priorityMode, smallUtilityHold } from '../server/lib/build-priority.mjs'
 import { EXECUTOR_PROTOCOL_VERSION } from '../server/lib/build-executor-protocol.mjs'
-import { cacheFromInstance, reconcileCache } from '../server/lib/build-executor-cache.mjs'
+import { cacheFromInstanceAsync, reconcileCache } from '../server/lib/build-executor-cache.mjs'
 import { createHandoff, rsyncDaemonModuleConfig } from '../server/lib/build-executor-handoff.mjs'
 import { readBuildInfo } from '../server/lib/build-info.mjs'
 import { run } from '../server/lib/build-executor-run.mjs'
@@ -376,7 +376,10 @@ function handleJob(socket, frame) {
       job,
       send,
       rsyncParent: RSYNC_PARENT,
-      onCache: instanceProject => cacheFromInstance(projectWorkspace, instanceProject, job.sourceRevision),
+      onCache: instanceProject => withFetchLock(
+        projectWorkspace,
+        () => cacheFromInstanceAsync(projectWorkspace, instanceProject, job.sourceRevision),
+      ),
     })
     socket.handoff = handoff
     // Small interactive builds may start at the utility rung instead of
@@ -481,7 +484,7 @@ wss.on('connection', socket => {
     }
     // Publication replies update the reusable cache only after the server
     // confirms success and before the worker can remove the produced instance.
-    socket.handoff?.fromServer(frame, socket.workerChannel)
+    await socket.handoff?.fromServer(frame, socket.workerChannel)
   })
   socket.on('close', () => {
     // A server that went away leaves a render running for nothing. Killing the

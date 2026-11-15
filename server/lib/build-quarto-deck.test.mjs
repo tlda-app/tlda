@@ -4,7 +4,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { buildQuartoProject, linkedDeck, projectPreRenderGeneratesSharedCode, withProjectPreRenderDisabled } from './build-quarto-project.mjs'
+import {
+  buildQuartoProject,
+  filterAuthoringPreRenderEntries,
+  linkedDeck,
+  projectPreRenderGeneratesSharedCode,
+  withFilteredProjectPreRender,
+  withProjectPreRenderDisabled,
+} from './build-quarto-project.mjs'
 import { copyReaderInputs } from './reader-inputs.mjs'
 import { parse as parseYaml } from 'yaml'
 import { bookRootsFrom } from '../../shared/quarto-project-config.mjs'
@@ -337,7 +344,74 @@ test('the finalizer persists renderedFormat only when the build produced one', a
   }
 })
 
-test('buildQuartoProject skips upfront generate-shared-code.py when project.pre-render already runs it, except when pre-render cannot run first', async () => {
+test('withFilteredProjectPreRender strips only Classroom/course-wide/duplicate hooks and preserves user pre-render hooks', async () => {
+  const entries = [
+    'python3 bin/generate-index.py',
+    'python3 bin/generate-shared-code.py',
+    'bin/build-handouts.py',
+    'python3 bin/make-handout.py homework/hw.qmd homework/hw.handout.qmd',
+    'node bin/check-macros-defined.mjs --book',
+    'node bin/check-macros-defined.mjs chapters/custom.qmd',
+    'python3 scripts/user-hook.py --flag',
+  ]
+  assert.deepEqual(
+    filterAuthoringPreRenderEntries(entries, 'decks/chapter-bootstrap-slides.qmd'),
+    [
+      'node bin/check-macros-defined.mjs chapters/custom.qmd',
+      'python3 scripts/user-hook.py --flag',
+    ],
+  )
+  assert.deepEqual(
+    filterAuthoringPreRenderEntries(entries, './index.qmd'),
+    [
+      'python3 bin/generate-index.py',
+      'node bin/check-macros-defined.mjs chapters/custom.qmd',
+      'python3 scripts/user-hook.py --flag',
+    ],
+  )
+
+  const dir = mkdtempSync(join(tmpdir(), 'quarto-filtered-prerender-'))
+  const configPath = join(dir, '_quarto.yml')
+  const original = [
+    '# authored config',
+    'project:',
+    '  type: tlda',
+    '  pre-render:',
+    '    - python3 bin/generate-index.py',
+    '    - python3 bin/generate-shared-code.py',
+    '    - bin/build-handouts.py',
+    '    - node bin/check-macros-defined.mjs --book',
+    '    - python3 scripts/user-hook.py',
+    'format: live-html',
+    '',
+  ].join('\n')
+  writeFileSync(configPath, original)
+  try {
+    await withFilteredProjectPreRender(dir, 'decks/chapter-bootstrap-slides.qmd', async () => {
+      const during = parseYaml(readFileSync(configPath, 'utf8'))
+      assert.deepEqual(during.project['pre-render'], ['python3 scripts/user-hook.py'])
+    })
+    assert.equal(readFileSync(configPath, 'utf8'), original)
+
+    const boom = new Error('render boom')
+    await assert.rejects(
+      withFilteredProjectPreRender(dir, 'index.qmd', async () => {
+        const during = parseYaml(readFileSync(configPath, 'utf8'))
+        assert.deepEqual(during.project['pre-render'], [
+          'python3 bin/generate-index.py',
+          'python3 scripts/user-hook.py',
+        ])
+        throw boom
+      }),
+      error => error === boom,
+    )
+    assert.equal(readFileSync(configPath, 'utf8'), original)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('buildQuartoProject runs generate-shared-code.py once upfront whenever compiling or staging a reader companion', async () => {
   assert.equal(projectPreRenderGeneratesSharedCode({ project: { 'pre-render': ['python3 bin/generate-shared-code.py'] } }), true)
   assert.equal(projectPreRenderGeneratesSharedCode({ project: { 'pre-render': ['bin/generate-index.py'] } }), false)
   assert.equal(projectPreRenderGeneratesSharedCode({}), false)
@@ -375,36 +449,38 @@ test('buildQuartoProject skips upfront generate-shared-code.py when project.pre-
   const project = { name: 'course', mainFile: 'chapters/missing.qmd', format: 'qmd' }
 
   try {
-    // 1. Positive control: `_quarto.yml` declares `bin/generate-shared-code.py` in `project.pre-render` -> skipped upfront.
+    // 1. Relink-only build (`liveRootsToCompile: []`, no reader companion) -> skips `generate-shared-code.py`.
     writeFileSync(
       join(tree, '_quarto.yml'),
       'project:\n  type: default\n  pre-render:\n    - python3 bin/generate-shared-code.py\n',
     )
+    await buildQuartoProject('course', () => {}, {
+      projectDir: tree, outputDir, storeRoot: store, sourceRevision: 'rev-0', project,
+      ordinaryRoots: ['chapters/missing.qmd'], liveRootsToCompile: [],
+    })
+    assert.equal(countRuns(), 0, 'relink-only build does not spawn generate-shared-code.py')
+
+    // 2. Ordinary root compile -> runs `generate-shared-code.py` once upfront (duplicate pre-render entry stripped during render).
     await buildQuartoProject('course', () => {}, {
       projectDir: tree, outputDir, storeRoot: store, sourceRevision: 'rev-1', project,
       ordinaryRoots: ['chapters/missing.qmd'], liveRootsToCompile: ['chapters/missing.qmd'],
     })
-    assert.equal(countRuns(), 0, 'ordinary render defers generate-shared-code.py to Quarto pre-render')
+    assert.equal(countRuns(), 1, 'ordinary render runs generate-shared-code.py once upfront')
 
-    // 2. Negative control: `_quarto.yml` omits `bin/generate-shared-code.py` -> upfront step runs once.
-    writeFileSync(join(tree, '_quarto.yml'), 'project:\n  type: default\n  pre-render:\n    - python3 bin/other.py\n')
+    // 3. Deck root compile -> also runs `generate-shared-code.py` upfront (decks support deckRSession / {webr}).
+    writeFileSync(join(tree, '_quarto-slides.yml'), 'project:\n  type: default\n  render:\n    - decks/missing-slides.qmd\n')
     await buildQuartoProject('course', () => {}, {
-      projectDir: tree, outputDir, storeRoot: store, sourceRevision: 'rev-2', project,
-      ordinaryRoots: ['chapters/missing.qmd'], liveRootsToCompile: ['chapters/missing.qmd'],
+      projectDir: tree, outputDir, storeRoot: store, sourceRevision: 'rev-2',
+      project: { name: 'course', mainFile: 'decks/missing-slides.qmd', format: 'qmd' },
+      ordinaryRoots: ['decks/missing-slides.qmd'], liveRootsToCompile: ['decks/missing-slides.qmd'],
     })
-    assert.equal(countRuns(), 1, 'projects without pre-render declaration still run generate-shared-code.py')
+    assert.equal(countRuns(), 2, 'deck render preserves upfront generate-shared-code.py')
     rmSync(join(tree, 'shared', 'shared-code_generated'), { recursive: true, force: true })
 
-    // 3. Negative control: supplemental root disables `project.pre-render` -> upfront step runs once.
-    // `qmdSupplementalRenderRoots` resolves only existing files; a malformed `_metadata.yml` under a
-    // submission project stops inside `prepareErrorTolerantQuartoRoot` before spawning `quarto`.
+    // 4. Supplemental root with pre-render disabled -> runs `generate-shared-code.py` upfront.
     mkdirSync(join(tree, 'supplemental'), { recursive: true })
     writeFileSync(join(tree, 'supplemental', 'topic.qmd'), '---\ntitle: Topic\n---\nBody.\n')
     writeFileSync(join(tree, 'supplemental', '_metadata.yml'), '[\n')
-    writeFileSync(
-      join(tree, '_quarto.yml'),
-      'project:\n  type: default\n  pre-render:\n    - python3 bin/generate-shared-code.py\n',
-    )
     writeFileSync(
       join(tree, '_quarto-supplemental.yml'),
       'project:\n  type: default\n  render:\n    - supplemental/topic.qmd\n',
@@ -417,10 +493,10 @@ test('buildQuartoProject skips upfront generate-shared-code.py when project.pre-
       }),
       /cannot be read as YAML/,
     )
-    assert.equal(countRuns(), 2, 'supplemental render with pre-render disabled runs generate-shared-code.py upfront')
+    assert.equal(countRuns(), 3, 'supplemental render with pre-render disabled runs generate-shared-code.py upfront')
     rmSync(join(tree, 'shared', 'shared-code_generated'), { recursive: true, force: true })
 
-    // 4. Negative control: reader-companion deck runs `copyReaderInputs` before Quarto renders -> upfront step runs first so symlink resolves.
+    // 5. Reader-companion deck runs `generate-shared-code.py` before `copyReaderInputs` resolves symlink.
     writeFileSync(join(tree, 'decks', 'reader-deck.qmd'), '---\ntitle: Deck\ntlda:\n  reader: true\n---\n')
     await assert.rejects(
       buildQuartoProject('course', () => {}, {
@@ -430,7 +506,7 @@ test('buildQuartoProject skips upfront generate-shared-code.py when project.pre-
       }),
       /reader companion does not match the retained primary deck/,
     )
-    assert.equal(countRuns(), 3, 'reader-companion build runs generate-shared-code.py before copyReaderInputs')
+    assert.equal(countRuns(), 4, 'reader-companion build runs generate-shared-code.py before copyReaderInputs')
     const readerCopy = join(base, 'reader-copy')
     copyReaderInputs(tree, readerCopy)
     assert.match(readFileSync(join(readerCopy, 'shared', 'shared-code-webr.qmd'), 'utf8'), /1 \+ 1/)
