@@ -2396,20 +2396,25 @@ function LcCollapseButton({ host, onCollapse }: {
 // render context changes, and each mount used to search again: one burst sent
 // 48 requests for 6 distinct searches to the shared search workers. A card is
 // the record of a search, so a remount shows the page it already loaded;
-// "show more" still asks the server.
-const SEARCH_CARD_CACHE = new Map<string, any[]>()
+// "show more" still asks the server. The pending request is what is kept, so
+// two mounts racing before the first answer share one request. An empty page is
+// dropped once it arrives: searchFleet reports a failed search as no results,
+// and a failure must not stand as the card's answer.
+const SEARCH_CARD_CACHE = new Map<string, Promise<any[]>>()
 const SEARCH_CARD_CACHE_MAX = 50
 
-async function searchCardFirstPage(request: { query: string; limit: number; filters: any }) {
+function searchCardFirstPage(request: { query: string; limit: number; filters: any }) {
   const key = JSON.stringify([request.query, request.limit, request.filters])
   const cached = SEARCH_CARD_CACHE.get(key)
   if (cached) return cached
-  const fetched = await searchFleet(request.query, request.limit, request.filters)
-  SEARCH_CARD_CACHE.set(key, fetched)
+  const pending = searchFleet(request.query, request.limit, request.filters)
+  SEARCH_CARD_CACHE.set(key, pending)
+  const drop = () => { if (SEARCH_CARD_CACHE.get(key) === pending) SEARCH_CARD_CACHE.delete(key) }
+  pending.then(rows => { if (!rows.length) drop() }, drop)
   while (SEARCH_CARD_CACHE.size > SEARCH_CARD_CACHE_MAX) {
     SEARCH_CARD_CACHE.delete(SEARCH_CARD_CACHE.keys().next().value as string)
   }
-  return fetched
+  return pending
 }
 
 function SemanticChatOperationView({
