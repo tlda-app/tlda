@@ -9775,7 +9775,7 @@ export function FleetChatFilterMode({
                   className={'fleet-agents-scope-btn' + (choiceScope === 'all' ? ' is-active' : '')}
                   aria-pressed={choiceScope === 'all'}
                   onClick={() => setChoiceScope('all')}
-                >all ({filterRows.length})</button>
+                >all</button>
               </span>
             </div>
             <div
