@@ -27,6 +27,28 @@ test('launcher keeps config, home, data, leases and scratch API local without sp
     writeFileSync(options.pidFile, '99999999')
     return 99999999
   } } })
+  // Do not probe the host PATH/NATS_SERVER or open real broker sockets.
+  // Exercise both discovery outcomes explicitly, regardless of installed tools.
+  let brokerAvailable = false
+  let brokerLookups = 0
+  const brokerStarts = []
+  const brokerStops = []
+  const broker = { pid: 99999998, port: 14222, password: 'fixture-password',
+    serverYaml: ['broker:', '  url: nats://127.0.0.1:14222'] }
+  mock.module('../../cli/lib/preview-broker.mjs', { namedExports: {
+    natsServerBinary: () => {
+      brokerLookups++
+      return brokerAvailable
+        ? { path: '/fixture/nats-server', version: 'fixture-version' }
+        : { path: null, tried: '/fixture/nats-server', error: 'fixture-unavailable' }
+    },
+    startPreviewBroker: async options => {
+      assert.equal(brokerAvailable, true, 'unavailable broker must not start')
+      brokerStarts.push(options)
+      return broker
+    },
+    stopPreviewBroker: dir => { brokerStops.push(dir); return brokerAvailable ? broker.pid : null },
+  } })
   const requests = []
   mock.method(globalThis, 'fetch', async (url, options) => {
     assert.equal(new URL(url).origin, 'http://127.0.0.1:5192')
@@ -99,6 +121,24 @@ require('node:fs').writeFileSync(${JSON.stringify(measurement)}, JSON.stringify(
   await cmdServeWorktree(['start', '--loopback', '--state-dir', state, '--no-build', '--json'])
   assert.equal(spawned.baseEnv.NODE_OPTIONS, undefined, 'a later invocation does not retain the override')
   await cmdServeWorktree(['stop', '--loopback', '--state-dir', state, '--json'])
+  assert.equal(brokerLookups, 3, 'each valid start checks the injected discovery')
+  assert.equal(brokerStarts.length, 0, 'missing broker never starts')
+  assert.equal(spawned.env.TLDA_BROKER_PASSWORD, undefined)
+  await t.test('available broker is wired and stopped without host discovery or sockets', async () => {
+    brokerAvailable = true
+    await cmdServeWorktree(['start', '--loopback', '--state-dir', state, '--no-build', '--json'])
+    assert.equal(brokerLookups, 4)
+    assert.deepEqual(brokerStarts, [{ dir: join(state, branch, 'broker'), worktreeDir: root, binary: '/fixture/nats-server' }])
+    assert.equal(spawned.env.TLDA_BROKER_PASSWORD, broker.password)
+    assert.equal(readFileSync(join(spawned.env.TLDA_CONFIG_DIR, 'server.yaml'), 'utf8'), broker.serverYaml.join('\n') + '\n')
+    assert.equal(JSON.parse(readFileSync(join(state, branch, 'manifest.json'))).brokerPid, broker.pid)
+    const stopsBefore = brokerStops.length
+    await cmdServeWorktree(['stop', '--loopback', '--state-dir', state, '--json'])
+    assert.equal(brokerStops.length, stopsBefore + 1)
+    assert.equal(brokerStops.at(-1), join(state, branch, 'broker'))
+    assert.equal(existsSync(join(state, branch)), false)
+    assert.equal(JSON.parse(readFileSync(join(state, 'leases.json'))).leases.length, 0)
+  })
   const rejected = []
   mock.method(globalThis, 'fetch', async url => {
     rejected.push(url)
