@@ -207,6 +207,17 @@ const ALLOWED = {
       + 'returns the wrong rows while every unit test on either side stays green.',
   },
 
+  'server/lib/search-result-kind-wire.test.mjs': {
+    count: 1,
+    category: 'wire test',
+    reason: 'Opens /ws/fleet to prove that `type:task` names the kind of result once the browser box\'s '
+      + 'exact fleet-search request has crossed the wire: one row per task from task events, with '
+      + '`type:chat` unchanged as the control. The transport library would answer '
+      + 'from the client side of that boundary, so routing this through it would test the library and not '
+      + 'the server\'s handling of the type term, which is the whole subject -- comparing `task` with an '
+      + 'event\'s own type answers with nothing while every unit test on either side stays green.',
+  },
+
 
   'test/activity-operation-idempotency-wire.test.mjs': {
     count: 1,
