@@ -82,3 +82,12 @@ test('operands split at the verb', () => {
   assert.deepEqual(parseMoveOperands(['#a', '#b', 'after', '#c']), { whats: ['#a', '#b'], how: 'after', where: '#c' })
   assert.throws(() => parseMoveOperands(['#a', '#c']), /Expected/)
 })
+
+test('titles work without quote characters, as the shell passes them', () => {
+  const { nodes } = parseOutlineNodes(OUTLINE)
+  assert.equal(nodes[resolveSelector(nodes, 'The Caveat')].id, 'caveat')
+  assert.equal(nodes[resolveSelector(nodes, 'The Caveat > figure')].id, 'caveat:1')
+  assert.equal(nodes[resolveSelector(nodes, 'Coin Flip > bullet:last')].id, 'coin-flip:3')
+  const out = moveInOutline(OUTLINE, { whats: ['Activity'], how: 'after', where: 'The Caveat' })
+  assert.equal(ids(out).at(-4), 'activity')
+})

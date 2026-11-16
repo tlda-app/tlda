@@ -139,13 +139,14 @@ the deck has moved or a locked block changed (`--dry-run` shows the changes).
 `tlda deck-outline move <project> <what>... after|before|onto <where>` does a
 structural move without editing the outline file by hand: it checks the outline
 out, moves the named lines, and applies them in the same revision-checked
-write. `<what>` and `<where>` are `#id`, a quoted slide title (or a unique start
-of it), then `>` and a beat kind (`figure`, `display`, `table`, `frame`,
-`centered`, `bullet`) with `:first`, `:last` or `:nth(k)`:
+write. `<what>` and `<where>` are each one shell argument: `#id` or a slide
+title (or a unique start then `>` and a beat kind (`figure`, `display`, `table`, `frame`,
+`centered`, `bullet`) with `:first`, `:last` or `:nth(k)`. Quote any argument
+with spaces or `>`, so the shell passes it whole:
 
 ```sh
 tlda deck-outline move my-deck "Two Calls" after "What Ordinary Sampling"
-tlda deck-outline move my-deck "The Caveat" > figure onto "Two Stages"
+tlda deck-outline move my-deck "The Caveat > figure" onto "Two Stages"
 tlda deck-outline move my-deck "Old Slide" onto library --dry-run
 ```
 

@@ -530,3 +530,50 @@ test('parseDeckOutlineArgs reads move operands and flags', () => {
   assert.equal(opts.by, 'agent')
   assert.throws(() => parseDeckOutlineArgs(['move', 'my-deck', '#a']), /requires <project> <what>/)
 })
+
+function runShell(command, cwd) {
+  return new Promise(resolve => {
+    execFile('/bin/sh', ['-c', command], { encoding: 'utf8', timeout: 20000, cwd }, (error, stdout, stderr) => {
+      resolve({ status: error ? (typeof error.code === 'number' ? error.code : 1) : 0, stdout: stdout || '', stderr: stderr || '' })
+    })
+  })
+}
+
+test('move runs the documented commands through a real shell: bare titles, quoted child selectors, a real write', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-outline-move-'))
+  const mock = await startMockTldaServer({
+    'conditioning-deck': {
+      mainFile: 'decks/conditioning.qmd',
+      files: { 'decks/conditioning.qmd': SAMPLE_DECK_QMD },
+    },
+  })
+  const cli = `"${process.execPath}" "${TLDA_CLI_PATH}" deck-outline move conditioning-deck`
+  const tail = `--server ${mock.baseUrl} --token rw-test`
+  try {
+    // A slide title the shell passes without its quotes.
+    const dry = await runShell(`${cli} "Extra example" before "Coin flips" --dry-run ${tail}`, tmpDir)
+    assert.equal(dry.status, 0, dry.stderr)
+    assert.match(dry.stdout, /Dry-run OK[\s\S]*1 reordered[\s\S]*## Extra example\n\s*## Coin flips/)
+
+    // A child selector, quoted whole as the docs say.
+    const child = await runShell(`${cli} "Coin flips > bullet:last" onto "Extra example" --dry-run ${tail}`, tmpDir)
+    assert.equal(child.status, 0, child.stderr)
+    assert.match(child.stdout, /1 moved/)
+
+    // An ambiguous selector names its candidates and fails.
+    const ambiguous = await runShell(`${cli} "Coin flips > bullet" onto "Extra example" --dry-run ${tail}`, tmpDir)
+    assert.notEqual(ambiguous.status, 0)
+    assert.match(ambiguous.stderr, /matches 2 things[\s\S]*Fair coins[\s\S]*Conditioning narrows/)
+
+    // A real write lands through the source room, keeping the R chunk and notes.
+    const real = await runShell(`${cli} "Extra example" before "Coin flips" ${tail}`, tmpDir)
+    assert.equal(real.status, 0, real.stderr)
+    const source = mock.projects.get('conditioning-deck').files.get('decks/conditioning.qmd')
+    assert.ok(source.indexOf('## Extra example') < source.indexOf('## Coin flips'))
+    assert.match(source, /#\| label: fig-coins[\s\S]*Pause on the sample-space diagram/)
+    assert.equal(fs.readdirSync(tmpDir).filter(f => f.endsWith('.outline.md')).length, 0)
+  } finally {
+    await mock.close()
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})

@@ -45,11 +45,12 @@ Commands:
   apply      Validate baseRevision, reconstruct the QMD preserving untouched code chunks
              and speaker notes, commit via source-room, and refresh the outline file.
   move       Move sections, slides or beats by naming them, through checkout + apply.
-             <what> and <where> are selectors: #id, "Slide title" (or a unique start
-             of it), then > and a kind (figure, display, table, frame, centered,
-             bullet) with :first, :last or :nth(k). Examples:
+             <what> and <where> are selectors, each one shell argument: #id or a
+             slide title (or a unique start of it), then > and a kind (figure,
+             display, table, frame, centered, bullet) with :first, :last or
+             :nth(k). Quote arguments with spaces or >. Examples:
                move conditioning-nov12 "Two Calls" after "What Ordinary Sampling"
-               move conditioning-nov12 "The Caveat" > figure onto "Two Stages"
+               move conditioning-nov12 "The Caveat > figure" onto "Two Stages"
                move conditioning-nov12 "Old Slide" onto library
              A slide goes after/before a slide or onto a section; a beat goes
              after/before a beat or onto a slide (at its end; a figure on top).

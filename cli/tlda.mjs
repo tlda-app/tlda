@@ -121,7 +121,7 @@ const CONFIG_SUBS = new Set(['setup', 'mcp-setup', 'auth'])  // config subs that
 const TOP_LEVEL_COMMANDS = [
   ['project', 'work on a project'],
   ['book', 'link a Quarto book or locate an item source directory'],
-  ['deck-outline', 'check out and apply a materialized deck outline'],
+  ['deck-outline', 'check out, apply or move within a materialized deck outline'],
   ['classroom', 'set up classroom courses and assignments'],
   ['server', 'run/manage the tlda server'],
   ['daemon', 'fleet daemon (source watch + activity)'],

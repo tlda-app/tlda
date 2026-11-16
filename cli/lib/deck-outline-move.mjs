@@ -99,7 +99,7 @@ function parsePosition(step) {
 
 /**
  * Resolve one selector to node indexes. Steps are separated by `>`:
- *   `#id`, `"Slide title"` (or a unique start of it), a kind
+ *   `#id`, a slide title, quoted or not (or a unique start of it), a kind
  *   (`figure`, `display`, `table`, `frame`, `centered`, `bullet`), with an
  *   optional `:first`, `:last` or `:nth(k)`.
  */
@@ -114,8 +114,9 @@ export function resolveSelector(nodes, selector) {
       const id = base.slice(1)
       const pool = scope ? scope.flatMap(i => childrenOf(nodes, i)) : nodes.map((_, i) => i)
       candidates = pool.filter(i => nodes[i].id === id)
-    } else if (/^".*"$/.test(base)) {
-      const want = base.slice(1, -1).trim().toLowerCase()
+    } else if (!(KINDS.has(base) || base === '') || /^".*"$/.test(base)) {
+      // A title, quoted or not: the shell strips quotes from ordinary arguments.
+      const want = base.replace(/^"(.*)"$/, '$1').trim().toLowerCase()
       const pool = scope
         ? scope.flatMap(i => childrenOf(nodes, i))
         : nodes.map((_, i) => i).filter(i => nodes[i].kind !== 'item')
@@ -125,8 +126,6 @@ export function resolveSelector(nodes, selector) {
       if (!scope) throw new Error(`"${raw}" needs a slide before it, e.g. "Slide title" > ${raw}.`)
       const kids = scope.flatMap(i => childrenOf(nodes, i))
       candidates = base ? kids.filter(i => nodes[i].kind === 'item' && itemKind(nodes[i].text) === base) : kids
-    } else {
-      throw new Error(`Can't read "${raw}" in "${selector}". Use #id, "Title", or one of: ${[...KINDS].join(', ')}.`)
     }
     if (pos != null && candidates.length) {
       const k = pos === -1 ? candidates.length - 1 : pos - 1
