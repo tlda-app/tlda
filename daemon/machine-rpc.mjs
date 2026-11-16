@@ -187,6 +187,7 @@ export function createMachineRpc({
         entry.reply = reply
         entry.settledAt = now()
         completePersistedExecution?.run(JSON.stringify(reply), entry.settledAt, id)
+        if (recoveringPersisted) log.info(`[rpc] replay after restart op=${op} request_id=${id} outcome=${reply.error ? `failed: ${reply.error}` : 'success'}`)
         return reply
       })
     executions.set(id, entry)

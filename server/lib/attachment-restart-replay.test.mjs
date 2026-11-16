@@ -78,7 +78,7 @@ for (const [crashAt, legacy] of [['download', false], ['written', false], ['writ
     for (const timer of pendingRpcFailureTimers.values()) clearTimeout(timer)
     for (const waiters of daemonReadyWaiters.values()) for (const waiter of waiters) clearTimeout(waiter.timer)
   })
-  const frames = [], written = deferred()
+  const frames = [], replayLogs = [], written = deferred()
   const dbPath = join(root, 'executions.sqlite')
   const refs = join(root, 'refs')
   function startDaemon(first) {
@@ -87,7 +87,8 @@ for (const [crashAt, legacy] of [['download', false], ['written', false], ['writ
       import { createLocalArtifacts } from ${JSON.stringify(new URL('../../daemon/local-artifacts.mjs', import.meta.url).href)};
       const RealDate = Date;
       globalThis.Date = class extends RealDate { constructor(...args) { super(...(args.length ? args : [${JSON.stringify(first ? eventTimestamp : '2026-09-03T00:00:01.000Z')}])) } };
-      const rpc = createMachineRpc({ executionDbPath: ${JSON.stringify(dbPath)}, sendMsg: message => process.send(message) });
+      const rpc = createMachineRpc({ executionDbPath: ${JSON.stringify(dbPath)}, sendMsg: message => process.send(message),
+        log: { info: line => process.send({ type: 'replay-log', line }) } });
       const handlers = createLocalArtifacts({ getFleetServerUrl: () => ${JSON.stringify(url)} }).handlers;
       const materialize = handlers['materialize-attachment'];
       handlers['materialize-attachment'] = async request => {
@@ -106,6 +107,7 @@ for (const [crashAt, legacy] of [['download', false], ['written', false], ['writ
     child.on('message', message => {
       if (message.type === 'ready') ready.resolve()
       else if (message.type === 'written') written.resolve(message.result)
+      else if (message.type === 'replay-log') replayLogs.push(message.line)
       else if (message.type === 'rpc-reply') {
         const pending = pendingRpcs.get(message.id)
         if (message.error) pending?.reject(new Error(message.error))
@@ -128,6 +130,7 @@ for (const [crashAt, legacy] of [['download', false], ['written', false], ['writ
   assert.equal(db.prepare('SELECT status FROM daemon_rpc_executions WHERE request_id = ?').get(frames[0].id).status, 'running')
   assert.equal(store.getEventById(event.id).metadata.recipient_refs[recipient].attachments['0'].state, 'pending')
   const stamp = firstResult && fs.statSync(firstResult.path)
+  assert.deepEqual(replayLogs, [], 'initial execution is not a restart replay')
   old.child.kill('SIGTERM'); await once(old.child, 'exit')
   daemonConnections.delete('recipient:testing')
   server.failPendingRpcsForDaemon('recipient', 'testing', 'daemon gone (daemon-bye)')
@@ -138,6 +141,7 @@ for (const [crashAt, legacy] of [['download', false], ['written', false], ['writ
   assert.equal(frames.length, 2)
   assert.deepEqual(frames[1], frames[0], 'same durable request and timestamp, not a fresh send')
   if (legacy) {
+    assert.deepEqual(replayLogs, [], 'a refused replay is not reported as executed')
     assert.equal(ref.state, 'failed')
     assert.match(ref.error, /indeterminate after process restart; operation was not replayed/)
     assert.equal(requests, 1, 'restarted process never invokes the download handler')
@@ -148,6 +152,7 @@ for (const [crashAt, legacy] of [['download', false], ['written', false], ['writ
     return
   }
   assert.equal(ref.state, 'available', ref.error)
+  assert.deepEqual(replayLogs, [`[rpc] replay after restart op=materialize-attachment request_id=${frames[0].id} outcome=success`])
   assert.equal(ref.localPath, join(refs, 'fleet:sender', '2026-09-01', `event-${event.id}`, 'proof.txt'))
   assert.deepEqual(fs.readFileSync(ref.localPath), bytes)
   assert.equal(ref.sha256, attachment.sha256)
