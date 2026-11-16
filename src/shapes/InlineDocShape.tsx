@@ -27,6 +27,7 @@ import { resolveSlideFrame } from '../slideFramePlace'
 import { log } from '../logger'
 import { SlideIframePreview } from '../overlays/SlideIframePreview'
 import { SharedFileBody } from './SharedFileBody'
+import { documentSourceFile } from './document-download.mjs'
 import type { AnnotationViewerSlideFrame } from '../wm/annotation-viewer-surface'
 
 export class InlineDocShapeUtil extends BaseBoxShapeUtil<any> {
@@ -315,6 +316,28 @@ function useParkedPage(editor: Editor, url: string, title: string, file: string)
       sendCanvasPageShapesToBack(editor)
     })
   }, [editor, here, id, identity, url, title, file])
+  // A line is found through the page's source file. A link with no `@file`
+  // names none, and a page parked without one never answered: the card stayed
+  // at the document's top (a markdown page rendered on demand, linked as `#L20`).
+  // Ask the project which source file the page was built from, the way its
+  // download does.
+  const unsourced = useValue('doc-card-page-unsourced', () => {
+    const page = editor.getShape(id) as { props?: { source?: string }; meta?: { spatialWorldDocument?: boolean } } | undefined
+    return !!page && page.meta?.spatialWorldDocument === true && !page.props?.source
+  }, [editor, id])
+  useEffect(() => {
+    if (!unsourced) return
+    let cancelled = false
+    void documentSourceFile({ url }, window.location.href, href => fetch(appendToken(String(href))))
+      .then(({ file: source, version }) => {
+        if (cancelled || !source || version || !editor.getShape(id)) return
+        editor.run(() => editor.updateShape({ id, type: 'html-page', props: { source } } as unknown as Parameters<Editor['updateShape']>[0]), { ignoreShapeLock: true })
+      })
+      .catch(error => log.warn('doc-card', 'the page names no source file; its lines cannot be found', {
+        url, error: error instanceof Error ? error.message : String(error),
+      }))
+    return () => { cancelled = true }
+  }, [editor, id, unsourced, url])
   return id
 }
 

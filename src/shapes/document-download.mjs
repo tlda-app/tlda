@@ -22,6 +22,20 @@ export async function documentDownloadTarget({ url = '', source = '', project = 
     const file = decodeURIComponent(direct[2])
     return { href: address.href, filename: file.slice(file.lastIndexOf('/') + 1) }
   }
+  const { owner, file, version } = await documentSourceFile({ url, source, project, outputFile }, base, fetcher)
+  if (!file || file.startsWith('/') || file.split('/').some(part => !part || part === '..') || file.includes('\\')) throw new Error('This document has no identified source file to download.')
+  const href = new URL(`/api/projects/${encodeURIComponent(owner)}/source/${encodeURIComponent(file)}`, base)
+  href.searchParams.set('download', '1')
+  if (version) href.searchParams.set('revision', version)
+  return { href: href.href, filename: file.slice(file.lastIndexOf('/') + 1) }
+}
+
+/**
+ * The project source file a rendered page was built from: its project, the
+ * file ('' when nothing names one) and the past build it belongs to, if any.
+ */
+export async function documentSourceFile({ url = '', source = '', project = '', outputFile = '' }, base, fetcher = fetch) {
+  const address = url ? new URL(url, base) : null
   const place = address && parseDocPlace(address.pathname)
   const owner = place?.project || project
   if (!owner) throw new Error('This document has no source file to download.')
@@ -50,9 +64,5 @@ export async function documentDownloadTarget({ url = '', source = '', project = 
     }
     if (!file && !place?.version && (info.targets || []).length <= 1 && (info.format === 'pdf' || !rendered)) file = info.mainFile || ''
   }
-  if (!file || file.startsWith('/') || file.split('/').some(part => !part || part === '..') || file.includes('\\')) throw new Error('This document has no identified source file to download.')
-  const href = new URL(`/api/projects/${encodeURIComponent(owner)}/source/${encodeURIComponent(file)}`, base)
-  href.searchParams.set('download', '1')
-  if (place?.version) href.searchParams.set('revision', place.version)
-  return { href: href.href, filename: file.slice(file.lastIndexOf('/') + 1) }
+  return { owner, file, version: place?.version || null }
 }
