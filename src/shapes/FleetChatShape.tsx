@@ -132,7 +132,7 @@ import {
   dispatchManagedAnnotationViewerRequest,
 } from '../wm/annotation-viewer-surface'
 import { hideSlideUnlessIntoViewer, resolveCanvasPlaceHref, showAnySlidePreview } from '../sourceSlideHover'
-import { findMarkdownChipShape } from './markdown-chip-hover.mjs'
+import { findMarkdownChipShape, loadMarkdownChipPreview } from './markdown-chip-hover.mjs'
 import { createLightboxSurfaceRequest } from '../wm/lightbox-surface'
 import {
   dismissManagedSurface,
@@ -5065,6 +5065,7 @@ function FleetChatInner({ shape }: { shape: any }) {
     const logEl = chatLogEl
     if (!logEl) return
     let chipHoverSeq = 0
+    let chipHoverAbort: AbortController | null = null
     const referenceHoverSelector = '.ref-chip[data-token], .apply-ref[data-token], .file-line-ref[data-file], .md-file-card[data-path], .ref-chip-doc[data-path]'
     function findHoverTarget(target: HTMLElement) {
       // A reference owns its label, even when that label contains a link.
@@ -5166,6 +5167,9 @@ function FleetChatInner({ shape }: { shape: any }) {
       // Don't handle annotation chips here (they use AnnotationViewer)
       if (chip.classList.contains('ref-chip-annotation')) return
       const hoverSeq = ++chipHoverSeq
+      chipHoverAbort?.abort()
+      const controller = new AbortController()
+      chipHoverAbort = controller
       document.querySelector('.chip-hover-popover')?.remove()
       // Delay to avoid accidental triggers
       await new Promise(r => setTimeout(r, 500))
@@ -5193,9 +5197,9 @@ function FleetChatInner({ shape }: { shape: any }) {
         let found = findMarkdownChipShape(mainEditor.getCurrentPageShapes(), ref.path, project)
         // Absolute chip paths name the author's checkout. Only its owning
         // daemon can relate that root to this project's relative source paths.
-        if (!found && project && ref.path?.startsWith('/')) {
+        if (!found && project && !ref.url && ref.path?.startsWith('/')) {
           try {
-            const response = await fetch(`/api/projects/${encodeURIComponent(project)}/directory`)
+            const response = await fetch(`/api/projects/${encodeURIComponent(project)}/directory`, { signal: controller.signal })
             const directory = response.ok ? await response.json() : null
             if (!stillHovered()) return
             if (directory?.sourceDir) found = findMarkdownChipShape(mainEditor.getCurrentPageShapes(), ref.path, project, directory.sourceDir)
@@ -5217,6 +5221,33 @@ function FleetChatInner({ shape }: { shape: any }) {
           chip.addEventListener('mouseleave', hideSlideUnlessIntoViewer, { once: true })
           return
         }
+        let html: string | undefined
+        let problem: string | undefined
+        try {
+          html = await loadMarkdownChipPreview({ path: ref.path, url: ref.url,
+            eventId: Number((chip.closest('[data-msg-id]') as HTMLElement | null)?.dataset.msgId) || null,
+            base: window.location.href, signal: controller.signal })
+        } catch (error) {
+          if (controller.signal.aborted) return
+          problem = error instanceof Error ? error.message : String(error)
+        }
+        if (!stillHovered() || controller.signal.aborted) return
+        let previewHref = ''
+        try {
+          const address = new URL(ref.url || '', window.location.href)
+          if (address.origin === window.location.origin && address.pathname === '/api/file') previewHref = address.href
+        } catch { /* A source path without an uploaded URL opens only by clicking its chip. */ }
+        dispatchManagedAnnotationViewerRequest({
+          surfaceKey: `${shape.id}:markdown-preview:${ref.path}`,
+          bounds: { x: 0, y: 0, w: 1, h: 1 },
+          label: chip.textContent?.trim() || ref.path,
+          chipRect: chip.getBoundingClientRect(), owner: currentManagedSurfaceOwner(),
+          source: `${shape.id}:markdown-chip`, viewport: managedViewportSize(),
+          frame: { mode: 'section', path: '', href: previewHref, at: null,
+            place: { kind: 'slide', slideId: '' }, srcDoc: html, problem },
+        })
+        chip.addEventListener('mouseleave', hideSlideUnlessIntoViewer, { once: true })
+        return
       }
       if (ref.taskRef) return showLoaded(loadTaskReferencePreview(ref.taskRef, getAgents()))
       if (ref.canonicalRangeRef) {
@@ -5402,6 +5433,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       const related = e.relatedTarget as HTMLElement | null
       if (related instanceof Node && chip.contains(related)) return
       ++chipHoverSeq
+      chipHoverAbort?.abort()
       if (related?.closest('.chip-hover-popover')) return
       const leaveSeq = chipHoverSeq
       setTimeout(() => {
@@ -5417,6 +5449,7 @@ function FleetChatInner({ shape }: { shape: any }) {
     logEl.addEventListener('mouseout', onChipOut)
     return () => {
       ++chipHoverSeq
+      chipHoverAbort?.abort()
       logEl.removeEventListener('mouseover', onMouseOver)
       logEl.removeEventListener('mouseover', onChipOver)
       logEl.removeEventListener('mouseout', onMouseOut)

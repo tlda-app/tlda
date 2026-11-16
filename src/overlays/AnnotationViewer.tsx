@@ -254,7 +254,7 @@ export function AnnotationViewer({
     stopEventPropagation(e)
     // A slide shown from its own page opens that page, at the link's place.
     if (data?.frame) {
-      window.open(data.frame.href, '_blank', 'noopener')
+      if (data.frame.href) window.open(data.frame.href, '_blank', 'noopener')
       return
     }
     if (!data || !targetBounds) return
@@ -614,6 +614,7 @@ export function AnnotationViewer({
           <button
             className="annotation-viewer-nav-btn annotation-viewer-nav-left"
             aria-label={state === 'pinned' ? 'Open document' : 'Back'}
+            disabled={state === 'pinned' && !!data.frame && !data.frame.href}
             onPointerDown={stopEventPropagation}
             onClick={state === 'pinned' ? handleGo : handleBack}
           >

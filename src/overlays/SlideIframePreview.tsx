@@ -67,11 +67,13 @@ export function SlideIframePreview({ frame, width, height }: { frame: Annotation
   const status = frame.problem || `Loading ${frame.mode === 'section' ? `section #${frame.place.kind === 'slide' ? frame.place.slideId : ''}` : slidePlaceLabel(frame.place)}…`
   return (
     <div className="annotation-viewer-slide-frame" style={{ position: 'relative', width, height, background: '#fff' }}>
-      {src && (
+      {(src || frame.srcDoc) && (
         <iframe
           ref={iframeRef}
           key={src}
-          src={src}
+          src={src || undefined}
+          srcDoc={frame.srcDoc}
+          sandbox={frame.srcDoc ? '' : undefined}
           title={slidePlaceLabel(frame.place)}
           tabIndex={-1}
           // A section is shown once its page has loaded at its heading or source line.

@@ -25,6 +25,7 @@ export type AnnotationViewerSurfaceKind = Extract<TldaManagedSurfaceKind, typeof
  * null with `problem` saying why the place was not found there.
  */
 export interface AnnotationViewerSlideFrame {
+	srcDoc?: string
 	mode: 'slide' | 'section'
 	path: string
 	href: string

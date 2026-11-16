@@ -12,6 +12,7 @@ import { Router } from 'express'
 import { pendingNativeSubagentNotifications } from '../lib/native-subagent-notifications.mjs'
 import { announcePageJson } from '../../shared/pagination-announce.mjs'
 import fs from 'fs'
+import { readMarkdownHover, renderMarkdownHover } from '../lib/markdown-hover-preview.mjs'
 import path from 'path'
 import os from 'os'
 import { fileURLToPath } from 'url'
@@ -429,6 +430,7 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
     if (!Number.isSafeInteger(eventId) || eventId <= 0 || !filePath) {
       return res.status(400).json({ error: 'event (a message id) and path are required' })
     }
+    if (req.query.render === 'markdown' && !/\.(md|markdown)$/i.test(filePath)) return res.status(400).json({ error: 'Markdown preview requires a Markdown file' })
     const event = await fleetStore.getEventById(eventId)
     if (!event) return res.status(404).json({ error: `message #${eventId} not found` })
     let read
@@ -440,6 +442,11 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
     }
     const line = Number(req.query.line) || null
     const endLine = Number(req.query.endLine) || null
+    if (req.query.render === 'markdown') {
+      if (req.aborted || res.destroyed) return
+      try { return res.set('Cache-Control', 'no-store').json({ html: renderMarkdownHover(read.text, filePath) }) }
+      catch (error) { return res.status(error.status || 500).json({ error: error.message }) }
+    }
     res.json({ path: filePath, ...fileWindow(read.text, line, endLine) })
   })
 
@@ -770,7 +777,7 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
     const store = req.app.locals.classroomStore
     if (store && classroomPrincipal(req, store)) return next()
     return requireRead(req, res, next)
-  }, (req, res) => {
+  }, async (req, res) => {
     const filePath = req.query.path
     if (!filePath) { res.status(400).send('Missing path'); return }
     try {
@@ -781,9 +788,14 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
         res.status(404).send('Artifact not found')
         return
       }
+      if (req.query.render === 'markdown') {
+        const html = await readMarkdownHover(resolved)
+        if (!req.aborted && !res.destroyed) res.set('Cache-Control', 'no-store').json({ html })
+        return
+      }
       res.sendFile(resolved, { dotfiles: 'allow' })
     }
-    catch (e) { res.status(404).send(e.message) }
+    catch (e) { res.status(e.status || 404).send(e.message) }
   })
 
   // --- POST /api/tasks/delegate ---
