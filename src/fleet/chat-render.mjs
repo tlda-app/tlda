@@ -1231,3 +1231,19 @@ export function reconcileTaskAndReportCards(messages, options = {}) {
   }
   return result
 }
+
+/** Keep the original message envelope while selecting a version's content. */
+export function chatMessageVersion(original, amendments, viewIndex = amendments.length, controls = true) {
+  if (!amendments.length) return original
+  const versions = [original, ...amendments]
+  const index = Math.max(0, Math.min(viewIndex, versions.length - 1))
+  const selected = versions[index]
+  const metadata = { ...(original.metadata || {}), ...(selected.metadata || {}) }
+  const oid = esc(String(original._dbId))
+  const label = `<span class="amend-vlabel">V${index + 1}</span>`
+  const arrow = (dir, disabled, title, glyph) => `<button class="amend-arrow"${disabled ? ' disabled' : ''} data-orig="${oid}" data-total="${versions.length}" data-dir="${dir}" title="${title}">${glyph}</button>`
+  const stepper = `<span class="amend-versions" data-orig="${oid}">${controls ? arrow('back', index === 0, 'older version', '◀') : ''}${label}${controls ? arrow('fwd', index === versions.length - 1, 'newer version', '▶') : ''}</span>`
+  return { ...original, text: selected.text, metadata,
+    _inlineAttachments: selected._inlineAttachments || metadata.inline_attachments || original._inlineAttachments,
+    _amendStepper: stepper }
+}

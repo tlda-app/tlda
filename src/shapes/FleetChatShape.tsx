@@ -32,7 +32,7 @@ import { buildFailureRetentionText } from '../fleet/build-failure-retention.mjs'
 import { ANCHORED_BOTTOM_TOLERANCE_PX, ANCHORED_FOLLOW_OFF_TOLERANCE_PX } from './anchoredBottomEps.mjs'
 
 // @ts-ignore — vanilla JS module
-import { renderChatLine, reconcileTaskAndReportCards, resolveInlineAttachments, esc, chatLineAttachmentRenderSignature, agentNameTitle, agentLaunchWarningIcon } from '../fleet/chat-render.mjs'
+import { chatMessageVersion, renderChatLine, reconcileTaskAndReportCards, resolveInlineAttachments, esc, chatLineAttachmentRenderSignature, agentNameTitle, agentLaunchWarningIcon } from '../fleet/chat-render.mjs'
 // @ts-ignore — vanilla JS module
 import { sortChatMessagesChronologically } from '../fleet/chat-ordering.mjs'
 // @ts-ignore — vanilla JS module
@@ -3966,11 +3966,12 @@ function FleetChatInner({ shape }: { shape: any }) {
   // One buffer per chat: liveEvents is the id-keyed event view for this chat's
   // buffer. Live websocket events and history loads are inputs to that buffer.
   const homeMessage = shape.type === MINI_CHAT_TYPE ? String(shape.meta?.homeMessage || '') : ''
-  const homeEvent = useReferencedChatMessage(homeMessage)
+  const homeEvents = useReferencedChatMessage(homeMessage)
   const events = useMemo(() => {
-    if (!homeEvent || liveEvents.some(event => String(event._dbId ?? event.id) === homeMessage)) return liveEvents
-    return [...liveEvents, homeEvent]
-  }, [homeEvent, homeMessage, liveEvents])
+    if (!homeEvents) return liveEvents
+    const heldIds = new Set(liveEvents.map(event => String(event._dbId ?? event.id)))
+    return homeEvents.length ? [...liveEvents, ...homeEvents.filter(event => !heldIds.has(String(event._dbId)))] : liveEvents
+  }, [homeEvents, liveEvents])
 
   // Resolve a friendly name/label to fleet IDs for UI interactions such as
   // drag/drop. Chat/history/status scoping uses the maintained live-store target
@@ -4572,19 +4573,7 @@ function FleetChatInner({ shape }: { shape: any }) {
         let renderM = m
         const amends = (m._dbId != null) ? amendsByOrig.get(m._dbId) : undefined
         if (amends && amends.length) {
-          const versions = [
-            { text: m.text, metadata: m.metadata || null, inlineAttachments: m._inlineAttachments || null },
-            ...amends.map((a: any) => ({ text: a.text, metadata: a.metadata || null, inlineAttachments: a._inlineAttachments || null })),
-          ]
-          const total = versions.length
-          const viewIdx = Math.min(amendView.get(m._dbId) ?? (total - 1), total - 1)
-          const backDis = viewIdx <= 0 ? ' disabled' : ''
-          const fwdDis = viewIdx >= total - 1 ? ' disabled' : ''
-          const oid = esc(String(m._dbId))
-          const stepper = `<span class="amend-versions" data-orig="${oid}"><button class="amend-arrow"${backDis} data-orig="${oid}" data-total="${total}" data-dir="back" title="older version">◀</button><span class="amend-vlabel">V${viewIdx + 1}</span><button class="amend-arrow"${fwdDis} data-orig="${oid}" data-total="${total}" data-dir="fwd" title="newer version">▶</button></span>`
-          const v = versions[viewIdx]
-          const metadata = { ...(m.metadata || {}), ...(v.metadata || {}) }
-          renderM = { ...m, text: v.text, metadata, _inlineAttachments: v.inlineAttachments || metadata.inline_attachments || m._inlineAttachments, _amendStepper: stepper }
+          renderM = chatMessageVersion(m, amends, amendView.get(m._dbId) ?? amends.length)
         }
         // Render this message's math with the SENDER's preamble (preambleRef.doc),
         // not the viewer's. Fall back to the viewer's preamble for messages with no
@@ -5391,7 +5380,11 @@ function FleetChatInner({ shape }: { shape: any }) {
       const popover = document.createElement('div')
       popover.className = 'chip-hover-popover fleet-chat-shape'
       let rendered: string
-      if (!matchEvent) {
+      const messageId = chipType === 'msg' ? (Number(refBody) || matchEvent?._dbId) : null
+      if (messageId) {
+        rendered = await loadReferencePreview({ id: messageId, canonical: `#${messageId}` }, null, hoverEvents, ctxRef.current)
+        if (hoverSeq !== chipHoverSeq || !chip.isConnected || !chip.matches(':hover')) return
+      } else if (!matchEvent) {
         rendered = '<div class="reference-preview-unavailable">Reference unavailable in loaded messages.</div>'
       } else if (matchEvent._activity && ctxRef.current) {
         const matchIdx = hoverEvents.indexOf(matchEvent)
@@ -9019,29 +9012,29 @@ function useChatFilterSubscription(shape: any) {
   }, [dnf, shape.id])
 }
 
-// A peeled reference can precede the first history page. Its one named record
-// is rendered alongside the conversation, but is NOT a history page: putting
+// A peeled reference can precede the first history page. Its named record and
+// amendments render alongside the conversation, but are NOT a history page: putting
 // it in the subscription buffer would move the paging boundary past all the
 // unread history between it and that first page. Paging keeps its own boundary.
 function useReferencedChatMessage(homeMessage: string) {
   const { addToast } = useToasts()
-  const [record, setRecord] = useState<ReturnType<typeof convertChatEvent> | null>(null)
+  const [records, setRecords] = useState<ReturnType<typeof convertChatEvent>[]>([])
   useEffect(() => {
     if (!homeMessage) return
     const controller = new AbortController()
-    void fetch(`/api/events/by-id/${encodeURIComponent(homeMessage)}`, { signal: controller.signal })
+    void fetch(`/api/events/by-id/${encodeURIComponent(homeMessage)}?versions=1`, { signal: controller.signal })
       .then(async response => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        const { event } = await response.json()
+        const { event, amendments = [] } = await response.json()
         if (!event || String(event.id) !== homeMessage) throw new Error('message unavailable')
-        if (!controller.signal.aborted) setRecord(convertChatEvent(event))
+        if (!controller.signal.aborted) setRecords([event, ...amendments].map(convertChatEvent))
       })
       .catch(error => {
         if (!controller.signal.aborted) addToast({ title: `Could not open message #${homeMessage}: ${error instanceof Error ? error.message : String(error)}`, severity: 'error' })
       })
     return () => controller.abort()
   }, [addToast, homeMessage])
-  return record && String(record._dbId) === homeMessage ? record : null
+  return records.length && String(records[0]._dbId) === homeMessage ? records : null
 }
 
 /**

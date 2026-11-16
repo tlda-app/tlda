@@ -360,7 +360,9 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
     if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ error: 'event id must be a positive integer' })
     const event = await fleetStore.getEventById(id)
     if (!event) return res.status(404).json({ error: 'event not found' })
-    res.json({ event })
+    const amendments = req.query.versions === '1' && event.type === 'chat'
+      ? await fleetStore.getAmendsForEvent(event.id) : undefined
+    res.json({ event, ...(amendments ? { amendments } : {}) })
   })
 
   router.get('/api/events/range', requireRead, async (req, res) => {
@@ -393,7 +395,9 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
     if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ error: 'event id must be a positive integer' })
     const event = await fleetStore.getEventById(id)
     if (!event || event.type !== req.params.type) return res.status(404).json({ error: 'event not found' })
-    res.json({ event })
+    const amendments = req.query.versions === '1' && event.type === 'chat'
+      ? await fleetStore.getAmendsForEvent(event.id) : undefined
+    res.json({ event, ...(amendments ? { amendments } : {}) })
   })
 
   router.get('/api/fleet/task-preview/:taskId', requireRead, async (req, res) => {
@@ -478,7 +482,9 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
     if (req.params.source === 'msg') result = await fleetStore.getEventById(id)
     if (req.params.source === 'session') result = await fleetStore.getSessionEntryById(id)
     if (!result) return res.status(404).json({ error: 'search result not found' })
-    res.json({ result: { ...result, source: req.params.source } })
+    const amendments = req.query.versions === '1' && req.params.source === 'msg' && result.type === 'chat'
+      ? await fleetStore.getAmendsForEvent(result.id) : undefined
+    res.json({ result: { ...result, source: req.params.source }, ...(amendments ? { amendments } : {}) })
   })
 
   // --- GET /api/human ---

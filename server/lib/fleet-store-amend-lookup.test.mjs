@@ -45,6 +45,13 @@ test('latest amendment seeks its original id without changing filtering or hydra
     assert.match(plan(), /SEARCH events USING INDEX idx_events_amend_target \(<expr>=\? AND id>\?\)/)
     assert.doesNotMatch(plan(), /USE TEMP B-TREE/)
 
+    const history = store.getAmendsForEvent(100)
+    assert.deepEqual(history.map(event => event.id), [101, 102])
+    assert.deepEqual(history[1].metadata, { amends: 100 })
+    assert.deepEqual(store.getAmendsForEvent(103), [])
+    assert.match(plan(), /SEARCH events USING INDEX idx_events_amend_target/)
+    assert.doesNotMatch(plan(), /USE TEMP B-TREE/)
+
     // Positive control: the plan assertion distinguishes the old scanning path.
     store.db.exec('DROP INDEX idx_events_amend_target')
     assert.doesNotMatch(plan(), /idx_events_amend_target/)

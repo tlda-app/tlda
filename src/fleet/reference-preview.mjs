@@ -1,4 +1,4 @@
-import { esc, renderChatLine } from './chat-render.mjs'
+import { esc, renderChatLine, chatMessageVersion } from './chat-render.mjs'
 import { convertChatEvent } from './convert-chat-event.mjs'
 import { parseDocPlace } from '../../shared/doc-place.mjs'
 import { CANONICAL_RANGE_REFERENCE_SOURCE, CANONICAL_REFERENCE_SOURCE } from '../../shared/canonical-references.mjs'
@@ -23,8 +23,8 @@ export function chatLinkReference(href, baseUrl) {
   return Number.isSafeInteger(id) && id > 0 ? `chat#${id}` : null
 }
 
-// A reference is evidence of a particular recorded message, not the latest
-// amendment shown in the conversation. Keep its own date and time visible.
+// Content can show the current amendment; the reference still names the
+// original recorded message. Keep its own date and time visible.
 export function referenceTimeHtml(event) {
   const date = event?.timestamp ? new Date(event.timestamp) : null
   if (!date || Number.isNaN(date.getTime())) {
@@ -48,10 +48,12 @@ export async function loadReferencePreview(eventRef, searchRef, liveEvents, ctx,
   try {
     let event = eventRef && (liveEvents || []).find(ev =>
       Number(ev._dbId ?? ev.id) === eventRef.id && (!eventRef.type || ev.type === eventRef.type))
-    if (!event) {
+    // A loaded original does not prove its amendments are loaded. Resolve the
+    // current version from the record read even when the original is held.
+    if (!event || event.type === 'chat') {
       const url = eventRef
-        ? (eventRef.type ? `/api/events/${encodeURIComponent(eventRef.type)}/${eventRef.id}` : `/api/events/by-id/${eventRef.id}`)
-        : `/api/search-results/${searchRef.source}/${searchRef.id}`
+        ? (eventRef.type ? `/api/events/${encodeURIComponent(eventRef.type)}/${eventRef.id}?versions=1` : `/api/events/by-id/${eventRef.id}?versions=1`)
+        : `/api/search-results/${searchRef.source}/${searchRef.id}${searchRef.source === 'msg' ? '?versions=1' : ''}`
       const response = await fetcher(url)
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
       const data = await response.json()
@@ -62,6 +64,9 @@ export async function loadReferencePreview(eventRef, searchRef, liveEvents, ctx,
       event = convertChatEvent(searchRef?.source === 'session'
         ? { ...row, type: row.role === 'user' ? 'terminal_user' : 'terminal_assistant', from: row.agentId }
         : row)
+      if (event.type === 'chat') {
+        event = chatMessageVersion(event, (data.amendments || []).map(convertChatEvent), undefined, false)
+      }
     }
     return renderReferencePreview(event, ctx)
   } catch (error) {

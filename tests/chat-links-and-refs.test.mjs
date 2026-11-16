@@ -272,20 +272,35 @@ test('a mini chat reads its old home record on remount without changing the subs
     const hook = evaluateFunction('FleetChatShape.tsx', 'useReferencedChatMessage', {
       AbortController,
       useToasts: () => ({ addToast: error => errors.push(error) }),
-      useEffect: fn => fn(), useState: () => [null, event => received.push(event)],
+      useEffect: fn => fn(), useState: () => [[], event => received.push(event)],
       convertChatEvent,
       receiveFilterEvents: () => assert.fail('an isolated record is not a page of subscription history'),
       fetch: async url => {
         reads.push(url)
-        return { ok: true, json: async () => ({ event: { id: 10000001, type: 'chat', text: 'referenced message' } }) }
+        return { ok: true, json: async () => ({ event: { id: 10000001, type: 'chat', text: 'referenced message' }, amendments: [{ id: 10000002, type: 'amend', text: 'V2', metadata: { amends: 10000001 } }, { id: 10000003, type: 'amend', text: 'V3', metadata: { amends: 10000001 } }] }) }
       },
     })
     hook('10000001')
     await new Promise(resolve => setImmediate(resolve))
-    assert.deepEqual(reads, ['/api/events/by-id/10000001'])
+    assert.deepEqual(reads, ['/api/events/by-id/10000001?versions=1'])
     assert.equal(received.length, 1)
-    assert.equal(received[0].text, 'referenced message')
-    assert.equal(received[0]._dbId, 10000001)
+    assert.equal(received[0][0].text, 'referenced message')
+    assert.equal(received[0][0]._dbId, 10000001)
+    assert.deepEqual(Array.from(received[0], e => e._dbId), [10000001, 10000002, 10000003])
     assert.deepEqual(errors, [])
   }
+})
+
+
+test('mini reference hydration merges outside paging, preferring live IDs and retaining a newer live amendment', () => {
+  const start = chatSource.indexOf('    if (!homeEvents) return liveEvents')
+  const end = chatSource.indexOf('\n  }, [homeEvents, liveEvents])', start)
+  const merge = new Function('homeEvents', 'liveEvents', chatSource.slice(start, end))
+  const home = [{ _dbId: 1, text: 'V1' }, { _dbId: 2, text: 'V2' }, { _dbId: 3, text: 'V3' }]
+  const live = [{ _dbId: 3, text: 'V3 live' }, { _dbId: 4, text: 'V4 live' }]
+  const merged = merge(home, live)
+  assert.deepEqual(merged.map(e => e._dbId).sort(), [1, 2, 3, 4])
+  assert.equal(merged.find(e => e._dbId === 3), live[0])
+  assert.deepEqual(live.map(e => e._dbId), [3, 4], 'subscription paging input is untouched')
+  assert.equal(merge(null, live), live)
 })

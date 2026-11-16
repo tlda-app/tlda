@@ -4,7 +4,7 @@ import test from 'node:test'
 import ts from 'typescript'
 import { JSDOM } from 'jsdom'
 import { convertChatEvent } from '../src/fleet/convert-chat-event.mjs'
-import { esc, renderChatLine } from '../src/fleet/chat-render.mjs'
+import { esc, renderChatLine, chatMessageVersion } from '../src/fleet/chat-render.mjs'
 import * as preview from '../src/fleet/reference-preview.mjs'
 import { parseCanonicalEventRangeReference, parseCanonicalEventReference, parseCanonicalSearchReference } from '../shared/canonical-references.mjs'
 
@@ -25,11 +25,11 @@ const amendment = {
 const ref = value => parseCanonicalEventReference(value)
 const json = value => ({ ok: true, json: async () => value })
 
-test('references preserve original and superseding records with their own full times', async () => {
+test('chat references show current text at original time; explicit amend references retain their own record', async () => {
   const events = [original, amendment].map(e => convertChatEvent({ ...e }))
   for (const row of [original, amendment]) {
     const html = await preview.loadReferencePreview(ref(`${row.type}#${row.id}`), null, events, ctx,
-      () => { throw new Error('local record should not fetch') })
+      async () => json({ event: original, amendments: [amendment] }))
     const document = new JSDOM(html).window.document
     assert.equal(document.querySelector('time').dateTime, row.timestamp)
     assert.match(document.querySelector('time').textContent, /2026/)
@@ -37,7 +37,8 @@ test('references preserve original and superseding records with their own full t
       year: 'numeric', month: 'short', day: 'numeric',
       hour: 'numeric', minute: '2-digit', second: '2-digit', timeZoneName: 'short',
     }))
-    assert.equal(document.querySelector('.message-md-source').content.textContent, row.text)
+    assert.equal(document.querySelector('.message-md-source').content.textContent, amendment.text)
+    assert.equal(document.querySelector('.amend-vlabel')?.textContent, row.type === 'chat' ? 'V2' : undefined)
     assert.equal(document.querySelector('.chat-line').dataset.msgId, String(row.id))
   }
   // Ordinary conversation lines deliberately remain compact.
@@ -47,7 +48,7 @@ test('references preserve original and superseding records with their own full t
 test('fetched database records use the same converter as loaded messages', async () => {
   const row = { ...original, metadata: JSON.stringify(original.metadata) }
   const fetched = await preview.loadReferencePreview(ref('chat#101'), null, [], ctx, async url => {
-    assert.equal(url, '/api/events/chat/101')
+    assert.equal(url, '/api/events/chat/101?versions=1')
     return json({ event: row })
   })
   assert.equal(fetched, preview.renderReferencePreview(convertChatEvent({ ...row }), ctx))
@@ -60,7 +61,7 @@ test('search references retain exact message and session timestamps', async () =
     const row = source === 'msg' ? original : { ...original, role: 'user', agentId: original.from }
     const html = await preview.loadReferencePreview(null, parseCanonicalSearchReference(`search#${source}:101`), [], ctx,
       async url => {
-        assert.equal(url, `/api/search-results/${source}/101`)
+        assert.equal(url, `/api/search-results/${source}/101${source === 'msg' ? '?versions=1' : ''}`)
         return json({ result: row })
       })
     assert.match(html, /datetime="2026-10-26T16:51:12.123Z"/)
@@ -116,7 +117,7 @@ function mountHover(fetcher, events = [], previewBounds = null, slidePreview = a
     dragCoordinator: { isActive: false }, hasActiveFleetPill: () => false,
     setTimeout: timer, clearTimeout: fn => { timers = timers.filter(t => t !== fn) },
     parseCanonicalEventReference, parseCanonicalSearchReference, liveEvents: events, liveEventsRef: { current: events }, ctxRef: { current: ctx }, w: 500,
-    refResolver: null, shape: { id: 'shape:hover-test' },
+    refResolver: null, editor: {}, shape: { id: 'shape:hover-test' },
     renderChatLine, convertChatEvent, fetch: fetcher,
     showAnySlidePreview: (...args) => slidePreview(...args), hideSlideUnlessIntoViewer: () => {},
     ...preview,
@@ -208,7 +209,7 @@ test('moving into the preview permits reading it; leaving it dismisses it', asyn
 
 test('a slower earlier hover cannot replace the next reference or dismiss its preview', async () => {
   let firstResponse
-  const ui = mountHover(url => url.endsWith('/101')
+  const ui = mountHover(url => url.split('?')[0].endsWith('/101')
     ? new Promise(resolve => { firstResponse = resolve })
     : Promise.resolve(json({ event: amendment })))
   ui.enter(); await ui.tick()
@@ -234,14 +235,14 @@ test('unavailable references are visible on hover and can be dismissed', async (
 })
 
 test('legacy message references show their record time without intercepting unrelated chips', async () => {
-  const ui = mountHover(() => { throw new Error('legacy local lookup does not fetch') }, [convertChatEvent(original)])
+  const ui = mountHover(async url => url.includes('/999') ? { ok: false, status: 404 } : json({ event: original }), [convertChatEvent(original)])
   ui.chip.dataset.token = '«tlda#msg:101»'
   ui.enter(); await ui.tick()
   assert.equal(ui.document.querySelector('time').dateTime, original.timestamp)
   ui.leave(); await ui.tick()
   ui.chip.dataset.token = '«tlda#msg:999»'
   ui.enter(); await ui.tick()
-  assert.match(ui.document.querySelector('.chip-hover-popover').textContent, /unavailable in loaded messages/)
+  assert.match(ui.document.querySelector('.chip-hover-popover').textContent, /unavailable/)
   ui.leave(); await ui.tick()
   ui.chip.dataset.token = '«tlda#doc:chapter»'
   ui.enter(); await ui.tick()
@@ -329,7 +330,7 @@ test('ordinary navigation hover shows its destination without fetching, rewritin
 test('incoming traffic preserves pending and visible hovers and later references use current events', async () => {
   const first = convertChatEvent({ ...original })
   const later = convertChatEvent({ ...original, text: 'Latest accepted text.' })
-  const ui = mountHover(() => { throw Error('The current loaded reference must not fetch') }, [first])
+  const ui = mountHover(async () => json({ event: original, amendments: [{ ...amendment, text: 'Latest accepted text.' }] }), [first])
   ui.chip.className = 'chat-link'
   delete ui.chip.dataset.token
   ui.chip.href = 'https://docs.example.test/guide'
@@ -504,4 +505,29 @@ test('a whole-document link previews the document itself, not an availability li
   assert.deepEqual(opened, ['/docs/course/decks/d.html'])
   assert.equal(ui.document.querySelector('.chip-hover-popover'), null)
   ui.cleanup()
+})
+
+
+test('current chat preview resolves full history despite a partially held original and amendment', async () => {
+  const newest = { ...amendment, id: 103, text: 'Third and current.', metadata: { amends: 101, source: { file: '/current.md' } } }
+  for (const held of [[], [original], [original, amendment]]) {
+    const html = await preview.loadReferencePreview(ref('chat#101'), null, held.map(convertChatEvent), ctx,
+      async () => json({ event: original, amendments: [amendment, newest] }))
+    const doc = new JSDOM(html).window.document
+    assert.equal(doc.querySelector('.message-md-source').content.textContent, newest.text)
+    assert.equal(doc.querySelector('.amend-vlabel').textContent, 'V3')
+    assert.equal(doc.querySelector('time').dateTime, original.timestamp)
+    assert.equal(doc.querySelector('.chat-line').dataset.msgId, '101')
+    assert.equal(doc.querySelectorAll('.amend-arrow').length, 0, 'hover label has no unwired controls')
+  }
+  const m = convertChatEvent(original), amends = [amendment, newest].map(convertChatEvent)
+  for (let index = 0; index < 3; index++) {
+    const selected = chatMessageVersion(m, amends, index)
+    const doc = new JSDOM(renderChatLine(selected, ctx)).window.document
+    assert.equal(selected.text, [original, amendment, newest][index].text)
+    assert.equal(selected.timestamp, original.timestamp)
+    assert.equal(doc.querySelector('.amend-vlabel').textContent, `V${index + 1}`)
+    assert.equal(doc.querySelector('[data-dir="back"]').disabled, index === 0)
+    assert.equal(doc.querySelector('[data-dir="fwd"]').disabled, index === 2)
+  }
 })

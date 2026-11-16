@@ -7153,6 +7153,20 @@ export class FleetStore {
     }));
   }
 
+  // One message's version history, not a conversation/history page. The same
+  // target index as the latest-amend lookup supplies versions in record order.
+  getAmendsForEvent(eventId) {
+    const rows = this.db.prepare(`
+      SELECT ${this._EVT} FROM events
+      WHERE type = 'amend' AND id > ?
+        AND json_extract(metadata, '$.amends') = ?
+      ORDER BY id ASC
+    `).all(Number(eventId) || 0, eventId);
+    return FleetStore.hydrateEvents(rows).map(event => ({
+      ...event, metadata: event.metadata ? JSON.parse(event.metadata) : null,
+    }));
+  }
+
   getLatestAmendForEvent(eventId) {
     const numId = Number(eventId) || 0;
     // idx_events_amend_target seeks this original id, already newest-first;
