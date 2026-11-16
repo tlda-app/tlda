@@ -2879,6 +2879,9 @@ function normalizeInboxTasks({ task, tasks }) {
 // brief actually changes, and `briefSeen` lives for one MCP process, so an
 // agent waking with fresh context still reads its brief in full.
 //
+// One `thread(..., output: <file>)` read stops here and says how to continue.
+const THREAD_OUTPUT_MAX_MESSAGES = 5000;
+
 // Callers that want every page whole -- `drain`, which writes a file -- pass no
 // map and keep the unchanged behaviour.
 function inboxTaskBlocks(tasks, briefSeen = null) {
@@ -5906,6 +5909,41 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
   }
 
   // ---- thread ----
+  // With `output:` naming a file, read the whole range into it, as inbox drain
+  // does: a file has no context budget, so one page per call is only cost.
+  // Each page is this same read with `since` advanced; a message on a page
+  // boundary can come back on the next page and is written once.
+  if (name === 'thread' && context.deliverToolOutput && !context.threadPage && !args.task_id && !args.message_id) {
+    const seen = new Set();
+    const entries = [];
+    let first = null;
+    let since = args.since;
+    let pages = 0;
+    let stopped = null;
+    for (;;) {
+      const page = {};
+      const result = await handleFleetToolWithIdentity(name, { ...args, since }, { ...context, deliverToolOutput: undefined, threadPage: page });
+      if (result.isError || !page.entries) return context.deliverToolOutput(result);
+      pages += 1;
+      first ??= page;
+      const fresh = page.entries.filter(entry => !seen.has(entry.id));
+      for (const entry of fresh) { seen.add(entry.id); entries.push(entry); }
+      if (!page.next) break;
+      if (!fresh.length) { stopped = `page ${pages} repeated messages already read, so the read is not advancing`; break; }
+      if (entries.length >= THREAD_OUTPUT_MAX_MESSAGES) { stopped = `the ${THREAD_OUTPUT_MAX_MESSAGES}-message cap for one file was reached`; break; }
+      since = page.next;
+    }
+    const last = entries[entries.length - 1];
+    const tail = stopped
+      ? `\n\n---\n\n⚠️ END OF PAGE, NOT END OF RANGE — ${stopped}. Continue with\n\`thread(${first.nextPageArg}, since: "${last.timestamp}"${first.untilHint}${first.envHint}, output: …)\``
+      : '';
+    const header = `${entries.length} messages across ${pages} page(s)${first.rangeStart && last ? ` (${first.rangeStart} → ${last.when})` : ''}${first.notes}`;
+    return context.deliverToolOutput({ content: [
+      { type: 'text', text: `${header}\n\n${entries.map(entry => entry.line).join('\n\n---\n\n')}${tail}` },
+      ...entries.flatMap(entry => entry.images),
+    ] });
+  }
+
   if (name === 'thread') {
     const task = args.task_id
       ? (await mcpFleetTransport.ephemeral('task-by-id', { task_id: args.task_id }))?.task || null
@@ -6563,6 +6601,16 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       hydrateNote = `\n${SEP}🖼 ${threadDescribedImages} attached image(s) described above — pass \`hydrate: true\` (or read one \`message_id\`) to receive the pixels.`;
     } else if (threadUnhydratedImages > 0) {
       hydrateNote = `\n${SEP}🖼 ${threadUnhydratedImages} attached image(s) described but not delivered (cap ${THREAD_HYDRATE_MAX_IMAGES} per call) — read one \`message_id\` for the rest.`;
+    }
+    if (context.threadPage) {
+      const next = truncatedAt ? filtered[lines.length - 1]?.timestamp : overflow ? newest : null;
+      Object.assign(context.threadPage, {
+        entries: lines.map((line, i) => ({ id: filtered[i].id, timestamp: filtered[i].timestamp, when: fmtShort(filtered[i].timestamp), line, images: [] })),
+        next, nextPageArg, untilHint, envHint,
+        rangeStart: fmtShort(oldest),
+        notes: `${oneSidedName ? header.slice(header.indexOf('\n↳')) : ''}${provenanceNote}`,
+      });
+      context.threadPage.entries.at(-1)?.images.push(...threadImageBlocks);
     }
     const text = isTaskRead
       ? formatTaskThreadPage({ task, args, rows: taskRows, overflow, env: activeEnvName(), since: resolvedSince, until: resolvedUntil, imageNote: hydrateNote, budget: taskBudget })

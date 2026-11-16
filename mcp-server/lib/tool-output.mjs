@@ -61,7 +61,7 @@ export function withToolOutput(handler, { hosted = false } = {}) {
     } catch (error) { return outputFailure(error) }
     const deferred = request.params.name === 'view' && !args.overview && !args.outline && destination
     let delivered = false
-    const deliverToolOutput = destination && request.params.name === 'inbox'
+    const deliverToolOutput = destination && (request.params.name === 'inbox' || request.params.name === 'thread')
       ? async result => { delivered = true; return outputResult(result, destination) }
       : undefined
     const result = await handler({ ...request, deliverToolOutput, params: { ...request.params,
