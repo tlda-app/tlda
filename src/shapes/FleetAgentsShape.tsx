@@ -1125,7 +1125,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
         <FleetPanelButtonGroup editor={editor} shape={shape} />
 
         <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-        {/* Column headers select the order; Model also cycles through catalog order. */}
+        {/* Column headers select the order; a second click reverses it. */}
         <div
           className="fleet-agents-header"
           onPointerDown={(e) => stopEventPropagation(e)}
@@ -1148,9 +1148,6 @@ function FleetAgentsInner({ shape }: { shape: any }) {
             >{label}{view.sort === sort ? (view.asc ? ' ▴' : ' ▾') : ''}</button>
             </Fragment>
           ))}
-        </div>
-        <div className="fleet-agents-sort-description" aria-live="polite">
-          Sort: {agentPanelSortDescription(view)}{filteredRoster.hasMore ? ' · loaded matches' : ''}
         </div>
 
         {/* Agent rows — scrollable flat list */}

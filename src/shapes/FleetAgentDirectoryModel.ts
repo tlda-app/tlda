@@ -567,7 +567,7 @@ export function orderFleetAgentsByParent(
 
 export function orderFleetAgentDirectory<T extends { id: string }>(
   agents: T[],
-  view: Pick<AgentPanelView, 'sort' | 'asc' | 'modelOrder'>,
+  view: Pick<AgentPanelView, 'sort' | 'asc'>,
   keys: AgentPanelSortKeys,
   options: FleetAgentParentOptions = {},
 ): T[] {

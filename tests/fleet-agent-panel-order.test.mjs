@@ -29,20 +29,21 @@ const agents = [
   { id: 'd', name: 'delta', model: 'opus', ctx: undefined, task: null, project: 'app', _ts: 0, _band: '', _bandEnteredAt: 0 },
 ]
 
-test('Model header cycles through both named comparators and persists the configured mode', () => {
+test('Model header reverses catalog order like the other headers and ignores retired modes', () => {
   let view = { sort: 'active', asc: false, scope: 'all' }
   const descriptions = []
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 3; i++) {
     view = clickColumn(view, 'model')
     descriptions.push(agentPanelSortDescription(view))
   }
   assert.deepEqual(descriptions, [
-    'Model · A–Z', 'Model · Z–A',
     'Model · catalog first–last (group, then level; unknown last)',
-    'Model · catalog last–first (group, then level; unknown last)', 'Model · A–Z',
+    'Model · catalog last–first (group, then level; unknown last)',
+    'Model · catalog first–last (group, then level; unknown last)',
   ])
-  assert.equal(normalizeAgentsView({ sort: 'model', modelOrder: 'catalog', asc: false }).modelOrder, 'catalog')
-  assert.equal(normalizeAgentsView({ sort: 'model', modelOrder: 'price' }).modelOrder, undefined)
+  for (const modelOrder of ['catalog', 'name', 'price']) {
+    assert.deepEqual(normalizeAgentsView({ sort: 'model', modelOrder, asc: false }), { sort: 'model', asc: false, scope: 'all' })
+  }
   for (const sort of ['name', 'active', 'ctx', 'task', 'project']) {
     assert.notEqual(agentPanelSortDescription({ sort, asc: true }), agentPanelSortDescription({ sort, asc: false }))
   }

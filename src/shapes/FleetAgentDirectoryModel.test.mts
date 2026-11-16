@@ -163,7 +163,7 @@ test('catalog model ordering uses configured groups and levels for live and hibe
   }
   assert.deepEqual(fleetAgentModelCatalogOrder(rows[2], options), { group: 'beta', level: 1 })
   assert.equal(fleetAgentModelCatalogOrder({ ...rows[0], human: true }, options), null)
-  const ordered = (input: typeof rows, asc: boolean) => orderFleetAgentDirectory(input, { sort: 'model', asc, modelOrder: 'catalog' }, keys).map(a => a.id)
+  const ordered = (input: typeof rows, asc: boolean) => orderFleetAgentDirectory(input, { sort: 'model', asc }, keys).map(a => a.id)
   assert.deepEqual(ordered(rows, true), ['z', 'a', 'm', 'u', 'b'])
   assert.deepEqual(ordered(rows, false), ['m', 'a', 'z', 'u', 'b'], 'unconfigured and blank models remain last')
   assert.deepEqual(ordered(rows.filter(a => ['a', 'z'].includes(a.id)), true), ['z', 'a'], 'filtering keeps the same comparator and includes the hibernating row')

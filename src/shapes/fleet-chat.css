@@ -2353,14 +2353,6 @@ html.mousemove .fleet-chat-shape .lifecycle-card:hover > .drag-handle {
   transition: opacity 0.2s;
   padding: 0 2px;
 }
-
-.fleet-agents-shape .fleet-agents-sort-description {
-  padding: 2px 8px;
-  font-size: calc(var(--fleet-base-font, 11px) * 0.727273);
-  font-weight: 500;
-  opacity: var(--fleet-chrome-alpha, 1);
-  flex-shrink: 0;
-}
 .fleet-agents-shape .fleet-agents-sort-toggle:hover {
   opacity: var(--fleet-agents-chrome-active);
 }
