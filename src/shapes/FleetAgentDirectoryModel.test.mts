@@ -1,6 +1,6 @@
 import ts from 'typescript'
 import { clickColumn, normalizeAgentsView, type AgentPanelSortKeys } from './fleet-agent-panel-order.ts'
-import { fleetAgentModelLabel, orderFleetAgentDirectory, toFleetAgentDirectoryRow } from './FleetAgentDirectoryModel.ts'
+import { fleetAgentModelLabel, fleetAgentModelCatalogOrder, orderFleetAgentDirectory, toFleetAgentDirectoryRow } from './FleetAgentDirectoryModel.ts'
 
 // This test lives under the browser tsconfig. Load its Node-only test tools
 // dynamically so their ambient timer types do not change the application.
@@ -140,6 +140,33 @@ test('model ordering uses exactly the displayed catalog labels, aliases and runt
   assert.deepEqual(orderFleetAgentDirectory(agents, { sort: 'model', asc: false }, keys).map(a => a.id), ['1', '5', '2', '4', '3'])
   const renamed = { spawnModels: [{ alias: 'z-model', id: 'raw-z', description: 'Zzz' }] }
   assert.equal(fleetAgentModelLabel(agents[1], renamed), 'Zzz')
+})
+
+test('catalog model ordering uses configured groups and levels for live and hibernating filtered rows', () => {
+  const options = { spawnModels: [
+    { alias: 'muse', id: 'raw-muse', description: 'Muse', group: 'beta', level: 1 },
+    { alias: 'z-model', id: 'raw-z', description: 'Z model', group: 'alpha', level: 1 },
+    { alias: 'a-model', id: 'raw-a', description: 'A model', group: 'alpha', level: 2 },
+  ] }
+  const rows = [
+    { id: 'a', friendly_name: 'later', metadata: { model: 'raw-a' }, runtime_status: { kind: 'ai', status: 'awake' } },
+    { id: 'z', friendly_name: 'sleeping', model: 'raw-z', runtime_status: { kind: 'ai', status: 'hibernating' } },
+    { id: 'm', friendly_name: 'renamed', metadata: { model: 'muse-meta' } },
+    { id: 'u', friendly_name: 'unknown', metadata: { model: 'not-in-catalog' } },
+    { id: 'b', friendly_name: 'blank' },
+  ]
+  const keys: AgentPanelSortKeys = {
+    name: a => a.friendly_name,
+    model: a => fleetAgentModelLabel(a, options),
+    modelCatalog: a => fleetAgentModelCatalogOrder(a, options),
+    ctx: () => null, task: () => null, project: () => '',
+  }
+  assert.deepEqual(fleetAgentModelCatalogOrder(rows[2], options), { group: 'beta', level: 1 })
+  assert.equal(fleetAgentModelCatalogOrder({ ...rows[0], human: true }, options), null)
+  const ordered = (input: typeof rows, asc: boolean) => orderFleetAgentDirectory(input, { sort: 'model', asc, modelOrder: 'catalog' }, keys).map(a => a.id)
+  assert.deepEqual(ordered(rows, true), ['z', 'a', 'm', 'u', 'b'])
+  assert.deepEqual(ordered(rows, false), ['m', 'a', 'z', 'u', 'b'], 'unconfigured and blank models remain last')
+  assert.deepEqual(ordered(rows.filter(a => ['a', 'z'].includes(a.id)), true), ['z', 'a'], 'filtering keeps the same comparator and includes the hibernating row')
 })
 
 test('explicit non-time sorts keep children in column order; Active retains family grouping', () => {

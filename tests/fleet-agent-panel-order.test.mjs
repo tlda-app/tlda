@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { agentPanelActivityOrder, agentPanelColumnOrder, clickColumn, fleetAgentProject, firstClickAscending, normalizeAgentsView, shouldPageMoreAgentRows } from '../src/shapes/fleet-agent-panel-order.ts'
+import { agentPanelSortDescription, agentPanelActivityOrder, agentPanelColumnOrder, clickColumn, fleetAgentProject, firstClickAscending, normalizeAgentsView, shouldPageMoreAgentRows } from '../src/shapes/fleet-agent-panel-order.ts'
 
 test('a stored view from before the table sorted by its headers reads as the default', () => {
   // The two shapes stored on testing on 2026-11-14.
@@ -28,6 +28,25 @@ const agents = [
   { id: 'c', name: 'charlie', model: 'fable', ctx: 90, task: { rank: 0, text: 'now' }, project: 'course', _ts: 10, _band: '2m', _bandEnteredAt: 10 },
   { id: 'd', name: 'delta', model: 'opus', ctx: undefined, task: null, project: 'app', _ts: 0, _band: '', _bandEnteredAt: 0 },
 ]
+
+test('Model header cycles through both named comparators and persists the configured mode', () => {
+  let view = { sort: 'active', asc: false, scope: 'all' }
+  const descriptions = []
+  for (let i = 0; i < 5; i++) {
+    view = clickColumn(view, 'model')
+    descriptions.push(agentPanelSortDescription(view))
+  }
+  assert.deepEqual(descriptions, [
+    'Model · A–Z', 'Model · Z–A',
+    'Model · catalog first–last (group, then level; unknown last)',
+    'Model · catalog last–first (group, then level; unknown last)', 'Model · A–Z',
+  ])
+  assert.equal(normalizeAgentsView({ sort: 'model', modelOrder: 'catalog', asc: false }).modelOrder, 'catalog')
+  assert.equal(normalizeAgentsView({ sort: 'model', modelOrder: 'price' }).modelOrder, undefined)
+  for (const sort of ['name', 'active', 'ctx', 'task', 'project']) {
+    assert.notEqual(agentPanelSortDescription({ sort, asc: true }), agentPanelSortDescription({ sort, asc: false }))
+  }
+})
 const keys = { name: a => a.name, model: a => a.model, ctx: a => a.ctx, task: a => a.task, project: a => a.project }
 const order = (sort, asc) => [...agents].sort((x, y) => agentPanelColumnOrder(x, y, { sort, asc }, keys)).map(a => a.id)
 

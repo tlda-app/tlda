@@ -2,7 +2,8 @@
 export type AgentPanelSort = 'active' | 'name' | 'model' | 'ctx' | 'task' | 'project'
 /** Which agents the table lists: everyone live, or only the awake. */
 export type AgentPanelScope = 'all' | 'awake'
-export type AgentPanelView = { sort: AgentPanelSort; asc: boolean; scope: AgentPanelScope }
+export type AgentModelOrder = 'name' | 'catalog'
+export type AgentPanelView = { sort: AgentPanelSort; asc: boolean; scope: AgentPanelScope; modelOrder?: AgentModelOrder }
 
 const SORTS: readonly AgentPanelSort[] = ['active', 'name', 'model', 'ctx', 'task', 'project']
 
@@ -24,12 +25,35 @@ export function normalizeAgentsView(value: unknown): AgentPanelView {
     sort,
     asc: sort === stored.sort && typeof stored.asc === 'boolean' ? stored.asc : firstClickAscending(sort),
     scope: stored.scope === 'awake' ? 'awake' : 'all',
+    ...(stored.modelOrder === 'catalog' ? { modelOrder: 'catalog' as const } : {}),
   }
 }
 
-/** The view after a click on a column header: a new column takes its natural direction, the same one reverses. */
+/** Model has two named comparators; other headers reverse their current direction. */
 export function clickColumn(view: AgentPanelView, sort: AgentPanelSort): AgentPanelView {
+  if (sort === 'model') {
+    if (view.sort !== 'model' || (!view.asc && view.modelOrder === 'catalog')) {
+      const { modelOrder: _modelOrder, ...rest } = view
+      return { ...rest, sort, asc: true }
+    }
+    if (view.asc) return { ...view, asc: false }
+    return { ...view, asc: true, modelOrder: 'catalog' }
+  }
   return view.sort === sort ? { ...view, asc: !view.asc } : { ...view, sort, asc: firstClickAscending(sort) }
+}
+
+/** The visible description uses the measured field, not a generic up/down label. */
+export function agentPanelSortDescription(view: Pick<AgentPanelView, 'sort' | 'asc' | 'modelOrder'>): string {
+  switch (view.sort) {
+    case 'name': return `Agent · ${view.asc ? 'A–Z' : 'Z–A'}`
+    case 'model': return view.modelOrder === 'catalog'
+      ? `Model · catalog ${view.asc ? 'first–last' : 'last–first'} (group, then level; unknown last)`
+      : `Model · ${view.asc ? 'A–Z' : 'Z–A'}`
+    case 'project': return `Label · ${view.asc ? 'A–Z' : 'Z–A'}`
+    case 'ctx': return `Context · ${view.asc ? 'lowest' : 'highest'} first`
+    case 'task': return `Task · ${view.asc ? 'hibernating' : 'awake'} first, then title`
+    default: return `Active · ${view.asc ? 'oldest' : 'newest'} first`
+  }
 }
 
 type ActivityOrderAgent = { id: string; _band: string; _ts: number; _bandEnteredAt: number }
@@ -44,6 +68,8 @@ export function agentPanelActivityOrder(a: ActivityOrderAgent, b: ActivityOrderA
 export type AgentPanelSortKeys = {
   name: (agent: any) => string
   model: (agent: any) => string
+  /** Configured catalog group and level, not an inferred price or capability tier. */
+  modelCatalog?: (agent: any) => { group: string; level: number } | null
   ctx: (agent: any) => number | null | undefined
   /** 0 an awake agent's task, 1 a hibernating agent's task, null no task. */
   task: (agent: any) => { rank: number; text: string } | null
@@ -57,7 +83,7 @@ const emptyLast = (aEmpty: boolean, bEmpty: boolean) => (aEmpty === bEmpty ? 0 :
  * direction, so reversing a column never puts a screen of blanks first. Ties
  * fall to the name, then the id, so the order is total.
  */
-export function agentPanelColumnOrder(a: any, b: any, view: Pick<AgentPanelView, 'sort' | 'asc'>, keys: AgentPanelSortKeys): number {
+export function agentPanelColumnOrder(a: any, b: any, view: Pick<AgentPanelView, 'sort' | 'asc' | 'modelOrder'>, keys: AgentPanelSortKeys): number {
   const dir = view.asc ? 1 : -1
   const byName = () => keys.name(a).localeCompare(keys.name(b)) || String(a.id).localeCompare(String(b.id))
   const text = (get: (agent: any) => string) => {
@@ -67,7 +93,14 @@ export function agentPanelColumnOrder(a: any, b: any, view: Pick<AgentPanelView,
   }
   switch (view.sort) {
     case 'name': return dir * keys.name(a).localeCompare(keys.name(b)) || String(a.id).localeCompare(String(b.id))
-    case 'model': return text(keys.model)
+    case 'model': {
+      if (view.modelOrder !== 'catalog') return text(keys.model)
+      const x = keys.modelCatalog?.(a)
+      const y = keys.modelCatalog?.(b)
+      return emptyLast(!x, !y)
+        || (x && y ? dir * (x.group.localeCompare(y.group) || x.level - y.level) : 0)
+        || text(keys.model)
+    }
     case 'project': return text(keys.project)
     case 'ctx': {
       const x = keys.ctx(a)

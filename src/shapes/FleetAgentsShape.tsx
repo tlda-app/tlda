@@ -25,7 +25,7 @@ import { daemonCapabilityFor } from '../fleet/daemon-capabilities.mjs'
 import { Virtuoso } from 'react-virtuoso'
 import { useFleetAgents, useFleetAgentTotals, useFleetTasks, useFleetContext, useFleetProjectChoices, useFleetMintProjects, useFleetBookCollections, useFleetIdentity, resolveFleetAgentLabelIds, fleetEphemeral, fleetDurable, hibernateSession, spawnAgent, loadNextAgentsPage, loadAwakeFleetAgents } from '../fleet-data-adapter'
 import { useFleetChatAgents } from '../fleet-data-adapter'
-import { clickColumn, fleetAgentProject, normalizeAgentsView, shouldPageMoreAgentRows, type AgentPanelSort, type AgentPanelView } from './fleet-agent-panel-order'
+import { agentPanelSortDescription, clickColumn, fleetAgentProject, normalizeAgentsView, shouldPageMoreAgentRows, type AgentPanelSort, type AgentPanelView } from './fleet-agent-panel-order'
 import { bookPickerRows } from '../../shared/project-picker.mjs'
 import { dropPillOnTarget, openAgentChat } from './FleetPillShape'
 import { deleteFleetPill } from './fleet-pill-forensics'
@@ -53,7 +53,7 @@ import {
   projectFleetAgentDirectoryFolding,
   toFleetAgentDirectoryRow,
 } from './FleetAgentDirectoryRow'
-import { fleetAgentModelLabel, fleetTableDeadRowToAgent, orderFleetAgentDirectory, projectFleetAgentDirectoryContext } from './FleetAgentDirectoryModel'
+import { fleetAgentModelLabel, fleetAgentModelCatalogOrder, fleetTableDeadRowToAgent, orderFleetAgentDirectory, projectFleetAgentDirectoryContext } from './FleetAgentDirectoryModel'
 import { FleetAgentHoverHost, useFleetAgentHoverActions } from './FleetAgentHoverCard'
 import { getFleetHttpBase, getSpawnMailbox, ensureFleetAgentsHeld } from '../fleet/fleet-data.mjs'
 import { confirmedMintAgent, mintOutcome, type MintOutcome } from '../fleet/mint-outcome'
@@ -835,7 +835,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   const orderKeyCacheRef = useRef<{
     knownProjects: readonly string[]
     spawnModels: typeof spawnModelInfo.models
-    byAgent: WeakMap<object, { project: string; name: string; model: string }>
+    byAgent: WeakMap<object, { project: string; name: string; model: string; modelCatalog: ReturnType<typeof fleetAgentModelCatalogOrder> }>
   }>({ knownProjects: [], spawnModels: [], byAgent: new WeakMap() })
   const orderKeys = useMemo(() => {
     if (orderKeyCacheRef.current.knownProjects !== projectContextNames || orderKeyCacheRef.current.spawnModels !== spawnModelInfo.models) {
@@ -845,6 +845,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     const projects = new Map<string, string>()
     const names = new Map<string, string>()
     const models = new Map<string, string>()
+    const modelCatalog = new Map<string, ReturnType<typeof fleetAgentModelCatalogOrder>>()
     for (const agent of listedAgents) {
       let entry = cache.get(agent)
       if (!entry) {
@@ -852,14 +853,16 @@ function FleetAgentsInner({ shape }: { shape: any }) {
           project: fleetAgentProject(agent, projectContextNames),
           name: agentDisplayLabel(agent),
           model: fleetAgentModelLabel(agent, { spawnModels: spawnModelInfo.models }),
+          modelCatalog: fleetAgentModelCatalogOrder(agent, { spawnModels: spawnModelInfo.models }),
         }
         cache.set(agent, entry)
       }
       projects.set(agent.id, entry.project)
       names.set(agent.id, entry.name)
       models.set(agent.id, entry.model)
+      modelCatalog.set(agent.id, entry.modelCatalog)
     }
-    return { projects, names, models }
+    return { projects, names, models, modelCatalog }
   }, [listedAgents, projectContextNames, spawnModelInfo.models])
   const agentHover = useFleetAgentHoverActions()
   useEffect(() => {
@@ -1012,6 +1015,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     return orderFleetAgentDirectory(list, view, {
       name: agent => orderKeys.names.get(agent.id) || '',
       model: agent => orderKeys.models.get(agent.id) || '',
+      modelCatalog: agent => orderKeys.modelCatalog.get(agent.id) || null,
       ctx: agent => contextPercent.get(agent.id),
       task: taskOf,
       project: agent => orderKeys.projects.get(agent.id) || '',
@@ -1121,7 +1125,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
         <FleetPanelButtonGroup editor={editor} shape={shape} />
 
         <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-        {/* Column headers: a click sorts by that column, a second click reverses it. */}
+        {/* Column headers select the order; Model also cycles through catalog order. */}
         <div
           className="fleet-agents-header"
           onPointerDown={(e) => stopEventPropagation(e)}
@@ -1136,14 +1140,17 @@ function FleetAgentsInner({ shape }: { shape: any }) {
               type="button"
               className={`${className} fleet-agents-sort-header${view.sort === sort ? ' is-sorted' : ''}`}
               aria-sort={view.sort === sort ? (view.asc ? 'ascending' : 'descending') : 'none'}
-              title={(view.sort === sort
-                ? `Sorted by ${label}, ${view.asc ? 'ascending' : 'descending'}. Click to reverse.`
-                : `Sort by ${label}`) + (filteredRoster.hasMore ? ' Sorts loaded matches; more agents remain to search.' : '')}
-              aria-label={view.sort === sort ? `${label}, sorted ${view.asc ? 'ascending' : 'descending'}` : `Sort by ${label}`}
+              title={(view.sort === sort ? `Sorted by ${agentPanelSortDescription(view)}. ` : '')
+                + `Click to sort by ${agentPanelSortDescription(clickColumn(view, sort))}.`
+                + (filteredRoster.hasMore ? ' Sorts loaded matches; more agents remain to search.' : '')}
+              aria-label={view.sort === sort ? `Sorted by ${agentPanelSortDescription(view)}` : `Sort by ${label}`}
               onClick={(e) => { e.stopPropagation(); sortBy(sort) }}
             >{label}{view.sort === sort ? (view.asc ? ' ▴' : ' ▾') : ''}</button>
             </Fragment>
           ))}
+        </div>
+        <div className="fleet-agents-sort-description" aria-live="polite">
+          Sort: {agentPanelSortDescription(view)}{filteredRoster.hasMore ? ' · loaded matches' : ''}
         </div>
 
         {/* Agent rows — scrollable flat list */}

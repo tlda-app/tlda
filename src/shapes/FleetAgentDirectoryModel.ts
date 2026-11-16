@@ -94,6 +94,9 @@ export type SpawnModelCatalogEntry = {
   alias?: string
   id?: string
   description?: string
+  group?: string | null
+  kind?: string | null
+  level?: number | null
 }
 
 export type FleetAgentDirectoryFormatOptions = {
@@ -133,6 +136,19 @@ export function fleetAgentModelLabel(
   if (agent?.human) return ''
   const meta = { ...(effectiveAgentMetadata(agent) || {}), ...(agent?.metadata || {}) }
   return formatFleetAgentModel(meta.model || agent?.model, options)
+}
+
+/** Use the same model identity as the displayed cell, including retired aliases. */
+export function fleetAgentModelCatalogOrder(
+  agent: Parameters<typeof fleetAgentModelLabel>[0],
+  options: FleetAgentDirectoryFormatOptions = {},
+): { group: string; level: number } | null {
+  if (!agent || agent.human) return null
+  const meta = { ...(effectiveAgentMetadata(agent) || {}), ...(agent.metadata || {}) }
+  const current = resolveModelAlias(meta.model || agent.model || '')
+  const match = options.spawnModels?.find(entry => entry.alias === current || entry.id === current)
+  if (!match || typeof match.level !== 'number' || !Number.isFinite(match.level)) return null
+  return { group: match.group || match.kind || '', level: match.level }
 }
 
 export function formatFleetAgentPermission(meta: any): string {
@@ -551,7 +567,7 @@ export function orderFleetAgentsByParent(
 
 export function orderFleetAgentDirectory<T extends { id: string }>(
   agents: T[],
-  view: Pick<AgentPanelView, 'sort' | 'asc'>,
+  view: Pick<AgentPanelView, 'sort' | 'asc' | 'modelOrder'>,
   keys: AgentPanelSortKeys,
   options: FleetAgentParentOptions = {},
 ): T[] {
