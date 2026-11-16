@@ -24,6 +24,7 @@ import { sendCanvasPageShapesToBack } from './document-pages'
 import { clientPointToPage } from '../wm/viewport-coordinates'
 import { parseDocPlace } from '../../shared/doc-place.mjs'
 import { resolveSlideFrame } from '../slideFramePlace'
+import { log } from '../logger'
 import { SlideIframePreview } from '../overlays/SlideIframePreview'
 import { SharedFileBody } from './SharedFileBody'
 import type { AnnotationViewerSlideFrame } from '../wm/annotation-viewer-surface'
@@ -197,8 +198,8 @@ function InlineDocComponent({ shape }: { shape: any }) {
     if (route !== 'resolve') return
     let cancelled = false
     const url = shape.props.url
-    void resolveSlideFrame(url, { kind: 'slide', slideId: '' })
-      .then(resolved => { if (!cancelled) setServed({ url, deck: resolved.deck }) })
+    void servedAsDeck(url, resolveSlideFrame)
+      .then(deck => { if (!cancelled) setServed({ url, deck }) })
     return () => { cancelled = true }
   }, [route, shape.props.url])
   if (shape.props.collapsed) return <CardDot shape={shape} />
@@ -206,6 +207,22 @@ function InlineDocComponent({ shape }: { shape: any }) {
   if (route === 'page') return <DocCard shape={shape} />
   if (route === 'resolve') return <InlineDocFrame shape={shape} resolving />
   return <InlineDocFrame shape={shape} />
+}
+
+/**
+ * Whether a page not on this canvas is a deck, asked of the page itself. A page
+ * that cannot answer opens as a page, as it did before decks were asked, and
+ * says why in the log; the card never waits on an answer that is not coming.
+ */
+async function servedAsDeck(url: string, resolve: typeof resolveSlideFrame): Promise<boolean> {
+  try {
+    return (await resolve(url, { kind: 'slide', slideId: '' })).deck
+  } catch (error) {
+    log.warn('doc-card', 'could not tell whether the page is a deck; opening it as a page', {
+      url, error: error instanceof Error ? error.message : String(error),
+    })
+    return false
+  }
 }
 
 /**

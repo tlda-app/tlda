@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { parseDocPlace } from '../shared/doc-place.mjs'
 
+const warnings = []
 const source = readFileSync(new URL('../src/shapes/InlineDocShape.tsx', import.meta.url), 'utf8')
 const ast = ts.createSourceFile('InlineDocShape.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
 
@@ -20,7 +21,7 @@ function productionFunction(name) {
   const js = ts.transpileModule(`${found.replace(/^export /, '')}\nexports.run = ${name}`, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
   }).outputText
-  runInNewContext(js, { exports: out, parseDocPlace })
+  runInNewContext(js, { exports: out, parseDocPlace, log: { warn: (...args) => warnings.push(args) } })
   return out.run
 }
 
@@ -60,7 +61,18 @@ test('slide links and shared files keep their own views', () => {
 test('the card component routes by cardRoute, resolving with the slide preview\'s own fetch', () => {
   const component = source.slice(source.indexOf('function InlineDocComponent'), source.indexOf('function cardRoute'))
   assert.match(component, /includes\('_tldaDeck=1'\)/, 'deck-ness on this canvas is read from the page already here')
-  assert.match(component, /resolveSlideFrame\(url/, 'a page not here says itself whether it is a deck')
+  assert.match(component, /servedAsDeck\(url, resolveSlideFrame\)/, 'a page not here says itself whether it is a deck')
   assert.match(component, /route === 'deck'\) return <InlineDocFrame shape=\{shape\} deck \/>/)
   assert.match(component, /route === 'resolve'\) return <InlineDocFrame shape=\{shape\} resolving \/>/)
+})
+
+const servedAsDeck = productionFunction('servedAsDeck')
+
+test('a page that cannot say whether it is a deck opens as a page, and the reason is logged', async () => {
+  warnings.length = 0
+  assert.equal(await servedAsDeck('/docs/course/decks/lecture.html', async () => { throw new Error('unparseable page') }), false)
+  assert.equal(warnings.length, 1)
+  assert.match(warnings[0][2].error, /unparseable page/)
+  assert.equal(await servedAsDeck('/docs/course/decks/lecture.html', async () => ({ deck: true, at: { indexh: 0, indexv: 0 } })), true)
+  assert.equal(await servedAsDeck('/docs/course/chapter.html', async () => ({ deck: false, section: false, problem: 'HTTP 404' })), false)
 })
