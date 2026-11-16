@@ -9825,7 +9825,9 @@ async function dispatchFleetWsMessage(ws, msg) {
           ? [...new Set(await fleetSearchStore.resolveAgentSelector({ fragment: text, _requestContext: searchRequestContext }))]
           : null
         const narrowed = searchAgent || resolvedAgentIds.length ? filtered : null
-        const ids = named && narrowed ? named.filter(id => narrowed.includes(id)) : named || narrowed || []
+        const ids = named === null && narrowed === null
+          ? (await fleetStore.getAliveAgents()).slice(0, msg.limit || 50).map(agent => agent.id)
+          : named && narrowed ? named.filter(id => narrowed.includes(id)) : named || narrowed || []
         const results = await stampNames(await agentIdentityRows(ids.slice(0, msg.limit || 50)))
         reply({ results, context: {}, unresolvedNames: [...unresolvedNames] })
         return

@@ -97,6 +97,13 @@ test('agent-only search returns resolved agent identities before conversation ro
   try {
     await store.upsertAgent({ id: 'fleet:chief', friendly_name: 'chiefsoso', labels: ['project:randomization-synth'], dead: false, registered_at: REGISTERED_AT })
     await store.upsertAgent({ id: 'fleet:caller', friendly_name: 'caller', dead: false, human: true, registered_at: REGISTERED_AT })
+    await store.upsertAgent({ id: 'fleet:retired', friendly_name: 'retired', dead: true, registered_at: REGISTERED_AT })
+    // Same seen-minute: activity orders chief ahead of caller, even though
+    // caller was seen later. The retired identity must stay absent.
+    store.db.prepare('UPDATE agents SET last_seen = ?, last_active = ? WHERE id = ?')
+      .run('2026-08-14T12:00:00.000Z', '2026-08-14T11:00:00.000Z', 'fleet:chief')
+    store.db.prepare('UPDATE agents SET last_seen = ?, last_active = ? WHERE id = ?')
+      .run('2026-08-14T12:00:30.000Z', '2026-08-14T10:00:00.000Z', 'fleet:caller')
     insertEvent(store, {
       type: 'chat',
       timestamp: '2026-08-14T10:00:00.000Z',
@@ -131,6 +138,28 @@ test('agent-only search returns resolved agent identities before conversation ro
   })
   try {
     await waitForServer(child)
+    const bare = await searchWire(port, 'type:agent')
+    // Startup can also seed configured identities. Compare these two known
+    // members in roster order without assuming they are the entire roster.
+    const seeded = bare.results.filter(row => ['fleet:chief', 'fleet:caller', 'fleet:retired'].includes(row.agentId))
+    assert.deepEqual(seeded.map(row => row.agentId), ['fleet:chief', 'fleet:caller'])
+    assert.ok(bare.results.every(row => row.type === 'project_agent' && row.status.dead === false))
+    assert.deepEqual(seeded.map(row => row.agentNameNow), ['chiefsoso', 'caller'])
+    const bounded = await searchWire(port, 'type:agent', { limit: 2 })
+    assert.equal(bounded.results.length, 2)
+    assert.deepEqual(bounded.results.map(row => row.agentId), bare.results.slice(0, 2).map(row => row.agentId))
+    const named = await searchWire(port, 'type:agent chiefsoso')
+    assert.deepEqual(named.results.map(row => row.agentId), ['fleet:chief'])
+    assert.ok(named.results.every(row => row.type === 'project_agent'))
+    for (const query of [
+      'type:agent nonexistent-agent',
+      'from:nonexistent-agent & type:agent',
+      'project:nonexistent-project & type:agent',
+      'project:randomization-synth & type:agent caller',
+    ]) {
+      const unmatched = await searchWire(port, query)
+      assert.deepEqual(unmatched.results, [], query)
+    }
     for (const query of ['chiefsoso', 'agent:chiefsoso~1', 'agent:fleet:chief']) {
       const result = await searchWire(port, query)
       assert.equal(result.results[0].type, 'project_agent')
