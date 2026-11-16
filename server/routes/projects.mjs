@@ -1266,7 +1266,7 @@ router.patch('/:name/auto-sync', requireOperatorWrite, async (req, res) => {
 // Delete project
 router.delete('/:name', requireOperatorWrite, async (req, res) => {
   try {
-    await deleteProjectAndBuildSubmissions(req.params.name)
+    await deleteProjectAndBuildSubmissions(req.params.name, undefined, req.app.locals.sourceRoomDaemon)
     res.json({ ok: true })
   } catch (e) {
     res.status(404).json({ error: e.message })

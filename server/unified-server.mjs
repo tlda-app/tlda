@@ -435,6 +435,12 @@ const sourceRoomDaemon = createSourceRoomDaemon({
   sourceLifecycleStore,
   readClientSourceManifest,
   gitSyncManagerForProject: sourceRoomGitManager,
+  closeGitSyncManager: async project => {
+    const manager = sourceRoomGitManagers.get(project)
+    if (!manager) return
+    await manager.closeAll()
+    sourceRoomGitManagers.delete(project)
+  },
   recordHeldEdit: recordSourceSyncRefusal,
   clearHeldEdit: clearSourceSyncRefusal,
   serializedPublication,
@@ -478,6 +484,14 @@ const classroomStore = new ClassroomStore()
 // Initialize stores
 await traceStartupPhase('init-project-store', () => initProjectStore(PROJECTS_DIR))
 initSyncRooms(PROJECTS_DIR, {
+  assertRoomExists: async docName => {
+    // Classroom overlays have their own room identities; ordinary document
+    // rooms belong to a project and must not resurrect it on reconnect.
+    const decoded = docsProjectName(docName)
+    if (decoded.startsWith('doc-') && !decoded.includes('::') && !await readProject(decoded.slice(4))) {
+      throw Object.assign(new Error(`Project for room "${docName}" not found`), { status: 404 })
+    }
+  },
   onSignalFailure: reportSyncSignalFailure,
   onShapeChanged: emitShapeChangedDebounced,
 })
@@ -7761,7 +7775,14 @@ server.on('upgrade', async (req, socket, head) => {
       return
     }
 
-    const room = await getOrCreateRoom(docName)
+    let room
+    try {
+      room = await getOrCreateRoom(docName)
+    } catch (error) {
+      console.error(`[sync] Could not open ${docName}: ${error.message}`)
+      socket.end(`HTTP/1.1 ${error.status === 404 ? '404 Not Found' : '503 Service Unavailable'}\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n${error.message}\n`)
+      return
+    }
     const remoteAddr = req.socket.remoteAddress
     const remotePort = req.socket.remotePort
     syncWss.handleUpgrade(req, socket, head, (ws) => {

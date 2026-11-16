@@ -2549,9 +2549,12 @@ export const killAllDispatchedBuilds = () => dispatcher().killAllDispatchedBuild
 export const isBuilding = name => dispatcher().isBuilding(name)
 export const isBuildKindPending = (name, kind) => dispatcher().isBuildKindPending(name, kind)
 
-export async function deleteProjectAndBuildSubmissions(name, queue = dispatcher()) {
-  await queue.removeProject(name)
-  await deleteProject(name)
+export async function deleteProjectAndBuildSubmissions(name, queue = dispatcher(), sourceRoomDaemon = null) {
+  return serializedPublication(name, async () => {
+    await sourceRoomDaemon?.closeProject(name)
+    await queue.removeProject(name)
+    await deleteProject(name)
+  })
 }
 
 export async function recoverProposalBuilds() {

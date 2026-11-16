@@ -13,6 +13,7 @@ import { join, dirname } from 'node:path'
 import { gzipSync, gunzipSync } from 'node:zlib'
 import { customShapeSchemas, isLockedSourceCard, isLockedSourceCardOverwrite, lockedSourceCardDiagnostic } from '../../shared/document-shape-schemas.mjs'
 import { SIGNAL_REPLAY_WINDOWS } from '../../shared/signals.ts'
+import { coalesceInflight } from '../../shared/inflight-coalesce.mjs'
 
 
 const schema = createTLSchema({
@@ -51,6 +52,43 @@ for (const [typeName, recordType] of Object.entries(schema.types)) {
 
 /** @type {Map<string, TLSocketRoom>} */
 const rooms = new Map()
+const roomLoads = new Map()
+const roomWrites = new Map()
+const deletingRooms = new Set()
+
+function trackRoomWrite(docName, promise) {
+  if (!roomWrites.has(docName)) roomWrites.set(docName, new Set())
+  const writes = roomWrites.get(docName)
+  writes.add(promise)
+  promise.catch(() => {}).finally(() => {
+    writes.delete(promise)
+    if (!writes.size && roomWrites.get(docName) === writes) roomWrites.delete(docName)
+  })
+  return promise
+}
+
+/** Close this room and finish its outstanding writes before removing its files. */
+export async function withRoomDisposed(docName, removeFiles) {
+  if (deletingRooms.has(docName)) throw new Error(`Room ${docName} is being deleted`)
+  deletingRooms.add(docName)
+  try {
+    await roomLoads.get(docName)?.catch(() => {})
+    const room = rooms.get(docName)
+    room?.close()
+    rooms.delete(docName)
+    for (const timers of [saveTimers, changeTimers]) {
+      clearTimeout(timers.get(docName))
+      timers.delete(docName)
+    }
+    for (const map of [prevSnapshots, prevSnapshotClocks, roomEmptySince, changeListeners, signalCache, signalListeners]) map.delete(docName)
+    const projectName = docName.startsWith('doc-') ? docName.slice(4) : docName
+    for (const key of shapeAtCache.keys()) if (key.startsWith(`${projectName}:`)) shapeAtCache.delete(key)
+    await Promise.allSettled([...(roomWrites.get(docName) || [])])
+    return await removeFiles()
+  } finally {
+    deletingRooms.delete(docName)
+  }
+}
 
 /** Returns all currently active room docNames. */
 export function listActiveRooms() {
@@ -159,6 +197,7 @@ let signalFailureReporter = null
 
 /** @type {((docName: string, changes: object[]) => void) | null} */
 let shapeChangeReporter = null
+let assertRoomExists = null
 
 
 /** @type {Map<string, Set<(event: object) => void>>} */
@@ -173,6 +212,7 @@ export function initSyncRooms(dir, options = {}) {
   projectsDir = dir
   signalFailureReporter = typeof options.onSignalFailure === 'function' ? options.onSignalFailure : null
   shapeChangeReporter = typeof options.onShapeChanged === 'function' ? options.onShapeChanged : null
+  assertRoomExists = options.assertRoomExists || null
   // Unref'd, so a test that forgets to stop it still exits.
   if (options.evictIdleRooms !== false) startRoomEvictionSweep()
 }
@@ -210,7 +250,9 @@ async function loadSnapshot(docName) {
 /**
  * Save a room snapshot to disk (atomic write, async to avoid blocking event loop).
  */
-async function saveSnapshot(docName, room) {
+function saveSnapshot(docName, room) {
+  if (room.isClosed() || deletingRooms.has(docName)) return Promise.resolve()
+  return trackRoomWrite(docName, (async () => {
   const path = snapshotPath(docName)
   const dir = dirname(path)
   await mkdir(dir, { recursive: true })
@@ -219,6 +261,7 @@ async function saveSnapshot(docName, room) {
   const tmp = path + '.tmp'
   await writeFile(tmp, JSON.stringify(snapshot))
   await rename(tmp, path)
+  })())
 }
 
 /** @type {Map<string, ReturnType<typeof setTimeout>>} */
@@ -228,6 +271,7 @@ const saveTimers = new Map()
  * Schedule a debounced snapshot save.
  */
 function scheduleSave(docName, room) {
+  if (room.isClosed() || deletingRooms.has(docName)) return
   if (saveTimers.has(docName)) clearTimeout(saveTimers.get(docName))
   saveTimers.set(docName, setTimeout(() => {
     saveTimers.delete(docName)
@@ -371,7 +415,7 @@ function writeInterestingChanges(docName, entries) {
   const path = changelogPath(docName)
   const lines = interesting.map(e => JSON.stringify(e)).join('\n') + '\n'
   const compressed = gzipSync(lines)
-  appendFile(path, compressed).catch(e => console.error(`[changelog] Failed to write ${path}:`, e.message))
+  trackRoomWrite(docName, appendFile(path, compressed)).catch(e => console.error(`[changelog] Failed to write ${path}:`, e.message))
 
   return interesting
 }
@@ -435,6 +479,7 @@ function flushChangeLog(docName, room) {
 }
 
 function scheduleChangeFlush(docName, room) {
+  if (room.isClosed() || deletingRooms.has(docName)) return
   if (changeTimers.has(docName)) clearTimeout(changeTimers.get(docName))
   changeTimers.set(docName, setTimeout(() => flushChangeLog(docName, room), 50))
 }
@@ -489,6 +534,7 @@ function _releaseRoomLoadSlot() {
 }
 
 export async function getOrCreateRoom(docName) {
+  if (deletingRooms.has(docName)) throw new Error(`Room ${docName} is being deleted`)
   if (rooms.has(docName)) {
     // Touched, so restart its idle clock. Deliberately a refresh rather than a
     // delete: most access is server-side and opens no session, so clearing the
@@ -499,12 +545,16 @@ export async function getOrCreateRoom(docName) {
     return rooms.get(docName)
   }
 
+  return coalesceInflight(roomLoads, docName, async () => {
   await _acquireRoomLoadSlot()
   try {
+    if (deletingRooms.has(docName)) throw new Error(`Room ${docName} is being deleted`)
+    await assertRoomExists?.(docName)
     // Re-check: another caller may have created it while we waited for a slot.
     if (rooms.has(docName)) return rooms.get(docName)
 
     const snapshot = await loadSnapshot(docName)
+    if (deletingRooms.has(docName)) throw new Error(`Room ${docName} is being deleted`)
     // Re-check after await — another concurrent caller may have already created it
     if (rooms.has(docName)) return rooms.get(docName)
 
@@ -551,6 +601,7 @@ export async function getOrCreateRoom(docName) {
   } finally {
     _releaseRoomLoadSlot()
   }
+  })
 }
 
 /**

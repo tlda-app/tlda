@@ -212,6 +212,7 @@ export function createSourceRoomDaemon({
   sourceLifecycleStore,
   readClientSourceManifest,
   gitSyncManagerForProject,
+  closeGitSyncManager = null,
   // How the room says it is holding an edit that never reached the paper, and
   // that it has stopped. Injected like everything else this file touches: the
   // room tests stand up their own project store, so importing the real
@@ -531,6 +532,7 @@ export function createSourceRoomDaemon({
     const needsRetry = room => room?.writeError && room.writeErrorKind === 'transport'
     if (rooms.has(key) && !needsRetry(rooms.get(key))) return rooms.get(key)
     return serializedPublication(project, async () => {
+      if (!await readProject(project)) throw new Error(`Project "${project}" not found`)
       const existing = rooms.get(key)
       if (existing && !needsRetry(existing)) return existing
       const room = await createRoom(project, filePath, existing)
@@ -673,6 +675,7 @@ export function createSourceRoomDaemon({
   }
 
   function persistRoom(room, { writeWorking = true } = {}) {
+    if (room.closed) return
     const yjs = Buffer.from(Y.encodeStateAsUpdate(room.ydoc))
     const working = room.ytext.toString()
     const state = {
@@ -1054,6 +1057,7 @@ export function createSourceRoomDaemon({
   async function flushRoom(room) {
     const requested = { submission: room.submission, ...roomValue(room) }
     return serializedPublication(room.project, async () => {
+      if (room.closed) return
       // A flush an editor asked for sends whatever the text is now; only a
       // timer's flush is superseded by later typing.
       if (!room.flushWanted && (room.submission !== requested.submission || !sameValue(roomValue(room), requested))) return
@@ -1273,6 +1277,7 @@ export function createSourceRoomDaemon({
       return
     }
     const room = await getRoom(project, filePath)
+    if (room.closed) { ws.close(); return }
     room.clients.add(ws)
     sendJson(ws, {
       type: 'sync',
@@ -1282,6 +1287,7 @@ export function createSourceRoomDaemon({
     })
     if (room.blocked || room.guardedPending || room.submission) announcePending(room, `${filePath} has unpublished room changes`)
     ws.on('message', data => {
+      if (room.closed) return
       let message
       try { message = JSON.parse(String(data)) } catch { return }
       if (message?.type === 'update' && typeof message.update === 'string') {
@@ -1484,6 +1490,7 @@ export function createSourceRoomDaemon({
       // Check the caller pin first, under the publication serialization and
       // before room initialization or mutation. A rejection changes no room
       // file, branch, proposal or accepted source.
+      if (!await readProject(project)) return { status: 404, body: { ok: false, error: 'Project not found' } }
       if (hasExpectedRevision) {
         const lifecycle = await sourceLifecycleStore(project)
         const head = await (await lifecycle.gitRepository()).head(project)
@@ -1585,6 +1592,22 @@ export function createSourceRoomDaemon({
     flushRoom,
     noteSyncRefused,
     editorFor,
+    // Called inside the project's publication serialization, after any active
+    // source flush and before its directory is removed.
+    async closeProject(project) {
+      for (const [key, room] of rooms) {
+        if (room.project !== project) continue
+        room.closed = true
+        clearTimeout(room.timer)
+        room.timer = null
+        for (const client of room.clients) client.close()
+        room.clients.clear()
+        room.ydoc.destroy()
+        rooms.delete(key)
+      }
+      for (const key of editors.keys()) if (key.startsWith(`${project}\0`)) editors.delete(key)
+      await closeGitSyncManager?.(project)
+    },
     closeAll() {
       for (const room of rooms.values()) {
         if (room.timer) clearTimeout(room.timer)

@@ -33,6 +33,7 @@ import { readSourceScanText } from './source-scan-text.mjs'
 import { BOOK_NAMES, QUARTO_NAMES } from '../../shared/quarto-project-config.mjs'
 import { parse as parseYaml } from 'yaml'
 import { parseBuildTreeTrailer } from '../../shared/build-tree-trailers.mjs'
+import { withRoomDisposed } from './sync-rooms.mjs'
 
 let projectsDir = null
 let projectFilesDb = null
@@ -428,12 +429,14 @@ export async function removeProjectSourceRecovery(name, id) {
 
 
 export async function deleteProject(name) {
-  const dir = join(projectsDir, name)
-  if (!existsSync(join(dir, 'project.json'))) {
+  const dir = resolveContainedPath(projectsDir, name)
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) {
     throw new Error(`Project "${name}" not found`)
   }
-  rmSync(dir, { recursive: true })
-  await projectFilesDb.replace(name, [])
+  return withRoomDisposed(`doc-${name}`, async () => {
+    rmSync(dir, { recursive: true })
+    await projectFilesDb.replace(name, [])
+  })
 }
 
 export function projectDir(name) {
