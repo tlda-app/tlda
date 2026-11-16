@@ -172,8 +172,9 @@ export function createForkTransport(workerPath = WORKER) {
   // below: a background worker must already be backgrounded when its render
   // begins. Every caller awaits this (the queue in its drain, the executor at
   // spawn); the remote transport below stays synchronous and `await` covers it.
-  async start(job, { onMessage, onError, onExit, onSpawn }) {
+  async start(job, { onMessage, onError, onExit, onSpawn, prepareJob }) {
     let child
+    let exited = false
     const tail = []
     let tailBytes = 0
 
@@ -224,7 +225,10 @@ export function createForkTransport(workerPath = WORKER) {
 
     child.on('message', msg => onMessage(msg, { send: payload => child.send(payload) }))
     child.on('error', onError)
-    child.on('exit', (code, signal) => onExit(code, signal, Buffer.concat(tail).toString('utf8')))
+    child.on('exit', (code, signal) => {
+      exited = true
+      onExit(code, signal, Buffer.concat(tail).toString('utf8'))
+    })
     // Async: taskpolicy and ps run off the event loop. Same order as the sync
     // version this replaces — group leader first, then the scanned members,
     // one at a time — and the same outcome shape, failures recorded per pid
@@ -303,6 +307,18 @@ export function createForkTransport(workerPath = WORKER) {
     onSpawn?.(handle)
     if (cancelled) return handle
 
+    // The executor fetches/verifies while this fresh child's modules load.
+    // Only the message below starts work, after preparation and priority setup.
+    if (prepareJob) {
+      try {
+        job = await prepareJob()
+      } catch (error) {
+        handle.cancel()
+        throw error
+      }
+      if (cancelled || exited) return handle
+    }
+
     // Set the initial background class before the build message can start a
     // render. Foreground workers begin in the inherited normal class. Awaited,
     // not fired-and-forgotten: the worker must already be backgrounded when
@@ -312,7 +328,7 @@ export function createForkTransport(workerPath = WORKER) {
       ? await setPriority(initialPriority)
       : { ok: true, mechanism: 'inherited', mode: 'foreground' }
     handle.initialPriorityOutcome = initialPriorityOutcome
-    if (cancelled) return handle
+    if (cancelled || exited) return handle
     if (initialPriorityOutcome.ok === false) {
       console.error(`[build-dispatch] failed to set initial scheduling class for ${job.name}: ${JSON.stringify(initialPriorityOutcome)}`)
     }

@@ -22,6 +22,8 @@ mock.method(console, 'log', (...args) => {
   originalLog(...args)
 })
 const starts = []
+const delivered = []
+const sent = []
 const releases = []
 let server
 let healthHandler
@@ -63,7 +65,7 @@ mock.module(moduleAt('../server/lib/continuous-profiler.mjs'), { namedExports: {
 } })
 mock.module(moduleAt('../server/lib/build-executor-run.mjs'), { namedExports: {
   run: async (_command, args) => {
-    if (scenario === 'close-during-fetch') await fetching
+    if (['close-during-fetch', 'signal-during-fetch', 'overlap-preparation', 'priority-during-fetch'].includes(scenario)) await fetching
     if (args.includes('fetch')) {
       fetchCount++
       if (scenario === 'startup-timing') await new Promise(resolve => setTimeout(resolve, 35))
@@ -81,13 +83,26 @@ mock.module(moduleAt('../server/lib/build-executor-handoff.mjs'), { namedExports
 mock.module(moduleAt('../server/lib/build-transport.mjs'), { namedExports: {
   createForkTransport: () => ({ async start(job, callbacks) {
     workerCallbacks = callbacks
+    let cancelled = false
     const handle = { pid: starts.length + 1, cancel() {
+      cancelled = true
       events.push(`cancel:${job.name}`)
       if (scenario === 'cancel-failure' && job.name === 'first') throw new Error('group cancellation refused')
     } }
     starts.push(handle)
     if (scenario === 'closed-at-spawn') close([...server.clients][0])
     callbacks.onSpawn?.(handle)
+    if (cancelled) return handle
+    if (callbacks.prepareJob) {
+      try { job = await callbacks.prepareJob() }
+      catch (error) {
+        handle.cancel()
+        setImmediate(() => callbacks.onExit(1, 'SIGTERM', ''))
+        throw error
+      }
+      if (cancelled) return handle
+    }
+    delivered.push(job)
     if (scenario === 'startup-timing') {
       const receivedAt = new Date().toISOString()
       const receivedClock = process.hrtime.bigint().toString()
@@ -103,7 +118,7 @@ mock.module(moduleAt('../server/lib/build-transport.mjs'), { namedExports: {
 mock.method(process, 'exit', code => events.push(`exit:${code}`))
 
 function socket(name) {
-  const connection = Object.assign(new EventEmitter(), { OPEN: 1, readyState: 1, send() {} })
+  const connection = Object.assign(new EventEmitter(), { OPEN: 1, readyState: 1, send(body) { sent.push(JSON.parse(body)) } })
   server.clients.add(connection)
   server.emit('connection', connection)
   connection.emit('message', JSON.stringify({ t: 'job', version: EXECUTOR_PROTOCOL_VERSION,
@@ -150,8 +165,10 @@ try {
       assert.ok(o.refsFetchStart >= o.cacheReconcileEnd)
       assert.equal(o.refsFetchEnd, null)
       assert.equal(o.revisionFetchStart, null)
-      assert.equal(o.forkStart, null)
-      assert.equal(starts.length, 0)
+      assert.ok(o.forkStart <= o.refsFetchStart)
+      assert.equal(starts.length, 1)
+      assert.equal(delivered.length, 0, 'failed preparation never delivers a build')
+      assert.ok(events.includes('cancel:first'), 'failed preparation reaps the warming child')
     } else {
       assert.equal(record.outcome, 'worker-exited-without-receipt')
       assert.equal(o.workerReceipt, null)
@@ -160,6 +177,7 @@ try {
     close(first)
     await settle()
     assert.equal(timingRecords.length, 1, 'exit and socket close must not duplicate the record')
+    if (scenario === 'fetch-timing-failure') assert.equal(sent.filter(m => m.t === 'exit').length, 1)
   } else if (scenario === 'health-ownership') {
     const health = async () => {
       let result
@@ -173,12 +191,26 @@ try {
     assert.equal((await health()).jobs[0].workerPid, starts[0].pid)
     workerCallbacks.onExit(0)
     assert.deepEqual((await health()).jobs, [])
-  } else if (scenario === 'close-during-fetch') {
+  } else if (['close-during-fetch', 'signal-during-fetch', 'overlap-preparation', 'priority-during-fetch'].includes(scenario)) {
     await tick()
-    close(first)
+    assert.equal(starts.length, 1, 'the fresh worker starts while preparation is blocked')
+    assert.equal(delivered.length, 0, 'preparation gates all build messages')
+    if (scenario === 'close-during-fetch') close(first)
+    if (scenario === 'signal-during-fetch') process.emit('SIGTERM')
+    if (scenario === 'priority-during-fetch') {
+      first.emit('message', JSON.stringify({ t: 'setPriority', value: 5, id: 'promotion' }))
+    }
     releaseFetch()
     await settle()
-    assert.equal(starts.length, 0, 'a closed request must not spawn after preparation')
+    assert.equal(starts.length, 1, 'one fresh worker, never a replacement pool')
+    if (['close-during-fetch', 'signal-during-fetch'].includes(scenario)) {
+      assert.equal(delivered.length, 0, 'a cancelled preparation never starts rendering')
+      assert.ok(events.includes('cancel:first'))
+    } else {
+      assert.equal(delivered.length, 1)
+      assert.equal(fetchCount, 2, 'both revision fetches complete before delivery')
+      if (scenario === 'priority-during-fetch') assert.equal(delivered[0].osPriority, 5)
+    }
   } else {
     await settle()
     assert.equal(starts.length, 1, 'positive control: first worker spawned')

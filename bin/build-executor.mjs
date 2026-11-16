@@ -217,7 +217,7 @@ for (const [signal, code] of [['SIGTERM', 143], ['SIGINT', 130]]) {
 }
 process.on('exit', stopRsyncDaemon)
 
-// Serializes one workspace's pre-spawn preparation across concurrent
+// Serializes one workspace's pre-build preparation across concurrent
 // same-project jobs: project record, cache reconcile, revision fetch. Two
 // jobs fetching together collide inside git itself — each fetch reads
 // refs/tlda/executor-building/<project>, and the loser's ref transaction
@@ -231,7 +231,7 @@ process.on('exit', stopRsyncDaemon)
 // fact is still open. It guards only the fetch, where staleness cannot
 // corrupt — git ref updates are atomic and a fetch either lands or errors,
 // so a reclaim-while-live overlap degrades to today's loud fetch failure
-// (pre-spawn, retryable), never to torn state. A stolen holder still throws
+// (before job delivery, retryable), never to torn state. A stolen holder still throws
 // rather than proceeding past a section it no longer owns.
 //
 // Preparation only. This is not cache-lifetime exclusion: cache writeback
@@ -374,6 +374,8 @@ function handleJob(socket, frame) {
   // (viewed) always applies. Holding utility errs toward the accepted
   // compromise, never toward escaping background, and lasts one job.
   let smallUtilityHeld = false
+  let smallUtility = false
+  let terminalSent = false
   socket.setBuildPriority = async value => {
     const decision = smallUtilityHold({ held: smallUtilityHeld, hasHandle: handle?.setPriority != null, value })
     if (decision === 'hold') {
@@ -391,6 +393,8 @@ function handleJob(socket, frame) {
   }
 
   const failFast = error => {
+    if (terminalSent) return
+    terminalSent = true
     finishTiming('preparation-error')
     socket.job = null
     send({ t: 'executor-error', error: error.message })
@@ -405,63 +409,69 @@ function handleJob(socket, frame) {
     }
     if (!job.name || !job.sourceRevision) throw new Error('a job needs a project and a source revision')
     mkdirSync(projectWorkspace, { recursive: true })
-    // Preparation runs under the fetch lock: concurrent same-project jobs
-    // must not fetch together (git ref collision, above) or interleave the
-    // record and reconcile writes. The worker spawns after release.
-    let cache
-    mark('fetchLockStart')
-    await withFetchLock(projectWorkspace, async () => {
-      mark('fetchLockAcquired')
-      // The project record is the server's, and it arrives with the job rather
-      // than being read out of a store this machine does not have.
-      writeFileSync(join(projectWorkspace, 'project.json'), JSON.stringify(job.project, null, 2))
-      mark('cacheReconcileStart')
-      cache = reconcileCache(projectWorkspace, job.publishedHead)
-      mark('cacheReconcileEnd')
-      await materializeRevision(projectWorkspace, job, mark)
-    })
-    mark('fetchLockReleased')
-    console.log(`[build-executor] ${job.name} ${job.sourceRevision.slice(0, 12)}: ${cache.warm ? 'warm' : 'cold'} — ${cache.reason}`)
-    send({ t: 'accepted', warmCache: cache.warm })
+    let handoff
+    const prepareJob = async () => {
+      // Preparation runs under the fetch lock: concurrent same-project jobs
+      // must not fetch together (git ref collision, above) or interleave the
+      // record and reconcile writes. The child loads modules concurrently but
+      // receives no build message until preparation and priority setup finish.
+      let cache
+      mark('fetchLockStart')
+      await withFetchLock(projectWorkspace, async () => {
+        mark('fetchLockAcquired')
+        // The project record is the server's, and it arrives with the job rather
+        // than being read out of a store this machine does not have.
+        writeFileSync(join(projectWorkspace, 'project.json'), JSON.stringify(job.project, null, 2))
+        mark('cacheReconcileStart')
+        cache = reconcileCache(projectWorkspace, job.publishedHead)
+        mark('cacheReconcileEnd')
+        await materializeRevision(projectWorkspace, job, mark)
+      })
+      mark('fetchLockReleased')
+      console.log(`[build-executor] ${job.name} ${job.sourceRevision.slice(0, 12)}: ${cache.warm ? 'warm' : 'cold'} — ${cache.reason}`)
+      send({ t: 'accepted', warmCache: cache.warm })
 
-    // How this build's instance crosses to the server — cloned into the
-    // server-named staging when co-located, pulled over rsync otherwise.
-    // One function, tested, rather than inline branches that can drift.
-    const handoff = createHandoff({
-      job,
-      send,
-      rsyncParent: RSYNC_PARENT,
-      onCache: instanceProject => withFetchLock(
-        projectWorkspace,
-        () => cacheFromInstanceAsync(projectWorkspace, instanceProject, job.sourceRevision),
-      ),
-    })
-    socket.handoff = handoff
-    // Small interactive builds may start at the utility rung instead of
-    // background — full render speed with background etiquette (measured
-    // 2026-10-07: utility 3.0–3.6s vs background 10.5–15.3s, same render).
-    // Opt-in via TLDA_BUILD_UTILITY_SMALL=1; unset means today's behavior
-    // exactly. Server-driven promotions (pendingPriority) always win. The
-    // size signal is files changed by the built revision, counted in the
-    // just-materialized git dir; anything uncountable stays background.
-    const revisionFileCount = process.env.TLDA_BUILD_UTILITY_SMALL === '1'
-      ? await changedFileCount(join(projectWorkspace, '.source-lifecycle', 'git'), job.sourceRevision)
-      : -1
-    const smallUtility = revisionFileCount >= 0
-      && pendingPriority == null
-      && isSmallFileChange(revisionFileCount)
-      && (job.osPriority == null || priorityMode(job.osPriority) === 'background')
-    // Preparation can outlive the request. Do not start a render for a socket
-    // that closed while fetching, reconciling, or choosing scheduling priority.
-    if (shuttingDown || socket.readyState !== socket.OPEN) return
+      // How this build's instance crosses to the server — cloned into the
+      // server-named staging when co-located, pulled over rsync otherwise.
+      // One function, tested, rather than inline branches that can drift.
+      handoff = createHandoff({
+        job,
+        send,
+        rsyncParent: RSYNC_PARENT,
+        onCache: instanceProject => withFetchLock(
+          projectWorkspace,
+          () => cacheFromInstanceAsync(projectWorkspace, instanceProject, job.sourceRevision),
+        ),
+      })
+      socket.handoff = handoff
+      // Small interactive builds may start at the utility rung instead of
+      // background — full render speed with background etiquette (measured
+      // 2026-10-07: utility 3.0–3.6s vs background 10.5–15.3s, same render).
+      // Opt-in via TLDA_BUILD_UTILITY_SMALL=1; unset means today's behavior
+      // exactly. Server-driven promotions (pendingPriority) always win. The
+      // size signal is files changed by the built revision, counted in the
+      // just-materialized git dir; anything uncountable stays background.
+      const revisionFileCount = process.env.TLDA_BUILD_UTILITY_SMALL === '1'
+        ? await changedFileCount(join(projectWorkspace, '.source-lifecycle', 'git'), job.sourceRevision)
+        : -1
+      smallUtility = revisionFileCount >= 0
+        && pendingPriority == null
+        && isSmallFileChange(revisionFileCount)
+        && (job.osPriority == null || priorityMode(job.osPriority) === 'background')
+      // Preparation can outlive the request. Do not start a render for a socket
+      // that closed while fetching, reconciling, or choosing scheduling priority.
+      if (shuttingDown || socket.readyState !== socket.OPEN) return
+      return { ...job, knitrCacheKept: cache.knitrCacheKept, ...(pendingPriority != null ? { osPriority: pendingPriority } : smallUtility ? { osPriority: UTILITY_BUILD_OS_PRIORITY } : {}), projectsDir: ROOT, workerTmpRoot: RSYNC_PARENT }
+    }
     mark('forkStart')
     handle = await createForkTransport().start(
       // The worker's temp sits under the rsync module, so its instance lands
       // where the daemon serves it. Co-located builds do not need it there —
       // the clone reads any path — but one location for both keeps the one
       // handoff honest about where instances live.
-      { ...job, knitrCacheKept: cache.knitrCacheKept, ...(pendingPriority != null ? { osPriority: pendingPriority } : smallUtility ? { osPriority: UTILITY_BUILD_OS_PRIORITY } : {}), projectsDir: ROOT, workerTmpRoot: RSYNC_PARENT },
+      { ...job, projectsDir: ROOT, workerTmpRoot: RSYNC_PARENT },
       {
+        prepareJob,
         onSpawn(spawned) {
           mark('forked')
           // Own the group before start() awaits its initial scheduling class.
@@ -511,6 +521,8 @@ function handleJob(socket, frame) {
         },
         onError(error) { finishTiming('worker-error'); send({ t: 'executor-error', error: error.message }) },
         onExit(code, signal, output) {
+          if (terminalSent) return
+          terminalSent = true
           finishTiming('worker-exited-without-receipt')
           socket.job = null
           send({ t: 'exit', code, signal, output })
