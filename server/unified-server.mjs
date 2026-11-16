@@ -7264,6 +7264,14 @@ function clearEphemeralState(agentId) {
 }
 const fleetRouter = createFleetRouter({
   diskHealth: dataDiskHealth.snapshot,
+  channelHealth: async agent => {
+    if (!fleetBroker || agent.human || agent.status === 'dead'
+      || hostedEvents?.configured(agent.id) || await cloudMachineWake?.route(agent.id)) return null
+    try { return await fleetBroker.readerHealth(agent.id) }
+    catch (error) {
+      return { symptom: 'unknown', observed_at: new Date().toISOString(), reason: error?.message || String(error) }
+    }
+  },
   appLane: async () => ({ label: APP_LANE_LABEL, holders: await fleetStore.resolveChatRecipients(parseFilter(APP_LANE_ADDRESS), { filter: APP_LANE_ADDRESS }) }),
   // `up` once the broker accepted this server and the daemon link started, and
   // no connected daemon says its records are refused; the client reconnects on
@@ -8195,9 +8203,8 @@ setInterval(() => { void releaseHeldNotifications('retry') }, HELD_NOTIFICATION_
 // notifications: no process, or no MCP) and `channel-silent` (its MCP pulls
 // and does not acknowledge). See `readerSymptom` in server/lib/fleet-broker.mjs
 // and the daemon's action map in daemon/notification-symptom-action.mjs.
-async function reportNotificationSymptom(agent, symptom, traceId = null) {
+async function reportNotificationSymptom(agent, symptom, traceId = null, observedAt = new Date().toISOString()) {
   if (!symptom) return
-  const observedAt = new Date().toISOString()
   const route = await processRoute(agent.id)
   const daemonKey = route?.daemon_key || null
   // Open point 4: what the server does when it has no daemon to report to. It
@@ -8372,16 +8379,18 @@ async function requestWake(agentId, nudgeText = null, asker = null, traceId = nu
   // (start a process for `no-channel`, suggest a restart for `channel-silent`).
   // An agent with no daemon route is not woken: `reportNotificationSymptom`
   // records the symptom and stops, as a missing route always has.
-  let symptom = null
+  let channelHealth = null
   try {
-    symptom = await fleetBroker.readerSymptom(agentId)
+    channelHealth = await fleetBroker.readerHealth(agentId)
   } catch (error) {
+    channelHealth = { symptom: 'unknown', observed_at: new Date().toISOString(), reason: error?.message || String(error) }
     if (traceId) controlPlaneTraces.append({ trace_id: traceId, component: 'server', operation: 'notify.reader', status: 'unknown', detail: { agent: agentId, error: error?.message || String(error) } })
   }
-  if (symptom) void reportNotificationSymptom(agent, symptom, traceId)
+  const symptom = channelHealth.symptom === 'unknown' ? null : channelHealth.symptom
+  if (symptom) void reportNotificationSymptom(agent, symptom, traceId, channelHealth.observed_at)
   const status = symptom ? 'symptom-reported' : 'notification-published'
   if (traceId) controlPlaneTraces.append({ trace_id: traceId, component: 'server', operation: 'wake.request', status, detail: { agent: agentId, symptom, class: notification.class } })
-  return { ok: true, delivered: false, status, ...(symptom ? { symptom } : {}) }
+  return { ok: true, delivered: false, status, channel_health: channelHealth, ...(symptom ? { symptom } : {}) }
 }
 
 // Coalesce a retried fleet operation onto the attempt already running.
@@ -10706,30 +10715,37 @@ async function dispatchFleetWsMessage(ws, msg) {
         queueDirectSubscriptionBatchWake({ delivery: reserveSubscriptionBatch(observed), eventId, text, from, traceId, priority: basePriority, unreadCheck: false })
       }
     }
-    // Broker notifications are published before the reply, so `notified` in
-    // the receipt and the stored record means the broker took it. One it did
-    // not take is held (heldNotifications) and recorded as accepted until then.
-    const heldOutcomes = new Map()
+    // Broker acceptance and a live reader are separate observations. A held
+    // notice or an observed channel fault must be visible in the sender's reply.
+    const notificationOutcomes = new Map()
     for (const wake of wakeRequests.filter(w => !w.offBroker)) {
       const result = await requestWake(wake.to, wake.text, wake.asker, wake.traceId, wake.source)
+      if (result?.status === 'symptom-reported') {
+        notificationOutcomes.set(wake.to, {
+          delivery: 'accepted',
+          channel_health: result.channel_health,
+          reason: `recipient's channel ${result.symptom === 'no-channel' ? 'is not connected' : 'is not acknowledging notifications'} (broker observed ${result.symptom} at ${result.channel_health.observed_at})`,
+        })
+        continue
+      }
       if (result?.status !== 'notification-held' && result?.status !== 'notification-not-published') continue
-      heldOutcomes.set(wake.to, {
+      notificationOutcomes.set(wake.to, {
         delivery: 'accepted',
         reason: result.status === 'notification-held'
           ? heldNotificationTerms(result.heldSince, result.error || result.reason)
           : `notification not published: ${result.heldRefused || result.error || result.reason}`,
       })
     }
-    if (heldOutcomes.size) {
-      for (const r of perRecipient) if (heldOutcomes.has(r.to)) Object.assign(r.entry, heldOutcomes.get(r.to))
-      for (const observed of subscriptionDeliveriesAll) if (heldOutcomes.has(observed.recipient)) Object.assign(observed, heldOutcomes.get(observed.recipient))
+    if (notificationOutcomes.size) {
+      for (const r of perRecipient) if (notificationOutcomes.has(r.to)) Object.assign(r.entry, notificationOutcomes.get(r.to))
+      for (const observed of subscriptionDeliveriesAll) if (notificationOutcomes.has(observed.recipient)) Object.assign(observed, notificationOutcomes.get(observed.recipient))
       for (const receipt of receipts) {
-        const change = heldOutcomes.get(receipt.recipient)
-        if (change) Object.assign(receipt, { delivery: change.delivery, wokeRecipient: 'no', reason: change.reason })
+        const change = notificationOutcomes.get(receipt.recipient)
+        if (change) Object.assign(receipt, { ...change, wokeRecipient: 'no' })
       }
       // A release may already have recorded `notified` for an entry; keep it.
       const apply = entries => Array.isArray(entries)
-        ? entries.map(entry => heldOutcomes.has(entry?.recipient) && !entry.notified_at ? { ...entry, ...heldOutcomes.get(entry.recipient) } : entry)
+        ? entries.map(entry => notificationOutcomes.has(entry?.recipient) && !entry.notified_at ? { ...entry, ...notificationOutcomes.get(entry.recipient) } : entry)
         : entries
       await patchEventMetadata(eventId, metadata => ({
         ...metadata,

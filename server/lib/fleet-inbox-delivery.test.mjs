@@ -8,15 +8,20 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import WebSocket from 'ws'
+import { connect } from '@nats-io/transport-node'
+import { jetstream, jetstreamManager } from '@nats-io/jetstream'
 
 import {
   formatInboxContent,
   formatInboxText,
+  formatRecipientStatusSummary,
   resolveInboxMessage,
   resolveMarkdownImagesForMcp,
 } from '../../mcp-server/fleet-tools.mjs'
 import { FleetStore } from './fleet-store.mjs'
 import { NEED_NATS, startTestBroker } from './test-support/broker.mjs'
+import { openBrokerDaemon } from './test-support/broker-daemon.mjs'
+import { NOTIFY_STREAM, notifyDurable } from '../../shared/fleet-notify-subjects.mjs'
 
 async function unusedPort() {
   const server = createServer()
@@ -90,6 +95,104 @@ function request(ws, id, type, payload) {
 }
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+test('chat and roster expose broker channel health without changing awake or restarting the process', NEED_NATS, async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-channel-health-'))
+  t.after(() => removeTempDir(dir))
+  const dbPath = join(dir, 'fleet.db')
+  const store = new FleetStore(dbPath, { taskDoc: false })
+  const now = new Date().toISOString()
+  for (const name of ['sender', 'recipient']) {
+    await store.upsertAgent({ id: `fleet:${name}`, friendly_name: name, labels: [], registered_at: now, last_seen: now })
+  }
+  store.setAgentDaemonRoute('fleet:recipient', 'channel-health:test')
+  await store.ensureSubscription({ owner: 'fleet:recipient', query: 'to:me', notificationPolicy: 'immediate' })
+  await store.close()
+  const broker = await startTestBroker(dir)
+  const port = await unusedPort()
+  const child = spawn(process.execPath, ['server/unified-server.mjs', '--i-am-tlda-cli'], {
+    cwd: join(import.meta.dirname, '..', '..'),
+    env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), PROJECTS_DIR: join(dir, 'projects'),
+      TLDA_FLEET_DB: dbPath, TLDA_DEV_SERVER: '1', TLDA_ENV: 'wire-test', TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1', ...broker.serverEnv },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let daemon, ws, nc, messages
+  try {
+    await waitForServer(child)
+    daemon = await openBrokerDaemon({ brokerHttpUrl: broker.wsUrl, dir, machineId: 'channel-health', envName: 'test' })
+    daemon.socket.send({ type: 'process-liveness', agent_id: 'fleet:recipient', alive: true })
+    const roster = async () => (await getJson(`https://127.0.0.1:${port}/api/fleet-table?filter=recipient`)).agents[0]
+    let row
+    const deadline = Date.now() + 15_000
+    do {
+      row = await roster()
+      if (row.status === 'awake') break
+      await sleep(50)
+    } while (Date.now() < deadline)
+    assert.equal(row.status, 'awake')
+    assert.equal(row.channel_health.symptom, 'no-channel')
+    assert.ok(Number.isFinite(Date.parse(row.channel_health.observed_at)))
+
+    nc = await connect({ servers: broker.natsUrl, user: 'tlda-server', pass: broker.password })
+    const jsm = await jetstreamManager(nc)
+    await assert.rejects(jsm.consumers.info(NOTIFY_STREAM.msg, notifyDurable('fleet:recipient', 'msg')), error => error.status === 404,
+      'a roster observation must not create a consumer')
+    ws = await openFleetWs(port)
+    const sent = await request(ws, 1, 'chat', { from: 'fleet:sender', to: 'recipient', message: 'missing channel proof', _tempId: 'channel-health-absent' })
+    const receipt = sent.receipts[0]
+    assert.equal(receipt.delivery, 'accepted')
+    assert.equal(receipt.status, 'available', 'inbox preference is separate from delivery')
+    assert.equal(receipt.channel_health.symptom, 'no-channel')
+    assert.ok(Number.isFinite(Date.parse(receipt.channel_health.observed_at)))
+    const shown = formatRecipientStatusSummary(sent.recipients, [], sent.receipts)
+    assert.match(shown, /Accepted.*not delivered.*channel is not connected/)
+    assert.ok(shown.includes(receipt.channel_health.observed_at))
+    assert.doesNotMatch(shown, /Notify queued/)
+    const inbox = await request(ws, 2, 'my-task', { agent: 'fleet:recipient', peek: true })
+    assert.deepEqual(inbox.messages[0].metadata.recipient_delivery[0].channel_health, receipt.channel_health)
+    assert.equal((await roster()).status, 'awake')
+
+    // Positive control: a real reader pulls and acknowledges the notice. A new
+    // observation clears the symptom without a chat or process lifecycle edit.
+    const consumer = await jetstream(nc).consumers.get(NOTIFY_STREAM.msg, notifyDurable('fleet:recipient', 'msg'))
+    messages = await consumer.consume({ max_messages: 4 })
+    void (async () => { for await (const message of messages) message.ack() })()
+    const recoveryDeadline = Date.now() + 15_000
+    do {
+      row = await roster()
+      if (row.channel_health.symptom === null) break
+      await sleep(50)
+    } while (Date.now() < recoveryDeadline)
+    assert.equal(row.channel_health.symptom, null)
+    assert.equal(row.status, 'awake')
+    const healthy = await request(ws, 3, 'chat', { from: 'fleet:sender', to: 'recipient', message: 'connected channel proof', _tempId: 'channel-health-present' })
+    assert.equal(healthy.receipts[0].delivery, 'notified')
+    assert.match(formatRecipientStatusSummary(healthy.recipients, [], healthy.receipts), /Notify queued/)
+    const truth = await getJson(`https://127.0.0.1:${port}/api/fleet-roster-truth?filter=recipient`)
+    assert.equal(truth.agents[0].channel_health.symptom, null)
+    assert.equal(truth.agents[0].status, 'awake')
+    const reported = daemon.rpcs.find(rpc => rpc.op === 'notification-symptom')
+    assert.equal(reported?.params.symptom, 'no-channel')
+    assert.equal(reported.params.observed_at, receipt.channel_health.observed_at)
+    assert.ok(daemon.rpcs.every(rpc => !['restart', 'kill-session', 'hibernate'].includes(rpc.op)))
+
+    broker.stop()
+    row = await roster()
+    assert.equal(row.channel_health.symptom, 'unknown', 'broker loss is not a recipient channel verdict')
+    assert.equal(row.status, 'awake')
+    assert.ok(row.channel_health.reason)
+  } finally {
+    messages?.stop()
+    await nc?.close()
+    ws?.close()
+    await daemon?.close()
+    if (child.exitCode == null) {
+      child.kill('SIGTERM')
+      await new Promise(resolve => child.once('exit', resolve))
+    }
+    broker.stop()
+  }
+})
 
 // Generous, and not tuned. `TLDA_WAKE_MCP_ACK_DEADLINE_MS` used to shorten the
 // server's ack deadline to 50ms so these finished quickly; the deadline is

@@ -140,6 +140,19 @@ export async function createFleetBroker(config, { connectImpl = connect, log = c
     ensured.add(agentId)
   }
 
+  async function readerHealth(agentId) {
+    if (!connected || nc.isClosed()) throw new BrokerUnavailableError('broker is not connected; reader health is unknown')
+    let info = null
+    try {
+      info = await jsm.consumers.info(NOTIFY_STREAM.msg, notifyDurable(agentId, 'msg'))
+    } catch (error) {
+      if (!(error instanceof JetStreamApiError) || error.status !== 404) throw error
+    }
+    // An observation, not an outage start time. A roster read must not create
+    // consumers or retain a stale channel verdict after the reader reconnects.
+    return { symptom: readerSymptom(info), observed_at: info?.ts || new Date().toISOString() }
+  }
+
   return {
     // The same connection, for the daemon link (server/lib/daemon-broker-link.mjs).
     transport: { nc, js, jsm },
@@ -169,11 +182,8 @@ export async function createFleetBroker(config, { connectImpl = connect, log = c
       const ack = await js.publish(notifySubject(agentId, cls), JSON.stringify(payload), msgId ? { msgID: msgId } : undefined)
       return { stream: ack.stream, seq: ack.seq, duplicate: ack.duplicate, class: cls }
     },
-    /** The agent's reader, as its daemon should hear it: see `readerSymptom`. */
-    async readerSymptom(agentId) {
-      await ensureConsumers(agentId)
-      return readerSymptom(await jsm.consumers.info(NOTIFY_STREAM.msg, notifyDurable(agentId, 'msg')))
-    },
+    /** The reader symptom and the time the broker observed it. Read-only. */
+    readerHealth,
     async close() {
       await nc.close()
     },

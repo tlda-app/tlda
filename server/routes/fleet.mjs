@@ -217,7 +217,7 @@ function brokerHealthFields(health) {
   return health && typeof health === 'object' ? health : { broker: health }
 }
 
-export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, clearEphemeralState, suppressEchoFor, sendDaemonEphemeral, sendDaemonDurable, resolveRpc, daemonConnections, resolveSpawnTarget, hasOpenFleetSocketForAgent = () => false, reanimateAgent, requireOperationRead, markAgentDeadAndRetire, diskHealth = () => null, brokerHealth = () => null, appLane = async () => null, projectAgentForClient = agent => agent, daemonless = () => false }) {
+export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, clearEphemeralState, suppressEchoFor, sendDaemonEphemeral, sendDaemonDurable, resolveRpc, daemonConnections, resolveSpawnTarget, hasOpenFleetSocketForAgent = () => false, reanimateAgent, requireOperationRead, markAgentDeadAndRetire, diskHealth = () => null, brokerHealth = () => null, channelHealth = async () => null, appLane = async () => null, projectAgentForClient = agent => agent, daemonless = () => false }) {
   const router = Router()
 
   router.get('/api/fleet/operations/:operationId', requireOperationRead, async (req, res) => {
@@ -705,6 +705,9 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
         }
       }
       const page = await readFleetRoster(fleetStore, req.query, { projectAgent: projectAgentForClient, knownProjects, projectParents, signal: controller.signal })
+      await Promise.all(page.agents.map(async row => {
+        if (!controller.signal.aborted) row.channel_health = await channelHealth(row)
+      }))
       if (!controller.signal.aborted) res.json(page)
     } catch (e) {
       if (!controller.signal.aborted) res.status(e.status || 500).json({ error: e.message, ...(e.code ? { code: e.code } : {}) })
@@ -751,6 +754,7 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
       // summary beside totals that disagreed with it.
       const wholeFleet = await fleetStore.getAgentSummary?.() || null
       const summary = summarizeFleetRosterTruth({ roster: servedRoster, matched: page.rows, limit, machineSessions, now, wholeFleet })
+      await Promise.all(summary.agents.map(async row => { row.channel_health = await channelHealth(row) }))
       res.json({
         ...summary,
         matched: page.matched,
