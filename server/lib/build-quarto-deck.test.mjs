@@ -411,6 +411,44 @@ test('withFilteredProjectPreRender strips only Classroom/course-wide/duplicate h
   }
 })
 
+// A book resolves its format's `live` extension only for files in its chapter
+// list; course main comments homework-comparing-estimators out of it, and its
+// master failed with "Unable to read the extension 'live'" (2026-11-15).
+test('a homework master renders in its own place in a book\'s chapter list, with the filtered hooks, and the config is restored', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'quarto-master-book-'))
+  const configPath = join(dir, '_quarto.yml')
+  const listed = [
+    '# authored config', 'project:', '  type: tlda', '  pre-render:',
+    '    - bin/build-handouts.py', '    - python3 scripts/user-hook.py',
+    'book:', '  title: Course', '  chapters:',
+    '    - part: index.qmd', '      chapters:', '        - chapters/intro.qmd', '        - homework/homework-07.qmd # the master',
+    '    - references.qmd', 'format: live-html', '',
+  ].join('\n')
+  const unlisted = listed.replace('        - homework/homework-07.qmd # the master\n', '')
+  const noHooks = unlisted.replace(/  pre-render:\n(?:    - .*\n)+/, '')
+  try {
+    for (const original of [listed, unlisted, noHooks]) {
+      writeFileSync(configPath, original)
+      await withFilteredProjectPreRender(dir, 'homework/homework-07.qmd', async () => {
+        const config = parseYaml(readFileSync(configPath, 'utf8'))
+        const roots = bookRootsFrom(config)
+        assert.equal(roots.filter(root => root === 'homework/homework-07.qmd').length, 1)
+        if (original === listed) assert.equal(roots[2], 'homework/homework-07.qmd')
+        else assert.equal(roots.at(-1), 'homework/homework-07.qmd')
+        if (original !== noHooks) assert.deepEqual(config.project['pre-render'], ['python3 scripts/user-hook.py'])
+      }, { bookMember: true })
+      assert.equal(readFileSync(configPath, 'utf8'), original)
+    }
+    // Without the option the authored list is what Quarto reads.
+    writeFileSync(configPath, unlisted)
+    await withFilteredProjectPreRender(dir, 'homework/homework-07.qmd', async () => {
+      assert.equal(bookRootsFrom(parseYaml(readFileSync(configPath, 'utf8'))).includes('homework/homework-07.qmd'), false)
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('buildQuartoProject runs generate-shared-code.py once upfront whenever compiling or staging a reader companion', async () => {
   assert.equal(projectPreRenderGeneratesSharedCode({ project: { 'pre-render': ['python3 bin/generate-shared-code.py'] } }), true)
   assert.equal(projectPreRenderGeneratesSharedCode({ project: { 'pre-render': ['bin/generate-index.py'] } }), false)
