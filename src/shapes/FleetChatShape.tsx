@@ -4431,7 +4431,7 @@ function FleetChatInner({ shape }: { shape: any }) {
         // nothing else — the card was present and said nothing, which is what
         // Skip meant by "i can see build cards now but there's bvasically no
         // info in them".
-        const { name: projectName, hash, summary, lintFindings = [], mirrorFailed, buildFailed, katexError, runtimeError, runtimeErrorKind, errors = [], warnings = [], buildFiles, lastBuildSuccess } = m.metadata
+        const { name: projectName, hash, summary, lintFindings = [], mirrorFailed, buildFailed, buildCancelled, katexError, runtimeError, runtimeErrorKind, errors = [], warnings = [], buildFiles, lastBuildSuccess } = m.metadata
         const sourceFiles: string[] = Array.isArray(buildFiles) ? buildFiles : []
         const hasDetails = !!(summary || lintFindings.length > 0 || mirrorFailed || buildFailed || katexError || runtimeError || errors.length > 0 || warnings.length > 0 || sourceFiles.length > 0)
         const lintCount = lintFindings.length
@@ -4484,8 +4484,10 @@ function FleetChatInner({ shape }: { shape: any }) {
         const builtHash = String(hash || '').slice(0, 7)
         let statusCls = 'build-result-neutral'
         if (mirrorFailed || buildFailed || katexError || runtimeError || errors.length > 0) statusCls = 'build-result-failed'
-        else if (projectName === doc) statusCls = (viewingVersion && viewingVersion === builtHash) ? 'build-result-current' : 'build-result-stale'
-        const title = buildFailed
+        else if (!buildCancelled && projectName === doc) statusCls = (viewingVersion && viewingVersion === builtHash) ? 'build-result-current' : 'build-result-stale'
+        const title = buildCancelled
+          ? `Build cancelled — <strong>${esc(projectName)}</strong>`
+          : buildFailed
           ? `Build failed — <strong>${esc(projectName)}</strong>`
           : katexError
           ? `Math failed to render — <strong>${esc(projectName)}</strong>`

@@ -3987,9 +3987,9 @@ onGlobalEvent(async (event) => {
     }
   }
   if (event?.type === 'build-card' && fleetStore && event.name) {
-    const { name: docName, hash, lintFindings = [], mirrorFailed, buildFailed, katexError, errors = [], warnings = [], editedBy, syncRefused } = event
+    const { name: docName, hash, lintFindings = [], mirrorFailed, buildFailed, buildCancelled, katexError, errors = [], warnings = [], editedBy, syncRefused } = event
     let cardWarnings = warnings
-    if (!buildFailed) {
+    if (!buildFailed && !buildCancelled) {
       try {
         const courseWarnings = await courseLocationWarnings({
           project: docName, primaryBook: configuredPrimaryBook(),
@@ -4011,7 +4011,9 @@ onGlobalEvent(async (event) => {
         console.warn(`[build:${docName}@${hash}] course location warning unavailable: ${error.message}`)
       }
     }
-    const text = buildFailed
+    const text = buildCancelled
+      ? `Build cancelled — ${docName}`
+      : buildFailed
       ? `❌ Build failed — ${docName}: ${buildFailed}`
       : mirrorFailed
       ? `⚠️ Mirror failed — ${docName} (${hash}): ${mirrorFailed}`
@@ -4025,7 +4027,7 @@ onGlobalEvent(async (event) => {
     // An agent that changed a figure and the prose beside it is asked what the
     // prose change does, on its own card only (figure-prose-lint.mjs).
     let figureFindings = []
-    if (editedBy && !editorIsHuman && hash && !buildFailed) {
+    if (editedBy && !editorIsHuman && hash && !buildFailed && !buildCancelled) {
       try {
         const { shadowRepoDir } = await import('./lib/shadow-repo.mjs')
         const changes = await figureProseChangesInShadow({ shadowDir: shadowRepoDir(docName), hash })
@@ -4054,7 +4056,7 @@ onGlobalEvent(async (event) => {
     })
     // A refused sync is not a save: wildfire-plos's checkout standing on the
     // wrong branch reported "a save ... with no saver" every half hour.
-    if (!editedBy && !syncRefused && noteUnattributedBuildCard(docName)) {
+    if (!editedBy && !syncRefused && !buildCancelled && noteUnattributedBuildCard(docName)) {
       const notice = `A save of ${docName} built (${hash || 'no build'}) with no saver identified; its card went to ${workingAgents.length ? `the ${workingAgents.length} awake agent(s) working on it` : 'no agent, since none awake is working on it'}. Further unattributed saves of ${docName} in the next six hours are not reported.`
       await tellAppLane(notice, { type: 'build_unattributed', name: docName, hash: hash || null })
     }

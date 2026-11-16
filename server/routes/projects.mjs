@@ -47,7 +47,7 @@ import {
   serializeProjectStoreOperation,
 } from '../lib/project-store.mjs'
 import { deriveBookCollections, hasRetainedBookPage } from '../lib/book-collections.mjs'
-import { deleteProjectAndBuildSubmissions, serializedPublication, withBuildAdmissionsHeld, rerunFailedRevision, rebuildMissingArtifacts, reconcileStrandedLifecycles, acceptedRevisionBuildStatus, isRevisionQueued } from '../lib/build-dispatch.mjs'
+import { deleteProjectAndBuildSubmissions, serializedPublication, withBuildAdmissionsHeld, rerunFailedRevision, rebuildMissingArtifacts, reconcileStrandedLifecycles, acceptedRevisionBuildStatus, isRevisionQueued, killBuild } from '../lib/build-dispatch.mjs'
 
 // The wire status says `building` for a waiting build and a running one alike, as it
 // always has, so nothing that waits on it changes. This says which: true only while
@@ -2278,6 +2278,16 @@ router.get('/:name/toc-marks', requireRead, async (req, res) => {
   })
 })
 
+
+router.post('/:name/builds/cancel', requireOperatorWrite, async (req, res) => {
+  try {
+    if (!await readProject(req.params.name)) return res.status(404).json({ error: 'Project not found' })
+    const builds = await killBuild(req.params.name)
+    res.status(builds.some(row => row.state === 'running') ? 202 : 200).json({ project: req.params.name, builds })
+  } catch (error) {
+    res.status(error.status || 500).json({ error: error.message })
+  }
+})
 
 // Build status + log
 router.post('/:name/build/accepted-revision', requireOperatorWrite, async (req, res) => {

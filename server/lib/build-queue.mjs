@@ -352,7 +352,9 @@ export function createBuildQueue({
         await settle(
           row,
           cancelled ? 'killed' : workerFailure ? 'failed' : 'complete',
-          workerFailure
+          cancelled
+            ? { reason: job.cancelReason || 'cancelled', exitCode: code }
+            : workerFailure
             ? {
                 error: workerFailure.message,
                 errorStack: workerFailure.remoteStack || workerFailure.stack,
@@ -360,9 +362,7 @@ export function createBuildQueue({
                 ...(budgetExceeded ? { reason: 'build-time-budget' } : {}),
                 diagnostics: workerFailure.diagnostics ?? null,
               }
-            : cancelled
-              ? { reason: job.cancelReason || 'cancelled', exitCode: code }
-              : { exitCode: code },
+            : { exitCode: code },
         )
         await drain()
       })
@@ -541,8 +541,23 @@ export function createBuildQueue({
 
   async function killBuild(project) {
     return transition(async () => {
-      for (const row of store.list('pending', project)) await settle(row, 'killed', { reason: 'cancelled', pending: true })
-      for (const job of running.values()) if (job.name === project) job.cancel()
+      const affected = []
+      for (const row of store.list('pending', project)) {
+        await settle(row, 'killed', { reason: 'cancelled', pending: true })
+        affected.push({ row, action: 'cancelled' })
+      }
+      for (const job of running.values()) {
+        if (job.name !== project) continue
+        const row = store.get(project, job.sourceRevision)
+        job.cancel()
+        affected.push({ row, action: 'cancel_requested' })
+      }
+      // A running worker settles on exit, outside this transition. Report the
+      // row as it stands; sending cancel is not proof that the process exited.
+      return affected.map(({ row, action }) => {
+        const current = store.get(project, row.revision)
+        return { id: current.id, revision: current.revision, state: current.state, reason: current.terminal_reason, action }
+      })
     })
   }
 

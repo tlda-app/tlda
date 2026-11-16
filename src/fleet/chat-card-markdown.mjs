@@ -37,12 +37,14 @@ const messageOf = (entry) => {
 
 function buildResultMarkdown(metadata) {
   const {
-    name, hash, summary, lintFindings = [], mirrorFailed, buildFailed, katexError,
+    name, hash, summary, lintFindings = [], mirrorFailed, buildFailed, buildCancelled, katexError,
     runtimeError, runtimeErrorKind, errors = [], warnings = [],
     buildFiles, lastBuildSuccess, lastMirrorSuccess,
   } = metadata
 
-  const title = buildFailed
+  const title = buildCancelled
+    ? `Build cancelled — ${name}`
+    : buildFailed
     ? `Build failed — ${name}`
     : katexError
     ? `Math failed to render — ${name}`

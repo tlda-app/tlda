@@ -131,7 +131,7 @@ const TOP_LEVEL_COMMANDS = [
   ['config', 'configure tlda'],
   ['mcp', 'run the deployed MCP over stdio'],
   ['system', 'show server, daemon, deploy stamp, and fleet runtime identity'],
-  ['build', 'rebuild a project from its published source revision'],
+  ['build', 'rebuild a project, or cancel its pending and running builds'],
   ['doctor', 'health check'],
   ['logs', 'unified logs across all sources'],
   ['completions', 'output zsh completion script'],
@@ -276,7 +276,7 @@ const COMMAND_HELP = {
   status:  'tlda project status [name]\n\n  Show build status for a project.',
   errors:  'tlda project errors [name] [--wait]\n\n  Extract LaTeX errors and warnings from the last build log.\n  With --wait (-w), blocks until the current build finishes.',
   'clear-cache': 'tlda project clear-cache <name> [--dry-run]\n\n  Delete the compiler caches carried into the project\'s builds (knitr chunk\n  caches, _freeze, .quarto state). The next build starts cold. Output and\n  source are never touched.\n  With --dry-run, lists what would be deleted without deleting.',
-  build:   'tlda build [name]\n\n  Submit the bound checkout and trigger its build.\n\ntlda build <name> --accepted-revision <full SHA>\n\n  Retry the exact server-held accepted revision only when its recorded build failed or was killed.\n  Waits for this replacement attempt and returns its terminal outcome without submitting local edits.',
+  build:   'tlda build [name]\n\n  Submit the bound checkout and trigger its build.\n\ntlda build cancel <project>\n\n  Cancel the project\'s pending and running builds. Reports each submission,\n  revision and queue state. Running builds settle when the worker exits.\n\ntlda build <name> --accepted-revision <full SHA>\n\n  Retry the exact server-held accepted revision only when its recorded build failed or was killed.\n  Waits for this replacement attempt and returns its terminal outcome without submitting local edits.',
   delete:  'tlda project delete <name>\n\n  Delete a project and all its data.',
   rename:  'tlda project rename [project] [--title "Title"] [--dir <name-or-path>]\n\n  Update a project\'s display title, its linked checkout directory, or both.\n  Pass a single directory name to rename in place, or a path to move it.',
   server:  'tlda server [start|restart|stop|status|log|install|uninstall]\n\n  launchd supervises an installed server. Start and stop refuse rather than overriding that supervision; restart terminates the process and KeepAlive returns it. Config apply reconciles the service declaration.',
@@ -4077,6 +4077,20 @@ async function cmdStatus() {
 }
 
 async function cmdBuild() {
+  if (getPositional(0) === 'cancel') {
+    const name = getPositional(1)
+    if (!name || getPositional(2) || hasFlag('accepted-revision')) {
+      console.error('Usage: tlda build cancel <project>')
+      process.exit(1)
+    }
+    const data = await api('POST', `/api/projects/${encodeURIComponent(name)}/builds/cancel`)
+    if (!Array.isArray(data?.builds)) throw new Error(`Build cancel for "${name}" returned an unexpected response`)
+    if (!data.builds.length) console.log(`${name}: nothing pending or running`)
+    for (const row of data.builds) {
+      console.log(`${name}: submission ${row.id}, revision ${row.revision}: ${row.action === 'cancel_requested' ? 'cancellation requested' : 'cancelled'} (queue state: ${row.state}${row.reason ? `; ${row.reason}` : ''})`)
+    }
+    return
+  }
   await requireTeachingOperation('rebuild', cliTeachingOverride())
   const name = getPositional(0) || await inferProjectName()
   if (!name) exitNotLinkedHere('tlda build <name>')

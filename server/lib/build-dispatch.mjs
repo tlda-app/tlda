@@ -1674,7 +1674,7 @@ export function createDispatcherWithOptions(transport, options = {}) {
     serializeProject: async (_project, operation) => operation(),
     recordAdmission,
     checkBeforeAdmit: refuseConflictingLiveRoots,
-    recordDisposition,
+    recordDisposition: (job, state, result) => recordDisposition(job, state, result, sinks),
     async getCurrentHead(name) {
       return (await (await sourceLifecycleStore(name)).gitRepository()).head(name)
     },
@@ -2146,7 +2146,19 @@ async function recordAdmission(job, { liveRoots = null } = {}) {
  * is what erased sibling failures. Legacy and scope rows keep the
  * whole-project record exactly as before.
  */
-async function recordDisposition(job, state, result = null) {
+async function recordDisposition(job, state, result = null, sinks = SINKS) {
+  if (state === 'killed' && result?.reason === 'cancelled') {
+    const lifecycle = await sourceLifecycleStore(job.name)
+    const actor = await readRevisionActor(await lifecycle.gitRepository(), job.sourceRevision)
+    sinks.emitGlobalEvent('build-card', {
+      name: job.name,
+      buildCancelled: true,
+      sourceRevision: job.sourceRevision,
+      acceptSeq: job.acceptSeq,
+      summary: `Submission ${job.acceptSeq}, revision ${job.sourceRevision}, was cancelled.`,
+      editedBy: actor.actor,
+    })
+  }
   // A settled build that is not a failure records nothing here. Whether a
   // revision is still building, and how a replaced, cancelled or silently
   // completed build ended, is read from its queue row when the status is
