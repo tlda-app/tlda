@@ -484,14 +484,6 @@ const classroomStore = new ClassroomStore()
 // Initialize stores
 await traceStartupPhase('init-project-store', () => initProjectStore(PROJECTS_DIR))
 initSyncRooms(PROJECTS_DIR, {
-  assertRoomExists: async docName => {
-    // Classroom overlays have their own room identities; ordinary document
-    // rooms belong to a project and must not resurrect it on reconnect.
-    const decoded = docsProjectName(docName)
-    if (decoded.startsWith('doc-') && !decoded.includes('::') && !await readProject(decoded.slice(4))) {
-      throw Object.assign(new Error(`Project for room "${docName}" not found`), { status: 404 })
-    }
-  },
   onSignalFailure: reportSyncSignalFailure,
   onShapeChanged: emitShapeChangedDebounced,
 })

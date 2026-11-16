@@ -55,6 +55,12 @@ const rooms = new Map()
 const roomLoads = new Map()
 const roomWrites = new Map()
 const deletingRooms = new Set()
+const deletedRooms = new Set()
+
+/** Creating a project explicitly permits its room to open again. */
+export function allowCreatedProjectRoom(docName) {
+  deletedRooms.delete(docName)
+}
 
 function trackRoomWrite(docName, promise) {
   if (!roomWrites.has(docName)) roomWrites.set(docName, new Set())
@@ -84,7 +90,9 @@ export async function withRoomDisposed(docName, removeFiles) {
     const projectName = docName.startsWith('doc-') ? docName.slice(4) : docName
     for (const key of shapeAtCache.keys()) if (key.startsWith(`${projectName}:`)) shapeAtCache.delete(key)
     await Promise.allSettled([...(roomWrites.get(docName) || [])])
-    return await removeFiles()
+    const result = await removeFiles()
+    deletedRooms.add(docName)
+    return result
   } finally {
     deletingRooms.delete(docName)
   }
@@ -197,7 +205,6 @@ let signalFailureReporter = null
 
 /** @type {((docName: string, changes: object[]) => void) | null} */
 let shapeChangeReporter = null
-let assertRoomExists = null
 
 
 /** @type {Map<string, Set<(event: object) => void>>} */
@@ -212,7 +219,6 @@ export function initSyncRooms(dir, options = {}) {
   projectsDir = dir
   signalFailureReporter = typeof options.onSignalFailure === 'function' ? options.onSignalFailure : null
   shapeChangeReporter = typeof options.onShapeChanged === 'function' ? options.onShapeChanged : null
-  assertRoomExists = options.assertRoomExists || null
   // Unref'd, so a test that forgets to stop it still exits.
   if (options.evictIdleRooms !== false) startRoomEvictionSweep()
 }
@@ -535,6 +541,7 @@ function _releaseRoomLoadSlot() {
 
 export async function getOrCreateRoom(docName) {
   if (deletingRooms.has(docName)) throw new Error(`Room ${docName} is being deleted`)
+  if (deletedRooms.has(docName)) throw Object.assign(new Error(`Room "${docName}" was deleted`), { status: 404 })
   if (rooms.has(docName)) {
     // Touched, so restart its idle clock. Deliberately a refresh rather than a
     // delete: most access is server-side and opens no session, so clearing the
@@ -549,7 +556,6 @@ export async function getOrCreateRoom(docName) {
   await _acquireRoomLoadSlot()
   try {
     if (deletingRooms.has(docName)) throw new Error(`Room ${docName} is being deleted`)
-    await assertRoomExists?.(docName)
     // Re-check: another caller may have created it while we waited for a slot.
     if (rooms.has(docName)) return rooms.get(docName)
 

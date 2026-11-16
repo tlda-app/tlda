@@ -38,8 +38,16 @@ test('delete closes an open canvas room before shutdown flush can recreate its d
   assert.equal(existsSync(directory), false)
   assert.equal(room.isClosed(), true)
   assert.equal(listActiveRooms().includes('doc-paper'), false)
+  await assert.rejects(getOrCreateRoom('doc-paper'), /was deleted/)
   assert.equal(existsSync(join(root, 'kept', 'sync-snapshot.json')), true, 'positive control: remaining rooms still save')
   assert.equal(kept.isClosed(), true, 'the kept room was normally evicted')
+})
+
+test('an unregistered room that this process did not delete still opens', async t => {
+  const { root } = await setup(t)
+  assert.equal(existsSync(join(root, 'unregistered', 'project.json')), false)
+  const room = await getOrCreateRoom('doc-unregistered')
+  assert.equal(room.isClosed(), false)
 })
 
 test('normal delete removes a snapshot residue whose metadata is already absent', async t => {

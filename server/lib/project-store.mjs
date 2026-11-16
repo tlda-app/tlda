@@ -33,7 +33,7 @@ import { readSourceScanText } from './source-scan-text.mjs'
 import { BOOK_NAMES, QUARTO_NAMES } from '../../shared/quarto-project-config.mjs'
 import { parse as parseYaml } from 'yaml'
 import { parseBuildTreeTrailer } from '../../shared/build-tree-trailers.mjs'
-import { withRoomDisposed } from './sync-rooms.mjs'
+import { allowCreatedProjectRoom, withRoomDisposed } from './sync-rooms.mjs'
 
 let projectsDir = null
 let projectFilesDb = null
@@ -225,6 +225,7 @@ export function createProject({ name, title, mainFile, format = null, documentRo
   }
 
   writeFileSync(join(dir, 'project.json'), JSON.stringify(project, null, 2))
+  allowCreatedProjectRoom(`doc-${name}`)
   return project
 }
 
