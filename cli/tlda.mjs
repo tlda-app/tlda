@@ -4129,17 +4129,22 @@ async function cmdErrors() {
 
   if (revision) {
     // A build answers for this revision when it built exactly it, or a later
-    // revision the local checkout knows contains it.
+    // revision the project's bound checkout knows contains it.
+    const checkout = bookSourceBindings(CONFIG_DIR, DAEMON_WORLD_SUFFIX)
+      .find(row => row.name === name && existsSync(join(row.sourceDir, '.git')))?.sourceDir || null
     const covers = built => {
       if (!built) return false
       if (built.startsWith(revision) || revision.startsWith(built)) return true
+      if (!checkout) return false
       try {
-        execFileSync('git', ['merge-base', '--is-ancestor', revision, built], { stdio: 'ignore' })
+        execFileSync('git', ['-C', checkout, 'merge-base', '--is-ancestor', revision, built], { stdio: 'ignore' })
         return true
       } catch { return false }
     }
     const started = Date.now()
-    process.stderr.write(`Waiting for a finished build of ${revision.slice(0, 12)}...`)
+    process.stderr.write(checkout
+      ? `Waiting for a finished build of ${revision.slice(0, 12)}...`
+      : `No bound checkout of ${name} on this machine, so ancestry can't be checked here; waiting for an exact build of ${revision.slice(0, 12)}...`)
     while (data.building || !covers(data.sourceRevision)) {
       if (Date.now() - started > timeoutSec * 1000) {
         process.stderr.write('\n')
