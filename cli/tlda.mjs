@@ -274,7 +274,7 @@ const COMMAND_HELP = {
   open:    'tlda project open [name]\n\n  Open the viewer in the default browser (RW token = presenter permission).',
   share:   'tlda project share [name|.]\n\n  Print a reachable viewer URL with the read-only token.\n    (no arg)  share the index page (root /)\n    .         share the project inferred from the current directory\n    <name>    share that specific project\n  Uses the configured remote server when active, otherwise Funnel/Tailscale/LAN.\n  Does not print localhost as a share URL for users on another machine.\n  Recipients can annotate but cannot present.',
   status:  'tlda project status [name]\n\n  Show build status for a project.',
-  errors:  'tlda project errors [name] [--wait]\n\n  Extract LaTeX errors and warnings from the last build log.\n  With --wait (-w), blocks until the current build finishes.',
+  errors:  'tlda project errors [name] [--wait] [--revision <sha>] [--timeout <seconds>]\n\n  Report the last build of the project (LaTeX, Quarto or Markdown): its revision,\n  status, errors and warnings.\n  With --wait (-w), blocks until the current build finishes.\n  With --revision <sha>, waits for a finished build of that source revision (or of a\n  later one that contains it, when the bound checkout can tell), so an edit you just\n  saved is not answered with the previous build. --timeout bounds the wait (default 900 s).',
   'clear-cache': 'tlda project clear-cache <name> [--dry-run]\n\n  Delete the compiler caches carried into the project\'s builds (knitr chunk\n  caches, _freeze, .quarto state). The next build starts cold. Output and\n  source are never touched.\n  With --dry-run, lists what would be deleted without deleting.',
   build:   'tlda build [name]\n\n  Submit the bound checkout and trigger its build.\n\ntlda build cancel <project>\n\n  Cancel the project\'s pending and running builds. Reports each submission,\n  revision and queue state. Running builds settle when the worker exits.\n\ntlda build <name> --accepted-revision <full SHA>\n\n  Retry the exact server-held accepted revision only when its recorded build failed or was killed.\n  Waits for this replacement attempt and returns its terminal outcome without submitting local edits.',
   delete:  'tlda project delete <name>\n\n  Delete a project and all its data.',
@@ -301,7 +301,7 @@ COMMAND_HELP.config += '\n  --authorize-cloud-account <new-machine> explicitly a
 
 // Flags that take a value (--flag value). All others are boolean.
 const VALUE_FLAGS = new Set([
-  'server', 'dir', 'title', 'main', 'debounce', 'token', 'format',
+  'server', 'dir', 'title', 'main', 'debounce', 'token', 'format', 'revision',
   'session', 'target', 'timeout', 'id', 'worktree', 'port', 'browser',
   'model', 'cwd', 'effort', 'mode', 'name', 'kind', 'course-dir',
   'agent-id', 'policy', 'permissions', 'machine', 'limit', 'poll', 'config',
@@ -4122,8 +4122,35 @@ async function cmdErrors() {
   if (!name) exitNotLinkedHere('tlda project errors <name>')
 
   const wait = hasFlag('wait') || hasFlag('w')
+  const revision = getFlag('revision')
+  const timeoutSec = Number(getFlag('timeout') || 900)
 
   let data = await api('GET', `/api/projects/${name}/build/errors`)
+
+  if (revision) {
+    // A build answers for this revision when it built exactly it, or a later
+    // revision the local checkout knows contains it.
+    const covers = built => {
+      if (!built) return false
+      if (built.startsWith(revision) || revision.startsWith(built)) return true
+      try {
+        execFileSync('git', ['merge-base', '--is-ancestor', revision, built], { stdio: 'ignore' })
+        return true
+      } catch { return false }
+    }
+    const started = Date.now()
+    process.stderr.write(`Waiting for a finished build of ${revision.slice(0, 12)}...`)
+    while (data.building || !covers(data.sourceRevision)) {
+      if (Date.now() - started > timeoutSec * 1000) {
+        process.stderr.write('\n')
+        console.error(red(`No finished build of ${revision} after ${timeoutSec} s. The server's latest build is ${data.sourceRevision || 'none'} (submission ${data.acceptSeq ?? '?'}, ${data.building ? (data.queued ? 'queued' : 'building') : data.status}).`))
+        process.exit(1)
+      }
+      await new Promise(r => setTimeout(r, 2000))
+      data = await api('GET', `/api/projects/${name}/build/errors`)
+    }
+    process.stderr.write('\n')
+  }
 
   if (data.building && wait) {
     const phaseLabel = p => p ? ` (${p})` : ''
