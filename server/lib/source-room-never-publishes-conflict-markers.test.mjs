@@ -65,12 +65,22 @@ function roomTree(root, project) {
  * left in the room where nobody would learn of it.
  */
 function daemonOver(root, revisions, held) {
-  roomTree(root, 'paper')
+  const working = roomTree(root, 'paper')
+  git(working, 'tag', 'r1')
+  writeFileSync(join(working, 'doc.md'), revisions.r2)
+  git(working, 'add', 'doc.md')
+  git(working, 'commit', '-qm', 'accepted change')
+  git(working, 'tag', 'r2')
+  git(working, 'checkout', '-q', 'tlda/paper')
   return createSourceRoomDaemon({
+    serializedPublication: async (_project, operation) => operation(),
     projectDir: project => join(root, project),
     readProject: async name => ({ name, mainFile: 'doc.md' }),
     sourceLifecycleStore: async () => ({
-      gitRepository: async () => ({ head: async () => null }),
+      gitRepository: async () => ({ head: async () => revisions.accepted || 'r1',
+        readManifest: async revision => [{ path: 'doc.md', mode: '100644', sha256: revision }],
+        readBlobBytes: async revision => Buffer.from(revisions[revision]),
+      }),
       readCurrentFile: async () => ({ content: Buffer.from(BASE) }),
       readRevisionFile: async (revisionId) => Buffer.from(revisions[revisionId] ?? ''),
     }),
@@ -100,7 +110,8 @@ test('an accepted revision that conflicts with the room never publishes conflict
   const root = mkdtempSync(join(tmpdir(), 'tlda-room-conflict-'))
   const held = []
   try {
-    const daemon = daemonOver(root, { r1: BASE, r2: FROM_DISK }, held)
+    const revisions = { r1: BASE, r2: FROM_DISK }
+    const daemon = daemonOver(root, revisions, held)
     const room = await daemon.getRoom('paper', 'doc.md')
     room.heldRevision = 'r1'
 
@@ -111,6 +122,7 @@ test('an accepted revision that conflicts with the room never publishes conflict
     })
 
     // THE DISK SIDE: an accepted revision changing the SAME line arrives.
+    revisions.accepted = 'r2'
     await daemon.applyAcceptedSourceMutation({
       project: 'paper',
       previousRevision: 'r1',
@@ -142,7 +154,8 @@ test('reconciling a stale room onto a conflicting revision never publishes confl
   const root = mkdtempSync(join(tmpdir(), 'tlda-room-reconcile-'))
   const held = []
   try {
-    const daemon = daemonOver(root, { r1: BASE, r2: FROM_DISK }, held)
+    const revisions = { r1: BASE, r2: FROM_DISK }
+    const daemon = daemonOver(root, revisions, held)
     const room = await daemon.getRoom('paper', 'doc.md')
     room.heldRevision = 'r1'
     room.ydoc.transact(() => {
@@ -154,6 +167,7 @@ test('reconciling a stale room onto a conflicting revision never publishes confl
     // left `revision` undefined, `reconcileRoomToRevision` returned at its
     // first guard, and this test passed against the UNFIXED code -- a gate that
     // could not go red. Its counterfactual is what caught that.
+    revisions.accepted = 'r2'
     await daemon.headChanged('paper', 'r2')
 
     assertNotConflicted(room.ytext.toString(), 'reconcileRoomToRevision')
@@ -180,7 +194,8 @@ test('a held edit is announced to the editor so the file can be marked', async (
   const root = mkdtempSync(join(tmpdir(), 'tlda-room-held-mark-'))
   const held = []
   try {
-    const daemon = daemonOver(root, { r1: BASE, r2: FROM_DISK }, held)
+    const revisions = { r1: BASE, r2: FROM_DISK }
+    const daemon = daemonOver(root, revisions, held)
     const room = await daemon.getRoom('paper', 'doc.md')
     room.heldRevision = 'r1'
 
@@ -193,6 +208,7 @@ test('a held edit is announced to the editor so the file can be marked', async (
       room.ytext.insert(0, FROM_BROWSER)
     })
 
+    revisions.accepted = 'r2'
     await daemon.applyAcceptedSourceMutation({
       project: 'paper',
       previousRevision: 'r1',

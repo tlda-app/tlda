@@ -1,26 +1,44 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createSourceRoomDaemon, sourceRoomDaemonKey } from './source-room-daemon.mjs'
 
 test('source-room edits and published heads use its canonical Git manager', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-source-room-git-'))
+  const working = join(root, 'paper', '.source-room', 'working')
+  mkdirSync(working, { recursive: true })
+  const git = (...args) => execFileSync('git', args, { cwd: working, encoding: 'utf8' }).trim()
+  git('init', '-q', '-b', 'tlda/paper')
+  git('config', 'user.email', 'test@example.invalid')
+  git('config', 'user.name', 'test')
+  let accepted = null, submittedRevision
   const calls = []
   const manager = {
     bindSource: (...args) => calls.push(['bind', ...args]),
     sync: async (...args) => calls.push(['sync', ...args]),
     // The room stands on its project branch like any other checkout.
     standOnWorkBranch: async (...args) => { calls.push(['stand', ...args]); return { ok: true, status: 'moved' } },
-    queuePaths: (...args) => calls.push(['queue', ...args]),
+    submitRoomFiles: async (project, operation) => {
+      calls.push(['submit', project, operation.files.map(file => file.path)])
+      git('add', 'main.md')
+      git('commit', '-qm', 'room edit')
+      submittedRevision = git('rev-parse', 'HEAD')
+      return { ok: true, revision: submittedRevision }
+    },
     headChanged: async (...args) => { calls.push(['head', ...args]); return { ok: true } },
   }
   const lifecycle = {
-    gitRepository: async () => ({ head: async () => null }),
+    gitRepository: async () => ({ head: async () => accepted,
+      readManifest: async revision => [{ path: 'main.md', mode: '100644', sha256: git('rev-parse', `${revision}:main.md`) }],
+      readBlobBytes: async blob => execFileSync('git', ['cat-file', 'blob', blob], { cwd: working }),
+    }),
     readCurrentFile: async () => ({ content: Buffer.from('start') }),
   }
   const daemon = createSourceRoomDaemon({
+    serializedPublication: async (_project, operation) => operation(),
     projectDir: project => join(root, project),
     readProject: async name => ({ name, mainFile: 'main.md' }),
     sourceLifecycleStore: async () => lifecycle,
@@ -34,12 +52,14 @@ test('source-room edits and published heads use its canonical Git manager', asyn
   try {
     const room = await daemon.getRoom('paper', 'main.md')
     room.ytext.insert(room.ytext.length, ' edit')
-    await new Promise(resolve => setTimeout(resolve, 30))
-    assert.deepEqual(calls.find(call => call[0] === 'queue'), ['queue', 'paper', ['main.md']])
+    assert.equal(calls.some(call => call[0] === 'submit'), false, 'typing waits for an explicit flush')
+    await daemon.flushRoom(room)
+    assert.deepEqual(calls.find(call => call[0] === 'submit'), ['submit', 'paper', ['main.md']])
     assert.equal(calls.find(call => call[0] === 'bind')[3].mainFile, 'main.md')
-    await daemon.headChanged('paper', 'revision-published')
-    assert.deepEqual(calls.at(-1), ['head', 'paper', 'revision-published'])
-    assert.equal(room.heldRevision, 'revision-published')
+    accepted = submittedRevision
+    await daemon.headChanged('paper', accepted)
+    assert.deepEqual(calls.at(-1), ['head', 'paper', accepted])
+    assert.equal(room.heldRevision, accepted)
     assert.equal(sourceRoomDaemonKey('paper'), 'source-room:paper')
   } finally {
     daemon.closeAll()
@@ -54,17 +74,13 @@ test('whole-file source-room submissions wait for the Git proposal', async () =>
     bindSource: (...args) => calls.push(['bind', ...args]),
     sync: async (...args) => calls.push(['sync', ...args]),
     standOnWorkBranch: async () => ({ ok: true }),
-    remoteOperation: async (_project, operation, params) => {
-      calls.push(['remote', operation, params.path])
-      return { tracked: true }
-    },
-    queuePaths: (...args) => calls.push(['queue', ...args]),
-    submit: async (...args) => {
-      calls.push(['submit', ...args])
+    submitRoomFiles: async (project, operation) => {
+      calls.push(['submit', project, operation.files.map(file => [file.path, file.content.toString()])])
       return { ok: true, revision: 'abc123' }
     },
   }
   const daemon = createSourceRoomDaemon({
+    serializedPublication: async (_project, operation) => operation(),
     projectDir: project => join(root, project),
     readProject: async name => ({
       name,
@@ -83,10 +99,8 @@ test('whole-file source-room submissions wait for the Git proposal', async () =>
       status: 202,
       body: { ok: true, status: 'submitted', revision: 'abc123' },
     })
-    assert.deepEqual(calls.find(call => call[0] === 'bind')[3].documentRoots, [
-      { path: 'deck.html', format: 'slides' },
-    ])
-    assert.deepEqual(calls.find(call => call[0] === 'submit'), ['submit', 'slides'])
+    assert.deepEqual(calls.find(call => call[0] === 'bind')[3].documentRoots, [], 'the project branch determines roots')
+    assert.deepEqual(calls.find(call => call[0] === 'submit'), ['submit', 'slides', [['deck.html', '<h1>Deck</h1>']]])
   } finally {
     daemon.closeAll()
     rmSync(root, { recursive: true, force: true })

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createSourceRoomDaemon } from './source-room-daemon.mjs'
@@ -32,8 +33,26 @@ const CONTENT = {
 }
 
 function harness(root, head) {
+  const working = join(root, 'paper', '.source-room', 'working')
+  if (!existsSync(join(working, '.git'))) {
+    mkdirSync(working, { recursive: true })
+    const git = (...args) => execFileSync('git', args, { cwd: working })
+    git('init', '-q', '-b', 'tlda/paper')
+    git('config', 'user.email', 'test@example.invalid')
+    git('config', 'user.name', 'test')
+    for (const [revision, content] of Object.entries(CONTENT)) {
+      writeFileSync(join(working, 'main.md'), content)
+      git('add', 'main.md')
+      git('commit', '-qm', revision)
+      git('tag', revision)
+    }
+    git('checkout', '-q', '-B', 'tlda/paper', 'r1')
+  }
   const lifecycle = {
-    gitRepository: async () => ({ head: async () => head() }),
+    gitRepository: async () => ({ head: async () => head(),
+      readManifest: async revision => [{ path: 'main.md', mode: '100644', sha256: revision }],
+      readBlobBytes: async revision => Buffer.from(CONTENT[revision]),
+    }),
     readCurrentFile: async () => ({ content: Buffer.from(CONTENT[head()] || '') }),
     readRevisionFile: async (revisionId) => Buffer.from(CONTENT[revisionId] ?? ''),
   }
@@ -46,6 +65,7 @@ function harness(root, head) {
     headChanged: async () => ({ ok: true }),
   }
   return createSourceRoomDaemon({
+    serializedPublication: async (_project, operation) => operation(),
     projectDir: project => join(root, project),
     readProject: async name => ({ name, mainFile: 'main.md' }),
     sourceLifecycleStore: async () => lifecycle,
@@ -112,7 +132,7 @@ test('catching a room up does not take away text the person has not saved', asyn
     const room = await daemon.getRoom('paper', 'main.md')
     // Typed and not yet submitted. An overwrite would be a worse bug than the
     // one being fixed, so the catch-up goes through a three-way merge.
-    room.ytext.insert(room.ytext.length, 'mine, unsaved\n')
+    room.ytext.insert(0, 'mine, unsaved\n')
 
     head = 'r2'
     await daemon.headChanged('paper', 'r2')

@@ -68,6 +68,7 @@ test('a colliding file is moved aside, the stand is retried, and nothing is lost
       },
     }
     const daemon = createSourceRoomDaemon({
+      serializedPublication: async (_project, operation) => operation(),
       projectDir: project => join(root, project),
       readProject: async name => ({ name, mainFile: 'main.md' }),
       sourceLifecycleStore: async () => ({
@@ -81,7 +82,9 @@ test('a colliding file is moved aside, the stand is retried, and nothing is lost
       log: { info() {}, warn() {}, error() {} },
     })
 
-    await daemon.getRoom('paper', 'main.md')
+    // Preservation is still required, but an unverified local buffer may not
+    // be adopted as accepted source merely because checkout now succeeds.
+    await assert.rejects(daemon.getRoom('paper', 'main.md'), /unrecorded local text has no verified settled base/)
 
     assert.equal(attempts.length, 2, 'it retried after clearing the collision rather than giving up')
     assert.equal(attempts[0], true, 'the colliding file was present on the first attempt')
