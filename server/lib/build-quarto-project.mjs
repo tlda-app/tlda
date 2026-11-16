@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { deckPageInfo, hasSlidesContainer, parseRevealSlides } from './slides-parser.mjs'
 import { compileQuartoRoot } from './build-quarto-root.mjs'
 import { checkCourseMacros } from './student-companions.mjs'
+import { canvasMarksFigureWarnings } from './canvas-marks-check.mjs'
 import { childFailureDetail, streamChildOutput } from './child-output.mjs'
 import { describeArtifactMiss, newBuildId, retainArtifact, retainedArtifact } from './build-artifacts.mjs'
 import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
@@ -589,6 +590,12 @@ export async function buildQuartoProject(name, log = console.log, {
       }
       for (const output of results) {
         if (marked) stampRenderedQuartoRoot(output.outputPath, root, marked.count, log, marked.files, marked.ranges)
+      }
+      // A drawable figure the reader could not calibrate attaches nothing on
+      // the page; the build that rendered it says so, on this document.
+      for (const output of results) {
+        if (!/\.html?$/i.test(output.outputPath)) continue
+        for (const warning of canvasMarksFigureWarnings(output.outputPath)) log(`[qmd] ${root}: WARN: ${warning}`)
       }
       // Retained immediately, per root, before the next one compiles. A later
       // root failing must not cost an earlier one its artifact -- the model's

@@ -4,7 +4,7 @@
  * v1 redesign (Skip, 2026-09-28): a mark counts by WHERE it sits, not by
  * which target it hits. Position in plot coordinates is the observation;
  * the hollow guide dots are a hint for the eye, used here only as
- * calibration — six circles at known data positions, fit to an affine map
+ * calibration — circles at known data positions, fit to an affine map
  * that converts any mark centroid to (x, y). Units, claiming radii and
  * nearest-dot votes are gone; what remains is geometry plus storage.
  *
@@ -85,73 +85,17 @@ export function snapToLattice(v: number, ticks: number[] | null): number {
 
 export type SvgCircle = { cx: number; cy: number; r: number }
 
-/**
- * Pair the six guide circles to their data rows by position: the top row
- * of three, left to right, is frame rows 6, 5, 4; the bottom row is rows
- * 3, 2, 1. Same 3+3 split the old matcher used, but the output is
- * calibration pairs, not identities. Throws unless the figure holds
- * exactly the six guide dots — anything else is a figure this exercise
- * does not understand, and fitting against it would silently misplace
- * every mark.
- */
-export function pairGuideDots(
-  circles: SvgCircle[],
-  guideRows: VPoint[] = GUIDE_DATA_ROWS,
-): { cx: number; cy: number; x: number; y: number }[] {
-  if (circles.length !== 6) {
-    throw new Error(`canvas-marks: expected 6 guide circles, found ${circles.length}`)
-  }
-  const ys = [...circles].map(c => c.cy).sort((a, b) => a - b)
-  const cuts: number[] = []
-  for (let i = 1; i < ys.length; i++) cuts.push(ys[i] - ys[i - 1])
-  const gapAt = cuts.indexOf(Math.max(...cuts))
-  const top = circles
-    .filter(c => c.cy <= ys[gapAt])
-    .sort((a, b) => a.cx - b.cx)
-  const bottom = circles
-    .filter(c => c.cy > ys[gapAt])
-    .sort((a, b) => a.cx - b.cx)
-  if (top.length !== 3 || bottom.length !== 3) {
-    throw new Error(
-      `canvas-marks: guide dots do not split 3+3 (top=${top.length}, bottom=${bottom.length})`,
-    )
-  }
-  const rows = guideRows
-  // Top row, left to right: frame rows 6, 5, 4. Bottom: rows 3, 2, 1.
-  const order = [rows[5], rows[4], rows[3], rows[2], rows[1], rows[0]]
-  return [...top, ...bottom].map((c, i) => ({ cx: c.cx, cy: c.cy, x: order[i].x, y: order[i].y }))
-}
-
 export type AffineFit = { ax: number; bx: number; ay: number; by: number }
 
-/** Least-squares affine fit per axis: x = ax*cx + bx, y = ay*cy + by. */
-export function fitAffine(
-  pairs: { cx: number; cy: number; x: number; y: number }[],
-): AffineFit {
-  const fit1d = (cs: number[], vs: number[]) => {
-    const n = cs.length
-    const mc = cs.reduce((a, c) => a + c, 0) / n
-    const mv = vs.reduce((a, v) => a + v, 0) / n
-    let num = 0
-    let den = 0
-    for (let i = 0; i < n; i++) {
-      num += (cs[i] - mc) * (vs[i] - mv)
-      den += (cs[i] - mc) * (cs[i] - mc)
-    }
-    if (den === 0) throw new Error('canvas-marks: degenerate calibration axis')
-    const a = num / den
-    return { a, b: mv - a * mc }
-  }
-  const fx = fit1d(
-    pairs.map(p => p.cx),
-    pairs.map(p => p.x),
-  )
-  const fy = fit1d(
-    pairs.map(p => p.cy),
-    pairs.map(p => p.y),
-  )
-  return { ax: fx.a, bx: fx.b, ay: fy.a, by: fy.b }
-}
+/**
+ * Calibration is per axis, from the declared lattice: the guide points'
+ * distinct values on an axis are its columns (or rows), the figure's circles
+ * fall into that many groups, and the group centres map onto the values in
+ * order. Any number of guide points, at least two distinct per axis. Shared
+ * with the build's figure check, so both report the same reason.
+ */
+import { calibrateFromLattice, parseGuidePoints } from '../shared/canvas-marks-calibration.mjs'
+export { calibrateFromLattice, parseGuidePoints }
 
 export function viewBoxToData(
   fit: AffineFit,
@@ -604,7 +548,7 @@ export function computeAnnotations(dots: { x: number | null; y: number | null; w
  *
  * v1 resolved exactly one figure and said so in four places: the img
  * selector, two OJS names, the guide rows and the lattice. The mechanism
- * around them was already general — `fitAffine` takes its pairs,
+ * around them was already general — calibration takes its guide points,
  * `snapToLattice` takes its ticks and a null axis passes through — so the
  * only thing standing between this resolver and a second exercise was that
  * those four facts were constants rather than arguments.
@@ -613,8 +557,8 @@ export function computeAnnotations(dots: { x: number | null; y: number | null; w
  * copy of the resolver. Two attach functions would be two answers to the
  * same question, and the second one is always the one nobody updates.
  *
- * `guideRows` is calibration ONLY — six circles at known data positions,
- * fit to an affine map. It is not a claim about units, and the guides may
+ * `guideRows` is calibration ONLY — the circles' data positions, fit to an
+ * affine map per axis (`calibrateFromLattice`). It is not a claim about units, and the guides may
  * jitter around the lattice while the ticks stay exact.
  */
 export type FigureDescriptor = {
@@ -624,7 +568,7 @@ export type FigureDescriptor = {
   selector: string
   /** OJS base name: `<ojsName>_marks` and `<ojsName>_live_table`. */
   ojsName: string
-  /** The six guide circles' data positions, in the figure's own row order. */
+  /** The guide circles' data positions, in any order. */
   guideRows: VPoint[]
   /** Ticks per axis; null is a continuous axis and passes values through. */
   lattice: { x: number[] | null; y: number[] | null }
@@ -665,6 +609,33 @@ export type FigureDescriptor = {
   mode?: 'potential-outcomes' | 'standard'
   /** Optional default R expression for the manual WebR fallback input panel. */
   defaultR?: string
+  /**
+   * The live table's columns when the declaration names them
+   * (`data-table="j:$i$ x:$J_i$ w:$W_i$ y:$Y_i$"`): one row per dot in the
+   * order it was drawn, each column a dot field under the author's header,
+   * so the table speaks the document's notation. Absent, the table keeps its
+   * default columns.
+   */
+  table?: TableColumn[]
+}
+
+export type TableColumn = { field: 'j' | 'x' | 'w' | 'y'; label: string }
+
+/**
+ * `"j:$i$ x:$J_i$ w:$W_i$ y:$Y_i$"` — whitespace between columns, each a dot
+ * field (`j` draw order, `x`, `w` group, `y`) and its header. A header has no
+ * spaces; TeX between dollars is typeset where the page has KaTeX.
+ */
+export function parseTableColumns(raw: string): TableColumn[] {
+  const columns = raw.trim().split(/\s+/).filter(Boolean).map(token => {
+    const m = token.match(/^(j|x|w|y):(.+)$/)
+    if (!m) {
+      throw new Error(`data-table: "${token}" is not a column — write field:header with field one of j, x, w, y`)
+    }
+    return { field: m[1] as TableColumn['field'], label: m[2] }
+  })
+  if (!columns.length) throw new Error('data-table: no columns')
+  return columns
 }
 
 /** Reveal leaves later slides' images in data-src until navigation. */
@@ -706,15 +677,7 @@ export const BERKELEY_FIGURE: FigureDescriptor = {
  * group is NOT on the x axis deliberately: if the column were the prime,
  * the colour would only repeat it and colouring a circle would stop being
  * the student's elective choice.
- *
- * ORDER MATTERS AND IS NOT THE ORDER YOU WOULD WRITE.
- * `pairGuideDots` sorts the circles by cy then cx and reads them back as
- * `[rows[5], rows[4], rows[3], rows[2], rows[1], rows[0]]` — top row left
- * to right, then bottom row left to right. So indices 3-5 are the TOP row
- * (here y = 1, which plots higher and therefore has the smaller cy) in
- * DESCENDING x, and 0-2 are the bottom row the same way. Writing these
- * ascending would calibrate the fit mirrored and every dot would land on
- * the wrong person.
+
  */
 export const CANDY_FIGURE: FigureDescriptor = {
   key: 'candy',
@@ -767,7 +730,7 @@ export const FIGURE_DESCRIPTORS: FigureDescriptor[] = [
  * Every descriptor above names one figure by its filename and hard-codes
  * its guide positions, so a new deck or chapter could not have a drawable
  * grid without editing this file and deploying the app. The author already
- * knows all of it — they drew the six anchor circles — so they say it where
+ * knows all of it — they drew the guide circles — so they say it where
  * they draw them, in a fenced div around the figure's own chunk:
  *
  *     ::: {.canvas-marks data-ojs-name="georgia_sample"
@@ -775,19 +738,19 @@ export const FIGURE_DESCRIPTORS: FigureDescriptor[] = [
  *          data-x-ticks="1:10" data-y-ticks="0,1"}
  *     ```{r}
  *     #| label: georgia-sample-grid
- *     ...ggplot with six invisible anchor points at those positions...
+ *     ...ggplot with invisible anchor points at those positions...
  *     ```
  *     :::
  *
  * Quarto passes those attributes through to the rendered HTML unchanged,
  * and the image is then found INSIDE the declaring div, so the declaration
  * rather than a filename says which image is drawable.
+
  *
- * GUIDE ORDER IS NOT THE AUTHOR'S PROBLEM. `pairGuideDots` wants the six
- * points in a particular order that mirrors how it sorts the circles out
- * of the SVG, which is the trap the Candy descriptor's comment is mostly
- * about. The author writes the points in any order they like and
- * `orderGuideRows` puts them in the order the pairing expects.
+ * The points may come in any order and any number, at least two distinct
+ * values per axis; a figure may draw several circles per position (a dodged
+ * pair centres on its position). The figure must be an SVG whose guides are
+ * `<circle>` elements, which svglite writes and a Cairo `svg` device does not.
  */
 export const DECLARED_FIGURE_CLASS = 'canvas-marks'
 export const DECLARED_FIGURE_SELECTOR = `.${DECLARED_FIGURE_CLASS}[data-ojs-name]`
@@ -800,66 +763,6 @@ const OJS_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
  * the array is the expensive part of a bad declaration.
  */
 export const MAX_LATTICE_TICKS = 10000
-
-/**
- * Put author-declared guide points into the order `pairGuideDots` pairs
- * against: the low band first, then the high band, each in DESCENDING x.
- * That is the order the hand-written descriptors above are already in —
- * Candy's `3,0 2,0 1,0 6,1 5,1 4,1` is exactly this — so one pairing rule
- * still serves both, and the ordering rule lives in one place instead of
- * in each author's head.
- */
-export function orderGuideRows(points: VPoint[]): VPoint[] {
-  if (points.length !== 6) {
-    throw new Error(`expected 6 guide points, found ${points.length}`)
-  }
-  const ys = [...points].map(p => p.y).sort((a, b) => a - b)
-  let gapAt = 0
-  let widest = -Infinity
-  for (let i = 1; i < ys.length; i++) {
-    if (ys[i] - ys[i - 1] > widest) {
-      widest = ys[i] - ys[i - 1]
-      gapAt = i - 1
-    }
-  }
-  const byX = (a: VPoint, b: VPoint) => b.x - a.x
-  const low = points.filter(p => p.y <= ys[gapAt]).sort(byX)
-  const high = points.filter(p => p.y > ys[gapAt]).sort(byX)
-  if (low.length !== 3 || high.length !== 3) {
-    throw new Error(
-      `guide points do not split 3 low and 3 high (low=${low.length}, high=${high.length})`,
-    )
-  }
-  return [...low, ...high]
-}
-
-/**
- * `"1,0 2,0; 3,1"` — whitespace or semicolons between points, comma inside.
- *
- * A point is exactly two coordinates and both have to be there. `"1,"` used
- * to pass as `{x: 1, y: 0}`, because `Number("")` is 0, and `"1,0,999"` used
- * to pass as its first two — in both cases the figure calibrates against a
- * position the author never wrote, which moves every dot on the grid and
- * looks like data rather than like a mistake.
- */
-export function parseGuidePoints(raw: string): VPoint[] {
-  const points = raw
-    .split(/[;\s]+/)
-    .map(s => s.trim())
-    .filter(Boolean)
-    .map(pair => {
-      const parts = pair.split(',')
-      if (parts.length !== 2 || parts.some(part => part.trim() === '')) {
-        throw new Error(`data-guides: "${pair}" is not an x,y point — each point is exactly two coordinates`)
-      }
-      const [x, y] = parts.map(Number)
-      if (!Number.isFinite(x) || !Number.isFinite(y)) {
-        throw new Error(`data-guides: "${pair}" is not an x,y point — both coordinates have to be numbers`)
-      }
-      return { x, y }
-    })
-  return orderGuideRows(points)
-}
 
 /**
  * `"1:10"` is the inclusive integer range, `"0,1"` an explicit list, and
@@ -966,7 +869,7 @@ export function declaredFigureDescriptors(
     }
     try {
       const guides = el.getAttribute('data-guides')
-      if (!guides) throw new Error('data-guides is required: six "x,y" points')
+      if (!guides) throw new Error('data-guides is required: the "x,y" positions of the guide circles')
       const modeAttr = el.getAttribute('data-mode')?.trim()
       const mode: 'potential-outcomes' | 'standard' | undefined =
         modeAttr === 'potential-outcomes'
@@ -975,6 +878,8 @@ export function declaredFigureDescriptors(
             ? 'standard'
             : undefined
       const defaultR = el.getAttribute('data-default-r')?.trim() || undefined
+      const tableAttr = el.getAttribute('data-table')
+      const table = tableAttr !== null ? parseTableColumns(tableAttr) : undefined
       figures.push({
         key: `declared:${ojsName}`,
         selector: '',
@@ -989,6 +894,7 @@ export function declaredFigureDescriptors(
         labelBy: el.getAttribute('data-label-by') === 'x' ? 'x' : undefined,
         ...(mode ? { mode } : {}),
         ...(defaultR ? { defaultR } : {}),
+        ...(table ? { table } : {}),
       })
     } catch (e) {
       onBadDeclaration(`${where}: ${e instanceof Error ? e.message : String(e)}`)

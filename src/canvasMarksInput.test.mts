@@ -14,11 +14,11 @@ const {
   computeAnnotations,
   dotMetaKey,
   dotRows,
-  fitAffine,
+  calibrateFromLattice,
+  parseTableColumns,
   viewBoxToData,
   dataToViewBox,
   isDot,
-  pairGuideDots,
   snapToLattice,
   wOfClaim,
   DOT_MAX_EXTENT_VB,
@@ -28,7 +28,6 @@ const {
   FIGURE_DESCRIPTORS,
   GUIDE_DATA_ROWS,
   dotOwner,
-  orderGuideRows,
   parseGuidePoints,
   parseLatticeTicks,
   declaredFigureDescriptors,
@@ -83,31 +82,37 @@ equal(wOfClaim('green'), 1, 'green is w=1')
 // dotMetaKey: one key per datum, keyed on the stable mark identity.
 equal(dotMetaKey('shape:abc'), 'canvasDot_shape:abc', 'dot key')
 
-// pairGuideDots: top row left-to-right is data rows 6,5,4; bottom 3,2,1.
+// calibrateFromLattice: per axis, the circles fall into as many groups as
+// the guides have distinct values, and the group centres map onto them.
+// cx = 50*x + 10 and cy = 100 - 90*y throughout.
 {
-  const circles = [
-    { cx: 10, cy: 100, r: 3 }, { cx: 20, cy: 100, r: 3 }, { cx: 30, cy: 100, r: 3 },
-    { cx: 10, cy: 10, r: 3 }, { cx: 20, cy: 10, r: 3 }, { cx: 30, cy: 10, r: 3 },
-  ]
-  const pairs = pairGuideDots(circles)
-  // GUIDE_DATA_ROWS rows 6,5,4 = (-0.05,1),(0,1),(0.05,1); rows 3,2,1 = (0.95,0),(1,0),(1.05,0).
-  equal(pairs.map(p => `${p.x},${p.y}`).join(' '), '-0.05,1 0,1 0.05,1 0.95,0 1,0 1.05,0', 'pairing')
-}
-throws(() => pairGuideDots([{ cx: 1, cy: 1, r: 1 }]), 'expected 6', 'wrong count throws')
+  const at = (x: number, y: number) => ({ cx: 50 * x + 10, cy: 100 - 90 * y, r: 3 })
+  // The conditioning deck's grid: ten people, a dodged pair of circles in
+  // every slot at j -/+ 0.14, both rows; guides declared at the people.
+  const dodged = [0, 1].flatMap(y => Array.from({ length: 10 }, (_, i) => i + 1)
+    .flatMap(j => [at(j - 0.14, y), at(j + 0.14, y)]))
+  const fit = calibrateFromLattice(dodged, parseGuidePoints('1,0 2,0 3,0 4,0 5,0 6,1 7,1 8,1 9,1 10,1'))
+  close(viewBoxToData(fit, 50 * 7 + 10, 10).x, 7, 1e-9, 'a dodged pair centres on its person')
+  close(viewBoxToData(fit, 50 * 7 + 10, 10).y, 1, 1e-9, 'the top row is y=1')
+  close(viewBoxToData(fit, 50 * 2 + 10, 100).y, 0, 1e-9, 'the bottom row is y=0')
 
-// fitAffine: exact on synthetic linear data; viewBox<->data round-trip.
+  // Berkeley's six jittered guides, one circle each.
+  const berkeley = calibrateFromLattice(GUIDE_DATA_ROWS.map(g => at(g.x, g.y)), GUIDE_DATA_ROWS)
+  close(viewBoxToData(berkeley, at(0.95, 0).cx, at(0.95, 0).cy).x, 0.95, 1e-9, 'berkeley guide reads back')
+  close(viewBoxToData(berkeley, at(0.95, 0).cx, at(0.95, 0).cy).y, 0, 1e-9, 'berkeley row reads back')
+
+  throws(() => calibrateFromLattice([], GUIDE_DATA_ROWS), 'no <circle>', 'a figure without circles is refused, saying why')
+  throws(() => calibrateFromLattice(dodged.slice(0, 3), parseGuidePoints('1,0 2,0 3,0 4,1 5,1 6,1')),
+    'fewer than', 'fewer circles than declared positions is refused')
+  // Evenly spaced circles cannot be grouped into three columns honestly.
+  const even = [0, 1].flatMap(y => [1, 2, 3, 4, 5, 6].map(x => at(x, y)))
+  throws(() => calibrateFromLattice(even, parseGuidePoints('1,0 2,0 3,1')), 'do not fall into',
+    'an ambiguous grouping is refused')
+}
+
+// viewBox<->data round-trip through a fit.
 {
-  const pairs = [
-    { cx: 0, cy: 0, x: 1, y: 2 },
-    { cx: 10, cy: 0, x: 3, y: 2 },
-    { cx: 0, cy: 20, x: 1, y: 6 },
-    { cx: 10, cy: 20, x: 3, y: 6 },
-  ]
-  const fit = fitAffine(pairs)
-  close(fit.ax, 0.2, 1e-9, 'ax')
-  close(fit.bx, 1, 1e-9, 'bx')
-  close(fit.ay, 0.2, 1e-9, 'ay')
-  close(fit.by, 2, 1e-9, 'by')
+  const fit = { ax: 0.2, bx: 1, ay: 0.2, by: 2 }
   const d = viewBoxToData(fit, 5, 10)
   close(d.x, 2, 1e-9, 'forward x')
   close(d.y, 4, 1e-9, 'forward y')
@@ -255,9 +260,8 @@ throws(() => pairGuideDots([{ cx: 1, cy: 1, r: 1 }]), 'expected 6', 'wrong count
 
 
 // --- per-figure descriptors -------------------------------------------
-// Berkeley must behave EXACTLY as before. The pairing test above calls
-// pairGuideDots with no second argument, so it already proves the default
-// is unchanged; this proves the descriptor carries that same default.
+// Berkeley must behave EXACTLY as before: the descriptor carries the same
+// guide rows the calibration test above reads back.
 {
   equal(BERKELEY_FIGURE.selector, 'exercise-grid-no-solution-1', 'berkeley selector')
   equal(BERKELEY_FIGURE.ojsName, 'berkeley', 'berkeley ojs name')
@@ -265,15 +269,6 @@ throws(() => pairGuideDots([{ cx: 1, cy: 1, r: 1 }]), 'expected 6', 'wrong count
   equal(BERKELEY_FIGURE.lattice.x!.join(','), '0,1', 'berkeley x lattice')
   equal(BERKELEY_FIGURE.lattice.y!.join(','), '0,1', 'berkeley y lattice')
 
-  // Explicit rows must give the same pairing as the default for Berkeley.
-  const circles = [
-    { cx: 10, cy: 100, r: 3 }, { cx: 20, cy: 100, r: 3 }, { cx: 30, cy: 100, r: 3 },
-    { cx: 10, cy: 10, r: 3 }, { cx: 20, cy: 10, r: 3 }, { cx: 30, cy: 10, r: 3 },
-  ]
-  const viaDefault = pairGuideDots(circles).map(p => `${p.x},${p.y}`).join(' ')
-  const viaDescriptor = pairGuideDots(circles, BERKELEY_FIGURE.guideRows)
-    .map(p => `${p.x},${p.y}`).join(' ')
-  equal(viaDescriptor, viaDefault, 'berkeley descriptor pairing is the default')
 }
 
 // Candy's descriptor must resolve: its guide rows pair to the declared
@@ -287,20 +282,13 @@ throws(() => pairGuideDots([{ cx: 1, cy: 1, r: 1 }]), 'expected 6', 'wrong count
   equal(typeof BERKELEY_FIGURE.pageMarker, 'string', 'berkeley still has its marker')
   equal(CANDY_FIGURE.ojsName, 'candy', 'candy ojs name')
 
-  // y=1 plots higher, so it is the SMALLER cy and pairs as the top row.
+  // y=1 plots higher, so it is the SMALLER cy: the top row.
   const circles = [
     { cx: 10, cy: 100, r: 8 }, { cx: 20, cy: 100, r: 8 }, { cx: 30, cy: 100, r: 8 },
     { cx: 40, cy: 10, r: 8 }, { cx: 50, cy: 10, r: 8 }, { cx: 60, cy: 10, r: 8 },
   ]
-  const pairs = pairGuideDots(circles, CANDY_FIGURE.guideRows)
-  equal(
-    pairs.map(p => `${p.x},${p.y}`).join(' '),
-    '4,1 5,1 6,1 1,0 2,0 3,0',
-    'candy pairing: top row people 4-6 at y=1, bottom 1-3 at y=0',
-  )
-
-  // The fit those pairs produce must read a guide back as its own person.
-  const fit = fitAffine(pairs)
+  // The fit must read a guide back as its own person.
+  const fit = calibrateFromLattice(circles, CANDY_FIGURE.guideRows)
   const p5 = viewBoxToData(fit, 50, 10)
   close(p5.x, 5, 1e-9, 'candy fit reads person 5')
   close(p5.y, 1, 1e-9, 'candy fit reads preference 1')
@@ -327,10 +315,10 @@ throws(() => pairGuideDots([{ cx: 1, cy: 1, r: 1 }]), 'expected 6', 'wrong count
     equal(figure?.key, base, `${selector} owns its own stored rows and labels`)
     equal(figure?.annotate, false, `${selector} does not draw Berkeley means`)
     equal(figure?.pageMarker, undefined, `${selector} does not alarm on the legacy slide`)
-    const fit = fitAffine(pairGuideDots([
+    const fit = calibrateFromLattice([
       { cx: 10, cy: 100, r: 8 }, { cx: 20, cy: 100, r: 8 }, { cx: 30, cy: 100, r: 8 },
       { cx: 40, cy: 10, r: 8 }, { cx: 50, cy: 10, r: 8 }, { cx: 60, cy: 10, r: 8 },
-    ], figure!.guideRows))
+    ], figure!.guideRows)
     close(viewBoxToData(fit, 50, 10).x, 5, 1e-9, `${selector} calibrates person 5`)
     equal(snapToLattice(9.6, figure!.lattice.x), 10, `${selector} reaches person 10`)
     equal(snapToLattice(0.6, figure!.lattice.y), 1, `${selector} keeps binary responses`)
@@ -674,27 +662,16 @@ throws(() => pairGuideDots([{ cx: 1, cy: 1, r: 1 }]), 'expected 6', 'wrong count
 
 // --- figures the document declares ------------------------------------
 //
-// The point of these is that an author gets the same calibration from a
-// declaration that the hard-coded descriptors get, without having to know
-// the order `pairGuideDots` wants its rows in.
+// An author gets the same calibration from a declaration that the
+// registered descriptors get, in any order and any number of points.
 {
-  // Candy's own guide points, written the way an author would write them:
-  // left to right, bottom row then top. The ordering rule is the code's job.
-  const authorOrder = '1,0 2,0 3,0 4,1 5,1 6,1'
-  const asDeclared = parseGuidePoints(authorOrder)
-  equal(
-    asDeclared.map((p: { x: number; y: number }) => `${p.x},${p.y}`).join(' '),
-    CANDY_FIGURE.guideRows.map((p: { x: number; y: number }) => `${p.x},${p.y}`).join(' '),
-    'a declaration reorders to exactly the hand-written Candy rows',
-  )
-
-  // The control that matters: same circles, same resolved person.
+  const asDeclared = parseGuidePoints('1,0 2,0 3,0 4,1 5,1 6,1')
   const circles = [
     { cx: 10, cy: 100, r: 8 }, { cx: 20, cy: 100, r: 8 }, { cx: 30, cy: 100, r: 8 },
     { cx: 40, cy: 10, r: 8 }, { cx: 50, cy: 10, r: 8 }, { cx: 60, cy: 10, r: 8 },
   ]
-  const declaredFit = fitAffine(pairGuideDots(circles, asDeclared))
-  const builtinFit = fitAffine(pairGuideDots(circles, CANDY_FIGURE.guideRows))
+  const declaredFit = calibrateFromLattice(circles, asDeclared)
+  const builtinFit = calibrateFromLattice(circles, CANDY_FIGURE.guideRows)
   close(viewBoxToData(declaredFit, 50, 10).x, 5, 1e-9, 'declared grid resolves person 5')
   close(
     viewBoxToData(declaredFit, 50, 10).x,
@@ -702,16 +679,11 @@ throws(() => pairGuideDots([{ cx: 1, cy: 1, r: 1 }]), 'expected 6', 'wrong count
     1e-12,
     'declared and registered calibration agree',
   )
-
-  // A scrambled declaration is the same declaration.
-  equal(
-    parseGuidePoints('5,1 1,0 6,1 3,0 4,1 2,0').map((p: { x: number; y: number }) => `${p.x},${p.y}`).join(' '),
-    asDeclared.map((p: { x: number; y: number }) => `${p.x},${p.y}`).join(' '),
-    'guide points may be written in any order',
-  )
-  throws(() => parseGuidePoints('1,0 2,0 3,0'), 'expected 6', 'too few guide points is refused')
-  throws(() => parseGuidePoints('1,0 2,0 3,0 4,0 5,1 6,1'), 'do not split', 'a lopsided split is refused')
-  throws(() => orderGuideRows([{ x: 1, y: 0 }]), 'expected 6', 'orderGuideRows wants six')
+  const scrambled = calibrateFromLattice(circles, parseGuidePoints('5,1 1,0 6,1 3,0 4,1 2,0'))
+  close(viewBoxToData(scrambled, 50, 10).x, 5, 1e-12, 'guide points may be written in any order')
+  equal(parseGuidePoints('1,0 2,0 3,0 4,0 5,0 6,1 7,1 8,1 9,1 10,1').length, 10, 'any number of guide points')
+  throws(() => parseGuidePoints('1,0 2,0 3,0'), 'distinct y', 'one row cannot calibrate y')
+  throws(() => parseGuidePoints('1,0 1,1'), 'distinct x', 'one column cannot calibrate x')
 }
 
 // Lattice declarations: a range, a list, and a continuous axis.
@@ -750,6 +722,21 @@ throws(() => pairGuideDots([{ cx: 1, cy: 1, r: 1 }]), 'expected 6', 'wrong count
     '.canvas-marks[data-ojs-name="georgia_sample"]',
     'the image is looked up inside the declaring div',
   )
+  equal(good[0].table, undefined, 'without data-table the live table keeps its default columns')
+
+  // The conditioning deck's declaration: ten guide points, its own columns.
+  const tabled = declaredFigureDescriptors(docOf(div({
+    'data-ojs-name': 'taster_po',
+    'data-guides': '1,0 2,0 3,0 4,0 5,0 6,1 7,1 8,1 9,1 10,1',
+    'data-table': 'j:$i$ x:$J_i$ w:$W_i$ y:$Y_i$',
+  })) as never)
+  equal(tabled.length, 1, 'ten guide points are a sound declaration')
+  equal(
+    tabled[0].table!.map(c => `${c.field}=${c.label}`).join(' '),
+    'j=$i$ x=$J_i$ w=$W_i$ y=$Y_i$',
+    'data-table names each column\'s field and header',
+  )
+  throws(() => parseTableColumns('i:$i$'), 'is not a column', 'an unknown field is refused, saying which')
 
   const complaints: string[] = []
   const bad = declaredFigureDescriptors(

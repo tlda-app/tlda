@@ -87,9 +87,8 @@ import {
   defaultRCodeForFigure,
   dotMetaKey,
   dotRows,
-  fitAffine,
+  calibrateFromLattice,
   isDot,
-  pairGuideDots,
   pairPotentialOutcomes,
   parseFigureSvg,
   parseRDataFrameToDots,
@@ -100,6 +99,7 @@ import {
 import type {
   AffineFit,
   DotDatum,
+  TableColumn,
   DotRow,
   ParsedFigure,
   PlacedStroke,
@@ -219,13 +219,15 @@ function collectStrokes(editor: Editor): PlacedStroke[] {
  */
 export function buildLiveTable(
   rows: DotRow[],
-  fig?: Pick<FigureDescriptor, 'mode' | 'labelBy' | 'lattice' | 'guideRows'>,
+  fig?: Pick<FigureDescriptor, 'mode' | 'labelBy' | 'lattice' | 'guideRows' | 'table'>,
+  renderTex?: (tex: string, el: HTMLElement) => void,
 ): HTMLTableElement {
   const table = document.createElement('table')
   table.setAttribute(
     'style',
     'border-collapse: collapse; font-size: 0.9em; margin: 0.2em 0 1em; font-variant-numeric: tabular-nums;',
   )
+  if (fig?.table) return fillDeclaredTable(table, rows, fig.table, renderTex)
   const thead = document.createElement('thead')
   const headRow = document.createElement('tr')
   const isPO = fig?.mode === 'potential-outcomes'
@@ -284,6 +286,49 @@ export function buildLiveTable(
       const td = document.createElement('td')
       td.textContent = text
       td.setAttribute('style', `padding: 0.1em 1.2em 0.1em 0;${color ? ` color: ${color};` : ''}`)
+      tr.append(td)
+    }
+    tbody.append(tr)
+  }
+  table.append(tbody)
+  return table
+}
+
+/**
+ * The declared columns (`data-table`): one row per dot in draw order. `w`
+ * and `y` take the group colour, as a group's entries do in the document's
+ * own tables; an erased dot keeps its row, blank and faded.
+ */
+function fillDeclaredTable(
+  table: HTMLTableElement,
+  rows: DotRow[],
+  columns: TableColumn[],
+  renderTex?: (tex: string, el: HTMLElement) => void,
+): HTMLTableElement {
+  const cellStyle = 'padding: 0.1em 1.2em 0.1em 0;'
+  const thead = document.createElement('thead')
+  const headRow = document.createElement('tr')
+  for (const column of columns) {
+    const th = document.createElement('th')
+    th.setAttribute('style', 'text-align: left; padding: 0.15em 1.2em 0.15em 0; border-bottom: 1px solid #999; font-weight: 600;')
+    const tex = column.label.match(/^\$(.+)\$$/)
+    if (tex && renderTex) renderTex(tex[1], th)
+    else th.textContent = column.label
+    headRow.append(th)
+  }
+  thead.append(headRow)
+  table.append(thead)
+  const tbody = document.createElement('tbody')
+  const show = (v: number | null) => (v === null ? '' : Number.isInteger(v) ? String(v) : v.toFixed(2))
+  for (const r of rows) {
+    const tr = document.createElement('tr')
+    if (r.x === null || r.y === null) tr.setAttribute('style', 'opacity: 0.45;')
+    const color = r.w === 0 || r.w === 1 ? GROUP_COLORS[r.w] : null
+    for (const column of columns) {
+      const td = document.createElement('td')
+      td.textContent = column.field === 'j' ? String(r.j) : show(r[column.field])
+      const grouped = color && (column.field === 'w' || column.field === 'y')
+      td.setAttribute('style', `${cellStyle}${grouped ? ` color: ${color};` : ''}`)
       tr.append(td)
     }
     tbody.append(tr)
@@ -540,6 +585,10 @@ function attachResolvedFigure(
   // runtime, in which case the resolver below still runs on its own.
   let pushMarks: (() => void) | null = null
   let livePanel: HTMLDivElement | null = null
+  // The overlay the R toggle opens. The live table lives in it, off the
+  // slide's flow: anything that takes space on a slide is a slide element
+  // (Skip, chat#10435605).
+  let rPanel: HTMLDivElement | null = null
   let liveTableVariable: { delete?: () => void } | null = null
   // Manual WebR fallback override: when non-null, its rows replace canvas-drawn
   // dots in `<ojsName>_marks`, `<ojsName>_pairs`, the live table, and overlay.
@@ -557,7 +606,7 @@ function attachResolvedFigure(
       const res = await fetch(figureSource)
       if (!res.ok) throw new Error(`figure SVG fetch failed: HTTP ${res.status}`)
       const parsed = parseFigureSvg(await res.text())
-      fit = fitAffine(pairGuideDots(parsed.circles, fig.guideRows))
+      fit = calibrateFromLattice(parsed.circles, fig.guideRows)
       figure = parsed
       console.info(
         `[canvas-marks] attached: ${parsed.circles.length} guide circles, ` +
@@ -566,7 +615,7 @@ function attachResolvedFigure(
     })().catch((error: unknown) => {
       figureFailed = true
       log.metric('canvas-marks', 'figure calibration unavailable', { shapeId })
-      console.error('[canvas-marks] figure calibration unavailable; marks will not resolve', {
+      console.error(`[canvas-marks] canvas-marks figure "${fig.ojsName}": calibration unavailable; marks will not resolve`, {
         shapeId,
         error: error instanceof Error ? error.message : String(error),
       })
@@ -1289,6 +1338,7 @@ function attachResolvedFigure(
     actions.append(runBtn, clearBtn)
     panel.append(header, textarea, actions, status)
     doc.body.append(toggleBtn, panel)
+    rPanel = panel
 
     const position = () => {
       const r = figureImg.getBoundingClientRect()
@@ -1412,6 +1462,7 @@ function attachResolvedFigure(
       controlsResize.disconnect()
       toggleBtn.remove()
       panel.remove()
+      rPanel = null
     }
   }
   removeManualRPanel = installManualRPanel()
@@ -1445,6 +1496,13 @@ function attachResolvedFigure(
       { shapeId, waitedMs: OJS_WAIT_ATTEMPTS * OJS_WAIT_INTERVAL_MS },
     )
   }
+  // A declared header such as `$J_i$` is typeset by the page's own KaTeX,
+  // the renderer the document's tables already use.
+  const renderTex = (tex: string, el: HTMLElement) => {
+    const katex = (iframe.contentWindow as { katex?: { render?: (t: string, e: HTMLElement, o?: object) => void } } | null)?.katex
+    if (katex?.render) katex.render(tex, el, { throwOnError: false })
+    else el.textContent = `$${tex}$`
+  }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const installOjsBridge = (mainModule: any) => {
     if (disposed) return
@@ -1452,12 +1510,11 @@ function attachResolvedFigure(
     panel.id = 'canvas-marks-live'
     const caption = doc.createElement('div')
     caption.textContent = 'Live — dab red or green to add a dot:'
-    caption.setAttribute('style', 'font-size: 0.85em; color: #666; margin: 1em 0 0.4em;')
+    caption.setAttribute('style', 'font-size: 0.85em; color: #666; margin: 0 0 0.4em;')
     const tableSlot = doc.createElement('div')
     tableSlot.id = 'canvas-marks-live-table'
     panel.append(caption, tableSlot)
-    const anchor = figureImg.closest('.quarto-layout-panel, .cell') ?? figureImg
-    anchor.after(panel)
+    rPanel?.prepend(panel)
     livePanel = panel as HTMLDivElement
 
     // If this deck deferred Live R (`tlda-live-r-on-demand`), release the
@@ -1558,7 +1615,7 @@ function attachResolvedFigure(
             },
           })
           .define(tableName, [marksName], (marks: DotRow[]) =>
-            buildLiveTable(marks, fig),
+            buildLiveTable(marks, fig, renderTex),
           )
       } catch (error: unknown) {
         log.metric('canvas-marks', 'live table define failed', { shapeId })
