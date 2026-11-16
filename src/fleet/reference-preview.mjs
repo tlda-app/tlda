@@ -3,6 +3,25 @@ import { convertChatEvent } from './convert-chat-event.mjs'
 import { parseDocPlace } from '../../shared/doc-place.mjs'
 import { CANONICAL_RANGE_REFERENCE_SOURCE, CANONICAL_REFERENCE_SOURCE } from '../../shared/canonical-references.mjs'
 import { GUIDANCE_PROJECT, guidanceSkillPath, skillNamesFromManifest } from '../../shared/guidance-project.mjs'
+import { isTldaUrl } from './tldaUrl.mjs'
+
+/** A native chat reference used as a link, on this instance only. */
+export function chatLinkReference(href, baseUrl) {
+  let value = String(href || '')
+  if (!/^\/?chat#\d+$/.test(value)) {
+    try {
+      const target = new URL(value, baseUrl)
+      const base = baseUrl ? new URL(baseUrl) : null
+      if (!/^https?:$/.test(target.protocol) || target.username || target.password
+        || (target.origin !== base?.origin && !isTldaUrl(target.href))
+        || target.pathname !== '/chat' || target.search) return null
+      value = `chat${target.hash}`
+    } catch { return null }
+  }
+  const match = /^\/?chat#(\d+)$/.exec(value)
+  const id = Number(match?.[1])
+  return Number.isSafeInteger(id) && id > 0 ? `chat#${id}` : null
+}
 
 // A reference is evidence of a particular recorded message, not the latest
 // amendment shown in the conversation. Keep its own date and time visible.
@@ -468,15 +487,15 @@ function dereferenceText(text, mode, { agentsByName, agents, skills, getNickClas
 
 /**
  * Turn the references in rendered chat HTML into hoverable references. Message
- * text and inline code are read; fenced blocks, links, templates and existing
+ * text and inline code are read; fenced blocks, external links, templates and existing
  * references are left alone. An inline code span that is nothing but one
  * reference is that reference: the code formatting is dropped and the markdown
  * it came from rides on the reference as `data-md-src`, so yanking it returns
  * the backticks.
  * @param {string} html
- * @param {{ agents?: any[], skills?: string[], getNickClass?: (id: string) => string }} [options]
+ * @param {{ agents?: any[], skills?: string[], getNickClass?: (id: string) => string, baseUrl?: string }} [options]
  */
-export function autoDereferenceChatHtml(html, { agents = [], skills = [], getNickClass } = {}) {
+export function autoDereferenceChatHtml(html, { agents = [], skills = [], getNickClass, baseUrl = typeof window === 'undefined' ? undefined : window.location.href } = {}) {
   const agentsByName = new Map()
   for (const agent of agents || []) {
     const name = agent?.friendly_name
@@ -489,8 +508,26 @@ export function autoDereferenceChatHtml(html, { agents = [], skills = [], getNic
   let code = 0
   let skip = 0
   for (let i = 0; i < parts.length; i++) {
-    const part = parts[i]
+    let part = parts[i]
     if (part.startsWith('<')) {
+      // Markdown's URL slot and an autolink name the same record as chat#N
+      // in prose. Keep the authored address, label and browser link behavior;
+      // the existing reference handlers provide hover, click and drag.
+      if (pre === 0 && skip === 0 && /^<a\b/i.test(part) && !/\bdata-token=/.test(part)) {
+        const href = /\bhref="([^"]*)"/.exec(part)?.[1]
+        const reference = chatLinkReference(href, baseUrl)
+        if (reference) {
+          // Generic URL activation precedes record activation on keyboard
+          // clicks. A recognized record uses the existing reference path.
+          part = /\bclass="([^"]*)"/.test(part)
+            ? part.replace(/\bclass="([^"]*)"/, (_, classes) => {
+              const names = classes.split(/\s+/).filter(name => name && name !== 'chat-link' && name !== 'ref-chip')
+              return `class="${[...names, 'ref-chip'].join(' ')}"`
+            })
+            : part.replace(/^<a\b/, '<a class="ref-chip"')
+          part = part.replace(/>$/, ` data-canonical-event-ref="${reference}" data-token="${reference}">`)
+        }
+      }
       if (/^<pre\b/i.test(part)) pre++
       else if (/^<\/pre>/i.test(part)) pre = Math.max(0, pre - 1)
       if (/^<code\b/i.test(part)) code++
