@@ -77,7 +77,18 @@ try {
     const gitDir = localMountedPath(bookGit(sourceDir, ['rev-parse', '--absolute-git-dir']).trim())
     const request = { cacheRoot: classroomDeliveryCache(destination), project, root, gitDir,
       sourceRevision: master.sourceRevision, buildId: master.buildId }
-    const checked = await readClassroomDelivery(request) || await startClassroomDelivery(request)
+    let checked = await readClassroomDelivery(request)
+    if (!checked) {
+      const started = performance.now()
+      console.log(`Refresh ${project}: no checked classroom cache for ${root}; rendering the student page and download now`)
+      try {
+        checked = await startClassroomDelivery(request)
+        console.log(`Refresh ${project}: classroom render completed in ${((performance.now() - started) / 1000).toFixed(1)} s`)
+      } catch (error) {
+        console.error(`Refresh ${project}: classroom render failed after ${((performance.now() - started) / 1000).toFixed(1)} s`)
+        throw error
+      }
+    }
     await cp(checked.output, staging, { recursive: true, force: true })
   }
   // Include the derived page, its actual resources and editable download in
