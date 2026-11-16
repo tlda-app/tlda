@@ -24,7 +24,14 @@ function instance(root, name, text) {
   return project
 }
 
-test('publication advances the shared head monotonically and a late ancestor publishes nothing', async () => {
+test('publication advances the shared head monotonically and a late ancestor publishes nothing', async t => {
+  const timingRecords = []
+  const originalLog = console.log.bind(console)
+  t.mock.method(console, 'log', (...args) => {
+    const line = args.join(' ')
+    if (line.startsWith('[build-publication-timing] ')) timingRecords.push(JSON.parse(line.slice('[build-publication-timing] '.length)))
+    originalLog(...args)
+  })
   const root = mkdtempSync(join(tmpdir(), 'tlda-build-publish-'))
   const oldRoot = mkdtempSync(join(tmpdir(), 'tlda-build-old-'))
   const newRoot = mkdtempSync(join(tmpdir(), 'tlda-build-new-'))
@@ -64,6 +71,25 @@ test('publication advances the shared head monotonically and a late ancestor pub
     assert.equal(stale.stale, true)
     assert.equal(readFileSync(join(root, name, 'output', 'artifact.txt'), 'utf8'), 'new artifact')
     assert.equal(readFileSync(join(root, name, 'source', 'main.md'), 'utf8'), 'new artifact source')
+    assert.equal(timingRecords.length, 2, 'one record per successful or stale attempt')
+    const [success, refused] = timingRecords
+    assert.equal(success.sourceRevision, newerRevision)
+    assert.equal(success.outcome, 'published')
+    assert.equal(success.offsetsMs.entry, 0)
+    const ordered = ['lockAcquired', 'initialRevisionChecksEnd', 'transactionCloneStart', 'transactionCloneEnd',
+      'revisionChecksEnd', 'assetPlanStart', 'assetPlanEnd', 'swapStart', 'swapEnd', 'headAdvanceStart',
+      'headAdvanced', 'admissionRecorded', 'reportsEnd', 'cleanupStart', 'cleanupEnd', 'return']
+    let last = 0
+    for (const key of ordered) {
+      assert.equal(typeof success.offsetsMs[key], 'number', key)
+      assert.ok(success.offsetsMs[key] >= last, key)
+      last = success.offsetsMs[key]
+    }
+    assert.equal(refused.sourceRevision, oldRevision)
+    assert.equal(refused.offsetsMs.transactionCloneStart, null, 'a skipped phase is not a zero-duration phase')
+    assert.equal(refused.offsetsMs.headAdvanced, null)
+    assert.ok(refused.offsetsMs.return >= refused.offsetsMs.lockAcquired)
+
   } finally {
     await closeProjectStore()
     rmSync(root, { recursive: true, force: true })

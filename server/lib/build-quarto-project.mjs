@@ -954,7 +954,7 @@ export async function generateSharedCode(projectDir, name, log) {
   const script = join(projectDir, 'bin/generate-shared-code.py')
   if (!existsSync(script)) return
 
-  log(`[qmd] ${name}: generate shared code`)
+  log(`[qmd] ${name}: generate shared code at ${new Date().toISOString()}`)
   const running = execFileAsync('python3', ['bin/generate-shared-code.py'], {
     cwd: projectDir,
     maxBuffer: 32 * 1024 * 1024,
@@ -970,7 +970,7 @@ export async function generateSharedCode(projectDir, name, log) {
   } finally {
     detach()
   }
-  log(`[qmd] ${name}: generated shared code`)
+  log(`[qmd] ${name}: generated shared code at ${new Date().toISOString()}`)
 }
 
 /**

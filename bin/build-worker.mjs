@@ -416,6 +416,9 @@ process.on('message', async (msg) => {
   }
   if (msg?.t !== 'build') return
   const jobReceivedAt = Date.now()
+  // Optional diagnostic for the executor's startup timing. No acknowledgment
+  // is awaited and older parents may ignore this message.
+  process.send?.({ t: 'build-received', receivedAt: new Date(jobReceivedAt).toISOString(), receivedClock: process.hrtime.bigint().toString() })
   const heartbeat = BUILD_HEARTBEAT_MS > 0
     ? setInterval(() => process.send?.({ t: 'heartbeat' }), BUILD_HEARTBEAT_MS)
     : null

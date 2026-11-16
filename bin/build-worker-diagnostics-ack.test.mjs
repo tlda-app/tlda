@@ -31,10 +31,15 @@ async function runFailingBuild({ publishResult, failMethod = null }) {
   }
   process.exit = (code) => { exitCode = code }
   try {
+    const beforeReceipt = process.hrtime.bigint()
     process.emit('message', { t: 'build', name: 'ack-probe' })
+    assert.equal(sent[0]?.t, 'build-received', 'the real worker reports receipt before project work')
+    assert.ok(BigInt(sent[0].receivedClock) >= beforeReceipt)
+    assert.ok(BigInt(sent[0].receivedClock) <= process.hrtime.bigint())
+    assert.equal(Number.isFinite(Date.parse(sent[0].receivedAt)), true)
     const deadline = Date.now() + 5000
     let done = null
-    while (!done && Date.now() < deadline) {
+    while ((!done || exitCode === null) && Date.now() < deadline) {
       await new Promise(r => setTimeout(r, 10))
       done = sent.find(m => m?.t === 'done')
     }

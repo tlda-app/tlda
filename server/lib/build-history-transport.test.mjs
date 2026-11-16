@@ -72,6 +72,44 @@ test('a worker defers final history recording and announces no premature hash', 
   })
 })
 
+test('publication timing separates history preparation, versioning and the post-version tail', async t => {
+  const timingRecords = []
+  const originalLog = console.log.bind(console)
+  t.mock.method(console, 'log', (...args) => {
+    const line = args.join(' ')
+    if (line.startsWith('[build-publication-timing] ')) timingRecords.push(JSON.parse(line.slice('[build-publication-timing] '.length)))
+    originalLog(...args)
+  })
+  await scenario(async ({ name, older, instance, reports }) => {
+    const reporter = getBuildReporter()
+    setBuildReporter({ ...reporter, writeSentinel: async (...args) => {
+      await new Promise(resolve => setTimeout(resolve, 35))
+      return reporter.writeSentinel(...args)
+    } })
+    const requests = reports(older, 2, Date.now())
+    requests[0].args[1].timings = { startedAt: new Date().toISOString() }
+    requests.push({ method: 'timingTailControl', args: [] })
+    const result = await publishBuildInstance(name, older, 2, instance('timed', 'older accepted text'), requests, ['source'], {
+      timingTailControl: async () => { await new Promise(resolve => setTimeout(resolve, 35)) },
+    })
+    assert.equal(result.published, true)
+    assert.equal(timingRecords.length, 1)
+    const record = timingRecords[0]
+    assert.equal(record.acceptSeq, 2)
+    assert.equal(record.versionSteps.length, 1)
+    const v = record.versionSteps[0]
+    assert.ok(v.historyPrepEnd >= v.historyPrepStart)
+    assert.ok(v.versionerEntry >= v.historyPrepEnd)
+    assert.ok(v.versionerReturn - v.versionerEntry >= 30, 'positive sentinel-delay control')
+    assert.ok(record.offsetsMs.reportsEnd - v.versionerReturn >= 30, 'post-version work must not disappear into versioner')
+    assert.equal(v.completedAt, result.timings.completedAt)
+    const completionOffset = Date.parse(v.completedAt) - Date.parse(record.enteredAt)
+    assert.ok(completionOffset >= v.versionerEntry - 2)
+    assert.ok(completionOffset <= v.versionerReturn + 2)
+    assert.ok(record.offsetsMs.return > completionOffset + 25)
+  })
+})
+
 test('older-first concurrent publication records both eligible versions on the retained chain', async () => {
   await scenario(async ({ name, older, newer, durable, baseHash, notices, instance, reports }) => {
     const oldInput = instance('older-input', 'older accepted text')

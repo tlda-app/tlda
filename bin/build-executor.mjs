@@ -204,6 +204,7 @@ for (const [signal, code] of [['SIGTERM', 143], ['SIGINT', 130]]) {
     // Workers lead detached process groups. Exiting only disconnects their
     // IPC channel; it does not terminate Quarto/R descendants in those groups.
     for (const socket of wss.clients) {
+      socket.finishBuildTiming?.('executor-shutdown')
       try { socket.buildHandle?.cancel?.() }
       catch (error) {
         cancellationFailed = true
@@ -277,7 +278,7 @@ async function withFetchLock(projectWorkspace, fn) {
   }
 }
 
-async function materializeRevision(projectWorkspace, job) {
+async function materializeRevision(projectWorkspace, job, mark = () => {}) {
   const gitDir = join(projectWorkspace, '.source-lifecycle', 'git')
   if (!existsSync(join(gitDir, 'HEAD'))) {
     mkdirSync(gitDir, { recursive: true })
@@ -303,15 +304,20 @@ async function materializeRevision(projectWorkspace, job) {
   // The server allows the sha fetch (see `allowFetchBySha` in
   // server/lib/git-http.mjs); a ref is written HERE, locally, so the object has
   // something holding it against this repository's own gc.
+  mark('refsFetchStart')
   await run('git', ['--git-dir', gitDir, 'fetch', '--quiet', remote.toString(), '+refs/tlda/*:refs/tlda/*'])
+  mark('refsFetchEnd')
+  mark('revisionFetchStart')
   await run('git', [
     '--git-dir', gitDir, 'fetch', '--quiet', remote.toString(),
     `+${job.sourceRevision}:refs/tlda/executor-building/${encodeURIComponent(job.name)}`,
   ])
+  mark('revisionFetchEnd')
   const present = await run('git', ['--git-dir', gitDir, 'cat-file', '-t', job.sourceRevision]).catch(() => '')
   if (present.trim() !== 'commit') {
     throw new Error(`fetched ${job.name} from the server but revision ${job.sourceRevision} is not in the result`)
   }
+  mark('revisionVerified')
 }
 
 // Files changed by one revision: the small-build signal. Returns -1
@@ -327,7 +333,31 @@ async function changedFileCount(gitDir, revision) {
 }
 
 function handleJob(socket, frame) {
+  const receivedAt = new Date().toISOString()
+  const receivedClock = process.hrtime.bigint()
   const job = frame.job || {}
+  const offsetsMs = {
+    jobReceipt: 0, fetchLockStart: null, fetchLockAcquired: null,
+    cacheReconcileStart: null, cacheReconcileEnd: null,
+    refsFetchStart: null, refsFetchEnd: null, revisionFetchStart: null, revisionFetchEnd: null,
+    revisionVerified: null, fetchLockReleased: null,
+    forkStart: null, forked: null, forkTransportReturned: null,
+    workerReceipt: null, workerReceiptObserved: null,
+  }
+  const offset = clock => Math.round(Number(clock - receivedClock) / 1e3) / 1e3
+  const mark = key => { offsetsMs[key] = offset(process.hrtime.bigint()) }
+  let timingReported = false
+  let workerReceivedAt = null
+  const finishTiming = outcome => {
+    if (timingReported) return
+    timingReported = true
+    console.log(`[build-executor-timing] ${JSON.stringify({
+      project: job.name ?? null, sourceRevision: job.sourceRevision ?? null, acceptSeq: job.acceptSeq ?? null,
+      serverStartedAt: job.startedAt ?? null, receivedAt, workerReceivedAt, offsetsMs,
+      outcome, completedMs: offset(process.hrtime.bigint()),
+    })}`)
+  }
+  socket.finishBuildTiming = finishTiming
   // Expose this existing socket's job while preparation or its worker runs.
   // Reclaimers must not infer ownership from directory or process names.
   socket.job = { project: job.name, revision: job.sourceRevision }
@@ -361,6 +391,7 @@ function handleJob(socket, frame) {
   }
 
   const failFast = error => {
+    finishTiming('preparation-error')
     socket.job = null
     send({ t: 'executor-error', error: error.message })
     send({ t: 'exit', code: 1, signal: null, output: error.message })
@@ -378,13 +409,18 @@ function handleJob(socket, frame) {
     // must not fetch together (git ref collision, above) or interleave the
     // record and reconcile writes. The worker spawns after release.
     let cache
+    mark('fetchLockStart')
     await withFetchLock(projectWorkspace, async () => {
+      mark('fetchLockAcquired')
       // The project record is the server's, and it arrives with the job rather
       // than being read out of a store this machine does not have.
       writeFileSync(join(projectWorkspace, 'project.json'), JSON.stringify(job.project, null, 2))
+      mark('cacheReconcileStart')
       cache = reconcileCache(projectWorkspace, job.publishedHead)
-      await materializeRevision(projectWorkspace, job)
+      mark('cacheReconcileEnd')
+      await materializeRevision(projectWorkspace, job, mark)
     })
+    mark('fetchLockReleased')
     console.log(`[build-executor] ${job.name} ${job.sourceRevision.slice(0, 12)}: ${cache.warm ? 'warm' : 'cold'} — ${cache.reason}`)
     send({ t: 'accepted', warmCache: cache.warm })
 
@@ -418,6 +454,7 @@ function handleJob(socket, frame) {
     // Preparation can outlive the request. Do not start a render for a socket
     // that closed while fetching, reconciling, or choosing scheduling priority.
     if (shuttingDown || socket.readyState !== socket.OPEN) return
+    mark('forkStart')
     handle = await createForkTransport().start(
       // The worker's temp sits under the rsync module, so its instance lands
       // where the daemon serves it. Co-located builds do not need it there —
@@ -426,12 +463,26 @@ function handleJob(socket, frame) {
       { ...job, knitrCacheKept: cache.knitrCacheKept, ...(pendingPriority != null ? { osPriority: pendingPriority } : smallUtility ? { osPriority: UTILITY_BUILD_OS_PRIORITY } : {}), projectsDir: ROOT, workerTmpRoot: RSYNC_PARENT },
       {
         onSpawn(spawned) {
+          mark('forked')
           // Own the group before start() awaits its initial scheduling class.
           // A shutdown or socket close during that await must reach it too.
           socket.buildHandle = spawned
           if (shuttingDown || socket.readyState !== socket.OPEN) spawned.cancel()
         },
         onMessage(message, channel) {
+          // Diagnostic only: never waits for this receipt or forwards it to the
+          // server. hrtime is the shared monotonic host clock of this local fork;
+          // the separate observation includes IPC delivery delay. Old workers
+          // omit the receipt and leave these fields null in the exit record.
+          if (message.t === 'build-received') {
+            mark('workerReceiptObserved')
+            if (typeof message.receivedClock === 'string' && /^\d+$/.test(message.receivedClock)) {
+              offsetsMs.workerReceipt = offset(BigInt(message.receivedClock))
+            }
+            workerReceivedAt = message.receivedAt ?? null
+            finishTiming('worker-received')
+            return
+          }
           // The channel is this message's own and is needed synchronously
           // for the reply path; the handoff awaits the clone. Its known
           // failures already answer the RPC themselves — this catch is for
@@ -458,13 +509,15 @@ function handleJob(socket, frame) {
             }
           })
         },
-        onError(error) { send({ t: 'executor-error', error: error.message }) },
+        onError(error) { finishTiming('worker-error'); send({ t: 'executor-error', error: error.message }) },
         onExit(code, signal, output) {
+          finishTiming('worker-exited-without-receipt')
           socket.job = null
           send({ t: 'exit', code, signal, output })
         },
       },
     )
+    mark('forkTransportReturned')
     socket.buildHandle = handle
     if (shuttingDown || socket.readyState !== socket.OPEN) {
       handle.cancel()
@@ -474,7 +527,9 @@ function handleJob(socket, frame) {
     // setBuildPriority handler above reads this flag.
     smallUtilityHeld = smallUtility
     console.log(`[build-executor] ${job.name}: worker ${handle.pid} initial scheduling → ${JSON.stringify(handle.initialPriorityOutcome)}`)
-  })().catch(failFast)
+  })().catch(failFast).finally(() => {
+    if (!handle) finishTiming('preparation-ended-without-worker')
+  })
 }
 
 const httpServer = createServer(async (req, res) => {
@@ -528,6 +583,7 @@ wss.on('connection', socket => {
     await socket.handoff?.fromServer(frame, socket.workerChannel)
   })
   socket.on('close', () => {
+    socket.finishBuildTiming?.('socket-closed')
     // A server that went away leaves a render running for nothing. Killing the
     // worker's process group is what the fork transport's `cancel` does, and
     // the reason is the same: a build nobody is waiting for is a machine held.

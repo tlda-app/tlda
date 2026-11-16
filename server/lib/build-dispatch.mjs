@@ -962,6 +962,17 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
   // the lock rather than doing the work. Reported separately, with the outcome,
   // because a total cannot tell those apart.
   const enteredAt = Date.now()
+  const enteredClock = process.hrtime.bigint()
+  const offsetsMs = {
+    entry: 0, lockAcquired: null, initialRevisionChecksEnd: null,
+    transactionCloneStart: null, transactionCloneEnd: null, revisionChecksEnd: null,
+    assetPlanStart: null, assetPlanEnd: null, swapStart: null,
+    assetMovesStart: null, assetMovesEnd: null, swapEnd: null, headAdvanceStart: null, headAdvanced: null,
+    admissionRecorded: null, reportsEnd: null, cleanupStart: null, cleanupEnd: null, return: null,
+  }
+  const versionSteps = []
+  const offset = () => Math.round(Number(process.hrtime.bigint() - enteredClock) / 1e3) / 1e3
+  const mark = key => { offsetsMs[key] = offset() }
   let acquiredAt = enteredAt
   const outcomeOf = result => {
     if (!result || typeof result !== 'object') return 'returned'
@@ -971,6 +982,11 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
     return 'returned without publishing'
   }
   const report = outcome => {
+    mark('return')
+    console.log(`[build-publication-timing] ${JSON.stringify({
+      project: name, sourceRevision, acceptSeq, enteredAt: new Date(enteredAt).toISOString(),
+      offsetsMs, versionSteps, outcome,
+    })}`)
     const now = Date.now()
     console.log(
       `[publish:${name}] ${sourceRevision.slice(0, 9)}: waited ${acquiredAt - enteredAt}ms for the`
@@ -980,6 +996,7 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
   try {
     const result = await serializedPublication(name, async () => {
     acquiredAt = Date.now()
+    mark('lockAcquired')
     const lifecycle = await sourceLifecycleStore(name)
     /**
      * Say that this publication did not happen, and why.
@@ -1061,6 +1078,7 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
       return { published: false, stale: true, sourceRevision, currentHead: expectedHead }
     }
 
+    mark('initialRevisionChecksEnd')
     const liveProject = projectDir(name)
     // `headMoved` lives out here so the recorder below can say which side of
     // the head advance a failure happened on. Everything from the instance
@@ -1168,6 +1186,7 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
     // items merge without backup — a partial merge is still a valid cache.
     const incremental = !replacedItems.includes('source')
     const methods = []
+    mark('transactionCloneStart')
     for (const item of staging) {
       // Per-file items apply later, inside the guarded swap below — after
       // the at-swap staleness check passes, and inside the try whose catch
@@ -1184,6 +1203,7 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
       methods.push(method)
       if (fallbackReason) console.warn(`[build:${name}] publish staged ${item} by copy: ${fallbackReason}`)
     }
+    mark('transactionCloneEnd')
     if (methods.length && methods.every(method => method === 'clone')) {
       console.log(`[build:${name}] publish staged ${methods.length} items by clone`)
     }
@@ -1221,16 +1241,20 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
       // while it rendered. Their `_assets` trees move into the new output in
       // the swap below, judged here against the live tree as it stands under
       // this lock. Per-file applies never remove, so they need nothing.
+      mark('revisionChecksEnd')
       const wholesaleOutput = staging.includes('output') && !scopedApply.has('output')
+      mark('assetPlanStart')
       const assetPlan = wholesaleOutput
         ? planLiveAssetTrees(join(liveProject, 'output'), join(transaction, `new-${transactionSlot('output')}`))
         : { carried: 0, drop: [] }
       const movedIn = wholesaleOutput
         ? markLiveAssetsMove(transaction, join(liveProject, 'output'), join(transaction, `new-${transactionSlot('output')}`))
         : null
+      mark('assetPlanEnd')
       // Per-file items land here: the staleness check passed, and this try
       // is the one whose catch rolls the apply back. A stale return above
       // writes nothing, so refused bytes never go live.
+      mark('swapStart')
       let scopedFiles = 0
       for (const item of staging) {
         if (!scopedApply.has(item)) continue
@@ -1259,7 +1283,11 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
         if (scopedApply.has(item)) continue
         old[item] = moveAside(join(liveProject, item), transaction, item)
         const staged = join(transaction, `new-${transactionSlot(item)}`)
-        if (item === 'output' && movedIn && existsSync(staged)) moveLiveAssetsIntoStaged(transaction, old[item], staged, movedIn)
+        if (item === 'output' && movedIn && existsSync(staged)) {
+          mark('assetMovesStart')
+          moveLiveAssetsIntoStaged(transaction, old[item], staged, movedIn)
+          mark('assetMovesEnd')
+        }
         if (item === 'source' && carryProject?.format === 'svg' && old.source && existsSync(staged)) {
           carryLiveRenderMapsIntoStagedSource(carryProject, old.source, staged, trackedInExpectedHead)
         }
@@ -1270,16 +1298,20 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
           renameSync(staged, join(liveProject, item))
         }
       }
+      mark('swapEnd')
       // Sourceless publishes move the head no further: a chapter is partial
       // by construction, and the revision aggregates to a full source/head
       // publication once every required document row succeeds. Full
       // publishes advance exactly as before.
       if (!incremental) {
+        mark('headAdvanceStart')
         await git.advanceHead(name, sourceRevision, expectedHead)
         headMoved = true
+        mark('headAdvanced')
       }
 
       lifecycle.recordRevisionAdmission(name, sourceRevision, acceptSeq, await readRevisionActor(git, sourceRevision))
+      mark('admissionRecorded')
 
       // These reports were produced against this immutable instance. Apply
       // them only after the same revision owns both published artifacts and
@@ -1290,10 +1322,14 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
         if (['publishBuildInstance', 'recordBuildResult', 'mirrorShadow'].includes(report.method)) continue
         if (report.method === 'finalizeBuildVersion') {
           const details = report.args[1]
+          const versionStep = { historyPrepStart: offset(), historyPrepEnd: null, versionerEntry: null, versionerReturn: null, completedAt: null }
+          versionSteps.push(versionStep)
           await ensureShadowRepo(name)
           const acceptedHistory = await currentVersion(name)
           if (!acceptedHistory?.hash) throw new Error(`Cannot read accepted history tip for ${name} before recording ${sourceRevision}`)
+          versionStep.historyPrepEnd = offset()
           try {
+            versionStep.versionerEntry = offset()
             const finalized = await finalizeBuildVersion({
               ...details,
               name,
@@ -1305,6 +1341,10 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
                 console.log(`[build:${name}] ${message}`)
               } },
             })
+            versionStep.versionerReturn = offset()
+            // This timestamp is sampled inside the versioner, before its card
+            // tail. Keep the real completion boundary beside the outer spans.
+            versionStep.completedAt = finalized?.timings?.completedAt ?? null
             if (finalized?.timings) publishedTimings = finalized.timings
           } catch (error) {
             try {
@@ -1319,6 +1359,7 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
         const sink = reportSinks[report.method]
         if (sink) await sink(...(report.args || []))
       }
+      mark('reportsEnd')
       // The replaced set is the record of what this build produced, so it is
       // also the honest answer to which phase to write: no `output` means
       // nothing rendered, which is `not_required` rather than `built`.
@@ -1412,9 +1453,11 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
       // loop exactly as copying one does, so fixing only the copy would have
       // left half the stall in place.
       try {
+        mark('cleanupStart')
         if (!keepTransaction) await rm(transaction, { recursive: true, force: true })
       } finally {
         publicationsInFlight.delete(transaction)
+        mark('cleanupEnd')
       }
     }
     } catch (error) {

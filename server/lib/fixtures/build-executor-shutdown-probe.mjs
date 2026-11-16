@@ -14,12 +14,20 @@ const scenario = process.argv[3]
 const root = mkdtempSync(join(tmpdir(), 'tlda-executor-shutdown-'))
 const originalExit = process.exit.bind(process)
 const events = []
+const timingRecords = []
+const originalLog = console.log.bind(console)
+mock.method(console, 'log', (...args) => {
+  const line = args.join(' ')
+  if (line.startsWith('[build-executor-timing] ')) timingRecords.push(JSON.parse(line.slice('[build-executor-timing] '.length)))
+  originalLog(...args)
+})
 const starts = []
 const releases = []
 let server
 let healthHandler
 let workerCallbacks
 let releaseFetch
+let fetchCount = 0
 const fetching = new Promise(resolve => { releaseFetch = resolve })
 const tick = () => new Promise(resolve => setImmediate(resolve))
 const moduleAt = path => new URL(path, entry).href
@@ -45,13 +53,24 @@ mock.module('node:child_process', { namedExports: {
   }),
   spawnSync: () => ({ status: 1 }),
 } })
-mock.module('proper-lockfile', { defaultExport: { lock: async () => async () => {} } })
+mock.module('proper-lockfile', { defaultExport: { lock: async () => {
+  if (scenario === 'startup-timing') await new Promise(resolve => setTimeout(resolve, 35))
+  return async () => {}
+} } })
 mock.module(moduleAt('../server/lib/build-info.mjs'), { namedExports: { readBuildInfo: () => ({ ok: false }) } })
 mock.module(moduleAt('../server/lib/continuous-profiler.mjs'), { namedExports: {
   createContinuousProfiler: () => ({ start: async () => {} }),
 } })
 mock.module(moduleAt('../server/lib/build-executor-run.mjs'), { namedExports: {
-  run: async () => { if (scenario === 'close-during-fetch') await fetching; return 'commit' },
+  run: async (_command, args) => {
+    if (scenario === 'close-during-fetch') await fetching
+    if (args.includes('fetch')) {
+      fetchCount++
+      if (scenario === 'startup-timing') await new Promise(resolve => setTimeout(resolve, 35))
+      if (scenario === 'fetch-timing-failure') throw new Error('fetch failed')
+    }
+    return 'commit'
+  },
 } })
 mock.module(moduleAt('../server/lib/build-executor-cache.mjs'), { namedExports: {
   reconcileCache: () => ({ warm: false, reason: 'test' }), cacheFromInstanceAsync: async () => {},
@@ -69,6 +88,12 @@ mock.module(moduleAt('../server/lib/build-transport.mjs'), { namedExports: {
     starts.push(handle)
     if (scenario === 'closed-at-spawn') close([...server.clients][0])
     callbacks.onSpawn?.(handle)
+    if (scenario === 'startup-timing') {
+      const receivedAt = new Date().toISOString()
+      const receivedClock = process.hrtime.bigint().toString()
+      // Receipt is distinct from when the executor observes it.
+      setTimeout(() => callbacks.onMessage({ t: 'build-received', receivedAt, receivedClock }, {}), 35)
+    }
     if (scenario === 'signal-during-spawn' || scenario === 'close-during-spawn') {
       await new Promise(resolve => releases.push(resolve))
     }
@@ -96,7 +121,46 @@ async function settle() { for (let i = 0; i < 12; i++) await tick() }
 try {
   await import(entry.href)
   const first = socket('first')
-  if (scenario === 'health-ownership') {
+  if (['startup-timing', 'fetch-timing-failure', 'legacy-worker-timing'].includes(scenario)) {
+    const deadline = Date.now() + 2000
+    while (timingRecords.length === 0 && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 5))
+      if (scenario === 'legacy-worker-timing' && workerCallbacks) workerCallbacks.onExit(0)
+    }
+    assert.equal(timingRecords.length, 1, 'one startup record, including failure/old worker')
+    const record = timingRecords[0]
+    assert.equal(record.project, 'first')
+    assert.equal(record.sourceRevision, 'source')
+    assert.equal(Number.isFinite(Date.parse(record.receivedAt)), true)
+    const o = record.offsetsMs
+    assert.equal(o.jobReceipt, 0)
+    if (scenario === 'startup-timing') {
+      assert.equal(record.outcome, 'worker-received')
+      assert.equal(fetchCount, 2, 'the existing fetch sequence is preserved')
+      assert.ok(o.fetchLockAcquired - o.fetchLockStart >= 30, 'positive lock-wait control')
+      assert.ok(o.refsFetchEnd - o.refsFetchStart >= 30, 'positive first-fetch control')
+      assert.ok(o.revisionFetchEnd - o.revisionFetchStart >= 30, 'positive second-fetch control')
+      assert.ok(o.workerReceiptObserved - o.workerReceipt >= 30, 'IPC observation is not worker receipt')
+      assert.ok(o.workerReceipt >= o.forked)
+      assert.ok(o.forkTransportReturned >= o.forked)
+      assert.equal(Number.isFinite(Date.parse(record.workerReceivedAt)), true)
+      workerCallbacks.onExit(0)
+    } else if (scenario === 'fetch-timing-failure') {
+      assert.equal(record.outcome, 'preparation-error')
+      assert.ok(o.refsFetchStart >= o.cacheReconcileEnd)
+      assert.equal(o.refsFetchEnd, null)
+      assert.equal(o.revisionFetchStart, null)
+      assert.equal(o.forkStart, null)
+      assert.equal(starts.length, 0)
+    } else {
+      assert.equal(record.outcome, 'worker-exited-without-receipt')
+      assert.equal(o.workerReceipt, null)
+      assert.equal(record.workerReceivedAt, null)
+    }
+    close(first)
+    await settle()
+    assert.equal(timingRecords.length, 1, 'exit and socket close must not duplicate the record')
+  } else if (scenario === 'health-ownership') {
     const health = async () => {
       let result
       await healthHandler({ url: '/health' }, { writeHead() {}, end(body) { result = JSON.parse(body) } })
