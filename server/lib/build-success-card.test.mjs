@@ -10,6 +10,21 @@ import * as buildRunner from './build-runner.mjs'
 const setTexDiffForTest = buildRunner.setTexDiffForTest
 import { closeProjectStore, createProject, initProjectStore, setProjectPathOverride, sourceLifecycleStore } from './project-store.mjs'
 
+// A real accepted revision names the tree its build assembles in a
+// `Tlda-Build-Tree` trailer, and materializeBuildInstance refuses one that
+// does not. The fixtures here are built the same way: the tree is a commit of
+// the same files, named by the revision that carries them.
+// The build is handed that tree, as the dispatcher hands it after reading the
+// trailer.
+const builtTrees = new Map()
+async function acceptBuilt(git, { message, ...rest }) {
+  const { parent, ...treeRest } = rest
+  const tree = await git.acceptRevision({ ...treeRest, message: `${message} (build tree)` })
+  const revision = await git.acceptRevision({ ...rest, message: `${message}\n\nTlda-Build-Tree: ${tree}` })
+  builtTrees.set(revision, tree)
+  return revision
+}
+
 function stubReporter(calls) {
   setBuildReporter({
     broadcastSignal: (...args) => { calls.push(['broadcastSignal', ...args]) },
@@ -34,7 +49,7 @@ test('committed qmd-only build version emits one truthful success build-card', a
     createProject({ name, mainFile: 'index.qmd', format: 'qmd' })
     const lifecycle = await sourceLifecycleStore(name)
     const git = await lifecycle.gitRepository()
-    const base = await git.acceptRevision({
+    const base = await acceptBuilt(git, {
       project: name,
       files: [
         { path: 'index.qmd', content: '---\ntitle: Course\n---\n\n# Home\n' },
@@ -42,7 +57,7 @@ test('committed qmd-only build version emits one truthful success build-card', a
       ],
       message: 'qmd base',
     })
-    const edited = await git.acceptRevision({
+    const edited = await acceptBuilt(git, {
       project: name,
       parent: base,
       files: [
@@ -54,12 +69,12 @@ test('committed qmd-only build version emits one truthful success build-card', a
 
     // Seed the shadow with the base commit so the edited build commits a
     // second shadow version whose tex diff is empty.
-    first = await materializeBuildInstance({ name, sourceRevision: base, lifecycle, temporaryRoot: root })
+    first = await materializeBuildInstance({ name, sourceRevision: base, buildTree: builtTrees.get(base), lifecycle, temporaryRoot: root })
     setProjectPathOverride(name, first.project)
     const seeded = (await import('./shadow-repo.mjs')).commitSnapshot
     assert.equal((await seeded(name, base)).status, 'committed')
 
-    second = await materializeBuildInstance({ name, sourceRevision: edited, lifecycle, temporaryRoot: root })
+    second = await materializeBuildInstance({ name, sourceRevision: edited, buildTree: builtTrees.get(edited), lifecycle, temporaryRoot: root })
     setProjectPathOverride(name, second.project)
     mkdirSync(join(second.project, 'output'), { recursive: true })
     writeFileSync(join(second.project, 'output', 'relevant-files.json'), JSON.stringify({
@@ -119,24 +134,24 @@ test('committed qmd build version emits terminal card despite enrichment failure
     createProject({ name, mainFile: 'index.qmd', format: 'qmd' })
     const lifecycle = await sourceLifecycleStore(name)
     const git = await lifecycle.gitRepository()
-    const base = await git.acceptRevision({
+    const base = await acceptBuilt(git, {
       project: name,
       files: [{ path: 'index.qmd', content: '# Home\n' }],
       message: 'qmd base',
     })
-    const edited = await git.acceptRevision({
+    const edited = await acceptBuilt(git, {
       project: name,
       parent: base,
       files: [{ path: 'index.qmd', content: '# Home\n\nSecond line.\n' }],
       message: 'qmd-only edit',
     })
 
-    first = await materializeBuildInstance({ name, sourceRevision: base, lifecycle, temporaryRoot: root })
+    first = await materializeBuildInstance({ name, sourceRevision: base, buildTree: builtTrees.get(base), lifecycle, temporaryRoot: root })
     setProjectPathOverride(name, first.project)
     const shadow = await import('./shadow-repo.mjs')
     assert.equal((await shadow.commitSnapshot(name, base)).status, 'committed')
 
-    second = await materializeBuildInstance({ name, sourceRevision: edited, lifecycle, temporaryRoot: root })
+    second = await materializeBuildInstance({ name, sourceRevision: edited, buildTree: builtTrees.get(edited), lifecycle, temporaryRoot: root })
     setProjectPathOverride(name, second.project)
     mkdirSync(join(second.project, 'output'), { recursive: true })
     writeFileSync(join(second.project, 'output', 'relevant-files.json'), JSON.stringify({
@@ -259,18 +274,18 @@ test('unchanged qmd build version emits no build-card', async t => {
     createProject({ name, mainFile: 'index.qmd', format: 'qmd' })
     const lifecycle = await sourceLifecycleStore(name)
     const git = await lifecycle.gitRepository()
-    const base = await git.acceptRevision({
+    const base = await acceptBuilt(git, {
       project: name,
       files: [{ path: 'index.qmd', content: '# Home\n' }],
       message: 'qmd base',
     })
 
-    first = await materializeBuildInstance({ name, sourceRevision: base, lifecycle, temporaryRoot: root })
+    first = await materializeBuildInstance({ name, sourceRevision: base, buildTree: builtTrees.get(base), lifecycle, temporaryRoot: root })
     setProjectPathOverride(name, first.project)
     const seeded = (await import('./shadow-repo.mjs')).commitSnapshot
     assert.equal((await seeded(name, base)).status, 'committed')
 
-    second = await materializeBuildInstance({ name, sourceRevision: base, lifecycle, temporaryRoot: root })
+    second = await materializeBuildInstance({ name, sourceRevision: base, buildTree: builtTrees.get(base), lifecycle, temporaryRoot: root })
     setProjectPathOverride(name, second.project)
 
     const calls = []
