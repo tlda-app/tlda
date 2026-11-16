@@ -16,6 +16,7 @@ import {
   getFleetTools,
   handleFleetTool,
   initFleet,
+  recordMcpExit,
   noteClientListedTools,
   noteClientRequest,
   operationMailboxStartedResult,
@@ -3619,6 +3620,7 @@ console.error('Unified MCP server started (tlda + fleet)');
 initFleet(server);
 
 // ---- Process safety (from fleet MCP) ----
+let processExitReason = 'process-exit';
 
 process.on('unhandledRejection', (reason) => {
   process.stderr.write(`[mcp] unhandled rejection (suppressed): ${reason?.message || reason}\n`);
@@ -3631,12 +3633,14 @@ process.on('uncaughtException', (err) => {
 });
 
 process.stdin.on('end', () => {
+  processExitReason = 'stdin-end';
   const msg = `[${new Date().toISOString()}] mcp PID ${process.pid}: stdin end — parent closed pipe, exiting\n`;
   process.stderr.write(msg);
   try { fs.appendFileSync('/tmp/fleet-mcp-exit.log', msg); } catch {}
   process.exit(0);
 });
 process.stdin.on('close', () => {
+  processExitReason = 'stdin-close';
   const msg = `[${new Date().toISOString()}] mcp PID ${process.pid}: stdin close — exiting\n`;
   process.stderr.write(msg);
   try { fs.appendFileSync('/tmp/fleet-mcp-exit.log', msg); } catch {}
@@ -3648,6 +3652,7 @@ setInterval(() => {
   try {
     process.kill(_parentPid, 0);
   } catch {
+    processExitReason = 'parent-exited';
     const msg = `[${new Date().toISOString()}] mcp PID ${process.pid}: parent ${_parentPid} dead, exiting as orphan\n`;
     process.stderr.write(msg);
     try { fs.appendFileSync('/tmp/fleet-mcp-exit.log', msg); } catch {}
@@ -3657,6 +3662,7 @@ setInterval(() => {
 
 for (const sig of ['SIGTERM', 'SIGHUP']) {
   process.on(sig, () => {
+    processExitReason = sig;
     const msg = `[${new Date().toISOString()}] mcp PID ${process.pid}: received ${sig}, exiting\n`;
     process.stderr.write(msg);
     try { fs.appendFileSync('/tmp/fleet-mcp-exit.log', msg); } catch {}
@@ -3669,6 +3675,7 @@ process.on('SIGINT', () => {
 });
 
 process.on('exit', (code) => {
+  recordMcpExit(code, processExitReason);
   const msg = `[${new Date().toISOString()}] mcp PID ${process.pid}: process.exit(${code}) — catch-all\n`;
   try { fs.appendFileSync('/tmp/fleet-mcp-exit.log', msg); } catch {}
 });

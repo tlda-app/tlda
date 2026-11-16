@@ -133,6 +133,7 @@ import { matchesLocalParentThread, parentTranscriptContainsToolUse, sessionMayHa
 import { normalizeThreadFilterExpression } from './lib/thread-filter-normalize.mjs';
 import { regionTransferDiff, transferRegion } from './lib/region-transfer.mjs';
 import { brokerSocketUrl, createBrokerInbox } from './lib/broker-inbox.mjs';
+import { createChannelDiagnostics } from './lib/channel-diagnostics.mjs';
 import { createTerminalNoticeGate, isInboxNoticeText } from './lib/terminal-notice-gate.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -8078,6 +8079,7 @@ export async function waitingForTypist(harness, composerEmpty, { heldSinceMs = n
 // text.
 let _brokerInbox = null;
 let _brokerInboxAgentId = null;
+let _channelDiagnostics = null;
 const TERMINAL_NOTICE_DELIVERIES = { agy: AGY_NOTIFY_DELIVERIES, codex: CODEX_NOTIFY_DELIVERIES };
 
 async function ensureBrokerInbox() {
@@ -8107,6 +8109,7 @@ async function ensureBrokerInbox() {
     // listener; it is handed back and shown again (see `_clientListedTools`).
     heard: () => _clientHasRequested || !claudeHarness(),
     log: line => process.stderr.write(line + '\n'),
+    diagnostic: (event, detail) => { void _channelDiagnostics?.record(event, detail); },
     ...(TERMINAL_NOTICE_DELIVERIES[harness] ? {
       maxFailedDeliveries: TERMINAL_NOTICE_DELIVERIES[harness],
       gaveUp: ({ text, attempts, error }) => logEvent({ type: 'notice-undelivered', agent: agentId, harness, tmuxSession: process.env.FLEET_TMUX_SESSION || null, attempts, text, error }),
@@ -8242,7 +8245,19 @@ if (!_tmuxSession) {
 
 export function initFleet(serverInstance) {
   server = serverInstance;
+  if (!_channelDiagnostics) {
+    try {
+      _channelDiagnostics = createChannelDiagnostics({ directory: path.join(CONFIG_DIR, 'mcp-logs'), agentId: activeAgentId(), harness: process.env.FLEET_HARNESS });
+      void _channelDiagnostics.record('process.started');
+    } catch (error) {
+      process.stderr.write(`[mcp-channel-log] could not open diagnostic log: ${error.code || 'unknown error'}\n`);
+    }
+  }
   if (activeAgentId()) startChannelWS();
+}
+
+export function recordMcpExit(code, reason) {
+  _channelDiagnostics?.exit(code, reason);
 }
 
 /**

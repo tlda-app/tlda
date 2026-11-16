@@ -9,6 +9,7 @@
 // The NATS client is loaded only when a server offers /nats.
 import { NOTIFY_CLASSES, NOTIFY_STREAM, notifyDurable } from '../../shared/fleet-notify-subjects.mjs'
 import { brokerWebSocketFactory } from '../../shared/broker-websocket.mjs'
+import { channelErrorFacts } from './channel-diagnostics.mjs'
 
 export const REDELIVER_AFTER_FAILURE_MS = 30_000
 export const BIND_RETRY_MS = 30_000
@@ -44,6 +45,7 @@ export function createBrokerInbox({
   agentId,
   surface,
   log = () => {},
+  diagnostic = () => {},
   loadClient = loadNatsClient,
   bindRetryMs = BIND_RETRY_MS,
   redeliverAfterFailureMs = REDELIVER_AFTER_FAILURE_MS,
@@ -67,6 +69,47 @@ export function createBrokerInbox({
   // notices each keep their own state.
   const deliveryState = new Map()
   const redacted = url.replace(/token=[^&]+/, 'token=***')
+
+  async function observeConsumer(messages, detail) {
+    if (!messages.status) return
+    let missingHeartbeat = false
+    let lastError = null
+    try {
+      for await (const status of await messages.status()) {
+        if (status.type === 'heartbeats_missed') {
+          if (!missingHeartbeat) diagnostic('consumer.heartbeats-missed', detail)
+          missingHeartbeat = true
+        } else if (status.type === 'heartbeat') {
+          if (missingHeartbeat) diagnostic('consumer.heartbeat-recovered', detail)
+          missingHeartbeat = false
+          lastError = null
+        } else if (['consumer_not_found', 'consumer_deleted', 'stream_not_found', 'no_responders', 'exceeded_limits', 'reset'].includes(status.type)) {
+          const facts = { ...detail, ...channelErrorFacts(status.error || { message: status.description || status.type, status: status.code }) }
+          const signature = JSON.stringify([status.type, facts])
+          if (signature !== lastError) diagnostic(`consumer.${status.type}`, facts)
+          lastError = signature
+        }
+      }
+    } catch (error) {
+      diagnostic('consumer.status-error', { ...detail, ...channelErrorFacts(error) })
+    }
+  }
+
+  async function observeConnection(connection) {
+    if (!connection.status) return
+    let last = null
+    try {
+      for await (const status of connection.status()) {
+        if (!['disconnect', 'reconnect', 'reconnecting', 'error', 'staleConnection'].includes(status.type)) continue
+        const facts = status.error ? channelErrorFacts(status.error) : {}
+        const signature = JSON.stringify([status.type, facts])
+        if (signature !== last) diagnostic(`broker.${status.type}`, facts)
+        last = signature
+      }
+    } catch (error) {
+      diagnostic('broker.status-error', channelErrorFacts(error))
+    }
+  }
 
   async function handle(m, ackWaitMs) {
     let payload = null
@@ -140,7 +183,10 @@ export function createBrokerInbox({
 
   async function consumeLoop(js, cls) {
     const durable = notifyDurable(agentId, cls)
+    const detail = { stream: NOTIFY_STREAM[cls], consumer: durable }
+    diagnostic('consumer.binding', detail)
     let lastError = null
+    let lastDiagnosticError = null
     while (!stopped) {
       try {
         const consumer = await js.consumers.get(NOTIFY_STREAM[cls], durable)
@@ -153,9 +199,13 @@ export function createBrokerInbox({
           if (!stopped) void handle(m, ackWaitMs).catch(error => log(`[broker-inbox] handling notification failed: ${error.message}`))
         } })
         iterators.add(messages)
+        diagnostic('consumer.bound', detail)
+        void observeConsumer(messages, detail)
         lastError = null
+        lastDiagnosticError = null
         try {
           const error = await messages.closed()
+          diagnostic('consumer.stopped', { ...detail, ...(error ? channelErrorFacts(error) : {}) })
           if (error) throw error
         } finally {
           messages.stop()
@@ -166,6 +216,10 @@ export function createBrokerInbox({
         // The server creates the consumer before the first notification to this
         // agent, so "not found" is ordinary until then. Say each new reason once.
         if (error.message !== lastError) log(`[broker-inbox] ${durable}: ${error.message}; retrying every ${bindRetryMs}ms`)
+        const facts = channelErrorFacts(error)
+        const signature = JSON.stringify(facts)
+        if (signature !== lastDiagnosticError) diagnostic('consumer.bind-error', { ...detail, ...facts, retry_ms: bindRetryMs })
+        lastDiagnosticError = signature
         lastError = error.message
       }
       if (!stopped) await new Promise(resolve => setTimeout(resolve, bindRetryMs).unref?.())
@@ -179,8 +233,10 @@ export function createBrokerInbox({
      * would not be notified again until its channel happened to reopen.
      */
     async start() {
+      diagnostic('broker.connecting')
       const { wsconnect, jetstream } = await loadClient()
       let lastError = null
+      let lastDiagnosticError = null
       for (let attempt = 1; ; attempt++) {
         if (stopped) return
         try {
@@ -189,12 +245,19 @@ export function createBrokerInbox({
         } catch (error) {
           const delayMs = Math.min(1000 * 2 ** Math.min(attempt - 1, 5), 30_000)
           if (error.message !== lastError) log(`[broker-inbox] cannot reach ${redacted} (attempt ${attempt}): ${error.message}; retrying every ${Math.round(delayMs / 1000)}s up to 30s`)
+          const facts = channelErrorFacts(error)
+          const signature = JSON.stringify(facts)
+          if (signature !== lastDiagnosticError) diagnostic('broker.connect-error', { ...facts, retry_ms: delayMs })
+          lastDiagnosticError = signature
           lastError = error.message
           await new Promise(resolve => setTimeout(resolve, delayMs).unref?.())
         }
       }
       if (stopped) { await nc.close(); return }
       log(`[broker-inbox] consuming ${agentId} from ${redacted}`)
+      diagnostic('broker.connected')
+      void observeConnection(nc)
+      if (nc.closed) void nc.closed().then(error => diagnostic('broker.closed', error ? channelErrorFacts(error) : {}))
       const js = jetstream(nc)
       for (const cls of NOTIFY_CLASSES) void consumeLoop(js, cls)
     },
@@ -202,6 +265,7 @@ export function createBrokerInbox({
     // surface must not hold up shutdown, and that message, unacknowledged, is
     // delivered again to the next consumer.
     async stop() {
+      if (!stopped) diagnostic('broker.stopping')
       stopped = true
       for (const it of iterators) it.stop()
       if (nc) await nc.close().catch(() => {})
