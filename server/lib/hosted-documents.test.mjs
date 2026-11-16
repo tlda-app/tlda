@@ -157,7 +157,7 @@ test('HTTP inbox returns verified native image bytes and refuses changed or arbi
   const file = join(f.root, 'view.png'); writeFileSync(file, bytes)
   const attachment = { id: 0, type: 'file', name: 'view.png', mimeType: 'image/png', size: bytes.length,
     sha256: createHash('sha256').update(bytes).digest('hex'), url: 'https://app.example/api/file?path=' + encodeURIComponent(file) }
-  const completion = { id: 1, from: recipientId, text: '![Captured chapter](image#0)', metadata: { type: 'mailbox_complete',
+  const completion = { id: 1, timestamp: '2026-09-01T23:59:59.000Z', from: recipientId, text: '![Captured chapter](image#0)', metadata: { type: 'mailbox_complete',
     detail: { origin: 'hosted-document-view', project }, inline_attachments: [attachment] } }
   f.events.push(completion)
   const app = express(); app.use(createHostedEventsRouter(f.service))

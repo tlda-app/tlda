@@ -4283,7 +4283,7 @@ function notifyRecipientMaterializationFailures({ eventId, recipientId, failures
   })
 }
 
-async function materializeRecipientAttachment({ eventId, recipientId, sourceAgent, attachment }) {
+async function materializeRecipientAttachment({ eventId, eventTimestamp, recipientId, sourceAgent, attachment }) {
   const recipient = await fleetStore.getAgent?.(recipientId)
   if (!recipient || recipient.human) return
   const fail = async (error) => {
@@ -4314,6 +4314,7 @@ async function materializeRecipientAttachment({ eventId, recipientId, sourceAgen
   try {
     const result = await sendDaemonDurable(current.seat.daemon_key, 'materialize-attachment', {
       event_id: eventId,
+      event_timestamp: eventTimestamp,
       attachment_id: attachment.id,
       source_agent: sourceAgent || 'unknown',
       server_url: getFleetServerUrl(),
@@ -4349,7 +4350,7 @@ async function materializeRecipientAttachment({ eventId, recipientId, sourceAgen
   }
 }
 
-function queueRecipientMaterialization({ eventId, recipientId, sourceAgent, attachments }) {
+function queueRecipientMaterialization({ eventId, eventTimestamp, recipientId, sourceAgent, attachments }) {
   const materializable = (attachments || []).filter(isMaterializableAttachment)
   if (materializable.length === 0) return
   setImmediate(async () => {
@@ -4357,7 +4358,7 @@ function queueRecipientMaterialization({ eventId, recipientId, sourceAgent, atta
     try {
       for (const attachment of materializable) {
         try {
-          results.push(await materializeRecipientAttachment({ eventId, recipientId, sourceAgent, attachment }))
+          results.push(await materializeRecipientAttachment({ eventId, eventTimestamp, recipientId, sourceAgent, attachment }))
         } catch (e) {
           const record = {
             kind: 'attachment',
@@ -10746,6 +10747,7 @@ async function dispatchFleetWsMessage(ws, msg) {
         for (const recipientId of materializationRecipients) {
           queueRecipientMaterialization({
             eventId: ev.id,
+            eventTimestamp: ev.timestamp,
             recipientId,
             sourceAgent: ev.from_id,
             attachments: _materializableAttachments,

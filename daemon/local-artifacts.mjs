@@ -64,7 +64,7 @@ export function createLocalArtifacts({ getServerUrl, getFleetServerUrl, resolveA
     return { ...result, markdownRenderIssues }
   }
 
-  async function materializeAttachment({ event_id, attachment_id, source_agent, server_url, url, name, size, sha256 }) {
+  async function materializeAttachment({ event_id, event_timestamp, attachment_id, source_agent, server_url, url, name, size, sha256 }) {
     if (!url) throw new Error('attachment url required')
     if (Number.isFinite(Number(size)) && Number(size) > MATERIALIZATION_MAX_BYTES) {
       throw new Error(`attachment exceeds max size (${size} > ${MATERIALIZATION_MAX_BYTES})`)
@@ -118,10 +118,12 @@ export function createLocalArtifacts({ getServerUrl, getFleetServerUrl, resolveA
       return await materializeAttachmentBytes({
         bytes,
         eventId: event_id,
+        eventTimestamp: event_timestamp,
         attachmentId: attachment_id,
         sourceAgent: source_agent,
         name,
         expectedSha256: sha256 || null,
+        expectedSize: size,
       })
     }
     throw new Error(`attachment download deadline exceeded after 5 minutes and ${attempts} attempts; last error: ${lastError}`)

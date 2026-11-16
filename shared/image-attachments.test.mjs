@@ -104,6 +104,7 @@ test('materialize fetches the durable URL into the shared tree with sha check', 
     }
     const r = await materializeImageAttachment(att, {
       readerId: 'me', metadata: {}, eventId: 123, sourceAgent: 'fleet:a', fetcher, root,
+      eventTimestamp: '2026-09-01T23:59:59.000Z',
     })
     assert.ok(r.path.startsWith(root), `landed in the shared tree, got ${r.path}`)
     assert.equal(r.mimeType, 'image/png')

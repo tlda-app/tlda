@@ -195,7 +195,7 @@ export function createHostedDocuments({ serverUrl, configDir, environment,
         catch { reject('verified upload is no longer readable'); continue }
         if (imageBytes + size > IMAGE_DELIVERY_MAX_BYTES) { reject('verified image bytes exceed the remaining delivery budget'); continue }
         const images = await resolveEventImages([attachment], { deliver: true, readerId: binding.recipientId,
-          eventId: event.id, sourceAgent: event.from, alts: extractImageRefAlts(event.text),
+          eventId: event.id, eventTimestamp: event.timestamp, sourceAgent: event.from, alts: extractImageRefAlts(event.text),
           root: path.join(configDir, 'inbox-refs'), fsImpl: { ...fs, existsSync: () => false },
           fetcher: async requested => {
             if (requested !== attachment.url) throw new Error('Unexpected view upload URL')

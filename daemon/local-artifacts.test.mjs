@@ -36,6 +36,7 @@ function setup(t) {
   t.after(() => db.close())
   const request = { type: 'rpc', id: 'attachment-1', op: 'materialize-attachment',
     event_id: 'event-1', attachment_id: '0', source_agent: 'fleet:sender',
+    event_timestamp: '2026-09-01T23:59:59.000Z',
     url: '/attachment.txt', name: 'attachment.txt', size: bytes.length, sha256 }
   const persisted = () => db.prepare('SELECT status, reply FROM daemon_rpc_executions WHERE request_id = ?').get(request.id)
   return { root, refs, sent, rpc, request, persisted }

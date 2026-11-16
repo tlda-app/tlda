@@ -124,6 +124,7 @@ export async function materializeImageAttachment(att, {
   readerId = null,
   metadata = null,
   eventId = null,
+  eventTimestamp = null,
   sourceAgent = null,
   fetcher = globalThis.fetch,
   fsImpl = fs,
@@ -181,10 +182,12 @@ export async function materializeImageAttachment(att, {
       const written = await materializeAttachmentBytes({
         bytes: buf,
         eventId,
+        eventTimestamp,
         attachmentId: att.id,
         sourceAgent,
         name: att.name || 'image',
         expectedSha256: att.sha256 || undefined,
+        expectedSize: att.size,
         root,
       })
       // Retention is deterministic and shared: one predicate over the one
@@ -275,6 +278,7 @@ export async function resolveEventImages(attachments, {
   readerId = null,
   metadata = null,
   eventId = null,
+  eventTimestamp = null,
   sourceAgent = null,
   fetcher = globalThis.fetch,
   fsImpl = fs,
@@ -294,7 +298,7 @@ export async function resolveEventImages(attachments, {
       results.push({ att, describe })
       continue
     }
-    const m = await materializeImageAttachment(att, { readerId, metadata, eventId, sourceAgent, fetcher, fsImpl, root })
+    const m = await materializeImageAttachment(att, { readerId, metadata, eventId, eventTimestamp, sourceAgent, fetcher, fsImpl, root })
     if (m.path) {
       if (att.url) materializedUrls.push(att.url)
       const { block, failure } = imageContentBlock(m.path, att.mimeType, fsImpl)

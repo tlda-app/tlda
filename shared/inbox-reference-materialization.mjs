@@ -42,7 +42,8 @@ function inboxRefsRoot(env = process.env) {
 }
 
 function buildInboxRefPath({ root = inboxRefsRoot(), sourceAgent, date, eventId, name }) {
-  const day = (date || new Date().toISOString()).slice(0, 10)
+  if (!date || !Number.isFinite(Date.parse(date))) throw new Error('attachment event timestamp required')
+  const day = new Date(date).toISOString().slice(0, 10)
   return path.join(
     root,
     sanitizePathSegment(sourceAgent),
@@ -161,17 +162,34 @@ export function formatRecipientAttachmentRef(ref) {
   return ''
 }
 
-export async function materializeAttachmentBytes({ bytes, eventId, attachmentId, sourceAgent, name, expectedSha256, maxBytes = MATERIALIZATION_MAX_BYTES, root }) {
+export async function materializeAttachmentBytes({ bytes, eventId, eventTimestamp, attachmentId, sourceAgent, name, expectedSha256, expectedSize, maxBytes = MATERIALIZATION_MAX_BYTES, root }) {
   const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes)
   if (buf.length > maxBytes) throw new Error(`attachment exceeds max size (${buf.length} > ${maxBytes})`)
   const sha256 = sha256Buffer(buf)
   if (expectedSha256 && expectedSha256 !== sha256) throw new Error('attachment sha256 mismatch')
-  const dest = buildInboxRefPath({ root, sourceAgent, date: new Date().toISOString(), eventId, name })
+  const size = expectedSize == null ? buf.length : Number(expectedSize)
+  if (buf.length !== size) throw new Error(`attachment size mismatch (expected ${size} bytes, received ${buf.length})`)
+  const dest = buildInboxRefPath({ root, sourceAgent, date: eventTimestamp, eventId, name })
+  const result = { localPath: dest, path: dest, size, hash: sha256, sha256, attachment_id: attachmentId }
+  // A replay may find the rename completed before the old process died.
+  // Preserve that verified file instead of rewriting it on every replay.
+  try {
+    const existing = fs.readFileSync(dest)
+    if (existing.length === size && sha256Buffer(existing) === sha256) return result
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
   fs.mkdirSync(path.dirname(dest), { recursive: true })
   const tmp = `${dest}.tmp-${process.pid}-${Date.now()}`
   fs.writeFileSync(tmp, buf, { mode: 0o600 })
   fs.renameSync(tmp, dest)
-  return { localPath: dest, path: dest, size: buf.length, hash: sha256, sha256, attachment_id: attachmentId }
+  const written = fs.readFileSync(dest)
+  const writtenHash = sha256Buffer(written)
+  if (written.length !== size || writtenHash !== sha256) {
+    fs.unlinkSync(dest)
+    throw new Error(`attachment readback mismatch after rename (expected ${size} bytes sha256 ${sha256}; observed ${written.length} bytes sha256 ${writtenHash})`)
+  }
+  return result
 }
 
 // Delete materialized files older than `olderThanMs` under the refs root.
