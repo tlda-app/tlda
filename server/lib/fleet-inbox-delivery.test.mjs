@@ -500,11 +500,12 @@ test('timer fire crosses the server wake wire', NEED_NATS, async () => {
 
     // Nobody reads the recipient's notifications, so the server reports
     // no-channel for its daemon to remedy; it has no daemon route, so the
-    // report stops there and nothing is woken.
+    // report stops there and nothing is woken. The route result is recorded
+    // before requestWake concludes its symptom report.
     const wakeStatuses = await waitForWakeStatuses(port, 'timer-wake-wire-proof', ['wake.request', 'notification.symptom'], 2)
     assert.deepEqual(wakeStatuses, [
-      'wake.request:symptom-reported',
       'notification.symptom:no-daemon-route',
+      'wake.request:symptom-reported',
     ])
     const inbox = await request(ws, 3, 'my-task', { agent: 'fleet:recipient', peek: true })
     assert.deepEqual(inbox.messages.map(message => message.id), [Number(timer.id)])
