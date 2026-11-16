@@ -132,6 +132,7 @@ import {
   dispatchManagedAnnotationViewerRequest,
 } from '../wm/annotation-viewer-surface'
 import { hideSlideUnlessIntoViewer, resolveCanvasPlaceHref, showAnySlidePreview } from '../sourceSlideHover'
+import { findMarkdownChipShape } from './markdown-chip-hover.mjs'
 import { createLightboxSurfaceRequest } from '../wm/lightbox-surface'
 import {
   dismissManagedSurface,
@@ -5064,7 +5065,7 @@ function FleetChatInner({ shape }: { shape: any }) {
     const logEl = chatLogEl
     if (!logEl) return
     let chipHoverSeq = 0
-    const referenceHoverSelector = '.ref-chip[data-token], .apply-ref[data-token], .file-line-ref[data-file], .md-file-card[data-path]'
+    const referenceHoverSelector = '.ref-chip[data-token], .apply-ref[data-token], .file-line-ref[data-file], .md-file-card[data-path], .ref-chip-doc[data-path]'
     function findHoverTarget(target: HTMLElement) {
       // A reference owns its label, even when that label contains a link.
       return target.closest(referenceHoverSelector)
@@ -5186,6 +5187,37 @@ function FleetChatInner({ shape }: { shape: any }) {
         if (stillHovered()) showPopover(html)
       }
       const ref = chip.dataset
+      if (chip.matches('.md-file-card, .ref-chip-doc') && /\.(md|markdown)$/i.test(ref.path || '')) {
+        const mainEditor = (window as Window & { __tldraw_editor__?: Editor }).__tldraw_editor__ || editor
+        const project = doc?.projectName || ''
+        let found = findMarkdownChipShape(mainEditor.getCurrentPageShapes(), ref.path, project)
+        // Absolute chip paths name the author's checkout. Only its owning
+        // daemon can relate that root to this project's relative source paths.
+        if (!found && project && ref.path?.startsWith('/')) {
+          try {
+            const response = await fetch(`/api/projects/${encodeURIComponent(project)}/directory`)
+            const directory = response.ok ? await response.json() : null
+            if (!stillHovered()) return
+            if (directory?.sourceDir) found = findMarkdownChipShape(mainEditor.getCurrentPageShapes(), ref.path, project, directory.sourceDir)
+          } catch { /* Unavailable source binding keeps the existing click/file-preview path. */ }
+        }
+        const bounds = found && mainEditor.getShapePageBounds(found.id)
+        if (bounds && stillHovered()) {
+          dispatchManagedAnnotationViewerRequest({
+            surfaceKey: `${shape.id}:markdown:${found.id}`,
+            bounds: { x: bounds.x, y: bounds.y, w: bounds.w, h: bounds.h },
+            shapeIds: [found.id],
+            label: chip.textContent?.trim() || ref.path,
+            chipRect: chip.getBoundingClientRect(),
+            useFullBounds: true,
+            owner: currentManagedSurfaceOwner(),
+            source: `${shape.id}:markdown-chip`,
+            viewport: managedViewportSize(),
+          })
+          chip.addEventListener('mouseleave', hideSlideUnlessIntoViewer, { once: true })
+          return
+        }
+      }
       if (ref.taskRef) return showLoaded(loadTaskReferencePreview(ref.taskRef, getAgents()))
       if (ref.canonicalRangeRef) {
         const range = parseCanonicalEventRangeReference(ref.canonicalRangeRef)
@@ -5392,7 +5424,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
       document.querySelector('.chip-hover-popover')?.remove()
     }
-  }, [chatLogEl, doc, refResolver, w, shape.id])
+  }, [chatLogEl, doc, refResolver, w, shape.id, editor])
 
   // Native capture handles files and image drops on controls over the textarea,
   // before tldraw can create a canvas image or bookmark. A file only

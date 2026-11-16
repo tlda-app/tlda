@@ -250,6 +250,7 @@ export function openLiveMarkdownViewer(options: LiveMarkdownViewerOptions): Prom
       ...(sourceShapeId ? { sourceChatShapeId: sourceShapeId } : {}),
       materializedDoc: projectName,
       materializedFile: resolved.outputFile,
+      materializedSourcePath: sourcePath,
     }, url)
   }).then((result) => {
     if (!result?.bounds) return
