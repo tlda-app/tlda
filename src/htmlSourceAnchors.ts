@@ -1,4 +1,6 @@
+import type { Editor, TLViewportId } from 'tldraw'
 import { htmlIframeElements, htmlIframeLayoutReady } from './htmlIframeRegistry'
+import { clientPointToPage } from './wm/viewport-coordinates'
 import type { SourceLocation } from './sourceLocation'
 import { normalizeSourceFile, type SourceLocationReason } from './sourceLocation'
 
@@ -157,14 +159,28 @@ function loadedDocumentUrl(iframe: HTMLIFrameElement): string {
 
 type ScreenToPage = { screenToPage?: (point: { x: number; y: number }) => { x: number; y: number } }
 
+/**
+ * The viewport a frame is drawn in: a card's or a viewer's own canvas view,
+ * or the main canvas (none). A page parked for a card is drawn only in the
+ * card, at the card's camera and zoom; reading its place through the main
+ * canvas's camera put a card's line a screenful off.
+ */
+export function iframeViewportId(iframe: Element): TLViewportId | undefined {
+  return (iframe.closest?.('[data-viewport-id]')?.getAttribute('data-viewport-id') || undefined) as TLViewportId | undefined
+}
+
 /** The frame's box on the canvas, read from where it is laid out on screen. */
 function iframeCanvasPlacement(iframe: HTMLIFrameElement): { x: number; y: number; w: number; h: number } | null {
   const editor = typeof window === 'undefined' ? undefined : (window as Window & { __tldraw_editor__?: ScreenToPage }).__tldraw_editor__
   if (!editor?.screenToPage || typeof iframe.getBoundingClientRect !== 'function') return null
   const rect = iframe.getBoundingClientRect()
   if (!(rect.width > 0) || !(rect.height > 0)) return null
-  const topLeft = editor.screenToPage({ x: rect.left, y: rect.top })
-  const bottomRight = editor.screenToPage({ x: rect.right, y: rect.bottom })
+  const viewportId = iframeViewportId(iframe)
+  const toPage = (point: { x: number; y: number }) => viewportId
+    ? clientPointToPage(editor as unknown as Editor, point, viewportId)
+    : editor.screenToPage!(point)
+  const topLeft = toPage({ x: rect.left, y: rect.top })
+  const bottomRight = toPage({ x: rect.right, y: rect.bottom })
   const w = bottomRight.x - topLeft.x
   const h = bottomRight.y - topLeft.y
   return w > 0 && h > 0 ? { x: topLeft.x, y: topLeft.y, w, h } : null

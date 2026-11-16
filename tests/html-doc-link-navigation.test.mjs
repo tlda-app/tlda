@@ -22,7 +22,11 @@ function moduleAt(path, dependencies = {}) {
 }
 const registry = moduleAt('../src/htmlIframeRegistry.ts')
 const anchors = moduleAt('../src/htmlSourceAnchors.ts', {
-  './htmlIframeRegistry': registry, './sourceLocation': moduleAt('../src/sourceLocation.ts'),
+  './htmlIframeRegistry': registry,
+  './sourceLocation': moduleAt('../src/sourceLocation.ts'),
+  './wm/viewport-coordinates': {
+    clientPointToPage: (editor, point, viewportId) => editor.screenToPage(point, viewportId ? { viewportId } : undefined),
+  },
 })
 const places = moduleAt('../src/slideFramePlace.ts', { './htmlSourceAnchors': anchors })
 
