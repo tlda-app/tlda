@@ -12,6 +12,8 @@ import {
   checkoutDeckOutline,
   parseDeckOutlineArgs,
   parseMaterializedDeckOutline,
+  serializeMaterializedDeckOutline,
+  OUTLINE_EDIT_HELP,
   resolveDefaultOutlineOutPath,
   runDeckOutlineCli,
 } from '../bin/tlda-deck-outline.mjs'
@@ -576,4 +578,14 @@ test('move runs the documented commands through a real shell: bare titles, quote
     await mock.close()
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
+})
+
+test('a checked-out outline carries its edit help, and the help is not read as outline', () => {
+  const meta = { project: 'demo', file: 'deck.qmd', depth: 3, baseRevision: 'a'.repeat(40), server: 'https://tlda.example' }
+  const outlineMarkdown = '# Part {#part}\n\n## Slide {#slide}\n- A beat {#slide:1}\n'
+  const file = serializeMaterializedDeckOutline({ meta, outlineMarkdown })
+  assert.ok(file.includes(OUTLINE_EDIT_HELP))
+  assert.equal(parseMaterializedDeckOutline(file).outlineMarkdown, outlineMarkdown)
+  const withoutHelp = file.replace(`${OUTLINE_EDIT_HELP}\n`, '')
+  assert.equal(parseMaterializedDeckOutline(withoutHelp).outlineMarkdown, outlineMarkdown)
 })

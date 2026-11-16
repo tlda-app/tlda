@@ -268,6 +268,20 @@ function ensureOutlineFileParent(outPath) {
   }
 }
 
+// How to edit the file, written under its header so an agent need not read
+// this tool's source; `parseMaterializedDeckOutline` strips it back off.
+export const OUTLINE_EDIT_HELP = `<!-- How to edit, then: tlda deck-outline apply <this file> --dry-run, and again without --dry-run
+- # is a section, ## a slide. Bullets under a slide are its beats; indented bullets are sub-beats.
+- {#id} at the end of a line ties it to the deck. Move a line, keeping its id, to move that thing.
+- Edit a heading or a bullet's text to change it. [figure], [table], [frame], [display] and
+  [centered] beats come from their blocks: move them here, edit them in the deck.
+- A line without an id is added as new. A slide or section left out is kept as {.library}
+  (--delete-removed deletes it); a beat left out is deleted.
+- Add or remove .library or .locked in a heading's {...}. Locked sections and slides refuse
+  changes unless apply gets --allow-locked.
+- Apply refuses if the deck changed since this checkout; check out again.
+-->`
+
 export function serializeMaterializedDeckOutline({ meta, outlineMarkdown }) {
   const headerObj = {
     project: meta.project,
@@ -277,7 +291,7 @@ export function serializeMaterializedDeckOutline({ meta, outlineMarkdown }) {
     server: meta.server,
   }
   const body = String(outlineMarkdown || '').replace(/\r\n/g, '\n').replace(/\n+$/, '')
-  return `<!-- tlda-outline: ${JSON.stringify(headerObj)} -->\n\n${body}\n`
+  return `<!-- tlda-outline: ${JSON.stringify(headerObj)} -->\n${OUTLINE_EDIT_HELP}\n\n${body}\n`
 }
 
 export function parseMaterializedDeckOutline(rawContent) {
@@ -309,7 +323,9 @@ export function parseMaterializedDeckOutline(rawContent) {
     )
   }
   const depth = Number.isInteger(meta.depth) && meta.depth >= 1 && meta.depth <= 5 ? meta.depth : 3
-  const afterHeader = text.slice(match[0].length).replace(/^(?:[ \t]*\r?\n)?/, '')
+  const afterHeader = text.slice(match[0].length)
+    .replace(/^[ \t]*<!-- How to edit[\s\S]*?-->[ \t]*(?:\r?\n)?/, '')
+    .replace(/^(?:[ \t]*\r?\n)?/, '')
   return {
     meta: {
       project: meta.project.trim(),
