@@ -674,3 +674,20 @@ test('commitDeckOutlineSource refuses a stale base and reports what the server s
   assert.equal(unknown.ok, false)
   assert.equal(calls.length, 2, 'no request without a known base revision')
 })
+
+test('inline R code inside math survives cleaning and an outline round trip', () => {
+  assert.equal(cleanInlineMarkdown('[$\\mu(0)=`r mu(0)`$]{.groupa} and [$\\mu(1)=`r mu(1)`$]{.groupb}'),
+    '$\\mu(0)=`r mu(0)`$ and $\\mu(1)=`r mu(1)`$')
+  const source = [
+    '## Two things {#two}',
+    '',
+    '- [$\\mu(0)=`r mu(0)`$]{.groupa} and [$\\mu(1)=`r mu(1)`$]{.groupb}',
+    '- Another bullet.',
+    '',
+  ].join('\n')
+  const outline = formatEditableDeckOutline(source, { depth: 3 })
+  assert.ok(!outline.includes('\u0000'), outline)
+  const preview = previewDeckOutlineEdits({ baseSource: source, editedOutlineMarkdown: outline, depth: 3 })
+  assert.ok(preview.ok, JSON.stringify(preview.errors))
+  assert.ok(preview.summary.unchanged, JSON.stringify(preview.summary))
+})

@@ -106,8 +106,11 @@ export function cleanInlineMarkdown(raw, { onSpanId } = {}) {
     return ''
   })
 
-  // 5. Restore protected math and code tokens
-  text = text.replace(/\u0000PROT(\d+)\u0000/g, (_m, idx) => protectedTokens[Number(idx)] ?? '')
+  // 5. Restore protected math and code tokens. A math span can hold a code
+  //    span stashed before it (`$x=`r f()`$`), so restore until none remain.
+  for (let round = 0; round <= protectedTokens.length && text.includes('\u0000PROT'); round++) {
+    text = text.replace(/\u0000PROT(\d+)\u0000/g, (_m, idx) => protectedTokens[Number(idx)] ?? '')
+  }
 
   return text.replace(/[ \t]{2,}/g, ' ').trim()
 }
