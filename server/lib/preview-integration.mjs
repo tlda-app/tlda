@@ -6,8 +6,8 @@
  * `runPreviewIntegration` with the same inputs.
  *
  * Replaces the book-build trigger (`refreshPreviewCopy`, keyed on a whole
- * book build): no book is ever built here. Every byte delivered comes from
- * member artifacts plus the carried landing and vendor assets.
+ * book build): no book is ever built here. Delivery uses member artifacts,
+ * checked homework derivations, and the carried landing and vendor assets.
  *
  * Non-fatal by contract: a failed refresh logs and leaves the served tree
  * alone, exactly like the trigger it replaces.
@@ -36,6 +36,7 @@ import { declaredSolutionPages, patchStagedTreeForDestination, previewManifest, 
 import { assertNoSolutionLeak, isHomeworkHandoutPage } from '../../shared/solution-pages.mjs'
 import { copyTree } from './clone-tree.mjs'
 import { readAcceptedCourseSources } from './course-preview-sources.mjs'
+import { classroomDeliveryCache, isHomeworkMaster, readClassroomDelivery, startClassroomDelivery } from './classroom-delivery.mjs'
 
 export const PREVIEW_PUBLIC_BASE_URL = 'https://imac.cormorant-matrix.ts.net:10000'
 
@@ -92,8 +93,9 @@ export function integrationItems(spec, projectsDir) {
 function retainedFile(artifact, file) {
   const path = String(file || '').replace(/\\/g, '/')
   if (!path || path.startsWith('/') || path.split('/').some(part => part === '..' || part === '')) return null
-  const target = resolve(artifact.output, path)
-  const fromArtifact = relative(resolve(artifact.output), target)
+  const output = artifact.deliveryOutput && existsSync(join(artifact.deliveryOutput, path)) ? artifact.deliveryOutput : artifact.output
+  const target = resolve(output, path)
+  const fromArtifact = relative(resolve(output), target)
   if (!fromArtifact || fromArtifact.startsWith(`..${sep}`)) return null
   return existsSync(target) && statSync(target).isFile() ? target : null
 }
@@ -104,7 +106,7 @@ function hasDeclaredOutput(artifact, output) {
   if (!file || file.startsWith('/') || file.split('/').some(part => part === '..' || part === '') || !/\.html?$/i.test(file)) {
     return true
   }
-  const source = resolve(artifact.output)
+  const source = resolve(artifact.deliveryOutput && existsSync(join(artifact.deliveryOutput, file)) ? artifact.deliveryOutput : artifact.output)
   const target = resolve(source, file)
   const pathFromArtifact = relative(source, target)
   if (!pathFromArtifact || pathFromArtifact === '..' || pathFromArtifact.startsWith(`..${sep}`)) return true
@@ -112,7 +114,7 @@ function hasDeclaredOutput(artifact, output) {
 }
 
 /** Prepare the existing member/output selection once, without serving or sending it. */
-export async function preparePreviewIntegration({ courseDir, projectsDir, storeRoot, branch = 'main', sourceBindings = null, spec = null, log = () => {} }) {
+export async function preparePreviewIntegration({ courseDir, projectsDir, storeRoot, branch = 'main', sourceBindings = null, spec = null, deliveryCache = null, log = () => {} }) {
   if (sourceBindings !== null && spec !== null) throw new Error('Preview preparation takes source bindings or one prepared generator result, not both')
   const selection = spec ?? await deriveCourseBookSpec(courseDir, { sourceBindings })
   const { items, skipped, assets, outputs } = integrationItems(selection, projectsDir)
@@ -121,7 +123,7 @@ export async function preparePreviewIntegration({ courseDir, projectsDir, storeR
   const missing = []
   const retainedAts = []
   for (const item of items) {
-    const { entry, via, miss } = readIntegrationArtifact(item.project, item.root, branch, storeRoot)
+    let { entry, via, miss } = readIntegrationArtifact(item.project, item.root, branch, storeRoot)
     // Said whether or not a fallback was found, because a member served from
     // an older build than the one selected for it is a different fact from a
     // member served from its selection, and the log is where that is read.
@@ -129,11 +131,32 @@ export async function preparePreviewIntegration({ courseDir, projectsDir, storeR
     if (!entry) missing.push({ ...item, reason: miss ? `selected build ${miss.buildId} has no compiled output (${miss.cause})` : 'no retained artifact' })
     else {
       if (via === 'newest') log(`[preview-integration] ${item.project}: ${miss ? `selected build ${miss.buildId} has no compiled output; linking` : 'no selection; linking'} newest retained build ${entry.buildId}`)
+      let deliveryOutput = null
+      if (deliveryCache && isHomeworkMaster(item.root)) {
+        const request = { cacheRoot: deliveryCache, project: item.project, root: item.root,
+          sourceRevision: entry.provenance.sourceRevision, buildId: entry.buildId,
+          gitDir: join(projectsDir, item.project, '.source-lifecycle', 'git') }
+        let checked
+        try { checked = await readClassroomDelivery(request) }
+        catch (error) {
+          missing.push({ ...item, reason: `student derivation unavailable: ${error.message}; keeping the previous checked page` })
+          continue
+        }
+        if (!checked) {
+          // Do not await a Quarto render in a delivery pass. Cumulative static
+          // assembly retains the previous checked page while other items move.
+          startClassroomDelivery(request, log).catch(error => log(`[preview-integration] ${error.message}; keeping the previous checked homework`))
+          missing.push({ ...item, reason: `student derivation pending for ${entry.provenance.sourceRevision}; keeping the previous checked page` })
+          continue
+        }
+        deliveryOutput = checked.output
+        entry = { ...entry, deliveryOutput }
+      }
       let lessonOutputs = []
       if ((selection.previewRoots || []).includes(item.root) && !outputs.some(output => output.source === item.root)) {
         // Direct Preview availability does not release the lesson or its solutions.
         // Page names come from this exact retained build, never a guessed filename.
-        lessonOutputs = retainedLessonOutputs(entry.output, item.root)
+        lessonOutputs = retainedLessonOutputs(entry.deliveryOutput || entry.output, item.root)
         if (lessonOutputs.length === 0) {
           // A Preview item whose retained build has no student page (an item
           // built only as its solutions master) has nothing a student may see.
@@ -145,7 +168,7 @@ export async function preparePreviewIntegration({ courseDir, projectsDir, storeR
       }
       // Carry the artifact just inspected, including a cross-branch reference.
       // The linker must not reread a selection which can move after preparation.
-      linked.push({ ...item, branch: entry.heldOn || entry.branch, buildId: entry.buildId })
+      linked.push({ ...item, branch: entry.heldOn || entry.branch, buildId: entry.buildId, ...(deliveryOutput ? { deliveryOutput } : {}) })
       artifactByRoot.set(item.root, entry)
       outputs.push(...lessonOutputs)
       if (entry.provenance?.retainedAt) retainedAts.push(entry.provenance.retainedAt)
@@ -167,10 +190,11 @@ export async function preparePreviewIntegration({ courseDir, projectsDir, storeR
     const selected = outputs.filter(output => output?.source === item.root)
     return selected.length === 0 || selected.some(output => carriedOutputs.includes(output))
   })
-  // A download a linked item's retained build produced (its handout zip or
-  // PDF) comes from that build, the file testing serves. Only a download no
-  // linked build holds comes from the course checkout.
-  const assetSources = assets.map(path => {
+  // Prefer a checked classroom download, then the retained build. Pending
+  // homework must not replace a previous checked download with checkout bytes.
+  const pendingHomework = missing.filter(item => isHomeworkMaster(item.root || '')).map(item => item.root.replace(/\.qmd$/i, ''))
+  const assetSources = assets.filter(path => !pendingHomework.some(stem => path === `${dirname(stem)}/handouts/${stem.split('/').at(-1)}-handout.zip`
+    || path === `${dirname(stem)}/handouts/${stem.split('/').at(-1)}-handout.pdf`)).map(path => {
     for (const item of linkable) {
       const from = retainedFile(artifactByRoot.get(item.root), path)
       if (from) return { path, from }
@@ -752,7 +776,7 @@ export async function runPreviewIntegration({
   try {
     let prepared
     try {
-      prepared = await preparePreviewIntegration({ courseDir, projectsDir, storeRoot, branch, spec: preparedSpec, log })
+      prepared = await preparePreviewIntegration({ courseDir, projectsDir, storeRoot, branch, spec: preparedSpec, deliveryCache: classroomDeliveryCache(staticDir), log })
     } catch (error) {
       const refusal = previewSelectionRefusal(error)
       if (!refusal) throw error

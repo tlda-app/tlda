@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { unzipSync } from 'fflate'
 import { assertNoSolutionLeak } from '../../shared/solution-pages.mjs'
@@ -36,26 +36,6 @@ export async function checkCourseMacros(projectDir, root) {
   if (!courseScript(projectDir, 'check-macros-defined.mjs') || !/\.(?:qmd|md)$/i.test(root)) return false
   await runCourseScript(projectDir, process.execPath, ['bin/check-macros-defined.mjs', root], `${root}: undefined macro check`)
   return true
-}
-
-/** The downloads a homework's handout build writes beside it, as `<section>/handouts/<stem>-handout.<ext>`. */
-export function handoutCompanionPaths(root) {
-  const stem = basename(root).replace(/\.qmd$/i, '')
-  return ['zip', 'pdf'].map(extension => join(dirname(root), 'handouts', `${stem}-handout.${extension}`))
-}
-
-/** The companions as they are on disk now, by path, for putting back after a later pass rewrites them. */
-export function readHandoutCompanions(projectDir, root) {
-  return handoutCompanionPaths(root)
-    .filter(path => existsSync(join(projectDir, path)) && statSync(join(projectDir, path)).isFile())
-    .map(path => ({ path, bytes: readFileSync(join(projectDir, path)) }))
-}
-
-export function writeHandoutCompanions(dir, companions) {
-  for (const { path, bytes } of companions) {
-    mkdirSync(dirname(join(dir, path)), { recursive: true })
-    writeFileSync(join(dir, path), bytes)
-  }
 }
 
 // A fenced div's class, in either form: `::: {.solution ...}` or `::: solution`.
@@ -110,6 +90,3 @@ export async function stripStudentArtifacts(projectDir, files, label) {
   await runCourseScript(projectDir, 'python3', ['bin/strip-discussion.py', '--check', ...files], `${label}: discussion check`)
   return true
 }
-
-/** Whether this course builds a download for every homework, so one missing is a failure. */
-export const courseBuildsHandouts = projectDir => courseScript(projectDir, 'build-handouts.py')

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { retainArtifact } from './build-artifacts.mjs'
@@ -61,7 +61,7 @@ for (const [execution, link] of [['inline', linkBook], ['off loop', linkBookOffL
   })
 }
 
-test('a linked student page carries its handout download; a solutions page carries none of its links', async t => {
+test('a derived student page carries its download alongside an immutable master-only artifact', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-selected-downloads-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const rendered = join(root, 'rendered')
@@ -70,11 +70,15 @@ test('a linked student page carries its handout download; a solutions page carri
   writeFileSync(join(rendered, 'homework/hw-solutions.html'), '<h1>Private solutions</h1><a href="handouts/hw-key.pdf">Key</a>')
   writeFileSync(join(rendered, 'homework/handouts/hw-handout.zip'), 'starter archive')
   writeFileSync(join(rendered, 'homework/handouts/hw-key.pdf'), 'answer key')
+  const deliveryOutput = join(root, 'delivery')
+  mkdirSync(join(deliveryOutput, 'homework/handouts'), { recursive: true })
+  renameSync(join(rendered, 'homework/hw.html'), join(deliveryOutput, 'homework/hw.html'))
+  renameSync(join(rendered, 'homework/handouts/hw-handout.zip'), join(deliveryOutput, 'homework/handouts/hw-handout.zip'))
   const storeRoot = join(root, 'store')
   await retainArtifact({ project: 'hw', root: 'homework/hw.qmd', branch: 'main', fromDir: rendered,
     sourceRevision: 'c'.repeat(40), storeRoot, buildId: 'download-build' })
   const into = join(root, 'linked')
-  await linkBookOffLoop({ project: 'course-preview', items: [{ project: 'hw', root: 'homework/hw.qmd', branch: 'main', buildId: 'download-build' }],
+  await linkBookOffLoop({ project: 'course-preview', items: [{ project: 'hw', root: 'homework/hw.qmd', branch: 'main', buildId: 'download-build', deliveryOutput }],
     declaredRoots: ['homework/hw.qmd'], outputs: [{ source: 'homework/hw.qmd', file: 'homework/hw.html' }, { source: 'homework/hw.qmd', file: 'homework/hw-solutions.html' }],
     into, storeRoot, log: () => {} })
   assert.equal(readFileSync(join(into, 'homework/handouts/hw-handout.zip'), 'utf8'), 'starter archive')

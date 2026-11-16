@@ -1,14 +1,16 @@
-// The explicit item refresh of class-publish copies the build already served.
+// The explicit item refresh copies served builds and derives homework handouts
+// from the exact revision recorded by the served master.
 // Schedule readiness controls links; selecting an item here is the posting action.
 import { execFileSync } from 'node:child_process'
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { CONFIG_DIR, getActiveEnvName, getReadToken, getServerUrl } from '../shared/config.mjs'
 import { daemonStateSuffix } from '../shared/daemon-socket-path.mjs'
-import { bookSourceBindings } from '../cli/lib/book-path.mjs'
+import { bookGit, bookSourceBindings, localMountedPath } from '../cli/lib/book-path.mjs'
 import { stagePublishedTree } from '../cli/lib/publish-class-site.mjs'
 import { refreshPublishedSiteReader } from '../server/lib/publish-copy.mjs'
 import { stripTeachingNotes } from '../shared/teaching-notes-strip.mjs'
+import { classroomDeliveryCache, isHomeworkMaster, readClassroomDelivery, startClassroomDelivery } from '../server/lib/classroom-delivery.mjs'
 
 const [site, remote, ref, url, project, ...flags] = process.argv.slice(2)
 const git = (root, ...args) => execFileSync('git', ['-C', root, ...args], {
@@ -36,11 +38,12 @@ try {
   }
   const record = await read(`/api/projects/${encodeURIComponent(project)}?include=page-info`)
   if (!roots.has(record.mainFile)) throw new Error(`${project}: served main file differs from its existing binding`)
-  const inventoryPath = `/api/projects/${encodeURIComponent(project)}/published-tree?tree=rendered`
+  const inventoryPath = `/api/projects/${encodeURIComponent(project)}/published-tree?tree=rendered&deriveHomework=1`
   const inventory = await read(inventoryPath)
-  if (!inventory.files?.length) throw new Error(`${project} has no served build to post`)
-  const pages = inventory.files.filter(file => /\.html?$/.test(file.path)).map(file => `static/book/${file.path}`)
-  if (!pages.length) throw new Error(`${project} has no served HTML page`)
+  if (!inventory.files?.length && !inventory.homeworkInputs?.length) throw new Error(`${project} has no served build to post`)
+  let files = inventory.files
+  let pages = files.filter(file => /\.html?$/.test(file.path)).map(file => `static/book/${file.path}`)
+  if (!pages.length && !inventory.homeworkInputs?.length) throw new Error(`${project} has no served HTML page`)
   const destination = resolve(site)
   const before = { head: git(destination, 'rev-parse', 'HEAD'), branch: git(destination, 'symbolic-ref', 'HEAD') }
   const verifyDestination = () => {
@@ -59,12 +62,42 @@ try {
   verifyDestination()
   const prepared = await stagePublishedTree({ serverUrl: base, project, files: inventory.files, headers, half: '' })
   staging = prepared.staging
-  const fingerprint = files => files.map(file => `${file.path}:${file.sha256}`).sort().join('\n')
-  if (fingerprint((await read(inventoryPath)).files || []) !== fingerprint(inventory.files)) {
+  const fingerprint = value => JSON.stringify({ files: (value.files || []).map(file => `${file.path}:${file.sha256}`).sort(), homeworkInputs: value.homeworkInputs || [] })
+  if (fingerprint(await read(inventoryPath)) !== fingerprint(inventory)) {
     throw new Error(`${project}'s served build changed while being fetched; nothing placed`)
   }
   verifyDestination()
-  console.log(`Refresh ${project}: ${inventory.files.length} files from its currently served build; no rendering`)
+  // The page's recorded revision, never the binding's current tip, supplies
+  // the course generator. The public command and posting selection stay the same.
+  for (const root of [...roots].filter(isHomeworkMaster)) {
+    const master = inventory.homeworkInputs?.find(input => input.root === root)
+    if (!master) throw new Error(`${project}: served homework master has no recorded build provenance`)
+    const binding = bindings.find(row => row.documentRoots.some(value => (typeof value === 'string' ? value : value?.path) === root))
+    const sourceDir = localMountedPath(binding.sourceDir)
+    const gitDir = localMountedPath(bookGit(sourceDir, ['rev-parse', '--absolute-git-dir']).trim())
+    const request = { cacheRoot: classroomDeliveryCache(destination), project, root, gitDir,
+      sourceRevision: master.sourceRevision, buildId: master.buildId }
+    const checked = await readClassroomDelivery(request) || await startClassroomDelivery(request)
+    await cp(checked.output, staging, { recursive: true, force: true })
+  }
+  // Include the derived page, its actual resources and editable download in
+  // the existing placement loop. The fetched inventory was checked above.
+  if ([...roots].some(isHomeworkMaster)) {
+    const { readdir } = await import('node:fs/promises')
+    async function paths(dir, prefix = '') {
+      const found = []
+      for (const entry of await readdir(dir, { withFileTypes: true })) {
+        const path = prefix ? `${prefix}/${entry.name}` : entry.name
+        if (entry.isDirectory()) found.push(...await paths(join(dir, entry.name), path))
+        else found.push({ path })
+      }
+      return found
+    }
+    files = await paths(staging)
+    pages = files.filter(file => /\.html?$/.test(file.path)).map(file => `static/book/${file.path}`)
+    verifyDestination()
+  }
+  console.log(`Refresh ${project}: ${files.length} files from its served build${[...roots].some(isHomeworkMaster) ? ' and checked classroom handout' : '; no rendering'}`)
   for (const page of pages) console.log(`page ${page}`)
   if (flags.includes('--dry-run')) {
     console.log('dry run: served files fetched and verified; no source or website files changed, no commit or push')
@@ -77,8 +110,8 @@ try {
       git(destination, 'worktree', 'add', '--quiet', '--detach', target, before.head)
       console.log(`Review checkout: ${target}`)
     }
-    const placed = inventory.files.map(file => `static/book/${file.path}`)
-    for (const file of inventory.files) {
+    const placed = files.map(file => `static/book/${file.path}`)
+    for (const file of files) {
       const output = join(target, 'static/book', file.path)
       await mkdir(dirname(output), { recursive: true })
       await cp(join(staging, file.path), output)

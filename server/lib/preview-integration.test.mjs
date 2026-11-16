@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -12,6 +12,7 @@ import { assembleStaticHalf, instrumentStaticHalfOffLoop, integrationItems, prep
 import { createPreviewCopyReceiver } from '../routes/preview-copy.mjs'
 import { injectBridge, injectSlidesBridge } from './html-injector.mjs'
 import { previewManifest } from './publish-copy.mjs'
+import { classroomDeliveryCache, classroomDeliveryPath } from './classroom-delivery.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = join(HERE, '..', '..')
@@ -99,6 +100,14 @@ async function harness() {
   writePage(homework, 'homework/hw-solutions.html', 'Homework solutions', 'solutions')
   try {
     await retainArtifact({ project: 'hw', root: 'homework/hw.qmd', branch: 'main', fromDir: homework, sourceRevision: 'a'.repeat(40), storeRoot })
+    // The delivery integration consumes completed classroom output. These
+    // assembly tests do not invoke a course's real Quarto generator.
+    const request = { cacheRoot: classroomDeliveryCache(staticDir), project: 'hw', root: 'homework/hw.qmd', sourceRevision: 'a'.repeat(40) }
+    const cache = classroomDeliveryPath(request)
+    mkdirSync(cache, { recursive: true })
+    cpSync(homework, join(cache, 'output'), { recursive: true })
+    rmSync(join(cache, 'output/homework/hw-solutions.html'))
+    writeFileSync(join(cache, 'checked.json'), JSON.stringify(request))
   } finally {
     rmSync(homework, { recursive: true, force: true })
   }
@@ -107,8 +116,9 @@ async function harness() {
 
 async function firstWatcherPass(h, base) {
   // This pass includes a fresh linker worker and the full installed client
-  // bundle; keep a bounded deadline without racing their startup/copy cost.
-  const timeoutMs = 30000
+  // bundle. On a contended host the copy alone can exceed 30 seconds; keep
+  // a bounded completion check without turning it into a throughput test.
+  const timeoutMs = 90000
   const source = join(h.projectsDir, 'index/source')
   if (!existsSync(source)) symlinkSync(h.courseDir, source)
   const env = { ...process.env, PROJECTS_DIR: h.projectsDir, TLDA_PREVIEW_ARTIFACT_STORE: h.storeRoot,
@@ -331,6 +341,32 @@ test('preparation carries cross-branch and newest-retained choices without rerea
   const carried = linkBook({ project: 'course-publication', items: referenced.items, declaredRoots: ['chapters/b.qmd'],
     outputs: referenced.outputs, into: join(h.root, 'referenced'), storeRoot: h.storeRoot, log: () => {} })
   assert.equal(carried.pages[0].build.buildId, 'reviewed-build')
+})
+
+test('a failed homework derivation preserves its previous checked page while another item advances', async t => {
+  const h = await harness()
+  t.after(() => rmSync(h.root, { recursive: true, force: true }))
+  const app = express()
+  app.use(createPreviewCopyReceiver({ staticDir: h.staticDir, secret: 'shhh', isPeer: () => true, log: { log() {}, warn() {} } }))
+  const server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)) })
+  t.after(() => server.close())
+  const logs = []
+  const base = { courseDir: h.courseDir, projectsDir: h.projectsDir, storeRoot: h.storeRoot,
+    staticDir: h.staticDir, distDir: DIST, configDir: CONFIG,
+    receiverUrl: `http://127.0.0.1:${server.address().port}/api/preview-copy`, secret: 'shhh',
+    statePath: join(h.root, 'state.json'), log: line => logs.push(line) }
+  assert.equal((await runPreviewIntegration(base)).delivered, true)
+  const previous = readFileSync(join(h.staticDir, 'static/book/homework/hw.html'), 'utf8')
+  const cache = classroomDeliveryPath({ cacheRoot: classroomDeliveryCache(h.staticDir), project: 'hw',
+    root: 'homework/hw.qmd', sourceRevision: 'a'.repeat(40) })
+  writeFileSync(join(cache, 'checked.json'), '{broken receipt')
+  await retainPage(h.storeRoot, 'a', 'chapters/a.qmd', 'changed chapter', { sourceRevision: 'c'.repeat(40) })
+  const next = await runPreviewIntegration(base)
+  assert.equal(next.delivered, true)
+  assert.match(readFileSync(join(h.staticDir, 'static/book/chapters/a.html'), 'utf8'), /changed chapter/)
+  assert.equal(readFileSync(join(h.staticDir, 'static/book/homework/hw.html'), 'utf8'), previous)
+  assert.ok(next.skipped.some(item => item.root === 'homework/hw.qmd' && item.reason.includes('student derivation unavailable')))
+  assert.ok(logs.some(line => line.includes('keeping the previous checked page')))
 })
 
 test('static half regenerates the landing, carries selected outputs and zips, and logs missing targets', async t => {

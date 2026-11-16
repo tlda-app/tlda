@@ -3,22 +3,16 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'n
 import { join, posix } from 'node:path'
 import { collectHtmlArtifactPaths } from '../../cli/lib/html-artifact-files.mjs'
 import { isSolutionPage } from '../../shared/solution-pages.mjs'
+import { isHomeworkMaster } from './classroom-delivery.mjs'
 
 /**
  * The page a publication posts for one `page-info.json` entry.
  *
- * `page-info.json` is the AUTHORING page list. A homework master renders
- * twice, the student handout (`<stem>.html`) and the whole assignment
- * (`<stem>-solutions.html`), and the linker (`book-link.mjs`,
- * `authoringPages`) lists the whole assignment once so the author sees one
- * page. A publication is not an author: it posts the handout, so a solutions
- * entry here names its handout, which the linker left beside it on disk. No
- * handout means nothing to post, and the inventory refuses by name rather
- * than falling through to the solutions file. Skip, chat#10483037: "it is not
- * fucking possible, for anyone to look at a fucking solution." Measured
- * 2026-11-14: `class-publish live --refresh homework-07 --stage-only` staged
- * `homework/homework-07-solutions.html` (23 solution blocks) and no student
- * page, because this function took the authoring list as the posting list.
+ * `page-info.json` is the authoring page list. Older retained homework builds
+ * also contain a student sibling; ordinary inventory selects that sibling
+ * and refuses when it is absent. Classroom delivery instead requests the
+ * recorded master inputs below and derives both student outputs from them.
+ * Neither path inventories the master's solutions HTML for publication.
  */
 function publishedPageFor(output, page) {
   const file = page?.file
@@ -32,9 +26,17 @@ function publishedPageFor(output, page) {
 }
 
 /** Inventory rendered pages and their referenced assets, excluding the copied source tree. */
-export function inventoryRenderedDocuments(output) {
+export function inventoryRenderedDocuments(output, { deriveHomework = false } = {}) {
   const pages = JSON.parse(readFileSync(join(output, 'page-info.json'), 'utf8'))
-  const roots = [...new Set(pages.map(page => publishedPageFor(output, page)).filter(Boolean))]
+  const homework = deriveHomework ? pages.filter(page => isHomeworkMaster(page.source?.file || '') && isSolutionPage({ file: page.file, page })) : []
+  const homeworkInputs = homework.map(page => {
+    const { sourceRevision, buildId } = page.build || {}
+    if (!/^[a-f0-9]{40}$/.test(sourceRevision || '') || !buildId) throw new Error(`${page.file}: the retained homework master has no exact build provenance`)
+    return { root: page.source.file, sourceRevision, buildId }
+  })
+  // A classroom caller derives student outputs from these exact recorded
+  // inputs. Master HTML is never included in the publication file inventory.
+  const roots = [...new Set(pages.filter(page => !homework.includes(page)).map(page => publishedPageFor(output, page)).filter(Boolean))]
   for (const mainFile of roots) {
     if (mainFile.startsWith('/') || mainFile.split(/[\\/]/).includes('..')) {
       throw new Error(`Invalid rendered page path: ${mainFile}`)
@@ -63,7 +65,7 @@ export function inventoryRenderedDocuments(output) {
     const bytes = readFileSync(join(output, path))
     return { path, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }
   })
-  return { files, missing: [...missing].sort() }
+  return { files, missing: [...missing].sort(), ...(deriveHomework ? { homeworkInputs } : {}) }
 }
 
 /**

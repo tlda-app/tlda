@@ -115,3 +115,25 @@ test('a solutions entry with no student page in the build is refused by name', (
     assert.throws(() => inventoryRenderedDocuments(output), /homework\/homework-07\.html is not in this build; a publication never posts solutions/)
   } finally { rmSync(output, { recursive: true, force: true }) }
 })
+
+test('classroom inventory returns the master snapshot tuple without requiring or exposing student or solutions bytes', () => {
+  const output = mkdtempSync(join(tmpdir(), 'rendered-inventory-'))
+  const sourceRevision = 'b'.repeat(40)
+  const page = { file: 'homework/hw-solutions.html', variant: 'solutions',
+    source: { file: 'homework/hw.qmd' }, build: { sourceRevision, buildId: 'retained-1' } }
+  try {
+    mkdirSync(join(output, 'homework'))
+    writeFileSync(join(output, page.file), '<div class="callout-solution">answer</div>')
+    writeFileSync(join(output, 'page-info.json'), JSON.stringify([page]))
+    assert.throws(() => inventoryRenderedDocuments(output), /student page .* is not in this build/)
+    assert.deepEqual(inventoryRenderedDocuments(output, { deriveHomework: true }), {
+      files: [], missing: [], homeworkInputs: [{ root: page.source.file, sourceRevision, buildId: 'retained-1' }],
+    })
+    writeFileSync(join(output, 'chapter.html'), '<p>Another item</p>')
+    writeFileSync(join(output, 'page-info.json'), JSON.stringify([page, { file: 'chapter.html' }]))
+    assert.deepEqual(inventoryRenderedDocuments(output, { deriveHomework: true }).files.map(file => file.path), ['chapter.html'])
+    delete page.build.sourceRevision
+    writeFileSync(join(output, 'page-info.json'), JSON.stringify([page]))
+    assert.throws(() => inventoryRenderedDocuments(output, { deriveHomework: true }), /no exact build provenance/)
+  } finally { rmSync(output, { recursive: true, force: true }) }
+})

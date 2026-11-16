@@ -4,12 +4,8 @@ import { execFile } from 'node:child_process'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { deckPageInfo, hasSlidesContainer, parseRevealSlides } from './slides-parser.mjs'
-import { assertRootInBuildTree, compileQuartoRoot, runQuartoPreRender } from './build-quarto-root.mjs'
-import { cloneTree } from './build-instance.mjs'
-import {
-  assertCleanHandoutArchive, assertCleanStudentPage, checkCourseMacros, courseBuildsHandouts,
-  readHandoutCompanions, stripStudentArtifacts, writeHandoutCompanions,
-} from './student-companions.mjs'
+import { compileQuartoRoot } from './build-quarto-root.mjs'
+import { checkCourseMacros } from './student-companions.mjs'
 import { childFailureDetail, streamChildOutput } from './child-output.mjs'
 import { describeArtifactMiss, newBuildId, retainArtifact, retainedArtifact } from './build-artifacts.mjs'
 import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
@@ -542,7 +538,6 @@ export async function buildQuartoProject(name, log = console.log, {
   const errorTolerant = isSubmissionProjectName(name)
   for (const root of toCompile) {
     let readerSource = null
-    let handoutTree = null
     let sourceRestored = true
     try {
       if (readerRoots.includes(root)) {
@@ -552,27 +547,15 @@ export async function buildQuartoProject(name, log = console.log, {
         // have already been produced above; caches and output trees are omitted.
         copyReaderInputs(projectDir, readerSource)
       }
-      // A homework master builds its student page here too: the classroom
-      // preview serves what testing builds and never builds, so a testing
-      // artifact without the student page leaves nothing to preview before
-      // posting. The master renders as `<stem>-solutions.html` so
-      // `inferVariant` marks it `variant: 'solutions'` and student withholding
-      // stands.
+      // Authoring renders only the master. Classroom delivery generates the
+      // student page and archive from this build's recorded source revision.
+      // Keep `homework/<stem>-solutions.html`
+      // as the homework master's output file so `inferVariant` marks it
+      // `variant: 'solutions'` and fail-closed student withholding stands.
       const isHomeworkMaster = /^homework\/[^/]+\.qmd$/i.test(root)
         && !/\.(?:handout|solutions)\.qmd$/i.test(root)
       const stem = root.replace(/\.qmd$/i, '')
-      const preRendered = isHomeworkMaster && !supplementalRoots.includes(root)
-      // Before marking, on the source as written: the macro check reads it,
-      // and the student download is built from it. The pre-render below runs
-      // again on the marked master for the handout page, which needs the
-      // markers; its download would carry them, so this one is kept instead.
       await checkCourseMacros(projectDir, root)
-      let companions = []
-      if (preRendered) {
-        assertRootInBuildTree(projectDir, root)
-        await runQuartoPreRender({ projectDir, root, config: readQuartoConfig(projectDir), name, log })
-        companions = readHandoutCompanions(projectDir, root)
-      }
       sourceRestored = false
       const tolerant = errorTolerant ? prepareErrorTolerantQuartoRoot(projectDir, root, log) : null
       const marked = prepareMarkedQuartoRoot(projectDir, root, log)
@@ -585,55 +568,9 @@ export async function buildQuartoProject(name, log = console.log, {
             withholdSolutions: false,
           } : {}),
         })
-        if (!isHomeworkMaster) {
-          results = [supplementalRoots.includes(root)
-            ? await withProjectPreRenderDisabled(projectDir, runMasterRender)
-            : await withFilteredProjectPreRender(projectDir, root, runMasterRender)]
-        } else {
-          // The handout is generated from the master by the project's
-          // pre-render, from the MARKED master, so it carries the same
-          // source-line markers. Run that once here, then render master and
-          // handout at the same time in two trees: each is a full knitr run,
-          // and one after the other doubled every homework build. The handout's
-          // tree is an APFS clone of this one taken before either render
-          // writes, so neither render sees the other's intermediates, and its
-          // pages are staged from where it rendered them.
-          const handoutRoot = `${stem}.handout.qmd`
-          assertRootInBuildTree(projectDir, root)
-          if (preRendered) {
-            await runQuartoPreRender({ projectDir, root, config: readQuartoConfig(projectDir), name, log })
-          }
-          if (!existsSync(join(projectDir, handoutRoot))) {
-            throw new Error(`[qmd] ${root}: pre-render did not generate ${handoutRoot}`)
-          }
-          handoutTree = mkdtempSync(join(tmpdir(), 'tlda-handout-'))
-          const handoutDir = join(handoutTree, 'tree')
-          await cloneTree(projectDir, handoutDir)
-          // Settled together: a failure in one must not restore the marked
-          // root or remove the handout tree while the other still renders.
-          const settled = await Promise.allSettled([
-            withProjectPreRenderDisabled(projectDir, runMasterRender),
-            withProjectPreRenderDisabled(handoutDir, () =>
-              renderRoot({ projectDir: handoutDir, root: handoutRoot, name, log }), handoutRoot, root),
-          ])
-          const failed = settled.find(outcome => outcome.status === 'rejected')
-          if (failed) throw failed.reason
-          const [masterResult, templateResult] = settled.map(outcome => outcome.value)
-          // The handout and its download are what students get. Teaching
-          // notes are stripped the course's way; a solution, a note or a
-          // source-line marker left in either is a leak whatever put it
-          // there, so the build refuses rather than retaining it.
-          writeHandoutCompanions(projectDir, companions)
-          await stripStudentArtifacts(projectDir, [templateResult.outputPath, ...companions.map(c => join(projectDir, c.path))], root)
-          companions = readHandoutCompanions(projectDir, root)
-          assertCleanStudentPage(readFileSync(templateResult.outputPath, 'utf8'), handoutRoot)
-          const download = companions.find(companion => companion.path.endsWith('.zip'))
-          if (preRendered && courseBuildsHandouts(projectDir) && !download?.bytes.length) {
-            throw new Error(`[qmd] ${root}: the course builds a student download for every homework, and ${dirname(root)}/handouts/${basename(stem)}-handout.zip was not produced`)
-          }
-          for (const companion of companions) if (companion.path.endsWith('.zip')) assertCleanHandoutArchive(companion.bytes, companion.path)
-          results = [masterResult, templateResult]
-        }
+        results = [supplementalRoots.includes(root)
+          ? await withProjectPreRenderDisabled(projectDir, runMasterRender)
+          : await withFilteredProjectPreRender(projectDir, root, runMasterRender)]
       } finally {
         try {
           restoreMarkedQuartoRoot(projectDir, root, marked, log)
@@ -663,9 +600,6 @@ export async function buildQuartoProject(name, log = console.log, {
       // ENOSPC. `stageRootOutput` already cleans its own refusal path; `finally`
       // closes the other two, success and a throwing retention.
       const staged = stageRootOutputs(projectDir, root, results.map(result => result.outputPath), log, buildId)
-      // The downloads travel with the page, at the path it is served beside.
-      writeHandoutCompanions(staged, companions)
-      for (const companion of companions) log(`[qmd] ${root}: staged ${companion.path} (${companion.bytes.length} bytes)`)
       let retained
       try {
         if (readerRoots.includes(root)) {
@@ -713,7 +647,6 @@ export async function buildQuartoProject(name, log = console.log, {
       for (const stream of [error?.stdout, error?.stderr]) if (stream) log(stream)
     } finally {
       if (readerSource) rmSync(readerSource, { recursive: true, force: true })
-      if (handoutTree) rmSync(handoutTree, { recursive: true, force: true })
     }
   }
 

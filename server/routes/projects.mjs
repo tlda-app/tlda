@@ -2003,7 +2003,7 @@ router.get('/:name/published-tree', requireRead, async (req, res) => {
   const output = getOutputDir(req.params.name)
   if (requested === 'rendered') {
     try {
-      const inventory = inventoryRenderedDocuments(output)
+      const inventory = inventoryRenderedDocuments(output, { deriveHomework: req.query.deriveHomework === '1' })
       return res.json({ ...inventory, tree: requested, halves: [], sourceRevision: project.sourceRevision || null, buildStatus: project.buildStatus || 'unknown', publishRawApp: true })
     } catch (error) {
       return res.status(409).json({ error: `Cannot inventory rendered documents for "${req.params.name}": ${error.message}` })

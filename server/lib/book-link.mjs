@@ -70,7 +70,7 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], declare
   const onMiss = miss => log(`[link] ${miss.root}: ${describeArtifactMiss(miss)}; linking it as unbuilt`)
   const retained = items === null
     ? listArtifacts(project, branch, storeRoot, { onMiss })
-    : items.map(({ project: itemProject, root, branch: itemBranch, buildId = null }) => {
+    : items.map(({ project: itemProject, root, branch: itemBranch, buildId = null, deliveryOutput = null }) => {
       if (!itemProject || !root || !itemBranch) throw new Error('linkBook items require project, root and branch')
       // The item names the exact build its chooser resolved, and the linker
       // stays a read of that choice: substituting the newest retained build
@@ -79,7 +79,9 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], declare
       // chooses, as it does in preview's readIntegrationArtifact.
       const held = resolveArtifact(itemProject, root, itemBranch, { buildId, storeRoot })
       if (held?.miss) { onMiss(held); return null }
-      return held
+      // Classroom delivery supplies its already checked student editions in a
+      // separate staging tree. The retained master and its provenance are immutable.
+      return held && deliveryOutput ? { ...held, deliveryOutput } : held
     }).filter(Boolean)
   const bySlug = new Map(retained.map(entry => [entry.provenance.root, entry]))
   // This is the disposable assembly, seeded from the previous build's output.
@@ -130,7 +132,10 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], declare
       throw new Error(`[link] ${root}: no page output is selected for this declared root`)
     }
     const rootPages = selections
-      ? copySelectedOutputs(held.output, into, root, selections)
+      ? (held.deliveryOutput
+        ? [held.output, held.deliveryOutput].flatMap(directory => copySelectedOutputs(directory, into, root,
+          selections.filter(selection => (existsSync(join(held.deliveryOutput, selection.file)) ? held.deliveryOutput : held.output) === directory)))
+        : copySelectedOutputs(held.output, into, root, selections))
       : (() => {
         for (const file of readdirSync(held.output)) {
           cpSync(join(held.output, file), join(into, file), { recursive: true })
@@ -326,7 +331,8 @@ function inferVariant(file, root) {
 }
 
 /**
- * The pages an author sees for one root. A homework master renders twice --
+ * The pages an author sees for one root. Older retained homework builds hold
+ * two renders --
  * the handout (`<stem>.html`) and the whole assignment (`<stem>-solutions.html`)
  * -- and the author writes one document, so the authoring book shows it once,
  * as the whole assignment. Skip, chat#10483029: "Why can't I just see what's in
