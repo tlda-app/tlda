@@ -221,18 +221,19 @@ function collectDomSummary() {
     htmlPageNodes: document.querySelectorAll('[data-shape-type="html-page"]').length,
     iframes: document.querySelectorAll('iframe').length,
     fleetDocviews: document.querySelectorAll('.fleet-docview [data-viewport-id]').length,
-    fleetShapes: document.querySelectorAll('.fleet-chat-shape, .fleet-inbox-shape, .fleet-agents-shape, .fleet-status-shape').length,
+    // HUD chrome inherits panel classes for styling but is not another panel.
+    fleetShapes: document.querySelectorAll(':is(.fleet-chat-shape, .fleet-inbox-shape, .fleet-agents-shape, .fleet-status-shape):not(.fleet-hud-chrome-context)').length,
     // NOTE: FleetSearchShape's results container also carries `.fleet-chat-shape`
     // (FleetSearchShape.tsx:556) to inherit chat-line styling. That made
     // fleetChatShapes/fleetChatLines silently conflate real chat panels with the
     // search results list — a confound that cost real time reading the 2026-07-25
     // freeze. Keep the original totals AND report the search-free counts, so no
     // one reasons from the ambiguous number again.
-    fleetChatShapes: document.querySelectorAll('.fleet-chat-shape').length,
-    chatPanelsOnly: document.querySelectorAll('.fleet-chat-shape:not(.fleet-search-results)').length,
+    fleetChatShapes: document.querySelectorAll('.fleet-chat-shape:not(.fleet-hud-chrome-context)').length,
+    chatPanelsOnly: document.querySelectorAll('.fleet-chat-shape:not(.fleet-search-results):not(.fleet-hud-chrome-context)').length,
     chatPanelLinesOnly: document.querySelectorAll('.fleet-chat-shape:not(.fleet-search-results) .chat-line, .fleet-chat-shape:not(.fleet-search-results) [data-chat-line]').length,
     searchResultShapes: document.querySelectorAll('.fleet-search-results').length,
-    fleetInboxShapes: document.querySelectorAll('.fleet-inbox-shape').length,
+    fleetInboxShapes: document.querySelectorAll('.fleet-inbox-shape:not(.fleet-hud-chrome-context)').length,
     fleetAgentRows: document.querySelectorAll('.fleet-agents-row, .fleet-phone-agent').length,
     fleetChatLines: document.querySelectorAll('.fleet-chat-shape .chat-line, .fleet-chat-shape [data-chat-line]').length,
     fleetActivityCards: document.querySelectorAll('.chat-activity-card, .activity-card, .fleet-activity-card, [data-activity-card]').length,
