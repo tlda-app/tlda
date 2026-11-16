@@ -12,6 +12,7 @@
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { stopEventPropagation, useValue, type Editor, type TLShapeId } from 'tldraw'
 import { CanvasClipPanel, type ClipBounds } from '../CanvasClipPanel'
+import { isDocumentClipContentShape } from '../canvas-clip-shape-predicate'
 import { SlideIframePreview } from './SlideIframePreview'
 import type {
   AnnotationViewerDeckPlace,
@@ -602,6 +603,7 @@ export function AnnotationViewer({
           panInteraction
           className="annotation-viewer-clip"
           requestedShapeIds={data.shapeIds}
+          shapePredicate={isDocumentClipContentShape}
           interactionMode={state === 'hovering' ? 'preview' : 'pinned'}
           unboundedPanning={data.useFullBounds}
         />

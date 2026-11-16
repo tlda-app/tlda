@@ -3,6 +3,7 @@
  * the element its slide id or source line names, the slide holding it, and
  * the fragment step it names. SlideIframePreview shows the slide this finds.
  */
+import { htmlIframeElements, htmlIframeLayoutReady } from './htmlIframeRegistry'
 import { htmlMarkedElementNear } from './htmlSourceAnchors'
 import type { AnnotationViewerSlideFrame } from './wm/annotation-viewer-surface'
 
@@ -18,13 +19,15 @@ export function slidePlaceLabel(place: Place) {
 export function placeElement(doc: Document, place: Place): Element | null {
   if (place.kind === 'slide') {
     if (!place.slideId) {
-      return doc.querySelector('.reveal .slides > section')
+      return doc.querySelector('.reveal .slides > section, .reveal .slides .scroll-page section')
     }
     const byId = doc.getElementById(place.slideId)
     if (byId) return byId
     const numMatch = place.slideId.match(/^slide-(\d+)$/i)
     if (numMatch) {
       const idx = Math.max(0, Number(numMatch[1]) - 1)
+      const scrollMatch = doc.querySelector(`.scroll-page section[data-index-h="${idx}"]`)
+      if (scrollMatch) return scrollMatch
       const top = Array.from(doc.querySelectorAll('.reveal .slides > section'))
         .filter(section => section.getAttribute('data-visibility') !== 'hidden')
       return top[idx] || null
@@ -57,6 +60,13 @@ function slideVisibleInMode(section: Element, includeLibrary: boolean): boolean 
 export function sectionAddress(doc: Document, el: Element, includeLibrary = false): Address | null {
   const slide = el.closest('section')
   if (!slide) return null
+  const stampedH = slide.getAttribute('data-index-h')
+  if (!includeLibrary && stampedH !== null && stampedH !== '') {
+    return {
+      indexh: Number(stampedH),
+      indexv: Number(slide.getAttribute('data-index-v') || 0),
+    }
+  }
   const top = Array.from(doc.querySelectorAll('.reveal .slides > section'))
     .filter(section => slideVisibleInMode(section, includeLibrary))
   const indexh = top.findIndex(section => section === slide || section.contains(slide))
@@ -80,20 +90,84 @@ export type SlideFrameResolution =
   | { deck: true; at: Address | null; library?: boolean; problem?: string }
   | { deck: false; section: boolean; problem: string }
 
+function sameDeckDocumentPath(loadedUrl: string, requestedPath: string): boolean {
+  const bare = (url: string) => String(url || '').split('#', 1)[0].split('?', 1)[0]
+  const rawLoaded = bare(loadedUrl)
+  const rawRequested = bare(requestedPath)
+  if (!rawLoaded || !rawRequested) return false
+  try {
+    const loaded = new URL(loadedUrl, 'https://html-page.invalid')
+    const requested = new URL(requestedPath, 'https://html-page.invalid')
+    if (loaded.pathname !== requested.pathname) return false
+    const token = requested.searchParams.get('_tldaReload')
+    return !token || loaded.searchParams.get('_tldaReload') === token
+  } catch {
+    return rawLoaded === rawRequested
+  }
+}
+
+function loadedIframeUrl(iframe: HTMLIFrameElement): string {
+  try {
+    return iframe.contentWindow?.location?.href || iframe.src || ''
+  } catch {
+    return iframe.src || ''
+  }
+}
+
+function resolveFromLiveDeckDocument(path: string, place: Place): SlideFrameResolution | null {
+  for (const iframe of htmlIframeElements.values()) {
+    const doc = iframe?.contentDocument
+    if (!doc || !sameDeckDocumentPath(loadedIframeUrl(iframe), path)) continue
+    if (!htmlIframeLayoutReady(iframe) || !doc.querySelector('.reveal .slides')) continue
+    const el = placeElement(doc, place)
+    const slide = el?.closest('section') || null
+    const library = isLibrarySection(slide)
+    const at = el ? sectionAddress(doc, el, library) : null
+    if (at) {
+      return { deck: true, at, ...(library ? { library: true } : {}) }
+    }
+  }
+  return null
+}
+
+type FetchedSlideDocument =
+  | { ok: true; html: string }
+  | { ok: false; problem: string }
+
+const inFlightSlideFetches = new Map<string, { fetcher: typeof fetch; promise: Promise<FetchedSlideDocument> }>()
+
+function fetchSlideDocumentHtml(path: string, fetcher: typeof fetch): Promise<FetchedSlideDocument> {
+  const existing = inFlightSlideFetches.get(path)
+  if (existing && existing.fetcher === fetcher) return existing.promise
+  const promise = (async (): Promise<FetchedSlideDocument> => {
+    let response: Response
+    try {
+      response = await fetcher(path, { credentials: 'same-origin', redirect: 'error' })
+    } catch (error) {
+      return { ok: false, problem: `${path} could not be loaded: ${(error as Error)?.message || 'network request failed'}.` }
+    }
+    if (!response.ok) return { ok: false, problem: `${path} answered HTTP ${response.status}.` }
+    return { ok: true, html: await response.text() }
+  })().finally(() => {
+    if (inFlightSlideFetches.get(path)?.promise === promise) {
+      inFlightSlideFetches.delete(path)
+    }
+  })
+  inFlightSlideFetches.set(path, { fetcher, promise })
+  return promise
+}
+
 /**
  * Whether the page at `path` (same origin) is a slide deck, and the address
  * of the slide the place names in it as it is served now. For a page that is
  * not a deck, `section` says whether it has the heading id the place names.
  */
 export async function resolveSlideFrame(path: string, place: Place, fetcher: typeof fetch = fetch): Promise<SlideFrameResolution> {
-  let response: Response
-  try {
-    response = await fetcher(path, { credentials: 'same-origin', redirect: 'error' })
-  } catch (error) {
-    return { deck: false, section: false, problem: `${path} could not be loaded: ${(error as Error)?.message || 'network request failed'}.` }
-  }
-  if (!response.ok) return { deck: false, section: false, problem: `${path} answered HTTP ${response.status}.` }
-  const doc = new DOMParser().parseFromString(await response.text(), 'text/html')
+  const live = resolveFromLiveDeckDocument(path, place)
+  if (live) return live
+  const fetched = await fetchSlideDocumentHtml(path, fetcher)
+  if (!fetched.ok) return { deck: false, section: false, problem: fetched.problem }
+  const doc = new DOMParser().parseFromString(fetched.html, 'text/html')
   if (!doc.querySelector('.reveal .slides')) {
     const section = place.kind === 'slide'
       ? (!place.slideId || !!doc.getElementById(place.slideId))

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { JSDOM } from 'jsdom'
 import { foldHiddenOnlySlides } from '../server/lib/slides-parser.mjs'
+import { htmlIframeElements } from '../src/htmlIframeRegistry'
 import { frameSrc, initialSrc, resolveSlideFrame, sectionSrc } from '../src/slideFramePlace'
 
 const domBase = new JSDOM('<!doctype html><html><body></body></html>')
@@ -74,4 +75,81 @@ test('sectionSrc and initialSrc pass _tldaLine and #L<n> for non-deck HTML line 
     srcWithFile,
     '/docs/course/chapters/ch1.html?v=2&_tldaLine=18&_tldaLineFile=chapters%2Fch1.qmd#chapters%2Fch1.qmd:L18',
   )
+})
+
+test('resolveSlideFrame reuses a layout-ready live deck contentDocument without fetching and falls back when unready or mismatched', async () => {
+  const scrollDom = new JSDOM(`<!doctype html><html><body><div class="reveal"><div class="slides">
+    <div class="scroll-page" style="--tlda-section-top: 0px;"><section id="title-slide" data-index-h="0" data-index-v="0"><h1>Deck Title</h1></section></div>
+    <div class="scroll-page" style="--tlda-section-top: 1000px;"><section id="s-open" data-index-h="1" data-index-v="1"><h2 data-source-line="8">Open Slide</h2></section></div>
+    <div class="scroll-page" style="--tlda-section-top: 2000px;"><section id="s-after" data-index-h="1" data-index-v="2"><h2 data-source-line="20">After Slide</h2></section></div>
+  </div></div></body></html>`)
+  let fetchCalls = 0
+  const countingFetcher = (async () => {
+    fetchCalls++
+    return { ok: true, status: 200, text: async () => SERVED_FOLDED_DECK } as Response
+  }) as unknown as typeof fetch
+
+  const shapeId = 'shape:live-deck-test'
+  htmlIframeElements.set(shapeId, {
+    src: 'https://tlda.invalid/docs/p/deck.html?_tldaDeck=1&view=scroll&_tldaShape=shape:live-deck-test',
+    contentDocument: scrollDom.window.document,
+    contentWindow: { location: { href: 'https://tlda.invalid/docs/p/deck.html?_tldaDeck=1&view=scroll&_tldaShape=shape:live-deck-test' } },
+  } as unknown as HTMLIFrameElement)
+
+  try {
+    const bySlide = await resolveSlideFrame('/docs/p/deck.html', { kind: 'slide', slideId: 's-after' }, countingFetcher)
+    assert.deepEqual(bySlide, { deck: true, at: { indexh: 1, indexv: 2 } })
+    assert.equal(fetchCalls, 0, 'live same-build deck frame resolves slideId with 0 fetches')
+
+    const byLine = await resolveSlideFrame('/docs/p/deck.html', { kind: 'line', line: 20 }, countingFetcher)
+    assert.deepEqual(byLine, { deck: true, at: { indexh: 1, indexv: 2 } })
+    assert.equal(fetchCalls, 0, 'live same-build deck frame resolves source line with 0 fetches')
+
+    const byTop = await resolveSlideFrame('/docs/p/deck.html', { kind: 'slide', slideId: '' }, countingFetcher)
+    assert.deepEqual(byTop, { deck: true, at: { indexh: 0, indexv: 0 } })
+    assert.equal(fetchCalls, 0, 'live same-build deck frame resolves top slide with 0 fetches')
+
+    // Fallback when pathname differs:
+    const otherPath = await resolveSlideFrame('/docs/other/deck.html', { kind: 'slide', slideId: 's-after' }, countingFetcher)
+    assert.deepEqual(otherPath, { deck: true, at: { indexh: 1, indexv: 2 } })
+    assert.equal(fetchCalls, 1, 'mismatched pathname falls back to fetcher')
+
+    // Fallback when _tldaDeck=1 frame is not layout-ready (--tlda-section-top missing):
+    for (const page of scrollDom.window.document.querySelectorAll<HTMLElement>('.scroll-page')) {
+      page.style.removeProperty('--tlda-section-top')
+    }
+    const unready = await resolveSlideFrame('/docs/p/deck.html', { kind: 'slide', slideId: 's-after' }, countingFetcher)
+    assert.deepEqual(unready, { deck: true, at: { indexh: 1, indexv: 2 } })
+    assert.equal(fetchCalls, 2, 'unlaid-out deck frame falls back to fetcher')
+  } finally {
+    htmlIframeElements.delete(shapeId)
+    scrollDom.window.close()
+  }
+})
+
+test('resolveSlideFrame deduplicates concurrent in-flight fetches for the same path and clears after settle', async () => {
+  let fetchCalls = 0
+  let releaseFetch!: () => void
+  const gate = new Promise<void>(resolve => { releaseFetch = resolve })
+  const slowFetcher = (async () => {
+    fetchCalls++
+    await gate
+    return { ok: true, status: 200, text: async () => SERVED_FOLDED_DECK } as Response
+  }) as unknown as typeof fetch
+
+  const pending = Promise.all([
+    resolveSlideFrame('/docs/p/concurrent-deck.html', { kind: 'slide', slideId: '' }, slowFetcher),
+    resolveSlideFrame('/docs/p/concurrent-deck.html', { kind: 'slide', slideId: 's-after' }, slowFetcher),
+    resolveSlideFrame('/docs/p/concurrent-deck.html', { kind: 'line', line: 20 }, slowFetcher),
+  ])
+  releaseFetch()
+  const [topRes, slideRes, lineRes] = await pending
+  assert.equal(fetchCalls, 1, 'three concurrent callers share a single in-flight fetch')
+  assert.deepEqual(topRes, { deck: true, at: { indexh: 0, indexv: 0 } })
+  assert.deepEqual(slideRes, { deck: true, at: { indexh: 1, indexv: 2 } })
+  assert.deepEqual(lineRes, { deck: true, at: { indexh: 1, indexv: 2 } })
+
+  // After the in-flight promise settles, a later call issues a fresh fetch rather than serving stale HTML.
+  await resolveSlideFrame('/docs/p/concurrent-deck.html', { kind: 'slide', slideId: 's-open' }, slowFetcher)
+  assert.equal(fetchCalls, 2, 'subsequent call after settle issues a fresh fetch')
 })

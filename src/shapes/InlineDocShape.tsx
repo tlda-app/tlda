@@ -13,6 +13,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { appendToken } from '../authToken'
 import { DocumentDownloadButton } from './DocumentDownloadButton'
 import { CanvasClipPanel } from '../CanvasClipPanel'
+import { isDocumentClipContentShape } from '../canvas-clip-shape-predicate'
 import { nearestMarkedLine } from '../htmlSourceAnchors'
 import {
   findSpatialSourceShape,
@@ -258,9 +259,11 @@ function isRenderedPageUrl(url: unknown) {
   }
 }
 
-// A card's view never draws cards: a card sitting where its own view looks
-// would draw itself inside itself without end, which crashed the tab.
-const notACard = (candidate: { type: string }) => candidate.type !== 'inline-doc'
+// A card's view draws only document pages and annotations: a card sitting
+// where its own view looks would draw itself inside itself without end, and
+// fleet/mini-chat shapes mounted in the clip viewport would re-run their
+// network fetches.
+const notACard = isDocumentClipContentShape
 
 const PAGE_W = 800
 const PAGE_H = 1200

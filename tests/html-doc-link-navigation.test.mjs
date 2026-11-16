@@ -28,7 +28,10 @@ const anchors = moduleAt('../src/htmlSourceAnchors.ts', {
     clientPointToPage: (editor, point, viewportId) => editor.screenToPage(point, viewportId ? { viewportId } : undefined),
   },
 })
-const places = moduleAt('../src/slideFramePlace.ts', { './htmlSourceAnchors': anchors })
+const places = moduleAt('../src/slideFramePlace.ts', {
+  './htmlSourceAnchors': anchors,
+  './htmlIframeRegistry': registry,
+})
 
 // Execute the production resolver and message branches. These are focused
 // regressions; a real app/browser run remains the integration acceptance check.
