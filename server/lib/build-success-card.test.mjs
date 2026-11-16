@@ -170,14 +170,21 @@ test('committed qmd build version emits terminal card despite enrichment failure
     }
     setTexDiffForTest('__throw__')
 
+    // A QMD deck's build calls the versioner with no warning snapshot
+    // (buildDocument), so the card's warnings are the ones read from this
+    // build's log -- what testing showed missing on 2026-11-16.
+    writeFileSync(join(second.project, 'build.log'), [
+      '[qmd] index.qmd: retained index.qmd',
+      '[qmd] index.qmd: WARN: canvas-marks figure "grid": the figure has no <circle> elements',
+      '',
+    ].join('\n'))
+
     const calls = []
     stubReporter(calls)
     const recorded = await finalizeBuildVersion({
       name,
       projDir: second.project,
       expectedPages: 1,
-      buildErrSnapshot: [],
-      buildWarnSnapshot: [],
       sourceRevision: edited,
       acceptSeq: 2,
       lastBuildSuccess: null,
@@ -192,6 +199,9 @@ test('committed qmd build version emits terminal card despite enrichment failure
     assert.equal(card.summary, null)
     assert.deepEqual(card.lintFindings, [])
     assert.deepEqual(card.buildFiles, ['index.qmd'])
+    assert.deepEqual(card.warnings.map(w => w.message),
+      ['index.qmd: WARN: canvas-marks figure "grid": the figure has no <circle> elements'],
+      'a build that hands no snapshot still carries its log\'s WARN lines on the card')
   } finally {
     if (typeof setTexDiffForTest === 'function') setTexDiffForTest(null)
     setBuildReporter(null)

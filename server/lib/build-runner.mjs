@@ -2066,7 +2066,7 @@ export async function recordBuildVersion({
   reportVersionSpans(
     `sentinel ${afterSentinelAt - beforeSentinelAt}ms, phase record ${Date.now() - afterSentinelAt}ms`,
   )
-  return { hash: result.hash, committed: true, result }
+  return { hash: result.hash, committed: true, result, warnings }
 }
 
 /**
@@ -2281,7 +2281,11 @@ export async function finalizeBuildVersion({
       lastBuildSuccess,
       editedBy,
       timings: completedTimings,
-      warnings: appBuildWarnings(buildWarnSnapshot),
+      // The warnings the version just recorded: a QMD deck's build hands no
+      // snapshot (buildDocument calls this without one) and recordBuildVersion
+      // reads build.log itself. Reading only the snapshot left every deck card
+      // without its WARN lines on testing (2026-11-16, submission 87571).
+      warnings: appBuildWarnings(recorded.warnings),
     }
     _reporter.emitGlobalEvent('build-card', card)
   } catch (cardErr) {
