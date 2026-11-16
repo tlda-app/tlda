@@ -56,13 +56,18 @@ export function htmlSourceLineElement(doc: Document, pageFile: string, file: str
   for (const el of Array.from(doc.querySelectorAll<HTMLElement>(`[data-source-line="${line}"]`))) {
     if (sourceFileOfElement(el, pageFile) === wanted) return el
   }
-  // Quarto marks blocks, not every line of a paragraph or code fence.
+  // Quarto and the Markdown renderer mark blocks, not every line of a
+  // paragraph or code fence. Blocks nest (a list holds its items), and the line
+  // belongs to the innermost one that holds it: the latest start, then the
+  // nearest end.
+  let best: { el: HTMLElement; start: number; end: number } | null = null
   for (const el of Array.from(doc.querySelectorAll<HTMLElement>('[data-source-end-line]'))) {
     const start = sourceLineOfElement(el)
     const end = Number(el.getAttribute('data-source-end-line'))
-    if (start !== null && start <= line && end >= line && sourceFileOfElement(el, pageFile) === wanted) return el
+    if (start === null || start > line || !(end >= line) || sourceFileOfElement(el, pageFile) !== wanted) continue
+    if (!best || start > best.start || (start === best.start && end < best.end)) best = { el, start, end }
   }
-  return null
+  return best?.el ?? null
 }
 
 /** Whether the page holds any block from `file`. */

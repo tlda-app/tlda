@@ -772,6 +772,15 @@ function installLineAnchorPlugin(md, explicitHeadingIds = new Map()) {
       if (token.map && token.map[0] != null) {
         const lineId = `line-${token.map[0] + 1}`
         const explicitHeadingId = type === 'heading_open' ? explicitHeadingIds.get(token.map[0]) : null
+        // The block's last source line, as a Quarto page marks it: a line
+        // inside a block resolves to that block, not to the next one marked.
+        if (token.map[1] > token.map[0]) token.attrSet('data-source-end-line', String(token.map[1]))
+        if (type === 'list_item_open') {
+          // An item names its line without an id: a loose item's paragraph
+          // already carries that line's id.
+          token.attrSet('data-source-line', String(token.map[0] + 1))
+          return original ? original(tokens, idx, options, env, self) : self.renderToken(tokens, idx, options)
+        }
         token.attrSet('id', explicitHeadingId || lineId)
         const rendered = original ? original(tokens, idx, options, env, self) : self.renderToken(tokens, idx, options)
         return explicitHeadingId ? `<span id="${lineId}"></span>${rendered}` : rendered
@@ -779,7 +788,7 @@ function installLineAnchorPlugin(md, explicitHeadingIds = new Map()) {
       return original ? original(tokens, idx, options, env, self) : self.renderToken(tokens, idx, options)
     }
   }
-  for (const tag of ['paragraph_open', 'heading_open', 'blockquote_open', 'bullet_list_open', 'ordered_list_open', 'table_open', 'hr']) {
+  for (const tag of ['paragraph_open', 'heading_open', 'blockquote_open', 'bullet_list_open', 'ordered_list_open', 'list_item_open', 'table_open', 'hr']) {
     defaultOpen(tag)
   }
 }
