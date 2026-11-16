@@ -38,9 +38,29 @@ test('a slide link keeps its slide; a card on an ordinary page shows no slide', 
   assert.equal(cardSlidePlace('/docs/course/chapters/chapter.html', false, 420), null)
 })
 
-test('a card whose page is a deck on this canvas goes through the slide preview, not the page clip', () => {
-  const component = source.slice(source.indexOf('function InlineDocComponent'), source.indexOf('/** A rendered page the server serves'))
-  assert.match(component, /includes\('_tldaDeck=1'\)/, 'deck-ness is read from the page already on the canvas')
-  assert.ok(component.indexOf('if (deckHere) return <InlineDocFrame shape={shape} deck />') < component.indexOf('return <DocCard'),
-    'a deck is routed before the page clip')
+const cardRoute = productionFunction('cardRoute')
+const page = { slidePlace: false, renderedPage: true }
+
+test('a deck on this canvas shows as a slide at once; a page on it as a clip', () => {
+  assert.equal(cardRoute({ ...page, here: 'deck', servedDeck: null }), 'deck')
+  assert.equal(cardRoute({ ...page, here: 'page', servedDeck: null }), 'page')
+})
+
+test('a page not on this canvas is resolved first, and a deck there shows as a slide', () => {
+  assert.equal(cardRoute({ ...page, here: 'absent', servedDeck: null }), 'resolve')
+  assert.equal(cardRoute({ ...page, here: 'absent', servedDeck: true }), 'deck', 'an off-canvas deck is not fitted as a page strip')
+  assert.equal(cardRoute({ ...page, here: 'absent', servedDeck: false }), 'page')
+})
+
+test('slide links and shared files keep their own views', () => {
+  assert.equal(cardRoute({ slidePlace: true, renderedPage: true, here: 'page', servedDeck: null }), 'slide')
+  assert.equal(cardRoute({ slidePlace: false, renderedPage: false, here: 'absent', servedDeck: null }), 'frame')
+})
+
+test('the card component routes by cardRoute, resolving with the slide preview\'s own fetch', () => {
+  const component = source.slice(source.indexOf('function InlineDocComponent'), source.indexOf('function cardRoute'))
+  assert.match(component, /includes\('_tldaDeck=1'\)/, 'deck-ness on this canvas is read from the page already here')
+  assert.match(component, /resolveSlideFrame\(url/, 'a page not here says itself whether it is a deck')
+  assert.match(component, /route === 'deck'\) return <InlineDocFrame shape=\{shape\} deck \/>/)
+  assert.match(component, /route === 'resolve'\) return <InlineDocFrame shape=\{shape\} resolving \/>/)
 })

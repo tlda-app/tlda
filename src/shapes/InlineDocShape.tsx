@@ -179,15 +179,52 @@ function InlineDocComponent({ shape }: { shape: any }) {
   // for a 28-slide deck). Fitting that strip's width into a card left a view
   // 10px tall, and the card read as empty. A deck's card shows a slide, the
   // way the link's hover does.
-  const deckHere = useValue('inline-doc-deck-here', () => {
+  const here = useValue('inline-doc-page-here', () => {
     const id = pageAlreadyHere(editor, shape.props.url)
-    return !!id && String((editor.getShape(id)?.props as { url?: string } | undefined)?.url || '').includes('_tldaDeck=1')
+    if (!id) return 'absent' as const
+    return String((editor.getShape(id)?.props as { url?: string } | undefined)?.url || '').includes('_tldaDeck=1') ? 'deck' as const : 'page' as const
   }, [editor, shape.props.url])
+  // A page not on this canvas says itself whether it is a deck: the fetch the
+  // slide preview already makes.
+  const [served, setServed] = useState<{ url: string; deck: boolean } | null>(null)
+  const route = cardRoute({
+    slidePlace: parseDocPlace(shape.props.url)?.place?.kind === 'slide',
+    renderedPage: isRenderedPageUrl(shape.props.url),
+    here,
+    servedDeck: served && served.url === shape.props.url ? served.deck : null,
+  })
+  useEffect(() => {
+    if (route !== 'resolve') return
+    let cancelled = false
+    const url = shape.props.url
+    void resolveSlideFrame(url, { kind: 'slide', slideId: '' })
+      .then(resolved => { if (!cancelled) setServed({ url, deck: resolved.deck }) })
+    return () => { cancelled = true }
+  }, [route, shape.props.url])
   if (shape.props.collapsed) return <CardDot shape={shape} />
-  if (parseDocPlace(shape.props.url)?.place?.kind === 'slide') return <InlineDocFrame shape={shape} />
-  if (deckHere) return <InlineDocFrame shape={shape} deck />
-  if (isRenderedPageUrl(shape.props.url)) return <DocCard shape={shape} />
+  if (route === 'deck') return <InlineDocFrame shape={shape} deck />
+  if (route === 'page') return <DocCard shape={shape} />
+  if (route === 'resolve') return <InlineDocFrame shape={shape} resolving />
   return <InlineDocFrame shape={shape} />
+}
+
+/**
+ * How a card shows its document: a slide link or a deck as a slide, a page as
+ * a clip of that page, anything else in a frame. A page not on this canvas is
+ * resolved first; until then nothing says whether it is a deck.
+ */
+function cardRoute({ slidePlace, renderedPage, here, servedDeck }: {
+  slidePlace: boolean
+  renderedPage: boolean
+  here: 'absent' | 'deck' | 'page'
+  servedDeck: boolean | null
+}): 'slide' | 'deck' | 'page' | 'resolve' | 'frame' {
+  if (slidePlace) return 'slide'
+  if (!renderedPage) return 'frame'
+  if (here === 'deck') return 'deck'
+  if (here === 'page') return 'page'
+  if (servedDeck == null) return 'resolve'
+  return servedDeck ? 'deck' : 'page'
 }
 
 /** A rendered page the server serves, of any project, at any version. */
@@ -458,7 +495,7 @@ function cardSlidePlace(url: string, deck: boolean, line?: number, file?: string
   return line ? { kind: 'line', line, ...(file ? { file } : {}) } : { kind: 'slide', slideId: '' }
 }
 
-function InlineDocFrame({ shape, deck = false }: { shape: any; deck?: boolean }) {
+function InlineDocFrame({ shape, deck = false, resolving = false }: { shape: any; deck?: boolean; resolving?: boolean }) {
   const { w, h, url, title, line, file } = shape.props
   const [frame, setFrame] = useState<AnnotationViewerSlideFrame | null>(null)
   const place = useMemo(() => parseDocPlace(url), [url])
@@ -510,7 +547,7 @@ function InlineDocFrame({ shape, deck = false }: { shape: any; deck?: boolean })
         )}
         {target ? (
           frame ? <SlideIframePreview key={url} frame={frame} width={w} height={iframeH} /> : <div>Loading document place…</div>
-        ) : srcUrl ? (
+        ) : srcUrl && !resolving ? (
           <SharedFileBody url={url} src={srcUrl} width={w} height={iframeH} />
         ) : (
           <div style={{
@@ -521,7 +558,7 @@ function InlineDocFrame({ shape, deck = false }: { shape: any; deck?: boolean })
             justifyContent: 'center',
             color: 'rgba(0,0,0,0.2)',
             fontSize: 14,
-          }} />
+          }}>{resolving ? 'Opening…' : null}</div>
         )}
       </div>
     </HTMLContainer>
