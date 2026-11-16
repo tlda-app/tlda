@@ -1,8 +1,37 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { summarizeFleetRosterTruth } from './fleet-roster-truth.mjs'
+import { observeRosterChannelHealth, summarizeFleetRosterTruth } from './fleet-roster-truth.mjs'
 import { fleetTableLabelsForAgent } from './fleet-roster-page.mjs'
+
+test('a 500-row roster observes only awake agents, with at most eight reads in flight', async () => {
+  const rows = Array.from({ length: 500 }, (_, id) => ({ id, status: id < 32 ? 'awake' : 'hibernating' }))
+  rows[32] = { id: 32, status: 'awake', human: true }
+  rows[33] = { id: 33, status: 'awake', pending: true }
+  let active = 0, peak = 0
+  const read = []
+  await observeRosterChannelHealth(rows, async row => {
+    read.push(row.id)
+    peak = Math.max(peak, ++active)
+    await new Promise(resolve => setTimeout(resolve, 1))
+    active--
+    return { symptom: 'no-channel', observed_at: '2026-11-16T00:00:00Z' }
+  })
+  assert.equal(peak, 8)
+  assert.deepEqual(read, Array.from({ length: 32 }, (_, id) => id))
+  assert.ok(rows.slice(32).every(row => row.channel_health === null))
+})
+
+test('a cancelled roster stops scheduling channel observations', async () => {
+  const controller = new AbortController()
+  let reads = 0
+  await observeRosterChannelHealth(Array.from({ length: 500 }, () => ({ status: 'awake' })), async () => {
+    reads++
+    controller.abort()
+    return null
+  }, { signal: controller.signal })
+  assert.equal(reads, 1)
+})
 
 test('unknown liveness is displayed and counted separately from a confirmed absent process', () => {
   const observed = '2026-10-21T18:40:00.000Z'

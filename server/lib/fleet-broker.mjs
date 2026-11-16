@@ -11,6 +11,11 @@ import { jetstream, jetstreamManager, JetStreamApiError, AckPolicy, DeliverPolic
 import { parseDurationMs } from '../../shared/inbox-attention.mjs'
 import { NOTIFY_CLASSES, NOTIFY_STREAM, notifyClass, notifyDurable, notifySubject } from '../../shared/fleet-notify-subjects.mjs'
 
+// Eight observations at a time over 500 rows must fit the MCP's 10s request
+// budget even when the broker does not answer. This is a NATS request timeout,
+// not a race that leaves the underlying request running.
+export const ROSTER_CHANNEL_TIMEOUT_MS = 100
+
 export function notifyStreamConfigs({ maxBytes, maxAge, duplicateWindow }) {
   const common = {
     storage: 'file',
@@ -108,6 +113,7 @@ export async function createFleetBroker(config, { connectImpl = connect, log = c
     ...brokerCredentials(config, environment),
   })
   const jsm = await jetstreamManager(nc)
+  const rosterJsm = await jetstreamManager(nc, { timeout: ROSTER_CHANNEL_TIMEOUT_MS, checkAPI: false })
   for (const stream of notifyStreamConfigs(config)) await ensureStream(jsm, stream)
   const js = jetstream(nc)
   const ensured = new Set()
@@ -140,11 +146,11 @@ export async function createFleetBroker(config, { connectImpl = connect, log = c
     ensured.add(agentId)
   }
 
-  async function readerHealth(agentId) {
+  async function observeReader(agentId, manager) {
     if (!connected || nc.isClosed()) throw new BrokerUnavailableError('broker is not connected; reader health is unknown')
     let info = null
     try {
-      info = await jsm.consumers.info(NOTIFY_STREAM.msg, notifyDurable(agentId, 'msg'))
+      info = await manager.consumers.info(NOTIFY_STREAM.msg, notifyDurable(agentId, 'msg'))
     } catch (error) {
       if (!(error instanceof JetStreamApiError) || error.status !== 404) throw error
     }
@@ -182,8 +188,13 @@ export async function createFleetBroker(config, { connectImpl = connect, log = c
       const ack = await js.publish(notifySubject(agentId, cls), JSON.stringify(payload), msgId ? { msgID: msgId } : undefined)
       return { stream: ack.stream, seq: ack.seq, duplicate: ack.duplicate, class: cls }
     },
-    /** The reader symptom and the time the broker observed it. Read-only. */
-    readerHealth,
+    /** Wake/notify preserves its ensure-then-read contract. */
+    async readerHealth(agentId) {
+      await ensureConsumers(agentId)
+      return observeReader(agentId, jsm)
+    },
+    /** A roster observation never creates a consumer or changes wake behavior. */
+    rosterReaderHealth: agentId => observeReader(agentId, rosterJsm),
     async close() {
       await nc.close()
     },

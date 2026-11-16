@@ -27,7 +27,7 @@ import { DEFAULT_PORT, loadServerConfig, resolveConfig } from '../../shared/conf
 import { parseFilter, evalExpr, labelsForAgent } from '../../shared/fleet-labels.mjs'
 import { fleetRosterCategory } from '../../shared/fleet-runtime-status.mjs'
 import { resolveSpawnMachine } from '../lib/spawn-routing.mjs'
-import { summarizeFleetRosterTruth } from '../lib/fleet-roster-truth.mjs'
+import { observeRosterChannelHealth, summarizeFleetRosterTruth } from '../lib/fleet-roster-truth.mjs'
 import { readFleetRoster, filterMentionsDead, filteredFleetRosterPage, rosterTruthLabelsForAgent } from '../lib/fleet-roster-page.mjs'
 import { daemonAddress, describeAgentAddress } from '../../shared/agent-move-target.mjs'
 import { transferTaskLifecycle } from '../lib/task-lifecycle.mjs'
@@ -705,9 +705,7 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
         }
       }
       const page = await readFleetRoster(fleetStore, req.query, { projectAgent: projectAgentForClient, knownProjects, projectParents, signal: controller.signal })
-      await Promise.all(page.agents.map(async row => {
-        if (!controller.signal.aborted) row.channel_health = await channelHealth(row)
-      }))
+      await observeRosterChannelHealth(page.agents, channelHealth, { signal: controller.signal })
       if (!controller.signal.aborted) res.json(page)
     } catch (e) {
       if (!controller.signal.aborted) res.status(e.status || 500).json({ error: e.message, ...(e.code ? { code: e.code } : {}) })
@@ -754,7 +752,7 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
       // summary beside totals that disagreed with it.
       const wholeFleet = await fleetStore.getAgentSummary?.() || null
       const summary = summarizeFleetRosterTruth({ roster: servedRoster, matched: page.rows, limit, machineSessions, now, wholeFleet })
-      await Promise.all(summary.agents.map(async row => { row.channel_health = await channelHealth(row) }))
+      await observeRosterChannelHealth(summary.agents, channelHealth)
       res.json({
         ...summary,
         matched: page.matched,

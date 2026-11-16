@@ -6777,7 +6777,9 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
         // mint from a sleeping worker. Falls through to `a.status` on an older
         // server that does not send the field.
         const status = a.pending ? 'pending' : a.status;
-        return { name: a.name, status, seen, inbox: a.inbox_status || '', delivery: a.delivery_channel || '', model: a.model || '', act: health || act };
+        const channel = a.channel_health?.symptom;
+        const channelText = channel ? `channel: ${channel === 'no-channel' ? 'no reader' : channel}${a.channel_health.observed_at ? ` (observed ${a.channel_health.observed_at})` : ''}` : '';
+        return { name: a.name, status, seen, inbox: a.inbox_status || '', delivery: a.delivery_channel || '', model: a.model || '', act: [health || act, channelText].filter(Boolean).join('; ') };
       };
       const f = rows.map(fmt);
       const w = (k) => Math.max(k.length, ...f.map(r => String(r[k]).length));

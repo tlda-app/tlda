@@ -2,6 +2,18 @@ import { activityHealthForProjection } from '../../shared/activity-health.mjs'
 import { fleetRosterCategory, runtimeStatusName } from '../../shared/fleet-runtime-status.mjs'
 import { resolveModelAlias } from '../../shared/model-alias-history.mjs'
 
+export async function observeRosterChannelHealth(rows, readHealth, { signal } = {}) {
+  for (const row of rows) row.channel_health = null
+  const awake = rows.filter(row => row.status === 'awake' && !row.human && !row.pending)
+  let next = 0
+  await Promise.all(Array.from({ length: Math.min(8, awake.length) }, async () => {
+    while (!signal?.aborted && next < awake.length) {
+      const row = awake[next++]
+      row.channel_health = await readHealth(row)
+    }
+  }))
+}
+
 function agentName(agent) {
   return agent.friendly_name || agent.name || agent.id
 }

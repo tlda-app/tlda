@@ -7267,7 +7267,7 @@ const fleetRouter = createFleetRouter({
   channelHealth: async agent => {
     if (!fleetBroker || agent.human || agent.status === 'dead'
       || hostedEvents?.configured(agent.id) || await cloudMachineWake?.route(agent.id)) return null
-    try { return await fleetBroker.readerHealth(agent.id) }
+    try { return await fleetBroker.rosterReaderHealth(agent.id) }
     catch (error) {
       return { symptom: 'unknown', observed_at: new Date().toISOString(), reason: error?.message || String(error) }
     }

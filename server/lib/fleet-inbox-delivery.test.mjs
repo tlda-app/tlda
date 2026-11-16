@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import https from 'node:https'
 import { spawn } from 'node:child_process'
-import { mkdtempSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { removeTempDir } from './test-support/remove-temp-dir.mjs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -10,6 +10,8 @@ import test from 'node:test'
 import WebSocket from 'ws'
 import { connect } from '@nats-io/transport-node'
 import { jetstream, jetstreamManager } from '@nats-io/jetstream'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 
 import {
   formatInboxContent,
@@ -116,7 +118,7 @@ test('chat and roster expose broker channel health without changing awake or res
       TLDA_FLEET_DB: dbPath, TLDA_DEV_SERVER: '1', TLDA_ENV: 'wire-test', TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1', ...broker.serverEnv },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
-  let daemon, ws, nc, messages
+  let daemon, ws, nc, messages, mcp
   try {
     await waitForServer(child)
     daemon = await openBrokerDaemon({ brokerHttpUrl: broker.wsUrl, dir, machineId: 'channel-health', envName: 'test' })
@@ -132,6 +134,25 @@ test('chat and roster expose broker channel health without changing awake or res
     assert.equal(row.status, 'awake')
     assert.equal(row.channel_health.symptom, 'no-channel')
     assert.ok(Number.isFinite(Date.parse(row.channel_health.observed_at)))
+
+    const mcpConfig = join(dir, 'mcp-config')
+    mkdirSync(mcpConfig)
+    const base = `https://127.0.0.1:${port}`
+    writeFileSync(join(mcpConfig, 'daemon.yaml'), `environments:\n  default: wire-test\n  values:\n    wire-test:\n      database: ${base}\n      store: ${base}\n      licenseKey: ""\n`)
+    writeFileSync(join(mcpConfig, 'server.yaml'), '{}')
+    const mcpEnv = { ...process.env }
+    for (const key of Object.keys(mcpEnv)) if (key.startsWith('FLEET_') || key.startsWith('TLDA_AGENT_') || key.startsWith('TLDA_TOKEN')) delete mcpEnv[key]
+    const transport = new StdioClientTransport({ command: process.execPath, args: [join(import.meta.dirname, '../../mcp-server/index.mjs')], stderr: 'pipe',
+      env: { ...mcpEnv, TLDA_CONFIG_DIR: mcpConfig, TLDA_ENV: 'wire-test', FLEET_HARNESS: 'claude', TLDA_MCP_FLEET_ONLY: '1', NODE_TLS_REJECT_UNAUTHORIZED: '0' } })
+    transport.stderr?.resume()
+    mcp = new Client({ name: 'channel-health-proof', version: '1' })
+    await mcp.connect(transport)
+    const shownRoster = async () => {
+      const result = await mcp.callTool({ name: 'roster', arguments: { filter: 'recipient' } })
+      assert.ok(!result.isError, JSON.stringify(result))
+      return result.content.filter(block => block.type === 'text').map(block => block.text).join('\n')
+    }
+    assert.match(await shownRoster(), /recipient\s+awake.*channel: no reader \(observed /)
 
     nc = await connect({ servers: broker.natsUrl, user: 'tlda-server', pass: broker.password })
     const jsm = await jetstreamManager(nc)
@@ -165,6 +186,7 @@ test('chat and roster expose broker channel health without changing awake or res
     } while (Date.now() < recoveryDeadline)
     assert.equal(row.channel_health.symptom, null)
     assert.equal(row.status, 'awake')
+    assert.doesNotMatch(await shownRoster(), /channel:/, 'healthy rows keep their existing table layout')
     const healthy = await request(ws, 3, 'chat', { from: 'fleet:sender', to: 'recipient', message: 'connected channel proof', _tempId: 'channel-health-present' })
     assert.equal(healthy.receipts[0].delivery, 'notified')
     assert.match(formatRecipientStatusSummary(healthy.recipients, [], healthy.receipts), /Notify queued/)
@@ -181,7 +203,9 @@ test('chat and roster expose broker channel health without changing awake or res
     assert.equal(row.channel_health.symptom, 'unknown', 'broker loss is not a recipient channel verdict')
     assert.equal(row.status, 'awake')
     assert.ok(row.channel_health.reason)
+    assert.match(await shownRoster(), /channel: unknown/)
   } finally {
+    await mcp?.close()
     messages?.stop()
     await nc?.close()
     ws?.close()

@@ -42,7 +42,7 @@ async function startNats(t) {
   }
   const stop = () => new Promise(done => { if (proc.exitCode !== null || proc.signalCode !== null) return done(); proc.once('exit', done); proc.kill('SIGKILL') })
   t.after(async () => { await stop(); rmSync(dir, { recursive: true, force: true }) })
-  return { url, stop }
+  return { url, stop, pause: () => proc.kill('SIGSTOP'), resume: () => proc.kill('SIGCONT') }
 }
 
 // What the agent's own durable consumer is given. Read once and not
@@ -133,10 +133,13 @@ test('with nobody reading, the reader symptom is no-channel; with a reader pulli
   const { url } = await startNats(t)
   const broker = await createFleetBroker({ url, ...CONFIG }, { log: quiet })
   t.after(() => broker.close())
-  assert.equal((await broker.readerHealth('fleet:a')).symptom, 'no-channel')
-  await broker.publishNotification({ agentId: 'fleet:a', text: 'reader health control' })
+  assert.equal((await broker.rosterReaderHealth('fleet:a')).symptom, 'no-channel')
   const nc = await connect({ servers: url })
   t.after(() => nc.close())
+  const jsm = await jetstreamManager(nc)
+  await assert.rejects(jsm.consumers.info(NOTIFY_STREAM.msg, notifyDurable('fleet:a', 'msg')), error => error.status === 404)
+  assert.equal((await broker.readerHealth('fleet:a')).symptom, 'no-channel', 'wake ensures both durable consumers before observing')
+  for (const cls of ['msg', 'ctl']) assert.ok(await jsm.consumers.info(NOTIFY_STREAM[cls], notifyDurable('fleet:a', cls)))
   const consumer = await jetstream(nc).consumers.get(NOTIFY_STREAM.msg, notifyDurable('fleet:a', 'msg'))
   const messages = await consumer.consume({ max_messages: 4 })
   t.after(() => messages.stop())
@@ -144,7 +147,6 @@ test('with nobody reading, the reader symptom is no-channel; with a reader pulli
   void (async () => { for await (const m of messages) m.ack() })()
   for (let i = 0; i < 50 && (await broker.readerHealth('fleet:a')).symptom; i++) await new Promise(done => setTimeout(done, 50))
   assert.equal((await broker.readerHealth('fleet:a')).symptom, null)
-  const jsm = await jetstreamManager(nc)
   assert.ok((await jsm.consumers.info(NOTIFY_STREAM.msg, notifyDurable('fleet:a', 'msg'))).num_waiting > 0)
 })
 
@@ -155,6 +157,20 @@ test('with the broker gone, a publish rejects rather than hanging', NEED_NATS, a
   await stop()
   await assert.rejects(broker.publishNotification({ agentId: 'fleet:a', text: '📬 after', priority: 'normal', msgId: '2:fleet:a' }))
   await broker.close()
+})
+
+test('a roster read times out promptly when a connected broker stops answering', NEED_NATS, async t => {
+  const { url, pause, resume } = await startNats(t)
+  const broker = await createFleetBroker({ url, ...CONFIG }, { log: quiet })
+  t.after(() => broker.close())
+  assert.equal((await broker.rosterReaderHealth('fleet:a')).symptom, 'no-channel')
+  pause()
+  try {
+    const started = performance.now()
+    await assert.rejects(broker.rosterReaderHealth('fleet:a'), /timeout/i)
+    assert.ok(performance.now() - started < 1000, 'the roster must not use the default 5s JetStream timeout')
+  } finally { resume() }
+  assert.equal((await broker.rosterReaderHealth('fleet:a')).symptom, 'no-channel')
 })
 
 test('the server takes its broker password out of the environment it would hand to children', async () => {
