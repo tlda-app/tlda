@@ -488,9 +488,9 @@ function InlineDocFrame({ shape }: { shape: any }) {
         {place?.place?.kind === 'slide' ? (
           frame ? <SlideIframePreview key={url} frame={frame} width={w} height={iframeH} /> : <div>Loading document place…</div>
         ) : srcUrl && sharedFileKind(url) === 'pdf' ? (
-          <PdfFileBody url={srcUrl} width={w} height={iframeH} />
+          <PdfFileBody key={`${srcUrl} ${w}`} url={srcUrl} width={w} height={iframeH} />
         ) : srcUrl && sharedFileKind(url) === 'text' ? (
-          <TextFileBody url={srcUrl} height={iframeH} />
+          <TextFileBody key={srcUrl} url={srcUrl} height={iframeH} />
         ) : srcUrl ? (
           <iframe
             src={srcUrl}
@@ -546,8 +546,8 @@ function PdfFileBody({ url, width, height }: { url: string; width: number; heigh
   const [pages, setPages] = useState<{ src: string; height: number }[]>([])
   const [problem, setProblem] = useState('')
   useEffect(() => {
+    // Keyed by url and width: a new document or width is a new body.
     const abort = new AbortController()
-    setPages([]); setProblem('')
     void (async () => {
       const response = await fetch(url, { signal: abort.signal })
       if (!response.ok) throw new Error(`The PDF could not be read (${response.status}).`)
@@ -571,7 +571,6 @@ function TextFileBody({ url, height }: { url: string; height: number }) {
   const [text, setText] = useState<string | null>(null)
   useEffect(() => {
     const abort = new AbortController()
-    setText(null)
     fetch(url, { signal: abort.signal })
       .then(response => response.ok ? response.text() : `The file could not be read (${response.status}).`)
       .then(setText, error => { if (!abort.signal.aborted) setText(error instanceof Error ? error.message : String(error)) })
