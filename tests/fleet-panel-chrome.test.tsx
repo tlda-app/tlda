@@ -16,6 +16,22 @@ test('HUD chrome keeps one interactive tree, preserves child state, and cleans u
   dom.window.HTMLElement.prototype.getClientRects = function () {
     return (document.getElementById('root')?.style.display === 'none' ? [] : [new dom.window.DOMRect(0, 0, 18, 54)]) as unknown as DOMRectList
   }
+  let filterCallbacks = 0
+  class CountingMutationObserver extends dom.window.MutationObserver {
+    filter = false
+    constructor(callback: MutationCallback) {
+      let instance: CountingMutationObserver
+      super((records, observer) => { if (instance.filter) filterCallbacks++; callback(records, observer) })
+      instance = this
+    }
+    override observe(target: Node, options?: MutationObserverInit) {
+      if (target instanceof dom.window.Element && target.matches('.fleet-chat-body')) {
+        assert.deepEqual(options, { attributes: true, attributeOldValue: true, attributeFilter: ['class'] })
+        this.filter = true
+      }
+      super.observe(target, options)
+    }
+  }
   const frames = new Map<number, FrameRequestCallback>()
   let nextFrame = 0, mounts = 0, closes = 0, styleReads = 0
   const observers: { disconnected: boolean }[] = []
@@ -25,7 +41,7 @@ test('HUD chrome keeps one interactive tree, preserves child state, and cleans u
     observe() {}
     disconnect() { this.disconnected = true }
   }
-  Object.assign(globalThis, { window: dom.window, document: dom.window.document, MutationObserver: dom.window.MutationObserver, Element: dom.window.Element, ResizeObserver: Observer, IntersectionObserver: Observer,
+  Object.assign(globalThis, { window: dom.window, document: dom.window.document, MutationObserver: CountingMutationObserver, Element: dom.window.Element, ResizeObserver: Observer, IntersectionObserver: Observer,
     getComputedStyle: (element: Element) => { styleReads++; return dom.window.getComputedStyle(element) }, IS_REACT_ACT_ENVIRONMENT: true,
     requestAnimationFrame: (fn: FrameRequestCallback) => { frames.set(++nextFrame, fn); return nextFrame },
     cancelAnimationFrame: (id: number) => frames.delete(id),
@@ -42,7 +58,7 @@ test('HUD chrome keeps one interactive tree, preserves child state, and cleans u
   }
   const editor = { getContainer: () => document.getElementById('editor')!, deleteShapes: () => { closes++ } }
   const root = createRoot(document.getElementById('root')!)
-  const render = () => root.render(h(FleetPanelButtonGroup, { editor: editor as never, shape: { id: 'shape:test' } as never }, h(StatefulAction)))
+  const render = () => root.render(h(React.Fragment, null, h(FleetPanelButtonGroup, { editor: editor as never, shape: { id: 'shape:test' } as never }, h(StatefulAction)), h('div', { className: 'fleet-chat-body' }, h('div', { className: 'fleet-chat-log' }))))
   try {
     await act(async () => render())
     const strip = document.querySelector<HTMLElement>('[data-fleet-chrome-owner]')!
@@ -67,6 +83,15 @@ test('HUD chrome keeps one interactive tree, preserves child state, and cleans u
     await act(async () => tick())
     assert.equal(strip.style.pointerEvents, 'auto')
     assert.equal(strip.inert, false)
+    const body = document.querySelector('.fleet-chat-body')!, log = document.querySelector('.fleet-chat-log')!
+    const beforeMessages = styleReads, beforeCallbacks = filterCallbacks
+    await act(async () => { for (let i = 0; i < 50; i++) log.appendChild(document.createElement('div')) })
+    assert.equal(filterCallbacks, beforeCallbacks, '50 nested message changes never call the filter observer')
+    assert.equal(styleReads, beforeMessages, 'message DOM changes do not measure chrome')
+    await act(async () => body.classList.add('fleet-chat-body-filtering'))
+    assert.equal(filterCallbacks, beforeCallbacks + 1, 'the existing filter mount state updates chrome')
+    await act(async () => body.classList.remove('fleet-chat-body-filtering'))
+    assert.equal(filterCallbacks, beforeCallbacks + 2, 'closing the filter updates chrome')
     const idleReads = styleReads
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
     assert.equal(styleReads, idleReads, 'settled chrome does no idle style reads')

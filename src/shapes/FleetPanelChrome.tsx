@@ -160,12 +160,13 @@ function useHudPanelChrome(editor: Editor) {
       observer.observe(el, { attributes: true, attributeOldValue: true, attributeFilter: ['class', 'style', 'data-fleet-layout'] })
     }
     observer.observe(anchor, { attributes: true, attributeOldValue: true, attributeFilter: ['data-fleet-chrome-hover'] })
-    // :has(.fleet-filter-mode) changes when the real filter body mounts/unmounts.
-    const filterObserver = new MutationObserver(records => {
-      if (records.some(record => [...record.addedNodes, ...record.removedNodes].some(node =>
-        node instanceof Element && (node.matches('.fleet-filter-mode') || node.querySelector('.fleet-filter-mode'))))) schedule()
-    })
-    filterObserver.observe(owner, { childList: true, subtree: true })
+    // The existing filterOpen state toggles this direct body's class. Watching
+    // its class avoids running a callback for message/streaming DOM updates.
+    const filterBody = owner.querySelector(':scope > .fleet-chat-body')
+    const filterObserver = filterBody ? new MutationObserver(records => {
+      if (records.some(record => record.oldValue !== filterBody.getAttribute('class'))) schedule()
+    }) : null
+    if (filterBody) filterObserver!.observe(filterBody, { attributes: true, attributeOldValue: true, attributeFilter: ['class'] })
     const resizeObserver = new ResizeObserver(schedule)
     for (const el of [owner, anchor, strip]) resizeObserver.observe(el)
     const intersectionObserver = new IntersectionObserver(schedule)
@@ -184,7 +185,7 @@ function useHudPanelChrome(editor: Editor) {
     return () => {
       disposed = true
       observer.disconnect()
-      filterObserver.disconnect()
+      filterObserver?.disconnect()
       resizeObserver.disconnect()
       intersectionObserver.disconnect()
       mirror?.cancel()
