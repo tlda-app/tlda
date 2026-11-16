@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import {
   applyDeckOutline,
   checkoutDeckOutline,
+  parseDeckOutlineArgs,
   parseMaterializedDeckOutline,
   resolveDefaultOutlineOutPath,
   runDeckOutlineCli,
@@ -518,4 +519,14 @@ test('checkout, dry-run, apply roundtrip (preserving R chunks + notes + refreshi
     await mock.close()
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
+})
+
+test('parseDeckOutlineArgs reads move operands and flags', () => {
+  const opts = parseDeckOutlineArgs(['move', 'my-deck', '"Two Calls"', 'after', '#ordinary', '--dry-run', '--by', 'agent'])
+  assert.equal(opts.subcommand, 'move')
+  assert.equal(opts.project, 'my-deck')
+  assert.deepEqual(opts.operands, ['"Two Calls"', 'after', '#ordinary'])
+  assert.equal(opts.dryRun, true)
+  assert.equal(opts.by, 'agent')
+  assert.throws(() => parseDeckOutlineArgs(['move', 'my-deck', '#a']), /requires <project> <what>/)
 })

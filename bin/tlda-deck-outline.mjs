@@ -28,6 +28,7 @@ import {
   previewDeckOutlineEdits,
 } from '../shared/deck-outline.mjs'
 import { bookSourceBindings } from '../cli/lib/book-path.mjs'
+import { moveInOutline, parseMoveOperands } from '../cli/lib/deck-outline-move.mjs'
 
 const __filename = fileURLToPath(import.meta.url)
 
@@ -36,12 +37,22 @@ const HEADER_RE = /^\uFEFF?[ \t]*<!--\s*tlda-outline:\s*(\{[^\r\n]*?\})\s*-->[ \
 export const DECK_OUTLINE_USAGE = `Usage:
   tlda deck-outline checkout <project> [--depth <1..5>] [--file <rel.qmd>] [--out <path>] [--server <url>]
   tlda deck-outline apply <outline-file> [--dry-run] [--allow-locked] [--delete-removed] [--by <agent>] [--server <url>]
+  tlda deck-outline move <project> <what>... after|before|onto <where> [--dry-run] [--file <rel.qmd>] [--by <agent>] [--server <url>]
 
 Commands:
   checkout   Fetch a deck's live QMD source + sourceRevision and write an editable
              materialized outline (.outline.md) pinned to that baseRevision.
   apply      Validate baseRevision, reconstruct the QMD preserving untouched code chunks
              and speaker notes, commit via source-room, and refresh the outline file.
+  move       Move sections, slides or beats by naming them, through checkout + apply.
+             <what> and <where> are selectors: #id, "Slide title" (or a unique start
+             of it), then > and a kind (figure, display, table, frame, centered,
+             bullet) with :first, :last or :nth(k). Examples:
+               move conditioning-nov12 "Two Calls" after "What Ordinary Sampling"
+               move conditioning-nov12 "The Caveat" > figure onto "Two Stages"
+               move conditioning-nov12 "Old Slide" onto library
+             A slide goes after/before a slide or onto a section; a beat goes
+             after/before a beat or onto a slide (at its end; a figure on top).
 
 Checkout options:
   --depth <1..5>     Outline depth (default: 3)
@@ -79,8 +90,30 @@ export function parseDeckOutlineArgs(argv = []) {
   if (!subcommand) {
     throw new Error('Missing subcommand (expected `checkout` or `apply`).')
   }
-  if (subcommand !== 'checkout' && subcommand !== 'apply') {
-    throw new Error(`Unknown deck-outline subcommand: ${JSON.stringify(subcommand)} (expected \`checkout\` or \`apply\`).`)
+  if (subcommand !== 'checkout' && subcommand !== 'apply' && subcommand !== 'move') {
+    throw new Error(`Unknown deck-outline subcommand: ${JSON.stringify(subcommand)} (expected \`checkout\`, \`apply\` or \`move\`).`)
+  }
+
+  if (subcommand === 'move') {
+    const opts = { subcommand: 'move', project: null, operands: [], dryRun: false, file: null, by: null, server: null, token: null }
+    const positionals = []
+    for (let i = 1; i < filtered.length; i++) {
+      const a = filtered[i]
+      if (a === '--dry-run') opts.dryRun = true
+      else if (a === '--file' || a === '--by' || a === '--server' || a === '--token') {
+        const val = filtered[++i]
+        if (!val || val.startsWith('--')) throw new Error(`\`${a}\` requires a value.`)
+        opts[a.slice(2)] = a === '--server' ? trimServerUrl(val) : val
+      } else if (a.startsWith('--')) {
+        throw new Error(`Unknown flag for \`deck-outline move\`: ${a}`)
+      } else positionals.push(a)
+    }
+    if (positionals.length < 4) {
+      throw new Error('`tlda deck-outline move` requires <project> <what>... after|before|onto <where>.')
+    }
+    opts.project = positionals[0]
+    opts.operands = positionals.slice(1)
+    return opts
   }
 
   if (subcommand === 'checkout') {
@@ -676,6 +709,29 @@ export async function applyDeckOutline(options, runtime = {}) {
   }
 }
 
+/**
+ * Move named sections, slides or beats: check the outline out, move its
+ * lines, and apply it. The outline file is a temporary one under the
+ * checkout's default directory; apply refreshes it on success.
+ */
+export async function moveDeckOutline(options, runtime = {}) {
+  const { whats, how, where } = parseMoveOperands(options.operands)
+  const depth = [...whats, where].some(s => /#[^\s>]*:\d+:\d+/.test(s)) ? 4 : 3
+  const out = resolveDefaultOutlineOutPath({
+    project: options.project, depth, configDir: runtime.configDir || CONFIG_DIR, envName: runtime.envName || null, cwd: runtime.cwd || process.cwd(),
+  }).replace(/\.outline\.md$/, `-move-${process.pid}.outline.md`)
+  const checkedOut = await checkoutDeckOutline({ ...options, depth, out }, runtime)
+  try {
+    const { meta, outlineMarkdown } = parseMaterializedDeckOutline(fs.readFileSync(checkedOut.outPath, 'utf8'))
+    const moved = moveInOutline(outlineMarkdown, { whats, how, where })
+    fs.writeFileSync(checkedOut.outPath, serializeMaterializedDeckOutline({ meta, outlineMarkdown: moved }), 'utf8')
+    const res = await applyDeckOutline({ outlineFile: checkedOut.outPath, dryRun: options.dryRun, by: options.by, server: options.server, token: options.token }, runtime)
+    return { ...res, movedOutline: moved }
+  } finally {
+    fs.rmSync(checkedOut.outPath, { force: true })
+  }
+}
+
 export async function runDeckOutlineCli(argv = process.argv.slice(2), runtime = {}) {
   const stdout = runtime.stdout || process.stdout
   const stderr = runtime.stderr || process.stderr
@@ -704,6 +760,20 @@ export async function runDeckOutlineCli(argv = process.argv.slice(2), runtime = 
           `  Base rev:     ${res.baseRevision}`,
           `  Slides:       ${res.stats.slideCount} placed${libNote}, ${res.stats.sectionCount} section(s)`,
           `  Apply edits:  tlda deck-outline apply ${res.outPath}`,
+        ].join('\n') + '\n',
+      )
+      return 0
+    }
+
+    if (parsed.subcommand === 'move') {
+      const res = await moveDeckOutline(parsed, runtime)
+      const order = res.movedOutline.split('\n').filter(l => /^#{1,2}\s/.test(l)).map(l => l.replace(/\s*\{[^{}]*\}\s*$/, ''))
+      stdout.write(
+        [
+          res.dryRun ? `Dry-run OK for ${res.project}/${res.file} @ ${res.baseRevision}` : `Moved in ${res.project}/${res.file}: ${res.baseRevision} -> ${res.revision}`,
+          `  Summary: ${formatSummaryLine(res.summary)}`,
+          ...(res.dryRun ? ['  Order after the move:', ...order.map(l => `    ${l}`)] : []),
+          ...(res.warnings.length ? res.warnings.map(w => `  Warning: ${w}`) : []),
         ].join('\n') + '\n',
       )
       return 0

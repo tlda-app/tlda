@@ -135,3 +135,21 @@ pills never appear in the classroom, a read-only preview or an export.
 the deck's revision, and `tlda deck-outline apply <file>` rebuilds the source from
 it in one revision-checked write, keeping code chunks and notes, and refusing if
 the deck has moved or a locked block changed (`--dry-run` shows the changes).
+
+`tlda deck-outline move <project> <what>... after|before|onto <where>` does a
+structural move without editing the outline file by hand: it checks the outline
+out, moves the named lines, and applies them in the same revision-checked
+write. `<what>` and `<where>` are `#id`, a quoted slide title (or a unique start
+of it), then `>` and a beat kind (`figure`, `display`, `table`, `frame`,
+`centered`, `bullet`) with `:first`, `:last` or `:nth(k)`:
+
+```sh
+tlda deck-outline move my-deck "Two Calls" after "What Ordinary Sampling"
+tlda deck-outline move my-deck "The Caveat" > figure onto "Two Stages"
+tlda deck-outline move my-deck "Old Slide" onto library --dry-run
+```
+
+A slide goes after or before a slide, or onto a section; a beat goes after or
+before a beat, or onto a slide, at its end (a figure lands on top). `onto
+library` marks sections or slides `.library` in place. A selector that matches
+nothing or several things is refused with the candidates listed.
