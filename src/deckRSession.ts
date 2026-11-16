@@ -379,6 +379,16 @@ async function resolveDeckSession(
   frame: HTMLIFrameElement | null,
   standalone: () => Promise<RSession>,
 ): Promise<RSession> {
+  const session = await resolveBareDeckSession(frame, standalone)
+  await ensureDeckContextLoaded(frame, session)
+  return session
+}
+
+/** The deck's R session as it boots, before its setup chunks are run into it. */
+async function resolveBareDeckSession(
+  frame: HTMLIFrameElement | null,
+  standalone: () => Promise<RSession>,
+): Promise<RSession> {
   const module = (frame?.contentWindow as DeckWindow | null)?._ojs?.ojsConnector?.mainModule
   let prelude: RPrelude | undefined
   if (module) {
@@ -400,11 +410,9 @@ async function resolveDeckSession(
   ) {
     throw new Error('This deck’s R session is not available yet.')
   }
-  const session = prelude
+  return prelude
     ? await (prelude.process.startConsole?.() ?? prelude.ensureWebR())
     : (await bootDeckLiveRuntimeSession(frame)) ?? (await standalone())
-  await ensureDeckContextLoaded(frame, session)
-  return session
 }
 
 /**
@@ -450,11 +458,18 @@ export async function runDeckCalculation(
 /**
  * Evaluate an R expression that produces a `data.frame` (or list) in the deck's
  * WebR session and return its rows as plain objects for `.canvas-marks` manual input.
+ *
+ * BARE FIRST. A figure's default input is a literal `data.frame(...)` that needs
+ * nothing from the deck, and running every setup chunk before it kept the
+ * conditioning deck's panel at "Running WebR…" for about five minutes
+ * (2026-11-16). The deck's setup is loaded only when the expression names
+ * something only the deck defines, and `onDeckSetup` says so while it runs.
  */
 export async function evalDeckRDataFrame(
   frame: HTMLIFrameElement | null,
   code: string,
   standalone: () => Promise<RSession> = defaultStandaloneSession,
+  onDeckSetup?: () => void,
 ): Promise<Record<string, unknown>[]> {
   const wrapped = [
     'local({',
@@ -478,7 +493,32 @@ export async function evalDeckRDataFrame(
     '})',
   ].join('\n')
 
-  const { text } = await runDeckConsole(frame, wrapped, standalone)
+  const session = await resolveBareDeckSession(frame, standalone)
+  try {
+    return await evalDataFrameIn(session, wrapped)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    if (loadedSessions.has(session) || !NEEDS_DECK_SETUP.test(message)) throw error
+    onDeckSetup?.()
+    await ensureDeckContextLoaded(frame, session)
+    return evalDataFrameIn(session, wrapped)
+  }
+}
+
+// R's own words for a name the session does not have.
+const NEEDS_DECK_SETUP = /object '[^']*' not found|could not find function/
+
+async function evalDataFrameIn(session: RSession, wrapped: string): Promise<Record<string, unknown>[]> {
+  const shelter = await new session.Shelter()
+  let text: string
+  try {
+    const result = await shelter.captureR(wrapped, { withAutoprint: true, captureGraphics: false })
+    text = (result.output ?? [])
+      .map(item => (typeof item.data === 'string' ? item.data : JSON.stringify(item.data)))
+      .join('\n')
+  } finally {
+    await shelter.purge()
+  }
   const startIdx = text.indexOf('__TLDA_DF_JSON_START__')
   const endIdx = text.indexOf('__TLDA_DF_JSON_END__')
   if (startIdx === -1 || endIdx === -1 || endIdx < startIdx) {

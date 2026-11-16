@@ -80,6 +80,7 @@ import {
   claimColor,
   compactJ,
   computeAnnotations,
+  drawsGroupMeans,
   overlayMarks,
   rControlLayout,
   shouldApplyDefaultR,
@@ -1063,7 +1064,7 @@ function attachResolvedFigure(
     ensureOverlay()
     if (!overlaySvg || !overlayDiv) return
     repositionOverlay()
-    const { pointranges, hlines } = fig.annotate
+    const { pointranges, hlines } = drawsGroupMeans(fig)
       ? computeAnnotations(dots)
       : { pointranges: [], hlines: [] }
     const { segments, points } = overlayMarks(dots, fig, manualActive)
@@ -1391,7 +1392,10 @@ function attachResolvedFigure(
       status.classList.remove('error')
       status.textContent = 'Running WebR…'
       try {
-        const parsedRows = parseRDataFrameToDots(await evalDeckRDataFrame(iframe, code), fig)
+        const rows = await evalDeckRDataFrame(iframe, code, undefined, () => {
+          status.textContent = 'Loading deck setup…'
+        })
+        const parsedRows = parseRDataFrameToDots(rows, fig)
         if (disposed) return
         if (source === 'default' && !shouldApplyDefaultR({
           canvasDots: readDots(editor, shapeId, fig.key).filter(d => d.x !== null).length,

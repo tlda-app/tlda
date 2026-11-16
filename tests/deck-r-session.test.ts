@@ -153,6 +153,49 @@ test('evalDeckRDataFrame parses serialized R data.frame rows from WebR output', 
   ])
 })
 
+test('a data.frame literal evaluates bare; the deck setup loads only for a name the deck defines', async () => {
+  const contextJson = JSON.stringify({ chunks: ['pop <- data.frame(x = 1)'] })
+  const deck = {
+    contentWindow: {},
+    contentDocument: { querySelector: (sel: string) => (sel === '#tlda-deck-r-context' ? { textContent: contextJson } : null) },
+  } as unknown as HTMLIFrameElement
+  const setup: string[] = []
+  let defined = false
+  const session: RSession = {
+    close() {},
+    async evalRVoid(code: string) { setup.push(code); if (code.includes('pop <-')) defined = true },
+    Shelter: class {
+      constructor() { return Promise.resolve(this) as unknown as this }
+      async captureR(code: string) {
+        if (code.includes('pop$x') && !defined) throw new Error("object 'pop' not found")
+        return { output: [{ type: 'stdout', data: '__TLDA_DF_JSON_START__[{"j":1}]__TLDA_DF_JSON_END__' }], images: [] }
+      }
+      async purge() {}
+    },
+  }
+  let announced = 0
+  const rows = await evalDeckRDataFrame(deck, 'data.frame(j = 1)', async () => session, () => { announced++ })
+  assert.deepEqual(rows, [{ j: 1 }])
+  assert.equal(setup.length, 0, 'a literal ran without the deck setup')
+  assert.equal(announced, 0)
+
+  assert.deepEqual(await evalDeckRDataFrame(deck, 'data.frame(j = pop$x)', async () => session, () => { announced++ }), [{ j: 1 }])
+  assert.equal(setup.some(code => code.includes('pop <-')), true, 'a deck name loaded the setup')
+  assert.equal(announced, 1, 'and the reader was told while it loaded')
+
+  await assert.rejects(
+    evalDeckRDataFrame(deck, 'data.frame(j = nope$x)', async () => {
+      return { ...session, Shelter: class {
+        constructor() { return Promise.resolve(this) as unknown as this }
+        async captureR() { throw new Error('unexpected symbol') }
+        async purge() {}
+      } } as RSession
+    }),
+    /unexpected symbol/,
+    'any other R error is reported as it is',
+  )
+})
+
 test('a deck whose live runtime ships no webr/ boots WebR from the CDN, not a same-origin 404', async t => {
   const script = 'https://tlda.example/docs/deck/site_libs/quarto-contrib/live-runtime/live-runtime.js'
   const seen: string[] = []

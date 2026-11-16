@@ -491,6 +491,19 @@ export type LivePointrange = { x: number; y: number; ymin: number; ymax: number;
 export type LiveHline = { y: number; w: number; n: number }
 
 /**
+ * Whether a figure's declared `annotate` draws group means. `computeAnnotations`
+ * buckets x into Berkeley's two departments (x < 0.5 is 0, else 1), so on any
+ * other axis it parks every group's mean at x = 1: on the conditioning deck's
+ * 1-10 grid, a dab at person 3 drew a mean marker beside person 1 (2026-11-16).
+ * Only a figure whose x lattice is exactly those two columns gets them;
+ * potential-outcomes pairing segments are drawn either way.
+ */
+export function drawsGroupMeans(fig: Pick<FigureDescriptor, 'annotate' | 'lattice'>): boolean {
+  const x = fig.lattice.x
+  return fig.annotate && !!x && x.length === 2 && x[0] === 0 && x[1] === 1
+}
+
+/**
  * solution.grid's summaries, computed from live dots: per-column group
  * means as pointranges plus the two overall means as horizontal lines.
  * Reproduces the chapter's geometry, not a new design — dodge

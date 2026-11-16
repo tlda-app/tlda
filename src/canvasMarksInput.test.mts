@@ -12,6 +12,7 @@ const {
   claimColor,
   compactJ,
   computeAnnotations,
+  drawsGroupMeans,
   dotMetaKey,
   dotRows,
   calibrateFromLattice,
@@ -1015,6 +1016,16 @@ equal(dotMetaKey('shape:abc'), 'canvasDot_shape:abc', 'dot key')
   const narrow = rControlLayout({ left: 10, top: 10, right: 200, width: 190, height: 100 }, { width: 300, height: 400, scrollX: 0, scrollY: 0 })
   equal(narrow?.popover.width, 300 - 24, 'popover narrows to fit a small viewport')
   equal(rControlLayout({ left: 0, top: 0, right: 0, width: 0, height: 0 }, view), null, 'hidden figure: no controls')
+}
+
+// Group means are Berkeley's two-department geometry: only a figure on that
+// x lattice draws them, whatever else declares annotate.
+{
+  equal(drawsGroupMeans(BERKELEY_FIGURE), true, 'berkeley draws its means')
+  equal(drawsGroupMeans({ annotate: true, lattice: { x: Array.from({ length: 10 }, (_, i) => i + 1), y: [0, 1] } }), false,
+    'a 1-10 grid asking for annotations gets no means parked at x = 1')
+  equal(drawsGroupMeans({ annotate: false, lattice: { x: [0, 1], y: [0, 1] } }), false, 'not asked, not drawn')
+  equal(drawsGroupMeans({ annotate: true, lattice: { x: null, y: null } }), false, 'a continuous axis has no departments')
 }
 
 console.log('canvasMarksInput.test.mts: ok')
