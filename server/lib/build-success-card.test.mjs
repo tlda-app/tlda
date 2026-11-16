@@ -74,7 +74,10 @@ test('committed qmd-only build version emits one truthful success build-card', a
       projDir: second.project,
       expectedPages: 2,
       buildErrSnapshot: [],
-      buildWarnSnapshot: [],
+      buildWarnSnapshot: [
+        { message: 'lectures/lecture.qmd: WARN: canvas-marks figure "grid": the figure has no <circle> elements', file: 'lectures/lecture.qmd', line: null },
+        { message: 'Overfull \\hbox (3.2pt too wide) in paragraph', file: 'index.tex', line: 12 },
+      ],
       sourceRevision: edited,
       acceptSeq: 2,
       lastBuildSuccess: null,
@@ -90,6 +93,8 @@ test('committed qmd-only build version emits one truthful success build-card', a
     assert.deepEqual(card.lintFindings, [])
     assert.equal(card.buildFailed, undefined)
     assert.deepEqual(card.buildFiles, ['index.qmd', 'lectures/lecture.qmd'])
+    assert.deepEqual(card.warnings.map(w => w.file), ['lectures/lecture.qmd'],
+      'the app\'s own WARN reaches the card; compiler noise does not')
   } finally {
     setBuildReporter(null)
     setProjectPathOverride(name, null)

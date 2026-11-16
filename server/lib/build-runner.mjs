@@ -2096,6 +2096,15 @@ export function completeBuildSuccess(name, { elapsed, pages }) {
   _reporter.emitBuildComplete(name, { status: 'success', elapsed, pages, errors: [] })
 }
 
+// The warnings the app's own checks write (`[qmd] <file>: WARN: ...`, read by
+// parseQmdWarnLine) belong on the success card a writer reads: a canvas-marks
+// figure that cannot calibrate reached /build/status and not the card
+// (2026-11-16). Compiler warnings (overfull boxes and the like) stay off it;
+// writers see those where they look today. Capped like the failure card.
+export function appBuildWarnings(warnings) {
+  return (warnings || []).filter(w => /(?:^|: )WARN: /.test(String(w?.message ?? ''))).slice(0, 5)
+}
+
 export async function finalizeBuildVersion({
   name,
   ctx = { addLog: (message) => console.log(`[build:${name}] ${message}`) },
@@ -2272,6 +2281,7 @@ export async function finalizeBuildVersion({
       lastBuildSuccess,
       editedBy,
       timings: completedTimings,
+      warnings: appBuildWarnings(buildWarnSnapshot),
     }
     _reporter.emitGlobalEvent('build-card', card)
   } catch (cardErr) {
