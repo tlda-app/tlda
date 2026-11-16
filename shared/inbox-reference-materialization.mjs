@@ -42,8 +42,10 @@ function inboxRefsRoot(env = process.env) {
 }
 
 function buildInboxRefPath({ root = inboxRefsRoot(), sourceAgent, date, eventId, name }) {
-  if (!date || !Number.isFinite(Date.parse(date))) throw new Error('attachment event timestamp required')
-  const day = new Date(date).toISOString().slice(0, 10)
+  // Older senders omit the event date during rollout. They can still deliver,
+  // but machine-rpc must not replay those requests after a process restart.
+  if (date && !Number.isFinite(Date.parse(date))) throw new Error('invalid attachment event timestamp')
+  const day = (date ? new Date(date) : new Date()).toISOString().slice(0, 10)
   return path.join(
     root,
     sanitizePathSegment(sourceAgent),

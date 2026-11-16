@@ -38,6 +38,10 @@ for (const corrupt of ['short', 'same-size']) test(`readback detects ${corrupt} 
   assert.equal(fs.existsSync(destination), false)
 })
 
-test('missing event timestamp cannot choose a new path from the current clock', async t => {
-  await assert.rejects(materializeAttachmentBytes({ ...setup(t), eventTimestamp: undefined }), /event timestamp required/)
+test('missing event timestamp retains the current-date path during sender rollout', async t => {
+  const input = { ...setup(t), eventTimestamp: undefined }
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-09-03T00:00:01Z') })
+  const result = await materializeAttachmentBytes(input)
+  assert.equal(result.path, join(input.root, 'fleet:sender', '2026-09-03', 'event-7', 'proof.txt'))
+  assert.deepEqual(fs.readFileSync(result.path), input.bytes)
 })

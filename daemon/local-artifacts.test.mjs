@@ -83,6 +83,20 @@ test('download faults remain one running durable execution, yield with capped ba
   assert.equal(attempts.length, 7, 'settled same-id request replays the success without another download')
 })
 
+test('an older sender without an event timestamp still receives verified attachment delivery', async t => {
+  const h = setup(t)
+  const request = { ...h.request }
+  delete request.event_timestamp
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-09-03T00:00:01Z') })
+  t.mock.method(globalThis, 'fetch', async () => new Response(bytes))
+  await h.rpc.handleRpc(request)
+  assert.equal(h.sent[0].error, undefined)
+  assert.equal(h.sent[0].result.localPath, join(h.refs, 'fleet:sender', '2026-09-03', 'event-event-1', 'attachment.txt'))
+  assert.deepEqual(readFileSync(h.sent[0].result.localPath), bytes)
+  assert.equal(h.sent[0].result.sha256, sha256)
+  assert.equal(h.persisted().status, 'terminal')
+})
+
 function mockDownloadClock(t) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000000 })
   syncBuiltinESMExports()

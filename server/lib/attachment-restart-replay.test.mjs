@@ -31,7 +31,9 @@ function deferred() {
   return { promise, resolve }
 }
 
-for (const crashAt of ['download', 'written']) test(`running attachment survives a new daemon process after ${crashAt}`, { timeout: 15000 }, async t => {
+for (const [crashAt, legacy] of [['download', false], ['written', false], ['written', true]]) test(
+  legacy ? 'a legacy attachment can be written but is refused after a daemon restart'
+    : `running attachment survives a new daemon process after ${crashAt}`, { timeout: 15000 }, async t => {
   const root = fs.mkdtempSync(join(tmpdir(), 'tlda-attachment-restart-'))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   const store = new FleetStore(join(root, 'fleet.sqlite'), { taskDoc: false })
@@ -119,7 +121,7 @@ for (const crashAt of ['download', 'written']) test(`running attachment survives
     } })
   }
   const old = startDaemon(true); await old.ready; connect(old.child)
-  const settling = server.materializeRecipientAttachment({ eventId: event.id, eventTimestamp,
+  const settling = server.materializeRecipientAttachment({ eventId: event.id, eventTimestamp: legacy ? undefined : eventTimestamp,
     recipientId: recipient, sourceAgent: 'fleet:sender', attachment })
   const firstResult = crashAt === 'download' ? (await downloaded.promise, null) : await written.promise
   const db = new Database(dbPath, { readonly: true }); t.after(() => db.close())
@@ -133,13 +135,23 @@ for (const crashAt of ['download', 'written']) test(`running attachment survives
   const next = startDaemon(false); await next.ready; connect(next.child); server.notifyDaemonReady('recipient:testing')
   await settling
   const ref = store.getEventById(event.id).metadata.recipient_refs[recipient].attachments['0']
+  assert.equal(frames.length, 2)
+  assert.deepEqual(frames[1], frames[0], 'same durable request and timestamp, not a fresh send')
+  if (legacy) {
+    assert.equal(ref.state, 'failed')
+    assert.match(ref.error, /indeterminate after process restart; operation was not replayed/)
+    assert.equal(requests, 1, 'restarted process never invokes the download handler')
+    assert.equal(db.prepare('SELECT status FROM daemon_rpc_executions WHERE request_id = ?').get(frames[0].id).status, 'running')
+    assert.deepEqual(fs.readFileSync(firstResult.path), bytes)
+    assert.equal(fs.statSync(firstResult.path).ino, stamp.ino)
+    assert.equal(fs.existsSync(join(refs, 'fleet:sender', '2026-09-03')), false)
+    return
+  }
   assert.equal(ref.state, 'available', ref.error)
   assert.equal(ref.localPath, join(refs, 'fleet:sender', '2026-09-01', `event-${event.id}`, 'proof.txt'))
   assert.deepEqual(fs.readFileSync(ref.localPath), bytes)
   assert.equal(ref.sha256, attachment.sha256)
   assert.equal(ref.size, bytes.length)
-  assert.equal(frames.length, 2)
-  assert.deepEqual(frames[1], frames[0], 'same durable request and timestamp, not a fresh send')
   assert.equal(db.prepare('SELECT status FROM daemon_rpc_executions WHERE request_id = ?').get(frames[0].id).status, 'terminal')
   if (stamp) {
     assert.equal(ref.localPath, firstResult.path)

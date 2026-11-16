@@ -22,7 +22,8 @@ export function rpcRequestFingerprint(msg) {
 }
 
 export function canReplayIndeterminateRpc(msg) {
-  return msg?.op === 'materialize-attachment' || (msg?.op === 'send-key' && msg?.key === 'C-End')
+  return (msg?.op === 'materialize-attachment' && !!msg?.event_timestamp)
+    || (msg?.op === 'send-key' && msg?.key === 'C-End')
 }
 
 export function createMachineRpc({
