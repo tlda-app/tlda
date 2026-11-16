@@ -27,7 +27,15 @@ test('deck reload waits for strip geometry, preserves ink offsets, and follows r
     value: { userAgent: 'Mozilla/5.0 Chrome/125 Safari/537.36', maxTouchPoints: 0, sendBeacon: () => true } })
   const originalSetInterval = globalThis.setInterval
   globalThis.setInterval = dom.window.setInterval.bind(dom.window) as unknown as typeof setInterval
-  t.after(() => { globalThis.setInterval = originalSetInterval; dom.window.close() })
+  // This DOM test does not use voice; Node's native channel would retain a
+  // MessagePort when editorSetup imports the voice module.
+  const originalBroadcastChannel = globalThis.BroadcastChannel
+  Object.defineProperty(globalThis, 'BroadcastChannel', { value: undefined, configurable: true, writable: true })
+  t.after(() => {
+    globalThis.BroadcastChannel = originalBroadcastChannel
+    globalThis.setInterval = originalSetInterval
+    dom.window.close()
+  })
   const { htmlIframeElements, noteHtmlIframeLoaded, whenHtmlIframeLoaded, disposeHtmlIframeLoadWaiters } = await import('../src/htmlIframeRegistry')
   const { htmlSourceLineCanvasPosition } = await import('../src/htmlSourceAnchors')
   const { captureDeckClusterAnchorPositions, annotationSourceAnchorAtCanvasPoint } = await import('../src/annotationSourceAnchor')
