@@ -25,6 +25,7 @@ import { clientPointToPage } from '../wm/viewport-coordinates'
 import { parseDocPlace } from '../../shared/doc-place.mjs'
 import { resolveSlideFrame } from '../slideFramePlace'
 import { SlideIframePreview } from '../overlays/SlideIframePreview'
+import { SharedFileBody } from './SharedFileBody'
 import type { AnnotationViewerSlideFrame } from '../wm/annotation-viewer-surface'
 
 export class InlineDocShapeUtil extends BaseBoxShapeUtil<any> {
@@ -173,8 +174,18 @@ export function createDocCardBeside(editor: Editor, beside: DOMRect, at: DOMRect
 }
 
 function InlineDocComponent({ shape }: { shape: any }) {
+  const editor = useEditor()
+  // A deck on this canvas is one strip of slides side by side (53535 x 1046
+  // for a 28-slide deck). Fitting that strip's width into a card left a view
+  // 10px tall, and the card read as empty. A deck's card shows a slide, the
+  // way the link's hover does.
+  const deckHere = useValue('inline-doc-deck-here', () => {
+    const id = pageAlreadyHere(editor, shape.props.url)
+    return !!id && String((editor.getShape(id)?.props as { url?: string } | undefined)?.url || '').includes('_tldaDeck=1')
+  }, [editor, shape.props.url])
   if (shape.props.collapsed) return <CardDot shape={shape} />
   if (parseDocPlace(shape.props.url)?.place?.kind === 'slide') return <InlineDocFrame shape={shape} />
+  if (deckHere) return <InlineDocFrame shape={shape} deck />
   if (isRenderedPageUrl(shape.props.url)) return <DocCard shape={shape} />
   return <InlineDocFrame shape={shape} />
 }
@@ -436,24 +447,36 @@ function DocCard({ shape }: { shape: any }) {
   )
 }
 
-function InlineDocFrame({ shape }: { shape: any }) {
-  const { w, h, url, title } = shape.props
+/**
+ * The slide a card shows: the one its link names, the one holding its line on
+ * a deck, or a deck's first. Null for a card that shows no slide.
+ */
+function cardSlidePlace(url: string, deck: boolean, line?: number, file?: string): AnnotationViewerSlideFrame['place'] | null {
+  const place = parseDocPlace(url)?.place
+  if (place?.kind === 'slide') return place
+  if (!deck) return null
+  return line ? { kind: 'line', line, ...(file ? { file } : {}) } : { kind: 'slide', slideId: '' }
+}
+
+function InlineDocFrame({ shape, deck = false }: { shape: any; deck?: boolean }) {
+  const { w, h, url, title, line, file } = shape.props
   const [frame, setFrame] = useState<AnnotationViewerSlideFrame | null>(null)
   const place = useMemo(() => parseDocPlace(url), [url])
+  const target = useMemo(() => cardSlidePlace(url, deck, line, file), [url, deck, line, file])
+  const path = place?.url || url
   useEffect(() => {
-    if (place?.place?.kind !== 'slide') return
+    if (!target) return
     let cancelled = false
-    const target = place.place
-    void resolveSlideFrame(place.url, target).then(resolved => {
+    void resolveSlideFrame(path, target).then(resolved => {
       if (cancelled) return
-      setFrame({ mode: resolved.deck ? 'slide' : 'section', path: place.url, href: url,
+      setFrame({ mode: resolved.deck ? 'slide' : 'section', path, href: url,
         place: target, at: resolved.deck ? resolved.at : null,
         ...(resolved.deck && resolved.library ? { library: true } : {}),
         ...('problem' in resolved ? { problem: resolved.problem } : {}),
       })
     })
     return () => { cancelled = true }
-  }, [place, url])
+  }, [target, path, url])
   const hasTitle = !!title
   const titleBarHeight = hasTitle ? 20 : 0
   const iframeH = h - titleBarHeight
@@ -485,26 +508,10 @@ function InlineDocFrame({ shape }: { shape: any }) {
             {title}
           </div>
         )}
-        {place?.place?.kind === 'slide' ? (
+        {target ? (
           frame ? <SlideIframePreview key={url} frame={frame} width={w} height={iframeH} /> : <div>Loading document place…</div>
-        ) : srcUrl && sharedFileKind(url) === 'pdf' ? (
-          <PdfFileBody key={`${srcUrl} ${w}`} url={srcUrl} width={w} height={iframeH} />
-        ) : srcUrl && sharedFileKind(url) === 'text' ? (
-          <TextFileBody key={srcUrl} url={srcUrl} height={iframeH} />
         ) : srcUrl ? (
-          <iframe
-            src={srcUrl}
-            style={{
-              width: '100%',
-              height: iframeH,
-              border: 'none',
-              display: 'block',
-              pointerEvents: 'all',
-            }}
-            // An uploaded file is whatever its sender wrote; it gets the hover
-            // preview's sandbox, never this origin's scripts.
-            sandbox={isUploadedFileUrl(url) ? '' : 'allow-scripts allow-same-origin allow-forms allow-pointer-lock'}
-          />
+          <SharedFileBody url={url} src={srcUrl} width={w} height={iframeH} />
         ) : (
           <div style={{
             width: '100%',
@@ -518,67 +525,5 @@ function InlineDocFrame({ shape }: { shape: any }) {
         )}
       </div>
     </HTMLContainer>
-  )
-}
-
-/**
- * A shared file's card shows what the browser cannot frame itself: a PDF's
- * pages (a sandboxed frame refuses the browser's PDF viewer, and WebKit frames
- * only its first page) and a source or data file's text, which the server sends
- * as a download. Pages, images and anything else go in the card's frame.
- */
-export function sharedFileKind(url: unknown): 'pdf' | 'text' | null {
-  let name = ''
-  try {
-    const address = new URL(String(url || ''), window.location.origin)
-    name = address.pathname === '/api/file' ? address.searchParams.get('path') || '' : address.pathname
-  } catch { return null }
-  if (/\.pdf$/i.test(name)) return 'pdf'
-  if (/\.(?:qmd|rmd|tex|bib|csv|tsv|txt|json|ya?ml|r|py|js|mjs|ts|tsx|sh|log)$/i.test(name)) return 'text'
-  return null
-}
-
-function isUploadedFileUrl(url: unknown) {
-  try { return new URL(String(url || ''), window.location.origin).pathname === '/api/file' } catch { return false }
-}
-
-function PdfFileBody({ url, width, height }: { url: string; width: number; height: number }) {
-  const [pages, setPages] = useState<{ src: string; height: number }[]>([])
-  const [problem, setProblem] = useState('')
-  useEffect(() => {
-    // Keyed by url and width: a new document or width is a new body.
-    const abort = new AbortController()
-    void (async () => {
-      const response = await fetch(url, { signal: abort.signal })
-      if (!response.ok) throw new Error(`The PDF could not be read (${response.status}).`)
-      // The classroom's PDF display: the same pages, drawn in the browser.
-      const { pdfPages } = await import('../classroom/pdfPages')
-      for await (const page of pdfPages(new Uint8Array(await response.arrayBuffer()), width, abort.signal)) {
-        setPages(previous => [...previous, { src: page.src, height: page.height }])
-      }
-    })().catch(error => { if (!abort.signal.aborted) setProblem(error instanceof Error ? error.message : String(error)) })
-    return () => abort.abort()
-  }, [url, width])
-  return (
-    <div style={{ height, overflowY: 'auto', background: '#fff', pointerEvents: 'all' }} onWheel={stopEventPropagation}>
-      {pages.map((page, index) => <img key={index} src={page.src} alt="" style={{ display: 'block', width: '100%', height: page.height }} />)}
-      {problem && <div style={{ padding: 12, fontSize: 13 }}>{problem}</div>}
-    </div>
-  )
-}
-
-function TextFileBody({ url, height }: { url: string; height: number }) {
-  const [text, setText] = useState<string | null>(null)
-  useEffect(() => {
-    const abort = new AbortController()
-    fetch(url, { signal: abort.signal })
-      .then(response => response.ok ? response.text() : `The file could not be read (${response.status}).`)
-      .then(setText, error => { if (!abort.signal.aborted) setText(error instanceof Error ? error.message : String(error)) })
-    return () => abort.abort()
-  }, [url])
-  return (
-    <pre style={{ height, margin: 0, padding: 8, overflow: 'auto', background: '#fff', fontSize: 12, whiteSpace: 'pre-wrap', pointerEvents: 'all' }} onWheel={stopEventPropagation}>
-      {text ?? ''}
-    </pre>
   )
 }
