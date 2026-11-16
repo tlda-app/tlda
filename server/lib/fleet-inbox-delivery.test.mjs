@@ -98,7 +98,7 @@ function request(ws, id, type, payload) {
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
-test('chat and roster expose broker channel health without changing awake or restarting the process', NEED_NATS, async t => {
+test('chat and roster expose broker channel health without changing awake or restarting the process', { ...NEED_NATS, timeout: 90_000 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'tlda-channel-health-'))
   t.after(() => removeTempDir(dir))
   const dbPath = join(dir, 'fleet.db')
@@ -119,9 +119,13 @@ test('chat and roster expose broker channel health without changing awake or res
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   let daemon, ws, nc, messages, mcp
+  let releaseWake, holdWake = false
+  const wakeFinished = new Promise(resolve => { releaseWake = resolve })
   try {
     await waitForServer(child)
-    daemon = await openBrokerDaemon({ brokerHttpUrl: broker.wsUrl, dir, machineId: 'channel-health', envName: 'test' })
+    daemon = await openBrokerDaemon({ brokerHttpUrl: broker.wsUrl, dir, machineId: 'channel-health', envName: 'test',
+      reply: msg => msg.op === 'notification-symptom' && holdWake ? wakeFinished : { ok: true },
+    })
     daemon.socket.send({ type: 'process-liveness', agent_id: 'fleet:recipient', alive: true })
     const roster = async () => (await getJson(`https://127.0.0.1:${port}/api/fleet-table?filter=recipient`)).agents[0]
     let row
@@ -143,7 +147,7 @@ test('chat and roster expose broker channel health without changing awake or res
     const mcpEnv = { ...process.env }
     for (const key of Object.keys(mcpEnv)) if (key.startsWith('FLEET_') || key.startsWith('TLDA_AGENT_') || key.startsWith('TLDA_TOKEN')) delete mcpEnv[key]
     const transport = new StdioClientTransport({ command: process.execPath, args: [join(import.meta.dirname, '../../mcp-server/index.mjs')], stderr: 'pipe',
-      env: { ...mcpEnv, TLDA_CONFIG_DIR: mcpConfig, TLDA_ENV: 'wire-test', FLEET_HARNESS: 'claude', TLDA_MCP_FLEET_ONLY: '1', NODE_TLS_REJECT_UNAUTHORIZED: '0' } })
+      env: { ...mcpEnv, TLDA_CONFIG_DIR: mcpConfig, TLDA_ENV: 'wire-test', FLEET_ID: 'fleet:sender', FLEET_HARNESS: 'claude', TLDA_MCP_FLEET_ONLY: '1', NODE_TLS_REJECT_UNAUTHORIZED: '0' } })
     transport.stderr?.resume()
     mcp = new Client({ name: 'channel-health-proof', version: '1' })
     await mcp.connect(transport)
@@ -172,6 +176,36 @@ test('chat and roster expose broker channel health without changing awake or res
     const inbox = await request(ws, 2, 'my-task', { agent: 'fleet:recipient', peek: true })
     assert.deepEqual(inbox.messages[0].metadata.recipient_delivery[0].channel_health, receipt.channel_health)
     assert.equal((await roster()).status, 'awake')
+
+    const sendThroughMcp = async message => {
+      const result = await mcp.callTool({ name: 'chat', arguments: { to: 'recipient', message } })
+      assert.ok(!result.isError, JSON.stringify(result))
+      return result.content.filter(block => block.type === 'text').map(block => block.text).join('\n')
+    }
+    assert.match(await sendThroughMcp('awake receipt proof'), /not delivered.*channel is not connected/)
+
+    // Same absent reader, but a daemon-reported absent process. The sender
+    // must see a pending wake, and must not wait for the wake RPC to finish.
+    holdWake = true
+    daemon.socket.send({ type: 'process-liveness', agent_id: 'fleet:recipient', alive: false })
+    const hibernationDeadline = Date.now() + 15_000
+    while ((await roster()).status !== 'hibernating' && Date.now() < hibernationDeadline) await sleep(50)
+    assert.equal((await roster()).status, 'hibernating')
+    const pending = await sendThroughMcp('hibernating receipt proof')
+    assert.match(pending, /Recipient is hibernating; notification queued; automatic wake requested at .*daemon confirmation pending.*Delivery is pending/)
+    assert.doesNotMatch(pending, /not delivered|wake started/)
+    const pendingInbox = await request(ws, 4, 'my-task', { agent: 'fleet:recipient', peek: true })
+    const pendingEntry = pendingInbox.messages.find(message => message.text === 'hibernating receipt proof').metadata.recipient_delivery[0]
+    assert.equal(pendingEntry.delivery, 'accepted')
+    assert.equal(pendingEntry.channel_health.symptom, 'no-channel')
+    assert.match(pendingEntry.reason, /Recipient is hibernating.*Delivery is pending/)
+    assert.equal(pendingEntry.wake_request.daemon_key, 'channel-health:test')
+    assert.equal(pendingEntry.wake_request.daemon_connected, true)
+    assert.ok(Number.isFinite(Date.parse(pendingEntry.wake_request.requested_at)))
+    assert.ok(pending.includes(pendingEntry.wake_request.requested_at))
+    holdWake = false
+    releaseWake({ ok: true, acted: true, action: 'wake', already_alive: false })
+    daemon.socket.send({ type: 'process-liveness', agent_id: 'fleet:recipient', alive: true })
 
     // Positive control: a real reader pulls and acknowledges the notice. A new
     // observation clears the symptom without a chat or process lifecycle edit.
@@ -205,6 +239,7 @@ test('chat and roster expose broker channel health without changing awake or res
     assert.ok(row.channel_health.reason)
     assert.match(await shownRoster(), /channel: unknown/)
   } finally {
+    releaseWake({ ok: true })
     await mcp?.close()
     messages?.stop()
     await nc?.close()

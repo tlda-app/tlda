@@ -132,7 +132,12 @@ export function promptestSubscriptionDelivery(current, candidate) {
     : current
 }
 
-export function formatAttentionReceipt({ recipientLabel, status, tag, priority, delivery, notifyBy, notificationPolicy, reason, recipientDead }) {
+export function pendingWakeTerms(wakeRequest) {
+  const confirmation = wakeRequest.daemon_connected ? 'daemon confirmation pending' : 'queued for the disconnected daemon'
+  return `Recipient is hibernating; notification queued; automatic wake requested at ${wakeRequest.requested_at} (${confirmation}). Delivery is pending`
+}
+
+export function formatAttentionReceipt({ recipientLabel, status, tag, priority, delivery, notifyBy, notificationPolicy, reason, recipientDead, wake_request }) {
   // A dead recipient's inbox status is the presence it last set while alive
   // (or the 'available' default) — stale either way, and "Available" beside
   // "is dead" reads as a contradiction. The sentence below already names
@@ -152,6 +157,9 @@ export function formatAttentionReceipt({ recipientLabel, status, tag, priority, 
   // "Notified skip [available]" for a message Skip never received. The other
   // branches below already say Queued/Batched/Held and were never the problem.
   if (delivery === 'notified') return `Notify queued for ${label}${p === 'normal' ? '' : ` as ${p}`}.`
+  if (delivery === 'accepted' && wake_request && !recipientDead) {
+    return `Accepted for ${label}. ${pendingWakeTerms(wake_request)}.`
+  }
   if (delivery === 'accepted') return `Accepted for ${label}. It was not delivered${reason ? `: ${reason}` : ''}.`
   if (delivery === 'batched') {
     const when = notifyBy ? ` This will be delivered by ${new Date(notifyBy).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.` : ''

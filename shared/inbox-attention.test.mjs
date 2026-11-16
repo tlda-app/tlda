@@ -43,3 +43,19 @@ test('a notified recipient is unchanged', () => {
     'Notify queued for live [available].'
   )
 })
+
+test('a hibernating recipient reports a requested wake, not delivery or process startup', () => {
+  const shown = formatAttentionReceipt({ recipientLabel: 'sleeping', delivery: 'accepted',
+    wake_request: { requested_at: '2026-11-16T13:31:43.532Z', daemon_connected: true },
+  })
+  assert.match(shown, /Recipient is hibernating; notification queued; automatic wake requested at 2026-11-16T13:31:43.532Z \(daemon confirmation pending\). Delivery is pending\./)
+  assert.doesNotMatch(shown, /not delivered|wake started/)
+})
+
+test('a wake request for a disconnected daemon stays explicitly queued', () => {
+  const shown = formatAttentionReceipt({ recipientLabel: 'sleeping', delivery: 'accepted',
+    wake_request: { requested_at: '2026-11-16T13:31:43.532Z', daemon_connected: false },
+  })
+  assert.match(shown, /queued for the disconnected daemon/)
+  assert.match(shown, /Delivery is pending/)
+})

@@ -241,6 +241,7 @@ import {
   normalizeMessagePriority,
   parseDurationMs,
   parsePriorityPhrase,
+  pendingWakeTerms,
   validateDeliveryChannel,
 } from '../shared/inbox-attention.mjs'
 import {
@@ -8232,6 +8233,18 @@ async function reportNotificationSymptom(agent, symptom, traceId = null, observe
       detail: { agent: agent.id, symptom, daemon: daemonKey, observed_at: observedAt },
     })
   }
+  const report = {
+    requested_at: new Date().toISOString(),
+    daemon_key: daemonKey,
+    daemon_connected: daemonConnections.get(daemonKey)?.readyState === 1,
+  }
+  // Return the request fact, not the eventual wake verdict. A daemon may wait
+  // for its harness prompt; that wait must not hold the sender's receipt.
+  void recordNotificationRemedy(agent, symptom, traceId, observedAt, daemonKey)
+  return report
+}
+
+async function recordNotificationRemedy(agent, symptom, traceId, observedAt, daemonKey) {
   try {
     const remedy = await sendDaemonDurable(daemonKey, 'notification-symptom', {
       agent_id: agent.id,
@@ -8387,10 +8400,13 @@ async function requestWake(agentId, nudgeText = null, asker = null, traceId = nu
     if (traceId) controlPlaneTraces.append({ trace_id: traceId, component: 'server', operation: 'notify.reader', status: 'unknown', detail: { agent: agentId, error: error?.message || String(error) } })
   }
   const symptom = channelHealth.symptom === 'unknown' ? null : channelHealth.symptom
-  if (symptom) void reportNotificationSymptom(agent, symptom, traceId, channelHealth.observed_at)
+  const recipientRuntime = runtimeStatusStore.project(agent)
+  const report = symptom ? await reportNotificationSymptom(agent, symptom, traceId, channelHealth.observed_at) : null
+  const wakeRequest = symptom === 'no-channel' && recipientRuntime.status === 'hibernating' && report
+    ? report : null
   const status = symptom ? 'symptom-reported' : 'notification-published'
   if (traceId) controlPlaneTraces.append({ trace_id: traceId, component: 'server', operation: 'wake.request', status, detail: { agent: agentId, symptom, class: notification.class } })
-  return { ok: true, delivered: false, status, channel_health: channelHealth, ...(symptom ? { symptom } : {}) }
+  return { ok: true, delivered: false, status, channel_health: channelHealth, ...(symptom ? { symptom } : {}), ...(wakeRequest ? { wake_request: wakeRequest } : {}) }
 }
 
 // Coalesce a retried fleet operation onto the attempt already running.
@@ -10724,7 +10740,9 @@ async function dispatchFleetWsMessage(ws, msg) {
         notificationOutcomes.set(wake.to, {
           delivery: 'accepted',
           channel_health: result.channel_health,
-          reason: `recipient's channel ${result.symptom === 'no-channel' ? 'is not connected' : 'is not acknowledging notifications'} (broker observed ${result.symptom} at ${result.channel_health.observed_at})`,
+          ...(result.wake_request ? { wake_request: result.wake_request } : {}),
+          reason: result.wake_request ? pendingWakeTerms(result.wake_request)
+            : `recipient's channel ${result.symptom === 'no-channel' ? 'is not connected' : 'is not acknowledging notifications'} (broker observed ${result.symptom} at ${result.channel_health.observed_at})`,
         })
         continue
       }
