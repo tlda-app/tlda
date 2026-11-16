@@ -81,7 +81,7 @@ function pointerHarness(html) {
   const state = setup(html)
   const claimed = []
   const globals = {
-    ...state.globals, chatPlaceLink: state.api.chatPlaceLink, chatRecordReference: state.api.chatRecordReference,
+    ...state.globals, CHAT_DOC_LINK_SELECTOR: state.api.CHAT_DOC_LINK_SELECTOR, chatPlaceLink: state.api.chatPlaceLink, chatRecordReference: state.api.chatRecordReference,
     logEl: state.dom.window.document.querySelector('main'),
     editor: { getCurrentToolId: () => 'select', markEventAsHandled() {} },
     isSelectedRef: { current: false }, agentNamesRef: { current: {} }, agentExactNamesRef: { current: {} },
@@ -97,7 +97,7 @@ test('only primary presses claim agent and reference drags; modified links remai
   for (const html of [
     '<span class="agent-nick" data-agent-id="fleet:writer">writer</span>',
     autoDereferenceChatHtml('<p>chat#10000001</p>').slice(3, -4),
-    '<a class="chat-link" data-line="420" href="/docs/course/page.html#L420">place</a>',
+    '<a class="chat-link" data-doc-url="/docs/course/page.html" data-line="420" href="/docs/course/page.html#L420">place</a>',
   ]) {
     const h = pointerHarness(html)
     h.down(2)
@@ -129,7 +129,7 @@ test('current, historical and included-file place links click and drag to the sa
     '/docs/course/history/shadow-abcdef1/quarto/chapter.html#L420',
     '/docs/course/chapter.html#L420-L440@shared/example.qmd',
   ]) {
-    const h = pointerHarness(`<a class="chat-link" data-line="420" href="${href}"><em>this place</em></a>`)
+    const h = pointerHarness(`<a class="chat-link" data-doc-url="${href.split('#')[0]}" data-line="420" href="${href}"><em>this place</em></a>`)
     h.down(0)
     const place = h.api.chatPlaceLink(h.target.firstElementChild)
     assert.equal(h.claimed[0].value, `tlda:${place.placeHref}`)
@@ -145,7 +145,7 @@ test('current, historical and included-file place links click and drag to the sa
 
 test('slide and fragment links retain their exact place through click and drag', () => {
   for (const href of ['/docs/course/deck.html#their-peers', '/docs/course/deck.html#their-peers:frame-2', '/docs/course/history/shadow-abcdef1/quarto/deck.html#their-peers:frame-2']) {
-    const h = pointerHarness(`<a class="chat-link" data-slide="their-peers" href="${href}">Peers</a>`)
+    const h = pointerHarness(`<a class="chat-link" data-doc-url="${href.split('#')[0]}" data-slide="their-peers" href="${href}">Peers</a>`)
     h.down(0)
     const place = h.api.chatPlaceLink(h.target)
     assert.equal(h.claimed[0].value, `tlda:${href}`)
@@ -155,10 +155,31 @@ test('slide and fragment links retain their exact place through click and drag',
   }
 })
 
-test('external and workspace links are not place cards', () => {
-  for (const href of ['https://elsewhere.example/docs/course/chapter.html#L420', '/docs/course/app/chapter.html#L420', '/?project=course']) {
-    const h = setup(`<a class="chat-link" data-line="420" href="${href}">link</a>`)
+test('external and project links are not document cards', () => {
+  for (const html of [
+    '<a class="chat-link" data-doc-url="/docs/course/chapter.html" data-line="420" href="https://elsewhere.example/docs/course/chapter.html#L420">link</a>',
+    '<a class="chat-link" href="/?project=course">link</a>',
+  ]) {
+    const h = setup(html)
     assert.equal(h.api.chatPlaceLink(h.target), null)
+  }
+})
+
+test('a document link opens its rendered page as a card, at its place or its top', () => {
+  for (const [route, page, card] of [
+    ['/docs/course/app/chapters/chapter.html', '/docs/course/chapters/chapter.html', { url: '/docs/course/chapters/chapter.html' }],
+    ['/docs/other/app/chapters/chapter.html#L420', '/docs/other/chapters/chapter.html', { url: '/docs/other/chapters/chapter.html', line: 420 }],
+    ['/docs/course/app/chapters/chapter.html#warm-up', '/docs/course/chapters/chapter.html', { url: '/docs/course/chapters/chapter.html#warm-up' }],
+    ['/docs/course/chapters/chapter.html', '/docs/course/chapters/chapter.html', { url: '/docs/course/chapters/chapter.html' }],
+  ]) {
+    const h = pointerHarness(`<a class="chat-link" target="_blank" data-doc-url="${page}" href="${route}">the chapter</a>`)
+    h.down(0)
+    assert.equal(h.claimed.length, 1, `${route}: a primary press claims the link`)
+    assert.equal(h.api.openChatPlaceLink({ markHistoryStoppingPoint() {} }, h.target), true)
+    assert.deepEqual({ ...h.opened[0][3] }, { ...card, title: 'the chapter' })
+    assert.equal(h.target.getAttribute('href'), route, 'a modified click still opens the workspace')
+    h.down(0, { metaKey: true })
+    assert.equal(h.claimed.length, 1, 'a modified press stays the browser\'s')
   }
 })
 
@@ -222,7 +243,8 @@ test('claimed taps open records and places; a completed drag suppresses the subs
   assert.match(body, /openChatPlaceLink\(editor, downTargetEl/)
   assert.ok(body.indexOf('suppressNativeChipClickUntilRef.current =') < body.indexOf('if (!drag.started)'), 'both tap and drag consume a synthesized click')
   const click = chatSource.slice(chatSource.indexOf('const onClick = (e: Event) => {'), chatSource.indexOf("el.addEventListener('pointerdown', onPointerDown)"))
-  assert.ok(click.indexOf("closest?.('a.chat-link[data-line]')") < click.indexOf('suppressNativeChipClickUntilRef.current'), 'cancel navigation even when suppressing a click')
+  assert.ok(click.includes('closest?.(CHAT_DOC_LINK_SELECTOR)'), 'document links are recognized by the shared selector')
+  assert.ok(click.indexOf('closest?.(CHAT_DOC_LINK_SELECTOR)') < click.indexOf('suppressNativeChipClickUntilRef.current'), 'cancel navigation even when suppressing a click')
 })
 
 test('a mini chat reads its old home record on remount without changing the subscription paging boundary', async () => {

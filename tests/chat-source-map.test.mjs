@@ -232,22 +232,24 @@ test('a selection starting inside an existing mark still takes the formatting it
   assert.equal(sourceSpanForRange(body, source, range).text, '**this part** and $x^2$')
 })
 
-test('a docs app route in authored markdown stays a whole-document navigation link', () => {
+test('a docs app route in authored markdown names the page its card shows, keeping its href', () => {
   const route = '/docs/qtm285-book/app/book/chapters/chapter-bootstrap.html'
   const body = rendered(`[the whole chapter](${route})`)
   const link = body.querySelector('a.chat-link')
   assert.equal(link?.getAttribute('href'), route)
   assert.equal(link?.target, '_blank')
   assert.equal(link?.textContent, 'the whole chapter')
+  assert.equal(link?.dataset.docUrl, '/docs/qtm285-book/book/chapters/chapter-bootstrap.html')
   assert.equal(body.querySelector('.ref-chip-place'), null)
 })
 
-test('a bare docs app route becomes a clickable whole-document navigation link', () => {
-  const route = '/docs/qtm285-book/app/book/chapters/chapter-bootstrap.html'
+test('a bare docs app route names the page its card shows, keeping its href', () => {
+  const route = '/docs/qtm285-book/app/book/chapters/chapter-bootstrap.html#the-bootstrap'
   const body = rendered(`Open ${route} now.`)
   const link = body.querySelector('a.chat-link')
   assert.equal(link?.getAttribute('href'), route)
   assert.equal(link?.textContent, route)
+  assert.equal(link?.dataset.docUrl, '/docs/qtm285-book/book/chapters/chapter-bootstrap.html')
   assert.equal(body.querySelector('.ref-chip-place'), null)
 })
 

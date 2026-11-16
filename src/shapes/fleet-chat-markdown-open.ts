@@ -53,20 +53,29 @@ export async function openChatRecordReference(editor: Editor, point: { x: number
   return createMiniChat(editor, point, conversation, String(event.id))
 }
 
-/** The link stays a browser link; only a primary tap/drag opens its place card. */
+/** A document link in chat: what a tap or drag puts on the canvas. */
+export const CHAT_DOC_LINK_SELECTOR = 'a.chat-link[data-doc-url]'
+
+/**
+ * The link stays a browser link; only a primary tap/drag opens its card. The
+ * card shows `data-doc-url`, the rendered page, at the href's place: an app
+ * route presents that same page, and a link with no place opens at its top.
+ */
 export function chatPlaceLink(target: HTMLElement) {
-  const element = target.closest<HTMLAnchorElement>('a.chat-link[data-line], a.chat-link[data-slide]')
+  const element = target.closest<HTMLAnchorElement>(CHAT_DOC_LINK_SELECTOR)
   if (!element) return null
   const href = element.getAttribute('href') || ''
   const address = new URL(href, window.location.href)
   if (address.origin !== window.location.origin) return null
-  const parsed = parseDocPlace(href)
-  if (!parsed || parsed.file.startsWith('app/') || !parsed.place) return null
+  const parsed = parseDocPlace(`${element.dataset.docUrl || ''}${address.hash}`)
+  if (!parsed) return null
   // Cards focus at the first line of a range, using the same included-file
   // address as a search result. Keep the original build in the page URL.
-  const placeHref = parsed.place.kind === 'line'
-    ? `${parsed.url}#L${parsed.place.line}${parsed.place.file ? `@${parsed.place.file}` : ''}`
-    : `${parsed.url}#${parsed.fragment}`
+  const placeHref = !parsed.place
+    ? parsed.url
+    : parsed.place.kind === 'line'
+      ? `${parsed.url}#L${parsed.place.line}${parsed.place.file ? `@${parsed.place.file}` : ''}`
+      : `${parsed.url}#${parsed.fragment}`
   const title = element.textContent?.trim() || href
   const card = docPlaceCard(placeHref, title)
   return card ? { element, href, placeHref, card } : null

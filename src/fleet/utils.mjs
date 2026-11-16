@@ -478,12 +478,21 @@ export function renderMarkdown(html, extraMacros) {
 // "we have URL type syntax ... it would just be slash blah, slash blah"). It
 // stays an ordinary, copyable link (Skip, 2026-11-05: a chip "is unusable to
 // me"); the data attributes let hovering a slide link show the slide.
-// The app presentation route names a whole current document. It is navigation,
-// not a place to attach as a canvas card.
-const DOC_APP_ROUTE_RE = /^(?:https?:\/\/[^/\s"#]+)?\/docs\/[^/"#?\s]+\/app\/[^"#?\s]+\.html(?:\?[^#"\s]*)?(?:#[^"\s]*)?$/i
+// The app presentation route names a whole current document. Clicking it in
+// chat opens that document here, as a card, the way a place link does (Skip,
+// 2026-11-16: "opening a different project is fine, but ... why are you
+// opening a different fucking project"); the href stays the route, so a
+// modified click still opens the workspace in a tab.
+const DOC_APP_ROUTE_RE = /^(?:https?:\/\/[^/\s"#]+)?\/docs\/([^/"#?\s]+)\/app\/([^"#?\s]+\.html)(?:\?[^#"\s]*)?(?:#[^"\s]*)?$/i
 
 function isDocAppRoute(href) {
   return DOC_APP_ROUTE_RE.test(String(href))
+}
+
+// The rendered page the app route presents (presentationLocationMatchesPage).
+function docAppPageUrl(href) {
+  const m = String(href).match(DOC_APP_ROUTE_RE)
+  return m ? `/docs/${m[1]}/${m[2]}` : ''
 }
 
 function addChatLinkClass(anchor) {
@@ -506,7 +515,12 @@ function localDocHref(href) {
 
 function docAppNavigationLink(href) {
   if (!isDocAppRoute(href)) return null
-  return `<a href="${localDocHref(href)}" target="_blank" class="chat-link">${href}</a>`
+  return `<a href="${localDocHref(href)}" target="_blank" class="chat-link" data-doc-url="${docAppPageUrl(href)}">${href}</a>`
+}
+
+function docAppAuthoredLink(anchor, href) {
+  const linked = addChatLinkClass(anchor.replace(`href="${href}"`, `href="${localDocHref(href)}"`))
+  return /\bdata-doc-url=/.test(linked) ? linked : linked.replace(/^<a\b/i, `<a data-doc-url="${docAppPageUrl(href)}"`)
 }
 
 function docPlaceChip(href, label) {
@@ -528,7 +542,7 @@ function docPlaceChip(href, label) {
 function docPlaceChips(html) {
   // Authored links: `[text](/docs/...#L420)`, and bare URLs linkified above.
   html = html.replace(/<a\b[^>]*\bhref="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g, (whole, href, inner) => {
-    if (isDocAppRoute(href)) return addChatLinkClass(whole.replace(`href="${href}"`, `href="${localDocHref(href)}"`))
+    if (isDocAppRoute(href)) return docAppAuthoredLink(whole, href)
     if (/\btitle=/.test(whole)) return addChatLinkClass(whole)
     const bare = inner === href
     return docPlaceChip(href, bare ? '' : inner) || addChatLinkClass(whole)
