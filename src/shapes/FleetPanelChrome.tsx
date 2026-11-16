@@ -74,84 +74,126 @@ function useHudPanelChrome(editor: Editor) {
     if (!host || !anchor || !strip || !context) return
     const owner = anchor.closest<HTMLElement>('.fleet-shape')
     if (!owner) return
-    let dirty = true, frame = 0
     const ancestors: HTMLElement[] = []
     for (let el = anchor.parentElement; el && el !== host; el = el.parentElement) ancestors.push(el)
-    let alphaAncestors = ancestors
-    const invalidate = () => { dirty = true }
-    const observer = new MutationObserver(invalidate)
-    // :hover / :focus-within can change ancestor alpha without an attribute.
-    for (const event of ['pointerover', 'pointerout', 'focusin', 'focusout']) owner.addEventListener(event, invalidate, true)
-    for (const el of [...ancestors, document.documentElement, document.body]) {
-      observer.observe(el, { attributes: true, attributeFilter: ['class', 'style', 'data-fleet-layout'] })
-    }
+    let disposed = false, queued = false
+    let mirroredSource: Animation | undefined, mirror: Animation | undefined
     const write = (name: string, value: string) => {
       if (strip.style.getPropertyValue(name) !== value) strip.style.setProperty(name, value)
     }
+    const schedule = () => {
+      if (disposed || queued) return
+      queued = true
+      queueMicrotask(() => {
+        queued = false
+        if (!disposed) measure()
+      })
+    }
     const measure = () => {
-      // The portaled strip supplies intrinsic dimensions to the empty anchor.
-      // Position rules (including source-editor offscreen offsets) stay local.
+      context.className = `${owner.className}${anchor.closest('.fleet-drag-mode') ? ' fleet-drag-mode' : ''} fleet-hud-chrome-context`
+      context.dataset.fleetLayout = owner.dataset.fleetLayout || ''
+      const ownerStyle = getComputedStyle(owner)
+      for (const name of Array.from(ownerStyle)) {
+        if (name.startsWith('--')) context.style.setProperty(name, ownerStyle.getPropertyValue(name))
+      }
+      context.style.font = ownerStyle.font
+      context.style.color = ownerStyle.color
+      // The sole button tree supplies the inert anchor's intrinsic dimensions.
       const width = `${strip.offsetWidth}px`, height = `${strip.offsetHeight}px`
       if (anchor.style.width !== width) anchor.style.width = width
       if (anchor.style.height !== height) anchor.style.height = height
-      const style = getComputedStyle(anchor)
-      if (dirty) {
-        context.className = `${owner.className}${anchor.closest('.fleet-drag-mode') ? ' fleet-drag-mode' : ''} fleet-hud-chrome-context`
-        context.dataset.fleetLayout = owner.dataset.fleetLayout || ''
-        const ownerStyle = getComputedStyle(owner)
-        for (const name of Array.from(ownerStyle)) {
-          if (name.startsWith('--')) context.style.setProperty(name, ownerStyle.getPropertyValue(name))
-        }
-        context.style.font = ownerStyle.font
-        context.style.color = ownerStyle.color
-        // Most wrappers stay at opacity 1. Re-scan when their style context
-        // changes, but sample only actual/animating opacity layers each frame.
-        alphaAncestors = ancestors.filter(el => {
-          const css = getComputedStyle(el)
-          const transitionsAlpha = /(?:^|,|\s)(?:all|opacity)(?:,|\s|$)/.test(css.transitionProperty)
-            && css.transitionDuration.split(',').some(value => parseFloat(value) > 0)
-          return Number(css.opacity || 1) !== 1 || transitionsAlpha
-            || Boolean(css.animationName && css.animationName !== 'none')
-        })
-        dirty = false
-      }
-      const rect = anchor.getBoundingClientRect()
+      const style = getComputedStyle(anchor), rect = anchor.getBoundingClientRect()
       write('left', `${rect.left}px`)
       write('top', `${rect.top}px`)
       write('display', style.display)
       const rendered = anchor.getClientRects().length > 0 && getComputedStyle(host).visibility !== 'hidden'
       write('visibility', rendered ? style.visibility : 'hidden')
-      // CSS opacity is not inherited. Preserve the same effective alpha after
-      // leaving the shape's stacking context, including fade transitions.
-      let alpha = Number(style.opacity || 1)
-      for (const el of alphaAncestors) alpha *= Number(getComputedStyle(el).opacity || 1)
-      write('opacity', String(alpha))
-      // A hidden strip must not steal clicks from the panel beneath it.
-      const interactive = rendered && alpha > 0.01 && style.visibility !== 'hidden'
+      let parentAlpha = 1
+      for (const el of ancestors) parentAlpha *= Number(getComputedStyle(el).opacity || 1)
+      const alpha = Number(style.opacity || 1) * parentAlpha
+      // The source strip owns the CSS fade. Mirror its actual transition in the
+      // browser animation engine, rather than sampling computed opacity every
+      // frame. HUD ancestor alpha is static between style/interaction events.
+      const transition = anchor.getAnimations?.().find(animation =>
+        'transitionProperty' in animation && animation.transitionProperty === 'opacity'
+        && animation.playState !== 'finished')
+      const effect = transition?.effect as KeyframeEffect | undefined
+      const frames = effect?.getKeyframes().map(frame => ({ ...frame, opacity: Number(frame.opacity) * parentAlpha }))
+      const targetAlpha = frames?.length ? Number(frames[frames.length - 1].opacity) : alpha
+      write('opacity', String(targetAlpha))
+      if (transition && effect && frames) {
+        if (mirroredSource !== transition) {
+          mirror?.cancel()
+          mirroredSource = transition
+          mirror = strip.animate(frames, { ...effect.getTiming(), fill: 'both' })
+          // A finishing fade gets one settling update; cancellation is normal
+          // when the pointer reverses direction or the panel unmounts.
+          void mirror.finished.then(schedule, () => {})
+        } else {
+          (mirror?.effect as KeyframeEffect | null)?.setKeyframes(frames)
+        }
+        if (mirror) {
+          if (transition.startTime != null) mirror.startTime = transition.startTime
+          else mirror.currentTime = transition.currentTime
+        }
+      } else {
+        mirror?.cancel()
+        mirror = undefined
+        mirroredSource = undefined
+      }
+      const interactive = rendered && style.visibility !== 'hidden'
+        && (alpha > 0.01 || Boolean(transition && targetAlpha > 0.01))
       write('pointer-events', interactive ? 'auto' : 'none')
-      // Layout CSS enables descendant pointers with !important; inert covers
-      // the entire hidden subtree, including those buttons and keyboard focus.
+      // Covers descendants even when layout CSS sets pointer-events!important.
       strip.inert = !interactive
       const sx = anchor.offsetWidth ? rect.width / anchor.offsetWidth : 1
       const sy = anchor.offsetHeight ? rect.height / anchor.offsetHeight : 1
       write('transform', `scale(${sx}, ${sy})`)
     }
-    const tick = () => { measure(); frame = requestAnimationFrame(tick) }
-    const viewportChanged = () => { dirty = true; measure() }
+    // Observe the rendered HUD ancestry, not editor.getContainer(): actions may
+    // receive the main editor while this DOM belongs to its HUD copy viewport.
+    // Ignore same-value writes from other observers; they are not geometry work.
+    const observer = new MutationObserver(records => {
+      if (records.some(record => record.oldValue !== (record.target as Element).getAttribute(record.attributeName!))) schedule()
+    })
+    for (const el of [...ancestors, host, document.documentElement, document.body]) {
+      observer.observe(el, { attributes: true, attributeOldValue: true, attributeFilter: ['class', 'style', 'data-fleet-layout'] })
+    }
+    observer.observe(anchor, { attributes: true, attributeOldValue: true, attributeFilter: ['data-fleet-chrome-hover'] })
+    // :has(.fleet-filter-mode) changes when the real filter body mounts/unmounts.
+    const filterObserver = new MutationObserver(records => {
+      if (records.some(record => [...record.addedNodes, ...record.removedNodes].some(node =>
+        node instanceof Element && (node.matches('.fleet-filter-mode') || node.querySelector('.fleet-filter-mode'))))) schedule()
+    })
+    filterObserver.observe(owner, { childList: true, subtree: true })
+    const resizeObserver = new ResizeObserver(schedule)
+    for (const el of [owner, anchor, strip]) resizeObserver.observe(el)
+    const intersectionObserver = new IntersectionObserver(schedule)
+    intersectionObserver.observe(anchor)
+    const transitionChanged = (event: Event) => {
+      if (event.target === anchor || ancestors.includes(event.target as HTMLElement) || event.target === host) schedule()
+    }
+    const transitionEvents = ['transitionrun', 'transitionstart', 'transitionend', 'transitioncancel', 'animationstart', 'animationend', 'animationcancel']
+    for (const event of transitionEvents) host.addEventListener(event, transitionChanged, true)
+    for (const event of ['pointerover', 'pointerout', 'focusin', 'focusout']) owner.addEventListener(event, schedule, true)
+    window.addEventListener('resize', schedule)
+    window.addEventListener('scroll', schedule, true)
+    window.visualViewport?.addEventListener('resize', schedule)
+    window.visualViewport?.addEventListener('scroll', schedule)
     measure()
-    frame = requestAnimationFrame(tick)
-    window.addEventListener('resize', viewportChanged)
-    window.addEventListener('scroll', viewportChanged, true)
-    window.visualViewport?.addEventListener('resize', viewportChanged)
-    window.visualViewport?.addEventListener('scroll', viewportChanged)
     return () => {
-      cancelAnimationFrame(frame)
+      disposed = true
       observer.disconnect()
-      for (const event of ['pointerover', 'pointerout', 'focusin', 'focusout']) owner.removeEventListener(event, invalidate, true)
-      window.removeEventListener('resize', viewportChanged)
-      window.removeEventListener('scroll', viewportChanged, true)
-      window.visualViewport?.removeEventListener('resize', viewportChanged)
-      window.visualViewport?.removeEventListener('scroll', viewportChanged)
+      filterObserver.disconnect()
+      resizeObserver.disconnect()
+      intersectionObserver.disconnect()
+      mirror?.cancel()
+      for (const event of transitionEvents) host.removeEventListener(event, transitionChanged, true)
+      for (const event of ['pointerover', 'pointerout', 'focusin', 'focusout']) owner.removeEventListener(event, schedule, true)
+      window.removeEventListener('resize', schedule)
+      window.removeEventListener('scroll', schedule, true)
+      window.visualViewport?.removeEventListener('resize', schedule)
+      window.visualViewport?.removeEventListener('scroll', schedule)
     }
   }, [host])
   return { host, anchorRef, stripRef, contextRef }
