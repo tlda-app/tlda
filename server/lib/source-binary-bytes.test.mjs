@@ -134,17 +134,18 @@ test('GET /:name/source/:file?revision= serves accepted revisions from sourceLif
   assert.ok(layer, 'GET /:name/source/:file route exists')
   const handler = layer.route.stack.at(-1).handle
 
-  async function invoke(queryRevision, sendProjectSourceDaemon) {
+  async function invoke(queryRevision, sendProjectSourceDaemon, download = false) {
     const headers = {}
     let statusCode = 200
     let body = null
     const req = {
       params: { name: 'classroom-workflow-check', file: 'decks/conditioning-nov12.qmd' },
-      query: queryRevision ? { revision: queryRevision } : {},
+      query: { ...(queryRevision ? { revision: queryRevision } : {}), ...(download ? { download: '1' } : {}) },
       app: { locals: { sendProjectSourceDaemon } },
     }
     const res = {
       status(code) { statusCode = code; return this },
+      attachment(filename) { headers['Content-Disposition'] = `attachment; filename="${filename}"`; return this },
       set(k, v) { headers[k] = v; return this },
       json(payload) { body = payload; return this },
       send(payload) { body = Buffer.isBuffer(payload) ? payload.toString('utf8') : payload; return this },
@@ -163,6 +164,11 @@ test('GET /:name/source/:file?revision= serves accepted revisions from sourceLif
   assert.equal(fromAccepted.headers['X-TLDA-Source-Revision'], acceptedRev)
   assert.equal(fromAccepted.headers['Content-Type'], 'text/plain; charset=utf-8')
   assert.equal(fromAccepted.body, '---\ntitle: "Ordinary Sampling"\n---\n\nAccepted room revision.\n')
+
+  const attachment = await invoke(acceptedRev, null, true)
+  assert.equal(attachment.headers['Content-Disposition'], 'attachment; filename="conditioning-nov12.qmd"')
+  assert.equal(attachment.body, fromAccepted.body)
+  assert.equal(attachment.headers['X-TLDA-Source-Revision'], acceptedRev)
 
   const unmirroredCheckoutRev = 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef'
   const fromDaemon = await invoke(unmirroredCheckoutRev, async (project, op, params) => {

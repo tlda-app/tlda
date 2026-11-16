@@ -788,6 +788,10 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
         res.status(404).send('Artifact not found')
         return
       }
+      if (req.query.download === '1') {
+        res.download(resolved, path.basename(resolved), { dotfiles: 'allow' })
+        return
+      }
       if (req.query.render === 'markdown') {
         const html = await readMarkdownHover(resolved)
         if (!req.aborted && !res.destroyed) res.set('Cache-Control', 'no-store').json({ html })

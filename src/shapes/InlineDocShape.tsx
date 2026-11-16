@@ -11,6 +11,7 @@ import {
 import type { Editor, TLShapeId } from 'tldraw'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { appendToken } from '../authToken'
+import { DocumentDownloadButton } from './DocumentDownloadButton'
 import { CanvasClipPanel } from '../CanvasClipPanel'
 import { nearestMarkedLine } from '../htmlSourceAnchors'
 import {
@@ -377,7 +378,8 @@ function DocCard({ shape }: { shape: any }) {
 
   return (
     <HTMLContainer style={{ pointerEvents: 'all' }}>
-      <div className="doc-card" title={title} style={{ width: w, height: h, padding: RIM, boxSizing: 'border-box', position: 'relative' }}>
+      <div className="doc-card document-download-host" title={title} style={{ width: w, height: h, padding: RIM, boxSizing: 'border-box', position: 'relative' }}>
+        <DocumentDownloadButton url={url} />
         {/* Shown on hover only: fold to a dot (top left, as a sticky note does), lock, and close. */}
         <div
           className="doc-card-ctl doc-card-fold"
@@ -461,11 +463,13 @@ function InlineDocFrame({ shape }: { shape: any }) {
   return (
     <HTMLContainer>
       <div
+        className="document-download-host"
         style={{ width: w, height: h, position: 'relative', overflow: 'hidden' }}
         onPointerDown={stopEventPropagation}
         onPointerMove={stopEventPropagation}
         onPointerUp={stopEventPropagation}
       >
+        <DocumentDownloadButton url={url} />
         {hasTitle && (
           <div style={{
             height: titleBarHeight,

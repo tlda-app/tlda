@@ -19,6 +19,7 @@ import { setPageRenderHash } from '../stores/renderHashStore'
 import { getPageUrl, getPageFilename } from '../stores/pageUrlStore'
 import { isPhoneViewport } from '../phoneViewport'
 import { ProjectContext } from '../PanelContext'
+import { DocumentDownloadButton } from './DocumentDownloadButton'
 import { SPATIAL_MAP_ZOOM } from '../spatialDocumentWorld'
 import { getOptionalVisibilityViewport, useVisibilityViewportId } from './useIsInViewport'
 import { fetchCachedSvgPage } from '../pageSvgCache'
@@ -488,7 +489,9 @@ function SvgPageComponent({ shape }: { shape: any }) {
 
   return (
     <HTMLContainer>
-      <div style={{ position: 'relative', width: shape.props.w, height: shape.props.h }}>
+      <div className="document-download-host" style={{ position: 'relative', width: shape.props.w, height: shape.props.h }}>
+        <DocumentDownloadButton project={projectName} source={doc?.pages[shape.props.pageIndex]?.source?.file} outputFile={doc?.pages[shape.props.pageIndex]?.file}
+          unavailable={shape.props.compareRef || shape.props.compareHash7 ? 'This comparison page does not identify its historical source file. Open that document version to download it.' : ''} />
         <div
           style={{
             width: shape.props.w,

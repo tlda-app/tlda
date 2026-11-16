@@ -52,6 +52,7 @@ import { PAGES_FROM } from '../activeConfig'
 import { documentBase, fetchBookCollections, FILES_BASE, type BookCollection } from '../pageSource'
 import { resolveShapeUrlForCurrentPage, resolveShapeUrlForServeBase } from '../shapeUrlBase'
 import { ProjectContext, PanelContext } from '../PanelContext'
+import { DocumentDownloadButton } from './DocumentDownloadButton'
 import { previewShapeUrl, retriedPreviewUrl } from '../hooks/docVersionReload'
 import type { PreviewUrl } from '../hooks/docVersionReload'
 import { isLinearizeCaptureRequested } from '../linearizeDeckExport'
@@ -2213,7 +2214,7 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
 
   return (
     <HTMLContainer>
-      <div style={{
+      <div className="document-download-host" style={{
         width: shape.props.w,
         height: shape.props.h,
         position: 'relative',
@@ -2227,6 +2228,7 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
         ? { onPointerDown: onInertPointerDown, onPointerUp: onInertPointerUp }
         : {})}
       >
+        <DocumentDownloadButton url={urlWithParams || shape.props.url} source={shape.meta?.materializedDoc ? '' : shape.props.source} project={project?.projectName} />
         {/* =====================================================================
             DO NOT CHANGE — SLIDE UNCLIPPING INVARIANT (Skip, 2026-11-05):
             "slide rects shouldn't clip / like if content overflows fking let it.

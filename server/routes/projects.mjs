@@ -1684,7 +1684,7 @@ router.get('/:name/source/:file', requireRead, async (req, res) => {
       // Latin-1 character set, so a Greek or Cyrillic basename is either
       // mangled or rejected outright. The encoded form is understood by every
       // browser that matters and is correct for any name.
-      res.set('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(basename(req.params.file))}`)
+      res.set('Content-Disposition', `${req.query.download === '1' ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(basename(req.params.file))}`)
       return res.send(bytes)
     }
     if (req.query.revision) {
@@ -1692,6 +1692,7 @@ router.get('/:name/source/:file', requireRead, async (req, res) => {
       const accepted = await (await sourceLifecycleStore(req.params.name)).readRevisionFile(revision, req.params.file)
       if (accepted !== null && accepted !== undefined) {
         res.set('X-TLDA-Source-Revision', revision)
+        if (req.query.download === '1') res.attachment(basename(req.params.file))
         return res.set('Content-Type', 'text/plain; charset=utf-8').send(accepted)
       }
       const send = req.app?.locals?.sendProjectSourceDaemon
@@ -1702,16 +1703,19 @@ router.get('/:name/source/:file', requireRead, async (req, res) => {
         file: req.params.file,
       })
       res.set('X-TLDA-Source-Revision', result.revision)
+      if (req.query.download === '1') res.attachment(basename(req.params.file))
       return res.set('Content-Type', 'text/plain; charset=utf-8').send(result.content)
     }
     const current = await (await sourceLifecycleStore(req.params.name)).readCurrentFile(req.params.file)
     if (current) {
       if (current.content === null) return res.status(404).json({ error: 'File not found' })
       res.set('X-TLDA-Source-Revision', current.sourceRevision)
+      if (req.query.download === '1') res.attachment(basename(req.params.file))
       return res.set('Content-Type', 'text/plain; charset=utf-8').send(current.content)
     }
     const content = await readSourceFileAsync(req.params.name, req.params.file)
     if (content === null) return res.status(404).json({ error: 'File not found' })
+    if (req.query.download === '1') res.attachment(basename(req.params.file))
     res.set('Content-Type', 'text/plain; charset=utf-8').send(content)
   } catch (e) {
     res.status(400).json({ error: e.message })
