@@ -43,6 +43,9 @@ the release archive.
 
 ## Developer proposals
 
+- [Content-addressed shared-asset scopes](shared-asset-scopes.md) — deferred
+  proposal for reusing identical bundles while preserving build provenance,
+  old tabs and concurrent-publication retention; speed benefit unproven
 - [Source-to-slides bipartite graph in the Table of Contents](toc-source-slides-graph.md) —
   source material accounting (`used`, `disused`, `unused`), bidirectional ToC
   badges and scrollable hover fan, and locked edges; awaiting a decision
