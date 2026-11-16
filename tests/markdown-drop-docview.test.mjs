@@ -36,10 +36,10 @@ test('Markdown doc-view creation is shared with the Markdown chip path', () => {
   )
 })
 
-test('dropped Markdown chips resolve through the shared click-path chain', () => {
-  // A chip outside a code block carries no source template, so its content IS
-  // the path and the drop must resolve it. That used to fetch a removed local
-  // route and throw into a fire-and-forget promise: no document, no error.
+test('dropped Markdown chips resolve the live document through the shared click path', () => {
+  // 94583b80b (2026-09-28) retired fetchChatMarkdown and frozen message-byte
+  // copies. A chip resolves its source path to the live project document;
+  // dropping it places that document's card at the gesture's page point.
   const fromPill = pill.slice(
     pill.indexOf('async function createMarkdownDocviewShapeFromPill'),
     pill.indexOf('export async function createMarkdownDocviewFromContent'),
@@ -47,13 +47,18 @@ test('dropped Markdown chips resolve through the shared click-path chain', () =>
   assert.ok(fromPill.length > 0, 'createMarkdownDocviewShapeFromPill must precede createMarkdownDocviewFromContent')
   assert.match(
     fromPill,
-    /fetchChatMarkdown\(fileUrl \|\| '', filePath \|\| '', sourceAgent \|\| ''\)/,
+    /resolveLiveMarkdown\(projectName, filePath, title, fileUrl\)/,
     'the pill drop must resolve Markdown through the same chain as clicking the chip',
   )
   assert.doesNotMatch(
     fromPill,
-    /api\/read-file/,
-    'the Markdown drop must not fetch the removed local-files route',
+    /api\/read-file|fetchChatMarkdown|materializeMarkdownChip|createMarkdownDocviewFromContent/,
+    'the chip drop must not fetch or embed a frozen copy of Markdown bytes',
+  )
+  assert.match(
+    fromPill,
+    /createDocCard\(editor, pagePoint, \{\s*url: `\/docs\/\$\{projectName\}\/\$\{resolved\.outputFile\}`/,
+    'the drop places a card pointing at the resolved live output',
   )
   assert.match(
     fromPill,
