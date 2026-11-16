@@ -81,6 +81,33 @@ export function chatPlaceLink(target: HTMLElement) {
   return card ? { element, href, placeHref, card } : null
 }
 
+/**
+ * A shared file that is not Markdown (a PDF, a page, an image, a source file)
+ * opens as the same card a document link opens, on its uploaded bytes. Markdown
+ * keeps its live-document open (openMarkdownChipFromTarget).
+ */
+export function chatFileCard(target: HTMLElement) {
+  const element = target.closest<HTMLElement>('.ref-chip-doc[data-url], .md-file-card[data-url]')
+  if (!element || element.classList.contains('src-chip')) return null
+  const url = element.dataset.url || ''
+  let address: URL
+  try { address = new URL(url, window.location.href) } catch { return null }
+  if (address.origin !== window.location.origin) return null
+  const name = address.pathname === '/api/file' ? address.searchParams.get('path') || '' : address.pathname
+  if (/\.(?:md|markdown)$/i.test(name)) return null
+  const title = element.querySelector('.md-file-chip')?.textContent?.trim() || element.textContent?.trim() || name.split('/').pop() || 'file'
+  return { element, card: { url: `${address.pathname}${address.search}`, title } }
+}
+
+export function openChatFileCard(editor: Editor, target: HTMLElement, beside?: HTMLElement | null): boolean {
+  const file = chatFileCard(target)
+  if (!file) return false
+  const mainEditor = (window as Window & { __tldraw_editor__?: Editor }).__tldraw_editor__ || editor
+  mainEditor.markHistoryStoppingPoint()
+  createDocCardBeside(mainEditor, (beside || file.element).getBoundingClientRect(), file.element.getBoundingClientRect(), file.card)
+  return true
+}
+
 export function openChatPlaceLink(editor: Editor, target: HTMLElement, beside?: HTMLElement | null): boolean {
   const place = chatPlaceLink(target)
   if (!place) return false

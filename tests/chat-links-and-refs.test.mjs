@@ -183,6 +183,24 @@ test('a document link opens its rendered page as a card, at its place or its top
   }
 })
 
+test('a shared file that is not Markdown opens as a document card on its uploaded bytes', () => {
+  for (const [path, icon] of [['report.pdf', '📕'], ['decks/deck.qmd', '📎'], ['plot.html', '📎'], ['data.csv', '📎']]) {
+    const url = `/api/file?path=${encodeURIComponent(`/uploads/${path}`)}`
+    const h = setup(`<a class="ref-chip ref-chip-doc" href="${url}" data-path="${path}" data-url="${url}"><span class="ref-chip-doc-icon">${icon}</span>${path.split('/').pop()}</a>`)
+    assert.equal(h.api.openChatFileCard({ markHistoryStoppingPoint() {} }, h.target), true, path)
+    assert.deepEqual({ ...h.opened[0][3] }, { url, title: `${icon}${path.split('/').pop()}` })
+  }
+  for (const html of [
+    '<a class="ref-chip ref-chip-doc" data-path="notes.md" data-url="/api/file?path=%2Fuploads%2Fnotes.md">notes.md</a>',
+    '<a class="ref-chip ref-chip-doc" data-path="x.pdf" data-url="https://elsewhere.example/x.pdf">x.pdf</a>',
+    '<span class="ref-chip ref-chip-doc src-chip" data-path="x.qmd" data-url="/api/file?path=x.qmd">x.qmd</span>',
+  ]) {
+    const h = setup(html)
+    assert.equal(h.api.openChatFileCard({ markHistoryStoppingPoint() {} }, h.target), false, html)
+    assert.equal(h.opened.length, 0)
+  }
+})
+
 test('message clicks resolve the exact event; task clicks resolve the original delegation', async () => {
   const h = setup()
   await h.api.openChatRecordReference('editor', { x: 12, y: 13 }, 'chat#10000001')
@@ -241,6 +259,7 @@ test('claimed taps open records and places; a completed drag suppresses the subs
   const body = functionSource('FleetChatShape.tsx', 'onPointerUp', 'const drag = dragRef.current')
   assert.match(body, /openRecordFromTarget\(downTargetEl\)/)
   assert.match(body, /openChatPlaceLink\(editor, downTargetEl/)
+  assert.match(body, /openChatFileCard\(editor, downTargetEl/, 'a tapped non-Markdown file opens its card')
   assert.ok(body.indexOf('suppressNativeChipClickUntilRef.current =') < body.indexOf('if (!drag.started)'), 'both tap and drag consume a synthesized click')
   const click = chatSource.slice(chatSource.indexOf('const onClick = (e: Event) => {'), chatSource.indexOf("el.addEventListener('pointerdown', onPointerDown)"))
   assert.ok(click.includes('closest?.(CHAT_DOC_LINK_SELECTOR)'), 'document links are recognized by the shared selector')
