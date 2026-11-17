@@ -106,11 +106,52 @@ test('a sustained startup branch refusal reaches the existing warning channel wi
     await startDaemon(manager, project, dir)
     assert.deepEqual(seen, [], 'startup itself remains quiet')
     await git(dir, ['checkout', '-q', '-b', 'actual-other-branch'])
-    await until(() => seen, rows => rows.length === 1, 'a sustained branch warning')
-    assert.equal(seen[0].status, 'not-on-work-branch')
-    assert.equal(seen[0].head, 'refs/heads/actual-other-branch')
-    assert.match(seen[0].reason, /paper.*actual-other-branch.*tlda\/paper/)
+    await until(() => seen.at(-1)?.head, head => head === 'refs/heads/actual-other-branch', 'a sustained warning for the observed branch')
+    assert.equal(seen.at(-1).status, 'not-on-work-branch')
+    assert.match(seen.at(-1).reason, /paper.*actual-other-branch.*tlda\/paper/)
     assert.equal((await git(dir, ['symbolic-ref', 'HEAD'])).stdout.trim(), 'refs/heads/actual-other-branch', 'reporting never switches the checkout')
+  } finally { await manager.closeAll() }
+})
+
+test('a standing branch refusal reports only changes and recovery, and re-announces once after restart', async () => {
+  const { root, dir, remote, project } = await checkoutOn('main', 'paper')
+  const refused = [], recovered = []
+  let probes = 0
+  const options = {
+    branchRefusalAfterMs: 50,
+    syncRefusalReminderMs: 100,
+    createProjectSync: options => {
+      const sync = createGitProjectSync(options)
+      return { ...sync, workBranchStatus: async () => { probes++; return sync.workBranchStatus() } }
+    },
+  }
+  let manager = managerOver(root, remote, event => refused.push(event), event => recovered.push(event), options)
+  try {
+    await startDaemon(manager, project, dir)
+    await until(() => refused.length, n => n > 0, 'the first branch warning')
+    const before = probes
+    await until(() => probes, n => n >= before + 6, 'six subsequent branch checks beyond the reminder interval')
+    assert.equal(refused.length, 1, 'an unchanged standing condition does not repeat after the reminder interval')
+
+    await git(dir, ['checkout', '-q', '-b', 'different'])
+    await until(() => refused.at(-1)?.head, head => head === 'refs/heads/different', 'the changed branch condition')
+    await git(dir, ['checkout', '-q', 'main'])
+    await until(() => refused.at(-1)?.head, head => head === 'refs/heads/main', 'the original branch recurring as a new condition')
+    assert.equal(refused.length, 3)
+
+    await git(dir, ['checkout', '-q', '-b', 'tlda/paper'])
+    await until(() => recovered.length, n => n === 1, 'branch recovery')
+    await git(dir, ['checkout', '-q', 'main'])
+    writeFileSync(join(dir, 'main.md'), '# paper\n\nnew edit\n')
+    await until(() => refused.length, n => n === 4, 'a new refusal after recovery')
+
+    await manager.closeAll()
+    manager = managerOver(root, remote, event => refused.push(event), event => recovered.push(event), options)
+    await startDaemon(manager, project, dir)
+    await until(() => refused.length, n => n > 4, 'one re-announcement after restart')
+    const restarted = probes
+    await until(() => probes, n => n >= restarted + 6, 'restarted checks beyond the reminder interval')
+    assert.equal(refused.length, 5)
   } finally { await manager.closeAll() }
 })
 
@@ -305,12 +346,16 @@ test('the refusal carries the project, both branches, and the fix', async () => 
  * watched members, so an edit there reaches no settle at all and this path is
  * still silent for it — that gap is the file's own docstring and is unchanged.
  */
-test('a refusal is raised on an edit, and going back to the work branch is noticed without one', async () => {
+test('a refusal is raised on an edit, and going back to the work branch is noticed without one', async t => {
   const { root, dir, remote, project } = await checkoutOn('tlda/paper', 'paper')
   const refused = []
   const noticed = []
   const manager = managerOver(root, remote, e => { refused.push(e) }, e => { noticed.push(e) }, { branchRefusalAfterMs: 300 })
+  t.after(() => manager.closeAll())
   await startDaemon(manager, project, dir)
+  // Startup can announce equal-tree recovery; the assertion below is about
+  // the subsequent save, not that initial reconciliation.
+  noticed.length = 0
 
   // Settling once on the work branch is what gives the watcher members to see.
   writeFileSync(join(dir, 'main.md'), '# paper\n\nfirst\n')

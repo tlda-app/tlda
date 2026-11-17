@@ -26,7 +26,7 @@ export function createSyncWarningNotices({ fleetStore, tellAppLane = async () =>
   async function tell(key, send, baseText) {
     const at = now()
     const existing = slots.get(key)
-    if (existing && (at - existing.lastSeen) < SYNC_WARNING_DEDUP_MS) {
+    if (existing && existing.baseText === baseText && (at - existing.lastSeen) < SYNC_WARNING_DEDUP_MS) {
       existing.count++
       existing.lastSeen = at
       const updatedText = `${existing.baseText} (×${existing.count})`

@@ -30,7 +30,7 @@ function harness() {
     now: () => clock,
   })
   const refuse = actor => notices.publish({ project: 'nsw-precision', baseText: '⚠️ daemon sync error on **nsw-precision**: refused; git -C /x merge abc', metadataType: 'daemon_warning', severity: 'critical', actor })
-  return { chats, updates, refuse, later: ms => { clock += ms } }
+  return { chats, updates, refuse, notices, later: ms => { clock += ms } }
 }
 
 test('a refused save reaches the agent that saved it, whatever its checkout is called', async () => {
@@ -58,4 +58,13 @@ test('with no actor, or a human actor, the notice goes where it went before', as
     await refuse(actor)
     assert.deepEqual(chats.map(chat => chat.to), ['fleet:cccc3333'], `actor ${actor}`)
   }
+})
+
+test('a changed condition reaches chat immediately instead of incrementing the old condition', async () => {
+  const { chats, updates, notices } = harness()
+  for (const baseText of ['checkout is on main', 'checkout is on draft', 'checkout is on main']) {
+    await notices.publish({ project: 'paper', baseText, metadataType: 'daemon_warning', severity: 'critical' })
+  }
+  assert.deepEqual(chats.map(chat => chat.text), ['checkout is on main', 'checkout is on draft', 'checkout is on main'])
+  assert.deepEqual(updates, [])
 })

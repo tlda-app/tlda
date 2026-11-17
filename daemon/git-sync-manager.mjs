@@ -618,12 +618,14 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     // return value, so the documents it left out are said out loud instead,
     // once: the settle reports a drop only when its own edit touched it.
     const refusalsTold = createRefusalWindow(syncRefusalReminderMs)
+    let reportedBranchRefusal = null
     let branchRefusalTimer = null
     let branchRefusalPending = null
     function cancelBranchRefusal() {
       if (branchRefusalTimer) clearTimeout(branchRefusalTimer)
       branchRefusalTimer = null
       branchRefusalPending = null
+      reportedBranchRefusal = null
     }
     function watchBranchRefusal() {
       if (branchRefusalPending) return
@@ -682,6 +684,11 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       // deduplicated behind one notice that reached an owner address.
       const actor = await refusedActor(result.revision)
       const signature = `${result.status || 'unknown'}\n${result.head || ''}\n${result.reason || ''}\n${actor || ''}`
+      // A parked checkout is a standing condition, not a new failed save every
+      // half hour. Remember only its current signature until it changes or clears.
+      // A fresh process re-announces once; no persisted notification registry.
+      const standingBranch = result.status === 'not-on-work-branch' && syncRefusalReminderMs > 0
+      if (standingBranch && reportedBranchRefusal === signature) return
       // Deduplicated, but not forever. The same refusal, unchanged for half
       // an hour, is a person still losing every save; one message at the
       // start of that is what a 2026-10-20 night of refused deck saves got,
@@ -693,7 +700,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       // deploying the room report: the first refusal (at room load) was told,
       // the person's own save a minute later hit the same refusal, was
       // deduplicated, and the editor stayed at "Syncing...".
-      if (!refusalsTold.shouldTell(signature, now)) return
+      if (!standingBranch && !refusalsTold.shouldTell(signature, now)) return
       // A settle refusal overwrites whatever was visible, including a recovery
       // probe's: the visible refusal is no longer the probe's to clear.
       await onSyncRefused({
@@ -706,6 +713,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         reason: describeSyncRefusal({ project: item.project, sourceDir: item.sourceDir, result }),
         actor,
       })
+      if (standingBranch) reportedBranchRefusal = signature
     }
     async function refusedActor(revision) {
       if (!revision) return null
