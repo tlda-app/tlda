@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { JSDOM } from 'jsdom'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { CLASSROOM_DOCVIEW_PLAYBACK_VIEWPORT_ID, classroomDocViewPlaybackSelection } from '../src/overlays/classroom-doc-view-playback-selection.ts'
@@ -36,9 +37,10 @@ test('classroom production route selects only the owned doc-view without mutatin
   const routeSource = readFileSync(new URL('../src/overlays/ClassroomDocViewPlayback.tsx', import.meta.url), 'utf8')
   const routeCss = readFileSync(new URL('../src/overlays/ClassroomDocViewPlayback.css', import.meta.url), 'utf8')
   assert.match(documentSource, /const USES_DOCUMENT_ROUTE_CONTROLS = IS_CLASSROOM/)
-  assert.match(adapterSource, /afterPills: state => USES_DOCUMENT_ROUTE_CONTROLS\s*\? <ClassroomDocumentOverlays \{\.\.\.state\} \/>\s*: <WorkspaceDocumentOverlays \{\.\.\.state\} \/>/)
-  assert.match(adapterSource, /pills: state => USES_DOCUMENT_ROUTE_CONTROLS\s*\? <ClassroomDocumentPills/)
-  assert.match(workspaceSource, /editor && <FleetHUD mainEditor=\{editor\} \/>/)
+  assert.match(adapterSource, /const classroomControls = USES_DOCUMENT_ROUTE_CONTROLS \|\| !!studentWorkAssignment/)
+  assert.match(adapterSource, /afterPills: state => classroomControls\s*\? <ClassroomDocumentOverlays \{\.\.\.state\} \/>\s*: <WorkspaceDocumentOverlays \{\.\.\.state\} \/>/)
+  assert.match(adapterSource, /pills: state => classroomControls\s*\? <ClassroomDocumentPills/)
+  assert.match(workspaceSource, /editor && <><FleetHUD mainEditor=\{editor\} \/><FleetMaximizedPanel editor=\{editor\} \/><\/>/)
   assert.match(workspaceSource, /editor && <FleetIconPill mainEditor=\{editor\} \/>/)
   assert.match(classroomSource, /editor && <ClassroomDocViewPlayback mainEditor=\{editor\} \/>/)
   assert.doesNotMatch(classroomSource, /FleetHUD|FleetIconPill/)
@@ -82,11 +84,29 @@ test('an explicit park survives chapter growth until the same doc-view is shown'
 })
 
 test('classroom playback mounts its doc-view without admitting fleet panels into document viewports', async (t) => {
+  // The real viewport gate imports browser chrome. Supply its browser globals
+  // before importing it, without substituting the gate under test.
+  const dom = new JSDOM('<!doctype html><body></body>', { url: 'https://example.invalid/' })
+  dom.window.__TLDA_CONFIG__ = {
+    name: 'test', pages: 'store', basePath: '/', licenseKey: '',
+    database: { http: 'https://example.invalid', ws: 'wss://example.invalid' },
+    store: { http: 'https://example.invalid', ws: 'wss://example.invalid' },
+  }
+  const globals = ['window', 'document', 'localStorage', 'BroadcastChannel']
+  const descriptors = new Map(globals.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]))
+  Object.defineProperty(globalThis, 'window', { value: dom.window, configurable: true, writable: true })
+  Object.defineProperty(globalThis, 'document', { value: dom.window.document, configurable: true, writable: true })
+  Object.defineProperty(globalThis, 'localStorage', { value: dom.window.localStorage, configurable: true, writable: true })
+  t.after(() => {
+    dom.window.close()
+    for (const [key, descriptor] of descriptors) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor)
+      else delete globalThis[key]
+    }
+  })
   // This server-rendered browser-component check does not exercise cross-tab
   // preferences. Node's channel otherwise keeps the test alive after it passes.
-  const originalBroadcastChannel = globalThis.BroadcastChannel
   Object.defineProperty(globalThis, 'BroadcastChannel', { value: undefined, configurable: true, writable: true })
-  t.after(() => { globalThis.BroadcastChannel = originalBroadcastChannel })
   const { FleetHudRenderGate, VisibilityViewportProvider } = await import('../src/shapes/useIsInViewport.ts')
   const render = (viewportId, shapeType) => renderToStaticMarkup(
     createElement(VisibilityViewportProvider, { viewportId },
