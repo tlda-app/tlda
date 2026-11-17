@@ -13,6 +13,7 @@ import assert from 'node:assert/strict'
 import { spawn as spawnProcess, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { WebSocket } from 'ws'
+import Database from 'better-sqlite3'
 import { MintStore } from '../daemon/mint-store.mjs'
 import { natsServerBinary, startPreviewBroker, stopPreviewBroker } from '../cli/lib/preview-broker.mjs'
 
@@ -49,7 +50,7 @@ function cleanup(code) {
   try { srv?.kill('SIGKILL') } catch { /* already exited; nothing to stop */ }
   if (broker) try { stopPreviewBroker(BROKER_DIR) } catch { /* broker already gone */ }
   for (const suffix of ['', '-wal', '-shm']) rmSync(`${DB}${suffix}`, { force: true })
-  if (!process.env.TLDA_TEST_KEEP) rmSync(CONFIG_DIR, { recursive: true, force: true })
+  if (!process.env.TLDA_TEST_KEEP) rmSync(CONFIG_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
   else console.error(`kept ${CONFIG_DIR}`)
   process.exit(code)
 }
@@ -157,6 +158,22 @@ function launchedEnv(tmuxSession) {
     }
   }
   return env
+}
+
+// The daemon's terminal record of a refused mint for this person. The record
+// keeps the reply, not the agent's name, so the refusal is found by the person
+// it names; this test makes no other mint for that person.
+async function waitMintRefusal(person, timeoutMs = 60_000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const db = new Database(`${CONFIG_DIR}/daemon-rpc-executions.sqlite`, { readonly: true, fileMustExist: true })
+    const replies = db.prepare("SELECT reply FROM daemon_rpc_executions WHERE operation = 'mint' AND status = 'terminal'").all()
+    db.close()
+    const error = replies.map(row => JSON.parse(row.reply)?.error).find(text => typeof text === 'string' && text.includes(person))
+    if (error) return error
+    await sleep(250)
+  }
+  return null
 }
 
 function sessionNamed(name) {
@@ -280,24 +297,19 @@ jsonlTailIdleSeconds: 600
   assert.equal(skipEnv?.CLAUDE_CONFIG_DIR, `${ACCOUNTS_DIR}/alpha/app/claude`, `an unmapped agent runs on the default lane: ${JSON.stringify(skipEnv)}`)
   console.log('PASS: an unmapped person\'s mint launched on the default account, as before')
 
-  // A person mapped to an account that is not declared: refused by name.
+  // A person mapped to an account that is not declared: refused by name. The
+  // spawn answers at once and the mint runs after; the daemon's record of the
+  // mint operation is where its outcome is kept.
   const ghostName = `ghost-agent-${process.pid}`
-  let refusal = null
-  try {
-    const result = await mintAs('ghost', ghostName)
-    refusal = result?.ok === false ? (result.error || result.reason || JSON.stringify(result)) : null
-    if (!refusal) {
-      const ghost = await waitMintRow(ghostName, row => row.processState, 15_000)
-      fail(`the ghost mint was not refused: ${JSON.stringify(result)} row=${JSON.stringify(ghost?.launchRecipe)}`)
-    }
-  } catch (e) {
-    refusal = e.message
-  }
+  await mintAs('ghost', ghostName).catch(e => fail(`ghost spawn request failed before reaching the daemon: ${e.message}`))
+  const refusal = await waitMintRefusal(PEOPLE.ghost)
+  if (!refusal) fail(`no recorded outcome for the ${ghostName} mint`)
   assert.match(refusal, /fleet:ghost-test/, refusal)
   assert.match(refusal, /'gamma'/, refusal)
   assert.match(refusal, /not declared/, refusal)
+  assert.match(refusal, /refused rather than placed on the default account 'alpha'/, refusal)
   const ghost = mintRow(ghostName)
-  assert.ok(!ghost?.processState, `nothing was launched for the refused mint: ${JSON.stringify(ghost)}`)
+  assert.ok(!ghost?.processState?.tmux_session, `nothing was launched for the refused mint: ${JSON.stringify(ghost)}`)
   console.log('PASS: a person mapped to an undeclared account was refused by name, with nothing launched')
   cleanup(0)
 }
