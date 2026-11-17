@@ -41,16 +41,21 @@ test('PIP zoom physics uses the main canvas zoom curve and limits', () => {
   )
 })
 
-test('read-only PIPs use one camera gesture path for mouse touch and stylus', () => {
+test('PIPs share camera physics for pan input while letting drawing input through', () => {
   assert.match(
     panel,
-    /const readOnlyCameraInteraction = readOnly && \(interactionMode === 'preview' \|\| interactionMode === 'pinned'\)/,
+    /const panInteractionEnabled = panInteraction \?\? readOnly/,
+    'explicit pan interaction must override the read-only default',
+  )
+  assert.match(
+    panel,
+    /const readOnlyCameraInteraction = panInteractionEnabled && \(interactionMode === 'preview' \|\| interactionMode === 'pinned'\)/,
     'pinned PIPs must not be left behind the read-only capture overlay',
   )
   assert.match(
     panel,
-    /if \(e\.pointerType === 'mouse'\) return e\.button === 0[\s\S]*return e\.pointerType === 'touch' \|\| e\.pointerType === 'pen'/,
-    'PIP pointer drags must accept primary mouse, touch, and stylus gestures through the same handler',
+    /if \(e\.pointerType === 'touch'\) return true[\s\S]*if \(e\.pointerType === 'pen'\) return false[\s\S]*if \(e\.pointerType !== 'mouse' \|\| e\.button !== 0\) return false[\s\S]*if \(document\.body\.classList\.contains\('tlda-pan-mode'\)\) return true[\s\S]*const tool = mainEditor\.getCurrentToolId\(\)[\s\S]*return tool === 'select' \|\| tool === 'hand'/,
+    'touch and primary mouse pan gestures share the handler; pen and mouse drawing gestures reach the canvas',
   )
   assert.match(
     panel,
