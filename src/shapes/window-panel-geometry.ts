@@ -21,7 +21,8 @@ function sameGeometry(a: Geometry, b: Geometry): boolean {
   return a.x === b.x && a.y === b.y && a.rotation === b.rotation && a.w === b.w && a.h === b.h
 }
 
-/** Keep a window's chosen geometry while ordinary shape edits still sync. */
+/** Install on the ready room or file-backed local store. Keep its initial
+ * geometry without requiring a user adjustment; other shape edits still sync. */
 export function installWindowPanelGeometry(store: TLStore, {
   storage, roomId, tabId, isPanel, isAnchor = () => false,
 }: {
@@ -61,7 +62,9 @@ export function installWindowPanelGeometry(store: TLStore, {
     store.sideEffects.registerBeforeChangeHandler('shape', (_before, after, source) =>
       source === 'remote' ? apply(after as Panel) : after),
     store.sideEffects.registerAfterCreateHandler('shape', (shape, source) => {
-      if (source === 'user') retain(shape as Panel)
+      // New remote panels keep their first geometry too. Reconnect hydration
+      // must not replace an entry already retained by this window.
+      if (source === 'user' || !read(shape.id)) retain(shape as Panel)
     }),
     store.sideEffects.registerAfterChangeHandler('shape', (before, after, source) => {
       if (source !== 'user') return
@@ -73,12 +76,15 @@ export function installWindowPanelGeometry(store: TLStore, {
       if (source === 'user' && (isPanel(shape) || isAnchor(shape))) storage.removeItem(key(shape.id))
     }),
   ]
-  // Mount after identity resolution may follow hydration. Restore locally,
-  // without turning the retained window geometry into a new user edit.
+  // Identity can resolve after the store is ready. Keep newly owned panels
+  // once, or restore their saved geometry, without generating a user edit.
   const restore = () => store.mergeRemoteChanges(() => {
     const changes = store.allRecords()
       .filter(shape => isPanel(shape) || isAnchor(shape))
-      .map(shape => apply(shape as Panel))
+      .map(shape => {
+        if (!read(shape.id)) retain(shape as Panel)
+        return apply(shape as Panel)
+      })
     store.put(changes)
   })
   restore()
