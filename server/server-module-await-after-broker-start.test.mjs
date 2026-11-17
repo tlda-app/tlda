@@ -17,6 +17,7 @@ import http from 'node:http'
 import { runInNewContext } from 'node:vm'
 import { createSourceMapArchiveGate } from './lib/source-map-archive.mjs'
 import { createHeldNotifications } from './lib/held-notifications.mjs'
+import { createAgentRuntimeStatusStore } from './lib/agent-runtime-status.mjs'
 
 const ts = createRequire(import.meta.url)('typescript')
 const express = createRequire(import.meta.url)('express')
@@ -111,6 +112,7 @@ test('a notification held before the broker connects is published on connection'
     '({ startBroker, requestWake, heldNotifications })',
   ].join('\n'), {
     createHeldNotifications,
+    runtimeStatusStore: createAgentRuntimeStatusStore(),
     createFleetBroker: () => connection,
     startDaemonBrokerLink: async () => ({}),
     serverRuntimeConfig: { broker: { url: 'nats://127.0.0.1:4222' } },
