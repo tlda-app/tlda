@@ -37,14 +37,15 @@ import {
 } from '../deckOutlineSources'
 import { useProjectPreambleMacros } from '../fleet/useProjectPreambleMacros'
 import { fetchShadowVersions, fetchSourceRevisions, type ShadowVersion } from '../historyStore'
-import { htmlIframeElements } from '../htmlIframeRegistry'
-import { htmlSourceLineAnchorAtCanvasPoint, htmlSourceLineCanvasPosition } from '../htmlSourceAnchors'
+import { htmlSourceLineAnchorAtCanvasPoint } from '../htmlSourceAnchors'
 import { getActiveMacros } from '../katexMacros'
 import { ProjectContext } from '../PanelContext'
 import { subscribePref } from '../preferences'
 import { readabilityStyleVars } from '../readabilityProfile'
-import { frameSrc, placeElement, sectionAddress, type Address } from '../slideFramePlace'
-import { readDeckDimensions } from '../../shared/reveal-dimensions.mjs'
+import { SlidePicture } from '../SlidePicture'
+import { loadPictureDeck, type PictureDeck } from '../slidePictures'
+import { pictureCopyBoxes, sectionPictureNode, titlePictureNode } from '../deckLibraryPictures'
+import { showAnySlidePreview } from '../sourceSlideHover'
 import { onBuildProgressSignal } from '../useYjsSync'
 import { getMainEditor } from '../wm/editor-host-bridge'
 import { FleetPanelButtonGroup } from './FleetPanelChrome'
@@ -74,67 +75,6 @@ declare module 'tldraw' {
 }
 
 export type FleetDeckLibraryShape = TLBaseShape<'fleet-deck-library', FleetDeckLibraryShapeProps>
-
-interface CachedDeckHtmlInfo {
-  ok: boolean
-  width: number
-  height: number
-  slidesById: Map<string, { at: Address; library: boolean; html: string }>
-}
-
-const deckHtmlInfoCache = new Map<string, Promise<CachedDeckHtmlInfo>>()
-
-function clearDeckHtmlCacheForProject(projectName: string) {
-  for (const key of Array.from(deckHtmlInfoCache.keys())) {
-    if (key.includes(`/docs/${encodeURIComponent(projectName)}/`)) {
-      deckHtmlInfoCache.delete(key)
-    }
-  }
-}
-
-function loadDeckHtmlInfo(deckHtmlPath: string): Promise<CachedDeckHtmlInfo> {
-  const fetchUrl = `${deckHtmlPath}${deckHtmlPath.includes('?') ? '&' : '?'}_tldaLibrary=1`
-  const cached = deckHtmlInfoCache.get(fetchUrl)
-  if (cached) return cached
-  const promise = (async (): Promise<CachedDeckHtmlInfo> => {
-    try {
-      const res = await fetch(fetchUrl, { credentials: 'same-origin' })
-      if (!res.ok) {
-        return { ok: false, width: 960, height: 700, slidesById: new Map() }
-      }
-      const html = await res.text()
-      const doc = new DOMParser().parseFromString(html, 'text/html')
-      if (!doc.querySelector('.reveal .slides')) {
-        return { ok: false, width: 960, height: 700, slidesById: new Map() }
-      }
-      const { width, height } = readDeckDimensions(html)
-      const slidesById = new Map<string, { at: Address; library: boolean; html: string }>()
-      for (const sec of Array.from(doc.querySelectorAll('.reveal .slides section[id]'))) {
-        const id = sec.getAttribute('id')
-        if (!id) continue
-        const parentSec = sec.parentElement?.closest('section')
-        const isLib =
-          sec.classList.contains('library') ||
-          Boolean(
-            parentSec &&
-              Array.from(parentSec.children).some(
-                c => c.tagName === 'SECTION' && c.classList.contains('level1') && c.classList.contains('library'),
-              ),
-          )
-        const el = placeElement(doc, { kind: 'slide', slideId: id }) || sec
-        const at = sectionAddress(doc, el, isLib)
-        if (at) {
-          slidesById.set(id, { at, library: isLib, html: el.outerHTML })
-        }
-      }
-      return { ok: true, width, height, slidesById }
-    } catch {
-      return { ok: false, width: 960, height: 700, slidesById: new Map() }
-    }
-  })()
-  deckHtmlInfoCache.set(fetchUrl, promise)
-  return promise
-}
 
 function UniversalCopyButton({
   title,
@@ -208,282 +148,47 @@ function UniversalCopyButton({
   )
 }
 
-interface MeasuredBlockBox {
-  block: SlideCopyableBlock
-  leftPct: number
-  topPct: number
-  widthPct: number
-  heightPct: number
-}
-
-function measureSlideCopyBoxes(
-  iframe: HTMLIFrameElement,
-  slideId: string,
-  blocks: SlideCopyableBlock[],
-): MeasuredBlockBox[] {
-  let doc: Document | null = null
-  try {
-    doc = iframe.contentDocument
-  } catch {
-    doc = null
-  }
-  if (!doc) return []
-  const winW = iframe.clientWidth || doc.documentElement.clientWidth || 960
-  const winH = iframe.clientHeight || doc.documentElement.clientHeight || 700
-  if (winW <= 0 || winH <= 0) return []
-
-  const section =
-    (slideId ? doc.getElementById(slideId) : null) ||
-    doc.querySelector('.reveal .slides section.present:not(.stack)') ||
-    doc.querySelector('.reveal .slides section.present')
-  if (!section) return []
-
-  const stamped = Array.from(section.querySelectorAll<HTMLElement>('[data-source-line]'))
-    .map(el => ({
-      el,
-      line: Number(el.getAttribute('data-source-line') || 0),
-    }))
-    .filter(item => item.line > 0)
-
-  const measured: MeasuredBlockBox[] = []
-  for (const block of blocks) {
-    const matchingEls = stamped
-      .filter(s => s.line >= block.sourceLine && s.line <= block.endLine)
-      .map(s => {
-        if (block.kind === 'figure') {
-          return (s.el.closest('figure, .cell-output-display, .quarto-figure') as HTMLElement) || s.el
-        }
-        if (block.kind === 'table') {
-          return (s.el.closest('table, .cell-output-display') as HTMLElement) || s.el
-        }
-        return s.el
-      })
-
-    let minLeft = Infinity
-    let minTop = Infinity
-    let maxRight = -Infinity
-    let maxBottom = -Infinity
-    for (const el of matchingEls) {
-      const r = el.getBoundingClientRect()
-      if (r.width < 4 || r.height < 4) continue
-      if (r.left < minLeft) minLeft = r.left
-      if (r.top < minTop) minTop = r.top
-      if (r.right > maxRight) maxRight = r.right
-      if (r.bottom > maxBottom) maxBottom = r.bottom
-    }
-    if (!Number.isFinite(minLeft) || maxRight <= minLeft || maxBottom <= minTop) continue
-
-    const padX = 4
-    const padY = 2
-    const left = Math.max(0, minLeft - padX)
-    const top = Math.max(0, minTop - padY)
-    const right = Math.min(winW, maxRight + padX)
-    const bottom = Math.min(winH, maxBottom + padY)
-    measured.push({
-      block,
-      leftPct: (left / winW) * 100,
-      topPct: (top / winH) * 100,
-      widthPct: ((right - left) / winW) * 100,
-      heightPct: ((bottom - top) / winH) * 100,
-    })
-  }
-  return measured
-}
-
 function DeckLibrarySlidePreviewBox({
-  slide,
-  deckHtmlPath,
-  buildEpoch,
-  wholeSlideRaw,
-  blocks,
-  onCopyMaterial,
-  renderRich,
+  slide, deckHtmlPath, pictureDeck, project, file, sourceRevision, wholeSlideRaw, blocks, onCopyMaterial, renderRich,
 }: {
   slide: DeckOutlineSlideNode
   deckHtmlPath: string
-  buildEpoch: number
+  pictureDeck: PictureDeck | null
+  project: string
+  file: string
+  sourceRevision: string
   wholeSlideRaw: string
   blocks: SlideCopyableBlock[]
   onCopyMaterial: (rawText: string, kind: CopyableDeckKind, slideIdHint?: string) => void
   renderRich: (text: string) => OutlineRichHtml
 }) {
-  const boxRef = useRef<HTMLDivElement>(null)
-  const iframeRef = useRef<HTMLIFrameElement>(null)
-  const [boxWidth, setBoxWidth] = useState(240)
-  const [resolved, setResolved] = useState<{
-    loading: boolean
-    src: string | null
-    html: string
-    authoredW: number
-    authoredH: number
-  }>({ loading: true, src: null, html: '', authoredW: 960, authoredH: 700 })
-  const [measuredBoxes, setMeasuredBoxes] = useState<MeasuredBlockBox[]>([])
-
-  useEffect(() => {
-    const el = boxRef.current
-    if (!el || typeof ResizeObserver === 'undefined') return
-    const update = () => {
-      if (el.clientWidth > 0) setBoxWidth(el.clientWidth)
-    }
-    update()
-    const ro = new ResizeObserver(update)
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [])
-
-  useEffect(() => {
-    if (!deckHtmlPath) {
-      setResolved({ loading: false, src: null, html: '', authoredW: 960, authoredH: 700 })
-      return
-    }
-    let cancelled = false
-    setResolved(prev => ({ ...prev, loading: true }))
-    void loadDeckHtmlInfo(deckHtmlPath).then(info => {
-      if (cancelled) return
-      const hit = info.slidesById.get(slide.id)
-      if (!info.ok || !hit) {
-        setResolved({ loading: false, src: null, html: '', authoredW: info.width, authoredH: info.height })
-        return
-      }
-      setResolved({
-        loading: false,
-        src: frameSrc(deckHtmlPath, hit.at, hit.library || slide.library),
-        html: hit.html,
-        authoredW: info.width,
-        authoredH: info.height,
-      })
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [deckHtmlPath, slide.id, slide.library, buildEpoch])
-
-  const refreshZones = useCallback(() => {
-    const iframe = iframeRef.current
-    if (!iframe) return
-    // Reveal displays all fragments on static slides or at step 0; ensure fragments inside
-    // library preview tiles are visible so figures/bullets inside fragments can be inspected & copied.
-    try {
-      const doc = iframe.contentDocument
-      doc?.querySelectorAll('.reveal .slides section.present .fragment:not(.visible)').forEach(frag => {
-        frag.classList.add('visible')
-      })
-    } catch {
-      // Ignore cross-origin or unready document.
-    }
-    setMeasuredBoxes(measureSlideCopyBoxes(iframe, slide.id, blocks))
-  }, [slide.id, blocks])
-
-  useEffect(() => {
-    if (!resolved.src) {
-      setMeasuredBoxes([])
-      return
-    }
-    const onMessage = (ev: MessageEvent) => {
-      if (ev.data?.type !== 'tlda-slide-ready' || ev.source !== iframeRef.current?.contentWindow) return
-      window.setTimeout(refreshZones, 40)
-    }
-    window.addEventListener('message', onMessage)
-    return () => window.removeEventListener('message', onMessage)
-  }, [resolved.src, refreshZones])
-
-  const scale = resolved.authoredW > 0 ? boxWidth / resolved.authoredW : 0.25
-
-  return (
-    <div
-      ref={boxRef}
-      className="fleet-deck-library-preview-box"
-      style={{ aspectRatio: `${resolved.authoredW} / ${resolved.authoredH}` }}
-    >
-      {resolved.src ? (
-        <>
-          <iframe
-            // Preserve unchanged previews, but reload changed rendered content even
-            // when its address and QMD are unchanged (for example, computed output).
-            key={resolved.html}
-            ref={iframeRef}
-            className="fleet-deck-library-slide-iframe"
-            src={resolved.src}
-            title={slide.title}
-            tabIndex={-1}
-            loading="lazy"
-            onLoad={() => window.setTimeout(refreshZones, 80)}
-            style={{
-              width: `${resolved.authoredW}px`,
-              height: `${resolved.authoredH}px`,
-              transform: `scale(${scale})`,
-            }}
-          />
-          <div className="fleet-deck-library-hit-layer">
-            {measuredBoxes.map(item => (
-              <div
-                key={item.block.id}
-                className={`fleet-deck-library-block-zone is-${item.block.kind}`}
-                style={{
-                  left: `${item.leftPct}%`,
-                  top: `${item.topPct}%`,
-                  width: `${item.widthPct}%`,
-                  height: `${item.heightPct}%`,
-                }}
-              >
-                {item.block.kind === 'bullet' && (
-                  <div
-                    className="fleet-deck-library-bullet-marker-hit"
-                    title="Click bullet marker to copy bullet"
-                    onPointerDown={stopEventPropagation}
-                    onClick={e => {
-                      e.stopPropagation()
-                      onCopyMaterial(item.block.rawText, 'bullet')
-                    }}
-                  />
-                )}
-                <UniversalCopyButton
-                  title={item.block.label}
-                  onCopy={() => onCopyMaterial(item.block.rawText, item.block.kind)}
-                />
-              </div>
-            ))}
-          </div>
-        </>
-      ) : !resolved.loading ? (
-        <div className="fleet-deck-library-fallback-card">
-          <div
-            className="fleet-deck-library-fallback-title"
-            dangerouslySetInnerHTML={renderRich(slide.title)}
-          />
-          {blocks.map(block => (
-            <div key={block.id} className="fleet-deck-library-fallback-item">
-              {block.kind === 'bullet' ? (
-                <span
-                  className="fleet-deck-library-fallback-bullet"
-                  title="Click bullet marker to copy bullet"
-                  onClick={e => {
-                    e.stopPropagation()
-                    onCopyMaterial(block.rawText, 'bullet')
-                  }}
-                >
-                  •
-                </span>
-              ) : (
-                <span className="fleet-outline-preview-tag">{block.tag} </span>
-              )}
-              <span dangerouslySetInnerHTML={renderRich(block.text)} />
-              <UniversalCopyButton
-                title={block.label}
-                onCopy={() => onCopyMaterial(block.rawText, block.kind)}
-              />
-            </div>
-          ))}
-        </div>
-      ) : null}
-      <div className="fleet-deck-library-slide-copy">
-        <UniversalCopyButton
-          title="Copy slide"
-          onCopy={() => onCopyMaterial(wholeSlideRaw, 'slide', slide.id)}
-        />
-      </div>
+  return <div className="fleet-deck-library-preview-box">
+    {deckHtmlPath ? <SlidePicture project={project} file={file} slideId={slide.id} title={slide.title} deck={pictureDeck}>
+      {(picture, current) => current && sourceRevision.startsWith(picture.sourceRevision) && picture.sourceRevision
+        ? <div className="fleet-deck-library-hit-layer">
+          {pictureCopyBoxes(picture.sourceBoxes, file, blocks).map(item =>
+            <div key={item.block.id} className={`fleet-deck-library-block-zone is-${item.block.kind}`}
+              style={{ left: `${item.left * 100}%`, top: `${item.top * 100}%`, width: `${item.width * 100}%`, height: `${item.height * 100}%` }}>
+              {item.block.kind === 'bullet' && <button type="button" className="fleet-deck-library-bullet-marker-hit"
+                title="Copy bullet" onClick={e => { e.stopPropagation(); onCopyMaterial(item.block.rawText, 'bullet') }} />}
+              <UniversalCopyButton title={item.block.label} onCopy={() => onCopyMaterial(item.block.rawText, item.block.kind)} />
+            </div>)}
+        </div> : null}
+    </SlidePicture> : <div className="fleet-deck-library-fallback-card">
+      <div className="fleet-deck-library-fallback-title" dangerouslySetInnerHTML={renderRich(slide.title)} />
+      {blocks.map(block => <div key={block.id} className="fleet-deck-library-fallback-item">
+        <span dangerouslySetInnerHTML={renderRich(block.text)} />
+        <UniversalCopyButton title={block.label} onCopy={() => onCopyMaterial(block.rawText, block.kind)} />
+      </div>)}
+    </div>}
+    <div className="fleet-deck-library-slide-copy">
+      {deckHtmlPath && <button type="button" className="fleet-deck-library-open" onClick={event => {
+        event.stopPropagation()
+        void showAnySlidePreview(`${deckHtmlPath}#${encodeURIComponent(slide.id)}`, event.currentTarget.getBoundingClientRect(), 'library-open')
+      }}>Open</button>}
+      {wholeSlideRaw && <UniversalCopyButton title="Copy slide" onCopy={() => onCopyMaterial(wholeSlideRaw, 'slide', slide.id)} />}
     </div>
-  )
+  </div>
 }
 
 function useFleetStyleVars(): CSSProperties {
@@ -506,48 +211,6 @@ function resolveOpenDeckSourceFile(mainEditor: any, fallbackFile?: string): stri
     }
   }
   return fallbackFile ? fallbackFile.replace(/^\.\//, '') : ''
-}
-
-function jumpMainDeckToSourceLine(mainEditor: any, sourceFile: string, sourceLine: number) {
-  if (!mainEditor || !sourceFile || !(sourceLine > 0)) return
-  const shapes = (mainEditor.getCurrentPageShapes?.() || []).filter((s: any) => s?.type === 'html-page')
-  const wanted = sourceFile.replace(/^\.\//, '')
-  const pageShape =
-    shapes.find((s: any) => String(s.props?.source || '').replace(/^\.\//, '') === wanted) || shapes[0]
-  if (!pageShape) return
-  const bounds = mainEditor.getShapePageBounds?.(pageShape.id)
-  let positioned: ReturnType<typeof htmlSourceLineCanvasPosition> = null
-  for (let offset = 0; offset <= 40; offset++) {
-    const hit = htmlSourceLineCanvasPosition(pageShape, bounds, sourceLine + offset, wanted)
-    if (hit?.anchored) {
-      positioned = hit
-      break
-    }
-  }
-  if (!positioned?.anchored) return
-  const camera = mainEditor.getCamera?.() || { x: 0, y: 0, z: 1 }
-  const viewport = mainEditor.getViewportScreenBounds?.()
-  const viewportH = Number(viewport?.h ?? viewport?.height ?? window.innerHeight)
-  const viewportW = Number(viewport?.w ?? viewport?.width ?? window.innerWidth)
-  const deck = pageShape.props?.url?.includes('_tldaDeck=1')
-  const horizontalDeck = deck && !pageShape.props?.url?.includes('_tldaWriting=1')
-  if (deck && positioned.slide) {
-    htmlIframeElements.get(pageShape.id)?.contentWindow?.postMessage(
-      { type: 'tlda-slide-goto', indexh: positioned.slide.indexh, indexv: positioned.slide.indexv },
-      '*',
-    )
-  }
-  mainEditor.setCamera?.(
-    {
-      x: horizontalDeck ? -positioned.canvasX + viewportW / (2 * camera.z) : camera.x,
-      y:
-        deck && positioned.slide
-          ? -positioned.slide.canvasTop + 40 / camera.z
-          : -positioned.canvasY + viewportH / (2 * camera.z),
-      z: camera.z,
-    },
-    { animation: { duration: 0 } },
-  )
 }
 
 function currentDeckSourceLineInViewport(mainEditor: any): number | null {
@@ -615,6 +278,9 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
   }>({ source: '', revision: '', file: '', loading: true, error: null })
   const loadedSourceScope = useRef('')
   const [buildEpoch, setBuildEpoch] = useState(0)
+  const [pictureDeck, setPictureDeck] = useState<PictureDeck | null>(null)
+  const [pictureReadyKey, setPictureReadyKey] = useState('')
+  const [pictureError, setPictureError] = useState<string | null>(null)
 
   useEffect(() => {
     const ctrl = new AbortController()
@@ -646,7 +312,6 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
   useEffect(() => {
     return onBuildProgressSignal(signal => {
       if (signal.phase === 'done' || signal.phase === 'hot') {
-        if (hostProject) clearDeckHtmlCacheForProject(hostProject)
         setBuildEpoch(n => n + 1)
       }
     })
@@ -751,8 +416,8 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
   )
 
   const outline = useMemo(
-    () => parseDeckOutline({ source: sourceSnapshot.source, sourceFile: sourceSnapshot.file }),
-    [sourceSnapshot.source, sourceSnapshot.file],
+    () => parseDeckOutline({ source: sourceSnapshot.source, sourceFile: sourceSnapshot.file, slides: pictureDeck?.slides }),
+    [sourceSnapshot.source, sourceSnapshot.file, pictureDeck],
   )
 
   const orderedEntries = useMemo(() => {
@@ -768,15 +433,18 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
       })
     }
 
+    if (outline.titleSlide) pushSlide(titlePictureNode(outline.titleSlide))
     for (const slide of outline.orphanSlides) pushSlide(slide)
     for (const sec of outline.sections) {
       items.push({ type: 'section', section: sec, library: false })
+      pushSlide(sectionPictureNode(sec, sourceSnapshot.source))
       for (const slide of sec.slides) pushSlide(slide)
     }
     if (outline.library.length > 0) {
       for (const entry of outline.library) {
         if (entry.kind === 'section') {
           items.push({ type: 'section', section: entry, library: true })
+          pushSlide(sectionPictureNode(entry, sourceSnapshot.source))
           for (const slide of entry.slides) pushSlide(slide)
         } else {
           pushSlide(entry)
@@ -850,6 +518,16 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
     const href = deckSlideHref(effectiveProject, sourceSnapshot.file, 'top', selectedRevision || null)
     return href.split('#')[0]
   }, [effectiveProject, sourceSnapshot.file, selectedRevision, shadowBuilds])
+
+  const pictureScope = JSON.stringify([deckHtmlPath, buildEpoch])
+  const pictureLoading = pictureReadyKey !== pictureScope
+  useEffect(() => {
+    let cancelled = false
+    if (deckHtmlPath) void loadPictureDeck(deckHtmlPath, buildEpoch)
+      .then(deck => { if (!cancelled) { setPictureDeck(deck); setPictureReadyKey(pictureScope); setPictureError(null) } })
+      .catch(error => { if (!cancelled) setPictureError(String(error.message || error)) })
+    return () => { cancelled = true }
+  }, [deckHtmlPath, buildEpoch, pictureScope])
 
   const provAttr = useMemo(
     () =>
@@ -1080,6 +758,7 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
       </div>
 
       <div className="fleet-deck-library-body">
+        {pictureError && <div role="status" className="fleet-deck-library-empty">{pictureError}</div>}
         {sourceSnapshot.loading ? (
           <div className="fleet-deck-library-empty">Loading library…</div>
         ) : sourceSnapshot.error ? (
@@ -1119,7 +798,7 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
                       }
                       onClick={() => {
                         if (!slide.library && effectiveProject === hostProject && !selectedRevision) {
-                          jumpMainDeckToSourceLine(mainEditor, sourceSnapshot.file, slide.sourceLine)
+                          window.postMessage({ type: 'tlda-slide-activate', projectName: effectiveProject, slideId: slide.id }, window.location.origin)
                         }
                       }}
                       dangerouslySetInnerHTML={renderRich(slide.title)}
@@ -1138,7 +817,10 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
                   <DeckLibrarySlidePreviewBox
                     slide={slide}
                     deckHtmlPath={deckHtmlPath}
-                    buildEpoch={buildEpoch}
+                    pictureDeck={pictureLoading ? null : pictureDeck}
+                    project={effectiveProject}
+                    file={sourceSnapshot.file}
+                    sourceRevision={sourceSnapshot.revision}
                     wholeSlideRaw={copyData.wholeSlideRaw}
                     blocks={copyData.blocks}
                     onCopyMaterial={handleCopyMaterial}
@@ -1229,7 +911,7 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
                       onClick={() => {
                         setActiveStreamKey(key)
                         if (!slide.library && effectiveProject === hostProject && !selectedRevision) {
-                          jumpMainDeckToSourceLine(mainEditor, sourceSnapshot.file, slide.sourceLine)
+                          window.postMessage({ type: 'tlda-slide-activate', projectName: effectiveProject, slideId: slide.id }, window.location.origin)
                         }
                       }}
                     >
@@ -1308,7 +990,10 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
                   <DeckLibrarySlidePreviewBox
                     slide={activeStreamSlideEntry.slide}
                     deckHtmlPath={deckHtmlPath}
-                    buildEpoch={buildEpoch}
+                    pictureDeck={pictureLoading ? null : pictureDeck}
+                    project={effectiveProject}
+                    file={sourceSnapshot.file}
+                    sourceRevision={sourceSnapshot.revision}
                     wholeSlideRaw={activeStreamSlideEntry.copyData.wholeSlideRaw}
                     blocks={activeStreamSlideEntry.copyData.blocks}
                     onCopyMaterial={handleCopyMaterial}

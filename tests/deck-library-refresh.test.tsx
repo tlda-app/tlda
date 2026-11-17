@@ -11,6 +11,12 @@ declare global {
 // Keep the real Library, parser, copy extraction, and frame addressing. Substitute
 // only its surrounding editor/services so pending source reads can be controlled.
 const substitutes: Record<string, string> = {
+  '/src/sourceSlideHover.ts': 'export const showAnySlidePreview = async () => true',
+  '/src/linearizeDeckExport.ts': `export const WALK_VERSION = 19; export const viewerGround = () => undefined;
+    export const collectDeckLinear = async (_url, opts) => ({ frames: opts.captureSlideMap.map(slide => ({
+      slideId: slide.id, pngBase64: btoa('picture-' + (++globalThis.pictureSequence) + slide.id),
+      clip: { width: opts.captureSlidePngs.pixelWidth, height: 300 }, sourceBoxes: []
+    })) })`,
   '/src/useYjsSync.ts': 'export const onBuildProgressSignal = fn => { globalThis.libraryBuildSignal = fn; return () => {} }',
   '/src/wm/editor-host-bridge.ts': 'export const getMainEditor = () => globalThis.libraryEditor',
   '/src/historyStore.ts': 'export const fetchShadowVersions = async () => []; export const fetchSourceRevisions = async () => []',
@@ -35,7 +41,7 @@ registerHooks({
 })
 
 test('Library keeps unchanged previews through pending refreshes and refreshes changed rendered slides', async () => {
-  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'https://example.test/' })
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'https://example.test/', pretendToBeVisual: true })
   Object.assign(dom.window, { __TLDA_CONFIG__: {
     name: 'test', database: { http: 'https://example.test', ws: 'wss://example.test' },
     store: { http: 'https://example.test', ws: 'wss://example.test' },
@@ -45,6 +51,19 @@ test('Library keeps unchanged previews through pending refreshes and refreshes c
     window: dom.window, document: dom.window.document, localStorage: dom.window.localStorage,
     DOMParser: dom.window.DOMParser, IS_REACT_ACT_ENVIRONMENT: true,
     libraryEditor: { getCurrentPageShapes: () => [{ type: 'html-page', props: { source: 'decks/lesson.qmd' } }] },
+  })
+  Object.assign(globalThis, {
+    pictureSequence: 0,
+    ResizeObserver: class {
+      constructor(readonly callback: () => void) {}
+      observe(element: HTMLElement) { element.getBoundingClientRect = () => ({ width: 240 } as DOMRect); this.callback() }
+      disconnect() {}
+    },
+    IntersectionObserver: class {
+      constructor(readonly callback: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+      observe() { this.callback([{ isIntersecting: true }]) }
+      disconnect() {}
+    },
   })
   const React = await import('react')
   Object.assign(globalThis, { React })
@@ -66,6 +85,7 @@ test('Library keeps unchanged previews through pending refreshes and refreshes c
   let secondHtml = '<h2>Second</h2><p>Second point</p>'
   let pending: ((response: Response) => void) | undefined
   let holdSource = false
+  let buildId = 0
   const originalFetch = globalThis.fetch
   globalThis.fetch = async input => {
     const url = String(input)
@@ -75,6 +95,7 @@ test('Library keeps unchanged previews through pending refreshes and refreshes c
       if (url.includes('/history/shadow/source')) return Response.json({ content: source, version: 'recorded' })
       return new Response(source, { headers: { 'X-TLDA-Source-Revision': 'initial' } })
     }
+    if (url.endsWith('/page-info.json')) return Response.json([{ file: 'decks/lesson.html', build: { buildId: `build-${buildId}`, sourceRevision: 'initial' }, slides: [] }])
     if (url.startsWith('/docs/')) return new Response(
       `<div class="reveal"><div class="slides"><section id="first" class="library">${firstHtml}</section><section id="second" class="library">${secondHtml}</section></div></div>`,
     )
@@ -93,9 +114,10 @@ test('Library keeps unchanged previews through pending refreshes and refreshes c
         createElement(FleetDeckLibraryComponent, { shape: { ...shape, props: { ...shape.props, sourceRevision } } })))
     })
   }
-  const frames = () => Array.from(document.querySelectorAll('iframe'))
+  const frames = () => Array.from(document.querySelectorAll<HTMLImageElement>('.slide-picture img'))
+  const settle = async () => { for (let i = 0; i < 10; i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)) }) }
   const build = async () => {
-    await act(async () => globalThis.libraryBuildSignal({ phase: 'done' }))
+    await act(async () => { buildId++; globalThis.libraryBuildSignal({ phase: 'done' }) })
   }
   const finishSource = async () => {
     assert.ok(pending, 'source request is held')
@@ -104,12 +126,14 @@ test('Library keeps unchanged previews through pending refreshes and refreshes c
   }
   try {
     await render()
+    await settle()
     const initial = frames()
     assert.equal(initial.length, 2)
     assert.ok(richTextWrites > 0, 'positive control: Library titles write HTML on mount')
     richTextWrites = 0
     await render()
     assert.equal(richTextWrites, 0, 'parent renders do not reparse unchanged Library text')
+    assert.equal(document.querySelectorAll('iframe').length, 0, 'tiles retain no interactive frames')
     holdSource = true
     await build()
     assert.deepEqual(frames(), initial, 'pending refresh must not unmount either iframe')
@@ -122,13 +146,16 @@ test('Library keeps unchanged previews through pending refreshes and refreshes c
     await build()
     await finishSource()
     const changed = frames()
-    assert.notEqual(changed[0], initial[0], 'changed slide at the same address must reload')
+    assert.equal(changed[0], initial[0], 'an updated PNG replaces pixels without replacing the image element')
     assert.equal(changed[1], initial[1], 'neighbouring unchanged slide must survive')
 
+    await settle()
+    const secondPicture = frames()[1].src
     secondHtml = secondHtml.replace('Second point', 'Computed result: 42')
     await build()
     await finishSource()
-    assert.notEqual(frames()[1], changed[1], 'changed computed output must reload even with unchanged QMD')
+    await settle()
+    assert.notEqual(frames()[1].src, secondPicture, 'a new build invalidates pictures even with unchanged QMD')
     assert.equal(frames()[0], changed[0])
 
     await render('build-abcdef0')
@@ -155,6 +182,7 @@ test('Library keeps unchanged previews through pending refreshes and refreshes c
       scheduled.clear()
       holdSource = false
       await act(async () => retry())
+      await settle()
       assert.equal(frames().length, 2, 'the Library returns after the server recovers')
       assert.doesNotMatch(document.body.textContent!, /HTTP 502/)
       assert.equal(scheduled.size, 0, 'success stops retrying')

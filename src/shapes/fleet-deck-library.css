@@ -179,30 +179,20 @@
 .fleet-deck-library-preview-box {
   position: relative;
   width: 100%;
-  aspect-ratio: 960 / 700;
   background: #ffffff;
   border-radius: 4px;
   overflow: hidden;
   border: 1px solid rgba(160, 165, 190, 0.2);
 }
 
-/* Explicit pointer-events: none so HUD's `.fleet-deck-library *` rule never
-   lets the inner Reveal iframe swallow hover/click/wheel events. */
-.fleet-deck-library-slide-iframe {
-  position: absolute;
-  top: 0;
-  left: 0;
-  border: 0;
-  transform-origin: 0 0;
-  pointer-events: none !important;
-  background: #fff;
-}
-
 .fleet-deck-library-hit-layer {
   position: absolute;
   inset: 0;
   z-index: 4;
+  pointer-events: none !important;
 }
+.fleet-deck-library-block-zone { pointer-events: auto; }
+.fleet-deck-library-open { font: inherit; cursor: pointer; }
 
 .fleet-deck-library-preview-box:hover > .fleet-deck-library-slide-copy > .fleet-deck-copy-btn {
   opacity: 0.92;
@@ -255,8 +245,7 @@
 
 /* Fallback rich-text preview when an unbuilt historical commit has no HTML snapshot */
 .fleet-deck-library-fallback-card {
-  position: absolute;
-  inset: 0;
+  min-height: 140px;
   padding: 8px 10px;
   overflow-y: auto;
   background: #fafbfe;

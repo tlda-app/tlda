@@ -39,7 +39,7 @@
  * ran, and reuse refuses a manifest whose version differs. Review discipline,
  * enforced by reading the diff — there is no automated staleness check.
  */
-export const WALK_VERSION = 18
+export const WALK_VERSION = 19
 
 export interface LinearLayoutRect {
   left: number
@@ -148,6 +148,29 @@ export interface LinearFrame {
   ground?: string | null
   /** The canvas marks laid over this slide, as the bridge read them back. */
   marks?: unknown[] | null
+  /** Source-stamped regions measured with this PNG, normalized to its full box. */
+  sourceBoxes?: CaptureSourceBox[]
+}
+
+export interface CaptureSourceBox {
+  file: string | null
+  line: number
+  endLine: number
+  kind: string
+  left: number
+  top: number
+  width: number
+  height: number
+}
+
+export interface SlidePngOptions {
+  viewportW?: number
+  viewportH?: number
+  dsf?: number
+  /** Exact output width in pixels; authored layout is unchanged. */
+  pixelWidth?: number
+  sourceBoxes?: boolean
+  ground?: string
 }
 
 /** Per-frame capture metadata stashed for a headless invoker (hold mode). */
@@ -224,13 +247,18 @@ function fail(message: string): never {
   throw new Error(`[linearize] ${message}`)
 }
 
-function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
+function withTimeout<T>(promise: Promise<T>, ms: number, what: string, signal?: AbortSignal): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | null = null
+  let abort = () => {}
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error(`[linearize] timed out waiting for ${what}`)), ms)
+    abort = () => reject(new Error('[linearize] cancelled'))
+    signal?.addEventListener('abort', abort, { once: true })
+    if (signal?.aborted) abort()
   })
   return Promise.race([promise, timeout]).finally(() => {
     if (timer) clearTimeout(timer)
+    signal?.removeEventListener('abort', abort)
   })
 }
 
@@ -284,7 +312,7 @@ interface CloneDriver {
   close(): void
 }
 
-function driveClone(frame: HTMLIFrameElement): CloneDriver | null {
+function driveClone(frame: HTMLIFrameElement, signal?: AbortSignal): CloneDriver | null {
   // Only the window: the clone is often cross-origin (cross-origin asset
   // server is the shipped topology), so its document is unreadable by
   // design. Everything crosses by postMessage — navigation, measurement,
@@ -307,7 +335,7 @@ function driveClone(frame: HTMLIFrameElement): CloneDriver | null {
         }
         window.addEventListener('message', onMessage)
         cleanup = () => window.removeEventListener('message', onMessage)
-      }), ms, `${type} from the linearize clone`).finally(() => cleanup())
+      }), ms, `${type} from the linearize clone`, signal).finally(() => cleanup())
     },
     close() {
       frame.remove()
@@ -462,7 +490,7 @@ async function collectFigures(driver: CloneDriver): Promise<LinearFigure[]> {
  * seen on. The headless runner grounds its screenshots on the same two
  * elements (cli/lib/deck-capture.mjs), so both captures share a ground.
  */
-function viewerGround(): string | undefined {
+export function viewerGround(): string | undefined {
   for (const selector of ['.tl-background', '.tl-container']) {
     const el = document.querySelector(selector)
     if (!el) continue
@@ -475,11 +503,12 @@ function viewerGround(): string | undefined {
   return undefined
 }
 
-async function rasterSlideInClone(driver: CloneDriver, opts: { viewportW?: number; viewportH?: number; dsf?: number } = {}): Promise<{
+async function rasterSlideInClone(driver: CloneDriver, opts: SlidePngOptions = {}): Promise<{
   pngBase64: string
   clip: { x: number; y: number; width: number; height: number }
   ground: string
   marks: unknown[]
+  sourceBoxes: CaptureSourceBox[]
 }> {
   const requestId = `linearize-raster-${++driver.requestId}`
   const answer = driver.nextMessage<{
@@ -490,8 +519,9 @@ async function rasterSlideInClone(driver: CloneDriver, opts: { viewportW?: numbe
     clip?: { x: number; y: number; width: number; height: number }
     ground?: string
     marks?: unknown[]
+    sourceBoxes?: CaptureSourceBox[]
   }>('tlda-slide-png', 30_000, data => data.requestId === requestId)
-  driver.window.postMessage({ type: 'tlda-raster-slide', requestId, ...opts, ground: viewerGround() }, '*')
+  driver.window.postMessage({ type: 'tlda-raster-slide', requestId, ...opts, ground: opts.ground ?? viewerGround() }, '*')
   const data = await answer
   if (!data.ok || !data.pngBase64) fail(`in-viewer slide raster failed: ${data.error || 'empty pngBase64'}`)
   return {
@@ -499,6 +529,7 @@ async function rasterSlideInClone(driver: CloneDriver, opts: { viewportW?: numbe
     clip: data.clip || { x: 0, y: 0, width: 1290, height: 1000 },
     ground: data.ground || '#ffffff',
     marks: Array.isArray(data.marks) ? data.marks : [],
+    sourceBoxes: Array.isArray(data.sourceBoxes) ? data.sourceBoxes : [],
   }
 }
 
@@ -533,8 +564,9 @@ async function waitForRelease(key: number): Promise<void> {
 
 export async function collectDeckLinear(
   deckSrc: string,
-  opts: { onProgress?: (progress: LinearizeProgress) => void; onStage?: (stage: LinearizeStage) => void; signal?: AbortSignal; captureHold?: boolean; captureSlidePngs?: { viewportW?: number; viewportH?: number; dsf?: number }; captureSlides?: number[]; captureFrames?: number[]; captureSlideMap?: LinearizeCaptureSlideAddress[]; captureOverlay?: CaptureOverlay | null } = {},
+  opts: { onProgress?: (progress: LinearizeProgress) => void; onStage?: (stage: LinearizeStage) => void; signal?: AbortSignal; captureHold?: boolean; captureSlidePngs?: SlidePngOptions; captureSlides?: number[]; captureFrames?: number[]; captureFinalFrame?: boolean; captureSlideMap?: LinearizeCaptureSlideAddress[]; captureOverlay?: CaptureOverlay | null } = {},
 ): Promise<LinearDeck> {
+  if (opts.signal?.aborted) fail('cancelled')
   const shapeId = `linearize-${Date.now().toString(36)}`
   const hold = opts.captureHold === true
   const captureMode = hold || !!opts.captureSlidePngs
@@ -558,7 +590,7 @@ export async function collectDeckLinear(
     }
   }
   try {
-    const driver = driveClone(frame)
+    const driver = driveClone(frame, opts.signal)
     if (!driver) fail('clone iframe has no window')
     const checkAborted = () => {
       if (opts.signal?.aborted) fail('cancelled')
@@ -568,20 +600,14 @@ export async function collectDeckLinear(
     // and on testing the clone then took 67-78s to get there, past the 60s this
     // wait used to allow, so a capture taken during or just after any rebuild
     // failed. The capture runner's own budget is 600s; allow most of it here.
-    const extent = await stage('extent', () => withTimeout(new Promise<{ slides?: ExtentSlide[]; }>((resolve) => {
-      const onMessage = (event: MessageEvent) => {
-        if (event.source !== driver.window) return
-        if (event.data?.type !== 'tlda-deck-extent') return
-        window.removeEventListener('message', onMessage)
-        resolve(event.data)
-      }
-      window.addEventListener('message', onMessage)
-    }), 300_000, 'deck extent (Reveal ready) from the linearize clone'))
+    const extent = await stage('extent', () => driver.nextMessage<{ slides?: ExtentSlide[] }>('tlda-deck-extent', 300_000))
     const slides = Array.isArray(extent.slides) ? extent.slides : []
     if (slides.length === 0) fail('clone reported no slides')
     if (opts.captureOverlay) await stage('overlay', () => layCloneOverlay(driver, opts.captureOverlay as CaptureOverlay))
     const wantedSlides = captureMode && opts.captureSlides ? new Set(opts.captureSlides) : null
     const wantedFrames = captureMode && opts.captureFrames ? new Set(opts.captureFrames) : null
+    const finalFrameOnly = captureMode && opts.captureFinalFrame === true
+    if (finalFrameOnly && wantedFrames) fail('cannot select final frame and explicit frames together')
     const captureSlideByRuntimeIndex = new Map<number, LinearizeCaptureSlideAddress>()
     if (captureMode && opts.captureSlideMap) {
       const seenSlideIndices = new Set<number>()
@@ -664,7 +690,10 @@ export async function collectDeckLinear(
         checkAborted()
         frameNumber = f + 1
         opts.onProgress?.({ slide: s + 1, totalSlides: slides.length, frame: f + 1, totalFrames })
-        const selected = !wantedFrames || wantedFrames.has(f + 1)
+        // Pictures need the final visible state. Keep the existing ordered
+        // fragment walk and its settle replies, but do not measure or raster
+        // the intermediate states that no picture consumer will display.
+        const selected = finalFrameOnly ? f === totalFrames - 1 : !wantedFrames || wantedFrames.has(f + 1)
         if (selected) {
           if (captureMode && slideBox && (slideBox.x + slideBox.w > cloneW || slideBox.y + slideBox.h > cloneH)) {
             // Late-loaded pictures or wide display math can outgrow the initial
@@ -708,7 +737,9 @@ export async function collectDeckLinear(
             ruleEvidenceComplete: measured.ruleEvidenceComplete,
             overflowXPx: measured.overflowXPx,
             slideBox,
-            ...(rastered ? { pngBase64: rastered.pngBase64, clip: rastered.clip, ground: rastered.ground, ...(opts.captureOverlay ? { marks: rastered.marks } : {}) } : {}),
+            ...(rastered ? { pngBase64: rastered.pngBase64, clip: rastered.clip, ground: rastered.ground,
+              ...(opts.captureSlidePngs?.sourceBoxes ? { sourceBoxes: rastered.sourceBoxes } : {}),
+              ...(opts.captureOverlay ? { marks: rastered.marks } : {}) } : {}),
           })
           if (hold) {
             const entry: LinearizeCaptureFrame = {

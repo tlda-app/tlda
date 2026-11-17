@@ -62,6 +62,7 @@ async function run(
     return { linear: await job, calls, captures: parent.__tldaLinearizeFrames as Array<{ key: number; fragmentResetElapsedMs?: number; cloneH: number; slideBox: { y: number; h: number; authoredHeight?: number; offsetHeight?: number; scrollHeight?: number } }> }
   } finally {
     clearInterval(release)
+    assert.equal(listeners.size, 0, 'capture wait listeners are removed on completion or cancellation')
     Object.assign(globalThis, { window: priorWindow, document: priorDocument, requestAnimationFrame: priorRaf })
   }
 }
@@ -75,6 +76,28 @@ test('selected states skip a stalled unrequested slide and all unrequested measu
   assert.deepEqual(calls.filter(c => c.type === 'tlda-measure-rendered-lines').map(c => c.frame), [1, 1, 2, 2])
   assert.equal(calls.filter(c => c.type === 'tlda-fragment-next').length, 2, 'native fragment order is preserved')
   t.diagnostic(`selected capture ${(performance.now() - before).toFixed(2)}ms; unrequested slide has no response`)
+})
+
+test('slide pictures capture only the final fragment state through the existing walk', async () => {
+  const { linear, calls } = await run({ captureHold: true, captureSlides: [1], captureFinalFrame: true })
+  assert.deepEqual(linear.frames.map(f => [f.slideIndex, f.frame, f.totalFrames]), [[1, 4, 4]])
+  assert.equal(linear.frames[0].blocks[0].text, 's0f3')
+  assert.ok(calls.every(c => c.slide === 0), 'unrequested slides are never visited')
+  assert.deepEqual(calls.filter(c => c.type === 'tlda-measure-rendered-lines').map(c => c.frame), [3, 3])
+  assert.equal(calls.filter(c => c.type === 'tlda-fragment-next').length, 3,
+    'all fragment transitions retain their normal ordered settle')
+})
+
+test('final-frame selection cannot silently override an explicit frame selection', async () => {
+  await assert.rejects(run({ captureHold: true, captureSlides: [1], captureFrames: [1], captureFinalFrame: true }),
+    /final frame and explicit frames/)
+})
+
+test('leaving view aborts a pending capture reply without retaining the message listener', async () => {
+  const controller = new AbortController()
+  await assert.rejects(run({ captureSlidePngs: { pixelWidth: 480 }, captureSlides: [1], signal: controller.signal,
+    onStage: stage => { if (stage.stage === 'slide-goto' && stage.state === 'running') controller.abort() },
+  }, 0), /cancelled/)
 })
 
 test('a slow capture keeps the addressed frame held until the invoker releases it', async t => {

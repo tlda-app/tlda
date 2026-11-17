@@ -1349,6 +1349,32 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
     }
   }
 
+  // Source stamps travel with the raster, in its coordinate system. This
+  // keeps Library copy targets paired with the pixels they describe even
+  // after the short-lived capture frame has been removed.
+  function tldaRasterSourceBoxes(slide, w, h) {
+    var base = slide.getBoundingClientRect();
+    if (!(base.width > 0 && base.height > 0)) return [];
+    var sx = slide.offsetWidth / base.width;
+    var sy = slide.offsetHeight / base.height;
+    return Array.from(slide.querySelectorAll('[data-source-line]')).flatMap(function(el) {
+      var line = Number(el.getAttribute('data-source-line'));
+      if (!(line > 0) || el.closest('.fragment:not(.visible), .notes, .discussion')) return [];
+      var source = el.closest('[data-source-file]');
+      var target = el.closest('figure, .quarto-figure, table') || el;
+      var r = target.getBoundingClientRect();
+      if (!(r.width > 0 && r.height > 0)) return [];
+      var left = Math.max(0, (r.left - base.left) * sx / w);
+      var top = Math.max(0, (r.top - base.top) * sy / h);
+      var right = Math.min(1, (r.right - base.left) * sx / w);
+      var bottom = Math.min(1, (r.bottom - base.top) * sy / h);
+      if (!(right > left && bottom > top)) return [];
+      return [{ file: source ? source.getAttribute('data-source-file') : null,
+        line: line, endLine: Number(el.getAttribute('data-source-end-line')) || line,
+        kind: target.tagName.toLowerCase(), left: left, top: top, width: right - left, height: bottom - top }];
+    });
+  }
+
   function tldaRasterizeCurrentSlide(opts) {
     var slide = (window.Reveal && typeof window.Reveal.getCurrentSlide === 'function' && window.Reveal.getCurrentSlide())
       || document.querySelector('.reveal .slides section.present')
@@ -1361,43 +1387,44 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
         if (!le.getAttribute('src') && le.getAttribute('data-src')) le.setAttribute('src', le.getAttribute('data-src'));
       }
     }
-    var authoredW = Math.max(1, Math.ceil(slide.offsetWidth || 1290));
-    var w = Math.max(authoredW, Math.ceil(slide.scrollWidth || 0));
-    var h = Math.max(1, Math.ceil(Math.max(slide.offsetHeight, slide.scrollHeight) || 1000));
-    var sRect = typeof slide.getBoundingClientRect === 'function' ? slide.getBoundingClientRect() : null;
-    if (sRect && sRect.width > 0 && sRect.height > 0 && typeof slide.querySelectorAll === 'function') {
-      var scaleX = authoredW / sRect.width;
-      var scaleY = (slide.offsetHeight || sRect.height) / sRect.height;
-      var contentNodes = slide.querySelectorAll('p, li, dd, dt, blockquote, figcaption, caption, h1, h2, h3, h4, h5, h6, pre, table, .math.display, mjx-container[display="true"], .katex-display, .callout, img, svg, canvas, video, figure, .cell-output-display');
-      for (var ci = 0; ci < contentNodes.length; ci++) {
-        var cn = contentNodes[ci];
-        if (!cn || typeof cn.getBoundingClientRect !== 'function') continue;
-        if (cn.closest && cn.closest('mjx-assistive-mml, .MJX_Assistive_MathML, .katex-mathml, .fragment:not(.visible)')) continue;
-        var cnVisible = true;
-        if (typeof getComputedStyle === 'function') {
-          for (var cur = cn; cur && cur !== slide; cur = cur.parentElement) {
-            var cs = getComputedStyle(cur);
-            if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse' || cs.contentVisibility === 'hidden' || parseFloat(cs.opacity) === 0)) {
-              cnVisible = false;
-              break;
+    return tldaRasterCss().then(function(css) {
+      var authoredW = Math.max(1, Math.ceil(slide.offsetWidth || 1290));
+      var w = Math.max(authoredW, Math.ceil(slide.scrollWidth || 0));
+      var h = Math.max(1, Math.ceil(Math.max(slide.offsetHeight, slide.scrollHeight) || 1000));
+      var sRect = typeof slide.getBoundingClientRect === 'function' ? slide.getBoundingClientRect() : null;
+      if (sRect && sRect.width > 0 && sRect.height > 0 && typeof slide.querySelectorAll === 'function') {
+        var scaleX = authoredW / sRect.width;
+        var scaleY = (slide.offsetHeight || sRect.height) / sRect.height;
+        var contentNodes = slide.querySelectorAll('p, li, dd, dt, blockquote, figcaption, caption, h1, h2, h3, h4, h5, h6, pre, table, .math.display, mjx-container[display="true"], .katex-display, .callout, img, svg, canvas, video, figure, .cell-output-display');
+        for (var ci = 0; ci < contentNodes.length; ci++) {
+          var cn = contentNodes[ci];
+          if (!cn || typeof cn.getBoundingClientRect !== 'function') continue;
+          if (cn.closest && cn.closest('mjx-assistive-mml, .MJX_Assistive_MathML, .katex-mathml, .fragment:not(.visible)')) continue;
+          var cnVisible = true;
+          if (typeof getComputedStyle === 'function') {
+            for (var cur = cn; cur && cur !== slide; cur = cur.parentElement) {
+              var cs = getComputedStyle(cur);
+              if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse' || cs.contentVisibility === 'hidden' || parseFloat(cs.opacity) === 0)) {
+                cnVisible = false;
+                break;
+              }
             }
           }
-        }
-        if (!cnVisible) continue;
-        var cr = cn.getBoundingClientRect();
-        if (cr && cr.width > 0 && cr.height > 0) {
-          w = Math.max(w, Math.ceil((cr.right - sRect.left) * scaleX));
-          h = Math.max(h, Math.ceil((cr.bottom - sRect.top) * scaleY));
+          if (!cnVisible) continue;
+          var cr = cn.getBoundingClientRect();
+          if (cr && cr.width > 0 && cr.height > 0) {
+            w = Math.max(w, Math.ceil((cr.right - sRect.left) * scaleX));
+            h = Math.max(h, Math.ceil((cr.bottom - sRect.top) * scaleY));
+          }
         }
       }
-    }
-    // The ground: the viewer canvas's own colour when the walk found an
-    // opaque one, else the deck theme's background (--r-background-color),
-    // which is what the canvas takes on from the deck. The deck document
-    // itself is transparent in deck mode, so neither comes from its boxes.
-    var themeGround = getComputedStyle(document.documentElement).getPropertyValue('--r-background-color').trim();
-    var ground = (opts && typeof opts.ground === 'string' && opts.ground) || themeGround || '#ffffff';
-    return tldaRasterCss().then(function(css) {
+      // The ground: the viewer canvas's own colour when the walk found an
+      // opaque one, else the deck theme's background (--r-background-color),
+      // which is what the canvas takes on from the deck. The deck document
+      // itself is transparent in deck mode, so neither comes from its boxes.
+      var themeGround = getComputedStyle(document.documentElement).getPropertyValue('--r-background-color').trim();
+      var ground = (opts && typeof opts.ground === 'string' && opts.ground) || themeGround || '#ffffff';
+      var sourceBoxes = opts && opts.sourceBoxes ? tldaRasterSourceBoxes(slide, w, h) : [];
       var clone = slide.cloneNode(true);
       var origEls = [slide].concat(Array.prototype.slice.call(slide.querySelectorAll('*')));
       var cloneEls = [clone].concat(Array.prototype.slice.call(clone.querySelectorAll('*')));
@@ -1487,7 +1514,9 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
           + '<foreignObject x="0" y="0" width="' + w + '" height="' + h + '">' + serialized + '</foreignObject></svg>';
         var viewportW = Number(opts && opts.viewportW) || 1400;
         var dsf = Number(opts && opts.dsf) || 1;
-        var scale = Math.min(1, viewportW / 1400) * dsf;
+        var pixelWidth = Number(opts && opts.pixelWidth);
+        var scale = Number.isFinite(pixelWidth) && pixelWidth > 0
+          ? pixelWidth / w : Math.min(1, viewportW / 1400) * dsf;
         var outW = Math.max(1, Math.ceil(w * scale));
         var outH = Math.max(1, Math.ceil(h * scale));
         // A data: URL, not a blob: URL: Chrome taints a canvas that draws a
@@ -1514,6 +1543,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
                 clip: { x: 0, y: 0, width: outW, height: outH },
                 ground: ground,
                 marks: marks,
+                sourceBoxes: sourceBoxes,
               });
             } catch (err) {
               reject(err);
@@ -1614,6 +1644,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
         clip: res.clip,
         ground: res.ground,
         marks: res.marks || [],
+        sourceBoxes: res.sourceBoxes || [],
       }, '*');
     }, function(e) {
       target.postMessage({
