@@ -1,8 +1,6 @@
 /** A sortable column of the agents table: the header that sorts by it names it. */
 export type AgentPanelSort = 'active' | 'name' | 'model' | 'ctx' | 'task' | 'project'
-/** Which agents the table lists: everyone live, or only the awake. */
-export type AgentPanelScope = 'all' | 'awake'
-export type AgentPanelView = { sort: AgentPanelSort; asc: boolean; scope: AgentPanelScope }
+export type AgentPanelView = { sort: AgentPanelSort; asc: boolean }
 
 const SORTS: readonly AgentPanelSort[] = ['active', 'name', 'model', 'ctx', 'task', 'project']
 
@@ -23,7 +21,6 @@ export function normalizeAgentsView(value: unknown): AgentPanelView {
   return {
     sort,
     asc: sort === stored.sort && typeof stored.asc === 'boolean' ? stored.asc : firstClickAscending(sort),
-    scope: stored.scope === 'awake' ? 'awake' : 'all',
   }
 }
 

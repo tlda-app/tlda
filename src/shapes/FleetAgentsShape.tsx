@@ -6,6 +6,7 @@
  * fleet-pill shape is created and follows the pointer. Dropping on a
  * fleet-chat updates its filter; dropping on empty canvas creates a new chat.
  */
+import { PersistentCornerButtonSlider } from '../CornerButtonSlider'
 import {
   BaseBoxShapeUtil,
   atom,
@@ -23,7 +24,7 @@ import { sameListItemProps, sortableAgent } from './fleet-agent-list-item'
 // @ts-ignore — vanilla JS module
 import { daemonCapabilityFor } from '../fleet/daemon-capabilities.mjs'
 import { Virtuoso } from 'react-virtuoso'
-import { useFleetAgents, useFleetAgentTotals, useFleetTasks, useFleetContext, useFleetProjectChoices, useFleetMintProjects, useFleetBookCollections, useFleetIdentity, resolveFleetAgentLabelIds, fleetEphemeral, fleetDurable, hibernateSession, spawnAgent, loadNextAgentsPage, loadAwakeFleetAgents } from '../fleet-data-adapter'
+import { useFleetAgents, useFleetTasks, useFleetContext, useFleetProjectChoices, useFleetMintProjects, useFleetBookCollections, useFleetIdentity, resolveFleetAgentLabelIds, fleetEphemeral, fleetDurable, hibernateSession, spawnAgent, loadNextAgentsPage, loadAwakeFleetAgents } from '../fleet-data-adapter'
 import { useFleetChatAgents } from '../fleet-data-adapter'
 import { agentPanelSortDescription, clickColumn, fleetAgentProject, normalizeAgentsView, shouldPageMoreAgentRows, type AgentPanelSort, type AgentPanelView } from './fleet-agent-panel-order'
 import { bookPickerRows } from '../../shared/project-picker.mjs'
@@ -55,7 +56,7 @@ import {
 } from './FleetAgentDirectoryRow'
 import { fleetAgentModelLabel, fleetAgentModelCatalogOrder, fleetTableDeadRowToAgent, orderFleetAgentDirectory, projectFleetAgentDirectoryContext } from './FleetAgentDirectoryModel'
 import { FleetAgentHoverHost, useFleetAgentHoverActions } from './FleetAgentHoverCard'
-import { getFleetHttpBase, getSpawnMailbox, ensureFleetAgentsHeld } from '../fleet/fleet-data.mjs'
+import { getSpawnMailbox, ensureFleetAgentsHeld } from '../fleet/fleet-data.mjs'
 import { confirmedMintAgent, mintOutcome, type MintOutcome } from '../fleet/mint-outcome'
 import { AgentPanelFilterPicker, AgentFilterGlyph, MintGlyph, type AgentFilterField } from './AgentPanelFilterPicker'
 import { EMPTY_AGENT_PANEL_FILTER, agentPanelFilterSummary, type AgentPanelFilter } from './agent-panel-filter'
@@ -638,7 +639,6 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   const currentDoc = docCtx?.projectName || ''
   const agents = useFleetAgents(frameId)
   const chatAgents = useFleetChatAgents(frameId)
-  const agentTotals = useFleetAgentTotals(frameId)
   const tasks = useFleetTasks(frameId)
   const { startDrag } = usePillDrag()
   const [expandedId, setExpandedId] = useState<string | null>(null)
@@ -712,9 +712,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     if (notice) setSpawnNotice(notice)
   }, [agents, optimisticAgents])
 
-  // The table's own state: the sorted column and its direction, and whether it
-  // lists everyone or only the awake. Set by clicking a header or the footer's
-  // filter, nowhere else.
+  // Headers own the table's sort; awake/hibernating state never gates rows.
   const [view, setView] = useState<AgentPanelView>(() => normalizeAgentsView(getPref('fleet-agents-view')))
   useEffect(() => subscribePref(() => setView(normalizeAgentsView(getPref('fleet-agents-view')))), [])
   const updateView = (next: AgentPanelView) => { setView(next); setPref('fleet-agents-view', next) }
@@ -727,49 +725,21 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     loadAwakeFleetAgents().catch((error: Error) => console.warn('[fleet] awake agents unavailable:', error.message))
   }, [frameId])
 
-  // Show-dead toggle (tail-11): hiding the dead is a panel option, default
-  // off, not the query. On, the panel merges a dead snapshot — the 200 most
-  // recently seen dead rows — under the live SSE list, which stays the
-  // authority: a reanimated agent renders from the live row, never twice.
-  // Snapshot, not subscription: death is terminal, so nothing on this list
-  // changes except by reanimate-then-retoggle.
-  const [showDead, setShowDead] = useState(false)
   const { id: userId } = useFleetIdentity()
   const [panelFilter, setPanelFilter] = useState<AgentPanelFilter>({ ...EMPTY_AGENT_PANEL_FILTER })
   const [filterOpen, setFilterOpen] = useState(false)
   const [filterField, setFilterField] = useState<AgentFilterField>('name')
   const [filterQuery, setFilterQuery] = useState('')
-  const filteredRoster = useAgentPanelFilter(panelFilter, userId || '', showDead, filterOpen, !!frameId?.startsWith('shape:'))
+  const filteredRoster = useAgentPanelFilter(panelFilter, userId || '', false, filterOpen, !!frameId?.startsWith('shape:'))
   const filterSummary = agentPanelFilterSummary(panelFilter)
-  const [deadAgents, setDeadAgents] = useState<any[]>([])
-  useEffect(() => {
-    if (!showDead) {
-      setDeadAgents([])
-      return
-    }
-    let cancelled = false
-    fetch(`${getFleetHttpBase()}/api/fleet-table?filter=${encodeURIComponent('dead')}&limit=200`)
-      .then((res) => res.json())
-      .then((data: any) => {
-        if (cancelled) return
-        setDeadAgents(Array.isArray(data?.agents) ? data.agents.map(fleetTableDeadRowToAgent) : [])
-      })
-      .catch(() => {
-        if (cancelled) return
-        setDeadAgents([])
-      })
-    return () => { cancelled = true }
-  }, [showDead])
   const listedAgents = useMemo(() => {
     if (filteredRoster.active) {
       const heldById = new Map(agents.map((agent: any) => [agent.id, agent]))
       return filteredRoster.rows.map(row => heldById.get(row.id) || fleetTableDeadRowToAgent(row))
     }
-    if (!showDead || deadAgents.length === 0) return agents
-    const liveIds = new Set(agents.map((a: any) => a.id))
-    return [...agents, ...deadAgents.filter((a: any) => a && !liveIds.has(a.id))]
-  }, [agents, showDead, deadAgents, filteredRoster.active, filteredRoster.rows])
-  const directoryContext = useMemo(() => projectFleetAgentDirectoryContext(listedAgents, showDead, { tasks }), [listedAgents, showDead, tasks])
+    return agents
+  }, [agents, filteredRoster.active, filteredRoster.rows])
+  const directoryContext = useMemo(() => projectFleetAgentDirectoryContext(listedAgents, false, { tasks }), [listedAgents, tasks])
   useEffect(() => {
     if (!frameId?.startsWith('shape:')) ensureFleetAgentsHeld(directoryContext.missingParentIds)
   }, [directoryContext, frameId])
@@ -873,6 +843,14 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   const [catName] = useState(() => CAT_NAMES[Math.floor(Math.random() * CAT_NAMES.length)])
   const spawnInputRef = useRef<HTMLInputElement>(null)
   const [spawnFocused, setSpawnFocused] = useState(false)
+  const openFieldSelector = (action: string) => {
+    if (action !== 'filter' && action !== 'mint') return
+    setFilterOpen(action === 'filter')
+    setSpawnFocused(action === 'mint')
+    if (action === 'mint') void refreshMintProjects()
+    spawnInputRef.current?.focus()
+  }
+
   const [dropdownIdx, setDropdownIdx] = useState(-1) // -1 = nothing highlighted
   const [dropdownDismissed, setDropdownDismissed] = useState(false)
   const selectedModelOptions = useMemo(
@@ -988,7 +966,6 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     const liveIds = new Set<string>()
     const list: any[] = []
     for (const a of directoryContext.agents) {
-      if (view.scope === 'awake' && fleetAgentCategory(a) !== 'awake') continue
       // The same time the Active column shows (toFleetAgentDirectoryRow).
       const raw = a.last_active || a.last_seen || a.registered_at
       const parsed = raw ? new Date(raw).getTime() : 0
@@ -1021,13 +998,6 @@ function FleetAgentsInner({ shape }: { shape: any }) {
       project: agent => orderKeys.projects.get(agent.id) || '',
     }, { tasks })
   }, [directoryContext, view, orderKeys, tasks, contextPercent, getTasksForAgent])
-
-  // Playback has its own fixed roster; live panels use server-provided totals
-  // that remain stable as virtualized pages materialize.
-  const playbackCounts = useMemo(() => ({
-    awake: sortedAgents.filter(a => fleetAgentCategory(a) === 'awake').length,
-  }), [sortedAgents])
-  const awakeCount = frameId?.startsWith('shape:') ? playbackCounts.awake : agentTotals.awake
 
   const [childFoldOverrides, setChildFoldOverrides] = useState<Record<string, boolean>>({})
   const childFolding = useMemo(
@@ -1084,7 +1054,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   const lastPagedRowCountRef = useRef(-1)
   useEffect(() => {
     lastPagedRowCountRef.current = -1
-  }, [view, showDead])
+  }, [view])
 
   // Clean up any permanent pill shapes that were children of this panel (legacy)
   const cleanedRef = useRef(false)
@@ -1210,36 +1180,14 @@ function FleetAgentsInner({ shape }: { shape: any }) {
           {filteredRoster.loading ? 'Searching agents…' : 'Search more agents'}
         </button>}
 
-        {/* Footer: which agents the table lists. A tap on "awake" lists only
-            the awake and a drag still drops the awake pill onto a chat. */}
-        <div className="fleet-agents-footer">
-          <span className="fleet-agents-scope" role="group" aria-label="Show agents" onPointerDown={stopEventPropagation}>
-            <button
-              type="button"
-              className={'fleet-agents-scope-btn' + (view.scope === 'awake' ? ' is-active' : '')}
-              aria-pressed={view.scope === 'awake'}
-              title="Show only awake agents (drag onto a chat to address them)"
-              style={{ touchAction: 'none' }}
-              onPointerDown={(e) => { e.stopPropagation(); startDrag(e, 'label', 'awake', 'awake', fleetAgentLabelColor('awake'), () => updateView({ ...view, scope: view.scope === 'awake' ? 'all' : 'awake' })) }}
-            >{awakeCount} awake</button>
-            <button
-              type="button"
-              className={'fleet-agents-scope-btn' + (view.scope === 'all' ? ' is-active' : '')}
-              aria-pressed={view.scope === 'all'}
-              title="Show all agents"
-              onClick={() => updateView({ ...view, scope: 'all' })}
-            >all</button>
-            {!frameId?.startsWith('shape:') && (
-              <button
-                type="button"
-                className={'fleet-agents-scope-btn' + (showDead ? ' is-active' : '')}
-                aria-pressed={showDead}
-                title="Also list the 200 most recently seen dead agents"
-                onClick={() => setShowDead(on => !on)}
-              >dead</button>
-            )}
-          </span>
-          <span className={'fleet-agents-spawn-btns' + (spawnFocused || filterOpen ? ' is-open' : '')} onPointerDown={stopEventPropagation}>
+        <div className="fleet-agents-footer" onPointerDown={stopEventPropagation} onTouchStart={stopEventPropagation} onTouchEnd={stopEventPropagation}>
+          <span className={'fleet-agents-spawn-btns' + (spawnFocused || filterOpen ? ' is-open' : '')} onPointerDown={stopEventPropagation}
+            onBlur={e => {
+              if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
+              setSpawnFocused(false)
+              setFilterOpen(false)
+              setDropdownIdx(-1)
+            }}>
             {filterOpen && <AgentPanelFilterPicker filter={panelFilter} field={filterField} query={filterQuery}
               options={filteredRoster.options} loading={filteredRoster.loading} error={filteredRoster.error}
               onField={field => { setFilterField(field); setFilterQuery(''); spawnInputRef.current?.focus() }}
@@ -1284,24 +1232,17 @@ function FleetAgentsInner({ shape }: { shape: any }) {
             <span className="fleet-agents-spawn-input-wrap">
               <input
                 ref={spawnInputRef}
-                className={'fleet-agents-spawn-search' + (!filterOpen && spawnInvalid ? ' is-invalid' : '')}
+                className={'fleet-agents-spawn-search' + (spawnFocused && !filterOpen && spawnInvalid ? ' is-invalid' : '')}
                 value={filterOpen ? filterQuery : spawnDoc}
-                title={filterOpen ? 'Type to narrow filter values' : spawnTooltip}
+                title={filterOpen ? 'Type to narrow filter values' : spawnFocused ? spawnTooltip : undefined}
                 aria-label={filterOpen ? `Find ${filterField} filter values` : 'Mint agent'}
-                aria-invalid={(!filterOpen && spawnInvalid) || undefined}
-                aria-describedby={!filterOpen && spawnInvalid ? 'fleet-agents-spawn-error' : undefined}
+                aria-invalid={(spawnFocused && !filterOpen && spawnInvalid) || undefined}
+                aria-describedby={spawnFocused && !filterOpen && spawnInvalid ? 'fleet-agents-spawn-error' : undefined}
                 autoCapitalize="off"
                 autoComplete="off"
                 autoCorrect="off"
                 name="tlda-fleet-agent-spawn-target"
                 spellCheck={false}
-                onFocus={() => { if (!filterOpen) { setSpawnFocused(true); void refreshMintProjects() } }}
-                onBlur={(e) => {
-                  if (e.currentTarget.closest('.fleet-agents-spawn-btns')?.contains(e.relatedTarget as Node | null)) return
-                  setSpawnFocused(false)
-                  setFilterOpen(false)
-                  setDropdownIdx(-1)
-                }}
                 onChange={(e) => { if (filterOpen) { setFilterQuery(e.target.value); return }; setSpawnDoc(e.target.value); setSpawnError(''); setSpawnNotice(''); setDropdownIdx(-1); setDropdownDismissed(false) }}
                 onKeyDown={(e) => {
                   e.stopPropagation()
@@ -1315,6 +1256,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                     }
                     return
                   }
+                  if (!spawnFocused) return
                   if (e.key === 'ArrowDown') {
                     e.preventDefault()
                     setDropdownDismissed(false)
@@ -1348,19 +1290,18 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                 }}
                 placeholder={filterOpen ? `find ${filterField}` : spawnFocused ? '' : 'mint a new agent'}
               />
-              <span className="fleet-agents-field-actions">
-                <button type="button" className={'fleet-agents-field-button' + (filterOpen || filteredRoster.active ? ' is-active' : '')}
+              <PersistentCornerButtonSlider className="fleet-composer-gutter fleet-agents-field-actions" onSelect={openFieldSelector}>
+                <button type="button" className="fleet-agents-field-button"
+                  data-composer-rail-action="filter" data-composer-rail-label="Filter"
                   title="Filter agents" aria-label="Filter agents" aria-expanded={filterOpen}
-                  onMouseDown={e => e.preventDefault()} onClick={() => {
-                    setFilterOpen(open => !open); setSpawnFocused(false); setFilterQuery('')
-                    if (!filterOpen) requestAnimationFrame(() => spawnInputRef.current?.focus())
-                  }}><AgentFilterGlyph /></button>
-                <button type="button" className={'fleet-agents-field-button' + (spawnFocused && !filterOpen ? ' is-active' : '')}
+                  onClick={e => { if (e.detail === 0) openFieldSelector('filter') }}><AgentFilterGlyph /></button>
+                <button type="button" className="fleet-agents-field-button"
+                  data-composer-rail-action="mint" data-composer-rail-label="Mint"
                   title="Mint" aria-label="Mint" aria-expanded={spawnFocused && !filterOpen}
-                  onMouseDown={e => e.preventDefault()} onClick={() => { setFilterOpen(false); setSpawnFocused(true); void refreshMintProjects(); requestAnimationFrame(() => spawnInputRef.current?.focus()) }}><MintGlyph /></button>
-              </span>
+                  onClick={e => { if (e.detail === 0) openFieldSelector('mint') }}><MintGlyph /></button>
+              </PersistentCornerButtonSlider>
               {spawnFocused && !filterOpen && <span className="fleet-agents-spawn-ghost"><span style={{ visibility: 'hidden' }}>{spawnDoc}</span>{getGhostCompletion(spawnDoc, projectList, catName, defaultMintProject, spawnModels, defaultSpawnModel, activeOptionSpecs)}</span>}
-              {!filterOpen && (spawnInvalid || spawnNotice) && (
+              {spawnFocused && !filterOpen && (spawnInvalid || spawnNotice) && (
                 <span id="fleet-agents-spawn-error" className={'fleet-agents-spawn-error' + (!spawnInvalid ? ' fleet-agents-spawn-notice' : '')} role={spawnInvalid ? 'alert' : 'status'}>
                   {spawnInvalid ? spawnTooltip : spawnNotice}
                 </span>

@@ -2424,12 +2424,9 @@ html.mousemove .fleet-chat-shape .lifecycle-card:hover > .drag-handle {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  /* A narrow rail (the 3-col layout's ~157px Agents panel) puts the filter on
-     one row and the mint input on a second; see the @container rule below. */
   container-type: inline-size;
   border-top: 1px solid rgba(128, 128, 128, 0.08);
   font-size: calc(var(--fleet-base-font, 11px) * 0.818182);
-  /* Readable at rest: its left side is the table's awake/all filter. */
   opacity: var(--fleet-agents-chrome-rest);
   flex-shrink: 0;
   transition: opacity 0.2s;
@@ -3131,33 +3128,16 @@ body.phone-mode .fleet-agents-shape .fleet-agents-body::-webkit-scrollbar-thumb 
   display: flex;
   gap: 3px;
   align-items: center;
-  /* Wide enough to show a full project:name:model:effort spec, but capped so it
-     sits right-of-center with a clear gap from the awake/hibernating count on the
-     left (the footer's space-between pushes the capped input toward the right
-     edge) — not crowding the whole row. */
-  flex: 1 1 110px;
+  flex: 1 1 100%;
   min-width: 0;
-  max-width: 50%;
-  margin-left: 10px;
+  position: relative;
 }
-.fleet-agents-shape .fleet-agents-spawn-btns.is-open {
-  position: absolute;
-  z-index: 20;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  max-width: none;
-  height: 20px;
-  margin-left: 0;
-  padding: 0 6px 0 8px;
-  box-sizing: border-box;
-  background: var(--surface);
-}
+.fleet-agents-shape .fleet-agents-spawn-btns.is-open { z-index: 20; }
 .fleet-agents-shape .fleet-agents-mint-picker {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: 20px;
+  bottom: 100%;
   height: 154px;
   display: grid;
   grid-template-columns: minmax(72px, 30%) 1fr;
@@ -3231,16 +3211,6 @@ body.phone-mode .fleet-agents-shape .fleet-agents-body::-webkit-scrollbar-thumb 
   flex: 1;
   min-width: 0;
 }
-.fleet-agents-shape .fleet-agents-field-actions {
-  position: absolute;
-  right: 2px;
-  top: 0;
-  bottom: 0;
-  display: flex;
-  align-items: center;
-  z-index: 2;
-  background: var(--surface);
-}
 .fleet-agents-shape .fleet-agents-field-button {
   border: 0;
   background: transparent;
@@ -3250,8 +3220,7 @@ body.phone-mode .fleet-agents-shape .fleet-agents-body::-webkit-scrollbar-thumb 
   align-items: center;
   cursor: pointer;
 }
-.fleet-agents-shape .fleet-agents-field-button:hover,
-.fleet-agents-shape .fleet-agents-field-button.is-active {
+.fleet-agents-shape .fleet-agents-field-button:hover {
   color: var(--text-bright);
   background: var(--glass-4);
 }
@@ -3276,14 +3245,14 @@ body.phone-mode .fleet-agents-shape .fleet-agents-body::-webkit-scrollbar-thumb 
 }
 .fleet-agents-shape .fleet-agents-applied-filter span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
 .fleet-agents-shape .fleet-agents-applied-filter button { border: 0; background: transparent; color: inherit; cursor: pointer; }
-.fleet-agents-shape .fleet-agents-footer:has(.fleet-agents-applied-filter) .fleet-agents-spawn-btns.is-open { bottom: 20px; }
 .fleet-agents-shape .fleet-agents-spawn-search {
   background: transparent;
   color: var(--text);
   border: 1px solid rgba(128,128,128,0.2);
   border-radius: 3px;
   font-size: calc(var(--fleet-base-font, 11px) * 0.727273);
-  padding: 2px 42px 2px 4px;
+  padding: 2px 4px 2px 60px;
+  min-height: calc(var(--fleet-base-font, 11px) * 1.4 + 10px);
   width: 100%;
   font-family: inherit;
   outline: none;
@@ -3297,7 +3266,8 @@ body.phone-mode .fleet-agents-shape .fleet-agents-body::-webkit-scrollbar-thumb 
 @media (max-width: 600px) {
   .fleet-agents-shape .fleet-agents-spawn-search {
     font-size: calc(var(--fleet-base-font, 11px) * 1.454545);
-    padding: 4px 6px;
+    padding: 4px 6px 4px 86px;
+    min-height: 44px;
   }
 }
 .fleet-agents-shape .fleet-agents-spawn-search.is-invalid,
@@ -3330,7 +3300,7 @@ body.phone-mode .fleet-agents-shape .fleet-agents-body::-webkit-scrollbar-thumb 
   top: 0;
   left: 0;
   right: 0;
-  padding: 2px 4px;
+  padding: 2px 4px 2px 60px;
   font-size: calc(var(--fleet-base-font, 11px) * 0.727273);
   font-family: inherit;
   color: var(--text-dim);
@@ -4468,7 +4438,7 @@ a[data-doc-url][data-link-state="unavailable"],
 
 /* Composer utility rail: terminal, traffic toggle, contextual bottom, and clear stay
    normal buttons, while the rail gives phone users a forgiving touch band. */
-.fleet-chat-shape .fleet-composer-gutter {
+:is(.fleet-chat-shape, .fleet-agents-shape) .fleet-composer-gutter {
   position: absolute;
   left: 6px;
   top: -5px;
@@ -4510,7 +4480,7 @@ a[data-doc-url][data-link-state="unavailable"],
    actually the whole area, it could just be a strip, in the centre. That's
    probably even better because it says, like, this is a slider." It also cannot
    spill past the composer the way a filled background did. */
-.fleet-chat-shape .fleet-composer-gutter::before {
+:is(.fleet-chat-shape, .fleet-agents-shape) .fleet-composer-gutter::before {
   content: '';
   position: absolute;
   left: 3px;
@@ -4529,9 +4499,9 @@ a[data-doc-url][data-link-state="unavailable"],
    moving (main.tsx), so a rail you hovered and held still on went dark under
    your own cursor. Pointer capability is the actual question here. */
 @media (hover: hover) {
-  .fleet-chat-shape .fleet-composer-gutter:hover::before { opacity: var(--ui-tone-full); }
+  :is(.fleet-chat-shape, .fleet-agents-shape) .fleet-composer-gutter:hover::before { opacity: var(--ui-tone-full); }
 }
-.fleet-chat-shape .fleet-composer-gutter.rail-dragging::before {
+:is(.fleet-chat-shape, .fleet-agents-shape) .fleet-composer-gutter.rail-dragging::before {
   opacity: var(--ui-tone-full);
 }
 /* Skip: "the hover would highlight a strip in the center and also all the tools.
@@ -4539,10 +4509,10 @@ a[data-doc-url][data-link-state="unavailable"],
    at rest so they stay out of the way; touching the rail brings the whole set up
    together, which is what says they are one control. */
 @media (hover: hover) {
-  .fleet-chat-shape .fleet-composer-gutter:hover [data-composer-rail-action] { opacity: var(--ui-tone-rest); }
-  .fleet-chat-shape .fleet-composer-gutter [data-composer-rail-action]:hover { opacity: var(--ui-tone-full); }
+  :is(.fleet-chat-shape, .fleet-agents-shape) .fleet-composer-gutter:hover [data-composer-rail-action] { opacity: var(--ui-tone-rest); }
+  :is(.fleet-chat-shape, .fleet-agents-shape) .fleet-composer-gutter [data-composer-rail-action]:hover { opacity: var(--ui-tone-full); }
 }
-.fleet-chat-shape .fleet-composer-gutter.rail-dragging [data-composer-rail-action] {
+:is(.fleet-chat-shape, .fleet-agents-shape) .fleet-composer-gutter.rail-dragging [data-composer-rail-action] {
   opacity: var(--ui-tone-rest);
 }
 /* Bigger marks are a phone want, not a desktop one. Skip, after seeing 1.5x and
@@ -4551,12 +4521,12 @@ a[data-doc-url][data-link-state="unavailable"],
    maybe that's a thing where we special case that." So the desktop rail is back
    to its original size and only phone mode scales. Scaling rather than resizing
    keeps them out of layout, so the composer's height is untouched either way. */
-body.phone-mode .fleet-chat-shape .fleet-composer-gutter svg {
+body.phone-mode :is(.fleet-chat-shape, .fleet-agents-shape) .fleet-composer-gutter svg {
   transform: scale(1.2);
   transform-origin: center;
 }
 @media (any-pointer: coarse) {
-  .fleet-chat-shape .fleet-composer-gutter {
+  :is(.fleet-chat-shape, .fleet-agents-shape) .fleet-composer-gutter {
     --composer-rail-hit-slop: max(0px, calc((var(--fleet-touch-target, 36px) - (1.4em + 10px)) / 2));
     padding-top: var(--composer-rail-hit-slop);
     padding-bottom: var(--composer-rail-hit-slop);
@@ -4566,7 +4536,7 @@ body.phone-mode .fleet-chat-shape .fleet-composer-gutter svg {
 }
 body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: calc(var(--fleet-base-font, 11px) * 0.981818); }
 
-.fleet-chat-shape .corner-button-slider-preview {
+:is(.fleet-chat-shape, .fleet-agents-shape) .corner-button-slider-preview {
   position: absolute;
   top: -20px;
   transform: translateX(-50%) translateY(-2px);
@@ -4583,7 +4553,7 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
   white-space: nowrap;
   animation: fleet-composer-rail-lift 140ms ease-out;
 }
-.tl-theme__dark .fleet-chat-shape .corner-button-slider-preview {
+.tl-theme__dark :is(.fleet-chat-shape, .fleet-agents-shape) .corner-button-slider-preview {
   background: rgba(18, 18, 22, 0.9);
 }
 @keyframes fleet-composer-rail-lift {
@@ -6530,13 +6500,6 @@ html[data-theme="dark"] .message-body .chat-mark-cut-atom { background: rgba(230
 .chip-hover-popover .reference-preview-file-line > span:last-child { white-space: pre-wrap; word-break: break-word; }
 .chip-hover-popover .reference-preview-action { margin-top: 6px; cursor: pointer; }
 
-/* The footer's filter: which agents the table lists. */
-.fleet-agents-shape .fleet-agents-scope {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
 .fleet-agents-shape .fleet-agents-scope-btn {
   background: none;
   border: 1px solid transparent;
@@ -6548,35 +6511,11 @@ html[data-theme="dark"] .message-body .chat-mark-cut-atom { background: rgba(230
   opacity: 0.7;
   white-space: nowrap;
 }
-.fleet-agents-shape .fleet-agents-scope-btn.is-active {
-  opacity: 1;
-  border-color: rgba(128, 128, 128, 0.45);
-}
-/* Narrow rail: two 20px rows, the filter above the full-width mint input. At
-   the 14px default the three filter labels alone are ~145px of text, wider than
-   a 157px rail's row, so the filter takes the mint input's smaller type. The
-   open input stays in its row instead of overlaying the footer, so the footer
-   keeps its height while the spec is typed. */
-@container (max-width: 299px) {
-  .fleet-agents-shape .fleet-agents-scope {
-    min-height: 20px;
-    flex-wrap: wrap;
-    gap: 1px;
-    margin-left: -4px;
-    font-size: calc(var(--fleet-base-font, 11px) * 0.727273);
-  }
-  .fleet-agents-shape .fleet-agents-scope-btn {
-    padding: 0 1px;
-  }
-  .fleet-agents-shape .fleet-agents-spawn-btns,
-  .fleet-agents-shape .fleet-agents-spawn-btns.is-open {
-    position: relative;
-    flex-basis: 100%;
-    max-width: none;
-    height: 20px;
-    margin-left: 0;
-    padding: 0;
-  }
+@media (any-pointer: coarse) {
+  .fleet-agents-shape .fleet-agents-field-button { min-width: 36px; min-height: 36px; justify-content: center; }
+  .fleet-agents-shape .fleet-agents-spawn-search { min-height: 44px; padding-left: 86px; }
+  .fleet-agents-shape .fleet-agents-spawn-ghost { padding-left: 86px; }
+  .fleet-agents-shape .fleet-composer-gutter { top: 4px; }
 }
 
 /* Only HUD edge controls escape their panel's stacking context. The inert

@@ -81,7 +81,7 @@ const DEFAULTS = {
   'voice-finalize-wait-ms': 1500 as number,
   'readability-profiles': DEFAULT_READABILITY_PROFILES as ReadabilityProfiles,
   'fleet-font-size': 11 as number,
-  'fleet-agents-view': { sort: 'active', asc: false, scope: 'all' } as import('./shapes/fleet-agent-panel-order').AgentPanelView,
+  'fleet-agents-view': { sort: 'active', asc: false } as import('./shapes/fleet-agent-panel-order').AgentPanelView,
   'fleet-maximized-size': null as { w: number; h: number } | null,
   // Default fleet layout sizing (used by createFleetLayout). margin-gap is the
   // distance from each document edge to the near edge of the fleet shapes in

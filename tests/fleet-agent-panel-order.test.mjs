@@ -4,22 +4,22 @@ import { agentPanelSortDescription, agentPanelActivityOrder, agentPanelColumnOrd
 
 test('a stored view from before the table sorted by its headers reads as the default', () => {
   // The two shapes stored on testing on 2026-11-14.
-  assert.deepEqual(normalizeAgentsView({ sort: 'active', foldProjects: false }), { sort: 'active', asc: false, scope: 'all' })
-  assert.deepEqual(normalizeAgentsView({ sort: 'priority', foldProjects: false }), { sort: 'active', asc: false, scope: 'all' })
+  assert.deepEqual(normalizeAgentsView({ sort: 'active', foldProjects: false }), { sort: 'active', asc: false })
+  assert.deepEqual(normalizeAgentsView({ sort: 'priority', foldProjects: false }), { sort: 'active', asc: false })
   for (const old of ['contact', 'status']) assert.equal(normalizeAgentsView({ sort: old }).sort, 'active')
-  assert.deepEqual(normalizeAgentsView(null), { sort: 'active', asc: false, scope: 'all' })
-  assert.deepEqual(normalizeAgentsView({ sort: 'model', asc: false, scope: 'awake' }), { sort: 'model', asc: false, scope: 'awake' })
-  assert.deepEqual(normalizeAgentsView({ sort: 'name' }), { sort: 'name', asc: true, scope: 'all' }, 'a missing direction is the column\'s natural one')
+  assert.deepEqual(normalizeAgentsView(null), { sort: 'active', asc: false })
+  assert.deepEqual(normalizeAgentsView({ sort: 'model', asc: false, scope: 'awake' }), { sort: 'model', asc: false })
+  assert.deepEqual(normalizeAgentsView({ sort: 'name' }), { sort: 'name', asc: true }, 'a missing direction is the column\'s natural one')
 })
 
 test('a header click sorts names A→Z and quantities biggest first; a second click reverses', () => {
   for (const sort of ['name', 'model', 'project']) assert.equal(firstClickAscending(sort), true, sort)
   for (const sort of ['active', 'ctx', 'task']) assert.equal(firstClickAscending(sort), false, sort)
-  const view = { sort: 'active', asc: false, scope: 'awake' }
+  const view = { sort: 'active', asc: false }
   const byName = clickColumn(view, 'name')
-  assert.deepEqual(byName, { sort: 'name', asc: true, scope: 'awake' })
-  assert.deepEqual(clickColumn(byName, 'name'), { sort: 'name', asc: false, scope: 'awake' })
-  assert.deepEqual(clickColumn(byName, 'ctx'), { sort: 'ctx', asc: false, scope: 'awake' })
+  assert.deepEqual(byName, { sort: 'name', asc: true })
+  assert.deepEqual(clickColumn(byName, 'name'), { sort: 'name', asc: false })
+  assert.deepEqual(clickColumn(byName, 'ctx'), { sort: 'ctx', asc: false })
 })
 
 const agents = [
@@ -30,7 +30,7 @@ const agents = [
 ]
 
 test('Model header reverses catalog order like the other headers and ignores retired modes', () => {
-  let view = { sort: 'active', asc: false, scope: 'all' }
+  let view = { sort: 'active', asc: false }
   const descriptions = []
   for (let i = 0; i < 3; i++) {
     view = clickColumn(view, 'model')
@@ -42,7 +42,7 @@ test('Model header reverses catalog order like the other headers and ignores ret
     'Model · catalog first–last (group, then level; unknown last)',
   ])
   for (const modelOrder of ['catalog', 'name', 'price']) {
-    assert.deepEqual(normalizeAgentsView({ sort: 'model', modelOrder, asc: false }), { sort: 'model', asc: false, scope: 'all' })
+    assert.deepEqual(normalizeAgentsView({ sort: 'model', modelOrder, asc: false }), { sort: 'model', asc: false })
   }
   for (const sort of ['name', 'active', 'ctx', 'task', 'project']) {
     assert.notEqual(agentPanelSortDescription({ sort, asc: true }), agentPanelSortDescription({ sort, asc: false }))
