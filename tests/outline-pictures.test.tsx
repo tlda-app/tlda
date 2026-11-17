@@ -159,3 +159,61 @@ test('the picture stays until a frame inside the viewer reports its slide ready'
     await act(async () => root.unmount())
   }
 })
+
+// A deck frame as the viewer holds it: same origin, Reveal on its current slide.
+function makeDeck(frame: HTMLIFrameElement) {
+  const section = frame.contentDocument!.createElement('section')
+  frame.contentDocument!.body.appendChild(section)
+  Object.assign(frame.contentWindow!, { Reveal: { getCurrentSlide: () => section, getIndices: () => ({ h: 2, v: 0 }) } })
+}
+
+test('a frame that was ready before the viewer listened still clears the picture', async () => {
+  const { useLiveFrameReady } = await import('../src/overlays/viewerPicture')
+  const states: boolean[] = []
+  const wrapEl = document.createElement('div')
+  const frame = document.createElement('iframe')
+  wrapEl.appendChild(frame)
+  document.body.appendChild(wrapEl)
+  makeDeck(frame) // its slide-ready message went out before anything listened
+  function Viewer({ picture }: { picture: { documentPath: string; slideId: string } }) {
+    const wrap = React.useRef<HTMLElement | null>(wrapEl)
+    states.push(useLiveFrameReady(picture, wrap))
+    return null
+  }
+  const root = createRoot(document.getElementById('root')!)
+  const picture = { documentPath: '/docs/deck/decks/deck.html', slideId: 'second' }
+  try {
+    await act(async () => root.render(React.createElement(Viewer, { picture })))
+    assert.equal(states.at(-1), true, 'the frame already shows its slide')
+    await act(async () => root.render(React.createElement(Viewer, { picture: { ...picture } })))
+    assert.equal(states.at(-1), true, 'the same slide in a fresh object does not bring the picture back')
+  } finally {
+    await act(async () => root.unmount())
+    wrapEl.remove()
+  }
+})
+
+test('a frame that becomes the deck after mount clears the picture when it loads', async () => {
+  const { useLiveFrameReady } = await import('../src/overlays/viewerPicture')
+  const states: boolean[] = []
+  const wrapEl = document.createElement('div')
+  const frame = document.createElement('iframe')
+  wrapEl.appendChild(frame)
+  document.body.appendChild(wrapEl)
+  function Viewer({ picture }: { picture: { documentPath: string; slideId: string } }) {
+    const wrap = React.useRef<HTMLElement | null>(wrapEl)
+    states.push(useLiveFrameReady(picture, wrap))
+    return null
+  }
+  const root = createRoot(document.getElementById('root')!)
+  try {
+    await act(async () => root.render(React.createElement(Viewer, { picture: { documentPath: '/docs/deck/decks/deck.html', slideId: 'second' } })))
+    assert.equal(states.at(-1), false, 'a blank frame is not the slide')
+    makeDeck(frame)
+    await act(async () => { frame.dispatchEvent(new dom.window.Event('load')) })
+    assert.equal(states.at(-1), true)
+  } finally {
+    await act(async () => root.unmount())
+    wrapEl.remove()
+  }
+})
