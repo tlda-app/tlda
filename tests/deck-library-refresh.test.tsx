@@ -50,6 +50,7 @@ test('Library keeps unchanged previews through pending refreshes and refreshes c
   Object.assign(globalThis, {
     window: dom.window, document: dom.window.document, localStorage: dom.window.localStorage,
     DOMParser: dom.window.DOMParser, IS_REACT_ACT_ENVIRONMENT: true,
+    MutationObserver: dom.window.MutationObserver,
     libraryEditor: { getCurrentPageShapes: () => [{ type: 'html-page', props: { source: 'decks/lesson.qmd' } }] },
   })
   Object.assign(globalThis, {
@@ -198,6 +199,25 @@ test('Library keeps unchanged previews through pending refreshes and refreshes c
       assert.equal(JSON.parse(JSON.parse(frames()[0].dataset.pictureKey!)[0])[1], `build-${buildId}`)
       assert.equal(viewerImage().src, frames()[0].src, 'Library and independent consumer share the new capture')
       assert.equal(viewerImage().dataset.pictureCurrent, 'true')
+
+      const lightKey = frames()[0].dataset.pictureKey
+      Object.assign(globalThis, { holdPicture: () => new Promise<void>(resolve => { finishPicture = resolve }) })
+      await act(async () => { document.documentElement.dataset.theme = 'dark' })
+      await settle()
+      assert.equal(frames()[0].dataset.pictureCurrent, 'false', 'Library rejects light pixels after a scheme switch')
+      assert.equal(viewerImage().dataset.pictureCurrent, 'false', 'independent outline consumer follows the same resolved scheme')
+      assert.match(document.body.textContent!, /Updating/)
+      Object.assign(globalThis, { holdPicture: null })
+      await act(async () => finishPicture!())
+      await settle()
+      assert.equal(frames()[0].dataset.pictureCurrent, 'true')
+      assert.notEqual(frames()[0].dataset.pictureKey, lightKey)
+      assert.equal(JSON.parse(frames()[0].dataset.pictureKey!).at(-1), 'dark')
+      assert.equal(viewerImage().src, frames()[0].src)
+      await act(async () => { document.documentElement.dataset.theme = 'light' })
+      await settle()
+      assert.equal(frames()[0].dataset.pictureKey, lightKey, 'a matching cached light picture is current again')
+      assert.equal(frames()[0].dataset.pictureCurrent, 'true')
     } finally { await act(async () => viewer.unmount()); viewerContainer.remove() }
 
     // The new Open action must reveal its viewer even from the maximized panel.

@@ -3,8 +3,9 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 import { JSDOM } from 'jsdom'
+import { applyIframeDarkMode } from '../../src/iframeTheme.ts'
 
-test('thumbnail raster uses exact pixel width and carries source regions from the captured geometry', async () => {
+test('thumbnail raster preserves frame theme, exact pixel width, and source regions', async () => {
   const source = readFileSync(new URL('./html-injector.mjs', import.meta.url), 'utf8')
   const functions = source.slice(source.indexOf('  function tldaRasterSourceBoxes('), source.indexOf('  // ---- canvas marks over the slides'))
   const dom = new JSDOM('<!doctype html><div class="reveal"><div class="slides"><section id="s" data-source-file="decks/lesson.qmd"><p data-source-line="12" data-source-end-line="14">Content</p></section></div></div>')
@@ -17,10 +18,11 @@ test('thumbnail raster uses exact pixel width and carries source regions from th
   const create = document.createElement.bind(document)
   document.createElement = name => name === 'canvas' ? { width: 0, height: 0,
     getContext: () => ({ fillRect() {}, drawImage() {} }), toDataURL: () => 'data:image/png;base64,cGl4ZWxz' } : create(name)
+  let rasterSvg = ''
   const context = { document, window: { Reveal: { getCurrentSlide: () => slide } },
     getComputedStyle: dom.window.getComputedStyle.bind(dom.window), XMLSerializer: dom.window.XMLSerializer,
-    tldaRasterCss: async () => '', tldaReadSlideMarks: () => [],
-    Image: class { set src(_) { queueMicrotask(() => this.onload()) } } }
+    tldaRasterCss: async () => [...document.styleSheets].flatMap(sheet => [...sheet.cssRules].map(rule => rule.cssText)).join('\n'), tldaReadSlideMarks: () => [],
+    Image: class { set src(value) { rasterSvg = decodeURIComponent(value.slice(value.indexOf(',') + 1)); queueMicrotask(() => this.onload()) } } }
   vm.createContext(context)
   vm.runInContext(functions, context)
   try {
@@ -39,5 +41,33 @@ test('thumbnail raster uses exact pixel width and carries source regions from th
     const legacy = await context.tldaRasterizeCurrentSlide({ viewportW: 700, dsf: 1 })
     assert.equal(legacy.clip.width, 645, 'existing capture geometry stays unchanged')
     assert.equal(legacy.sourceBoxes.length, 0, 'source measurement is opt-in')
+
+    // Apply the real visible-frame helper, then inspect the actual raster's
+    // serialized styles and content tree, not a second theme implementation.
+    const frame = { contentDocument: document, contentWindow: { postMessage() {} } }
+    const semantic = document.createElement('span')
+    semantic.className = 'twocolor-red'
+    semantic.textContent = 'Semantic colour'
+    slide.appendChild(semantic)
+    for (const dark of [true, false]) {
+      applyIframeDarkMode(frame, dark)
+      await context.tldaRasterizeCurrentSlide({ pixelWidth: 600 })
+      assert.match(rasterSvg, /<html[ >]/, 'raster retains the html element required by the shared theme selectors')
+      const svgDoc = new dom.window.DOMParser().parseFromString(rasterSvg, 'image/svg+xml')
+      assert.equal(svgDoc.querySelector('parsererror'), null, svgDoc.querySelector('parsererror')?.textContent)
+      const capturedRoot = svgDoc.querySelector('foreignObject > *')
+      assert.equal(capturedRoot.localName, 'html', 'raster preserves html selectors instead of dropping the theme on a div')
+      const rasterDom = new JSDOM(capturedRoot.outerHTML)
+      try {
+        const rasterRoot = rasterDom.window.document.documentElement
+        assert.equal(rasterRoot.matches('html.tlda-dark'), dark)
+        assert.equal(rasterDom.window.getComputedStyle(rasterRoot).filter, dom.window.getComputedStyle(document.documentElement).filter,
+          'the PNG input retains the visible frame filter')
+        assert.equal(rasterDom.window.getComputedStyle(rasterRoot.querySelector('.twocolor-red')).filter,
+          dom.window.getComputedStyle(semantic).filter, 'semantic colours retain the same counter-filter')
+        if (dark) assert.equal(rasterDom.window.getComputedStyle(rasterRoot).backgroundColor, 'rgb(255, 255, 255)',
+          'the shared helper ground is inside the filter, so it becomes dark with the content')
+      } finally { rasterDom.window.close() }
+    }
   } finally { dom.window.close() }
 })

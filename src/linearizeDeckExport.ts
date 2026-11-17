@@ -32,6 +32,8 @@
  * capturing, so a clipped state errors instead of shipping.
  */
 
+import { applyIframeDarkMode } from './iframeTheme'
+
 /**
  * Walk identity for capture reuse. Bump on ANY change that can move a
  * captured pixel or frame boundary (walk order, settle, measure, figures,
@@ -39,7 +41,7 @@
  * ran, and reuse refuses a manifest whose version differs. Review discipline,
  * enforced by reading the diff — there is no automated staleness check.
  */
-export const WALK_VERSION = 19
+export const WALK_VERSION = 20
 
 export interface LinearLayoutRect {
   left: number
@@ -281,7 +283,7 @@ export function linearizeCloneUrl(deckSrc: string, shapeId: string, captureHold 
   return url.toString()
 }
 
-function createHiddenClone(src: string): HTMLIFrameElement {
+function createHiddenClone(src: string, dark?: boolean): HTMLIFrameElement {
   const frame = document.createElement('iframe')
   // On-screen with real dimensions but fully transparent — and NOT offscreen,
   // and NOT visibility:hidden. Measured in the served topology: Chrome pauses
@@ -299,6 +301,7 @@ function createHiddenClone(src: string): HTMLIFrameElement {
   frame.style.pointerEvents = 'none'
   frame.setAttribute('aria-hidden', 'true')
   frame.tabIndex = -1
+  if (dark !== undefined) frame.onload = () => applyIframeDarkMode(frame, dark)
   frame.src = src
   document.body.appendChild(frame)
   return frame
@@ -564,14 +567,14 @@ async function waitForRelease(key: number): Promise<void> {
 
 export async function collectDeckLinear(
   deckSrc: string,
-  opts: { onProgress?: (progress: LinearizeProgress) => void; onStage?: (stage: LinearizeStage) => void; signal?: AbortSignal; captureHold?: boolean; captureSlidePngs?: SlidePngOptions; captureSlides?: number[]; captureFrames?: number[]; captureFinalFrame?: boolean; captureSlideMap?: LinearizeCaptureSlideAddress[]; captureOverlay?: CaptureOverlay | null } = {},
+  opts: { onProgress?: (progress: LinearizeProgress) => void; onStage?: (stage: LinearizeStage) => void; signal?: AbortSignal; captureHold?: boolean; captureSlidePngs?: SlidePngOptions; captureSlides?: number[]; captureFrames?: number[]; captureFinalFrame?: boolean; captureSlideMap?: LinearizeCaptureSlideAddress[]; captureOverlay?: CaptureOverlay | null; dark?: boolean } = {},
 ): Promise<LinearDeck> {
   if (opts.signal?.aborted) fail('cancelled')
   const shapeId = `linearize-${Date.now().toString(36)}`
   const hold = opts.captureHold === true
   const captureMode = hold || !!opts.captureSlidePngs
   const navigationTimeoutMs = captureMode ? CLONE_CAPTURE_NAVIGATION_TIMEOUT_MS : CLONE_NAVIGATION_TIMEOUT_MS
-  const frame = createHiddenClone(linearizeCloneUrl(deckSrc, shapeId, captureMode))
+  const frame = createHiddenClone(linearizeCloneUrl(deckSrc, shapeId, captureMode), opts.dark)
   let slideNumber = 0
   let frameNumber = 0
   const stage = async <T>(name: string, run: () => Promise<T>): Promise<T> => {
@@ -601,6 +604,8 @@ export async function collectDeckLinear(
     // wait used to allow, so a capture taken during or just after any rebuild
     // failed. The capture runner's own budget is 600s; allow most of it here.
     const extent = await stage('extent', () => driver.nextMessage<{ slides?: ExtentSlide[] }>('tlda-deck-extent', 300_000))
+    // Extent can precede load; apply before the first raster CSS snapshot too.
+    if (opts.dark !== undefined) applyIframeDarkMode(frame, opts.dark)
     const slides = Array.isArray(extent.slides) ? extent.slides : []
     if (slides.length === 0) fail('clone reported no slides')
     if (opts.captureOverlay) await stage('overlay', () => layCloneOverlay(driver, opts.captureOverlay as CaptureOverlay))

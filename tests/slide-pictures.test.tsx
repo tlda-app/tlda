@@ -8,8 +8,10 @@ import type { collectDeckLinear } from '../src/linearizeDeckExport'
 
 let finish: (() => void) | undefined
 let running = 0, maximum = 0, captures = 0
+const capturedSchemes: Array<boolean | undefined> = []
 Object.assign(globalThis, { pictureCapture: async (_url: string, opts: NonNullable<Parameters<typeof collectDeckLinear>[1]>) => {
   captures++; running++; maximum = Math.max(maximum, running)
+  capturedSchemes.push(opts.dark)
   try {
     await new Promise<void>((resolve, reject) => {
       finish = resolve
@@ -32,10 +34,10 @@ const deck = (identity: string): PictureDeck => ({ identity, url: '/docs/lesson/
 const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve() }
 
 test('visible requests deduplicate, batch, serialize, cache, and cancel their one-shot runner', async () => {
-  const a = requestSlidePicture(deck('a'), 's0', 480)
-  const duplicate = requestSlidePicture(deck('a'), 's0', 480)
-  const neighbour = requestSlidePicture(deck('a'), 's1', 480)
-  const b = requestSlidePicture(deck('b'), 's0', 960)
+  const a = requestSlidePicture(deck('a'), 's0', 480, false)
+  const duplicate = requestSlidePicture(deck('a'), 's0', 480, false)
+  const neighbour = requestSlidePicture(deck('a'), 's1', 480, false)
+  const b = requestSlidePicture(deck('b'), 's0', 960, false)
   assert.equal(a.promise, duplicate.promise)
   await flush()
   assert.equal(captures, 1)
@@ -49,10 +51,10 @@ test('visible requests deduplicate, batch, serialize, cache, and cancel their on
   assert.equal(captures, 2)
   finish!()
   assert.equal((await b.promise).width, 960, 'viewer size has its own picture geometry')
-  const warm = requestSlidePicture(deck('a'), 's0', 480)
+  const warm = requestSlidePicture(deck('a'), 's0', 480, false)
   assert.equal(await warm.promise, first)
   assert.equal(captures, 2, 'warm picture makes no frame')
-  const cancel = requestSlidePicture(deck('cancel'), 's0', 480)
+  const cancel = requestSlidePicture(deck('cancel'), 's0', 480, false)
   const rejection = assert.rejects(cancel.promise, /cancelled/)
   await flush()
   cancel.release()
@@ -61,6 +63,25 @@ test('visible requests deduplicate, batch, serialize, cache, and cancel their on
   assert.equal(running, 0)
   assert.equal(maximum, 1)
   for (const r of [a, duplicate, neighbour, b, warm]) r.release()
+})
+
+test('opposite schemes never share a current picture or a capture batch', async () => {
+  const start = capturedSchemes.length
+  const light = requestSlidePicture(deck('scheme'), 's0', 480, false)
+  const dark = requestSlidePicture(deck('scheme'), 's0', 480, true)
+  assert.notEqual(light.key, dark.key)
+  assert.notEqual(light.promise, dark.promise)
+  await flush()
+  finish!()
+  const lightResult = await light.promise
+  await flush()
+  finish!()
+  const darkResult = await dark.promise
+  assert.notEqual(lightResult.key, darkResult.key)
+  assert.deepEqual(capturedSchemes.slice(start), [false, true])
+  const warm = requestSlidePicture(deck('scheme'), 's0', 480, false)
+  assert.equal(await warm.promise, lightResult, 'returning to a cached matching scheme needs no frame')
+  for (const request of [light, dark, warm]) request.release()
 })
 
 test('published build identity invalidates identical HTML after an asset-only build', async () => {
