@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { deckPagePath } from './deckOutlineSources'
 import { onBuildProgressSignal } from './useYjsSync'
-import { useDocumentDarkMode } from './hooks/useDocumentDarkMode'
 import { cachedSlidePicture, loadPictureDeck, pictureKey, requestSlidePicture, type PictureDeck, type SlidePictureResult } from './slidePictures'
 import './SlidePicture.css'
 
@@ -22,7 +21,6 @@ export interface SlidePictureProps {
 
 /** A one-shot PNG, never a retained interactive deck frame. */
 export function SlidePicture({ project, file, slideId, title, documentPath, deck: supplied, onClick, onLoad, children }: SlidePictureProps) {
-  const isDark = useDocumentDarkMode()
   const box = useRef<HTMLDivElement>(null)
   const [visible, setVisible] = useState(false)
   const [pageVisible, setPageVisible] = useState(() => document.visibilityState === 'visible')
@@ -37,7 +35,7 @@ export function SlidePicture({ project, file, slideId, title, documentPath, deck
   const scope = JSON.stringify([project, file, documentPath, epoch])
   const deck = supplied === undefined ? (ownDeck?.scope === scope ? ownDeck.deck : null) : supplied
   const slide = deck?.slides.find(slide => slide.id === slideId)
-  const expected = deck && slide && pixels ? pictureKey(deck, slide, pixels, isDark) : null
+  const expected = deck && slide && pixels ? pictureKey(deck, slide, pixels) : null
   const current = !!picture && picture.key === expected
   const workKey = JSON.stringify([scope, expected])
   const error = failure?.scope === workKey || failure?.scope === scope ? failure.message : null
@@ -80,11 +78,11 @@ export function SlidePicture({ project, file, slideId, title, documentPath, deck
   useEffect(() => {
     if (!active || !deck || !slide || !pixels) return
     let cancelled = false
-    const request = requestSlidePicture(deck, slide.id, pixels, isDark)
+    const request = requestSlidePicture(deck, slide.id, pixels)
     void request.promise.then(result => { if (!cancelled) setPicture({ slide: slideKey, result }) })
       .catch(error => { if (!cancelled) setFailure({ scope: workKey, message: String(error.message || error) }) })
     return () => { cancelled = true; request.release() }
-  }, [active, deck, slide, pixels, isDark, epoch, workKey, slideKey])
+  }, [active, deck, slide, pixels, epoch, workKey, slideKey])
 
   return <div ref={box} className="slide-picture" style={{ aspectRatio: picture ? `${picture.width}/${picture.height}` : `${deck?.width || 1290}/${deck?.height || 1000}` }} onClick={onClick || (() => {
       window.postMessage({ type: 'tlda-slide-activate', projectName: project, slideId }, window.location.origin)

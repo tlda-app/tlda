@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { JSDOM } from 'jsdom'
 import { collectDeckLinear, runViewerDeckCaptureRequest, WALK_VERSION } from '../src/linearizeDeckExport'
 
 async function run(
@@ -44,8 +43,7 @@ async function run(
   const parent = { location: { href: 'https://example.test/', search: '' }, __tldaLinearizeFrames: [] as Array<{ key: number }>, __tldaLinearizeRelease: 0,
     addEventListener: (_: string, fn: (e: unknown) => void) => listeners.add(fn),
     removeEventListener: (_: string, fn: (e: unknown) => void) => listeners.delete(fn) }
-  const dom = new JSDOM('<!doctype html><p>Slide content</p>')
-  const fakeFrame = { style: {} as { height?: string }, setAttribute() {}, contentWindow: clone, contentDocument: dom.window.document, remove() {} }
+  const fakeFrame = { style: {} as { height?: string }, setAttribute() {}, contentWindow: clone, remove() {} }
   Object.assign(globalThis, {
     window: parent,
     document: {
@@ -61,10 +59,9 @@ async function run(
   try {
     const job = collectDeckLinear('https://example.test/deck.html', options)
     emit({ type: 'tlda-deck-extent', slides: runtimeSlides })
-    return { linear: await job, calls, dark: dom.window.document.documentElement.classList.contains('tlda-dark'), filter: dom.window.getComputedStyle(dom.window.document.documentElement).filter, captures: parent.__tldaLinearizeFrames as Array<{ key: number; fragmentResetElapsedMs?: number; cloneH: number; slideBox: { y: number; h: number; authoredHeight?: number; offsetHeight?: number; scrollHeight?: number } }> }
+    return { linear: await job, calls, captures: parent.__tldaLinearizeFrames as Array<{ key: number; fragmentResetElapsedMs?: number; cloneH: number; slideBox: { y: number; h: number; authoredHeight?: number; offsetHeight?: number; scrollHeight?: number } }> }
   } finally {
     clearInterval(release)
-    dom.window.close()
     assert.equal(listeners.size, 0, 'capture wait listeners are removed on completion or cancellation')
     Object.assign(globalThis, { window: priorWindow, document: priorDocument, requestAnimationFrame: priorRaf })
   }
@@ -79,16 +76,6 @@ test('selected states skip a stalled unrequested slide and all unrequested measu
   assert.deepEqual(calls.filter(c => c.type === 'tlda-measure-rendered-lines').map(c => c.frame), [1, 1, 2, 2])
   assert.equal(calls.filter(c => c.type === 'tlda-fragment-next').length, 2, 'native fragment order is preserved')
   t.diagnostic(`selected capture ${(performance.now() - before).toFixed(2)}ms; unrequested slide has no response`)
-})
-
-test('picture capture applies the visible frame theme before the capture walk', async () => {
-  const dark = await run({ captureHold: true, captureSlides: [1], captureFinalFrame: true, dark: true })
-  assert.equal(dark.dark, true)
-  assert.equal(dark.filter, 'invert(0.92) hue-rotate(180deg)')
-  assert.ok(dark.calls.some(call => call.type === 'tlda-dark-mode'))
-  const light = await run({ captureHold: true, captureSlides: [1], captureFinalFrame: true, dark: false })
-  assert.equal(light.dark, false)
-  assert.notEqual(light.filter, dark.filter)
 })
 
 test('slide pictures capture only the final fragment state through the existing walk', async () => {

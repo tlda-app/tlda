@@ -101,7 +101,7 @@ export function loadPictureDeck(path: string, refresh: number): Promise<PictureD
 }
 
 type Job = {
-  key: string; deck: PictureDeck; slide: PictureSlide; pixels: number; dark: boolean; ground: string | undefined; users: number
+  key: string; deck: PictureDeck; slide: PictureSlide; pixels: number; ground: string | undefined; users: number
   promise: Promise<SlidePictureResult>; resolve: (r: SlidePictureResult) => void; reject: (e: unknown) => void
 }
 const pictures = new Map<string, SlidePictureResult>()
@@ -115,8 +115,8 @@ export function cachedSlidePicture(path: string, slideId: string): SlidePictureR
   return [...pictures.values()].reverse().find(picture => picture.documentPath === path && picture.slideId === slideId) || null
 }
 
-export function pictureKey(deck: PictureDeck, slide: PictureSlide, pixels: number, dark: boolean, ground = viewerGround()): string {
-  return JSON.stringify([deck.identity, slide.id, slide.indexh, slide.indexv, 'final', pixels, ground, WALK_VERSION, dark ? 'dark' : 'light'])
+export function pictureKey(deck: PictureDeck, slide: PictureSlide, pixels: number, ground = viewerGround()): string {
+  return JSON.stringify([deck.identity, slide.id, slide.indexh, slide.indexv, 'final', pixels, ground, WALK_VERSION])
 }
 
 /** One short-lived runner; only visible consumers enqueue work. */
@@ -130,12 +130,12 @@ async function captureNext() {
   if (active) return
   const first = [...waiting.values()].find(job => job.users > 0)
   if (!first) return
-  const jobs = [...waiting.values()].filter(job => job.users > 0 && job.deck.identity === first.deck.identity && job.pixels === first.pixels && job.ground === first.ground && job.dark === first.dark).slice(0, 4)
+  const jobs = [...waiting.values()].filter(job => job.users > 0 && job.deck.identity === first.deck.identity && job.pixels === first.pixels && job.ground === first.ground).slice(0, 4)
   const controller = new AbortController()
   active = { jobs, controller }
   try {
     const result = await collectDeckLinear(first.deck.url, {
-      signal: controller.signal, captureFinalFrame: true, dark: first.dark,
+      signal: controller.signal, captureFinalFrame: true,
       captureSlidePngs: { pixelWidth: first.pixels, sourceBoxes: true, ground: first.ground },
       captureSlideMap: jobs.map(job => ({ slideIndex: job.slide.index + 1, indexh: job.slide.indexh, indexv: job.slide.indexv, id: job.slide.id })),
     })
@@ -164,11 +164,11 @@ async function captureNext() {
   }
 }
 
-export function requestSlidePicture(deck: PictureDeck, slideId: string, pixels: number, dark: boolean) {
+export function requestSlidePicture(deck: PictureDeck, slideId: string, pixels: number) {
   const slide = deck.slides.find(slide => slide.id === slideId)
   if (!slide) throw new Error(`Slide ${slideId} is absent from this rendered deck`)
   const ground = viewerGround()
-  const key = pictureKey(deck, slide, pixels, dark, ground)
+  const key = pictureKey(deck, slide, pixels, ground)
   const cached = pictures.get(key)
   if (cached) return { key, promise: Promise.resolve(cached), release() {} }
   let job = waiting.get(key)
@@ -176,7 +176,7 @@ export function requestSlidePicture(deck: PictureDeck, slideId: string, pixels: 
   if (!job) {
     let resolve!: Job['resolve'], reject!: Job['reject']
     const promise = new Promise<SlidePictureResult>((yes, no) => { resolve = yes; reject = no })
-    job = { key, deck, slide, pixels, dark, ground, users: 0, promise, resolve, reject }
+    job = { key, deck, slide, pixels, ground, users: 0, promise, resolve, reject }
     waiting.set(key, job)
   }
   job.users++

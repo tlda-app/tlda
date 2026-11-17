@@ -1498,23 +1498,16 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
           box.appendChild(node);
           node = box;
         }
-        // Preserve html/body selectors too: the visible frame's shared theme
-        // lives on html, including its filter and semantic-colour exceptions.
-        // A div wearing those classes cannot match html.tlda-dark.
+        // Body-level inheritance (font, colour) that selectors on body supply.
         var bs = getComputedStyle(document.body);
-        var root = document.createElement('html');
-        root.className = document.documentElement.className || '';
-        var rootGround = getComputedStyle(document.documentElement).backgroundColor;
-        if (!rootGround || rootGround === 'transparent' || rootGround === 'rgba(0, 0, 0, 0)') rootGround = ground;
-        root.setAttribute('style', 'width:' + w + 'px;height:' + h + 'px;margin:0;padding:0;overflow:hidden;background:' + rootGround + ';');
-        var body = document.createElement('body');
-        body.className = document.body.className || '';
-        body.setAttribute('style', 'width:' + w + 'px;height:' + h + 'px;margin:0;padding:0;overflow:hidden;background:transparent;font-family:' + bs.fontFamily.split('"').join("'") + ';font-size:' + bs.fontSize + ';color:' + bs.color + ';line-height:' + bs.lineHeight + ';');
+        var root = document.createElement('div');
+        root.setAttribute('xmlns', 'http://www.w3.org/1999/xhtml');
+        root.className = (document.documentElement.className || '') + ' ' + (document.body.className || '');
+        root.setAttribute('style', 'width:' + w + 'px;height:' + h + 'px;overflow:hidden;background:transparent;font-family:' + bs.fontFamily.split('"').join("'") + ';font-size:' + bs.fontSize + ';color:' + bs.color + ';line-height:' + bs.lineHeight + ';');
         var style = document.createElement('style');
         style.textContent = css;
         root.appendChild(style);
-        body.appendChild(node);
-        root.appendChild(body);
+        root.appendChild(node);
         var serialized = new XMLSerializer().serializeToString(root);
         var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '">'
           + '<rect width="100%" height="100%" fill="' + String(ground).split('"').join('&quot;') + '"/>'

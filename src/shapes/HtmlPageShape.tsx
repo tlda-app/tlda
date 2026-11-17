@@ -817,7 +817,6 @@ function HtmlPageBackground({ shape: _shape }: { shape: any }) {
 
 export { applyIframeDarkMode } from '../iframeTheme'
 import { applyIframeDarkMode } from '../iframeTheme'
-import { useDocumentDarkMode } from '../hooks/useDocumentDarkMode'
 
 // The deck's mid-zoom look: the bridge draws text as bars and keeps figures,
 // so the whole deck reads at a glance (html-injector.mjs, tlda-gestalt).
@@ -836,7 +835,9 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
   const exporting = useContext(ExportPlayback)
   const project = useContext(ProjectContext)
   const editor = useEditor()
-  const isDark = useDocumentDarkMode()
+  const [isDark, setIsDark] = useState(
+    () => document.documentElement.dataset.theme === 'dark'
+  )
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const layoutReadyCleanupRef = useRef<(() => void) | null>(null)
   useEffect(() => () => { layoutReadyCleanupRef.current?.() }, [])
@@ -885,6 +886,15 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
 
   const detachRglSyncRef = useRef<(() => void) | null>(null)
   const detachCanvasMarksRef = useRef<(() => void) | null>(null)
+
+  useEffect(() => {
+    const root = document.documentElement
+    const syncTheme = () => setIsDark(root.dataset.theme === 'dark')
+    syncTheme()
+    const observer = new MutationObserver(syncTheme)
+    observer.observe(root, { attributes: true, attributeFilter: ['data-theme'] })
+    return () => observer.disconnect()
+  }, [])
 
   useEffect(() => {
     measuredGeometryWriterRef.current = createMeasuredGeometryWriter()
