@@ -146,7 +146,7 @@ export function createSourceCameraTrackScheduler<TFragments = string>({
         runTrack()
       }, settleMs)
     },
-    onInterval() {
+    onFrameChange() {
       if (settleTimer !== null) return
       runTrack()
     },

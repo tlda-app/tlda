@@ -348,7 +348,6 @@ function idleWriteMs(): number {
 const HELD_WRITE = -1
 const SOURCE_CONTEXT_BEFORE = 28
 const SOURCE_CONTEXT_AFTER = 44
-const SOURCE_TRACK_INTERVAL_MS = 250
 const SOURCE_TRACK_LINE_THRESHOLD = 2
 const SOURCE_SPLIT_LINE_WINDOW = 90
 const STORE_API = STORE_HTTP.replace(/\/$/, '')
@@ -1581,6 +1580,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
     void loadLookup(doc.projectName).then((data) => {
       lookup = data
       lookupRef.current = data
+      if (!cancelled) scheduler.onFrameChange()
     })
     const currentMainEditor = () =>
       (typeof window !== 'undefined' && (window as Window & { __tldraw_editor__?: typeof editor }).__tldraw_editor__) || editor
@@ -1653,13 +1653,21 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
       },
       runTrack: track,
     })
-    const interval = window.setInterval(() => scheduler.onInterval(), SOURCE_TRACK_INTERVAL_MS)
+    // Camera changes already arrive through the store. Fragment steps and
+    // loaded HTML anchors arrive from the registered document frame itself.
+    const onFrameChange = (event: MessageEvent) => {
+      if (!['tlda-fragment-state', 'tlda-slide-ready', 'tlda-headings', 'tlda-deck-extent'].includes(event.data?.type)) return
+      const frame = htmlIframeElements.get(event.data?.shapeId)
+      if (!frame?.contentWindow || event.source !== frame.contentWindow) return
+      scheduler.onFrameChange()
+    }
+    window.addEventListener('message', onFrameChange)
     const unsubscribe = currentMainEditor()?.store?.listen?.(() => scheduler.onStoreChange(), { source: 'all', scope: 'all' }) || undefined
     const raf = window.requestAnimationFrame(track)
     return () => {
       cancelled = true
       scheduler.dispose()
-      window.clearInterval(interval)
+      window.removeEventListener('message', onFrameChange)
       window.cancelAnimationFrame(raf)
       if (typeof unsubscribe === 'function') unsubscribe()
     }

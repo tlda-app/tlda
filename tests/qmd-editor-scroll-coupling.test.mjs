@@ -146,8 +146,8 @@ test('source camera track scheduler skips non-camera store churn and coalesces 6
   for (let frame = 1; frame <= 10; frame++) {
     cameraKey = `0:${-100 - frame * 10}:1`
     scheduler.onStoreChange()
-    // Interval ticks during active pan defer to the settle timer.
-    scheduler.onInterval()
+    // Frame reports during active pan defer to the settle timer.
+    scheduler.onFrameChange()
   }
   assert.equal(trackCount, 1, 'no synchronous track() calls during active camera pan')
   assert.equal(timers.size, 1, 'only one trailing settle timer is armed')
@@ -160,8 +160,8 @@ test('source camera track scheduler skips non-camera store churn and coalesces 6
   assert.equal(trackCount, 2)
   assert.equal(seen.camera, '0:-200:1')
 
-  // After settling, interval ticks run track() normally for fragment changes.
-  scheduler.onInterval()
+  // After settling, a frame report runs track() for fragment changes.
+  scheduler.onFrameChange()
   assert.equal(trackCount, 3)
 
   // dispose() cancels any pending settle timer.
