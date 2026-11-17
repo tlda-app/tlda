@@ -44,15 +44,31 @@ function deckArrangementPartner(editor: Editor, shape: PageBox): PageBox | null 
  */
 export function pageOrArrangementNearViewport(editor: Editor, shape: PageBox, pages: number): boolean {
   const viewport = editor.getViewportPageBounds()
-  const near = (page: PageBox) => {
-    const marginX = page.props.w * pages
-    const marginY = page.props.h * pages
-    return page.x + page.props.w > viewport.minX - marginX && page.x < viewport.maxX + marginX
-      && page.y + page.props.h > viewport.minY - marginY && page.y < viewport.maxY + marginY
-  }
-  if (near(shape)) return true
+  const bounds = { x: viewport.minX, y: viewport.minY, w: viewport.maxX - viewport.minX, h: viewport.maxY - viewport.minY }
+  if (pageNearBounds(shape, bounds, pages)) return true
   const partner = deckArrangementPartner(editor, shape)
-  return !!partner && near(partner)
+  return !!partner && pageNearBounds(partner, bounds, pages)
+}
+
+/**
+ * Whether a page should keep its live frame for the viewport drawing it. The
+ * main canvas counts a deck's two arrangements as one and measures from its
+ * own viewport. A clip viewport (`clip`: the page area it shows, or null while
+ * it is not registered) measures from what it shows and draws one
+ * arrangement: measuring it from the main viewport loaded a deck's Writing copy
+ * into every slide preview opened from the Writing layout.
+ */
+export function pageNearItsViewport(editor: Editor, shape: PageBox, pages: number, clip?: { x: number; y: number; w: number; h: number } | null): boolean {
+  if (clip === undefined) return pageOrArrangementNearViewport(editor, shape, pages)
+  return !!clip && pageNearBounds(shape, clip, pages)
+}
+
+/** Within `pages` page-sizes of `bounds` on both axes. */
+export function pageNearBounds(page: PageBox, bounds: { x: number; y: number; w: number; h: number }, pages: number): boolean {
+  const marginX = page.props.w * pages
+  const marginY = page.props.h * pages
+  return page.x + page.props.w > bounds.x - marginX && page.x < bounds.x + bounds.w + marginX
+    && page.y + page.props.h > bounds.y - marginY && page.y < bounds.y + bounds.h + marginY
 }
 
 /**

@@ -90,6 +90,26 @@ export function getOptionalVisibilityViewport(editor: Editor, viewportId: TLView
   }
 }
 
+/**
+ * The page area a registered visibility viewport shows, or null while it is not
+ * registered. tldraw's own rule for a viewport (`getViewportPageBounds`): the
+ * camera is relative to the viewport's box, so where that box sits on screen is
+ * not part of it. Adding the box's screen offset put every panel away from the
+ * screen's corner looking at the wrong place, and a page shown only in such a
+ * panel (a card's document) never loaded.
+ */
+export function visibilityViewportPageBounds(editor: Editor, viewportId: TLViewportId): { x: number; y: number; w: number; h: number } | null {
+  const registered = getOptionalVisibilityViewport(editor, viewportId)
+  if (!registered) return null
+  const z = registered.camera.z || 1
+  return {
+    x: -registered.camera.x,
+    y: -registered.camera.y,
+    w: registered.screenBounds.w / z,
+    h: registered.screenBounds.h / z,
+  }
+}
+
 export function useIsInViewport(shapeId: string): boolean {
   const editor = useEditor()
   const { viewportId, keepMounted } = useContext(VisibilityViewportContext)
@@ -99,27 +119,13 @@ export function useIsInViewport(shapeId: string): boolean {
     if (!bounds) return true  // unknown → assume visible
     let vp = editor.getViewportPageBounds()
     if (viewportId) {
-      const registered = getOptionalVisibilityViewport(editor, viewportId)
+      const own = visibilityViewportPageBounds(editor, viewportId)
       // Viewport not yet registered → we can't compute correct bounds, so
       // assume visible. Using the main viewport as fallback here causes a
       // false "not in viewport" for fleet shapes (which live far off the main
       // canvas), triggering a MOUNT→UNMOUNT→MOUNT flicker on every HUD init.
-      if (!registered) return true
-      // tldraw's own rule for a viewport (`getViewportPageBounds`): the camera
-      // is relative to the viewport's box, so where that box sits on screen is
-      // not part of it. Adding the box's screen offset put every panel away
-      // from the screen's corner looking at the wrong place, and a page shown
-      // only in such a panel (a card's document) never loaded.
-      const z = registered.camera.z || 1
-      const x = -registered.camera.x
-      const y = -registered.camera.y
-      vp = {
-        ...vp,
-        x,
-        y,
-        w: registered.screenBounds.w / z,
-        h: registered.screenBounds.h / z,
-      } as typeof vp
+      if (!own) return true
+      vp = { ...vp, ...own } as typeof vp
     }
     const zoom = editor.getZoomLevel()
     const m = MARGIN_PX / zoom  // convert screen px to page coords

@@ -3,7 +3,7 @@ import test from 'node:test'
 import type { Editor } from 'tldraw'
 import type { SvgDocument } from '../src/loaders/types'
 import { deckArrangementOptions, deckLayout } from '../src/loaders/deckLayout'
-import { deckArrangementLevel, deckArrangementPresented, deckWritingShapeId, deckWritingUrl, pageOrArrangementNearViewport, reconcileDeckWritingShape } from '../src/loaders/deckWriting'
+import { deckArrangementLevel, deckArrangementPresented, deckWritingShapeId, deckWritingUrl, pageNearItsViewport, pageOrArrangementNearViewport, reconcileDeckWritingShape } from '../src/loaders/deckWriting'
 import { keepDeckPresentation, releaseDeckPresentation } from '../src/deckNavHandshake'
 import { documentFlowAxis } from '../src/shapes/document-flow-axis'
 import { isDocumentPageShape, spatialDeckStripInView } from '../src/shapes/document-pages'
@@ -130,6 +130,25 @@ test('each arrangement keeps the other one mounted while either is in view', () 
   look({ minX: 90000, maxX: 91400, minY: 90000, maxY: 91000 })
   assert.equal(pageOrArrangementNearViewport(editor, primary as never, 3), false)
   assert.equal(pageOrArrangementNearViewport(editor, writing as never, 3), false)
+})
+
+// A slide preview opened from the Writing layout is a clip viewport looking at
+// the canvas deck while the main view looks at the Writing copy. Measured from
+// the main viewport, the Writing copy loaded a second full deck, unseen, into
+// every preview.
+test('a clip viewport keeps live only the arrangement it shows', () => {
+  const { editor, document, primary, look } = setup()
+  const writing = reconcileDeckWritingShape(editor, document, true)!
+  writing.props.h = 14000
+  // The main view is far down the Writing strip; the preview shows a slide of the canvas deck.
+  look({ minX: -3870, maxX: -2470, minY: 12000, maxY: 13000 })
+  const preview = { x: 4000, y: 0, w: 1290, h: 1000 }
+  assert.equal(pageNearItsViewport(editor, primary as never, 3, preview), true, 'the preview draws the canvas deck')
+  assert.equal(pageNearItsViewport(editor, writing as never, 3, preview), false, 'and not the Writing copy the main view is on')
+  assert.equal(pageNearItsViewport(editor, writing as never, 3, null), false, 'an unregistered clip loads nothing yet')
+  // The main canvas keeps its rule: both arrangements stay live together.
+  assert.equal(pageNearItsViewport(editor, primary as never, 3), true)
+  assert.equal(pageNearItsViewport(editor, writing as never, 3), true)
 })
 
 test('the presented deck keeps both arrangements at full detail, and only that deck', () => {

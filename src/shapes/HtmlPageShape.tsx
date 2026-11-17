@@ -37,10 +37,10 @@ import {
   recordHtmlNavigationStart,
 } from '../html-page-navigation-history'
 import { spatialLodLevelForZoom } from '../spatialDocumentWorld'
-import { getOptionalVisibilityViewport, useIsInViewport, useVisibilityViewportId, useViewportFullDetail } from './useIsInViewport'
+import { getOptionalVisibilityViewport, useIsInViewport, useVisibilityViewportId, useViewportFullDetail, visibilityViewportPageBounds } from './useIsInViewport'
 import { PDF_HEIGHT } from '../layoutConstants'
 import { deckLayout, deckArrangementOptions, DECK_FRAME_OUTSET, withMeasuredHeights, type DeckSlideRect } from '../loaders/deckLayout'
-import { deckArrangementLevel, deckArrangementPresented, pageOrArrangementNearViewport } from '../loaders/deckWriting'
+import { deckArrangementLevel, deckArrangementPresented, pageNearItsViewport, pageOrArrangementNearViewport } from '../loaders/deckWriting'
 import { holdDeckStill } from '../deckCameraHold'
 import { deckReloadAddress, noteDeckFragmentReport, noteDeckFrameLoaded } from '../deckFramePlace'
 import { isDeckNavActive, postDeckNavActive, slideIframe } from '../deckNavHandshake'
@@ -1075,10 +1075,16 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
   // when the spacing changes.
   // A deck's Preview and Writing arrangements count as one: switching between
   // them keeps both frames live instead of reloading the one switched to.
-  const isNearMainViewport = useValue('near-viewport-' + shape.id,
-    () => pageOrArrangementNearViewport(editor, shape, PREFETCH_PAGES),
-    [editor, shape.id, shape.x, shape.y, shape.props.w, shape.props.h])
-  const isNearViewport = isTemporaryMarkdownColumn || isInActiveViewport || isNearMainViewport
+  //
+  // A clip viewport (annotation viewer, DocView, card) prefetches around what
+  // IT shows, not around the main canvas, and draws one arrangement only. Asking
+  // the main viewport here put a deck's Writing copy into every slide preview
+  // opened from the Writing layout: a second full deck loaded, unseen, on each
+  // open (the copy is where the main view is looking, not where the preview is).
+  const isNearOwnViewport = useValue('near-viewport-' + shape.id + (viewportId ?? ''),
+    () => pageNearItsViewport(editor, shape, PREFETCH_PAGES, viewportId ? visibilityViewportPageBounds(editor, viewportId) : undefined),
+    [editor, viewportId, shape.id, shape.x, shape.y, shape.props.w, shape.props.h])
+  const isNearViewport = isTemporaryMarkdownColumn || isInActiveViewport || isNearOwnViewport
   // ONE PAGE WHEN THE ROUTE NAMES ONE. An app route to a page of a book
   // (`/docs/<project>/app/<page>`) aims the camera at that page, and every
   // other page of the document still sits beside it in the strip, so the
