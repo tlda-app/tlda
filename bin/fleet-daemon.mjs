@@ -3045,7 +3045,14 @@ _onPermissionLedgerProcessBindingChange = () => {
 async function handleServerMessage(msg) {
   if (machineRpc.handleReply(msg)) return
   if (msg.type === 'head-changed' || msg.type === 'HeadChanged') {
-    await sourceSync.headChanged(msg.project, msg.revision || msg.sourceRevision || null)
+    try {
+      await sourceSync.headChanged(msg.project, msg.revision || msg.sourceRevision || null)
+    } catch (error) {
+      // The executor closes before the broker during planned shutdown. An
+      // interrupted head notification is not a Git failure to report.
+      if (error?.code === 'ERR_DAEMON_GIT_EXECUTOR_UNAVAILABLE' && error.reason === 'closed') return
+      throw error
+    }
     return
   }
   if (msg.type === 'project-metadata-changed') {
