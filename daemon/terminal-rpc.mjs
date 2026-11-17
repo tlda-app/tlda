@@ -854,7 +854,7 @@ export function createTerminalRpc({
       env: { ...process.env, TERM: 'xterm-256color', TMUX: '', TMUX_PANE: '' },
     })
 
-    const state = { pty, alive: true, recentOutput: '', lastPromptSurfaced: '', cols: size.cols, rows: size.rows, sizePoll: null }
+    const state = { agentId, pty, alive: true, recentOutput: '', lastPromptSurfaced: '', cols: size.cols, rows: size.rows, sizePoll: null }
     terminalWatchPtys.set(tmuxSession, state)
 
     sendMsg({ type: 'terminal-size', agent_id: agentId, cols: size.cols, rows: size.rows })
@@ -903,16 +903,21 @@ export function createTerminalRpc({
   }
 
   function rpcStopTerminalWatch(args = {}) {
-    const { tmuxSession } = resolveTerminalEndpoint(args)
-    checkSession(tmuxSession)
-    const state = terminalWatchPtys.get(tmuxSession)
-    if (!state) return { ok: true, already: true }
-    state.alive = false
-    if (state.sizePoll) { clearInterval(state.sizePoll); state.sizePoll = null }
-    try { state.pty.kill() } catch {
-      // PTY may already be closed by its exit handler.
+    const agentId = args.agent_id || args.agentId
+    if (!agentId) throw new Error('agent id required')
+    // Stop the watches we own, even if the agent's terminal binding has gone
+    // away or moved. No watch means there is nothing to stop; resolving a live
+    // terminal here would turn that successful no-op into an incident.
+    const watches = [...terminalWatchPtys].filter(([, state]) => state.agentId === agentId)
+    if (!watches.length) return { ok: true, already: true }
+    for (const [tmuxSession, state] of watches) {
+      try { state.pty.kill() } catch (error) {
+        if (error?.code !== 'ESRCH') throw error
+      }
+      state.alive = false
+      if (state.sizePoll) { clearInterval(state.sizePoll); state.sizePoll = null }
+      terminalWatchPtys.delete(tmuxSession)
     }
-    terminalWatchPtys.delete(tmuxSession)
     return { ok: true }
   }
 
