@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Store, StoreSchema, createRecordType } from '@tldraw/store'
 import { atom } from '@tldraw/state'
-import { TLSyncClient, getTlsyncProtocolVersion } from '@tldraw/sync-core'
+import { TLSyncClient, getTlsyncProtocolVersion, applyObjectDiff } from '@tldraw/sync-core'
 import { installWindowPanelGeometry } from '../src/shapes/window-panel-geometry.ts'
 
 globalThis.requestAnimationFrame = callback => setTimeout(() => callback(performance.now()), 1)
@@ -170,4 +170,54 @@ test('actual sync rebase does not send retained geometry back with an unrelated 
   const outgoing = await waitFor(() => sent.slice(before).find(msg => msg.type === 'push'))
   assert.ok(outgoing)
   assert.ok(!JSON.stringify(outgoing.diff).includes('"w"'), 'an unrelated edit must not overwrite remote geometry')
+})
+
+test('a new window inherits the latest shared value of each field, not one window’s complete layout', async t => {
+  const store = makeStore()
+  const sent = []
+  let receive
+  const client = new TLSyncClient({ store, presence: atom('presence', null),
+    onLoad() {}, onSyncError: reason => assert.fail(reason), socket: {
+      connectionStatus: 'online', sendMessage: message => sent.push(message),
+      onReceiveMessage: callback => { receive = callback; return () => {} },
+      onStatusChange: () => () => {}, restart: () => assert.fail('unexpected reconnect'),
+    } })
+  t.after(() => client.close())
+  const margin = { ...original, id: 'shape:margin', x: 800 }
+  receive({ type: 'connect', connectRequestId: client.latestConnectRequestId,
+    hydrationType: 'wipe_all', protocolVersion: getTlsyncProtocolVersion(), serverClock: 1,
+    schema: schema.serialize(), diff: { [original.id]: ['put', original], [margin.id]: ['put', margin] }, isReadonly: false })
+  t.after(install(store, storage(), 'window-a'))
+
+  // A chooses width 500. B then moves/resizes chat and positions margin.
+  store.put([{ ...original, props: { ...original.props, w: 500 } }])
+  store._flushHistory()
+  client.sendUnsentChanges()
+  const first = await waitFor(() => sent.find(message => message.type === 'push'))
+  receive({ type: 'data', data: [{ type: 'push_result', clientClock: first.clientClock, action: 'commit', serverClock: 2 }] })
+  client.rebase()
+  const sharedChat = { ...original, x: 90, props: { ...original.props, w: 900 } }
+  const sharedMargin = { ...margin, x: 1000 }
+  receive({ type: 'data', data: [{ type: 'patch', serverClock: 3,
+    diff: { [original.id]: ['put', sharedChat], [margin.id]: ['put', sharedMargin] } }] })
+  client.rebase()
+  assert.equal(store.get(original.id).x, 10, 'B does not move A’s locally chosen chat layout')
+
+  // A changes only chat width. Shared fields retain their ordinary sync
+  // semantics: no complete-panel or whole-window snapshot is sent.
+  const from = sent.length
+  const localChat = store.get(original.id)
+  store.put([{ ...localChat, props: { ...localChat.props, w: 600 } }])
+  store._flushHistory()
+  client.sendUnsentChanges()
+  const outgoing = await waitFor(() => sent.slice(from).find(message => message.type === 'push'))
+  assert.deepEqual(outgoing.diff, { [original.id]: ['patch', { props: ['patch', { w: ['put', 600] }] }] })
+  const latestChat = applyObjectDiff(sharedChat, outgoing.diff[original.id][1])
+  const fresh = makeStore()
+  remote(fresh, latestChat)
+  remote(fresh, sharedMargin)
+  t.after(install(fresh, storage(), 'window-c'))
+  assert.deepEqual([store.get(original.id).x, store.get(original.id).props.w], [10, 600])
+  assert.deepEqual([fresh.get(original.id).x, fresh.get(original.id).props.w], [90, 600])
+  assert.equal(fresh.get(margin.id).x, 1000, 'A’s chat edit leaves B’s last margin position alone')
 })
