@@ -1,6 +1,7 @@
 import { collectDeckLinear, viewerGround, WALK_VERSION, type CaptureSourceBox } from './linearizeDeckExport'
 import { sectionAddress } from './slideFramePlace'
 import { readDeckDimensions } from '../shared/reveal-dimensions.mjs'
+import { onBuildProgressSignal } from './useYjsSync'
 
 export interface PictureSlide {
   id: string
@@ -33,6 +34,13 @@ export interface SlidePictureResult {
 }
 
 const documents = new Map<string, Promise<PictureDeck>>()
+// Component refresh counters restart on remount. Invalidate their shared reads
+// at publication even when no picture consumer is mounted; PNGs retain their
+// published-build identities and can still serve as updating placeholders.
+const stopBuildInvalidation = onBuildProgressSignal(signal => {
+  if (signal.phase === 'done' || signal.phase === 'hot') documents.clear()
+})
+import.meta.hot?.dispose(stopBuildInvalidation)
 
 async function currentBuild(path: string) {
   const match = path.match(/^\/docs\/([^/]+)\/(.+)$/)

@@ -51,6 +51,7 @@ import { getMainEditor } from '../wm/editor-host-bridge'
 import { FleetPanelButtonGroup } from './FleetPanelChrome'
 import { DeckLibraryPicker } from './DeckLibraryPicker'
 import { isTwoMarginLayoutShape } from './fleet-layout-plan'
+import { restoreFleetPanel } from './fleet-maximize'
 import './fleet-chat.css'
 import './fleet-deck-library.css'
 
@@ -190,7 +191,9 @@ function DeckLibrarySlidePreviewBox({
     <div className="fleet-deck-library-slide-copy">
       {deckHtmlPath && <button type="button" className="fleet-source-editor-face-btn fleet-deck-library-open" onClick={event => {
         event.stopPropagation()
-        void showAnySlidePreview(`${deckHtmlPath}#${encodeURIComponent(slide.id)}`, event.currentTarget.getBoundingClientRect(), 'library-open')
+        const near = event.currentTarget.getBoundingClientRect()
+        if (event.currentTarget.closest('.fleet-maximized-panel')) restoreFleetPanel()
+        void showAnySlidePreview(`${deckHtmlPath}#${encodeURIComponent(slide.id)}`, near, 'library-open')
       }}>Open</button>}
       {wholeSlideRaw && <UniversalCopyButton title="Copy slide" onCopy={() => onCopyMaterial(wholeSlideRaw, 'slide', slide.id)} />}
     </div>

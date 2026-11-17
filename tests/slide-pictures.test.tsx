@@ -25,6 +25,7 @@ registerHooks({ load(url, context, next) {
   return next(url, context)
 } })
 const { requestSlidePicture, loadPictureDeck, cachedSlidePicture } = await import('../src/slidePictures')
+const { dispatchSignalDirect } = await import('../src/useYjsSync')
 const deck = (identity: string): PictureDeck => ({ identity, url: '/docs/lesson/deck.html', sourceRevision: 'source-a',
   width: 1290, height: 1000, verify: async () => {},
   slides: [0, 1].map(index => ({ index, id: `s${index}`, title: `Slide ${index}`, indexh: index, indexv: 0, library: false, sourceLine: 1 })) })
@@ -73,8 +74,10 @@ test('published build identity invalidates identical HTML after an asset-only bu
     : new Response('<div class="reveal"><div class="slides"><section id="s0"><h2>Unchanged</h2></section></div></div>')
   try {
     const first = await loadPictureDeck('/docs/identity/deck.html', 0)
+    assert.equal(await loadPictureDeck('/docs/identity/deck.html', 0), first, 'unchanged consumers retain the shared document read')
     buildId = 'asset-b'
-    const second = await loadPictureDeck('/docs/identity/deck.html', 1)
+    dispatchSignalDirect('signal:build-progress', { phase: 'hot', timestamp: Date.now() })
+    const second = await loadPictureDeck('/docs/identity/deck.html', 0)
     assert.equal(first.sourceRevision, second.sourceRevision)
     assert.notEqual(first.identity, second.identity)
     await assert.rejects(first.verify(), /rebuilt during picture capture/)

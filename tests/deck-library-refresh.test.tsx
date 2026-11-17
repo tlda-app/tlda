@@ -11,13 +11,13 @@ declare global {
 // Keep the real Library, parser, copy extraction, and frame addressing. Substitute
 // only its surrounding editor/services so pending source reads can be controlled.
 const substitutes: Record<string, string> = {
-  '/src/sourceSlideHover.ts': 'export const showAnySlidePreview = async () => true',
+  '/src/sourceSlideHover.ts': 'export const showAnySlidePreview = async () => { globalThis.libraryOpenOrder.push("preview"); return true }',
+  '/src/shapes/fleet-maximize.ts': 'export const restoreFleetPanel = () => globalThis.libraryOpenOrder.push("restore")',
   '/src/linearizeDeckExport.ts': `export const WALK_VERSION = 19; export const viewerGround = () => undefined;
-    export const collectDeckLinear = async (_url, opts) => ({ frames: opts.captureSlideMap.map(slide => ({
+    export const collectDeckLinear = async (_url, opts) => { if (globalThis.holdPicture) await globalThis.holdPicture(); return { frames: opts.captureSlideMap.map(slide => ({
       slideId: slide.id, pngBase64: btoa('picture-' + (++globalThis.pictureSequence) + slide.id),
       clip: { width: opts.captureSlidePngs.pixelWidth, height: 300 }, sourceBoxes: []
-    })) })`,
-  '/src/useYjsSync.ts': 'export const onBuildProgressSignal = fn => { globalThis.libraryBuildSignal = fn; return () => {} }',
+    })) } }`,
   '/src/wm/editor-host-bridge.ts': 'export const getMainEditor = () => globalThis.libraryEditor',
   '/src/historyStore.ts': 'export const fetchShadowVersions = async () => []; export const fetchSourceRevisions = async () => []',
   '/src/fleet/useProjectPreambleMacros.ts': 'const macros = {}; export const useProjectPreambleMacros = () => macros',
@@ -71,6 +71,12 @@ test('Library keeps unchanged previews through pending refreshes and refreshes c
   const { createRoot } = await import('react-dom/client')
   const { ProjectContext } = await import('../src/PanelContext')
   const { FleetDeckLibraryComponent } = await import('../src/shapes/FleetDeckLibraryShape')
+  const { SlidePicture } = await import('../src/SlidePicture')
+  const { dispatchSignalDirect } = await import('../src/useYjsSync')
+  let signalTime = Date.now()
+  globalThis.libraryBuildSignal = signal => dispatchSignalDirect('signal:build-progress', { ...signal, timestamp: ++signalTime })
+  const openOrder: string[] = []
+  Object.assign(globalThis, { libraryOpenOrder: openOrder, holdPicture: null })
   const innerHtml = Object.getOwnPropertyDescriptor(dom.window.Element.prototype, 'innerHTML')!
   let richTextWrites = 0
   Object.defineProperty(dom.window.Element.prototype, 'innerHTML', {
@@ -158,6 +164,52 @@ test('Library keeps unchanged previews through pending refreshes and refreshes c
     assert.notEqual(frames()[1].src, secondPicture, 'a new build invalidates pictures even with unchanged QMD')
     assert.equal(frames()[0], changed[0])
 
+    const oldPicture = frames()[0].src
+    // Both the Library and an independent outline/viewer consumer start their
+    // local epoch at zero after publication while no component is mounted.
+    await act(async () => root.render(null))
+    holdSource = false
+    firstHtml = '<h2>First after remount</h2><p>New publication</p>'
+    await build()
+    let finishPicture: (() => void) | undefined
+    Object.assign(globalThis, { holdPicture: () => new Promise<void>(resolve => { finishPicture = resolve }) })
+    await render()
+    await settle()
+    assert.equal(frames()[0].dataset.pictureCurrent, 'false', 'remounted Library must not call the old build current')
+    assert.equal(frames()[0].src, oldPicture, 'old pixels can remain as a placeholder')
+    assert.match(document.body.textContent!, /Updating/)
+
+    const viewerContainer = document.createElement('div')
+    document.body.append(viewerContainer)
+    const viewer = createRoot(viewerContainer)
+    try {
+      await act(async () => viewer.render(createElement(SlidePicture, {
+        project: 'lesson', file: 'decks/lesson.qmd', slideId: 'first',
+      })))
+      await settle()
+      const viewerImage = () => viewerContainer.querySelector<HTMLImageElement>('img')!
+      assert.equal(viewerImage().dataset.pictureCurrent, 'false', 'independent consumer also rejects the cached old picture')
+      assert.ok(finishPicture, 'new build really requires a capture')
+      Object.assign(globalThis, { holdPicture: null })
+      await act(async () => finishPicture!())
+      await settle()
+      assert.equal(frames()[0].dataset.pictureCurrent, 'true')
+      assert.notEqual(frames()[0].src, oldPicture)
+      assert.equal(JSON.parse(JSON.parse(frames()[0].dataset.pictureKey!)[0])[1], `build-${buildId}`)
+      assert.equal(viewerImage().src, frames()[0].src, 'Library and independent consumer share the new capture')
+      assert.equal(viewerImage().dataset.pictureCurrent, 'true')
+    } finally { await act(async () => viewer.unmount()); viewerContainer.remove() }
+
+    // The new Open action must reveal its viewer even from the maximized panel.
+    const open = document.querySelector<HTMLButtonElement>('.fleet-deck-library-open')!
+    await act(async () => open.click())
+    assert.deepEqual(openOrder.splice(0), ['preview'], 'ordinary Open leaves panel geometry alone')
+    document.getElementById('root')!.classList.add('fleet-maximized-panel')
+    await act(async () => open.click())
+    assert.deepEqual(openOrder.splice(0), ['restore', 'preview'], 'maximized Open restores before opening the existing viewer')
+    document.getElementById('root')!.classList.remove('fleet-maximized-panel')
+
+    holdSource = true
     await render('build-abcdef0')
     assert.equal(frames().length, 0, 'revision switches retain the existing loading behavior')
     assert.match(document.body.textContent!, /Loading library/)
