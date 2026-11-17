@@ -78,13 +78,18 @@ models:
 # The accounts a Claude launch may bill to. Each account keeps its own copy of
 # every lane under configRoot and its own OAuth token file. A launch uses
 # `default`; the agents panel and `tlda agent wake --center <account>` move an
-# agent to another one, keeping its conversation.
+# agent to another one, keeping its conversation. `people` gives a person's new
+# agents that person's account: a person's own mints, and the mints of agents
+# working for them. A person whose account is undeclared or has no readable
+# token cannot mint until it is fixed; their agents never fall back to `default`.
 # accounts:
 #   claude:
 #     default: personal
 #     values:
 #       personal: { configRoot: ~/.tlda/configs, token: ~/.claude/.fleet-oauth-token }
 #       team: { configRoot: ~/.tlda/configs-team, token: ~/.tlda/centers/team/oauth-token }
+#     people:
+#       "fleet:example-person": team
 regions: {}
 profiles: {}
 grants: {}
