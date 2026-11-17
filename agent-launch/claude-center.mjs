@@ -17,6 +17,11 @@ import path from 'node:path'
 //       people:
 //         "fleet:dan": dan
 //
+// `default: { followSwitch: "~/.tlda/centers/current" }` instead reads the
+// account name at each launch. Unlike stage one's non-team -> max fallback,
+// this form requires a readable switch naming a declared account exactly.
+// Only surrounding whitespace is removed; an invalid switch refuses launch.
+//
 // A launch uses the default account unless the agent has an explicit
 // selection. A new agent minted for a person in `people` uses that person's
 // account instead of the default. A resume keeps its original session tree but uses the selected
@@ -67,7 +72,23 @@ export function claudeAccounts({ accounts, home = os.homedir() } = {}) {
     }
     return { name, configRoot, token }
   })
-  if (!rows.some(row => row.name === declared.default)) {
+  let defaultName = declared.default
+  if (defaultName && typeof defaultName === 'object' && !Array.isArray(defaultName)) {
+    const switchFile = expandHome(defaultName.followSwitch, home)
+    const names = rows.map(row => row.name).join(', ')
+    if (Object.keys(defaultName).length !== 1 || typeof defaultName.followSwitch !== 'string' || !path.isAbsolute(switchFile)) {
+      throw new Error(`${where}.default must be { followSwitch: <absolute or ~/ path> }; got ${JSON.stringify(defaultName)}; declared accounts: ${names}`)
+    }
+    try {
+      defaultName = fs.readFileSync(switchFile, 'utf8').trim()
+    } catch (error) {
+      throw Object.assign(new Error(`${where}.default: cannot read switch ${JSON.stringify(switchFile)}: ${error.message}; declared accounts: ${names}`), { permanent: true })
+    }
+    if (!rows.some(row => row.name === defaultName)) {
+      throw Object.assign(new Error(`${where}.default: switch ${JSON.stringify(switchFile)} read ${JSON.stringify(defaultName)}, which is not a declared account; declared accounts: ${names}`), { permanent: true })
+    }
+  }
+  if (!rows.some(row => row.name === defaultName)) {
     throw new Error(`${where}: "default" is ${JSON.stringify(declared.default)}, which is not one of ${rows.map(row => row.name).join(', ')}`)
   }
   // Person -> account name. A name that is not declared is not refused here:
@@ -78,7 +99,7 @@ export function claudeAccounts({ accounts, home = os.homedir() } = {}) {
     || Object.values(people).some(name => typeof name !== 'string' || !name)) {
     throw new Error(`${where}: "people" must map each person's fleet id to an account name; got ${JSON.stringify(declared.people)}`)
   }
-  return { default: declared.default, values: rows, people }
+  return { default: defaultName, values: rows, people }
 }
 
 export function readClaudeCenter(home = os.homedir(), accounts) {

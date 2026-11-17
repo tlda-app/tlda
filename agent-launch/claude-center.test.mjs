@@ -3,7 +3,7 @@ import test from 'node:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { claudeAccounts, claudeCenterChoices, counterpartConfigDirs, readClaudeCenter, resolveClaudeCenterLaunch } from './claude-center.mjs'
+import { claudeAccounts, claudeCenterChoices, counterpartConfigDirs, readClaudeCenter, resolveClaudeCenterLaunch, resolveMintClaudeCenter } from './claude-center.mjs'
 import { buildCmd } from './harness/claude.mjs'
 
 function fixture(t, { center = 'team', teamLane = true, token = 'team-token-value', maxToken = 'max-token-value' } = {}) {
@@ -168,4 +168,93 @@ test('a malformed accounts declaration is refused with what was wrong', t => {
   assert.throws(() => claudeAccounts({ home, accounts: { claude: { default: 'max', values: {} } } }), /"values" must map/)
   assert.throws(() => claudeAccounts({ home, accounts: { claude: { default: 'pro', values: { max: { configRoot: '/a', token: '/b' } } } } }), /"default" is "pro", which is not one of max/)
   assert.throws(() => claudeAccounts({ home, accounts: { claude: { default: 'max', values: { max: { configRoot: 'relative', token: '/b' } } } } }), /must be absolute or ~\/ paths/)
+})
+
+test('a declared switch default is reread for mints and resumes without pinning the account', t => {
+  const { home, lane } = fixture(t, { center: 'max' })
+  const accounts = declared(home, { defaultName: { followSwitch: '~/.tlda/centers/current' } })
+  for (const center of ['max', 'team', 'max']) {
+    writeFileSync(path.join(home, '.tlda', 'centers', 'current'), ` ${center}\n`)
+    assert.equal(readClaudeCenter(home, accounts), center)
+    assert.deepEqual(resolveMintClaudeCenter({ forPerson: 'fleet:unmapped', accounts, home }), { center, source: 'default' })
+    const resumed = resolveClaudeCenterLaunch({ agentConfigDir: lane, home, accounts, resume: true })
+    assert.equal(resumed.center, center)
+    assert.equal(resumed.agentConfigDir, lane, 'switching accounts does not move the conversation')
+    assert.equal(resumed.oauthToken, `${center}-token-value`)
+  }
+  assert.deepEqual(accounts.claude.default, { followSwitch: '~/.tlda/centers/current' })
+})
+
+test('a fixed declared default ignores switch changes and a missing switch', t => {
+  const { home, lane } = fixture(t, { center: 'max' })
+  const accounts = declared(home, { defaultName: 'team' })
+  const switchFile = path.join(home, '.tlda', 'centers', 'current')
+  for (const value of ['max', 'team', 'undeclared', null]) {
+    if (value === null) rmSync(switchFile)
+    else writeFileSync(switchFile, value)
+    assert.equal(readClaudeCenter(home, accounts), 'team')
+    assert.equal(resolveClaudeCenterLaunch({ agentConfigDir: lane, home, accounts, resume: true }).center, 'team')
+  }
+})
+
+test('a declared switch refuses unknown and empty names with the path, value and declared accounts', t => {
+  const { home, lane } = fixture(t)
+  const switchFile = path.join(home, '.tlda', 'centers', 'current')
+  const accounts = declared(home, { defaultName: { followSwitch: switchFile } })
+  for (const value of ['undeclared-seat', 'MAX', '']) {
+    writeFileSync(switchFile, `${value}\n`)
+    for (const resolve of [
+      () => resolveMintClaudeCenter({ accounts, home }),
+      () => resolveClaudeCenterLaunch({ agentConfigDir: lane, home, accounts, resume: true }),
+    ]) assert.throws(resolve, error => error.permanent === true
+      && error.message.includes(switchFile) && error.message.includes(JSON.stringify(value))
+      && /declared accounts: max, team/.test(error.message))
+  }
+})
+
+test('a missing or unreadable declared switch refuses with the read error and declared accounts', t => {
+  const { home } = fixture(t)
+  for (const [switchFile, code] of [[path.join(home, 'missing'), 'ENOENT'], [home, 'EISDIR']]) {
+    const accounts = declared(home, { defaultName: { followSwitch: switchFile } })
+    assert.throws(() => readClaudeCenter(home, accounts), error => error.permanent === true
+      && error.message.includes(switchFile) && error.message.includes(code)
+      && /declared accounts: max, team/.test(error.message))
+  }
+})
+
+test('explicit and person-selected accounts still override a declared switch default', t => {
+  const { home, lane } = fixture(t, { center: 'max' })
+  const accounts = declared(home, { defaultName: { followSwitch: '~/.tlda/centers/current' } })
+  accounts.claude.people = { 'fleet:example-person': 'team' }
+  assert.deepEqual(resolveMintClaudeCenter({ forPerson: 'fleet:example-person', accounts, home }), { center: 'team', source: 'person' })
+  assert.deepEqual(resolveMintClaudeCenter({ requestedCenter: 'max', forPerson: 'fleet:example-person', accounts, home }), { center: 'max', source: 'explicit' })
+  assert.equal(resolveClaudeCenterLaunch({ agentConfigDir: lane, home, accounts, resume: true, center: 'team' }).center, 'team')
+})
+
+test('config apply validation and launch config compilation retain the switch declaration', async t => {
+  const { readDaemonConfig, withDaemonModelAliases } = await import('./permission-ledger.mjs')
+  const { home } = fixture(t, { center: 'max' })
+  const file = path.join(home, 'daemon.yaml')
+  writeFileSync(file, `accounts:
+  claude:
+    default: { followSwitch: "~/.tlda/centers/current" }
+    values:
+      max: { configRoot: "~/.tlda/configs", token: "~/.claude/.fleet-oauth-token" }
+      team: { configRoot: "~/.tlda/configs-team", token: "~/.tlda/centers/team/oauth-token" }
+regions:
+  source: [cwd]
+profiles:
+  example:
+    read: { allow: [source], deny: [] }
+    write: { allow: [source], deny: [] }
+default: example
+`)
+  // config apply reads through this validator; launch compilation must carry
+  // the declaration, not freeze whichever account the switch names now.
+  const parsed = readDaemonConfig(file)
+  const launch = withDaemonModelAliases({}, parsed)
+  assert.deepEqual(launch.accounts.claude.default, { followSwitch: '~/.tlda/centers/current' })
+  assert.equal(readClaudeCenter(home, launch.accounts), 'max')
+  writeFileSync(path.join(home, '.tlda', 'centers', 'current'), 'team\n')
+  assert.equal(readClaudeCenter(home, launch.accounts), 'team')
 })
