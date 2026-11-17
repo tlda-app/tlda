@@ -140,7 +140,7 @@ export function showSlide(found: FoundSlide, near: ClientRect, source: string) {
     // The box is the slide's own; without this the viewer shows a fixed
     // 800-wide strip from x 0, which suits a PDF page and misses a deck.
     useFullBounds: true,
-    deckPlace: { shapeId: box.shapeId, indexh: box.indexh, indexv: box.indexv, step, ...(box.id ? { slideId: box.id } : {}) },
+    deckPlace: { shapeId: box.shapeId, indexh: box.indexh, indexv: box.indexv, step },
     owner,
     source,
     viewport: { w: window.innerWidth, h: window.innerHeight },

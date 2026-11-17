@@ -14,8 +14,6 @@ import { stopEventPropagation, useValue, type Editor, type TLShapeId } from 'tld
 import { CanvasClipPanel, type ClipBounds } from '../CanvasClipPanel'
 import { isDocumentClipContentShape } from '../canvas-clip-shape-predicate'
 import { SlideIframePreview } from './SlideIframePreview'
-import { SlidePicture } from '../SlidePicture'
-import { useLiveFrameReady, viewerPictureFor } from './viewerPicture'
 import type {
   AnnotationViewerDeckPlace,
   AnnotationViewerSlideFrame,
@@ -166,16 +164,6 @@ export function AnnotationViewer({
   }, [mainEditor])
 
   const canvasWrapRef = useRef<HTMLDivElement>(null)
-
-  // The slide's picture shows at once while the viewer's live deck frame loads
-  // (a full deck parse, about two seconds), and goes when that frame reports its
-  // slide ready.
-  const picture = useMemo(() => viewerPictureFor(
-    data,
-    shapeId => (mainEditor.getShape(shapeId as TLShapeId)?.props as { url?: unknown } | undefined)?.url,
-    window.location.href,
-  ), [data, mainEditor])
-  const liveFrameReady = useLiveFrameReady(picture, canvasWrapRef)
 
   useEffect(() => {
     if (data?.bulletIdx == null) return
@@ -619,16 +607,6 @@ export function AnnotationViewer({
           interactionMode={state === 'hovering' ? 'preview' : 'pinned'}
           unboundedPanning={data.useFullBounds}
         />
-        )}
-        {picture && !liveFrameReady && (
-          <div className="annotation-viewer-picture" aria-hidden="true">
-            <SlidePicture
-              project={picture.documentPath.split('/')[2] || ''}
-              file={picture.documentPath}
-              documentPath={picture.documentPath}
-              slideId={picture.slideId}
-            />
-          </div>
         )}
       </div>
 

@@ -49,7 +49,7 @@ test('hovering a fragment line shows its slide and sends the deck nothing', () =
   assert.deepEqual(posted, [], 'no command reached the deck')
   const request = requests.at(-1)
   assert.ok(request, 'the viewer was asked to open')
-  assert.deepEqual(request.payload.deckPlace, { shapeId: 'deck', indexh: 4, indexv: 0, step: 2, slideId: 'their-peers' })
+  assert.deepEqual(request.payload.deckPlace, { shapeId: 'deck', indexh: 4, indexv: 0, step: 2 })
   assert.equal(request.payload.label, 'Their peers · step 2')
 })
 

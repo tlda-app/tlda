@@ -60,8 +60,6 @@ export interface AnnotationViewerDeckPlace {
 	indexh: number
 	indexv: number
 	step: number | null
-	/** The slide's section id, so the viewer can show its picture while the live frame loads. */
-	slideId?: string
 }
 
 export interface AnnotationViewerSurfacePayload {
