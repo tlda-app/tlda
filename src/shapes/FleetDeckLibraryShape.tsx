@@ -27,7 +27,7 @@ import {
   type SlideCopyableBlock,
   type SlideCopyableNote,
 } from '../deckLibraryCopy'
-import { extractQmdMacros, renderOutlineRichHtml, type KatexMacroMap } from '../deckOutlineRichText'
+import { createOutlineRichHtmlRenderer, extractQmdMacros, type KatexMacroMap, type OutlineRichHtml } from '../deckOutlineRichText'
 import {
   deckPagePath,
   deckSlideHref,
@@ -305,7 +305,7 @@ function DeckLibrarySlidePreviewBox({
   wholeSlideRaw: string
   blocks: SlideCopyableBlock[]
   onCopyMaterial: (rawText: string, kind: CopyableDeckKind, slideIdHint?: string) => void
-  renderRich: (text: string) => string
+  renderRich: (text: string) => OutlineRichHtml
 }) {
   const boxRef = useRef<HTMLDivElement>(null)
   const iframeRef = useRef<HTMLIFrameElement>(null)
@@ -449,7 +449,7 @@ function DeckLibrarySlidePreviewBox({
         <div className="fleet-deck-library-fallback-card">
           <div
             className="fleet-deck-library-fallback-title"
-            dangerouslySetInnerHTML={{ __html: renderRich(slide.title) }}
+            dangerouslySetInnerHTML={renderRich(slide.title)}
           />
           {blocks.map(block => (
             <div key={block.id} className="fleet-deck-library-fallback-item">
@@ -467,7 +467,7 @@ function DeckLibrarySlidePreviewBox({
               ) : (
                 <span className="fleet-outline-preview-tag">{block.tag} </span>
               )}
-              <span dangerouslySetInnerHTML={{ __html: renderRich(block.text) }} />
+              <span dangerouslySetInnerHTML={renderRich(block.text)} />
               <UniversalCopyButton
                 title={block.label}
                 onCopy={() => onCopyMaterial(block.rawText, block.kind)}
@@ -745,8 +745,8 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
   }, [projectMacros, sourceSnapshot.source])
 
   const trimmedQuery = searchInput.trim()
-  const renderRich = useCallback(
-    (text: string) => renderOutlineRichHtml(text, macros, trimmedQuery),
+  const renderRich = useMemo(
+    () => createOutlineRichHtmlRenderer(macros, trimmedQuery),
     [macros, trimmedQuery],
   )
 
@@ -1122,7 +1122,7 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
                           jumpMainDeckToSourceLine(mainEditor, sourceSnapshot.file, slide.sourceLine)
                         }
                       }}
-                      dangerouslySetInnerHTML={{ __html: renderRich(slide.title) }}
+                      dangerouslySetInnerHTML={renderRich(slide.title)}
                     />
                     <span
                       className={`fleet-deck-library-badge${slide.library ? '' : ' is-placed'}`}
@@ -1174,7 +1174,7 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
                             )}
                             <div
                               className="fleet-deck-library-note-text"
-                              dangerouslySetInnerHTML={{ __html: renderRich(note.text) }}
+                              dangerouslySetInnerHTML={renderRich(note.text)}
                             />
                             <UniversalCopyButton
                               title={
@@ -1204,7 +1204,7 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
                     <div
                       key={`sec:${entry.section.id}:${entry.section.sourceLine}`}
                       className={`fleet-deck-library-stream-secbar${entry.library ? ' is-library' : ''}`}
-                      dangerouslySetInnerHTML={{ __html: renderRich(entry.section.title) }}
+                      dangerouslySetInnerHTML={renderRich(entry.section.title)}
                     />
                   )
                 }
@@ -1235,7 +1235,7 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
                     >
                       <span
                         className="fleet-deck-library-stream-slidetitle"
-                        dangerouslySetInnerHTML={{ __html: renderRich(slide.title) }}
+                        dangerouslySetInnerHTML={renderRich(slide.title)}
                       />
                       <span
                         className={`fleet-deck-library-badge${slide.library ? '' : ' is-placed'}`}
@@ -1275,7 +1275,7 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
                             )}
                             <div
                               className="fleet-deck-library-note-text"
-                              dangerouslySetInnerHTML={{ __html: renderRich(note.text) }}
+                              dangerouslySetInnerHTML={renderRich(note.text)}
                             />
                             <UniversalCopyButton
                               title={
@@ -1297,9 +1297,7 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
                 <>
                   <div className="fleet-deck-library-stream-pinned-caption">
                     <span
-                      dangerouslySetInnerHTML={{
-                        __html: renderRich(activeStreamSlideEntry.slide.title),
-                      }}
+                      dangerouslySetInnerHTML={renderRich(activeStreamSlideEntry.slide.title)}
                     />
                     <span
                       className={`fleet-deck-library-badge${activeStreamSlideEntry.slide.library ? '' : ' is-placed'}`}

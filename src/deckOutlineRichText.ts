@@ -2,6 +2,21 @@ import katex, { type KatexOptions } from 'katex'
 import 'katex/dist/katex.min.css'
 
 export type KatexMacroMap = NonNullable<KatexOptions['macros']>
+export type OutlineRichHtml = { __html: string }
+
+// Kept by a component's useMemo for one source/macro/query scope. React compares
+// this prop by identity; a fresh object resets innerHTML even for the same text.
+export function createOutlineRichHtmlRenderer(macros: KatexMacroMap, highlightQuery?: string) {
+  const rendered = new Map<string, OutlineRichHtml>()
+  return (text: string): OutlineRichHtml => {
+    let html = rendered.get(text)
+    if (!html) {
+      html = { __html: renderOutlineRichHtml(text, macros, highlightQuery) }
+      rendered.set(text, html)
+    }
+    return html
+  }
+}
 
 interface KatexMacroExpander {
   consumeArgs(numArgs: number): unknown[][]

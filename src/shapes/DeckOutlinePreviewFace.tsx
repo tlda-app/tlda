@@ -8,7 +8,7 @@ import {
   type DeckOutlineSlideNode,
 } from '../../shared/deck-outline.mjs'
 import { deckSlideHref } from '../deckOutlineSources'
-import { extractQmdMacros, renderOutlineRichHtml, type KatexMacroMap } from '../deckOutlineRichText'
+import { createOutlineRichHtmlRenderer, extractQmdMacros, type KatexMacroMap } from '../deckOutlineRichText'
 import { useProjectPreambleMacros } from '../fleet/useProjectPreambleMacros'
 import { getActiveMacros } from '../katexMacros'
 import {
@@ -78,7 +78,7 @@ export function DeckOutlinePreviewFace({
     }
   }, [projectMacros, source])
 
-  const renderRich = (text: string) => renderOutlineRichHtml(text, macros)
+  const renderRich = useMemo(() => createOutlineRichHtmlRenderer(macros), [macros])
 
   const liveSlidesMeta = useMemo(() => {
     const routes = deckPageRoutes()
@@ -280,7 +280,7 @@ export function DeckOutlinePreviewFace({
           {item.tag && <span className="fleet-outline-preview-tag">{item.tag}</span>}
           <span
             className="fleet-outline-preview-beat-text"
-            dangerouslySetInnerHTML={{ __html: renderRich(item.text) }}
+            dangerouslySetInnerHTML={renderRich(item.text)}
           />
           {item.fragmentStep != null && renderPeekButton(slide, item.fragmentStep)}
         </div>
@@ -332,7 +332,7 @@ export function DeckOutlinePreviewFace({
             )}
             <div
               className="fleet-outline-preview-note-text"
-              dangerouslySetInnerHTML={{ __html: renderRich(block.text) }}
+              dangerouslySetInnerHTML={renderRich(block.text)}
             />
           </div>
         ))}
@@ -359,7 +359,7 @@ export function DeckOutlinePreviewFace({
           {renderLockButton(slide.sourceLine, slide.title, slide.locked)}
           <span
             className="fleet-outline-preview-slide-title"
-            dangerouslySetInnerHTML={{ __html: renderRich(slide.title) }}
+            dangerouslySetInnerHTML={renderRich(slide.title)}
           />
           {renderPeekButton(slide, null)}
           {slide.empty && <span className="fleet-outline-preview-chip is-empty">empty</span>}
@@ -408,7 +408,7 @@ export function DeckOutlinePreviewFace({
           {renderLockButton(sec.sourceLine, sec.title, sec.locked)}
           <span
             className="fleet-outline-preview-section-title"
-            dangerouslySetInnerHTML={{ __html: renderRich(sec.title) }}
+            dangerouslySetInnerHTML={renderRich(sec.title)}
           />
           {!sec.library && (
             <button
@@ -490,7 +490,7 @@ export function DeckOutlinePreviewFace({
     >
       {outline.title && (
         <div className="fleet-outline-preview-deck-title">
-          <span dangerouslySetInnerHTML={{ __html: renderRich(outline.title) }} />
+          <span dangerouslySetInnerHTML={renderRich(outline.title)} />
           <span className="fleet-outline-preview-meta">
             {outline.stats.slideCount} slides
             {libraryCount > 0 ? ` · ${libraryCount} library` : ''}

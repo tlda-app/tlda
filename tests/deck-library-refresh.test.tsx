@@ -14,7 +14,7 @@ const substitutes: Record<string, string> = {
   '/src/useYjsSync.ts': 'export const onBuildProgressSignal = fn => { globalThis.libraryBuildSignal = fn; return () => {} }',
   '/src/wm/editor-host-bridge.ts': 'export const getMainEditor = () => globalThis.libraryEditor',
   '/src/historyStore.ts': 'export const fetchShadowVersions = async () => []; export const fetchSourceRevisions = async () => []',
-  '/src/fleet/useProjectPreambleMacros.ts': 'export const useProjectPreambleMacros = () => ({})',
+  '/src/fleet/useProjectPreambleMacros.ts': 'const macros = {}; export const useProjectPreambleMacros = () => macros',
   '/src/preferences.ts': 'export const subscribePref = () => () => {}',
   '/src/readabilityProfile.ts': 'export const readabilityStyleVars = () => ({})',
   '/src/katexMacros.ts': 'export const getActiveMacros = () => ({})',
@@ -52,6 +52,15 @@ test('Library keeps unchanged previews through pending refreshes and refreshes c
   const { createRoot } = await import('react-dom/client')
   const { ProjectContext } = await import('../src/PanelContext')
   const { FleetDeckLibraryComponent } = await import('../src/shapes/FleetDeckLibraryShape')
+  const innerHtml = Object.getOwnPropertyDescriptor(dom.window.Element.prototype, 'innerHTML')!
+  let richTextWrites = 0
+  Object.defineProperty(dom.window.Element.prototype, 'innerHTML', {
+    ...innerHtml,
+    set(value) {
+      if (this.className?.includes?.('fleet-deck-library-')) richTextWrites++
+      innerHtml.set!.call(this, value)
+    },
+  })
   let source = '## First {#first .library}\n\n- First point\n\n## Second {#second .library}\n\n- Second point\n'
   let firstHtml = '<h2>First</h2><p>First point</p>'
   let secondHtml = '<h2>Second</h2><p>Second point</p>'
@@ -97,6 +106,10 @@ test('Library keeps unchanged previews through pending refreshes and refreshes c
     await render()
     const initial = frames()
     assert.equal(initial.length, 2)
+    assert.ok(richTextWrites > 0, 'positive control: Library titles write HTML on mount')
+    richTextWrites = 0
+    await render()
+    assert.equal(richTextWrites, 0, 'parent renders do not reparse unchanged Library text')
     holdSource = true
     await build()
     assert.deepEqual(frames(), initial, 'pending refresh must not unmount either iframe')
@@ -163,6 +176,7 @@ test('Library keeps unchanged previews through pending refreshes and refreshes c
   } finally {
     await act(async () => root.unmount())
     globalThis.fetch = originalFetch
+    Object.defineProperty(dom.window.Element.prototype, 'innerHTML', innerHtml)
     dom.window.close()
   }
 })
