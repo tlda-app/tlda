@@ -28,7 +28,7 @@ const isPanel = shape => shape.type === 'fleet-chat'
 const makeStore = () => new Store({ schema, props: {} })
 const remote = (store, shape) => store.mergeRemoteChanges(() => store.put([shape]))
 const install = (store, saved = storage(), tabId = 'window-b', roomId = 'project') =>
-  installWindowPanelGeometry(store, { storage: saved, roomId, tabId, isPanel })
+  installWindowPanelGeometry(store, { storage: saved, roomId, tabId, isPanel }).dispose
 
 test('a window keeps its chosen size and position while receiving other shape properties', () => {
   const store = makeStore()
@@ -69,6 +69,69 @@ test('a window with no override accepts remote geometry, and deleting its own pa
   store.remove([original.id])
   remote(store, original)
   assert.equal(store.get(original.id).x, original.x)
+  stop()
+})
+
+test('reconnect hydration preserves local geometry; a new layout explicitly replaces it', () => {
+  const store = makeStore()
+  remote(store, original)
+  const stop = install(store)
+  store.put([{ ...original, props: { ...original.props, w: 520 } }])
+  store.mergeRemoteChanges(() => {
+    store.remove([original.id])
+    store.put([{ ...original, props: { ...original.props, w: 820 } }])
+  })
+  assert.equal(store.get(original.id).props.w, 520)
+  store.remove([original.id])
+  store.put([original])
+  remote(store, { ...original, props: { ...original.props, w: 820 } })
+  assert.equal(store.get(original.id).props.w, original.props.w)
+  stop()
+})
+
+test('HUD position stays local while unrelated anchor metadata and other shapes still sync', () => {
+  const store = makeStore()
+  const anchor = { ...original, id: 'shape:anchor', type: 'geo',
+    meta: { panOffset: 30, cameraY: 40, axis: 'x', rule: 'deck-above-1', unrelated: 'before' } }
+  remote(store, anchor)
+  const { dispose } = installWindowPanelGeometry(store, { storage: storage(), roomId: 'project', tabId: 'b',
+    isPanel, isAnchor: shape => shape.id === anchor.id })
+  store.put([{ ...anchor, meta: { ...anchor.meta, panOffset: 50 } }])
+  remote(store, { ...anchor, meta: { ...anchor.meta, panOffset: 70, unrelated: 'after' } })
+  assert.equal(store.get(anchor.id).meta.panOffset, 50)
+  assert.equal(store.get(anchor.id).meta.unrelated, 'after')
+  const other = { ...original, id: 'shape:document', type: 'html-page' }
+  store.put([other])
+  remote(store, { ...other, x: 99 })
+  assert.equal(store.get(other.id).x, 99)
+  dispose()
+})
+
+test('identity arriving after hydration restores only the now-owned panels', () => {
+  const store = makeStore()
+  const saved = storage()
+  remote(store, original)
+  const stop = install(store, saved)
+  store.put([{ ...original, x: 42 }])
+  stop()
+  remote(store, { ...original, x: 84 })
+  let ready = false
+  const controls = installWindowPanelGeometry(store, { storage: saved, roomId: 'project', tabId: 'window-b',
+    isPanel: shape => ready && isPanel(shape) })
+  assert.equal(store.get(original.id).x, 84)
+  ready = true
+  controls.restore()
+  assert.equal(store.get(original.id).x, 42)
+  controls.dispose()
+})
+
+test('a content edit alone does not claim a local layout', () => {
+  const store = makeStore()
+  remote(store, original)
+  const stop = install(store)
+  store.put([{ ...original, props: { ...original.props, filter: [[['to', 'someone']]] } }])
+  remote(store, { ...store.get(original.id), x: 90 })
+  assert.equal(store.get(original.id).x, 90)
   stop()
 })
 

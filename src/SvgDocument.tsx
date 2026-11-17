@@ -3,6 +3,7 @@ import type { ReactNode, ErrorInfo } from 'react'
 const _pageLoadStart = typeof performance !== 'undefined' ? performance.now() : 0
 import {
   Tldraw,
+  TAB_ID,
   react,
   useEditor,
   useValue,
@@ -38,6 +39,9 @@ import { FleetDocViewShapeUtil } from './shapes/FleetDocViewShape'
 import { DocClipShapeUtil } from './shapes/DocClipShape'
 import { FleetPillShapeUtil } from './shapes/FleetPillShape'
 import { installFleetPillReclaimer } from './shapes/fleet-pill-transient'
+import { installWindowPanelGeometry } from './shapes/window-panel-geometry'
+import { installFleetMaximizePersistence } from './shapes/fleet-maximize'
+import { readIdentityEpoch } from './fleet/identity-epoch.mjs'
 import { FleetSearchShapeUtil } from './shapes/FleetSearchShape'
 import { FleetInboxShapeUtil } from './shapes/FleetInboxShape'
 import { FleetNotificationsShapeUtil } from './shapes/FleetNotificationsShape'
@@ -1409,6 +1413,22 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
         overrides={overrides}
         getShapeVisibility={getShapeVisibility}
         onMount={(editor) => {
+          const windowPanels = installWindowPanelGeometry(editor.store, {
+            storage: sessionStorage, roomId, tabId: TAB_ID, isPanel: isMyFleetShape,
+            isAnchor: shape => shape.typeName === 'shape' && shape.id === getMyAnchorId()
+              && shape.id !== 'shape:fleet-hud-anchor',
+          })
+          let geometryIdentityEpoch = -1
+          const cleanupWindowPanelIdentity = react('restore window panel geometry after identity', () => {
+            const epoch = readIdentityEpoch()
+            if (geometryIdentityEpoch === epoch) return
+            geometryIdentityEpoch = epoch
+            windowPanels.restore()
+          })
+          const cleanupWindowMaximize = installFleetMaximizePersistence(editor, {
+            storage: sessionStorage, roomId, tabId: TAB_ID,
+            isPanel: isMyFleetShape, retain: windowPanels.retain,
+          })
           const cleanupFleetPillReclaimer = installFleetPillReclaimer(editor)
           const cleanupBrowsePencilGestures = attachBrowsePencilGestures(editor, editor.getContainer())
           const cleanupProjectLayerModel = installProjectLayerModel(editor)
@@ -1866,6 +1886,9 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
             })
           }
           return () => {
+            cleanupWindowMaximize()
+            cleanupWindowPanelIdentity()
+            windowPanels.dispose()
             onEditorMount?.(null)
             // Which editor is going, for a holder that needs to tell whether the
             // one it is holding is this one. A remount can run this teardown

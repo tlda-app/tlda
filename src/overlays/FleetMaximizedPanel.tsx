@@ -37,15 +37,12 @@ export function FleetMaximizedPanel({ editor }: { editor: Editor }) {
     const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') restoreFleetPanel() }
     window.addEventListener('resize', resize)
     window.addEventListener('keydown', escape)
-    window.addEventListener('pagehide', restoreFleetPanel)
     return () => {
       document.body.classList.remove('fleet-panel-maximized')
       window.removeEventListener('resize', resize)
       window.removeEventListener('keydown', escape)
-      window.removeEventListener('pagehide', restoreFleetPanel)
     }
   }, [editor, state])
-  useEffect(() => () => { if (maximizedFleetPanel.get()?.editor === editor) restoreFleetPanel() }, [editor])
   const predicate = useMemo(() => (shape: TLShape) => shape.id === state?.id, [state?.id])
   if (!state || state.editor !== editor) return null
   // Hold the camera during a drag so the handle stays under the pointer, then
