@@ -43,17 +43,50 @@ let daemonLog = ''
 const tmuxSessions = new Set()
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
+// Whether a process is still running (a zombie has already exited).
+function running(pid) {
+  const state = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim()
+  return state !== '' && !state.startsWith('Z')
+}
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
+
+// SIGTERM, a bounded wait, then SIGKILL. Synchronous, so it also runs from
+// the `exit` handler and every caller of fail() stops where it is.
+function reap(child, label) {
+  if (!child?.pid || !running(child.pid)) return
+  try { process.kill(child.pid, 'SIGTERM') } catch { return /* exited between the check and the signal */ }
+  const until = Date.now() + 5000
+  while (Date.now() < until && running(child.pid)) sleepSync(100)
+  if (running(child.pid)) {
+    console.error(`${label} ${child.pid} did not exit within 5s of SIGTERM; killing it`)
+    try { process.kill(child.pid, 'SIGKILL') } catch { /* exited after the last check */ }
+  }
+}
+
+let cleanedUp = false
 function cleanup(code) {
-  for (const session of tmuxSessions) spawnSync('tmux', ['kill-session', '-t', session], { stdio: 'ignore' })
-  // Cleanup must not replace the test's own result.
-  try { daemon?.kill('SIGTERM') } catch { /* already exited; nothing to stop */ }
-  try { srv?.kill('SIGKILL') } catch { /* already exited; nothing to stop */ }
-  if (broker) try { stopPreviewBroker(BROKER_DIR) } catch { /* broker already gone */ }
-  for (const suffix of ['', '-wal', '-shm']) rmSync(`${DB}${suffix}`, { force: true })
-  if (!process.env.TLDA_TEST_KEEP) rmSync(CONFIG_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
-  else console.error(`kept ${CONFIG_DIR}`)
+  if (!cleanedUp) {
+    cleanedUp = true
+    for (const session of tmuxSessions) spawnSync('tmux', ['kill-session', '-t', session], { stdio: 'ignore' })
+    reap(daemon, 'fleet daemon')
+    reap(srv, 'server')
+    if (broker) stopPreviewBroker(BROKER_DIR)
+    for (const suffix of ['', '-wal', '-shm']) rmSync(`${DB}${suffix}`, { force: true })
+    if (!process.env.TLDA_TEST_KEEP) rmSync(CONFIG_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+    else console.error(`kept ${CONFIG_DIR}`)
+  }
   process.exit(code)
 }
+
+// Every way this process can end, short of SIGKILL, reaps what it started.
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGALRM']) process.on(signal, () => fail(`interrupted by ${signal}`))
+process.on('uncaughtException', error => fail(error.stack || error.message))
+process.on('exit', () => {
+  for (const child of [daemon, srv]) if (child?.pid && running(child.pid)) process.kill(child.pid, 'SIGKILL')
+})
 
 function fail(message) {
   console.error(`FAIL: ${message}\nSERVER LOG (tail):\n${serverLog.slice(-4000)}\nDAEMON LOG (tail):\n${daemonLog.slice(-6000)}`)

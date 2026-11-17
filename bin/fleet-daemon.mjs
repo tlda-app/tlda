@@ -3209,11 +3209,22 @@ function shutdown(signal, exitCode = 0) {
 process.on('SIGINT', () => shutdown('SIGINT'))
 process.on('SIGTERM', () => shutdown('SIGTERM'))
 process.on('SIGHUP', () => shutdown('SIGHUP'))
+// The daemon logs to its stdout and stderr. When those are a pipe whose reader
+// has gone (a test runner or other parent that started it and died), every
+// write fails with EPIPE. Logging that failure writes to the same dead pipe,
+// which fails again: a daemon orphaned this way spun at 90% CPU, grew past
+// 1 GB, and never reached its SIGTERM handler. Nothing can read those
+// streams any more, so a write that fails for that reason is dropped. Node
+// ignores SIGPIPE by default, which keeps the daemon alive on a broken pipe;
+// a listener that logged it fed the same loop.
+for (const stream of [process.stdout, process.stderr]) {
+  stream.on('error', (error) => {
+    if (error?.code === 'EPIPE') return
+    throw error
+  })
+}
 // Catch every cause-of-death we can intercept. SIGKILL and SIGSTOP can't
 // be handled, but logging the rest narrows the post-mortem dramatically.
-process.on('SIGPIPE', () => {
-  log.warn('received SIGPIPE — ignoring broken pipe signal')
-})
 for (const sig of ['SIGQUIT', 'SIGABRT', 'SIGUSR1', 'SIGUSR2', 'SIGBUS', 'SIGSEGV', 'SIGFPE']) {
   try {
     process.on(sig, () => {
