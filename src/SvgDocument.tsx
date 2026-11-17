@@ -40,7 +40,7 @@ import { DocClipShapeUtil } from './shapes/DocClipShape'
 import { FleetPillShapeUtil } from './shapes/FleetPillShape'
 import { installFleetPillReclaimer } from './shapes/fleet-pill-transient'
 import { installWindowPanelGeometry } from './shapes/window-panel-geometry'
-import { installFleetMaximizePersistence } from './shapes/fleet-maximize'
+import { maximizedFleetPanel, restoreFleetPanel } from './shapes/fleet-maximize'
 import { readIdentityEpoch } from './fleet/identity-epoch.mjs'
 import { FleetSearchShapeUtil } from './shapes/FleetSearchShape'
 import { FleetInboxShapeUtil } from './shapes/FleetInboxShape'
@@ -1425,10 +1425,6 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
             geometryIdentityEpoch = epoch
             windowPanels.restore()
           })
-          const cleanupWindowMaximize = installFleetMaximizePersistence(editor, {
-            storage: sessionStorage, roomId, tabId: TAB_ID,
-            isPanel: isMyFleetShape, retain: windowPanels.retain,
-          })
           const cleanupFleetPillReclaimer = installFleetPillReclaimer(editor)
           const cleanupBrowsePencilGestures = attachBrowsePencilGestures(editor, editor.getContainer())
           const cleanupProjectLayerModel = installProjectLayerModel(editor)
@@ -1886,7 +1882,9 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
             })
           }
           return () => {
-            cleanupWindowMaximize()
+            // Retain the restored rectangle before this layout-effect cleanup
+            // removes the observer; the overlay's unmount effect runs later.
+            if (maximizedFleetPanel.get()?.editor === editor) restoreFleetPanel()
             cleanupWindowPanelIdentity()
             windowPanels.dispose()
             onEditorMount?.(null)

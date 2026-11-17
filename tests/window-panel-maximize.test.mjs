@@ -4,9 +4,8 @@ import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 import * as state from '@tldraw/state'
 import { Store, StoreSchema, createRecordType } from '@tldraw/store'
-import * as geometryModule from '../src/shapes/window-panel-geometry.ts'
+import { installWindowPanelGeometry } from '../src/shapes/window-panel-geometry.ts'
 import * as layoutMode from '../src/overlays/fleet-layout-mode.ts'
-const { installWindowPanelGeometry } = geometryModule
 
 // Preferences are a browser/network adapter. Exercise the production maximize
 // functions and actual store, without starting fleet networking in Node.
@@ -15,13 +14,12 @@ const compiled = ts.transpileModule(readFileSync(new URL('../src/shapes/fleet-ma
 }).outputText
 const exports = {}
 new Function('require', 'exports', compiled)(name => {
-  if (name === '@tldraw/state') return state
+  if (name === 'tldraw') return { atom: state.atom }
   if (name === '../preferences') return { getPref: () => null, setPref: () => {} }
   if (name === '../overlays/fleet-layout-mode') return layoutMode
-  if (name === './window-panel-geometry') return geometryModule
   throw new Error(`Unexpected maximize dependency: ${name}`)
 }, exports)
-const { installFleetMaximizePersistence, maximizeFleetPanel, restoreFleetPanel, maximizedFleetPanel } =
+const { maximizeFleetPanel, restoreFleetPanel, maximizedFleetPanel } =
   exports
 
 globalThis.window = { innerWidth: 1200, innerHeight: 900 }
@@ -47,49 +45,76 @@ function mount(saved, initial = shape, tabId = 'a') {
     updateShape: partial => { const before = store.get(partial.id); store.put([{ ...before, ...partial, props: { ...before.props, ...partial.props } }]) },
   }
   const geometry = installWindowPanelGeometry(store, { storage: saved, roomId: 'project', tabId, isPanel })
-  const stopMaximize = installFleetMaximizePersistence(editor, { storage: saved, roomId: 'project', tabId, isPanel, retain: geometry.retain })
-  return { editor, store, dispose() { stopMaximize(); geometry.dispose() } }
+  return { editor, store, geometry, dispose: geometry.dispose }
 }
 
-test('maximize survives remote resize and reload; restore uses this window’s original rectangle', () => {
+for (const resizeWhileMaximized of [false, true]) test(`restore retains the original window geometry${resizeWhileMaximized ? ' after resizing while maximized' : ''}`, t => {
   const saved = storage()
   const a = mount(saved)
+  t.after(() => { restoreFleetPanel(); a.dispose() })
   maximizeFleetPanel(a.editor, shape)
   assert.equal(a.store.get(shape.id).props.w, 760)
+  if (resizeWhileMaximized) a.editor.updateShape({ id: shape.id, props: { w: 820, h: 700 } })
   const remote = { ...shape, x: 90, props: { ...shape.props, w: 950, filter: [[['to', 'someone']]] } }
   a.store.mergeRemoteChanges(() => a.store.put([remote]))
-  assert.equal(a.store.get(shape.id).props.w, 760)
+  assert.equal(a.store.get(shape.id).props.w, resizeWhileMaximized ? 820 : 760)
   assert.equal(maximizedFleetPanel.get().original.w, 400)
-  a.dispose()
-  assert.equal(maximizedFleetPanel.get(), null)
-  const reloaded = mount(saved, remote)
-  assert.equal(reloaded.store.get(shape.id).props.w, 760)
-  assert.equal(maximizedFleetPanel.get().id, shape.id)
+
+  // This is the same restore function used by Escape, pagehide, and unmount.
+  // Its ordinary user update must replace the retained maximized dimensions.
   restoreFleetPanel()
-  const restored = reloaded.store.get(shape.id)
+  assert.equal(maximizedFleetPanel.get(), null)
+  const restored = a.store.get(shape.id)
   assert.deepEqual([restored.x, restored.y, restored.rotation, restored.props.w, restored.props.h], [30, 40, 0.1, 400, 600])
   assert.deepEqual(restored.props.filter, remote.props.filter)
-  reloaded.dispose()
-  const fresh = mount(saved, remote, 'c')
+
+  a.store.mergeRemoteChanges(() => a.store.put([remote]))
+  assert.equal(a.store.get(shape.id).props.w, 400, 'later remote geometry cannot undo the local restore')
+  const reloaded = mount(saved, remote)
+  t.after(reloaded.dispose)
   assert.equal(maximizedFleetPanel.get(), null)
-  assert.equal(fresh.store.get(shape.id).props.w, 950)
-  fresh.dispose()
-  const again = mount(saved, remote)
-  assert.equal(maximizedFleetPanel.get(), null, 'explicit restore must clear the saved maximized mode')
-  assert.equal(again.store.get(shape.id).props.w, 400)
-  again.dispose()
+  const retained = reloaded.store.get(shape.id)
+  assert.deepEqual([retained.x, retained.y, retained.rotation, retained.props.w, retained.props.h], [30, 40, 0.1, 400, 600],
+    'reload retains the restored geometry, not the maximized geometry')
 })
 
-test('layout replacement clears maximized state without restoring over the new layout', () => {
+test('editor teardown restores before unregistering the window geometry observer', t => {
   const saved = storage()
   const a = mount(saved)
+  t.after(() => { restoreFleetPanel(); a.dispose() })
   maximizeFleetPanel(a.editor, shape)
-  a.store.remove([shape.id])
-  a.store.put([{ ...shape, props: { ...shape.props, w: 450 } }])
-  assert.equal(maximizedFleetPanel.get(), null)
-  a.dispose()
-  const reloaded = mount(saved)
-  assert.equal(maximizedFleetPanel.get(), null)
-  assert.equal(reloaded.store.get(shape.id).props.w, 450)
-  reloaded.dispose()
+
+  // Execute the production onMount cleanup: it runs as a layout-effect
+  // teardown, before FleetMaximizedPanel's passive unmount effect.
+  const source = ts.createSourceFile('SvgDocument.tsx',
+    readFileSync(new URL('../src/SvgDocument.tsx', import.meta.url), 'utf8'),
+    ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+  let cleanup
+  function visit(node) {
+    if (ts.isJsxAttribute(node) && node.name.getText(source) === 'onMount') {
+      const callback = node.initializer?.expression
+      if (callback && ts.isArrowFunction(callback) && ts.isBlock(callback.body)) {
+        cleanup = callback.body.statements.find(statement => ts.isReturnStatement(statement))?.expression
+      }
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(source)
+  assert.ok(cleanup, 'the real editor mount cleanup must be present')
+  const code = ts.transpileModule(`exports.dispose = ${cleanup.getText(source)}`, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText
+  const exports = {}
+  const noop = () => {}
+  const bindings = { editor: a.editor, windowPanels: a.geometry, maximizedFleetPanel, restoreFleetPanel,
+    cleanupWindowPanelIdentity: noop, onEditorMount: noop, onEditorRelease: noop,
+    cleanupProjectLayerModel: noop, cleanupFleetPillReclaimer: noop,
+    cleanupBrowsePencilGestures: noop, cleanupFrameClickOff: noop }
+  new Function('exports', ...Object.keys(bindings), code)(exports, ...Object.values(bindings))
+  exports.dispose()
+  // The existing passive unmount handler still runs afterward.
+  if (maximizedFleetPanel.get()?.editor === a.editor) restoreFleetPanel()
+  const reloaded = mount(saved, shape)
+  t.after(reloaded.dispose)
+  assert.equal(reloaded.store.get(shape.id).props.w, 400, 'teardown must retain the restored width, not 760')
 })

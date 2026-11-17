@@ -7,9 +7,9 @@ type Panel = TLShape & {
 
 type Geometry = { x: number; y: number; rotation: number; w: number; h: number }
 type Anchor = Pick<Panel['meta'], 'panOffset' | 'cameraY' | 'rule' | 'axis'>
-export type WindowPanelStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+type WindowPanelStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 
-export function windowPanelStorageKey(roomId: string, tabId: string, shapeId: string) {
+function windowPanelStorageKey(roomId: string, tabId: string, shapeId: string) {
   return `tlda-panel-geometry:${JSON.stringify([roomId, tabId, shapeId])}`
 }
 
@@ -82,5 +82,5 @@ export function installWindowPanelGeometry(store: TLStore, {
     store.put(changes)
   })
   restore()
-  return { dispose: () => disposes.forEach(dispose => dispose()), restore, retain }
+  return { dispose: () => disposes.forEach(dispose => dispose()), restore }
 }
