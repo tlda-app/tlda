@@ -453,6 +453,53 @@ test('Scrollable outline wheel under the clicker and shared deckProtocol in Deck
   )
   assert.equal(slide2Btn.getAttribute('data-active'), 'true')
 
+  // The inline cue is the same action as Advance, including the addressed
+  // fragment command. Its standalone Reveal listener must not run in-app.
+  const { installDeckStepCues } = await import('../server/lib/deck-step-cue.mjs')
+  frame.contentDocument!.body.innerHTML = '<section><p>Question<span class="step-cue">Neighbor</span></p><div class="fragment">Answer</div><a href="#ordinary">Ordinary link</a></section>'
+  let nativeSteps = 0
+  installDeckStepCues(frame.contentDocument, { next: () => { nativeSteps++ } })
+  const cue = frame.contentDocument!.querySelector<HTMLElement>('.step-cue')!
+  const cueLabel = cue.querySelector<HTMLElement>('.step-cue-label')!
+  const assertCueMatchesAdvance = async (surface: string) => {
+    messages.length = 0
+    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Advance"]')!.click())
+    const arrow = messages.slice()
+    assert.ok(arrow.some(m => m.type === 'tlda-fragment-next'), `${surface}: arrow steps a fragment`)
+    messages.length = 0
+    await act(async () => cueLabel.click())
+    assert.deepEqual(messages, arrow, `${surface}: cue calls the exact addressed Advance action once`)
+    assert.equal(nativeSteps, 0, `${surface}: no competing Reveal.next()`)
+    cue.dataset.cueSatisfied = 'true'
+    messages.length = 0
+    await act(async () => cueLabel.click())
+    assert.deepEqual(messages, [], `${surface}: a satisfied cue cannot advance`)
+    delete cue.dataset.cueSatisfied
+  }
+  await assertCueMatchesAdvance('testing')
+
+  // With no fragments, the same cue follows the arrow's slide/camera path.
+  const selectFirst = async () => act(async () => {
+    document.querySelector<HTMLButtonElement>('.slides-outline-row--slide[data-slide-index="0"]')!.click()
+  })
+  await selectFirst()
+  await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Advance"]')!.click())
+  const arrowCamera = { ...camera }
+  await selectFirst()
+  messages.length = 0
+  await act(async () => cueLabel.click())
+  assert.deepEqual(camera, arrowCamera, 'end-of-slide cue follows the arrow camera')
+  assert.ok(messages.some(m => m.type === 'tlda-slide-goto' && m.indexh === 1 && m.indexv === 0))
+  assert.equal(window.sessionStorage.getItem('tlda-deck-slide:outline-wheel-deck'), '1', 'cue saves the app slide position')
+  assert.equal(nativeSteps, 0)
+
+  // Ordinary content clicks still reach their target.
+  let ordinaryClicks = 0
+  const link = frame.contentDocument!.querySelector<HTMLAnchorElement>('a')!
+  link.addEventListener('click', e => { e.preventDefault(); ordinaryClicks++ })
+  await act(async () => link.click())
+  assert.equal(ordinaryClicks, 1)
+
   // ClassroomDeckNavigator
   await act(async () => {
     root.render(
@@ -502,4 +549,11 @@ test('Scrollable outline wheel under the clicker and shared deckProtocol in Deck
     'ClassroomDeckNavigator posts tlda-fragment-goto on outline fragment click',
   )
   assert.equal(classroomFrag1.getAttribute('data-active'), 'true')
+  await assertCueMatchesAdvance('Classroom')
+
+  await act(async () => root.render(null))
+  messages.length = 0
+  await act(async () => cueLabel.click())
+  assert.deepEqual(messages, [], 'unmounted navigator leaves no cue interception')
+  assert.equal(nativeSteps, 1, 'without an app navigator the standalone Reveal action remains')
 })

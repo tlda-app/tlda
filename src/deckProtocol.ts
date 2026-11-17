@@ -149,6 +149,10 @@ export type DeckKeys = {
  * extent is emitted once per frame load, so a value that changes with each
  * extent re-attaches exactly when needed. `deckShapeId` answering `null`
  * listens to nothing.
+ *
+ * Inline step cues use that same Advance action. Capture their click before
+ * the standalone cue listener calls Reveal.next(): native scroll navigation
+ * cannot advance the app's fixed strip or maintain its camera and slide state.
  */
 export function useDeckKeys(keys: DeckKeys, deckShapeId: () => string | null, frame: unknown): void {
   const current = useRef({ keys, deckShapeId })
@@ -170,11 +174,20 @@ export function useDeckKeys(keys: DeckKeys, deckShapeId: () => string | null, fr
     }
     let deckDocument: Document | null = null
     try { deckDocument = slideIframe(shapeId)?.contentDocument ?? null } catch { deckDocument = null }
+    const cueClick = (event: MouseEvent) => {
+      const cue = (event.target as Element | null)?.closest?.('.step-cue')
+      if (!cue || cue.getAttribute('data-cue-satisfied') === 'true') return
+      event.preventDefault()
+      event.stopPropagation()
+      current.current.keys.advance()
+    }
     window.addEventListener('keydown', handler)
     deckDocument?.addEventListener('keydown', handler)
+    deckDocument?.addEventListener('click', cueClick, true)
     return () => {
       window.removeEventListener('keydown', handler)
       deckDocument?.removeEventListener('keydown', handler)
+      deckDocument?.removeEventListener('click', cueClick, true)
     }
   }, [frame])
 }
