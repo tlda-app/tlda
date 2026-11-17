@@ -163,7 +163,7 @@ function DeckLibrarySlidePreviewBox({
   renderRich: (text: string) => OutlineRichHtml
 }) {
   return <div className="fleet-deck-library-preview-box">
-    {deckHtmlPath ? <SlidePicture project={project} file={file} slideId={slide.id} title={slide.title} deck={pictureDeck}>
+    {deckHtmlPath ? <SlidePicture project={project} file={file} slideId={slide.id} title={slide.title} documentPath={deckHtmlPath} deck={pictureDeck}>
       {(picture, current) => current && sourceRevision.startsWith(picture.sourceRevision) && picture.sourceRevision
         ? <div className="fleet-deck-library-hit-layer">
           {pictureCopyBoxes(picture.sourceBoxes, file, blocks).map(item =>
@@ -177,6 +177,11 @@ function DeckLibrarySlidePreviewBox({
     </SlidePicture> : <div className="fleet-deck-library-fallback-card">
       <div className="fleet-deck-library-fallback-title" dangerouslySetInnerHTML={renderRich(slide.title)} />
       {blocks.map(block => <div key={block.id} className="fleet-deck-library-fallback-item">
+        {block.kind === 'bullet' ? <span className="fleet-deck-library-fallback-bullet"
+          title="Click bullet marker to copy bullet" onClick={event => {
+            event.stopPropagation()
+            onCopyMaterial(block.rawText, 'bullet')
+          }}>•</span> : <span className="fleet-outline-preview-tag">{block.tag} </span>}
         <span dangerouslySetInnerHTML={renderRich(block.text)} />
         <UniversalCopyButton title={block.label} onCopy={() => onCopyMaterial(block.rawText, block.kind)} />
       </div>)}
@@ -808,10 +813,10 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
                     >
                       {slide.library ? '.library' : 'deck'}
                     </span>
-                    <UniversalCopyButton
+                    {copyData.wholeSlideRaw && <UniversalCopyButton
                       title="Copy slide"
                       onCopy={() => handleCopyMaterial(copyData.wholeSlideRaw, 'slide', slide.id)}
-                    />
+                    />}
                   </header>
 
                   <DeckLibrarySlidePreviewBox
@@ -924,10 +929,10 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
                       >
                         {slide.library ? '.library' : 'deck'}
                       </span>
-                      <UniversalCopyButton
+                      {copyData.wholeSlideRaw && <UniversalCopyButton
                         title="Copy slide"
                         onCopy={() => handleCopyMaterial(copyData.wholeSlideRaw, 'slide', slide.id)}
-                      />
+                      />}
                     </div>
                     <div className="fleet-deck-library-stream-notes">
                       {displayNotes.length === 0 ? (
