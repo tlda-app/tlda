@@ -15,7 +15,7 @@ import { normalizeSourceManifest, referencedRootsFromPaths } from '../../shared/
 import { remoteEditsStayOutOfHistory, undoPreservingRedoSelection as undo, viewSelectionGuard, vimEscapeBeforeCompletion, vimUndoRedoKeepingMode } from './source-editor-history'
 import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
 import { ChangeSet, Compartment, EditorState, Prec, RangeSetBuilder, StateEffect, StateField, Text, type RangeValue } from '@codemirror/state'
-import { Decoration, EditorView, GutterMarker, gutterLineClass, keymap, lineNumbers, type DecorationSet } from '@codemirror/view'
+import { Decoration, EditorView, GutterMarker, gutterLineClass, keymap, lineNumbers, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, redo } from '@codemirror/commands'
 import { getOriginalDoc, unifiedMergeView, updateOriginalDoc } from '@codemirror/merge'
 import { conflictNotice, heldConflictRegions, markerConflictRegions, type ConflictMode, type ConflictRegion, type ServerConflictRow } from './source-conflict-regions'
@@ -139,102 +139,110 @@ function showPointedBlock(view: EditorView | null, block: { from: number; to: nu
   view.dispatch({ effects: setPointedBlock.of(block) })
 }
 
-const SLIDE_HOVER_SETTLE_MS = 800
-const HEADING_LINE_RE = /^#{1,6}\s/
-const SLIDE_LINK_IN_TEXT_RE = /\/docs\/[^\s)"'\]]+?\.html#[^\s)"'\]]+/g
+const SLIDE_PEEK_SETTLE_MS = 260
+const SLIDE_HEADING_LINE_RE = /^#{1,2}\s/
 
 /**
- * Rest the pointer on a slide's title, on a line inside a fragment, or on a
- * slide link, and the annotation viewer shows that slide, live, as chat's
- * reference hovers do. A title shows the step the cursor is at when the cursor
- * is inside one of that slide's fragments.
+ * A small icon at the end of each `#` and `##` heading shows that section or
+ * slide in the annotation viewer, live, as chat's reference hovers do: rest on
+ * the icon or click it. Passing over the rest of a line shows nothing. A
+ * slide's title shows the step the cursor is at when the cursor is inside one
+ * of that slide's fragments.
  */
-function slideHover(currentFile: () => string, currentProject: () => string | null) {
-  let timer: number | null = null
-  let shownLine: number | null = null
-  const hide = () => {
-    if (timer !== null) window.clearTimeout(timer)
-    timer = null
-    if (shownLine !== null) hideSlide()
-    shownLine = null
-  }
-  const settle = (view: EditorView, x: number, y: number) => {
-    const pos = view.posAtCoords({ x, y })
-    if (pos === null) return
-    const line = view.state.doc.lineAt(pos)
-    if (line.number === shownLine) return
-    // The viewer is placed against the hovered line, not one character of it.
-    const content = view.contentDOM.getBoundingClientRect()
-    const block = view.lineBlockAt(pos)
-    const top = view.documentTop + block.top
-    const near = { left: content.left, top, right: content.right, bottom: top + block.height, width: content.width, height: block.height }
-    const show = (found: FoundSlide | null) => {
-      if (!found) return false
-      void showSlide(found, near, 'source-editor')
-      shownLine = line.number
-      return true
-    }
-    for (const link of line.text.matchAll(SLIDE_LINK_IN_TEXT_RE)) {
-      const from = line.from + (link.index || 0)
-      if (pos < from || pos > from + link[0].length) continue
-      const parsed = parseDocPlace(link[0])
-      if (parsed?.place?.kind !== 'slide') continue
-      const found = slideForId(parsed.url, parsed.place.slideId)
-      if (found && show({ ...found, step: parsed.place.frame ? parsed.place.frame - 1 : null })) return
-      void showAnySlidePreview(link[0], near, 'source-editor')
-      shownLine = line.number
-      return
-    }
+function slidePeek(currentFile: () => string, currentProject: () => string | null) {
+  const show = (view: EditorView, lineNumber: number, near: DOMRect) => {
+    const line = view.state.doc.line(lineNumber)
     const found = slideForSourceLine(currentFile(), line.number)
-    if (!found) {
-      const proj = currentProject()
-      const file = currentFile()
-      if (proj && /\.qmd$/i.test(file) && HEADING_LINE_RE.test(line.text)) {
-        const outline = parseDeckOutline({ source: view.state.doc.toString() })
-        const entry = [
-          ...outline.orphanSlides,
-          ...outline.sections.flatMap(sec => sec.slides),
-          ...outline.librarySlides,
-          ...outline.sections,
-          ...outline.library.filter(e => e.kind === 'section'),
-        ].find(item => item.sourceLine === line.number)
-        if (entry) {
-          void showAnySlidePreview(deckSlideHref(proj, file, entry.id), near, 'source-editor')
-          shownLine = line.number
-        }
-      }
-      return
-    }
-    if (HEADING_LINE_RE.test(line.text)) {
+    if (found) {
       const cursor = slideForSourceLine(currentFile(), view.state.doc.lineAt(view.state.selection.main.head).number)
       const sameSlide = cursor && cursor.box.shapeId === found.box.shapeId
         && cursor.box.indexh === found.box.indexh && cursor.box.indexv === found.box.indexv
-      show(sameSlide && cursor.step !== null ? { ...found, step: cursor.step } : found)
+      void showSlide(sameSlide && cursor.step !== null ? { ...found, step: cursor.step } : found, near, 'source-editor')
       return
     }
-    if (found.step !== null) show(found)
+    const proj = currentProject()
+    const file = currentFile()
+    if (!proj) return
+    const outline = parseDeckOutline({ source: view.state.doc.toString() })
+    const entry = [
+      ...outline.orphanSlides,
+      ...outline.sections.flatMap(sec => sec.slides),
+      ...outline.librarySlides,
+      ...outline.sections,
+      ...outline.library.filter(e => e.kind === 'section'),
+    ].find(item => item.sourceLine === line.number)
+    if (entry) void showAnySlidePreview(deckSlideHref(proj, file, entry.id), near, 'source-editor')
   }
-  return EditorView.domEventHandlers({
-    mousemove(event, view) {
-      if (timer !== null) window.clearTimeout(timer)
-      const { clientX, clientY } = event
-      const pos = view.posAtCoords({ x: clientX, y: clientY })
-      if (shownLine !== null && (pos === null || view.state.doc.lineAt(pos).number !== shownLine)) {
-        hideSlide()
-        shownLine = null
+
+  class PeekWidget extends WidgetType {
+    override eq() { return true }
+    override toDOM(view: EditorView) {
+      const icon = document.createElement('span')
+      icon.className = 'cm-slide-peek'
+      icon.textContent = '👁'
+      icon.title = 'Preview this slide'
+      icon.setAttribute('aria-label', 'Preview this slide')
+      let timer: number | null = null
+      const open = (delayMs: number) => {
+        if (timer !== null) window.clearTimeout(timer)
+        timer = window.setTimeout(() => {
+          timer = null
+          if (!icon.isConnected) return
+          show(view, view.state.doc.lineAt(view.posAtDOM(icon)).number, icon.getBoundingClientRect())
+        }, delayMs)
       }
-      timer = window.setTimeout(() => { timer = null; settle(view, clientX, clientY) }, SLIDE_HOVER_SETTLE_MS)
-      return false
-    },
-    mouseleave(event) {
-      if (timer !== null) window.clearTimeout(timer)
-      timer = null
-      if (shownLine !== null) hideSlideUnlessIntoViewer(event)
-      shownLine = null
-      return false
-    },
-    keydown() { hide(); return false },
-  })
+      icon.addEventListener('mouseenter', () => open(SLIDE_PEEK_SETTLE_MS))
+      icon.addEventListener('mouseleave', event => {
+        if (timer !== null) window.clearTimeout(timer)
+        timer = null
+        hideSlideUnlessIntoViewer(event)
+      })
+      // The icon is not text: pressing it must not move the cursor.
+      icon.addEventListener('mousedown', event => event.preventDefault())
+      icon.addEventListener('click', event => {
+        event.preventDefault()
+        event.stopPropagation()
+        open(0)
+      })
+      return icon
+    }
+    override ignoreEvent() { return true }
+  }
+  const peek = Decoration.widget({ widget: new PeekWidget(), side: -1 })
+  const decorate = (view: EditorView): DecorationSet => {
+    if (!/\.qmd$/i.test(currentFile())) return Decoration.none
+    const builder = new RangeSetBuilder<Decoration>()
+    for (const { from, to } of view.visibleRanges) {
+      for (let pos = from; pos <= to;) {
+        const line = view.state.doc.lineAt(pos)
+        if (SLIDE_HEADING_LINE_RE.test(line.text)) builder.add(line.to, line.to, peek)
+        pos = line.to + 1
+      }
+    }
+    return builder.finish()
+  }
+  return [
+    ViewPlugin.fromClass(class {
+      decorations: DecorationSet
+      constructor(view: EditorView) { this.decorations = decorate(view) }
+      update(update: ViewUpdate) {
+        if (update.docChanged || update.viewportChanged) this.decorations = decorate(update.view)
+      }
+    }, { decorations: plugin => plugin.decorations }),
+    EditorView.domEventHandlers({ keydown() { hideSlide(); return false } }),
+    EditorView.theme({
+      '.cm-slide-peek': {
+        cursor: 'pointer',
+        fontSize: '10px',
+        marginLeft: '6px',
+        opacity: '0',
+        transition: 'opacity 120ms ease',
+        userSelect: 'none',
+      },
+      '.cm-line:hover .cm-slide-peek': { opacity: '0.55' },
+      '.cm-slide-peek:hover': { opacity: '1' },
+    }),
+  ]
 }
 
 // R chunks start folded in Quarto and R Markdown sources.
@@ -261,8 +269,7 @@ import {
 import { createSourceCameraTrackScheduler, editorWheelLineDelta, htmlShapeForSourceFile, shouldReuseTrackedSourceAnchor, shouldScrollEditorForAnchor } from '../sourceCursorTracking'
 import { getVimMode, subscribeVimMode } from '../vimMode'
 import { registerBrowserSourceEditor, type SourceJump } from '../sourceEditorJump'
-import { deckFragmentsKey, hideSlide, hideSlideUnlessIntoViewer, showAnySlidePreview, showSlide, slideForId, slideForSourceLine, type FoundSlide } from '../sourceSlideHover'
-import { parseDocPlace } from '../../shared/doc-place.mjs'
+import { deckFragmentsKey, hideSlide, hideSlideUnlessIntoViewer, showAnySlidePreview, showSlide, slideForSourceLine } from '../sourceSlideHover'
 import { cameraIsAppMade, cameraKeyOf } from '../appCameraMoves'
 import { clearVoiceAccumulator, notifyAccumulatorCursorMoved, setVoiceAccumulator } from '../voice.mjs'
 import { getHudEditor, getMainEditor } from '../wm/editor-host-bridge'
@@ -2238,7 +2245,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
             remoteEditsStayOutOfHistory(() => sourceRoomRemoteUpdateRef.current),
             ...sourceLanguageFor(file),
             yCollab(ytext, null),
-            slideHover(() => fileRef.current, () => doc?.projectName ?? null),
+            slidePeek(() => fileRef.current, () => doc?.projectName ?? null),
             sourcePointer,
             conflictRegionMarks(() => conflictLinesRef.current, setConflictDocText),
             ...(mergeDocs

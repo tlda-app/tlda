@@ -5604,6 +5604,25 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
 .fleet-outline-preview-lock.is-locked {
   opacity: 0.9;
 }
+.fleet-outline-preview-peek {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0 2px;
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.fleet-outline-preview-slide-head:hover .fleet-outline-preview-peek,
+.fleet-outline-preview-beat-row:hover .fleet-outline-preview-peek {
+  opacity: 0.55;
+}
+.fleet-outline-preview-peek:hover,
+.fleet-outline-preview-peek:focus-visible {
+  opacity: 1;
+}
 .fleet-outline-preview-chip,
 .fleet-outline-preview-jump {
   font-size: 10px;

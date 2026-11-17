@@ -146,7 +146,7 @@ export function DeckOutlinePreviewFace({
     hideSlide()
   }, [])
 
-  const triggerHoverPreview = (el: HTMLElement, slide: DeckOutlineSlideNode, fragmentStep?: number | null) => {
+  const triggerHoverPreview = (el: HTMLElement, slide: DeckOutlineSlideNode, fragmentStep?: number | null, delayMs = 260) => {
     if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current)
     const rect = el.getBoundingClientRect()
     hoverTimerRef.current = window.setTimeout(() => {
@@ -169,7 +169,7 @@ export function DeckOutlinePreviewFace({
       const href = deckSlideHref(projectName, sourceFile, slide.id)
       const stepHref = fragmentStep != null && fragmentStep > 0 ? `${href}:${fragmentStep + 1}` : href
       void showAnySlidePreview(stepHref, rect, 'source-editor')
-    }, 260)
+    }, delayMs)
   }
 
   const endHoverPreview = (e: ReactMouseEvent) => {
@@ -179,6 +179,25 @@ export function DeckOutlinePreviewFace({
     }
     hideSlideUnlessIntoViewer(e.nativeEvent)
   }
+
+  // The slide preview opens from this icon only, by resting on it or clicking
+  // it. Passing over the rest of a row shows nothing.
+  const renderPeekButton = (slide: DeckOutlineSlideNode, fragmentStep: number | null) => (
+    <button
+      type="button"
+      className="fleet-outline-preview-peek"
+      title="Preview this slide"
+      aria-label="Preview this slide"
+      onMouseEnter={e => triggerHoverPreview(e.currentTarget, slide, fragmentStep)}
+      onMouseLeave={endHoverPreview}
+      onClick={e => {
+        e.stopPropagation()
+        triggerHoverPreview(e.currentTarget, slide, fragmentStep, 0)
+      }}
+    >
+      👁
+    </button>
+  )
 
   const handleKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     stopEventPropagation(e)
@@ -252,8 +271,6 @@ export function DeckOutlinePreviewFace({
       <li key={`${item.sourceLine}:${item.kind}:${item.frameNumber ?? ''}`} className="fleet-outline-preview-beat">
         <div
           className="fleet-outline-preview-beat-row"
-          onMouseEnter={e => triggerHoverPreview(e.currentTarget, slide, item.fragmentStep ?? null)}
-          onMouseLeave={endHoverPreview}
           onClick={e => {
             e.stopPropagation()
             hideSlide()
@@ -265,6 +282,7 @@ export function DeckOutlinePreviewFace({
             className="fleet-outline-preview-beat-text"
             dangerouslySetInnerHTML={{ __html: renderRich(item.text) }}
           />
+          {item.fragmentStep != null && renderPeekButton(slide, item.fragmentStep)}
         </div>
         {showChildren && childList.length > 0 && (
           <ul className="fleet-outline-preview-subbeats">
@@ -333,8 +351,6 @@ export function DeckOutlinePreviewFace({
       >
         <div
           className="fleet-outline-preview-slide-head"
-          onMouseEnter={e => triggerHoverPreview(e.currentTarget, slide, null)}
-          onMouseLeave={endHoverPreview}
           onClick={() => {
             hideSlide()
             onEnterEditAtLine(slide.sourceLine, 2)
@@ -345,6 +361,7 @@ export function DeckOutlinePreviewFace({
             className="fleet-outline-preview-slide-title"
             dangerouslySetInnerHTML={{ __html: renderRich(slide.title) }}
           />
+          {renderPeekButton(slide, null)}
           {slide.empty && <span className="fleet-outline-preview-chip is-empty">empty</span>}
           {slide.library ? (
             <span className="fleet-outline-preview-chip is-library">.library</span>
