@@ -3,7 +3,7 @@ import test from 'node:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { claudeAccounts, claudeCenterChoices, counterpartConfigDirs, readClaudeCenter, resolveClaudeCenterLaunch, resolveMintClaudeCenter } from './claude-center.mjs'
+import { claudeAccounts, claudeAccountConfigRoots, claudeCenterChoices, counterpartConfigDirs, readClaudeCenter, resolveClaudeCenterLaunch, resolveMintClaudeCenter, validateClaudeCenter } from './claude-center.mjs'
 import { buildCmd } from './harness/claude.mjs'
 
 function fixture(t, { center = 'team', teamLane = true, token = 'team-token-value', maxToken = 'max-token-value' } = {}) {
@@ -229,6 +229,30 @@ test('explicit and person-selected accounts still override a declared switch def
   assert.deepEqual(resolveMintClaudeCenter({ forPerson: 'fleet:example-person', accounts, home }), { center: 'team', source: 'person' })
   assert.deepEqual(resolveMintClaudeCenter({ requestedCenter: 'max', forPerson: 'fleet:example-person', accounts, home }), { center: 'max', source: 'explicit' })
   assert.equal(resolveClaudeCenterLaunch({ agentConfigDir: lane, home, accounts, resume: true, center: 'team' }).center, 'team')
+})
+
+test('a bad default switch does not block person or explicit selection and account discovery', t => {
+  const { home, lane } = fixture(t)
+  const switchFile = path.join(home, '.tlda', 'centers', 'current')
+  const accounts = declared(home, { defaultName: { followSwitch: switchFile } })
+  accounts.claude.people = { 'fleet:example-person': 'team', 'fleet:unknown-person': 'absent' }
+  for (const value of ['Team', '', null]) {
+    if (value === null) rmSync(switchFile)
+    else writeFileSync(switchFile, value)
+    assert.deepEqual(resolveMintClaudeCenter({ forPerson: 'fleet:example-person', accounts, home }), { center: 'team', source: 'person' })
+    assert.deepEqual(resolveMintClaudeCenter({ requestedCenter: 'max', accounts, home }), { center: 'max', source: 'explicit' })
+    for (const resume of [false, true]) {
+      assert.equal(resolveClaudeCenterLaunch({ agentConfigDir: lane, home, accounts, center: 'team', resume }).center, 'team')
+    }
+    assert.equal(validateClaudeCenter('team', { accounts, home }), 'team')
+    assert.deepEqual(claudeCenterChoices(home, accounts).map(row => row.name), ['max', 'team'])
+    assert.deepEqual(claudeAccountConfigRoots({ accounts, home }), [path.join(home, '.tlda', 'configs'), path.join(home, '.tlda', 'configs-team')])
+    assert.deepEqual(counterpartConfigDirs(lane, { accounts, home }), [path.join(home, '.tlda', 'configs-team', 'app')])
+    assert.throws(() => resolveMintClaudeCenter({ accounts, home }), /switch .*declared accounts: max, team/)
+    assert.throws(() => resolveMintClaudeCenter({ forPerson: 'fleet:unknown-person', accounts, home }), /fleet:unknown-person.*absent.*not declared/)
+  }
+  rmSync(path.join(home, '.tlda', 'centers', 'team', 'oauth-token'))
+  assert.throws(() => resolveMintClaudeCenter({ forPerson: 'fleet:example-person', accounts, home }), /fleet:example-person.*team.*no OAuth token readable/)
 })
 
 test('config apply validation and launch config compilation retain the switch declaration', async t => {

@@ -18,9 +18,9 @@ import path from 'node:path'
 //         "fleet:dan": dan
 //
 // `default: { followSwitch: "~/.tlda/centers/current" }` instead reads the
-// account name at each launch. Unlike stage one's non-team -> max fallback,
+// account name when a launch uses the default. Unlike stage one's non-team -> max fallback,
 // this form requires a readable switch naming a declared account exactly.
-// Only surrounding whitespace is removed; an invalid switch refuses launch.
+// Only surrounding whitespace is removed; an invalid switch refuses default selection.
 //
 // A launch uses the default account unless the agent has an explicit
 // selection. A new agent minted for a person in `people` uses that person's
@@ -72,23 +72,15 @@ export function claudeAccounts({ accounts, home = os.homedir() } = {}) {
     }
     return { name, configRoot, token }
   })
-  let defaultName = declared.default
-  if (defaultName && typeof defaultName === 'object' && !Array.isArray(defaultName)) {
-    const switchFile = expandHome(defaultName.followSwitch, home)
+  let defaultAccount = declared.default
+  if (defaultAccount && typeof defaultAccount === 'object' && !Array.isArray(defaultAccount)) {
+    const switchFile = expandHome(defaultAccount.followSwitch, home)
     const names = rows.map(row => row.name).join(', ')
-    if (Object.keys(defaultName).length !== 1 || typeof defaultName.followSwitch !== 'string' || !path.isAbsolute(switchFile)) {
-      throw new Error(`${where}.default must be { followSwitch: <absolute or ~/ path> }; got ${JSON.stringify(defaultName)}; declared accounts: ${names}`)
+    if (Object.keys(defaultAccount).length !== 1 || typeof defaultAccount.followSwitch !== 'string' || !path.isAbsolute(switchFile)) {
+      throw new Error(`${where}.default must be { followSwitch: <absolute or ~/ path> }; got ${JSON.stringify(defaultAccount)}; declared accounts: ${names}`)
     }
-    try {
-      defaultName = fs.readFileSync(switchFile, 'utf8').trim()
-    } catch (error) {
-      throw Object.assign(new Error(`${where}.default: cannot read switch ${JSON.stringify(switchFile)}: ${error.message}; declared accounts: ${names}`), { permanent: true })
-    }
-    if (!rows.some(row => row.name === defaultName)) {
-      throw Object.assign(new Error(`${where}.default: switch ${JSON.stringify(switchFile)} read ${JSON.stringify(defaultName)}, which is not a declared account; declared accounts: ${names}`), { permanent: true })
-    }
-  }
-  if (!rows.some(row => row.name === defaultName)) {
+    defaultAccount = { followSwitch: switchFile }
+  } else if (!rows.some(row => row.name === defaultAccount)) {
     throw new Error(`${where}: "default" is ${JSON.stringify(declared.default)}, which is not one of ${rows.map(row => row.name).join(', ')}`)
   }
   // Person -> account name. A name that is not declared is not refused here:
@@ -99,11 +91,30 @@ export function claudeAccounts({ accounts, home = os.homedir() } = {}) {
     || Object.values(people).some(name => typeof name !== 'string' || !name)) {
     throw new Error(`${where}: "people" must map each person's fleet id to an account name; got ${JSON.stringify(declared.people)}`)
   }
-  return { default: defaultName, values: rows, people }
+  return { default: defaultAccount, values: rows, people }
+}
+
+// Account discovery and explicit/person selections do not depend on the
+// switch. Read it only when the caller actually selects the default.
+function defaultAccountName(list) {
+  if (typeof list.default === 'string') return list.default
+  const switchFile = list.default.followSwitch
+  const where = 'daemon.yaml accounts.claude.default'
+  const names = list.values.map(row => row.name).join(', ')
+  let name
+  try {
+    name = fs.readFileSync(switchFile, 'utf8').trim()
+  } catch (error) {
+    throw Object.assign(new Error(`${where}: cannot read switch ${JSON.stringify(switchFile)}: ${error.message}; declared accounts: ${names}`), { permanent: true })
+  }
+  if (!list.values.some(row => row.name === name)) {
+    throw Object.assign(new Error(`${where}: switch ${JSON.stringify(switchFile)} read ${JSON.stringify(name)}, which is not a declared account; declared accounts: ${names}`), { permanent: true })
+  }
+  return name
 }
 
 export function readClaudeCenter(home = os.homedir(), accounts) {
-  return claudeAccounts({ accounts, home }).default
+  return defaultAccountName(claudeAccounts({ accounts, home }))
 }
 
 function laneOf(agentConfigDir, list) {
@@ -186,13 +197,16 @@ export function resolveMintClaudeCenter({ requestedCenter, forPerson, accounts, 
   const list = claudeAccounts({ accounts, home })
   if (requestedCenter !== undefined) return { center: accountNamed(list, requestedCenter).name, source: 'explicit' }
   const mapped = forPerson ? list.people[forPerson] : undefined
-  if (mapped === undefined) return { center: list.default, source: 'default' }
+  if (mapped === undefined) return { center: defaultAccountName(list), source: 'default' }
+  const defaultDescription = typeof list.default === 'string'
+    ? `default account '${list.default}'`
+    : `configured default ${JSON.stringify(list.default)}`
   const account = list.values.find(row => row.name === mapped)
   if (!account) {
-    throw Object.assign(new Error(`Claude account for ${forPerson} is '${mapped}' (daemon.yaml accounts.claude.people), which is not declared; declared accounts are ${list.values.map(row => row.name).join(', ')}. The mint was refused rather than placed on the default account '${list.default}'.`), { permanent: true })
+    throw Object.assign(new Error(`Claude account for ${forPerson} is '${mapped}' (daemon.yaml accounts.claude.people), which is not declared; declared accounts are ${list.values.map(row => row.name).join(', ')}. The mint was refused rather than placed on the ${defaultDescription}.`), { permanent: true })
   }
   try { accountToken(account) } catch (error) {
-    throw Object.assign(new Error(`Claude account for ${forPerson} is '${mapped}', which cannot be used: ${error.message}. The mint was refused rather than placed on the default account '${list.default}'.`), { permanent: true })
+    throw Object.assign(new Error(`Claude account for ${forPerson} is '${mapped}', which cannot be used: ${error.message}. The mint was refused rather than placed on the ${defaultDescription}.`), { permanent: true })
   }
   return { center: account.name, source: 'person' }
 }
@@ -200,7 +214,7 @@ export function resolveMintClaudeCenter({ requestedCenter, forPerson, accounts, 
 export function resolveClaudeCenterLaunch({ agentConfigDir, home = os.homedir(), resume = false, center: requestedCenter, accounts } = {}) {
   const list = claudeAccounts({ accounts, home })
   const explicit = requestedCenter !== undefined
-  const account = accountNamed(list, explicit ? requestedCenter : list.default)
+  const account = accountNamed(list, explicit ? requestedCenter : defaultAccountName(list))
   const center = account.name
   const unsupported = () => {
     if (explicit) throw Object.assign(new Error(`Claude account '${center}' requires a configured Claude lane; got ${agentConfigDir || '(none)'}`), { permanent: true })
