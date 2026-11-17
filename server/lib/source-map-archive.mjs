@@ -21,11 +21,30 @@
 // its map. A build whose manifest cannot be read is never deleted; it is listed.
 
 import { createHash } from 'node:crypto'
-import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { link, lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { basename, join } from 'node:path'
 
 async function sha256File(path) {
   return createHash('sha256').update(await readFile(path)).digest('hex')
+}
+
+// Manifests locate candidates; their recorded hashes do not prove that the
+// files still contain those bytes. Verify a candidate before sharing its inode.
+async function archivedMapCandidates(archiveDir) {
+  const candidates = new Map()
+  for (const sha of await readdir(archiveDir)) {
+    if (!/^[a-f\d]{40}$/.test(sha)) continue
+    let manifest
+    try { manifest = JSON.parse(await readFile(join(archiveDir, sha, 'manifest.json'), 'utf8')) } catch { continue }
+    for (const asset of Object.values(manifest?.assets || {})) {
+      const { map, mapSha256 } = asset || {}
+      if (typeof map !== 'string' || basename(map) !== map || !map.endsWith('.js.map') || !/^[a-f\d]{64}$/.test(mapSha256)) continue
+      const paths = candidates.get(mapSha256) || []
+      paths.push(join(archiveDir, sha, map))
+      candidates.set(mapSha256, paths)
+    }
+  }
+  return candidates
 }
 
 // Evidence collection must not keep the app unavailable if the filesystem
@@ -53,7 +72,8 @@ export function createSourceMapArchiveGate(archiveReady, { maxWaitMs = 3000, onT
 }
 
 /**
- * Copy the served build's maps into the archive. Idempotent per sha: the files
+ * Archive maps, sharing verified identical archived bytes across builds.
+ * First occurrences are independent copies of served assets. Idempotent per sha: the files
  * already archived are kept, and `lastServedAt` is refreshed.
  *
  * @param {object} options
@@ -82,6 +102,7 @@ export async function archiveServedSourceMaps({ distDir, archiveDir, buildSha, d
   let manifest = null
   try { manifest = JSON.parse(await readFile(manifestPath, 'utf8')) } catch { manifest = null }
   const assets = { ...(manifest?.assets || {}) }
+  const candidates = await archivedMapCandidates(archiveDir)
   let archived = 0
   let alreadyPresent = 0
   for (const map of maps) {
@@ -89,15 +110,33 @@ export async function archiveServedSourceMaps({ distDir, archiveDir, buildSha, d
     const dest = join(target, map)
     const present = await stat(dest).then(() => true, () => false)
     if (present && assets[bundle]) { alreadyPresent += 1; continue }
-    // Copy to a temporary name first so a crash never leaves a truncated map
-    // that a reader would take for the real one.
+    // Read once so the recorded hash and copied bytes agree even if dist is
+    // replaced during capture. Never link to the mutable served assets.
+    const bytes = await readFile(join(assetsDir, map))
+    const mapSha256 = createHash('sha256').update(bytes).digest('hex')
     const temp = `${dest}.partial`
-    await copyFile(join(assetsDir, map), temp)
+    // A previous crash may have left a linked partial. Unlink it before any
+    // write, otherwise overwriting it would corrupt an older build's map.
+    await rm(temp, { force: true })
+    let reused = false
+    for (const candidate of candidates.get(mapSha256) || []) {
+      if (candidate === dest) continue
+      try {
+        if (!(await lstat(candidate)).isFile() || await sha256File(candidate) !== mapSha256) continue
+        await link(candidate, temp)
+        reused = true
+        break
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error
+      }
+    }
+    if (!reused) await writeFile(temp, bytes, { flag: 'wx' })
     await rename(temp, dest)
+    candidates.set(mapSha256, [dest, ...(candidates.get(mapSha256) || [])])
     const bundlePath = join(assetsDir, bundle)
     assets[bundle] = {
       map,
-      mapSha256: await sha256File(dest),
+      mapSha256,
       bundleSha256: await stat(bundlePath).then(() => sha256File(bundlePath), () => null),
     }
     archived += 1

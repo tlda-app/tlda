@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { archiveServedSourceMaps, pruneSourceMapArchive } from './source-map-archive.mjs'
@@ -45,6 +45,92 @@ async function archiveOf(root) {
   mkdirSync(join(archive, D), { recursive: true }) // no manifest: unknown provenance
   return archive
 }
+
+function assertManifestResolves(archive, sha) {
+  const manifest = JSON.parse(readFileSync(join(archive, sha, 'manifest.json'), 'utf8'))
+  for (const asset of Object.values(manifest.assets)) {
+    assert.equal(createHash('sha256').update(readFileSync(join(archive, sha, asset.map))).digest('hex'), asset.mapSha256)
+  }
+}
+
+function inode(path) {
+  const { dev, ino } = statSync(path)
+  return [dev, ino]
+}
+
+test('consecutive releases share carried map storage while both manifests resolve', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'maps-'))
+  try {
+    const archive = join(root, 'archive')
+    const firstDist = dist(join(root, 'first'), 'old')
+    await archiveServedSourceMaps({ distDir: firstDist, archiveDir: archive, buildSha: A })
+    const secondDist = dist(join(root, 'second'), 'new')
+    for (const file of ['app-old.js', 'app-old.js.map']) {
+      copyFileSync(join(firstDist, 'assets', file), join(secondDist, 'assets', file))
+    }
+    await archiveServedSourceMaps({ distDir: secondDist, archiveDir: archive, buildSha: B })
+    const oldA = join(archive, A, 'app-old.js.map')
+    const oldB = join(archive, B, 'app-old.js.map')
+    assert.deepEqual(inode(oldB), inode(oldA), 'carried map must not allocate another archive copy')
+    assert.notDeepEqual(inode(oldA), inode(join(firstDist, 'assets', 'app-old.js.map')))
+    assert.notDeepEqual(inode(oldB), inode(join(secondDist, 'assets', 'app-old.js.map')))
+    assert.notDeepEqual(inode(oldB), inode(join(archive, B, 'app-new.js.map')))
+    writeFileSync(join(firstDist, 'assets', 'app-old.js.map'), 'served assets may change')
+    writeFileSync(join(secondDist, 'assets', 'app-old.js.map'), 'served assets may change')
+    assertManifestResolves(archive, A)
+    assertManifestResolves(archive, B)
+    const legacy = join(root, 'client.log')
+    writeFileSync(legacy, 'legacy profile evidence')
+    const blocked = await pruneSourceMapArchive({ archiveDir: archive, references: clean, legacyEvidence: [legacy], currentSha: B })
+    assert.deepEqual(blocked.deleted, [])
+    assert.ok(blocked.blockedBy.some(reason => reason.includes('legacy evidence')))
+    // If retention later permits deleting A, B's identical map remains readable.
+    rmSync(legacy)
+    const pruned = await pruneSourceMapArchive({ archiveDir: archive, references: clean, currentSha: B })
+    assert.deepEqual(pruned.deleted, [A])
+    assertManifestResolves(archive, B)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+for (const scenario of ['changed incoming map', 'corrupt archived candidate']) {
+  test(`copies fresh bytes for a ${scenario}`, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'maps-'))
+    try {
+      const archive = join(root, 'archive')
+      const firstDist = dist(join(root, 'first'), 'same')
+      const secondDist = dist(join(root, 'second'), 'same')
+      await archiveServedSourceMaps({ distDir: firstDist, archiveDir: archive, buildSha: A })
+      const oldMap = join(archive, A, 'app-same.js.map')
+      const incomingMap = join(secondDist, 'assets', 'app-same.js.map')
+      writeFileSync(scenario === 'changed incoming map' ? incomingMap : oldMap, 'different bytes')
+      const oldBytes = readFileSync(oldMap)
+      await archiveServedSourceMaps({ distDir: secondDist, archiveDir: archive, buildSha: B })
+      const newMap = join(archive, B, 'app-same.js.map')
+      assert.notDeepEqual(inode(newMap), inode(oldMap))
+      assert.notDeepEqual(inode(newMap), inode(incomingMap))
+      assert.deepEqual(readFileSync(newMap), readFileSync(incomingMap))
+      assert.deepEqual(readFileSync(oldMap), oldBytes)
+      assertManifestResolves(archive, B)
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+}
+
+test('a linked partial from an interrupted archive cannot overwrite an older map', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'maps-'))
+  try {
+    const archive = join(root, 'archive')
+    const firstDist = dist(join(root, 'first'), 'same')
+    await archiveServedSourceMaps({ distDir: firstDist, archiveDir: archive, buildSha: A })
+    mkdirSync(join(archive, B))
+    const oldMap = join(archive, A, 'app-same.js.map')
+    linkSync(oldMap, join(archive, B, 'app-same.js.map.partial'))
+    const secondDist = dist(join(root, 'second'), 'same')
+    writeFileSync(join(secondDist, 'assets', 'app-same.js.map'), 'changed after interruption')
+    await archiveServedSourceMaps({ distDir: secondDist, archiveDir: archive, buildSha: B })
+    assertManifestResolves(archive, A)
+    assertManifestResolves(archive, B)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
 
 const clean = { shortShas: new Set([B.slice(0, 9)]), unattributed: 0, complete: true }
 
