@@ -1,6 +1,7 @@
 /* fleet-chat.css — Chat styles for FleetChatShape (extracted from fleet dashboard) */
 
 /* --- Theme variables (default dark theme) --- */
+.fleet-deck-library,
 .fleet-chat-shape,
 .fleet-agents-shape {
   --bg: #0f0f1a;
@@ -643,6 +644,7 @@ body.phone-mode .fleet-chat-shape:has(.fleet-filter-mode) .fleet-btn-group .flee
 }
 
 /* Light theme overrides */
+.tl-theme__light .fleet-deck-library,
 .tl-theme__light .fleet-chat-shape,
 .tl-theme__light .fleet-agents-shape {
   --bg: #fafafa;
@@ -3155,7 +3157,7 @@ body.phone-mode .fleet-agents-shape .fleet-agents-body::-webkit-scrollbar-thumb 
   border-right: 1px solid rgba(128,128,128,0.12);
 }
 .fleet-agents-shape .fleet-agents-mint-field,
-.fleet-agents-shape .fleet-agents-mint-choice {
+:is(.fleet-agents-shape, .fleet-deck-library) .fleet-agents-mint-choice {
   border: 0;
   border-radius: 3px;
   background: transparent;
@@ -3174,7 +3176,7 @@ body.phone-mode .fleet-agents-shape .fleet-agents-body::-webkit-scrollbar-thumb 
   color: var(--text-bright);
   opacity: var(--fleet-agents-chrome-full);
 }
-.fleet-agents-shape .fleet-agents-mint-choices {
+:is(.fleet-agents-shape, .fleet-deck-library) .fleet-agents-mint-choices {
   display: flex;
   align-content: flex-start;
   align-items: flex-start;
@@ -3183,14 +3185,14 @@ body.phone-mode .fleet-agents-shape .fleet-agents-body::-webkit-scrollbar-thumb 
   padding: 6px;
   overflow-y: auto;
 }
-.fleet-agents-shape .fleet-agents-mint-choice {
+:is(.fleet-agents-shape, .fleet-deck-library) .fleet-agents-mint-choice {
   min-height: 24px;
   padding: 4px 7px;
   background: rgba(128,128,128,0.06);
   opacity: var(--fleet-agents-chrome-rest);
 }
-.fleet-agents-shape .fleet-agents-mint-choice:hover,
-.fleet-agents-shape .fleet-agents-mint-choice.is-active {
+:is(.fleet-agents-shape, .fleet-deck-library) .fleet-agents-mint-choice:hover,
+:is(.fleet-agents-shape, .fleet-deck-library) .fleet-agents-mint-choice.is-active {
   background: var(--glass-4);
   color: var(--text-bright);
   opacity: var(--fleet-agents-chrome-full);
@@ -3202,7 +3204,7 @@ body.phone-mode .fleet-agents-shape .fleet-agents-body::-webkit-scrollbar-thumb 
 }
 @media (pointer: coarse) {
   .fleet-agents-shape .fleet-agents-mint-field,
-  .fleet-agents-shape .fleet-agents-mint-choice {
+  :is(.fleet-agents-shape, .fleet-deck-library) .fleet-agents-mint-choice {
     min-height: 44px;
   }
 }

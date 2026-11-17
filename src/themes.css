@@ -17,6 +17,7 @@ body.fog-dark-mode [data-shape-type="fleet-chat"] textarea {
 }
 
 body.fog-dark-mode { --text-bright: #c8dade; }
+body.fog-dark-mode .fleet-deck-library,
 body.fog-dark-mode .fleet-chat-shape,
 body.fog-dark-mode .fleet-agents-shape {
   --bg: #1a2024;
@@ -169,6 +170,7 @@ body.fog-light-mode [data-shape-type="fleet-chat"] textarea {
 }
 
 body.fog-light-mode { --text-bright: #0a2530; }
+body.fog-light-mode .fleet-deck-library,
 body.fog-light-mode .fleet-chat-shape,
 body.fog-light-mode .fleet-agents-shape,
 body.fog-light-mode .fleet-search-shape {
@@ -313,6 +315,7 @@ body.warm-light-mode .tl-theme__dark { --tlda-canvas-background: #f1ece4; }
 body.warm-light-mode .tl-background { background: #f1ece4 !important; }
 body.warm-light-mode .svg-page-background { background: transparent; }
 body.warm-light-mode { --text-bright: #211f1c; }
+body.warm-light-mode .fleet-deck-library,
 body.warm-light-mode .fleet-chat-shape,
 body.warm-light-mode .fleet-agents-shape,
 body.warm-light-mode .fleet-search-shape,
@@ -343,6 +346,7 @@ body.warm-dark-mode .tl-theme__dark { --tlda-canvas-background: #1f1e1c; }
 body.warm-dark-mode .tl-background { background: #1f1e1c !important; }
 body.warm-dark-mode .svg-page-background { background: transparent; }
 body.warm-dark-mode { --text-bright: #f3ede4; }
+body.warm-dark-mode .fleet-deck-library,
 body.warm-dark-mode .fleet-chat-shape,
 body.warm-dark-mode .fleet-agents-shape,
 body.warm-dark-mode .fleet-inbox-shape {
@@ -376,6 +380,7 @@ body.power-light-mode .tl-theme__dark { --tlda-canvas-background: #ffffff; }
 body.power-light-mode .tl-background { background: #ffffff !important; }
 body.power-light-mode .svg-page-background { background: transparent; }
 body.power-light-mode { --text-bright: #000000; }
+body.power-light-mode .fleet-deck-library,
 body.power-light-mode .fleet-chat-shape,
 body.power-light-mode .fleet-agents-shape,
 body.power-light-mode .fleet-search-shape,
@@ -407,6 +412,7 @@ body.power-dark-mode .tl-theme__dark { --tlda-canvas-background: #000000; }
 body.power-dark-mode .tl-background { background: #000000 !important; }
 body.power-dark-mode .svg-page-background { background: transparent; }
 body.power-dark-mode { --text-bright: #ffffff; }
+body.power-dark-mode .fleet-deck-library,
 body.power-dark-mode .fleet-chat-shape,
 body.power-dark-mode .fleet-agents-shape,
 body.power-dark-mode .fleet-inbox-shape {
@@ -442,6 +448,7 @@ body.mono-light-mode .tl-theme__dark { --tlda-canvas-background: #e4e4e4; }
 body.mono-light-mode .tl-background { background: #e4e4e4 !important; }
 body.mono-light-mode .svg-page-background { background: transparent; }
 body.mono-light-mode { --text-bright: #202020; }
+body.mono-light-mode .fleet-deck-library,
 body.mono-light-mode .fleet-chat-shape,
 body.mono-light-mode .fleet-agents-shape,
 body.mono-light-mode .fleet-search-shape { --bg: #e4e4e4; --surface: #f0f0f0; --text: #303030; --text-dim: #606060; --border: #d0d0d0; --accent: #555; }
@@ -458,6 +465,7 @@ body.mono-dark-mode .tl-theme__dark { --tlda-canvas-background: #202020; }
 body.mono-dark-mode .tl-background { background: #202020 !important; }
 body.mono-dark-mode .svg-page-background { background: transparent; }
 body.mono-dark-mode { --text-bright: #e5e5e5; }
+body.mono-dark-mode .fleet-deck-library,
 body.mono-dark-mode .fleet-chat-shape,
 body.mono-dark-mode .fleet-agents-shape { --bg: #202020; --surface: #2c2c2c; --text: #c7c7c7; --text-dim: #858585; --border: #3c3c3c; --accent: #aaa; }
 body.mono-dark-mode .cluster-shape { --bg: #202020; --surface: #2c2c2c; --text: #c7c7c7; --text-dim: #858585; --text-bright: #e5e5e5; --border: #3c3c3c; }
@@ -479,6 +487,7 @@ body.blue-light-mode .tl-theme__dark { --tlda-canvas-background: #d5e1ec; }
 body.blue-light-mode .tl-background { background: #d5e1ec !important; }
 body.blue-light-mode .svg-page-background { background: transparent; }
 body.blue-light-mode { --text-bright: #172a37; }
+body.blue-light-mode .fleet-deck-library,
 body.blue-light-mode .fleet-chat-shape,
 body.blue-light-mode .fleet-agents-shape,
 body.blue-light-mode .fleet-search-shape { --bg: #d5e1ec; --surface: #e7eff6; --text: #263947; --text-dim: #4f6778; --border: #c7d4df; --accent: #427b9d; }
@@ -495,6 +504,7 @@ body.blue-dark-mode .tl-theme__dark { --tlda-canvas-background: #18232e; }
 body.blue-dark-mode .tl-background { background: #18232e !important; }
 body.blue-dark-mode .svg-page-background { background: transparent; }
 body.blue-dark-mode { --text-bright: #d3e0e8; }
+body.blue-dark-mode .fleet-deck-library,
 body.blue-dark-mode .fleet-chat-shape,
 body.blue-dark-mode .fleet-agents-shape { --bg: #18232e; --surface: #22313f; --text: #b5c6d2; --text-dim: #7d94a4; --border: #304352; --accent: #70a6c5; }
 body.blue-dark-mode .cluster-shape { --bg: #18232e; --surface: #22313f; --text: #b5c6d2; --text-dim: #7d94a4; --text-bright: #d3e0e8; --border: #304352; }
@@ -528,6 +538,7 @@ body.lilac-dark-mode [data-shape-type="fleet-chat"] textarea {
 }
 
 body.lilac-dark-mode { --text-bright: #ccc7d4; }
+body.lilac-dark-mode .fleet-deck-library,
 body.lilac-dark-mode .fleet-chat-shape,
 body.lilac-dark-mode .fleet-agents-shape {
   --bg: #1c1a21;
@@ -671,6 +682,7 @@ body.lilac-light-mode [data-shape-type="fleet-chat"] textarea {
 }
 
 body.lilac-light-mode { --text-bright: #272332; }
+body.lilac-light-mode .fleet-deck-library,
 body.lilac-light-mode .fleet-chat-shape,
 body.lilac-light-mode .fleet-agents-shape,
 body.lilac-light-mode .fleet-search-shape {

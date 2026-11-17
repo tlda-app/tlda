@@ -49,6 +49,7 @@ import { showAnySlidePreview } from '../sourceSlideHover'
 import { onBuildProgressSignal } from '../useYjsSync'
 import { getMainEditor } from '../wm/editor-host-bridge'
 import { FleetPanelButtonGroup } from './FleetPanelChrome'
+import { DeckLibraryPicker } from './DeckLibraryPicker'
 import { isTwoMarginLayoutShape } from './fleet-layout-plan'
 import './fleet-chat.css'
 import './fleet-deck-library.css'
@@ -187,7 +188,7 @@ function DeckLibrarySlidePreviewBox({
       </div>)}
     </div>}
     <div className="fleet-deck-library-slide-copy">
-      {deckHtmlPath && <button type="button" className="fleet-deck-library-open" onClick={event => {
+      {deckHtmlPath && <button type="button" className="fleet-source-editor-face-btn fleet-deck-library-open" onClick={event => {
         event.stopPropagation()
         void showAnySlidePreview(`${deckHtmlPath}#${encodeURIComponent(slide.id)}`, event.currentTarget.getBoundingClientRect(), 'library-open')
       }}>Open</button>}
@@ -625,68 +626,44 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
     >
       <FleetPanelButtonGroup editor={editor} shape={shape} />
 
-      <div className="fleet-deck-library-toolbar">
-        <select
-          className="fleet-deck-library-select"
-          aria-label="Library deck source"
+      <div className="fleet-source-editor-facebar fleet-deck-library-toolbar">
+        <DeckLibraryPicker
+          label="Library deck source"
           value={selectedProject}
-          onChange={e =>
+          onChange={value =>
             updateLibraryProps({
-              sourceProject: e.currentTarget.value,
+              sourceProject: value,
               sourceRevision: '',
             })
           }
           title="Choose current deck or another deck project"
-        >
-          <option value="">
-            Current deck{hostDeckFile ? ` (${deckPagePath(hostDeckFile).replace(/\.html$/i, '')})` : ''}
-          </option>
-          {deckProjects
-            .filter(p => p.name !== hostProject)
-            .map(p => (
-              <option key={p.name} value={p.name}>
-                {p.name}
-              </option>
-            ))}
-        </select>
+          choices={[
+            { value: '', label: `Current deck${hostDeckFile ? ` (${deckPagePath(hostDeckFile).replace(/\.html$/i, '')})` : ''}` },
+            ...deckProjects.filter(p => p.name !== hostProject).map(p => ({ value: p.name, label: p.name })),
+          ]}
+        />
 
         {(shadowBuilds.length > 0 || sourceRevs.length > 0) && (
-          <select
-            className="fleet-deck-library-select"
-            aria-label="Library revision"
+          <DeckLibraryPicker
+            label="Library revision"
             value={selectedRevision}
-            onChange={e => updateLibraryProps({ sourceRevision: e.currentTarget.value })}
+            onChange={value => updateLibraryProps({ sourceRevision: value })}
             title="Choose live source, a recorded build, or a past source revision"
-          >
-            <option value="">Live head</option>
-            {shadowBuilds.length > 0 && (
-              <optgroup label="Recorded builds">
-                {shadowBuilds.map(b => (
-                  <option key={`build-${b.hash}`} value={`build-${b.hash}`}>
-                    build @{b.hash.slice(0, 7)}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-            {sourceRevs.length > 0 && (
-              <optgroup label="Source revisions">
-                {sourceRevs.map(r => (
-                  <option key={r.hash} value={r.hash}>
-                    rev @{r.hash.slice(0, 7)}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-          </select>
+            choices={[
+              { value: '', label: 'Live head' },
+              ...shadowBuilds.map(b => ({ value: `build-${b.hash}`, label: `build @${b.hash.slice(0, 7)}`, group: 'Recorded builds' })),
+              ...sourceRevs.map(r => ({ value: r.hash, label: `rev @${r.hash.slice(0, 7)}`, group: 'Source revisions' })),
+            ]}
+          />
         )}
 
         {layout === 'tiles' && (
-          <div className="fleet-deck-library-seg" role="group" aria-label="Slide scope">
+          <div className="fleet-source-editor-depths" role="group" aria-label="Slide scope">
             {(['library', 'all'] as const).map(sc => (
               <button
                 key={sc}
                 type="button"
-                className={`fleet-deck-library-seg-btn${scopeFilter === sc ? ' is-active' : ''}`}
+                className={`fleet-source-editor-depth-btn${scopeFilter === sc ? ' is-active' : ''}`}
                 aria-pressed={scopeFilter === sc}
                 onClick={() => setScopeFilter(sc)}
               >
@@ -696,14 +673,13 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
           </div>
         )}
 
-        <div className="fleet-deck-library-seg" role="tablist" aria-label="Library layout">
+        <div className="fleet-source-editor-faces" role="group" aria-label="Library layout">
           {(['tiles', 'stream'] as const).map(mode => (
             <button
               key={mode}
               type="button"
-              role="tab"
-              aria-selected={layout === mode}
-              className={`fleet-deck-library-seg-btn${layout === mode ? ' is-active' : ''}`}
+              aria-pressed={layout === mode}
+              className={`fleet-source-editor-face-btn${layout === mode ? ' is-active' : ''}`}
               onClick={() => updateLibraryProps({ layout: mode })}
             >
               {mode === 'tiles' ? 'Tiles' : 'Stream'}
@@ -714,7 +690,7 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
         {layout === 'stream' && effectiveProject === hostProject && !selectedRevision && (
           <button
             type="button"
-            className="fleet-deck-library-sync-btn"
+            className="fleet-source-editor-notes-btn"
             title="Scroll notes stream to the deck's current slide"
             onClick={syncStreamToCurrentDeckSlide}
           >
@@ -723,20 +699,15 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
         )}
 
         {layout === 'tiles' && (
-          <label className="fleet-deck-library-notes-check" title="Show fixed-height scrolling speaker notes under each slide tile">
-            <input
-              type="checkbox"
-              checked={showNotes}
-              onChange={e => updateLibraryProps({ showNotes: e.currentTarget.checked })}
-            />
-            <span>Notes</span>
-          </label>
+          <button type="button" className={`fleet-source-editor-notes-btn${showNotes ? ' is-active' : ''}`}
+            title="Show fixed-height scrolling speaker notes under each slide tile"
+            aria-pressed={showNotes} onClick={() => updateLibraryProps({ showNotes: !showNotes })}>Notes</button>
         )}
 
         <div className="fleet-deck-library-search-wrap">
           <input
             type="search"
-            className="fleet-deck-library-search"
+            className="tlda-composer-field fleet-deck-library-search"
             aria-label="Search notes and slides"
             placeholder="Search notes & slides…"
             value={searchInput}
