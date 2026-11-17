@@ -370,9 +370,14 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         try {
           dirty = await runtime.sync.dirtyTrackedMembers()
         } catch (error) {
+          // The executor closes before the manager during daemon shutdown.
+          // Its rejected read says nothing about the checkout's health.
+          if (!runtimeIsActive(runtime) || closed
+            || (error?.code === 'ERR_DAEMON_GIT_EXECUTOR_UNAVAILABLE' && error.reason === 'closed')) continue
           await noteRecoveryProbeFailure(runtime, error)
           continue
         }
+        if (!runtimeIsActive(runtime) || closed) continue
         await clearRecoveryProbeFailure(runtime)
         // Recheck after the git-status await: a watch settle may have started
         // while it was in flight, and noting now would duplicate its submit.
