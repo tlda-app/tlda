@@ -125,7 +125,7 @@ try {
   assert.equal(wire.params.claudeCenter, 'team')
   assert.equal('model' in wire.params, false)
   for (const center of ['', 'typo']) {
-    await assert.rejects(runFleetSpawn(['continuation', '--center', center], { configDir: root }), /must be max or team/)
+    await assert.rejects(runFleetSpawn(['continuation', '--center', center], { configDir: root }), /must be one of max, team/)
   }
   await cliWake()
   assert.equal('model' in wire.params, false, 'no implicit default model is forwarded')
@@ -216,12 +216,12 @@ try {
         permissionGrant: permission.permissionGrant, permissionSet: permission.permissionSet,
         exactTmuxSession: true, recordPreSpawnSession: async () => {},
         _deps: {
-          resolveApi: () => ({ base: 'https://example.invalid' }), resolveDnsAlias: async () => null,
+          resolveApi: () => 'https://example.invalid', resolveDnsAlias: async () => null,
           spawnTmux: async (tmuxSession, actualCwd, cmd) => {
             const script = cmd.match(/^source '([^']+)'$/)?.[1]
             assert.ok(script)
             command = readFileSync(script, 'utf8'); rmSync(script)
-            assert.equal(actualCwd, cwd); assert.equal(tmuxSession, 'fleet-continuation')
+            assert.equal(actualCwd, cwd); assert.equal(tmuxSession, 'fleet-continuation-mintcont')
             launches += 1; alive = true; return true
           },
         },
