@@ -298,6 +298,7 @@ function useSignalInit(projectName: string) {
 
 export { INLINE_ASSETS } from './inlineAssets'
 import { INLINE_ASSETS } from './inlineAssets'
+import { endEditingOnFramePointerDown } from './outside-pointerdown'
 
 export interface SvgDocumentEditorProps {
   document: SvgDocument
@@ -1855,6 +1856,8 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
           }
           window.addEventListener('keydown', handleKeyDown)
 
+          const cleanupFrameClickOff = endEditingOnFramePointerDown(editor)
+
           // Dismiss reload-sourced change highlights on canvas click
           {
             const c = editor.getContainer()
@@ -1877,6 +1880,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
             cleanupProjectLayerModel()
             cleanupFleetPillReclaimer()
             cleanupBrowsePencilGestures()
+            cleanupFrameClickOff()
           }
         }}
         components={components}

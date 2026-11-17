@@ -1488,6 +1488,10 @@ export class MathNoteShapeUtil extends BaseBoxShapeUtil<any> {
           <div
             onPointerDown={(e) => {
               stopEventPropagation(e)
+              // A collapsed note cannot be edited (canEdit), so collapsing one
+              // that is being edited ends the editing first. Otherwise the editor
+              // stays editing a 10px dot inside the note's old selection frame.
+              if (isEditing) editor.setCurrentTool('select.idle')
               editor.updateShape({
                 id: shape.id,
                 type: shape.type,
@@ -1548,7 +1552,8 @@ export class MathNoteShapeUtil extends BaseBoxShapeUtil<any> {
 
   getIndicatorPath(shape: any) {
     const path = new Path2D()
-    path.rect(0, 0, shape.props.w, shape.props.h)
+    if (shape.props.collapsed) path.arc(5, 5, 5, 0, Math.PI * 2)
+    else path.rect(0, 0, shape.props.w, shape.props.h)
     return path
   }
 

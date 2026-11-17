@@ -17,22 +17,45 @@
  * its toggle button); every other press calls `onOutside`.
  */
 import { useEffect, useRef } from 'react'
+import type { Editor } from 'tldraw'
+
+/** A press inside a document iframe, as its bridge reports it, with that iframe. */
+export function onFramePointerDown(onFrame: (frame: HTMLIFrameElement) => void): () => void {
+  function onMessage(event: MessageEvent) {
+    if (event.data?.type !== 'tlda-pointerdown' || !event.source) return
+    const frame = Array.from(document.querySelectorAll('iframe')).find(item => item.contentWindow === event.source)
+    if (frame) onFrame(frame)
+  }
+  window.addEventListener('message', onMessage)
+  return () => window.removeEventListener('message', onMessage)
+}
 
 export function onOutsidePointerDown(inside: (target: EventTarget | null) => boolean, onOutside: () => void): () => void {
   function onPointerDown(event: PointerEvent) {
     if (!inside(event.target)) onOutside()
   }
-  function onFramePointerDown(event: MessageEvent) {
-    if (event.data?.type !== 'tlda-pointerdown' || !event.source) return
-    const frame = Array.from(document.querySelectorAll('iframe')).find(item => item.contentWindow === event.source)
-    if (frame && !inside(frame)) onOutside()
-  }
   window.addEventListener('pointerdown', onPointerDown, true)
-  window.addEventListener('message', onFramePointerDown)
+  const stopFrames = onFramePointerDown(frame => { if (!inside(frame)) onOutside() })
   return () => {
     window.removeEventListener('pointerdown', onPointerDown, true)
-    window.removeEventListener('message', onFramePointerDown)
+    stopFrames()
   }
+}
+
+/**
+ * A press on a slide or document page ends editing a shape, as a press on the
+ * canvas does. tldraw ends editing on its own pointer events, and a press in a
+ * document iframe never reaches it: a sticky written on a deck stayed in
+ * editing however often the person clicked the slide beside it (Skip on
+ * conditioning-nov12, 2026-11-17).
+ */
+export function endEditingOnFramePointerDown(editor: Editor): () => void {
+  return onFramePointerDown(frame => {
+    const editing = editor.getEditingShapeId()
+    if (!editing || document.getElementById(editing)?.contains(frame)) return
+    editor.setCurrentTool('select.idle')
+    editor.selectNone()
+  })
 }
 
 /** While `active`, close on any press outside what `inside` accepts. */
