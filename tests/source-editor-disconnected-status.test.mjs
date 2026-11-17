@@ -57,6 +57,7 @@ function editor() {
     sourceSyncPath: () => 'ws://room.invalid/source-sync/copy/slides.qmd',
     base64ToUint8: value => Uint8Array.from(Buffer.from(value, 'base64')), uint8ToBase64: toBase64,
     normalizeFile: name => name, setHeldConflictFile: () => {}, setServerConflictFiles: () => {},
+    setConflictHeldTick: () => {},
     loadedSourceRevisionRef: { current: null }, savedTextRef: { current: '' },
     sourceRoomApplyingRemoteRef: { current: false }, sourceRoomRemoteUpdateRef: { current: false },
     sourceRoomDisconnectReasonRef: { current: '' }, sourceRoomReconnectRef: { current: '' },
