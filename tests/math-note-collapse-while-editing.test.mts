@@ -57,3 +57,13 @@ test('collapsing a note that is being edited ends the editing first', () => {
   assert.ok(endsEditing >= 0, 'the dot ends editing when the note is being edited')
   assert.ok(endsEditing < dot.indexOf('props: { collapsed: true }'), 'before it collapses the note')
 })
+
+test('the collapse dot sits outside the note, clear of its first line', () => {
+  const source = readFileSync(new URL('../src/shapes/MathNoteShape.tsx', import.meta.url), 'utf8')
+  const dot = source.slice(source.indexOf('{/* Collapse in-place'), source.indexOf('title="Collapse in place"'))
+  const top = Number(dot.match(/\btop: (-?\d+)/)?.[1])
+  const left = Number(dot.match(/\bleft: (-?\d+)/)?.[1])
+  const size = Number(dot.match(/\bwidth: (\d+)/)?.[1])
+  assert.ok(Number.isFinite(top) && Number.isFinite(left) && size > 0, `the dot's place is found: ${top}, ${left}, ${size}`)
+  assert.ok(top + size <= 0 && left + size <= 0, `the whole dot is above and left of the note's box: top ${top}, left ${left}, size ${size}`)
+})

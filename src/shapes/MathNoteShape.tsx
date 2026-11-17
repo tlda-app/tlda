@@ -1484,7 +1484,10 @@ export class MathNoteShapeUtil extends BaseBoxShapeUtil<any> {
           transition: 'opacity 0.2s',
         }}
       >
-          {/* Collapse in-place — top-left dot */}
+          {/* Collapse in-place — a dot just outside the top-left corner, so it is
+              not over the first line of text and a press meant for the text
+              cannot collapse the note (Skip, 2026-11-17: "a note would have a
+              dot that is not inside the note … That's fine"). */}
           <div
             onPointerDown={(e) => {
               stopEventPropagation(e)
@@ -1500,8 +1503,8 @@ export class MathNoteShapeUtil extends BaseBoxShapeUtil<any> {
             }}
             style={{
               position: 'absolute',
-              top: 4,
-              left: 4,
+              top: -10,
+              left: -10,
               width: 8,
               height: 8,
               borderRadius: '50%',
