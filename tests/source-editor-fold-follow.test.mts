@@ -102,7 +102,7 @@ async function harness(t: import('node:test').TestContext, { observer, doc = dec
 
   const wheelFn = new Function('e', 'stopEventPropagation', 'followSource', 'window', 'editor', 'trackedAnchor',
     'sourceWindowRef', 'shape', 'centerDocumentOnSourceLine', 'lookupRef', 'file', 'editorWheelLineDelta',
-    'setTrackedAnchor', 'sourceScrollUntilRef', `${wheelSrc}; return handleWheel(e)`)
+    'setTrackedAnchor', 'sourceScrollUntilRef', `const isQmd = true, qmdFace = 'raw'; ${wheelSrc}; return handleWheel(e)`)
   const scrollFn = new Function('e', 'followSource', 'cmViewRef', 'sourceScrollUntilRef', 'sourceScrollRafRef',
     'cancelAnimationFrame', 'requestAnimationFrame', 'getPref', 'statusRef', 'window', 'editor',
     'htmlSourceAnchorForViewport', 'trackedAnchorRef', 'file', 'centerDocumentOnHtmlSourceLine', 'followedSlideRef',
@@ -416,6 +416,7 @@ async function viewOnlyHarness(t: import('node:test').TestContext) {
   const { latex } = await import('codemirror-lang-latex')
   const { quartoEditing } = await import('../src/shapes/source-editor-quarto')
   const { foldStillness, foldToDepth } = await import('../src/shapes/source-editor-fold')
+  const { quartoLockExtension } = await import('../src/shapes/source-editor-lock')
 
   const mode = { current: 'follow' }
   const refs = {
@@ -444,9 +445,9 @@ async function viewOnlyHarness(t: import('node:test').TestContext) {
   const sourceLanguageFor = new Function('latex', 'quartoEditing', 'syntaxHighlighting', 'sourceHighlightStyle', 'file',
     `${langFnSrc}; return sourceLanguageFor(file)`)
   const extensions = new Function('lineNumbers', 'sourceLanguageFor', 'EditorState', 'EditorView', 'sourceEditorTheme',
-    'foldStillness', 'cancelFollowForFold', 'file', viewOnlyArraySrc)(
+    'foldStillness', 'cancelFollowForFold', 'file', 'quartoLockExtension', 'fileRef', 'showLockNotice', viewOnlyArraySrc)(
     lineNumbers, (file: string) => sourceLanguageFor(latex, quartoEditing, syntaxHighlighting, highlight, file),
-    EditorState, EditorView, theme, foldStillness, cancel, 'deck.qmd')
+    EditorState, EditorView, theme, foldStillness, cancel, 'deck.qmd', quartoLockExtension, { current: 'deck.qmd' }, () => {})
   const view = new EditorView({
     parent: document.getElementById('host')!,
     state: EditorState.create({ doc: deck, extensions }),
@@ -456,7 +457,7 @@ async function viewOnlyHarness(t: import('node:test').TestContext) {
 
   const wheelFn = new Function('e', 'stopEventPropagation', 'followSource', 'window', 'editor', 'trackedAnchor',
     'sourceWindowRef', 'shape', 'centerDocumentOnSourceLine', 'lookupRef', 'file', 'editorWheelLineDelta',
-    'setTrackedAnchor', 'sourceScrollUntilRef', `${wheelSrc}; return handleWheel(e)`)
+    'setTrackedAnchor', 'sourceScrollUntilRef', `const isQmd = true, qmdFace = 'raw'; ${wheelSrc}; return handleWheel(e)`)
   const scrollFn = new Function('e', 'followSource', 'cmViewRef', 'sourceScrollUntilRef', 'sourceScrollRafRef',
     'cancelAnimationFrame', 'requestAnimationFrame', 'getPref', 'statusRef', 'window', 'editor',
     'htmlSourceAnchorForViewport', 'trackedAnchorRef', 'file', 'centerDocumentOnHtmlSourceLine', 'followedSlideRef',
