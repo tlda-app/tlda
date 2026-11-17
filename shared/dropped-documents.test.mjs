@@ -17,3 +17,16 @@ test('a book-owned drop does not claim that no root reaches it', () => {
 test('an unreached drop keeps its message', () => {
   assert.match(describeDropped(['outline.md']), /no document root reaches it: outline\.md\./)
 })
+
+test('a course checkout reports counts and a short sample instead of every dropped path', () => {
+  const unreached = Array.from({ length: 1000 }, (_, i) => `decks/lesson-${i}.qmd`)
+  const bookOwned = Array.from({ length: 100 }, (_, i) => `shared/chapter-${i}.qmd`)
+  const message = describeDropped([...unreached, ...bookOwned])
+  assert.match(message, /1000 tracked files/)
+  assert.match(message, /100 files.*book-owned/)
+  for (const file of [unreached[0], unreached[4], bookOwned[0], bookOwned[4]]) assert.ok(message.includes(file))
+  for (const file of [unreached[5], unreached[999], bookOwned[5], bookOwned[99]]) assert.ok(!message.includes(file))
+  assert.match(message, /995 more/)
+  assert.match(message, /95 more/)
+  assert.ok(message.length < 1200, `bounded chat message: ${message.length} characters`)
+})

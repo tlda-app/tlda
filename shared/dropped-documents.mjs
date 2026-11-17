@@ -23,16 +23,21 @@ export function partitionDropped(dropped) {
 export const BOOK_OWNED_REASON = `book-owned path (${BOOK_OWNED_PATHS}) absent from, or differing from, the item's base commit`
 export const BOOK_OWNED_REMEDY = 'Land it in the book base, then relink.'
 
+function pathSample(files) {
+  const sample = files.slice(0, 5).join(', ')
+  return files.length > 5 ? `${sample}, … (${files.length - 5} more)` : sample
+}
+
 // One sentence for chat-style reporting (the daemon's `daemon-warning`).
 export function describeDropped(dropped) {
   const { bookOwned, unreached } = partitionDropped(dropped)
   const parts = []
   if (unreached.length) {
     const them = unreached.length === 1 ? 'it' : 'them'
-    parts.push(`not in the revision — tracked in the checkout, but no document root reaches ${them}: ${unreached.join(', ')}. Reference ${them} from a document root, or add ${them} to the project's document roots.`)
+    parts.push(`not in the revision — ${unreached.length} tracked file${unreached.length === 1 ? '' : 's'} in the checkout, but no document root reaches ${them}: ${pathSample(unreached)}. Reference ${them} from a document root, or add ${them} to the project's document roots.`)
   }
   if (bookOwned.length) {
-    parts.push(`not in the revision — ${BOOK_OWNED_REASON}: ${bookOwned.join(', ')}. ${BOOK_OWNED_REMEDY}`)
+    parts.push(`not in the revision — ${bookOwned.length} file${bookOwned.length === 1 ? '' : 's'} on a ${BOOK_OWNED_REASON}: ${pathSample(bookOwned)}. ${BOOK_OWNED_REMEDY}`)
   }
   return parts.join(' ')
 }
