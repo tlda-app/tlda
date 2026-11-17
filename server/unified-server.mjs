@@ -4406,11 +4406,6 @@ app.locals.classroomSubmissionFiles = classroomSubmissionFiles
 const serverRuntimeConfig = loadServerConfig()
 const serveCourseContent = serverRuntimeConfig.serveCourseContent !== false
 const requireFleetAuthentication = serverRuntimeConfig.requireFleetAuthentication === true
-const dataDiskHealth = createDataDiskHealth({
-  dbPath: fleetStore.resolvedDbPath,
-  config: serverRuntimeConfig.diskHealth,
-  sendChat: payload => dispatchInternalChat(payload),
-})
 app.locals.classroomReaderUrls = classroomReaderUrls(serverRuntimeConfig.classroomReaderUrls)
 const cloudCliQueue = createCliQueue()
 const cloudMachineWake = serverRuntimeConfig.cloudMachines ? createCloudMachineWake({ machines: serverRuntimeConfig.cloudMachines, fleetStore, queueCli: cloudCliQueue }) : null
@@ -4874,6 +4869,12 @@ const CLIENT_LOG_FILE = join(homedir(), '.config', 'tlda', 'client.log')
 const CLIENT_PROFILE_FILE = join(homedir(), '.config', 'tlda', 'client-profile.jsonl')
 const clientEvidence = createClientEvidenceStore({ baseDir: CONFIG_DIR })
 clientEvidence.start()
+const dataDiskHealth = createDataDiskHealth({
+  dbPath: fleetStore.resolvedDbPath,
+  config: serverRuntimeConfig.diskHealth,
+  clientEvidenceMinFreeBytes: clientEvidence.snapshot().minFreeBytes,
+  sendChat: payload => dispatchInternalChat(payload),
+})
 let sourceMapArchive = { pending: true }
 
 // Older CPU windows carry a tab but no viewer. Join only an observed sample of

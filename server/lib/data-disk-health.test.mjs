@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test, { after } from 'node:test'
-import { mkdtemp, writeFile, rm, mkdir } from 'node:fs/promises'
+import { mkdtemp, readFile, writeFile, rm, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import express from 'express'
@@ -8,6 +8,8 @@ import { APP_LANE_ADDRESS } from './build-card-recipients.mjs'
 import { createDataDiskHealth, diskHealthConfig } from './data-disk-health.mjs'
 import { validateServerConfigTopLevel } from '../../shared/daemon-config-schema.mjs'
 import { FleetStoreClient } from './fleet-store-client.mjs'
+import { createClientEvidenceStore } from './client-evidence-store.mjs'
+const GiB = 1024 ** 3
 const configDir = await mkdtemp(join(tmpdir(), 'disk-health-test-'))
 await writeFile(join(configDir, 'server.yaml'), '{}\n')
 process.env.TLDA_CONFIG_DIR = configDir
@@ -15,11 +17,13 @@ after(() => rm(configDir, { recursive: true, force: true }))
 const { createFleetRouter } = await import('../routes/fleet.mjs')
 
 let fixtureSequence = 0
-function fixture({ enabled = true, failSend = false, nobodyOnCall = false, statePath = join(configDir, `state-${++fixtureSequence}.json`) } = {}) {
+// Lower the evidence floor for existing 10/5 GB tests; early-warning cases
+// below pass the running store's floor explicitly.
+function fixture({ enabled = true, failSend = false, nobodyOnCall = false, clientEvidenceMinFreeBytes = 0, statePath = join(configDir, `state-${++fixtureSequence}.json`) } = {}) {
   let free = 12e9, fail = false
   const sent = [], paths = [], errors = []
   const monitor = createDataDiskHealth({
-    dbPath: '/isolated/data/fleet.db', config: { alertsEnabled: enabled },
+    dbPath: '/isolated/data/fleet.db', config: { alertsEnabled: enabled }, clientEvidenceMinFreeBytes,
     statePath, log: { error: message => errors.push(message), warn: message => errors.push(message) },
     now: () => new Date('2026-01-01T00:00:00Z'),
     measure: async p => { paths.push(p); if (fail) throw new Error('/secret/path: EIO'); return { bavail: free, bsize: 1, blocks: 100e9 } },
@@ -31,6 +35,93 @@ function fixture({ enabled = true, failSend = false, nobodyOnCall = false, state
   })
   return { monitor, sent, paths, errors, statePath, free: n => { free = n }, fail: b => { fail = b } }
 }
+
+test('evidence warning uses the store floor and one alert survives flapping and restart', async () => {
+  const store = createClientEvidenceStore({ baseDir: configDir, minFreeBytes: 20 * GiB })
+  const options = { clientEvidenceMinFreeBytes: store.snapshot().minFreeBytes }
+  const f = fixture(options)
+  // At the threshold is not below it; recovery inside the margin cannot re-arm.
+  for (const free of [24 * GiB, 22 * GiB]) { f.free(free); await f.monitor.check() }
+  assert.equal(f.sent.length, 0)
+  for (const free of [22 * GiB - 1, 22.5 * GiB, 21 * GiB, 23 * GiB - 1, 21.5 * GiB]) {
+    f.free(free); await f.monitor.check()
+  }
+  assert.equal(f.sent.length, 1)
+  const warning = f.sent[0]
+  assert.equal(warning.to, APP_LANE_ADDRESS)
+  assert.equal(warning.metadata.thresholdBytes, 22 * GiB)
+  assert.match(warning.message, /22 GiB.*20 GiB.*23 GiB/)
+  assert.match(warning.message, /2026-01-01T00:00:00.000Z/)
+  assert.equal(JSON.parse(await readFile(f.statePath, 'utf8')).evidenceWarningArmed, false)
+  const restarted = fixture({ ...options, statePath: f.statePath })
+  restarted.free(22.5 * GiB); await restarted.monitor.check()
+  restarted.fail(true); await restarted.monitor.check(); restarted.fail(false)
+  restarted.free(21 * GiB); await restarted.monitor.check()
+  assert.equal(restarted.sent.length, 0)
+  restarted.free(23 * GiB); await restarted.monitor.check()
+  const recovered = fixture({ ...options, statePath: f.statePath })
+  recovered.free(21 * GiB); await recovered.monitor.check()
+  assert.equal(recovered.sent.length, 1, 'full recovery persists and permits the next episode')
+})
+
+test('evidence warning follows a non-default floor', async () => {
+  const f = fixture({ clientEvidenceMinFreeBytes: 30 * GiB })
+  f.free(32 * GiB); await f.monitor.check()
+  assert.equal(f.sent.length, 0)
+  f.free(31 * GiB); await f.monitor.check()
+  assert.equal(f.sent[0]?.metadata.thresholdBytes, 32 * GiB)
+})
+
+test('old latch files preserve 10/5 GB episodes and arm the new warning once', async () => {
+  const f = fixture({ clientEvidenceMinFreeBytes: 20 * GiB })
+  await writeFile(f.statePath, JSON.stringify({ version: 1, armed: [] }))
+  f.free(4e9); await f.monitor.check()
+  assert.deepEqual(f.sent.map(p => p.metadata.thresholdBytes), [22 * GiB])
+  const saved = JSON.parse(await readFile(f.statePath, 'utf8'))
+  assert.deepEqual(saved, { version: 1, armed: [], evidenceWarningArmed: false })
+  const restarted = fixture({ clientEvidenceMinFreeBytes: 20 * GiB, statePath: f.statePath })
+  restarted.free(4e9); await restarted.monitor.check()
+  assert.equal(restarted.sent.length, 0)
+})
+
+test('early warning preserves disabled, uncertain-send and unwritable-latch behavior', async () => {
+  const options = { clientEvidenceMinFreeBytes: 20 * GiB }
+  const disabled = fixture({ ...options, enabled: false })
+  disabled.free(21 * GiB); await disabled.monitor.check()
+  assert.equal(disabled.sent.length, 0)
+  const failed = fixture({ ...options, failSend: true })
+  failed.free(21 * GiB); await failed.monitor.check()
+  assert.equal(failed.sent.length, 1)
+  assert.equal(failed.monitor.snapshot().lastAlert.status, 'unconfirmed')
+  const restarted = fixture({ ...options, statePath: failed.statePath })
+  restarted.free(21 * GiB); await restarted.monitor.check()
+  assert.equal(restarted.sent.length, 0)
+  const unwritable = fixture(options)
+  unwritable.free(24 * GiB); await unwritable.monitor.check()
+  await mkdir(unwritable.statePath)
+  unwritable.free(21 * GiB); await unwritable.monitor.check()
+  assert.equal(unwritable.sent.length, 0)
+  assert.equal(unwritable.monitor.snapshot().lastAlert.status, 'state-unavailable')
+})
+
+test('early warning and lower thresholds remain independent in the same episode', async () => {
+  const f = fixture({ clientEvidenceMinFreeBytes: 20 * GiB })
+  for (const free of [21 * GiB, 9e9, 4e9, 11e9, 4e9]) { f.free(free); await f.monitor.check() }
+  assert.deepEqual(f.sent.map(p => p.metadata.thresholdBytes), [22 * GiB, 10e9, 5e9, 10e9, 5e9])
+  assert.match(f.sent[1].message, /^Server-data disk space below 10 GB:/)
+  assert.match(f.sent[2].message, /^Server-data disk space below 5 GB:/)
+})
+
+test('missing floor or invalid saved early-warning latch cannot silently disable warning', async () => {
+  for (const clientEvidenceMinFreeBytes of [undefined, NaN, -1, Infinity, '20']) {
+    assert.throws(() => createDataDiskHealth({ dbPath: '/unused', clientEvidenceMinFreeBytes }), /floor is required/)
+  }
+  const f = fixture({ clientEvidenceMinFreeBytes: 20 * GiB })
+  await writeFile(f.statePath, JSON.stringify({ version: 1, armed: [], evidenceWarningArmed: 'false' }))
+  f.free(21 * GiB); await f.monitor.check()
+  assert.equal(f.sent.length, 0)
+  assert.equal(f.monitor.snapshot().lastAlert.status, 'state-unavailable')
+})
 
 test('measures database volume, preserves route fields and sanitizes failure over HTTP', async () => {
   const f = fixture()
@@ -150,7 +241,7 @@ test('worker reports its opened database path and real statfs can measure that f
   try {
     await store.ready()
     assert.equal(store.resolvedDbPath, dbPath)
-    const monitor = createDataDiskHealth({ dbPath: store.resolvedDbPath })
+    const monitor = createDataDiskHealth({ dbPath: store.resolvedDbPath, clientEvidenceMinFreeBytes: 0 })
     await monitor.check()
     const disk = monitor.snapshot()
     assert.equal(disk.status, 'ok')

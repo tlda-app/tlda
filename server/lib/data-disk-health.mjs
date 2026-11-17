@@ -7,10 +7,17 @@ export { diskHealthConfig }
 // One async filesystem query per tick. Crossing state belongs beside the opened
 // database, so a server restart does not turn the same low-space episode into a
 // new warning. It records attempted sends, including their uncertain outcomes.
-export function createDataDiskHealth({ dbPath, config, sendChat, measure = statfs, now = () => new Date(), statePath = `${dbPath}.disk-health.json`, log = console }) {
+export function createDataDiskHealth({ dbPath, config, clientEvidenceMinFreeBytes, sendChat, measure = statfs, now = () => new Date(), statePath = `${dbPath}.disk-health.json`, log = console }) {
   const { intervalMs, alertsEnabled } = diskHealthConfig(config)
-  const thresholds = [10_000_000_000, 5_000_000_000] // decimal GB
-  let armed = new Set(thresholds)
+  const GiB = 1024 ** 3
+  if (!Number.isFinite(clientEvidenceMinFreeBytes) || clientEvidenceMinFreeBytes < 0) throw new Error('client evidence disk floor is required')
+  const evidenceThreshold = clientEvidenceMinFreeBytes + 2 * GiB
+  const legacyThresholds = [10_000_000_000, 5_000_000_000] // decimal GB
+  const thresholds = [
+    { key: 'evidence', bytes: evidenceThreshold, recovered: free => free >= evidenceThreshold + GiB },
+    ...legacyThresholds.map(bytes => ({ key: bytes, bytes, recovered: free => free > bytes })),
+  ]
+  let armed = new Set(thresholds.map(threshold => threshold.key))
   let restored = false
   let snapshot = { volume: 'server-data', status: 'pending', freeBytes: null, totalBytes: null, observedAt: null }
   let timer = null
@@ -25,14 +32,18 @@ export function createDataDiskHealth({ dbPath, config, sendChat, measure = statf
     }
     if (saved !== undefined) {
       if (!saved || saved.version !== 1 || !Array.isArray(saved.armed)
-        || saved.armed.some(value => !thresholds.includes(value))
+        || saved.armed.some(value => !legacyThresholds.includes(value))
+        || (saved.evidenceWarningArmed !== undefined && typeof saved.evidenceWarningArmed !== 'boolean')
         || new Set(saved.armed).size !== saved.armed.length) throw new Error('invalid disk-health crossing state')
       armed = new Set(saved.armed)
+      // Existing state predates the early warning; keep its lower latches and
+      // arm the new warning. Thereafter this same file carries all three.
+      if (saved.evidenceWarningArmed !== false) armed.add('evidence')
     }
     restored = true
   }
   async function persist(next) {
-    await atomicWriteAsync(statePath, JSON.stringify({ version: 1, armed: [...next] }) + '\n')
+    await atomicWriteAsync(statePath, JSON.stringify({ version: 1, armed: [...next].filter(key => key !== 'evidence'), evidenceWarningArmed: next.has('evidence') }) + '\n')
     armed = next
   }
   async function sample() {
@@ -53,25 +64,28 @@ export function createDataDiskHealth({ dbPath, config, sendChat, measure = statf
     try {
       await restore()
       const rearmed = new Set(armed)
-      for (const thresholdBytes of thresholds) if (snapshot.freeBytes > thresholdBytes) rearmed.add(thresholdBytes)
+      for (const threshold of thresholds) if (threshold.recovered(snapshot.freeBytes)) rearmed.add(threshold.key)
       if (rearmed.size !== armed.size) await persist(rearmed)
     } catch (error) {
       log.error(`[disk-health] Crossing state unavailable at ${observedAt}: ${error.message}`)
       lastAlert = { observedAt, status: 'state-unavailable' }
       return
     }
-    for (const thresholdBytes of thresholds) {
+    for (const { key, bytes: thresholdBytes } of thresholds) {
       if (snapshot.freeBytes >= thresholdBytes) continue
-      if (!alertsEnabled || !armed.has(thresholdBytes) || stopped) continue
+      if (!alertsEnabled || !armed.has(key) || stopped) continue
       const next = new Set(armed)
-      next.delete(thresholdBytes)
+      next.delete(key)
       try { await persist(next) } catch (error) {
         log.error(`[disk-health] Crossing state could not be saved at ${observedAt}: ${error.message}`)
         lastAlert = { thresholdBytes, observedAt, status: 'state-unavailable' }
         return // Do not send when the restart-safe latch could not be written.
       }
       const observation = snapshot
-      const message = `Server-data disk space below ${thresholdBytes / 1e9} GB: ${observation.freeBytes} bytes available of ${observation.totalBytes} at ${observation.observedAt}.`
+      const label = key === 'evidence'
+        ? `${thresholdBytes / GiB} GiB (client-evidence floor ${clientEvidenceMinFreeBytes / GiB} GiB; re-arms at ${(thresholdBytes + GiB) / GiB} GiB)`
+        : `${thresholdBytes / 1e9} GB`
+      const message = `Server-data disk space below ${label}: ${observation.freeBytes} bytes available of ${observation.totalBytes} at ${observation.observedAt}.`
       try {
         await sendChat({ from: 'fleet:tlda', to: APP_LANE_ADDRESS, message, metadata: { type: 'disk_space_warning', thresholdBytes, ...observation } })
         lastAlert = { thresholdBytes, observedAt, status: 'accepted' }
