@@ -1099,7 +1099,6 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   const sourceRoomDisconnectReasonRef = useRef('Source room is not connected')
   // Where reconnecting is now: 'Attempting now.' or the next attempt's time.
   const sourceRoomReconnectRef = useRef('')
-  const sourceRoomApplyingRemoteRef = useRef(false)
   // True only while a collaborator's update is being applied to the Y.Doc, which
   // dispatches it into the editor synchronously.
   const sourceRoomRemoteUpdateRef = useRef(false)
@@ -2036,14 +2035,12 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
             setStatus('error')
             setStatusText(message.message)
           } else if (message?.type === 'update' && typeof message.update === 'string') {
-            sourceRoomApplyingRemoteRef.current = true
             sourceRoomRemoteUpdateRef.current = true
             try {
               Y.applyUpdate(ydoc, base64ToUint8(message.update), 'source-room')
             } finally {
               sourceRoomRemoteUpdateRef.current = false
             }
-            requestAnimationFrame(() => { sourceRoomApplyingRemoteRef.current = false })
           } else if (message?.type === 'status') {
             if (typeof message.sourceRevision === 'string') loadedSourceRevisionRef.current = message.sourceRevision
             if (message.status === 'synced' || message.status === 'queued') {
@@ -2164,11 +2161,9 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
               window.clearTimeout(timeout)
               const update = base64ToUint8(message.update)
               const serverVector = Y.encodeStateVectorFromUpdate(update)
-              sourceRoomApplyingRemoteRef.current = true
               sourceRoomRemoteUpdateRef.current = true
               try { Y.applyUpdate(ydoc, update, 'source-room') } finally {
                 sourceRoomRemoteUpdateRef.current = false
-                sourceRoomApplyingRemoteRef.current = false
               }
               synced = true
               setSourceConnectionNotice('')
@@ -2236,7 +2231,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
             lineNumbers(),
             quartoLockExtension({
               enabled: () => /\.qmd$/i.test(fileRef.current),
-              isRemoteSync: () => sourceRoomRemoteUpdateRef.current || sourceRoomApplyingRemoteRef.current,
+              isRemoteSync: () => sourceRoomRemoteUpdateRef.current,
               onLockedRefusal: msg => showLockNotice(msg),
             }),
             history({ minDepth: 10000 }),
@@ -2275,7 +2270,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
 	              fullSourceRef.current = currentText
 	              setPreviewSourceText(currentText)
               setSourceHasConflictMarkers(hasConflictMarkers(currentText))
-              if (sourceRoomApplyingRemoteRef.current) {
+              if (sourceRoomRemoteUpdateRef.current) {
                 if (!hasConflictMarkers(currentText)) savedTextRef.current = currentText
                 setStatus(hasConflictMarkers(currentText) ? 'dirty' : 'ready')
                 setStatusText(hasConflictMarkers(currentText) ? 'Resolve conflict markers' : trackedAnchorStatusText(sourceWindowRef.current))
