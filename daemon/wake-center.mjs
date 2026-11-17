@@ -9,6 +9,16 @@ function accountSelectionRefusal(facts) {
   return null
 }
 
+// The person a new agent is minted for. The app names the person when a human
+// mints. An agent minting without naming one passes on the person its own mint
+// recorded, so a coordinator working for someone mints that person's agents.
+// Who made the request is not who the agent is for, and is never read as it.
+export function mintForPerson({ requestedFor, requester, recordedFor } = {}) {
+  if (typeof requestedFor === 'string' && requestedFor) return requestedFor
+  if (requester?.id && !requester.human) return recordedFor?.(requester.id) || null
+  return null
+}
+
 export function resolveWakeClaudeCenter({ facts, requestedCenter, accounts } = {}) {
   if (requestedCenter === undefined) return undefined
   const center = validateClaudeCenter(requestedCenter, { accounts })

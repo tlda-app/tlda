@@ -14,9 +14,12 @@ import path from 'node:path'
 //       values:
 //         max:  { configRoot: ~/.tlda/configs,      token: ~/.claude/.fleet-oauth-token }
 //         team: { configRoot: ~/.tlda/configs-team, token: ~/.tlda/centers/team/oauth-token }
+//       people:
+//         "fleet:dan": dan
 //
 // A launch uses the default account unless the agent has an explicit
-// selection. A resume keeps its original session tree but uses the selected
+// selection. A new agent minted for a person in `people` uses that person's
+// account instead of the default. A resume keeps its original session tree but uses the selected
 // account's token, preserving the conversation.
 
 function expandHome(value, home) {
@@ -42,6 +45,7 @@ function stageOneClaudeAccounts(home) {
       { name: 'max', configRoot: path.join(home, '.tlda', 'configs'), token: path.join(home, '.claude', '.fleet-oauth-token') },
       { name: 'team', configRoot: path.join(home, '.tlda', 'configs-team'), token: path.join(home, '.tlda', 'centers', 'team', 'oauth-token') },
     ],
+    people: {},
   }
 }
 
@@ -66,7 +70,15 @@ export function claudeAccounts({ accounts, home = os.homedir() } = {}) {
   if (!rows.some(row => row.name === declared.default)) {
     throw new Error(`${where}: "default" is ${JSON.stringify(declared.default)}, which is not one of ${rows.map(row => row.name).join(', ')}`)
   }
-  return { default: declared.default, values: rows }
+  // Person -> account name. A name that is not declared is not refused here:
+  // that would stop every launch on the machine. It refuses the mints for that
+  // person, by name (resolveMintClaudeCenter).
+  const people = declared.people ?? {}
+  if (!people || typeof people !== 'object' || Array.isArray(people)
+    || Object.values(people).some(name => typeof name !== 'string' || !name)) {
+    throw new Error(`${where}: "people" must map each person's fleet id to an account name; got ${JSON.stringify(declared.people)}`)
+  }
+  return { default: declared.default, values: rows, people }
 }
 
 export function readClaudeCenter(home = os.homedir(), accounts) {
@@ -131,12 +143,37 @@ export function validateClaudeCenter(center, { accounts, home = os.homedir() } =
   return accountNamed(claudeAccounts({ accounts, home }), center).name
 }
 
+// Whether a Claude account can bill this launch: a native Anthropic model on
+// the claude harness. A provider-routed model cannot consume one.
+export function claudeAccountApplies({ kind = 'claude', model, harnessOptions } = {}) {
+  return kind === 'claude' && !/^muse-/i.test(model || '') && !harnessOptions?.env?.ANTHROPIC_BASE_URL
+}
+
 export function assertClaudeCenterModel({ center, kind = 'claude', model, harnessOptions, accounts } = {}) {
   if (center === undefined) return
   validateClaudeCenter(center, { accounts })
-  if (kind !== 'claude' || /^muse-/i.test(model || '') || harnessOptions?.env?.ANTHROPIC_BASE_URL) {
+  if (!claudeAccountApplies({ kind, model, harnessOptions })) {
     throw Object.assign(new Error('Claude account selection requires a native Anthropic model; a provider-routed model cannot consume that account'), { permanent: true })
   }
+}
+
+// The account a new agent is minted on: an explicit selection, else the
+// account of the person it is minted for, else the default. A person's account
+// that is not declared, or whose token cannot be read, refuses the mint; it
+// never falls through to the default, which is somebody else's seat.
+export function resolveMintClaudeCenter({ requestedCenter, forPerson, accounts, home = os.homedir() } = {}) {
+  const list = claudeAccounts({ accounts, home })
+  if (requestedCenter !== undefined) return { center: accountNamed(list, requestedCenter).name, source: 'explicit' }
+  const mapped = forPerson ? list.people[forPerson] : undefined
+  if (mapped === undefined) return { center: list.default, source: 'default' }
+  const account = list.values.find(row => row.name === mapped)
+  if (!account) {
+    throw Object.assign(new Error(`Claude account for ${forPerson} is '${mapped}' (daemon.yaml accounts.claude.people), which is not declared; declared accounts are ${list.values.map(row => row.name).join(', ')}. The mint was refused rather than placed on the default account '${list.default}'.`), { permanent: true })
+  }
+  try { accountToken(account) } catch (error) {
+    throw Object.assign(new Error(`Claude account for ${forPerson} is '${mapped}', which cannot be used: ${error.message}. The mint was refused rather than placed on the default account '${list.default}'.`), { permanent: true })
+  }
+  return { center: account.name, source: 'person' }
 }
 
 export function resolveClaudeCenterLaunch({ agentConfigDir, home = os.homedir(), resume = false, center: requestedCenter, accounts } = {}) {

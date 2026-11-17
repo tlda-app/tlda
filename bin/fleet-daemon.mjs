@@ -53,7 +53,8 @@
  */
 
 import { retiredRefusal } from '../daemon/retired-refusal.mjs'
-import { agentAccountChoices, recordWakeClaudeCenter, resolveWakeClaudeCenter } from '../daemon/wake-center.mjs'
+import { claudeAccountApplies, resolveMintClaudeCenter } from '../agent-launch/claude-center.mjs'
+import { agentAccountChoices, mintForPerson, recordWakeClaudeCenter, resolveWakeClaudeCenter } from '../daemon/wake-center.mjs'
 import { createRestart } from '../daemon/restart-core.mjs'
 import { readAppSurface } from '../daemon/app-surface.mjs'
 import { WebSocket } from 'ws'
@@ -2237,6 +2238,23 @@ async function rpcMint(params = {}) {
   if (mintClampLine) {
     log.warn(`mint ${params.friendly_name || params.name || '(unnamed)'}: ${mintClampLine}`)
   }
+  // Whose agent this is, and so which Claude account a new Claude agent bills:
+  // an explicit account, else that person's (accounts.claude.people), else the
+  // default. Only an explicit or a person's account is recorded; a default
+  // mint keeps following the default, as before.
+  const forPerson = mintForPerson({
+    requestedFor: params.for,
+    requester,
+    recordedFor: id => mintStore.resolve(id)?.launchRecipe?.for || null,
+  })
+  const mintCenter = claudeAccountApplies({
+    kind: explicitKind || modelSpec.harness,
+    model: modelSpec.id || params.model,
+    harnessOptions: modelSpec.harnessOptions,
+  })
+    ? resolveMintClaudeCenter({ requestedCenter: params.claudeCenter, forPerson, accounts: spawnConfig.accounts })
+    : { center: params.claudeCenter, source: params.claudeCenter === undefined ? 'default' : 'explicit' }
+  const mintClaudeCenter = mintCenter.source === 'default' ? undefined : mintCenter.center
   const failIfNotFresh = !!params.failIfNotFresh || !!params.fail_if_not_fresh
   let preReservedBotFleetId = null
   const cleanupPreReservedBotSeat = async reason => {
@@ -2344,6 +2362,8 @@ async function rpcMint(params = {}) {
         permissionSet: grant.permissionSet,
         acknowledgeNoSecurity: params.acknowledgeNoSecurity,
         requester: params.requester,
+        ...(forPerson ? { for: forPerson } : {}),
+        ...(mintClaudeCenter !== undefined ? { claudeCenter: mintClaudeCenter } : {}),
       },
     })
   } catch (e) {

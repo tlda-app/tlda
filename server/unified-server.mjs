@@ -3492,6 +3492,10 @@ async function performSpawnRelay(caller, msg) {
       permissionGrant: caller.metadata?.permissionGrant || undefined,
       daemonId: caller.route_daemon_key || undefined,
     },
+    // A person minting an agent mints it for themself; the daemon bills a new
+    // Claude agent to that person's account when one is configured. An agent's
+    // mint carries no person, and the daemon passes on its own.
+    for: caller.human ? caller.id : undefined,
     spawnRoute: route.source,
     daemon_env_name: route.env_name,
     respawn: refresh ? false : resolved.respawn,
