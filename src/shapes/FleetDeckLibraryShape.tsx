@@ -663,7 +663,10 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
       return
     }
     const ctrl = new AbortController()
-    void (async () => {
+    let retry: number | undefined
+    let retryDelay = 2000
+    const load = async () => {
+      if (ctrl.signal.aborted) return
       try {
         let targetFile = ''
         if (effectiveProject === hostProject && hostDeckFile) {
@@ -718,9 +721,17 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
           loading: false,
           error: err instanceof Error ? err.message : String(err),
         })
+        // A transient source failure must recover even when no build follows it.
+        // Keep the error visible between reads, and cap the retry rate during an outage.
+        retry = window.setTimeout(() => { void load() }, retryDelay)
+        retryDelay = Math.min(retryDelay * 2, 30000)
       }
-    })()
-    return () => ctrl.abort()
+    }
+    void load()
+    return () => {
+      ctrl.abort()
+      if (retry !== undefined) window.clearTimeout(retry)
+    }
   }, [effectiveProject, hostProject, hostDeckFile, deckProjects, selectedRevision, buildEpoch])
 
   const projectMacros = useProjectPreambleMacros(effectiveProject)

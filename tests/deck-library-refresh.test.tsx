@@ -63,6 +63,7 @@ test('Library keeps unchanged previews through pending refreshes and refreshes c
     if (url.endsWith('/api/projects')) return Response.json({ projects: [] })
     if (url.includes('/source/') || url.includes('/history/shadow/source')) {
       if (holdSource) return new Promise(resolve => { pending = resolve })
+      if (url.includes('/history/shadow/source')) return Response.json({ content: source, version: 'recorded' })
       return new Response(source, { headers: { 'X-TLDA-Source-Revision': 'initial' } })
     }
     if (url.startsWith('/docs/')) return new Response(
@@ -121,8 +122,44 @@ test('Library keeps unchanged previews through pending refreshes and refreshes c
     assert.equal(frames().length, 0, 'revision switches retain the existing loading behavior')
     assert.match(document.body.textContent!, /Loading library/)
     assert.ok(pending)
-    await act(async () => pending!(new Response('', { status: 503 })))
-    assert.match(document.body.textContent!, /HTTP 503/, 'source failure stays visible')
+    const scheduled = new Map<number, () => void>()
+    const delays: number[] = []
+    const originalSetTimeout = window.setTimeout
+    const originalClearTimeout = window.clearTimeout
+    let timerId = 10000
+    window.setTimeout = ((fn: () => void, delay: number) => {
+      delays.push(delay)
+      scheduled.set(++timerId, fn)
+      return timerId
+    }) as typeof window.setTimeout
+    window.clearTimeout = id => { scheduled.delete(id!) }
+    try {
+      await act(async () => pending!(new Response('', { status: 502 })))
+      assert.match(document.body.textContent!, /HTTP 502/, 'source failure stays visible during backoff')
+      assert.equal(scheduled.size, 1, 'a failed source read schedules recovery without needing a build')
+      assert.ok(delays[0] >= 1000 && delays[0] <= 5000, 'first retry uses a short backoff')
+      const retry = scheduled.values().next().value!
+      scheduled.clear()
+      holdSource = false
+      await act(async () => retry())
+      assert.equal(frames().length, 2, 'the Library returns after the server recovers')
+      assert.doesNotMatch(document.body.textContent!, /HTTP 502/)
+      assert.equal(scheduled.size, 0, 'success stops retrying')
+
+      holdSource = true
+      await build()
+      await act(async () => pending!(new Response('', { status: 502 })))
+      assert.equal(scheduled.size, 1)
+      await render('build-fedcba0')
+      assert.equal(scheduled.size, 0, 'changing revision cancels the old retry')
+      await act(async () => pending!(new Response('', { status: 502 })))
+      assert.equal(scheduled.size, 1)
+      await act(async () => root.unmount())
+      assert.equal(scheduled.size, 0, 'unmount cancels the retry')
+    } finally {
+      window.setTimeout = originalSetTimeout
+      window.clearTimeout = originalClearTimeout
+    }
   } finally {
     await act(async () => root.unmount())
     globalThis.fetch = originalFetch
