@@ -26,8 +26,8 @@ test('external viewport camera sync feeds the same camera to DOM shapes and over
   )
   assert.match(
     cameraBlock,
-    /const camera = syncedCamera \?\? interactiveCamera \?\? plannedCamera/,
-    'TldrawViewport must receive the externally synced camera before falling back to plannedCamera',
+    /const camera = interactiveCamera \?\? cameraOverride \?\? syncedCamera \?\? plannedCamera/,
+    'TldrawViewport must use the active gesture or caller override, then the externally synced camera before the plan',
   )
 })
 
