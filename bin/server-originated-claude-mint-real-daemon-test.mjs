@@ -54,18 +54,54 @@ function bestEffortCleanup(label, fn) {
   }
 }
 
-function cleanup(code) {
-  bestEffortCleanup('mcp client close', () => mcpClient?.close?.())
-  bestEffortCleanup('mcp transport close', () => mcpTransport?.close?.())
-  bestEffortCleanup('daemon kill', () => daemon?.kill('SIGTERM'))
-  bestEffortCleanup('server kill', () => srv?.kill('SIGKILL'))
-  bestEffortCleanup('tmux session kill', () => spawnSync('tmux', ['kill-session', '-t', `fleet-${MINT_NAME}`], { stdio: 'ignore' }))
-  for (const suffix of ['', '-wal', '-shm']) {
-    bestEffortCleanup(`db cleanup ${suffix || 'main'}`, () => rmSync(`${DB}${suffix}`, { force: true }))
+// Whether a process is still running (a zombie has already exited).
+function running(pid) {
+  const state = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim()
+  return state !== '' && !state.startsWith('Z')
+}
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
+
+// SIGTERM, a bounded wait, then SIGKILL. Synchronous, so it also runs from
+// the `exit` handler and every caller of fail() stops where it is. Sending
+// SIGTERM and exiting at once left the daemon behind whenever it did not stop
+// in time.
+function reap(child, label) {
+  if (!child?.pid || !running(child.pid)) return
+  try { process.kill(child.pid, 'SIGTERM') } catch { return /* exited between the check and the signal */ }
+  const until = Date.now() + 5000
+  while (Date.now() < until && running(child.pid)) sleepSync(100)
+  if (running(child.pid)) {
+    console.error(`${label} ${child.pid} did not exit within 5s of SIGTERM; killing it`)
+    bestEffortCleanup(`${label} kill`, () => process.kill(child.pid, 'SIGKILL'))
   }
-  bestEffortCleanup('config dir cleanup', () => rmSync(CONFIG_DIR, { recursive: true, force: true }))
+}
+
+let cleanedUp = false
+function cleanup(code) {
+  if (!cleanedUp) {
+    cleanedUp = true
+    bestEffortCleanup('mcp client close', () => mcpClient?.close?.())
+    bestEffortCleanup('mcp transport close', () => mcpTransport?.close?.())
+    bestEffortCleanup('tmux session kill', () => spawnSync('tmux', ['kill-session', '-t', `fleet-${MINT_NAME}`], { stdio: 'ignore' }))
+    reap(daemon, 'fleet daemon')
+    reap(srv, 'server')
+    for (const suffix of ['', '-wal', '-shm']) {
+      bestEffortCleanup(`db cleanup ${suffix || 'main'}`, () => rmSync(`${DB}${suffix}`, { force: true }))
+    }
+    bestEffortCleanup('config dir cleanup', () => rmSync(CONFIG_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }))
+  }
   process.exit(code)
 }
+
+// Every way this process can end, short of SIGKILL, reaps what it started.
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGALRM']) process.on(signal, () => fail(`interrupted by ${signal}`))
+process.on('uncaughtException', error => fail(error.stack || error.message))
+process.on('exit', () => {
+  for (const child of [daemon, srv]) if (child?.pid && running(child.pid)) bestEffortCleanup('exit kill', () => process.kill(child.pid, 'SIGKILL'))
+})
 
 function fail(message) {
   console.error(`FAIL: ${message}`)
