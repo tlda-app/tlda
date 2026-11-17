@@ -3163,6 +3163,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   // (figures, fonts) correct the layout once each instead of chattering.
   var lastPostedHeights = null;
   var lastPostedWidths = null;
+  var deckHeightObserver = null;
 
   function deckContentHeights(pages) {
     // Measure the SLIDE SECTION, never the page: the page carries layout
@@ -3172,23 +3173,40 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     // section inside sat at box 1000 with scroll 1398. The section's box is
     // reveal-sized and independent of our layout, so its scrollHeight is the
     // content height and re-measures identically after every relayout.
-    return pages.map(function(page) {
-      var sections = page.querySelectorAll('section');
-      var tallest = 0;
-      for (var i = 0; i < sections.length; i++) {
-        var sec = sections[i];
-        var restoreHeight = !sec.classList.contains('stack');
-        var prevH = restoreHeight ? sec.style.getPropertyValue('height') : '';
-        var prevPri = restoreHeight ? sec.style.getPropertyPriority('height') : '';
-        if (restoreHeight) sec.style.setProperty('height', 'auto', 'important');
-        tallest = Math.max(tallest, sec.scrollHeight || 0);
-        if (restoreHeight) {
-          if (prevH) sec.style.setProperty('height', prevH, prevPri);
-          else sec.style.removeProperty('height');
-        }
-      }
-      return Math.round(tallest);
+    var groups = pages.map(function(page) {
+      return Array.prototype.slice.call(page.querySelectorAll('section'));
     });
+    var saved = [];
+    groups.forEach(function(sections) {
+      sections.forEach(function(sec) {
+        if (!sec.classList.contains('stack')) saved.push({
+          section: sec,
+          height: sec.style.getPropertyValue('height'),
+          priority: sec.style.getPropertyPriority('height'),
+        });
+      });
+    });
+    // Keep earlier real mutations, but discard only the temporary writes made
+    // by this synchronous measurement. Otherwise our style observer schedules
+    // another measurement after every read, even when no content has changed.
+    var pendingMutations = deckHeightObserver ? deckHeightObserver.takeRecords() : [];
+    try {
+      saved.forEach(function(item) { item.section.style.setProperty('height', 'auto', 'important'); });
+      // All writes precede all layout reads; restoring a section between reads
+      // invalidated layout again for every remaining section of the deck.
+      return groups.map(function(sections) {
+        var tallest = 0;
+        sections.forEach(function(sec) { tallest = Math.max(tallest, sec.scrollHeight || 0); });
+        return Math.round(tallest);
+      });
+    } finally {
+      saved.forEach(function(item) {
+        if (item.height) item.section.style.setProperty('height', item.height, item.priority);
+        else item.section.style.removeProperty('height');
+      });
+      if (deckHeightObserver) deckHeightObserver.takeRecords();
+      if (pendingMutations.length) maybeRepostDeckExtent();
+    }
   }
 
   function deckContentWidths(pages) {
@@ -3309,7 +3327,8 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     var slidesEl = document.querySelector('.slides');
     if (slidesEl) slidesEl.addEventListener('load', maybeRepostDeckExtent, true);
     if (slidesEl && window.MutationObserver) {
-      new MutationObserver(maybeRepostDeckExtent).observe(slidesEl, {
+      deckHeightObserver = new MutationObserver(maybeRepostDeckExtent);
+      deckHeightObserver.observe(slidesEl, {
         childList: true,
         subtree: true,
         attributes: true,
