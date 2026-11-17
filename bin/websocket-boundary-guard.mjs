@@ -444,6 +444,7 @@ const ALLOWED = {
     reason: 'E2E client: drives /ws/fleet directly to test the wire; its daemon end is the real daemon broker transport.',
   },
   'bin/server-originated-claude-mint-real-daemon-test.mjs': { count: 1, category: 'tooling', reason: 'Real-daemon mint test: one /ws/fleet client in openFleet(), same shape as the spawn tests beside it.' },
+  'bin/per-user-claude-account-real-daemon-test.mjs': { count: 1, category: 'tooling', reason: 'Real-daemon per-person account test: one /ws/fleet client in openFleet(), same shape as the spawn tests beside it.' },
   'bin/filter-expr-integration.mjs': { count: 1, category: 'tooling', reason: 'Integration client for filter expressions over the live fleet socket.' },
   'bin/spawn-collision-test.mjs': {
     count: 1,
