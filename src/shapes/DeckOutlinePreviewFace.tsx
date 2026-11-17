@@ -8,6 +8,7 @@ import {
   type DeckOutlineSlideNode,
 } from '../../shared/deck-outline.mjs'
 import { deckSlideHref } from '../deckOutlineSources'
+import { SlidePicture } from '../SlidePicture'
 import { createOutlineRichHtmlRenderer, extractQmdMacros, type KatexMacroMap } from '../deckOutlineRichText'
 import { useProjectPreambleMacros } from '../fleet/useProjectPreambleMacros'
 import { getActiveMacros } from '../katexMacros'
@@ -33,6 +34,8 @@ export interface DeckOutlinePreviewFaceProps {
   editorState: EditorState | null
   depth: PreviewOutlineDepth
   showNotes: boolean
+  /** Each built slide's picture under its title, like a storyboard. */
+  showPictures?: boolean
   activeLine: number
   writable: boolean
   onEscape: (line: number) => void
@@ -48,6 +51,7 @@ export function DeckOutlinePreviewFace({
   editorState,
   depth,
   showNotes,
+  showPictures = false,
   activeLine,
   writable,
   onEscape,
@@ -380,6 +384,20 @@ export function DeckOutlinePreviewFace({
             </button>
           )}
         </div>
+        {showPictures && !slide.library && (
+          <div className="fleet-outline-preview-picture">
+            <SlidePicture
+              project={projectName}
+              file={sourceFile}
+              slideId={slide.id}
+              title={slide.title}
+              onClick={() => {
+                hideSlide()
+                onJumpToDeckLine(slide.sourceLine)
+              }}
+            />
+          </div>
+        )}
         {depth >= 3 && slide.items.length > 0 && (
           <ul className="fleet-outline-preview-beats">
             {slide.items.map(item => renderItem(slide, item, 1))}

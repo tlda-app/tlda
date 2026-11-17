@@ -288,6 +288,7 @@ interface PersistedQmdFaceState {
   outlineDepth: OutlineFoldDepth
   previewDepth: PreviewOutlineDepth
   previewNotes: boolean
+  previewPictures: boolean
   prevEditFace: 'raw' | 'outline'
 }
 
@@ -296,6 +297,7 @@ const DEFAULT_QMD_FACE_STATE: PersistedQmdFaceState = {
   outlineDepth: 2,
   previewDepth: 2,
   previewNotes: false,
+  previewPictures: false,
   prevEditFace: 'outline',
 }
 
@@ -314,8 +316,9 @@ function readPersistedQmdFaceState(projectName: string | undefined, file: string
     const previewDepth: PreviewOutlineDepth =
       parsed.previewDepth === 1 || parsed.previewDepth === 3 || parsed.previewDepth === 4 ? parsed.previewDepth : 2
     const previewNotes = Boolean(parsed.previewNotes)
+    const previewPictures = Boolean(parsed.previewPictures)
     const prevEditFace: 'raw' | 'outline' = parsed.prevEditFace === 'raw' ? 'raw' : 'outline'
-    return { face, outlineDepth, previewDepth, previewNotes, prevEditFace }
+    return { face, outlineDepth, previewDepth, previewNotes, previewPictures, prevEditFace }
   } catch {
     return DEFAULT_QMD_FACE_STATE
   }
@@ -983,6 +986,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   const [outlineDepth, setOutlineDepth] = useState<OutlineFoldDepth>(initialFaceState.outlineDepth)
   const [previewDepth, setPreviewDepth] = useState<PreviewOutlineDepth>(initialFaceState.previewDepth)
   const [previewNotes, setPreviewNotes] = useState<boolean>(initialFaceState.previewNotes)
+  const [previewPictures, setPreviewPictures] = useState<boolean>(initialFaceState.previewPictures)
   const [prevEditFace, setPrevEditFace] = useState<'raw' | 'outline'>(initialFaceState.prevEditFace)
   const [previewSourceText, setPreviewSourceText] = useState('')
   const [previewActiveLine, setPreviewActiveLine] = useState<number>(() => Math.max(1, Number(shape.props.line || 1)))
@@ -1014,6 +1018,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
     setOutlineDepth(hydrated.outlineDepth)
     setPreviewDepth(hydrated.previewDepth)
     setPreviewNotes(hydrated.previewNotes)
+    setPreviewPictures(hydrated.previewPictures)
     setPrevEditFace(hydrated.prevEditFace)
   }, [doc?.projectName, file])
 
@@ -1024,9 +1029,10 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
       outlineDepth,
       previewDepth,
       previewNotes,
+      previewPictures,
       prevEditFace,
     })
-  }, [isQmd, doc?.projectName, file, qmdFace, outlineDepth, previewDepth, previewNotes, prevEditFace])
+  }, [isQmd, doc?.projectName, file, qmdFace, outlineDepth, previewDepth, previewNotes, previewPictures, prevEditFace])
   const [documentVersions, setDocumentVersions] = useState<DocumentVersion[]>([])
   const [activeDocumentVersion, setActiveDocumentVersion] = useState<DocumentVersion | null>(null)
   const [versionPickerBusy, setVersionPickerBusy] = useState(false)
@@ -3324,6 +3330,15 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
                 >
                   Notes
                 </button>
+                <button
+                  type="button"
+                  className={`fleet-source-editor-notes-btn${previewPictures ? ' is-active' : ''}`}
+                  aria-pressed={previewPictures}
+                  title="Show each slide's picture under its title; click a picture to go to that slide"
+                  onClick={() => setPreviewPictures(prev => !prev)}
+                >
+                  Pictures
+                </button>
               </>
             )}
           </div>
@@ -3360,6 +3375,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
             editorState={cmViewRef.current?.state ?? null}
             depth={previewDepth}
             showNotes={previewNotes}
+            showPictures={previewPictures}
             activeLine={previewActiveLine}
             writable={isWritablePane}
             onEscape={line => switchQmdFace(prevEditFace, { line })}

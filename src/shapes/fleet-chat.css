@@ -5576,6 +5576,12 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
 .fleet-outline-preview-lock.is-locked {
   opacity: 0.9;
 }
+.fleet-outline-preview-picture {
+  max-width: 240px;
+  margin: 2px 0 6px 24px;
+  border-radius: 3px;
+  overflow: hidden;
+}
 .fleet-outline-preview-peek {
   appearance: none;
   border: 0;
