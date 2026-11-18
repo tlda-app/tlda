@@ -448,7 +448,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
     return title.replace(/\\s+/g, ' ').trim();
   }
 
-  function tldaMeasureRenderedLines(candidatesSelector, includePictureLayout, includeLineBreaks) {
+  function tldaMeasureRenderedLines(candidatesSelector, includePictureLayout, includeLineBreaks, includeDiagnostics) {
     // In a Reveal deck after a scroll-view goto, section.present stays on the
     // title slide while the address moves; getCurrentSlide() reads the
     // addressed slide. Measure that first (the hidden!==root guard below keeps
@@ -475,6 +475,9 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
         if (!lm.getAttribute('src') && lm.getAttribute('data-src')) lm.setAttribute('src', lm.getAttribute('data-src'));
       }
     }
+    // Pictures still settle and activate addressed media through this bridge,
+    // but consume no export diagnostics. Null means unmeasured, not clean.
+    if (includeDiagnostics === false) return null;
     var blocks = [];
     // The default candidate set is the prose skeleton, and it is what every
     // deck walk gets: the walk passes no selector, so deck output is the same
@@ -1091,6 +1094,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
                 : null,
               event.data.includePictureLayout === true,
               event.data.includeLineBreaks !== false,
+              event.data.includeDiagnostics !== false,
             ),
           }, '*');
         });

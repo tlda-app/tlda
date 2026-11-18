@@ -17,22 +17,26 @@ async function run(
   const priorRaf = globalThis.requestAnimationFrame
   globalThis.requestAnimationFrame = callback => { queueMicrotask(() => callback(0)); return 1 }
   const listeners = new Set<(e: unknown) => void>()
-  const calls: Array<{ type: string; slide: number; frame: number; indexh?: number; indexv?: number }> = []
+  const calls: Array<{ type: string; slide: number; frame: number; indexh?: number; indexv?: number; includeDiagnostics?: boolean }> = []
   let slide = 0
   let frame = 0
   let measurements = 0
   const emit = (data: unknown) => queueMicrotask(() => {
     for (const fn of [...listeners]) fn({ source: clone, data })
   })
-  const clone = { postMessage(msg: { type: string; indexh?: number; indexv?: number; current?: number; requestId?: string }) {
+  const clone = { postMessage(msg: { type: string; indexh?: number; indexv?: number; current?: number; requestId?: string; includeDiagnostics?: boolean }) {
     if (msg.type === 'tlda-slide-goto') slide = msg.indexh!
     if (msg.type === 'tlda-fragment-goto') frame = msg.current!
     if (msg.type === 'tlda-fragment-next') frame++
-    calls.push({ type: msg.type, slide, frame, indexh: msg.indexh, indexv: msg.indexv })
+    calls.push({ type: msg.type, slide, frame, indexh: msg.indexh, indexv: msg.indexv, includeDiagnostics: msg.includeDiagnostics })
     if (slide === stalled) return // No reply: this slide genuinely stalls.
     if (msg.type === 'tlda-measure-rendered-lines') emit({ type: 'tlda-rendered-lines', requestId: msg.requestId,
-      measurement: { blocks: [{ tag: 'p', id: null, text: onMeasure?.(++measurements) ?? `s${slide}f${frame}`, lines: [`s${slide}f${frame}`] }] } })
+      measurement: msg.includeDiagnostics === false ? null
+        : { blocks: [{ tag: 'p', id: null, text: onMeasure?.(++measurements) ?? `s${slide}f${frame}`, lines: [`s${slide}f${frame}`] }] } })
     else if (msg.type === 'tlda-serialize-figures') emit({ type: 'tlda-figures', requestId: msg.requestId, figures: [] })
+    else if (msg.type === 'tlda-raster-slide') emit({ type: 'tlda-slide-png', requestId: msg.requestId, ok: true,
+      pngBase64: 'cGljdHVyZQ==', clip: { x: 0, y: 0, width: 640, height: 320 },
+      sourceBoxes: [{ file: 'deck.qmd', line: 12, endLine: 14, kind: 'figure', left: 0, top: 0, width: 1, height: 0.5 }] })
     else {
       if (staleReports) emit({ type: 'tlda-fragment-state', indexh: 0, indexv: 0, current: 0, total: 0 })
       const reply = () => emit({ type: 'tlda-fragment-state', requestId: msg.requestId, indexh: msg.indexh, indexv: msg.indexv,
@@ -93,6 +97,56 @@ test('slide pictures capture only the final fragment state through the existing 
 test('final-frame selection cannot silently override an explicit frame selection', async () => {
   await assert.rejects(run({ captureHold: true, captureSlides: [1], captureFrames: [1], captureFinalFrame: true }),
     /final frame and explicit frames/)
+})
+
+test('Pictures explicitly omits diagnostics but retains settled final-frame PNG and source-box delivery', async () => {
+  const delivered: boolean[] = []
+  const { linear, calls } = await run({ captureFinalFrame: true, captureSlides: [1], includeDiagnostics: false,
+    captureSlidePngs: { pixelWidth: 640, sourceBoxes: true }, onFrame: frame => { delivered.push(frame.ruleEvidenceComplete) },
+  })
+  const frame = linear.frames[0]
+  assert.equal(frame.frame, 4)
+  assert.equal(calls.filter(c => c.type === 'tlda-fragment-next').length, 3)
+  const measure = calls.findIndex(c => c.type === 'tlda-measure-rendered-lines')
+  assert.equal(calls[measure].includeDiagnostics, false)
+  assert.equal(calls[measure + 1].type, 'tlda-raster-slide', 'readiness reply still precedes raster')
+  assert.equal(frame.pngBase64, 'cGljdHVyZQ==')
+  assert.equal(frame.clip?.width, 640)
+  assert.equal(frame.sourceBoxes?.[0].line, 12)
+  assert.deepEqual(frame.blocks, [])
+  assert.equal(frame.ruleEvidenceComplete, false)
+  assert.equal(frame.overflowXPx, null)
+  assert.deepEqual(delivered, [false])
+})
+
+test('PNG and final-frame defaults keep measuring; capture hold never omits either measurement', async () => {
+  for (const options of [
+    { captureSlidePngs: { pixelWidth: 640 }, captureFinalFrame: true },
+    { captureHold: true, captureFinalFrame: true, includeDiagnostics: false },
+  ]) {
+    const { linear, calls } = await run({ ...options, captureSlides: [1] })
+    const measures = calls.filter(c => c.type === 'tlda-measure-rendered-lines')
+    assert.equal(measures.length, options.captureHold ? 2 : 1)
+    assert.ok(measures.every(m => m.includeDiagnostics !== false))
+    assert.equal(linear.frames[0].blocks[0].text, 's0f3')
+    assert.equal(linear.frames[0].ruleEvidenceComplete, false, 'partial old bridge evidence remains incomplete')
+    assert.equal(linear.frames[0].overflowXPx, null, 'missing overflow remains unknown')
+  }
+})
+
+test('omitted diagnostics keep cancellation at the existing measurement boundary', async () => {
+  const controller = new AbortController()
+  let delivered = false, rasterStarted = false
+  await assert.rejects(run({ includeDiagnostics: false, captureSlides: [1], captureFinalFrame: true,
+    captureSlidePngs: { pixelWidth: 640 }, signal: controller.signal,
+    onStage: stage => {
+      if (stage.stage === 'measure' && stage.state === 'running') controller.abort()
+      if (stage.stage === 'raster-slide') rasterStarted = true
+    },
+    onFrame: () => { delivered = true },
+  }), /measure at slide 1.*cancelled/)
+  assert.equal(delivered, false)
+  assert.equal(rasterStarted, false)
 })
 
 test('completed-frame delivery waits for hold remeasurement and finishes before the next slide starts', async () => {

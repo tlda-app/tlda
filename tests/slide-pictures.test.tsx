@@ -30,7 +30,7 @@ Object.assign(globalThis, { pictureCapture: async (_url: string, opts: NonNullab
 registerHooks({ load(url, context, next) {
   if (url.endsWith('/src/SlidePicture.css')) return { shortCircuit: true, format: 'module', source: '' }
   if (url.endsWith('/src/linearizeDeckExport.ts')) return { shortCircuit: true, format: 'module',
-    source: 'export const WALK_VERSION = 19; export const viewerGround = () => undefined; export const collectDeckLinear = (...args) => globalThis.pictureCapture(...args)' }
+    source: 'export const WALK_VERSION = 20; export const viewerGround = () => undefined; export const collectDeckLinear = (...args) => globalThis.pictureCapture(...args)' }
   return next(url, context)
 } })
 const { requestSlidePicture, loadPictureDeck, cachedSlidePicture } = await import('../src/slidePictures')
@@ -48,6 +48,28 @@ function deferred() {
   const promise = new Promise<void>(yes => { resolve = yes })
   return { promise, resolve }
 }
+
+test('the Pictures caller opts out of diagnostics and retains raster source boxes after verification', async () => {
+  const frame = pictureFrame('s0', 640)
+  frame.ruleEvidenceComplete = false
+  frame.overflowXPx = null
+  frame.sourceBoxes = [{ file: 'deck.qmd', line: 12, endLine: 14, kind: 'figure', left: 0, top: 0, width: 1, height: 0.5 }]
+  let verified = false
+  captureFrames = async opts => {
+    assert.equal(opts.includeDiagnostics, false)
+    assert.equal(opts.captureSlidePngs?.sourceBoxes, true)
+    await opts.onFrame?.(frame)
+    return { frames: [frame] }
+  }
+  const source = { ...deck('no-diagnostics'), verify: async () => { verified = true } }
+  const request = requestSlidePicture(source, 's0', 640)
+  try {
+    const picture = await request.promise
+    assert.equal(verified, true)
+    assert.equal(picture.src, `data:image/png;base64,${frame.pngBase64}`)
+    assert.deepEqual(picture.sourceBoxes, frame.sourceBoxes)
+  } finally { request.release(); captureFrames = undefined; await flush() }
+})
 
 test('a verified picture reaches its consumer while the next frame is held, and survives a later capture failure', async () => {
   const dom = new JSDOM('<!doctype html><div id="root"></div>', { pretendToBeVisual: true })

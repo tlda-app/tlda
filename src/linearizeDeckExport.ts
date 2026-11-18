@@ -39,7 +39,7 @@
  * ran, and reuse refuses a manifest whose version differs. Review discipline,
  * enforced by reading the diff — there is no automated staleness check.
  */
-export const WALK_VERSION = 19
+export const WALK_VERSION = 20
 
 export interface LinearLayoutRect {
   left: number
@@ -389,7 +389,7 @@ export function hasCompleteRuleEvidence(measurement: {
   ))
 }
 
-async function measureFrame(driver: CloneDriver): Promise<{
+async function measureFrame(driver: CloneDriver, includeDiagnostics = true): Promise<{
   blocks: LinearBlock[]
   warnings: string[]
   pictures: LinearPicture[]
@@ -410,11 +410,12 @@ async function measureFrame(driver: CloneDriver): Promise<{
       figureFragmentText?: LinearFigureFragmentText[]
       boldText?: LinearBoldText[]
       overflowXPx?: number
-    }
+    } | null
   }>(
     'tlda-rendered-lines', 15_000,
   )
-  driver.window.postMessage({ type: 'tlda-measure-rendered-lines', requestId, includePictureLayout: true }, '*')
+  driver.window.postMessage({ type: 'tlda-measure-rendered-lines', requestId, includePictureLayout: true,
+    ...(includeDiagnostics ? {} : { includeDiagnostics: false }) }, '*')
   const data = await answer
   if (data.requestId !== requestId) fail(`measure roundtrip mismatch (want ${requestId})`)
   const blocks = Array.isArray(data.measurement?.blocks) ? data.measurement.blocks : []
@@ -564,7 +565,7 @@ async function waitForRelease(key: number): Promise<void> {
 
 export async function collectDeckLinear(
   deckSrc: string,
-  opts: { onProgress?: (progress: LinearizeProgress) => void; onStage?: (stage: LinearizeStage) => void; onFrame?: (frame: LinearFrame) => void | Promise<void>; signal?: AbortSignal; captureHold?: boolean; captureSlidePngs?: SlidePngOptions; captureSlides?: number[]; captureFrames?: number[]; captureFinalFrame?: boolean; captureSlideMap?: LinearizeCaptureSlideAddress[]; captureOverlay?: CaptureOverlay | null } = {},
+  opts: { onProgress?: (progress: LinearizeProgress) => void; onStage?: (stage: LinearizeStage) => void; onFrame?: (frame: LinearFrame) => void | Promise<void>; signal?: AbortSignal; captureHold?: boolean; captureSlidePngs?: SlidePngOptions; captureSlides?: number[]; captureFrames?: number[]; captureFinalFrame?: boolean; captureSlideMap?: LinearizeCaptureSlideAddress[]; captureOverlay?: CaptureOverlay | null; includeDiagnostics?: boolean } = {},
 ): Promise<LinearDeck> {
   if (opts.signal?.aborted) fail('cancelled')
   const shapeId = `linearize-${Date.now().toString(36)}`
@@ -713,7 +714,9 @@ export async function collectDeckLinear(
           }
           // A native screenshot already includes rendered Quarto/knitr figures.
           // Export still serializes them; screenshot mode never rasterizes twice.
-          const measured = await stage('measure', () => measureFrame(driver))
+          // Only Pictures opts out of semantic traversal. Hold captures always
+          // need full evidence, both before and after their native screenshot.
+          const measured = await stage('measure', () => measureFrame(driver, hold || opts.includeDiagnostics !== false))
           if (!title && measured.blocks.length > 0) title = measured.blocks[0].text
           const figures = captureMode ? [] : await stage('figures', () => collectFigures(driver))
           const rastered = opts.captureSlidePngs

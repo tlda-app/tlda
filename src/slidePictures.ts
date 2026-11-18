@@ -136,7 +136,7 @@ async function captureNext() {
   active = { jobs, controller }
   try {
     await collectDeckLinear(first.deck.url, {
-      signal: controller.signal, captureFinalFrame: true,
+      signal: controller.signal, captureFinalFrame: true, includeDiagnostics: false,
       captureSlidePngs: { pixelWidth: first.pixels, sourceBoxes: true, ground: first.ground },
       captureSlideMap: jobs.map(job => ({ slideIndex: job.slide.index + 1, indexh: job.slide.indexh, indexv: job.slide.indexv, id: job.slide.id })),
       onFrame: async frame => {

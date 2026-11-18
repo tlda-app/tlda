@@ -458,6 +458,8 @@ test('the deck layout request measures picture boxes and leaves default payloads
     getBoundingClientRect: () => ({ left: 0, right: 1000, top: 0, bottom: 1000, width: 1000, height: 1000 }),
     querySelectorAll: selector => selector === 'img, svg, canvas'
       ? [image]
+      : selector === 'img[data-src], video[data-src], source[data-src], iframe[data-src]'
+        ? []
       : selector === '.fragment.visible'
         ? []
       : selector === mathTextSelector
@@ -865,7 +867,8 @@ test('the browser measurement roots at the addressed slide when present is stale
     const titleBlock = blockFor('H1', 'Random Variables and Moments')
     const liBlock = blockFor('LI', 'Observations as random variables with a long second line of prose here')
     const presentSection = { querySelectorAll: () => [titleBlock] }
-    const addressedSection = { tagName: 'SECTION', querySelectorAll: () => [liBlock] }
+    const addressedSection = { tagName: 'SECTION', querySelectorAll: selector =>
+      selector === 'img[data-src], video[data-src], source[data-src], iframe[data-src]' ? [] : [liBlock] }
     const titleText = textFor(titleBlock.textContent, null)
     const liText = textFor(liBlock.textContent, addressedSection)
     return vm.runInNewContext(`(${source})()`, {
