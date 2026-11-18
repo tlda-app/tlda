@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { collectDeckLinear, linearizeCloneUrl, runViewerDeckCaptureRequest, WALK_VERSION } from '../src/linearizeDeckExport'
 
-test('default export and hold clone URLs preserve native scroll progress; explicit Pictures configuration passes through', () => {
+test('clone URLs preserve native scroll progress defaults and explicit configuration', () => {
+  assert.equal(WALK_VERSION, 23)
   const previous = globalThis.window
   Object.assign(globalThis, { window: { location: { href: 'https://example.test/' } } })
   try {

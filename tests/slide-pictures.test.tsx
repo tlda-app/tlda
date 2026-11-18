@@ -34,7 +34,7 @@ Object.assign(globalThis, { pictureCapture: async (url: string, opts: NonNullabl
 registerHooks({ load(url, context, next) {
   if (url.endsWith('/src/SlidePicture.css')) return { shortCircuit: true, format: 'module', source: '' }
   if (url.endsWith('/src/linearizeDeckExport.ts')) return { shortCircuit: true, format: 'module',
-    source: 'export const WALK_VERSION = 22; export const viewerGround = () => undefined; export const collectDeckLinear = (...args) => globalThis.pictureCapture(...args)' }
+    source: 'export const WALK_VERSION = 23; export const viewerGround = () => undefined; export const collectDeckLinear = (...args) => globalThis.pictureCapture(...args)' }
   return next(url, context)
 } })
 const { requestSlidePicture, loadPictureDeck, cachedSlidePicture } = await import('../src/slidePictures')
@@ -53,13 +53,14 @@ function deferred() {
   return { promise, resolve }
 }
 
-test('Pictures suppresses only its capture scroll progress and preserves deck identity and delivered path', async () => {
+test('Pictures preserves its original capture URL, deck identity and delivered path', async () => {
   const originalUrl = '/docs/lesson/deck.html?_tldaLibrary=1&scrollProgress=auto#s0'
   let verified = 0
   const source = Object.freeze({ ...deck('capture-url'), url: originalUrl, verify: async () => { verified++ } })
   captureFrames = async (opts, url) => {
+    assert.equal(url, originalUrl)
     const capture = new URL(url, window.location.href)
-    assert.equal(capture.searchParams.get('scrollProgress'), 'false')
+    assert.equal(capture.searchParams.get('scrollProgress'), 'auto')
     assert.equal(capture.searchParams.get('_tldaLibrary'), '1')
     assert.equal(capture.pathname, '/docs/lesson/deck.html')
     assert.equal(capture.hash, '#s0')
@@ -79,25 +80,28 @@ test('Pictures suppresses only its capture scroll progress and preserves deck id
     assert.equal(picture.documentPath, '/docs/lesson/deck.html')
     assert.equal(picture.sourceRevision, source.sourceRevision)
     assert.equal(JSON.parse(picture.key)[0], source.identity)
+    assert.equal(JSON.parse(picture.key).at(-1), 23)
     assert.equal(cachedSlidePicture(picture.documentPath, 's0'), picture)
   } finally { request.release(); captureFrames = undefined; await flush() }
 })
 
-test('a malformed capture URL rejects its batch and releases the runner for the next deck', async () => {
-  captureFrames = async opts => {
+test('a collector failure rejects its batch and releases the runner for the next deck', async () => {
+  const failure = new Error('capture failed')
+  captureFrames = async (opts, url) => {
+    if (url === '/docs/failure/deck.html') throw failure
     const frame = pictureFrame('s0')
     await opts.onFrame?.(frame)
     return { frames: [frame] }
   }
-  const invalid = requestSlidePicture({ ...deck('invalid-url'), url: 'http://[' }, 's0', 480)
-  const rejected = assert.rejects(invalid.promise, TypeError)
-  const next = requestSlidePicture(deck('after-invalid-url'), 's0', 480)
+  const failed = requestSlidePicture({ ...deck('failed-capture'), url: '/docs/failure/deck.html' }, 's0', 480)
+  const rejected = assert.rejects(failed.promise, error => error === failure)
+  const next = requestSlidePicture(deck('after-failed-capture'), 's0', 480)
   try {
     await rejected
     assert.equal((await next.promise).slideId, 's0')
     await flush()
     assert.equal(running, 0)
-  } finally { invalid.release(); next.release(); captureFrames = undefined; await flush() }
+  } finally { failed.release(); next.release(); captureFrames = undefined; await flush() }
 })
 
 test('the Pictures caller opts out of diagnostics and retains raster source boxes after verification', async () => {

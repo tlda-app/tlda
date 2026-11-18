@@ -39,7 +39,7 @@
  * ran, and reuse refuses a manifest whose version differs. Review discipline,
  * enforced by reading the diff — there is no automated staleness check.
  */
-export const WALK_VERSION = 22
+export const WALK_VERSION = 23
 
 /** State read synchronously with the PNG's DOM/geometry snapshot. */
 export interface CopiedSlideState {
