@@ -11,32 +11,36 @@ async function run(
   releaseEveryMs = 1,
   navigationDelay: { type: string; ms: number } | null = null,
   onMeasure?: (count: number) => string,
+  alterReply?: (data: Record<string, unknown>) => Record<string, unknown>,
 ) {
   const priorWindow = globalThis.window
   const priorDocument = globalThis.document
   const priorRaf = globalThis.requestAnimationFrame
   globalThis.requestAnimationFrame = callback => { queueMicrotask(() => callback(0)); return 1 }
   const listeners = new Set<(e: unknown) => void>()
-  const calls: Array<{ type: string; slide: number; frame: number; indexh?: number; indexv?: number; includeDiagnostics?: boolean }> = []
+  const calls: Array<{ type: string; slide: number; frame: number; indexh?: number; indexv?: number; includeDiagnostics?: boolean; expectedState?: unknown }> = []
   let slide = 0
   let frame = 0
   let measurements = 0
   const emit = (data: unknown) => queueMicrotask(() => {
-    for (const fn of [...listeners]) fn({ source: clone, data })
+    for (const fn of [...listeners]) fn({ source: clone, data: alterReply ? alterReply(data as Record<string, unknown>) : data })
   })
-  const clone = { postMessage(msg: { type: string; indexh?: number; indexv?: number; current?: number; requestId?: string; includeDiagnostics?: boolean }) {
+  const clone = { postMessage(msg: { type: string; indexh?: number; indexv?: number; current?: number; requestId?: string; includeDiagnostics?: boolean; expectedState?: unknown }) {
     if (msg.type === 'tlda-slide-goto') slide = msg.indexh!
     if (msg.type === 'tlda-fragment-goto') frame = msg.current!
     if (msg.type === 'tlda-fragment-next') frame++
-    calls.push({ type: msg.type, slide, frame, indexh: msg.indexh, indexv: msg.indexv, includeDiagnostics: msg.includeDiagnostics })
+    calls.push({ type: msg.type, slide, frame, indexh: msg.indexh, indexv: msg.indexv, includeDiagnostics: msg.includeDiagnostics, expectedState: msg.expectedState })
     if (slide === stalled) return // No reply: this slide genuinely stalls.
     if (msg.type === 'tlda-measure-rendered-lines') emit({ type: 'tlda-rendered-lines', requestId: msg.requestId,
       measurement: msg.includeDiagnostics === false ? null
         : { blocks: [{ tag: 'p', id: null, text: onMeasure?.(++measurements) ?? `s${slide}f${frame}`, lines: [`s${slide}f${frame}`] }] } })
     else if (msg.type === 'tlda-serialize-figures') emit({ type: 'tlda-figures', requestId: msg.requestId, figures: [] })
-    else if (msg.type === 'tlda-raster-slide') emit({ type: 'tlda-slide-png', requestId: msg.requestId, ok: true,
+    else if (msg.type === 'tlda-raster-slide') {
+      emit({ type: 'tlda-slide-png', requestId: msg.requestId, ok: true,
       pngBase64: 'cGljdHVyZQ==', clip: { x: 0, y: 0, width: 640, height: 320 },
+      copiedState: { slideId: runtimeSlides.find(s => s.indexh === slide)!.id, indexh: slide, indexv: 0, current: frame, total: 3 },
       sourceBoxes: [{ file: 'deck.qmd', line: 12, endLine: 14, kind: 'figure', left: 0, top: 0, width: 1, height: 0.5 }] })
+    }
     else {
       if (staleReports) emit({ type: 'tlda-fragment-state', indexh: 0, indexv: 0, current: 0, total: 0 })
       const reply = () => emit({ type: 'tlda-fragment-state', requestId: msg.requestId, indexh: msg.indexh, indexv: msg.indexv,
@@ -110,6 +114,7 @@ test('Pictures explicitly omits diagnostics but retains settled final-frame PNG 
   const measure = calls.findIndex(c => c.type === 'tlda-measure-rendered-lines')
   assert.equal(calls[measure].includeDiagnostics, false)
   assert.equal(calls[measure + 1].type, 'tlda-raster-slide', 'readiness reply still precedes raster')
+  assert.deepEqual(calls[measure + 1].expectedState, { slideId: 's0', indexh: 0, indexv: 0, current: 3, total: 3 })
   assert.equal(frame.pngBase64, 'cGljdHVyZQ==')
   assert.equal(frame.clip?.width, 640)
   assert.equal(frame.sourceBoxes?.[0].line, 12)
@@ -132,6 +137,60 @@ test('PNG and final-frame defaults keep measuring; capture hold never omits eith
     assert.equal(linear.frames[0].ruleEvidenceComplete, false, 'partial old bridge evidence remains incomplete')
     assert.equal(linear.frames[0].overflowXPx, null, 'missing overflow remains unknown')
   }
+})
+
+test('ordinary PNG, full-diagnostic final PNG and hold never request fragment restoration', async () => {
+  for (const options of [
+    {},
+    { captureFinalFrame: true },
+    { captureFinalFrame: true, includeDiagnostics: true },
+    { includeDiagnostics: false },
+    { captureHold: true, captureFinalFrame: true, includeDiagnostics: false },
+  ]) {
+    const { linear, calls } = await run({ ...options, captureSlides: [1], captureSlidePngs: { pixelWidth: 640 } },
+      1, false, false, undefined, 1, null, undefined,
+      data => data.type === 'tlda-slide-png' ? { ...data, copiedState: undefined } : data)
+    const requests = calls.filter(call => call.type === 'tlda-raster-slide')
+    assert.ok(requests.length > 0, 'positive control actually rasterizes')
+    assert.ok(requests.every(call => call.expectedState === undefined))
+    assert.ok(linear.frames.every(frame => frame.pngBase64 && !('copiedState' in frame)),
+      'unchanged raster response is accepted only outside Pictures')
+  }
+})
+
+test('a correlated resize readdress with the wrong group count cannot deliver a final picture', async () => {
+  let delivered = false
+  await assert.rejects(run({ captureSlides: [1], captureFinalFrame: true, includeDiagnostics: false, captureSlidePngs: { pixelWidth: 640 },
+    onFrame: () => { delivered = true },
+  }, 1, false, true, undefined, 1, null, undefined, data =>
+    data.type === 'tlda-fragment-state' && data.current === 3 && String(data.requestId).includes('nav-6')
+      ? { ...data, current: 0 } : data), /navigation expected visible groups 3, observed 0\/3/)
+  assert.equal(delivered, false)
+})
+
+test('PNG delivery requires a complete matching snapshot witness, not a final walk label', async () => {
+  for (const copiedState of [undefined, null, {}, { slideId: 's0', indexh: 0, indexv: 0, current: 0, total: 3 },
+    { slideId: 'wrong', indexh: 0, indexv: 0, current: 3, total: 3 },
+    { slideId: 's0', indexh: 0, indexv: 0, current: 3, total: '3' },
+    { slideId: 's0', indexh: 0, indexv: 0, current: 3, total: 4 },
+    { slideId: 's0', indexh: 0, indexv: 0, current: 3, total: 2 }]) {
+    let delivered = false
+    await assert.rejects(run({ captureSlides: [1], captureFinalFrame: true, includeDiagnostics: false, captureSlidePngs: { pixelWidth: 640 },
+      onFrame: () => { delivered = true },
+    }, 1, false, false, undefined, 1, null, undefined, data => data.type === 'tlda-slide-png' ? { ...data, copiedState } : data),
+    /PNG snapshot expected.*observed/)
+    assert.equal(delivered, false)
+  }
+})
+
+test('Pictures rejects a higher copied total even when the requested visible count matches', async () => {
+  let delivered = false
+  await assert.rejects(run({ captureSlides: [1], captureFinalFrame: true, includeDiagnostics: false,
+    captureSlidePngs: { pixelWidth: 640 }, onFrame: () => { delivered = true },
+  }, 1, false, false, undefined, 1, null, undefined, data => data.type === 'tlda-slide-png'
+    ? { ...data, copiedState: { slideId: 's0', indexh: 0, indexv: 0, current: 3, total: 4 } } : data),
+  /PNG snapshot expected.*"total":3.*observed.*"total":4/)
+  assert.equal(delivered, false)
 })
 
 test('omitted diagnostics keep cancellation at the existing measurement boundary', async () => {
@@ -362,6 +421,7 @@ test('runViewerDeckCaptureRequest posts walkVersion and counts rendered pictures
           requestId: msg.requestId,
           ok: true,
           pngBase64: 'iVBORw0KGgo=',
+          copiedState: { slideId: 's1', indexh: 0, indexv: 0, current: 0, total: 0 },
           clip: { x: 0, y: 0, width: 645, height: 500 },
           ground: '#ffffff',
         })

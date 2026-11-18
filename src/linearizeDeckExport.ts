@@ -39,7 +39,16 @@
  * ran, and reuse refuses a manifest whose version differs. Review discipline,
  * enforced by reading the diff — there is no automated staleness check.
  */
-export const WALK_VERSION = 20
+export const WALK_VERSION = 21
+
+/** State read synchronously with the PNG's DOM/geometry snapshot. */
+export interface CopiedSlideState {
+  slideId: string
+  indexh: number
+  indexv: number
+  current: number
+  total: number
+}
 
 export interface LinearLayoutRect {
   left: number
@@ -144,6 +153,7 @@ export interface LinearFrame {
   } | null
   /** In-viewer rasterized PNG base64 when captureSlidePngs is enabled. */
   pngBase64?: string | null
+  copiedState?: CopiedSlideState
   clip?: { x: number; y: number; width: number; height: number } | null
   ground?: string | null
   /** The canvas marks laid over this slide, as the bridge read them back. */
@@ -462,6 +472,9 @@ async function navigateClone(driver: CloneDriver, slide: ExtentSlide, type: stri
   const data = await answer
   if (typeof data.error === 'string') fail(`navigation: ${data.error}`)
   if (data.indexh !== slide.indexh || data.indexv !== slide.indexv) fail(`navigation addressed ${data.indexh}/${data.indexv}, expected ${slide.indexh}/${slide.indexv}`)
+  if (type === 'tlda-fragment-goto' && data.current !== extra.current) {
+    fail(`navigation expected visible groups ${extra.current}, observed ${data.current}/${data.total}`)
+  }
   return { current: Number(data.current) || 0, total: Number(data.total) || 0, slideBox: readSlideBox(data), elapsedMs: Math.round(performance.now() - started) }
 }
 
@@ -504,12 +517,13 @@ export function viewerGround(): string | undefined {
   return undefined
 }
 
-async function rasterSlideInClone(driver: CloneDriver, opts: SlidePngOptions = {}): Promise<{
+async function rasterSlideInClone(driver: CloneDriver, expectedState: CopiedSlideState | undefined, opts: SlidePngOptions = {}): Promise<{
   pngBase64: string
   clip: { x: number; y: number; width: number; height: number }
   ground: string
   marks: unknown[]
   sourceBoxes: CaptureSourceBox[]
+  copiedState?: CopiedSlideState
 }> {
   const requestId = `linearize-raster-${++driver.requestId}`
   const answer = driver.nextMessage<{
@@ -521,16 +535,26 @@ async function rasterSlideInClone(driver: CloneDriver, opts: SlidePngOptions = {
     ground?: string
     marks?: unknown[]
     sourceBoxes?: CaptureSourceBox[]
+    copiedState?: CopiedSlideState
   }>('tlda-slide-png', 30_000, data => data.requestId === requestId)
-  driver.window.postMessage({ type: 'tlda-raster-slide', requestId, ...opts, ground: opts.ground ?? viewerGround() }, '*')
+  driver.window.postMessage({ type: 'tlda-raster-slide', requestId, ...opts,
+    ...(expectedState ? { expectedState } : {}), ground: opts.ground ?? viewerGround() }, '*')
   const data = await answer
   if (!data.ok || !data.pngBase64) fail(`in-viewer slide raster failed: ${data.error || 'empty pngBase64'}`)
+  const copied = data.copiedState
+  if (expectedState && (!copied || copied.slideId !== expectedState.slideId
+    || copied.indexh !== expectedState.indexh || copied.indexv !== expectedState.indexv
+    || copied.current !== expectedState.current || copied.total !== expectedState.total
+    || !Number.isInteger(copied.total) || copied.total < copied.current)) {
+    fail(`PNG snapshot expected ${JSON.stringify(expectedState)}, observed ${JSON.stringify(copied) ?? 'missing copiedState'}`)
+  }
   return {
     pngBase64: data.pngBase64,
     clip: data.clip || { x: 0, y: 0, width: 1290, height: 1000 },
     ground: data.ground || '#ffffff',
     marks: Array.isArray(data.marks) ? data.marks : [],
     sourceBoxes: Array.isArray(data.sourceBoxes) ? data.sourceBoxes : [],
+    ...(expectedState ? { copiedState: copied } : {}),
   }
 }
 
@@ -719,8 +743,13 @@ export async function collectDeckLinear(
           const measured = await stage('measure', () => measureFrame(driver, hold || opts.includeDiagnostics !== false))
           if (!title && measured.blocks.length > 0) title = measured.blocks[0].text
           const figures = captureMode ? [] : await stage('figures', () => collectFigures(driver))
+          // Only Pictures omits semantic evidence. Restoring fragments after
+          // measurement on other exports would mismatch their text and PNG.
+          const pictureState = !hold && finalFrameOnly && opts.includeDiagnostics === false
+            ? { slideId: slide.id, indexh: slide.indexh, indexv: slide.indexv, current: f, total: reset.total }
+            : undefined
           const rastered = opts.captureSlidePngs
-            ? await stage('raster-slide', () => rasterSlideInClone(driver, opts.captureSlidePngs))
+            ? await stage('raster-slide', () => rasterSlideInClone(driver, pictureState, opts.captureSlidePngs))
             : null
           frames.push({
             slideIndex: captureSlideIndex,
@@ -741,6 +770,7 @@ export async function collectDeckLinear(
             overflowXPx: measured.overflowXPx,
             slideBox,
             ...(rastered ? { pngBase64: rastered.pngBase64, clip: rastered.clip, ground: rastered.ground,
+              ...(rastered.copiedState ? { copiedState: rastered.copiedState } : {}),
               ...(opts.captureSlidePngs?.sourceBoxes ? { sourceBoxes: rastered.sourceBoxes } : {}),
               ...(opts.captureOverlay ? { marks: rastered.marks } : {}) } : {}),
           })
