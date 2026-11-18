@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import Database from 'better-sqlite3'
+import { createAgySupervisor } from '../daemon/agy-supervisor.mjs'
 import { agyActivityTick, agyConversationIdForAgent, agyConversationIdForCwd, agyIdleEvidence, agyStepEvents, agyStepSearchEntry, protoFields } from './agy-activity.mjs'
 
 // Real step payloads captured from live agy sessions (hex): an assistant
@@ -84,7 +85,7 @@ test('noise tools and non-activity steps emit nothing', () => {
   assert.deepEqual(agyStepEvents({ idx: 9, step_type: 132, step_payload: Buffer.alloc(0) }, () => false), [])
 })
 
-test('the tick snapshots on first sight and emits only newer steps', t => {
+test('the tick snapshots on first sight and emits only newer steps', async t => {
   const home = mkdtempSync(path.join(tmpdir(), 'agy-activity-home-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const cwd = mkdtempSync(path.join(tmpdir(), 'agy-activity-cwd-'))
@@ -105,31 +106,31 @@ test('the tick snapshots on first sight and emits only newer steps', t => {
   const deniedSeen = new Map()
   const checked = []
   const boundedDeps = { home, lastSeen: deniedSeen, transcriptPathAllowed: file => { checked.push(file); return false } }
-  agyActivityTick([agent], boundedDeps)
+  await agyActivityTick([agent], boundedDeps)
   assert.deepEqual(checked, [path.join(cacheDir, 'last_conversations.json')])
   assert.equal(deniedSeen.size, 0, 'denied pointer cannot discover or read session history')
   checked.length = 0
   boundedDeps.transcriptPathAllowed = file => { checked.push(file); return file.endsWith('last_conversations.json') }
-  agyActivityTick([agent], boundedDeps)
+  await agyActivityTick([agent], boundedDeps)
   assert.deepEqual(checked, [path.join(cacheDir, 'last_conversations.json'), path.join(convDir, `${convId}.db`)])
   assert.equal(deniedSeen.size, 0, 'an allowed pointer cannot widen the database boundary')
   assert.equal(agyConversationIdForCwd(cwd, home), convId)
   const seen = new Map()
   const buffered = []
-  agyActivityTick([agent], { bufferActivity: (id, evts) => buffered.push([id, evts]), log: { warn() {} }, lastSeen: seen, isNoise: () => false, home })
+  await agyActivityTick([agent], { bufferActivity: (id, evts) => buffered.push([id, evts]), log: { warn() {} }, lastSeen: seen, isNoise: () => false, home })
   assert.equal(seen.get('fleet:agy-1'), 1)
   assert.deepEqual(buffered, [], 'first sight snapshots without backfilling')
   const db2 = new Database(path.join(convDir, `${convId}.db`))
   db2.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)').run(2, 132, 3, Buffer.from(MCP_TOOL_HEX, 'hex'))
   db2.close()
-  agyActivityTick([agent], { bufferActivity: (id, evts) => buffered.push([id, evts]), log: { warn() {} }, lastSeen: seen, isNoise: () => false, home })
+  await agyActivityTick([agent], { bufferActivity: (id, evts) => buffered.push([id, evts]), log: { warn() {} }, lastSeen: seen, isNoise: () => false, home })
   assert.equal(buffered.length, 1)
   assert.equal(buffered[0][0], 'fleet:agy-1')
   assert.equal(buffered[0][1][0].tool, 'tlda/login')
   assert.equal(seen.get('fleet:agy-1'), 2)
 })
 
-test('two bound agy sessions sharing one cwd each read their own conversation', t => {
+test('two bound agy sessions sharing one cwd each read their own conversation', async t => {
   const home = mkdtempSync(path.join(tmpdir(), 'agy-activity-home-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const cwd = mkdtempSync(path.join(tmpdir(), 'agy-activity-cwd-'))
@@ -155,7 +156,7 @@ test('two bound agy sessions sharing one cwd each read their own conversation', 
   const seen = new Map()
   const buffered = []
   const deps = { bufferActivity: (id, evts) => buffered.push([id, evts]), log: { warn() {} }, lastSeen: seen, isNoise: () => false, home }
-  agyActivityTick(agents, deps)
+  await agyActivityTick(agents, deps)
   assert.equal(seen.get('fleet:agy-a'), 0)
   assert.equal(seen.get('fleet:agy-b'), 0)
   const append = (id, idx, hex) => {
@@ -164,15 +165,15 @@ test('two bound agy sessions sharing one cwd each read their own conversation', 
     db.close()
   }
   append(sessionA, 1, MCP_TOOL_HEX)
-  agyActivityTick(agents, deps)
+  await agyActivityTick(agents, deps)
   assert.deepEqual(buffered.map(([id]) => id), ['fleet:agy-a'], 'a step in A is emitted under A only')
   assert.equal(seen.get('fleet:agy-b'), 0, 'B did not read A, nor A through the pointer')
   append(sessionB, 1, MCP_TOOL_HEX)
-  agyActivityTick(agents, deps)
+  await agyActivityTick(agents, deps)
   assert.deepEqual(buffered.map(([id]) => id), ['fleet:agy-a', 'fleet:agy-b'])
 })
 
-test('a bound session never falls back to the cwd pointer, and its database path is still checked', t => {
+test('a bound session never falls back to the cwd pointer, and its database path is still checked', async t => {
   const home = mkdtempSync(path.join(tmpdir(), 'agy-activity-home-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const cwd = mkdtempSync(path.join(tmpdir(), 'agy-activity-cwd-'))
@@ -190,12 +191,12 @@ test('a bound session never falls back to the cwd pointer, and its database path
   const checked = []
   const deps = { bufferActivity() {}, log: { warn() {} }, lastSeen: seen, isNoise: () => false, home, transcriptPathAllowed: file => { checked.push(file); return true } }
   // Bound to a session with no database yet: nothing is read, not the pointed one.
-  agyActivityTick([{ id: 'fleet:agy-a', cwd, session_id: 'aaaaaaaa-0000-4000-8000-000000000001', tmux_session: 's', metadata: { kind: 'agy' } }], deps)
+  await agyActivityTick([{ id: 'fleet:agy-a', cwd, session_id: 'aaaaaaaa-0000-4000-8000-000000000001', tmux_session: 's', metadata: { kind: 'agy' } }], deps)
   assert.equal(seen.size, 0)
   assert.deepEqual(checked, [path.join(convDir, 'aaaaaaaa-0000-4000-8000-000000000001.db')])
   // A session id that is not a bare conversation id never becomes a path.
   checked.length = 0
-  agyActivityTick([{ id: 'fleet:agy-x', cwd, session_id: '../../etc/x', tmux_session: 's', metadata: { kind: 'agy' } }], deps)
+  await agyActivityTick([{ id: 'fleet:agy-x', cwd, session_id: '../../etc/x', tmux_session: 's', metadata: { kind: 'agy' } }], deps)
   assert.deepEqual(checked, [])
   assert.equal(seen.size, 0)
 })
@@ -242,7 +243,79 @@ function indexHome(t, sessionId, rows) {
   return { home, append(idx, type, payload) { const d = new Database(dbPath); d.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)').run(idx, type, 3, payload); d.close() } }
 }
 
-test('the tick indexes existing text once on first sight without emitting cards, then indexes and emits new steps', t => {
+test('cooperative first sight retries a rejected later index chunk without committing its cursor', async t => {
+  const rows = Array.from({ length: 450 }, (_, i) => [i, 15, assistantStep(1793309908 + i, `Historical reply ${i}.`)])
+  const { home } = indexHome(t, 'retry-store', rows)
+  const agent = { id: 'fleet:retry', session_id: 'retry-store', tmux_session: 's', metadata: { kind: 'agy' } }
+  const lastSeen = new Map(), delivered = [], cards = [], status = []
+  let calls = 0, reject = true, yields = 0
+  const deps = { home, lastSeen, bufferActivity: (...args) => cards.push(args), submitStatus: e => status.push(e),
+    indexEntries: entries => { calls++; if (reject && calls === 2) return false; delivered.push(...entries); return true },
+    yieldControl: async () => { yields++; await new Promise(resolve => setImmediate(resolve)) },
+  }
+  await agyActivityTick([agent], deps)
+  assert.ok(yields > 1)
+  assert.equal(lastSeen.has(agent.id), false)
+  assert.equal(delivered.length, 200)
+  reject = false
+  await agyActivityTick([agent], deps)
+  assert.equal(lastSeen.get(agent.id), 449)
+  assert.deepEqual(delivered.slice(200).map(e => e.text), rows.map((_, i) => `Historical reply ${i}.`))
+  assert.deepEqual(cards, []); assert.deepEqual(status, [])
+})
+
+test('rebinding during a yielded read cannot commit the old cursor or reuse it for another conversation', async t => {
+  const { home } = indexHome(t, 'old-store', Array.from({ length: 450 }, (_, i) => [i, 15, assistantStep(1793309908 + i, `Old reply ${i}.`)]))
+  const next = new Database(path.join(home, '.gemini/antigravity-cli/conversations/new-store.db'))
+  next.exec('CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, status integer, step_payload blob)')
+  next.prepare('INSERT INTO steps VALUES (0,15,3,?)').run(assistantStep(1793309908, 'New conversation reply.')); next.close()
+  let agent = { id: 'fleet:rebind', session_id: 'old-store', tmux_session: 's', metadata: { kind: 'agy' } }
+  const lastSeen = new Map(), entries = [], cards = []
+  let yields = 0
+  const old = agent
+  await assert.rejects(async () => agyActivityTick([old], { home, lastSeen,
+    bufferActivity: e => cards.push(e), indexEntries: e => { entries.push(...e); return true },
+    isCurrent: () => agent === old,
+    yieldControl: async () => { if (++yields === 2) agent = { ...agent, session_id: 'new-store' }; await new Promise(r => setImmediate(r)) },
+  }), { code: 'AGY_BINDING_CHANGED' })
+  assert.equal(lastSeen.has(old.id), false)
+  await agyActivityTick([agent], { home, lastSeen, bufferActivity: e => cards.push(e), indexEntries: e => { entries.push(...e); return true } })
+  assert.equal(lastSeen.get(agent.id), 0)
+  assert.equal(entries.at(-1).session_id, 'new-store'); assert.deepEqual(cards, [])
+  // Even a completed cursor cannot silently migrate when the fleet ID stays.
+  agent = { ...agent, session_id: 'old-store' }
+  assert.equal(agyIdleEvidence(agent, { home, lastSeen }).reason, 'agy-conversation-binding-changed')
+  await agyActivityTick([agent], { home, lastSeen, bufferActivity: e => cards.push(e) })
+  assert.equal(lastSeen.get(agent.id), 449); assert.deepEqual(cards, [])
+})
+
+test('supervisor coalesces concurrent flushes and idle proof, then awaits late prose on stop', async t => {
+  const { home, append } = indexHome(t, 'coalesced-store', [[0, 14, userStep(1793309908, 'Please review this.')]])
+  const agents = [{ id: 'fleet:coalesced', session_id: 'coalesced-store', tmux_session: 's', metadata: { kind: 'agy' } }]
+  const indexed = [], cards = [], statuses = []
+  let release, paused = false, gate = null
+  const supervisor = createAgySupervisor({ home, getAgents: () => agents,
+    log: { warn: message => assert.fail(message) },
+    indexEntries: e => { indexed.push(...e); return true }, bufferActivity: (_id, e) => cards.push(...e), submitStatus: e => statuses.push(e),
+    yieldControl: async () => { if (gate && !paused) { paused = true; await gate } else await new Promise(r => setImmediate(r)) },
+  })
+  await supervisor.flushActivity()
+  gate = new Promise(r => { release = r })
+  const one = supervisor.flushActivity(), two = supervisor.flushActivity()
+  assert.equal(one, two)
+  const proof = supervisor.inspectIdleEvidence(agents[0].id)
+  await new Promise(r => setImmediate(r))
+  const stop = supervisor.stopActivityPolling()
+  assert.equal(stop, supervisor.stopActivityPolling())
+  append(1, 15, assistantStep(1793309910, 'The final review is complete.'))
+  release()
+  await Promise.all([one, two, proof, stop])
+  assert.equal(indexed.filter(e => e.text === 'The final review is complete.').length, 1)
+  assert.deepEqual(cards.map(e => e.arg), ['The final review is complete.'])
+  assert.equal(statuses.at(-1).completed, true)
+})
+
+test('the tick indexes existing text once on first sight without emitting cards, then indexes and emits new steps', async t => {
   const sessionId = 'aaaaaaaa-0000-4000-8000-000000000001'
   const { home, append } = indexHome(t, sessionId, [
     [0, 14, userStep(1793309897, 'Please review the sdid draft.')],
@@ -253,16 +326,16 @@ test('the tick indexes existing text once on first sight without emitting cards,
   const cards = []
   const deps = { home, lastSeen: new Map(), log: { warn() {} }, isNoise: () => false,
     indexEntries: (entries) => { indexed.push(...entries); return true }, bufferActivity: (id, evts) => cards.push([id, evts]) }
-  agyActivityTick([agent], deps)
+  await agyActivityTick([agent], deps)
   assert.deepEqual(indexed.map((e) => [e.role, e.text]), [['user', 'Please review the sdid draft.'], ['assistant', 'The proof of Lemma 2 is complete.']])
   assert.deepEqual(cards, [], 'existing history is searchable but produces no old cards')
   append(2, 15, assistantStep(1793309930, 'Next I will check the standard errors.'))
-  agyActivityTick([agent], deps)
+  await agyActivityTick([agent], deps)
   assert.deepEqual(indexed.slice(2).map((e) => [e.agent_id, e.session_id, e.role, e.text]), [['fleet:agy-1', sessionId, 'assistant', 'Next I will check the standard errors.']])
   assert.deepEqual(cards.map(([id, evts]) => [id, evts.map((e) => e.arg)]), [['fleet:agy-1', ['Next I will check the standard errors.']]])
 })
 
-test('an undelivered index batch is retried with nothing emitted or skipped in between', t => {
+test('an undelivered index batch is retried with nothing emitted or skipped in between', async t => {
   const sessionId = 'aaaaaaaa-0000-4000-8000-000000000001'
   const { home, append } = indexHome(t, sessionId, [[0, 14, userStep(1793309897, 'Please review the sdid draft.')]])
   const agent = { id: 'fleet:agy-1', cwd: '/x', session_id: sessionId, tmux_session: 's', metadata: { kind: 'agy' } }
@@ -272,24 +345,24 @@ test('an undelivered index batch is retried with nothing emitted or skipped in b
   const lastSeen = new Map()
   const deps = { home, lastSeen, log: { warn() {} }, isNoise: () => false,
     indexEntries: (entries) => { if (!delivering) return false; sent.push(...entries); return true }, bufferActivity: (id, evts) => cards.push(evts) }
-  agyActivityTick([agent], deps)
+  await agyActivityTick([agent], deps)
   assert.equal(lastSeen.has('fleet:agy-1'), false, 'first-sight index not delivered: not recorded as seen')
   delivering = true
-  agyActivityTick([agent], deps)
+  await agyActivityTick([agent], deps)
   assert.equal(sent.length, 1)
   delivering = false
   append(1, 15, assistantStep(1793309908, 'The proof of Lemma 2 is complete.'))
-  agyActivityTick([agent], deps)
+  await agyActivityTick([agent], deps)
   assert.deepEqual(cards, [], 'nothing emitted while the index batch is undelivered')
   assert.equal(lastSeen.get('fleet:agy-1'), 0, 'cursor stays before the undelivered step')
   delivering = true
-  agyActivityTick([agent], deps)
+  await agyActivityTick([agent], deps)
   assert.deepEqual(sent.map((e) => e.role), ['user', 'assistant'])
   assert.equal(cards.length, 1)
   assert.equal(lastSeen.get('fleet:agy-1'), 1)
 })
 
-test('first sight reads only search payloads and keeps the cursor, retry, and new tool activity', t => {
+test('first sight reads only search payloads and keeps the cursor, retry, and new tool activity', async t => {
   const sessionId = 'aaaaaaaa-0000-4000-8000-000000000001'
   const toolPayload = Buffer.from(MCP_TOOL_HEX, 'hex')
   const { home, append } = indexHome(t, sessionId, [
@@ -308,13 +381,12 @@ test('first sight reads only search payloads and keeps the cursor, retry, and ne
   let nonSearchPayloadBytes = 0
   t.mock.method(Database.prototype, 'prepare', function (...args) {
     const statement = prepare.apply(this, args)
-    const all = statement.all
-    statement.all = function (...bindings) {
-      const rows = all.apply(this, bindings)
-      for (const row of rows) {
+    const iterate = statement.iterate
+    statement.iterate = function* (...bindings) {
+      for (const row of iterate.apply(this, bindings)) {
         if (row.step_type !== 14 && row.step_type !== 15) nonSearchPayloadBytes += row.step_payload?.length || 0
+        yield row
       }
-      return rows
     }
     return statement
   })
@@ -329,10 +401,10 @@ test('first sight reads only search payloads and keeps the cursor, retry, and ne
     bufferActivity(id, events) { cards.push(...events) },
     submitStatus(envelope) { statuses.push(envelope) },
   }
-  agyActivityTick([agent], deps)
+  await agyActivityTick([agent], deps)
   assert.equal(lastSeen.has(agent.id), false, 'a rejected initial index does not advance the cursor')
   delivering = true
-  agyActivityTick([agent], deps)
+  await agyActivityTick([agent], deps)
   assert.deepEqual(indexed.map(e => [e.role, e.text]), [['user', 'Please review the draft.'], ['assistant', 'The review is complete.']])
   assert.equal(lastSeen.get(agent.id), 3, 'the cursor includes the final non-search row')
   assert.deepEqual(cards, [], 'first sight emits no old activity')
@@ -341,7 +413,7 @@ test('first sight reads only search payloads and keeps the cursor, retry, and ne
 
   append(4, 132, toolPayload)
   append(5, 15, assistantStep(1793309930, 'The next review is complete.'))
-  agyActivityTick([agent], deps)
+  await agyActivityTick([agent], deps)
   assert.equal(nonSearchPayloadBytes, toolPayload.length, 'new tool activity still reads the complete payload')
   assert.equal(lastSeen.get(agent.id), 5)
   assert.deepEqual(cards.map(e => e.tool), ['tlda/login', '_text'])
@@ -465,7 +537,7 @@ test("an MCP call carries the call's own arguments, not agy's wrapper", () => {
   assert.deepEqual(stringArgs.input, { task_id: 'fleet:abcd-123456' })
 })
 
-test('a long conversation is indexed in records under the search record bound, all of it, in order', t => {
+test('a long conversation is indexed in records under the search record bound, all of it, in order', async t => {
   // 2026-11-11: first sight after a daemon restart sent agy conversations in
   // records of 200 entries whatever their size, up to 144 KB each, which the
   // Mini's 45 KB/s uplink could not acknowledge in a window.
@@ -474,7 +546,7 @@ test('a long conversation is indexed in records under the search record bound, a
   const { home } = indexHome(t, sessionId, rows)
   const agent = { id: 'fleet:agy-1', cwd: '/x', session_id: sessionId, tmux_session: 's', metadata: { kind: 'agy' } }
   const records = []
-  agyActivityTick([agent], { home, lastSeen: new Map(), log: { warn() {} }, isNoise: () => false,
+  await agyActivityTick([agent], { home, lastSeen: new Map(), log: { warn() {} }, isNoise: () => false,
     indexEntries: entries => { records.push(entries); return true }, bufferActivity: () => {} })
   assert.ok(records.length > 1, `split into ${records.length} record(s)`)
   for (const entries of records) {
@@ -484,7 +556,7 @@ test('a long conversation is indexed in records under the search record bound, a
   assert.deepEqual(records.flat().map(e => Number(e.text.split(' ')[0])), [...Array(30).keys()])
 })
 
-test('3 concurrent agy agents sharing a cwd never cross-attribute last_conversations.json[cwd] or misbound session_id', t => {
+test('3 concurrent agy agents sharing a cwd never cross-attribute last_conversations.json[cwd] or misbound session_id', async t => {
   const home = mkdtempSync(path.join(tmpdir(), 'agy-activity-3way-home-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const cwd = mkdtempSync(path.join(tmpdir(), 'agy-activity-3way-cwd-'))
@@ -555,7 +627,7 @@ test('3 concurrent agy agents sharing a cwd never cross-attribute last_conversat
     isNoise: () => false,
     bufferActivity: (id, evts) => buffered.push([id, evts]),
   }
-  agyActivityTick([misbound1, unbound2, unbound3], deps)
+  await agyActivityTick([misbound1, unbound2, unbound3], deps)
   assert.equal(seen.get('fleet:agy-1'), 0)
   assert.equal(seen.get('fleet:agy-2'), 0)
   assert.equal(seen.get('fleet:agy-3'), 0)
@@ -569,7 +641,7 @@ test('3 concurrent agy agents sharing a cwd never cross-attribute last_conversat
   appendReply(conv2, 'Reply from argon-2 only.')
   appendReply(conv3, 'Reply from argon-3 only.')
 
-  agyActivityTick([misbound1, unbound2, unbound3], deps)
+  await agyActivityTick([misbound1, unbound2, unbound3], deps)
   assert.deepEqual(
     buffered.map(([id, evts]) => [id, evts.map(e => e.arg)]),
     [
@@ -580,7 +652,7 @@ test('3 concurrent agy agents sharing a cwd never cross-attribute last_conversat
   )
 })
 
-test('agyActivityTick scales linearly for 600 observable agy agents (< 50ms on cached tick)', t => {
+test('agyActivityTick yields while resolving 600 observable agy agents', async t => {
   const home = mkdtempSync(path.join(tmpdir(), 'agy-activity-600-home-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const sharedCwd = mkdtempSync(path.join(tmpdir(), 'agy-activity-600-cwd-'))
@@ -665,15 +737,22 @@ test('agyActivityTick scales linearly for 600 observable agy agents (< 50ms on c
   }
 
   // First tick warms caches and snapshots the winner conversation DB.
-  agyActivityTick(agents, deps)
+  await agyActivityTick(agents, deps)
   assert.equal(lastSeen.get('fleet:agy-599'), 0, 'winner seat resolved its shared-cwd conversation')
   assert.equal(lastSeen.has('fleet:agy-550'), false, 'other unbound seats refused the shared-cwd winner conversation')
 
-  // Second tick over all 600 observable agy agents must run in < 50ms.
-  const t0 = performance.now()
-  agyActivityTick(agents, deps)
-  const elapsedMs = performance.now() - t0
-  assert.ok(elapsedMs < 50, `expected 600-agent cached tick < 50ms, got ${elapsedMs.toFixed(2)}ms`)
+  // Measure synchronous work, excluding time deliberately given to other
+  // event-loop users. Total catch-up latency is measured by the corpus replay.
+  let resumedAt = performance.now(), maxSliceMs = 0, yields = 0
+  await agyActivityTick(agents, { ...deps, yieldControl: async () => {
+    maxSliceMs = Math.max(maxSliceMs, performance.now() - resumedAt)
+    yields++
+    await new Promise(resolve => setImmediate(resolve))
+    resumedAt = performance.now()
+  } })
+  maxSliceMs = Math.max(maxSliceMs, performance.now() - resumedAt)
+  assert.ok(yields > 3, 'ownership, resolution and reads must release the event loop')
+  assert.ok(maxSliceMs < 50, `expected synchronous slices < 50ms, got ${maxSliceMs.toFixed(2)}ms`)
   assert.equal(lastSeen.get('fleet:agy-599'), 0)
   assert.equal(lastSeen.has('fleet:agy-550'), false)
 })

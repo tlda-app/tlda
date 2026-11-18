@@ -36,6 +36,47 @@ const PANE_UNKNOWN = {
   agentId: 'fleet:a', source: 'pane-scrape', atMs: Date.now(), activity: 'unknown',
 }
 
+test('an awaited transcript flush uses a fresh pane and discards intervening work or rebinding', async () => {
+  for (const change of ['pane', 'work', 'binding']) {
+    let pane = '❯\n? for shortcuts', release, started
+    const gate = new Promise(r => { release = r }), entered = new Promise(r => { started = r })
+    const agents = [{ id: 'fleet:a', tmux_session: 's', session_id: 'old' }], readings = []
+    const status = createAgentStatus({
+      getAgents: () => agents, getAdmit: () => e => { readings.push(e); return { activity: true } },
+      sendMsg() {},
+      harnessForAgent: () => ({ kind: 'claude' }), isConnected: () => true, statusScanMs: 1000,
+      getTranscriptEvidence: async () => { started(); await gate; return { held: false, binding: 'old', completedTurnNow: true } },
+      capturePanes: async () => new Map([['s', pane]]),
+    })
+    status.armAgent('fleet:a')
+    const scan = status.scanStatus(); await entered
+    if (change === 'pane') pane = 'Working…\nesc to interrupt'
+    if (change === 'work') status.consumeActivity('fleet:a', 'thinking', { source: 'transcript', atMs: Date.now(), transcriptBinding: 'old', recordKey: 1, turnId: 'turn' })
+    if (change === 'binding') agents[0] = { ...agents[0], session_id: 'new' }
+    release(); await scan
+    if (change === 'pane') assert.equal(readings.at(-1).activity, 'thinking')
+    else assert.deepEqual(readings, [], `${change} during the wait must discard the captured pane`)
+  }
+})
+
+test('both asynchronous inspectIdle proof boundaries reject work admitted while waiting', async () => {
+  for (const delayedCall of [1, 3]) {
+    const agents = [{ id: 'fleet:a', tmux_session: 's', session_id: 'old' }]
+    let calls = 0, release, started
+    const gate = new Promise(r => { release = r }), entered = new Promise(r => { started = r })
+    const status = createAgentStatus({
+      getAgents: () => agents, getAdmit: () => e => { status.consumeActivity(e.agentId, e.activity, e); return { activity: false } },
+      harnessForAgent: () => ({ kind: 'claude' }), isConnected: () => true, statusScanMs: 1000, now: () => 100_000,
+      getTranscriptEvidence: async () => { if (++calls === delayedCall) { started(); await gate }; return { held: false, binding: 'old', completedTurnNow: true, completedAtMs: 0 } },
+      capturePane: async () => ({ stdout: '❯\n? for shortcuts' }), sendMsg() {},
+    })
+    const inspection = status.inspectIdle('fleet:a', 0, 's'); await entered
+    status.consumeActivity('fleet:a', 'thinking', { source: 'transcript', atMs: 100_000, transcriptBinding: 'old', recordKey: 1, turnId: 'turn' })
+    release()
+    assert.equal((await inspection).reason, 'activity-changed-during-probe')
+  }
+})
+
 test('a status sweep batches armed panes and keeps missing captures unknown', async () => {
   const agents = ['a', 'b'].map(id => ({ id: `fleet:${id}`, tmux_session: `fleet-${id}` }))
   const readings = []

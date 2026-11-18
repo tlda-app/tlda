@@ -311,7 +311,12 @@ export function createAgentStatus({
   }
 
   async function scanAgent(agent, batch = null) {
-    const atMs = batch?.atMs ?? now()
+    let atMs = batch?.atMs ?? now()
+    const initialFacts = batch?.facts?.get(agent.id)?.facts ?? factsFor(agent.id)
+    const initialRevision = batch?.facts?.get(agent.id)?.revision ?? initialFacts?.revision
+    const freshPane = async () => capturePane
+      ? (await capturePane(agent.tmux_session)).stdout
+      : (await capturePanes([agent.tmux_session])).get(agent.tmux_session)
     let pane = null
     try {
       if (batch) {
@@ -329,6 +334,24 @@ export function createAgentStatus({
       return admitted?.activity === true
     }
 
+    if (factsFor(agent.id) !== initialFacts || initialFacts?.revision !== initialRevision) return true
+    const proofResult = initialFacts?.completed || !openTurn.has(agent.id) ? getTranscriptEvidence?.(agent.id) : null
+    const proof = proofResult && typeof proofResult.then === 'function' ? await proofResult : proofResult
+    if (factsFor(agent.id) !== initialFacts || initialFacts?.revision !== initialRevision) return true
+    if (proofResult && typeof proofResult.then === 'function') {
+      // A sweep can wait for historical indexing. Take a fresh pane after it,
+      // rather than certifying readiness from pre-flush bytes. Synchronous
+      // readers retain their original capture-then-proof order.
+      atMs = now()
+      try {
+        pane = await freshPane()
+        if (pane == null) throw new Error('pane capture unavailable')
+      } catch {
+        const admitted = getAdmit()({ agentId: agent.id, source: 'pane-scrape', atMs, activity: STATUS.UNKNOWN })
+        return admitted?.activity === true
+      }
+      if (factsFor(agent.id) !== initialFacts || initialFacts?.revision !== initialRevision) return true
+    }
     const classified = paneActivity(
       harnessForAgent(agent).kind,
       pane,
@@ -347,7 +370,6 @@ export function createAgentStatus({
     // it stands, ends on a completed turn. It replays nothing and restamps
     // nothing. Either way the pane still has to agree, and an open turn still
     // vetoes both.
-    const proof = facts?.completed || !openTurn.has(agent.id) ? getTranscriptEvidence?.(agent.id) : null
     const caughtUp = proof?.held === false
     const recorded = !!facts?.completed && caughtUp && proof.binding === facts.completed.transcriptBinding
     const endsCompleted = !facts?.completed && caughtUp && proof.completedTurnNow === true
@@ -405,6 +427,10 @@ export function createAgentStatus({
         }
         let batch = null
         if (!capturePane) {
+          const capturedFacts = new Map(candidates.map(agent => {
+            const facts = factsFor(agent.id)
+            return [agent.id, { facts, revision: facts?.revision }]
+          }))
           let panes = new Map()
           try {
             panes = await capturePanes(candidates.map(agent => agent.tmux_session))
@@ -414,7 +440,7 @@ export function createAgentStatus({
             panes = new Map()
             log?.warn?.(`agent status capture failed: ${error?.message || error}`)
           }
-          batch = { panes, atMs }
+          batch = { panes, atMs, facts: capturedFacts }
         }
         for (const agent of candidates) {
           const agentId = agent.id
@@ -501,7 +527,10 @@ export function createAgentStatus({
       idleSinceMs: facts?.idleSince ?? null,
     })
     if (!facts || agent.tmux_session !== tmuxSession) return hold('activity-binding-unknown')
-    const proof = getTranscriptEvidence?.(agentId)
+    const beforeProofRevision = facts.revision
+    const proof = await getTranscriptEvidence?.(agentId)
+    if (factsFor(agentId) !== facts) return hold('activity-binding-changed')
+    if (facts.revision !== beforeProofRevision) return hold('activity-changed-during-probe')
     if (getTranscriptEvidence && (!proof || proof.held !== false)) {
       invalidateIdle(agentId)
       return hold(proof?.reason || 'transcript-evidence-unavailable')
@@ -510,7 +539,10 @@ export function createAgentStatus({
     await scanAgent(agent)
     if (factsFor(agentId) !== facts) return hold('activity-binding-changed')
     if (facts.revision > revision + 1) return hold('activity-changed-during-probe')
-    const latestProof = getTranscriptEvidence?.(agentId)
+    const beforeFinalProofRevision = facts.revision
+    const latestProof = await getTranscriptEvidence?.(agentId)
+    if (factsFor(agentId) !== facts) return hold('activity-binding-changed')
+    if (facts.revision !== beforeFinalProofRevision) return hold('activity-changed-during-probe')
     if (getTranscriptEvidence && (!latestProof || latestProof.held !== false || latestProof.binding !== proof.binding)) {
       invalidateIdle(agentId)
       return hold(latestProof?.reason || 'transcript-binding-changed')

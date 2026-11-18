@@ -3224,11 +3224,19 @@ void _singletonLockFd
 
 try { fs.writeFileSync(PID_FILE, String(process.pid)) } catch (e) { log.warn(`failed to write PID file: ${e.message}`) }
 
-function shutdown(signal, exitCode = 0) {
+let shutdownStarted = false
+async function shutdown(signal, exitCode = 0) {
+  if (shutdownStarted) return
+  shutdownStarted = true
   // Log WHY we're dying so the next post-mortem isn't a scavenger hunt.
   log.info(`shutdown via ${signal || 'unknown'} signal; saving cursors and exiting`)
   void daemonGitExecutor.close(signal || 'shutdown')
-  agySupervisor?.stopActivityPolling?.()
+  // Keep the durable transport available until Agy's final settled prose is
+  // buffered, as with the former synchronous flush. Then bound broker close.
+  try { await agySupervisor?.stopActivityPolling?.() } catch (error) {
+    exitCode = exitCode || 1
+    log.warn(`agy final activity flush failed: ${error?.message || error}`)
+  }
   jsonlIngestor.shutdown()
   editOperationStore.close()
   teardownWatchers({ jsonl: false, reason: 'shutdown' })

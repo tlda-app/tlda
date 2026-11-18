@@ -299,7 +299,7 @@ function assistantStep(idx, atMs, { prose = null, requestsTool = false, status =
   return { idx, step_type: 15, status, payload: Buffer.concat([stamp(atMs), field(20, Buffer.concat(parts))]) }
 }
 
-function agyHarness({ seed = [] } = {}) {
+async function agyHarness({ seed = [] } = {}) {
   const home = mkdtempSync(path.join(tmpdir(), 'agy-idle-'))
   mkdirSync(path.join(home, '.gemini/antigravity-cli/conversations'), { recursive: true })
   const dbPath = path.join(home, '.gemini/antigravity-cli/conversations/conv-a.db')
@@ -326,7 +326,7 @@ function agyHarness({ seed = [] } = {}) {
   // what a restart leaves behind. First sight only moves the cursor: old turns
   // must not move today's verdict, so it emits no status for them.
   for (const step of seed) insert.run(step.idx, step.step_type, step.status, step.payload)
-  tick()
+  await tick()
   return {
     status, lastSeen, agents,
     write: steps => { for (const s of steps) insert.run(s.idx, s.step_type, s.status, s.payload) },
@@ -350,10 +350,10 @@ function agyTurn(startMs, { finish = true } = {}) {
 }
 
 test('an agy turn that ends in prose releases an idle agent', async () => {
-  const h = agyHarness()
+  const h = await agyHarness()
   try {
     h.write(agyTurn(h.now()))
-    h.tick()
+    await h.tick()
     h.advance(25 * 60_000)
     const verdict = await h.inspect()
     assert.equal(verdict.held, false, verdict.reason)
@@ -362,32 +362,32 @@ test('an agy turn that ends in prose releases an idle agent', async () => {
 })
 
 test('an agy turn still waiting on its final prose holds', async () => {
-  const h = agyHarness()
+  const h = await agyHarness()
   try {
     h.write(agyTurn(h.now(), { finish: false }))
-    h.tick()
+    await h.tick()
     h.advance(25 * 60_000)
     assert.equal((await h.inspect()).reason, 'harness-turn-open')
   } finally { h.cleanup() }
 })
 
 test('agy prose accompanied by a tool request is mid-turn, not a completion', async () => {
-  const h = agyHarness()
+  const h = await agyHarness()
   try {
     // The last model output wrote prose AND asked for another tool. That is
     // the step the whole rule turns on: writing something is not finishing.
     h.write([userStep(0, h.now()), assistantStep(1, h.now() + 100, { prose: 'checking', requestsTool: true })])
-    h.tick()
+    await h.tick()
     h.advance(25 * 60_000)
     assert.equal((await h.inspect()).reason, 'harness-turn-open')
   } finally { h.cleanup() }
 })
 
 test('an agy completion holds while the tick is behind the conversation', async () => {
-  const h = agyHarness()
+  const h = await agyHarness()
   try {
     h.write(agyTurn(h.now()))
-    h.tick()
+    await h.tick()
     h.advance(25 * 60_000)
     assert.equal((await h.inspect()).held, false)
     // A later step lands and the tick has not read it yet.
@@ -402,10 +402,10 @@ test('a live or occupied agy pane vetoes a recorded completion', async () => {
     ['approval', 'Run this command?\n> 1. Yes, run it\n────\n>\n────\n? for shortcuts    Gemini 4 Argon · medium'],
     ['queued input', AGY_IDLE_PANE.replace('\n>\n', '\n> real pending input\n')],
   ]) {
-    const h = agyHarness()
+    const h = await agyHarness()
     try {
       h.write(agyTurn(h.now()))
-      h.tick()
+      await h.tick()
       h.advance(25 * 60_000)
       h.pane(pane)
       assert.equal((await h.inspect()).held, true, state)
@@ -414,10 +414,10 @@ test('a live or occupied agy pane vetoes a recorded completion', async () => {
 })
 
 test('agy completion needs its own conversation binding', async () => {
-  const h = agyHarness()
+  const h = await agyHarness()
   try {
     h.write(agyTurn(h.now()))
-    h.tick()
+    await h.tick()
     h.advance(25 * 60_000)
     assert.equal((await h.inspect()).held, false)
     // Forgotten idle facts (what a daemon restart leaves) are restored from
@@ -442,11 +442,11 @@ test('a system notice after an agy completion reopens the turn', async () => {
   // row. Measured over the same corpus, work resumes 0 seconds after such a
   // notice, so the notice is a turn opener and not punctuation. Releasing the
   // agent on the completion before it would kill live work.
-  const h = agyHarness()
+  const h = await agyHarness()
   try {
     const start = h.now()
     h.write([...agyTurn(start), noticeStep(5, start + 500)])
-    h.tick()
+    await h.tick()
     h.advance(25 * 60_000)
     assert.equal((await h.inspect()).reason, 'harness-turn-open', 'the notice must reopen the turn')
 
@@ -456,7 +456,7 @@ test('a system notice after an agy completion reopens the turn', async () => {
       toolStep(7, h.now() + 200),
       assistantStep(8, h.now() + 300, { prose: 'Done with the follow-up.' }),
     ])
-    h.tick()
+    await h.tick()
     h.advance(25 * 60_000)
     const verdict = await h.inspect()
     assert.equal(verdict.held, false, verdict.reason)
@@ -466,7 +466,7 @@ test('a system notice after an agy completion reopens the turn', async () => {
 test('agy work arriving after a completion in the same batch still holds', async () => {
   // The whole sequence lands between two ticks, so the completion and the work
   // that supersedes it are admitted back to back.
-  const h = agyHarness()
+  const h = await agyHarness()
   try {
     const start = h.now()
     h.write([
@@ -475,7 +475,7 @@ test('agy work arriving after a completion in the same batch still holds', async
       assistantStep(6, start + 600, { requestsTool: true }),
       toolStep(7, start + 700),
     ])
-    h.tick()
+    await h.tick()
     h.advance(25 * 60_000)
     assert.equal((await h.inspect()).held, true)
   } finally { h.cleanup() }
@@ -491,11 +491,11 @@ test('a half-written agy row that already shows prose cannot complete a turn', a
   //
   // The row settles seconds after it appears, as it does in life, and only
   // then does the agent go quiet.
-  const h = agyHarness()
+  const h = await agyHarness()
   try {
     const start = h.now()
     h.write([userStep(0, start), assistantStep(1, start + 100, { prose: 'Looking at that now', status: 8 })])
-    h.tick()
+    await h.tick()
     // Two gates refuse this, and the evidence gate answers first: the store
     // itself is mid-write, so no completion from it can be trusted yet.
     assert.equal((await h.inspect()).reason, 'agy-conversation-step-in-flight',
@@ -504,12 +504,12 @@ test('a half-written agy row that already shows prose cannot complete a turn', a
     // The same row settles, and what it actually wanted was another tool.
     h.advance(2000)
     h.write([assistantStep(1, h.now(), { prose: 'Looking at that now', requestsTool: true })])
-    h.tick()
+    await h.tick()
     assert.equal((await h.inspect()).reason, 'harness-turn-open', 'the settled row is mid-turn, not a completion')
 
     h.advance(2000)
     h.write([toolStep(2, h.now()), assistantStep(3, h.now() + 100, { prose: 'Done. It says 42.' })])
-    h.tick()
+    await h.tick()
     h.advance(25 * 60_000)
     const verdict = await h.inspect()
     assert.equal(verdict.held, false, verdict.reason)
@@ -520,16 +520,16 @@ test('the agy cursor does not advance past a row that is still being written', a
   // Consuming an in-flight row would move the cursor past content that has not
   // arrived, and the completion that eventually lands in it would never be
   // seen. The tick must stop short and read it again.
-  const h = agyHarness()
+  const h = await agyHarness()
   try {
     const start = h.now()
     h.write([userStep(0, start), assistantStep(1, start + 100, { prose: 'half of a sentence', status: 8 })])
-    h.tick()
+    await h.tick()
     assert.equal(h.lastSeen.get('fleet:a'), 0, 'the cursor must stop before the in-flight row')
 
     h.advance(2000)
     h.write([assistantStep(1, h.now(), { prose: 'Done. It says 42.' })])
-    h.tick()
+    await h.tick()
     assert.equal(h.lastSeen.get('fleet:a'), 1)
     h.advance(25 * 60_000)
     const verdict = await h.inspect()
@@ -538,11 +538,11 @@ test('the agy cursor does not advance past a row that is still being written', a
 })
 
 test('agy idle evidence holds while the newest row is still being written', async () => {
-  const h = agyHarness()
+  const h = await agyHarness()
   try {
     const start = h.now()
     h.write(agyTurn(start))
-    h.tick()
+    await h.tick()
     h.advance(25 * 60_000)
     assert.equal((await h.inspect()).held, false)
     h.write([assistantStep(5, h.now(), { prose: 'starting the next', status: 8 })])
@@ -557,7 +557,7 @@ test('a cancelled or failed agy tool row does not park the reader in front of it
   // Treating every non-3 row as still being written would stop the cursor at a
   // cancelled tool call forever and that agent could never be released.
   for (const settledButNotDone of [6, 7]) {
-    const h = agyHarness()
+    const h = await agyHarness()
     try {
       const start = h.now()
       h.write([
@@ -568,7 +568,7 @@ test('a cancelled or failed agy tool row does not park the reader in front of it
         toolStep(4, start + 400),
         assistantStep(5, start + 500, { prose: 'That one failed; the second worked. It says 42.' }),
       ])
-      h.tick()
+      await h.tick()
       assert.equal(h.lastSeen.get('fleet:a'), 5, `status ${settledButNotDone} must not stop the cursor`)
       h.advance(25 * 60_000)
       const verdict = await h.inspect()
@@ -591,9 +591,9 @@ test('an agent given new work is NOT released, and this fails without the pane v
   // confirmed, interval crossed — and only then presents the pane that must
   // refuse. Queued input is the case that isolates the veto: it is not
   // classified as thinking, so nothing else can hold it.
-  const h = agyHarness({ seed: agyTurn(1_000_000) })
+  const h = await agyHarness({ seed: agyTurn(1_000_000) })
   try {
-    h.tick()
+    await h.tick()
     assert.equal((await h.inspect()).reason, 'local-idle-threshold')
     h.advance(25 * 60_000)
     assert.equal((await h.inspect()).held, false, 'eligible before the pane changes')
@@ -612,9 +612,9 @@ test('a live turn and an approval prompt also refuse, across a full interval', a
     ['live turn', AGY_IDLE_PANE.replace('? for shortcuts', 'esc to cancel')],
     ['approval', 'Run this command?\n> 1. Yes, run it\n────\n>\n────\n? for shortcuts    Gemini 4 Argon · medium'],
   ]) {
-    const h = agyHarness({ seed: agyTurn(1_000_000) })
+    const h = await agyHarness({ seed: agyTurn(1_000_000) })
     try {
-      h.tick()
+      await h.tick()
       await h.inspect()
       h.advance(25 * 60_000)
       assert.equal((await h.inspect()).held, false, `${state}: eligible first`)
@@ -690,20 +690,20 @@ test('the agy store answers the present-tense question from its own rows', async
   // output completed a turn reports completedTurnNow, and one still mid-turn
   // does not. No status envelope is replayed in either case — this is a read
   // of the rows as they stand.
-  const finished = agyHarness()
+  const finished = await agyHarness()
   try {
     finished.write(agyTurn(finished.now()))
-    finished.tick()
+    await finished.tick()
     assert.equal(agyIdleEvidence(
       { id: 'fleet:a', tmux_session: 'fleet-a', session_id: 'conv-a', cwd: '/example/work', metadata: { kind: 'agy' } },
       { lastSeen: finished.lastSeen, home: finished.home },
     ).completedTurnNow, true)
   } finally { finished.cleanup() }
 
-  const midTurn = agyHarness()
+  const midTurn = await agyHarness()
   try {
     midTurn.write(agyTurn(midTurn.now(), { finish: false }))
-    midTurn.tick()
+    await midTurn.tick()
     assert.equal(agyIdleEvidence(
       { id: 'fleet:a', tmux_session: 'fleet-a', session_id: 'conv-a', cwd: '/example/work', metadata: { kind: 'agy' } },
       { lastSeen: midTurn.lastSeen, home: midTurn.home },
@@ -715,9 +715,9 @@ test('a cold agy agent reaches idle without any replayed status', async () => {
   // The conversation finished BEFORE this daemon existed, so first sight
   // emitted nothing for it and there is no recorded completion anywhere. This
   // is the case the previous candidate could not release.
-  const h = agyHarness({ seed: agyTurn(1_000_000) })
+  const h = await agyHarness({ seed: agyTurn(1_000_000) })
   try {
-    h.tick()
+    await h.tick()
     assert.equal((await h.inspect()).reason, 'local-idle-threshold', 'confirmed idle from the store as it stands')
     h.advance(25 * 60_000)
     const verdict = await h.inspect()

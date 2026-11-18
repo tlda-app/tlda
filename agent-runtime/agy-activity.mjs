@@ -16,6 +16,7 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import Database from 'better-sqlite3'
+import { setImmediate as yieldToLoop } from 'node:timers/promises'
 import { truncatePrettyResult } from '../shared/activity-pretty-result.mjs'
 import { activityResult } from '../shared/activity-result.mjs'
 import { humanToolName, isPrettyPrintTool, toolBaseName } from '../shared/activity-tool-classification.mjs'
@@ -667,6 +668,11 @@ function agyConversationsDir(home = os.homedir()) {
 // yesterday's turns must not move today's verdict.
 const INDEX_CHUNK = 200
 const agyFileSigByLastSeen = new WeakMap()
+const agyBindingByLastSeen = new WeakMap()
+
+function activityBinding(agent, convId) {
+  return JSON.stringify([agent.id, agent.tmux_session, agent.session_id, agent.cwd, convId])
+}
 
 function agyDbFileSignature(dbPath) {
   const st = fs.statSync(dbPath, { throwIfNoEntry: false })
@@ -677,7 +683,7 @@ function agyDbFileSignature(dbPath) {
   return `${st.ino}:${st.mtimeMs}:${st.size}:${walMtime}:${walSize}`
 }
 
-export function agyActivityTick(agents, deps) {
+export async function agyActivityTick(agents, deps) {
   const {
     bufferActivity,
     indexEntries,
@@ -689,30 +695,68 @@ export function agyActivityTick(agents, deps) {
     transcriptPathAllowed = () => true,
     pidConversationsByAgentId = null,
     pidConversationsByTmuxSession = null,
+    isCurrent = () => true,
+    yieldControl = yieldToLoop,
   } = deps
+  const checkCurrent = () => {
+    if (isCurrent()) return
+    const error = new Error('Agy bindings changed during activity read')
+    error.code = 'AGY_BINDING_CHANGED'
+    throw error
+  }
+  // A row count alone does not bound SQLite/blob decoding time. Yield on
+  // elapsed work as well, including the ownership passes and index packing.
+  let sliceStarted = performance.now(), sliceRows = 0, sliceBytes = 0
+  const checkpoint = (bytes = 0) => {
+    sliceRows++
+    sliceBytes += bytes
+    if (sliceRows < INDEX_CHUNK && sliceBytes < SEARCH_INDEX_RECORD_BYTES
+      && performance.now() - sliceStarted < 5) return null
+    return yieldControl().then(() => {
+      checkCurrent()
+      sliceStarted = performance.now(); sliceRows = 0; sliceBytes = 0
+    })
+  }
+  await yieldControl()
+  checkCurrent()
+  sliceStarted = performance.now()
   const allowPath = memoizePathAllowed(transcriptPathAllowed)
   let sigMap = lastSeen && typeof lastSeen === 'object' ? agyFileSigByLastSeen.get(lastSeen) : null
   if (!sigMap && lastSeen && typeof lastSeen === 'object') {
     sigMap = new Map()
     agyFileSigByLastSeen.set(lastSeen, sigMap)
   }
+  let bindings = agyBindingByLastSeen.get(lastSeen)
+  if (!bindings) {
+    bindings = new Map()
+    agyBindingByLastSeen.set(lastSeen, bindings)
+  }
   // In records of at most INDEX_CHUNK entries and SEARCH_INDEX_RECORD_BYTES of
   // JSON; an entry larger than that goes alone.
-  const submit = (entries) => {
-    if (!indexEntries) return true
+  const indexRows = async (rows, agent, convId, visit = () => {}) => {
     let chunk = []
     let bytes = 0
-    for (const entry of entries) {
-      const size = Buffer.byteLength(JSON.stringify(entry)) + 1
-      if (chunk.length && (chunk.length >= INDEX_CHUNK || bytes + size > SEARCH_INDEX_RECORD_BYTES)) {
-        if (indexEntries(chunk) === false) return false
-        chunk = []
-        bytes = 0
-      }
-      chunk.push(entry)
-      bytes += size
+    const submit = () => {
+      checkCurrent()
+      return !indexEntries || indexEntries(chunk) !== false
     }
-    return chunk.length ? indexEntries(chunk) !== false : true
+    for (const row of rows) {
+      visit(row)
+      const entry = indexEntries && agyStepSearchEntry(row, { agentId: agent.id, sessionId: convId })
+      if (entry) {
+        const size = Buffer.byteLength(JSON.stringify(entry)) + 1
+        if (chunk.length && (chunk.length >= INDEX_CHUNK || bytes + size > SEARCH_INDEX_RECORD_BYTES)) {
+          if (!submit()) return false
+          chunk = []
+          bytes = 0
+        }
+        chunk.push(entry)
+        bytes += size
+      }
+      const pause = checkpoint(row.step_payload?.length || 0)
+      if (pause) await pause
+    }
+    return chunk.length ? submit() : true
   }
 
   const observableAgyAgents = (agents || []).filter(
@@ -739,6 +783,8 @@ export function agyActivityTick(agents, deps) {
     owners.add(agentId)
   }
   for (const agent of observableAgyAgents) {
+    const pause = checkpoint()
+    if (pause) await pause
     const key = normalizeCwdKey(agent.cwd)
     if (key) cwdCounts.set(key, (cwdCounts.get(key) || 0) + 1)
     const pidConv = pidConversationsByAgentId?.get?.(agent.id)
@@ -760,6 +806,8 @@ export function agyActivityTick(agents, deps) {
 
   const resolvedByAgentId = new Map()
   for (const agent of observableAgyAgents) {
+    const pause = checkpoint()
+    if (pause) await pause
     const claimedByOthers = {
       has(convId) {
         const owners = claimOwnersByConv.get(convId)
@@ -780,16 +828,21 @@ export function agyActivityTick(agents, deps) {
   }
 
   for (const agent of observableAgyAgents) {
+    const pause = checkpoint()
+    if (pause) await pause
     const convId = resolvedByAgentId.get(agent.id)
     if (!convId) continue
+    const binding = activityBinding(agent, convId)
+    if (bindings.has(agent.id) && bindings.get(agent.id) !== binding) {
+      lastSeen.delete(agent.id)
+      sigMap.delete(agent.id)
+    }
+    bindings.set(agent.id, binding)
     const dbPath = path.join(agyConversationsDir(home), `${convId}.db`)
     if (!allowPath(dbPath)) continue
     const fileSig = agyDbFileSignature(dbPath)
     if (!fileSig) continue
     if (lastSeen.has(agent.id) && sigMap?.get(agent.id) === fileSig) continue
-    const entriesFor = (rows) => rows
-      .map((r) => agyStepSearchEntry(r, { agentId: agent.id, sessionId: convId }))
-      .filter(Boolean)
     let db = null
     try {
       db = new Database(dbPath, { readonly: true })
@@ -801,19 +854,31 @@ export function agyActivityTick(agents, deps) {
           SELECT idx, step_type, status,
             CASE WHEN step_type IN (?, ?) THEN step_payload END AS step_payload
           FROM steps ORDER BY idx ASC
-        `).all(AGY_STEP_USER, AGY_STEP_ASSISTANT)
-        if (!submit(entriesFor(all))) continue
-        lastSeen.set(agent.id, all.length ? all[all.length - 1].idx : -1)
-        const settledAll = all.every(r => agyStepIsSettled(r))
+        `).iterate(AGY_STEP_USER, AGY_STEP_ASSISTANT)
+        let lastIdx = -1, settledAll = true
+        if (!await indexRows(all, agent, convId, row => {
+          lastIdx = row.idx
+          settledAll &&= agyStepIsSettled(row)
+        })) continue
+        checkCurrent()
+        lastSeen.set(agent.id, lastIdx)
         if (settledAll && fileSig) sigMap?.set(agent.id, fileSig)
         continue
       }
       const since = lastSeen.get(agent.id)
-      let rows = db.prepare(
+      const rows = []
+      let inFlight = false
+      for (const row of db.prepare(
         'SELECT idx, step_type, status, step_payload FROM steps WHERE idx > ? ORDER BY idx ASC'
-      ).all(since)
+      ).iterate(since)) {
+        if (!agyStepIsSettled(row)) { inFlight = true; break }
+        rows.push(row)
+        const pause = checkpoint(row.step_payload?.length || 0)
+        if (pause) await pause
+      }
       if (!rows.length) {
-        if (fileSig) sigMap?.set(agent.id, fileSig)
+        checkCurrent()
+        if (!inFlight && fileSig) sigMap?.set(agent.id, fileSig)
         continue
       }
       // Stop at the first row agy is still writing. Consuming it would move the
@@ -821,13 +886,14 @@ export function agyActivityTick(agents, deps) {
       // would never be seen whole. It is read again on the next tick. A row
       // that settled as cancelled or failed is not still being written and the
       // reader passes straight over it.
-      const inFlight = rows.findIndex(r => !agyStepIsSettled(r))
-      if (inFlight === 0) continue
-      if (inFlight > 0) rows = rows.slice(0, inFlight)
-      if (!submit(entriesFor(rows))) continue
+      if (!await indexRows(rows, agent, convId)) continue
       const events = []
-      for (const r of rows) events.push(...agyStepEvents(r, isNoise))
-      if (events.length) bufferActivity(agent.id, events)
+      for (const r of rows) {
+        events.push(...agyStepEvents(r, isNoise))
+        const pause = checkpoint(r.step_payload?.length || 0)
+        if (pause) await pause
+      }
+      const envelopes = []
       if (submitStatus) {
         // A turn is named by the step that opened it -- a user step or a
         // system notice -- which may sit in an earlier batch, so recover it
@@ -840,12 +906,18 @@ export function agyActivityTick(agents, deps) {
         for (const r of rows) {
           if (r.step_type === AGY_STEP_USER || r.step_type === AGY_STEP_NOTICE) turnId = `${convId}#${r.idx}`
           const envelope = agyStepEnvelope(r, { agentId: agent.id, transcriptBinding, turnId })
-          if (envelope) submitStatus(envelope)
+          if (envelope) envelopes.push(envelope)
+          const pause = checkpoint(r.step_payload?.length || 0)
+          if (pause) await pause
         }
       }
+      checkCurrent()
+      if (events.length) bufferActivity(agent.id, events)
+      for (const envelope of envelopes) submitStatus(envelope)
       lastSeen.set(agent.id, rows[rows.length - 1].idx)
-      if (inFlight < 0 && fileSig) sigMap?.set(agent.id, fileSig)
+      if (!inFlight && fileSig) sigMap?.set(agent.id, fileSig)
     } catch (e) {
+      if (e.code === 'AGY_BINDING_CHANGED') throw e
       log.warn?.(`agy activity tick failed for ${agent.id}: ${e.message}`)
     } finally {
       try { db?.close() } catch { /* already closed */ }
@@ -871,6 +943,8 @@ export function agyIdleEvidence(agent, { lastSeen, home = os.homedir(), transcri
   const allowPath = memoizePathAllowed(transcriptPathAllowed)
   const convId = agyConversationIdForAgent(agent, home, allowPath, options)
   if (!convId) return hold('agy-conversation-unresolved')
+  const previousBinding = agyBindingByLastSeen.get(lastSeen)?.get(agent.id)
+  if (previousBinding && previousBinding !== activityBinding(agent, convId)) return hold('agy-conversation-binding-changed')
   const dbPath = path.join(agyConversationsDir(home), `${convId}.db`)
   if (!allowPath(dbPath)) return hold('agy-conversation-unreadable')
   const cursor = lastSeen?.get(agent.id)
