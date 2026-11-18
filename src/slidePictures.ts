@@ -102,6 +102,7 @@ export function loadPictureDeck(path: string, refresh: number): Promise<PictureD
 
 type Job = {
   key: string; deck: PictureDeck; slide: PictureSlide; pixels: number; ground: string | undefined; users: number
+  settled: boolean
   promise: Promise<SlidePictureResult>; resolve: (r: SlidePictureResult) => void; reject: (e: unknown) => void
 }
 const pictures = new Map<string, SlidePictureResult>()
@@ -134,29 +135,40 @@ async function captureNext() {
   const controller = new AbortController()
   active = { jobs, controller }
   try {
-    const result = await collectDeckLinear(first.deck.url, {
+    await collectDeckLinear(first.deck.url, {
       signal: controller.signal, captureFinalFrame: true,
       captureSlidePngs: { pixelWidth: first.pixels, sourceBoxes: true, ground: first.ground },
       captureSlideMap: jobs.map(job => ({ slideIndex: job.slide.index + 1, indexh: job.slide.indexh, indexv: job.slide.indexv, id: job.slide.id })),
-    })
-    await first.deck.verify()
-    for (const job of jobs) {
-      const frame = result.frames.find(frame => frame.slideId === job.slide.id)
-      if (!frame?.pngBase64 || !frame.clip) throw new Error(`No picture returned for ${job.slide.title}`)
-      const picture: SlidePictureResult = { key: job.key, documentPath: job.deck.url.split('?')[0], slideId: job.slide.id, src: `data:image/png;base64,${frame.pngBase64}`,
-        width: frame.clip.width, height: frame.clip.height, sourceRevision: job.deck.sourceRevision, sourceBoxes: frame.sourceBoxes || [] }
-      if (job.users > 0) {
+      onFrame: async frame => {
+        const job = jobs.find(job => job.slide.id === frame.slideId)
+        if (!job || !frame.pngBase64 || !frame.clip) throw new Error(`No picture returned for ${job?.slide.title || frame.slideId}`)
+        await job.deck.verify()
+        // Verification can outlive the consumer or an aborted runner's ownership.
+        if (controller.signal.aborted) throw new Error('Picture capture cancelled')
+        if (job.users === 0 || waiting.get(job.key) !== job) {
+          job.settled = true
+          job.reject(new Error('Picture is no longer visible'))
+          return
+        }
+        const picture: SlidePictureResult = { key: job.key, documentPath: job.deck.url.split('?')[0], slideId: job.slide.id, src: `data:image/png;base64,${frame.pngBase64}`,
+          width: frame.clip.width, height: frame.clip.height, sourceRevision: job.deck.sourceRevision, sourceBoxes: frame.sourceBoxes || [] }
         pictures.set(job.key, picture)
         // Mounted components own their displayed image; dropping a cache entry
         // never deletes a displayed or retained server artifact.
         while (pictures.size > 64 || [...pictures.values()].reduce((bytes, item) => bytes + item.src.length * 2, 0) > 32 * 1024 * 1024) {
           pictures.delete(pictures.keys().next().value!)
         }
-      }
-      job.resolve(picture)
+        job.settled = true
+        job.resolve(picture)
+      },
+    })
+    for (const job of jobs) {
+      if (!job.settled) throw new Error(`No picture returned for ${job.slide.title}`)
     }
   } catch (error) {
-    for (const job of jobs) job.reject(error)
+    for (const job of jobs) {
+      if (!job.settled) { job.settled = true; job.reject(error) }
+    }
   } finally {
     for (const job of jobs) if (waiting.get(job.key) === job) waiting.delete(job.key)
     active = null
@@ -176,7 +188,7 @@ export function requestSlidePicture(deck: PictureDeck, slideId: string, pixels: 
   if (!job) {
     let resolve!: Job['resolve'], reject!: Job['reject']
     const promise = new Promise<SlidePictureResult>((yes, no) => { resolve = yes; reject = no })
-    job = { key, deck, slide, pixels, ground, users: 0, promise, resolve, reject }
+    job = { key, deck, slide, pixels, ground, users: 0, settled: false, promise, resolve, reject }
     waiting.set(key, job)
   }
   job.users++
@@ -189,6 +201,7 @@ export function requestSlidePicture(deck: PictureDeck, slideId: string, pixels: 
     held.users--
     if (held.users === 0 && !active?.jobs.includes(held)) {
       waiting.delete(key)
+      held.settled = true
       held.reject(new Error('Picture is no longer visible'))
     }
     if (active?.jobs.every(job => job.users === 0)) active.controller.abort()

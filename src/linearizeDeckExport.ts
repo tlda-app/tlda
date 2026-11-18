@@ -564,7 +564,7 @@ async function waitForRelease(key: number): Promise<void> {
 
 export async function collectDeckLinear(
   deckSrc: string,
-  opts: { onProgress?: (progress: LinearizeProgress) => void; onStage?: (stage: LinearizeStage) => void; signal?: AbortSignal; captureHold?: boolean; captureSlidePngs?: SlidePngOptions; captureSlides?: number[]; captureFrames?: number[]; captureFinalFrame?: boolean; captureSlideMap?: LinearizeCaptureSlideAddress[]; captureOverlay?: CaptureOverlay | null } = {},
+  opts: { onProgress?: (progress: LinearizeProgress) => void; onStage?: (stage: LinearizeStage) => void; onFrame?: (frame: LinearFrame) => void | Promise<void>; signal?: AbortSignal; captureHold?: boolean; captureSlidePngs?: SlidePngOptions; captureSlides?: number[]; captureFrames?: number[]; captureFinalFrame?: boolean; captureSlideMap?: LinearizeCaptureSlideAddress[]; captureOverlay?: CaptureOverlay | null } = {},
 ): Promise<LinearDeck> {
   if (opts.signal?.aborted) fail('cancelled')
   const shapeId = `linearize-${Date.now().toString(36)}`
@@ -785,6 +785,12 @@ export async function collectDeckLinear(
               ruleEvidenceComplete: remeasured.ruleEvidenceComplete,
               overflowXPx: remeasured.overflowXPx,
             }
+          }
+          // Hold-mode remeasurement above is part of the final frame too.
+          if (opts.onFrame) {
+            checkAborted()
+            await opts.onFrame(frames[frames.length - 1])
+            checkAborted()
           }
         }
         if (wantedFrames && f + 1 >= Math.max(...wantedFrames)) break

@@ -10,6 +10,7 @@ async function run(
   runtimeSlides = [0, 1].map(i => ({ index: i, indexh: i, indexv: 0, id: `s${i}`, contentHeight: 500 })),
   releaseEveryMs = 1,
   navigationDelay: { type: string; ms: number } | null = null,
+  onMeasure?: (count: number) => string,
 ) {
   const priorWindow = globalThis.window
   const priorDocument = globalThis.document
@@ -19,6 +20,7 @@ async function run(
   const calls: Array<{ type: string; slide: number; frame: number; indexh?: number; indexv?: number }> = []
   let slide = 0
   let frame = 0
+  let measurements = 0
   const emit = (data: unknown) => queueMicrotask(() => {
     for (const fn of [...listeners]) fn({ source: clone, data })
   })
@@ -29,7 +31,7 @@ async function run(
     calls.push({ type: msg.type, slide, frame, indexh: msg.indexh, indexv: msg.indexv })
     if (slide === stalled) return // No reply: this slide genuinely stalls.
     if (msg.type === 'tlda-measure-rendered-lines') emit({ type: 'tlda-rendered-lines', requestId: msg.requestId,
-      measurement: { blocks: [{ tag: 'p', id: null, text: `s${slide}f${frame}`, lines: [`s${slide}f${frame}`] }] } })
+      measurement: { blocks: [{ tag: 'p', id: null, text: onMeasure?.(++measurements) ?? `s${slide}f${frame}`, lines: [`s${slide}f${frame}`] }] } })
     else if (msg.type === 'tlda-serialize-figures') emit({ type: 'tlda-figures', requestId: msg.requestId, figures: [] })
     else {
       if (staleReports) emit({ type: 'tlda-fragment-state', indexh: 0, indexv: 0, current: 0, total: 0 })
@@ -91,6 +93,30 @@ test('slide pictures capture only the final fragment state through the existing 
 test('final-frame selection cannot silently override an explicit frame selection', async () => {
   await assert.rejects(run({ captureHold: true, captureSlides: [1], captureFrames: [1], captureFinalFrame: true }),
     /final frame and explicit frames/)
+})
+
+test('completed-frame delivery waits for hold remeasurement and finishes before the next slide starts', async () => {
+  const delivered: Array<{ id: string; text: string }> = []
+  let release!: () => void
+  const pause = new Promise<void>(yes => { release = yes })
+  let secondStarted = false
+  const job = run({ captureHold: true, captureFinalFrame: true,
+    onStage: stage => { if (stage.stage === 'slide-goto' && stage.slide === 2) secondStarted = true },
+    onFrame: async frame => {
+      delivered.push({ id: frame.slideId, text: frame.blocks[0].text })
+      if (frame.slideId === 's0') await pause
+    },
+  }, -1, false, false, undefined, 1, null, count => `measurement-${count}`)
+  try {
+    const deadline = performance.now() + 2000
+    while (!delivered.length && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10))
+    assert.deepEqual(delivered, [{ id: 's0', text: 'measurement-2' }], 'callback observes the post-hold measurement')
+    assert.equal(secondStarted, false, 'collector awaits delivery before navigating away')
+    release()
+    const result = await job
+    assert.deepEqual(delivered, [{ id: 's0', text: 'measurement-2' }, { id: 's1', text: 'measurement-4' }])
+    assert.deepEqual(result.linear.frames.map(frame => frame.blocks[0].text), delivered.map(frame => frame.text))
+  } finally { release(); await job }
 })
 
 test('leaving view aborts a pending capture reply without retaining the message listener', async () => {
