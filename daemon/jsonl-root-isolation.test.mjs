@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { EventEmitter } from 'node:events'
+import fs from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -36,6 +37,7 @@ function harness(t) {
   writeFileSync(insideFile, '{}\n')
   writeFileSync(outsideFile, '{}\n')
   const messages = [], roots = [], logs = []
+  const rootCallbacks = new Map()
   let agents = []
   const child = new EventEmitter()
   child.connected = true
@@ -56,8 +58,9 @@ function harness(t) {
     },
     bufferActivity: () => true, extractActivityEvents: () => [],
     daemonKey: 'test:preview', forkProcess: () => child,
-    watchTree: watchedRoot => {
+    watchTree: (watchedRoot, onChange) => {
       roots.push(watchedRoot)
+      rootCallbacks.set(watchedRoot, onChange)
       const watcher = new EventEmitter()
       watcher.close = () => {}
       return watcher
@@ -69,6 +72,7 @@ function harness(t) {
     root, outside, insideFile, outsideFile, roots, messages, logs, ingestor,
     setAgents: rows => { agents = rows },
     sync: rows => ingestor.sync(rows),
+    ambiguousRootChange: () => rootCallbacks.get(root)('rename', null),
     watches: () => messages.filter(msg => msg.type === 'watch').map(msg => msg.jsonlPath),
   }
 }
@@ -99,6 +103,55 @@ test('explicit roots do not start the global Muse history walk', t => {
   const h = harness(t)
   assert.equal(h.ingestor.startMuseHistoricalBackfill(), false)
   assert.equal(h.messages.some(msg => msg.jobKind === 'muse-history'), false)
+})
+
+test('shutdown during descriptor I/O cannot attach a new transcript watcher', async t => {
+  const h = harness(t)
+  const open = fs.promises.open
+  let entered
+  const reading = new Promise(resolve => { entered = resolve })
+  let resume
+  const paused = new Promise(resolve => { resume = resolve })
+  t.mock.method(fs.promises, 'open', async (...args) => {
+    entered()
+    await paused
+    return open(...args)
+  })
+  const syncing = h.sync([])
+  await reading
+  h.ingestor.shutdown()
+  resume()
+  await syncing
+  assert.deepEqual(h.watches(), [])
+})
+
+test('an ambiguous directory change during discovery remains pending for the next sweep', async t => {
+  const h = harness(t)
+  const readdir = fs.promises.readdir
+  let entered
+  const reading = new Promise(resolve => { entered = resolve })
+  let resume
+  const paused = new Promise(resolve => { resume = resolve })
+  let first = true
+  t.mock.method(fs.promises, 'readdir', async (...args) => {
+    const entries = await readdir(...args)
+    if (args[0] === h.root && first) {
+      first = false
+      entered()
+      await paused
+    }
+    return entries
+  })
+  const syncing = h.sync([])
+  await reading
+  const newFile = join(h.root, 'created-during-discovery.jsonl')
+  writeFileSync(newFile, '{}\n')
+  h.ambiguousRootChange()
+  resume()
+  await syncing
+  assert.deepEqual(h.watches(), [h.insideFile])
+  await h.sync([])
+  assert.deepEqual(h.watches(), [h.insideFile, newFile])
 })
 
 test('the configured boundary holds Goose polling and turn reads before opening its global database', async t => {

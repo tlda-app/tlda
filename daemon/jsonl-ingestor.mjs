@@ -35,15 +35,15 @@ function isClosedIpcError(e) {
   return /EPIPE|IPC channel closed|channel closed/i.test(String(e?.message || e || ''))
 }
 
-function readFirstJsonlRecord(jsonlPath) {
+async function readFirstJsonlRecord(jsonlPath) {
   let fd
   try {
-    fd = fs.openSync(jsonlPath, 'r')
+    fd = await fs.promises.open(jsonlPath, 'r')
     const chunks = []
     let total = 0
     while (total < FIRST_JSONL_RECORD_MAX_BYTES) {
       const chunk = Buffer.alloc(Math.min(64 * 1024, FIRST_JSONL_RECORD_MAX_BYTES - total))
-      const bytes = fs.readSync(fd, chunk, 0, chunk.length, total)
+      const { bytesRead: bytes } = await fd.read(chunk, 0, chunk.length, total)
       if (!bytes) break
       const newline = chunk.subarray(0, bytes).indexOf(10)
       if (newline >= 0) {
@@ -58,7 +58,7 @@ function readFirstJsonlRecord(jsonlPath) {
   } catch {
     return null
   } finally {
-    if (fd != null) fs.closeSync(fd)
+    if (fd != null) await fd.close()
   }
 }
 
@@ -91,8 +91,8 @@ function nativeSubagentDescriptorFromRecord(first, jsonlPath) {
   return null
 }
 
-export function nativeSubagentDescriptor(jsonlPath) {
-  const first = readFirstJsonlRecord(jsonlPath)
+export async function nativeSubagentDescriptor(jsonlPath) {
+  const first = await readFirstJsonlRecord(jsonlPath)
   return first ? nativeSubagentDescriptorFromRecord(first, jsonlPath) : null
 }
 
@@ -987,14 +987,14 @@ export function createJsonlIngestor({
     ].filter(Boolean).map(p => path.resolve(p)))]
   }
 
-  function findCursorJsonlPathsUnder(root, cursorIds = null) {
+  async function findCursorJsonlPathsUnder(root, cursorIds = null) {
     const out = []
     const stack = [root]
     while (stack.length) {
       const current = stack.pop()
       let entries
       try {
-        entries = fs.readdirSync(current, { withFileTypes: true })
+        entries = await fs.promises.readdir(current, { withFileTypes: true })
       } catch {
         continue
       }
@@ -1047,20 +1047,23 @@ export function createJsonlIngestor({
 
   let _initialJsonlDiscovery = true
   let _forceJsonlDiscovery = false
-  function knownJsonlPaths(agentList = []) {
+  async function knownJsonlPaths(agentList = []) {
     const paths = new Set()
     for (const agent of agentList || []) {
       if (agent?.session_path) paths.add(path.resolve(agent.session_path))
     }
     const cursorIds = new Set(Object.keys(cursors))
+    const discoverAll = _initialJsonlDiscovery || _forceJsonlDiscovery
+    // Consume this sweep's request before yielding. A directory notification
+    // arriving during the walk must still request full discovery next time.
+    _initialJsonlDiscovery = false
+    _forceJsonlDiscovery = false
     for (const root of transcriptRoots()) {
-      for (const jsonlPath of findCursorJsonlPathsUnder(root, (_initialJsonlDiscovery || _forceJsonlDiscovery) ? null : cursorIds)) {
+      for (const jsonlPath of await findCursorJsonlPathsUnder(root, discoverAll ? null : cursorIds)) {
         const resolvedPath = path.resolve(jsonlPath)
         paths.add(resolvedPath)
       }
     }
-    _initialJsonlDiscovery = false
-    _forceJsonlDiscovery = false
     return paths
   }
 
@@ -1075,9 +1078,9 @@ export function createJsonlIngestor({
     return null
   }
 
-  function nativeSubagentDescriptorForPath(jsonlPath) {
+  async function nativeSubagentDescriptorForPath(jsonlPath) {
     if (nativeSubagentDescriptors.has(jsonlPath)) return nativeSubagentDescriptors.get(jsonlPath)
-    const first = readFirstJsonlRecord(jsonlPath)
+    const first = await readFirstJsonlRecord(jsonlPath)
     if (!first) return null
     const descriptor = nativeSubagentDescriptorFromRecord(first, jsonlPath)
     nativeSubagentDescriptors.set(jsonlPath, descriptor)
@@ -1085,8 +1088,8 @@ export function createJsonlIngestor({
   }
 
   async function resolveNativeSubagent(jsonlPath, sessionId) {
-    const descriptor = nativeSubagentDescriptorForPath(jsonlPath)
-    if (!descriptor) return null
+    const descriptor = await nativeSubagentDescriptorForPath(jsonlPath)
+    if (_shuttingDown || !descriptor) return null
     const entry = cursors[sessionId] || (cursors[sessionId] = {})
     if (entry.nativeSubagent?.agent_id) {
       const childId = entry.nativeSubagent.agent_id
@@ -1148,6 +1151,7 @@ export function createJsonlIngestor({
     let agentList = Array.isArray(input) ? input : (input?.agentList || [])
     let requestedPaths = Array.isArray(input?.paths) ? input.paths : null
     const listedSessions = await listSessions()
+    if (_shuttingDown) return
     const liveTmuxSessions = new Set(listedSessions?.sessions || [])
 
     // Account-center changes can move the exact session file while its ledger
@@ -1192,7 +1196,8 @@ export function createJsonlIngestor({
 
     retainJsonlRootWatchers()
 
-    jsonlLoop: for (const jsonlPath of requestedPaths || knownJsonlPaths(agentList)) {
+    jsonlLoop: for (const jsonlPath of requestedPaths || await knownJsonlPaths(agentList)) {
+      if (_shuttingDown) return
       const resolvedPath = path.resolve(jsonlPath)
       // Bindings, directory notifications and reconnect reconciliation all
       // enter here. None may widen a deployment's explicit transcript roots.
@@ -1221,6 +1226,7 @@ export function createJsonlIngestor({
         })
         continue
       }
+      if (_shuttingDown) return
       if (!nativeSubagent && !agent && requestedPaths) {
         let recentlyCreated = false
         try { recentlyCreated = nowMs() - fs.statSync(resolvedPath).birthtimeMs < 5000 } catch { /* path may vanish */ }
