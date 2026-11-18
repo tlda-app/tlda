@@ -20,7 +20,7 @@ import { noteServerDelivery } from './filter-equivalence.mjs'
 
 const NS = 'chat-subscription'
 
-/** @type {Map<string, {filter: unknown, window: number, onEvents: (events: readonly object[], meta: {subId: string, reason: string, browserReceivedAtMs?: number, hasMore?: boolean, nextCursor?: string|null, truncated?: boolean, error?: string|null}) => void, humanId: string|null, humanName: string|null, correlationKey: string|null, filterKey: string, nextCursor: string|null, hasMore: boolean}>} */
+/** @type {Map<string, {filter: unknown, window: number, onEvents: (events: readonly object[], meta: {subId: string, reason: string, browserReceivedAtMs?: number, hasMore?: boolean, nextCursor?: string|null, truncated?: boolean, error?: string|null}) => void, humanId: string|null, humanName: string|null, correlationKey: string|null, filterKey: string, exhaustedBefore: string|null, continuation: {anchor: string|null, cursor: string}|null}>} */
 const _subs = new Map()
 let _nextSubId = 1
 
@@ -105,13 +105,14 @@ export function subscribeChat(filter, window, onEvents, { humanId = null, humanN
   // pointing older than anything still on screen, so paging asked for rows
   // BELOW the hole the trim had just made and nothing ever asked for the hole.
   //
-  // `hasMore` is not that fact. It says whether the server has anything before
-  // the last boundary we asked about, which the buffer cannot know, and it is
-  // what lets scrolling up dead-end honestly instead of silently.
+  // The server's end-of-history answer belongs to a boundary too. Returning
+  // to the live tail may discard older rows; that does not make the buffer's
+  // new, later boundary the end of history. Remember only the boundary below
+  // which the server established there are no rows, not a permanent stop flag.
   _subs.set(subId, {
     filter, window, onEvents, humanId, humanName, correlationKey,
     filterKey: JSON.stringify(filter ?? null),
-    hasMore: true,
+    exhaustedBefore: null,
     continuation: null,
   })
   if (_send) {
@@ -203,7 +204,11 @@ export function dispatchFilterEvents(data) {
   // the deep end of history only in a conversation short enough to fit in one
   // page — so letting it answer would report "nothing older" for every busy
   // chat and dead-end scrolling up on the spot.
-  if (!data.error && data.requestBefore != null) sub.hasMore = !!data.hasMore
+  if (!data.error && data.requestBefore != null && data.hasMore === false && !data.truncated) {
+    const boundary = events.reduce((oldest, event) =>
+      event.timestamp && event.timestamp < oldest ? event.timestamp : oldest, data.requestBefore)
+    if (!sub.exhaustedBefore || boundary < sub.exhaustedBefore) sub.exhaustedBefore = boundary
+  }
   if (!data.error) noteHistoryContinuation(sub, data)
   for (const event of events) noteServerDelivery(sub.correlationKey || data.subId, event.id ?? event._dbId, sub.filterKey)
   sub.onEvents(events, {
@@ -244,11 +249,9 @@ export function requestEarlierChatHistory(correlationKey, bufferBoundary, window
   const [subId, sub] = found
   const before = continuationBoundary(sub, bufferBoundary)
   if (!before) return false
-  // The one thing the buffer cannot derive: whether the server has anything at
-  // all below the last boundary we asked about. A request that is never answered
-  // leaves this true, so the next startReached asks again and the panel recovers
-  // by itself.
-  if (!sub.hasMore) return false
+  // Only stop at the end the server actually established. A newer buffer
+  // boundary may have been made by a live-tail trim and must be refilled.
+  if (sub.exhaustedBefore && before <= sub.exhaustedBefore) return false
   // The boolean says the request was ISSUED, which is all its one caller uses it
   // for. Whether it was answered arrives later, on the record above.
   void sendSubscription(

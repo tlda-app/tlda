@@ -71,3 +71,44 @@ test('once the buffer moves, the buffer is the boundary again', () => {
   assert.equal(h.lastBefore(), trimmed)
   h.dispose()
 })
+
+test('returning to the tail cannot turn evicted scrollback into the end of history', () => {
+  const h = harness('chat:exhausted-then-trimmed')
+  const oldest = '2026-10-31T00:00:00.000Z'
+  const trimmed = '2026-11-18T02:21:44.238Z'
+  h.page({ requestBefore: oldest, hasMore: false })
+  assert.equal(requestEarlierChatHistory('chat:exhausted-then-trimmed', oldest), false)
+  // Go to bottom trims the buffer to its newest 500 rows. Those dropped rows
+  // still exist on the server; scrolling back up must fetch them again.
+  assert.equal(requestEarlierChatHistory('chat:exhausted-then-trimmed', trimmed), true)
+  assert.equal(h.lastBefore(), trimmed)
+  h.dispose()
+})
+
+test('a final page with rows establishes the end at its oldest row, not its request', () => {
+  const h = harness('chat:final-page-rows')
+  const asked = '2026-11-18T00:00:00.000Z'
+  const oldest = '2026-10-31T00:00:00.000Z'
+  h.page({ requestBefore: asked, hasMore: false, events: [
+    { id: 1, timestamp: oldest },
+    { id: 2, timestamp: '2026-11-01T00:00:00.000Z' },
+  ] })
+  assert.equal(requestEarlierChatHistory('chat:final-page-rows', oldest), false)
+  const trimmed = '2026-11-01T00:00:00.000Z'
+  assert.equal(requestEarlierChatHistory('chat:final-page-rows', trimmed), true)
+  assert.equal(h.lastBefore(), trimmed)
+  h.dispose()
+})
+
+test('refill replies and failed or newest-page reads preserve the known history end', () => {
+  const h = harness('chat:refill-end')
+  const oldest = '2026-10-31T00:00:00.000Z'
+  const trimmed = '2026-11-18T00:00:00.000Z'
+  h.page({ requestBefore: oldest, hasMore: false })
+  h.page({ requestBefore: trimmed, hasMore: true, events: [{ id: 1, timestamp: '2026-11-01T00:00:00.000Z' }] })
+  h.page({ requestBefore: trimmed, hasMore: false, error: 'query failed' })
+  h.page({ requestBefore: null, hasMore: false })
+  assert.equal(requestEarlierChatHistory('chat:refill-end', oldest), false)
+  assert.equal(requestEarlierChatHistory('chat:refill-end', trimmed), true)
+  h.dispose()
+})
