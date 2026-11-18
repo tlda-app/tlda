@@ -5376,6 +5376,21 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
   border-radius: 4px;
   background: rgba(255, 255, 255, 0.05);
 }
+.fleet-source-editor-reading-options { position: relative; }
+.fleet-source-editor-reading-options summary { cursor: pointer; padding: 3px 7px; list-style: none; }
+.fleet-source-editor-reading-options[open] > button {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 1;
+  white-space: nowrap;
+  background: var(--panel-bg, #20202c);
+  color: var(--text-bright, #ececff);
+  border: 1px solid var(--glass-5, #555);
+  border-radius: 4px;
+  padding: 6px 9px;
+  cursor: pointer;
+}
 .fleet-source-editor-face-btn,
 .fleet-source-editor-depth-btn,
 .fleet-source-editor-notes-btn,

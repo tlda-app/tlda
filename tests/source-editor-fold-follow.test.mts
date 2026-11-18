@@ -445,9 +445,10 @@ async function viewOnlyHarness(t: import('node:test').TestContext) {
   const sourceLanguageFor = new Function('latex', 'quartoEditing', 'syntaxHighlighting', 'sourceHighlightStyle', 'file',
     `${langFnSrc}; return sourceLanguageFor(file)`)
   const extensions = new Function('lineNumbers', 'sourceLanguageFor', 'EditorState', 'EditorView', 'sourceEditorTheme',
-    'foldStillness', 'cancelFollowForFold', 'file', 'quartoLockExtension', 'fileRef', 'showLockNotice', viewOnlyArraySrc)(
+    'foldStillness', 'cancelFollowForFold', 'file', 'quartoLockExtension', 'fileRef', 'showLockNotice', 'readingCompartment', viewOnlyArraySrc)(
     lineNumbers, (file: string) => sourceLanguageFor(latex, quartoEditing, syntaxHighlighting, highlight, file),
-    EditorState, EditorView, theme, foldStillness, cancel, 'deck.qmd', quartoLockExtension, { current: 'deck.qmd' }, () => {})
+    EditorState, EditorView, theme, foldStillness, cancel, 'deck.qmd', quartoLockExtension, { current: 'deck.qmd' }, () => {},
+    { current: new (await import('@codemirror/state')).Compartment() })
   const view = new EditorView({
     parent: document.getElementById('host')!,
     state: EditorState.create({ doc: deck, extensions }),

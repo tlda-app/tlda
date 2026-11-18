@@ -15,9 +15,9 @@ import { rChunkRanges, rChunkStartingAt } from './source-editor-chunks'
 
 /**
  * Fold depth, numbered as the deck's outline counts it: 1 shows sections,
- * 2 shows slides, 3 shows the top bullets.
+ * 2 shows slides, 3 shows the top bullets, 4 shows their sub-bullets.
  */
-export type FoldDepth = 1 | 2 | 3
+export type FoldDepth = 1 | 2 | 3 | 4
 
 export interface DepthFoldOptions {
   /**
@@ -27,6 +27,8 @@ export interface DepthFoldOptions {
    * inline without unfolding the slide's body bullets.
    */
   separateNotes?: boolean
+  /** Keep notes editable and visible when choosing an outline depth. */
+  showNotes?: boolean
 }
 
 const HEADING = /^(?:ATX|Setext)Heading(\d)$/
@@ -226,6 +228,27 @@ export function beforeNotesDiv(
   return { bodyRange, notesSpans: spans }
 }
 
+// At section depth, only the section's own notes are shown. Slide notes stay
+// inside their collapsed slides, just as in the reading outline.
+function sectionNotesFoldRanges(state: EditorState, range: { from: number; to: number }) {
+  const start = state.doc.lineAt(range.from).number
+  let end = state.doc.lineAt(range.to).number
+  for (let n = start + 1; n <= end; n++) {
+    if (/^##\s/.test(state.doc.line(n).text)) { end = n - 1; break }
+  }
+  const notes = scanNotesDivsInRange(state.doc, start + 1, end)
+  if (!notes.length) return null
+  const ranges = []
+  let from = range.from
+  for (const note of notes) {
+    const to = state.doc.line(note.openLine - 1).to
+    if (to > from) ranges.push({ from, to })
+    from = note.to
+  }
+  if (range.to > from) ranges.push({ from, to: range.to })
+  return ranges
+}
+
 /**
  * Custom CodeMirror `codeFolding` configuration that renders folded
  * `::: {.notes}` and `::: {.discussion}` blocks as dim `notes (N blocks)` pills,
@@ -288,6 +311,7 @@ export function depthFoldRanges(
   const parsed = state.update({}).state
   const tree = syntaxTree(parsed)
   const complete = tree.length >= parsed.doc.length
+  const notes = separateNotes ? scanNotesDivsInRange(parsed.doc) : []
   const starts = new Set<number>()
   tree.iterate({
     enter: node => {
@@ -297,7 +321,13 @@ export function depthFoldRanges(
         return false
       }
       // A top-level bullet with bullets under it: fold it to its first line.
-      if (depth === 3 && node.name === 'ListItem') {
+      if (depth >= 3 && node.name === 'ListItem') {
+        if (options?.showNotes && notes.some(note => node.from > note.from && node.from < note.to)) return false
+        let listDepth = 0
+        for (let parent = node.node.parent; parent; parent = parent.parent) {
+          if (parent.name === 'ListItem') listDepth++
+        }
+        if (listDepth < depth - 3) return undefined
         const nested = node.node.getChild('BulletList') || node.node.getChild('OrderedList')
         if (nested) starts.add(parsed.doc.lineAt(node.from).from)
         return false
@@ -308,21 +338,24 @@ export function depthFoldRanges(
   const ranges = [...starts].flatMap(start => {
     const range = foldable(parsed, start, parsed.doc.lineAt(start).to)
     if (!range) return []
-    if (depth === 3) return [beforeDivFence(parsed, range)]
+    if (separateNotes && depth === 1 && options?.showNotes) {
+      return sectionNotesFoldRanges(parsed, range) || [range]
+    }
+    if (depth >= 3) return [beforeDivFence(parsed, range)]
     if (separateNotes && depth === 2) {
       const split = beforeNotesDiv(parsed, range)
       if (split) {
         return [
           ...(split.bodyRange ? [split.bodyRange] : []),
-          ...split.notesSpans.map(s => ({ from: s.from, to: s.to })),
+          ...(options?.showNotes ? [] : split.notesSpans.map(s => ({ from: s.from, to: s.to }))),
         ]
       }
     }
     return [range]
   })
   const extraNotes =
-    separateNotes && depth === 3
-      ? scanNotesDivsInRange(parsed.doc, 1, parsed.doc.lines).map(s => ({ from: s.from, to: s.to }))
+    separateNotes && depth >= 2 && !options?.showNotes
+      ? notes.map(s => ({ from: s.from, to: s.to }))
       : []
 
   const dedup = new Map<string, { from: number; to: number }>()
@@ -367,6 +400,20 @@ export const structuralFolds: Extension = EditorState.transactionExtender.of(tr 
   foldedRanges(state).between(0, state.doc.length, (from, to) => {
     const startLine = state.doc.lineAt(from)
     if (from === startLine.to) {
+      // A section fold split around visible notes can resume at a notes close.
+      // Recompute from its real heading so edits never preserve arbitrary spans.
+      for (let n = /^\s*(?:#\s|:{3,}\s*$)/.test(startLine.text) ? startLine.number : 0; n >= 1; n--) {
+        const heading = state.doc.line(n)
+        if (!/^#{1,2}\s/.test(heading.text)) continue
+        if (/^#\s/.test(heading.text)) {
+          const section = foldable(state, heading.from, heading.to)
+          if (section && sectionNotesFoldRanges(state, section)?.some(r => r.from === from && r.to === to)) {
+            folded.add(rangeKey({ from, to }))
+            return
+          }
+        }
+        break
+      }
       const chunk = rChunkStartingAt(state, startLine.number)
       if (chunk) {
         if (chunk.to !== to) effects.push(unfoldEffect.of({ from, to }), foldEffect.of({ from: chunk.from, to: chunk.to }))
@@ -525,7 +572,10 @@ export function anchorLineForOutlineDepth(
   // depth === 3: top-level beat if cursor sits inside a nested bullet or block, else slide/section heading
   if (slide) {
     const beat = slide.items.find(it => cursorLine >= it.sourceLine && cursorLine <= it.endLine)
-    if (beat) return beat.sourceLine
+    if (beat) {
+      const child = depth === 4 ? (beat.children || []).find(it => cursorLine >= it.sourceLine && cursorLine <= it.endLine) : null
+      return child?.sourceLine ?? beat.sourceLine
+    }
     const note = slide.notes.find(nt => cursorLine >= nt.sourceLine && cursorLine <= nt.endLine)
     if (note) return note.sourceLine
     return slide.sourceLine
@@ -539,5 +589,6 @@ export const foldDepthKeymap = [
   { key: 'Ctrl-Alt-1', run: (view: EditorView) => { foldToDepth(view, 1); return true } },
   { key: 'Ctrl-Alt-2', run: (view: EditorView) => { foldToDepth(view, 2); return true } },
   { key: 'Ctrl-Alt-3', run: (view: EditorView) => { foldToDepth(view, 3); return true } },
+  { key: 'Ctrl-Alt-4', run: (view: EditorView) => { foldToDepth(view, 4); return true } },
   { key: 'Ctrl-Alt-0', run: unfoldToFull },
 ]

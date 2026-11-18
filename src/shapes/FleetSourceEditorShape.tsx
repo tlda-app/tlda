@@ -13,8 +13,8 @@ import {
 } from 'tldraw'
 import { normalizeSourceManifest, referencedRootsFromPaths } from '../../shared/source-manifest.mjs'
 import { remoteEditsStayOutOfHistory, undoPreservingRedoSelection as undo, viewSelectionGuard, vimEscapeBeforeCompletion, vimUndoRedoKeepingMode } from './source-editor-history'
-import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
-import { ChangeSet, Compartment, EditorState, Prec, RangeSetBuilder, StateEffect, StateField, Text, type RangeValue } from '@codemirror/state'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
+import { ChangeSet, Compartment, EditorState, Prec, RangeSetBuilder, StateEffect, StateField, Text, type Extension, type RangeValue } from '@codemirror/state'
 import { Decoration, EditorView, GutterMarker, gutterLineClass, keymap, lineNumbers, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, redo } from '@codemirror/commands'
 import { getOriginalDoc, unifiedMergeView, updateOriginalDoc } from '@codemirror/merge'
@@ -29,6 +29,9 @@ import { foldRChunks, quartoEditing } from './source-editor-quarto'
 import { anchorLineForOutlineDepth, foldStillness, foldToDepth, unfoldOutlineToRaw, unfoldToFull } from './source-editor-fold'
 import { quartoLockExtension, toggleHeadingLockInView } from './source-editor-lock'
 import { DeckOutlinePreviewFace, type PreviewOutlineDepth } from './DeckOutlinePreviewFace'
+import { outlineReading } from './source-editor-reading'
+import { useProjectPreambleMacros } from '../fleet/useProjectPreambleMacros'
+import { getActiveMacros } from '../katexMacros'
 import { parseDeckOutline } from '../../shared/deck-outline.mjs'
 import { deckSlideHref } from '../deckOutlineSources'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
@@ -281,7 +284,7 @@ import { createFleetShape, FLEET_TOOL_DIMS, isMyFleetShape, placeFleetShapeAtScr
 import './fleet-chat.css'
 
 export type QmdEditorFace = 'raw' | 'outline' | 'preview'
-export type OutlineFoldDepth = 1 | 2 | 3
+export type OutlineFoldDepth = 1 | 2 | 3 | 4
 
 interface PersistedQmdFaceState {
   face: QmdEditorFace
@@ -312,7 +315,7 @@ function readPersistedQmdFaceState(projectName: string | undefined, file: string
     if (!raw) return DEFAULT_QMD_FACE_STATE
     const parsed = JSON.parse(raw) as Partial<PersistedQmdFaceState>
     const face: QmdEditorFace = parsed.face === 'outline' || parsed.face === 'preview' ? parsed.face : 'raw'
-    const outlineDepth: OutlineFoldDepth = parsed.outlineDepth === 1 || parsed.outlineDepth === 3 ? parsed.outlineDepth : 2
+    const outlineDepth: OutlineFoldDepth = parsed.outlineDepth === 1 || parsed.outlineDepth === 3 || parsed.outlineDepth === 4 ? parsed.outlineDepth : 2
     const previewDepth: PreviewOutlineDepth =
       parsed.previewDepth === 1 || parsed.previewDepth === 3 || parsed.previewDepth === 4 ? parsed.previewDepth : 2
     const previewNotes = Boolean(parsed.previewNotes)
@@ -967,6 +970,8 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   const containerRef = useRef<HTMLDivElement>(null)
   const cmHostRef = useRef<HTMLDivElement>(null)
   const cmViewRef = useRef<EditorView | null>(null)
+  const readingCompartment = useRef(new Compartment())
+  const readingExtensionRef = useRef<Extension>([])
   const incomingEditabilityRef = useRef(new Compartment())
   const sourceLoadGenerationRef = useRef(0)
   const secondaryCmHostRef = useRef<HTMLDivElement>(null)
@@ -999,6 +1004,9 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   qmdFaceRef.current = qmdFace
   const outlineDepthRef = useRef(outlineDepth)
   outlineDepthRef.current = outlineDepth
+  const outlineNotesRef = useRef(previewNotes)
+  useEffect(() => { outlineNotesRef.current = previewNotes }, [previewNotes])
+  const projectMacros = useProjectPreambleMacros(doc?.projectName || '')
 
   const showLockNotice = (msg: string) => {
     setLockNotice(msg)
@@ -2014,6 +2022,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
               doc: text,
               extensions: [
                 lineNumbers(),
+                readingCompartment.current.of([]),
                 ...sourceLanguageFor(file),
                 quartoLockExtension({
                   enabled: () => /\.qmd$/i.test(fileRef.current),
@@ -2030,7 +2039,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
           cmViewRef.current = view
           foldChunksOnOpen(view, file)
           if (/\.qmd$/i.test(file) && qmdFaceRef.current === 'outline') {
-            foldToDepth(view, outlineDepthRef.current, { separateNotes: true })
+            foldToDepth(view, outlineDepthRef.current, { separateNotes: true, showNotes: outlineNotesRef.current })
           }
           setVimModeState('')
           setStatus('ready')
@@ -2250,6 +2259,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
             incomingEditabilityRef.current.of([]),
             ...(useVim ? [vim(), vimEscapeBeforeCompletion(leaveVimModeWithEscape)] : []),
             lineNumbers(),
+            readingCompartment.current.of([]),
             quartoLockExtension({
               enabled: () => /\.qmd$/i.test(fileRef.current),
               isRemoteSync: () => sourceRoomRemoteUpdateRef.current,
@@ -2319,7 +2329,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
         const view = new EditorView({ state: startState, parent: cmHostRef.current })
         foldChunksOnOpen(view, file)
         if (/\.qmd$/i.test(file) && qmdFaceRef.current === 'outline') {
-          foldToDepth(view, outlineDepthRef.current, { separateNotes: true })
+          foldToDepth(view, outlineDepthRef.current, { separateNotes: true, showNotes: outlineNotesRef.current })
         }
         const handleNativeKeydown = (event: KeyboardEvent) => {
           const key = String(event.key || '').toLowerCase()
@@ -2489,7 +2499,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
         const v = cmViewRef.current
         if (!v) return
         const anchorLine = anchorLineForOutlineDepth(v.state, currentLine, targetDepth)
-        foldToDepth(v, targetDepth, { separateNotes: true })
+        foldToDepth(v, targetDepth, { separateNotes: true, showNotes: previewNotes })
         const safeLine = Math.max(1, Math.min(anchorLine, v.state.doc.lines))
         const docLine = v.state.doc.line(safeLine)
         v.dispatch({
@@ -2523,7 +2533,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
     if (!view) return
     const curLine = view.state.doc.lineAt(view.state.selection.main.head).number
     const anchorLine = anchorLineForOutlineDepth(view.state, curLine, nextDepth)
-    foldToDepth(view, nextDepth, { separateNotes: true })
+    foldToDepth(view, nextDepth, { separateNotes: true, showNotes: previewNotes })
     const safeLine = Math.max(1, Math.min(anchorLine, view.state.doc.lines))
     const docLine = view.state.doc.line(safeLine)
     view.dispatch({
@@ -2661,7 +2671,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
     const line = view.state.doc.line(Math.max(1, Math.min(lineNumber, view.state.doc.lines)))
     view.dispatch({ effects: EditorView.scrollIntoView(line.from, { y: 'center' }) })
   }
-  const showLineInDocument = (lineNumber: number) => {
+  const showLineInDocument = useCallback((lineNumber: number) => {
     const mainEditor = typeof window === 'undefined' ? undefined
       : (window as Window & { __tldraw_editor__?: HtmlCenteringEditor }).__tldraw_editor__
     if (!mainEditor) return
@@ -2669,7 +2679,21 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
     if (!centerDocumentOnHtmlSourceLine(mainEditor, file, lineNumber, 1, originatingShapeId, { current: null })) {
       centerDocumentOnSourceLine(mainEditor, lookupRef.current, file, lineNumber)
     }
-  }
+  }, [file])
+
+  useEffect(() => {
+    const extension = isQmd && qmdFace === 'outline'
+      ? outlineReading({ project: doc?.projectName || '', file, pictures: previewPictures,
+        macros: { ...getActiveMacros(), ...projectMacros }, jump: showLineInDocument })
+      : []
+    readingExtensionRef.current = extension
+    const view = cmViewRef.current
+    if (view) view.dispatch({ effects: readingCompartment.current.reconfigure(extension) })
+  }, [isQmd, qmdFace, doc?.projectName, file, previewPictures, projectMacros, showLineInDocument])
+  useEffect(() => {
+    const view = cmViewRef.current
+    if (view) view.dispatch({ effects: readingCompartment.current.reconfigure(readingExtensionRef.current) })
+  }, [status])
 
   const handlePointerDown = (e: any) => {
     stopEventPropagation(e)
@@ -3252,7 +3276,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
         {showFacebar && (
           <div className="fleet-source-editor-facebar" onPointerDown={stopEventPropagation}>
             <div className="fleet-source-editor-faces" role="tablist" aria-label="Editor face">
-              {(['raw', 'outline', 'preview'] as const).map(face => (
+              {(['raw', 'outline'] as const).map(face => (
                 <button
                   key={face}
                   type="button"
@@ -3261,17 +3285,31 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
                   className={`fleet-source-editor-face-btn${qmdFace === face ? ' is-active' : ''}`}
                   onClick={() => switchQmdFace(face)}
                 >
-                  {face === 'raw' ? 'Raw' : face === 'outline' ? 'Outline' : 'Preview'}
+                  {face === 'raw' ? 'Raw' : 'Outline'}
                 </button>
               ))}
+              <details className="fleet-source-editor-reading-options">
+                <summary title="More reading options">⋯</summary>
+                <button type="button" onClick={event => {
+                  event.currentTarget.closest('details')?.removeAttribute('open')
+                  switchQmdFace('preview')
+                }}>
+                  Read-only preview
+                </button>
+              </details>
             </div>
             {qmdFace === 'outline' && (
               <>
+                <button type="button" className={`fleet-source-editor-notes-btn${previewPictures ? ' is-active' : ''}`}
+                  aria-pressed={previewPictures} onClick={() => setPreviewPictures(value => !value)}>
+                  Pictures
+                </button>
                 <div className="fleet-source-editor-depths" role="group" aria-label="Outline depth">
                   {([
                     [1, '1', '1: Sections'],
                     [2, '2', '2: Slides'],
                     [3, '3', '3: Top bullets'],
+                    [4, '4', '4: Sub-bullets'],
                   ] as const).map(([d, label, tip]) => (
                     <button
                       key={d}
@@ -3285,6 +3323,15 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
                     </button>
                   ))}
                 </div>
+                <button type="button" className={`fleet-source-editor-notes-btn${previewNotes ? ' is-active' : ''}`}
+                  aria-pressed={previewNotes} onClick={() => {
+                    const next = !previewNotes
+                    setPreviewNotes(next)
+                    const view = cmViewRef.current
+                    if (view) foldToDepth(view, outlineDepth, { separateNotes: true, showNotes: next })
+                  }}>
+                  Notes
+                </button>
                 <button
                   type="button"
                   className="fleet-source-editor-lib-btn"

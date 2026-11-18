@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { EditorState } from '@codemirror/state'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
-import { depthFoldRanges } from '../src/shapes/source-editor-fold'
+import { foldEffect, foldedRanges, codeFolding } from '@codemirror/language'
+import { depthFoldRanges, structuralFolds } from '../src/shapes/source-editor-fold'
 
 const deck = [
   '# Section one',          // 1
@@ -46,4 +47,39 @@ test('depth 2 folds each slide to its title', () => {
 
 test('depth 3 folds each top bullet that has bullets under it, nothing deeper, and never a div closing fence', () => {
   assert.deepEqual(lines(3), [[5, 7], [10, 12], [17, 19]])
+})
+
+test('depth 4 shows sub-bullets while folding deeper bullets and keeping chunks folded', () => {
+  const ranges=depthFoldRanges(state,4).ranges.map(r=>[state.doc.lineAt(r.from).number,state.doc.lineAt(r.to).number])
+  assert.deepEqual(ranges,[[10,12],[18,19]])
+})
+
+test('Notes shows editable note contents at slide depth without opening ordinary slide bodies', () => {
+  const hidden=depthFoldRanges(state,2,{separateNotes:true}).ranges
+  const shown=depthFoldRanges(state,2,{separateNotes:true,showNotes:true}).ranges
+  const coversNote=(r:{from:number;to:number})=>r.from<state.doc.line(18).from&&r.to>=state.doc.line(18).to
+  assert.ok(hidden.some(coversNote))
+  assert.ok(!shown.some(coversNote))
+  assert.ok(shown.some(r=>r.from===state.doc.line(3).to),'ordinary slide body remains folded')
+})
+
+test('section Notes exposes only section notes, and their surrounding folds survive an edit', () => {
+  let state = EditorState.create({ doc: '# Section\n\nIntro\n\n::: {.notes}\nSection note\n:::\n\n## Slide\nBody\n::: {.notes}\nSlide note\n:::\n',
+    extensions: [markdown({ base: markdownLanguage }), codeFolding(), structuralFolds] })
+  const ranges = depthFoldRanges(state, 1, { separateNotes: true, showNotes: true }).ranges
+  const covers = (line: number) => ranges.some(r => r.from < state.doc.line(line).from && r.to >= state.doc.line(line).to)
+  assert.equal(covers(3), true)
+  assert.equal(covers(6), false)
+  assert.equal(covers(12), true)
+  state = state.update({ effects: ranges.map(r => foldEffect.of(r)) }).state
+  state = state.update({ changes: { from: state.doc.line(6).to, insert: ' edited' }, userEvent: 'input.type' }).state
+  assert.equal(foldedRanges(state).size, ranges.length)
+  assert.match(state.doc.line(6).text, /edited$/)
+})
+
+test('Notes reveals nested note text at bullet depths', () => {
+  for (const depth of [3, 4] as const) {
+    const shown = depthFoldRanges(state, depth, { separateNotes: true, showNotes: true }).ranges
+    assert.ok(!shown.some(r => r.from < state.doc.line(19).from && r.to >= state.doc.line(19).to))
+  }
 })

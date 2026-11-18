@@ -1,0 +1,149 @@
+import { StateField, type EditorState, type Extension, type Range } from '@codemirror/state'
+import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view'
+import { createRoot, type Root } from 'react-dom/client'
+import { parseDeckOutline, type DeckOutlineItem } from '../../shared/deck-outline.mjs'
+import { createOutlineRichHtmlRenderer, escapeHtml, extractQmdMacros, type KatexMacroMap } from '../deckOutlineRichText'
+import { SlidePicture } from '../SlidePicture'
+
+interface ReadingOptions {
+  project: string
+  file: string
+  pictures: boolean
+  macros: KatexMacroMap
+  jump: (line: number) => void
+}
+
+// These are decorations of the existing source document. Selecting a rendered
+// line exposes its original text in the same editor, with the same history,
+// locks and collaboration transaction filters.
+class ReadingText extends WidgetType {
+  readonly html: string
+  readonly kind: string
+  constructor(html: string, kind: string) { super(); this.html = html; this.kind = kind }
+  override eq(other: ReadingText) { return this.html === other.html && this.kind === other.kind }
+  override toDOM(view: EditorView) {
+    const span = document.createElement('span')
+    span.className = `cm-outline-reading-text cm-outline-reading-${this.kind}`
+    span.innerHTML = this.html
+    span.addEventListener('mousedown', event => {
+      if (event.button !== 0) return
+      event.preventDefault()
+      const line = view.state.doc.lineAt(view.posAtDOM(span))
+      view.dispatch({ selection: { anchor: line.from }, userEvent: 'select.pointer' })
+      view.focus()
+    })
+    return span
+  }
+  override ignoreEvent() { return true }
+}
+
+const pictureRoots = new WeakMap<HTMLElement, Root>()
+class ReadingPicture extends WidgetType {
+  readonly options: ReadingOptions
+  readonly id: string
+  readonly title: string
+  constructor(options: ReadingOptions, id: string, title: string) {
+    super(); this.options = options; this.id = id; this.title = title
+  }
+  override eq(other: ReadingPicture) {
+    return this.options.project === other.options.project && this.options.file === other.options.file
+      && this.id === other.id && this.title === other.title
+  }
+  override toDOM(view: EditorView) {
+    const host = document.createElement('div')
+    host.className = 'cm-outline-reading-picture'
+    // CodeMirror may construct/destroy a widget during a React update. Mount
+    // after that update and unmount when CodeMirror releases this actual DOM.
+    queueMicrotask(() => {
+      if (!host.isConnected) return
+      const root = createRoot(host)
+      pictureRoots.set(host, root)
+      root.render(<SlidePicture project={this.options.project} file={this.options.file}
+        slideId={this.id} title={this.title}
+        onClick={() => this.options.jump(view.state.doc.lineAt(view.posAtDOM(host)).number)} />)
+    })
+    return host
+  }
+  override destroy(host: HTMLElement) {
+    const root = pictureRoots.get(host)
+    if (root) queueMicrotask(() => root.unmount())
+    pictureRoots.delete(host)
+  }
+  override ignoreEvent() { return true }
+}
+
+export function outlineReading(options: ReadingOptions): Extension {
+  const readSource = (source: string, previous?: { macroKey: string; rendered: Map<string, string> }) => {
+    const outline = parseDeckOutline({ source, sourceFile: options.file })
+    const rows = new Map<number, { text: string; kind: string; endLine: number }>()
+    const pictures = new Map<number, { id: string; title: string }>()
+    const items = (entries: DeckOutlineItem[]) => {
+      for (const item of entries) {
+        // Children have their own decorations. Selecting any part of this
+        // source span exposes the entire original block for direct editing.
+        const childLines = [...(item.children || []), ...(item.frameItems || [])].map(child => child.sourceLine)
+        const endLine = Math.min(item.endLine, ...childLines.map(line => line - 1))
+        rows.set(item.sourceLine, { text: item.text, kind: 'beat', endLine })
+        items(item.children || [])
+        items(item.frameItems || [])
+      }
+    }
+    const sections = [...outline.sections, ...outline.library.filter(e => e.kind === 'section')]
+    const slides = [...outline.orphanSlides, ...outline.sections.flatMap(s => s.slides), ...outline.librarySlides]
+    for (const section of sections) {
+      rows.set(section.sourceLine, { text: section.title, kind: 'section', endLine: section.sourceLine })
+      items(section.epigraphItems)
+    }
+    for (const slide of slides) {
+      rows.set(slide.sourceLine, { text: slide.title, kind: 'slide', endLine: slide.sourceLine })
+      items(slide.items)
+      if (!slide.library) pictures.set(slide.sourceLine, { id: slide.id, title: slide.title })
+    }
+    const localMacros = extractQmdMacros(source)
+    const macroKey = JSON.stringify(localMacros)
+    const render = createOutlineRichHtmlRenderer({ ...options.macros, ...localMacros })
+    const rendered = new Map<string, string>()
+    for (const row of rows.values()) {
+      rendered.set(row.text, (previous?.macroKey === macroKey ? previous.rendered.get(row.text) : undefined)
+        ?? render(row.text).__html)
+    }
+    return { rows, pictures, macroKey, rendered }
+  }
+  type ReadingSource = ReturnType<typeof readSource>
+  const decorate = (state: EditorState, source: ReadingSource) => {
+    const ranges: Range<Decoration>[] = []
+    for (const [number, row] of source.rows) {
+      const line = state.doc.line(number)
+      const end = state.doc.line(Math.max(number, row.endLine)).to
+      const selected = state.selection.ranges.some(r => r.from <= end && r.to >= line.from)
+      if (!selected && line.length) {
+        const prefix = row.kind === 'beat' ? line.text.match(/^\s*(?:[-+*]|\d+[.)])\s+/)?.[0] || '' : ''
+        const html = `<span class="cm-outline-reading-prefix">${escapeHtml(prefix)}</span>${source.rendered.get(row.text)}`
+        ranges.push(Decoration.replace({ widget: new ReadingText(html, row.kind) }).range(line.from, end))
+      }
+    }
+    if (options.pictures) for (const [number, picture] of source.pictures) {
+      ranges.push(Decoration.widget({ widget: new ReadingPicture(options, picture.id, picture.title), block: true, side: -1 }).range(state.doc.line(number).to))
+    }
+    return Decoration.set(ranges, true)
+  }
+  const field = StateField.define<{ source: ReadingSource; decorations: DecorationSet }>({
+    create(state) {
+      const source = readSource(state.doc.toString())
+      return { source, decorations: decorate(state, source) }
+    },
+    update(value, tr) {
+      if (!tr.docChanged && !tr.selection) return value
+      const source = tr.docChanged ? readSource(tr.newDoc.toString(), value.source) : value.source
+      return { source, decorations: decorate(tr.state, source) }
+    },
+    provide: f => EditorView.decorations.from(f, value => value.decorations),
+  })
+  return [field, EditorView.theme({
+    '.cm-outline-reading-text': { fontFamily: 'var(--font-ui, sans-serif)', whiteSpace: 'normal', cursor: 'text', color: 'var(--text-bright)' },
+    '.cm-outline-reading-section': { fontWeight: '650', fontSize: '1.15em' },
+    '.cm-outline-reading-slide': { fontWeight: '600' },
+    '.cm-outline-reading-prefix': { whiteSpace: 'pre' },
+    '.cm-outline-reading-picture': { width: 'min(100%, 320px)', margin: '6px 0 12px 20px' },
+  })]
+}
