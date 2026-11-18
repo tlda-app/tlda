@@ -122,6 +122,49 @@ test('releasing one consumer during verification refuses its picture without can
   } finally { verification.resolve(); first.release(); second.release(); captureFrames = undefined; await flush() }
 })
 
+test('a released picture can reenter while its neighbour still owns the active batch', async () => {
+  const verification = deferred(), neighbour = deferred()
+  const batches: string[][] = []
+  let firstSignal: AbortSignal | undefined
+  captureFrames = async opts => {
+    const slides = opts.captureSlideMap!.map(slide => slide.id)
+    batches.push(slides)
+    if (batches.length === 1) firstSignal = opts.signal
+    const frames = slides.map(id => pictureFrame(id))
+    for (const frame of frames) {
+      if (frame.slideId === 's1') await neighbour.promise
+      await opts.onFrame?.(frame)
+    }
+    return { frames }
+  }
+  const source = { ...deck('partial-reentry'), url: '/docs/partial-reentry/deck.html', verify: () => verification.promise }
+  const first = requestSlidePicture(source, 's0', 480), second = requestSlidePicture(source, 's1', 480)
+  const cancelled = assert.rejects(first.promise, /no longer visible/)
+  let replacement: ReturnType<typeof requestSlidePicture> | undefined
+  try {
+    await flush(); first.release(); verification.resolve(); await cancelled
+    replacement = requestSlidePicture(source, 's0', 480)
+    // Handle either result during cleanup too, so the old-source control fails
+    // at the ownership assertion rather than as an unhandled rejection.
+    void replacement.promise.catch(() => {})
+    assert.notEqual(replacement.promise, first.promise, 'reentry must not inherit the settled rejection')
+    await flush()
+    assert.deepEqual(batches, [['s0', 's1']], 'replacement waits for the existing batch')
+    assert.equal(running, 1)
+    assert.equal(firstSignal?.aborted, false, 'the visible neighbour keeps its runner')
+    neighbour.resolve()
+    assert.equal((await second.promise).slideId, 's1')
+    const picture = await replacement.promise
+    assert.equal(cachedSlidePicture(source.url, 's0'), picture)
+    assert.deepEqual(batches, [['s0', 's1'], ['s0']], 'old-batch cleanup preserves the new waiting job')
+    assert.equal(maximum, 1)
+  } finally {
+    verification.resolve(); neighbour.resolve(); first.release(); second.release(); replacement?.release()
+    await Promise.allSettled([cancelled, second.promise, ...(replacement ? [replacement.promise] : [])])
+    await flush(); captureFrames = undefined
+  }
+})
+
 test('a new request keeps ownership when an aborted runner finishes verification', async () => {
   const verification = deferred()
   captureFrames = async opts => { const frame = pictureFrame('s0'); await opts.onFrame?.(frame); return { frames: [frame] } }

@@ -184,7 +184,7 @@ export function requestSlidePicture(deck: PictureDeck, slideId: string, pixels: 
   const cached = pictures.get(key)
   if (cached) return { key, promise: Promise.resolve(cached), release() {} }
   let job = waiting.get(key)
-  if (job && active?.controller.signal.aborted && active.jobs.includes(job)) job = undefined
+  if (job && (job.settled || (active?.controller.signal.aborted && active.jobs.includes(job)))) job = undefined
   if (!job) {
     let resolve!: Job['resolve'], reject!: Job['reject']
     const promise = new Promise<SlidePictureResult>((yes, no) => { resolve = yes; reject = no })
@@ -200,7 +200,7 @@ export function requestSlidePicture(deck: PictureDeck, slideId: string, pixels: 
     released = true
     held.users--
     if (held.users === 0 && !active?.jobs.includes(held)) {
-      waiting.delete(key)
+      if (waiting.get(key) === held) waiting.delete(key)
       held.settled = true
       held.reject(new Error('Picture is no longer visible'))
     }
