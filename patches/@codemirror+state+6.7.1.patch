@@ -1,0 +1,44 @@
+diff --git a/node_modules/@codemirror/state/dist/index.js b/node_modules/@codemirror/state/dist/index.js
+--- a/node_modules/@codemirror/state/dist/index.js
++++ b/node_modules/@codemirror/state/dist/index.js
+@@ -3364,13 +3364,16 @@
+     minPointSize = -1) {
+         let cursor = new SpanCursor(sets, null, minPointSize).goto(from), pos = from;
+-        let openRanges = cursor.openStart;
++        let openRanges = cursor.openStart, firstPoint = true;
+         for (;;) {
+             let curTo = Math.min(cursor.to, to);
+             if (cursor.point) {
+                 let active = cursor.activeForPoint(cursor.to);
+-                let openCount = cursor.pointFrom < from ? active.length + 1
++                // A later overlapping point was masked by the preceding point,
++                // so it must open even when its source range starts before from.
++                let openCount = firstPoint && cursor.pointFrom < from ? active.length + 1
+                     : cursor.point.startSide < 0 ? active.length
+                         : Math.min(active.length, openRanges);
+                 iterator.point(pos, curTo, cursor.point, active, openCount, cursor.pointRank);
++                firstPoint = false;
+                 openRanges = Math.min(cursor.openEnd(curTo), active.length);
+             }
+diff --git a/node_modules/@codemirror/state/dist/index.cjs b/node_modules/@codemirror/state/dist/index.cjs
+--- a/node_modules/@codemirror/state/dist/index.cjs
++++ b/node_modules/@codemirror/state/dist/index.cjs
+@@ -3368,13 +3368,16 @@
+     minPointSize = -1) {
+         let cursor = new SpanCursor(sets, null, minPointSize).goto(from), pos = from;
+-        let openRanges = cursor.openStart;
++        let openRanges = cursor.openStart, firstPoint = true;
+         for (;;) {
+             let curTo = Math.min(cursor.to, to);
+             if (cursor.point) {
+                 let active = cursor.activeForPoint(cursor.to);
+-                let openCount = cursor.pointFrom < from ? active.length + 1
++                // A later overlapping point was masked by the preceding point,
++                // so it must open even when its source range starts before from.
++                let openCount = firstPoint && cursor.pointFrom < from ? active.length + 1
+                     : cursor.point.startSide < 0 ? active.length
+                         : Math.min(active.length, openRanges);
+                 iterator.point(pos, curTo, cursor.point, active, openCount, cursor.pointRank);
++                firstPoint = false;
+                 openRanges = Math.min(cursor.openEnd(curTo), active.length);
+             }
