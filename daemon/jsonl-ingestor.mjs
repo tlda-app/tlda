@@ -910,6 +910,7 @@ export function createJsonlIngestor({
   const COMMAND_WRITES_RE = /(?:^|[^0-9&>])>{1,2}\s*(?!&|\/dev\/null)\S|\b(?:sed|perl)\s+(?:-\w+\s+)*-i|\b(?:python3?|node|ruby|tee|mv|cp|rm|rsync|patch|apply_patch|truncate|touch|ln)\b|\bgit\s+(?:checkout|restore|apply|am|merge|pull|reset|stash|cherry-pick|rebase|switch|mv|rm)\b/
   function recordCommand(agentId, command, workdir = null) {
     if (!agentId || typeof command !== 'string' || !command) return
+    if (workdir != null && typeof workdir !== 'string') return
     if (!COMMAND_WRITES_RE.test(command)) return
     const agent = getAgents().find(item => item.id === agentId)
     // Shell tools can execute outside the process binding's launch directory.

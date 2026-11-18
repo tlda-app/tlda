@@ -90,13 +90,14 @@ test('completed shell qualification uses execution cwd, not the same-named launc
   assert.equal(h.ingestor.resolveEditor([join(h.project, 'decks/deck.qmd')])[0]?.agentId, 'fleet:direct-editor')
 })
 
-for (const form of ['absolute', 'relative', 'absent']) {
+for (const form of ['absolute', 'relative', 'absent', 'null', 'empty']) {
   test(`shell call qualification preserves ${form} workdir semantics`, async t => {
     const h = await qualificationHarness(t)
-    const workdir = form === 'absolute' ? h.project : form === 'relative' ? 'items/project' : undefined
+    const workdir = { absolute: h.project, relative: 'items/project', null: null, empty: '' }[form]
     h.dispatch(shellCall({ cmd: "python3 -c \"open('decks/deck.qmd','w').write('text')\"", workdir }))
-    const target = form === 'absent' ? h.launch : h.project
-    const other = form === 'absent' ? h.project : h.launch
+    const overridden = form === 'absolute' || form === 'relative'
+    const target = overridden ? h.project : h.launch
+    const other = overridden ? h.launch : h.project
     assert.equal(h.ingestor.resolveEditor([join(target, 'decks/deck.qmd')])[0]?.agentId, h.agentId)
     assert.deepEqual(h.ingestor.resolveEditor([join(other, 'decks/deck.qmd')]), [])
     const expired = Date.now() + 10 * 60 * 1000 + 1
@@ -104,6 +105,19 @@ for (const form of ['absolute', 'relative', 'absent']) {
     assert.deepEqual(h.ingestor.resolveEditor([join(target, 'decks/deck.qmd')]), [], 'command attribution expires')
   })
 }
+
+test('malformed workdirs do not poison qualification or credit either directory', async t => {
+  const h = await qualificationHarness(t)
+  const cmd = "python3 -c \"open('decks/deck.qmd','w').write('text')\""
+  for (const workdir of [true, {}, 123, []]) {
+    assert.doesNotThrow(() => h.dispatch(shellCall({ cmd, workdir })))
+    assert.deepEqual(h.ingestor.resolveEditor([join(h.launch, 'decks/deck.qmd')]), [])
+    assert.deepEqual(h.ingestor.resolveEditor([join(h.project, 'decks/deck.qmd')]), [])
+  }
+  h.dispatch(shellCall({ cmd, workdir: h.project }))
+  assert.equal(h.ingestor.resolveEditor([join(h.project, 'decks/deck.qmd')])[0]?.agentId, h.agentId)
+  assert.deepEqual(h.ingestor.resolveEditor([join(h.launch, 'decks/deck.qmd')]), [])
+})
 
 test('relative cd starts from supplied workdir and read-only commands remain excluded', async t => {
   const h = await qualificationHarness(t)
