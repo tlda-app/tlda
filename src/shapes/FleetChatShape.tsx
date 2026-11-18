@@ -143,7 +143,7 @@ import { clientPointToPage } from '../wm/viewport-coordinates'
 import { fleetInteractionFrame, fleetPointerEventPagePoint } from '../wm/fleet-interaction-frame'
 import { useFleetInteractionFrame } from '../wm/useFleetInteractionFrame'
 import { cancelWMDrop, finishWMDrop, registerWMDropTarget, updateWMDrop, type WMDropPayload } from '../wm/drop-targets'
-import { CHAT_DOC_LINK_SELECTOR, chatPlaceLink, chatRecordReference, openChatRecordReference, openChatFileCard, openChatPlaceLink, openChatMarkdownColumn, openMarkdownChipFromTarget as openMarkdownChipFromTargetElement } from './fleet-chat-markdown-open'
+import { CHAT_DOC_LINK_SELECTOR, chatPlaceLink, chatRecordReference, openChatRecordReference, openChatFileCard, openChatPlaceLink, prefetchChatDocument, forgetPrefetchedChatDocument, openChatMarkdownColumn, openMarkdownChipFromTarget as openMarkdownChipFromTargetElement } from './fleet-chat-markdown-open'
 import { MINI_CHAT_TYPE } from './miniChatType'
 import { consumeBulletContexts, subscribeBulletContext, getBulletContexts } from '../stores/bulletContextStore'
 import { clearComposerDraft, peekClearedComposerDraft, stashClearedComposerDraft, takeClearedComposerDraft, dropClearedComposerDraft } from '../stores/composerDraftStore'
@@ -4934,7 +4934,7 @@ function FleetChatInner({ shape }: { shape: any }) {
   const handleDocLinkClick = useCallback((e: React.MouseEvent) => {
     if (e.button !== 0) return
     if ((e.target as HTMLElement).closest('a[href]') && (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)) return
-    if (openChatPlaceLink(editor, e.target as HTMLElement, shapeContainerRef.current)) {
+    if (openChatPlaceLink(editor, e.target as HTMLElement, shapeContainerRef.current, message => addToast({ title: message, severity: 'error' }))) {
       e.preventDefault()
       e.stopPropagation()
       return
@@ -5015,7 +5015,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       }
     }
     editor.centerOnPoint(canvasPos, { animation: { duration: 300 } })
-  }, [doc, refResolver, editor, handleRefChipClick, openMarkdownChipFromTarget, openAgentChatFromTarget, openRecordFromTarget])
+  }, [doc, refResolver, editor, handleRefChipClick, openMarkdownChipFromTarget, openAgentChatFromTarget, openRecordFromTarget, addToast])
 
   const inputAreaRef = useRef<HTMLDivElement>(null)
   const dragClearTimerRef = useRef<number | null>(null)
@@ -5166,6 +5166,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       if (hoverSeq !== chipHoverSeq) return
       if (dragCoordinator.isActive || hasActiveFleetPill()) return
       if (!chip.matches(':hover')) return
+      prefetchChatDocument(chip)
       const stillHovered = () => hoverSeq === chipHoverSeq && chip.isConnected && chip.matches(':hover')
       const showPopover = (html: string) => {
         const popover = document.createElement('div')
@@ -5426,6 +5427,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       if (!chip) return
       const related = e.relatedTarget as HTMLElement | null
       if (related instanceof Node && chip.contains(related)) return
+      forgetPrefetchedChatDocument(chip as HTMLElement)
       ++chipHoverSeq
       chipHoverAbort?.abort()
       if (related?.closest('.chip-hover-popover')) return
@@ -8253,7 +8255,7 @@ function FleetChatInner({ shape }: { shape: any }) {
         // for every pointer type; suppress a follow-up native mouse click if the
         // browser still emits one.
         if (downTargetEl) {
-          if (!openChatPlaceLink(editor, downTargetEl, shapeContainerRef.current)
+          if (!openChatPlaceLink(editor, downTargetEl, shapeContainerRef.current, message => addToast({ title: message, severity: 'error' }))
             && !openRecordFromTarget(downTargetEl)
             && !openAgentChatFromTarget(downTargetEl)
             && !openMarkdownChipFromTarget(downTargetEl, () => {})) openChatFileCard(editor, downTargetEl, shapeContainerRef.current)

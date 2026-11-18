@@ -42,8 +42,12 @@ import {
   frameFromHudPresence,
   type FleetInteractionFrame,
 } from '../wm/fleet-interaction-frame'
-import { CHIP_OPEN_FAILED, openChatRecordReference, resolveLiveMarkdown } from './fleet-chat-markdown-open'
+import { CHIP_OPEN_FAILED, openChatDocument, openChatRecordReference, resolveLiveMarkdown } from './fleet-chat-markdown-open'
 import { createDocCard, docPlaceCard } from './InlineDocShape'
+import { htmlIframeElements, whenHtmlIframeLoaded } from '../htmlIframeRegistry'
+import { placeElement } from '../slideFramePlace'
+import type { AnnotationViewerSlideFrame } from '../wm/annotation-viewer-surface'
+import { appendToken } from '../authToken'
 import { createMiniChat } from './MiniChatShape'
 import { type UiIntentTransaction } from '../uiIntentTelemetry'
 import {
@@ -299,20 +303,17 @@ async function createMarkdownDocviewShapeFromPill(
       showError?.(CHIP_OPEN_FAILED)
       return true
     }
-    // Resolve exactly as a click on the same chip does, then set the document
-    // down where it was dropped, as a card on the canvas: the click opens the
-    // viewer, the drop puts what the viewer shows next to the work.
+    // The source chip and its rendered link open the same Markdown panel.
     const resolved = await resolveLiveMarkdown(projectName, filePath, title, fileUrl)
     if (!resolved.ok) {
       console.error('[fleet-pill] markdown chip drop: live resolve failed; no card', { title, filePath, project: projectName, error: resolved.error })
       showError?.(CHIP_OPEN_FAILED)
       return true
     }
-    createDocCard(editor, pagePoint, {
-      url: `/docs/${projectName}/${resolved.outputFile}`,
-      title: resolved.title || markdownBasenameFallback(filePath) || title,
-      file: resolved.outputFile.replace(/\.html$/i, '.md'),
-    })
+    await createMarkdownDocviewFromContent(editor, pagePoint, resolved.title || markdownBasenameFallback(filePath) || title, '', {
+      materializedDoc: projectName,
+      materializedFile: resolved.outputFile,
+    }, `/docs/${projectName}/${resolved.outputFile}`)
     return true
   } catch (e) {
     console.error('[fleet-pill] markdown chip drop failed; opening no document:', e instanceof Error ? e.message : e)
@@ -328,6 +329,7 @@ export async function createMarkdownDocviewFromContent(
   markdown: string,
   meta: Record<string, unknown> = {},
   overrideUrl?: string,
+  place?: AnnotationViewerSlideFrame['place'] | null,
 ) {
   const materialized = await createTemporaryMarkdownColumn(editor, pagePoint, title, markdown, meta, overrideUrl)
   if (!materialized?.shapeId) return true
@@ -335,7 +337,7 @@ export async function createMarkdownDocviewFromContent(
   // drop's page point. Every caller resolves that point through the WM for the
   // viewport its gesture happened in, so it is already the coordinate the panel
   // needs and there is nothing for a projection to add.
-  await createFleetShape(editor, 'fleet-docview', pagePoint.x, pagePoint.y, {
+  const panelId = await createFleetShape(editor, 'fleet-docview', pagePoint.x, pagePoint.y, {
     w: MARKDOWN_DOCVIEW_W,
     h: MARKDOWN_DOCVIEW_H,
     sources: '[]',
@@ -347,6 +349,31 @@ export async function createMarkdownDocviewFromContent(
     targetShapeId: String(materialized.shapeId),
     useFullBounds: true,
   })
+  if (panelId && place) {
+    // The panel appears immediately. Its existing document-load signal lets a
+    // link focus its heading or line once the actual rendered page is ready.
+    const shapeId = String(materialized.shapeId)
+    // Match the iframe URL, including its shape identity. The registry answers
+    // completed loads, including an already-finished load; an iframe element
+    // alone can still contain the previous document during navigation.
+    const frameUrl = new URL(appendToken(`${materialized.url}${materialized.url.includes('?') ? '&' : '?'}_tldaShape=${shapeId}`), window.location.href).href
+    const waiting = whenHtmlIframeLoaded(shapeId, frameUrl)
+    const timeout = window.setTimeout(waiting.dispose, 10000)
+    try {
+      const iframe = await waiting.loaded ? htmlIframeElements.get(shapeId) : null
+      const doc = iframe?.contentDocument
+      const element = doc && placeElement(doc, place)
+      const page = editor.getShape(materialized.shapeId) as { props?: { w?: number } } | undefined
+      if (element && iframe && page && editor.getShape(panelId as TLShapeId)) {
+        const scale = (page.props?.w || 800) / Math.max(1, iframe.contentWindow?.innerWidth || 800)
+        const top = (element.getBoundingClientRect().top + (iframe.contentWindow?.scrollY || 0)) * scale
+        editor.updateShape({ id: panelId as TLShapeId, type: 'fleet-docview', props: { useFullBounds: false, yTop: Math.max(0, top - 24), yBottom: 0 } } as unknown as Parameters<Editor['updateShape']>[0])
+      }
+    } finally {
+      window.clearTimeout(timeout)
+      waiting.dispose()
+    }
+  }
   return true
 }
 
@@ -653,10 +680,14 @@ export async function dropPillOnTarget(
     const placeCard = isFleetPillRecord(pill) && pillType === 'doc' && String(pill.props.value).startsWith('tlda:')
       ? docPlaceCard(String(pill.props.value).slice(5), String(pill.props.displayName || 'document'))
       : null
-    if (placeCard) {
+    if (placeCard && isFleetPillRecord(pill)) {
       // Through the screen point: a drag from a HUD panel (search) arrives in
       // the HUD's frame, and the card lives on the document.
-      createDocCard(createEditor, createEditor.screenToPage(pagePointToClient(hitEditor, targetPagePoint, frame.viewportId)), placeCard)
+      try {
+        await openChatDocument(createEditor, createEditor.screenToPage(pagePointToClient(hitEditor, targetPagePoint, frame.viewportId)), String(pill.props.value).slice(5), placeCard.title)
+      } catch (error) {
+        showError?.(`Could not open ${placeCard.title}: ${error instanceof Error ? error.message : String(error)}`)
+      }
       return
     }
     // A message dropped on the document peels its conversation into a mini chat

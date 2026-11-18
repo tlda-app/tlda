@@ -37,7 +37,7 @@ test('every failure path both logs and tells the person who clicked', () => {
     const window = lines.slice(at, at + 8).join('\n')
     assert.match(
       window,
-      /showError\??\.?\(?CHIP_OPEN_FAILED\)/,
+      /showError\??\.?\(?(?:CHIP_OPEN_FAILED|message)\)/,
       `the failure logged at line ${at + 1} does not reach the user`,
     )
   }

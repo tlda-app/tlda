@@ -37,9 +37,8 @@ test('Markdown doc-view creation is shared with the Markdown chip path', () => {
 })
 
 test('dropped Markdown chips resolve the live document through the shared click path', () => {
-  // 94583b80b (2026-09-28) retired fetchChatMarkdown and frozen message-byte
-  // copies. A chip resolves its source path to the live project document;
-  // dropping it places that document's card at the gesture's page point.
+  // A chip resolves its source path to the live project document; dropping it
+  // places the existing Markdown panel at the gesture's page point.
   const fromPill = pill.slice(
     pill.indexOf('async function createMarkdownDocviewShapeFromPill'),
     pill.indexOf('export async function createMarkdownDocviewFromContent'),
@@ -52,13 +51,13 @@ test('dropped Markdown chips resolve the live document through the shared click 
   )
   assert.doesNotMatch(
     fromPill,
-    /api\/read-file|fetchChatMarkdown|materializeMarkdownChip|createMarkdownDocviewFromContent/,
+    /api\/read-file|fetchChatMarkdown|materializeMarkdownChip/,
     'the chip drop must not fetch or embed a frozen copy of Markdown bytes',
   )
   assert.match(
     fromPill,
-    /createDocCard\(editor, pagePoint, \{\s*url: `\/docs\/\$\{projectName\}\/\$\{resolved\.outputFile\}`/,
-    'the drop places a card pointing at the resolved live output',
+    /createMarkdownDocviewFromContent\(editor, pagePoint,[\s\S]*`\/docs\/\$\{projectName\}\/\$\{resolved\.outputFile\}`/,
+    'the drop opens the existing native Markdown panel on the resolved live output',
   )
   assert.match(
     fromPill,

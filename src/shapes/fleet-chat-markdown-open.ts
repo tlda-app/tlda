@@ -1,13 +1,13 @@
 import type { Editor } from 'tldraw'
 import { log } from '../logger'
-import { createTemporaryMarkdownColumn } from './FleetPillShape'
-import { getAgents, getDeviceId, getHumanId, isDeviceReady, fleetEphemeral } from '../fleet/fleet-data.mjs'
-import { dispatchManagedAnnotationViewerRequest } from '../wm/annotation-viewer-surface'
+import { createMarkdownDocviewFromContent } from './FleetPillShape'
+import { getAgents, fleetEphemeral } from '../fleet/fleet-data.mjs'
 import { clientPointToPage } from '../wm/viewport-coordinates'
 import { openProjectName } from '../openProjectName'
 import { sourceChipFallbackTitle } from '../../shared/markdown-title.mjs'
 import { parseDocPlace } from '../../shared/doc-place.mjs'
-import { createDocCardBeside, docPlaceCard } from './InlineDocShape'
+import { createDocCard, createDocCardBeside, docPlaceCard } from './InlineDocShape'
+import { documentSourceFile } from './document-download.mjs'
 import { createMiniChat } from './MiniChatShape'
 import { parseCanonicalEventReference } from '../../shared/canonical-references.mjs'
 import { fleetSearchResultAgentChatFilter } from '../../shared/filter-semantics.mjs'
@@ -108,12 +108,61 @@ export function openChatFileCard(editor: Editor, target: HTMLElement, beside?: H
   return true
 }
 
-export function openChatPlaceLink(editor: Editor, target: HTMLElement, beside?: HTMLElement | null): boolean {
+type DocumentSourceRead = Awaited<ReturnType<typeof documentSourceFile>> | { error: unknown }
+// Only the current hover owns this read. Leaving the link discards it; clicking
+// consumes it. This starts the existing source lookup before the click, while
+// the existing hover preview fetches the rendered document itself.
+const hoveredDocumentSources = new WeakMap<HTMLElement, Promise<DocumentSourceRead>>()
+
+export function prefetchChatDocument(target: HTMLElement) {
+  const link = chatPlaceLink(target)
+  if (!link || hoveredDocumentSources.has(link.element)) return
+  hoveredDocumentSources.set(link.element, documentSourceFile({ url: link.placeHref }, window.location.href)
+    .catch(error => ({ error })))
+}
+
+export function forgetPrefetchedChatDocument(target: HTMLElement) {
+  const link = chatPlaceLink(target)
+  if (link) hoveredDocumentSources.delete(link.element)
+}
+
+/** Rendered Markdown links use the same movable panel as a shared source file. */
+export async function openChatDocument(editor: Editor, point: { x: number; y: number }, href: string, title: string, prefetched?: Promise<DocumentSourceRead>) {
+  const card = docPlaceCard(href, title)
+  if (!card) return
+  const source = await (prefetched || documentSourceFile({ url: href }, window.location.href))
+  if ('error' in source) throw source.error
+  const { owner, file } = source
+  if (/\.(md|markdown)$/i.test(file)) {
+    const parsed = parseDocPlace(href)!
+    await createMarkdownDocviewFromContent(editor, point, title, '', {
+      materializedDoc: owner,
+      materializedFile: parsed.file,
+      sharedDocPath: file,
+    }, parsed.url, parsed.place)
+    return
+  }
+  createDocCard(editor, point, card)
+}
+
+export function openChatPlaceLink(editor: Editor, target: HTMLElement, beside?: HTMLElement | null, showError?: (message: string) => void): boolean {
   const place = chatPlaceLink(target)
   if (!place) return false
   const mainEditor = (window as Window & { __tldraw_editor__?: Editor }).__tldraw_editor__ || editor
   mainEditor.markHistoryStoppingPoint()
-  createDocCardBeside(mainEditor, (beside || place.element).getBoundingClientRect(), place.element.getBoundingClientRect(), place.card)
+  const rect = (beside || place.element).getBoundingClientRect()
+  const point = clientPointToPage(mainEditor, { x: rect.right + 16, y: place.element.getBoundingClientRect().top })
+  const key = chipOpenKey(place.placeHref, '')
+  if (!beginChipOpen(place.element, key)) return true
+  const prefetched = hoveredDocumentSources.get(place.element)
+  hoveredDocumentSources.delete(place.element)
+  void openChatDocument(mainEditor, point, place.placeHref, place.card.title, prefetched)
+    .catch(error => {
+      const message = `Could not open ${place.card.title}: ${error instanceof Error ? error.message : String(error)}`
+      log.error('chat-document', message, { href: place.placeHref })
+      showError?.(message)
+    })
+    .finally(() => endChipOpen(place.element, key))
   return true
 }
 
@@ -184,26 +233,10 @@ function endChipOpen(chip: HTMLElement, key: string) {
   chip.removeAttribute('aria-busy')
 }
 
-function currentManagedSurfaceOwner() {
-  if (!isDeviceReady()) return { userId: '', deviceId: '' }
-  return { userId: getHumanId(), deviceId: getDeviceId() }
-}
-
-function managedViewportSize() {
-  return {
-    w: typeof window === 'undefined' ? 1200 : window.innerWidth,
-    h: typeof window === 'undefined' ? 800 : window.innerHeight,
-  }
-}
-
-type ClientRectLike = { left: number; top: number; right: number; bottom: number; width: number; height: number }
-
 type LiveMarkdownViewerOptions = {
   mainEditor: Editor
   /** Page point the column is placed from. */
   anchor: { x: number; y: number }
-  /** Where the viewer is placed on screen, read when the viewer opens. */
-  placementRect: () => ClientRectLike
   title: string
   sourcePath?: string
   sourceUrl?: string
@@ -253,14 +286,10 @@ export function resolveLiveMarkdown(
 
 /**
  * Resolve a chip's file as a live document of the open project and open it in
- * the managed viewer. Clicking a chip and dropping one on the canvas both open
- * through here. The drop used to resolve on its own -- without the chip's
- * uploaded copy (`sourceUrl`), so a file on another machine could not resolve --
- * and to build a separate fleet-docview panel. Click worked; drag did not
- * (Skip, 2026-10-10).
+ * the same movable document panel used by native Markdown file drops.
  */
 export function openLiveMarkdownViewer(options: LiveMarkdownViewerOptions): Promise<void> {
-  const { mainEditor, anchor, placementRect, title, sourcePath, sourceUrl, sourceShapeId, logPrefix, showError } = options
+  const { mainEditor, anchor, title, sourcePath, sourceUrl, sourceShapeId, logPrefix, showError } = options
 
   // The open document, not the address bar: pathname routes and in-app
   // navigation open projects ?project= never names, and every chip in such
@@ -282,37 +311,14 @@ export function openLiveMarkdownViewer(options: LiveMarkdownViewerOptions): Prom
     }
     resolvedTitle = resolved.title || title
     const url = `/docs/${projectName}/${resolved.outputFile}?t=${Date.now()}`
-    return createTemporaryMarkdownColumn(mainEditor, anchor, resolvedTitle, '', {
+    return createMarkdownDocviewFromContent(mainEditor, anchor, resolvedTitle, '', {
       ...(sourceShapeId ? { sourceChatShapeId: sourceShapeId } : {}),
       materializedDoc: projectName,
       materializedFile: resolved.outputFile,
       materializedSourcePath: sourcePath,
     }, url)
-  }).then((result) => {
-    if (!result?.bounds) return
-    const placement = placementRect()
-    dispatchManagedAnnotationViewerRequest({
-      surfaceKey: result.surface.surfaceId,
-      bounds: { x: result.bounds.x, y: result.bounds.y, w: result.bounds.w, h: result.bounds.h },
-      shapeIds: [result.surface.payload.shapeId],
-      label: resolvedTitle || 'Markdown chip',
-      chipRect: {
-        left: placement.left,
-        top: placement.top,
-        right: placement.right,
-        bottom: placement.bottom,
-        width: placement.width,
-        height: placement.height,
-      },
-      useFullBounds: true,
-      pinned: true,
-      owner: currentManagedSurfaceOwner(),
-      source: result.surface.surfaceId,
-      viewport: managedViewportSize(),
-      centerOnAnchor: true,
-    })
-  }).catch((err) => {
-    log.error(logPrefix, 'markdown annotation viewer create failed; nothing opened', {
+  }).then(() => undefined).catch((err) => {
+    log.error(logPrefix, 'markdown document panel could not open', {
       title, sourcePath,
       error: err instanceof Error ? err.message : String(err),
     })
@@ -325,13 +331,13 @@ export function openLiveMarkdownViewer(options: LiveMarkdownViewerOptions): Prom
 export function openChatMarkdownColumn(options: MarkdownColumnOptions): Promise<void> {
   const { editor, sourceShapeId, title, sourceEl, placementEl, sourcePath, sourceUrl, logPrefix, showError } = options
   const sourceRect = sourceEl.getBoundingClientRect()
-  const left = Math.max(12, sourceRect.left)
-  const top = Math.max(12, sourceRect.bottom + 8)
+  const placement = (placementEl ?? sourceEl).getBoundingClientRect()
+  const left = Math.max(12, placement.right + 16)
+  const top = Math.max(12, sourceRect.top)
   const mainEditor = (window as Window & { __tldraw_editor__?: Editor }).__tldraw_editor__ || editor
   return openLiveMarkdownViewer({
     mainEditor,
     anchor: clientPointToPage(mainEditor, { x: left, y: top }),
-    placementRect: () => (placementEl ?? sourceEl).getBoundingClientRect(),
     title,
     sourcePath,
     sourceUrl,

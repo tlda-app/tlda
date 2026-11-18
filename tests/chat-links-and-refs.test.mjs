@@ -40,10 +40,12 @@ function evaluateFunction(file, name, globals, marker) {
 function setup(html = '') {
   const dom = new JSDOM(`<main>${html}</main>`, { url: 'https://app.example.test/?project=course' })
   const opened = []
+  const markdownPanels = []
   const requests = []
   const agents = [{ id: 'fleet:writer', friendly_name: 'writer' }, { id: 'fleet:reader', friendly_name: 'reader', human: true }]
-  const globals = { window: dom.window, URL, fetch: async url => {
+  const globals = { window: dom.window, URL, Error, fetch: async url => {
     requests.push(url)
+    if (url.endsWith('/parts')) return { ok: true, json: async () => ({ ok: true, outputFile: 'notes/proposal.html' }) }
     return { ok: true, json: async () => ({ event: { id: 10000001, type: 'chat', from: 'fleet:writer' } }) }
   } }
   const docPlaceCard = evaluateFunction('InlineDocShape.tsx', 'docPlaceCard', {
@@ -52,18 +54,19 @@ function setup(html = '') {
   })
   const imports = {
     '../logger': { log: { error() {} } },
-    './FleetPillShape': {},
+    './FleetPillShape': { createMarkdownDocviewFromContent: async (...args) => markdownPanels.push(args) },
+    './document-download.mjs': { documentSourceFile: async () => ({ owner: 'course', file: 'chapter.qmd' }) },
     '../fleet/fleet-data.mjs': { getAgents: () => agents, fleetEphemeral: async (operation, args) => {
       requests.push({ operation, ...args })
       if (operation === 'task-by-id') return { task: { id: args.task_id, agent: 'fleet:writer' } }
       return { events: [{ id: 102, type: 'delegate', from: 'fleet:reader' }, { id: 101, type: 'delegate', from: 'fleet:reader' }] }
     } },
     '../wm/annotation-viewer-surface': {},
-    '../wm/viewport-coordinates': {},
-    '../openProjectName': {},
+    '../wm/viewport-coordinates': { clientPointToPage: (_editor, point) => point },
+    '../openProjectName': { openProjectName: project => project },
     '../../shared/markdown-title.mjs': {},
     '../../shared/doc-place.mjs': { parseDocPlace },
-    './InlineDocShape': { docPlaceCard, createDocCardBeside: (...args) => opened.push(args) },
+    './InlineDocShape': { docPlaceCard, createDocCardBeside: (...args) => opened.push(args), createDocCard: (editor, point, card) => opened.push([editor, point, null, card]) },
     './MiniChatShape': { createMiniChat: async (...args) => { opened.push(args); return 'shape:card' } },
     '../../shared/canonical-references.mjs': canonical,
     '../../shared/filter-semantics.mjs': { fleetSearchResultAgentChatFilter },
@@ -74,8 +77,10 @@ function setup(html = '') {
     assert.ok(name in imports, name)
     return imports[name]
   } })
-  return { dom, globals, imports, api, opened, requests, target: dom.window.document.querySelector('main').firstElementChild }
+  return { dom, globals, imports, api, opened, markdownPanels, requests, target: dom.window.document.querySelector('main').firstElementChild }
 }
+
+const settled = () => new Promise(resolve => setImmediate(resolve))
 
 function pointerHarness(html) {
   const state = setup(html)
@@ -123,7 +128,7 @@ test('rendered message and task references carry their own identity through drag
   }
 })
 
-test('current, historical and included-file place links click and drag to the same card', () => {
+test('current, historical and included-file place links click and drag to the same card', async () => {
   for (const href of [
     '/docs/course/decks/lecture.html#L420',
     '/docs/course/history/shadow-abcdef1/quarto/chapter.html#L420',
@@ -138,12 +143,13 @@ test('current, historical and included-file place links click and drag to the sa
     if (href.includes('@')) assert.equal(place.card.file, 'shared/example.qmd')
     const editor = { markHistoryStoppingPoint() {} }
     assert.equal(h.api.openChatPlaceLink(editor, h.target), true)
+    await settled()
     assert.deepEqual(h.opened[0][3], place.card)
     assert.equal(h.target.getAttribute('href'), href, 'native link destination stays intact')
   }
 })
 
-test('slide and fragment links retain their exact place through click and drag', () => {
+test('slide and fragment links retain their exact place through click and drag', async () => {
   for (const href of ['/docs/course/deck.html#their-peers', '/docs/course/deck.html#their-peers:frame-2', '/docs/course/history/shadow-abcdef1/quarto/deck.html#their-peers:frame-2']) {
     const h = pointerHarness(`<a class="chat-link" data-doc-url="${href.split('#')[0]}" data-slide="their-peers" href="${href}">Peers</a>`)
     h.down(0)
@@ -151,6 +157,7 @@ test('slide and fragment links retain their exact place through click and drag',
     assert.equal(h.claimed[0].value, `tlda:${href}`)
     assert.equal(place.card.url, href)
     assert.equal(h.api.openChatPlaceLink({ markHistoryStoppingPoint() {} }, h.target), true)
+    await settled()
     assert.equal(h.opened[0][3].url, href)
   }
 })
@@ -165,7 +172,7 @@ test('external and project links are not document cards', () => {
   }
 })
 
-test('a document link opens its rendered page as a card, at its place or its top', () => {
+test('a non-Markdown document link opens its rendered page as a card, at its place or its top', async () => {
   for (const [route, page, card] of [
     ['/docs/course/app/chapters/chapter.html', '/docs/course/chapters/chapter.html', { url: '/docs/course/chapters/chapter.html' }],
     ['/docs/other/app/chapters/chapter.html#L420', '/docs/other/chapters/chapter.html', { url: '/docs/other/chapters/chapter.html', line: 420 }],
@@ -176,11 +183,128 @@ test('a document link opens its rendered page as a card, at its place or its top
     h.down(0)
     assert.equal(h.claimed.length, 1, `${route}: a primary press claims the link`)
     assert.equal(h.api.openChatPlaceLink({ markHistoryStoppingPoint() {} }, h.target), true)
+    await settled()
     assert.deepEqual({ ...h.opened[0][3] }, { ...card, title: 'the chapter' })
     assert.equal(h.target.getAttribute('href'), route, 'a modified click still opens the workspace')
     h.down(0, { metaKey: true })
     assert.equal(h.claimed.length, 1, 'a modified press stays the browser\'s')
   }
+})
+
+test('Markdown links from either project and source chips all open the native Markdown panel', async () => {
+  for (const owner of ['course', 'other']) {
+    const href = `/docs/${owner}/app/notes/proposal.html#whole-proposal`
+    const h = setup(`<a class="chat-link" data-doc-url="/docs/${owner}/notes/proposal.html" href="${href}">proposal</a>`)
+    h.imports['./document-download.mjs'].documentSourceFile = async () => ({ owner, file: 'notes/proposal.md' })
+    const editor = { markHistoryStoppingPoint() {} }
+    assert.equal(h.api.openChatPlaceLink(editor, h.target), true)
+    assert.equal(h.api.openChatPlaceLink(editor, h.target), true, 'a repeated click is consumed while opening')
+    await settled()
+    assert.equal(h.opened.length, 0, 'no inline document card is created')
+    assert.equal(h.markdownPanels.length, 1)
+    assert.equal(h.markdownPanels[0][5], `/docs/${owner}/notes/proposal.html`)
+    assert.deepEqual({ ...h.markdownPanels[0][6] }, { kind: 'slide', slideId: 'whole-proposal' })
+    assert.equal(h.markdownPanels[0][4].sharedDocPath, 'notes/proposal.md')
+    assert.equal(h.requests.length, 0, 'a rendered link does not attach or synchronize another source')
+    await h.api.openChatDocument(editor, { x: 5, y: 6 }, `/docs/${owner}/notes/proposal.html#L12`, 'proposal')
+    assert.equal(h.markdownPanels.length, 2, 'the drag action uses the same panel')
+    assert.deepEqual({ ...h.markdownPanels[1][6] }, { kind: 'line', line: 12 })
+  }
+  const h = setup()
+  for (const sourcePath of ['notes/proposal.md', '/author/checkout/notes/proposal.md']) {
+    await h.api.openLiveMarkdownViewer({ mainEditor: {}, anchor: { x: 5, y: 6 }, title: 'proposal', sourcePath,
+      sourceUrl: '/api/file?path=uploads/proposal.md', projectName: 'course', logPrefix: 'test' })
+  }
+  assert.equal(h.markdownPanels.length, 2, 'relative and sender-local chips open the same native panel')
+  assert.equal(h.opened.length, 0)
+})
+
+test('dropping a Markdown chip opens the same native panel, carrying its uploaded source through resolution', async () => {
+  const panels = [], resolutions = []
+  const open = evaluateFunction('FleetPillShape.tsx', 'createMarkdownDocviewShapeFromPill', {
+    reportArtifactNameCandidate: (_url, path) => path,
+    openProjectName: () => 'course',
+    resolveLiveMarkdown: async (...args) => { resolutions.push(args); return { ok: true, outputFile: 'notes/proposal.html' } },
+    createMarkdownDocviewFromContent: async (...args) => panels.push(args),
+    markdownBasenameFallback: () => 'proposal',
+    CHIP_OPEN_FAILED: 'failed',
+    createDocCard: () => assert.fail('Markdown drops must not open an inline card'),
+  })
+  const pill = { props: { value: 'file:/author/proposal.md' }, meta: { fileUrl: '/api/file?path=uploads/proposal.md' } }
+  assert.equal(await open('editor', { x: 10, y: 20 }, pill), true)
+  assert.deepEqual([...resolutions[0]], ['course', '/author/proposal.md', 'proposal.md', '/api/file?path=uploads/proposal.md'])
+  assert.equal(panels.length, 1)
+  assert.equal(panels[0][5], '/docs/course/notes/proposal.html')
+})
+
+test('hover starts the existing source lookup; clicking consumes it and leaving discards it', async () => {
+  const h = setup('<a class="chat-link" data-doc-url="/docs/course/proposal.html" href="/docs/course/app/proposal.html">proposal</a>')
+  let reads = 0, finishRead
+  h.imports['./document-download.mjs'].documentSourceFile = () => {
+    reads++
+    return new Promise(resolve => { finishRead = resolve })
+  }
+  h.api.prefetchChatDocument(h.target)
+  h.api.prefetchChatDocument(h.target)
+  assert.equal(reads, 1, 'pointer movement within the same link does not duplicate the read')
+  h.api.openChatPlaceLink({ markHistoryStoppingPoint() {} }, h.target)
+  assert.equal(reads, 1, 'the click shares the pending hover lookup')
+  assert.equal(h.markdownPanels.length, 0)
+  finishRead({ owner: 'course', file: 'proposal.md' })
+  await settled()
+  assert.equal(h.markdownPanels.length, 1)
+  h.api.prefetchChatDocument(h.target)
+  h.api.forgetPrefetchedChatDocument(h.target)
+  h.api.prefetchChatDocument(h.target)
+  assert.equal(reads, 3, 'a new hover reads current source metadata, not an old cached result')
+})
+
+test('a failed hover lookup is reported on click without opening a misleading card', async () => {
+  const h = setup('<a class="chat-link" data-doc-url="/docs/course/proposal.html" href="/docs/course/proposal.html">proposal</a>')
+  h.imports['./document-download.mjs'].documentSourceFile = async () => { throw new Error('Source metadata answered HTTP 503') }
+  h.api.prefetchChatDocument(h.target)
+  await settled()
+  const errors = []
+  h.api.openChatPlaceLink({ markHistoryStoppingPoint() {} }, h.target, null, error => errors.push(error))
+  await settled()
+  assert.deepEqual(errors, ['Could not open proposal: Source metadata answered HTTP 503'])
+  assert.equal(h.opened.length, 0)
+  assert.equal(h.markdownPanels.length, 0)
+  assert.equal(h.target.hasAttribute('aria-busy'), false)
+})
+
+test('the native Markdown panel waits for its document load before focusing, even with an existing iframe', async () => {
+  const dom = new JSDOM('<h2 id="whole-proposal">The whole proposal</h2>', { url: 'https://app.example.test/' })
+  const element = dom.window.document.querySelector('h2')
+  element.getBoundingClientRect = () => ({ top: 400 })
+  const panels = [], updates = []
+  let finishLoad
+  const loaded = new Promise(resolve => { finishLoad = resolve })
+  const open = evaluateFunction('FleetPillShape.tsx', 'createMarkdownDocviewFromContent', {
+    window: dom.window, URL,
+    createTemporaryMarkdownColumn: async () => ({ shapeId: 'shape:page', url: '/docs/course/notes/proposal.html' }),
+    createFleetShape: async (...args) => { panels.push(args); return 'shape:panel' },
+    MARKDOWN_DOCVIEW_W: 650, MARKDOWN_DOCVIEW_H: 450,
+    htmlIframeElements: new Map([['shape:page', { contentDocument: dom.window.document, contentWindow: { innerWidth: 800, scrollY: 0 } }]]),
+    appendToken: url => url,
+    whenHtmlIframeLoaded: (_id, url) => {
+      assert.equal(url, 'https://app.example.test/docs/course/notes/proposal.html?_tldaShape=shape:page')
+      return { loaded, dispose() {} }
+    },
+    placeElement: (doc, place) => doc.getElementById(place.slideId),
+  })
+  const opening = open({ getShape: () => ({ props: { w: 800 } }), updateShape: update => updates.push(update) },
+    { x: 10, y: 20 }, 'proposal', '', {}, '/docs/course/notes/proposal.html', { kind: 'slide', slideId: 'whole-proposal' })
+  await settled()
+  assert.equal(updates.length, 0, 'an existing iframe is not evidence that this document finished loading')
+  finishLoad(true)
+  await opening
+  assert.equal(panels.length, 1)
+  assert.equal(panels[0][1], 'fleet-docview')
+  assert.equal(updates.length, 1)
+  assert.equal(updates[0].id, 'shape:panel')
+  assert.equal(updates[0].props.yTop, 376)
+  assert.equal(updates[0].props.useFullBounds, false)
 })
 
 test('a shared file that is not Markdown opens as a document card on its uploaded bytes', () => {
