@@ -127,7 +127,7 @@ import {
 } from '../shared/fleet-transport.mjs';
 import { createFleetOperationTransport } from '../shared/fleet-operation-transport.mjs';
 import { formatLoginMarker } from '../agent-runtime/daemon-jsonl-hot-path.mjs';
-import { codexIdleFooter, dialogAwaitingKeypress, stripGhostSpans } from '../agent-runtime/status-classifier.mjs';
+import { codexFooterContent, codexIdleFooter, dialogAwaitingKeypress, stripGhostSpans } from '../agent-runtime/status-classifier.mjs';
 import { resolveMintFacts } from '../daemon/mint-store.mjs';
 import { matchesLocalParentThread, parentTranscriptContainsToolUse, sessionMayHaveNativeChildren } from './lib/native-parent-thread.mjs';
 import { normalizeThreadFilterExpression } from './lib/thread-filter-normalize.mjs';
@@ -7929,8 +7929,9 @@ export function codexComposerText(styledPane) {
 // running turn (measured on codex-cli 0.164.0, 2026-11-14). An empty
 // mid-turn composer keeps the idle footer.
 function codexComposerFooter(footer) {
+  const content = codexFooterContent(footer);
   return codexIdleFooter(footer)
-    || (footer.length === 1 && /^tab to queue message\s+\d+% context left$/.test(footer[0]));
+    || (footer.length <= 2 && content.length === 1 && /^tab to queue message\s+\d+% context left$/.test(content[0]));
 }
 
 export function codexComposerEmpty(styledPane) {
@@ -7999,9 +8000,12 @@ export async function submitCodexNotice(session, state, {
     if (Date.now() >= deadline) break;
     await sleep(pollMs);
   }
+  // An unreadable frame proves neither that typing missed nor that an
+  // already-seen notice left. Retain ownership across either kind of retry.
+  if (current === null) throw new Error(`notification typed into ${session} could not be verified within ${typeTimeoutMs}ms: no readable composer; retaining the typed notice`);
   if (!state.seen) {
-    for (const key of Object.keys(state)) delete state[key];
-    throw new Error(`notification typed into ${session} never appeared in the composer within ${typeTimeoutMs}ms; composer showed ${current === null ? 'no readable `›` composer' : JSON.stringify(current.slice(-300))}`);
+    if (current === '') for (const key of Object.keys(state)) delete state[key];
+    throw new Error(`notification typed into ${session} never appeared in the composer within ${typeTimeoutMs}ms; composer showed ${JSON.stringify(current.slice(-300))}`);
   }
   if (!still && !holds(current)) return 'retry';
   for (let attempt = 1; attempt <= CODEX_NOTIFY_SUBMIT_ATTEMPTS; attempt++) {

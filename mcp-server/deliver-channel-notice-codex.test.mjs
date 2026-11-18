@@ -8,6 +8,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { paneAllowsCompletedTurn } from '../agent-runtime/status-classifier.mjs'
 
 process.env.FLEET_ID = 'fleet:test-agent'
 const CONFIG_DIR_FIXTURE = mkdtempSync(join(tmpdir(), 'codex-notice-bindings-'))
@@ -42,6 +43,30 @@ test('a Codex composer is read mid-turn through its queue footer', () => {
   assert.equal(codexComposerText(pane('\x1b[2mAsk Codex to do anything\x1b[0m')), '')
   assert.equal(codexComposerText(pane('idle draft text')), 'idle draft text')
   assert.equal(codexComposerText(pane('x', '  tab to queue message')), null, 'only the measured footer shape counts')
+})
+
+// Captured from Codex 0.170.0: the agent shortcut shares a row with the
+// warning badge, or the badge has its own row below the model status.
+test('Codex agent shortcuts and warning badges do not hide its composer', () => {
+  const warnings = '\x1b[38;2;196;167;103m⚠ 3 warnings\x1b[39m · \x1b[1mf2\x1b[0m to view'
+  for (const footer of [
+    `${IDLE_FOOTER}\n  ← for agents · ? for shortcuts`,
+    `${IDLE_FOOTER}\n  ← for agents · ? for shortcuts          ${warnings}`,
+    `${IDLE_FOOTER}\n  ${warnings}`,
+    `${BUSY_FOOTER}          ${warnings}`,
+    `${BUSY_FOOTER}\n  ${warnings}`,
+  ]) {
+    assert.equal(codexComposerText(pane(NOTICE, footer)), NOTICE)
+    assert.equal(codexComposerText(pane('\x1b[2mAsk Codex to do anything\x1b[0m', footer)), '')
+  }
+  for (const footer of ['  ⚠ 3 warnings · f2 to view', `${IDLE_FOOTER}\n  unknown control`]) {
+    assert.equal(codexComposerText(pane(NOTICE, footer)), null, 'unrecognized chrome remains unknown')
+  }
+  const footer = `${IDLE_FOOTER}\n  ← for agents · ? for shortcuts          ${warnings}`
+  const idle = body => `\x1b[1m›\x1b[0m ${body}\n\n${footer}`
+  assert.equal(paneAllowsCompletedTurn('codex', idle('\x1b[2mAsk Codex to do anything\x1b[0m')), true)
+  assert.equal(paneAllowsCompletedTurn('codex', idle(NOTICE)), false, 'a real draft is not idle')
+  assert.equal(codexComposerText(`${idle(NOTICE)}\nEnter to confirm · Esc to cancel`), null)
 })
 
 test('only a notice this process typed, unchanged, is adopted as parked', () => {
@@ -86,6 +111,25 @@ test('a notice that never reaches the composer is retyped, not Entered', async (
   }), /never appeared in the composer/)
   assert.equal(enters, 0)
   assert.deepEqual(state, {}, 'cleared, so the retry types it again')
+})
+
+for (const seen of [false, true]) test(`an unreadable composer retains a ${seen ? 'previously seen' : 'newly typed'} notice`, async () => {
+  const state = { text: NOTICE, ...(seen ? { seen: true, entered: true } : {}) }
+  let enters = 0
+  await assert.rejects(submitCodexNotice('probe', state, {
+    capture: async () => 'unrecognized terminal frame',
+    sendEnter: () => enters++,
+    pollMs: 1, stillMs: 1, typeTimeoutMs: 5,
+  }), /composer/)
+  assert.equal(enters, 0)
+  assert.equal(state.text, NOTICE, 'an unknown read is not proof that typing failed')
+  let body = NOTICE
+  assert.equal(await submitCodexNotice('probe', state, {
+    capture: async () => pane(body),
+    sendEnter: () => { enters++; body = '' },
+    pollMs: 1, stillMs: 1, typeTimeoutMs: 100, submitTimeoutMs: 100,
+  }), true)
+  assert.equal(enters, 1)
 })
 
 // A scripted Codex: a `›` composer with Codex's footer, input digested a few

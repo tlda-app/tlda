@@ -289,12 +289,19 @@ function claudeIdleFooter(footer) {
     && (footer.length === 1 || CLAUDE_CREDITS_HINT_RE.test(footer[1]))
 }
 
+// Codex 0.170 draws its warning badge on the status row or a second row.
+// It is decoration, not composer input or a separate idle signal.
+export function codexFooterContent(footer) {
+  return footer.map(line => line.replace(/(?:^|\s+)⚠ \d+ warnings? · f2 to view$/, '').trim()).filter(Boolean)
+}
+
 // Codex's mode/context footer under the composer.
 export function codexIdleFooter(footer) {
-  return footer.length > 0 && footer.length <= 2 && footer.every(line =>
+  const content = codexFooterContent(footer)
+  return footer.length > 0 && footer.length <= 2 && content.length > 0 && content.every(line =>
     /^GPT-[\w.:-]+\s+(?:low|medium|high|xhigh|max|ultra)\s+·/.test(line)
     || /^\d+% context left(?:\s+·\s+\? for shortcuts)?$/.test(line)
-    || line === '? for shortcuts')
+    || /^(?:← for agents · )?\? for shortcuts$/.test(line))
 }
 
 // A turn ended by interruption -- an Esc, or a hibernation killing the process
