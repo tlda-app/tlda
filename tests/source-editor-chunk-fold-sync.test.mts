@@ -110,6 +110,26 @@ test('after the real 09:11 sync, no fold touches the prose and every R chunk is 
 
 const SMALL = ['# Top', '', '```{r}', 'setup()', '```', '', 'Prose.', '', '```{r}', 'plot(1)', '```', ''].join('\n')
 
+test('a remote edit can add an earlier chunk while splitting a later folded chunk', async () => {
+  const { rChunkRanges } = await import('../src/shapes/source-editor-chunks')
+  const { view, remote } = await room(SMALL)
+  const changes = [
+    { from: SMALL.indexOf('Prose.') + 6, to: SMALL.indexOf('Prose.') + 6, insert: '\n\n```{r}\nhist(x)\n```' },
+    { from: SMALL.indexOf('plot(1)'), to: SMALL.indexOf('plot(1)'), insert: 'mean(x)\n```\n\n```{r}\n' },
+  ]
+  let expected = SMALL
+  for (const c of [...changes].reverse()) expected = expected.slice(0, c.from) + c.insert + expected.slice(c.to)
+  try {
+    // Repairing the later mapped fold and adding the earlier new chunk happen
+    // in one Yjs transaction. CodeMirror must receive all fold additions sorted.
+    assert.doesNotThrow(() => remote(changes))
+    assert.equal(view.state.doc.toString(), expected, 'the shared update reaches the editor byte for byte')
+    const actual = (await folds(view)).map(({ from, to }) => ({ from, to }))
+    assert.deepEqual(actual, rChunkRanges(view.state), 'all four chunks fold at their actual fences')
+    assert.equal(actual.length, 4)
+  } finally { view.destroy() }
+})
+
 test('a chunk the reader opened stays open when another editor writes elsewhere', async () => {
   const { unfoldEffect } = await import('@codemirror/language')
   const { view, remote } = await room(SMALL)

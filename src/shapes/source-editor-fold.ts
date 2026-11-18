@@ -436,6 +436,7 @@ export const structuralFolds: Extension = EditorState.transactionExtender.of(tr 
   if (!tr.docChanged) return null
   const state = tr.state
   const effects: StateEffect<unknown>[] = []
+  const additions: { from: number; to: number }[] = []
   const folded = new Set<string>()
   foldedRanges(state).between(0, state.doc.length, (from, to) => {
     const startLine = state.doc.lineAt(from)
@@ -472,7 +473,10 @@ export const structuralFolds: Extension = EditorState.transactionExtender.of(tr 
       }
       const chunk = rChunkStartingAt(state, startLine.number)
       if (chunk) {
-        if (chunk.to !== to) effects.push(unfoldEffect.of({ from, to }), foldEffect.of({ from: chunk.from, to: chunk.to }))
+        if (chunk.to !== to) {
+          effects.push(unfoldEffect.of({ from, to }))
+          additions.push({ from: chunk.from, to: chunk.to })
+        }
         folded.add(rangeKey(chunk))
         return
       }
@@ -510,10 +514,14 @@ export const structuralFolds: Extension = EditorState.transactionExtender.of(tr 
     for (const chunk of rChunkRanges(state)) {
       const key = rangeKey(chunk)
       if (folded.has(key) || keptOpen.has(key) || (head > chunk.from && head <= chunk.to)) continue
-      effects.push(foldEffect.of(chunk))
+      additions.push(chunk)
       folded.add(key)
     }
   }
+  // Repaired mapped folds and newly arrived chunks can interleave. Remove old
+  // spans first, then give CodeMirror all additions in document order.
+  additions.sort((a, b) => a.from - b.from || b.to - a.to)
+  effects.push(...additions.map(range => foldEffect.of(range)))
   return effects.length ? { effects } : null
 })
 
