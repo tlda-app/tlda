@@ -228,14 +228,26 @@ export function beforeNotesDiv(
   return { bodyRange, notesSpans: spans }
 }
 
+// A heading-looking line in a code fence is not a slide boundary. Read the
+// same Markdown tree that supplies the enclosing native heading fold.
+function sectionIntroEndLine(state: EditorState, range: { from: number; to: number }) {
+  let end = state.doc.lineAt(range.to).number
+  syntaxTree(state).iterate({ from: range.from, to: range.to, enter: node => {
+    if (node.name === 'FencedCode' || node.name === 'CodeBlock') return false
+    if (HEADING.exec(node.name)?.[1] === '2') {
+      end = Math.min(end, state.doc.lineAt(node.from).number - 1)
+      return false
+    }
+    return undefined
+  } })
+  return end
+}
+
 // At section depth, only the section's own notes are shown. Slide notes stay
 // inside their collapsed slides, just as in the reading outline.
 function sectionNotesFoldRanges(state: EditorState, range: { from: number; to: number }) {
   const start = state.doc.lineAt(range.from).number
-  let end = state.doc.lineAt(range.to).number
-  for (let n = start + 1; n <= end; n++) {
-    if (/^##\s/.test(state.doc.line(n).text)) { end = n - 1; break }
-  }
+  const end = sectionIntroEndLine(state, range)
   const notes = scanNotesDivsInRange(state.doc, start + 1, end)
   if (!notes.length) return null
   const ranges = []
@@ -253,10 +265,7 @@ function sectionNotesFoldRanges(state: EditorState, range: { from: number; to: n
 // slide headings remain visible. Use the same native heading range and notes
 // split as the section-depth fold, ending before the first slide.
 function sectionIntroFoldRanges(state: EditorState, range: { from: number; to: number }, showNotes: boolean) {
-  let to = range.to
-  for (let n = state.doc.lineAt(range.from).number + 1; n <= state.doc.lineAt(range.to).number; n++) {
-    if (/^##\s/.test(state.doc.line(n).text)) { to = state.doc.line(n - 1).to; break }
-  }
+  const to = Math.min(range.to, state.doc.line(sectionIntroEndLine(state, range)).to)
   if (to <= range.from) return []
   const intro = { from: range.from, to }
   return showNotes ? sectionNotesFoldRanges(state, intro) || [intro] : [intro]
@@ -423,10 +432,23 @@ export const structuralFolds: Extension = EditorState.transactionExtender.of(tr 
     if (from === startLine.to) {
       // A section fold split around visible notes can resume at a notes close.
       // Recompute from its real heading so edits never preserve arbitrary spans.
-      for (let n = /^\s*(?:#\s|:{3,}\s*$)/.test(startLine.text) ? startLine.number : 0; n >= 1; n--) {
-        const heading = state.doc.line(n)
-        if (!/^#{1,2}\s/.test(heading.text)) continue
-        if (/^#\s/.test(heading.text)) {
+      if (/^\s*(?:#\s|:{3,}\s*$)/.test(startLine.text)) {
+        let headingLine = 0
+        let headingLevel = 0
+        syntaxTree(state).iterate({ to: startLine.from, enter: node => {
+          if (node.name === 'FencedCode' || node.name === 'CodeBlock') return false
+          const level = Number(HEADING.exec(node.name)?.[1])
+          if (level === 1 || level === 2) {
+            if (node.from <= startLine.from) {
+              headingLine = state.doc.lineAt(node.from).number
+              headingLevel = level
+            }
+            return false
+          }
+          return undefined
+        } })
+        if (headingLevel === 1) {
+          const heading = state.doc.line(headingLine)
           const section = foldable(state, heading.from, heading.to)
           if (section && [
             ...(sectionNotesFoldRanges(state, section) || []),
@@ -437,7 +459,6 @@ export const structuralFolds: Extension = EditorState.transactionExtender.of(tr 
             return
           }
         }
-        break
       }
       const chunk = rChunkStartingAt(state, startLine.number)
       if (chunk) {

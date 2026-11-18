@@ -90,3 +90,21 @@ test('Notes reveals nested note text at bullet depths', () => {
     assert.ok(!shown.some(r => r.from < state.doc.line(19).from && r.to >= state.doc.line(19).to))
   }
 })
+
+test('section boundaries ignore heading-looking R comments for slide depth and section Notes', () => {
+  const source='# Section\n```{r}\n## code comment\ninvisible_setup()\n```\nIntroductory beat\n::: {.notes}\nSection note\n:::\n## Actual slide\n- Body\n::: {.notes}\nSlide note\n:::\n'
+  const state=EditorState.create({doc:source,extensions:[markdown(),codeFolding(),structuralFolds]})
+  for (const depth of [1,2] as const) for (const showNotes of [false,true]) {
+    const ranges=depthFoldRanges(state,depth,{separateNotes:true,showNotes}).ranges
+    const covers=(line:number)=>ranges.some(r=>r.from<state.doc.line(line).from&&r.to>=state.doc.line(line).to)
+    assert.equal(covers(6),true,`introduction collapses at depth ${depth}, Notes ${showNotes}`)
+    assert.equal(covers(8),!showNotes,`section note follows Notes at depth ${depth}`)
+    assert.equal(covers(10),depth===1,'only the actual slide heading ends the introduction')
+    if(depth===1) assert.equal(covers(13),true,'slide notes stay inside the collapsed section')
+    if(showNotes) {
+      const folded=state.update({effects:ranges.map(r=>foldEffect.of(r))}).state
+      const edited=folded.update({changes:{from:state.doc.line(8).to,insert:' edited'},userEvent:'input.type'}).state
+      assert.equal(foldedRanges(edited).size,ranges.length,'section folds survive an edit to the visible note')
+    }
+  }
+})
