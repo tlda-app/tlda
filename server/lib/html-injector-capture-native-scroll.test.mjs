@@ -242,3 +242,43 @@ test('a command superseded during native synchronization does not reapply its ol
     assert.deepEqual(h.state(), { slide: 's1', current: 1, total: 2 })
   } finally { h.dom.window.close() }
 })
+
+for (const type of ['tlda-slide-goto', 'tlda-fragment-goto']) {
+  for (const failure of ['missing native page', 'scroll failure']) {
+    test(`${type} dispatch returns one correlated refusal for ${failure} and stops`, options, () => {
+      const h = harness()
+      try {
+        if (failure === 'missing native page') h.Reveal.scroll.getScrollTriggerBySlide = () => null
+        else h.viewport.scrollTo = () => { throw new Error('native viewport scroll failed') }
+        assert.doesNotThrow(() => h.send(type, 0, 1))
+        h.flush()
+        assert.equal(h.replies.length, 1)
+        assert.equal(h.replies[0].requestId, `${type}-0-1`)
+        assert.equal(h.replies[0].type, 'tlda-fragment-state')
+        assert.equal(h.replies[0].shapeId, 'clone')
+        assert.match(h.replies[0].error, failure === 'missing native page' ? /no native page for s0/ : /native viewport scroll failed/)
+        assert.equal(h.timers.length, 0)
+        assert.equal(h.ready.length, 0)
+      } finally { h.dom.window.close() }
+    })
+  }
+
+  test(`${type} dispatch does not reply or continue after alignment is superseded`, options, () => {
+    for (const throws of [false, true]) {
+      const h = harness()
+      try {
+        const sync = h.Reveal.scroll.syncScrollPosition.bind(h.Reveal.scroll)
+        h.Reveal.scroll.syncScrollPosition = () => {
+          sync()
+          h.ctx.captureGotoSeq++
+          if (throws) throw new Error('old alignment failed after supersession')
+        }
+        assert.doesNotThrow(() => h.send(type, 0, 1))
+        h.flush()
+        assert.equal(h.replies.length, 0)
+        assert.equal(h.timers.length, 0)
+        assert.equal(h.ready.length, 0)
+      } finally { h.dom.window.close() }
+    }
+  })
+}

@@ -3976,11 +3976,21 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     // which steps fragments directly in compact layout. Full layout uses
     // the native group position below instead. Live decks never carry the
     // capture flag, and a laid-out strip still never scrolls.
-    function scrollSlideForCapture(section) {
+    function scrollSlideForCapture(section, request, seq) {
       if (!captureHold || deckLayoutStyle || !section) return;
       if (nativeCaptureScroll()) {
-        scrollCaptureToFragment(section, 0);
-        return;
+        if (seq !== captureGotoSeq) return false;
+        try {
+          scrollCaptureToFragment(section, 0);
+        } catch (error) {
+          if (seq === captureGotoSeq) {
+            window.parent.postMessage({ type: 'tlda-fragment-state', requestId: request.requestId,
+              shapeId: shapeId, error: error.message }, '*');
+          }
+          // Stop the dispatch before it schedules a success acknowledgement.
+          return false;
+        }
+        return seq === captureGotoSeq;
       }
       try {
         if (section.scrollIntoView) section.scrollIntoView({
@@ -4562,7 +4572,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
           var gotoCount = parseInt(e.data.current || '0', 10) || 0;
           var gotoTarget = deckHeld && deckHeld.section;
           var gotoSeq = ++captureGotoSeq;
-          scrollSlideForCapture(gotoTarget || (Reveal.getCurrentSlide && Reveal.getCurrentSlide()));
+          if (scrollSlideForCapture(gotoTarget || (Reveal.getCurrentSlide && Reveal.getCurrentSlide()), gotoData, gotoSeq) === false) return;
           setTimeout(function() { applyCaptureFragmentGoto(gotoData, gotoCount, gotoTarget, gotoSeq, false); }, 50);
         } else {
           if (captureHold) captureGotoSeq++;
@@ -4576,6 +4586,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         // settling: invalidate its freshness token so its delayed half
         // cannot re-address the clone back to the older slide.
         if (captureHold) captureGotoSeq++;
+        var slideGotoSeq = captureGotoSeq;
         var gotoH = e.data.indexh || 0;
         var gotoV = e.data.indexv || 0;
         // The deck strip does not scroll: the CSS above makes
@@ -4639,7 +4650,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
           // whenCurrentSlideImagesLoaded's target), so getCurrentSlide()
           // can still be the previous slide and the scroll would centre
           // the wrong page.
-          scrollSlideForCapture(gotoTargetSection || (Reveal.getCurrentSlide && Reveal.getCurrentSlide()));
+          if (scrollSlideForCapture(gotoTargetSection || (Reveal.getCurrentSlide && Reveal.getCurrentSlide()), e.data, slideGotoSeq) === false) return;
         }
         // Capture hold only (the scrollIntoView flag is walk-only): answer
         // when the addressed slide's images have loaded, not 50 ms after the
