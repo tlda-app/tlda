@@ -118,7 +118,7 @@ import {
   jsonlProcessBindingSignature,
   projectJsonlAgentsFromProcessBindings,
 } from '../daemon/jsonl-local-bindings.mjs'
-import { createMachineRpc, rpcRequestFingerprint } from '../daemon/machine-rpc.mjs'
+import { createMachineRpc } from '../daemon/machine-rpc.mjs'
 import { createTerminalRpc } from '../daemon/terminal-rpc.mjs'
 import { createMuseServeSend } from '../agent-runtime/muse-serve-send.mjs'
 import { createMuseServeIngest } from '../agent-runtime/muse-serve-ingest.mjs'
@@ -2726,6 +2726,7 @@ const machineRpc = createMachineRpc({
   log,
   getPid: () => process.pid,
   executionDbPath: path.join(CONFIG_DIR, 'daemon-rpc-executions.sqlite'),
+  isShuttingDown: () => shutdownStarted,
 })
 machineRpc.register({
   'resolve-agent-route': resolveAgentRoute,
@@ -2848,11 +2849,6 @@ function startLocalLifecycleRpc() {
 startLocalLifecycleRpc()
 
 async function handleRpc(msg) {
-  if (shutdownStarted) {
-    sendMsg({ type: 'rpc-reply', id: msg.id, request_fingerprint: rpcRequestFingerprint(msg),
-      error: 'Daemon is shutting down; request was not executed', reason: 'daemon-shutting-down' })
-    return
-  }
   return daemonOperationContext.run(msg.fleet_operation || null, () => machineRpc.handleRpc(msg))
 }
 

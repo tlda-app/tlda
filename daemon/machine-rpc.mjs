@@ -33,6 +33,7 @@ export function createMachineRpc({
   replayTtlMs = 2 * 60_000,
   replayLimit = 500,
   executionDbPath = null,
+  isShuttingDown = () => false,
   log = console,
 } = {}) {
   if (typeof sendMsg !== 'function') throw new Error('createMachineRpc requires sendMsg')
@@ -162,6 +163,18 @@ export function createMachineRpc({
         return
       }
       recoveringPersisted = true
+    }
+    // Shutdown closes new execution admission, not replay of an execution's
+    // known result or the join with work this process already accepted.
+    if (isShuttingDown()) {
+      sendReply(identity, replyFor(identity, recoveringPersisted ? {
+        error: 'previous daemon RPC execution outcome is indeterminate after process restart; operation was not replayed during shutdown',
+        reason: 'indeterminate-after-restart',
+      } : {
+        error: 'Daemon is shutting down; request was not executed',
+        reason: 'daemon-shutting-down',
+      }))
+      return
     }
     if (!makeExecutionCapacity()) {
       sendReply(identity, replyFor(identity, { error: 'daemon rpc execution capacity reached; request was not executed' }))

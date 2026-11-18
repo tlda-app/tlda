@@ -13,9 +13,10 @@ import { createMachineRpc, rpcRequestFingerprint } from './machine-rpc.mjs'
 
 const source = readFileSync(new URL('../bin/fleet-daemon.mjs', import.meta.url), 'utf8')
 const ast = ts.createSourceFile('fleet-daemon.mjs', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
-let construction
+let construction, rpcConstruction
 function visit(node) {
   if (ts.isCallExpression(node) && node.expression.getText(ast) === 'createGitSyncManager') construction = node
+  if (ts.isCallExpression(node) && node.expression.getText(ast) === 'createMachineRpc') rpcConstruction = node
   ts.forEachChild(node, visit)
 }
 visit(ast)
@@ -139,30 +140,77 @@ test('actual shutdown closes the executor before stopping source watchers and ex
   }
 })
 
-test('shutdown refuses new broker work while admitting replies for accepted records', async () => {
+test('shutdown preserves RPC replay authority while refusing new execution and retaining outbound replies', async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'tlda-shutdown-rpc-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
   const replies = [], handled = []
   const sendMsg = reply => { replies.push(reply); return true }
-  const machineRpc = createMachineRpc({ sendMsg })
-  machineRpc.register({ work: msg => { handled.push(msg.id); return 'done' } })
-  const context = vm.createContext({ shutdownStarted: false, machineRpc, sendMsg, rpcRequestFingerprint,
-    daemonOperationContext: new AsyncLocalStorage(), sourceSync: { headChanged: () => assert.fail('new source work after shutdown') },
-  })
-  for (const name of ['handleRpc', 'handleServerMessage']) {
-    const fn = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name)
-    vm.runInContext(fn.getText(ast), context)
+  let finish
+  const gate = new Promise(resolve => { finish = resolve })
+  t.after(() => finish())
+  function dispatcher(stopping) {
+    const context = vm.createContext({ shutdownStarted: stopping, sendMsg, createMachineRpc,
+      log: { info() {} }, process, path, CONFIG_DIR: directory,
+      daemonOperationContext: new AsyncLocalStorage(), sourceSync: { headChanged: () => assert.fail('new source work after shutdown') },
+    })
+    assert.ok(rpcConstruction)
+    context.machineRpc = vm.runInContext(`(${rpcConstruction.getText(ast)})`, context)
+    context.machineRpc.register({
+      work: async msg => { handled.push(msg.id); if (msg.wait) await gate; return 'done' },
+      'send-key': async msg => { handled.push(msg.id); await gate; return 'sent' },
+    })
+    for (const name of ['handleRpc', 'handleServerMessage']) {
+      const fn = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name)
+      vm.runInContext(fn.getText(ast), context)
+    }
+    return context
   }
-  await context.handleRpc({ type: 'rpc', id: 'before', op: 'work' })
+  const context = dispatcher(false)
+  const { machineRpc } = context
+  const completed = { type: 'rpc', id: 'before', op: 'work' }
+  await context.handleRpc(completed)
   assert.equal(replies.at(-1).result, 'done')
+  const running = { type: 'rpc', id: 'running', op: 'work', wait: true }
+  const replayable = { type: 'rpc', id: 'restart-safe', op: 'send-key', key: 'C-End' }
+  const first = context.handleRpc(running)
+  const safeFirst = context.handleRpc(replayable)
+  await new Promise(resolve => setImmediate(resolve))
   const pending = machineRpc.requestWithReply({ type: 'accepted-record' }, { timeoutMs: 1000 })
   const record = replies.at(-1)
   context.shutdownStarted = true
+
+  const count = replies.length
+  const duplicate = context.handleServerMessage(running)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(replies.length, count, 'in-flight duplicate must wait for its accepted execution')
+  await context.handleServerMessage({ ...running, wait: false })
+  assert.match(replies.at(-1).error, /id reused with different operation or payload/)
+  assert.equal(replies.at(-1).request_fingerprint, rpcRequestFingerprint({ ...running, wait: false }))
+  await context.handleServerMessage(completed)
+  assert.equal(replies.at(-1).result, 'done', 'completed duplicate retains its result')
   await context.handleServerMessage({ type: 'rpc', id: 'after', op: 'work' })
   assert.equal(replies.at(-1).reason, 'daemon-shutting-down')
   assert.match(replies.at(-1).error, /request was not executed/)
+
+  // A new dispatcher has no live entries, only the actual persisted records.
+  const restarted = dispatcher(true)
+  await restarted.handleServerMessage(completed)
+  assert.equal(replies.at(-1).result, 'done', 'persisted terminal result survives shutdown')
+  await restarted.handleServerMessage({ ...completed, changed: true })
+  assert.match(replies.at(-1).error, /id reused with different operation or payload/)
+  for (const request of [running, replayable]) {
+    await restarted.handleServerMessage(request)
+    assert.equal(replies.at(-1).reason, 'indeterminate-after-restart')
+    assert.match(replies.at(-1).error, /operation was not replayed/)
+    assert.doesNotMatch(replies.at(-1).error, /request was not executed/)
+  }
   await context.handleServerMessage({ type: 'head-changed', project: 'p', revision: 'r' })
   await context.handleServerMessage({ type: 'rpc-reply', id: record.id, result: 'accepted' })
   assert.equal(await pending, 'accepted')
-  assert.deepEqual(handled, ['before'])
+  finish()
+  await Promise.all([first, duplicate, safeFirst])
+  assert.deepEqual(replies.filter(reply => reply.id === running.id && reply.result).map(reply => reply.result), ['done', 'done'])
+  assert.deepEqual(handled, ['before', 'running', 'restart-safe'], 'duplicates and shutdown refusals start no handler')
 })
 
 test('the separate execFile seam retains current redaction and the explicit runGit override', async () => {
