@@ -289,6 +289,66 @@ test('an undelivered index batch is retried with nothing emitted or skipped in b
   assert.equal(lastSeen.get('fleet:agy-1'), 1)
 })
 
+test('first sight reads only search payloads and keeps the cursor, retry, and new tool activity', t => {
+  const sessionId = 'aaaaaaaa-0000-4000-8000-000000000001'
+  const toolPayload = Buffer.from(MCP_TOOL_HEX, 'hex')
+  const { home, append } = indexHome(t, sessionId, [
+    [0, 14, userStep(1793309897, 'Please review the draft.')],
+    [1, 132, toolPayload],
+    [2, 15, assistantStep(1793309908, 'The review is complete.')],
+    [3, 101, toolPayload],
+  ])
+  const agent = { id: 'fleet:agy-startup', cwd: '/x', session_id: sessionId, tmux_session: 's', metadata: { kind: 'agy' } }
+  // Resolve ownership from the normal kickoff record, independently of the
+  // activity reader whose database transfers this test measures.
+  const logs = path.join(home, '.gemini', 'antigravity-cli', 'brain', sessionId, '.system_generated', 'logs')
+  mkdirSync(logs, { recursive: true })
+  writeFileSync(path.join(logs, 'transcript.jsonl'), `${JSON.stringify({ type: 'USER_INPUT', content: `Logged in ${agent.id}` })}\n`)
+  const prepare = Database.prototype.prepare
+  let nonSearchPayloadBytes = 0
+  t.mock.method(Database.prototype, 'prepare', function (...args) {
+    const statement = prepare.apply(this, args)
+    const all = statement.all
+    statement.all = function (...bindings) {
+      const rows = all.apply(this, bindings)
+      for (const row of rows) {
+        if (row.step_type !== 14 && row.step_type !== 15) nonSearchPayloadBytes += row.step_payload?.length || 0
+      }
+      return rows
+    }
+    return statement
+  })
+  let delivering = false
+  const indexed = []
+  const cards = []
+  const statuses = []
+  const lastSeen = new Map()
+  const deps = { home, lastSeen, isNoise: () => false,
+    log: { warn(message) { assert.fail(message) } },
+    indexEntries(entries) { if (!delivering) return false; indexed.push(...entries); return true },
+    bufferActivity(id, events) { cards.push(...events) },
+    submitStatus(envelope) { statuses.push(envelope) },
+  }
+  agyActivityTick([agent], deps)
+  assert.equal(lastSeen.has(agent.id), false, 'a rejected initial index does not advance the cursor')
+  delivering = true
+  agyActivityTick([agent], deps)
+  assert.deepEqual(indexed.map(e => [e.role, e.text]), [['user', 'Please review the draft.'], ['assistant', 'The review is complete.']])
+  assert.equal(lastSeen.get(agent.id), 3, 'the cursor includes the final non-search row')
+  assert.deepEqual(cards, [], 'first sight emits no old activity')
+  assert.deepEqual(statuses, [], 'first sight emits no old completion')
+  assert.equal(nonSearchPayloadBytes, 0, 'historical tool/notice blobs never cross the database boundary')
+
+  append(4, 132, toolPayload)
+  append(5, 15, assistantStep(1793309930, 'The next review is complete.'))
+  agyActivityTick([agent], deps)
+  assert.equal(nonSearchPayloadBytes, toolPayload.length, 'new tool activity still reads the complete payload')
+  assert.equal(lastSeen.get(agent.id), 5)
+  assert.deepEqual(cards.map(e => e.tool), ['tlda/login', '_text'])
+  assert.equal(indexed.at(-1).text, 'The next review is complete.')
+  assert.equal(statuses.at(-1).completed, true)
+})
+
 // Gemini's native tools, rendered as the app's own cards. Each case carries
 // the argument shape measured in the live conversation databases, not an
 // invented one.

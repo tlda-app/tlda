@@ -794,7 +794,14 @@ export function agyActivityTick(agents, deps) {
     try {
       db = new Database(dbPath, { readonly: true })
       if (!lastSeen.has(agent.id)) {
-        const all = db.prepare('SELECT idx, step_type, status, step_payload FROM steps ORDER BY idx ASC').all()
+        // First sight indexes prose but emits no historical activity. Keep all
+        // row positions/statuses without loading tool and notice payloads that
+        // the search index discards. One query keeps the snapshot consistent.
+        const all = db.prepare(`
+          SELECT idx, step_type, status,
+            CASE WHEN step_type IN (?, ?) THEN step_payload END AS step_payload
+          FROM steps ORDER BY idx ASC
+        `).all(AGY_STEP_USER, AGY_STEP_ASSISTANT)
         if (!submit(entriesFor(all))) continue
         lastSeen.set(agent.id, all.length ? all[all.length - 1].idx : -1)
         const settledAll = all.every(r => agyStepIsSettled(r))
