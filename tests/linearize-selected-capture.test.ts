@@ -1,6 +1,27 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { collectDeckLinear, runViewerDeckCaptureRequest, WALK_VERSION } from '../src/linearizeDeckExport'
+import { collectDeckLinear, linearizeCloneUrl, runViewerDeckCaptureRequest, WALK_VERSION } from '../src/linearizeDeckExport'
+
+test('default export and hold clone URLs preserve native scroll progress; explicit Pictures configuration passes through', () => {
+  const previous = globalThis.window
+  Object.assign(globalThis, { window: { location: { href: 'https://example.test/' } } })
+  try {
+    for (const capture of [false, true]) {
+      const url = new URL(linearizeCloneUrl('/docs/lesson/deck.html?_tldaLibrary=1', 'clone', capture))
+      assert.equal(url.searchParams.has('scrollProgress'), false)
+      assert.equal(url.searchParams.get('view'), 'scroll')
+      assert.equal(url.searchParams.get('_tldaShape'), 'clone')
+      assert.equal(url.searchParams.get('_tldaCapture'), capture ? '1' : null)
+      const explicit = new URL(linearizeCloneUrl('/docs/lesson/deck.html?scrollProgress=true', 'clone', capture))
+      assert.equal(explicit.searchParams.get('scrollProgress'), 'true')
+    }
+    const picture = new URL(linearizeCloneUrl('/docs/lesson/deck.html?_tldaLibrary=1&scrollProgress=false#s0', 'picture', true))
+    assert.equal(picture.searchParams.get('scrollProgress'), 'false')
+    assert.equal(picture.searchParams.get('_tldaLibrary'), '1')
+    assert.equal(picture.searchParams.get('_tldaCapture'), '1')
+    assert.equal(picture.hash, '#s0')
+  } finally { Object.assign(globalThis, { window: previous }) }
+})
 
 async function run(
   options: Parameters<typeof collectDeckLinear>[1],

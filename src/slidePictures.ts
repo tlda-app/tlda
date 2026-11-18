@@ -135,7 +135,10 @@ async function captureNext() {
   const controller = new AbortController()
   active = { jobs, controller }
   try {
-    await collectDeckLinear(first.deck.url, {
+    // The hidden Pictures clone needs scroll navigation, but not its visual progress bar.
+    const captureUrl = new URL(first.deck.url, window.location.href)
+    captureUrl.searchParams.set('scrollProgress', 'false')
+    await collectDeckLinear(captureUrl.toString(), {
       signal: controller.signal, captureFinalFrame: true, includeDiagnostics: false,
       captureSlidePngs: { pixelWidth: first.pixels, sourceBoxes: true, ground: first.ground },
       captureSlideMap: jobs.map(job => ({ slideIndex: job.slide.index + 1, indexh: job.slide.indexh, indexv: job.slide.indexv, id: job.slide.id })),
