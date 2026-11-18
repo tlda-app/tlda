@@ -1069,10 +1069,7 @@ async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null
     }
   }
   const result = sourceSync.bindSource(project, sourceDir, {
-    kind,
-    remote,
-    mirrorMode,
-    sourceOwner,
+    ...(!restore ? { kind, remote, mirrorMode, sourceOwner } : {}),
     // Only when the caller named one. Absent, the binding carries no server and
     // the manager falls back to the daemon's, which is every ordinary link.
     ...(server ? { server } : {}),
@@ -1086,6 +1083,7 @@ async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null
     if (!registration?.ok) throw new Error('server did not confirm source binding registration')
   } catch (error) {
     if (result.linked) sourceSync.unbindSource(project, sourceDir)
+    if (restore) throw new Error(`${project}: document roots were declared, but checkout registration was not confirmed (${error.message}); ${result.linked ? 'the new local binding was removed' : 'the existing local binding remains'}`)
     throw new Error(`${project} was not linked: its source binding could not be registered (${error.message})`)
   }
   serverProjects = [...serverProjects.filter(item => item.name !== project), projectMetadata]

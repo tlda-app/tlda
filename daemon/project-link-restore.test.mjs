@@ -143,7 +143,12 @@ test('real link CLI restores a local clone without a source transaction; ordinar
       assert.match(result.stdout, /Restored binding for "existing"/)
       assert.match(result.stdout, /Checkout remains on main; files and index unchanged/)
       assert.deepEqual(snapshot(), before)
+      if (run === 0) manager.bindSource('existing', checkout, { kind: 'git', remote: 'origin', mirrorMode: 'fast-forward' })
     }
+    const retainedBinding = manager.bindingStatus('existing', checkout).binding
+    assert.equal(retainedBinding.kind, 'git')
+    assert.equal(retainedBinding.remote, 'origin')
+    assert.equal(retainedBinding.mirrorMode, 'fast-forward')
     assert.deepEqual(calls, [], 'restore never starts sync, changes branch, or submits')
     const record = await readProject('existing')
     assert.deepEqual(record.documentRoots, [{ path: 'README.md', format: 'markdown' }])
@@ -166,6 +171,8 @@ test('real link CLI restores a local clone without a source transaction; ordinar
     acceptRegistration = false
     const result = await cli(['existing', 'README.md', '--restore'])
     assert.notEqual(result.code, 0)
+    assert.match(result.stderr, /document roots were declared, but checkout registration was not confirmed/)
+    assert.match(result.stderr, /the new local binding was removed/)
     assert.doesNotMatch(result.stdout, /Restored binding/)
     assert.deepEqual(manager.bindingRecords(), [])
     assert.deepEqual(snapshot(), before)
