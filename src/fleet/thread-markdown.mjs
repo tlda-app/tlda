@@ -19,7 +19,8 @@
 // On a tool's result: `server/lib/daemon-activity-ingest.mjs` nulls
 // `prettyResult` on an activity row unless the tool is in
 // `RESULT_BEARING_CARDS` or carries `input._unknownCodexToolKind`. Whatever IS
-// recorded is rendered here. Absence is stated as absence from the event, not
+// recorded is rendered here, falling back to the stored `result` digest when
+// no pretty result exists. Absence is stated as absence from the event, not
 // explained per row -- the general rule belongs in the corpus documentation
 // once, and a per-row guess at why one result is missing would be inference.
 // Results also reach the store by a separate path, the session corpus, which
@@ -116,8 +117,11 @@ function activityBody(event, metadata, limits, full) {
   // Presence, not truthiness: a recorded result of `""`, `0` or `false` is a
   // result, and `if (prettyResult)` would report it as missing.
   const hasResult = metadata.prettyResult !== undefined && metadata.prettyResult !== null
+  const hasDigest = metadata.result !== undefined && metadata.result !== null
   if (hasResult) {
     parts.push('result:', literalBlock(cap(metadata.prettyResult, limits?.result)))
+  } else if (hasDigest) {
+    parts.push('result digest:', literalBlock(cap(metadata.result, limits?.result), 'json'))
   } else if (metadata.status === 'completed') {
     // `completed` is a recorded completion state, not a successful outcome, and
     // this says only what the event does or does not hold.
@@ -125,7 +129,10 @@ function activityBody(event, metadata, limits, full) {
   }
 
   if (full) {
-    const rest = Object.entries(metadata).filter(([k]) => !RENDERED_METADATA_KEYS.has(k))
+    // A digest already rendered above is not repeated in the raw metadata.
+    // When a pretty result took precedence, full exports still retain it.
+    const rest = Object.entries(metadata).filter(([k]) => !RENDERED_METADATA_KEYS.has(k)
+      && (k !== 'result' || hasResult || !hasDigest))
     if (rest.length) {
       parts.push('metadata:', literalBlock(JSON.stringify(Object.fromEntries(rest), null, 1), 'json'))
     }
