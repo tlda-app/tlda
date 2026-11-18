@@ -123,7 +123,21 @@ function stopGroups(signal) {
   emit(`stopping supervised process tree: pids=${[...descendants].join(',')}; groups=${[...groups].join(',')}`)
   for (const pid of groups) {
     try { process.kill(-pid, signal) }
-    catch (error) { if (error.code !== 'ESRCH') throw error }
+    catch (error) {
+      if (error.code === 'ESRCH') continue
+      if (error.code === 'EPERM') {
+        // Darwin refuses a group whose last child exited but has not yet been
+        // reaped. Recheck after the failed signal: a live member still means
+        // cancellation failed, and must never be mistaken for this exit race.
+        const members = execFileSync('ps', ['-Ao', 'pid=,pgid=,state='], { encoding: 'utf8' }).trim().split('\n')
+          .map(line => line.trim().split(/\s+/)).filter(([, group]) => Number(group) === pid)
+        if (members.every(([, , state]) => state?.startsWith('Z'))) {
+          emit(`process group ${pid} has no live members after ${signal} returned EPERM; awaiting child close`)
+          continue
+        }
+      }
+      throw error
+    }
   }
 }
 function abort(reason) {
