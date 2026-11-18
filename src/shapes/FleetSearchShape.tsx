@@ -11,6 +11,7 @@ import {
   stopEventPropagation,
   useEditor,
   useValue,
+  useToasts,
   createShapeId,
   type Editor,
   type TLShapeId,
@@ -49,6 +50,7 @@ import { useFleetInteractionFrame } from '../wm/useFleetInteractionFrame'
 import { FleetSearchResultsView, noteSearchPressStart, searchPressVerified, visibleFleetSearchResultCount } from './FleetSearchResultsView'
 import { usePillDrag as useCanonicalPillDrag } from './FleetAgentsShape'
 import { ProjectContext } from '../PanelContext'
+import { openChatMarkdownColumn, openMarkdownChipFromTarget } from './fleet-chat-markdown-open'
 import { useProjectPreambleMacros } from '../fleet/useProjectPreambleMacros'
 import './fleet-chat.css'
 
@@ -329,6 +331,7 @@ export class FleetSearchShapeUtil extends BaseBoxShapeUtil<any> {
 
 function FleetSearchInner({ shape }: { shape: any }) {
   const editor = useEditor()
+  const { addToast } = useToasts()
   const { w, h } = shape.props
   void useValue('editing', () => editor.getEditingShapeId() === shape.id, [editor, shape.id])
   const containerRef = useRef<HTMLDivElement>(null)
@@ -358,6 +361,26 @@ function FleetSearchInner({ shape }: { shape: any }) {
   const projects = useFleetProjects()
   const tasks = useFleetTasks()
   const docCtx = useContext(ProjectContext)
+  const handleResultClick = useCallback((e: React.MouseEvent) => {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+    openMarkdownChipFromTarget({
+      target: e.target as HTMLElement,
+      stopPropagation: () => { e.preventDefault(); e.stopPropagation() },
+      openMarkdownColumn: (title, sourceEl, source) => openChatMarkdownColumn({
+        editor,
+        sourceShapeId: shape.id,
+        title,
+        sourceEl,
+        placementEl: containerRef.current,
+        sourcePath: source?.path,
+        sourceUrl: source?.url,
+        projectName: docCtx?.projectName ?? null,
+        logPrefix: 'fleet-search',
+        showError: (message) => addToast({ title: message, severity: 'error' }),
+      }),
+      showError: (message) => addToast({ title: message, severity: 'error' }),
+    })
+  }, [addToast, docCtx?.projectName, editor, shape.id])
   const preambleMacros = useProjectPreambleMacros(docCtx?.projectName)
   const ctx = useMemo(() => makeChatCtx(agents, tasks, preambleMacros), [agents, tasks, preambleMacros])
   const { startDrag } = usePillDrag()
@@ -988,6 +1011,7 @@ function FleetSearchInner({ shape }: { shape: any }) {
         {(
         <div
           className="fleet-search-results fleet-chat-shape"
+          onClick={handleResultClick}
           style={{
             flex: 1,
             overflowY: 'auto',

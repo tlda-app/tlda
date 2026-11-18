@@ -11,6 +11,7 @@ const OPEN = read('../src/shapes/fleet-chat-markdown-open.ts')
 const HOSTS = {
   '../src/shapes/FleetChatShape.tsx': read('../src/shapes/FleetChatShape.tsx'),
   '../src/shapes/FleetInboxShape.tsx': read('../src/shapes/FleetInboxShape.tsx'),
+  '../src/shapes/FleetSearchShape.tsx': read('../src/shapes/FleetSearchShape.tsx'),
 }
 
 // These are source assertions, not behaviour: the module imports tldraw and the

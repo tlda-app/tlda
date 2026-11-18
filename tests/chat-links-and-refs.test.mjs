@@ -84,6 +84,72 @@ function setup(html = '') {
 
 const settled = () => new Promise(resolve => setImmediate(resolve))
 
+function searchMarkdownHarness(html) {
+  const h = setup(html)
+  const errors = []
+  const source = read('FleetSearchShape.tsx')
+  const ast = ts.createSourceFile('FleetSearchShape.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+  let callback, wired = false
+  function visit(node) {
+    if (ts.isVariableDeclaration(node) && node.name.getText(ast) === 'handleResultClick') callback = node.initializer
+    if (ts.isJsxAttribute(node) && node.name.text === 'onClick'
+      && node.initializer?.expression?.getText(ast) === 'handleResultClick') wired = true
+    ts.forEachChild(node, visit)
+  }
+  visit(ast)
+  // With the old host there is no listener: dispatch still exercises the
+  // anchor, but its default raw-file navigation remains uncancelled.
+  if (wired && callback) {
+    const out = {}
+    runInNewContext(compile(`exports.run = ${callback.getText(ast)}`), {
+      exports: out,
+      useCallback: fn => fn,
+      openMarkdownChipFromTarget: h.api.openMarkdownChipFromTarget,
+      openChatMarkdownColumn: h.api.openChatMarkdownColumn,
+      editor: {}, shape: { id: 'shape:search' },
+      containerRef: { current: h.dom.window.document.querySelector('main') },
+      docCtx: { projectName: 'selected-project' },
+      addToast: error => errors.push(error),
+    })
+    h.dom.window.document.querySelector('main').addEventListener('click', out.run)
+  }
+  return { ...h, errors, click(extra = {}) {
+    const event = new h.dom.window.MouseEvent('click', { bubbles: true, cancelable: true, button: 0, ...extra })
+    h.target.querySelector('em')?.dispatchEvent(event) ?? h.target.dispatchEvent(event)
+    return event
+  } }
+}
+
+test('Search Markdown chips open once in the existing panel and cancel raw-file navigation', async () => {
+  const h = searchMarkdownHarness('<a class="ref-chip ref-chip-doc" data-path="/author/proposal.md" data-url="/api/file?path=uploads/proposal.md" href="/api/file?path=uploads/proposal.md"><em>proposal</em></a>')
+  assert.equal(h.click().defaultPrevented, true)
+  assert.equal(h.click().defaultPrevented, true, 'a repeated click is consumed while the same file opens')
+  await settled()
+  assert.equal(h.markdownPanels.length, 1)
+  assert.equal(h.opened.length, 0, 'no additional viewer type is created')
+  assert.ok(h.requests.includes('/api/projects/selected-project/parts'), 'the open ProjectContext wins over the URL project')
+  assert.equal(new URL(h.markdownPanels[0][5], 'https://app.example.test').pathname, '/docs/selected-project/notes/proposal.html')
+  assert.equal(h.errors.length, 0)
+  h.dom.window.close()
+})
+
+test('Search preserves modified links and reports a failed Markdown open visibly', async () => {
+  const h = searchMarkdownHarness('<a class="ref-chip ref-chip-doc" data-path="/author/proposal.md" data-url="/api/file?path=uploads/proposal.md" href="/api/file?path=uploads/proposal.md"><em>proposal</em></a>')
+  for (const extra of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }]) {
+    assert.equal(h.click(extra).defaultPrevented, false)
+  }
+  await settled()
+  assert.equal(h.requests.length, 0)
+  assert.equal(h.markdownPanels.length, 0)
+  // Exercise the production host's error callback after source resolution.
+  h.imports['./FleetPillShape'].createMarkdownDocviewFromContent = async () => { throw new Error('panel refused') }
+  assert.equal(h.click().defaultPrevented, true)
+  await settled()
+  assert.equal(h.markdownPanels.length, 0)
+  assert.ok(h.errors.some(error => error.severity === 'error' && error.title))
+  h.dom.window.close()
+})
+
 function pointerHarness(html) {
   const state = setup(html)
   const claimed = []
