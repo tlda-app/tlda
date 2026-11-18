@@ -214,3 +214,21 @@ test('typing while an accepted-source diff runs survives reconciliation', async 
   Y.applyUpdate(offline, Y.encodeStateAsUpdate(room.ydoc))
   assert.equal(offlineText.toString(), expected.replace('Unchanged middle.\n', ''), 'offline deletion keeps its character identity through the worker diff')
 })
+
+test('an exhausted diff budget retains the room and reports an error without a partial update', async t => {
+  let exhaustBudget = false
+  const textDiff = (before, after) => sourceTextDiff(before, after, { timeoutMs: exhaustBudget ? 1 : 30_000 })
+  const { daemon, room, working, pin, frames, advance } = await connectedRoom(t, true, { textDiff })
+  const original = '# Accepted document\n'
+  await daemon.submitFiles('paper', { expectedRevision: pin, files: [{ path: 'doc.qmd', content: original }] })
+  const updates = frames.filter(frame => frame.type === 'update').length
+  exhaustBudget = true
+  await assert.rejects(advance('# New accepted document\n'), /Source text diff exceeded 1 ms/)
+  assert.equal(room.ytext.toString(), original)
+  assert.equal(room.blocked, true)
+  assert.match(room.writeError, /live editor text is retained/)
+  assert.equal(frames.filter(frame => frame.type === 'update').length, updates)
+  assert.equal(frames.filter(frame => frame.type === 'status').at(-1).status, 'error')
+  assert.equal(readFileSync(join(working, 'doc.qmd'), 'utf8'), original, 'working text has no partial diff')
+  assert.equal(JSON.parse(readFileSync(room.paths.snapshot, 'utf8')).working, original)
+})
