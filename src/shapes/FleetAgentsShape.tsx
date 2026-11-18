@@ -61,6 +61,7 @@ import { confirmedMintAgent, mintOutcome, type MintOutcome } from '../fleet/mint
 import { AgentPanelFilterPicker, AgentFilterGlyph, MintGlyph, type AgentFilterField } from './AgentPanelFilterPicker'
 import { EMPTY_AGENT_PANEL_FILTER, agentPanelFilterSummary, type AgentPanelFilter } from './agent-panel-filter'
 import { useAgentPanelFilter } from './useAgentPanelFilter'
+import { useOutsidePointerDown, within } from '../outside-pointerdown'
 
 
 const SORT_COLUMNS: ReadonlyArray<readonly [AgentPanelSort, string, string]> = [
@@ -727,7 +728,10 @@ function FleetAgentsInner({ shape }: { shape: any }) {
 
   const { id: userId } = useFleetIdentity()
   const [panelFilter, setPanelFilter] = useState<AgentPanelFilter>({ ...EMPTY_AGENT_PANEL_FILTER })
-  const [filterOpen, setFilterOpen] = useState(false)
+  const [fieldMode, setFieldMode] = useState<'mint' | 'filter'>('mint')
+  const [fieldOpen, setFieldOpen] = useState(false)
+  const filterOpen = fieldOpen && fieldMode === 'filter'
+  const spawnFocused = fieldOpen && fieldMode === 'mint'
   const [filterField, setFilterField] = useState<AgentFilterField>('name')
   const [filterQuery, setFilterQuery] = useState('')
   const filteredRoster = useAgentPanelFilter(panelFilter, userId || '', false, filterOpen, !!frameId?.startsWith('shape:'))
@@ -842,17 +846,29 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   const defaultSpawnModel = spawnModelInfo.defaultAlias
   const [catName] = useState(() => CAT_NAMES[Math.floor(Math.random() * CAT_NAMES.length)])
   const spawnInputRef = useRef<HTMLInputElement>(null)
-  const [spawnFocused, setSpawnFocused] = useState(false)
+  const fieldSelectorRef = useRef<HTMLSpanElement>(null)
+  const [dropdownIdx, setDropdownIdx] = useState(-1) // -1 = nothing highlighted
+  const [dropdownDismissed, setDropdownDismissed] = useState(false)
+  const closeFieldSelector = useCallback(() => {
+    setFieldOpen(false)
+    setDropdownIdx(-1)
+    setDropdownDismissed(true)
+    if (fieldSelectorRef.current?.contains(document.activeElement)) {
+      (document.activeElement as HTMLElement).blur()
+    }
+  }, [])
+  useOutsidePointerDown(fieldOpen, within(fieldSelectorRef), closeFieldSelector)
+  useEffect(() => {
+    if (spawnFocused) void refreshMintProjects()
+  }, [spawnFocused, refreshMintProjects])
   const openFieldSelector = (action: string) => {
     if (action !== 'filter' && action !== 'mint') return
-    setFilterOpen(action === 'filter')
-    setSpawnFocused(action === 'mint')
-    if (action === 'mint') void refreshMintProjects()
+    if (fieldOpen && fieldMode === action) { closeFieldSelector(); return }
+    setFieldMode(action)
+    setFieldOpen(true)
     spawnInputRef.current?.focus()
   }
 
-  const [dropdownIdx, setDropdownIdx] = useState(-1) // -1 = nothing highlighted
-  const [dropdownDismissed, setDropdownDismissed] = useState(false)
   const selectedModelOptions = useMemo(
     () => spawnModelInfo.models.find(model => model.alias === (parsedSpawn.model || defaultSpawnModel))?.options || {},
     [spawnModelInfo.models, parsedSpawn.model, defaultSpawnModel],
@@ -913,7 +929,8 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     setOptimisticAgents(prev => [...prev, optimistic])
 
     requestMint(optimistic)
-  }, [spawnDoc, projectList, currentDoc, parsedSpawn, defaultSpawnModel, requestMint])
+    closeFieldSelector()
+  }, [spawnDoc, projectList, currentDoc, parsedSpawn, defaultSpawnModel, requestMint, closeFieldSelector])
   const dropdownOpen = spawnFocused && !dropdownDismissed && segCandidates.length > 0
   const spawnDefaults = useMemo<[string, string, string]>(() => [
     defaultMintProject || projectList[0] || '',
@@ -1181,17 +1198,21 @@ function FleetAgentsInner({ shape }: { shape: any }) {
         </button>}
 
         <div className="fleet-agents-footer" onPointerDown={stopEventPropagation} onTouchStart={stopEventPropagation} onTouchEnd={stopEventPropagation}>
-          <span className={'fleet-agents-spawn-btns' + (spawnFocused || filterOpen ? ' is-open' : '')} onPointerDown={stopEventPropagation}
+          <span ref={fieldSelectorRef} className={'fleet-agents-spawn-btns' + (fieldOpen ? ' is-open' : '')} onPointerDown={stopEventPropagation}
             onBlur={e => {
               if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
-              setSpawnFocused(false)
-              setFilterOpen(false)
-              setDropdownIdx(-1)
+              closeFieldSelector()
+            }}
+            onKeyDownCapture={e => {
+              if (e.key !== 'Escape' || !fieldOpen) return
+              e.preventDefault()
+              e.stopPropagation()
+              closeFieldSelector()
             }}>
             {filterOpen && <AgentPanelFilterPicker filter={panelFilter} field={filterField} query={filterQuery}
               options={filteredRoster.options} loading={filteredRoster.loading} error={filteredRoster.error}
               onField={field => { setFilterField(field); setFilterQuery(''); spawnInputRef.current?.focus() }}
-              onChange={setPanelFilter} onClose={() => { setFilterOpen(false); spawnInputRef.current?.blur() }} />}
+              onChange={setPanelFilter} onClose={closeFieldSelector} />}
             {spawnFocused && !filterOpen && (
               <div className="fleet-agents-mint-picker" onPointerDown={stopEventPropagation}>
                 <div className="fleet-agents-mint-fields" aria-label="mint agent fields">
@@ -1233,9 +1254,9 @@ function FleetAgentsInner({ shape }: { shape: any }) {
               <input
                 ref={spawnInputRef}
                 className={'fleet-agents-spawn-search' + (spawnFocused && !filterOpen && spawnInvalid ? ' is-invalid' : '')}
-                value={filterOpen ? filterQuery : spawnDoc}
-                title={filterOpen ? 'Type to narrow filter values' : spawnFocused ? spawnTooltip : undefined}
-                aria-label={filterOpen ? `Find ${filterField} filter values` : 'Mint agent'}
+                value={fieldMode === 'filter' ? filterQuery : spawnDoc}
+                title={fieldMode === 'filter' ? 'Type to narrow filter values' : spawnFocused ? spawnTooltip : undefined}
+                aria-label={fieldMode === 'filter' ? `Find ${filterField} filter values` : 'Mint agent'}
                 aria-invalid={(spawnFocused && !filterOpen && spawnInvalid) || undefined}
                 aria-describedby={spawnFocused && !filterOpen && spawnInvalid ? 'fleet-agents-spawn-error' : undefined}
                 autoCapitalize="off"
@@ -1243,16 +1264,19 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                 autoCorrect="off"
                 name="tlda-fleet-agent-spawn-target"
                 spellCheck={false}
-                onChange={(e) => { if (filterOpen) { setFilterQuery(e.target.value); return }; setSpawnDoc(e.target.value); setSpawnError(''); setSpawnNotice(''); setDropdownIdx(-1); setDropdownDismissed(false) }}
+                onFocus={() => setFieldOpen(true)}
+                onChange={(e) => { if (fieldMode === 'filter') { setFilterQuery(e.target.value); return }; setSpawnDoc(e.target.value); setSpawnError(''); setSpawnNotice(''); setDropdownIdx(-1); setDropdownDismissed(false) }}
                 onKeyDown={(e) => {
                   e.stopPropagation()
                   if (filterOpen) {
-                    if (e.key === 'Escape') { setFilterOpen(false); spawnInputRef.current?.blur() }
                     if (e.key === 'Enter' && ['name', 'model', 'project'].includes(filterField)) {
                       e.preventDefault()
                       const pool = filterField === 'name' ? filteredRoster.options.names : filterField === 'model' ? filteredRoster.options.models : filteredRoster.options.projects
                       const value = pool.find(value => value.toLowerCase() === filterQuery.toLowerCase()) || pool.find(value => value.toLowerCase().includes(filterQuery.toLowerCase()))
-                      if (value) setPanelFilter(current => ({ ...current, [filterField]: value }))
+                      if (value) {
+                        setPanelFilter(current => ({ ...current, [filterField]: value }))
+                        closeFieldSelector()
+                      }
                     }
                     return
                   }
@@ -1264,12 +1288,6 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                   } else if (e.key === 'ArrowUp') {
                     e.preventDefault()
                     setDropdownIdx(i => Math.max(i - 1, -1))
-                  } else if (e.key === 'Escape') {
-                    e.preventDefault()
-                    setDropdownDismissed(true)
-                    setDropdownIdx(-1)
-                    setSpawnFocused(false)
-                    spawnInputRef.current?.blur()
                   } else if (e.key === 'Tab') {
                     if (dropdownOpen && dropdownIdx >= 0) {
                       e.preventDefault()
@@ -1288,7 +1306,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                     }
                   }
                 }}
-                placeholder={filterOpen ? `find ${filterField}` : spawnFocused ? '' : 'mint a new agent'}
+                placeholder={fieldMode === 'filter' ? `find ${filterField}` : spawnFocused ? '' : 'mint a new agent'}
               />
               <PersistentCornerButtonSlider className="fleet-composer-gutter fleet-agents-field-actions" onSelect={openFieldSelector}>
                 <button type="button" className="fleet-agents-field-button"

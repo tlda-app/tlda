@@ -19,19 +19,20 @@ export function AgentPanelFilterPicker({ filter, field, query, options, loading,
 }) {
   const candidates = field === 'name' ? options.names : field === 'model' ? options.models : field === 'project' ? options.projects : []
   const matches = candidates.filter(value => value.toLowerCase().includes(query.toLowerCase()))
+  const apply = (value: AgentPanelFilter) => { onChange(value); onClose() }
   return <div className="fleet-agents-mint-picker fleet-agents-filter-picker" aria-label="Agent filter selector">
     <div className="fleet-agents-mint-fields">
       {FIELDS.map(([key, label]) => <button key={key} type="button"
         className={'fleet-agents-mint-field' + (field === key ? ' is-active' : '')}
         onMouseDown={e => e.preventDefault()} onClick={() => onField(key)}>{label}</button>)}
-      <button type="button" className="fleet-agents-mint-field" onClick={() => onChange({ ...EMPTY_AGENT_PANEL_FILTER })}>Clear filter</button>
+      <button type="button" className="fleet-agents-mint-field" onClick={() => apply({ ...EMPTY_AGENT_PANEL_FILTER })}>Clear filter</button>
       <button type="button" className="fleet-agents-mint-field" onClick={onClose}>Done</button>
     </div>
     <div className="fleet-agents-mint-choices">
       {field === 'activity' ? <>
         {[['Last hour', 1], ['Last day', 24], ['Last week', 168]].map(([label, hours]) => <button key={label} type="button" className="fleet-agents-mint-choice"
-          onClick={() => onChange({ ...filter, activeWithinMs: Number(hours) * 3600000, activeSince: '', activeUntil: '' })}>{label}</button>)}
-        <button type="button" className="fleet-agents-mint-choice" onClick={() => onChange({ ...filter, activeWithinMs: 0, activeSince: '', activeUntil: '' })}>Any time</button>
+          onClick={() => apply({ ...filter, activeWithinMs: Number(hours) * 3600000, activeSince: '', activeUntil: '' })}>{label}</button>)}
+        <button type="button" className="fleet-agents-mint-choice" onClick={() => apply({ ...filter, activeWithinMs: 0, activeSince: '', activeUntil: '' })}>Any time</button>
         {(['activeSince', 'activeUntil'] as const).map(key => <label key={key} className="fleet-agents-filter-date">
           {key === 'activeSince' ? 'From' : 'Until'}
           <input type="datetime-local" aria-label={key === 'activeSince' ? 'Activity from' : 'Activity until'} value={localDateValue(filter[key])}
@@ -40,14 +41,14 @@ export function AgentPanelFilterPicker({ filter, field, query, options, loading,
         <span className="fleet-agents-mint-empty">Actual activity, including hibernating agents</span>
       </> : field === 'talked' ? <>
         <button type="button" className={'fleet-agents-mint-choice' + (filter.talkedToMe ? ' is-active' : '')}
-          onClick={() => onChange({ ...filter, talkedToMe: true })}>Agents I have talked to</button>
+          onClick={() => apply({ ...filter, talkedToMe: true })}>Agents I have talked to</button>
         <button type="button" className={'fleet-agents-mint-choice' + (!filter.talkedToMe ? ' is-active' : '')}
-          onClick={() => onChange({ ...filter, talkedToMe: false })}>Anyone</button>
+          onClick={() => apply({ ...filter, talkedToMe: false })}>Anyone</button>
       </> : <>
-        <button type="button" className="fleet-agents-mint-choice" onClick={() => onChange({ ...filter, [field]: '' })}>Any {field}</button>
+        <button type="button" className="fleet-agents-mint-choice" onClick={() => apply({ ...filter, [field]: '' })}>Any {field}</button>
         {matches.slice(0, 100).map(value => <button key={value} type="button"
           className={'fleet-agents-mint-choice' + (filter[field] === value ? ' is-active' : '')}
-          onMouseDown={e => e.preventDefault()} onClick={() => onChange({ ...filter, [field]: value })}>{value}</button>)}
+          onMouseDown={e => e.preventDefault()} onClick={() => apply({ ...filter, [field]: value })}>{value}</button>)}
         {matches.length > 100 && <span className="fleet-agents-mint-empty">{matches.length} values — type to narrow</span>}
         {field === 'project' && <span className="fleet-agents-mint-empty">Includes descendant projects</span>}
       </>}
