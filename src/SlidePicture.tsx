@@ -58,7 +58,6 @@ export function SlidePicture({ project, file, slideId, title, documentPath, deck
     resize.observe(element)
     const intersection = new IntersectionObserver(entries => setVisible(entries.some(e => e.isIntersecting)))
     intersection.observe(element)
-    size()
     return () => { resize.disconnect(); intersection.disconnect() }
   }, [])
 

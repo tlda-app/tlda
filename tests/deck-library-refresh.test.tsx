@@ -52,12 +52,20 @@ test('Library keeps unchanged previews through pending refreshes and refreshes c
     DOMParser: dom.window.DOMParser, IS_REACT_ACT_ENVIRONMENT: true,
     libraryEditor: { getCurrentPageShapes: () => [{ type: 'html-page', props: { source: 'decks/lesson.qmd' } }] },
   })
+  const pendingSizes = new Set<() => void>()
+  const observedSizes = new Set<() => void>()
+  let geometryReads = 0
+  let displayedWidth = 240
   Object.assign(globalThis, {
     pictureSequence: 0,
     ResizeObserver: class {
       constructor(readonly callback: () => void) {}
-      observe(element: HTMLElement) { element.getBoundingClientRect = () => ({ width: 240 } as DOMRect); this.callback() }
-      disconnect() {}
+      observe(element: HTMLElement) {
+        element.getBoundingClientRect = () => { geometryReads++; return { width: displayedWidth } as DOMRect }
+        observedSizes.add(this.callback)
+        pendingSizes.add(this.callback)
+      }
+      disconnect() { observedSizes.delete(this.callback); pendingSizes.delete(this.callback) }
     },
     IntersectionObserver: class {
       constructor(readonly callback: (entries: Array<{ isIntersecting: boolean }>) => void) {}
@@ -121,7 +129,12 @@ test('Library keeps unchanged previews through pending refreshes and refreshes c
     })
   }
   const frames = () => Array.from(document.querySelectorAll<HTMLImageElement>('.slide-picture img'))
-  const settle = async () => { for (let i = 0; i < 10; i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)) }) }
+  const settle = async () => { for (let i = 0; i < 10; i++) await act(async () => {
+    const deliveries = [...pendingSizes]
+    pendingSizes.clear()
+    for (const deliver of deliveries) deliver()
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }) }
   const build = async () => {
     await act(async () => { buildId++; globalThis.libraryBuildSignal({ phase: 'done' }) })
   }
@@ -132,9 +145,18 @@ test('Library keeps unchanged previews through pending refreshes and refreshes c
   }
   try {
     await render()
+    assert.equal(geometryReads, 0, 'mounting pictures must not synchronously force geometry reads')
+    assert.equal(observedSizes.size, 2, 'both pictures wait for initial resize delivery')
     await settle()
     const initial = frames()
     assert.equal(initial.length, 2)
+    assert.equal(initial[0].width, 480, 'initial resize delivery captures at twice the displayed width')
+    displayedWidth = 251
+    for (const deliver of observedSizes) pendingSizes.add(deliver)
+    await settle()
+    assert.equal(initial[0].width, 512, 'later resize preserves two-times sizing rounded to 16 pixels')
+    assert.equal(frames()[0], initial[0], 'resizing keeps the image element')
+    assert.ok(geometryReads > 0, 'positive control: resize delivery measures actual displayed geometry')
     assert.ok(richTextWrites > 0, 'positive control: Library titles write HTML on mount')
     richTextWrites = 0
     await render()
@@ -249,6 +271,7 @@ test('Library keeps unchanged previews through pending refreshes and refreshes c
       assert.equal(scheduled.size, 1)
       await act(async () => root.unmount())
       assert.equal(scheduled.size, 0, 'unmount cancels the retry')
+      assert.equal(observedSizes.size, 0, 'unmount disconnects picture sizing')
     } finally {
       window.setTimeout = originalSetTimeout
       window.clearTimeout = originalClearTimeout
