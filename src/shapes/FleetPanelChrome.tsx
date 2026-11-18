@@ -53,20 +53,24 @@ function FleetPanelBaseButtons({ editor, shape }: { editor: Editor; shape: TLSha
   )
 }
 
-/** Keep the strip in the HUD's stacking context, while its empty source-side
+/** Lift only the strip out of the HUD's stacking context; its empty source-side
  * anchor remains subject to the panel's existing positioning and hover CSS.
  * There is only one interactive tree; the anchor has no buttons or children. */
 function useHudPanelChrome(editor: Editor) {
-  const [host, setHost] = useState<HTMLElement | null>()
+  const [hud, setHud] = useState<HTMLElement | null>()
+  // The rendered HUD determines ownership. Its action editor can belong to a
+  // different viewport. Share the navigator/popover stacking context rather
+  // than escaping it through editor.getContainer() and outranking popovers.
+  const host = hud === undefined ? undefined : hud?.closest<HTMLElement>('.tl-canvas__in-front') || null
   const anchorRef = useRef<HTMLDivElement>(null)
   const stripRef = useRef<HTMLDivElement>(null)
   const contextRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
-    const refreshHost = () => setHost(document.body.classList.contains('phone-mode') ? null
+    const refreshHud = () => setHud(document.body.classList.contains('phone-mode') ? null
       : anchorRef.current?.closest<HTMLElement>('.fleet-hud-wrap') || null)
-    const observer = new MutationObserver(refreshHost)
+    const observer = new MutationObserver(refreshHud)
     observer.observe(document.body, { attributes: true, attributeFilter: ['class'] })
-    refreshHost()
+    refreshHud()
     return () => observer.disconnect()
   }, [editor])
   useLayoutEffect(() => {
@@ -106,10 +110,16 @@ function useHudPanelChrome(editor: Editor) {
       write('left', `${rect.left}px`)
       write('top', `${rect.top}px`)
       write('display', style.display)
-      const rendered = anchor.getClientRects().length > 0 && getComputedStyle(host).visibility !== 'hidden'
+      let parentAlpha = 1, sourceVisible = true
+      // Include the HUD and its outer wrappers, whose effects no longer apply
+      // to the portaled buttons. An explicit child visibility cannot unhide HUD.
+      for (const el of ancestors) {
+        const ancestorStyle = getComputedStyle(el)
+        parentAlpha *= Number(ancestorStyle.opacity || 1)
+        if (ancestorStyle.display === 'none' || ancestorStyle.visibility === 'hidden' || ancestorStyle.visibility === 'collapse') sourceVisible = false
+      }
+      const rendered = sourceVisible && anchor.getClientRects().length > 0 && getComputedStyle(host).visibility !== 'hidden'
       write('visibility', rendered ? style.visibility : 'hidden')
-      let parentAlpha = 1
-      for (const el of ancestors) parentAlpha *= Number(getComputedStyle(el).opacity || 1)
       const alpha = Number(style.opacity || 1) * parentAlpha
       // The source strip owns the CSS fade. Mirror its actual transition in the
       // browser animation engine, rather than sampling computed opacity every
@@ -141,7 +151,7 @@ function useHudPanelChrome(editor: Editor) {
         mirror = undefined
         mirroredSource = undefined
       }
-      const interactive = rendered && style.visibility !== 'hidden'
+      const interactive = rendered && style.visibility !== 'hidden' && !anchor.closest('[inert]')
         && (alpha > 0.01 || Boolean(transition && targetAlpha > 0.01))
       write('pointer-events', interactive ? 'auto' : 'none')
       // Covers descendants even when layout CSS sets pointer-events!important.
@@ -157,7 +167,7 @@ function useHudPanelChrome(editor: Editor) {
       if (records.some(record => record.oldValue !== (record.target as Element).getAttribute(record.attributeName!))) schedule()
     })
     for (const el of [...ancestors, host, document.documentElement, document.body]) {
-      observer.observe(el, { attributes: true, attributeOldValue: true, attributeFilter: ['class', 'style', 'data-fleet-layout'] })
+      observer.observe(el, { attributes: true, attributeOldValue: true, attributeFilter: ['class', 'style', 'data-fleet-layout', 'hidden', 'inert'] })
     }
     observer.observe(anchor, { attributes: true, attributeOldValue: true, attributeFilter: ['data-fleet-chrome-hover'] })
     // The existing filterOpen state toggles this direct body's class. Watching
@@ -196,7 +206,7 @@ function useHudPanelChrome(editor: Editor) {
       window.visualViewport?.removeEventListener('resize', schedule)
       window.visualViewport?.removeEventListener('scroll', schedule)
     }
-  }, [host])
+  }, [hud, host])
   return { host, anchorRef, stripRef, contextRef }
 }
 

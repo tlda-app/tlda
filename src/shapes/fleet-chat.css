@@ -6541,12 +6541,12 @@ html[data-theme="dark"] .message-body .chat-mark-cut-atom { background: rgba(230
   .fleet-agents-shape .fleet-composer-gutter { top: 4px; }
 }
 
-/* Only HUD edge controls escape their panel's stacking context. The inert
+/* Only HUD edge controls escape the HUD's stacking context. The inert
    anchor retains existing positioning/hover rules; no invisible hit surface. */
 .fleet-hud-wrap [data-fleet-chrome-anchor] {
   pointer-events: none !important;
 }
-.fleet-hud-wrap > .fleet-hud-chrome-context {
+.tl-canvas__in-front > .fleet-hud-chrome-context {
   display: contents;
 }
 .fleet-hud-chrome-context > .fleet-hud-chrome-strip {
@@ -6556,7 +6556,7 @@ html[data-theme="dark"] .message-body .chat-mark-cut-atom { background: rgba(230
   width: max-content;
   height: max-content;
   transform-origin: top left;
-  z-index: var(--tlda-z-hud-toolbar);
+  z-index: var(--tlda-z-top-control);
   pointer-events: auto;
   transition: none;
 }

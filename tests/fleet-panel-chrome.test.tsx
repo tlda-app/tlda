@@ -11,11 +11,21 @@ registerHooks({ load(url, context, next) {
 } })
 
 test('HUD chrome keeps one interactive tree, preserves child state, and cleans up when inline or unmounted', async () => {
-  const dom = new JSDOM('<!doctype html><style>.fleet-shape{opacity:.8}.fleet-btn-group{opacity:.5}</style><div class="fleet-hud-wrap"><div id="editor"><div id="root" class="fleet-shape fleet-chat-shape"></div></div></div>')
+  const dom = new JSDOM(`<!doctype html><style>.fleet-shape{opacity:.8}.fleet-btn-group{opacity:.5}</style>
+    <div id="action-editor" class="tl-container"></div>
+    <div id="outer" class="tl-container" style="opacity:.6"><div class="tl-canvas__in-front" style="opacity:.5">
+      <div class="bottom-panels" style="opacity:.5"><div class="fleet-hud-wrap" style="opacity:.5">
+        <div id="editor"><div id="root" class="fleet-shape fleet-chat-shape" style="font:14px serif;color:rgb(20,30,40);--panel-tone:.7"></div></div>
+      </div></div><div class="slides-navigator"></div><div class="managed-surface-overlay-owner"></div>
+    </div></div>`)
   // jsdom has no layout engine: supply only source visibility geometry.
   dom.window.HTMLElement.prototype.getClientRects = function () {
     return (document.getElementById('root')?.style.display === 'none' ? [] : [new dom.window.DOMRect(0, 0, 18, 54)]) as unknown as DOMRectList
   }
+  dom.window.HTMLElement.prototype.getBoundingClientRect = () => new dom.window.DOMRect(48, 72, 36, 108)
+  Object.defineProperties(dom.window.HTMLElement.prototype, {
+    offsetWidth: { get: () => 18 }, offsetHeight: { get: () => 54 },
+  })
   let filterCallbacks = 0
   class CountingMutationObserver extends dom.window.MutationObserver {
     filter = false
@@ -56,7 +66,7 @@ test('HUD chrome keeps one interactive tree, preserves child state, and cleans u
     useEffect(() => { mounts++ }, [])
     return h('button', { id: 'stateful-action', onClick: () => setCount(n => n + 1) }, String(count))
   }
-  const editor = { getContainer: () => document.getElementById('editor')!, deleteShapes: () => { closes++ } }
+  const editor = { getContainer: () => document.getElementById('action-editor')!, deleteShapes: () => { closes++ } }
   const root = createRoot(document.getElementById('root')!)
   const render = () => root.render(h(React.Fragment, null, h(FleetPanelButtonGroup, { editor: editor as never, shape: { id: 'shape:test' } as never }, h(StatefulAction)), h('div', { className: 'fleet-chat-body' }, h('div', { className: 'fleet-chat-log' }))))
   try {
@@ -65,12 +75,45 @@ test('HUD chrome keeps one interactive tree, preserves child state, and cleans u
     const anchor = document.querySelector('[data-fleet-chrome-anchor]')!
     assert.equal(anchor.querySelectorAll('button,[tabindex]').length, 0)
     assert.equal(document.querySelectorAll('#stateful-action').length, 1)
-    assert.equal(strip.closest('.fleet-hud-wrap'), document.querySelector('.fleet-hud-wrap'))
+    assert.equal(strip.parentElement!.parentElement, document.querySelector('.slides-navigator')!.parentElement, 'chrome escapes HUD/bottom-panels into the navigator context')
+    assert.equal(strip.parentElement!.parentElement, document.querySelector('.managed-surface-overlay-owner')!.parentElement, 'chrome must share the annotation popover context; a direct outer-container portal outranks it')
+    assert.equal(strip.closest('.fleet-hud-wrap'), null)
     assert.equal(strip.closest('#editor'), null)
-    assert.equal(strip.style.opacity, '0.4', 'source strip and ancestor alpha both survive the portal')
+    assert.notEqual(strip.closest('.tl-container'), editor.getContainer(), 'rendered ancestry wins over a different action editor')
+    assert.equal(strip.style.opacity, '0.1', 'source alpha includes every escaped ancestor, but not the retained overlay context')
+    assert.equal(strip.style.left, '48px')
+    assert.equal(strip.style.top, '72px')
+    assert.equal(strip.style.transform, 'scale(2, 2)')
+    assert.equal((anchor as HTMLElement).style.width, '18px')
+    assert.equal((anchor as HTMLElement).style.height, '54px')
+    assert.equal(strip.parentElement!.style.font, document.getElementById('root')!.style.font)
+    assert.equal(strip.parentElement!.style.color, 'rgb(20, 30, 40)')
+    assert.equal(strip.parentElement!.style.getPropertyValue('--panel-tone'), '.7')
     const tick = () => window.dispatchEvent(new dom.window.Event('resize'))
     assert.equal(strip.style.pointerEvents, 'auto')
     assert.equal(strip.inert, false)
+    const hud = document.querySelector<HTMLElement>('.fleet-hud-wrap')!
+    const bottom = document.querySelector<HTMLElement>('.bottom-panels')!
+    for (const ancestor of [hud, bottom]) {
+      await act(async () => { ancestor.style.opacity = '0' })
+      assert.equal(strip.inert, true, 'escaped zero-alpha ancestry cannot leave active controls')
+      await act(async () => { ancestor.style.opacity = '.5' })
+      assert.equal(strip.style.opacity, '0.1')
+      await act(async () => { ancestor.setAttribute('inert', '') })
+      assert.equal(strip.inert, true, 'escaped inert ancestry still disables the real buttons')
+      assert.equal(strip.style.pointerEvents, 'none')
+      await act(async () => { ancestor.removeAttribute('inert') })
+      assert.equal(strip.inert, false)
+      await act(async () => { ancestor.style.visibility = 'hidden'; (anchor as HTMLElement).style.visibility = 'visible' })
+      assert.equal(strip.style.visibility, 'hidden', 'explicit child visibility cannot escape a hidden source ancestor')
+      assert.equal(strip.inert, true)
+      await act(async () => { ancestor.style.visibility = ''; (anchor as HTMLElement).style.visibility = '' })
+      await act(async () => { ancestor.hidden = true })
+      assert.equal(strip.style.visibility, 'hidden')
+      assert.equal(strip.inert, true)
+      await act(async () => { ancestor.hidden = false })
+      assert.equal(strip.inert, false)
+    }
     document.getElementById('root')!.style.opacity = '0'
     await act(async () => tick())
     assert.equal(strip.style.pointerEvents, 'none', 'invisible chrome cannot steal a higher panel click')
@@ -126,7 +169,7 @@ test('HUD chrome keeps one interactive tree, preserves child state, and cleans u
     sources.push(source(0, 1))
     await act(async () => anchor.dispatchEvent(new dom.window.Event('transitionrun', { bubbles: true })))
     assert.equal(mirrors.length, 1)
-    assert.equal(mirrors[0].frames[1].opacity, .8, 'native fade retains ancestor alpha')
+    assert.equal(mirrors[0].frames[1].opacity, .2, 'native fade retains every escaped ancestor alpha')
     sources[0] = source(.5, 0)
     await act(async () => {
       anchor.dispatchEvent(new dom.window.Event('transitioncancel', { bubbles: true }))
@@ -153,6 +196,11 @@ test('HUD chrome keeps one interactive tree, preserves child state, and cleans u
     sources.length = 0 // the real inline phone CSS cancels the old source transition
     await act(async () => document.body.classList.remove('phone-mode'))
     assert.ok(document.querySelector('[data-fleet-chrome-owner]'), 'desktop mode reattaches its event-driven portal')
+    await act(async () => document.body.classList.add('phone-mode'))
+    hud.classList.remove('fleet-hud-wrap')
+    await act(async () => document.body.classList.remove('phone-mode'))
+    assert.equal(document.querySelector('[data-fleet-chrome-owner]'), null, 'ordinary non-HUD panels stay inline')
+    assert.equal(document.querySelectorAll('#root .fleet-btn-group').length, 1)
   } finally {
     let unmountedReads = 0
     await act(async () => {
