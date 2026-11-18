@@ -20,6 +20,7 @@ test('describes Codex native subagent ownership from session metadata', () => {
         parent_thread_id: 'parent-thread',
         thread_source: 'subagent',
         agent_nickname: 'worker',
+        cwd: '/work/child',
       },
     })}\n`)
     assert.deepEqual(nativeSubagentDescriptor(transcript), {
@@ -27,6 +28,7 @@ test('describes Codex native subagent ownership from session metadata', () => {
       harnessChildId: 'child-thread',
       parentSessionId: 'parent-thread',
       childName: 'worker',
+      cwd: '/work/child',
     })
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -49,6 +51,7 @@ test('describes Claude native subagent ownership from sidechain metadata and pat
       harnessChildId: 'child-id',
       parentSessionId: 'parent-session',
       childName: null,
+      cwd: null,
     })
   } finally {
     rmSync(dir, { recursive: true, force: true })

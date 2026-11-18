@@ -74,6 +74,7 @@ function nativeSubagentDescriptorFromRecord(first, jsonlPath) {
       harnessChildId,
       parentSessionId,
       childName: payload.agent_nickname || source.agent_nickname || null,
+      cwd: payload.cwd ?? null,
     }
   }
   if (first.isSidechain === true && first.agentId) {
@@ -84,6 +85,7 @@ function nativeSubagentDescriptorFromRecord(first, jsonlPath) {
       harnessChildId: first.agentId,
       parentSessionId,
       childName: null,
+      cwd: first.cwd ?? null,
     }
   }
   return null
@@ -1892,6 +1894,28 @@ export function createJsonlIngestor({
     return nativeSubagentRoutesFromWatchers(pathWatchers.values(), parentAgentId, childAgentIds)
   }
 
+  function nativeSubagentCwd(agentId) {
+    // Use the daemon's observed session header and acknowledged provenance,
+    // never fields supplied by an activity or artifact RPC. Keep this lookup
+    // independent of live tails: an upload can arrive after a child goes idle.
+    if (!reportedNativeSubagents.has(agentId)) return null
+    for (const [jsonlPath, descriptor] of nativeSubagentDescriptors) {
+      if (!descriptor) continue
+      const native = cursors[sessionIdForJsonlPath(jsonlPath)]?.nativeSubagent
+      if (native?.agent_id !== agentId || !native.parent_agent_id) continue
+      if (descriptor.cwd != null) {
+        return typeof descriptor.cwd === 'string' && path.isAbsolute(descriptor.cwd) ? descriptor.cwd : null
+      }
+      // Codex native children share their parent's workspace. Claude children
+      // can have isolated worktrees; without their session cwd, do not guess.
+      if (descriptor.harnessKind === 'codex') {
+        const cwd = permissionLedger?.get(native.parent_agent_id)?.cwd
+        return typeof cwd === 'string' && path.isAbsolute(cwd) ? cwd : null
+      }
+    }
+    return null
+  }
+
   function nativeSubagentRouteForToolUse(parentAgentId, toolUseId) {
     return nativeSubagentRouteForToolUseFromWatchers(pathWatchers.values(), parentAgentId, toolUseId)
   }
@@ -2069,6 +2093,7 @@ export function createJsonlIngestor({
     resumeAfterServerReady: resumeJsonlIngesterAfterServerReady,
     retryPendingNativeSubagents,
     nativeSubagentRoutes,
+    nativeSubagentCwd,
     nativeSubagentRouteForToolUse,
     resolveEditor,
     recordEdit,

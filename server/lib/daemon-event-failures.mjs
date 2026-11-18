@@ -22,7 +22,9 @@ export function daemonEventFailureIncident(msg, operation, error) {
       envName: msg?.env_name || null,
       operationId,
     },
-    impact: `Daemon ${type} delivery failed while storing ${operation}. The broker redelivers it to the server with backoff, then gives up on it (it stays in the UP stream).`,
+    impact: operation === 'activity-file-upload'
+      ? 'The activity text was stored, but its file attachment was not produced. This handled upload failure does not trigger a retry.'
+      : `Daemon ${type} delivery failed while storing ${operation}. The broker redelivers it to the server with backoff, then gives up on it (it stays in the UP stream).`,
     evidence: {
       type,
       operationId,

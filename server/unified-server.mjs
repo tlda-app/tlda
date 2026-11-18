@@ -12772,18 +12772,20 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
         preambleRef = configuredAgentPreambleRef(await fleetStore.getAgent(agent_id))
       }
       let resolvedMessage = msg
+      let attachmentError = null
       try {
         resolvedMessage = await resolveActivityFileLinks(msg, params => sendDaemonDurable(ws._daemonKey, 'rechat', params, {
           attemptTimeoutMs: 60_000, totalDeadlineMs: 180_000,
         }))
       } catch (error) {
-        await reportDaemonEventFailure(msg, 'activity-file-upload', error)
+        attachmentError = error
       }
       const activity = buildDaemonActivityRecord(
         preambleRef ? { ...resolvedMessage, preambleRef } : resolvedMessage,
         { serverReceivedAtMs, serverBroadcastQueuedAtMs },
       )
       await measureHotOp('daemon-ws activity event insert', `agent=${agent_id} tool=${tool || ''}`, () => fleetStore.share(activity))
+      if (attachmentError) await reportDaemonEventFailure(msg, 'activity-file-upload', attachmentError)
     } catch (e) {
       await reportDaemonEventFailure(msg, 'activity-write', e)
       throw e

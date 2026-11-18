@@ -1193,7 +1193,7 @@ fs.watchFile(PROJECT_WORLDS_FILE, { interval: 500 }, () => applyProjectWorldOwne
 const localArtifacts = createLocalArtifacts({
   getServerUrl: () => getDaemonStoreUrl(),
   getFleetServerUrl: () => getDaemonFleetServerUrl(),
-  resolveAgentCwd: agentId => permissionLedger.get(agentId)?.cwd || null,
+  resolveAgentCwd: agentId => permissionLedger.get(agentId)?.cwd || jsonlIngestor.nativeSubagentCwd(agentId),
 })
 
 const shadowMirror = createShadowMirror({
