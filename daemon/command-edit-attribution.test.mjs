@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { EventEmitter } from 'node:events'
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createJsonlIngestor } from './jsonl-ingestor.mjs'
+import { extractRecordOutputs } from '../bin/fleet-jsonl-ingester.mjs'
 
 // 2026-11-10: a deck writer rewrote its deck with python from a shell. The
 // daemon recorded no Edit/Write, stamped every save "no-observed-edit", and the
 // build cards went to nobody but the server owner.
-function ingestorFor(dir, agents) {
+function ingestorFor(dir, agents, options = {}) {
   return createJsonlIngestor({
     configDir: join(dir, 'config'), cursorsFile: join(dir, 'config', 'cursors.json'),
     projectsDir: dir, jsonlTranscriptRoots: [join(dir, 'transcripts')],
@@ -22,8 +24,95 @@ function ingestorFor(dir, agents) {
     harnessAdapters: { claude: { activity: { kind: 'claude', backfillSearch: false } } },
     bufferActivity: () => true, extractActivityEvents: () => [],
     daemonKey: 'test:testing',
+    ...options,
   })
 }
+
+// Only the child transport is replaced. Records pass through the real Codex
+// normalizer, qualification output and parent dispatch; commands stay inert.
+async function qualificationHarness(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-command-qualification-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const sessionId = '11111111-2222-4333-8444-555555555555'
+  const agentId = 'fleet:writer'
+  const launch = join(dir, 'workspace')
+  const project = join(launch, 'items', 'project')
+  for (const cwd of [launch, project]) {
+    mkdirSync(join(cwd, 'decks'), { recursive: true })
+    for (const name of ['deck.qmd', 'read.qmd']) writeFileSync(join(cwd, 'decks', name), 'original')
+  }
+  mkdirSync(join(dir, 'transcripts'))
+  mkdirSync(join(dir, 'config'))
+  const sessionPath = join(dir, 'transcripts', `${sessionId}.jsonl`)
+  writeFileSync(sessionPath, '{}\n')
+  writeFileSync(join(dir, 'config', 'cursors.json'), JSON.stringify({ [sessionId]: {
+    inode: statSync(sessionPath).ino, offset: 3,
+    owner: { state: 'mine', daemon_key: 'test:testing', fleet_id: agentId },
+  } }))
+  const sent = []
+  const child = new EventEmitter()
+  child.send = message => sent.push(message)
+  child.kill = () => {}
+  const agent = { id: agentId, cwd: launch, session_id: sessionId,
+    session_path: sessionPath, tmux_session: 'test-writer' }
+  const ingestor = ingestorFor(dir, [agent], {
+    listSessions: async () => ({ sessions: ['test-writer'] }),
+    selectAgentKind: () => 'codex',
+    harnessAdapters: { codex: { activity: { kind: 'codex', backfillSearch: false } } },
+    forkProcess: () => child, watchTree: () => ({ close() {} }),
+  })
+  t.after(() => ingestor.shutdown())
+  await ingestor.sync([agent])
+  const watch = sent.find(message => message.type === 'watch')
+  assert.ok(watch, 'owned live tail attached')
+  return { ingestor, launch, project, agentId, dispatch(record) {
+    const outputs = extractRecordOutputs({ agentId, sessionId, harnessKind: 'codex' }, record)
+    assert.ok(outputs.some(output => output.type === 'qualification'))
+    child.emit('message', { type: 'batch', watchId: watch.watchId, seq: 1, outputs })
+    assert.equal(sent.at(-1).ok, true, 'qualification batch acknowledged')
+  } }
+}
+
+const shellCall = input => ({ timestamp: '2026-01-01T00:00:00Z', type: 'response_item',
+  payload: { type: 'function_call', name: 'exec_command', call_id: 'write-command', arguments: JSON.stringify(input) } })
+
+test('completed shell qualification uses execution cwd, not the same-named launch file', async t => {
+  const h = await qualificationHarness(t)
+  const cmd = "python3 - <<'PY'\nfrom pathlib import Path\nPath('decks/deck.qmd').write_text('text')\nPY"
+  h.dispatch({ timestamp: '2026-01-01T00:00:00Z', type: 'event_msg', payload: {
+    type: 'item_completed', item: { type: 'CommandExecution', id: 'completed-command',
+      command: ['/bin/sh', '-c', cmd], cwd: pathToFileURL(h.project).href,
+      status: 'completed', exit_code: 0, aggregated_output: '' },
+  } })
+  assert.equal(h.ingestor.resolveEditor([join(h.project, 'decks/deck.qmd')])[0]?.agentId, h.agentId)
+  assert.deepEqual(h.ingestor.resolveEditor([join(h.launch, 'decks/deck.qmd')]), [])
+  h.ingestor.recordEdit('fleet:direct-editor', join(h.project, 'decks/deck.qmd'))
+  assert.equal(h.ingestor.resolveEditor([join(h.project, 'decks/deck.qmd')])[0]?.agentId, 'fleet:direct-editor')
+})
+
+for (const form of ['absolute', 'relative', 'absent']) {
+  test(`shell call qualification preserves ${form} workdir semantics`, async t => {
+    const h = await qualificationHarness(t)
+    const workdir = form === 'absolute' ? h.project : form === 'relative' ? 'items/project' : undefined
+    h.dispatch(shellCall({ cmd: "python3 -c \"open('decks/deck.qmd','w').write('text')\"", workdir }))
+    const target = form === 'absent' ? h.launch : h.project
+    const other = form === 'absent' ? h.project : h.launch
+    assert.equal(h.ingestor.resolveEditor([join(target, 'decks/deck.qmd')])[0]?.agentId, h.agentId)
+    assert.deepEqual(h.ingestor.resolveEditor([join(other, 'decks/deck.qmd')]), [])
+    const expired = Date.now() + 10 * 60 * 1000 + 1
+    t.mock.method(Date, 'now', () => expired)
+    assert.deepEqual(h.ingestor.resolveEditor([join(target, 'decks/deck.qmd')]), [], 'command attribution expires')
+  })
+}
+
+test('relative cd starts from supplied workdir and read-only commands remain excluded', async t => {
+  const h = await qualificationHarness(t)
+  h.dispatch(shellCall({ cmd: 'cat decks/read.qmd', workdir: h.project }))
+  assert.deepEqual(h.ingestor.resolveEditor([join(h.project, 'decks/read.qmd')]), [])
+  h.dispatch(shellCall({ cmd: "cd decks && sed -i 's/old/new/' deck.qmd", workdir: h.project }))
+  assert.equal(h.ingestor.resolveEditor([join(h.project, 'decks/deck.qmd')])[0]?.agentId, h.agentId)
+  assert.deepEqual(h.ingestor.resolveEditor([join(h.launch, 'decks/deck.qmd')]), [])
+})
 
 test('a shell command that names a saved file attributes the save to its agent', () => {
   const dir = mkdtempSync(join(tmpdir(), 'tlda-command-attribution-'))

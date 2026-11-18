@@ -908,12 +908,17 @@ export function createJsonlIngestor({
   // card-wrap-owner ran `git log` in nsw-precision-nov05 and received the build
   // cards for Dan's browser edits (2026-11-11).
   const COMMAND_WRITES_RE = /(?:^|[^0-9&>])>{1,2}\s*(?!&|\/dev\/null)\S|\b(?:sed|perl)\s+(?:-\w+\s+)*-i|\b(?:python3?|node|ruby|tee|mv|cp|rm|rsync|patch|apply_patch|truncate|touch|ln)\b|\bgit\s+(?:checkout|restore|apply|am|merge|pull|reset|stash|cherry-pick|rebase|switch|mv|rm)\b/
-  function recordCommand(agentId, command) {
+  function recordCommand(agentId, command, workdir = null) {
     if (!agentId || typeof command !== 'string' || !command) return
     if (!COMMAND_WRITES_RE.test(command)) return
     const agent = getAgents().find(item => item.id === agentId)
+    // Shell tools can execute outside the process binding's launch directory.
+    // Relative workdirs, like relative cd commands, start from that binding.
+    const cwd = workdir
+      ? (path.isAbsolute(workdir) ? workdir : (agent?.cwd ? path.resolve(agent.cwd, workdir) : null))
+      : agent?.cwd
     const now = Date.now()
-    _recentCommands.push({ agentId, cwd: agent?.cwd ? canonPath(agent.cwd) : null, command, ts: now })
+    _recentCommands.push({ agentId, cwd: cwd ? canonPath(cwd) : null, command, ts: now })
     while (_recentCommands.length && (now - _recentCommands[0].ts > EDIT_ATTRIBUTION_WINDOW_MS || _recentCommands.length > 500)) _recentCommands.shift()
   }
   // The directories a command names a file relative to: the agent's working
@@ -1957,7 +1962,7 @@ export function createJsonlIngestor({
       if ((block.name === 'Edit' || block.name === 'Write' || block.name === 'MultiEdit') && filePath) {
         recordEdit(agentId, filePath, input.edit_operation || null)
       } else if (block.name === 'Bash') {
-        recordCommand(agentId, input.command)
+        recordCommand(agentId, input.command, input.workdir)
       }
     }
   }
