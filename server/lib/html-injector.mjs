@@ -3151,8 +3151,22 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     return page.querySelector('section');
   }
 
+  // Align full-layout capture clones with their native scroll bands.
+  // Compact layout and the live strip keep their existing path.
+  function nativeCaptureScroll() {
+    return captureHold && !deckLayoutStyle && Reveal.isScrollView && Reveal.isScrollView()
+      && Reveal.getConfig().scrollLayout === 'full' ? Reveal.scroll : null;
+  }
+
   // The page whose slide carries a given reveal address.
   function deckPageAtAddress(h, v) {
+    var captureScroll = nativeCaptureScroll();
+    if (captureScroll) {
+      // Auto-animate steps share a wrapper: its first section is not the
+      // requested page. Reveal already owns that address-to-page mapping.
+      var section = captureScroll.getSlideByIndices(h, v || 0);
+      return section ? { section: section, index: h } : null;
+    }
     var pages = document.querySelectorAll('.scroll-page');
     for (var i = 0; i < pages.length; i++) {
       var section = deckSectionOf(pages[i]);
@@ -3184,7 +3198,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     // Hold what the parent last addressed even when reveal is already there.
     if (found) deckHeld = { section: found.section, index: found.index };
     if (!found || Reveal.getCurrentSlide() === found.section) return;
-    Reveal.setCurrentScrollPage(found.section, found.index, 0);
+    Reveal.setCurrentScrollPage(found.section, found.index, nativeCaptureScroll() ? (data.indexv || 0) : 0);
   }
 
   // Put reveal back on the page the parent addressed after a layout pass moved
@@ -3203,7 +3217,8 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       var pages = document.querySelectorAll('.scroll-page');
       if (!pages.length || current !== deckSectionOf(pages[0])) return false;
     }
-    Reveal.setCurrentScrollPage(deckHeld.section, deckHeld.index, 0);
+    var heldV = nativeCaptureScroll() ? (Reveal.getIndices(deckHeld.section).v || 0) : 0;
+    Reveal.setCurrentScrollPage(deckHeld.section, deckHeld.index, heldV);
     return true;
   }
 
@@ -3958,12 +3973,15 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     // the section's box becomes a document offset instead of a viewport
     // position. Scrolling here re-establishes the position; the caller
     // then waits for the scroll to settle and applies the fragment count,
-    // which steps fragments directly without scrolling. Live decks never
-    // carry the capture flag, and a laid-out strip still never scrolls.
-    // Never throws: a failed scroll leaves the box as measured and the
-    // capture invoker refuses honestly.
+    // which steps fragments directly in compact layout. Full layout uses
+    // the native group position below instead. Live decks never carry the
+    // capture flag, and a laid-out strip still never scrolls.
     function scrollSlideForCapture(section) {
       if (!captureHold || deckLayoutStyle || !section) return;
+      if (nativeCaptureScroll()) {
+        scrollCaptureToFragment(section, 0);
+        return;
+      }
       try {
         if (section.scrollIntoView) section.scrollIntoView({
           behavior: 'instant',
@@ -4013,7 +4031,15 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         }
         return;
       }
-      goToVisibleFragmentCount(gotoCount);
+      try {
+        goToVisibleFragmentCount(gotoCount);
+      } catch (error) {
+        if (!nativeCaptureScroll()) throw error;
+        if (gotoSeq !== captureGotoSeq) return;
+        window.parent.postMessage({ type: 'tlda-fragment-state', requestId: gotoData.requestId,
+          shapeId: shapeId, error: error.message }, '*');
+        return;
+      }
       setTimeout(function() {
         if (gotoSeq !== captureGotoSeq) return;
         var now = Reveal.getCurrentSlide && Reveal.getCurrentSlide();
@@ -4166,7 +4192,38 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       return { current: visible.size, total: all.size };
     }
 
+    // In full layout each native band is one viewport tall. Its midpoint
+    // corresponds to the native snap position once the viewport midpoint is
+    // subtracted. Use Reveal's ranges/groups, including auto-animate pages,
+    // rather than stepping visibility independently of its scroll controller.
+    function scrollCaptureToFragment(section, target) {
+      var seq = captureGotoSeq;
+      var scroll = nativeCaptureScroll();
+      var slideTrigger = scroll.getScrollTriggerBySlide(section);
+      if (!slideTrigger) throw new Error('capture scroll has no native page for ' + (section && section.id));
+      var groups = slideTrigger.page.scrollTriggers;
+      var count = Math.max(0, Math.min(target, Math.max(0, groups.length - 1)));
+      var range = groups.length ? groups[count].range : slideTrigger.range;
+      var viewport = scroll.viewportElement;
+      var top = (range[0] + range[1]) / 2 * viewport.scrollHeight - viewport.offsetHeight / 2;
+      viewport.scrollTo({ top: Math.max(0, Math.min(top, viewport.scrollHeight - viewport.offsetHeight)), behavior: 'instant' });
+      // Apply the same operation the subsequent native scroll event runs.
+      // Keeping its active triggers and position together makes that event
+      // idempotent; it no longer undoes a separately stepped fragment count.
+      scroll.syncScrollPosition();
+      if (seq !== captureGotoSeq) return;
+      if (Reveal.getCurrentSlide() !== section) throw new Error('capture scroll did not select native page ' + section.id);
+      // The atomic PNG copy also calls this operation. A selected trigger
+      // can already be active while its DOM was changed during readiness;
+      // reapply that same native group, at its matching scroll position.
+      if (groups.length && getVisibleFragmentCount().current !== count) groups[count].activate();
+    }
+
     function goToVisibleFragmentCount(target) {
+      if (nativeCaptureScroll()) {
+        scrollCaptureToFragment(Reveal.getCurrentSlide(), target);
+        return;
+      }
       var state = getVisibleFragmentCount();
       var clamped = Math.max(0, Math.min(target, state.total));
       var guard = state.total + 2;
@@ -4452,6 +4509,11 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         addressFragmentTarget(e.data);
         var avail = Reveal.availableFragments();
         if (avail && avail.next) {
+          if (nativeCaptureScroll()) {
+            applyCaptureFragmentGoto(e.data, getVisibleFragmentCount().current + 1,
+              deckHeld && deckHeld.section, captureGotoSeq, false);
+            return;
+          }
           var nextReqId = e.data.requestId;
           if (Reveal.nextFragment) Reveal.nextFragment(); else Reveal.next();
           setTimeout(function() {
@@ -4468,6 +4530,11 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         addressFragmentTarget(e.data);
         var avail = Reveal.availableFragments();
         if (avail && avail.prev) {
+          if (nativeCaptureScroll()) {
+            applyCaptureFragmentGoto(e.data, getVisibleFragmentCount().current - 1,
+              deckHeld && deckHeld.section, captureGotoSeq, false);
+            return;
+          }
           var prevReqId = e.data.requestId;
           if (Reveal.prevFragment) Reveal.prevFragment(); else Reveal.prev();
           setTimeout(function() {
@@ -4488,8 +4555,9 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
           // Reveal's own current slide can still be the previous one. The
           // settle lets the scroll view process the scroll (and re-derive
           // whatever fragment state it maps to the new position) before
-          // applyCaptureFragmentGoto verifies the target and sets the
-          // requested count directly.
+          // applyCaptureFragmentGoto verifies the target. Full layout then
+          // selects the requested native scroll band; compact keeps its
+          // existing direct fragment operation.
           var gotoData = e.data;
           var gotoCount = parseInt(e.data.current || '0', 10) || 0;
           var gotoTarget = deckHeld && deckHeld.section;
@@ -4522,7 +4590,15 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         // normally, so nothing else here has to change.
         var movedByScrollPage = false;
         var gotoTargetSection = null;
-        if (Reveal.isScrollView && Reveal.isScrollView() && Reveal.setCurrentScrollPage) {
+        if (nativeCaptureScroll()) {
+          var capturePage = deckPageAtAddress(gotoH, gotoV);
+          if (capturePage) {
+            deckHeld = capturePage;
+            Reveal.setCurrentScrollPage(capturePage.section, gotoH, gotoV);
+            gotoTargetSection = capturePage.section;
+            movedByScrollPage = true;
+          }
+        } else if (Reveal.isScrollView && Reveal.isScrollView() && Reveal.setCurrentScrollPage) {
           var gotoPages = document.querySelectorAll('.scroll-page');
           for (var gi = 0; gi < gotoPages.length; gi++) {
             var gotoSection = gotoPages[gi].querySelector('section');

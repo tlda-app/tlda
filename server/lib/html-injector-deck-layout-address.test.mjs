@@ -83,6 +83,7 @@ function bridgeContext(deck, { scrollView = true } = {}) {
   const bridge = extractBridge()
   const src = ['deckSectionOf', 'deckPageAtAddress', 'addressFragmentTarget', 'holdDeckAddress'].map(name => extractFunction(bridge, name)).join('\n')
   const sandbox = {
+    nativeCaptureScroll: () => null, // These are live strip address controls.
     deckHeld: null,
     deckLayoutStyle: null, // no strip layout yet: the address can be reset before it is applied
     Reveal: scrollView ? deck.Reveal : { ...deck.Reveal, isScrollView: () => false },

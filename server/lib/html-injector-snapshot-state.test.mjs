@@ -42,6 +42,7 @@ function harness({ holdCss = false, holdEncoding = false, onNext } = {}) {
   Object.defineProperty(document, 'fonts', { value: { ready: fonts.promise } })
   let svg
   const context = { document, captureHold: true, captureGotoSeq: 0, tldaPrepareCaptureSnapshot: null,
+    nativeCaptureScroll: () => null, // Existing compact/direct snapshot path.
     requestAnimationFrame: cb => queueMicrotask(() => { events.push('frame'); cb() }),
     setTimeout: cb => { timers.push(cb); return timers.length }, clearTimeout: () => {},
     getComputedStyle: dom.window.getComputedStyle.bind(dom.window), XMLSerializer: dom.window.XMLSerializer,

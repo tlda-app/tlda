@@ -64,7 +64,7 @@ function runScrollHelper({ captureHold, deckLayoutStyle = null, throws = false }
   const section = {
     scrollIntoView: (opts) => { calls.push(opts); if (throws) throw new Error('scroll failed') },
   }
-  const context = { section }
+  const context = { section, nativeCaptureScroll: () => null }
   const prelude = [
     `var captureHold = ${captureHold ? 'true' : 'false'};`,
     `var deckLayoutStyle = ${deckLayoutStyle ? '{}' : 'null'};`,

@@ -70,6 +70,7 @@ function runBridge() {
   }
   const context = {
     Reveal, shapeId: 'deck', captureHold: false, getComputedStyle: () => ({}),
+    nativeCaptureScroll: () => null,
     window: { parent: { postMessage: message => reports.push(message) } },
   }
   const code = ['underCommand', 'reportRevealEvent', 'reportFragmentState', 'getVisibleFragmentCount', 'goToVisibleFragmentCount']
