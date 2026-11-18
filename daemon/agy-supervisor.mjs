@@ -16,6 +16,7 @@ export function createAgySupervisor({
   let activityInterval = null
   let inFlight = null
   let stopping = null
+  const shutdownRead = new AbortController()
 
   function runActivityTick() {
     if (inFlight) return inFlight
@@ -28,6 +29,7 @@ export function createAgySupervisor({
             bufferActivity, indexEntries, submitStatus, log,
             lastSeen: activityLastSeen, isNoise, home, transcriptPathAllowed,
             yieldControl,
+            signal: shutdownRead.signal,
             isCurrent: () => signature === JSON.stringify(getAgents().filter(agent => agent?.metadata?.kind === 'agy')),
           })
           return
@@ -56,11 +58,23 @@ export function createAgySupervisor({
       activityInterval = null
     }
     const pending = inFlight
+    // Cancellation is observed inside the iterator, whose finally closes the
+    // database before this promise settles. Racing the sweep against a timer
+    // would instead leave it writing after its transport/stores had closed.
+    const timeout = setTimeout(() => {
+      const error = new Error('Agy final flush exceeded its 2000ms shutdown budget')
+      error.code = 'AGY_SHUTDOWN_TIMEOUT'
+      shutdownRead.abort(error)
+    }, 2000)
     stopping = (async () => {
-      if (pending) await pending
-      // Work may have settled after a running sweep took its snapshot.
-      // Flush once more before the daemon closes its durable transport.
-      await runActivityTick()
+      try {
+        if (pending) await pending
+        // Work may have settled after a running sweep took its snapshot.
+        // Flush once more before the daemon closes its durable transport.
+        await runActivityTick()
+      } finally {
+        clearTimeout(timeout)
+      }
     })()
     return stopping
   }

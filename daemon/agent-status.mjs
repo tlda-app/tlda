@@ -557,6 +557,28 @@ export function createAgentStatus({
       invalidateIdle(agentId)
       return hold('transcript-completion-lost')
     }
+    // Composer input need not produce a transcript or activity revision. The
+    // last proof may have waited for an entire sweep, so its preceding pane
+    // cannot authorize hibernation. No proof wait follows this final veto.
+    const beforePaneRevision = facts.revision
+    let finalPane
+    try {
+      finalPane = capturePane ? (await capturePane(agent.tmux_session)).stdout
+        : (await capturePanes([agent.tmux_session])).get(agent.tmux_session)
+    } catch {
+      invalidateIdle(agentId)
+      return hold('pane-unavailable')
+    }
+    if (factsFor(agentId) !== facts) return hold('activity-binding-changed')
+    if (facts.revision !== beforePaneRevision) return hold('activity-changed-during-probe')
+    const kind = harnessForAgent(agent).kind
+    const completed = latestProof?.held === false && (facts.completed || latestProof.completedTurnNow === true)
+    if (finalPane == null || !(paneReadyForInput(kind, finalPane)
+      || (kind === 'claude' && claudeRateLimitMenu(finalPane))
+      || (completed && paneAllowsCompletedTurn(kind, finalPane)))) {
+      invalidateIdle(agentId)
+      return hold('pane-not-ready')
+    }
     const idleSeconds = Math.max(0, Math.floor((now() - Math.max(facts.idleSince, facts.lastWorkAt ?? 0)) / 1000))
     if (idleSeconds < thresholdSeconds) return { ...hold('local-idle-threshold'), idleSeconds, thresholdSeconds }
     return { held: false, reason: 'local-idle-confirmed', observedAtMs: now(), idleSeconds, thresholdSeconds }

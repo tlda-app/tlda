@@ -23,7 +23,7 @@ visit(ast)
 assert.ok(welcomeBlock)
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
 
-function setup(t, probe) {
+function setup(t, probe, shutdownStarted = false) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'welcome-mode-files-'))
   t.after(() => fs.rmSync(home, { recursive: true, force: true }))
   const env = { HOME: home, TLDA_CONFIG_DIR: home }
@@ -35,6 +35,7 @@ function setup(t, probe) {
   const info = [], warnings = []
   let bindingReads = 0
   const dependencies = {
+    shutdownStarted,
     listRuntimeSessionNames: async () => probe,
     TMUX_SOCKET: null,
     permissionLedger: {
@@ -86,4 +87,13 @@ test('a successful empty runtime probe performs no mode writes', async t => {
   assert.deepEqual(h.warnings, [])
   assert.match(h.info[0], /0 live enforced agents.*0 mode files written/)
   for (const row of h.rows) assert.equal(fs.existsSync(modeFilePath(row.id, h.env)), false)
+})
+
+test('a welcome runtime probe returning after shutdown cannot restore mode files', async t => {
+  const h = setup(t, { probed: true, names: ['live-codex'], uncertain: [] }, true)
+  await h.run()
+  assert.equal(h.bindingReads(), 0)
+  assert.deepEqual(h.info, [])
+  assert.deepEqual(h.warnings, [])
+  assert.equal(fs.existsSync(modeFilePath('fleet:codex', h.env)), false)
 })

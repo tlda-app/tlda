@@ -5,9 +5,11 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import vm from 'node:vm'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import ts from 'typescript'
 import { createGitProjectSync } from './git-project-sync.mjs'
 import { createDaemonGitExecutor } from './git-executor.mjs'
+import { createMachineRpc, rpcRequestFingerprint } from './machine-rpc.mjs'
 
 const source = readFileSync(new URL('../bin/fleet-daemon.mjs', import.meta.url), 'utf8')
 const ast = ts.createSourceFile('fleet-daemon.mjs', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
@@ -111,7 +113,8 @@ test('actual shutdown closes the executor before stopping source watchers and ex
     let finishFlush, rejectFlush
     const flushed = new Promise((resolve, reject) => { finishFlush = resolve; rejectFlush = reject })
     const context = vm.createContext({
-      shutdownStarted: false,
+      shutdownStarted: false, _serverReady: true,
+      sourceSync: { closeAll: async () => events.push('source-close') },
       log: { info() {}, warn: message => warnings.push(message) }, daemonGitExecutor: { close: reason => { events.push(`executor:${reason}`); return Promise.resolve() } },
       // Stopping agy polling flushes its last activity (0c3c7d56b).
       agySupervisor: { stopActivityPolling: () => { events.push('agy'); return flushed } },
@@ -125,14 +128,41 @@ test('actual shutdown closes the executor before stopping source watchers and ex
     const run = vm.runInContext(`(${shutdown.getText(ast)})`, context)
     const stopped = run('SIGTERM')
     await run('SIGTERM')
-    assert.deepEqual(events, ['executor:SIGTERM', 'agy'], 'transport and stores stay open until the final flush settles')
+    assert.equal(context._serverReady, false)
+    assert.deepEqual(events, ['source-close', 'executor:SIGTERM', 'agy'], 'source admission closes before the flush; transport and stores stay open until it settles')
     if (failed) rejectFlush(new Error('index buffer unavailable'))
     else finishFlush()
     await stopped
     await new Promise(resolve => setImmediate(resolve))
-    assert.deepEqual(events, ['executor:SIGTERM', 'agy', 'ingester', 'store', 'watchers', 'pidfile', 'exit-bound:2000', 'bye', `exit:${failed ? 1 : 0}`])
+    assert.deepEqual(events, ['source-close', 'executor:SIGTERM', 'agy', 'ingester', 'store', 'watchers', 'pidfile', 'exit-bound:2000', 'bye', `exit:${failed ? 1 : 0}`])
     assert.deepEqual(warnings, failed ? ['agy final activity flush failed: index buffer unavailable'] : [])
   }
+})
+
+test('shutdown refuses new broker work while admitting replies for accepted records', async () => {
+  const replies = [], handled = []
+  const sendMsg = reply => { replies.push(reply); return true }
+  const machineRpc = createMachineRpc({ sendMsg })
+  machineRpc.register({ work: msg => { handled.push(msg.id); return 'done' } })
+  const context = vm.createContext({ shutdownStarted: false, machineRpc, sendMsg, rpcRequestFingerprint,
+    daemonOperationContext: new AsyncLocalStorage(), sourceSync: { headChanged: () => assert.fail('new source work after shutdown') },
+  })
+  for (const name of ['handleRpc', 'handleServerMessage']) {
+    const fn = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name)
+    vm.runInContext(fn.getText(ast), context)
+  }
+  await context.handleRpc({ type: 'rpc', id: 'before', op: 'work' })
+  assert.equal(replies.at(-1).result, 'done')
+  const pending = machineRpc.requestWithReply({ type: 'accepted-record' }, { timeoutMs: 1000 })
+  const record = replies.at(-1)
+  context.shutdownStarted = true
+  await context.handleServerMessage({ type: 'rpc', id: 'after', op: 'work' })
+  assert.equal(replies.at(-1).reason, 'daemon-shutting-down')
+  assert.match(replies.at(-1).error, /request was not executed/)
+  await context.handleServerMessage({ type: 'head-changed', project: 'p', revision: 'r' })
+  await context.handleServerMessage({ type: 'rpc-reply', id: record.id, result: 'accepted' })
+  assert.equal(await pending, 'accepted')
+  assert.deepEqual(handled, ['before'])
 })
 
 test('the separate execFile seam retains current redaction and the explicit runGit override', async () => {

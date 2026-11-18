@@ -697,8 +697,10 @@ export async function agyActivityTick(agents, deps) {
     pidConversationsByTmuxSession = null,
     isCurrent = () => true,
     yieldControl = yieldToLoop,
+    signal,
   } = deps
   const checkCurrent = () => {
+    signal?.throwIfAborted()
     if (isCurrent()) return
     const error = new Error('Agy bindings changed during activity read')
     error.code = 'AGY_BINDING_CHANGED'
@@ -708,6 +710,7 @@ export async function agyActivityTick(agents, deps) {
   // elapsed work as well, including the ownership passes and index packing.
   let sliceStarted = performance.now(), sliceRows = 0, sliceBytes = 0
   const checkpoint = (bytes = 0) => {
+    signal?.throwIfAborted()
     sliceRows++
     sliceBytes += bytes
     if (sliceRows < INDEX_CHUNK && sliceBytes < SEARCH_INDEX_RECORD_BYTES
@@ -917,7 +920,7 @@ export async function agyActivityTick(agents, deps) {
       lastSeen.set(agent.id, rows[rows.length - 1].idx)
       if (!inFlight && fileSig) sigMap?.set(agent.id, fileSig)
     } catch (e) {
-      if (e.code === 'AGY_BINDING_CHANGED') throw e
+      if (e.code === 'AGY_BINDING_CHANGED' || signal?.aborted) throw e
       log.warn?.(`agy activity tick failed for ${agent.id}: ${e.message}`)
     } finally {
       try { db?.close() } catch { /* already closed */ }

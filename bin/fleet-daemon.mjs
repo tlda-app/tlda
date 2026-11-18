@@ -118,7 +118,7 @@ import {
   jsonlProcessBindingSignature,
   projectJsonlAgentsFromProcessBindings,
 } from '../daemon/jsonl-local-bindings.mjs'
-import { createMachineRpc } from '../daemon/machine-rpc.mjs'
+import { createMachineRpc, rpcRequestFingerprint } from '../daemon/machine-rpc.mjs'
 import { createTerminalRpc } from '../daemon/terminal-rpc.mjs'
 import { createMuseServeSend } from '../agent-runtime/muse-serve-send.mjs'
 import { createMuseServeIngest } from '../agent-runtime/muse-serve-ingest.mjs'
@@ -2790,6 +2790,7 @@ function startLocalLifecycleRpc() {
     socket.on('end', () => {
       let request
       try {
+        if (shutdownStarted) throw new Error('Daemon is shutting down; request was not executed')
         request = JSON.parse(raw || '{}')
         const op = String(request.op || '').trim()
         const handlers = {
@@ -2847,6 +2848,11 @@ function startLocalLifecycleRpc() {
 startLocalLifecycleRpc()
 
 async function handleRpc(msg) {
+  if (shutdownStarted) {
+    sendMsg({ type: 'rpc-reply', id: msg.id, request_fingerprint: rpcRequestFingerprint(msg),
+      error: 'Daemon is shutting down; request was not executed', reason: 'daemon-shutting-down' })
+    return
+  }
   return daemonOperationContext.run(msg.fleet_operation || null, () => machineRpc.handleRpc(msg))
 }
 
@@ -3066,6 +3072,10 @@ _onPermissionLedgerProcessBindingChange = () => {
 
 async function handleServerMessage(msg) {
   if (machineRpc.handleReply(msg)) return
+  if (shutdownStarted) {
+    if (msg.type === 'rpc') return handleRpc(msg)
+    return
+  }
   if (msg.type === 'head-changed' || msg.type === 'HeadChanged') {
     try {
       await sourceSync.headChanged(msg.project, msg.revision || msg.sourceRevision || null)
@@ -3080,6 +3090,7 @@ async function handleServerMessage(msg) {
   if (msg.type === 'project-metadata-changed') {
     if (!sourceSync.boundProjectNames().includes(msg.project)) return
     serverProjects = await loadLocallyBoundProjects()
+    if (shutdownStarted) return
     applyProjectWorldOwnership('project-metadata-changed')
     return
   }
@@ -3095,24 +3106,29 @@ async function handleServerMessage(msg) {
     if (msg.connection_attempt_id && msg.connection_attempt_id !== currentAttemptId) return
     _serverReady = true
     serverProjects = await loadLocallyBoundProjects()
+    if (shutdownStarted) return
     applyProjectWorldOwnership('daemon-welcome')
     for (const project of msg.projects || msg.project_heads || []) {
       const name = project.name || project.project
       const revision = project.sourceRevision || project.revision || project.head || null
       if (name && revision) await sourceSync.headChanged(name, revision)
+      if (shutdownStarted) return
     }
     applyDaemonGrants(permissionLedger, daemonSpawnConfig)
     log.info(`connected work received: ${projects.length} projects`)
     sendActivityDeliveryMetrics('daemon-welcome')
     await reconcileJsonlProcessBindings('daemon-welcome')
+    if (shutdownStarted) return
     agentLiveness.declareAll()
     agentStatus.declareActivity()
     await agentLiveness.checkAll()
+    if (shutdownStarted) return
     // The status machine's own first sweep, beside liveness's. A welcome
     // arrives on every reconnect as well as at boot, and arming here stamps
     // the linger clock when observation becomes possible rather than before
     // the connection exists.
     log.info(`agent status watcher sync: armed=${await agentStatus.armAllObservable()}`)
+    if (shutdownStarted) return
     // Interaction modes: make sure every live enforced agent bound to THIS daemon
     // has a mode file. `daemon-welcome` fires on first connect and on every
     // reconnect, so this covers the launchd restart.
@@ -3128,6 +3144,7 @@ async function handleServerMessage(msg) {
     // `muse`, `agy`) so historical dead/hibernating bound rows are not swept.
     try {
       const runtimeProbe = await listRuntimeSessionNames({ tmuxSocket: TMUX_SOCKET })
+      if (shutdownStarted) return
       if (!runtimeProbe.probed) {
         throw new Error(`live runtime probe failed: ${runtimeProbe.uncertain.join('; ')}`)
       }
@@ -3228,8 +3245,15 @@ let shutdownStarted = false
 async function shutdown(signal, exitCode = 0) {
   if (shutdownStarted) return
   shutdownStarted = true
+  _serverReady = false
   // Log WHY we're dying so the next post-mortem isn't a scavenger hunt.
   log.info(`shutdown via ${signal || 'unknown'} signal; saving cursors and exiting`)
+  // Invalidate source-watch work before yielding; accepted activity can still
+  // reach the durable broker buffer while the final Agy sweep winds down.
+  const sourcesClosed = sourceSync.closeAll().catch(error => {
+    exitCode = exitCode || 1
+    log.warn(`source shutdown failed: ${error?.message || error}`)
+  })
   void daemonGitExecutor.close(signal || 'shutdown')
   // Keep the durable transport available until Agy's final settled prose is
   // buffered, as with the former synchronous flush. Then bound broker close.
@@ -3237,6 +3261,7 @@ async function shutdown(signal, exitCode = 0) {
     exitCode = exitCode || 1
     log.warn(`agy final activity flush failed: ${error?.message || error}`)
   }
+  await sourcesClosed
   jsonlIngestor.shutdown()
   editOperationStore.close()
   teardownWatchers({ jsonl: false, reason: 'shutdown' })

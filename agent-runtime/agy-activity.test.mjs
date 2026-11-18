@@ -315,6 +315,44 @@ test('supervisor coalesces concurrent flushes and idle proof, then awaits late p
   assert.equal(statuses.at(-1).completed, true)
 })
 
+test('cancelling a yielded reader closes its SQLite iterator before rejecting', async t => {
+  const { home } = indexHome(t, 'cancel-store', Array.from({ length: 450 }, (_, i) => [i, 15, assistantStep(1793309908 + i, `Reply ${i}.`)]))
+  const agent = { id: 'fleet:cancel', session_id: 'cancel-store', tmux_session: 's', metadata: { kind: 'agy' } }
+  const controller = new AbortController(), lastSeen = new Map(), entries = []
+  let readerDb = null, closes = 0
+  const prepare = Database.prototype.prepare
+  t.mock.method(Database.prototype, 'prepare', function (sql, ...args) {
+    if (sql.includes('CASE WHEN step_type IN')) readerDb = this
+    return prepare.call(this, sql, ...args)
+  })
+  const close = Database.prototype.close
+  t.mock.method(Database.prototype, 'close', function () { if (this === readerDb) closes++; return close.call(this) })
+  const reason = new Error('shutdown budget expired')
+  await assert.rejects(agyActivityTick([agent], { home, lastSeen, signal: controller.signal,
+    indexEntries: e => { entries.push(...e); return true }, bufferActivity: () => assert.fail('historical cards'),
+    yieldControl: async () => { if (readerDb) controller.abort(reason); await new Promise(r => setImmediate(r)) },
+  }), error => error === reason)
+  assert.equal(closes, 1, 'database/iterator must close before rejection reaches shutdown')
+  assert.equal(readerDb.open, false)
+  assert.equal(lastSeen.size, 0)
+  const accepted = entries.length
+  await new Promise(r => setImmediate(r))
+  assert.equal(entries.length, accepted, 'no reader work remains after rejection')
+})
+
+test('shutdown cancels binding churn instead of retrying forever', async () => {
+  let agent = { id: 'fleet:churn', session_id: 'a', tmux_session: 's', metadata: { kind: 'agy' } }, yields = 0
+  const supervisor = createAgySupervisor({ getAgents: () => [agent], log: { warn() {} }, transcriptPathAllowed: () => false,
+    yieldControl: async () => { await new Promise(r => setTimeout(r, 5)); agent = { ...agent, session_id: String(++yields) } },
+  })
+  const start = performance.now()
+  await assert.rejects(supervisor.stopActivityPolling(), { code: 'AGY_SHUTDOWN_TIMEOUT' })
+  assert.ok(performance.now() - start < 3000)
+  const stoppedYields = yields
+  await new Promise(r => setTimeout(r, 15))
+  assert.equal(yields, stoppedYields, 'no detached scan survives cancellation')
+})
+
 test('the tick indexes existing text once on first sight without emitting cards, then indexes and emits new steps', async t => {
   const sessionId = 'aaaaaaaa-0000-4000-8000-000000000001'
   const { home, append } = indexHome(t, sessionId, [
