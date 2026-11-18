@@ -181,6 +181,28 @@ test('busy-turn and compacting coalescing queues at most one Check your inbox() 
   }
 })
 
+test('completed Codex replies about working do not swallow later unread notices', async () => {
+  let clock = 1_000_000
+  const gate = createTerminalNoticeGate({ stateDir: null, now: () => clock })
+  const scope = { agentId: 'fleet:codex-recovery', session: 'codex-recovery', harness: 'codex' }
+  gate.noteNoticeSubmitted({ ...scope, text: 'Check your inbox(). Earlier message', eventIds: [201] })
+  clock += 60_000
+
+  // The delayed agent's completed reply contained "I'll keep working".
+  // The broad case-insensitive word check mistook that prose for a spinner.
+  for (const reply of ["I'll keep working on that combined Outline.", 'I was thinking about the controls.']) {
+    const pane = `${reply}\nWorked for 12m 24s\n${CODEX_IDLE_PANE}`
+    assert.equal(isPaneBusyForInboxCoalesce('codex', pane), false)
+    const decision = await gate.evaluateNotice({
+      ...scope, text: 'Check your inbox(). New message', eventIds: [202], unread: 2,
+      fromBroker: true, getPaneText: async () => pane,
+    })
+    assert.equal(decision.action, 'deliver')
+    assert.equal(decision.reason, 'idle-recovery-after-unconsumed')
+    assert.equal(isPaneBusyForInboxCoalesce('codex', `${reply}\n${CODEX_BUSY_PANE}`), true)
+  }
+})
+
 test('idle recovery allows one fresh notice if compaction dropped the queued turn and unread mail remains, while suppressing if server unread is 0', async () => {
   let clock = 5_000_000
   const gate = createTerminalNoticeGate({ stateDir: null, now: () => clock, burstCoalesceMs: 2_500 })

@@ -39,7 +39,6 @@ const INBOX_NOTICE_RE = /\bCheck your inbox\s*\(\s*\)/i
 const AGY_CHROME_RE = /^\? for shortcuts\b|esc to cancel|▸ Thought|^\s*●\s+\S/m
 const AGY_COMPACTING_TAIL_RE = /\b(?:Compacting|Summarizing)\b/i
 const CODEX_QUEUE_FOOTER_RE = /\btab to queue message\s+\d+% context left\b/
-const CODEX_BUSY_LINE_RE = /\b(?:Working|Transmuting|Thinking)\b|esc to interrupt/i
 const STATE_STALE_MS = 12 * 60 * 60 * 1000
 
 export const DEFAULT_BURST_COALESCE_MS = 2_500
@@ -90,7 +89,10 @@ export function isPaneBusyForInboxCoalesce(harness, rawPane) {
 
   if (harness === 'codex') {
     const tail = lastLines(clean, 40)
-    if (CODEX_QUEUE_FOOTER_RE.test(tail) || CODEX_BUSY_LINE_RE.test(tail)) return true
+    // classifyPane already recognizes the live spinner/interrupt affordance.
+    // Bare words such as "working" also occur in completed assistant replies;
+    // treating them as busy can suppress all later inbox notices indefinitely.
+    if (CODEX_QUEUE_FOOTER_RE.test(tail)) return true
     return false
   }
 

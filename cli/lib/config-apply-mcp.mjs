@@ -35,7 +35,7 @@ function tomlTables(text) {
   return tables
 }
 
-// Change only the two generated stdio values. Keep every other byte, including
+// Manage the stdio command and startup requirement. Keep every other byte, including
 // tool permissions, environment tables, comments and unrelated server settings.
 export function reconcileCodexMcpText(text, mcp, location = 'Codex config') {
   const tables = tomlTables(text)
@@ -43,7 +43,7 @@ export function reconcileCodexMcpText(text, mcp, location = 'Codex config') {
   if (headers.length > 1) throw new Error(`Refusing MCP apply: duplicate tlda table in ${location}.`)
   if (!headers.length) {
     if (/^[ \t]*(?:mcp_servers\s*=|(?:"?tlda"?)\s*=)/m.test(text)) throw new Error(`Refusing MCP apply: unsupported inline tlda table in ${location}; existing text is unchanged.`)
-    return `${text}${text.endsWith('\n') || !text ? '' : '\n'}\n[mcp_servers.tlda]\ncommand = ${JSON.stringify(mcp.command)}\nargs = ${JSON.stringify(mcp.args)}\n`
+    return `${text}${text.endsWith('\n') || !text ? '' : '\n'}\n[mcp_servers.tlda]\ncommand = ${JSON.stringify(mcp.command)}\nargs = ${JSON.stringify(mcp.args)}\nrequired = true\n`
   }
   const header = headers[0]
   const start = header.index + header.header.length
@@ -51,12 +51,14 @@ export function reconcileCodexMcpText(text, mcp, location = 'Codex config') {
   let body = text.slice(start, end)
   if (body.includes('"""') || body.includes("'''")) throw new Error(`Refusing MCP apply: multiline string inside the tlda table in ${location}; existing text is unchanged.`)
   if (/^[ \t]*url[ \t]*=/m.test(body)) throw new Error(`Refusing MCP apply: ${location} declares a remote tlda URL, not a stdio command.`)
-  for (const [key, value] of [['command', mcp.command], ['args', mcp.args]]) {
+  // The startup turn logs in and reads its inbox; it must wait for tlda rather
+  // than snapshot a tool catalog that omits the still-starting optional server.
+  for (const [key, value] of [['command', mcp.command], ['args', mcp.args], ['required', true]]) {
     const assignment = new RegExp(`^[ \\t]*${key}[ \\t]*=`, 'gm')
     const count = [...body.matchAll(assignment)].length
     if (count > 1) throw new Error(`Refusing MCP apply: duplicate ${key} in ${location}.`)
     if (!count) { body += `${body.endsWith('\n') || !body ? '' : '\n'}${key} = ${JSON.stringify(value)}\n`; continue }
-    const syntax = key === 'command' ? TOML_STRING : `\\[(?:\\s|#[^\\r\\n]*|${TOML_STRING}|,)*\\]`
+    const syntax = key === 'required' ? '(?:true|false)' : key === 'command' ? TOML_STRING : `\\[(?:\\s|#[^\\r\\n]*|${TOML_STRING}|,)*\\]`
     const field = new RegExp(`(^[ \\t]*${key}[ \\t]*=[ \\t]*)(${syntax})([ \\t]*(?:#[^\\r\\n]*)?)(?=\\r?$)`, 'm')
     const match = body.match(field)
     if (!match) throw new Error(`Refusing MCP apply: unsupported ${key} value in ${location}; existing text is unchanged.`)
@@ -181,7 +183,7 @@ export function planMcpConfigApply({ envName, home = homedir(), env = process.en
             preservePortable: basename(requested) === '.mcp.json',
             projectMcp: basename(requested) === '.claude.json' ? project => managedProjectMcp(project, mcp, { ...env, HOME: env.HOME || home, TLDA_ENV: envName || env.TLDA_ENV }) : undefined })
       } catch (error) { throw new Error(`MCP configuration ${file}: ${error.message}`) }
-      if (kind === 'codex') entries.push({ path: 'mcp_servers.tlda', action: before === after ? 'left' : 'update', reason: 'managed runtime' })
+      if (kind === 'codex') entries.push({ path: 'mcp_servers.tlda', action: before === after ? 'left' : 'update', reason: 'managed runtime; required at startup' })
       plan.push({ file, before, after, entries, mode: before === null ? 0o600 : statSync(file).mode & 0o777 })
     }
   }

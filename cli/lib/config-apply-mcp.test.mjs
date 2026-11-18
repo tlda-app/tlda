@@ -12,9 +12,20 @@ test('Codex reconciliation repairs source paths while preserving other text and 
   const after = reconcileCodexMcpText(source, mcp)
   const expected = source.replace('command = "node"', `command = ${JSON.stringify(mcp.command)}`)
     .replace("'/opt/example/source/mcp-server/index.mjs'", JSON.stringify(mcp.args[0]))
+    .replace('[mcp_servers.tlda.env]', 'required = true\n[mcp_servers.tlda.env]')
   assert.equal(after, expected)
   assert.equal(reconcileCodexMcpText(after, mcp), after)
-  assert.equal(reconcileCodexMcpText('[mcp_servers.tlda]', mcp), `[mcp_servers.tlda]\ncommand = ${JSON.stringify(mcp.command)}\nargs = ${JSON.stringify(mcp.args)}\n`)
+  assert.equal(reconcileCodexMcpText('[mcp_servers.tlda]', mcp), `[mcp_servers.tlda]\ncommand = ${JSON.stringify(mcp.command)}\nargs = ${JSON.stringify(mcp.args)}\nrequired = true\n`)
+})
+
+test('Codex waits for tlda startup while retaining other servers and startup settings', () => {
+  const before = source.replace('tool_timeout_sec = 30', 'required = false # await the fleet tools\nstartup_timeout_sec = 20\ntool_timeout_sec = 30')
+    .replace('[mcp_servers.other]', '[mcp_servers.other]\nrequired = false')
+  const after = reconcileCodexMcpText(before, mcp)
+  assert.match(after, /required = true # await the fleet tools\nstartup_timeout_sec = 20\ntool_timeout_sec = 30/)
+  assert.match(after, /\[mcp_servers.other\]\nrequired = false/)
+  assert.equal(reconcileCodexMcpText(after, mcp), after)
+  assert.throws(() => reconcileCodexMcpText('[mcp_servers.tlda]\nrequired = "false"\n', mcp), /unsupported required/)
 })
 
 test('table-shaped text inside instructions is not a configuration table', () => {
