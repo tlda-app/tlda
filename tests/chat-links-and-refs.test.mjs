@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { JSDOM } from 'jsdom'
-import { autoDereferenceChatHtml } from '../src/fleet/reference-preview.mjs'
+import { autoDereferenceChatHtml, documentPreviewTarget, slidePreviewTarget } from '../src/fleet/reference-preview.mjs'
 import { convertChatEvent } from '../src/fleet/convert-chat-event.mjs'
 import { parseDocPlace } from '../shared/doc-place.mjs'
 import * as canonical from '../shared/canonical-references.mjs'
@@ -64,11 +64,13 @@ function setup(html = '') {
       return { events: [{ id: 102, type: 'delegate', from: 'fleet:reader' }, { id: 101, type: 'delegate', from: 'fleet:reader' }] }
     } },
     '../wm/annotation-viewer-surface': {},
+    '../fleet/reference-preview.mjs': { documentPreviewTarget, slidePreviewTarget },
+    '../slideFramePlace': { resolveSlideFrame: async () => ({ deck: true, at: { indexh: 2, indexv: 0 } }) },
     '../wm/viewport-coordinates': { clientPointToPage: (_editor, point) => point },
     '../openProjectName': { openProjectName: project => project },
     '../../shared/markdown-title.mjs': {},
     '../../shared/doc-place.mjs': { parseDocPlace },
-    './InlineDocShape': { docPlaceCard, createDocCardBeside: (...args) => opened.push(args), createDocCard: (editor, point, card) => opened.push([editor, point, null, card]) },
+    './InlineDocShape': { docPlaceCard, createDocCardBeside: (...args) => opened.push(args), createDocCard: (editor, point, card) => { opened.push([editor, point, null, card]); return 'shape:card' } },
     './MiniChatShape': { createMiniChat: async (...args) => { opened.push(args); return 'shape:card' } },
     '../../shared/canonical-references.mjs': canonical,
     '../../shared/filter-semantics.mjs': { fleetSearchResultAgentChatFilter },
@@ -83,6 +85,194 @@ function setup(html = '') {
 }
 
 const settled = () => new Promise(resolve => setImmediate(resolve))
+
+test('preview Go opens nonlocal, historical slide/frame and section addresses through the existing document action', async () => {
+  const h = setup()
+  const resolved = []
+  h.imports['../slideFramePlace'].resolveSlideFrame = async (path, place) => {
+    resolved.push({ path, place })
+    return path.includes('chapter') ? { deck: false, section: true } : { deck: true, at: { indexh: 2, indexv: 0 } }
+  }
+  for (const [href, expected] of [
+    ['/docs/other/app/deck.html#argument:frame-3', '/docs/other/deck.html#argument:frame-3'],
+    ['/docs/other/history/shadow-abcdef1/quarto/deck.html#argument:frame-2', '/docs/other/history/shadow-abcdef1/quarto/deck.html#argument:frame-2'],
+    ['/docs/other/chapter.html#section-one', '/docs/other/chapter.html#section-one'],
+    ['/docs/other/deck.html#L12@shared/lemma.qmd', '/docs/other/deck.html'],
+    ['/docs/other/app/deck.html', '/docs/other/deck.html'],
+  ]) {
+    const opened = await h.api.openAnnotationFrame({}, { x: 50, y: 60 }, { href }, 'addressed document')
+    assert.equal(opened.shapeId, 'shape:card')
+    assert.equal(h.opened.at(-1)[3].url, expected)
+  }
+  assert.deepEqual({ ...resolved[1].place }, { kind: 'slide', slideId: 'argument', frame: 2 })
+  assert.deepEqual({ ...h.opened[3][3] }, { url: '/docs/other/deck.html', title: 'addressed document', line: 12, file: 'shared/lemma.qmd' })
+  assert.equal(h.dom.window.location.search, '?project=course')
+  h.dom.window.close()
+})
+
+test('Markdown preview Go carries the chip source into the current project panel, including a source-only chip', async () => {
+  const h = setup()
+  const ast = ts.createSourceFile('FleetChatShape.tsx', chatSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+  let payload
+  const find = node => {
+    if (ts.isCallExpression(node) && node.expression.getText(ast) === 'dispatchManagedAnnotationViewerRequest'
+      && node.arguments[0]?.getText(ast).includes('markdown-preview:')) payload = node.arguments[0].getText(ast)
+    ts.forEachChild(node, find)
+  }
+  find(ast)
+  assert.ok(payload, 'exercise the actual absent-canvas Markdown hover payload')
+  h.imports['./FleetPillShape'].createMarkdownDocviewFromContent = async (...args) => {
+    h.markdownPanels.push(args)
+    return { shapeId: 'shape:panel' }
+  }
+  for (const url of ['/api/file?path=uploads/proposal.md', undefined]) {
+    const out = {}
+    runInNewContext(compile(`exports.payload = ${payload}`), { exports: out,
+      ref: { path: '/author/proposal.md', url }, project: 'selected-project', shape: { id: 'shape:chat' },
+      chip: { textContent: 'proposal', getBoundingClientRect: () => ({ left: 1, top: 1 }) },
+      currentManagedSurfaceOwner: () => ({ userId: 'reader', deviceId: 'device' }), managedViewportSize: () => ({ w: 1200, h: 900 }),
+      html: '<p>preview bytes</p>', problem: undefined, previewHref: url || '',
+    })
+    const result = await h.api.openAnnotationFrame({}, { x: 50, y: 60 }, out.payload.frame, 'proposal')
+    assert.equal(result.shapeId, 'shape:panel')
+    assert.equal(h.markdownPanels.at(-1)[4].materializedDoc, 'selected-project')
+    assert.equal(h.markdownPanels.at(-1)[4].materializedSourcePath, '/author/proposal.md')
+    assert.equal(h.markdownPanels.at(-1)[3], '', 'hover HTML is never used as the opened document')
+  }
+  assert.deepEqual(h.requests, ['/api/projects/selected-project/parts', '/api/projects/selected-project/parts'])
+  assert.equal(h.opened.length, 0)
+  h.dom.window.close()
+})
+
+test('Go reports unresolved addresses, unavailable places and failed live-file resolution without another destination', async () => {
+  const h = setup()
+  for (const href of ['', '/?project=other', '/api/file?path=x.md', 'https://elsewhere.example/docs/course/deck.html']) {
+    await assert.rejects(h.api.openAnnotationFrame({}, { x: 1, y: 1 }, { href }, 'missing'), /no resolvable document address/)
+  }
+  h.imports['../slideFramePlace'].resolveSlideFrame = async () => ({ deck: true, at: null, problem: 'No slide #gone in the recorded build.' })
+  await assert.rejects(h.api.openAnnotationFrame({}, { x: 1, y: 1 }, { href: '/docs/course/deck.html#gone' }, 'gone'), /No slide #gone/)
+  await assert.rejects(h.api.openAnnotationFrame({}, { x: 1, y: 1 }, {
+    markdownSource: { path: '', projectName: 'course' },
+  }, 'missing'), /no source path/)
+  assert.equal(h.opened.length, 0)
+  assert.equal(h.markdownPanels.length, 0)
+  h.dom.window.close()
+})
+
+test('a closed preview cannot create a destination after its source lookup, and failed panel focus is not reported as success', async () => {
+  const h = setup()
+  let finishRead
+  h.imports['./document-download.mjs'].documentSourceFile = () => new Promise(resolve => { finishRead = resolve })
+  const opening = h.api.openAnnotationFrame({}, { x: 1, y: 1 }, { href: '/docs/course/deck.html#claim' }, 'claim', () => { throw new Error('preview closed') })
+  await settled()
+  finishRead({ owner: 'course', file: 'deck.qmd' })
+  await assert.rejects(opening, /preview closed/)
+  assert.equal(h.opened.length, 0)
+  h.imports['./FleetPillShape'].createMarkdownDocviewFromContent = async () => ({ shapeId: 'shape:panel', focusError: 'section #claim could not be located' })
+  await assert.rejects(h.api.openAnnotationFrame({}, { x: 1, y: 1 }, {
+    markdownSource: { path: 'notes.md', projectName: 'course' },
+  }, 'claim'), /section #claim could not be located/)
+  h.imports['./FleetPillShape'].createMarkdownDocviewFromContent = async () => null
+  await assert.rejects(h.api.openAnnotationFrame({}, { x: 1, y: 1 }, {
+    markdownSource: { path: 'notes.md', projectName: 'course' },
+  }, 'claim'), /no document panel could be created/)
+  h.dom.window.close()
+})
+
+function markdownIdentityHarness() {
+  const h = setup()
+  const records = new Map()
+  let serial = 0
+  const editor = {
+    getShape: id => records.get(id),
+    getViewportPageBounds: () => ({ center: { x: 0, y: 0 } }),
+    createShape: shape => records.set(shape.id, shape),
+    updateShape: update => {
+      const old = records.get(update.id)
+      records.set(update.id, { ...old, ...update, props: { ...old.props, ...update.props }, meta: { ...old.meta, ...update.meta } })
+    },
+  }
+  const spatial = readFileSync(new URL('../src/spatialDocumentWorld.ts', import.meta.url), 'utf8')
+  const ast = ts.createSourceFile('spatial.ts', spatial, ts.ScriptTarget.Latest, true)
+  const fn = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'spatialDocumentIdentity')
+  const out = {}
+  runInNewContext(compile(fn.getText(ast)), { exports: out })
+  const column = evaluateFunction('FleetPillShape.tsx', 'createTemporaryMarkdownColumn', {
+    window: h.dom.window, URL,
+    isTemporaryMarkdownProofFixture: () => false,
+    spatialDocumentIdentity: out.spatialDocumentIdentity,
+    spatialDocumentShapeId: identity => `shape:document:${identity}`,
+    findSpatialSourceShape: () => null,
+    placeSpatialDocument: () => ({ x: 1000, y: 1000 }),
+    TEMP_MARKDOWN_W: 800, TEMP_MARKDOWN_H: 1200,
+    lockPageShapeAndSendPagesToBack() {}, recordSpatialTraversal() {}, getShapeClipBounds: () => null,
+    whenDeviceReady: async () => {}, getHumanId: () => 'reader', getDeviceId: () => 'device',
+    createTemporaryMarkdownSurfaceRequest: input => input,
+    requestManagedSurface: (_window, request) => request,
+    temporaryMarkdownShapeMeta: () => ({}),
+  })
+  const panel = evaluateFunction('FleetPillShape.tsx', 'createMarkdownDocviewFromContent', {
+    createTemporaryMarkdownColumn: column,
+    createFleetShape: async (_editor, type, x, y, props) => {
+      const id = `shape:panel:${++serial}`
+      editor.createShape({ id, type, x, y, props, meta: {} })
+      return id
+    },
+    MARKDOWN_DOCVIEW_W: 650, MARKDOWN_DOCVIEW_H: 450,
+  })
+  h.imports['./FleetPillShape'].createMarkdownDocviewFromContent = panel
+  h.imports['./document-download.mjs'].documentSourceFile = async ({ url }) => ({ owner: parseDocPlace(new URL(url, h.dom.window.location.href).pathname).project, file: 'notes/proposal.md' })
+  return { ...h, editor, records, panel }
+}
+
+test('rendered Markdown opens retain cross-project/history targets, reuse the same address regardless of label, and preserve existing panels', async () => {
+  const h = markdownIdentityHarness()
+  const urls = ['/docs/course-a/notes/proposal.html', '/docs/course-b/notes/proposal.html', '/docs/course-a/history/shadow-abcdef1/quarto/notes/proposal.html']
+  const legacy = await h.panel(h.editor, { x: 0, y: 0 }, 'already open', '', {
+    sharedDocPath: 'notes/proposal.md', materializedFile: 'notes/proposal.html',
+  }, urls[0])
+  const legacyTarget = h.records.get(legacy.shapeId).props.targetShapeId
+  const legacyBefore = JSON.stringify(h.records.get(legacyTarget))
+  const panels = []
+  const targets = []
+  for (const url of urls) {
+    const opened = await h.api.openChatDocument(h.editor, { x: 1, y: 2 }, url, 'proposal')
+    panels.push(opened.shapeId)
+    targets.push(h.records.get(opened.shapeId).props.targetShapeId)
+  }
+  assert.equal(new Set(targets).size, 3, 'project and rendered version must distinguish parked documents')
+  assert.equal(JSON.stringify(h.records.get(legacyTarget)), legacyBefore, 'a pre-existing filename-keyed document is not migrated or retargeted')
+  assert.equal(h.records.get(legacy.shapeId).props.targetShapeId, legacyTarget)
+  for (let i = 0; i < panels.length; i++) {
+    assert.equal(h.records.get(panels[i]).props.targetShapeId, targets[i])
+    assert.equal(h.records.get(targets[i]).props.url, urls[i], 'later opens must not retarget the earlier panel')
+    assert.equal(h.records.get(targets[i]).meta.sharedDocPath, 'notes/proposal.md', 'source metadata remains a real source path')
+  }
+  const again = await h.api.openChatDocument(h.editor, { x: 5, y: 6 }, urls[0], 'a different label')
+  assert.equal(h.records.get(again.shapeId).props.targetShapeId, targets[0])
+  const query = await h.api.openChatDocument(h.editor, { x: 5, y: 6 }, `${urls[0]}?version=other&t=123`, 'query address')
+  const queryAgain = await h.api.openChatDocument(h.editor, { x: 5, y: 6 }, `${urls[0]}?version=other&t=456`, 'another label')
+  assert.notEqual(h.records.get(query.shapeId).props.targetShapeId, targets[0])
+  assert.equal(h.records.get(query.shapeId).props.targetShapeId, h.records.get(queryAgain.shapeId).props.targetShapeId)
+  h.dom.window.close()
+})
+
+test('rendered URL identity retains meaningful queries, strips cache-busters and fragments, while source chips keep their existing reuse', async () => {
+  const h = markdownIdentityHarness()
+  const meta = { sharedDocPath: 'notes/proposal.md', materializedFile: 'notes/proposal.html' }
+  const target = result => h.records.get(result.shapeId).props.targetShapeId
+  const first = await h.panel(h.editor, { x: 0, y: 0 }, 'one', '', meta, '/docs/course/notes/proposal.html?version=one&t=123#first', null, 'rendered-url')
+  const same = await h.panel(h.editor, { x: 0, y: 0 }, 'two', '', meta, 'https://app.example.test/docs/course/notes/proposal.html?version=one&t=456#second', null, 'rendered-url')
+  const other = await h.panel(h.editor, { x: 0, y: 0 }, 'two', '', meta, '/docs/course/notes/proposal.html?version=two', null, 'rendered-url')
+  assert.equal(target(first), target(same))
+  assert.notEqual(target(first), target(other))
+  await h.api.openLiveMarkdownViewer({ mainEditor: h.editor, clientPoint: { x: 0, y: 0 }, title: 'first label', sourcePath: '/author/proposal.md', projectName: 'course', logPrefix: 'test' })
+  const source = [...h.records.values()].find(shape => shape.type === 'html-page' && shape.meta.materializedSourcePath)
+  await h.api.openLiveMarkdownViewer({ mainEditor: h.editor, clientPoint: { x: 0, y: 0 }, title: 'second label', sourcePath: '/author/proposal.md', projectName: 'course', logPrefix: 'test' })
+  assert.equal([...h.records.values()].filter(shape => shape.type === 'html-page' && shape.meta.materializedSourcePath).length, 1)
+  assert.equal(source.meta.spatialWorldIdentity, 'notes/proposal.html')
+  h.dom.window.close()
+})
 
 function searchMarkdownHarness(html) {
   const h = setup(html)

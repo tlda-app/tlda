@@ -330,9 +330,10 @@ export async function createMarkdownDocviewFromContent(
   meta: Record<string, unknown> = {},
   overrideUrl?: string,
   place?: AnnotationViewerSlideFrame['place'] | null,
+  identityMode: 'source' | 'rendered-url' = 'source',
 ) {
-  const materialized = await createTemporaryMarkdownColumn(editor, pagePoint, title, markdown, meta, overrideUrl)
-  if (!materialized?.shapeId) return true
+  const materialized = await createTemporaryMarkdownColumn(editor, pagePoint, title, markdown, meta, overrideUrl, identityMode)
+  if (!materialized?.shapeId) return null
   // Placed the way a dropped label places a chat: the panel is created at the
   // drop's page point. Every caller resolves that point through the WM for the
   // viewport its gesture happened in, so it is already the coordinate the panel
@@ -349,7 +350,9 @@ export async function createMarkdownDocviewFromContent(
     targetShapeId: String(materialized.shapeId),
     useFullBounds: true,
   })
-  if (panelId && place) {
+  if (!panelId) return null
+  let focusError: string | undefined
+  if (place && (place.kind === 'line' || place.slideId)) {
     // The panel appears immediately. Its existing document-load signal lets a
     // link focus its heading or line once the actual rendered page is ready.
     const shapeId = String(materialized.shapeId)
@@ -371,13 +374,15 @@ export async function createMarkdownDocviewFromContent(
         const scale = (page.props?.w || 800) / Math.max(1, iframe.contentWindow?.innerWidth || 800)
         const top = (element.getBoundingClientRect().top + (iframe.contentWindow?.scrollY || 0)) * scale
         editor.updateShape({ id: panelId as TLShapeId, type: 'fleet-docview', props: { useFullBounds: false, yTop: Math.max(0, top - 24), yBottom: 0 } } as unknown as Parameters<Editor['updateShape']>[0])
+      } else {
+        focusError = `The document panel opened, but ${place.kind === 'line' ? `line ${place.line}` : `section #${place.slideId}`} could not be located in ${materialized.url}${doc ? '.' : ' before the document-load wait ended.'}`
       }
     } finally {
       window.clearTimeout(timeout)
       waiting.dispose()
     }
   }
-  return true
+  return { shapeId: panelId as TLShapeId, focusError }
 }
 
 export async function createTemporaryMarkdownColumn(
@@ -387,6 +392,7 @@ export async function createTemporaryMarkdownColumn(
   markdown: string,
   meta: Record<string, unknown> = {},
   overrideUrl?: string,
+  identityMode: 'source' | 'rendered-url' = 'source',
 ) {
   const source = markdown.trim() ? markdown : `# ${title || 'Markdown chip'}`
   const proofFixture = isTemporaryMarkdownProofFixture(meta)
@@ -401,7 +407,13 @@ export async function createTemporaryMarkdownColumn(
     // fails here instead of embedding bytes.
     throw new Error('markdown column requires a live document URL')
   }
-  const identity = spatialDocumentIdentity(title, url, meta)
+  // Rendered links address a project and a build, not just a source filename.
+  // Reuse the URL identity already used by document cards; source chips keep
+  // their existing identity. Display labels and fragments are not documents.
+  const address = identityMode === 'rendered-url' ? new URL(url, window.location.href) : null
+  const identity = address
+    ? spatialDocumentIdentity('', `${address.pathname}${address.search}`, {})
+    : spatialDocumentIdentity(title, url, meta)
   const shapeId = spatialDocumentShapeId(identity)
   const materializedFile = typeof meta.materializedFile === 'string' ? meta.materializedFile : ''
   const sourceFile = typeof meta.sharedDocPath === 'string' && meta.sharedDocPath

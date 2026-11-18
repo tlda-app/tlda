@@ -1,4 +1,4 @@
-import type { Editor } from 'tldraw'
+import type { Editor, TLShapeId } from 'tldraw'
 import { log } from '../logger'
 import { createMarkdownDocviewFromContent, MARKDOWN_DOCVIEW_W, MARKDOWN_DOCVIEW_H } from './FleetPillShape'
 import { getAgents, fleetEphemeral } from '../fleet/fleet-data.mjs'
@@ -14,6 +14,11 @@ import { createMiniChat } from './MiniChatShape'
 import { parseCanonicalEventReference } from '../../shared/canonical-references.mjs'
 import { fleetSearchResultAgentChatFilter } from '../../shared/filter-semantics.mjs'
 import { fleetFilterForPillDrop } from './fleet-pill-drop-filter'
+import type { AnnotationViewerSlideFrame } from '../wm/annotation-viewer-surface'
+import { documentPreviewTarget, slidePreviewTarget } from '../fleet/reference-preview.mjs'
+import { resolveSlideFrame } from '../slideFramePlace'
+
+export type OpenedDocument = { shapeId: TLShapeId; focusError?: string }
 
 export function chatRecordReference(target: HTMLElement) {
   const element = target.closest<HTMLElement>('.ref-chip[data-token]')
@@ -139,22 +144,50 @@ function markdownPanelPoint(editor: Editor, point: { x: number; y: number }, pla
 }
 
 /** Rendered links arrive in screen coordinates; their destination owns the frame. */
-export async function openChatDocument(editor: Editor, clientPoint: { x: number; y: number }, href: string, title: string, prefetched?: Promise<DocumentSourceRead>, placement: 'click' | 'drop' = 'drop') {
+export async function openChatDocument(editor: Editor, clientPoint: { x: number; y: number }, href: string, title: string, prefetched?: Promise<DocumentSourceRead>, placement: 'click' | 'drop' = 'drop', beforeCreate?: () => void): Promise<OpenedDocument | null> {
   const card = docPlaceCard(href, title)
-  if (!card) return
+  if (!card) throw new Error(`No rendered document place in ${href}.`)
   const source = await (prefetched || documentSourceFile({ url: href }, window.location.href))
   if ('error' in source) throw source.error
+  beforeCreate?.()
   const { owner, file } = source
   if (/\.(md|markdown)$/i.test(file)) {
-    const parsed = parseDocPlace(href)!
-    await createMarkdownDocviewFromContent(editor, markdownPanelPoint(editor, clientPoint, placement), title, '', {
+    const address = new URL(href, window.location.href)
+    const parsed = parseDocPlace(`${address.pathname}${address.hash}`)
+    if (!parsed) throw new Error(`No rendered Markdown place in ${href}.`)
+    return createMarkdownDocviewFromContent(editor, markdownPanelPoint(editor, clientPoint, placement), title, '', {
       materializedDoc: owner,
       materializedFile: parsed.file,
       sharedDocPath: file,
-    }, parsed.url, parsed.place)
-    return
+    }, `${parsed.url}${address.search}`, parsed.place, 'rendered-url')
   }
-  createDocCard(editor, clientPointToPage(editor, clientPoint), card)
+  return { shapeId: createDocCard(editor, clientPointToPage(editor, clientPoint), card) }
+}
+
+/** Go uses the same document/card and live Markdown actions as primary clicks. */
+export async function openAnnotationFrame(editor: Editor, point: { x: number; y: number }, frame: AnnotationViewerSlideFrame, title: string, beforeCreate?: () => void): Promise<OpenedDocument> {
+  let opened: OpenedDocument | null
+  if (frame.markdownSource) {
+    const source = frame.markdownSource
+    opened = await openLiveMarkdownDocument({
+      mainEditor: editor, clientPoint: point, title,
+      sourcePath: source.path, sourceUrl: source.url, sourceShapeId: source.sourceShapeId,
+      projectName: source.projectName, logPrefix: 'annotation-viewer',
+    }, beforeCreate)
+  } else {
+    const target = slidePreviewTarget(frame.href, window.location.href) || documentPreviewTarget(frame.href, window.location.href)
+    if (!target) throw new Error('The preview has no resolvable document address in this app.')
+    const resolved = await resolveSlideFrame(target.path, target.place)
+    if (resolved.deck ? !resolved.at : !resolved.section) throw new Error(resolved.problem || `The addressed place is missing from ${target.path}.`)
+    const place = target.place
+    const fragment = place.kind === 'line'
+      ? `#L${place.line}${place.file ? `@${place.file}` : ''}`
+      : place.slideId ? `#${place.slideId}${place.frame ? `:frame-${place.frame}` : ''}` : ''
+    opened = await openChatDocument(editor, point, `${target.path}${fragment}`, title, undefined, 'click', beforeCreate)
+  }
+  if (!opened) throw new Error('The document resolved, but no document panel could be created for the current user and device.')
+  if (opened.focusError) throw new Error(opened.focusError)
+  return opened
 }
 
 export function openChatPlaceLink(editor: Editor, target: HTMLElement, beside?: HTMLElement | null, showError?: (message: string) => void): boolean {
@@ -301,41 +334,31 @@ export function resolveLiveMarkdown(
  * the same movable document panel used by native Markdown file drops.
  */
 export function openLiveMarkdownViewer(options: LiveMarkdownViewerOptions): Promise<void> {
-  const { mainEditor, clientPoint, title, sourcePath, sourceUrl, sourceShapeId, logPrefix, showError } = options
-
-  // The open document, not the address bar: pathname routes and in-app
-  // navigation open projects ?project= never names, and every chip in such
-  // a tab failed here without contacting the server.
-  const projectName = openProjectName(options.projectName)
-
-  // Returned, not voided: the caller's re-entrancy guard clears when this
-  // settles, so the chip stays marked for exactly as long as the work runs.
-  let resolvedTitle = title
-  const resolveLive = resolveLiveMarkdown(projectName, sourcePath, title, sourceUrl)
-  return resolveLive.then((resolved) => {
-    if (!resolved.ok || !projectName) {
-      log.error(logPrefix, 'markdown live resolve failed; opening no document', {
-        title, sourcePath, project: projectName,
-        error: resolved.ok ? 'no output file' : resolved.error,
-      })
-      showError?.(CHIP_OPEN_FAILED)
-      return
-    }
-    resolvedTitle = resolved.title || title
-    const url = `/docs/${projectName}/${resolved.outputFile}?t=${Date.now()}`
-    return createMarkdownDocviewFromContent(mainEditor, markdownPanelPoint(mainEditor, clientPoint, 'click'), resolvedTitle, '', {
-      ...(sourceShapeId ? { sourceChatShapeId: sourceShapeId } : {}),
-      materializedDoc: projectName,
-      materializedFile: resolved.outputFile,
-      materializedSourcePath: sourcePath,
-    }, url)
-  }).then(() => undefined).catch((err) => {
+  const { title, sourcePath, logPrefix, showError } = options
+  return openLiveMarkdownDocument(options).then(() => undefined).catch((err) => {
     log.error(logPrefix, 'markdown document panel could not open', {
       title, sourcePath,
       error: err instanceof Error ? err.message : String(err),
     })
     showError?.(CHIP_OPEN_FAILED)
   })
+}
+
+/** Return the existing panel to navigation callers without swallowing its failure. */
+async function openLiveMarkdownDocument(options: LiveMarkdownViewerOptions, beforeCreate?: () => void): Promise<OpenedDocument | null> {
+  const { mainEditor, clientPoint, title, sourcePath, sourceUrl, sourceShapeId } = options
+  // The open document, not the address bar: pathname routes and in-app
+  // navigation open projects ?project= never names.
+  const projectName = openProjectName(options.projectName)
+  const resolved = await resolveLiveMarkdown(projectName, sourcePath, title, sourceUrl)
+  if (!resolved.ok || !projectName) throw new Error(resolved.ok ? 'No open document.' : resolved.error)
+  beforeCreate?.()
+  return createMarkdownDocviewFromContent(mainEditor, markdownPanelPoint(mainEditor, clientPoint, 'click'), resolved.title || title, '', {
+    ...(sourceShapeId ? { sourceChatShapeId: sourceShapeId } : {}),
+    materializedDoc: projectName,
+    materializedFile: resolved.outputFile,
+    materializedSourcePath: sourcePath,
+  }, `/docs/${projectName}/${resolved.outputFile}?t=${Date.now()}`)
 }
 
 

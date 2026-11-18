@@ -58,6 +58,13 @@
   pointer-events: none;
 }
 
+.annotation-viewer-open-status {
+  padding: 8px 12px;
+  color: var(--color-text);
+  font: 13px system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+
 /* Click anywhere on canvas to pin — no button needed */
 
 /* Nav buttons — corner hit targets so the clipped canvas remains interactive.

@@ -5232,18 +5232,14 @@ function FleetChatInner({ shape }: { shape: any }) {
           problem = error instanceof Error ? error.message : String(error)
         }
         if (!stillHovered() || controller.signal.aborted) return
-        let previewHref = ''
-        try {
-          const address = new URL(ref.url || '', window.location.href)
-          if (address.origin === window.location.origin && address.pathname === '/api/file') previewHref = address.href
-        } catch { /* A source path without an uploaded URL opens only by clicking its chip. */ }
         dispatchManagedAnnotationViewerRequest({
           surfaceKey: `${shape.id}:markdown-preview:${ref.path}`,
           bounds: { x: 0, y: 0, w: 1, h: 1 },
           label: chip.textContent?.trim() || ref.path,
           chipRect: chip.getBoundingClientRect(), owner: currentManagedSurfaceOwner(),
           source: `${shape.id}:markdown-chip`, viewport: managedViewportSize(),
-          frame: { mode: 'section', path: '', href: previewHref, at: null,
+          frame: { mode: 'section', path: '', href: ref.url || '', at: null,
+            markdownSource: { path: ref.path || '', url: ref.url, projectName: project, sourceShapeId: shape.id },
             place: { kind: 'slide', slideId: '' }, srcDoc: html, problem },
         })
         chip.addEventListener('mouseleave', hideSlideUnlessIntoViewer, { once: true })

@@ -20,12 +20,19 @@ export type AnnotationViewerSurfaceKind = Extract<TldaManagedSurfaceKind, typeof
  * slide of a deck that is not on this canvas, another project's, or a past
  * build's (`mode: 'slide'`), or a section of a page that is not a deck
  * (`mode: 'section'`). `path` is the same-origin page route, `place` the slide,
- * heading or line its link names, `href` the link itself, opened by the
- * viewer's forward arrow. `at` is a slide's address in the page as served, or
+ * heading or line its link names, `href` the original link, resolved into the
+ * current workspace by Go. `at` is a slide's address in the page as served, or
  * null with `problem` saying why the place was not found there.
  */
 export interface AnnotationViewerSlideFrame {
 	srcDoc?: string
+	/** A shared Markdown preview opens through the chip's live-file path. */
+	markdownSource?: {
+		path: string
+		url?: string
+		projectName?: string
+		sourceShapeId?: string
+	}
 	mode: 'slide' | 'section'
 	path: string
 	href: string

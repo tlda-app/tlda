@@ -40,6 +40,8 @@ import { annotationViewerCanvasOwnsEvent } from './annotation-viewer-event-owner
 import { getReadabilityProfile } from '../readabilityProfile'
 import { subscribePref } from '../preferences'
 import { goToDeckPlace } from '../sourceSlideHover'
+import { openAnnotationFrame } from '../shapes/fleet-chat-markdown-open'
+import { getHudEditor } from '../wm/editor-host-bridge'
 import './AnnotationViewer.css'
 
 type ViewerState = 'hovering' | 'pinned' | 'navigated'
@@ -78,10 +80,15 @@ export function AnnotationViewer({
     pageId: ReturnType<Editor['getCurrentPageId']>
     camera: { x: number; y: number; z: number }
     spatialDocumentId?: string
+    selectedShapeIds?: TLShapeId[]
   }
   const [data, setData] = useState<ViewerData | null>(null)
   const [state, setState] = useState<ViewerState>('hovering')
   const [size, setSize] = useState({ w: 650, h: 450 })
+  const [opening, setOpening] = useState(false)
+  const [openError, setOpenError] = useState<string | null>(null)
+  const openingRef = useRef(false)
+  const openSequenceRef = useRef(0)
   // Back/forward over visited views. `back` holds where you came from, `forward`
   // holds where Back took you away from — the same pair a browser keeps. Back
   // used to pop and discard, which is why forward could not exist.
@@ -105,6 +112,10 @@ export function AnnotationViewer({
     function onManagedSurface(e: Event) {
       const request = (e as CustomEvent).detail?.request as ManagedSurfaceRequest<AnnotationViewerSurfacePayload, AnnotationViewerSurfaceKind, ManagedSurfaceOwner, 'session'> | undefined
       if (!request || request.kind !== 'annotation-viewer') return
+      openSequenceRef.current++
+      openingRef.current = false
+      setOpening(false)
+      setOpenError(null)
       const payload = request.payload
       setData({
         managedRequest: request,
@@ -156,6 +167,7 @@ export function AnnotationViewer({
 	    window.addEventListener('wm-managed-surface-dismiss', onManagedDismiss)
 	    window.addEventListener('annotation-viewer-cancel-hide', onCancelHide)
 	    return () => {
+      openSequenceRef.current++
 	      window.removeEventListener('wm-managed-surface-request', onManagedSurface)
 	      window.removeEventListener('wm-managed-surface-dismiss', onManagedDismiss)
       window.removeEventListener('annotation-viewer-cancel-hide', onCancelHide)
@@ -251,11 +263,59 @@ export function AnnotationViewer({
   }, [data?.useFullBounds, shapeIdsKey, mainEditor])
   const targetBounds = liveHtmlPageBounds || data?.bounds || null
 
-  const handleGo = useCallback((e: React.MouseEvent) => {
+  const handleGo = useCallback(async (e: React.MouseEvent) => {
     stopEventPropagation(e)
-    // A slide shown from its own page opens that page, at the link's place.
+    if (openingRef.current) return
     if (data?.frame) {
-      if (data.frame.href) window.open(data.frame.href, '_blank', 'noopener')
+      const sequence = ++openSequenceRef.current
+      openingRef.current = true
+      setOpening(true)
+      setOpenError(null)
+      try {
+        mainEditor.markHistoryStoppingPoint()
+        const opened = await openAnnotationFrame(mainEditor, {
+          x: Math.max(8, (window.innerWidth - size.w) / 2),
+          y: Math.max(8, (window.innerHeight - size.h) / 2),
+        }, data.frame, data.label || 'Document', () => {
+          if (sequence !== openSequenceRef.current) throw new Error('The preview was closed or replaced before the document opened.')
+        })
+        // Closing or replacing a preview must not let an old completion move
+        // the reader or replace the new preview's history.
+        if (sequence !== openSequenceRef.current) return
+        const shape = mainEditor.getShape(opened.shapeId)
+        const bounds = shape && mainEditor.getShapePageBounds(opened.shapeId)
+        if (!shape || !bounds) throw new Error('The opened document has no visible canvas destination.')
+        const cam = mainEditor.getCamera()
+        const sourceDocument = currentSpatialDocument(mainEditor, spatialWorldDocuments(mainEditor))
+        recordPlaceDeparture(mainEditor)
+        prevViewStackRef.current = [...prevViewStackRef.current, {
+          pageId: mainEditor.getCurrentPageId(),
+          camera: { x: cam.x, y: cam.y, z: cam.z },
+          spatialDocumentId: sourceDocument?.id,
+          selectedShapeIds: mainEditor.getSelectedShapeIds(),
+        }]
+        sendCanvasPageShapesToBack(mainEditor)
+        suppressFleetHudCameraTracking()
+        // Markdown's existing panel placement uses the HUD when present.
+        // Moving the document camera cannot focus a HUD panel. Cards and
+        // panels without the HUD are ordinary canvas destinations.
+        if ((shape.type as string) !== 'fleet-docview' || !getHudEditor()) {
+          mainEditor.centerOnPoint(bounds.center, { animation: { duration: 300 } })
+        }
+        mainEditor.select(opened.shapeId)
+        forwardViewStackRef.current = []
+        syncNavDepth()
+        setState('navigated')
+      } catch (error) {
+        if (sequence === openSequenceRef.current) {
+          setOpenError(`Could not open ${data.label || 'this document'}: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      } finally {
+        if (sequence === openSequenceRef.current) {
+          openingRef.current = false
+          setOpening(false)
+        }
+      }
       return
     }
     if (!data || !targetBounds) return
@@ -310,7 +370,7 @@ export function AnnotationViewer({
     forwardViewStackRef.current = []
     syncNavDepth()
     setState('navigated')
-  }, [data, mainEditor, targetBounds, syncNavDepth])
+  }, [data, mainEditor, targetBounds, syncNavDepth, size])
 
   // Restore a stored view. Returns a snapshot of the view being left, so the
   // opposite stack can bring the reader back to it.
@@ -322,6 +382,7 @@ export function AnnotationViewer({
       pageId: mainEditor.getCurrentPageId(),
       camera: { x: cam.x, y: cam.y, z: cam.z },
       spatialDocumentId: sourceDocument?.id,
+      ...(view.selectedShapeIds ? { selectedShapeIds: mainEditor.getSelectedShapeIds() } : {}),
     }
     sendCanvasPageShapesToBack(mainEditor)
     suppressFleetHudCameraTracking()
@@ -335,6 +396,9 @@ export function AnnotationViewer({
       activateSpatialDocument(mainEditor, sourceDocument, targetDocument, cam)
     }
     mainEditor.setCamera(view.camera, { animation: { duration: 300 } })
+    if (view.selectedShapeIds) {
+      mainEditor.setSelectedShapes(view.selectedShapeIds.filter(id => mainEditor.getShape(id)))
+    }
     window.setTimeout(() => sendCanvasPageShapesToBack(mainEditor), 350)
     return departing
   }, [mainEditor])
@@ -361,6 +425,10 @@ export function AnnotationViewer({
   }, [enterView, syncNavDepth])
 
   const closeViewer = useCallback(() => {
+    openSequenceRef.current++
+    openingRef.current = false
+    setOpening(false)
+    setOpenError(null)
     if (data?.managedCleanup && typeof data.managedCleanup === 'object' && 'onClose' in data.managedCleanup) {
       const cleanup = data.managedCleanup as { onClose?: string }
       if (cleanup.onClose === 'remove-surface') {
@@ -610,13 +678,17 @@ export function AnnotationViewer({
         )}
       </div>
 
+      {opening && <div className="annotation-viewer-open-status" role="status">Opening document…</div>}
+      {openError && <div className="annotation-viewer-open-status" role="alert">{openError}</div>}
+
       {/* Nav buttons — positioned on top of the canvas */}
       {isPinnedOrNav && (
         <>
           <button
             className="annotation-viewer-nav-btn annotation-viewer-nav-left"
             aria-label={state === 'pinned' ? 'Open document' : 'Back'}
-            disabled={state === 'pinned' && !!data.frame && !data.frame.href}
+            disabled={opening}
+            aria-busy={opening}
             onPointerDown={stopEventPropagation}
             onClick={state === 'pinned' ? handleGo : handleBack}
           >
