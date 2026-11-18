@@ -3127,8 +3127,12 @@ async function handleServerMessage(msg) {
     // Scoped to live tmux sessions and enforced harnesses (`claude`, `codex`,
     // `muse`, `agy`) so historical dead/hibernating bound rows are not swept.
     try {
-      const liveSessions = new Set(await listRuntimeSessionNames({ tmuxSocket: TMUX_SOCKET }))
-      const bindings = permissionLedger.listProcessBindings()
+      const runtimeProbe = await listRuntimeSessionNames({ tmuxSocket: TMUX_SOCKET })
+      if (!runtimeProbe.probed) {
+        throw new Error(`live runtime probe failed: ${runtimeProbe.uncertain.join('; ')}`)
+      }
+      const liveSessions = new Set(runtimeProbe.names)
+      const bindings = permissionLedger.listProcessBindingSummaries()
         .filter(row =>
           row.daemonKey === `${MACHINE_ID}:${ACTIVE_ENV}`
           && isEnforcedHarness(row.sessionKind)
