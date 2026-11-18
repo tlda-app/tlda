@@ -258,6 +258,35 @@ Walk through all three frames slowly.
 })
 
 const REAL_COND_QMD = '/Users/skip/work/teaching/qtm285-materials/_projects/conditioning-nov12/decks/conditioning-nov12.qmd'
+for (const newline of ['\n', '\r\n']) {
+  test(`comment blanking preserves source lines and fenced code (${JSON.stringify(newline)})`, () => {
+    const lines = ['# Section', '<!-- 🦉 hidden', '## False', '-->',
+      '## Real {#real}', '- Before <!-- hidden --> after',
+      '```{python}', 'x = "<!-- literal -->"', '```',
+      '~~~{python}', 'y = "<!-- another -->"', '~~~~',
+      '<!-- tail -->', '## Last {#last}', '- End']
+    const source = lines.join(newline)
+    const outline = parseDeckOutline({ source })
+    assert.equal(outline.source, source, 'the editable source is never blanked')
+    const slides = outline.sections[0].slides
+    assert.deepEqual(slides.map(s => [s.id, s.sourceLine, s.endLine]), [['real', 5, 13], ['last', 14, 15]])
+    assert.deepEqual(slides[0].items.map(i => [i.kind, i.sourceLine, i.endLine]),
+      [['bullet', 6, 6], ['figure', 7, 9], ['figure', 10, 12]])
+    assert.equal(slides[0].items[0].text, 'Before after')
+    assert.equal(slides[0].rawSource, lines.slice(4, 13).join('\n'))
+  })
+}
+
+for (const fence of ['```', '~~~~']) {
+  test(`comment opening inside ${fence} does not consume headings beyond the fence`, () => {
+    const source = ['# Section', fence, '<!-- literal opening', fence,
+      '## Visible {#visible}', '- Still visible', '-->',
+      '<!-- outside', '## Hidden', '-->', '## Final {#final}'].join('\n')
+    const slides = parseDeckOutline({ source }).sections[0].slides
+    assert.deepEqual(slides.map(s => [s.id, s.sourceLine]), [['visible', 5], ['final', 11]])
+  })
+}
+
 test('parseDeckOutline parses real 2806-line conditioning-nov12.qmd cleanly across all 5 depths', { skip: !fs.existsSync(REAL_COND_QMD) }, () => {
   const source = fs.readFileSync(REAL_COND_QMD, 'utf8')
   const outline = parseDeckOutline({ source, sourceFile: 'decks/conditioning-nov12.qmd' })

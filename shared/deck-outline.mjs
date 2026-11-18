@@ -189,16 +189,11 @@ function stripHtmlCommentsPreservingLines(source) {
   }
 
   const inFence = (idx) => fenceRanges.some(([from, to]) => idx >= from && idx < to)
-  const chars = joined.split('')
-  const commentRe = /<!--[\s\S]*?-->/g
-  let m
-  while ((m = commentRe.exec(joined)) !== null) {
-    if (inFence(m.index)) continue
-    for (let k = m.index; k < m.index + m[0].length; k++) {
-      if (chars[k] !== '\n') chars[k] = ' '
-    }
-  }
-  return chars.join('')
+  // Copy unchanged source as spans, rather than allocating one array entry for
+  // every UTF-16 code unit on each editor update. Only comments need blanking.
+  return joined.replace(/<!--[\s\S]*?-->/g, (comment, index) =>
+    inFence(index) ? comment : comment.replace(/[^\n]+/g, line => ' '.repeat(line.length)),
+  )
 }
 
 /**
