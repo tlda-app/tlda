@@ -204,4 +204,28 @@ test('Pictures uses the existing slide component and releases it when the editor
   } finally { await act(async()=>view!.destroy()) }
 })
 
+test('slide unfold controls survive reading reconfiguration before the folding extension', () => {
+  const presentation=new Compartment()
+  const options={project:'deck',file:'deck.qmd',pictures:false,notes:false,macros:{},jump:()=>{}}
+  const view=new EditorView({parent:document.body,state:EditorState.create({doc:scaffoldDeck,
+    selection:{anchor:scaffoldDeck.indexOf('# Section')},extensions:[
+      presentation.of(outlineReading(options)),markdown(),quartoCodeFolding(),structuralFolds,
+    ]})})
+  try {
+    for(const notes of [false,true,false]) {
+      view.dispatch({effects:presentation.reconfigure(outlineReading({...options,notes}))})
+      foldToDepth(view,2,{separateNotes:true,showNotes:notes})
+      assert.doesNotMatch(view.contentDOM.textContent||'',/Main beat|hidden_setup/)
+      const controls=[...view.contentDOM.querySelectorAll('.cm-foldPlaceholder')]
+      const slideEnd=scaffoldDeck.indexOf('## Slide')+'## Slide'.length
+      const control=controls.find(el=>view.posAtDOM(el)===slideEnd)
+      assert.ok(control,'the slide body must retain its existing unfold control')
+      control.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true}))
+      assert.match(view.contentDOM.textContent||'',/Main beat/)
+      assert.doesNotMatch(view.contentDOM.textContent||'',/hidden_setup|Deck metadata/)
+      assert.equal(view.state.doc.toString(),scaffoldDeck)
+    }
+  } finally {view.destroy()}
+})
+
 test.after(()=>dom.window.close())

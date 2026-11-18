@@ -291,7 +291,7 @@ export function quartoCodeFolding(): Extension {
         label: match?.label ?? (opened.kind === 'discussion' ? 'discussion' : 'notes'),
       }
     },
-    placeholderDOM(_view, onclick, prepared: { kind?: string; label?: string } | null) {
+    placeholderDOM(view, _onclick, prepared: { kind?: string; label?: string } | null) {
       const el = document.createElement('span')
       if (prepared && prepared.label) {
         el.className = 'cm-foldPlaceholder cm-foldPlaceholder--notes'
@@ -303,7 +303,17 @@ export function quartoCodeFolding(): Extension {
         el.title = 'unfold'
       }
       el.setAttribute('aria-label', el.title)
-      el.addEventListener('click', onclick)
+      el.addEventListener('click', event => {
+        // Reading decorations can join several source lines into one visual
+        // block. Unfold this placeholder, not the first fold in that block.
+        const pos = view.posAtDOM(el)
+        foldedRanges(view.state).between(pos, pos, (from, to) => {
+          if (from !== pos) return
+          view.dispatch({ effects: unfoldEffect.of({ from, to }) })
+          return false
+        })
+        event.preventDefault()
+      })
       return el
     },
   })

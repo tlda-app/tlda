@@ -1,4 +1,4 @@
-import { EditorState, StateField, type Extension, type Range } from '@codemirror/state'
+import { EditorState, Prec, StateField, type Extension, type Range } from '@codemirror/state'
 import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view'
 import { createRoot, type Root } from 'react-dom/client'
 import { parseDeckOutline, type DeckOutlineItem, type DeckOutlineNote } from '../../shared/deck-outline.mjs'
@@ -162,7 +162,9 @@ export function outlineReading(options: ReadingOptions): Extension {
       const source = tr.docChanged ? readSource(tr.newDoc.toString(), value.source) : value.source
       return { source, ...decorate(tr.state, source) }
     },
-    provide: f => EditorView.decorations.from(f, value => value.decorations),
+    // A folded body's control must win where its range starts at the same
+    // boundary as omitted setup source, including after Notes reconfiguration.
+    provide: f => Prec.low(EditorView.decorations.from(f, value => value.decorations)),
   })
   return [field, EditorState.transactionFilter.of(tr => {
     // Move a caret across omitted source without making that source an atomic
