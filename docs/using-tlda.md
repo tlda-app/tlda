@@ -51,6 +51,22 @@ background log.
 
 ## Project source linking and history
 
+To restore a missing checkout binding for an existing project while keeping
+the checkout's current branch and edits, run from its Git root:
+
+```sh
+tlda project link existing-project README.md --restore
+```
+
+This registers the checkout and the explicit document roots. It does not create
+a project, seed or adopt history, move branches, or submit source. Both the
+server and the machine daemon must support `--restore`. Agents minted into the
+project use that machine's registered checkout directory. Ordinary subsequent
+synchronization still requires `tlda/<project>`: a checkout left on another
+branch does not synchronize its files, and the existing off-branch notices
+remain enabled. Restoration does not initiate recovery or source submission;
+normal later synchronization, including daemon startup, keeps its existing behavior.
+
 You can link a local working copy, an Overleaf project, or another Git remote to
 a tlda project. Local editing, browser editing, and history then stay connected.
 

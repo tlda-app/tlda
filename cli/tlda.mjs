@@ -262,7 +262,7 @@ const command = args[0]
 const COMMAND_HELP = {
   scratch: 'tlda project scratch <file.md> [--title "Title"]\n\n  Publish a scratch markdown file as a standalone page.\n  Creates a markdown project and pushes the file.\n  Subsequent edits are auto-pushed by watch-all.\n\n  --title    Display title (default: first heading or filename)',
   book:    'tlda book link [dir]\n\n  Reads the Quarto book manifest in [dir] and creates one project per manifest item,\n  each on its own Git worktree under [dir]/_projects, with that item as its live root.\n  Append-only: an item whose project exists is left alone, an item whose branch exists\n  attaches to it, and a project is never removed when its item leaves the manifest.\n\n  A book is not a project. The manifest names the items; the items are the projects.\n  Nothing here creates or needs a project standing for the book itself.\n\ntlda book path <project>\n\n  Print only the directory containing the project\'s main QMD, using its existing\n  source binding and any already-mounted NFS export. Exact names or unique prefixes\n  are accepted; ambiguous names or checkouts fail. --list lists bound QMD projects\n  for shell completion. To enable bookcd in zsh, source cli/bookcd.zsh from the\n  installed tlda checkout in ~/.zshrc.\n\ntlda book complete <project>\n\n  Merge the book item\'s tlda/<project> branch into course main (if not already merged),\n  keep its compiled page readable in the book, unbind its watcher, and remove its\n  _projects/<project> worktree and branch.\n\ntlda book edit <project>\n\n  Recreate the _projects/<project> worktree and tlda/<project> branch for a completed\n  book item and re-link its watcher for active editing.',
-  link:    'tlda project link <name> <root> [root ...] [--source-owner <project>] [--version <branch>@<commit>] [--github] [--title "Title"] [--format slides|html|markdown|qmd]\n\n  Create a project from the current existing Git repository. Positional paths are document roots; each root and its include graph seed project history. --source-owner creates a declared-root projection of an existing project bound to this checkout; the owner remains the only branch and watcher. --version selects the branch and endpoint (default: the checked-out branch at HEAD). --github creates a private repository with the authenticated gh account and adds it through the ordinary Git remote path.\n  An existing different binding is refused until it is explicitly unlinked.',
+  link:    'tlda project link <name> <root> [root ...] [--restore] [--source-owner <project>] [--version <branch>@<commit>] [--github] [--title "Title"] [--format slides|html|markdown|qmd]\n\n  Create a project from the current existing Git repository. Positional paths are document roots; each root and its include graph seed project history. --source-owner creates a declared-root projection of an existing project bound to this checkout; the owner remains the only branch and watcher. --version selects the branch and endpoint (default: the checked-out branch at HEAD). --github creates a private repository with the authenticated gh account and adds it through the ordinary Git remote path.\n  --restore registers this checkout and explicit roots for an EXISTING project only. It preserves the branch, files, index and history; it does not seed history or submit source. Ordinary later synchronization still requires tlda/<project>, with off-branch notices unchanged. Cannot combine with history, source-owner, title, format or main-file options.\n  An existing different binding is refused until it is explicitly unlinked.',
   unlink:  'tlda project unlink <name> <source>\n\n  Detach exactly the local checkout currently linked to the project. The source must match the existing binding.',
   add:     'tlda project add <file> [file ...] [--project <name>] [--from <branch>]\n\n  Put files into the project this checkout is linked to, by putting them on its\n  tlda branch. The existing branch and history are preserved: this never\n  unlinks or reseeds. Running it twice adds nothing the second time.\n\n  A file that is present but untracked is staged with `git add` first, so the\n  settle includes it in the project branch.\n  --from  Take a file that is not in this working tree from another branch\n          (`git checkout <branch> -- <file>`), which is how you pull a file\n          that only exists on main into the project.',
   merge:   'tlda project merge [project] [--into <branch>] [--repo <path>] [--ff-only] [--from <repo>]\ntlda project merge --continue | --abort | --status [--repo <path>]\n\n  Land the version history tlda accumulated for a project on a real branch —\n  your own repository, or a linked remote such as Overleaf.\n\n  The app\'s copy shares no commit identity with your repository, so this is a\n  replay rather than a merge: every change is re-applied as its own commit,\n  keeping its author, date and message. Commits already present are recognised\n  by content, so running it twice lands nothing the second time.\n\n  --ff-only  Play the whole sequence or move nothing. This is the mode the\n             server runs unattended; it never resolves a conflict.\n  (default)  Play patches until one needs a decision, then stop with that\n             conflict in a scratch working tree for you to resolve.\n\n  --into     Branch to land on (default: the checked-out branch).\n  --repo     Repository to land in (default: the current directory).\n  --from     Replay from a repository already on this box instead of fetching.',
@@ -1363,6 +1363,13 @@ async function cmdCreate() {
   await requireTeachingOperation('relink', cliTeachingOverride())
   const name = getPositional(0)
   const rootArgs = getPositionals().slice(1)
+  const restore = hasFlag('restore')
+  if (restore) {
+    if (!name || !rootArgs.length) throw new Error('Usage: tlda project link <existing-project> <root> [root ...] --restore')
+    for (const flag of ['version', 'github', 'source-owner', 'accept-contained-server-history', 'continue-server-source-head', 'title', 'format', 'main']) {
+      if (hasFlag(flag)) throw new Error(`--restore cannot be combined with --${flag}`)
+    }
+  }
   // RELINKING AN EXISTING PROJECT DOES NOT REQUIRE RESTATING ITS DOCUMENTS.
   //
   // This demanded roots before it knew whether the project existed, so the only
@@ -1410,6 +1417,18 @@ async function cmdCreate() {
     process.exit(1)
   }
   dir = repoRoot
+  if (restore) {
+    const restored = await callLocalDaemonLifecycle('project-source-link', {
+      project: name, sourceDir: dir, documentRoots, restore: true,
+      server: getFlag('server') || null,
+    })
+    if (restored?.restored !== true) throw new Error(`Daemon did not acknowledge registration-only restore (restored=${JSON.stringify(restored?.restored ?? null)}); restoration is unconfirmed`)
+    console.log(`Restored binding for "${name}" to ${restored.sourceDir}.`)
+    console.log(`Document roots: ${restored.documentRoots.join(', ')}.`)
+    console.log(`Checkout remains on ${restored.branch}; files and index unchanged. No history seeded or source submitted.`)
+    console.log('Ordinary synchronization still requires the project work branch; off-branch notices remain enabled.')
+    return
+  }
   let mainArg = getFlag('main') || documentRoots[0] || existingRecord?.mainFile || null
   const title = getFlag('title') || name
   const version = getFlag('version')

@@ -520,7 +520,7 @@ router.post('/lifecycle-reconciliation', requireOperatorWrite, async (req, res) 
 // Create project
 router.post('/', requireOperatorWrite, async (req, res) => {
   try {
-    const { name, title, mainFile, format, documentRoots, relink } = req.body
+    const { name, title, mainFile, format, documentRoots, relink, restore } = req.body
     if (!name) return res.status(400).json({ error: 'name is required' })
     if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) {
       return res.status(400).json({ error: 'name must be lowercase alphanumeric with hyphens' })
@@ -530,7 +530,18 @@ router.post('/', requireOperatorWrite, async (req, res) => {
     // creation. Without this a relink to another file left the server building
     // the one it was first linked with. Only a caller that says it is relinking
     // gets this; a plain create of a taken name is still refused.
-    const existing = relink === true ? await readProject(name) : null
+    const existing = relink === true || restore === true ? await readProject(name) : null
+    if (restore === true) {
+      if (!existing) return res.status(404).json({ error: `Project ${name} does not exist; restore does not create projects` })
+      if (existing.archived || existing.sourceOwner) return res.status(409).json({ error: `Project ${name} must be active and have its own source checkout to restore` })
+      if (!Array.isArray(documentRoots) || !documentRoots.length) return res.status(400).json({ error: 'restore requires explicit document roots' })
+      const project = await updateProject(name, {
+        documentRoots: normalizeDocumentRoots(documentRoots, existing),
+      })
+      if (!project) return res.status(404).json({ error: `Project ${name} disappeared during restore` })
+      emitGlobalEvent('project-changed', { name })
+      return res.json({ ...project, restored: true })
+    }
     if (existing) {
       const relinkedFormat = format || formatForDocumentPath(mainFile) || undefined
       const project = await updateProject(name, {

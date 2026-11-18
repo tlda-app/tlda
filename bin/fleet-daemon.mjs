@@ -106,6 +106,7 @@ import { inspectCompletedBookItem, closeCompletedBookItem, editCompletedBookItem
 import { createGitProjectSync } from '../daemon/git-project-sync.mjs'
 import { createDaemonGitExecutor } from '../daemon/git-executor.mjs'
 import { rebuildLinkedProject } from '../daemon/project-rebuild.mjs'
+import { validateProjectLinkRestore } from '../daemon/project-link-restore.mjs'
 import { requireTeachingOperation } from '../shared/teaching-guard.mjs'
 import { resolveMintCwd } from '../daemon/mint-cwd.mjs'
 import { prepareProjectAgentDirectoryMove } from '../daemon/project-agent-directory-move.mjs'
@@ -909,13 +910,27 @@ function assertLinkNamesThisDaemonsServer(project, named) {
     + `To link to ${named}, run under a daemon that serves it (set TLDA_ENV and TLDA_CONFIG_DIR for that environment).`)
 }
 
-async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null, kind = null, remote = null, mirrorMode = null, sourceOwner = null, seedBranch = null, seedRevision = 'HEAD', documentRoots = null, forceRebuild = false, acceptContainedServerHistory = false, continueServerSourceHead = false, preflightOnly = false, server = null, token = null, teaching = {} }) {
-  if (!preflightOnly && projectMetadata?.name === project) await requireTeachingOperation('relink', { ...teaching, target: project })
+async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null, kind = null, remote = null, mirrorMode = null, sourceOwner = null, seedBranch = null, seedRevision = 'HEAD', documentRoots = null, forceRebuild = false, acceptContainedServerHistory = false, continueServerSourceHead = false, preflightOnly = false, restore = false, server = null, token = null, teaching = {} }) {
+  if (!preflightOnly && (restore || projectMetadata?.name === project)) await requireTeachingOperation('relink', { ...teaching, target: project })
   if (!project || !sourceDir) throw new Error('project and sourceDir are required')
   assertLinkNamesThisDaemonsServer(project, server)
   sourceSync.assertCanBindSource(project, sourceDir, { sourceOwner, documentRoots })
   const courseRefusal = courseItemLinkRefusal({ project, sourceDir, sourceOwner })
   if (courseRefusal) throw new Error(courseRefusal)
+
+  let restoredCheckout = null
+  if (restore) {
+    if (sourceOwner || seedBranch || seedRevision !== 'HEAD' || forceRebuild || acceptContainedServerHistory || continueServerSourceHead || kind || remote || mirrorMode) {
+      throw new Error(`${project}: restore only registers an existing checkout; history, source-owner, remote and rebuild options cannot be combined with it`)
+    }
+    restoredCheckout = await validateProjectLinkRestore({ project, sourceDir, documentRoots })
+    // Read the existing project ourselves, not caller-supplied metadata. The
+    // server also checks existence on the write so deletion cannot create it.
+    projectMetadata = await daemonApi('GET', `/api/projects/${encodeURIComponent(project)}`)
+    if (projectMetadata?.name !== project || projectMetadata.archived || projectMetadata.sourceOwner) {
+      throw new Error(`${project}: restore requires an existing active project with its own source checkout`)
+    }
+  }
 
   const status = sourceSync.bindingStatus(project, sourceDir)
   if (preflightOnly || projectMetadata?.name !== project) {
@@ -924,7 +939,7 @@ async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null
   }
 
   let auditedHeads = null
-  if (!status.alreadyLinked) {
+  if (!status.alreadyLinked && !restore) {
     let serverHistoryContained = false
     if (continueServerSourceHead && acceptContainedServerHistory) {
       throw new Error(`${project} was not linked: continueServerSourceHead and acceptContainedServerHistory are different audits; name one`)
@@ -1040,6 +1055,12 @@ async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null
   // pass the roots they are creating before the server knows them. After the
   // link the branch is the project, and nothing here re-reads a stored list.
   const effectiveRoots = Array.isArray(documentRoots) ? documentRoots : null
+  if (restore) {
+    projectMetadata = await daemonApi('POST', '/api/projects', {
+      name: project, restore: true, documentRoots: effectiveRoots,
+    })
+    if (projectMetadata?.restored !== true) throw new Error(`${project}: the server did not acknowledge registration-only restore (restored=${JSON.stringify(projectMetadata?.restored ?? null)}); no local binding was registered`)
+  }
   if (auditedHeads) {
     const serverHead = await auditedHeads.readServerHead()
     const linkHead = await shadowMirror.resolveCommit({ sourceDir, ref: 'HEAD' })
@@ -1068,6 +1089,9 @@ async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null
     throw new Error(`${project} was not linked: its source binding could not be registered (${error.message})`)
   }
   serverProjects = [...serverProjects.filter(item => item.name !== project), projectMetadata]
+  // A restore registers the existing location only. Ordinary later sync and
+  // branch refusals stay unchanged; this call must not start a recovery/settle.
+  if (restore) return { ...result, restored: true, branch: restoredCheckout.branch, documentRoots: effectiveRoots }
   // The full list, not just the new link: sync() starts every locally-bound
   // record now, and warns for whatever the passed list omits. Passing only the
   // new project would cry missing-metadata for every other binding on the box.
