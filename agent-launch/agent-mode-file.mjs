@@ -44,7 +44,7 @@ function openDefaultLocalIdResolver(env = process.env) {
       if (!fleetId) return null
       let fromMint = null
       try {
-        fromMint = mintStore?.getByFleetId?.(fleetId)?.mintId || null
+        fromMint = mintStore?.getMintIdByFleetId(fleetId) || null
       } catch {
         fromMint = null
       }

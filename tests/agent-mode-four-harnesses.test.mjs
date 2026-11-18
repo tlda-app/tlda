@@ -21,6 +21,7 @@ import {
   writeModeFile,
 } from '../agent-launch/agent-mode-file.mjs'
 import { MintStore } from '../daemon/mint-store.mjs'
+import { createLocalAgentLedger } from '../agent-launch/local-agent-ledger.mjs'
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const HOOK_PATH = path.join(REPO_ROOT, 'bin', 'agent-mode-hook.mjs')
@@ -252,4 +253,55 @@ test('ensureModesForLiveAgents and rebuildModeFiles cover all 4 harnesses and re
   } finally {
     fs.rmSync(fakeHome, { recursive: true, force: true })
   }
+})
+
+test('mode mirroring resolves identity without decoding launch records and preserves ledger fallback', t => {
+  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mode-identity-'))
+  const env = { HOME: configDir, TLDA_CONFIG_DIR: configDir }
+  const mintStore = new MintStore(path.join(configDir, 'daemon-mints.sqlite'))
+  const ledger = createLocalAgentLedger(path.join(configDir, 'fleet-daemon.db'))
+  t.after(() => {
+    mintStore.close()
+    ledger.close()
+    fs.rmSync(configDir, { recursive: true, force: true })
+  })
+  mintStore.setFact('local-mint', 'fleet_id', 'fleet:mint')
+  const payload = JSON.stringify({ cwd: '/tmp/work', launch: 'identity lookup does not need this' })
+  mintStore.setFact('local-mint', 'launch_recipe', payload)
+  ledger.create({ localAgentId: 'local-stale', serverAgentId: 'fleet:mint' })
+  ledger.create({ localAgentId: 'local-fallback', serverAgentId: 'fleet:fallback' })
+
+  let launchDecodes = 0
+  const parse = JSON.parse
+  t.mock.method(JSON, 'parse', (value, ...args) => {
+    if (value === payload) launchDecodes++
+    return parse(value, ...args)
+  })
+  // Positive control: the existing full-record reader still decodes the recipe.
+  assert.equal(mintStore.getByFleetId('fleet:mint').launchRecipe.cwd, '/tmp/work')
+  assert.equal(launchDecodes, 1)
+  launchDecodes = 0
+  assert.equal(mintStore.getMintIdByFleetId('fleet:mint'), 'local-mint')
+  assert.equal(mintStore.getMintIdByFleetId('fleet:missing'), null)
+
+  const ensured = ensureModesForLiveAgents([
+    { fleetId: 'fleet:mint', harness: 'codex' },
+    { fleetId: 'fleet:fallback', harness: 'codex' },
+    { fleetId: 'fleet:missing', harness: 'codex' },
+  ], { env })
+  assert.deepEqual(ensured.map(row => row.localAgentId), ['local-mint', 'local-fallback', null])
+  assert.ok(ensured[2].skipped)
+  assert.equal(fs.existsSync(modeFilePath('fleet:missing', env)), false)
+  assert.equal(fs.existsSync(modeFilePath('local-stale', env)), false)
+
+  const rebuilt = rebuildModeFiles([
+    { fleetId: 'fleet:mint', mode: 'talk', revision: 7 },
+    { fleetId: 'fleet:fallback', mode: 'look', revision: 8 },
+  ], { env })
+  assert.ok(rebuilt.every(row => row.ok))
+  assert.equal(readMode('local-mint', { env }).mode, 'talk')
+  assert.equal(readMode('fleet:mint', { env }).mode, 'talk')
+  assert.equal(readMode('local-fallback', { env }).mode, 'look')
+  assert.equal(readMode('fleet:fallback', { env }).mode, 'look')
+  assert.equal(launchDecodes, 0)
 })

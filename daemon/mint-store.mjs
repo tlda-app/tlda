@@ -165,6 +165,11 @@ export class MintStore {
     return mintRow(row)
   }
 
+  // Identity-only callers must not load and decode the launch payload.
+  getMintIdByFleetId(fleetId) {
+    return this.db.prepare('SELECT mint_id FROM daemon_mints WHERE fleet_id = ?').get(fleetId)?.mint_id ?? null
+  }
+
   getByFriendlyName(name, envName = this.defaultEnvName) {
     if (!envName) throw new Error('mint friendly-name lookup requires env_name')
     const row = this.db.prepare(`

@@ -2607,7 +2607,7 @@ function withLocalAgentIdResolver(fn) {
   }
   const resolveLocalAgentId = fleetId => {
     if (!fleetId) return null
-    const fromMint = mintStore.getByFleetId(fleetId)?.mintId || null
+    const fromMint = mintStore.getMintIdByFleetId(fleetId) || null
     if (fromMint) return fromMint
     try { return ownedLedger?.get?.(fleetId)?.localAgentId || null } catch { return null }
   }
