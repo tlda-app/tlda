@@ -168,3 +168,73 @@ test('a panel opened on an empty buffer pages from the first boundary it is give
 
   await act(async () => root.unmount())
 })
+
+test('departing the tail requests older rows only after the buffer stops trimming them', async () => {
+  const { act, createElement, createRef } = await import('react')
+  const { createRoot } = await import('react-dom/client')
+  const { AnchoredChatList } = await import('../src/shapes/FleetChatShape.tsx')
+  const items = Array.from({ length: 100 }, (_, i) => ({ key: `departure-${i}` }))
+  Object.defineProperty(window.HTMLElement.prototype, 'offsetTop', {
+    configurable: true,
+    get(this: HTMLElement) {
+      let top = 0
+      for (let el = this.previousElementSibling as HTMLElement | null; el; el = el.previousElementSibling as HTMLElement | null) {
+        top += el.hasAttribute('data-chat-item-key') ? 26 : Number.parseFloat(el.style.height) || 0
+      }
+      return top
+    },
+  })
+  let pinned = true
+  const requests: boolean[] = []
+  const ref = createRef<any>()
+  const root = createRoot(document.getElementById('root')!)
+  await act(async () => root.render(createElement(AnchoredChatList as any, {
+    ref, items, resetKey: 'departure-test',
+    renderItem: (item: { key: string }) => createElement('div', null, item.key),
+    historyBoundary: '2026-11-18T03:10:37.274Z',
+    onTailModeChange: (tail: boolean) => { pinned = tail },
+    // A fast reply while pinned would immediately lose its older rows to the
+    // tail trim. Its boundary stays unchanged, so it cannot re-arm the latch.
+    onStartReached: () => { requests.push(pinned); return true },
+  })))
+  for (let i = 0; i < 6; i++) {
+    await act(async () => ref.current.scrollToTail())
+    if (ref.current.isAtTail()) break
+  }
+  assert.equal(ref.current.isAtTail(), true, 'control starts at the tail')
+  requests.length = 0
+  const scroller = document.querySelector('.fleet-chat-log-anchored') as HTMLElement
+  await act(async () => {
+    scroller.scrollTop -= 100_000
+    scroller.dispatchEvent(new Event('scroll', { bubbles: true }))
+  })
+  assert.equal(ref.current.isAtTail(), false, `gesture leaves the tail: sensor=${scroller.scrollTop}, rows=${scroller.innerHTML.slice(0,200)}`)
+  assert.equal(pinned, true, 'the existing departure settle delay is preserved')
+  assert.deepEqual(requests, [], 'do not fetch rows while the departure still trims them')
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)) })
+  assert.equal(pinned, false)
+  assert.deepEqual(requests, [false], 'settling departure re-arms history even with an unchanged boundary')
+
+  for (let i = 0; i < 6; i++) {
+    await act(async () => ref.current.scrollToTail())
+    if (ref.current.isAtTail()) break
+  }
+  requests.length = 0
+  await act(async () => {
+    scroller.scrollTop -= 100_000
+    scroller.dispatchEvent(new Event('scroll', { bubbles: true }))
+    ref.current.scrollToTail()
+  })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)) })
+  assert.equal(pinned, true, 'a bounce back to the tail still cancels departure')
+  assert.deepEqual(requests, [], 'the cancelled departure does not request history later')
+
+  await act(async () => {
+    scroller.scrollTop -= 100_000
+    scroller.dispatchEvent(new Event('scroll', { bubbles: true }))
+    assert.equal(ref.current.scrollToKey('departure-0'), true)
+  })
+  assert.equal(pinned, false, 'a directed jump can leave follow during the settle')
+  assert.deepEqual(requests, [false], 'the directed jump also fetches after unpinning')
+  await act(async () => root.unmount())
+})

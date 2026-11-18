@@ -2734,17 +2734,14 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     }
   }, [itemKeys, tailTop, viewportHeight])
 
-  const setTailMode = useCallback((next: boolean, getDetail: () => Record<string, unknown>) => {
-    if (tailModeRef.current === next) return
-    tailModeRef.current = next
-    onTailModeChange?.(next, getDetail())
-  }, [onTailModeChange])
-
   // Keep one rendered viewport ahead of the reader. Event count cannot tell
   // us how much scroll distance a page bought, so each prepended page is
   // measured here; a short page triggers another request with a doubled
   // window, while clearing the floor resets the next guess to the normal page.
   const prefetchEarlierHistory = useCallback((top: number) => {
+    // The buffer still trims to the live tail during the departure settle.
+    // A fast older-page reply would be discarded without moving its boundary.
+    if (pendingDepartureRef.current && tailModeRef.current) return
     const prefetching = shouldPrefetchEarlierChatHistory({ top, viewportHeight })
     if (!prefetching) {
       didStartReachRef.current = false
@@ -2760,6 +2757,18 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       }
     }
   }, [initialHistoryWindow, onStartReached, viewportHeight])
+
+  const setTailMode = useCallback((next: boolean, getDetail: () => Record<string, unknown>) => {
+    if (tailModeRef.current === next) return
+    tailModeRef.current = next
+    onTailModeChange?.(next, getDetail())
+    if (!next) {
+      // The buffer can now retain history. Re-arm even if a reply fetched
+      // before departure was trimmed and therefore never moved its boundary.
+      didStartReachRef.current = false
+      prefetchEarlierHistory(modelTopRef.current)
+    }
+  }, [onTailModeChange, prefetchEarlierHistory])
 
   const setModelTop = useCallback((nextTop: number, opts?: { forceTail?: boolean, fromGesture?: boolean, gestureDown?: boolean, gestureUp?: boolean, pinDown?: boolean }) => {
     const prevTop = modelTopRef.current
