@@ -69,6 +69,26 @@ test('Codex agent shortcuts and warning badges do not hide its composer', () => 
   assert.equal(codexComposerText(`${idle(NOTICE)}\nEnter to confirm · Esc to cancel`), null)
 })
 
+// Codex 0.170.0 keeps the model row while a mid-turn notice shows its queue
+// hint below it, without the older percentage-of-context suffix.
+test('a busy Codex model row and queue hint preserve notice submission', async () => {
+  const footer = `${IDLE_FOOTER} · Main [default]\n  tab to queue message`
+  assert.equal(codexComposerText(pane(NOTICE, footer)), NOTICE)
+  assert.equal(paneAllowsCompletedTurn('codex', pane('', footer)), false)
+  assert.equal(paneAllowsCompletedTurn('codex', `› \n\n${footer}`), false, 'the busy footer is not idle evidence')
+  assert.equal(codexComposerText(pane(NOTICE, 'unknown model\n  tab to queue message')), null)
+  assert.equal(codexComposerText(pane(NOTICE, `${footer}\n  unknown control`)), null)
+  let body = NOTICE
+  let enters = 0
+  const state = { text: NOTICE }
+  assert.equal(await submitCodexNotice('probe', state, {
+    capture: async () => pane(body, body ? footer : IDLE_FOOTER),
+    sendEnter: () => { enters++; body = '' },
+    pollMs: 5, stillMs: 5, typeTimeoutMs: 200, submitTimeoutMs: 50,
+  }), true)
+  assert.equal(enters, 1)
+})
+
 test('only a notice this process typed, unchanged, is adopted as parked', () => {
   const typed = [NOTICE]
   assert.equal(codexParkedNotice(NOTICE, typed), NOTICE)

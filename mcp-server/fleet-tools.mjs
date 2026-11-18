@@ -7927,11 +7927,13 @@ export function codexComposerText(styledPane) {
 // Mid-turn, a Codex composer holding input swaps its footer for
 // `tab to queue message   N% context left`; Enter there submits into the
 // running turn (measured on codex-cli 0.164.0, 2026-11-14). An empty
-// mid-turn composer keeps the idle footer.
+// mid-turn composer keeps the idle footer. Codex 0.170 also retains its
+// model row above a queue hint without the context percentage.
 function codexComposerFooter(footer) {
   const content = codexFooterContent(footer);
   return codexIdleFooter(footer)
-    || (footer.length <= 2 && content.length === 1 && /^tab to queue message\s+\d+% context left$/.test(content[0]));
+    || (footer.length <= 2 && content.length === 1 && /^tab to queue message\s+\d+% context left$/.test(content[0]))
+    || (footer.length === 2 && content.length === 2 && codexIdleFooter([content[0]]) && content[1] === 'tab to queue message');
 }
 
 export function codexComposerEmpty(styledPane) {
