@@ -54,6 +54,13 @@ test('depth 4 shows sub-bullets while folding deeper bullets and keeping chunks 
   assert.deepEqual(ranges,[[10,12],[18,19]])
 })
 
+test('Outline depth 4 matches Preview by exposing the whole nested beat hierarchy', () => {
+  const state=EditorState.create({doc:'# Section\n## Slide\n- Parent\n  - Child\n    - Grandchild\n',extensions:[markdown()]})
+  const coversGrandchild=(r:{from:number;to:number})=>r.from<state.doc.line(5).from&&r.to>=state.doc.line(5).to
+  assert.ok(depthFoldRanges(state,4).ranges.some(coversGrandchild),'Raw retains its existing sub-bullet depth')
+  assert.ok(!depthFoldRanges(state,4,{separateNotes:true}).ranges.some(coversGrandchild))
+})
+
 test('Notes shows editable note contents at slide depth without opening ordinary slide bodies', () => {
   const hidden=depthFoldRanges(state,2,{separateNotes:true}).ranges
   const shown=depthFoldRanges(state,2,{separateNotes:true,showNotes:true}).ranges

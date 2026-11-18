@@ -2499,13 +2499,13 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
         const v = cmViewRef.current
         if (!v) return
         const anchorLine = anchorLineForOutlineDepth(v.state, currentLine, targetDepth)
-        foldToDepth(v, targetDepth, { separateNotes: true, showNotes: previewNotes })
         const safeLine = Math.max(1, Math.min(anchorLine, v.state.doc.lines))
         const docLine = v.state.doc.line(safeLine)
         v.dispatch({
           selection: { anchor: docLine.from },
           effects: EditorView.scrollIntoView(docLine.from, { y: 'center' }),
         })
+        foldToDepth(v, targetDepth, { separateNotes: true, showNotes: previewNotes })
         v.focus()
       })
       return
@@ -2533,13 +2533,13 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
     if (!view) return
     const curLine = view.state.doc.lineAt(view.state.selection.main.head).number
     const anchorLine = anchorLineForOutlineDepth(view.state, curLine, nextDepth)
-    foldToDepth(view, nextDepth, { separateNotes: true, showNotes: previewNotes })
     const safeLine = Math.max(1, Math.min(anchorLine, view.state.doc.lines))
     const docLine = view.state.doc.line(safeLine)
     view.dispatch({
       selection: { anchor: docLine.from },
       effects: EditorView.scrollIntoView(docLine.from, { y: 'center' }),
     })
+    foldToDepth(view, nextDepth, { separateNotes: true, showNotes: previewNotes })
     view.focus()
   }
 
@@ -2683,13 +2683,13 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
 
   useEffect(() => {
     const extension = isQmd && qmdFace === 'outline'
-      ? outlineReading({ project: doc?.projectName || '', file, pictures: previewPictures,
+      ? outlineReading({ project: doc?.projectName || '', file, pictures: previewPictures, notes: previewNotes,
         macros: { ...getActiveMacros(), ...projectMacros }, jump: showLineInDocument })
       : []
     readingExtensionRef.current = extension
     const view = cmViewRef.current
     if (view) view.dispatch({ effects: readingCompartment.current.reconfigure(extension) })
-  }, [isQmd, qmdFace, doc?.projectName, file, previewPictures, projectMacros, showLineInDocument])
+  }, [isQmd, qmdFace, doc?.projectName, file, previewPictures, previewNotes, projectMacros, showLineInDocument])
   useEffect(() => {
     const view = cmViewRef.current
     if (view) view.dispatch({ effects: readingCompartment.current.reconfigure(readingExtensionRef.current) })

@@ -10,17 +10,101 @@ registerHooks({ load(url, context, next) {
   return next(url, context)
 } })
 const dom = new JSDOM('<!doctype html><body></body>', { pretendToBeVisual: true })
+// JSDOM does not lay out text; these checks cover the actual fold/decorations
+// and source transactions, while browser acceptance covers geometry.
+dom.window.Range.prototype.getClientRects = () => [] as unknown as DOMRectList
+dom.window.Range.prototype.getBoundingClientRect = () => new dom.window.DOMRect()
 Object.assign(globalThis, { window: dom.window, Window: dom.window.Window, document: dom.window.document, MutationObserver: dom.window.MutationObserver,
   IS_REACT_ACT_ENVIRONMENT: true,
   getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
   requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window), cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window) })
-const {EditorState, Compartment} = await import('@codemirror/state')
+const {EditorState, EditorSelection, Compartment} = await import('@codemirror/state')
 const {EditorView} = await import('@codemirror/view')
 const {history, undo, redo} = await import('@codemirror/commands')
 const {markdown} = await import('@codemirror/lang-markdown')
 const {codeFolding, foldEffect, unfoldEffect} = await import('@codemirror/language')
 const {outlineReading} = await import('../src/shapes/source-editor-reading')
 const {quartoLockExtension} = await import('../src/shapes/source-editor-lock')
+const {foldToDepth, quartoCodeFolding, structuralFolds} = await import('../src/shapes/source-editor-fold')
+
+const scaffoldDeck = ['---', 'title: Deck metadata', '---', '# Section', '## Slide',
+  '<!-- author-only comment -->', '::: {.hidden}', '```{r}', '#| include: false', 'hidden_setup()', '```', ':::',
+  '- Main beat', '  - Child beat', '    - Grandchild beat',
+  '```{r}', '#| label: visible-plot', 'plot(1)', '```',
+  '::: {.notes}', '- Speaker **note**', ':::', '## Second', '- Second beat'].join('\n')
+
+test('Outline shows parser content, not front matter, comments or hidden setup, at each depth', () => {
+  const view = new EditorView({parent:document.body,state:EditorState.create({doc:scaffoldDeck,
+    selection:{anchor:scaffoldDeck.indexOf('# Section')}, extensions:[markdown(),quartoCodeFolding(),structuralFolds,
+      outlineReading({project:'deck',file:'deck.qmd',pictures:false,notes:false,macros:{},jump:()=>{}})]})})
+  try {
+    for(const depth of [1,2,3,4] as const) {
+      foldToDepth(view,depth,{separateNotes:true,showNotes:false})
+      const text=view.contentDOM.textContent||''
+      assert.doesNotMatch(text,/Deck metadata|author-only|hidden_setup|include: false|\.hidden|Speaker|\.notes/)
+      assert.equal(view.state.doc.toString(),scaffoldDeck)
+      if(depth>=3) assert.match(text,/Main beat/)
+      if(depth===2) assert.doesNotMatch(text,/Main beat/)
+      if(depth===3) assert.doesNotMatch(text,/Child beat|Grandchild beat/)
+      if(depth===4) assert.match(text,/Child beat.*Grandchild beat/)
+    }
+  } finally {view.destroy()}
+})
+
+test('omitted source stays in Raw, while caret navigation skips the omitted scaffolding', () => {
+  const presentation=new Compartment()
+  const view=new EditorView({parent:document.body,state:EditorState.create({doc:scaffoldDeck,
+    selection:{anchor:scaffoldDeck.indexOf('## Slide')},extensions:[markdown(),history(),EditorState.allowMultipleSelections.of(true),
+      presentation.of(outlineReading({project:'deck',file:'deck.qmd',pictures:false,macros:{},jump:()=>{}}))]})})
+  try {
+    view.dispatch({selection:{anchor:scaffoldDeck.indexOf('hidden_setup')}})
+    assert.equal(view.state.selection.main.head,scaffoldDeck.indexOf('- Main beat'))
+    assert.equal(view.state.doc.toString(),scaffoldDeck)
+    const selection=EditorSelection.create([
+      EditorSelection.cursor(scaffoldDeck.indexOf('hidden_setup')),
+      EditorSelection.cursor(scaffoldDeck.indexOf('- Main beat')),
+    ])
+    view.dispatch({selection})
+    assert.ok(view.state.selection.eq(selection), 'multiple source selections are not collapsed into one caret')
+    view.dispatch({effects:presentation.reconfigure([])})
+    assert.match(view.contentDOM.textContent||'',/hidden_setup/)
+    assert.equal(view.state.doc.toString(),scaffoldDeck)
+  } finally {view.destroy()}
+})
+
+test('Notes exposes the parser note blocks; a visible R figure remains represented and editable', () => {
+  const view = new EditorView({parent:document.body,state:EditorState.create({doc:scaffoldDeck,
+    selection:{anchor:scaffoldDeck.indexOf('# Section')}, extensions:[markdown(),quartoCodeFolding(),structuralFolds,
+      outlineReading({project:'deck',file:'deck.qmd',pictures:false,notes:true,macros:{},jump:()=>{}})]})})
+  try {
+    foldToDepth(view,2,{separateNotes:true,showNotes:true})
+    assert.match(view.contentDOM.textContent||'',/Speaker note/)
+    assert.doesNotMatch(view.contentDOM.textContent||'',/hidden_setup|\.notes/)
+    foldToDepth(view,3,{separateNotes:true,showNotes:true})
+    assert.match(view.contentDOM.textContent||'',/visible-plot/)
+    assert.doesNotMatch(view.contentDOM.textContent||'',/plot\(1\)/)
+    assert.equal(view.state.doc.toString(),scaffoldDeck)
+  } finally {view.destroy()}
+})
+
+test('slide depth hides section introduction beats and preserves visible section notes through edits', () => {
+  const source='# Section\nIntroductory beat\n::: {.notes}\nSection note\n:::\n## Slide\n- Slide beat\n'
+  const view=new EditorView({parent:document.body,state:EditorState.create({doc:source,
+    extensions:[markdown(),quartoCodeFolding(),structuralFolds,
+      outlineReading({project:'deck',file:'deck.qmd',pictures:false,notes:true,macros:{},jump:()=>{}})]})})
+  try {
+    foldToDepth(view,2,{separateNotes:true,showNotes:true})
+    assert.doesNotMatch(view.contentDOM.textContent||'',/Introductory beat|Slide beat/)
+    assert.match(view.contentDOM.textContent||'',/Section note.*Slide/)
+    const end=source.indexOf('Section note')+'Section note'.length
+    view.dispatch({changes:{from:end,insert:' edited'},selection:{anchor:end+7},userEvent:'input.type'})
+    assert.doesNotMatch(view.contentDOM.textContent||'',/Introductory beat|Slide beat/)
+    assert.match(view.contentDOM.textContent||'',/Section note edited/)
+    foldToDepth(view,3,{separateNotes:true,showNotes:true})
+    assert.match(view.contentDOM.textContent||'',/Introductory beat/)
+    assert.match(view.contentDOM.textContent||'',/Slide beat/)
+  } finally {view.destroy()}
+})
 
 test('reading decorations keep the original text editable in the same editor and history', () => {
   const source='# Section\n\n## A **bold** $x$ title {#a}\n\n- An *editable* beat\n\n## B {#b}\n'

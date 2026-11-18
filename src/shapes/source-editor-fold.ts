@@ -249,6 +249,19 @@ function sectionNotesFoldRanges(state: EditorState, range: { from: number; to: n
   return ranges
 }
 
+// At slide depth, a section's introductory beats collapse too, while its
+// slide headings remain visible. Use the same native heading range and notes
+// split as the section-depth fold, ending before the first slide.
+function sectionIntroFoldRanges(state: EditorState, range: { from: number; to: number }, showNotes: boolean) {
+  let to = range.to
+  for (let n = state.doc.lineAt(range.from).number + 1; n <= state.doc.lineAt(range.to).number; n++) {
+    if (/^##\s/.test(state.doc.line(n).text)) { to = state.doc.line(n - 1).to; break }
+  }
+  if (to <= range.from) return []
+  const intro = { from: range.from, to }
+  return showNotes ? sectionNotesFoldRanges(state, intro) || [intro] : [intro]
+}
+
 /**
  * Custom CodeMirror `codeFolding` configuration that renders folded
  * `::: {.notes}` and `::: {.discussion}` blocks as dim `notes (N blocks)` pills,
@@ -317,11 +330,16 @@ export function depthFoldRanges(
     enter: node => {
       const heading = HEADING.exec(node.name)
       if (heading) {
-        if (depth < 3 && Number(heading[1]) === depth) starts.add(parsed.doc.lineAt(node.from).from)
+        if (depth < 3 && (Number(heading[1]) === depth || (separateNotes && depth === 2 && heading[1] === '1'))) {
+          starts.add(parsed.doc.lineAt(node.from).from)
+        }
         return false
       }
       // A top-level bullet with bullets under it: fold it to its first line.
       if (depth >= 3 && node.name === 'ListItem') {
+        // Preview's fourth level exposes the whole nested beat hierarchy.
+        // Raw folding keeps its existing one-level-at-a-time behavior.
+        if (separateNotes && depth === 4) return false
         if (options?.showNotes && notes.some(note => node.from > note.from && node.from < note.to)) return false
         let listDepth = 0
         for (let parent = node.node.parent; parent; parent = parent.parent) {
@@ -338,6 +356,9 @@ export function depthFoldRanges(
   const ranges = [...starts].flatMap(start => {
     const range = foldable(parsed, start, parsed.doc.lineAt(start).to)
     if (!range) return []
+    if (separateNotes && depth === 2 && /^#\s/.test(parsed.doc.lineAt(start).text)) {
+      return sectionIntroFoldRanges(parsed, range, Boolean(options?.showNotes))
+    }
     if (separateNotes && depth === 1 && options?.showNotes) {
       return sectionNotesFoldRanges(parsed, range) || [range]
     }
@@ -407,7 +428,11 @@ export const structuralFolds: Extension = EditorState.transactionExtender.of(tr 
         if (!/^#{1,2}\s/.test(heading.text)) continue
         if (/^#\s/.test(heading.text)) {
           const section = foldable(state, heading.from, heading.to)
-          if (section && sectionNotesFoldRanges(state, section)?.some(r => r.from === from && r.to === to)) {
+          if (section && [
+            ...(sectionNotesFoldRanges(state, section) || []),
+            ...sectionIntroFoldRanges(state, section, false),
+            ...sectionIntroFoldRanges(state, section, true),
+          ].some(r => r.from === from && r.to === to)) {
             folded.add(rangeKey({ from, to }))
             return
           }

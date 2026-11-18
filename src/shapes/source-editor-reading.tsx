@@ -1,7 +1,7 @@
-import { StateField, type EditorState, type Extension, type Range } from '@codemirror/state'
+import { EditorState, StateField, type Extension, type Range } from '@codemirror/state'
 import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view'
 import { createRoot, type Root } from 'react-dom/client'
-import { parseDeckOutline, type DeckOutlineItem } from '../../shared/deck-outline.mjs'
+import { parseDeckOutline, type DeckOutlineItem, type DeckOutlineNote } from '../../shared/deck-outline.mjs'
 import { createOutlineRichHtmlRenderer, escapeHtml, extractQmdMacros, type KatexMacroMap } from '../deckOutlineRichText'
 import { SlidePicture } from '../SlidePicture'
 
@@ -9,6 +9,7 @@ interface ReadingOptions {
   project: string
   file: string
   pictures: boolean
+  notes?: boolean
   macros: KatexMacroMap
   jump: (line: number) => void
 }
@@ -77,6 +78,12 @@ export function outlineReading(options: ReadingOptions): Extension {
     const outline = parseDeckOutline({ source, sourceFile: options.file })
     const rows = new Map<number, { text: string; kind: string; endLine: number }>()
     const pictures = new Map<number, { id: string; title: string }>()
+    const notes = (entries: DeckOutlineNote[]) => {
+      if (!options.notes) return
+      for (const note of entries) for (const block of note.blocks?.length ? note.blocks : [note]) {
+        rows.set(block.sourceLine, { text: block.text, kind: 'note', endLine: block.endLine })
+      }
+    }
     const items = (entries: DeckOutlineItem[]) => {
       for (const item of entries) {
         // Children have their own decorations. Selecting any part of this
@@ -93,10 +100,12 @@ export function outlineReading(options: ReadingOptions): Extension {
     for (const section of sections) {
       rows.set(section.sourceLine, { text: section.title, kind: 'section', endLine: section.sourceLine })
       items(section.epigraphItems)
+      notes(section.notes)
     }
     for (const slide of slides) {
       rows.set(slide.sourceLine, { text: slide.title, kind: 'slide', endLine: slide.sourceLine })
       items(slide.items)
+      notes(slide.notes)
       if (!slide.library) pictures.set(slide.sourceLine, { id: slide.id, title: slide.title })
     }
     const localMacros = extractQmdMacros(source)
@@ -112,9 +121,11 @@ export function outlineReading(options: ReadingOptions): Extension {
   type ReadingSource = ReturnType<typeof readSource>
   const decorate = (state: EditorState, source: ReadingSource) => {
     const ranges: Range<Decoration>[] = []
+    const visible: { from: number; to: number }[] = []
     for (const [number, row] of source.rows) {
       const line = state.doc.line(number)
       const end = state.doc.line(Math.max(number, row.endLine)).to
+      visible.push({ from: line.from, to: end })
       const selected = state.selection.ranges.some(r => r.from <= end && r.to >= line.from)
       if (!selected && line.length) {
         const prefix = row.kind === 'beat' ? line.text.match(/^\s*(?:[-+*]|\d+[.)])\s+/)?.[0] || '' : ''
@@ -122,24 +133,52 @@ export function outlineReading(options: ReadingOptions): Extension {
         ranges.push(Decoration.replace({ widget: new ReadingText(html, row.kind) }).range(line.from, end))
       }
     }
+    // The parser already decides what the reading outline contains. Source
+    // between those blocks is scaffolding, not another row: front matter,
+    // hidden/setup chunks, div fences, comments, and notes when switched off.
+    // Keep it in the same document; Raw still exposes every byte.
+    const hidden: { from: number; to: number }[] = []
+    if (visible.length) {
+      let end = 0
+      for (const row of visible.sort((a, b) => a.from - b.from)) {
+        if (row.from > end) hidden.push({ from: end, to: row.from })
+        end = Math.max(end, row.to)
+      }
+      if (end < state.doc.length) hidden.push({ from: end, to: state.doc.length })
+    }
+    for (const gap of hidden) ranges.push(Decoration.replace({ block: true, inclusive: false }).range(gap.from, gap.to))
     if (options.pictures) for (const [number, picture] of source.pictures) {
       ranges.push(Decoration.widget({ widget: new ReadingPicture(options, picture.id, picture.title), block: true, side: -1 }).range(state.doc.line(number).to))
     }
-    return Decoration.set(ranges, true)
+    return { decorations: Decoration.set(ranges, true), hidden }
   }
-  const field = StateField.define<{ source: ReadingSource; decorations: DecorationSet }>({
+  const field = StateField.define<{ source: ReadingSource; decorations: DecorationSet; hidden: { from: number; to: number }[] }>({
     create(state) {
       const source = readSource(state.doc.toString())
-      return { source, decorations: decorate(state, source) }
+      return { source, ...decorate(state, source) }
     },
     update(value, tr) {
       if (!tr.docChanged && !tr.selection) return value
       const source = tr.docChanged ? readSource(tr.newDoc.toString(), value.source) : value.source
-      return { source, decorations: decorate(tr.state, source) }
+      return { source, ...decorate(tr.state, source) }
     },
     provide: f => EditorView.decorations.from(f, value => value.decorations),
   })
-  return [field, EditorView.theme({
+  return [field, EditorState.transactionFilter.of(tr => {
+    // Move a caret across omitted source without making that source an atomic
+    // deletion range. Document changes, history and range selections retain
+    // CodeMirror's ordinary source-editing behavior.
+    if (tr.docChanged || tr.newSelection.ranges.length !== 1 || !tr.newSelection.main.empty) return tr
+    const value = tr.state.field(field, false)
+    if (!value) return tr
+    const head = tr.newSelection.main.head
+    const gap = value.hidden.find(r => (head > r.from || r.from === 0) && (head < r.to || r.to === tr.newDoc.length))
+    if (!gap) return tr
+    const forward = gap.from === 0 || (gap.to < tr.newDoc.length && head >= tr.startState.selection.main.head)
+    const anchor = forward ? gap.to : gap.from
+    if (anchor === head) return tr
+    return [tr, { selection: { anchor }, sequential: true }]
+  }), EditorView.theme({
     '.cm-outline-reading-text': { fontFamily: 'var(--font-ui, sans-serif)', whiteSpace: 'normal', cursor: 'text', color: 'var(--text-bright)' },
     '.cm-outline-reading-section': { fontWeight: '650', fontSize: '1.15em' },
     '.cm-outline-reading-slide': { fontWeight: '600' },
