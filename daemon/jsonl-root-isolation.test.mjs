@@ -39,6 +39,7 @@ function harness(t) {
   const messages = [], roots = [], logs = []
   const rootCallbacks = new Map()
   let agents = []
+  let connected = true
   const child = new EventEmitter()
   child.connected = true
   child.send = msg => { messages.push(msg); return true }
@@ -49,7 +50,7 @@ function harness(t) {
     daemonDir: fileURLToPath(new URL('../bin', import.meta.url)),
     log: { info: line => logs.push(line), warn: line => logs.push(line), error: line => logs.push(line) },
     sendMsg: () => true, sendMsgWithReply: async () => ({}),
-    isConnected: () => true, isServerReady: () => true,
+    isConnected: () => connected, isServerReady: () => connected,
     getAgents: () => agents, listSessions: async () => ({ sessions: ['fleet-test'] }),
     selectAgentKind: () => 'claude',
     harnessAdapters: {
@@ -73,6 +74,9 @@ function harness(t) {
     setAgents: rows => { agents = rows },
     sync: rows => ingestor.sync(rows),
     ambiguousRootChange: () => rootCallbacks.get(root)('rename', null),
+    namedRootChange: name => rootCallbacks.get(root)('rename', name),
+    disconnect: () => { connected = false; ingestor.teardown() },
+    reconnect: () => { connected = true },
     watches: () => messages.filter(msg => msg.type === 'watch').map(msg => msg.jsonlPath),
   }
 }
@@ -153,6 +157,74 @@ test('an ambiguous directory change during discovery remains pending for the nex
   await h.sync([])
   assert.deepEqual(h.watches(), [h.insideFile, newFile])
 })
+
+test('separate named batches and a full roster request all survive a pending discovery', async t => {
+  const h = harness(t)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const readdir = fs.promises.readdir
+  let entered, resume
+  const reading = new Promise(resolve => { entered = resolve })
+  const paused = new Promise(resolve => { resume = resolve })
+  let first = true
+  t.mock.method(fs.promises, 'readdir', async (...args) => {
+    const entries = await readdir(...args)
+    if (args[0] === h.root && first) {
+      first = false
+      entered()
+      await paused
+    }
+    return entries
+  })
+  const syncing = h.sync([])
+  await reading
+  const a = join(h.root, 'new-a.jsonl'), b = join(h.root, 'new-b.jsonl')
+  writeFileSync(a, '{}\n')
+  h.namedRootChange('new-a.jsonl')
+  t.mock.timers.tick(50)
+  const bound = join(h.root, 'new-bound.jsonl')
+  writeFileSync(bound, '{}\n')
+  const rows = [{ id: 'fleet:new', session_path: bound, session_id: 'new-bound', tmux_session: 'fleet-test', daemon_key: 'test:preview' }]
+  h.setAgents(rows)
+  const rosterSync = h.sync(rows)
+  writeFileSync(b, '{}\n')
+  h.namedRootChange('new-b.jsonl')
+  t.mock.timers.tick(50)
+  resume()
+  await syncing
+  await rosterSync
+  assert.deepEqual(h.watches().sort(), [h.insideFile, a, b, bound].sort())
+})
+
+for (const reconnectBeforeRead of [false, true]) {
+  test(`teardown invalidates in-flight and queued discovery; early reconnect=${reconnectBeforeRead}`, async t => {
+    const h = harness(t)
+    const open = fs.promises.open
+    let entered, resume
+    const reading = new Promise(resolve => { entered = resolve })
+    const paused = new Promise(resolve => { resume = resolve })
+    let first = true
+    t.mock.method(fs.promises, 'open', async (...args) => {
+      if (first) {
+        first = false
+        entered()
+        await paused
+      }
+      return open(...args)
+    })
+    const syncing = h.sync([])
+    await reading
+    const queued = h.sync([])
+    h.disconnect()
+    if (reconnectBeforeRead) h.reconnect()
+    resume()
+    await syncing
+    await queued
+    assert.deepEqual(h.watches(), [])
+    h.reconnect()
+    await h.sync([])
+    assert.deepEqual(h.watches(), [h.insideFile])
+  })
+}
 
 test('the configured boundary holds Goose polling and turn reads before opening its global database', async t => {
   t.mock.timers.enable({ apis: ['setInterval'] })

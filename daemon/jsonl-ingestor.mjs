@@ -723,6 +723,8 @@ export function createJsonlIngestor({
   let _jsonlIngesterRestartTimer = null
   let _jsonlIngesterRestartPending = false
   let _shuttingDown = false
+  let watcherGeneration = 0
+  let fullSyncPending = false
   const pathWatchers = new Map()    // jsonlPath -> child-backed watcher state
   const agentPaths = new Map()      // agentId -> jsonlPath
   const jsonlRootWatchers = new Map() // transcript root -> watcher
@@ -730,7 +732,9 @@ export function createJsonlIngestor({
   const childWatchers = new Map() // watchId -> path watcher state
   const searchBackfillJobs = new Map() // jobId -> { sessionId, jsonlPath }
   const searchBackfillPendingBySession = new Set()
-  const sessionWatcherSyncRunner = createCoalescedSyncRunner(syncSessionWatchersOnce)
+  const sessionWatcherSyncRunner = createCoalescedSyncRunner(
+    ({ input, generation }) => syncSessionWatchersOnce(input, generation),
+  )
 
   function startJsonlIngester() {
     if (_jsonlIngester) {
@@ -845,7 +849,7 @@ export function createJsonlIngestor({
   function retryPendingNativeSubagents() {
     if (pendingNativeSubagentPaths.size === 0 || !isServerReady()) return false
     const paths = [...pendingNativeSubagentPaths]
-    void sessionWatcherSyncRunner.sync({ agentList: getAgents(), paths })
+    void syncSessionWatchers({ agentList: getAgents(), paths })
       .catch(e => log.error(`native subagent retry failed: ${e.stack || e.message}`))
     return true
   }
@@ -956,8 +960,13 @@ export function createJsonlIngestor({
     return []
   }
 
-  async function syncSessionWatchers(agentList) {
-    await sessionWatcherSyncRunner.sync(agentList)
+  async function syncSessionWatchers(input) {
+    if (_shuttingDown || !isConnected() || !isServerReady()) return
+    // The latest roster can replace an earlier roster, but discovered paths
+    // and a request for a full sweep must survive that coalescing.
+    for (const jsonlPath of input?.paths || []) _pendingJsonlPathSync.add(path.resolve(jsonlPath))
+    if (!Array.isArray(input?.paths) && !input?.desiredLiveOnly) fullSyncPending = true
+    await sessionWatcherSyncRunner.sync({ input, generation: watcherGeneration })
   }
 
   function transcriptRoots() {
@@ -1087,9 +1096,9 @@ export function createJsonlIngestor({
     return descriptor
   }
 
-  async function resolveNativeSubagent(jsonlPath, sessionId) {
+  async function resolveNativeSubagent(jsonlPath, sessionId, isCurrent) {
     const descriptor = await nativeSubagentDescriptorForPath(jsonlPath)
-    if (_shuttingDown || !descriptor) return null
+    if (!isCurrent() || !descriptor) return null
     const entry = cursors[sessionId] || (cursors[sessionId] = {})
     if (entry.nativeSubagent?.agent_id) {
       const childId = entry.nativeSubagent.agent_id
@@ -1100,6 +1109,7 @@ export function createJsonlIngestor({
           parent_agent_id: entry.nativeSubagent.parent_agent_id,
           child_agent_id: childId,
         })
+        if (!isCurrent()) return null
         if (result?.agent?.id !== childId) throw new Error('native child provenance was not confirmed')
         reportedNativeSubagents.add(childId)
       }
@@ -1129,6 +1139,7 @@ export function createJsonlIngestor({
       parent_agent_id: parentAgentId,
       child_name: descriptor.childName || descriptor.harnessChildId.slice(0, 8),
     })
+    if (!isCurrent()) return null
     const child = result?.agent
     if (!child?.id) throw new Error('subagent-observed returned no child agent')
     reportedNativeSubagents.add(child.id)
@@ -1147,11 +1158,13 @@ export function createJsonlIngestor({
     return { ...descriptor, agentId: child.id, parentAgentId }
   }
 
-  async function syncSessionWatchersOnce(input) {
+  async function syncSessionWatchersOnce(input, generation) {
+    const isCurrent = () => generation === watcherGeneration && !_shuttingDown && isConnected() && isServerReady()
+    if (!isCurrent()) return
     let agentList = Array.isArray(input) ? input : (input?.agentList || [])
     let requestedPaths = Array.isArray(input?.paths) ? input.paths : null
     const listedSessions = await listSessions()
-    if (_shuttingDown) return
+    if (!isCurrent()) return
     const liveTmuxSessions = new Set(listedSessions?.sessions || [])
 
     // Account-center changes can move the exact session file while its ledger
@@ -1196,8 +1209,15 @@ export function createJsonlIngestor({
 
     retainJsonlRootWatchers()
 
-    jsonlLoop: for (const jsonlPath of requestedPaths || await knownJsonlPaths(agentList)) {
-      if (_shuttingDown) return
+    const includeKnownPaths = fullSyncPending || _forceJsonlDiscovery || !requestedPaths
+    fullSyncPending = false
+    const paths = new Set(includeKnownPaths ? await knownJsonlPaths(agentList) : requestedPaths)
+    if (!isCurrent()) return
+    for (const jsonlPath of requestedPaths || []) paths.add(jsonlPath)
+    for (const jsonlPath of _pendingJsonlPathSync) paths.add(jsonlPath)
+    _pendingJsonlPathSync.clear()
+    jsonlLoop: for (const jsonlPath of paths) {
+      if (!isCurrent()) return
       const resolvedPath = path.resolve(jsonlPath)
       // Bindings, directory notifications and reconnect reconciliation all
       // enter here. None may widen a deployment's explicit transcript roots.
@@ -1210,12 +1230,14 @@ export function createJsonlIngestor({
         log.error(`activity harness selection failed: ${e.message}`)
         continue
       }
+      if (!isCurrent()) return
 
       const sessionId = sessionIdForJsonlPath(resolvedPath, agent, harness.kind)
       let nativeSubagent = null
       try {
-        nativeSubagent = await resolveNativeSubagent(resolvedPath, sessionId)
+        nativeSubagent = await resolveNativeSubagent(resolvedPath, sessionId, isCurrent)
       } catch (e) {
+        if (!isCurrent()) return
         pendingNativeSubagentPaths.add(resolvedPath)
         log.warn(`native subagent registration failed for ${path.basename(resolvedPath)}: ${e?.message || e}`)
         sendMsg({
@@ -1226,7 +1248,7 @@ export function createJsonlIngestor({
         })
         continue
       }
-      if (_shuttingDown) return
+      if (!isCurrent()) return
       if (!nativeSubagent && !agent && requestedPaths) {
         let recentlyCreated = false
         try { recentlyCreated = nowMs() - fs.statSync(resolvedPath).birthtimeMs < 5000 } catch { /* path may vanish */ }
@@ -1472,8 +1494,8 @@ export function createJsonlIngestor({
     _jsonlPathSyncTimer = setTimeout(() => {
       _jsonlPathSyncTimer = null
       const paths = [..._pendingJsonlPathSync]
-      _pendingJsonlPathSync.clear()
-      void sessionWatcherSyncRunner.sync({ agentList: getAgents(), paths })
+      if (!paths.length) return
+      void syncSessionWatchers({ agentList: getAgents(), paths })
         .catch(e => log.error(`JSONL path sync failed: ${e.stack || e.message}`))
     }, 50)
   }
@@ -2047,6 +2069,10 @@ export function createJsonlIngestor({
   }
 
   function teardown() {
+    watcherGeneration++
+    // An invalidated scan may not have attached its newly discovered files.
+    // The next connected sweep must discover those files again.
+    _forceJsonlDiscovery = true
     for (const [, pw] of pathWatchers) stopJsonlTail(pw, 'daemon watcher teardown')
     pathWatchers.clear()
     childWatchers.clear()
@@ -2084,7 +2110,7 @@ export function createJsonlIngestor({
 
   async function reconcileDesiredTails() {
     if (_shuttingDown || !isServerReady()) return
-    await sessionWatcherSyncRunner.sync({ agentList: getAgents() || [], desiredLiveOnly: true })
+    await syncSessionWatchers({ agentList: getAgents() || [], desiredLiveOnly: true })
   }
 
   return {
