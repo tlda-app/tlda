@@ -386,6 +386,9 @@ const FAULT_BEACON_SCRIPT = `
 `
 
 const RENDERED_LINE_MEASUREMENT_BRIDGE = `
+  // Installed by the Reveal bridge after init. Ordinary document rasters do
+  // not request a fragment snapshot and retain their existing path.
+  var tldaPrepareCaptureSnapshot = null;
   // Identity survives repeated state measurements in this document. A new DOM
   // element receives a different key, so layout position never invents a
   // replacement relationship.
@@ -1380,6 +1383,12 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
   }
 
   function tldaRasterizeCurrentSlide(opts) {
+    var snapshot = null;
+    if (opts && opts.expectedState !== undefined) {
+      if (!tldaPrepareCaptureSnapshot) return Promise.reject(new Error('Requested PNG state is unsupported by this document'));
+      try { snapshot = tldaPrepareCaptureSnapshot(opts.expectedState); }
+      catch (err) { return Promise.reject(err); }
+    }
     var slide = (window.Reveal && typeof window.Reveal.getCurrentSlide === 'function' && window.Reveal.getCurrentSlide())
       || document.querySelector('.reveal .slides section.present')
       || document.querySelector('.reveal .slides section');
@@ -1391,7 +1400,12 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
         if (!le.getAttribute('src') && le.getAttribute('data-src')) le.setAttribute('src', le.getAttribute('data-src'));
       }
     }
-    return tldaRasterCss().then(function(css) {
+    return Promise.all([tldaRasterCss(), snapshot ? snapshot.ready : null]).then(function(prepared) {
+      var css = prepared[0];
+      // No asynchronous work between establishing the requested state and
+      // freezing its geometry, source regions, marks and DOM below.
+      var copiedState = snapshot ? snapshot.freeze() : null;
+      if (snapshot) slide = snapshot.slide;
       var authoredW = Math.max(1, Math.ceil(slide.offsetWidth || 1290));
       var w = Math.max(authoredW, Math.ceil(slide.scrollWidth || 0));
       var h = Math.max(1, Math.ceil(Math.max(slide.offsetHeight, slide.scrollHeight) || 1000));
@@ -1429,6 +1443,11 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
       var themeGround = getComputedStyle(document.documentElement).getPropertyValue('--r-background-color').trim();
       var ground = (opts && typeof opts.ground === 'string' && opts.ground) || themeGround || '#ffffff';
       var sourceBoxes = opts && opts.sourceBoxes ? tldaRasterSourceBoxes(slide, w, h) : [];
+      var frozenMarks = snapshot ? readRasterMarks() : null;
+      function readRasterMarks() {
+        try { return tldaReadSlideMarks(slide); }
+        catch (markErr) { return [{ kind: 'marks', color: 'all', gesture: 'could not be read (' + (markErr && markErr.message ? markErr.message : String(markErr)) + ')', words: '', written: '' }]; }
+      }
       var clone = slide.cloneNode(true);
       var origEls = [slide].concat(Array.prototype.slice.call(slide.querySelectorAll('*')));
       var cloneEls = [clone].concat(Array.prototype.slice.call(clone.querySelectorAll('*')));
@@ -1530,6 +1549,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
           var img = new Image();
           img.onload = function() {
             try {
+              if (snapshot) snapshot.assertOwned();
               var outCanvas = document.createElement('canvas');
               outCanvas.width = outW;
               outCanvas.height = outH;
@@ -1539,15 +1559,14 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
               ctx.drawImage(img, 0, 0, outW, outH);
               var dataUrl = outCanvas.toDataURL('image/png');
               var comma = dataUrl.indexOf(',');
-              var marks = [];
-              try { marks = tldaReadSlideMarks(slide); } catch (markErr) { marks = [{ kind: 'marks', color: 'all', gesture: 'could not be read (' + (markErr && markErr.message ? markErr.message : String(markErr)) + ')', words: '', written: '' }]; }
               resolve({
                 pngBase64: comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl,
                 box: { x: 0, y: 0, w: w, h: h },
                 clip: { x: 0, y: 0, width: outW, height: outH },
                 ground: ground,
-                marks: marks,
+                marks: frozenMarks || readRasterMarks(),
                 sourceBoxes: sourceBoxes,
+                copiedState: copiedState,
               });
             } catch (err) {
               reject(err);
@@ -1635,6 +1654,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
 
   window.addEventListener('message', function(event) {
     if (event.data?.type !== 'tlda-raster-slide') return;
+    if (event.data.expectedState !== undefined && event.source !== window.parent) return;
     var requestId = event.data.requestId || null;
     var target = event.source || window.parent;
     tldaRasterizeCurrentSlide(event.data).then(function(res) {
@@ -1649,6 +1669,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
         ground: res.ground,
         marks: res.marks || [],
         sourceBoxes: res.sourceBoxes || [],
+        copiedState: res.copiedState,
       }, '*');
     }, function(e) {
       target.postMessage({
@@ -3154,10 +3175,8 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   // entering it; making the address stick does not. The same sync drives lazy
   // loading, which is why it is left alone rather than suppressed.
   //
-  // Only when the slide is not already current: setCurrentScrollPage's third
-  // argument is the fragment index, so re-asserting a slide that is already
-  // current rewinds its fragments to 0 -- measured, it pinned the deck on the
-  // second fragment forever.
+  // Re-address only when needed. setCurrentScrollPage's third argument is
+  // the vertical slide index; scroll-view triggers separately set fragments.
   function addressFragmentTarget(data) {
     if (!data || data.indexh === undefined || data.indexh === null) return;
     if (!Reveal.isScrollView || !Reveal.isScrollView() || !Reveal.setCurrentScrollPage) return;
@@ -4009,6 +4028,17 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         }
         whenCurrentSlideImagesLoaded(10000, function() {
           if (gotoSeq !== captureGotoSeq) return;
+          var landed = Reveal.getCurrentSlide && Reveal.getCurrentSlide();
+          if (gotoTarget && landed !== gotoTarget) {
+            reportMisaddressed(gotoData, gotoTarget, landed);
+            return;
+          }
+          var actual = getVisibleFragmentCount();
+          if (actual.current !== gotoCount) {
+            window.parent.postMessage({ type: 'tlda-fragment-state', requestId: gotoData.requestId,
+              error: 'capture goto expected visible groups ' + gotoCount + ', observed ' + actual.current + '/' + actual.total }, '*');
+            return;
+          }
           reportFragmentState(gotoData.requestId);
           reportSlideHeight();
         }, now || gotoTarget);
@@ -4150,6 +4180,86 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       }
     }
 
+    // Per-request closure only: selection and supersession use the existing
+    // native fragment operation and capture navigation generation.
+    tldaPrepareCaptureSnapshot = function(expected) {
+      var slide = Reveal.getCurrentSlide();
+      function observed() {
+        var currentSlide = Reveal.getCurrentSlide();
+        var at = currentSlide && Reveal.getIndices(currentSlide);
+        var groups = getVisibleFragmentCount();
+        return { slideId: currentSlide ? currentSlide.id : null, indexh: at ? at.h : null,
+          indexv: at ? (at.v || 0) : null, current: groups.current, total: groups.total };
+      }
+      function failure(reason) {
+        return new Error('PNG snapshot ' + reason + ': expected ' + JSON.stringify(expected) + ', observed ' + JSON.stringify(observed()));
+      }
+      if (!captureHold || !expected || typeof expected.slideId !== 'string'
+        || !Number.isInteger(expected.indexh) || expected.indexh < 0
+        || !Number.isInteger(expected.indexv) || expected.indexv < 0
+        || !Number.isInteger(expected.current) || expected.current < 0
+        || !Number.isInteger(expected.total) || expected.total < expected.current) throw failure('invalid request');
+      var seq = ++captureGotoSeq;
+      function assertOwned() {
+        if (seq !== captureGotoSeq) throw failure('superseded generation ' + seq + ' by ' + captureGotoSeq);
+      }
+      function select() {
+        assertOwned();
+        var actual = observed();
+        if (Reveal.getCurrentSlide() !== slide || actual.slideId !== expected.slideId
+          || actual.indexh !== expected.indexh || actual.indexv !== expected.indexv) throw failure('wrong slide');
+        goToVisibleFragmentCount(expected.current);
+        assertOwned();
+        actual = observed();
+        if (Reveal.getCurrentSlide() !== slide || actual.slideId !== expected.slideId
+          || actual.indexh !== expected.indexh || actual.indexv !== expected.indexv
+          || actual.current !== expected.current || actual.total !== expected.total) throw failure('unmet state');
+        return actual;
+      }
+      function mediaState() {
+        return Array.from(slide.querySelectorAll('img')).map(function(img) {
+          return { img: img, src: img.getAttribute('src'), srcset: img.getAttribute('srcset'), currentSrc: img.currentSrc };
+        });
+      }
+      var preparedMedia;
+      // Select before readiness so media revealed by the native operation is
+      // included. The existing loader includes hidden fragment images too.
+      select();
+      var ready = Promise.resolve(document.fonts && document.fonts.ready).then(function() {
+        return new Promise(function(resolve) { requestAnimationFrame(function() { requestAnimationFrame(resolve); }); });
+      }).then(function() {
+        select();
+        promoteSlideLazyMedia(slide);
+        var loadingMedia = mediaState();
+        return new Promise(function(resolve, reject) {
+          whenCurrentSlideImagesLoaded(10000, function(result) {
+            try {
+              assertOwned();
+              if (result && result.timedOut) throw failure('media readiness timed out');
+              preparedMedia = mediaState();
+              if (preparedMedia.length !== loadingMedia.length || preparedMedia.some(function(item, i) {
+                var before = loadingMedia[i];
+                return item.img !== before.img || item.src !== before.src || item.srcset !== before.srcset;
+              })) throw failure('media changed during readiness');
+              resolve();
+            } catch (err) { reject(err); }
+          }, slide);
+        });
+      });
+      return { slide: slide, ready: ready, assertOwned: assertOwned, freeze: function() {
+        var actual = select();
+        var media = mediaState();
+        // A final native restoration may reveal content, but cannot silently
+        // introduce new/unprepared images. Such a request fails, never retries.
+        if (!preparedMedia || media.length !== preparedMedia.length || media.some(function(item, i) {
+          var prior = preparedMedia[i];
+          return item.img !== prior.img || item.src !== prior.src || item.srcset !== prior.srcset
+            || item.currentSrc !== prior.currentSrc || (item.src && !item.img.complete);
+        })) throw failure('media changed after readiness');
+        return actual;
+      } };
+    };
+
     // Bring in the images for the slides the reader can actually see.
     //
     // Quarto emits every figure as a lazy img with data-src, never an eager
@@ -4214,11 +4324,11 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       var pending = 0;
       var finished = false;
       var timer = null;
-      function finish() {
+      function finish(timedOut) {
         if (finished) return;
         finished = true;
         if (timer) clearTimeout(timer);
-        done();
+        done({ timedOut: !!timedOut });
       }
       function one() { pending -= 1; if (pending <= 0) finish(); }
       function settleDecoded(imgEl) {
@@ -4252,7 +4362,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         })(img);
       }
       if (pending <= 0) { finish(); return; }
-      timer = setTimeout(finish, maxMs);
+      timer = setTimeout(function() { finish(true); }, maxMs);
     }
 
     function loadSlidesNear(pages, index) {
@@ -4338,6 +4448,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       // fragments without navigating, and availableFragments() above already
       // guarantees there is one to step.
       if (e.data.type === 'tlda-fragment-next') {
+        if (captureHold) captureGotoSeq++;
         addressFragmentTarget(e.data);
         var avail = Reveal.availableFragments();
         if (avail && avail.next) {
@@ -4353,6 +4464,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         }
       }
       if (e.data.type === 'tlda-fragment-prev') {
+        if (captureHold) captureGotoSeq++;
         addressFragmentTarget(e.data);
         var avail = Reveal.availableFragments();
         if (avail && avail.prev) {
@@ -4385,6 +4497,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
           scrollSlideForCapture(gotoTarget || (Reveal.getCurrentSlide && Reveal.getCurrentSlide()));
           setTimeout(function() { applyCaptureFragmentGoto(gotoData, gotoCount, gotoTarget, gotoSeq, false); }, 50);
         } else {
+          if (captureHold) captureGotoSeq++;
           goToVisibleFragmentCount(parseInt(e.data.current || '0', 10) || 0);
           setTimeout(function() { reportFragmentState(e.data.requestId); }, 50);
           setTimeout(reportSlideHeight, 50);
