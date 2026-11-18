@@ -54,7 +54,9 @@ function setup(html = '') {
   })
   const imports = {
     '../logger': { log: { error() {} } },
-    './FleetPillShape': { createMarkdownDocviewFromContent: async (...args) => markdownPanels.push(args) },
+    './FleetPillShape': { createMarkdownDocviewFromContent: async (...args) => markdownPanels.push(args), MARKDOWN_DOCVIEW_W: 650, MARKDOWN_DOCVIEW_H: 450 },
+    '../wm/editor-host-bridge': { getHudEditor: () => null },
+    '../wm/fleet-hud-layer': { FLEET_HUD_VIEWPORT_ID: 'wm:fleet-hud' },
     './document-download.mjs': { documentSourceFile: async () => ({ owner: 'course', file: 'chapter.qmd' }) },
     '../fleet/fleet-data.mjs': { getAgents: () => agents, fleetEphemeral: async (operation, args) => {
       requests.push({ operation, ...args })
@@ -212,11 +214,41 @@ test('Markdown links from either project and source chips all open the native Ma
   }
   const h = setup()
   for (const sourcePath of ['notes/proposal.md', '/author/checkout/notes/proposal.md']) {
-    await h.api.openLiveMarkdownViewer({ mainEditor: {}, anchor: { x: 5, y: 6 }, title: 'proposal', sourcePath,
+    await h.api.openLiveMarkdownViewer({ mainEditor: {}, clientPoint: { x: 5, y: 6 }, title: 'proposal', sourcePath,
       sourceUrl: '/api/file?path=uploads/proposal.md', projectName: 'course', logPrefix: 'test' })
   }
   assert.equal(h.markdownPanels.length, 2, 'relative and sender-local chips open the same native panel')
   assert.equal(h.opened.length, 0)
+})
+
+test('clicked Markdown links and uploaded files fit the screen in the panel viewport, while non-Markdown cards use the document viewport', async () => {
+  const h = setup('<a class="chat-link" data-doc-url="/docs/course/proposal.html" href="/docs/course/app/proposal.html#whole-proposal">proposal</a>')
+  h.dom.window.innerWidth = 1200
+  h.dom.window.innerHeight = 836
+  h.imports['../wm/editor-host-bridge'].getHudEditor = () => ({})
+  h.imports['../wm/viewport-coordinates'].clientPointToPage = (_editor, point, viewport) => viewport === 'wm:fleet-hud'
+    ? { x: point.x - 57467, y: point.y + 59588 }
+    : { x: point.x / 2 - 100, y: point.y / 2 - 500 }
+  h.imports['./document-download.mjs'].documentSourceFile = async () => ({ owner: 'course', file: 'proposal.md' })
+  const rect = { left: 267, right: 1027, top: 700, bottom: 717, width: 760, height: 17 }
+  h.target.getBoundingClientRect = () => rect
+  const editor = { markHistoryStoppingPoint() {} }
+  h.api.openChatPlaceLink(editor, h.target)
+  await settled()
+  assert.deepEqual({ ...h.markdownPanels[0][1] }, { x: 542 - 57467, y: 378 + 59588 })
+  await h.api.openChatMarkdownColumn({ editor, sourceShapeId: 'shape:chat', title: 'uploaded', sourceEl: h.target,
+    sourcePath: '/author/proposal.md', sourceUrl: '/api/file?path=uploads/proposal.md', projectName: 'course', logPrefix: 'test' })
+  assert.deepEqual({ ...h.markdownPanels[1][1] }, { x: 542 - 57467, y: 378 + 59588 })
+  await h.api.openChatDocument(editor, { x: 1043, y: 700 }, '/docs/course/proposal.html', 'dropped')
+  assert.deepEqual({ ...h.markdownPanels[2][1] }, { x: 1043 - 57467, y: 700 + 59588 }, 'a drop keeps its exact pointer position in the destination frame')
+  h.imports['../wm/editor-host-bridge'].getHudEditor = () => null
+  h.api.openChatPlaceLink(editor, h.target)
+  await settled()
+  assert.deepEqual({ ...h.markdownPanels[3][1] }, { x: 542 / 2 - 100, y: 378 / 2 - 500 }, 'without a HUD, the panel uses the document viewport')
+  h.imports['./document-download.mjs'].documentSourceFile = async () => ({ owner: 'course', file: 'chapter.qmd' })
+  h.api.openChatPlaceLink(editor, h.target)
+  await settled()
+  assert.deepEqual({ ...h.opened[0][1] }, { x: 1043 / 2 - 100, y: 700 / 2 - 500 }, 'ordinary cards retain the document camera and placement')
 })
 
 test('dropping a Markdown chip opens the same native panel, carrying its uploaded source through resolution', async () => {
@@ -276,7 +308,8 @@ test('a failed hover lookup is reported on click without opening a misleading ca
 test('the native Markdown panel waits for its document load before focusing, even with an existing iframe', async () => {
   const dom = new JSDOM('<h2 id="whole-proposal">The whole proposal</h2>', { url: 'https://app.example.test/' })
   const element = dom.window.document.querySelector('h2')
-  element.getBoundingClientRect = () => ({ top: 400 })
+  let parentLaidOut = false
+  element.getBoundingClientRect = () => ({ top: parentLaidOut ? 400 : 0 })
   const panels = [], updates = []
   let finishLoad
   const loaded = new Promise(resolve => { finishLoad = resolve })
@@ -285,7 +318,9 @@ test('the native Markdown panel waits for its document load before focusing, eve
     createTemporaryMarkdownColumn: async () => ({ shapeId: 'shape:page', url: '/docs/course/notes/proposal.html' }),
     createFleetShape: async (...args) => { panels.push(args); return 'shape:panel' },
     MARKDOWN_DOCVIEW_W: 650, MARKDOWN_DOCVIEW_H: 450,
-    htmlIframeElements: new Map([['shape:page', { contentDocument: dom.window.document, contentWindow: { innerWidth: 800, scrollY: 0 } }]]),
+    htmlIframeElements: new Map([['shape:page', { contentDocument: dom.window.document, contentWindow: { innerWidth: 800, scrollY: 0 },
+      getBoundingClientRect: () => { parentLaidOut = true; return { width: 650, height: 450 } },
+    }]]),
     appendToken: url => url,
     whenHtmlIframeLoaded: (_id, url) => {
       assert.equal(url, 'https://app.example.test/docs/course/notes/proposal.html?_tldaShape=shape:page')

@@ -75,8 +75,8 @@ const CHAT_W = 400
 const CHAT_H = 600
 const REPORT_ARTIFACT_W = 520
 const REPORT_ARTIFACT_H = 360
-const MARKDOWN_DOCVIEW_W = 650
-const MARKDOWN_DOCVIEW_H = 450
+export const MARKDOWN_DOCVIEW_W = 650
+export const MARKDOWN_DOCVIEW_H = 450
 // Opening lines of the file shown in the drag ghost — more than fills 450px.
 const GHOST_PREVIEW_LINES = 40
 const TEMP_MARKDOWN_W = 800
@@ -365,6 +365,9 @@ export async function createMarkdownDocviewFromContent(
       const element = doc && placeElement(doc, place)
       const page = editor.getShape(materialized.shapeId) as { props?: { w?: number } } | undefined
       if (element && iframe && page && editor.getShape(panelId as TLShapeId)) {
+        // The load signal can precede the containing page's layout. Flush that
+        // layout before reading the child document, whose geometry is otherwise zero.
+        iframe.getBoundingClientRect()
         const scale = (page.props?.w || 800) / Math.max(1, iframe.contentWindow?.innerWidth || 800)
         const top = (element.getBoundingClientRect().top + (iframe.contentWindow?.scrollY || 0)) * scale
         editor.updateShape({ id: panelId as TLShapeId, type: 'fleet-docview', props: { useFullBounds: false, yTop: Math.max(0, top - 24), yBottom: 0 } } as unknown as Parameters<Editor['updateShape']>[0])
@@ -681,10 +684,10 @@ export async function dropPillOnTarget(
       ? docPlaceCard(String(pill.props.value).slice(5), String(pill.props.displayName || 'document'))
       : null
     if (placeCard && isFleetPillRecord(pill)) {
-      // Through the screen point: a drag from a HUD panel (search) arrives in
-      // the HUD's frame, and the card lives on the document.
+      // Resolve the destination's frame after classifying the source: Markdown
+      // opens a fleet panel; other rendered documents open a document card.
       try {
-        await openChatDocument(createEditor, createEditor.screenToPage(pagePointToClient(hitEditor, targetPagePoint, frame.viewportId)), String(pill.props.value).slice(5), placeCard.title)
+        await openChatDocument(createEditor, pagePointToClient(hitEditor, targetPagePoint, frame.viewportId), String(pill.props.value).slice(5), placeCard.title)
       } catch (error) {
         showError?.(`Could not open ${placeCard.title}: ${error instanceof Error ? error.message : String(error)}`)
       }
