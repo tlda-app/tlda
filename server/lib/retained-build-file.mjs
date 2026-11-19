@@ -1,10 +1,10 @@
 import { realpath } from 'node:fs/promises'
 import { join, relative, isAbsolute } from 'node:path'
-import { readArtifact } from './build-artifacts.mjs'
+import { configuredArtifactStoreRoot, readArtifact } from './build-artifacts.mjs'
 
 // Exact retained bytes only: neither the mutable selection nor a rerender is
 // an answer to a request naming one build. Missing/reclaimed bytes stay missing.
-export async function retainedBuildFile({ project, root, branch, buildId, file, storeRoot = null }) {
+export async function retainedBuildFile({ project, root, branch, buildId, file, storeRoot = configuredArtifactStoreRoot() }) {
   if (!project || !root || !branch || !/^[A-Za-z0-9_-]+$/.test(buildId || '') ||
       !file || file.includes('\\') || file.split('/').some(part => part === '..') || isAbsolute(file)) {
     throw new Error('Invalid retained build file identity')

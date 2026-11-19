@@ -77,3 +77,36 @@ test('Express 5 history router mounts and serves multi-segment retained deck and
   const missingRes = await fetch(`${base}/decks/missing.html`)
   assert.equal(missingRes.status, 404)
 })
+
+test('retained route reads configured TLDA_PREVIEW_ARTIFACT_STORE when projectsDir and executor cache are separate', async t => {
+  const projectsDir = await mkdtemp(join(tmpdir(), 'retained-projects-'))
+  const executorCacheDir = await mkdtemp(join(tmpdir(), 'retained-executor-cache-'))
+  const previousStore = process.env.TLDA_PREVIEW_ARTIFACT_STORE
+  process.env.TLDA_PREVIEW_ARTIFACT_STORE = executorCacheDir
+  await initProjectStore(projectsDir)
+  t.after(async () => {
+    if (previousStore === undefined) delete process.env.TLDA_PREVIEW_ARTIFACT_STORE
+    else process.env.TLDA_PREVIEW_ARTIFACT_STORE = previousStore
+    await closeProjectStore()
+    await rm(projectsDir, { recursive: true, force: true })
+    await rm(executorCacheDir, { recursive: true, force: true })
+  })
+
+  const identity = { project: 'conditioning-copy', root: 'decks/conditioning-nov12.qmd', branch: 'main', buildId: 'mwntayil-1' }
+  const dir = artifactDir(identity.project, identity.root, identity.branch, identity.buildId, executorCacheDir)
+  await mkdir(join(dir, 'output', 'decks'), { recursive: true })
+  await writeFile(join(dir, 'provenance.json'), JSON.stringify({ ...identity, sourceRevision: 'e'.repeat(40) }))
+  await writeFile(join(dir, 'output', 'decks', 'conditioning-nov12.html'), '<!doctype html><div class="reveal"><div class="slides"><section>ok</section></div></div>')
+
+  const app = express()
+  app.use('/api/projects/:name/history', historyRoutes)
+  const server = await new Promise(resolve => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s))
+  })
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  const res = await fetch(`http://127.0.0.1:${server.address().port}/api/projects/${identity.project}/history/retained/main/${encodeURIComponent(identity.root)}/${identity.buildId}/decks/conditioning-nov12.html`)
+  assert.equal(res.status, 200)
+  assert.equal(res.headers.get('x-tlda-source-revision'), 'e'.repeat(40))
+  assert.equal(res.headers.get('x-tlda-build-id'), identity.buildId)
+  assert.match(await res.text(), /class="reveal"/)
+})

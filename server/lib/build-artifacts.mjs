@@ -90,6 +90,10 @@ export const newBuildId = () => `${Date.now().toString(36)}-${(buildCounter += 1
  * A1-survives-A2 blocked before printing a single result. A property that
  * cannot be run is a property nobody has checked.
  */
+export function configuredArtifactStoreRoot(env = process.env) {
+  return env.TLDA_PREVIEW_ARTIFACT_STORE || env.TLDA_BUILD_EXECUTOR_ROOT || null
+}
+
 export function artifactStoreDir(project, storeRoot = null) {
   return join(storeRoot || getProjectsDir(), '.build-artifacts', slug(project))
 }

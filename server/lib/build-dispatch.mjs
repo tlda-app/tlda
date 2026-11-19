@@ -27,7 +27,7 @@ import { boundPreviewIntegrationOptions, refreshPreviewFromIntegration } from '.
 import { broadcastSignal, putShape, updateShape, emitGlobalEvent, getOrCreateRoom } from './sync-rooms.mjs'
 import { parse as parseYaml } from 'yaml'
 import { updateProject, getProjectsDir, listProjects, sourceLifecycleStore, projectDir, deleteProject, readProject, STALE_LATEX_LOG_ERROR_PREFIX } from './project-store.mjs'
-import { listArtifactCacheMisses } from './build-artifacts.mjs'
+import { configuredArtifactStoreRoot, listArtifactCacheMisses } from './build-artifacts.mjs'
 import { writeSentinel } from './sentinel.mjs'
 import { atomicWrite } from '../../shared/atomic-write.mjs'
 import { finalizeBuildVersion } from './build-runner.mjs'
@@ -2475,11 +2475,11 @@ export async function rerunFailedRevision(project, expectedRevision) {
  * a repair asked for while that revision is already pending or running joins it
  * instead of displacing it.
  */
-export async function rebuildMissingArtifacts(project, { branch = 'main' } = {}) {
+export async function rebuildMissingArtifacts(project, { branch = 'main', storeRoot = configuredArtifactStoreRoot() } = {}) {
   if (!await readProject(project)) return { ok: false, reason: 'no-project' }
   // Reads and classifies. Corrupt metadata raises out of here rather than being
   // repaired by rendering over it.
-  const misses = listArtifactCacheMisses(project, branch, getProjectsDir())
+  const misses = listArtifactCacheMisses(project, branch, storeRoot || getProjectsDir())
   const described = misses.map(miss => ({
     root: miss.root,
     cause: miss.cause,
