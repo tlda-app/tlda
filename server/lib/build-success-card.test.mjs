@@ -35,6 +35,49 @@ function stubReporter(calls) {
   })
 }
 
+for (const [format, mainFile] of [['svg', 'paper.tex'], ['pdf', 'paper.pdf'], ['qmd', 'deck.qmd']]) {
+  test(`committed ${format} build without page-info preserves its success and reports only missing Quarto metadata`, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'tlda-completion-format-'))
+    const name = 'document'
+    let instance
+    try {
+      await initProjectStore(root)
+      createProject({ name, mainFile, format })
+      const lifecycle = await sourceLifecycleStore(name)
+      const git = await lifecycle.gitRepository()
+      const revision = await acceptBuilt(git, {
+        project: name, files: [{ path: mainFile, content: 'Document source\n' }], message: 'accepted document',
+      })
+      instance = await materializeBuildInstance({ name, sourceRevision: revision, buildTree: builtTrees.get(revision), lifecycle, temporaryRoot: root })
+      setProjectPathOverride(name, instance.project)
+      assert.equal(existsSync(join(instance.project, 'output', 'page-info.json')), false)
+      const calls = []
+      stubReporter(calls)
+      const recorded = await finalizeBuildVersion({ name, projDir: instance.project,
+        sourceRevision: revision, expectedPages: 1, buildErrSnapshot: [], buildWarnSnapshot: [] })
+      assert.equal(recorded.committed, true)
+      const cards = calls.filter(call => call[0] === 'emitGlobalEvent' && call[1] === 'build-card')
+      assert.equal(cards.length, 1)
+      const card = cards[0][2]
+      assert.equal(card.buildFailed, undefined)
+      if (format === 'qmd') {
+        assert.equal(card.completion, null)
+        assert.match(card.completionFailure.reason, /ENOENT/)
+      } else {
+        assert.equal(card.completionFailure, null)
+        assert.equal(card.completion.hash, recorded.hash)
+        assert.deepEqual(card.completion.decks, [])
+      }
+    } finally {
+      setBuildReporter(null)
+      setProjectPathOverride(name, null)
+      await closeProjectStore()
+      if (instance) rmSync(instance.root, { recursive: true, force: true })
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+}
+
 // A successful QMD-only edit commits a shadow version whose diff carries no
 // `*.tex` change, so the summary is null and no lint runs. The success card
 // must still be emitted — exactly once, with truthful identity and no

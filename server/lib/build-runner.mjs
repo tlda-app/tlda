@@ -82,6 +82,7 @@ import { isCacheFailure } from '../../shared/cache-failure.mjs'
 import { parseActorTrailers } from '../../shared/revision-actor-trailers.mjs'
 import { normalizeBuildTimings } from './build-timings.mjs'
 import { completedBuildEvent } from './build-completion.mjs'
+import { documentAxes } from '../../shared/document-formats.mjs'
 
 // --- Side-effect reporter ----------------------------------------------------
 // Everything in the build that reaches the live server — client broadcasts
@@ -2174,8 +2175,14 @@ export async function finalizeBuildVersion({
   let completion = null
   let completionFailure = null
   try {
-    const pages = JSON.parse(await import('node:fs/promises').then(fs =>
-      fs.readFile(join(projDir || projectDir(name), 'output', 'page-info.json'), 'utf8')))
+    // Only Quarto renders the QMD decks Grammar checks. LaTeX and native PDF
+    // successes legitimately have no page-info; they still publish a completion
+    // with no eligible decks. Missing Quarto metadata remains an actual failure.
+    const project = await readProject(name)
+    const pages = documentAxes(project).renderer === 'quarto'
+      ? JSON.parse(await import('node:fs/promises').then(fs =>
+        fs.readFile(join(projDir || projectDir(name), 'output', 'page-info.json'), 'utf8')))
+      : []
     completion = completedBuildEvent({
       name, hash: recorded.hash, sourceRevision, acceptSeq, revisionActor, pages,
     })
