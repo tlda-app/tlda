@@ -38,11 +38,7 @@ export function buildCardRecipients({ subscribers = [], diagnostic = false, edit
 // directory (`_projects/<project>`, or a checkout named for it) or inside it.
 // The same reading as the search tool's `project` filter: a cwd path or a
 // project basename.
-export function agentWorksOnProject(cwd, project) {
-  if (!cwd || !project) return false
-  const parts = String(cwd).split('/').filter(Boolean)
-  return parts.includes(project)
-}
+import { agentWorksOnProject } from '../../shared/agent-project-directory.mjs'
 
 // Awake, not human, working on the project. A hibernating agent is not
 // working on anything now, and a card would wake it.

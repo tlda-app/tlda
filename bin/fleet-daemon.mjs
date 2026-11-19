@@ -123,6 +123,7 @@ import { createTerminalRpc } from '../daemon/terminal-rpc.mjs'
 import { createMuseServeSend } from '../agent-runtime/muse-serve-send.mjs'
 import { createMuseServeIngest } from '../agent-runtime/muse-serve-ingest.mjs'
 import { createAgentRouteResolver } from '../daemon/agent-route.mjs'
+import { createProjectWorkingAgents } from '../daemon/project-working-agents.mjs'
 import { createLocalArtifacts } from '../daemon/local-artifacts.mjs'
 import { createPromptPlan } from '../daemon/prompt-plan.mjs'
 import { createAgentStatus } from '../daemon/agent-status.mjs'
@@ -2730,6 +2731,7 @@ const machineRpc = createMachineRpc({
 })
 machineRpc.register({
   'resolve-agent-route': resolveAgentRoute,
+  'project-working-agents': createProjectWorkingAgents({ permissionLedger, daemonKey: `${MACHINE_ID}:${ACTIVE_ENV}`, log }),
   'hook-evidence': params => remoteEvidence.admitHook(params),
   'server-activity': params => remoteEvidence.admitServerActivity(params),
   'native-subagent-routes': ({ parent_agent_id, child_agent_ids }) =>
