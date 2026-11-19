@@ -80,6 +80,15 @@ test('anchored chat rows render in flow with model sums confined to spacers', as
     ;(timer as any).unref?.()
     return timer
   }) as typeof setInterval
+  const RealBroadcastChannel = globalThis.BroadcastChannel
+  if (RealBroadcastChannel) {
+    globalThis.BroadcastChannel = class extends RealBroadcastChannel {
+      constructor(name: string) {
+        super(name)
+        ;(this as any).unref?.()
+      }
+    }
+  }
 
   // Thirty short rows, one tall thread, five more shorts. Shorts are 26px of
   // real content against the 80px default — the overestimate that used to push
@@ -165,15 +174,18 @@ test('anchored chat rows render in flow with model sums confined to spacers', as
     assert.equal(bottom.style.height, `${expected.bottom}px`, 'bottom spacer carries exactly the model sum below')
   }
 
+  let followingTail = true
   const root = createRoot(document.getElementById('root')!)
+  const renderList = (listItems: { key: string }[]) => createElement(AnchoredChatList as any, {
+    items: listItems,
+    resetKey: 'flow-test',
+    renderItem: (item: { key: string }) => createElement('div', { className: 'test-row-body' }, item.key),
+    onStartReached: () => false,
+    onTailModeChange: (next: boolean) => { followingTail = next },
+    initialHistoryWindow: 5,
+  })
   await act(async () => {
-    root.render(createElement(AnchoredChatList as any, {
-      items,
-      resetKey: 'flow-test',
-      renderItem: (item: { key: string }) => createElement('div', { className: 'test-row-body' }, item.key),
-      onStartReached: () => false,
-      initialHistoryWindow: 5,
-    }))
+    root.render(renderList(items))
   })
   assertFlowContract()
 
@@ -186,5 +198,98 @@ test('anchored chat rows render in flow with model sums confined to spacers', as
   })
   assertFlowContract()
 
+  // Wait past the 250ms departure settle window so follow-off commits cleanly.
+  await act(async () => {
+    await new Promise(resolve => setTimeout(resolve, 300))
+  })
+
+  // Screen coordinate of a rendered row in the viewport:
+  // sliceTransformY + topSpacerHeight + flowOffsetWithinRenderedWindow - scroller.scrollTop
+  const screenYOf = (targetKey: string) => {
+    const slice = document.querySelector('.fleet-chat-anchored-slice') as HTMLElement
+    const topSpacer = document.querySelector('[data-anchor-spacer="top"]') as HTMLElement
+    const match = slice.style.transform.match(/translateY\(([-\d.]+)px\)/)
+    assert.ok(match, `expected translateY on slice, got ${slice.style.transform}`)
+    const translateY = Number(match[1])
+    const spacerH = Number(topSpacer.style.height.replace('px', ''))
+    const rendered = [...document.querySelectorAll('.fleet-chat-anchored-slice .chat-row-wrap')]
+      .map(el => el.getAttribute('data-chat-item-key') ?? '')
+    const idx = rendered.indexOf(targetKey)
+    assert.ok(idx >= 0, `expected ${targetKey} to remain rendered in viewport`)
+    let flowAbove = 0
+    for (let i = 0; i < idx; i++) flowAbove += realHeights.get(rendered[i]) ?? 0
+    return translateY + spacerH + flowAbove - scroller.scrollTop
+  }
+
+  // Park the reader off-tail (follow-off committed) with 'e0' visible on screen
+  // and a tall trailing status/card row 'e4' extending below the viewport, then:
+  //   1. shrink 'e4' below the reader so tailTop drops below modelTop;
+  //   2. remove trailing 'e4' and append 'e5' while modelTop sits above tailTop;
+  //   3. re-key the straddling anchor row ('thread' -> 'thread-db', like tmp -> db).
+  // Nothing visible on the reader's screen may move in any of the three cases.
+  assert.equal(followingTail, false, 'departure settle must commit follow-off')
+  // Return to the tail with a tall trailing status/card row ('e4' = 400px) so 'e4'
+  // is measured, then scroll up 150px and let follow-off settle cleanly.
+  realHeights.set('e4', 400)
+  await act(async () => {
+    scroller.scrollTop = scroller.scrollTop + 5000
+    scroller.dispatchEvent(new dom.window.Event('scroll', { bubbles: true }))
+  })
+  await act(async () => {
+    root.render(renderList([...items]))
+  })
+  assert.equal(followingTail, true, 'returned to tail with e4 measured at 400px')
+  await act(async () => {
+    scroller.scrollTop = scroller.scrollTop - 150
+    scroller.dispatchEvent(new dom.window.Event('scroll', { bubbles: true }))
+  })
+  await act(async () => {
+    await new Promise(resolve => setTimeout(resolve, 300))
+  })
+  assert.equal(followingTail, false, 'reader is parked 150px above bottom with follow-off committed')
+  const baselineE0Y = screenYOf('e0')
+  assert.ok(baselineE0Y > 0 && baselineE0Y < VIEWPORT_H, `expected e0 inside viewport, got ${baselineE0Y}`)
+
+  // 1. Shrink row 'e4' below the reader (400px -> 26px) so tailTop drops below modelTop
+  // without any viewport resize.
+  realHeights.set('e4', 26)
+  await act(async () => {
+    root.render(renderList([...items]))
+  })
+  assert.equal(
+    Math.round(screenYOf('e0') * 10) / 10,
+    Math.round(baselineE0Y * 10) / 10,
+    'shrinking content below the reader while off-tail must not clamp modelTop or shift visible content',
+  )
+
+  // 2. Remove trailing item 'e4' (like ThinkingStatus clearing) and append 'e5'
+  // while modelTop sits above the shrunk tailTop: must neither clamp to tailTop nor jump to 0.
+  const afterStatusClear = [...items.slice(0, -1), { key: 'e5' }]
+  realHeights.set('e5', 26)
+  items.splice(0, items.length, ...afterStatusClear)
+  await act(async () => {
+    root.render(renderList(afterStatusClear))
+  })
+  assert.equal(
+    Math.round(screenYOf('e0') * 10) / 10,
+    Math.round(baselineE0Y * 10) / 10,
+    'trailing status removal / message arrival while off-tail must hold visible content completely still',
+  )
+
+  // 3. Replace the straddling anchor row ('thread' -> 'thread-db', 1500px) so anchorOffset > 0
+  // while the old anchor key disappears: must anchor off the surviving predecessor without double-adding offset.
+  realHeights.set('thread-db', 1500)
+  const afterRekey = items.map(item => item.key === 'thread' ? { key: 'thread-db' } : item)
+  items.splice(0, items.length, ...afterRekey)
+  await act(async () => {
+    root.render(renderList(afterRekey))
+  })
+  assert.equal(
+    Math.round(screenYOf('e0') * 10) / 10,
+    Math.round(baselineE0Y * 10) / 10,
+    're-keying the straddling anchor row while off-tail must not double-add anchorOffset',
+  )
+
   await act(async () => root.unmount())
+  dom.window.close()
 })

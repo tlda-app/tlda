@@ -2770,11 +2770,14 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     }
   }, [onTailModeChange, prefetchEarlierHistory])
 
-  const setModelTop = useCallback((nextTop: number, opts?: { forceTail?: boolean, fromGesture?: boolean, gestureDown?: boolean, gestureUp?: boolean, pinDown?: boolean }) => {
+  const setModelTop = useCallback((nextTop: number, opts?: { forceTail?: boolean, fromGesture?: boolean, gestureDown?: boolean, gestureUp?: boolean, pinDown?: boolean, clampToTail?: boolean }) => {
     const prevTop = modelTopRef.current
     // pinDown is the commit-effect's arrival pin: following holds the
     // newest message's bottom on the panel's bottom (anchoredFollowPin).
-    const top = opts?.pinDown ? anchoredFollowPin(prevTop, clampTop(nextTop), viewportHeight) : clampTop(nextTop)
+    // Off-tail anchor preservation passes clampToTail: false so shrinking or
+    // disappearing rows below the reader never pull the visible content.
+    const boundedNext = opts?.clampToTail === false ? Math.max(0, nextTop) : clampTop(nextTop)
+    const top = opts?.pinDown ? anchoredFollowPin(prevTop, boundedNext, viewportHeight) : boundedNext
     modelTopRef.current = top
     // One tail read for the whole decision, so the direction below compares
     // like with like even while content grows underneath the gesture.
@@ -2890,7 +2893,13 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   const recenterSensor = useCallback((el: HTMLDivElement) => {
     sensorTopRef.current = ANCHORED_SENSOR_MID
     el.scrollTop = ANCHORED_SENSOR_MID
-  }, [])
+    const slice = sliceRef.current
+    if (slice) {
+      let total = 0
+      for (const key of itemKeys) total += heightByKeyRef.current.get(key) ?? ANCHORED_ESTIMATED_ROW_HEIGHT
+      slice.style.transform = `translateY(${ANCHORED_SENSOR_MID - modelTopRef.current + Math.max(0, viewportHeight - total)}px)`
+    }
+  }, [itemKeys, viewportHeight])
 
   const scrollToTail = useCallback(() => {
     setModelTop(tailTop(), { forceTail: true })
@@ -2999,8 +3008,9 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       const previousTop = modelTopRef.current
       if (tailModeRef.current && !pendingDepartureRef.current) {
         modelTopRef.current = viewportResized ? nextTailTop : anchoredFollowPin(modelTopRef.current, nextTailTop, nextHeight)
+      } else if (viewportResized) {
+        modelTopRef.current = Math.max(0, Math.min(modelTopRef.current, nextTailTop))
       }
-      else modelTopRef.current = Math.max(0, Math.min(modelTopRef.current, nextTailTop))
       if (viewportResized || Math.abs(modelTopRef.current - previousTop) > 0.5) {
         setScrollVersion(version => version + 1)
       }
@@ -3113,20 +3123,78 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       return
     }
     const oldTop = modelTopRef.current
-    let anchorKey = previousKeys[0] || itemKeys[0]
+    const prevStarts: { key: string, start: number }[] = []
+    let anchorIndex = -1
     let anchorOffset = 0
     let cursor = 0
-    for (const key of previousKeys) {
+    for (let i = 0; i < previousKeys.length; i++) {
+      const key = previousKeys[i]
       const h = heightByKeyRef.current.get(key) ?? ANCHORED_ESTIMATED_ROW_HEIGHT
-      if (cursor + h > oldTop) {
-        anchorKey = key
+      prevStarts.push({ key, start: cursor })
+      if (anchorIndex < 0 && cursor + h > oldTop) {
+        anchorIndex = i
         anchorOffset = oldTop - cursor
-        break
       }
       cursor += h
     }
-    const newAnchorTop = anchorKey ? geometry.starts.get(anchorKey) : undefined
-    setModelTop((newAnchorTop ?? modelTopRef.current) + anchorOffset)
+    if (anchorIndex < 0 && prevStarts.length > 0) {
+      // oldTop can sit past sum(previousKeys) when a row below the reader
+      // shrunk without clamping modelTop. Anchor to the last prior row rather
+      // than defaulting to previousKeys[0] and jumping to the top of history.
+      anchorIndex = prevStarts.length - 1
+      anchorOffset = oldTop - prevStarts[anchorIndex].start
+    }
+    let nextAnchoredTop = oldTop
+    if (anchorIndex >= 0) {
+      const anchorKey = prevStarts[anchorIndex].key
+      const directStart = geometry.starts.get(anchorKey)
+      if (directStart !== undefined) {
+        nextAnchoredTop = directStart + anchorOffset
+      } else {
+        const previousKeySet = new Set(previousKeys)
+        const prevNeighborKey = anchorIndex > 0 ? prevStarts[anchorIndex - 1].key : null
+        const prevNeighborIdx = prevNeighborKey !== null ? itemKeys.indexOf(prevNeighborKey) : -1
+        const candidateIdx = anchorIndex === 0 ? 0 : (prevNeighborIdx >= 0 ? prevNeighborIdx + 1 : -1)
+        const candidateKey = candidateIdx >= 0 && candidateIdx < itemKeys.length ? itemKeys[candidateIdx] : null
+        const replacementStart = candidateKey && !previousKeySet.has(candidateKey)
+          ? geometry.starts.get(candidateKey)
+          : undefined
+        if (candidateKey && replacementStart !== undefined) {
+          // In-place re-key (e.g. optimistic tmp row bound to its db id): carry
+          // the measured height onto the replacement key so geometry and
+          // reconcileRowHeights never double-adjust or flash an 80px estimate.
+          const oldAnchorHeight = heightByKeyRef.current.get(anchorKey)
+          if (oldAnchorHeight !== undefined && !heightByKeyRef.current.has(candidateKey)) {
+            heightByKeyRef.current.set(candidateKey, oldAnchorHeight)
+            setHeightVersion(version => version + 1)
+          }
+          nextAnchoredTop = replacementStart + anchorOffset
+        } else {
+          // Pure removal of the anchor row: if a surviving row below it exists,
+          // preserve that row's screen offset; otherwise (trailing row cleared)
+          // anchor off the nearest surviving predecessor above.
+          let anchored = false
+          for (let k = anchorIndex + 1; k < prevStarts.length; k++) {
+            const survNextStart = geometry.starts.get(prevStarts[k].key)
+            if (survNextStart !== undefined) {
+              nextAnchoredTop = Math.max(0, survNextStart - (prevStarts[k].start - oldTop))
+              anchored = true
+              break
+            }
+          }
+          if (!anchored) {
+            for (let j = anchorIndex - 1; j >= 0; j--) {
+              const survPrevStart = geometry.starts.get(prevStarts[j].key)
+              if (survPrevStart !== undefined) {
+                nextAnchoredTop = survPrevStart + (oldTop - prevStarts[j].start)
+                break
+              }
+            }
+          }
+        }
+      }
+    }
+    setModelTop(nextAnchoredTop, { clampToTail: false })
     // Hands-off strand check: an arrival that finds the reader in the bottom
     // region but off follow means arrivals piling below an unmoving
     // viewport. The pending-departure gate inside keeps an armed departure
@@ -3187,6 +3255,12 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     let changed = false
     let actedGrowth = false
     const modelTop = modelTopRef.current
+    const liveStarts = new Map<string, number>()
+    let liveCursor = 0
+    for (const key of itemKeys) {
+      liveStarts.set(key, liveCursor)
+      liveCursor += heightByKeyRef.current.get(key) ?? ANCHORED_ESTIMATED_ROW_HEIGHT
+    }
     for (const [key, row] of rowElsRef.current) {
       // getBoundingClientRect, as it was at f34e43f77 — the state Skip asked
       // for back. measureRowHeight (getComputedStyle) was introduced with the
@@ -3199,7 +3273,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       if (!Number.isFinite(nextHeight) || nextHeight <= 0) continue
       const previousHeight = heightByKeyRef.current.get(key) ?? ANCHORED_ESTIMATED_ROW_HEIGHT
       if (Math.abs(nextHeight - previousHeight) <= 0.5) continue
-      const rowTop = geometryStartsRef.current.get(key) ?? 0
+      const rowTop = liveStarts.get(key) ?? geometryStartsRef.current.get(key) ?? 0
       const acted = rowActedRef.current
       const pressed = !!acted && acted.key === key && Date.now() - acted.at < ROW_ACTED_WINDOW_MS
       if (pressed && nextHeight > previousHeight) actedGrowth = true
@@ -3356,7 +3430,8 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     })
   })
 
-  const visibleStart = Math.max(0, modelTopRef.current - ANCHORED_OVERSCAN_PX)
+  const effectiveWindowTop = Math.min(modelTopRef.current, Math.max(0, geometry.total - viewportHeight))
+  const visibleStart = Math.max(0, effectiveWindowTop - ANCHORED_OVERSCAN_PX)
   const visibleEnd = modelTopRef.current + viewportHeight + ANCHORED_OVERSCAN_PX
   const visibleItems = items.filter(item => {
     const key = String(item.key)
