@@ -343,6 +343,7 @@ type FleetDocviewShapeRecord = {
   id: TLShapeId
   type: 'fleet-docview'
   isLocked?: boolean
+  meta?: { fleetLayoutOffset?: { x: number; y: number } }
   props: Record<string, unknown>
 }
 
@@ -450,7 +451,14 @@ function memberLayoutDocview(editor: Editor): FleetDocviewShapeRecord | undefine
   const placed = mine.filter(s => {
     try {
       const b = editor.getShapePageBounds(s.id)
-      return !!b && docviewInLayoutExtent(doc!, b)
+      // Layout panels live in their owner's lane; compare in document coordinates.
+      const offset = s.meta?.fleetLayoutOffset
+      return !!b && docviewInLayoutExtent(doc!, {
+        x: b.x - (offset?.x ?? 0),
+        y: b.y - (offset?.y ?? 0),
+        w: b.w,
+        h: b.h,
+      })
     } catch {
       return false
     }
