@@ -54,6 +54,7 @@ const SHIPPED_PATHS = [
   'mcp-server/lib/thread-filter-normalize.mjs', 'mcp-server/lib/capture-failure.mjs',
   'mcp-server/lib/tool-output.mjs', 'mcp-server/format-annotation.mjs', 'mcp-server/viewing-hint.mjs',
   'src/fleet/thread-markdown.mjs', 'src/fleet/chat-card-markdown.mjs', 'src/fleet/build-failure-retention.mjs',
+  'extensions/tlda-classroom-positron/src/classroom-upload.js',
 ]
 
 const BUILTINS = new Set([...builtinModules, ...builtinModules.map(name => `node:${name}`)])

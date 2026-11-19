@@ -262,6 +262,7 @@ COPY shared/ ./shared/
 COPY mcp-server/lib/document-reader.mjs mcp-server/lib/document-tools.mjs mcp-server/lib/view-result.mjs mcp-server/lib/deck-capture.mjs mcp-server/lib/deck-annotation-overlay.mjs mcp-server/lib/document-view.mjs mcp-server/lib/thread-filter-normalize.mjs mcp-server/lib/capture-failure.mjs mcp-server/lib/tool-output.mjs ./mcp-server/lib/
 COPY mcp-server/format-annotation.mjs mcp-server/viewing-hint.mjs ./mcp-server/
 COPY src/fleet/thread-markdown.mjs src/fleet/chat-card-markdown.mjs src/fleet/build-failure-retention.mjs ./src/fleet/
+COPY extensions/tlda-classroom-positron/src/classroom-upload.js ./extensions/tlda-classroom-positron/src/classroom-upload.js
 # Build pipeline shells out to /app/scripts/*.mjs (extract-synctex-lookup,
 # compute-proof-pairing, patch-svg-images, …). Without these the synctex lookup
 # never generates → highlights don't resolve to source lines.

@@ -105,7 +105,9 @@ jobs:
               --exclude='./docs/what-sync-owes.md' \
               --exclude='./docs/what-the-old-push-did.md' \
               --exclude='./docs/window-manager.md' \
-              --exclude='./extensions/tlda-classroom-positron' \
+              --exclude='./extensions/tlda-classroom-positron/PROVENANCE.md' \
+              --exclude='./extensions/tlda-classroom-positron/node_modules' \
+              --exclude='./extensions/tlda-classroom-positron/*.vsix' \
               --exclude='./server/data' \
               --exclude='./server/projects' \
               --exclude='./test-results' \

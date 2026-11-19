@@ -35,3 +35,11 @@ test('a createRequire dependency must be declared by the manifest copied into th
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('every module on the current repository server boot path ships in Dockerfile.live', () => {
+  const repoRoot = path.resolve(import.meta.dirname, '..')
+  const result = checkServerImports({ repoRoot })
+  assert.deepEqual(result.missing, [])
+  assert.deepEqual(result.unshipped, [])
+  assert.deepEqual(result.unresolved, [])
+})
