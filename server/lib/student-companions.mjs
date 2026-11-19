@@ -1,12 +1,15 @@
 import { execFile } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { createRequire } from 'node:module'
+import { basename, join } from 'node:path'
 import { promisify } from 'node:util'
 import { unzipSync } from 'fflate'
 import { assertNoSolutionLeak } from '../../shared/solution-pages.mjs'
 import { assertNoTeachingNotes, stripTeachingNotes } from '../../shared/teaching-notes-strip.mjs'
 
 const execFileAsync = promisify(execFile)
+const require = createRequire(import.meta.url)
+const { classroomSubmissionMetadata } = require('../../extensions/tlda-classroom-positron/src/classroom-upload.js')
 
 // What a homework hands a student besides its page, and the checks that keep
 // the page and the download clean. The course decides what the download is and
@@ -45,7 +48,23 @@ const SOURCE_MARKER = /<!--tlda:\d+|data-tlda-line=/
 const DISCUSSION_HTML = /\bclass=["'][^"']*(?<![\w-])discussion(?![\w-])/i
 const TEXT_ENTRY = /\.(?:qmd|md|rmd|r|html?|txt)$/i
 
-/** Refuse a student download that carries what a student must never see. */
+function findPackagedHomeworkQmd(entries, label) {
+  const stemMatch = basename(String(label || '')).match(/^(.+)-handout\.zip$/i)
+  const stem = stemMatch ? stemMatch[1] : null
+  const qmdNames = Object.keys(entries).filter(name =>
+    /\.qmd$/i.test(name)
+    && !/(?:^|\/)(?:shared|\.support)\//i.test(name)
+    && !/\.qmd\.support\//i.test(name),
+  )
+  if (stem) {
+    const exact = qmdNames.find(name => name === `${stem}/${stem}.qmd` || name === `${stem}.qmd`)
+      || qmdNames.find(name => basename(name, '.qmd') === stem)
+    if (exact) return exact
+  }
+  return qmdNames.length === 1 ? qmdNames[0] : null
+}
+
+/** Refuse a student download that carries forbidden content or lacks valid submission metadata. */
 export function assertCleanHandoutArchive(bytes, label) {
   let entries
   try {
@@ -60,7 +79,25 @@ export function assertCleanHandoutArchive(bytes, label) {
     if (DISCUSSION_DIV.test(text) || DISCUSSION_HTML.test(text)) found.push(`${name}: a .discussion block`)
     if (SOURCE_MARKER.test(text)) found.push(`${name}: editor source-line markers`)
   }
-  if (found.length) throw new Error(`${label}: the student download carries ${found.join('; ')}; refusing to build it`)
+  const rootQmd = findPackagedHomeworkQmd(entries, label)
+  if (!rootQmd) {
+    found.push('missing packaged homework .qmd')
+  } else {
+    const rootText = Buffer.from(entries[rootQmd]).toString('utf8')
+    let metadata = null
+    let invalidError = null
+    try {
+      metadata = classroomSubmissionMetadata(rootText)
+    } catch (error) {
+      invalidError = error
+    }
+    if (invalidError) {
+      found.push(`${rootQmd}: invalid submission header (${invalidError?.message || invalidError})`)
+    } else if (!metadata) {
+      found.push(`${rootQmd}: missing submission header (tlda-classroom-server and tlda-classroom-assignment)`)
+    }
+  }
+  if (found.length) throw new Error(`${label}: the student download carries or fails ${found.join('; ')}; refusing to build or publish it`)
 }
 
 /** Refuse a student page that carries a solution, a `.discussion` block, presenter notes, `.agent-new`, or source comments. */

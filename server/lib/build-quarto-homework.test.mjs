@@ -201,13 +201,25 @@ test('student companion safety checks refuse leaked solutions, discussion blocks
     /carries presenter notes/,
   )
 
-  const cleanZip = zipSync({ 'hw/hw.qmd': new TextEncoder().encode('---\ntitle: HW\n---\n::: {.callout-answer}\n:::\n') })
+  const validHeader = '---\ntitle: HW\ntlda-classroom-server: "https://classroom.example.edu"\ntlda-classroom-assignment: "week1-homework"\n---\n'
+  const cleanZip = zipSync({
+    'hw/hw.qmd': new TextEncoder().encode(`${validHeader}::: {.callout-answer}\n:::\n`),
+    'hw/shared/shared-code.qmd': new TextEncoder().encode('```{r}\nx <- 1\n```\n'),
+  })
   assert.doesNotThrow(() => assertCleanHandoutArchive(cleanZip, 'hw-handout.zip'))
 
-  const leakedSolutionZip = zipSync({ 'hw/hw.qmd': new TextEncoder().encode('::: {.callout-solution}\n42\n:::\n') })
+  const missingHeaderZip = zipSync({ 'hw/hw.qmd': new TextEncoder().encode('---\ntitle: HW\n---\n::: {.callout-answer}\n:::\n') })
+  assert.throws(() => assertCleanHandoutArchive(missingHeaderZip, 'hw-handout.zip'), /missing submission header/)
+
+  const invalidServerZip = zipSync({
+    'hw/hw.qmd': new TextEncoder().encode('---\ntitle: HW\ntlda-classroom-server: "not-a-url"\ntlda-classroom-assignment: "week1-homework"\n---\n'),
+  })
+  assert.throws(() => assertCleanHandoutArchive(invalidServerZip, 'hw-handout.zip'), /invalid submission header.*http or https URL/)
+
+  const leakedSolutionZip = zipSync({ 'hw/hw.qmd': new TextEncoder().encode(`${validHeader}::: {.callout-solution}\n42\n:::\n`) })
   assert.throws(() => assertCleanHandoutArchive(leakedSolutionZip, 'hw-handout.zip'), /a solution block/)
 
-  const leakedMarkerZip = zipSync({ 'hw/hw.qmd': new TextEncoder().encode('<!--tlda:12-->\nQuestion\n') })
+  const leakedMarkerZip = zipSync({ 'hw/hw.qmd': new TextEncoder().encode(`${validHeader}<!--tlda:12-->\nQuestion\n`) })
   assert.throws(() => assertCleanHandoutArchive(leakedMarkerZip, 'hw-handout.zip'), /editor source-line markers/)
 
   const base = mkdtempSync(join(tmpdir(), 'student-strip-test-'))

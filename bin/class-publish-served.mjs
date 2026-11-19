@@ -3,7 +3,7 @@
 // Schedule readiness controls links; selecting an item here is the posting action.
 import { execFileSync } from 'node:child_process'
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { CONFIG_DIR, getActiveEnvName, getReadToken, getServerUrl } from '../shared/config.mjs'
 import { daemonStateSuffix } from '../shared/daemon-socket-path.mjs'
@@ -12,6 +12,7 @@ import { bookGit, bookSourceBindings, localMountedPath } from '../cli/lib/book-p
 import { acquireDestinationCheckoutLock, isPendingPublicationAhead, stagePublishedTree } from '../cli/lib/publish-class-site.mjs'
 import { injectPublicationBridge } from '../server/lib/html-injector.mjs'
 import { refreshPublishedSiteReader } from '../server/lib/publish-copy.mjs'
+import { assertCleanHandoutArchive } from '../server/lib/student-companions.mjs'
 import { assertNoTeachingNotes, stripTeachingNotes } from '../shared/teaching-notes-strip.mjs'
 import { classroomDeliveryCache, isHomeworkMaster, readClassroomDelivery, startClassroomDelivery } from '../server/lib/classroom-delivery.mjs'
 
@@ -111,6 +112,8 @@ export async function runServedPublish(argv) {
         }
       }
       await cp(checked.output, staging, { recursive: true, force: true })
+      const archiveRel = join(dirname(root), 'handouts', `${basename(root, '.qmd')}-handout.zip`)
+      assertCleanHandoutArchive(await readFile(join(staging, archiveRel)), archiveRel)
     }
     // Include the derived page, its actual resources and editable download in
     // the existing placement loop. The fetched inventory was checked above.
@@ -181,6 +184,9 @@ export async function runServedPublish(argv) {
         const checkedHtml = await readFile(join(target, relPage), 'utf8')
         assertNoWalkthrough(checkedHtml)
         assertNoTeachingNotes(checkedHtml, relPage)
+      }
+      for (const relZip of placed.filter(path => /-handout\.zip$/i.test(path))) {
+        assertCleanHandoutArchive(await readFile(join(target, relZip)), relZip)
       }
       git(target, 'add', '--', ...placed, ...reader.files)
       const allowed = new Set([...placed, ...reader.files])

@@ -1,10 +1,14 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
+import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { parse as parseYaml, parseDocument } from 'yaml'
 import { courseMainWorktree, courseScheduledSources } from '../../shared/course-book-spec.mjs'
 import { courseItemPath } from '../../shared/course-item-role.mjs'
 import { bookItemTitle, bookRootsFrom } from '../../shared/quarto-project-config.mjs'
+
+const require = createRequire(import.meta.url)
+const { classroomSubmissionMetadata } = require('../../extensions/tlda-classroom-positron/src/classroom-upload.js')
 
 export const CLASSROOM_NEW_KINDS = ['deck', 'chapter', 'homework']
 
@@ -49,6 +53,109 @@ export function courseDeckFormat(mainDir) {
 }
 
 const quote = value => JSON.stringify(String(value))
+
+function normalizeClassroomServerOrigin(rawValue, sourceLabel) {
+  let parsed
+  try {
+    parsed = new URL(String(rawValue).trim())
+  } catch {
+    throw new Error(`${sourceLabel} declares invalid tlda-classroom-server ${JSON.stringify(rawValue)}: must be a complete http or https URL`)
+  }
+  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
+    throw new Error(`${sourceLabel} declares invalid tlda-classroom-server ${JSON.stringify(rawValue)}: must be an http or https URL without credentials`)
+  }
+  return parsed.origin
+}
+
+function extractFrontMatterText(source) {
+  const match = String(source).match(/^---\s*\r?\n([\s\S]*?)\r?\n---\s*(?:\r?\n|$)/)
+  return match ? match[1] : null
+}
+
+/**
+ * Derive the course's Classroom submission server (`tlda-classroom-server`)
+ * from course `main`: project/homework metadata first, else the existing
+ * homework masters on `main`. Refuses when none or multiple distinct servers
+ * are declared rather than guessing or embedding deployment hostnames.
+ */
+export function courseClassroomServer(mainDir, quartoConfig = '_quarto.yml', mainRevision = null) {
+  const rev = (mainRevision || git(mainDir, ['rev-parse', 'main']).trim()).slice(0, 12)
+  for (const configPath of [quartoConfig, 'homework/_metadata.yml', 'homework/_metadata.yaml']) {
+    if (!configPath || !gitOk(mainDir, ['cat-file', '-e', `main:${configPath}`])) continue
+    let parsed
+    try { parsed = parseYaml(git(mainDir, ['show', `main:${configPath}`])) } catch { continue }
+    if (typeof parsed?.['tlda-classroom-server'] === 'string' && parsed['tlda-classroom-server'].trim()) {
+      return normalizeClassroomServerOrigin(parsed['tlda-classroom-server'], `main:${configPath}`)
+    }
+  }
+  const origins = new Map()
+  if (gitOk(mainDir, ['cat-file', '-e', 'main:homework'])) {
+    for (const file of git(mainDir, ['ls-tree', '-r', '--name-only', 'main', '--', 'homework']).split('\n')) {
+      if (!file.endsWith('.qmd') || file.includes('/old/') || /\.(?:handout|solutions)\.qmd$/i.test(file)) continue
+      const fmText = extractFrontMatterText(git(mainDir, ['show', `main:${file}`]))
+      if (!fmText) continue
+      let parsed
+      try { parsed = parseYaml(fmText) } catch { continue }
+      const raw = parsed?.['tlda-classroom-server']
+      if (typeof raw !== 'string' || !raw.trim()) continue
+      const origin = normalizeClassroomServerOrigin(raw, `main:${file}`)
+      if (!origins.has(origin)) origins.set(origin, file)
+    }
+  }
+  if (origins.size > 1) {
+    const detail = [...origins.entries()].map(([origin, file]) => `${origin} (${file})`).join('; ')
+    throw new Error(`Course main (${rev}) declares multiple tlda-classroom-server origins (${detail}); set a single tlda-classroom-server in ${quartoConfig} or homework/_metadata.yml`)
+  }
+  if (origins.size === 1) {
+    return [...origins.keys()][0]
+  }
+  throw new Error(`Course main (${rev}) declares no tlda-classroom-server (checked ${quartoConfig}, homework/_metadata.yml, and homework/*.qmd); set tlda-classroom-server before scaffolding a homework`)
+}
+
+/**
+ * Derive a new homework's `tlda-classroom-assignment` identifier from course
+ * `main` conventions: if existing homeworks on `main` use `week<N>-homework`
+ * and either `bin/schedule.json` links `[HW <N>](homework/<name>.html)` or the
+ * homework's stem/title carries its number, emit `week<N>-homework`; otherwise
+ * emit the canonical homework project name.
+ */
+export function courseHomeworkAssignmentId(mainDir, { name, title = null, assignmentId = null }) {
+  if (assignmentId !== null && assignmentId !== undefined) {
+    const trimmed = String(assignmentId).trim()
+    if (!trimmed) throw new Error('--assignment cannot be empty')
+    return trimmed
+  }
+  let usesWeekConvention = false
+  if (gitOk(mainDir, ['cat-file', '-e', 'main:homework'])) {
+    for (const file of git(mainDir, ['ls-tree', '-r', '--name-only', 'main', '--', 'homework']).split('\n')) {
+      if (!file.endsWith('.qmd') || file.includes('/old/') || /\.(?:handout|solutions)\.qmd$/i.test(file)) continue
+      const fmText = extractFrontMatterText(git(mainDir, ['show', `main:${file}`]))
+      if (!fmText) continue
+      let parsed
+      try { parsed = parseYaml(fmText) } catch { continue }
+      if (/^week\d+-homework$/.test(String(parsed?.['tlda-classroom-assignment'] || ''))) {
+        usesWeekConvention = true
+        break
+      }
+    }
+  }
+  if (usesWeekConvention) {
+    if (gitOk(mainDir, ['cat-file', '-e', 'main:bin/schedule.json'])) {
+      const scheduleRaw = git(mainDir, ['show', 'main:bin/schedule.json'])
+      const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      const linkRe = new RegExp(`\\[HW\\s+(\\d+)\\]\\(\\s*homework\\/${escapedName}(?:\\.html|\\.qmd)\\s*\\)`, 'i')
+      const match = scheduleRaw.match(linkRe)
+      if (match) return `week${Number(match[1])}-homework`
+    }
+    const stemMatch = name.match(/^(?:homework|hw)-?0*(\d+)$/i)
+    if (stemMatch) return `week${Number(stemMatch[1])}-homework`
+    if (title) {
+      const titleMatch = String(title).match(/^HW\s*0*(\d+)\b/i)
+      if (titleMatch) return `week${Number(titleMatch[1])}-homework`
+    }
+  }
+  return name
+}
 
 /**
  * The book's chapter list with `path` added, as the course's own
@@ -124,17 +231,40 @@ const SHARED_CODE_INCLUDE = ['{{< include shared/shared-code.qmd >}}']
 const hidden = lines => ['::: {.hidden}', '', ...lines, '', ':::']
 
 /** Front matter, and the course's R setup where it has one: the course supplies config, includes and math. */
-export function courseItemTemplate(kind, { title, deckFormat = 'revealjs', classLibrary = false, sharedCode = false }) {
+export function courseItemTemplate(kind, {
+  title,
+  deckFormat = 'revealjs',
+  classLibrary = false,
+  sharedCode = false,
+  classroomServer = null,
+  classroomAssignment = null,
+}) {
   const lines = ['---', `title: ${quote(title)}`]
   if (kind === 'deck') lines.push(`format: ${deckFormat}`)
-  // Every homework in the course withholds solutions; a new one starts closed.
-  if (kind === 'homework') lines.push('withhold-solutions: true')
+  if (kind === 'homework') {
+    if (!classroomServer || !classroomAssignment) {
+      throw new Error('homework template requires both classroomServer and classroomAssignment')
+    }
+    lines.push(
+      `tlda-classroom-server: ${quote(classroomServer)}`,
+      `tlda-classroom-assignment: ${quote(classroomAssignment)}`,
+      // Every homework in the course withholds solutions; a new one starts closed.
+      'withhold-solutions: true',
+    )
+  }
   // The course's release mark: a new item is not linked until it is ready.
   lines.push('ready: false', 'tlda-role: main', '---', '')
   if (classLibrary) lines.push(...CLASS_LIBRARY[kind], '')
   else if (sharedCode) lines.push(...(kind === 'deck' ? hidden(SHARED_CODE_INCLUDE) : SHARED_CODE_INCLUDE), '')
   if (kind === 'deck') lines.push(`# ${title}`, '')
-  return lines.join('\n')
+  const text = lines.join('\n')
+  if (kind === 'homework') {
+    const parsed = classroomSubmissionMetadata(text)
+    if (!parsed || parsed.server !== classroomServer || parsed.assignmentId !== classroomAssignment) {
+      throw new Error(`generated homework submission header failed Positron metadata validation for ${classroomAssignment}`)
+    }
+  }
+  return text
 }
 
 /**
@@ -146,9 +276,12 @@ export function courseItemTemplate(kind, { title, deckFormat = 'revealjs', class
  * session's primary or links it from a row), unless `scheduling` says it is
  * deliberately `unscheduled` or a `backup`.
  */
-export function scaffoldCourseItem({ courseDir, kind, name, title = null, scheduling = null }) {
+export function scaffoldCourseItem({ courseDir, kind, name, title = null, scheduling = null, assignmentId = null }) {
   if (!CLASSROOM_NEW_KINDS.includes(kind)) {
     throw new Error(`tlda classroom new takes ${CLASSROOM_NEW_KINDS.join(', ')}; got ${JSON.stringify(kind)}`)
+  }
+  if (assignmentId !== null && kind !== 'homework') {
+    throw new Error(`--assignment applies only to homework items, not ${kind}`)
   }
   const path = courseItemPath(kind, name)
   const top = git(courseDir, ['rev-parse', '--show-toplevel']).trim()
@@ -206,11 +339,17 @@ export function scaffoldCourseItem({ courseDir, kind, name, title = null, schedu
     }
   }
   const itemTitle = title || bookItemTitle(path)
+  const classroomServer = kind === 'homework' ? courseClassroomServer(mainDir, quartoConfig, mainRevision) : null
+  const classroomAssignment = kind === 'homework'
+    ? courseHomeworkAssignmentId(mainDir, { name, title: itemTitle, assignmentId })
+    : null
   const template = courseItemTemplate(kind, {
     title: itemTitle,
     deckFormat: kind === 'deck' ? courseDeckFormat(mainDir) : undefined,
     classLibrary: gitOk(mainDir, ['cat-file', '-e', 'main:shared/qtm285base/R']),
     sharedCode: gitOk(mainDir, ['cat-file', '-e', 'main:shared/shared-code.qmd']),
+    classroomServer,
+    classroomAssignment,
   })
   git(mainDir, ['worktree', 'add', '-b', branch, worktree, 'main'])
   mkdirSync(dirname(join(worktree, path)), { recursive: true })
@@ -239,5 +378,6 @@ export function scaffoldCourseItem({ courseDir, kind, name, title = null, schedu
     quartoConfig,
     inBookChapters,
     inSlidesRender,
+    ...(kind === 'homework' ? { classroomServer, classroomAssignment } : {}),
   }
 }

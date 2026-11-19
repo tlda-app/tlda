@@ -4,10 +4,14 @@ import { spawn, execFileSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createServer as createSocketServer } from 'node:net'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { daemonLifecycleSocketPath } from '../shared/daemon-socket-path.mjs'
+
+const require = createRequire(import.meta.url)
+const { classroomSubmissionMetadata } = require('../extensions/tlda-classroom-positron/src/classroom-upload.js')
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const CLI = join(HERE, 'tlda.mjs')
@@ -143,11 +147,29 @@ test('classroom new deck, chapter and homework each scaffold a canonical schedul
     frontMatter: '---\ntitle: "Point and Interval Estimates"\nready: false\ntlda-role: main\n---\n' })
 
   // Scheduled through its row's links (page and handout zip), not as a primary.
+  const expectedServer = classroomSubmissionMetadata(
+    readFileSync(join(COURSE, 'homework', 'homework-comparing-estimators.qmd'), 'utf8'),
+  ).server
   const homework = await run(course, link, 'homework', 'homework-calibration')
   assert.equal(homework.code, 0, homework.stderr)
   assert.doesNotMatch(homework.stdout, /not yet listed in book\.chapters/)
+  const expectedHomeworkFrontMatter = [
+    '---',
+    'title: "Homework Calibration"',
+    `tlda-classroom-server: ${JSON.stringify(expectedServer)}`,
+    'tlda-classroom-assignment: "week1-homework"',
+    'withhold-solutions: true',
+    'ready: false',
+    'tlda-role: main',
+    '---',
+    '',
+  ].join('\n')
   assertCanonicalItem(course, link, { kind: 'homework', name: 'homework-calibration', path: 'homework/homework-calibration.qmd',
-    frontMatter: '---\ntitle: "Homework Calibration"\nwithhold-solutions: true\nready: false\ntlda-role: main\n---\n' })
+    frontMatter: expectedHomeworkFrontMatter })
+  assert.deepEqual(
+    classroomSubmissionMetadata(readFileSync(join(course, '_projects', 'homework-calibration', 'homework', 'homework-calibration.qmd'), 'utf8')),
+    { server: expectedServer, assignmentId: 'week1-homework' },
+  )
 })
 
 test('a course that has its R helpers on main gets their setup chunk in every new item', async t => {
@@ -289,4 +311,46 @@ test('--course-dir names the course from anywhere, as the usage says', async t =
   const made = await run(root, link, 'homework', 'homework-calibration', '--course-dir', course)
   assert.equal(made.code, 0, made.stderr || made.stdout)
   assert.ok(existsSync(join(course, '_projects', 'homework-calibration', 'homework', 'homework-calibration.qmd')))
+})
+
+test('homework creation derives numbered weekN-homework or _quarto.yml server and refuses missing server authority', async t => {
+  const { root, course } = courseClone(t)
+  const link = await transport(t, root)
+  const expectedServer = classroomSubmissionMetadata(
+    readFileSync(join(COURSE, 'homework', 'homework-comparing-estimators.qmd'), 'utf8'),
+  ).server
+
+  const numbered = await run(course, link, 'homework', 'homework-08', '--unscheduled')
+  assert.equal(numbered.code, 0, numbered.stderr)
+  assert.deepEqual(
+    classroomSubmissionMetadata(readFileSync(join(course, '_projects', 'homework-08', 'homework', 'homework-08.qmd'), 'utf8')),
+    { server: expectedServer, assignmentId: 'week8-homework' },
+  )
+
+  const explicit = await run(course, link, 'homework', 'homework-conditioning', '--unscheduled', '--assignment', 'week9-homework')
+  assert.equal(explicit.code, 0, explicit.stderr)
+  assert.deepEqual(
+    classroomSubmissionMetadata(readFileSync(join(course, '_projects', 'homework-conditioning', 'homework', 'homework-conditioning.qmd'), 'utf8')),
+    { server: expectedServer, assignmentId: 'week9-homework' },
+  )
+
+  // A course with no prior homework files derives tlda-classroom-server from _quarto.yml,
+  // and refuses before any git/project write when none is configured anywhere on main.
+  git(course, 'rm', '-rf', '-q', 'homework')
+  git(course, 'commit', '-q', '-m', 'remove existing homeworks')
+  const missingServer = await run(course, link, 'homework', 'homework-intro', '--unscheduled')
+  assert.equal(missingServer.code, 1)
+  assert.match(missingServer.stderr, /Course main .* declares no tlda-classroom-server/)
+  assert.equal(existsSync(join(course, '_projects', 'homework-intro')), false)
+
+  const quartoText = readFileSync(join(course, '_quarto.yml'), 'utf8')
+  writeFileSync(join(course, '_quarto.yml'), `tlda-classroom-server: "https://classroom.example.edu"\n${quartoText}`)
+  git(course, 'add', '_quarto.yml')
+  git(course, 'commit', '-q', '-m', 'declare course classroom server')
+  const fromConfig = await run(course, link, 'homework', 'homework-intro', '--unscheduled')
+  assert.equal(fromConfig.code, 0, fromConfig.stderr)
+  assert.deepEqual(
+    classroomSubmissionMetadata(readFileSync(join(course, '_projects', 'homework-intro', 'homework', 'homework-intro.qmd'), 'utf8')),
+    { server: 'https://classroom.example.edu', assignmentId: 'homework-intro' },
+  )
 })

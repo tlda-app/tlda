@@ -4758,13 +4758,14 @@ async function cmdClassroomLogin() {
   console.log(dim('The previous instructor token no longer resolves; browsers already signed in stay signed in.'))
 }
 
-const CLASSROOM_NEW_USAGE = `Usage: tlda classroom new <${CLASSROOM_NEW_KINDS.join('|')}> <name> [--course-dir <dir>] [--title "Title"] [--unscheduled | --backup]
+const CLASSROOM_NEW_USAGE = `Usage: tlda classroom new <${CLASSROOM_NEW_KINDS.join('|')}> <name> [--course-dir <dir>] [--title "Title"] [--assignment <id>] [--unscheduled | --backup]
 
   Starts one course item the canonical way: <decks|chapters|homework>/<name>.qmd
   on a new branch tlda/<name> from course main, checked out at
   <course checkout>/_projects/<name>, with template front matter
   (title, tlda-role: main; a deck takes the course's own revealjs format; a
-  homework starts with withhold-solutions: true) committed on that branch.
+  homework starts with tlda-classroom-server, tlda-classroom-assignment and
+  withhold-solutions: true) committed on that branch.
   Then creates project <name> and links it to that checkout, as tlda book link does.
 
   The item must be on the schedule: bin/schedule.json at main names it as a
@@ -4803,7 +4804,14 @@ async function cmdClassroomNew() {
   }
   let item
   try {
-    item = scaffoldCourseItem({ courseDir: resolve(getFlag('course-dir') || '.'), kind, name, title: getFlag('title') || null, scheduling })
+    item = scaffoldCourseItem({
+      courseDir: resolve(getFlag('course-dir') || '.'),
+      kind,
+      name,
+      title: getFlag('title') || null,
+      scheduling,
+      assignmentId: hasFlag('assignment') ? (getFlag('assignment') ?? '') : null,
+    })
   } catch (error) {
     console.error(red(error.message))
     process.exit(1)

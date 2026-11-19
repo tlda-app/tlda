@@ -3,14 +3,21 @@ import { execFile, execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import test from 'node:test'
+import { unzipSync, zipSync } from 'fflate'
 
 import { resolveQmdProjectRoots } from './class-publish-served.mjs'
+import { classroomDeliveryCache, classroomDeliveryPath } from '../server/lib/classroom-delivery.mjs'
+import { scaffoldCourseItem } from '../cli/lib/classroom-new.mjs'
 import { acquireDestinationCheckoutLock, isPendingPublicationAhead } from '../cli/lib/publish-class-site.mjs'
+
+const require = createRequire(import.meta.url)
+const { classroomSubmissionMetadata } = require('../extensions/tlda-classroom-positron/src/classroom-upload.js')
 
 const execFileAsync = promisify(execFile)
 const SERVED_SCRIPT = fileURLToPath(new URL('./class-publish-served.mjs', import.meta.url))
@@ -211,4 +218,176 @@ test('class-publish-served end-to-end: auxiliary .md roots, --stage-only on dirt
   const refusedArbitrary = await runServed()
   assert.notEqual(refusedArbitrary.status, 0)
   assert.match(refusedArbitrary.stderr, /destination moved/)
+})
+
+test('class-publish-served refuses a homework handout zip missing submission metadata and accepts one scaffolded by classroom new', async t => {
+  const scratch = mkdtempSync(join(tmpdir(), 'served-hw-header-gate-'))
+  t.after(() => rmSync(scratch, { recursive: true, force: true }))
+  const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim()
+
+  // 1. Scaffold a canonical homework item via scaffoldCourseItem from a course declaring tlda-classroom-server
+  const courseOrigin = join(scratch, 'course-origin')
+  mkdirSync(join(courseOrigin, 'homework'), { recursive: true })
+  writeFileSync(join(courseOrigin, '_quarto.yml'), [
+    'project:',
+    '  type: book',
+    'book:',
+    '  title: "Test Course"',
+    '  chapters:',
+    '    - index.qmd',
+    '    - homework/homework-05.qmd',
+  ].join('\n') + '\n')
+  writeFileSync(join(courseOrigin, 'index.qmd'), '---\ntitle: "Index"\n---\n')
+  writeFileSync(join(courseOrigin, 'homework/homework-05.qmd'), [
+    '---',
+    'title: "HW 5"',
+    'tlda-classroom-server: "https://classroom.example.edu"',
+    'tlda-classroom-assignment: "week5-homework"',
+    'withhold-solutions: true',
+    'ready: true',
+    '---',
+  ].join('\n') + '\n')
+  execFileSync('git', ['init', '--quiet', '--initial-branch', 'main', courseOrigin])
+  git(courseOrigin, 'add', '.')
+  git(courseOrigin, '-c', 'user.name=Test', '-c', 'user.email=test@example.edu', 'commit', '--quiet', '-m', 'course')
+
+  const course = join(scratch, 'course')
+  execFileSync('git', ['clone', '--quiet', courseOrigin, course])
+  git(course, 'config', 'user.name', 'Test')
+  git(course, 'config', 'user.email', 'test@example.edu')
+
+  const created = scaffoldCourseItem({
+    courseDir: course,
+    kind: 'homework',
+    name: 'homework-08',
+    scheduling: 'unscheduled',
+  })
+  const createdQmd = readFileSync(join(created.worktree, created.path), 'utf8')
+  assert.deepEqual(classroomSubmissionMetadata(createdQmd), {
+    server: 'https://classroom.example.edu',
+    assignmentId: 'week8-homework',
+  })
+
+  const sourceRevision = created.commit
+  const bare = join(scratch, 'remote.git')
+  const site = join(scratch, 'site')
+  execFileSync('git', ['init', '--quiet', '--bare', '--initial-branch', 'main', bare])
+  execFileSync('git', ['init', '--quiet', '--initial-branch', 'main', site])
+  git(site, 'config', 'user.name', 'Test')
+  git(site, 'config', 'user.email', 'test@example.edu')
+  mkdirSync(join(site, 'static/book/homework'), { recursive: true })
+  writeFileSync(join(site, 'static/index.html'), '<!doctype html><html><head><title>Course</title></head><body>Landing</body></html>')
+  writeFileSync(join(site, 'static/book/index.html'), '<!doctype html><html><head><title>Book</title></head><body>Book</body></html>')
+  git(site, 'add', '.')
+  git(site, 'commit', '--quiet', '-m', 'initial site')
+  git(site, 'remote', 'add', 'live', bare)
+  git(site, 'push', '--quiet', '-u', 'live', 'main')
+  const initialHead = git(site, 'rev-parse', 'HEAD')
+
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1')
+    if (url.pathname === '/api/projects/homework-08') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ name: 'homework-08', mainFile: 'homework/homework-08.qmd' }))
+      return
+    }
+    if (url.pathname === '/api/projects/homework-08/published-tree') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({
+        files: [],
+        homeworkInputs: [{
+          root: 'homework/homework-08.qmd',
+          sourceRevision,
+          buildId: 'build-hw8',
+        }],
+      }))
+      return
+    }
+    res.writeHead(404).end('not found')
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const port = server.address().port
+
+  const configDir = join(scratch, 'config')
+  mkdirSync(configDir, { recursive: true })
+  writeFileSync(join(configDir, 'daemon.yaml'), [
+    'machineId: test',
+    'environments:',
+    '  default: testing',
+    '  values:',
+    '    testing:',
+    `      database: http://127.0.0.1:${port}`,
+    `      store: http://127.0.0.1:${port}`,
+    '      licenseKey: ""',
+  ].join('\n'))
+  writeFileSync(join(configDir, 'source-bindings.testing.json'), JSON.stringify({
+    'homework-08': {
+      sourceDir: created.worktree,
+      documentRoots: ['homework/homework-08.qmd'],
+    },
+  }))
+
+  const deliveryDir = classroomDeliveryPath({
+    cacheRoot: classroomDeliveryCache(site),
+    project: 'homework-08',
+    root: 'homework/homework-08.qmd',
+    sourceRevision,
+  })
+  const writeDeliveryCache = qmdSource => {
+    rmSync(deliveryDir, { recursive: true, force: true })
+    mkdirSync(join(deliveryDir, 'output/homework/handouts'), { recursive: true })
+    writeFileSync(
+      join(deliveryDir, 'output/homework/homework-08.html'),
+      '<!doctype html><html><head><title>Homework 8</title></head><body><p>Clean exercise</p></body></html>',
+    )
+    const zipBytes = zipSync({
+      'homework-08/homework-08.qmd': new TextEncoder().encode(qmdSource),
+    })
+    writeFileSync(join(deliveryDir, 'output/homework/handouts/homework-08-handout.zip'), zipBytes)
+    writeFileSync(join(deliveryDir, 'checked.json'), JSON.stringify({
+      project: 'homework-08',
+      sourceRevision,
+      root: 'homework/homework-08.qmd',
+      buildId: 'build-hw8',
+      timings: {},
+      checkedAt: new Date().toISOString(),
+    }) + '\n')
+  }
+
+  const runHwPublish = async (...flags) => {
+    try {
+      const { stdout, stderr } = await execFileAsync(
+        process.execPath,
+        [SERVED_SCRIPT, site, 'live', 'refs/heads/main', bare, 'homework-08', ...flags],
+        {
+          env: { ...process.env, TLDA_CONFIG_DIR: configDir, TLDA_ENV: 'testing', TLDA_TOKEN_READ: 'test-token' },
+        },
+      )
+      return { status: 0, stdout, stderr }
+    } catch (error) {
+      return { status: error.code ?? 1, stdout: error.stdout || '', stderr: error.stderr || '' }
+    }
+  }
+
+  // 2. Negative control: missing submission header in packaged QMD is refused before student publication
+  writeDeliveryCache('---\ntitle: "Homework 8"\n---\n\n::: {.callout-answer}\n:::\n')
+  const refusedMissing = await runHwPublish()
+  assert.notEqual(refusedMissing.status, 0, 'publication must refuse handout zip without submission metadata')
+  assert.match(refusedMissing.stderr, /missing submission header/)
+  assert.equal(git(site, 'rev-parse', 'HEAD'), initialHead, 'site HEAD must not advance on refused homework')
+  assert.equal(git(bare, 'rev-parse', 'refs/heads/main'), initialHead, 'remote must not advance on refused homework')
+
+  // 3. Positive control: packaged QMD derived from scaffoldCourseItem publishes and parses cleanly via Positron parser
+  const handoutFromCreated = createdQmd.replace(/^withhold-solutions:.*\n/m, '') + '\n::: {.callout-answer}\n:::\n'
+  writeDeliveryCache(handoutFromCreated)
+  const published = await runHwPublish()
+  assert.equal(published.status, 0, published.stdout + published.stderr)
+  const publishedZip = readFileSync(join(site, 'static/book/homework/handouts/homework-08-handout.zip'))
+  const unzipped = unzipSync(new Uint8Array(publishedZip))
+  const downloadedQmd = Buffer.from(unzipped['homework-08/homework-08.qmd']).toString('utf8')
+  assert.deepEqual(classroomSubmissionMetadata(downloadedQmd), {
+    server: 'https://classroom.example.edu',
+    assignmentId: 'week8-homework',
+  })
 })
