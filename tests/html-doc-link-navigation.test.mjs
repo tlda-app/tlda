@@ -3,14 +3,21 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import ts from 'typescript'
 import { JSDOM } from 'jsdom'
+import { Store, StoreSchema, createRecordType } from '@tldraw/store'
 import * as helpers from '../src/html-page-navigation-helpers.ts'
 import { parseDocPlaceFragment } from '../shared/doc-place.mjs'
 import { documentPreviewTarget } from '../src/fleet/reference-preview.mjs'
 
 const source = readFileSync(new URL('../src/shapes/HtmlPageShape.tsx', import.meta.url), 'utf8')
+const sourceAst = ts.createSourceFile('HtmlPageShape.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
 const compile = text => ts.transpileModule(text, { compilerOptions: {
   target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS,
 } }).outputText
+function productionFunction(name) {
+  const declaration = sourceAst.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name)
+  assert.ok(declaration, `production function ${name} exists`)
+  return new Function(compile(declaration.getText(sourceAst)) + `\nreturn ${name}`)()
+}
 function moduleAt(path, dependencies = {}) {
   const exports = {}
   const require = name => {
@@ -41,9 +48,23 @@ function harness({ body = '', anchorY = 99, layoutDocview = false, targetPath = 
     props: { url: targetPath, source: 'page.qmd', w: 800, h: 1200 } }
   const calls = { opened: [], centers: [], decks: [], previews: [], docviews: [], created: [], renavigated: [], resolved: [] }
   const timers = [], polls = []
+  const panel = { id: 'shape:docview', typeName: 'shape', type: 'fleet-docview', isLocked: false,
+    props: { w: 400, h: 300, page: 0, label: '', targetShapeId: '', useFullBounds: false, yTop: 0, yBottom: 0 } }
+  const shapeType = createRecordType('shape', { scope: 'document', validator: { validate: value => value } })
+  const store = new Store({ schema: StoreSchema.create({ shape: shapeType }), props: {} })
+  store.put(layoutDocview ? [target, panel] : [target])
+  const cancel = list => fn => { const index = list.indexOf(fn); if (index >= 0) list.splice(index, 1) }
   const editor = {
-    store: { get: () => target, allRecords: () => [target] },
-    getShape: () => target, getShapePageBounds: () => ({ x: 10, y: 20, w: 800, h: 1200 }),
+    store,
+    getShape: id => store.get(id), getShapePageBounds: () => ({ x: 10, y: 20, w: 800, h: 1200 }),
+    run: fn => store.atomic(fn),
+    updateShape(update) {
+      assert.equal(update.id, panel.id)
+      const current = store.get(update.id)
+      assert.ok(current, 'the panel exists before a navigation write')
+      store.put([{ ...current, ...update, props: { ...current.props, ...update.props } }])
+      if (update.props) calls.docviews.push(update.props)
+    },
     screenToPage: point => ({ x: point.x / 2, y: point.y / 2 }),
     getCurrentPageId: () => 'page:one', getViewportPageBounds: () => ({ h: 1000, center: { x: 400, y: 500 } }),
     centerOnPoint: point => calls.centers.push(point),
@@ -60,10 +81,11 @@ function harness({ body = '', anchorY = 99, layoutDocview = false, targetPath = 
     editor, shape: target, iframeRef: { current: frame },
     window: { location: dom.window.location, open: (...args) => calls.opened.push(args), dispatchEvent() {} },
     clearPageLinkHover() {}, navigateDedupe: { shouldHandle: () => true },
-    setTimeout: fn => { timers.push(fn); return fn }, clearTimeout() {},
-    setInterval: fn => { polls.push(fn); return fn }, clearInterval() {},
-    memberLayoutDocview: () => layoutDocview ? { id: 'docview' } : null,
-    updateFleetDocview: (_editor, _shape, props) => calls.docviews.push(props),
+    setTimeout: fn => { timers.push(fn); return fn }, clearTimeout: cancel(timers),
+    setInterval: fn => { polls.push(fn); return fn }, clearInterval: cancel(polls),
+    memberLayoutDocview: () => layoutDocview ? store.get(panel.id) : null,
+    isFleetDocviewShapeRecord: productionFunction('isFleetDocviewShapeRecord'),
+    updateFleetDocview: productionFunction('updateFleetDocview'),
     linkPeekTracker: helpers.createLinkPeekTracker(),
     recordPlaceDeparture() {}, recordHtmlNavigationStart() {}, recordHtmlNavigationEnd() {},
     goToDeckPlace: place => { calls.decks.push(place); return true },
