@@ -1620,33 +1620,59 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
           && linkPeekTracker.shouldCommit(String(editor.getCurrentPageId()), peekKey)
         if (commitPeek) linkPeekTracker.clear()
         if (dvShape && !isTemporaryMarkdownNavigation && !commitPeek) {
-          const showTarget = (anchorY: number | null) => updateFleetDocview(editor, dvShape, {
-            mode: 'manual',
-            targetShapeId: targetShape.id,
-            useFullBounds: anchorY == null,
-            yTop: anchorY ?? 0,
-            yBottom: anchorY == null ? 0 : targetShape.props.h,
-            label: anchor || '',
-            title: (typeof e.data.targetTitle === 'string' && e.data.targetTitle)
-              || targetShape.props?.source
-              || '',
-          })
+          let active = true
+          let measuring = false
+          const showTarget = (anchorY: number | null) => {
+            const current = editor.getShape(dvShape.id)
+            if (!active || !isFleetDocviewShapeRecord(current)) return
+            measuring = true
+            try {
+              updateFleetDocview(editor, current, {
+                mode: 'manual',
+                targetShapeId: targetShape.id,
+                useFullBounds: anchorY == null,
+                yTop: anchorY ?? 0,
+                yBottom: anchorY == null ? 0 : targetShape.props.h,
+                label: anchor || '',
+                title: (typeof e.data.targetTitle === 'string' && e.data.targetTitle)
+                  || targetShape.props?.source
+                  || '',
+              })
+            } finally { measuring = false }
+          }
           const anchorY = readAnchorY()
           showTarget(anchorY ?? null)
           if (anchor) {
             // Positions measured mid-load go stale (measured: a figure in a
             // loading tabset reported y=5 against a true y=1039), and the
             // bridge re-reports as layout settles — so track changes, not
-            // just the null-to-valued transition. The docview follows without
-            // moving the camera, so converging repeatedly is safe.
+            // just the null-to-valued transition, but only during this visit.
+            // Observe departures synchronously: Back followed by Forward
+            // between ticks must not revive an old measurement callback.
             let shown = anchorY ?? null
+            const stop = () => {
+              active = false
+              clearInterval(poll)
+              clearTimeout(timeout)
+              stopChanges()
+              stopDeletes()
+            }
+            const stopChanges = editor.store.sideEffects.registerAfterChangeHandler('shape', (before, after) => {
+              if (after.id !== dvShape.id || measuring) return
+              const keys = ['targetShapeId', 'page', 'label', 'yTop', 'yBottom', 'useFullBounds', 'sources'] as const
+              if (keys.some(key => (before.props as Record<string, unknown>)[key] !== (after.props as Record<string, unknown>)[key])) stop()
+            })
+            const stopDeletes = editor.store.sideEffects.registerAfterDeleteHandler('shape', deleted => {
+              if (deleted.id === dvShape.id) stop()
+            })
             const poll = setInterval(() => {
+              if (!active) return
               const resolved = readAnchorY()
               if (resolved == null || resolved === shown) return
               shown = resolved
               showTarget(resolved)
             }, 200)
-            setTimeout(() => clearInterval(poll), ANCHOR_RESOLVE_TIMEOUT_MS)
+            const timeout = setTimeout(stop, ANCHOR_RESOLVE_TIMEOUT_MS)
           }
           linkPeekTracker.recordPeek(String(editor.getCurrentPageId()), peekKey)
           if (anchor) {

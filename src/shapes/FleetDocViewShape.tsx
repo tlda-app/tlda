@@ -180,15 +180,16 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
     targetShapeId: targetShapeIdRaw,
     useFullBounds: useFullBoundsRaw,
   } = shape.props
+  const explicitTargetShapeId = typeof targetShapeIdRaw === 'string' ? targetShapeIdRaw : ''
   const documentView = parseSources(sourcesRaw).includes('document')
   const targetShapeId = documentView ? '' : resolveDocViewTargetShapeId({
     format: doc?.format,
     pages: doc?.pages || [],
     page,
-    explicitTargetShapeId: typeof targetShapeIdRaw === 'string' ? targetShapeIdRaw : '',
+    explicitTargetShapeId,
   })
   const useFullBounds = useFullBoundsRaw === true
-  const normalizedProps = { ...shape.props, targetShapeId, useFullBounds }
+  const normalizedProps = { ...shape.props, targetShapeId: explicitTargetShapeId, useFullBounds }
   const sources = parseSources(sourcesRaw)
 
   const mainEditor = (window as any).__tldraw_editor__ as Editor | undefined
@@ -265,16 +266,23 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
 
   useEffect(() => {
     if (!page && !label && !targetShapeId) return
-    const entry: NavEntry = { label, page, yTop, yBottom, title, targetShapeId, useFullBounds }
+    const entry: NavEntry = { label, page, yTop, yBottom, title, targetShapeId: explicitTargetShapeId, useFullBounds }
     setHistory(prev => {
       const last = prev.entries[prev.index]
       if (last && last.label === entry.label && last.page === entry.page &&
           last.yTop === entry.yTop && last.yBottom === entry.yBottom &&
           last.targetShapeId === entry.targetShapeId && last.useFullBounds === entry.useFullBounds) return prev
+      // A loading HTML heading changes geometry, not the reader's visit.
+      if (last && entry.targetShapeId && entry.label && last.targetShapeId === entry.targetShapeId &&
+          last.label === entry.label && last.page === entry.page) {
+        const entries = [...prev.entries]
+        entries[prev.index] = entry
+        return { ...prev, entries }
+      }
       const entries = [...prev.entries.slice(0, prev.index + 1), entry]
       return { entries, index: entries.length - 1 }
     })
-  }, [label, page, yTop, yBottom, title, targetShapeId, useFullBounds])
+  }, [label, page, yTop, yBottom, title, explicitTargetShapeId, targetShapeId, useFullBounds])
 
   // --- Proof info ---
   const [proofInfo, setProofInfo] = useState<any>(null)
