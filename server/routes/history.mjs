@@ -241,14 +241,19 @@ const router = Router({ mergeParams: true })
 
 // Operator tooling reads the original retained render, including its relative
 // assets. This route never rebuilds a missing artifact or follows a selection.
-router.get('/retained/:branch/:root/:buildId/*', requireOperatorWrite, async (req, res) => {
+router.get('/retained/:branch/:root/:buildId/*filePath', requireOperatorWrite, async (req, res) => {
   try {
-    const { name: project, branch, root, buildId } = req.params
-    const held = await retainedBuildFile({ project, branch, root, buildId, file: req.params[0] })
+    const { name: project, branch, root, buildId, filePath } = req.params
+    const file = Array.isArray(filePath) ? filePath.join('/') : filePath
+    const held = await retainedBuildFile({ project, branch, root, buildId, file })
     res.set('Cache-Control', 'private, max-age=31536000, immutable')
     res.set('X-Tlda-Source-Revision', held.provenance.sourceRevision)
     res.set('X-Tlda-Build-Id', held.provenance.buildId)
-    res.sendFile(held.path)
+    res.sendFile(basename(held.path), { root: dirname(held.path), dotfiles: 'deny' }, (error) => {
+      if (error && !res.headersSent) {
+        res.status(404).json({ error: `Retained build unavailable: ${error.message}` })
+      }
+    })
   } catch (error) {
     res.status(404).json({ error: `Retained build unavailable: ${error.message}` })
   }

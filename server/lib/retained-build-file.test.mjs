@@ -3,8 +3,11 @@ import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, writeFile, rm, symlink, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import express from 'express'
 import { artifactDir } from './build-artifacts.mjs'
+import { initProjectStore, closeProjectStore } from './project-store.mjs'
 import { retainedBuildFile } from './retained-build-file.mjs'
+import historyRoutes from '../routes/history.mjs'
 
 test('exact retained build survives a newer selection; missing bytes never select or rerender', async t => {
   const storeRoot = await mkdtemp(join(tmpdir(), 'retained-read-'))
@@ -36,4 +39,41 @@ test('retained output cannot traverse or follow a link outside its immutable tre
   await assert.rejects(retainedBuildFile({ ...identity, file: '../provenance.json' }), /Invalid/)
   await assert.rejects(retainedBuildFile({ ...identity, file: 'escape.html' }), /escapes/)
   await assert.rejects(retainedBuildFile({ ...identity, root: 'different.qmd', file: 'index.html' }))
+})
+
+test('Express 5 history router mounts and serves multi-segment retained deck and relative figure paths', async t => {
+  const storeRoot = await mkdtemp(join(tmpdir(), 'retained-route-'))
+  await initProjectStore(storeRoot)
+  t.after(async () => {
+    await closeProjectStore()
+    await rm(storeRoot, { recursive: true, force: true })
+  })
+
+  const identity = { project: 'deck', root: 'decks/topic.qmd', branch: 'main', buildId: 'build-1' }
+  const dir = artifactDir(identity.project, identity.root, identity.branch, identity.buildId, storeRoot)
+  await mkdir(join(dir, 'output', 'decks', 'topic_files', 'figure-revealjs'), { recursive: true })
+  await writeFile(join(dir, 'provenance.json'), JSON.stringify({ ...identity, sourceRevision: 'c'.repeat(40) }))
+  await writeFile(join(dir, 'output', 'decks', 'topic.html'), '<!doctype html><section>slide</section>')
+  await writeFile(join(dir, 'output', 'decks', 'topic_files', 'figure-revealjs', 'plot-1.svg'), '<svg/>')
+
+  const app = express()
+  app.use('/api/projects/:name/history', historyRoutes)
+  const server = await new Promise(resolve => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s))
+  })
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  const base = `http://127.0.0.1:${server.address().port}/api/projects/deck/history/retained/main/${encodeURIComponent(identity.root)}/build-1`
+
+  const htmlRes = await fetch(`${base}/decks/topic.html`)
+  assert.equal(htmlRes.status, 200)
+  assert.equal(htmlRes.headers.get('x-tlda-source-revision'), 'c'.repeat(40))
+  assert.equal(htmlRes.headers.get('x-tlda-build-id'), 'build-1')
+  assert.equal(await htmlRes.text(), '<!doctype html><section>slide</section>')
+
+  const assetRes = await fetch(`${base}/decks/topic_files/figure-revealjs/plot-1.svg`)
+  assert.equal(assetRes.status, 200)
+  assert.equal(await assetRes.text(), '<svg/>')
+
+  const missingRes = await fetch(`${base}/decks/missing.html`)
+  assert.equal(missingRes.status, 404)
 })
