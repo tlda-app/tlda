@@ -171,7 +171,7 @@ export function DeckOutlinePreviewFace({
       }
       if (!projectName || !sourceFile) return
       const href = deckSlideHref(projectName, sourceFile, slide.id)
-      const stepHref = fragmentStep != null && fragmentStep > 0 ? `${href}:${fragmentStep + 1}` : href
+      const stepHref = fragmentStep != null && fragmentStep > 0 ? `${href}:frame-${fragmentStep + 1}` : href
       void showAnySlidePreview(stepHref, rect, 'source-editor')
     }, delayMs)
   }
