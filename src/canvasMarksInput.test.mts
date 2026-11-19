@@ -35,6 +35,7 @@ const {
   MAX_LATTICE_TICKS,
   waitForValue,
   figureScreenCorners,
+  inputDotRadius,
   publishOjsValue,
   computePotentialOutcomeSep,
   pairPotentialOutcomes,
@@ -45,6 +46,19 @@ const {
   shouldApplyDefaultR,
   rControlLayout,
 } = await import('./canvasMarksCore')
+const { SMALL_HIGHLIGHT_WIDTH } = await import('./highlighterSlots')
+
+// The conditioning activity has six invisible calibration circles of radius
+// 8.89. Their size must not affect the diameter of a preloaded observation.
+{
+  const viewBox = { w: 532.8, h: 159.84 }
+  for (const page of [{ w: 799.2, h: 239.76 }, { w: 600, h: 119.88 }, { w: 399.6, h: 200 }]) {
+    const radius = inputDotRadius(SMALL_HIGHLIGHT_WIDTH, page, viewBox)!
+    const renderedDiameter = 2 * radius * Math.min(page.w / viewBox.w, page.h / viewBox.h)
+    close(renderedDiameter, 20.16, 1e-9, 'R input matches the small highlighter at each figure size')
+  }
+  equal(inputDotRadius(SMALL_HIGHLIGHT_WIDTH, { w: 0, h: 0 }, viewBox), null, 'hidden plot has no measurable radius')
+}
 
 function equal(actual: unknown, expected: unknown, label: string) {
   if (actual !== expected) {

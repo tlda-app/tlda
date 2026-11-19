@@ -64,9 +64,11 @@
 import type { Editor, TLShapeId, TLDrawShapeSegment } from 'tldraw'
 import { getPointsFromDrawSegment } from 'tldraw'
 import { log } from './logger'
+import { SMALL_HIGHLIGHT_WIDTH } from './highlighterSlots'
 import {
   dotOwner,
   figureScreenCorners,
+  inputDotRadius,
   type OjsVariableLike,
   publishOjsValue,
   waitForValue,
@@ -625,17 +627,13 @@ function attachResolvedFigure(
   }
 
   /**
-   * Page coordinates → figure viewBox coordinates, through the live camera.
+   * The figure image's bounds on the canvas, through the live camera.
    * Both img corners go through `editor.screenToPage`, so pans, zooms and
    * reflows are correct by construction — the v0 formula mixed viewport
    * pixels with page units and held only near camera origin, which is why
-   * a zoomed session's well-aimed strokes missed. Null while the figure
-   * has no box (another tab is active).
+   * a zoomed session's well-aimed strokes missed.
    */
-  const pageToViewBox = (x: number, y: number): VPoint | null => {
-    if (!figure) return null
-    const r = figureImg.getBoundingClientRect()
-    if (r.width <= 0 || r.height <= 0) return null
+  const figurePageBounds = (r: DOMRect) => {
     // The img rect is in IFRAME viewport pixels; screenToPage takes
     // top-window screen pixels. The iframe element's own rect is the
     // bridge — without it every stroke shifts by the iframe's screen
@@ -644,13 +642,17 @@ function attachResolvedFigure(
     const c = figureScreenCorners(r, f, iframe.offsetWidth)
     const p0 = editor.screenToPage({ x: c.x0, y: c.y0 })
     const p1 = editor.screenToPage({ x: c.x1, y: c.y1 })
-    const pw = p1.x - p0.x
-    const ph = p1.y - p0.y
-    if (!(pw > 0) || !(ph > 0)) return null
+    return { x: p0.x, y: p0.y, w: p1.x - p0.x, h: p1.y - p0.y }
+  }
+
+  const pageToViewBox = (x: number, y: number): VPoint | null => {
+    if (!figure) return null
+    const bounds = figurePageBounds(figureImg.getBoundingClientRect())
+    if (!(bounds.w > 0 && bounds.h > 0)) return null
     const { viewBox } = figure
     return {
-      x: viewBox.x + ((x - p0.x) / pw) * viewBox.w,
-      y: viewBox.y + ((y - p0.y) / ph) * viewBox.h,
+      x: viewBox.x + ((x - bounds.x) / bounds.w) * viewBox.w,
+      y: viewBox.y + ((y - bounds.y) / bounds.h) * viewBox.h,
     }
   }
 
@@ -1031,6 +1033,10 @@ function attachResolvedFigure(
     overlayDiv.style.top = `${r.top + sy}px`
     overlayDiv.style.width = `${r.width}px`
     overlayDiv.style.height = `${r.height}px`
+    const radius = inputDotRadius(SMALL_HIGHLIGHT_WIDTH, figurePageBounds(r), figure.viewBox)
+    if (radius !== null) {
+      overlayDiv.style.setProperty('--canvas-marks-input-radius', `${radius}px`)
+    }
   }
 
   const ensureOverlay = () => {
@@ -1069,8 +1075,7 @@ function attachResolvedFigure(
       : { pointranges: [], hlines: [] }
     const { segments, points } = overlayMarks(dots, fig, manualActive)
     while (overlaySvg.firstChild) overlaySvg.firstChild.remove()
-    // Mean points take the guides' own radius: same visual weight as
-    // the dots they summarize, measured not assumed.
+    // Mean points take the guides' own radius.
     const rs = figure.circles.map(c => c.r).filter(r => Number.isFinite(r) && r > 0)
     const pr = rs.length > 0 ? rs.reduce((a, r) => a + r, 0) / rs.length : 5
     const line = (
@@ -1089,12 +1094,16 @@ function attachResolvedFigure(
       if (dash) el.setAttribute('stroke-dasharray', dash)
       overlaySvg!.append(el)
     }
-    const dot = (x: number, y: number, color: string, cls?: string, radius = pr) => {
+    const dot = (x: number, y: number, color: string, inputPoint = false) => {
       const el = doc.createElementNS(SVGNS, 'circle')
-      if (cls) el.setAttribute('class', cls)
+      if (inputPoint) {
+        el.setAttribute('class', 'canvas-marks-dodged-point')
+        el.style.setProperty('r', 'var(--canvas-marks-input-radius)')
+      } else {
+        el.setAttribute('r', String(pr))
+      }
       el.setAttribute('cx', String(x))
       el.setAttribute('cy', String(y))
-      el.setAttribute('r', String(radius))
       el.setAttribute('fill', color)
       el.setAttribute('opacity', '0.85')
       overlaySvg!.append(el)
@@ -1109,7 +1118,7 @@ function attachResolvedFigure(
     for (const pt of points) {
       const pos = dataToViewBox(fit, pt.x, pt.y)
       const c = GROUP_COLORS[pt.w] ?? '#888'
-      dot(pos.cx, pos.cy, c, 'canvas-marks-dodged-point', Math.max(3.5, pr * 0.85))
+      dot(pos.cx, pos.cy, c, true)
     }
     for (const h of hlines) {
       // Across ggplot's default 5% panel expansion. Approximation: the

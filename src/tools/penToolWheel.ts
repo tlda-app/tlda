@@ -1,13 +1,8 @@
 import { DefaultColorStyle, type Editor, type TLPointerEventInfo } from 'tldraw'
 import { getPref } from '../preferences'
-import { BROWSE_ICON_URL, CROSS_ROWS, TLDRAW_ICON_BASE, ZONE_HIGHLIGHT_MASK_URL, ZONE_PENCIL_MASK_URL } from '../highlighterSlots'
+import { BROWSE_ICON_URL, CROSS_ROWS, SMALL_HIGHLIGHT_WIDTH, TLDRAW_ICON_BASE, ZONE_HIGHLIGHT_MASK_URL, ZONE_PENCIL_MASK_URL } from '../highlighterSlots'
 import { distance, isPlainPencil, PENCIL_HOLD_DRIFT_PX } from './pencilGestures'
 import { deckPresentation, isDeckNavActive, requestDeckStep, type DeckStep } from '../deckNavHandshake'
-
-/** tldraw's small highlighter stroke width, in page px: the highlight shape's
- * `theme.fontSize (16, defaultThemes.ts) * FONT_SIZES.s (1.125) * 1.12`
- * (HighlightShapeUtil getDefaultDisplayValues). */
-export const SMALL_HIGHLIGHT_WIDTH = 16 * 1.125 * 1.12
 
 /** Every tunable of the pen tool wheel. The on/off switch is the
  * `pen-tool-wheel` preference (Preferences > Input > Pen), read at pen-down. */

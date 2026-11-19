@@ -1,5 +1,9 @@
 export const TLDRAW_ICON_BASE = 'https://cdn.tldraw.com/4.3.1/icons/icon/0_merged.svg'
 
+/** Diameter of a small tldraw highlighter dab in page pixels:
+ * theme.fontSize × FONT_SIZES.s × the HighlightShapeUtil width multiplier. */
+export const SMALL_HIGHLIGHT_WIDTH = 16 * 1.125 * 1.12
+
 const _browseStarburst = (() => {
   const cx = 12.5, cy = 5.5, rOuter = 5, rInner = 1.8, spikes = 8
   const pts = []

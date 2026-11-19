@@ -299,6 +299,16 @@ export function figureScreenCorners(
   }
 }
 
+/** A page-sized dab drawn in an SVG with preserveAspectRatio="xMidYMid meet". */
+export function inputDotRadius(
+  diameter: number,
+  page: { w: number; h: number },
+  viewBox: { w: number; h: number },
+): number | null {
+  const pagePerUnit = Math.min(page.w / viewBox.w, page.h / viewBox.h)
+  return pagePerUnit > 0 ? diameter / (2 * pagePerUnit) : null
+}
+
 /**
  * The slice of Observable's runtime this file needs. Declared here rather
  * than cast away, so the two calls below are checked.
