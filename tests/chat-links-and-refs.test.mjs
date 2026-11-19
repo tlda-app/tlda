@@ -4,11 +4,19 @@ import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { JSDOM } from 'jsdom'
+import React from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import MarkdownIt from 'markdown-it'
+import { marked } from 'marked'
+import { normalizeChatDisplayMathDelimiters } from '../shared/chat-math-normalize.mjs'
+import { rewriteBareLocalPaths } from '../shared/chat-local-link-safety.mjs'
+import { renderChatLine, esc, timeShort } from '../src/fleet/chat-render.mjs'
+import { groupFleetSearchResults } from '../shared/fleet-search-query.mjs'
 import { autoDereferenceChatHtml, documentPreviewTarget, slidePreviewTarget } from '../src/fleet/reference-preview.mjs'
 import { convertChatEvent } from '../src/fleet/convert-chat-event.mjs'
 import { parseDocPlace } from '../shared/doc-place.mjs'
 import * as canonical from '../shared/canonical-references.mjs'
-import { fleetSearchResultAgentChatFilter } from '../shared/filter-semantics.mjs'
+import { fleetSearchResultAgentChatFilter, fleetSearchResultParticipantLabel } from '../shared/filter-semantics.mjs'
 import { fleetFilterForPillDrop } from '../src/shapes/fleet-pill-drop-filter.ts'
 
 const read = name => readFileSync(new URL(`../src/shapes/${name}`, import.meta.url), 'utf8')
@@ -296,19 +304,186 @@ function searchMarkdownHarness(html) {
       useCallback: fn => fn,
       openMarkdownChipFromTarget: h.api.openMarkdownChipFromTarget,
       openChatMarkdownColumn: h.api.openChatMarkdownColumn,
-      editor: {}, shape: { id: 'shape:search' },
+      openChatPlaceLink: h.api.openChatPlaceLink,
+      editor: { markHistoryStoppingPoint() {} }, shape: { id: 'shape:search' },
       containerRef: { current: h.dom.window.document.querySelector('main') },
       docCtx: { projectName: 'selected-project' },
       addToast: error => errors.push(error),
     })
     h.dom.window.document.querySelector('main').addEventListener('click', out.run)
   }
-  return { ...h, errors, click(extra = {}) {
+  return { ...h, errors, click(extra = {}, target = h.target) {
     const event = new h.dom.window.MouseEvent('click', { bubbles: true, cancelable: true, button: 0, ...extra })
-    h.target.querySelector('em')?.dispatchEvent(event) ?? h.target.dispatchEvent(event)
+    ;(target.querySelector('em') || target).dispatchEvent(event)
     return event
   } }
 }
+
+// Render the actual Search result component, its Markdown function and Chat's
+// document-link decorator. Only canvas/transport boundaries are replaced.
+function renderedSearchHarness(results) {
+  const h = searchMarkdownHarness('')
+  const utilitySource = readFileSync(new URL('../src/fleet/utils.mjs', import.meta.url), 'utf8')
+  const utilityAst = ts.createSourceFile('utils.mjs', utilitySource, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+  const utilityBody = utilityAst.statements.filter(node => !ts.isImportDeclaration(node)).map(node => node.getText(utilityAst)).join('\n')
+  const utility = {}
+  runInNewContext(compile(utilityBody), { exports: utility, URL, window: h.dom.window, parseDocPlace,
+    _markedFallback: marked, getActiveMacros: () => ({}), normalizeChatDisplayMathDelimiters, rewriteBareLocalPaths,
+    isTldaUrl: href => new URL(href, h.dom.window.location.href).origin === h.dom.window.location.origin,
+  })
+  const renderMarkdown = evaluateFunction('FleetSearchShape.tsx', 'searchRenderMarkdown', {
+    md: new MarkdownIt({ html: true, breaks: true, linkify: true }), getActiveMacros: () => ({}), esc,
+  })
+  const renderChatMarkdown = evaluateFunction('FleetChatShape.tsx', 'tldaRenderMarkdown', { esc, renderMarkdownUtil: utility.renderMarkdown })
+  const ctx = { agentLabel: id => id, getNickClass: () => '', getAgentColor: () => '',
+    isHumanId: id => id === 'fleet:reader', getAgents: () => [], getTasks: () => [], tldaToken: null, renderMarkdown }
+  const cards = [], chats = [], tabs = []
+  h.dom.window.open = (...args) => tabs.push(args)
+  h.dom.window.__tldraw_editor__ = { markHistoryStoppingPoint() {} }
+  const imports = {
+    tldraw: { stopEventPropagation: event => event.stopPropagation() },
+    './InlineDocShape': { docPlaceCard: (url, title) => ({ url, title }), createDocCardBeside: (...args) => cards.push(args) },
+    '../authToken': { appendToken: url => url },
+    '../fleet/fleet-data.mjs': { convertChatEvent },
+    '../fleet/chat-render.mjs': { renderChatLine, esc, timeShort },
+    '../fleet/utils.mjs': { docPlaceChips: utility.docPlaceChips },
+    '../fleet/search-query': { groupFleetSearchResults },
+    '../../shared/filter-semantics.mjs': { fleetSearchResultParticipantLabel },
+    '../../shared/canonical-references.mjs': canonical,
+  }
+  const view = {}
+  runInNewContext(compile(read('FleetSearchResultsView.tsx')), { exports: view, React, window: h.dom.window, require: name => {
+    assert.ok(name in imports, name)
+    return imports[name]
+  } })
+  const tree = view.FleetSearchResultsView({ results, loading: false, searched: true,
+    expandedSearchGroups: {}, setExpandedSearchGroups() {}, ctx, agents: [], onOpenChatForResult: result => chats.push(result) })
+  h.dom.window.document.querySelector('main').innerHTML = renderToStaticMarkup(tree)
+  // SSR keeps the actual markup; attach the component's real row/control
+  // pointer callbacks so the separate document-row and Open-in-chat controls run.
+  const elements = []
+  function walk(node) {
+    if (Array.isArray(node)) { node.forEach(walk); return }
+    if (!React.isValidElement(node)) return
+    if (node.props.onPointerDown || node.props.onPointerUp) elements.push(node)
+    walk(node.props.children)
+  }
+  walk(tree)
+  for (const node of elements) {
+    const selector = '.' + node.props.className.split(' ').join('.')
+    const candidates = [...h.dom.window.document.querySelectorAll(selector)]
+    const element = candidates.find(el => !el.dataset.testWired)
+    assert.ok(element, selector)
+    element.dataset.testWired = 'true'
+    for (const [name, type] of [['onPointerDown', 'pointerdown'], ['onPointerUp', 'pointerup']]) {
+      if (node.props[name]) element.addEventListener(type, node.props[name])
+    }
+  }
+  return { ...h, cards, chats, tabs, ctx, renderChatMarkdown, press(target) {
+    for (const type of ['pointerdown', 'pointerup']) target.dispatchEvent(new h.dom.window.MouseEvent(type, { bubbles: true, clientX: 2, clientY: 3 }))
+  } }
+}
+
+const sharedProposalHref = '/docs/other/app/notes/proposal.html#whole-proposal'
+const conversationResult = text => ({ id: 10000001, type: 'chat', from: 'fleet:writer', to: 'fleet:reader', text, timestamp: '2026-01-01T00:00:00Z' })
+
+test('Search conversation renders and opens the identical authored Chat document link at its addressed place', async () => {
+  const result = conversationResult(`Here is [one proposal for the whole revision](${sharedProposalHref}).`)
+  const h = renderedSearchHarness([result])
+  const link = h.dom.window.document.querySelector('.message-body a')
+  assert.ok(link.matches('a.chat-link[data-doc-url]'), 'actual result markup carries the normal Chat document address')
+  assert.equal(link.getAttribute('href'), sharedProposalHref)
+  assert.equal(link.target, '_blank', 'modified-click browser destination is retained')
+  const chat = setup(renderChatLine(convertChatEvent(result), { ...h.ctx, renderMarkdown: h.renderChatMarkdown }))
+  const chatLink = chat.dom.window.document.querySelector('.message-body a')
+  for (const state of [h, chat]) state.imports['./document-download.mjs'].documentSourceFile = async () => ({ owner: 'other', file: 'notes/proposal.md' })
+  assert.equal(chat.api.openChatPlaceLink({ markHistoryStoppingPoint() {} }, chatLink), true)
+  assert.equal(h.click({}, link).defaultPrevented, true)
+  assert.equal(h.click({}, link).defaultPrevented, true)
+  await settled()
+  assert.equal(h.markdownPanels.length, 1, 'repeated click opens once')
+  assert.equal(chat.markdownPanels.length, 1)
+  assert.deepEqual(JSON.parse(JSON.stringify(h.markdownPanels[0].slice(2))), JSON.parse(JSON.stringify(chat.markdownPanels[0].slice(2))))
+  assert.equal(h.markdownPanels[0][5], sharedProposalHref.replace('/app/', '/').split('#')[0])
+  assert.equal(h.markdownPanels[0][6].slideId, 'whole-proposal')
+  assert.equal(h.markdownPanels[0][7], 'rendered-url')
+  assert.equal(h.dom.window.location.search, '?project=course')
+  assert.equal(h.opened.length + h.cards.length + h.tabs.length, 0)
+  h.dom.window.close(); chat.dom.window.close()
+})
+
+test('Search conversation keeps modified and external links native and reports document-open failures', async () => {
+  const h = renderedSearchHarness([conversationResult(`[proposal](${sharedProposalHref}) [external](https://outside.example/page)` )])
+  const links = h.dom.window.document.querySelectorAll('.message-body a')
+  for (const extra of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }]) {
+    assert.equal(h.click(extra, links[0]).defaultPrevented, false)
+  }
+  assert.equal(h.click({}, links[1]).defaultPrevented, false)
+  await settled()
+  assert.equal(h.markdownPanels.length + h.opened.length, 0)
+  assert.equal(links[1].href, 'https://outside.example/page')
+  h.imports['./document-download.mjs'].documentSourceFile = async () => { throw new Error('source unavailable') }
+  assert.equal(h.click({}, links[0]).defaultPrevented, true)
+  await settled()
+  assert.ok(h.errors.some(error => error.severity === 'error' && error.title.includes('source unavailable')))
+  assert.equal(h.markdownPanels.length + h.opened.length, 0)
+  h.dom.window.close()
+})
+
+test('Search conversation document links retain source lines, reveal frames and historical versions', async () => {
+  for (const [href, expected] of [
+    ['/docs/other/deck.html#L12@shared/lemma.qmd', { url: '/docs/other/deck.html', line: 12, file: 'shared/lemma.qmd' }],
+    ['/docs/other/app/deck.html#argument:frame-3', { url: '/docs/other/deck.html#argument:frame-3' }],
+    ['/docs/other/history/shadow-abcdef1/quarto/deck.html#argument:frame-2', { url: '/docs/other/history/shadow-abcdef1/quarto/deck.html#argument:frame-2' }],
+  ]) {
+    const h = renderedSearchHarness([conversationResult(`[place](${href})`)])
+    const link = h.dom.window.document.querySelector('.message-body a')
+    assert.equal(h.click({}, link).defaultPrevented, true)
+    await settled()
+    assert.equal(h.opened.length, 1)
+    assert.deepEqual({ ...h.opened[0][3] }, { ...expected, title: 'place' })
+    assert.equal(h.dom.window.location.search, '?project=course')
+    h.dom.window.close()
+  }
+})
+
+test('Search rendered Markdown attachment chips still use the existing live-file open', async () => {
+  const h = renderedSearchHarness([conversationResult('[proposal](/api/file?path=uploads/proposal.md)')])
+  const chip = h.dom.window.document.querySelector('.message-body .ref-chip-doc')
+  assert.ok(chip, 'the actual conversation renderer makes the Markdown file chip')
+  assert.equal(h.click({}, chip).defaultPrevented, true)
+  await settled()
+  assert.equal(h.markdownPanels.length, 1)
+  assert.equal(h.markdownPanels[0][4].materializedSourcePath, 'uploads/proposal.md')
+  assert.ok(h.requests.includes('/api/projects/selected-project/parts'))
+  assert.equal(h.opened.length, 0)
+  h.dom.window.close()
+})
+
+test('Search Open-in-chat and document-content card/project actions remain separate from conversation links', async () => {
+  const message = conversationResult(`[proposal](${sharedProposalHref})`)
+  const h = renderedSearchHarness([message,
+    { id: 'doc1', type: 'document_content', project: 'other', file: 'chapter.qmd', line: 12, cardUrl: '/docs/other/chapter.html', text: 'match' },
+    { id: 'doc2', type: 'document_content', project: 'other', file: 'paper.tex', text: `[proposal](${sharedProposalHref})` },
+  ])
+  const opener = h.dom.window.document.querySelector('.search-result-open')
+  h.press(opener)
+  assert.equal(h.click({}, opener).defaultPrevented, false)
+  assert.deepEqual(h.chats, [message])
+  const rows = h.dom.window.document.querySelectorAll('.fleet-search-result-documents')
+  h.press(rows[0])
+  assert.equal(h.cards.length, 1)
+  assert.equal(h.cards[0][3].url, '/docs/other/chapter.html#L12')
+  h.press(rows[1])
+  assert.equal(h.tabs.length, 1)
+  assert.equal(h.tabs[0][0], 'https://app.example.test/?project=other')
+  const documentLink = rows[1].querySelector('a')
+  assert.equal(documentLink.hasAttribute('data-doc-url'), false, 'document-content markup was not changed')
+  assert.equal(h.click({}, documentLink).defaultPrevented, false)
+  await settled()
+  assert.equal(h.markdownPanels.length + h.opened.length, 0)
+  h.dom.window.close()
+})
 
 test('Search Markdown chips open once in the existing panel and cancel raw-file navigation', async () => {
   const h = searchMarkdownHarness('<a class="ref-chip ref-chip-doc" data-path="/author/proposal.md" data-url="/api/file?path=uploads/proposal.md" href="/api/file?path=uploads/proposal.md"><em>proposal</em></a>')

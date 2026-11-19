@@ -539,7 +539,7 @@ function docPlaceChip(href, label) {
   return `<a href="${fullHref}" target="_blank" class="chat-link" data-doc-url="${url}"${attrs}>${text}</a>`
 }
 
-function docPlaceChips(html) {
+export function docPlaceChips(html) {
   // Authored links: `[text](/docs/...#L420)`, and bare URLs linkified above.
   html = html.replace(/<a\b[^>]*\bhref="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g, (whole, href, inner) => {
     if (isDocAppRoute(href)) return docAppAuthoredLink(whole, href)

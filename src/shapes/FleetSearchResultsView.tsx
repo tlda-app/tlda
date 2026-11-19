@@ -5,6 +5,7 @@ import { createDocCardBeside, docPlaceCard } from './InlineDocShape'
 import { appendToken } from '../authToken'
 import { convertChatEvent } from '../fleet/fleet-data.mjs'
 import { renderChatLine, esc, timeShort } from '../fleet/chat-render.mjs'
+import { docPlaceChips } from '../fleet/utils.mjs'
 import { groupFleetSearchResults, type FleetSearchResultGroup } from '../fleet/search-query'
 import { fleetSearchResultParticipantLabel } from '../../shared/filter-semantics.mjs'
 // @ts-ignore — vanilla JS module
@@ -182,7 +183,9 @@ export function FleetSearchResultsView({
       ? renderProjectAgentSearchLine(r, ctx, agents)
       : r.type === 'document_content'
         ? renderDocumentContentSearchLine(r, ctx)
-        : renderChatLine(convertChatEvent(rawEvent), ctx)
+        : renderChatLine(convertChatEvent(rawEvent), groupId === 'conversation'
+          ? { ...ctx, renderMarkdown: (text: string) => docPlaceChips(ctx.renderMarkdown(text)) }
+          : ctx)
     if (!lineHtml) return null
     // A document hit is a place: tap puts a card of it beside the panel, drag
     // puts one where it is dropped. A hit nothing renders as HTML (LaTeX) has

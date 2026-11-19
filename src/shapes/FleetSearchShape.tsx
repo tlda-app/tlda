@@ -50,7 +50,7 @@ import { useFleetInteractionFrame } from '../wm/useFleetInteractionFrame'
 import { FleetSearchResultsView, noteSearchPressStart, searchPressVerified, visibleFleetSearchResultCount } from './FleetSearchResultsView'
 import { usePillDrag as useCanonicalPillDrag } from './FleetAgentsShape'
 import { ProjectContext } from '../PanelContext'
-import { openChatMarkdownColumn, openMarkdownChipFromTarget } from './fleet-chat-markdown-open'
+import { openChatPlaceLink, openChatMarkdownColumn, openMarkdownChipFromTarget } from './fleet-chat-markdown-open'
 import { useProjectPreambleMacros } from '../fleet/useProjectPreambleMacros'
 import './fleet-chat.css'
 
@@ -363,6 +363,12 @@ function FleetSearchInner({ shape }: { shape: any }) {
   const docCtx = useContext(ProjectContext)
   const handleResultClick = useCallback((e: React.MouseEvent) => {
     if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+    if ((e.target as HTMLElement).closest('.fleet-search-result-conversation')
+      && openChatPlaceLink(editor, e.target as HTMLElement, containerRef.current, message => addToast({ title: message, severity: 'error' }))) {
+      e.preventDefault()
+      e.stopPropagation()
+      return
+    }
     openMarkdownChipFromTarget({
       target: e.target as HTMLElement,
       stopPropagation: () => { e.preventDefault(); e.stopPropagation() },
