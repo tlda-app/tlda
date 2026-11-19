@@ -5,6 +5,10 @@ import { outputPath, writeOutputText } from './tool-output.mjs'
 // The delivered result itself contains immutable uploaded bytes and provenance.
 const pending = new Map()
 
+export function pendingViewsFor(ownerId) {
+  return [...pending.values()].filter(mailbox => ownerId && mailbox.ownerId === ownerId)
+}
+
 function stable(value) {
   if (Array.isArray(value)) return value.map(stable)
   if (value && typeof value === 'object') return Object.fromEntries(Object.keys(value).sort().map(k => [k, stable(value[k])]))

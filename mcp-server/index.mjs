@@ -68,7 +68,7 @@ import { CONFIG_DIR, getActiveEnvName, getFleetServerUrl, getServerUrl, DEFAULT_
 import { tldaFetch as _tldaFetch } from '../shared/http-client.mjs'
 import { uploadBufferToServer, uploadFileToServer } from '../shared/chat-file-processing.mjs'
 import { sha256Buffer } from '../shared/inbox-reference-materialization.mjs'
-import { startViewPreparation } from './lib/view-result.mjs'
+import { pendingViewsFor, startViewPreparation } from './lib/view-result.mjs'
 import { createDocumentReader } from './lib/document-reader.mjs'
 import { ATTEND_TOOL, REHEARSE_TOOL, SOURCE_TOOL, VIEW_TOOL } from './lib/document-tools.mjs'
 import { createDeckRehearsal } from './lib/deck-rehearsal.mjs'
@@ -3381,7 +3381,7 @@ const handleToolWithOutput = withToolOutput(async (request) => {
     if (!project) return { content: [{ type: 'text', text: 'view: `project` is required.' }], isError: true };
     let resolved;
     try {
-      resolved = await resolveDeckForRead(project, { deckFile: args?.file ?? args?.deckFile });
+      resolved = await resolveDeckForRead(project, { deckFile: args.file ?? args.deckFile, version: args.version });
     } catch (e) {
       return { content: [{ type: 'text', text: e.message }], isError: true };
     }
@@ -3507,9 +3507,12 @@ const handleToolWithOutput = withToolOutput(async (request) => {
     if (!args?.project) return { content: [{ type: 'text', text: 'view: `project` is required.' }], isError: true };
     const callerAgentId = activeAgentId() || process.env.FLEET_ID || null;
     return startViewPreparation({ args, scope: { threadId, env: getActiveEnvName() },
-      start: () => startOperationMailbox('document-view', { label: args.project, project: args.project }, { timeoutMs: 15 * 60_000 }),
+      start: () => startOperationMailbox('document-view', {
+        label: args.project, project: args.project, version: args.version,
+        selection: args.range ?? args.title ?? args.slideId ?? args.heading ?? args.lines,
+      }, { timeoutMs: 15 * 60_000 }),
       receipt: mailbox => operationMailboxStartedResult(mailbox, {
-        extra: `selection: ${JSON.stringify(args)}\nPreparing the selected view and image uploads. Completion includes the captured images and document version; no repeat call is needed.`,
+        extra: `selection: ${JSON.stringify(args)}\nThe capture is running. Wait for the completion notice, then call inbox() to read the frames for this request.`,
       }),
       prepare: () => documentReader.runView({ ...args, agentId: callerAgentId }),
       upload: (bytes, filename) => uploadBufferToServer(bytes, filename, getFleetServerUrl()),
@@ -3519,6 +3522,7 @@ const handleToolWithOutput = withToolOutput(async (request) => {
 
   // Dispatch to fleet tools
   const fleetContext = { threadId, toolUseId, deliverToolOutput: request.deliverToolOutput };
+  if (name === 'inbox') fleetContext.pendingViews = () => pendingViewsFor(activeAgentId());
   if (name === 'chat_plan' && args?.deck) {
     try {
       const resolved = await resolveDeckForRead(args.deck);

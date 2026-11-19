@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createServer } from 'node:http'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { marked } from 'marked'
@@ -130,6 +130,9 @@ test('completed view survives mailbox persistence and renders/consumes the exact
     assert.equal(images.length, 1, 'typed attachment and markdown must not duplicate pixels')
     assert.equal(sha256Buffer(Buffer.from(images[0].data, 'base64')), attachment.sha256)
     assert.match(consumed.line, /revision old/)
+    assert.match(consumed.line, /Attached images: 1 of 1/)
+    const localFile = JSON.parse(consumed.line.match(/File on this machine: (".*")/)[1])
+    assert.equal(sha256Buffer(readFileSync(localFile)), attachment.sha256)
 
     const saved = JSON.stringify(event)
     await uploadViewResult({ ...original, provenance: { ...original.provenance, identity: { sourceRevision: 'new', buildId: 'new' } } },
@@ -141,6 +144,8 @@ test('completed view survives mailbox persistence and renders/consumes the exact
     corrupted = true
     const rejected = await resolveInboxMessage({ ...event, id: event.id + 100 }, resolvers)
     assert.match(rejected.line, /sha256 mismatch/)
+    assert.match(rejected.line, /Attached images: 0 of 1/)
+    assert.doesNotMatch(rejected.line, /File on this machine:/)
     assert.equal(formatInboxContent({ text: rejected.line, messages: [rejected] }).filter(b => b.type === 'image').length, 0)
   } finally {
     await store.close()

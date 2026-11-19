@@ -7,6 +7,7 @@ import test, { after } from 'node:test'
 import { withOutputOption, withToolOutput } from './lib/tool-output.mjs'
 import { ATTEND_TOOL, REHEARSE_TOOL, SOURCE_TOOL, VIEW_TOOL } from './lib/document-tools.mjs'
 import { createDocumentReader } from './lib/document-reader.mjs'
+import { pendingViewsFor } from './lib/view-result.mjs'
 import * as deck from './lib/deck-capture.mjs'
 import { operationMailboxStartedResult } from '../shared/operation-mailbox.mjs'
 import { resolveMarkdownSelectorBody } from './lib/markdown-selector-body.mjs'
@@ -78,7 +79,7 @@ const context = vm.createContext({
   withOutputOption, withToolOutput, SOURCE_TOOL, VIEW_TOOL, REHEARSE_TOOL, ATTEND_TOOL, getFleetTools,
   CallToolRequestSchema: {}, server: { setRequestHandler: (_, handler) => { dispatch = handler } },
   noteClientRequest() {}, educationGate: async () => null, TOOLS_NEEDING_BUILD: new Set(),
-  documentReader: reader, handleFleetTool,
+  documentReader: reader, handleFleetTool, pendingViewsFor, activeAgentId: () => 'fleet:reader',
   // rehearse/attend behaviour is covered in lib/deck-rehearsal.test.mjs; here only dispatch parity.
   deckRehearsal: {
     rehearse: async args => ({ content: [{ type: 'text', text: `rehearse ${args.action}` }, { type: 'image', data: 'cG5n', mimeType: 'image/png' }] }),
@@ -87,9 +88,10 @@ const context = vm.createContext({
   listAnnotations: async () => ({ annotations: [] }), collectDrawnShapes: async () => [],
   // Only the 'deck' project is a slide deck, as on a real server; a screenshot
   // of a deck is refused (the canvas cannot draw slides), so 'paper' is not one.
-  resolveDeckForRead: async project => {
+  resolveDeckForRead: async (project, { version } = {}) => {
     if (project !== 'deck') throw new Error(`deck: project "${project}" has no slides deck page`)
-    return { deckFile: 'deck.html', deckHtml: '<section>text</section>', slides: [{ index: 0, frames: 1, title: 'Accepted text', id: 'accepted' }] }
+    return { deckFile: 'deck.html', deckHtml: '<section>text</section>', buildId: version ? `shadow-${version}` : 'current',
+      slides: [{ index: 0, frames: 1, title: 'Accepted text', id: 'accepted' }] }
   },
   ...deck, CONFIG_DIR: dir, PROJECT_ROOT: path.resolve(import.meta.dirname, '..'),
   runDeckRead: async () => deck.assembleDeckReadBlocks({ states, manifest: { artifactId: 'a'.repeat(64), capturedAt: event.timestamp }, pngBytesFor: () => Buffer.from('png') }),
@@ -134,6 +136,13 @@ const toolCases = [
   ['rehearse', { action: 'status', rehearsalId: 'deck-1' }], ['attend', { action: 'status', attendanceId: 'deck-1-att-1' }],
   ['region_transfer', { source_file: path.join(dir, 'source.md'), source_start_line: 1, source_end_line: 1, target_file: path.join(dir, 'target.md'), target_start_line: 1, target_end_line: 1, expected: 'before' }],
 ]
+test('overview resolves the requested build and still defaults to the current build', async () => {
+  for (const [version, expected] of [['abcdef1', 'shadow-abcdef1'], [undefined, 'current']]) {
+    const result = await dispatch({ params: { name: 'view', arguments: { project: 'deck', overview: true, version } } })
+    assert.equal(JSON.parse(result.content[0].text).buildId, expected)
+  }
+})
+
 test('every advertised tool has a dispatch parity/failure case or the asynchronous view completion test', () => {
   assert.deepEqual([...toolCases.map(([name]) => name), 'view'].sort(), Array.from(context.catalog.tools, tool => tool.name).sort())
 })

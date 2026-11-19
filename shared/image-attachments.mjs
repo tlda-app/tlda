@@ -305,7 +305,7 @@ export async function resolveEventImages(attachments, {
       if (block) {
         describes.push(describe)
         blocks.push(block)
-        results.push({ att, describe, block })
+        results.push({ att, describe, block, localPath: m.path })
       } else {
         describes.push(describe)
         failures.push(failure)

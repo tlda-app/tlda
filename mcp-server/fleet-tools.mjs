@@ -2947,7 +2947,9 @@ export async function resolveInboxMessage(message, resolvers) {
     fetcher: fleetFetch,
     fsImpl: fs,
   });
-  const imageDescribeById = new Map(eventImages.results.map(r => [String(r.att.id), r.describe]));
+  const viewComplete = message.metadata?.mailbox_kind === 'document-view' && message.metadata.status === 'completed';
+  const imageDescribeById = new Map(eventImages.results.map(r => [String(r.att.id),
+    viewComplete && r.localPath ? `${r.describe}\n  File on this machine: ${JSON.stringify(r.localPath)}` : r.describe]));
   const describedImageIds = new Set();
   const imageDescribeFor = (id) => {
     const d = imageDescribeById.get(String(id));
@@ -2998,7 +3000,7 @@ export async function resolveInboxMessage(message, resolvers) {
   // attachment with no mention is evidence the reader would otherwise miss.
   const unreferencedDescribes = eventImages.results
     .filter(r => !describedImageIds.has(String(r.att.id)))
-    .map(r => r.describe);
+    .map(r => imageDescribeById.get(String(r.att.id)));
   const imageBlock = unreferencedDescribes.length ? `\n${unreferencedDescribes.join('\n')}` : '';
   const reminder = message.metadata?.chatReminder ? `\n⚠️ ${message.metadata.chatReminder}` : '';
   const pendingFootnote = renderedPendingPlaceholder || hasPendingAttachmentPlaceholders(message.metadata, readerId)
@@ -3011,6 +3013,10 @@ export async function resolveInboxMessage(message, resolvers) {
   const recipientDelivery = (message.metadata?.recipient_delivery || [])
     .find(d => d?.recipient === readerId) || null;
   const idHint = message.id ? `, id:${message.id}` : '';
+  const viewIdentity = message.metadata?.detail?.identity;
+  const viewSummary = viewComplete
+    ? `View capture finished${viewIdentity?.sourceRevision ? ` · ${viewIdentity.sourceRevision}` : ''}. Attached images: ${eventImages.blocks.length} of ${eventImages.results.length}.\n`
+    : '';
   const taskOpenHint = message.task_id ? ` · open \`thread({ task_id: "${message.task_id}" })\`` : '';
   return {
     id: message.id,
@@ -3039,7 +3045,7 @@ export async function resolveInboxMessage(message, resolvers) {
     // a formatter, not a filter (Skip: "show me what you experience, nicely
     // formatted… written in proper markdown"). `\n` renders as a line break
     // (marked `breaks:true`).
-    line: `**${fromLabel}**${idHint}${docHint}  ·  reply \`chat(to: "${message.from}")\`${taskOpenHint}\n${imgResolvedText}${imageBlock}${pendingFootnote}${reminder}`,
+    line: `**${fromLabel}**${idHint}${docHint}  ·  reply \`chat(to: "${message.from}")\`${taskOpenHint}\n${viewSummary}${imgResolvedText}${imageBlock}${pendingFootnote}${reminder}`,
   };
 }
 
@@ -3190,10 +3196,7 @@ export function formatRaisedUnreadText(rows = [], data = null, now = Date.now())
  * The inbox's page, announced at both ends.
  *
  * The body already said "Page-limited: N/M unread messages shown" at the top and
- * then stopped there — a warning with no instruction, and the reader who needs it
- * is at the bottom, having just read the page. The continuation is `drain`
- * rather than a cursor: paging here is oldest-first and acknowledges as it goes,
- * so "the next page" for a backlog is the whole backlog written to a file.
+ * then stopped there. Describe both the next page with images and the text export.
  */
 export function formatInboxText(opts) {
   const body = formatInboxBody(opts);
@@ -3205,7 +3208,7 @@ export function formatInboxText(opts) {
     shown,
     total,
     noun: 'unread message',
-    nextCall: 'inbox({ drain: true }) — reads every page, acknowledging as it goes, and writes the lot to a file.',
+    nextCall: 'inbox() returns the next unread page with its images. inbox({ drain: true }) saves the remaining messages as Markdown and acknowledges them.',
   });
   return footer ? `${body}\n\n${footer}` : body;
 }
@@ -5238,6 +5241,11 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       set: (id, brief) => briefUpdates.set(id, brief),
     } : _inboxBriefSeen;
     let text = formatInboxText({ mode: view, task: data.task || null, tasks: data.tasks || null, messages, counts: data.counts || null, briefSeen });
+    const pendingViews = context.pendingViews?.() || [];
+    if (pendingViews.length) {
+      const requests = pendingViews.map(({ id, meta }) => `- ${meta.project}${meta.selection ? ` · ${meta.selection}` : ''}${meta.version ? ` · version ${meta.version}` : ''} · ${id}`);
+      text += `\n\n## View requests still preparing in this session\n\n${requests.join('\n')}\n\nEach request sends a notice when its result is ready.`;
+    }
     // File delivery must finish before either acknowledgment consumes mail.
     // A path preflight is insufficient: writing or renaming can still fail.
     const delivered = context.deliverToolOutput

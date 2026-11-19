@@ -4,7 +4,7 @@ import test from 'node:test'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { startViewPreparation, uploadViewResult } from './view-result.mjs'
+import { pendingViewsFor, startViewPreparation, uploadViewResult } from './view-result.mjs'
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64')
 const result = revision => ({ content: [
@@ -51,7 +51,7 @@ test('receipt precedes slow metadata and uploads; repeated pending calls share t
   const before = performance.now()
   const options = {
     args: { project: 'fixture', heading: 'Example' }, scope: 'test',
-    start: () => ({ id: 'mailbox-fixture' }), receipt: mailbox => ({ id: mailbox.id }),
+    start: () => ({ id: 'mailbox-fixture', ownerId: 'reader' }), receipt: mailbox => ({ id: mailbox.id }),
     prepare: async () => { preparations++; return result('old') },
     upload: async bytes => { uploads++; assert.deepEqual(bytes, png); await gate; return { url: 'https://example.test/old.png' } },
     deliver: (mailbox, status, detail) => delivered({ mailbox, status, detail }),
@@ -63,8 +63,12 @@ test('receipt precedes slow metadata and uploads; repeated pending calls share t
   await new Promise(resolve => setTimeout(resolve, 100))
   assert.equal(preparations, 1)
   assert.equal(uploads, 1)
+  assert.deepEqual(pendingViewsFor('reader').map(view => view.id), [receipt.id])
+  assert.deepEqual(pendingViewsFor('another-reader'), [])
   finishUpload()
   const completed = await completion
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(pendingViewsFor('reader'), [])
   assert.equal(completed.status, 'completed')
   assert.equal(completed.detail.identity.sourceRevision, 'old')
   assert.ok(receiptMs < 50)
