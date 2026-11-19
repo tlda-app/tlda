@@ -24,6 +24,7 @@ function printUsage(stream = process.stdout) {
       'Options:',
       '  --html <built.html|url>   Rendered Reveal HTML file or URL to measure alongside a .qmd deck',
       '  --qmd <deck.qmd>          Source .qmd file to score alongside a rendered .html target',
+      '  --auth-origin <origin>    Use the configured read credential only for this rendered origin',
       '  --slide <N|N-M|N,M>       Check only specific 1-based slide index(es)',
       '  --annotations <json>      Pre-measured block annotations/measurements JSON for PCFG scoring',
       '  --measurements <json>     Alias for --annotations <json>',
@@ -73,6 +74,8 @@ export function parseSlideCheckArgs(argv) {
       opts.html = arg.slice('--html='.length)
     } else if (arg === '--qmd') {
       opts.qmd = argv[++i] ?? null
+    } else if (arg === '--auth-origin') {
+      opts.authOrigin = argv[++i] ?? null
     } else if (arg.startsWith('--qmd=')) {
       opts.qmd = arg.slice('--qmd='.length)
     } else if (arg === '--slide' || arg === '--slides') {
@@ -137,6 +140,7 @@ export async function runSlideCheck(rawOptions = {}) {
   if (htmlTarget) {
     geometryResult = await checkSlideGeometry(htmlTarget, {
       slides: opts.slide,
+      authOrigin: opts.authOrigin,
     })
   }
 

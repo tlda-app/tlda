@@ -1310,7 +1310,8 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
         mark('headAdvanced')
       }
 
-      lifecycle.recordRevisionAdmission(name, sourceRevision, acceptSeq, await readRevisionActor(git, sourceRevision))
+      const revisionActor = await readRevisionActor(git, sourceRevision)
+      lifecycle.recordRevisionAdmission(name, sourceRevision, acceptSeq, revisionActor)
       mark('admissionRecorded')
 
       // These reports were produced against this immutable instance. Apply
@@ -1333,6 +1334,7 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
             const finalized = await finalizeBuildVersion({
               ...details,
               name,
+              revisionActor,
               projDir: instanceProject,
               snapshotSourceDir: join(instanceProject, 'source'),
               expectedHistoryHead: acceptedHistory.hash,

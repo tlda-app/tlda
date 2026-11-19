@@ -810,6 +810,17 @@ export async function checkSlideGeometry(target, options = {}) {
       colorScheme: 'light',
     })
 
+    if (options.authOrigin) {
+      const { getReadToken, getFleetServerUrl } = await import('../../shared/config.mjs')
+      const origin = new URL(options.authOrigin).origin
+      if (!isUrl || new URL(target).origin !== origin || new URL(getFleetServerUrl()).origin !== origin) {
+        throw new Error('Slide authentication origin must match the configured fleet server and target')
+      }
+      const token = getReadToken()
+      if (!token) throw new Error('No configured credential for the retained slide render')
+      await page.context().addCookies([{ name: 'tlda_token', value: token, url: origin, httpOnly: true, sameSite: 'Lax' }])
+    }
+
     await page.goto(resolvedUrl, { waitUntil: 'load', timeout: timeoutMs })
     await page.evaluate(() => (document.fonts ? document.fonts.ready : Promise.resolve()))
 

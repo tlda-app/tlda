@@ -26,6 +26,7 @@ import { attributeEditsToBuilds, editsFromActivity } from '../lib/edit-bridge-at
 import { summarizeChange } from '../lib/edit-bridge-change.mjs'
 import { loadProofInfo, dryRunInvalidation } from '../lib/invalidation-graph.mjs'
 import { loadSynctex, sourceTextSpanToPdfSpans } from '../lib/synctex-query.mjs'
+import { retainedBuildFile } from '../lib/retained-build-file.mjs'
 
 async function pathExists(path) {
   try {
@@ -237,6 +238,21 @@ async function _createHighlightShape(docName, span, color, xColumnOffset, yColum
 }
 
 const router = Router({ mergeParams: true })
+
+// Operator tooling reads the original retained render, including its relative
+// assets. This route never rebuilds a missing artifact or follows a selection.
+router.get('/retained/:branch/:root/:buildId/*', requireOperatorWrite, async (req, res) => {
+  try {
+    const { name: project, branch, root, buildId } = req.params
+    const held = await retainedBuildFile({ project, branch, root, buildId, file: req.params[0] })
+    res.set('Cache-Control', 'private, max-age=31536000, immutable')
+    res.set('X-Tlda-Source-Revision', held.provenance.sourceRevision)
+    res.set('X-Tlda-Build-Id', held.provenance.buildId)
+    res.sendFile(held.path)
+  } catch (error) {
+    res.status(404).json({ error: `Retained build unavailable: ${error.message}` })
+  }
+})
 
 /**
  * GET /shadow/diff?ref1=<hash>&ref2=<hash> — Diff between two shadow repo refs.

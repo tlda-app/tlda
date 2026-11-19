@@ -81,6 +81,10 @@ test('committed qmd-only build version emits one truthful success build-card', a
       generated_at: new Date().toISOString(),
       files: ['index.qmd', 'lectures/lecture.qmd'],
     }))
+    const artifact = { project: name, branch: 'main', buildId: 'build-1', sourceRevision: edited }
+    writeFileSync(join(second.project, 'output', 'page-info.json'), JSON.stringify([
+      { file: 'lectures/lecture.html', source: { file: 'lectures/lecture.qmd' }, slides: [{}], build: artifact },
+    ]))
 
     const calls = []
     stubReporter(calls)
@@ -95,6 +99,7 @@ test('committed qmd-only build version emits one truthful success build-card', a
       ],
       sourceRevision: edited,
       acceptSeq: 2,
+      revisionActor: { actor: 'fleet:writer', actorUnknown: null },
       lastBuildSuccess: null,
     })
 
@@ -107,6 +112,10 @@ test('committed qmd-only build version emits one truthful success build-card', a
     assert.equal(card.summary, null)
     assert.deepEqual(card.lintFindings, [])
     assert.equal(card.buildFailed, undefined)
+    assert.equal(card.completion.hash, recorded.hash)
+    assert.equal(card.completion.sourceRevision, edited)
+    assert.equal(card.completion.actor, 'fleet:writer')
+    assert.deepEqual(card.completion.decks[0].artifact, artifact)
     assert.deepEqual(card.buildFiles, ['index.qmd', 'lectures/lecture.qmd'])
     assert.deepEqual(card.warnings.map(w => w.file), ['lectures/lecture.qmd'],
       'the app\'s own WARN reaches the card; compiler noise does not')

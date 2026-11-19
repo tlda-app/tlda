@@ -194,6 +194,8 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], declare
       // builds.
       build: {
         buildId: held.buildId,
+        project: held.provenance.project,
+        branch: held.heldOn,
         sourceRevision: held.provenance.sourceRevision,
         retainedAt: held.provenance.retainedAt,
         ...(held.provenance.referencedSources?.length ? { referencedSources: held.provenance.referencedSources } : {}),

@@ -35,6 +35,7 @@ if (!process.argv.includes('--i-am-tlda-cli')) {
 import { brokerPasswordEnvironment } from './lib/broker-password-at-start.mjs'
 import { APP_LANE_ADDRESS, APP_LANE_LABEL, buildCardRecipients, createUnattributedNotice, workingAgentIdsFromStore } from './lib/build-card-recipients.mjs'
 import { buildCardMetadata } from './lib/build-timings.mjs'
+import { publishBuildCompletion } from './lib/build-completion.mjs'
 import { launchMetadataDiffPatch, preserveRecordedLaunchMetadata } from './lib/agent-launch-metadata.mjs'
 import { createSyncWarningNotices } from './lib/sync-warning-notices.mjs'
 import { createFigureProseMemory, figureProseChangesInShadow } from './lib/figure-prose-lint.mjs'
@@ -3976,6 +3977,7 @@ async function reportDaemonEventFailure(msg, operation, error) {
 
 // Unattributed build cards reach the app lane once per project per window.
 const noteUnattributedBuildCard = createUnattributedNotice()
+const noteCompletionFailure = createUnattributedNotice()
 const noteFigureProse = createFigureProseMemory()
 
 // Tell browsers to refresh their project list when project state changes.
@@ -3992,6 +3994,22 @@ onGlobalEvent(async (event) => {
     }
   }
   if (event?.type === 'build-card' && fleetStore && event.name) {
+    if (event.completion) {
+      try {
+        await publishBuildCompletion(event.completion, {
+          store: fleetStore, push: pushFilteredEvent,
+          noteUnattributed: noteUnattributedBuildCard, tellAppLane,
+        })
+      } catch (error) {
+        event.completionFailure = { name: event.name, hash: event.completion.hash,
+          sourceRevision: event.completion.sourceRevision, reason: error.message, observedAt: new Date().toISOString() }
+      }
+    }
+    if (event.completionFailure && noteCompletionFailure(event.name)) {
+      const failure = event.completionFailure
+      await tellAppLane(`Grammar completion publication failed for ${failure.name}, source ${failure.sourceRevision}, build ${failure.hash}: ${failure.reason}. Observed at ${failure.observedAt}. The committed build was recorded; this revision's automatic Grammar check is not established.`,
+        { type: 'build_completion_failed', ...failure })
+    }
     const { name: docName, hash, lintFindings = [], mirrorFailed, buildFailed, buildCancelled, katexError, errors = [], warnings = [], editedBy, syncRefused } = event
     let cardWarnings = warnings
     if (!buildFailed && !buildCancelled) {

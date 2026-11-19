@@ -35,6 +35,8 @@ for (const [execution, link] of [['inline', linkBook], ['off loop', linkBookOffL
     assert.equal(existsSync(join(into, 'homework/hw-solutions.html')), false)
     assert.equal(existsSync(join(into, 'homework/hw.qmd')), false)
     assert.deepEqual(linked.pages.map(page => page.file), ['homework/hw.html'])
+    assert.equal(linked.pages[0].build.project, 'hw')
+    assert.equal(linked.pages[0].build.branch, 'main')
     if (execution === 'off loop') {
       const inlineLogs = []
       const inline = linkBook({ ...options, into: join(root, 'inline-reference'), log: line => inlineLogs.push(line) })

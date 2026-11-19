@@ -81,6 +81,7 @@ import { latexDocumentRootPaths } from '../../shared/document-roots.mjs'
 import { isCacheFailure } from '../../shared/cache-failure.mjs'
 import { parseActorTrailers } from '../../shared/revision-actor-trailers.mjs'
 import { normalizeBuildTimings } from './build-timings.mjs'
+import { completedBuildEvent } from './build-completion.mjs'
 
 // --- Side-effect reporter ----------------------------------------------------
 // Everything in the build that reaches the live server — client broadcasts
@@ -2121,6 +2122,7 @@ export async function finalizeBuildVersion({
   snapshotSourceDir,
   expectedHistoryHead,
   timings = null,
+  revisionActor = null,
 }) {
   // Workers prepare immutable inputs; the publication owner chooses the final
   // accepted parent and records the hash. No worker hash is announced early.
@@ -2165,6 +2167,20 @@ export async function finalizeBuildVersion({
 
   if (!recorded.committed || !emitSuccessCard) {
     return completedTimings ? { ...recorded, timings: completedTimings } : recorded
+  }
+  // The server persists this fact before addressed-card fan-out. The
+  // publication owner supplies attribution read from this revision, never
+  // project.lastEditedBy. Readers use the retained render named by page-info.
+  let completion = null
+  let completionFailure = null
+  try {
+    const pages = JSON.parse(await import('node:fs/promises').then(fs =>
+      fs.readFile(join(projDir || projectDir(name), 'output', 'page-info.json'), 'utf8')))
+    completion = completedBuildEvent({
+      name, hash: recorded.hash, sourceRevision, acceptSeq, revisionActor, pages,
+    })
+  } catch (error) {
+    completionFailure = { name, hash: recorded.hash, sourceRevision, reason: error.message, observedAt: new Date().toISOString() }
   }
   try {
     // A committed shadow version IS the success record, so the success
@@ -2274,6 +2290,8 @@ export async function finalizeBuildVersion({
     }
     const card = {
       name,
+      completion,
+      completionFailure,
       hash: hash7,
       summary,
       lintFindings,
