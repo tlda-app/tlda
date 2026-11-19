@@ -1,6 +1,7 @@
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import {
@@ -280,5 +281,118 @@ describe('slide-geometry-check', () => {
     assert.match(reportText, /body-wrap/)
     assert.match(reportText, /element-overlap/)
     assert.doesNotMatch(reportText, /vertical-overflow/)
+  })
+
+  it('survives hung external subresources via domcontentloaded, waits >1.5s for slow SVGs, and reports inline HTTP/load state on broken-media', async () => {
+    const openSockets = new Set()
+    const extServer = http.createServer((_req, _res) => {
+      // Never responds — simulates hung external CDN font/stylesheet
+    })
+    extServer.on('connection', sock => {
+      openSockets.add(sock)
+      sock.on('close', () => openSockets.delete(sock))
+    })
+    await new Promise(resolve => extServer.listen(0, '127.0.0.1', resolve))
+    const extPort = extServer.address().port
+
+    const deckServer = http.createServer((req, res) => {
+      if (req.url === '/deck.html') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+        res.end(`<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="http://127.0.0.1:${extPort}/hung-fonts.css">
+  <style>
+    body, html { margin: 0; padding: 0; font-family: sans-serif; }
+    .reveal, .reveal .slides, section.slide { width: 1050px; height: 700px; position: relative; }
+    section.slide { display: none; padding: 24px 40px; box-sizing: border-box; }
+    section.slide.present { display: block; }
+  </style>
+</head>
+<body>
+  <div class="reveal"><div class="slides">
+    <section id="s-slow-ok" class="slide present">
+      <h2>Slow Valid SVG</h2>
+      <p><img src="/slow-valid.svg" width="320" height="160" alt="Slow valid"></p>
+    </section>
+    <section id="s-broken" class="slide">
+      <h2>404 and Hung Images</h2>
+      <p><img src="/missing-figure.svg" width="320" height="160" alt="404 fig"></p>
+      <p><img src="/hung-figure.svg" width="320" height="160" alt="Hung fig"></p>
+    </section>
+  </div></div>
+  <script>window.__quartoBodyScriptReady = true;</script>
+</body>
+</html>`)
+        return
+      }
+      if (req.url === '/slow-valid.svg') {
+        setTimeout(() => {
+          res.writeHead(200, { 'Content-Type': 'image/svg+xml' })
+          res.end('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="160"><rect width="320" height="160" fill="#2a9d8f"/></svg>')
+        }, 2000)
+        return
+      }
+      if (req.url === '/missing-figure.svg') {
+        res.writeHead(404, { 'Content-Type': 'text/plain' })
+        res.end('Not Found')
+        return
+      }
+      if (req.url === '/hung-figure.svg') {
+        // Never finishes body
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+    deckServer.on('connection', sock => {
+      openSockets.add(sock)
+      sock.on('close', () => openSockets.delete(sock))
+    })
+    await new Promise(resolve => deckServer.listen(0, '127.0.0.1', resolve))
+    const deckPort = deckServer.address().port
+
+    try {
+      // 1. Slow valid SVG (2000ms > 1500ms) with hung external stylesheet and tight 4000ms navigation timeout:
+      const slowOk = await checkSlideGeometry(`http://127.0.0.1:${deckPort}/deck.html`, {
+        slide: 1,
+        timeoutMs: 4000,
+        subresourceTimeoutMs: 300,
+        imageTimeoutMs: 5000,
+      })
+      assert.equal(slowOk.ok, true, `2000ms SVG must not trigger false broken-media: ${JSON.stringify(slowOk.issues)}`)
+      assert.equal(slowOk.issues.length, 0)
+
+      // 2. Slide 2: HTTP 404 image + hung image exceeding imageTimeoutMs (400ms) report inline src, HTTP/load state, complete, and naturalWidth:
+      const brokenRes = await checkSlideGeometry(`http://127.0.0.1:${deckPort}/deck.html`, {
+        slide: 2,
+        timeoutMs: 4000,
+        subresourceTimeoutMs: 300,
+        imageTimeoutMs: 400,
+      })
+      assert.equal(brokenRes.ok, false)
+      const mediaIssues = brokenRes.issues.filter(i => i.rule === 'broken-media')
+      assert.equal(mediaIssues.length, 2)
+
+      const missingIssue = mediaIssues.find(i => i.text === '/missing-figure.svg')
+      assert.ok(missingIssue)
+      assert.match(missingIssue.message, /src="\/missing-figure\.svg"/)
+      assert.match(missingIssue.message, /HTTP 404/)
+      assert.match(missingIssue.message, /naturalWidth=0/)
+
+      const hungIssue = mediaIssues.find(i => i.text === '/hung-figure.svg')
+      assert.ok(hungIssue)
+      assert.match(hungIssue.message, /src="\/hung-figure\.svg"/)
+      assert.match(hungIssue.message, /timed out while loading/)
+      assert.match(hungIssue.message, /complete=false/)
+      assert.match(hungIssue.message, /naturalWidth=0/)
+    } finally {
+      for (const s of openSockets) s.destroy()
+      await Promise.all([
+        new Promise(resolve => extServer.close(resolve)),
+        new Promise(resolve => deckServer.close(resolve)),
+      ])
+    }
   })
 })

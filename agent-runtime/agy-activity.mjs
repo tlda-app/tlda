@@ -696,12 +696,17 @@ export async function agyActivityTick(agents, deps) {
     pidConversationsByAgentId = null,
     pidConversationsByTmuxSession = null,
     isCurrent = () => true,
+    isAgentCurrent = null,
     yieldControl = yieldToLoop,
     signal,
   } = deps
+  let activeAgent = null
   const checkCurrent = () => {
     signal?.throwIfAborted()
-    if (isCurrent()) return
+    const ok = activeAgent && typeof isAgentCurrent === 'function'
+      ? isAgentCurrent(activeAgent)
+      : isCurrent()
+    if (ok) return
     const error = new Error('Agy bindings changed during activity read')
     error.code = 'AGY_BINDING_CHANGED'
     throw error
@@ -831,6 +836,8 @@ export async function agyActivityTick(agents, deps) {
   }
 
   for (const agent of observableAgyAgents) {
+    activeAgent = agent
+    if (typeof isAgentCurrent === 'function' && !isAgentCurrent(agent)) continue
     const pause = checkpoint()
     if (pause) await pause
     const convId = resolvedByAgentId.get(agent.id)

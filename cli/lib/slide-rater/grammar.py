@@ -566,8 +566,33 @@ _TITLE_STEP_PREFIX_RE = re.compile(
     re.IGNORECASE,
 )
 _KATEX_STARRED_MACRO_RE = re.compile(
-    r"\\(?:sb|pb|cb|qty|ev|va|vb|abs|norm)\*|\\widetilde\b"
+    r"\\(?:pb|qty|ev|va|vb|abs|norm)\*|\\widetilde\b"
 )
+_PANEL_TABSET_FENCE_RE = re.compile(
+    r"^:{3,}\s*(?:\{[^}]*\.panel-tabset\b[^}]*\}|panel-tabset\b)",
+    re.IGNORECASE | re.MULTILINE,
+)
+_PROOF_CUE_RE = re.compile(r"^\*{0,2}Proof\b", re.IGNORECASE)
+_SCALE_PREFIX_CMDS = {
+    r"\left", r"\bigl", r"\Bigl", r"\biggl", r"\Biggl",
+    r"\big", r"\Big", r"\bigg", r"\Bigg",
+}
+_SCALE_CLOSE_CMDS = {
+    r"\right", r"\middle", r"\bigr", r"\Bigr", r"\biggr", r"\Biggr",
+}
+_TALL_MATH_CMDS = {
+    r"\frac", r"\dfrac", r"\tfrac",
+    r"\sum", r"\int", r"\iint", r"\iiint", r"\oint",
+    r"\prod", r"\coprod", r"\bigcup", r"\bigcap",
+    r"\binom", r"\dbinom", r"\tbinom",
+}
+_OPT_BRACKET_CMDS = {
+    r"\sqrt", r"\xrightarrow", r"\xleftarrow", r"\xleftrightarrow",
+    r"\smash", r"\rule", r"\raisebox",
+}
+_UNSCALED_MACRO_DELIMS = {r"\p", r"\sb", r"\cb"}
+_TEXT_SKIP_1ARG = {r"\text", r"\mtext", r"\qqtext", r"\qq", r"\operatorname"}
+_TEXT_SKIP_2ND_ARG = {r"\explain", r"\texttip", r"\mathtip"}
 _BROKEN_CROSSREF_RE = re.compile(r"\?@(?:fig|tbl|sec|eq)-[A-Za-z0-9_-]+")
 _RAW_CROSSREF_RE = re.compile(r"(?<!\?)@(?:fig|tbl|sec|eq)-[A-Za-z0-9_-]+")
 _CAPTION_PROSE_RE = re.compile(
@@ -630,6 +655,278 @@ def _is_inside_multiline_math(slide: Slide, unit_idx: int) -> bool:
         return True
     txt = slide.units[unit_idx].text.lstrip()
     return txt.startswith(("\\", "&", "|", "{")) or " & " in txt
+
+
+def _strip_code_preserving_placeholders(lines: list[str]) -> str:
+    """Strip fenced code blocks and replace inline code spans with a non-empty
+    token so `$`r n`$` stays `$CODE$` instead of collapsing to `$$`."""
+    out: list[str] = []
+    in_fence = False
+    for ln in lines:
+        st = ln.strip()
+        if in_fence:
+            if st == "```":
+                in_fence = False
+            continue
+        if st.startswith("```"):
+            in_fence = True
+            continue
+        out.append(re.sub(r"`+[^`]*`+", "CODE", ln))
+    return "\n".join(out)
+
+
+def _check_broken_math_delimiters(slide: Slide) -> tuple[str, str] | None:
+    """Detect unmatched/unclosed `$` or `$$` math fences on a slide."""
+    txt = _strip_code_preserving_placeholders(slide.source_lines)
+    m_lone = re.search(r"^[ \t]*\$(?!\$)[ \t]*$", txt, re.MULTILINE)
+    if m_lone:
+        return (
+            "Standalone single '$' on its own line (use '$$' to open and close display math)",
+            "$",
+        )
+    parts = re.split(r"(?<!\\)\$\$", txt)
+    if len(parts) % 2 == 0:
+        return (
+            "Unmatched or unclosed '$$' display-math delimiter on slide",
+            "$$",
+        )
+    for idx, part in enumerate(parts):
+        if idx % 2 == 1:
+            singles = re.findall(r"(?<!\\)\$", part)
+            if len(singles) % 2 == 1:
+                snippet = re.sub(r"\s+", " ", part.strip())[:80]
+                return (
+                    f"Unmatched '$' inside display math '$$ ... $$': '{snippet}'",
+                    snippet or "$$",
+                )
+        else:
+            for block in re.split(r"\n\s*\n", part):
+                singles = list(re.finditer(r"(?<!\\)\$", block))
+                if len(singles) % 2 == 1:
+                    pos = singles[-1].start()
+                    snippet = re.sub(
+                        r"\s+", " ", block[max(0, pos - 25):pos + 35].strip()
+                    )
+                    return (
+                        f"Unclosed inline '$' math delimiter near '{snippet}'",
+                        snippet or "$",
+                    )
+    return None
+
+
+def _consume_braced_group(s: str, idx: int) -> int:
+    """Given `s[idx] == '{'`, return the index immediately after its matching `}`."""
+    depth = 0
+    n = len(s)
+    while idx < n:
+        ch = s[idx]
+        if ch == "\\":
+            idx += 2
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return idx + 1
+        idx += 1
+    return n
+
+
+def _find_unscaled_display_delimiter(math_body: str) -> str | None:
+    """Return the first unscaled `[...]` / `(...)` / unstarred `\\p{...}` /
+    `\\sb{...}` / `\\cb{...}` wrapping tall math (`\\frac`, `\\sum`, `\\int`,
+    `\\prod`, `\\binom`, etc.) inside `$$ ... $$`, or None."""
+    s = re.sub(r"(?<!\\)%[^\n]*", "", math_body)
+    n = len(s)
+    i = 0
+    stack: list[dict] = []
+    pending_scale = False
+    pending_opt_bracket = False
+
+    while i < n:
+        ch = s[i]
+        if ch.isspace():
+            i += 1
+            continue
+        if ch == "\\":
+            if i + 1 < n and s[i + 1] == "\\":
+                i += 2
+                while i < n and s[i] in " \t*":
+                    i += 1
+                if i < n and s[i] == "[":
+                    close_b = s.find("]", i + 1)
+                    i = (close_b + 1) if close_b != -1 else (i + 1)
+                pending_scale = False
+                pending_opt_bracket = False
+                continue
+            if i + 1 < n and not s[i + 1].isalpha():
+                esc = s[i:i + 2]
+                if esc == r"\{":
+                    stack.append({
+                        "close": r"\}",
+                        "start": i,
+                        "is_scaled": pending_scale,
+                        "is_opt": False,
+                        "has_tall": False,
+                    })
+                elif esc == r"\}":
+                    for k in range(len(stack) - 1, -1, -1):
+                        if stack[k]["close"] == r"\}":
+                            frame = stack.pop(k)
+                            if not frame["is_scaled"] and not frame["is_opt"] and frame["has_tall"]:
+                                return re.sub(r"\s+", " ", s[frame["start"]:i + 2].strip())
+                            break
+                pending_scale = False
+                pending_opt_bracket = False
+                i += 2
+                continue
+            m_cmd = re.match(r"\\[A-Za-z]+", s[i:])
+            if m_cmd:
+                cmd = m_cmd.group(0)
+                cmd_start = i
+                i += len(cmd)
+                if cmd in _SCALE_PREFIX_CMDS or cmd in _SCALE_CLOSE_CMDS:
+                    pending_scale = True
+                    pending_opt_bracket = False
+                    continue
+                pending_scale = False
+                if cmd == r"\begin":
+                    while i < n and s[i].isspace():
+                        i += 1
+                    if i < n and s[i] == "{":
+                        i = _consume_braced_group(s, i)
+                    while i < n and s[i].isspace():
+                        i += 1
+                    if i < n and s[i] == "[":
+                        close_b = s.find("]", i + 1)
+                        i = (close_b + 1) if close_b != -1 else (i + 1)
+                    pending_opt_bracket = False
+                    continue
+                if cmd in _TEXT_SKIP_1ARG:
+                    while i < n and s[i] in " \t*":
+                        i += 1
+                    if i < n and s[i] == "{":
+                        i = _consume_braced_group(s, i)
+                    pending_opt_bracket = False
+                    continue
+                if cmd in _TEXT_SKIP_2ND_ARG:
+                    while i < n and s[i].isspace():
+                        i += 1
+                    if i < n and s[i] == "{":
+                        end1 = _consume_braced_group(s, i)
+                        inner1 = _find_unscaled_display_delimiter(s[i + 1:end1 - 1])
+                        if inner1:
+                            return inner1
+                        j = end1
+                        while j < n and s[j].isspace():
+                            j += 1
+                        if j < n and s[j] == "{":
+                            i = _consume_braced_group(s, j)
+                            pending_opt_bracket = False
+                            continue
+                if cmd in _UNSCALED_MACRO_DELIMS:
+                    j = i
+                    while j < n and s[j].isspace():
+                        j += 1
+                    starred = j < n and s[j] == "*"
+                    if starred:
+                        j += 1
+                        while j < n and s[j].isspace():
+                            j += 1
+                    if j < n and s[j] == "{":
+                        stack.append({
+                            "close": "}",
+                            "start": cmd_start,
+                            "is_scaled": starred,
+                            "is_opt": False,
+                            "has_tall": False,
+                        })
+                        i = j + 1
+                        pending_opt_bracket = False
+                        continue
+                if cmd in _TALL_MATH_CMDS:
+                    for frame in stack:
+                        if not frame["is_opt"]:
+                            frame["has_tall"] = True
+                    pending_opt_bracket = False
+                    continue
+                pending_opt_bracket = cmd in _OPT_BRACKET_CMDS
+                continue
+        if ch == "{":
+            stack.append({
+                "close": "}",
+                "start": i,
+                "is_scaled": True,
+                "is_opt": True,
+                "has_tall": False,
+            })
+            pending_scale = False
+            pending_opt_bracket = False
+            i += 1
+            continue
+        if ch == "}":
+            for k in range(len(stack) - 1, -1, -1):
+                if stack[k]["close"] == "}":
+                    frame = stack.pop(k)
+                    if not frame["is_scaled"] and not frame["is_opt"] and frame["has_tall"]:
+                        return re.sub(r"\s+", " ", s[frame["start"]:i + 1].strip())
+                    break
+            pending_scale = False
+            pending_opt_bracket = False
+            i += 1
+            continue
+        if ch in "([":
+            close_ch = ")" if ch == "(" else "]"
+            is_opt = ch == "[" and pending_opt_bracket
+            stack.append({
+                "close": close_ch,
+                "start": i,
+                "is_scaled": pending_scale,
+                "is_opt": is_opt,
+                "has_tall": False,
+            })
+            pending_scale = False
+            pending_opt_bracket = False
+            i += 1
+            continue
+        if ch in ")]":
+            for k in range(len(stack) - 1, -1, -1):
+                if stack[k]["close"] == ch:
+                    frame = stack.pop(k)
+                    if not frame["is_scaled"] and not frame["is_opt"] and frame["has_tall"]:
+                        return re.sub(r"\s+", " ", s[frame["start"]:i + 1].strip())
+                    break
+            pending_scale = False
+            pending_opt_bracket = False
+            i += 1
+            continue
+        if ch == "." and pending_scale:
+            pending_scale = False
+            i += 1
+            continue
+        pending_scale = False
+        pending_opt_bracket = False
+        i += 1
+    return None
+
+
+def _is_proof_pause(slide: Slide, pause_idx: int) -> bool:
+    """Allow Skip's explicit `Claim. ... Proof. pause.` step pattern
+    (chat#10640673) without weakening bare narrative pause detection."""
+    prior_text_units = [
+        p for p in slide.units[:pause_idx]
+        if p.kind in ("bullet", "paragraph") and p.text.strip()
+    ]
+    next_text_units = [
+        p for p in slide.units[pause_idx + 1:]
+        if p.kind in ("bullet", "paragraph") and p.text.strip()
+    ]
+    if prior_text_units and _PROOF_CUE_RE.match(prior_text_units[-1].text.strip()):
+        return True
+    if next_text_units and _PROOF_CUE_RE.match(next_text_units[0].text.strip()):
+        return True
+    return False
 
 
 def evaluate_slide_rules(slide: Slide) -> list[dict]:
@@ -723,8 +1020,51 @@ def evaluate_slide_rules(slide: Slide) -> list[dict]:
                 })
                 break
 
-    # 4. Source-level KaTeX and cross-reference checks (bad-slide-gallery #2, #4)
+    # 4. Source-level KaTeX, math delimiter, tabset, and cross-reference checks
     raw_source = "\n".join(slide.source_lines)
+    broken_math = _check_broken_math_delimiters(slide)
+    if broken_math:
+        msg_math, ev_math = broken_math
+        diagnostics.append({
+            "rule": "broken-math-delimiters",
+            "severity": "forbidden",
+            "message": msg_math,
+            "evidence": ev_math[:100],
+        })
+    elif is_deck:
+        code_free_source = _strip_code_preserving_placeholders(slide.source_lines)
+        display_parts = re.split(r"(?<!\\)\$\$", code_free_source)
+        for d_idx in range(1, len(display_parts), 2):
+            unscaled_hit = _find_unscaled_display_delimiter(display_parts[d_idx])
+            if unscaled_hit:
+                diagnostics.append({
+                    "rule": "unscaled-display-delimiter",
+                    "severity": "forbidden",
+                    "message": (
+                        f"Unscaled delimiter around tall display math: "
+                        f"'{unscaled_hit[:80]}' (scale with \\left...\\right, "
+                        f"\\Bigl...\\Bigr, or starred \\p*/\\sb*/\\cb*)"
+                    ),
+                    "evidence": unscaled_hit[:100],
+                })
+                break
+
+    if is_deck and (
+        any(u.kind == "tab" for u in slide.units)
+        or _PANEL_TABSET_FENCE_RE.search(
+            _strip_code_preserving_placeholders(slide.source_lines)
+        )
+    ):
+        diagnostics.append({
+            "rule": "panel-tabset",
+            "severity": "forbidden",
+            "message": (
+                "Panel tabset (::: {.panel-tabset}) on a slide; put definitions, "
+                "claims, and proofs on slides or question-led steps instead of tabs"
+            ),
+            "evidence": "::: {.panel-tabset}",
+        })
+
     m_katex = _KATEX_STARRED_MACRO_RE.search(raw_source)
     if m_katex:
         diagnostics.append({
@@ -767,22 +1107,24 @@ def evaluate_slide_rules(slide: Slide) -> list[dict]:
                     "evidence": nxt.text[:100],
                 })
 
-    # 6. Unanticipated fragment (bad-slide-gallery #3)
-    for idx, u in enumerate(slide.units):
-        if u.kind == "pause":
-            prior_text = " ".join(
-                p.text for p in slide.units[:idx]
-                if p.kind in ("title", "bullet", "paragraph")
-            )
-            if "?" not in prior_text:
-                diagnostics.append({
-                    "rule": "unanticipated-fragment",
-                    "severity": "discouraged",
-                    "message": ("Bare fragment reveal (::: {.fragment}) is not "
-                                "preceded by a question on the slide"),
-                    "evidence": "::: {.fragment}",
-                })
-            break
+    # 6. Unanticipated fragment (bad-slide-gallery #3, chat#10633123: forbidden on decks)
+    if is_deck:
+        for idx, u in enumerate(slide.units):
+            if u.kind == "pause":
+                prior_text = " ".join(
+                    p.text for p in slide.units[:idx]
+                    if p.kind in ("title", "bullet", "paragraph")
+                )
+                if "?" not in prior_text and not _is_proof_pause(slide, idx):
+                    ev = u.text if u.text else "::: {.fragment}"
+                    diagnostics.append({
+                        "rule": "unanticipated-fragment",
+                        "severity": "forbidden",
+                        "message": (f"Pause/fragment reveal ({ev}) is not "
+                                    "preceded by a question ('?') on the slide"),
+                        "evidence": ev,
+                    })
+                break
 
     # 7. Unbulleted prose wall on a non-divider slide (bad-slide-gallery #1)
     if is_deck and slide.title_level != 1 and not slide.bullets():
@@ -964,13 +1306,17 @@ def evaluate_slide_rules(slide: Slide) -> list[dict]:
         })
     text_kinds = ("title", "bullet", "paragraph")
     for idx, u in enumerate(slide.units):
-        if (u.kind in ("bullet", "paragraph")
-                and u.text.rstrip().endswith(":")
+        if u.kind in ("bullet", "paragraph") and (
+            (
+                u.text.rstrip().endswith(":")
                 and idx + 1 < len(slide.units)
-                and slide.units[idx + 1].kind == "math"):
+                and slide.units[idx + 1].kind == "math"
+            )
+            or bool(re.search(r":\s*\$\$", u.text))
+        ):
             diagnostics.append({
                 "rule": "colon-into-display",
-                "severity": "discouraged",
+                "severity": "forbidden",
                 "message": (f"Colon leads into a display; end the sentence "
                             f"with a period: '{u.text[:80]}'"),
                 "evidence": u.text[:100],

@@ -238,19 +238,46 @@ export function prepareFleetConfig({ fleetId, localAgentId, tmuxSession, name, e
       foreign_personal_skills: false,
     }
   }
+  if (agentConfigDir && lane.skillsDir && !fs.existsSync(path.join(agentConfigDir, 'skills'))) {
+    mcpEnv.TLDA_AGENT_CONFIG_DIR = target
+  }
+
+  // Muse spawns hook subprocesses via `/bin/sh -c` without inheriting the TUI
+  // launch shell's FLEET_* / TLDA_* variables (`settings.mcpServers.tlda.env`
+  // reaches only the MCP child). Prefix the exact agent identity and config
+  // vars inline onto each hook command so `agent-mode-hook.mjs` and
+  // `lane-hook-bridge.mjs` never fail closed with `Fault: no-identity`.
+  const hookEnvPairs = [
+    ['FLEET_ID', mcpEnv.FLEET_ID],
+    ['FLEET_LOCAL_ID', mcpEnv.FLEET_LOCAL_ID],
+    ['FLEET_MINT_ID', mcpEnv.FLEET_MINT_ID],
+    ['FLEET_HARNESS', mcpEnv.FLEET_HARNESS],
+    ['FLEET_NAME', mcpEnv.FLEET_NAME],
+    ['FLEET_TMUX_SESSION', mcpEnv.FLEET_TMUX_SESSION],
+    ['TLDA_ENV', mcpEnv.TLDA_ENV],
+    ...(['TLDA_CONFIG_DIR', 'TLDA_AGENT_CONFIG_DIR', 'TLDA_MACHINE_ID', 'FLEET_DAEMON_KEY']
+      .filter(key => mcpEnv[key])
+      .map(key => [key, mcpEnv[key]])),
+  ]
+  const hookEnvPrefix = hookEnvPairs
+    .map(([key, val]) => `${key}=${sq(val ?? '')}`)
+    .join(' ')
+  const withHookEnv = cmd => `${hookEnvPrefix} ${cmd}`
+
+  const effectiveAgentConfigDir = mcpEnv.TLDA_AGENT_CONFIG_DIR || agentConfigDir
   const preToolHooks = [
     {
       matcher: '',
-      hooks: [{ type: 'command', command: agentModeHookCommand(), timeout: 5 }],
+      hooks: [{ type: 'command', command: withHookEnv(agentModeHookCommand()), timeout: 5 }],
     },
-    ...(agentConfigDir ? [{
+    ...(effectiveAgentConfigDir ? [{
       matcher: '',
-      hooks: [{ type: 'command', command: laneHookBridgeCommand({ event: 'PreToolUse', harness: 'muse', agentConfigDir }), timeout: 15 }],
+      hooks: [{ type: 'command', command: withHookEnv(laneHookBridgeCommand({ event: 'PreToolUse', harness: 'muse', agentConfigDir: effectiveAgentConfigDir })), timeout: 15 }],
     }] : []),
   ]
-  const postToolHooks = agentConfigDir ? [{
+  const postToolHooks = effectiveAgentConfigDir ? [{
     matcher: '',
-    hooks: [{ type: 'command', command: laneHookBridgeCommand({ event: 'PostToolUse', harness: 'muse', agentConfigDir }), timeout: 15 }],
+    hooks: [{ type: 'command', command: withHookEnv(laneHookBridgeCommand({ event: 'PostToolUse', harness: 'muse', agentConfigDir: effectiveAgentConfigDir })), timeout: 15 }],
   }] : []
   settings.hooks = {
     ...(settings.hooks && typeof settings.hooks === 'object' && !Array.isArray(settings.hooks) ? settings.hooks : {}),
@@ -262,9 +289,6 @@ export function prepareFleetConfig({ fleetId, localAgentId, tmuxSession, name, e
   if (lane.agentsMdPath) replaceSymlink(path.join(target, 'AGENTS.md'), lane.agentsMdPath)
   if (lane.skillsDir) replaceSymlink(path.join(target, 'skills'), lane.skillsDir)
   if (lane.qualificationsPath) replaceSymlink(path.join(target, 'qualifications.json'), lane.qualificationsPath)
-  if (agentConfigDir && lane.skillsDir && !fs.existsSync(path.join(agentConfigDir, 'skills'))) {
-    mcpEnv.TLDA_AGENT_CONFIG_DIR = target
-  }
   fs.writeFileSync(path.join(target, 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 })
   if (!usesApiKey) {
     const authLink = path.join(target, 'auth.json')

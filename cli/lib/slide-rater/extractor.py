@@ -1013,6 +1013,12 @@ def _parse_slide(chunk: list[str], index: int, is_deck: bool = True) -> Slide:
             i += 1
             continue
 
+        # Pandoc/Quarto Reveal slide pause (`. . .` on its own line).
+        if is_deck and re.match(r"^\.\s+\.\s+\.$", stripped):
+            slide.units.append(Unit(kind="pause", text=". . .", tokens=[PAUSE]))
+            i += 1
+            continue
+
         # ### headings: a tab label inside a panel-tabset emits one
         # [tab] token (title text dropped); elsewhere dropped silently
         # (column headings, subsection headings -- not bullet text).

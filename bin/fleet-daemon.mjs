@@ -247,8 +247,15 @@ const PID_FILE = path.join(CONFIG_DIR, `fleet-daemon${DAEMON_STATE_SUFFIX}.pid`)
 const SOURCE_BINDINGS_FILE = path.join(CONFIG_DIR, `source-bindings${DAEMON_STATE_SUFFIX}.json`)
 const PERMISSION_LEDGER_FILE = permissionLedgerPathFromDaemonConfig(daemonSpawnConfig, CONFIG_DIR)
 let _onPermissionLedgerProcessBindingChange = null
+let _processBindingEpoch = 0
+let _cachedJsonlBindingAgents = null
+let _cachedJsonlBindingEpoch = -1
 const permissionLedger = createPermissionLedger(PERMISSION_LEDGER_FILE, {
-  onProcessBindingChange: event => _onPermissionLedgerProcessBindingChange?.(event),
+  onProcessBindingChange: event => {
+    _processBindingEpoch++
+    _cachedJsonlBindingAgents = null
+    _onPermissionLedgerProcessBindingChange?.(event)
+  },
 })
 applyDaemonGrants(permissionLedger, daemonSpawnConfig)
 const resolveAgentRoute = createAgentRouteResolver({
@@ -568,11 +575,22 @@ function bufferHistoricalActivity(agentId, evts) {
 
 // ---------- JSONL ingestion ----------
 function currentJsonlBindingAgents() {
+  if (_cachedJsonlBindingAgents && _cachedJsonlBindingEpoch === _processBindingEpoch) {
+    return _cachedJsonlBindingAgents
+  }
   // Summaries, not grants: this is the daemon's hot read, and nothing
   // downstream of it looks at a permission grant.
-  return projectJsonlAgentsFromProcessBindings(permissionLedger.listProcessBindingSummaries(), {
-    daemonKey: `${MACHINE_ID}:${ACTIVE_ENV}`,
-  })
+  const epoch = _processBindingEpoch
+  const projected = Object.freeze(
+    projectJsonlAgentsFromProcessBindings(permissionLedger.listProcessBindingSummaries(), {
+      daemonKey: `${MACHINE_ID}:${ACTIVE_ENV}`,
+    }),
+  )
+  if (epoch === _processBindingEpoch) {
+    _cachedJsonlBindingAgents = projected
+    _cachedJsonlBindingEpoch = epoch
+  }
+  return projected
 }
 
 const editOperationStore = new EditOperationStore(EDIT_OPERATION_STORE_FILE)
@@ -1578,6 +1596,7 @@ agySupervisor = createAgySupervisor({
   transcriptPathAllowed: jsonlIngestor.transcriptPathAllowed,
   log,
   getAgents: currentJsonlBindingAgents,
+  getBindingEpoch: () => _processBindingEpoch,
   bufferActivity,
   indexEntries: entries => sendMsg({ type: 'jsonl-index', entries }),
   submitStatus: envelope => admitEvidence(envelope),

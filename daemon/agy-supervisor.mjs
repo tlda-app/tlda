@@ -3,6 +3,7 @@ import { agyActivityTick, agyIdleEvidence } from '../agent-runtime/agy-activity.
 export function createAgySupervisor({
   log,
   getAgents,
+  getBindingEpoch = null,
   bufferActivity,
   indexEntries,
   submitStatus,
@@ -17,26 +18,86 @@ export function createAgySupervisor({
   let inFlight = null
   let stopping = null
   const shutdownRead = new AbortController()
+  const useEpoch = typeof getBindingEpoch === 'function'
 
   function runActivityTick() {
     if (inFlight) return inFlight
     inFlight = Promise.resolve().then(async () => {
       for (;;) {
+        shutdownRead.signal.throwIfAborted()
+        let checkedEpoch = useEpoch ? getBindingEpoch() : null
         const agents = getAgents().filter(agent => agent?.metadata?.kind === 'agy')
         const signature = JSON.stringify(agents)
+        const snapshotSigById = new Map(agents.map(agent => [agent.id, JSON.stringify(agent)]))
+        let latestById = null
+        let rosterChanged = false
+
+        const refreshRosterIfNeeded = () => {
+          if (useEpoch) {
+            const currentEpoch = getBindingEpoch()
+            if (currentEpoch === checkedEpoch) return rosterChanged
+            const latest = getAgents().filter(agent => agent?.metadata?.kind === 'agy')
+            checkedEpoch = currentEpoch
+            if (JSON.stringify(latest) === signature) {
+              rosterChanged = false
+              latestById = null
+              return false
+            }
+            rosterChanged = true
+            latestById = new Map(latest.map(agent => [agent.id, agent]))
+            return true
+          }
+          const latest = getAgents().filter(agent => agent?.metadata?.kind === 'agy')
+          if (JSON.stringify(latest) === signature) {
+            rosterChanged = false
+            latestById = null
+            return false
+          }
+          rosterChanged = true
+          latestById = new Map(latest.map(agent => [agent.id, agent]))
+          return true
+        }
+
+        const isCurrent = () => !refreshRosterIfNeeded()
+        const isAgentCurrent = targetAgent => {
+          if (!refreshRosterIfNeeded()) return true
+          if (!targetAgent || !latestById) return false
+          const currentTarget = latestById.get(targetAgent.id)
+          if (!currentTarget || JSON.stringify(currentTarget) !== snapshotSigById.get(targetAgent.id)) {
+            return false
+          }
+          for (const [id, candidate] of latestById.entries()) {
+            if (id === targetAgent.id) continue
+            const sharesSession = targetAgent.session_id && candidate?.session_id === targetAgent.session_id
+            const sharesCwd = targetAgent.cwd && candidate?.cwd === targetAgent.cwd
+            if ((sharesSession || sharesCwd) && JSON.stringify(candidate) !== snapshotSigById.get(id)) {
+              return false
+            }
+          }
+          for (const prev of agents) {
+            if (prev.id === targetAgent.id || latestById.has(prev.id)) continue
+            const sharesSession = targetAgent.session_id && prev?.session_id === targetAgent.session_id
+            const sharesCwd = targetAgent.cwd && prev?.cwd === targetAgent.cwd
+            if (sharesSession || sharesCwd) return false
+          }
+          return true
+        }
+
         try {
           await agyActivityTick(agents, {
             bufferActivity, indexEntries, submitStatus, log,
             lastSeen: activityLastSeen, isNoise, home, transcriptPathAllowed,
             yieldControl,
             signal: shutdownRead.signal,
-            isCurrent: () => signature === JSON.stringify(getAgents().filter(agent => agent?.metadata?.kind === 'agy')),
+            isCurrent,
+            isAgentCurrent,
           })
+          if (rosterChanged || !isCurrent()) continue
           return
         } catch (error) {
           if (error.code !== 'AGY_BINDING_CHANGED') throw error
-          // A yielded read lost its binding. Retry from the current full
-          // roster; it must never publish or advance an old conversation.
+          // A yielded read lost its binding. Retry from the current roster;
+          // unaffected agents that already committed skip via sigMap.
         }
       }
     }).finally(() => { inFlight = null })

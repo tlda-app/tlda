@@ -17,7 +17,7 @@ import { buildProjectPartsView } from '../server/lib/project-parts-build.mjs'
 import { missingDeclaredMainFile, missingMainFileMessage, shouldBuildOnPush } from '../server/lib/build-decision.mjs'
 import { projectRevisionStatus as revisionStatusOf, resolveScopeHeads } from '../server/lib/source-lifecycle.mjs'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { materializeBuildInstance } from '../server/lib/build-instance.mjs'
 import { assembleBuildTimings, normalizeBuildTimings } from '../server/lib/build-timings.mjs'
 import { parseBuildTreeTrailer } from '../shared/build-tree-trailers.mjs'
@@ -176,6 +176,47 @@ setBuildOutputSink((name, line, skipped) => sendReport('buildOutput', [name, lin
  * This is current project state, so it is used ONLY where there is nothing
  * revision-bound to prefer -- a revision whose config declares no book.
  */
+export const SPOTLIGHT_NEVER_INDEX_FILE = '.metadata_never_index'
+
+export function ensureSpotlightNeverIndex(dirPath) {
+  if (!dirPath || typeof dirPath !== 'string') return false
+  try {
+    if (!existsSync(dirPath)) return false
+    const marker = join(dirPath, SPOTLIGHT_NEVER_INDEX_FILE)
+    if (!existsSync(marker)) {
+      writeFileSync(marker, '')
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function markBuildWorkerRootsNeverIndex({
+  projectsDir = null,
+  liveProject = null,
+  instanceRoot = null,
+  instanceProject = null,
+} = {}) {
+  const marked = []
+  const instanceParent = instanceRoot ? dirname(instanceRoot) : null
+  const candidates = [
+    projectsDir,
+    projectsDir ? join(projectsDir, 'rsync-instances') : null,
+    liveProject,
+    instanceParent && basename(instanceParent) === 'rsync-instances' ? instanceParent : null,
+    instanceRoot,
+    instanceProject,
+  ]
+  const seen = new Set()
+  for (const candidate of candidates) {
+    if (!candidate || seen.has(candidate)) continue
+    seen.add(candidate)
+    if (ensureSpotlightNeverIndex(candidate)) marked.push(candidate)
+  }
+  return marked
+}
+
 export function declaredRootOf(project) {
   const clean = value => String(value).replace(/\\/g, '/').replace(/^\.?\/+/, '')
   const stored = Array.isArray(project?.documentRoots) ? project.documentRoots : []
@@ -505,6 +546,10 @@ process.on('message', async (msg) => {
     if (!msg.sourceRevision) throw new Error(`build worker for ${msg.name} requires an immutable source revision`)
     const lifecycle = await sourceLifecycleStore(msg.name)
     const liveProject = projectDir(msg.name)
+    markBuildWorkerRootsNeverIndex({
+      projectsDir: getProjectsDir(),
+      liveProject,
+    })
     const acceptedProject = await readProject(msg.name)
     // BEFORE `setProjectPathOverride` below, and that ordering is the whole
     // reason this sits up here rather than beside the render it governs:
@@ -523,7 +568,10 @@ process.on('message', async (msg) => {
     let beforeBuildDocumentAt = null
     let afterBuildDocumentAt = null
     const instance = await materializeBuildInstance({
-      onAllocated: instanceCleanup.track,
+      onAllocated: instanceRoot => {
+        instanceCleanup.track(instanceRoot)
+        markBuildWorkerRootsNeverIndex({ instanceRoot })
+      },
       name: msg.name,
       sourceRevision: msg.sourceRevision,
       // The tree to assemble, when the revision named one. `sourceRevision` stays the
@@ -537,6 +585,7 @@ process.on('message', async (msg) => {
     })
     const materializedAt = Date.now()
     instanceProject = instance.project
+    markBuildWorkerRootsNeverIndex({ instanceProject })
     currentTimings = assembleBuildTimings({
       job: msg,
       instanceTimings: instance.timings,

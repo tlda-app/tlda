@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
+import { isMarkedLine, NOTIFICATION_MARKER } from '../../shared/terminal-system-markers.mjs'
 import { appendDelegationMessage, appendTaskLifecycle, appendTaskMessage, canAppendTask, canReportTask, completeTaskLifecycle, transferTaskLifecycle } from './task-lifecycle.mjs'
 
 const task = (id, agent, delegatedBy, delegatedAt) => ({
@@ -295,4 +296,31 @@ test('a plain transfer keeps the delegation header', () => {
   })
   assert.match(text, /### Delegated to successor\n\nFrom: outgoing\nAt: /)
   assert.doesNotMatch(text, /Reports to:/)
+})
+
+test('task-append nudge carries NOTIFICATION_MARKER and fleet:tlda system attribution so transcript ingestion never spoofs skip', async () => {
+  const original = {
+    ...task('fleet:9b9a-mwn6k4j8', 'fleet:tuesday-figures', 'fleet:d3789f4e', '2026-11-19T00:00:00.000Z'),
+    message: 'Initial brief.',
+    status: 'working',
+  }
+  let captured = null
+  const res = await appendTaskLifecycle({
+    fleetStore: { upsertTask: async () => {} },
+    task: original,
+    caller: { id: 'fleet:skip', human: true },
+    message: 'Follow-up note.',
+    ownerRow: { id: 'fleet:tuesday-figures', friendly_name: 'tuesday-figures', dead: false, metadata: {} },
+    onNudge: async (agentId, text, meta) => {
+      captured = { agentId, text, meta }
+      return { nudged: true }
+    },
+  })
+  assert.equal(res.nudged, true)
+  assert.ok(captured)
+  assert.equal(captured.agentId, 'fleet:tuesday-figures')
+  assert.equal(captured.text.startsWith(`${NOTIFICATION_MARKER} `), true, `nudge must start with ${NOTIFICATION_MARKER}: ${captured.text}`)
+  assert.equal(isMarkedLine(captured.text), true, 'daemon transcript ingestor must classify nudge as system-marked, not human terminal chat')
+  assert.equal(captured.text.includes('\n'), false, 'nudge must remain single-line so no unmarked continuation line can spoof human chat')
+  assert.deepEqual(captured.meta, { from: 'fleet:tlda', taskId: 'fleet:9b9a-mwn6k4j8' })
 })

@@ -1100,7 +1100,115 @@ class TestWritingGuideRules(unittest.TestCase):
             "## Our estimator\n\n![](figs/pop.png)\n\n"
             "- The difference in sample means is our estimator:\n\n"
             "$$\n\\hat\\Delta = \\hat\\mu(1) - \\hat\\mu(0)\n$$\n")
-        self.assertEqual(bad.get("colon-into-display"), "discouraged")
+        self.assertEqual(bad.get("colon-into-display"), "forbidden")
+        good = self._rules(
+            "## Our estimator\n\n![](figs/pop.png)\n\n"
+            "- The difference in sample means is our estimator.\n\n"
+            "$$\n\\hat\\Delta = \\hat\\mu(1) - \\hat\\mu(0)\n$$\n")
+        self.assertNotIn("colon-into-display", good)
+
+    def test_unanticipated_fragment_and_dot_pause_forbidden_vs_question_and_proof(self):
+        bare_div = self._rules(
+            "## Coin Flipping\n\n![](figs/coin.png)\n\n"
+            "- We flip 600 coins.\n\n"
+            "::: {.fragment}\n- At 625 calls, the standard errors match.\n:::\n")
+        self.assertEqual(bare_div.get("unanticipated-fragment"), "forbidden")
+
+        bare_dots = self._rules(
+            "## Coin Flipping\n\n![](figs/coin.png)\n\n"
+            "- We flip 600 coins.\n\n"
+            ". . .\n\n"
+            "- At 625 calls, the standard errors match.\n")
+        self.assertEqual(bare_dots.get("unanticipated-fragment"), "forbidden")
+
+        multi_beat_after_q = self._rules(
+            "## Unbiasedness\n\n![](figs/pop.png)\n\n"
+            "- How do we show the subsample mean is unbiased?\n\n"
+            ". . .\n\n"
+            "- Condition on the labels first.\n\n"
+            "::: {.fragment}\n- Then apply iterated expectations.\n:::\n")
+        self.assertNotIn("unanticipated-fragment", multi_beat_after_q)
+
+        proof_pause = self._rules(
+            "## The When Rule\n\n![](figs/pop.png)\n\n"
+            "- **Claim.** When we condition on $W=w$, we can plug in $w$.\n"
+            "- **Proof.**\n\n"
+            "::: {.fragment}\n- $W$ cannot equal two values at once.\n:::\n")
+        self.assertNotIn("unanticipated-fragment", proof_pause)
+
+    def test_panel_tabset_is_forbidden_on_slides(self):
+        bad = self._rules(
+            "## Conditional Expectation\n\n![](figs/pop.png)\n\n"
+            "::: {.panel-tabset}\n### Definition\n- Mean in group $w$.\n### Proof\n- Sum.\n:::\n")
+        self.assertEqual(bad.get("panel-tabset"), "forbidden")
+
+        non_deck = self._rules(
+            "---\ntitle: \"Chapter\"\nformat: live-html\n---\n\n"
+            "## Section\n\n::: {.panel-tabset}\n### Tab\n- Body.\n:::\n")
+        self.assertNotIn("panel-tabset", non_deck)
+
+    def test_unscaled_display_delimiters_forbidden_vs_scaled_and_optional_args(self):
+        for expr in (
+            r"[\frac{a}{b}]",
+            r"(\frac{a}{b})",
+            r"\operatorname{E}[\sum_{i=1}^n X_i]",
+            r"\E\sb{ 1_{>0}(N_w)\,\frac{\sigma^2(w)}{N_w} }",
+            r"\cb{\prod_{i: w_i=1} \P_1(y_i)}",
+        ):
+            bad = self._rules(f"## Variance\n\n![](figs/v.png)\n\n$$\n{expr}\n$$\n")
+            self.assertEqual(
+                bad.get("unscaled-display-delimiter"),
+                "forbidden",
+                f"expected forbidden unscaled-display-delimiter for {expr}",
+            )
+
+        for clean_expr in (
+            r"\operatorname{P}[A \mid B]",
+            r"\Var[\hat\mu(1) - \hat\mu(0)]",
+            r"\left[\frac{a}{b}\right]",
+            r"\Bigl(\sum_{i=1}^n X_i\Bigr)",
+            r"\Big[\frac{\sigma^2}{n}\Big]",
+            r"\E\sb*{\frac{\sigma^2(w)}{N_w}}",
+            r"\cb*{\prod_{i: w_i=1} \P_1(y_i)}",
+            r"\sqrt[3]{\frac{a}{b}}",
+            r"\begin{aligned} x &= \frac{a}{b} \\[4pt] y &= \sum_{i=1}^n z_i (w_i - 1) \end{aligned}",
+            r"\begin{array}[t]{cc} \frac{a}{b} & c \end{array}",
+        ):
+            good = self._rules(f"## Variance\n\n![](figs/v.png)\n\n$$\n{clean_expr}\n$$\n")
+            self.assertNotIn(
+                "unscaled-display-delimiter",
+                good,
+                f"must not flag clean display math: {clean_expr}",
+            )
+            self.assertNotIn("katex-starred-macro", good)
+
+    def test_broken_math_delimiters_forbidden_vs_valid_math(self):
+        # 1. Display block closed with single $ (chat#10647524 / 5cb16faac)
+        bad_mixed = self._rules(
+            "## Variance\n\n![](figs/v.png)\n\n"
+            "$$\n\\begin{aligned}\nx &= 1\n\\end{aligned}\n$\n")
+        self.assertEqual(bad_mixed.get("broken-math-delimiters"), "forbidden")
+
+        # 2. Multi-line block fenced with lone single $ lines
+        bad_lone = self._rules(
+            "## Variance\n\n![](figs/v.png)\n\n"
+            "$\n\\Var[X] = \\sigma^2\n$\n")
+        self.assertEqual(bad_lone.get("broken-math-delimiters"), "forbidden")
+
+        # 3. Unclosed inline $
+        bad_inline = self._rules(
+            "## Variance\n\n![](figs/v.png)\n\n"
+            "- The sample mean is $\\bar Y_1 - \\bar Y_0 and we stop.\n")
+        self.assertEqual(bad_inline.get("broken-math-delimiters"), "forbidden")
+
+        # 4. Valid inline code inside $`r n`$ and $ inside \explain/\text
+        clean = self._rules(
+            "## Clean Math\n\n![](figs/v.png)\n\n"
+            "- We make $`r n`$ calls and observe $(W_1, Y_1)$.\n\n"
+            "$$\n\\begin{aligned}\n"
+            "x &\\explain{=}{When $w'=w$, both indicators match.} \\frac{1}{m}\n"
+            "\\end{aligned}\n$$\n")
+        self.assertNotIn("broken-math-delimiters", clean)
 
     def test_fragment_break_mid_sentence_is_forbidden(self):
         bad = self._rules(

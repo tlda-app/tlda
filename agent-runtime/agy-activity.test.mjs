@@ -4,6 +4,8 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import Database from 'better-sqlite3'
+import { createPermissionLedger } from '../agent-launch/permission-ledger.mjs'
+import { projectJsonlAgentsFromProcessBindings } from '../daemon/jsonl-local-bindings.mjs'
 import { createAgySupervisor } from '../daemon/agy-supervisor.mjs'
 import { agyActivityTick, agyConversationIdForAgent, agyConversationIdForCwd, agyIdleEvidence, agyStepEvents, agyStepSearchEntry, protoFields } from './agy-activity.mjs'
 
@@ -1030,4 +1032,223 @@ test('an assistant step with field 20.3 reasoning emits _reasoning before _text 
   const duplicateReasoning = planner(lenField(1, 'Same text'), lenField(3, 'Same text'))
   const dupEvents = agyStepEvents({ idx: 8, step_type: 15, step_payload: duplicateReasoning }, () => false)
   assert.deepEqual(dupEvents.map(e => [e.tool, e.arg]), [['_text', 'Same text']])
+})
+
+test('supervisor epoch fast-path avoids scanning bindings on yield checkpoints and isolates unrelated agent rebinds', async t => {
+  const rows0 = Array.from({ length: 450 }, (_, i) => [i, 15, assistantStep(1793309908 + i, `Agent0 reply ${i}.`)])
+  const { home } = indexHome(t, 'conv-00000000', rows0)
+  const convDir = path.join(home, '.gemini', 'antigravity-cli', 'conversations')
+  for (const [id, text] of [['conv-1111111a', 'Stale conv1a reply.'], ['conv-1111111b', 'Fresh conv1b reply.']]) {
+    const db = new Database(path.join(convDir, `${id}.db`))
+    db.exec('CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, status integer, step_payload blob)')
+    db.prepare('INSERT INTO steps VALUES (0, 15, 3, ?)').run(assistantStep(1793310500, text))
+    db.close()
+  }
+
+  let epoch = 0
+  let getAgentsCalls = 0
+  let yields = 0
+  let agents = [
+    { id: 'fleet:agy-0', session_id: 'conv-00000000', tmux_session: 's0', metadata: { kind: 'agy' } },
+    { id: 'fleet:agy-1', session_id: 'conv-1111111a', tmux_session: 's1', metadata: { kind: 'agy' } },
+    { id: 'fleet:claude-other', session_id: 'claude-1', tmux_session: 'sc', metadata: { kind: 'claude' } },
+  ]
+  const indexed = []
+  let mode = 'quiet'
+  const supervisor = createAgySupervisor({
+    home,
+    log: { warn: msg => assert.fail(msg) },
+    getAgents: () => {
+      getAgentsCalls++
+      return agents
+    },
+    getBindingEpoch: () => epoch,
+    indexEntries: entries => {
+      indexed.push(...entries)
+      return true
+    },
+    bufferActivity() {},
+    yieldControl: async () => {
+      yields++
+      if (mode === 'non-agy-bump' && yields === 2) {
+        agents = [
+          agents[0],
+          agents[1],
+          { ...agents[2], session_id: 'claude-2' },
+        ]
+        epoch++
+      } else if (mode === 'unrelated-agy-rebind' && yields === 2) {
+        agents = [
+          agents[0],
+          { ...agents[1], session_id: 'conv-1111111b' },
+          agents[2],
+        ]
+        epoch++
+      }
+      await new Promise(resolve => setImmediate(resolve))
+    },
+  })
+
+  // 1. Quiet multi-yield sweep: epoch stays constant -> getAgents() called only once across all yields!
+  await supervisor.flushActivity()
+  assert.ok(yields >= 3, `expected >= 3 cooperative yields, got ${yields}`)
+  assert.equal(getAgentsCalls, 1, 'quiet sweep must not re-evaluate getAgents() on 5ms yield checkpoints')
+  assert.equal(indexed.filter(e => e.agent_id === 'fleet:agy-0').length, 450)
+  assert.equal(indexed.filter(e => e.agent_id === 'fleet:agy-1' && e.session_id === 'conv-1111111a').length, 1)
+
+  // 2. Non-Agy binding change during sweep: re-checks once on epoch bump, sees identical Agy signature, does not retry
+  const rows0Extra = Array.from({ length: 250 }, (_, i) => [450 + i, 15, assistantStep(1793311000 + i, `Agent0 burst ${i}.`)])
+  {
+    const db = new Database(path.join(convDir, 'conv-00000000.db'))
+    const ins = db.prepare('INSERT INTO steps VALUES (?, ?, 3, ?)')
+    for (const [idx, type, payload] of rows0Extra) ins.run(idx, type, payload)
+    db.close()
+  }
+  getAgentsCalls = 0
+  yields = 0
+  mode = 'non-agy-bump'
+  await supervisor.flushActivity()
+  assert.equal(getAgentsCalls, 2, 'non-agy epoch bump checks getAgents() once and resumes O(1) epoch checks')
+
+  // 3. Unrelated Agy agent rebinds while fleet:agy-0 is mid-read: fleet:agy-0 finishes without aborting, and fleet:agy-1 picks up conv-1111111b
+  {
+    const db = new Database(path.join(convDir, 'conv-00000000.db'))
+    const ins = db.prepare('INSERT INTO steps VALUES (?, ?, 3, ?)')
+    for (let i = 0; i < 250; i++) {
+      ins.run(700 + i, 15, assistantStep(1793312000 + i, `Agent0 wave2 ${i}.`))
+    }
+    db.close()
+  }
+  indexed.length = 0
+  yields = 0
+  mode = 'unrelated-agy-rebind'
+  await supervisor.flushActivity()
+  assert.equal(indexed.filter(e => e.agent_id === 'fleet:agy-0').length, 250, 'unaffected agent finishes once without duplicate retry')
+  assert.deepEqual(
+    indexed.filter(e => e.agent_id === 'fleet:agy-1').map(e => [e.session_id, e.text]),
+    [['conv-1111111b', 'Fresh conv1b reply.']],
+  )
+})
+
+test('5892-row permission ledger + 191 agy agents keeps checkpoint verification under 5ms', async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'agy-ledger-bench-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const home = path.join(dir, 'home')
+  const convDir = path.join(home, '.gemini', 'antigravity-cli', 'conversations')
+  mkdirSync(convDir, { recursive: true })
+
+  let bindingEpoch = 0
+  let cachedProjected = null
+  let cachedEpoch = -1
+  const ledgerPath = path.join(dir, 'permission-ledger.sqlite')
+  const ledger = createPermissionLedger(ledgerPath, {
+    onProcessBindingChange: () => {
+      bindingEpoch++
+      cachedProjected = null
+    },
+  })
+  t.after(() => ledger.close())
+
+  const grantJson = JSON.stringify({ profile: 'worker', tools: ['inbox', 'chat'] })
+  const now = '2026-11-19T15:00:00.000Z'
+  const daemonKey = 'mini:testing'
+  const populate = ledger.db.transaction(() => {
+    const stmt = ledger.db.prepare(`
+      INSERT INTO permission_grants (
+        id, permission_grant, updated_at, source,
+        friendly_name, session_id, session_kind, session_path,
+        tmux_session, model, machine_id, env_name, daemon_key, cwd, last_seen, dead
+      ) VALUES (?, ?, ?, 'spawn', ?, ?, ?, NULL, ?, 'gemini-2.5-pro', 'mini', 'testing', ?, ?, ?, 0)
+    `)
+    for (let i = 0; i < 5892; i++) {
+      const isAgy = i < 191
+      const convId = isAgy ? `00000000-0000-4000-8000-${String(i).padStart(12, '0')}` : `claude-sess-${i}`
+      stmt.run(
+        `fleet:bench-${i}`,
+        grantJson,
+        now,
+        `bench-${i}`,
+        convId,
+        isAgy ? 'agy' : 'claude',
+        isAgy ? `tmux-agy-${i}` : (i < 500 ? `tmux-claude-${i}` : null),
+        daemonKey,
+        `/tmp/work-${i % 20}`,
+        now,
+      )
+    }
+  })
+  populate()
+  bindingEpoch++
+
+  // Create SQLite conversation DB for agent 0 with 450 rows so it yields multiple times, plus settled DBs for several peers.
+  for (let i = 0; i < 12; i++) {
+    const convId = `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`
+    const db = new Database(path.join(convDir, `${convId}.db`))
+    db.exec('CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, status integer, step_payload blob)')
+    const ins = db.prepare('INSERT INTO steps VALUES (?, ?, 3, ?)')
+    const count = i === 0 ? 450 : 2
+    for (let r = 0; r < count; r++) {
+      ins.run(r, 15, assistantStep(1793309908 + r, `Bench agent ${i} step ${r}.`))
+    }
+    db.close()
+  }
+
+  // Measure legacy uncached full-ledger check (simulating data_version invalidation from grant writes)
+  const legacyCheckStart = performance.now()
+  ledger._bindingSummariesCache = null
+  const legacyProjected = projectJsonlAgentsFromProcessBindings(ledger.listProcessBindingSummaries(), { daemonKey })
+  const legacySig = JSON.stringify(legacyProjected.filter(a => a?.metadata?.kind === 'agy'))
+  const legacyCheckMs = performance.now() - legacyCheckStart
+  assert.equal(legacyProjected.filter(a => a?.metadata?.kind === 'agy').length, 191)
+  assert.ok(legacySig.length > 1000)
+
+  let ledgerScanCount = 0
+  const currentJsonlBindingAgents = () => {
+    if (cachedProjected && cachedEpoch === bindingEpoch) return cachedProjected
+    ledgerScanCount++
+    const epoch = bindingEpoch
+    const projected = Object.freeze(
+      projectJsonlAgentsFromProcessBindings(ledger.listProcessBindingSummaries(), { daemonKey }),
+    )
+    if (epoch === bindingEpoch) {
+      cachedProjected = projected
+      cachedEpoch = epoch
+    }
+    return projected
+  }
+
+  let yieldCount = 0
+  let maxResumeCheckMs = 0
+  const supervisor = createAgySupervisor({
+    home,
+    log: { warn: msg => assert.fail(msg) },
+    getAgents: currentJsonlBindingAgents,
+    getBindingEpoch: () => bindingEpoch,
+    indexEntries: () => true,
+    bufferActivity() {},
+    yieldControl: async () => {
+      yieldCount++
+      await new Promise(resolve => setImmediate(resolve))
+      const t0 = performance.now()
+      // Next synchronous slice begins immediately after this promise resolves (running checkCurrent() first).
+      queueMicrotask(() => {
+        const dt = performance.now() - t0
+        if (dt > maxResumeCheckMs) maxResumeCheckMs = dt
+      })
+    },
+  })
+
+  await supervisor.flushActivity()
+  // Quiet second tick across all 191 bound Agy agents (unchanged DBs hit sigMap + cached epoch):
+  const quietTickStart = performance.now()
+  await supervisor.flushActivity()
+  const quietTickMs = performance.now() - quietTickStart
+
+  t.diagnostic(
+    `5892-row ledger benchmark: legacyCheckMs=${legacyCheckMs.toFixed(2)}ms, ` +
+    `maxResumeCheckMs=${maxResumeCheckMs.toFixed(3)}ms, quiet191AgentTickMs=${quietTickMs.toFixed(2)}ms, ` +
+    `ledgerScanCount=${ledgerScanCount}, yieldCount=${yieldCount}`,
+  )
+  assert.equal(ledgerScanCount, 1, '5,892-row ledger must be scanned once across both sweeps when bindings are unchanged')
+  assert.ok(maxResumeCheckMs < 5, `yield resume checkCurrent() slice must be < 5ms, got ${maxResumeCheckMs.toFixed(3)}ms`)
 })

@@ -696,20 +696,38 @@ function measureCurrentSlideInDom({ slideIndex1Based, domSectionIndex, frameInde
     const style = window.getComputedStyle(media)
     if (tag === 'img') {
       const src = media.getAttribute('src') || media.getAttribute('data-src') || '(no src)'
+      let resolvedSrc = null
+      if (media.currentSrc) {
+        resolvedSrc = media.currentSrc
+      } else if (src && src !== '(no src)') {
+        try {
+          resolvedSrc = new URL(src, document.baseURI).href
+        } catch {
+          resolvedSrc = src
+        }
+      }
+      const complete = Boolean(media.complete)
       const naturalW = media.naturalWidth || 0
       const naturalH = media.naturalHeight || 0
-      const brokenLoad = !media.complete || naturalW === 0 || naturalH === 0
+      const brokenLoad = !complete || naturalW === 0 || naturalH === 0
       const zeroBox = !rect || rect.width <= 0 || rect.height <= 0 || style.display === 'none' || style.visibility === 'hidden'
       if (brokenLoad || zeroBox) {
         brokenMedia.push({
           tag: 'img',
           src,
+          resolvedSrc,
           alt: media.getAttribute('alt') || null,
+          complete,
           naturalWidth: naturalW,
           naturalHeight: naturalH,
           renderedWidth: rect ? Math.round(rect.width) : 0,
           renderedHeight: rect ? Math.round(rect.height) : 0,
-          reason: brokenLoad ? `image failed to load or has 0x0 natural size (${src})` : `image renders at 0x0px (${src})`,
+          brokenLoad,
+          reason: !complete
+            ? `image incomplete (${src})`
+            : brokenLoad
+              ? `image failed to load or has 0x0 natural size (${src})`
+              : `image renders at 0x0px (${src})`,
         })
       }
     } else if (tag === 'svg') {
@@ -720,7 +738,9 @@ function measureCurrentSlideInDom({ slideIndex1Based, domSectionIndex, frameInde
           id: media.id || null,
           renderedWidth: rect ? Math.round(rect.width) : 0,
           renderedHeight: rect ? Math.round(rect.height) : 0,
-          reason: `SVG element${media.id ? '#' + media.id : ''} renders at 0x0px`,
+          display: style.display,
+          visibility: style.visibility,
+          reason: `SVG element${media.id ? '#' + media.id : ''} renders at ${rect ? Math.round(rect.width) : 0}×${rect ? Math.round(rect.height) : 0}px (display=${style.display}, visibility=${style.visibility})`,
         })
       }
     }
@@ -791,6 +811,8 @@ export async function checkSlideGeometry(target, options = {}) {
     height: Number(options.viewport?.height) || 1000,
   }
   const timeoutMs = Number(options.timeoutMs) || 30000
+  const subresourceTimeoutMs = Math.min(Number(options.subresourceTimeoutMs) || 5000, timeoutMs)
+  const imageTimeoutMs = Math.max(100, Number(options.imageTimeoutMs) || 5000)
   const wantedSlides = parseSlideFilter(options.slide ?? options.slides)
 
   const isUrl = /^https?:\/\//i.test(target)
@@ -810,6 +832,33 @@ export async function checkSlideGeometry(target, options = {}) {
       colorScheme: 'light',
     })
 
+    const mediaNetworkState = new Map()
+    page.on('response', res => {
+      try {
+        const status = res.status()
+        const statusText = res.statusText()
+        mediaNetworkState.set(res.url(), {
+          httpStatus: status,
+          statusText: statusText || '',
+          label: `HTTP ${status}${statusText ? ' ' + statusText : ''}`,
+        })
+      } catch {
+        // ignore detached response
+      }
+    })
+    page.on('requestfailed', req => {
+      try {
+        const errText = req.failure()?.errorText || 'request failed'
+        mediaNetworkState.set(req.url(), {
+          httpStatus: null,
+          errorText: errText,
+          label: `request failed (${errText})`,
+        })
+      } catch {
+        // ignore detached request
+      }
+    })
+
     if (options.authOrigin) {
       const { getReadToken, getFleetServerUrl } = await import('../../shared/config.mjs')
       const origin = new URL(options.authOrigin).origin
@@ -821,8 +870,72 @@ export async function checkSlideGeometry(target, options = {}) {
       await page.context().addCookies([{ name: 'tlda_token', value: token, url: origin, httpOnly: true, sameSite: 'Lax' }])
     }
 
-    await page.goto(resolvedUrl, { waitUntil: 'load', timeout: timeoutMs })
-    await page.evaluate(() => (document.fonts ? document.fonts.ready : Promise.resolve()))
+    const resolvedParsed = new URL(resolvedUrl)
+    const docOrigin =
+      resolvedParsed.protocol === 'http:' || resolvedParsed.protocol === 'https:'
+        ? resolvedParsed.origin
+        : null
+
+    await page.route('**/*', async route => {
+      try {
+        const req = route.request()
+        if (req.isNavigationRequest()) {
+          await route.continue()
+          return
+        }
+        const reqUrl = new URL(req.url())
+        if (reqUrl.protocol !== 'http:' && reqUrl.protocol !== 'https:') {
+          await route.continue()
+          return
+        }
+        if (docOrigin && reqUrl.origin === docOrigin) {
+          await route.continue()
+          return
+        }
+        const response = await route.fetch({ timeout: subresourceTimeoutMs })
+        await route.fulfill({ response })
+      } catch {
+        await route.abort('timedout').catch(() => {})
+      }
+    })
+
+    await page.goto(resolvedUrl, { waitUntil: 'domcontentloaded', timeout: timeoutMs })
+    await page.evaluate(async ({ stylesheetBudgetMs, fontBudgetMs }) => {
+      const sameOriginLinks = Array.from(document.querySelectorAll('link[rel="stylesheet"][href]')).filter(link => {
+        try {
+          return new URL(link.getAttribute('href'), document.baseURI).origin === window.location.origin
+        } catch {
+          return false
+        }
+      })
+      await Promise.race([
+        Promise.all(
+          sameOriginLinks.map(link =>
+            link.sheet
+              ? Promise.resolve()
+              : new Promise(resolve => {
+                  link.addEventListener('load', resolve, { once: true })
+                  link.addEventListener('error', resolve, { once: true })
+                }),
+          ),
+        ),
+        new Promise(resolve => setTimeout(resolve, stylesheetBudgetMs)),
+      ])
+      for (const link of document.querySelectorAll('link[rel="stylesheet"]')) {
+        if (!link.sheet) {
+          link.disabled = true
+        }
+      }
+      if (document.fonts && document.fonts.ready) {
+        await Promise.race([
+          document.fonts.ready.catch(() => {}),
+          new Promise(resolve => setTimeout(resolve, fontBudgetMs)),
+        ])
+      }
+    }, {
+      stylesheetBudgetMs: subresourceTimeoutMs,
+      fontBudgetMs: Math.min(subresourceTimeoutMs, 2000),
+    })
 
     // Initialise / normalize Reveal or standalone section layout
     const includeTitleSlide = options.includeTitleSlide === true
@@ -922,7 +1035,7 @@ export async function checkSlideGeometry(target, options = {}) {
       for (const { f, tabPane } of states) {
         const frameLabel = tabPane ? `frame ${f}, tab ${tabPane}` : `frame ${f}`
         await page.evaluate(
-          async ({ domSectionIndex, indexh, indexv, frame, tabPane }) => {
+          async ({ domSectionIndex, indexh, indexv, frame, tabPane, imageTimeoutMs }) => {
             const leafSections = Array.from(
               document.querySelectorAll('.reveal .slides section, section.slide')
             ).filter(sec => !sec.querySelector('section'))
@@ -987,25 +1100,37 @@ export async function checkSlideGeometry(target, options = {}) {
               if (toggle) toggle.click()
             }
 
-            // Wait for any images on this slide to settle (up to 1500ms)
+            // Wait for any images on this slide to load and decode (up to imageTimeoutMs, with retry)
             const imgs = Array.from(sec.querySelectorAll('img')).filter(img => img.getAttribute('src'))
+            const waitAndDecodeImages = budgetMs =>
+              Promise.race([
+                Promise.all(
+                  imgs.map(async img => {
+                    if (!img.complete) {
+                      await new Promise(r => {
+                        img.addEventListener('load', r, { once: true })
+                        img.addEventListener('error', r, { once: true })
+                      })
+                    }
+                    if (img.complete && img.naturalWidth > 0 && typeof img.decode === 'function') {
+                      await img.decode().catch(() => {})
+                    }
+                  }),
+                ),
+                new Promise(r => setTimeout(r, budgetMs)),
+              ])
+            if (imgs.length > 0) {
+              await waitAndDecodeImages(imageTimeoutMs)
+              if (imgs.some(img => !img.complete || img.naturalWidth === 0)) {
+                await waitAndDecodeImages(Math.min(500, Math.max(100, Math.ceil(imageTimeoutMs / 5))))
+              }
+            }
             await Promise.race([
-              Promise.all(
-                imgs.map(
-                  img =>
-                    img.complete
-                      ? Promise.resolve()
-                      : new Promise(r => {
-                          img.addEventListener('load', r, { once: true })
-                          img.addEventListener('error', r, { once: true })
-                        })
-                )
-              ),
-              new Promise(r => setTimeout(r, 1500)),
+              new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))),
+              new Promise(r => setTimeout(r, 100)),
             ])
-            await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
           },
-          { domSectionIndex: meta.domSectionIndex, indexh: meta.indexh, indexv: meta.indexv, frame: f, tabPane }
+          { domSectionIndex: meta.domSectionIndex, indexh: meta.indexh, indexv: meta.indexv, frame: f, tabPane, imageTimeoutMs }
         )
 
         const measured = await page.evaluate(measureCurrentSlideInDom, {
@@ -1134,6 +1259,36 @@ export async function checkSlideGeometry(target, options = {}) {
 
         // 6. Broken or 0x0 media (forbidden)
         for (const bm of measured.brokenMedia || []) {
+          let formattedReason = bm.reason
+          if (bm.tag === 'img') {
+            const net = bm.resolvedSrc ? mediaNetworkState.get(bm.resolvedSrc) : null
+            const loadState = net?.label
+              || (!bm.complete ? `pending/incomplete after ${imageTimeoutMs}ms` : (/^data:/i.test(bm.src) ? 'data-uri' : 'no HTTP response recorded'))
+            const enrichedDetails = {
+              ...bm,
+              loadState,
+              httpStatus: net?.httpStatus ?? null,
+            }
+            const symptom = !bm.complete
+              ? 'timed out while loading'
+              : bm.brokenLoad
+                ? 'failed to decode or has 0×0 natural size'
+                : 'renders at 0×0px'
+            formattedReason = `<img src="${bm.src}"> ${symptom} (loadState=${loadState}, complete=${bm.complete}, naturalWidth=${bm.naturalWidth}, naturalHeight=${bm.naturalHeight}, rendered=${bm.renderedWidth}×${bm.renderedHeight}px)`
+            pushIssue({
+              slideIndex: meta.slideIndex,
+              slideId: measured.slideId,
+              heading: measured.heading,
+              frame: f,
+              severity: 'forbidden',
+              rule: 'broken-media',
+              element: `<${bm.tag}>`,
+              text: bm.src || bm.id || bm.tag,
+              details: enrichedDetails,
+              message: `Slide ${meta.slideIndex} (${slideHeadingLabel}, ${frameLabel}) [forbidden] broken-media: ${formattedReason}.`,
+            })
+            continue
+          }
           pushIssue({
             slideIndex: meta.slideIndex,
             slideId: measured.slideId,
@@ -1144,7 +1299,7 @@ export async function checkSlideGeometry(target, options = {}) {
             element: `<${bm.tag}>`,
             text: bm.src || bm.id || bm.tag,
             details: bm,
-            message: `Slide ${meta.slideIndex} (${slideHeadingLabel}, ${frameLabel}) [forbidden] broken-media: ${bm.reason}.`,
+            message: `Slide ${meta.slideIndex} (${slideHeadingLabel}, ${frameLabel}) [forbidden] broken-media: ${formattedReason}.`,
           })
         }
 

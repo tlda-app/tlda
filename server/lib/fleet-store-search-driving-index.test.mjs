@@ -149,7 +149,8 @@ test('filtered text candidates start at FTS and preserve the complete ranked pag
   assert.ok(candidates.length >= queries.length)
   for (const read of candidates) {
     assert.match(read.sql, /FROM (?:events_fts|activity_events_fts)\s+CROSS JOIN events e/)
-    assert.match(read.plan[0], /SCAN (?:events_fts|activity_events_fts) VIRTUAL TABLE/)
+    const driving = read.plan.find(line => !/^CO-ROUTINE\b/.test(line))
+    assert.match(driving || '', /SCAN (?:events_fts|activity_events_fts) VIRTUAL TABLE/)
     assert.ok(read.plan.some(line => /SEARCH e USING .*(?:rowid|id)=\?/.test(line)), read.plan.join('\n'))
   }
 }))

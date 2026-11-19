@@ -17,7 +17,7 @@ const BAD_SLIDE_GALLERY_EXHIBITS = [
       '::: {.fragment}',
       '- Taking the expectation of both sides gives',
       '  $$',
-      '  \\P(W_j = 1) = \\E\\sb*{1_{=1}(W_j)} = \\frac{m_1}{m}',
+      '  \\P(W_j = 1) = \\E\\qty*{1_{=1}(W_j)} = \\frac{m_1}{m}',
       '  $$',
       '  and $\\P(W_j = 0) = \\frac{m_0}{m}$ for $m_0 = m - m_1$.',
       ':::',
@@ -344,4 +344,70 @@ test('scoreQmdDeck: wrapSummary reports the measured wrap rate and is null witho
   for (const key of ['ok', 'meanLogProbPerBullet', 'summary', 'slides', 'rankedSlides', 'issues']) {
     assert.ok(key in agent, `missing ${key}`)
   }
+})
+
+test('scoreQmdContent: promotes hard Reveal rules to forbidden and avoids false positives on scaled/non-tall brackets', () => {
+  const failing = scoreQmdContent([
+    '## Hard Rule Slide',
+    '',
+    '![](figs/pop.png)',
+    '',
+    '- We flip a coin for each person:',
+    '',
+    '$$',
+    '\\operatorname{E}[\\frac{Y_i}{n}] = \\mu',
+    '$$',
+    '',
+    '::: {.fragment}',
+    '- Bare reveal without a question.',
+    ':::',
+    '',
+    '---',
+    '',
+    '## Tabbed Slide',
+    '',
+    '![](figs/pop.png)',
+    '',
+    '::: {.panel-tabset}',
+    '### Definition',
+    '- Group average.',
+    ':::',
+    '',
+    '---',
+    '',
+    '## Broken Math Slide',
+    '',
+    '![](figs/pop.png)',
+    '',
+    '$$',
+    '\\Var\\sb*{\\hat\\mu(w)} = \\frac{\\sigma^2(w)}{n}',
+    '$',
+  ].join('\n'))
+
+  assert.equal(failing.ok, false)
+  const bySlideRule = new Map(failing.issues.map(i => [`${i.slideIndex}:${i.rule}`, i.severity]))
+  assert.equal(bySlideRule.get('1:colon-into-display'), 'forbidden')
+  assert.equal(bySlideRule.get('1:unscaled-display-delimiter'), 'forbidden')
+  assert.equal(bySlideRule.get('1:unanticipated-fragment'), 'forbidden')
+  assert.equal(bySlideRule.get('2:panel-tabset'), 'forbidden')
+  assert.equal(bySlideRule.get('3:broken-math-delimiters'), 'forbidden')
+
+  const passing = scoreQmdContent([
+    '## Subsample Variance',
+    '',
+    '![](figs/pop.png)',
+    '',
+    '- What is the variance of the subsample mean?',
+    '',
+    '$$',
+    '\\operatorname{P}[A \\mid B] = \\left[\\frac{a}{b}\\right] + \\E\\sb*{\\frac{\\sigma^2(w)}{N_w}} + \\sqrt[3]{\\frac{1}{n}}',
+    '$$',
+    '',
+    '. . .',
+    '',
+    '- Conditioning on the labels separates the two stages.',
+  ].join('\n'))
+
+  assert.equal(passing.ok, true, JSON.stringify(passing.issues))
+  assert.equal(passing.summary.forbiddenCount, 0)
 })

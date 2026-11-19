@@ -8838,12 +8838,16 @@ export class FleetStore {
       ` : hasEventPreFilter ? `
         SELECT e.id, e.type, e.timestamp, e.from_id as "from", e.text, e.metadata, e.agent_id, e.task_id,
                (SELECT json_group_array(agent_id) FROM recipients WHERE event_id = e.id) as "to_json",
-               ${snippetCol}, ${searchTable}.rank as fts_rank
-        FROM ${searchTable}
-        CROSS JOIN events e ON e.id = ${searchTable}.rowid
-        WHERE ${eventPreWhere} AND ${searchTable} MATCH ?
-        ORDER BY ${eventPoolOrder}
-        LIMIT ?
+               ${snippetCol}, f.fts_rank
+        FROM (
+          SELECT e.id, ${searchTable}.rank AS fts_rank
+          FROM ${searchTable}
+          CROSS JOIN events e ON e.id = ${searchTable}.rowid
+          WHERE ${eventPreWhere} AND ${searchTable} MATCH ?
+          ORDER BY ${eventPoolOrder}
+          LIMIT ?
+        ) f
+        CROSS JOIN events e ON e.id = f.id
       ` : `
         SELECT e.id, e.type, e.timestamp, e.from_id as "from", e.text, e.metadata, e.agent_id, e.task_id,
                (SELECT json_group_array(agent_id) FROM recipients WHERE event_id = e.id) as "to_json",
@@ -8980,12 +8984,16 @@ export class FleetStore {
         ORDER BY s.timestamp DESC LIMIT ?
       ` : hasSessionPreFilter ? `
         SELECT s.id, s.agent_id, s.session_id, s.role, s.timestamp, s.text,
-               ${sSnippetCol}, session_entries_fts.rank as fts_rank
-        FROM session_entries_fts
-        JOIN session_entries s ON s.id = session_entries_fts.rowid
-        WHERE ${sessionPreWhere} AND session_entries_fts MATCH ?
-        ORDER BY session_entries_fts.rank
-        LIMIT ?
+               ${sSnippetCol}, f.fts_rank
+        FROM (
+          SELECT s.id, session_entries_fts.rank AS fts_rank
+          FROM session_entries_fts
+          JOIN session_entries s ON s.id = session_entries_fts.rowid
+          WHERE ${sessionPreWhere} AND session_entries_fts MATCH ?
+          ORDER BY session_entries_fts.rank
+          LIMIT ?
+        ) f
+        CROSS JOIN session_entries s ON s.id = f.id
       ` : `
         SELECT s.id, s.agent_id, s.session_id, s.role, s.timestamp, s.text,
                ${sSnippetCol}, f.fts_rank

@@ -1,3 +1,5 @@
+import { NOTIFICATION_MARKER } from '../../shared/terminal-system-markers.mjs'
+
 export async function completeTaskLifecycle({
   fleetStore,
   agentId,
@@ -175,7 +177,10 @@ export async function appendTaskLifecycle({
   if (ownerRow.dead) return { task: appendedTask, nudged: false, nudgeSkipped: 'dead-owner' }
   if (ownerPendingForAppend(ownerRow)) return { task: appendedTask, nudged: false, nudgeSkipped: 'pending' }
   if (!onNudge) return { task: appendedTask, nudged: false, nudgeSkipped: 'nudge-unavailable' }
-  const nudgeResult = await onNudge(task.agent, `Task [${task.id}] has a follow-up from ${caller.id} — re-read the task.`)
+  const safeTaskId = String(task.id).replace(/\s+/g, ' ').trim()
+  const safeCallerId = String(caller.id).replace(/\s+/g, ' ').trim()
+  const nudgeText = `${NOTIFICATION_MARKER} Task [${safeTaskId}] has a follow-up from ${safeCallerId} — re-read the task.`
+  const nudgeResult = await onNudge(task.agent, nudgeText, { from: 'fleet:tlda', taskId: task.id })
   if (nudgeResult && nudgeResult.nudged === false) {
     return { task: appendedTask, nudged: false, nudgeSkipped: nudgeResult.reason || 'nudge-failed' }
   }
