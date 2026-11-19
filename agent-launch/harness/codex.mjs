@@ -314,7 +314,10 @@ export function buildCmd({
   }
   const trustOverride = cprojectTrust(cwd)
   if (trustOverride) parts.push(trustOverride)
-  if (resumeId) parts.push(`resume ${sq(resumeId)}`)
+  if (resumeId) {
+    parts.push(`resume ${sq(resumeId)}`)
+    parts.push(cenv('CODEX_THREAD_ID', resumeId))
+  }
   parts.push(cenv('CODEX_CI', '1'))
   if (fleetId) parts.push(cenv('FLEET_ID', fleetId))
   if (localAgentId) parts.push(cenv('FLEET_LOCAL_ID', localAgentId))

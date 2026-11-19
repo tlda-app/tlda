@@ -14,8 +14,7 @@ export function isOrdinaryCodexInboxNotice(content, meta) {
   return meta.fromBroker === true && meta.priority !== 'urgent' && isInboxNoticeText(content)
 }
 
-export async function enqueueCodexInboxNotice({ env = process.env, run = runFile, timeoutMs } = {}) {
-  const threadId = env.CODEX_THREAD_ID
+export async function enqueueCodexInboxNotice({ env = process.env, threadId = env.CODEX_THREAD_ID, run = runFile, timeoutMs } = {}) {
   if (!threadIdPattern.test(threadId || '')) {
     throw new Error('Codex inbox queue requires this recipient\'s CODEX_THREAD_ID UUID; nothing was submitted')
   }

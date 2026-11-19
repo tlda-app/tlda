@@ -20,9 +20,11 @@ Object.assign(process.env, {
 writeFileSync(join(root, 'daemon.yaml'), 'environments:\n  default: native-queue-test\n  values:\n    native-queue-test:\n      database: http://127.0.0.1:1\n      store: http://127.0.0.1:1\n      licenseKey: ""\n')
 writeFileSync(join(root, 'codex'), `#!${process.execPath}
 const fs = require('node:fs'), p = process.env.NATIVE_QUEUE_TEST_ROOT;
+const ti = process.argv.indexOf('--thread');
+const argThread = ti >= 0 ? process.argv[ti + 1] : '';
 fs.appendFileSync(p+'/calls', JSON.stringify({args:process.argv.slice(2),home:process.env.CODEX_HOME})+'\\n');
 if(fs.readFileSync(p+'/mode','utf8')==='fail') { console.error('response lost'); process.exit(1); }
-console.log('Queued message aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee for thread '+process.env.CODEX_THREAD_ID+'.');
+console.log('Queued message aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee for thread '+argThread+'.');
 `, { mode: 0o755 })
 writeFileSync(join(root, 'tmux'), `#!${process.execPath}
 const fs = require('node:fs'), p = process.env.NATIVE_QUEUE_TEST_ROOT;
@@ -49,6 +51,29 @@ test('ordinary dispatch queues the pointer without reading or writing the compos
   assert.equal(await deliverChannelNotice(notice, meta), true)
   assert.deepEqual(calls(), [{ args: ['queue', '--thread', process.env.CODEX_THREAD_ID, '--message', '📬 Check your inbox().'], home: root }])
   assert.equal(readFileSync(join(root, 'tmux-calls'), 'utf8'), '')
+})
+
+test('ordinary dispatch resolves thread UUID from MintStore when CODEX_THREAD_ID is absent from MCP env', async () => {
+  const { MintStore } = await import('../daemon/mint-store.mjs')
+  const mintId = 'mint-codex-no-env-thread'
+  const boundThreadId = '22222222-3333-4444-8555-666666666666'
+  const store = new MintStore(join(root, 'daemon-mints.sqlite'), { defaultEnvName: 'native-queue-test' })
+  store.setFact(mintId, 'fleet_id', process.env.FLEET_ID)
+  store.setFact(mintId, 'session_id', boundThreadId)
+  store.close()
+  const prevThread = process.env.CODEX_THREAD_ID
+  const prevMint = process.env.FLEET_MINT_ID
+  delete process.env.CODEX_THREAD_ID
+  process.env.FLEET_MINT_ID = mintId
+  try {
+    assert.equal(await deliverChannelNotice(notice, { ...meta, eventIds: [200] }), true)
+    assert.deepEqual(calls(), [{ args: ['queue', '--thread', boundThreadId, '--message', '📬 Check your inbox().'], home: root }])
+    assert.equal(readFileSync(join(root, 'tmux-calls'), 'utf8'), '')
+  } finally {
+    process.env.CODEX_THREAD_ID = prevThread
+    if (prevMint === undefined) delete process.env.FLEET_MINT_ID
+    else process.env.FLEET_MINT_ID = prevMint
+  }
 })
 
 test('accepted reminders coalesce and an inbox read permits the next reminder', async () => {

@@ -3481,13 +3481,13 @@ export async function nativeChildBinding(threadId, toolUseId, { retry = false } 
 
 let _parentMintFacts = null;
 function parentMintFacts() {
-  if (_parentMintFacts) return _parentMintFacts;
+  if (_parentMintFacts?.sessionId) return _parentMintFacts;
   const mintId = process.env.FLEET_MINT_ID || process.env.FLEET_LOCAL_ID || PARENT_AGENT_ID;
   const mintStoreFile = path.join(
     process.env.TLDA_CONFIG_DIR || path.join(os.homedir(), '.config', 'tlda'),
     'daemon-mints.sqlite',
   );
-  _parentMintFacts = resolveMintFacts(mintStoreFile, mintId) || {};
+  _parentMintFacts = resolveMintFacts(mintStoreFile, mintId, { envName: activeEnvName() }) || {};
   return _parentMintFacts;
 }
 
@@ -7782,7 +7782,11 @@ async function deliverCodexInboxNotice(content, meta) {
     }
     // Retain the existing Codex submission deadline; expiry is an uncertain
     // attempt returned to the broker, never proof that admission failed.
-    const accepted = await enqueueCodexInboxNotice({ timeoutMs: CODEX_NOTIFY_SUBMIT_TIMEOUT_MS });
+    const resolvedThreadId = process.env.CODEX_THREAD_ID || parentMintFacts().sessionId || undefined;
+    const accepted = await enqueueCodexInboxNotice({
+      threadId: resolvedThreadId,
+      timeoutMs: CODEX_NOTIFY_SUBMIT_TIMEOUT_MS,
+    });
     recordTerminalNoticeSubmitted({ session, text: content, eventIds: meta.eventIds });
     process.stderr.write(`[fleet-channel] codex inbox queue accepted ${accepted.queueId} for thread ${accepted.threadId}; agent receipt and inbox read unconfirmed\n`);
     // Broker ACK retires this attempt after native persistence, not mail read.
