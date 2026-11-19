@@ -21,8 +21,7 @@ test('the supported command addresses this exact thread/home with only the inbox
   const result = await enqueueCodexInboxNotice({ env, timeoutMs: 5_000, run: async (command, args, options) => {
     assert.equal(command, 'codex')
     assert.deepEqual(args, ['queue', '--thread', threadId, '--message', CODEX_INBOX_DOORBELL])
-    assert.deepEqual(options.env, env)
-    assert.notEqual(options.env, env)
+    assert.equal(options.env, env)
     assert.equal(options.timeout, 5_000)
     return { stdout: receipt }
   } })
@@ -32,12 +31,32 @@ test('the supported command addresses this exact thread/home with only the inbox
 test('missing or ambiguous recipient identity fails before any command', async () => {
   for (const invalid of [
     { ...env, CODEX_THREAD_ID: undefined }, { ...env, CODEX_THREAD_ID: 'friendly-name' },
-    { ...env, CODEX_HOME: undefined }, { ...env, CODEX_HOME: 'relative-home' },
   ]) {
     let calls = 0
     await assert.rejects(enqueueCodexInboxNotice({ env: invalid, run: async () => { calls++ } }), /nothing was submitted/)
     assert.equal(calls, 0)
   }
+})
+
+test('an absent home override preserves the native default and original environment', async () => {
+  const nativeEnv = { CODEX_THREAD_ID: threadId, PATH: '/test/bin' }
+  const result = await enqueueCodexInboxNotice({ env: nativeEnv, run: async (command, args, options) => {
+    assert.equal(options.env, nativeEnv)
+    assert.equal(Object.hasOwn(options.env, 'CODEX_HOME'), false)
+    assert.deepEqual(args, ['queue', '--thread', threadId, '--message', CODEX_INBOX_DOORBELL])
+    return { stdout: receipt }
+  } })
+  assert.equal(result.status, 'accepted')
+  assert.equal(Object.hasOwn(nativeEnv, 'CODEX_HOME'), false)
+})
+
+test('explicit home validation remains owned by the native command', async () => {
+  const nativeEnv = { ...env, CODEX_HOME: '/missing-codex-test-home' }
+  const failure = new Error('CODEX_HOME points to a path that does not exist')
+  await assert.rejects(enqueueCodexInboxNotice({ env: nativeEnv, run: async (command, args, options) => {
+    assert.equal(options.env, nativeEnv)
+    throw failure
+  } }), error => error.cause === failure && /acceptance unconfirmed/.test(error.message))
 })
 
 test('lost response, nonzero exit and absent executable are not acceptance', async () => {

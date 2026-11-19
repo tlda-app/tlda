@@ -98,7 +98,9 @@ malformed one is terminated. A notice taken and never answered (the process
 died holding it) is redelivered after `ackWait`.
 
 **Ordinary Codex inbox reminders** use `codex queue` with the recipient MCP's
-existing `CODEX_THREAD_ID` and `CODEX_HOME`. Only a generic `Check your inbox()`
+existing `CODEX_THREAD_ID` and unchanged environment. Codex resolves and validates
+`CODEX_HOME`, using its native `~/.codex` default when no override is present.
+Only a generic `Check your inbox()`
 doorbell is enqueued; message previews and instructions stay in durable mail.
 The existing unread/watermark gate, coalescing and broker retry budget remain.
 For a newly submitted reminder, an ACK means the native queue accepted it,

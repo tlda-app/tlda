@@ -1,5 +1,4 @@
 import { execFile } from 'node:child_process'
-import path from 'node:path'
 import { promisify } from 'node:util'
 import { isInboxNoticeText } from './terminal-notice-gate.mjs'
 
@@ -17,13 +16,14 @@ export function isOrdinaryCodexInboxNotice(content, meta) {
 
 export async function enqueueCodexInboxNotice({ env = process.env, run = runFile, timeoutMs } = {}) {
   const threadId = env.CODEX_THREAD_ID
-  const home = env.CODEX_HOME
-  if (!threadIdPattern.test(threadId || '') || !home || !path.isAbsolute(home)) {
-    throw new Error('Codex inbox queue requires this recipient\'s CODEX_THREAD_ID UUID and absolute CODEX_HOME; nothing was submitted')
+  if (!threadIdPattern.test(threadId || '')) {
+    throw new Error('Codex inbox queue requires this recipient\'s CODEX_THREAD_ID UUID; nothing was submitted')
   }
   try {
     const { stdout } = await run('codex', ['queue', '--thread', threadId, '--message', CODEX_INBOX_DOORBELL], {
-      env: { ...env }, encoding: 'utf8', timeout: timeoutMs,
+      // Preserve native home resolution and validation, including ~/.codex
+      // when the recipient has no CODEX_HOME override.
+      env, encoding: 'utf8', timeout: timeoutMs,
     })
     const accepted = String(stdout).trim().match(acceptedPattern)
     if (!accepted || accepted[2].toLowerCase() !== threadId.toLowerCase()) {
