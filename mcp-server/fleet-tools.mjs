@@ -112,7 +112,7 @@ import { applyNonClaudeRolePack } from '../shared/task-role-routing.mjs';
 import { PSEUDO_LABELS, parseFilter, evalExpr } from '../shared/fleet-labels.mjs';
 import { runtimeStatusName } from '../shared/fleet-runtime-status.mjs';
 import { normalizeRefNumber as _normalizeRefNumber, refTypeForName as _refTypeForName, buildTheoremRefRegex as _buildTheoremRefRegex } from '../shared/doc-refs.mjs';
-import { harnessFromEnv, harnessKindFromEnv } from './lib/harness-adapters.mjs';
+import { harnessFromEnv, harnessHydratesMcpImages, harnessKindFromEnv } from './lib/harness-adapters.mjs';
 import { acquirePaneInputLock, readParkedWake, writeParkedWake, clearParkedWake } from '../shared/pane-input-lock.mjs';
 import { timerSetEventIdFromAck, timerSetMessage } from './lib/timer-protocol.mjs';
 import WebSocket from 'ws';
@@ -2796,8 +2796,12 @@ export async function resolveMarkdownImagesForMcp(text, {
     }
 
     if (localPath) {
-      images.push({ path: localPath, mimeType: mimeTypeForImagePath(localPath), alt: alt || '' });
-      cleaned = cleaned.replace(full, alt ? `[image attached: ${alt}]` : '[image attached]');
+      const hydrates = harnessHydratesMcpImages();
+      if (hydrates) {
+        images.push({ path: localPath, mimeType: mimeTypeForImagePath(localPath), alt: alt || '' });
+      }
+      const localLine = !hydrates ? `\n  File on this machine: ${JSON.stringify(localPath)}` : '';
+      cleaned = cleaned.replace(full, `${alt ? `[image attached: ${alt}]` : '[image attached]'}${localLine}`);
     } else if (failure) {
       const label = alt ? `image: ${alt}` : 'image';
       cleaned = cleaned.replace(full, `[${label} not pre-materialized: ${failure}]`);
@@ -2948,9 +2952,10 @@ export async function resolveInboxMessage(message, resolvers) {
     fetcher: fleetFetch,
     fsImpl: fs,
   });
+  const hydratesMcpImages = harnessHydratesMcpImages();
   const viewComplete = message.metadata?.mailbox_kind === 'document-view' && message.metadata.status === 'completed';
   const imageDescribeById = new Map(eventImages.results.map(r => [String(r.att.id),
-    viewComplete && r.localPath ? `${r.describe}\n  File on this machine: ${JSON.stringify(r.localPath)}` : r.describe]));
+    (viewComplete || !hydratesMcpImages) && r.localPath ? `${r.describe}\n  File on this machine: ${JSON.stringify(r.localPath)}` : r.describe]));
   const describedImageIds = new Set();
   const imageDescribeFor = (id) => {
     const d = imageDescribeById.get(String(id));
@@ -2994,9 +2999,14 @@ export async function resolveInboxMessage(message, resolvers) {
     excludeUrls: eventImages.materializedUrls,
   });
   images.push(...chipImages);
-  // Typed blocks pass through formatInboxContent untouched (bytes verified);
-  // failures already ride on their describe lines, so nothing doubles.
-  for (const block of eventImages.blocks) images.push(block);
+  // Typed blocks pass through formatInboxContent untouched (bytes verified) on
+  // harnesses that hydrate MCP image blocks into model vision context. On AGY
+  // (`hydratesMcpImages: false`), MCP image blocks never reach `media` and only
+  // trigger output.txt truncation, so omit redundant base64 blocks and expose
+  // each verified `File on this machine:` path inline for `read_file`.
+  if (hydratesMcpImages) {
+    for (const block of eventImages.blocks) images.push(block);
+  }
   // Images never named in the prose still get their describe line — an
   // attachment with no mention is evidence the reader would otherwise miss.
   const unreferencedDescribes = eventImages.results
@@ -3015,8 +3025,11 @@ export async function resolveInboxMessage(message, resolvers) {
     .find(d => d?.recipient === readerId) || null;
   const idHint = message.id ? `, id:${message.id}` : '';
   const viewIdentity = message.metadata?.detail?.identity;
+  const agyViewHint = !hydratesMcpImages && eventImages.blocks.length
+    ? ' (inspect pixels with read_file on each local file path below)'
+    : '';
   const viewSummary = viewComplete
-    ? `View capture finished${viewIdentity?.sourceRevision ? ` · ${viewIdentity.sourceRevision}` : ''}. Attached images: ${eventImages.blocks.length} of ${eventImages.results.length}.\n`
+    ? `View capture finished${viewIdentity?.sourceRevision ? ` · ${viewIdentity.sourceRevision}` : ''}. Attached images: ${eventImages.blocks.length} of ${eventImages.results.length}${agyViewHint}.\n`
     : '';
   const taskOpenHint = message.task_id ? ` · open \`thread({ task_id: "${message.task_id}" })\`` : '';
   return {
@@ -6449,6 +6462,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
     // Hydration is capped per call; the pixels are fenced out of the text
     // byte budget (they ride as content blocks, not prose).
     const hydrateThreadImages = args.hydrate === true || isMessageIdRead;
+    const hydratesMcpImages = harnessHydratesMcpImages();
     const threadReaderId = activeAgentId();
     const threadImageBlocks = [];
     let threadDescribedImages = 0;
@@ -6469,9 +6483,13 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
         fsImpl: fs,
       });
       if (!results.length) continue;
-      const byId = new Map(results.map(r => [String(r.att.id), r.describe]));
+      const rowViewComplete = m.metadata?.mailbox_kind === 'document-view' && m.metadata?.status === 'completed';
+      const byId = new Map(results.map(r => [String(r.att.id),
+        (rowViewComplete || !hydratesMcpImages) && r.localPath
+          ? `${r.describe}\n  File on this machine: ${JSON.stringify(r.localPath)}`
+          : r.describe]));
       const sub = substituteImageRefs(m.text, atts, byId);
-      const rest = results.filter(r => !sub.referencedIds.has(String(r.att.id))).map(r => r.describe);
+      const rest = results.filter(r => !sub.referencedIds.has(String(r.att.id))).map(r => byId.get(String(r.att.id)));
       m.text = sub.text + (rest.length ? (sub.text.endsWith('\n') ? '' : '\n') + rest.join('\n') : '');
       threadDescribedImages += results.length;
       if (!hydrateThreadImages) continue;
@@ -6626,7 +6644,9 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       ? formatTaskThreadPage({ task, args, rows: taskRows, overflow, env: activeEnvName(), since: resolvedSince, until: resolvedUntil, imageNote: hydrateNote, budget: taskBudget })
       : `${header}${provenanceNote}\n\n${lines.join(SEP)}${tail}${hydrateNote}`;
     const content = [{ type: 'text', text }];
-    for (const b of threadImageBlocks) content.push({ type: 'image', data: b.data, mimeType: b.mimeType });
+    if (hydratesMcpImages) {
+      for (const b of threadImageBlocks) content.push({ type: 'image', data: b.data, mimeType: b.mimeType });
+    }
     return { content };
   }
 

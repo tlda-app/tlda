@@ -12,3 +12,8 @@ export function harnessKindFromEnv(env = process.env) {
 export function harnessFromEnv(env = process.env) {
   return HARNESS_ADAPTERS[harnessKindFromEnv(env)]
 }
+
+export function harnessHydratesMcpImages(env = process.env) {
+  const kind = String(env?.FLEET_HARNESS || '').toLowerCase()
+  return kind && HARNESS_ADAPTERS[kind] ? HARNESS_ADAPTERS[kind].hydratesMcpImages : true
+}

@@ -13,6 +13,7 @@ process.env.TLDA_CONFIG_DIR = root
 process.env.TLDA_INBOX_REFS_DIR = join(root, 'refs')
 process.env.TLDA_ENV = 'fixture'
 process.env.FLEET_ID = 'fleet:view-fixture'
+process.env.FLEET_HARNESS = 'claude'
 process.env.TLDA_TOKEN = ''
 process.env.TLDA_TOKEN_READ = ''
 writeFileSync(join(root, 'daemon.yaml'), 'environments:\n  default: fixture\n  values:\n    fixture:\n      database: http://127.0.0.1:1\n      store: http://127.0.0.1:1\n      licenseKey: ""\n')
@@ -133,6 +134,25 @@ test('completed view survives mailbox persistence and renders/consumes the exact
     assert.match(consumed.line, /Attached images: 1 of 1/)
     const localFile = JSON.parse(consumed.line.match(/File on this machine: (".*")/)[1])
     assert.equal(sha256Buffer(readFileSync(localFile)), attachment.sha256)
+
+    // Under FLEET_HARNESS=agy (hydratesMcpImages: false), resolveInboxMessage
+    // still materializes and SHA-verifies the exact local PNG path inline for
+    // read_file while omitting redundant base64 MCP image blocks that spill
+    // inbox() into output.txt.
+    const previousHarness = process.env.FLEET_HARNESS
+    process.env.FLEET_HARNESS = 'agy'
+    try {
+      const agyConsumed = await resolveInboxMessage(event, resolvers)
+      const agyBlocks = formatInboxContent({ text: agyConsumed.line, messages: [agyConsumed] })
+      assert.equal(agyBlocks.filter(block => block.type === 'image').length, 0,
+        'AGY must not receive redundant base64 MCP image blocks that trigger output.txt truncation')
+      assert.match(agyConsumed.line, /Attached images: 1 of 1 \(inspect pixels with read_file on each local file path below\)/)
+      const agyLocalFile = JSON.parse(agyConsumed.line.match(/File on this machine: (".*")/)[1])
+      assert.equal(sha256Buffer(readFileSync(agyLocalFile)), attachment.sha256)
+    } finally {
+      if (previousHarness === undefined) delete process.env.FLEET_HARNESS
+      else process.env.FLEET_HARNESS = previousHarness
+    }
 
     const saved = JSON.stringify(event)
     await uploadViewResult({ ...original, provenance: { ...original.provenance, identity: { sourceRevision: 'new', buildId: 'new' } } },

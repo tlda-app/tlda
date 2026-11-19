@@ -5,6 +5,12 @@ export interface HarnessOps {
   educationGate: boolean
   requiresClaudeSession: boolean
   filtersSkillSections: boolean
+  // Whether this harness hydrates MCP `{ type: "image", data }` blocks into the
+  // model's vision context. AGY's call_mcp_tool wrapper never populates `media`
+  // from MCP image blocks (it offloads unlabeled media_k.png files and spills
+  // the text response to output.txt); AGY agents inspect rendered images via
+  // read_file on verified local file paths instead.
+  hydratesMcpImages: boolean
   // The harness's natural on-disk skills directory — where THIS harness's agents
   // read SKILL.md from. The skill gate points an agent here instead of at any one
   // machine's checkout path, so it stays portable: each box symlinks its skills
@@ -27,6 +33,7 @@ export const HARNESS: Record<Kind, HarnessOps> = {
     educationGate: true,
     requiresClaudeSession: false,
     filtersSkillSections: true,
+    hydratesMcpImages: false,
     skillsDir: '~/.gemini/config/skills',
   },
   muse: {
@@ -34,6 +41,7 @@ export const HARNESS: Record<Kind, HarnessOps> = {
     educationGate: true,
     requiresClaudeSession: false,
     filtersSkillSections: true,
+    hydratesMcpImages: true,
     skillsDir: '~/.agents/skills',
   },
   claude: {
@@ -41,6 +49,7 @@ export const HARNESS: Record<Kind, HarnessOps> = {
     educationGate: false,
     requiresClaudeSession: true,
     filtersSkillSections: false,
+    hydratesMcpImages: true,
     skillsDir: '~/.claude/skills',
   },
   codex: {
@@ -48,6 +57,7 @@ export const HARNESS: Record<Kind, HarnessOps> = {
     educationGate: true,
     requiresClaudeSession: false,
     filtersSkillSections: true,
+    hydratesMcpImages: true,
     skillsDir: '~/.codex/skills',
   },
   goose: {
@@ -55,6 +65,7 @@ export const HARNESS: Record<Kind, HarnessOps> = {
     educationGate: true,
     requiresClaudeSession: false,
     filtersSkillSections: true,
+    hydratesMcpImages: true,
     skillsDir: '.agents/skills',
   },
 }
