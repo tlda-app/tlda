@@ -1,3 +1,5 @@
+import { isRuntimeAwake } from '../../shared/fleet-runtime-status.mjs'
+
 // Who a build card is addressed to.
 //
 // The agent whose save produced the build, and anyone subscribed to the
@@ -34,25 +36,83 @@ export function buildCardRecipients({ subscribers = [], diagnostic = false, edit
   return [...recipients]
 }
 
-// An agent works on a project when its working directory is that project's own
-// directory (`_projects/<project>`, or a checkout named for it) or inside it.
-// The same reading as the search tool's `project` filter: a cwd path or a
-// project basename.
-import { agentWorksOnProject } from '../../shared/agent-project-directory.mjs'
-
-// Awake, not human, working on the project. A hibernating agent is not
-// working on anything now, and a card would wake it.
-export function projectAgentIds(agents, project) {
-  return (agents || [])
-    .filter(agent => agent && !agent.human && !agent.dead && agent.runtime_status === 'awake' && agentWorksOnProject(agent.cwd, project))
-    .map(agent => agent.id)
+// Runtime belongs to the server; bound directories belong to each daemon.
+// An incomplete lookup retains confirmed matches but cannot establish absence.
+export async function workingAgentLookup(fleetStore, project, sendDaemonEphemeral) {
+  const result = { agentIds: [], incomplete: [], observedAt: new Date().toISOString() }
+  const fail = (agentId, daemonKey, reason) => result.incomplete.push({ agentId, daemonKey, reason })
+  let agents
+  try {
+    agents = await fleetStore.getAliveAgents()
+    if (!Array.isArray(agents)) throw new Error('invalid fleet roster reply')
+  } catch (error) {
+    fail(null, null, `fleet roster unavailable: ${error.message}`)
+    return result
+  }
+  const groups = new Map()
+  for (const agent of agents) {
+    if (!agent?.id || agent.human || agent.dead) continue
+    const key = agent.route_daemon_key
+    try { if (!isRuntimeAwake(agent)) continue } catch (error) {
+      fail(agent.id, key || null, `invalid runtime status: ${error.message}`)
+      continue
+    }
+    if (typeof key !== 'string' || !key) {
+      fail(agent.id, null, 'daemon route unavailable')
+      continue
+    }
+    if (!groups.has(key)) groups.set(key, new Set())
+    groups.get(key).add(agent.id)
+  }
+  await Promise.all([...groups].map(async ([daemonKey, ids]) => {
+    let reply
+    try {
+      reply = await sendDaemonEphemeral(daemonKey, 'project-working-agents',
+        { project, agent_ids: [...ids] }, { timeoutMs: 5000 })
+      if (!Array.isArray(reply?.outcomes)) throw new Error('invalid working-agent reply: outcomes missing')
+    } catch (error) {
+      for (const id of ids) fail(id, daemonKey, error.message)
+      return
+    }
+    const rows = new Map()
+    for (const row of reply.outcomes) {
+      if (!row || !ids.has(row.agentId)) {
+        fail(null, daemonKey, 'working-agent reply contains an unrequested or invalid candidate')
+        continue
+      }
+      if (!rows.has(row.agentId)) rows.set(row.agentId, [])
+      rows.get(row.agentId).push(row)
+    }
+    for (const id of ids) {
+      const outcomes = rows.get(id)
+      if (outcomes?.length !== 1) {
+        fail(id, daemonKey, outcomes ? 'duplicate candidate outcome' : 'candidate outcome missing')
+        continue
+      }
+      const row = outcomes[0]
+      if (row.outcome === 'match') result.agentIds.push(id)
+      else if (row.outcome === 'unresolved' && typeof row.reason === 'string' && row.reason) fail(id, daemonKey, row.reason)
+      else if (row.outcome !== 'nonmatch') fail(id, daemonKey, 'invalid candidate outcome')
+    }
+  }))
+  return result
 }
 
-// The awake agents working on a project, read from the fleet store. The store
-// client answers asynchronously; 9fc8d0881 passed its Promise straight to
-// projectAgentIds, which threw, and every card with no saver was lost.
-export async function workingAgentIdsFromStore(fleetStore, project) {
-  return projectAgentIds(await fleetStore.getAliveAgents(), project)
+export async function tellAppLaneSafely(tellAppLane, text, metadata) {
+  try { return await tellAppLane(text, metadata) } catch (error) {
+    console.warn(`[working-agents] app-lane report failed: ${error.message}; ${text}`)
+    return null
+  }
+}
+
+export async function reportWorkingAgentLookup(tellAppLane, project, lookup) {
+  if (!lookup.incomplete.length) return
+  const failures = lookup.incomplete.map(({ agentId, daemonKey, reason }) =>
+    `${agentId || 'candidate lookup'} on ${daemonKey || 'unavailable route'}: ${reason}`).join('; ')
+  await tellAppLaneSafely(tellAppLane,
+    `Working-agent recipient lookup for ${project} was incomplete at ${lookup.observedAt}: ${failures}. `
+      + `${lookup.agentIds.length} working agent(s) were confirmed; other project workers could not be determined. Known recipients retain their cards.`,
+    { type: 'working_agent_lookup_incomplete', name: project, ...lookup })
 }
 
 // The app lane hears that a project's saves go unattributed, not every card:

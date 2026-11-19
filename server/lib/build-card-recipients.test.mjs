@@ -4,15 +4,20 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { parseFilter } from '../../shared/fleet-labels.mjs'
-import { APP_LANE_ADDRESS, buildCardRecipients, createUnattributedNotice, projectAgentIds, workingAgentIdsFromStore } from './build-card-recipients.mjs'
+import { APP_LANE_ADDRESS, buildCardRecipients, createUnattributedNotice, workingAgentLookup } from './build-card-recipients.mjs'
+import { createProjectWorkingAgents } from '../../daemon/project-working-agents.mjs'
 import { FleetStore } from './fleet-store.mjs'
 
 const agents = [
-  { id: 'fleet:writer', cwd: '/Users/skip/work/teaching/qtm285-materials/_projects/nsw-precision-nov05', runtime_status: 'awake' },
-  { id: 'fleet:asleep', cwd: '/Users/skip/work/teaching/qtm285-materials/_projects/nsw-precision-nov05', runtime_status: 'hibernating' },
-  { id: 'fleet:elsewhere', cwd: '/Users/skip/work/tlda', runtime_status: 'awake' },
-  { id: 'fleet:skip', human: true, cwd: '/Users/skip/work/teaching/qtm285-materials/_projects/nsw-precision-nov05', runtime_status: 'awake' },
+  { id: 'fleet:writer', route_daemon_key: 'machine:testing', runtime_status: { kind: 'ai', status: 'awake' } },
+  { id: 'fleet:asleep', route_daemon_key: 'machine:testing', runtime_status: { kind: 'ai', status: 'hibernating' } },
+  { id: 'fleet:elsewhere', route_daemon_key: 'machine:testing', runtime_status: { kind: 'ai', status: 'awake' } },
+  { id: 'fleet:person', human: true, runtime_status: { kind: 'human', status: 'here' } },
 ]
+const owner = createProjectWorkingAgents({ daemonKey: 'machine:testing', permissionLedger: {
+  getProcessBindingSummary: (id, daemonKey) => ({ id, daemonKey, tmuxSession: 'test', cwd: id === 'fleet:writer' ? '/work/_projects/paper' : '/work/other' }),
+} })
+const readWorking = async () => (await workingAgentLookup({ getAliveAgents: async () => agents }, 'paper', async (_key, _op, params) => owner(params))).agentIds
 
 test('a diagnostic build card goes to agent subscribers and the saver, never a human monitor', () => {
   assert.deepEqual(buildCardRecipients({ subscribers: [{ id: 'fleet:watcher' }, { id: 'fleet:reader', human: true }], diagnostic: true, editedBy: 'fleet:writer', projectAgentIds: ['fleet:other'] }).sort(),
@@ -24,15 +29,15 @@ test('a successful build still reaches an explicit human monitor', () => {
     ['fleet:reader', 'fleet:writer'])
 })
 
-test('with no saver, the card goes to the awake agents working on the project, never a human or a sleeping agent', () => {
-  const ids = projectAgentIds(agents, 'nsw-precision-nov05')
+test('with no saver, the card goes to the awake agents working on the project, never a human or a sleeping agent', async () => {
+  const ids = await readWorking()
   assert.deepEqual(ids, ['fleet:writer'])
   assert.deepEqual(buildCardRecipients({ subscribers: [], editedBy: null, projectAgentIds: ids }), ['fleet:writer'])
 })
 
-test('a card nobody can be credited with never addresses Skip', () => {
-  const recipients = buildCardRecipients({ subscribers: [], editedBy: null, projectAgentIds: projectAgentIds(agents, 'nsw-precision-nov05') })
-  assert.ok(!recipients.includes('fleet:skip'))
+test('a card nobody can be credited with never addresses a human', async () => {
+  const recipients = buildCardRecipients({ subscribers: [], editedBy: null, projectAgentIds: await readWorking() })
+  assert.ok(!recipients.includes('fleet:person'))
   assert.deepEqual(buildCardRecipients({ subscribers: [], editedBy: null, projectAgentIds: [] }), [])
 })
 
@@ -47,15 +52,14 @@ test('the app lane hears about unattributed saves once per project per window', 
 })
 
 test('the working agents are read from a store that answers with a Promise', async () => {
-  const store = { getAliveAgents: async () => agents }
-  assert.deepEqual(await workingAgentIdsFromStore(store, 'nsw-precision-nov05'), ['fleet:writer'])
+  assert.deepEqual(await readWorking(), ['fleet:writer'])
 })
 
 // 2026-11-11: once the browser editor names its editor, a person's own save
 // must still not reach them. It goes to the agents working on the project.
-test('a person who saved does not get the card; the project agents do', () => {
-  const ids = projectAgentIds(agents, 'nsw-precision-nov05')
-  const recipients = buildCardRecipients({ subscribers: [], editedBy: 'fleet:skip', editorIsHuman: true, projectAgentIds: ids })
+test('a person who saved does not get the card; the project agents do', async () => {
+  const ids = await readWorking()
+  const recipients = buildCardRecipients({ subscribers: [], editedBy: 'fleet:person', editorIsHuman: true, projectAgentIds: ids })
   assert.deepEqual(recipients, ['fleet:writer'])
 })
 

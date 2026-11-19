@@ -13,11 +13,11 @@
 // notice for its 22 refused settles went to an owner address while it said
 // "Both slides are in". A human actor, or a daemon that sends no actor, changes
 // nothing.
-import { workingAgentIdsFromStore } from './build-card-recipients.mjs'
+import { workingAgentLookup, reportWorkingAgentLookup, tellAppLaneSafely } from './build-card-recipients.mjs'
 
 export const SYNC_WARNING_DEDUP_MS = 5 * 60 * 1000
 
-export function createSyncWarningNotices({ fleetStore, tellAppLane = async () => null, broadcastEvent = () => {}, now = Date.now }) {
+export function createSyncWarningNotices({ fleetStore, sendDaemonEphemeral, tellAppLane = async () => null, broadcastEvent = () => {}, now = Date.now }) {
   // key → { eventIds, count, lastSeen, baseText }
   const slots = new Map()
 
@@ -54,15 +54,15 @@ export function createSyncWarningNotices({ fleetStore, tellAppLane = async () =>
       }, baseText)
     }
 
-    const working = project && fleetStore ? await workingAgentIdsFromStore(fleetStore, project) : []
+    const lookup = project && fleetStore ? await workingAgentLookup(fleetStore, project, sendDaemonEphemeral) : { agentIds: [], incomplete: [] }
+    const working = lookup.agentIds
     if (working.length) {
       const recipients = []
       for (const name of working) {
         const to = name.startsWith('fleet:') ? name : (await fleetStore?.findAgent(name))?.id
         if (to && to !== saverId) recipients.push(to)
       }
-      if (!recipients.length) return
-      await tell(key, async () => {
+      if (recipients.length) await tell(key, async () => {
         const eventIds = []
         for (const to of recipients) {
           const event = await fleetStore?.share?.({ type: 'chat', from: 'fleet:tlda', to, text: baseText, metadata })
@@ -70,9 +70,10 @@ export function createSyncWarningNotices({ fleetStore, tellAppLane = async () =>
         }
         return eventIds
       }, baseText)
-      return
+    } else {
+      await tell(key, async () => (await tellAppLaneSafely(tellAppLane, baseText, metadata))?.event_ids || [], baseText)
     }
-    await tell(key, async () => (await tellAppLane(baseText, metadata))?.event_ids || [], baseText)
+    await reportWorkingAgentLookup(tellAppLane, project, lookup)
   }
 
   return { publish, slots }

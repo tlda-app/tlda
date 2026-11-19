@@ -33,7 +33,7 @@ if (!process.argv.includes('--i-am-tlda-cli')) {
 // First import: takes the broker password out of process.env before any other
 // module runs or any worker or child is created. See broker-password.mjs.
 import { brokerPasswordEnvironment } from './lib/broker-password-at-start.mjs'
-import { APP_LANE_ADDRESS, APP_LANE_LABEL, buildCardRecipients, createUnattributedNotice, workingAgentIdsFromStore } from './lib/build-card-recipients.mjs'
+import { APP_LANE_ADDRESS, APP_LANE_LABEL, buildCardRecipients, createUnattributedNotice, workingAgentLookup, reportWorkingAgentLookup, tellAppLaneSafely } from './lib/build-card-recipients.mjs'
 import { buildCardMetadata } from './lib/build-timings.mjs'
 import { publishBuildCompletion } from './lib/build-completion.mjs'
 import { launchMetadataDiffPatch, preserveRecordedLaunchMetadata } from './lib/agent-launch-metadata.mjs'
@@ -2277,6 +2277,7 @@ async function tellAppLane(text, metadata = {}) {
 
 const syncWarningNotices = createSyncWarningNotices({
   fleetStore,
+  sendDaemonEphemeral,
   tellAppLane,
   broadcastEvent: (...args) => broadcastEvent(...args),
 })
@@ -4069,24 +4070,34 @@ onGlobalEvent(async (event) => {
     // the agents working on the project get it, and the app lane hears only
     // that the saver could not be identified. Never an owner address: see
     // build-card-recipients.mjs.
-    const workingAgents = editedBy && !editorIsHuman ? [] : await workingAgentIdsFromStore(fleetStore, docName)
     const subs = buildCardRecipients({
       subscribers: await Promise.all((await tldaFeedback.subscribers(docName)).map(id => fleetStore.findAgent(id))),
       diagnostic: !!(buildFailed || mirrorFailed || katexError || errors.length || cardWarnings.length || lintFindings.length || figureFindings.length),
       editedBy,
       editorIsHuman,
-      projectAgentIds: workingAgents,
     })
-    // A refused sync is not a save: wildfire-plos's checkout standing on the
-    // wrong branch reported "a save ... with no saver" every half hour.
-    if (!editedBy && !syncRefused && !buildCancelled && noteUnattributedBuildCard(docName)) {
-      const notice = `A save of ${docName} built (${hash || 'no build'}) with no saver identified; its card went to ${workingAgents.length ? `the ${workingAgents.length} awake agent(s) working on it` : 'no agent, since none awake is working on it'}. Further unattributed saves of ${docName} in the next six hours are not reported.`
-      await tellAppLane(notice, { type: 'build_unattributed', name: docName, hash: hash || null })
-    }
-
+    // Existing recipients do not wait on a remote directory lookup or its
+    // diagnostic. The fallback adds only recipients not already sent this card.
     for (const agentId of subs) {
       await fleetStore.chat('fleet:tlda', agentId, cardText, metadata)
     }
+    const lookup = editedBy && !editorIsHuman
+      ? { agentIds: [], incomplete: [] }
+      : await workingAgentLookup(fleetStore, docName, sendDaemonEphemeral)
+    const workingAgents = lookup.agentIds
+    for (const agentId of workingAgents) {
+      if (!subs.includes(agentId)) await fleetStore.chat('fleet:tlda', agentId, cardText, metadata)
+    }
+    // A refused sync is not a save: wildfire-plos's checkout standing on the
+    // wrong branch reported "a save ... with no saver" every half hour.
+    if (!editedBy && !syncRefused && !buildCancelled && noteUnattributedBuildCard(docName)) {
+      const destination = lookup.incomplete.length
+        ? `${workingAgents.length} confirmed working agent(s); the lookup was incomplete, so other project workers could not be determined`
+        : workingAgents.length ? `the ${workingAgents.length} awake agent(s) working on it` : 'no working agent, since none awake is working on it'
+      const notice = `A save of ${docName} built (${hash || 'no build'}) with no saver identified; its working-agent fallback reached ${destination}. Further unattributed saves of ${docName} in the next six hours are not reported.`
+      await tellAppLaneSafely(tellAppLane, notice, { type: 'build_unattributed', name: docName, hash: hash || null })
+    }
+    await reportWorkingAgentLookup(tellAppLane, docName, lookup)
   }
   if (event?.type === 'scratch-build-failed' && fleetStore && event.agentId) {
     const { doc, agentId, label, errors = [] } = event
@@ -5035,10 +5046,15 @@ async function emitKatexErrorCard(docName, error, page) {
   }
   // The agents working on the document, never an owner address: see
   // build-card-recipients.mjs.
-  const subs = new Set([...await tldaFeedback.subscribers(docName), ...await workingAgentIdsFromStore(fleetStore, docName)])
+  const subs = new Set(await tldaFeedback.subscribers(docName))
   for (const agentId of subs) {
     await fleetStore.chat('fleet:tlda', agentId, text, metadata)
   }
+  const lookup = await workingAgentLookup(fleetStore, docName, sendDaemonEphemeral)
+  for (const agentId of lookup.agentIds) {
+    if (!subs.has(agentId)) await fleetStore.chat('fleet:tlda', agentId, text, metadata)
+  }
+  await reportWorkingAgentLookup(tellAppLane, docName, lookup)
 }
 
 async function emitRuntimeErrorCard(docName, error, page, kind) {
@@ -5051,8 +5067,13 @@ async function emitRuntimeErrorCard(docName, error, page, kind) {
     runtimeError: error, runtimeErrorKind: kind, errors: [], warnings: [],
     lastMirrorSuccess: null, lastBuildSuccess: null, buildFiles: null, timings: null,
   }
-  const subs = new Set([...await tldaFeedback.subscribers(docName), ...await workingAgentIdsFromStore(fleetStore, docName)])
+  const subs = new Set(await tldaFeedback.subscribers(docName))
   for (const agentId of subs) await fleetStore.chat('fleet:tlda', agentId, text, metadata)
+  const lookup = await workingAgentLookup(fleetStore, docName, sendDaemonEphemeral)
+  for (const agentId of lookup.agentIds) {
+    if (!subs.has(agentId)) await fleetStore.chat('fleet:tlda', agentId, text, metadata)
+  }
+  await reportWorkingAgentLookup(tellAppLane, docName, lookup)
 }
 
 // A katex-error report is a post-build observation on a build that succeeded,
