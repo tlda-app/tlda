@@ -19,12 +19,39 @@ import type { AnnotationViewerSlideFrame } from '../wm/annotation-viewer-surface
 type RevealInFrame = { getIndices?: (slide?: Element) => { h: number; v?: number } }
 
 export function SlideIframePreview({ frame, width, height }: { frame: AnnotationViewerSlideFrame; width: number; height: number }) {
+  const containerRef = useRef<HTMLDivElement>(null)
   const iframeRef = useRef<HTMLIFrameElement>(null)
+  const staticMarkdown = frame.mode === 'section' && !!frame.srcDoc && !!frame.markdownSource
   const [src, setSrc] = useState<string | null>(initialSrc(frame))
   const [shown, setShown] = useState(false)
   // The frame is reloaded on a corrected slide at most once. A new place is a
   // new component (the viewer keys it by its surface), so nothing here resets.
   const correctedRef = useRef(false)
+
+  // Keep clicks on the viewer (including clicks over links) so they still pin
+  // it. Only wheel input is forwarded into a document section's own scroller.
+  useEffect(() => {
+    const container = containerRef.current
+    if (frame.mode !== 'section' || !container) return
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault()
+      event.stopPropagation()
+      const iframe = iframeRef.current
+      let doc: Document | null = null
+      try { doc = iframe?.contentDocument || null } catch { return }
+      const scroller = doc?.scrollingElement
+      if (!iframe || !doc || !scroller) return
+      const lineHeight = event.deltaMode === 1
+        ? Number.parseFloat(doc.defaultView?.getComputedStyle(doc.body || doc.documentElement).lineHeight || '') || 16
+        : 1
+      const unitX = event.deltaMode === 2 ? iframe.clientWidth : event.deltaMode === 1 ? lineHeight : 1
+      const unitY = event.deltaMode === 2 ? iframe.clientHeight : event.deltaMode === 1 ? lineHeight : 1
+      scroller.scrollLeft += event.deltaX * unitX
+      scroller.scrollTop += event.deltaY * unitY
+    }
+    container.addEventListener('wheel', onWheel, { passive: false })
+    return () => container.removeEventListener('wheel', onWheel)
+  }, [frame.mode])
 
   // Once the frame is ready, check its slide against the live page and step it
   // to the fragment the place names.
@@ -66,14 +93,16 @@ export function SlideIframePreview({ frame, width, height }: { frame: Annotation
 
   const status = frame.problem || `Loading ${frame.mode === 'section' ? `section #${frame.place.kind === 'slide' ? frame.place.slideId : ''}` : slidePlaceLabel(frame.place)}…`
   return (
-    <div className="annotation-viewer-slide-frame" style={{ position: 'relative', width, height, background: '#fff' }}>
+    <div ref={containerRef} className="annotation-viewer-slide-frame" style={{ position: 'relative', width, height, background: '#fff' }}>
       {(src || frame.srcDoc) && (
         <iframe
           ref={iframeRef}
           key={src}
           src={src || undefined}
           srcDoc={frame.srcDoc}
-          sandbox={frame.srcDoc ? '' : undefined}
+          // Static Markdown needs parent scroll access, never script execution.
+          // Its raw HTML and nested frames retain all other sandbox restrictions.
+          sandbox={frame.srcDoc ? (staticMarkdown ? 'allow-same-origin' : '') : undefined}
           title={slidePlaceLabel(frame.place)}
           tabIndex={-1}
           // A section is shown once its page has loaded at its heading or source line.
