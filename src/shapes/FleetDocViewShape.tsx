@@ -122,7 +122,10 @@ export class FleetDocViewShapeUtil extends BaseBoxShapeUtil<any> {
   }
 }
 
-interface NavEntry { label: string; page: number; yTop: number; yBottom: number; title: string }
+interface NavEntry {
+  label: string; page: number; yTop: number; yBottom: number; title: string
+  targetShapeId: string; useFullBounds: boolean
+}
 
 function FleetDocViewComponent({ shape }: { shape: any }) {
   const editor = useEditor()
@@ -256,24 +259,22 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
   }, [buildErrors, doc])
 
   // --- Ref navigation history ---
-  const [history, setHistory] = useState<NavEntry[]>([])
-  const [historyIdx, setHistoryIdx] = useState(-1)
-  const suppressNextPushRef = useRef(false)
+  const [{ entries: history, index: historyIdx }, setHistory] = useState<{
+    entries: NavEntry[]; index: number
+  }>({ entries: [], index: -1 })
 
   useEffect(() => {
-    if (suppressNextPushRef.current) { suppressNextPushRef.current = false; return }
-    if (!page && !label) return
-    const entry: NavEntry = { label, page, yTop, yBottom, title }
+    if (!page && !label && !targetShapeId) return
+    const entry: NavEntry = { label, page, yTop, yBottom, title, targetShapeId, useFullBounds }
     setHistory(prev => {
-      const trimmed = prev.slice(0, historyIdx + 1)
-      const last = trimmed[trimmed.length - 1]
+      const last = prev.entries[prev.index]
       if (last && last.label === entry.label && last.page === entry.page &&
-          last.yTop === entry.yTop && last.yBottom === entry.yBottom) return prev
-      return [...trimmed, entry]
+          last.yTop === entry.yTop && last.yBottom === entry.yBottom &&
+          last.targetShapeId === entry.targetShapeId && last.useFullBounds === entry.useFullBounds) return prev
+      const entries = [...prev.entries.slice(0, prev.index + 1), entry]
+      return { entries, index: entries.length - 1 }
     })
-    setHistoryIdx(idx => idx + 1)
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [label, page, yTop, yBottom])
+  }, [label, page, yTop, yBottom, title, targetShapeId, useFullBounds])
 
   // --- Proof info ---
   const [proofInfo, setProofInfo] = useState<any>(null)
@@ -664,8 +665,7 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
                 if (historyIdx <= 0 || !mainEditor) return
                 const newIdx = historyIdx - 1
                 const entry = history[newIdx]
-                setHistoryIdx(newIdx)
-                suppressNextPushRef.current = true
+                setHistory(prev => ({ ...prev, index: newIdx }))
                 if (mainEditor.getShape(shape.id)?.isLocked) mainEditor.updateShape({ id: shape.id, type: shape.type, isLocked: false })
                 mainEditor.updateShape({ id: shape.id, type: shape.type, props: { ...normalizedProps, ...entry } })
               }}
@@ -679,8 +679,7 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
                 if (historyIdx >= history.length - 1 || !mainEditor) return
                 const newIdx = historyIdx + 1
                 const entry = history[newIdx]
-                setHistoryIdx(newIdx)
-                suppressNextPushRef.current = true
+                setHistory(prev => ({ ...prev, index: newIdx }))
                 if (mainEditor.getShape(shape.id)?.isLocked) mainEditor.updateShape({ id: shape.id, type: shape.type, isLocked: false })
                 mainEditor.updateShape({ id: shape.id, type: shape.type, props: { ...normalizedProps, ...entry } })
               }}
