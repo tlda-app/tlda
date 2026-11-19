@@ -4090,14 +4090,17 @@ onGlobalEvent(async (event) => {
     }
     // A refused sync is not a save: wildfire-plos's checkout standing on the
     // wrong branch reported "a save ... with no saver" every half hour.
-    if (!editedBy && !syncRefused && !buildCancelled && noteUnattributedBuildCard(docName)) {
-      const destination = lookup.incomplete.length
-        ? `${workingAgents.length} confirmed working agent(s); the lookup was incomplete, so other project workers could not be determined`
-        : workingAgents.length ? `the ${workingAgents.length} awake agent(s) working on it` : 'no working agent, since none awake is working on it'
-      const notice = `A save of ${docName} built (${hash || 'no build'}) with no saver identified; its working-agent fallback reached ${destination}. Further unattributed saves of ${docName} in the next six hours are not reported.`
-      await tellAppLaneSafely(tellAppLane, notice, { type: 'build_unattributed', name: docName, hash: hash || null })
+    const unattributed = !editedBy && !syncRefused && !buildCancelled
+    if ((unattributed || lookup.incomplete.length) && noteUnattributedBuildCard(docName)) {
+      if (unattributed) {
+        const destination = lookup.incomplete.length
+          ? `${workingAgents.length} confirmed working agent(s); the lookup was incomplete, so other project workers could not be determined`
+          : workingAgents.length ? `the ${workingAgents.length} awake agent(s) working on it` : 'no working agent, since none awake is working on it'
+        const notice = `A save of ${docName} built (${hash || 'no build'}) with no saver identified; its working-agent fallback reached ${destination}. Further unattributed saves of ${docName} in the next six hours are not reported.`
+        await tellAppLaneSafely(tellAppLane, notice, { type: 'build_unattributed', name: docName, hash: hash || null })
+      }
+      await reportWorkingAgentLookup(tellAppLane, docName, lookup)
     }
-    await reportWorkingAgentLookup(tellAppLane, docName, lookup)
   }
   if (event?.type === 'scratch-build-failed' && fleetStore && event.agentId) {
     const { doc, agentId, label, errors = [] } = event
@@ -5054,7 +5057,9 @@ async function emitKatexErrorCard(docName, error, page) {
   for (const agentId of lookup.agentIds) {
     if (!subs.has(agentId)) await fleetStore.chat('fleet:tlda', agentId, text, metadata)
   }
-  await reportWorkingAgentLookup(tellAppLane, docName, lookup)
+  if (lookup.incomplete.length && noteUnattributedBuildCard(docName)) {
+    await reportWorkingAgentLookup(tellAppLane, docName, lookup)
+  }
 }
 
 async function emitRuntimeErrorCard(docName, error, page, kind) {
@@ -5073,7 +5078,9 @@ async function emitRuntimeErrorCard(docName, error, page, kind) {
   for (const agentId of lookup.agentIds) {
     if (!subs.has(agentId)) await fleetStore.chat('fleet:tlda', agentId, text, metadata)
   }
-  await reportWorkingAgentLookup(tellAppLane, docName, lookup)
+  if (lookup.incomplete.length && noteUnattributedBuildCard(docName)) {
+    await reportWorkingAgentLookup(tellAppLane, docName, lookup)
+  }
 }
 
 // A katex-error report is a post-build observation on a build that succeeded,

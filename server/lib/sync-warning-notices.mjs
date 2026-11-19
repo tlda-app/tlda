@@ -18,15 +18,15 @@ import { workingAgentLookup, reportWorkingAgentLookup, tellAppLaneSafely } from 
 export const SYNC_WARNING_DEDUP_MS = 5 * 60 * 1000
 
 export function createSyncWarningNotices({ fleetStore, sendDaemonEphemeral, tellAppLane = async () => null, broadcastEvent = () => {}, now = Date.now }) {
-  // key → { eventIds, count, lastSeen, baseText }
+  // key → { eventIds, count, lastSeen, baseText, condition }
   const slots = new Map()
 
   // One slot per key, so the ×N counter counts repeats of the warning however
   // its recipients change.
-  async function tell(key, send, baseText) {
+  async function tell(key, send, baseText, condition = baseText) {
     const at = now()
     const existing = slots.get(key)
-    if (existing && existing.baseText === baseText && (at - existing.lastSeen) < SYNC_WARNING_DEDUP_MS) {
+    if (existing && existing.condition === condition && (at - existing.lastSeen) < SYNC_WARNING_DEDUP_MS) {
       existing.count++
       existing.lastSeen = at
       const updatedText = `${existing.baseText} (×${existing.count})`
@@ -37,7 +37,7 @@ export function createSyncWarningNotices({ fleetStore, sendDaemonEphemeral, tell
       return
     }
     const eventIds = await send()
-    if (eventIds.length) slots.set(key, { eventIds, count: 1, lastSeen: at, baseText })
+    if (eventIds.length) slots.set(key, { eventIds, count: 1, lastSeen: at, baseText, condition })
   }
 
   async function publish({ project, baseText, metadataType, severity, keySuffix = '', actor = null }) {
@@ -73,7 +73,9 @@ export function createSyncWarningNotices({ fleetStore, sendDaemonEphemeral, tell
     } else {
       await tell(key, async () => (await tellAppLaneSafely(tellAppLane, baseText, metadata))?.event_ids || [], baseText)
     }
-    await reportWorkingAgentLookup(tellAppLane, project, lookup)
+    await reportWorkingAgentLookup((text, metadata, condition) => tell(`${key}|lookup`,
+      async () => (await tellAppLane(text, metadata))?.event_ids || [],
+      text, JSON.stringify([baseText, condition])), project, lookup)
   }
 
   return { publish, slots }

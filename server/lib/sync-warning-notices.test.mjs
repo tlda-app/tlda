@@ -100,6 +100,55 @@ test('partial sync lookup retains matches and reports incomplete separately from
   assert.match(chats[1].text, /incomplete/)
 })
 
+test('repeated incomplete sync lookup uses five-minute condition counters despite new observation times', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 })
+  let reason = 'unknown op: project-working-agents'
+  const h = harness({ send: async () => { throw new Error(reason) } })
+  const diagnostics = () => h.chats.filter(row => row.metadata.type === 'working_agent_lookup_incomplete')
+  await h.refuse(null)
+  const first = diagnostics()[0]
+  h.later(60_000)
+  t.mock.timers.tick(60_000)
+  await h.refuse(null)
+  assert.equal(diagnostics().length, 1)
+  assert.equal(h.chats.length, 2, 'one original warning and one lookup diagnostic')
+  assert.equal(h.updates.length, 2, 'both existing notices increment rather than send again')
+  assert.equal(h.updates[1].text, `${first.text} (×2)`, 'retain the first observation timestamp')
+  reason = 'daemon disconnected'
+  await h.refuse(null)
+  assert.equal(diagnostics().length, 2, 'a changed lookup failure reports immediately')
+  assert.match(diagnostics()[1].text, /daemon disconnected/)
+  h.later(5 * 60_000)
+  t.mock.timers.tick(5 * 60_000)
+  await h.refuse(null)
+  assert.equal(diagnostics().length, 3, 'the five-minute idle window still expires')
+})
+
+test('partial sync failure repeats count while confirmed workers keep their existing warning dedup', async () => {
+  let reverse = false
+  const outcomes = [
+    { agentId: 'fleet:aaaa1111', outcome: 'match' },
+    { agentId: 'fleet:bbbb2222', outcome: 'unresolved', reason: 'binding-unavailable' },
+    { agentId: 'fleet:cccc3333', outcome: 'unresolved', reason: 'directory-unavailable' },
+  ]
+  const h = harness({ send: async () => ({ outcomes: reverse ? [...outcomes].reverse() : outcomes }) })
+  await h.refuse(null)
+  reverse = true
+  await h.refuse(null)
+  assert.equal(h.chats.length, 2)
+  assert.deepEqual(h.chats.map(row => row.to), ['fleet:aaaa1111', 'fleet:cccc3333'])
+  assert.equal(h.updates.length, 2)
+})
+
+test('changed original sync condition is not hidden by an unchanged incomplete lookup', async () => {
+  const h = harness({ send: async () => { throw new Error('unknown op') } })
+  for (const baseText of ['wrong branch', 'refused revision']) {
+    await h.notices.publish({ project: 'paper', baseText, metadataType: 'daemon_warning', severity: 'critical' })
+  }
+  assert.equal(h.chats.filter(row => row.metadata.type === 'working_agent_lookup_incomplete').length, 2)
+  assert.equal(h.updates.length, 0)
+})
+
 test('a changed condition reaches chat immediately instead of incrementing the old condition', async () => {
   const { chats, updates, notices } = harness()
   for (const baseText of ['checkout is on main', 'checkout is on draft', 'checkout is on main']) {

@@ -19,10 +19,11 @@ const end = source.indexOf("\n  }\n  if (event?.type === 'scratch-build-failed'"
 assert.ok(start > 0 && end > start)
 const buildBody = source.slice(start, end)
 
-function harness({ subscribers = ['fleet:watcher'], send, editedBy = null, human = false, diagnostic = true } = {}) {
+function harness({ subscribers = ['fleet:watcher'], send, editedBy = null, human = false, diagnostic = true, tellFails = true } = {}) {
   const sent = []
   const notices = []
   const calls = []
+  let clock = 1_000_000
   const agents = ['fleet:worker', 'fleet:watcher'].map(id => ({ id, route_daemon_key: 'machine:testing', runtime_status: { kind: 'ai', status: 'awake' } }))
   const context = vm.createContext({ ...recipients, console,
     fleetStore: {
@@ -35,14 +36,18 @@ function harness({ subscribers = ['fleet:watcher'], send, editedBy = null, human
       calls.push(args)
       return send ? send(...args) : { outcomes: agents.map(({ id }) => ({ agentId: id, outcome: 'match' })) }
     },
-    tellAppLane: async (text, metadata) => { notices.push({ text, metadata }); throw new Error('diagnostic refused') },
+    tellAppLane: async (text, metadata) => {
+      notices.push({ text, metadata })
+      if (tellFails) throw new Error('diagnostic refused')
+      return { event_ids: [notices.length] }
+    },
     docName: 'paper', editedBy, editorIsHuman: human,
     buildFailed: diagnostic ? 'failed' : null, mirrorFailed: null, katexError: null,
     errors: [], cardWarnings: [], lintFindings: [], figureFindings: [],
     cardText: 'build card', metadata: { type: 'build_result' }, hash: 'example', syncRefused: false, buildCancelled: false,
-    noteUnattributedBuildCard: recipients.createUnattributedNotice(),
+    noteUnattributedBuildCard: recipients.createUnattributedNotice({ now: () => clock }),
   })
-  return { sent, notices, calls, context,
+  return { sent, notices, calls, context, later: ms => { clock += ms },
     build: () => vm.runInContext(`(async () => { ${buildBody} })()`, context),
     emit: (name, ...args) => vm.runInContext(`(${functionSource(name)})`, context)(...args),
   }
@@ -91,6 +96,38 @@ test('build retains the six-hour unattributed gate when fallback is complete', a
   assert.equal(h.sent.length, 4)
 })
 
+for (const human of [false, true]) {
+  test(`repeated incomplete ${human ? 'human' : 'unknown'} saves share the six-hour project notice gate`, async () => {
+    const h = harness({ editedBy: human ? 'fleet:human' : null, human, tellFails: false,
+      send: async () => { throw new Error('unknown op: project-working-agents') },
+    })
+    const lookupNotices = () => h.notices.filter(row => row.metadata.type === 'working_agent_lookup_incomplete')
+    await h.build()
+    h.later(60_000)
+    await h.build()
+    assert.equal(lookupNotices().length, 1)
+    assert.equal(h.notices.filter(row => row.metadata.type === 'build_unattributed').length, human ? 0 : 1)
+    assert.equal(h.sent.length, 2, 'every subscriber card still arrives')
+    assert.match(lookupNotices()[0].text, /incomplete/)
+    h.later(6 * 60 * 60 * 1000 - 60_000)
+    await h.build()
+    assert.equal(lookupNotices().length, 2)
+    assert.equal(h.sent.length, 3)
+  })
+}
+
+test('repeated incomplete build reports remain throttled when diagnostic delivery fails and matches still receive cards', async t => {
+  t.mock.method(console, 'warn', () => {})
+  const h = harness({ human: true, editedBy: 'fleet:human', send: async () => ({ outcomes: [
+    { agentId: 'fleet:worker', outcome: 'match' },
+    { agentId: 'fleet:watcher', outcome: 'unresolved', reason: 'binding-unavailable' },
+  ] }) })
+  await h.build()
+  await h.build()
+  assert.equal(h.notices.length, 1)
+  assert.deepEqual(h.sent.map(row => row.to), ['fleet:watcher', 'fleet:worker', 'fleet:watcher', 'fleet:worker'])
+})
+
 for (const name of ['emitKatexErrorCard', 'emitRuntimeErrorCard']) {
   test(`${name} keeps explicit subscribers and deduplicates confirmed workers`, async () => {
     const h = harness({ subscribers: ['fleet:watcher', 'fleet:human'] })
@@ -110,6 +147,17 @@ for (const name of ['emitKatexErrorCard', 'emitRuntimeErrorCard']) {
     await done
     assert.equal(h.sent.length, 1)
     assert.equal(h.notices[0].metadata.type, 'working_agent_lookup_incomplete')
+  })
+  test(`${name} applies the existing project notice gate to repeated incomplete observations`, async () => {
+    const h = harness({ tellFails: false, send: async () => { throw new Error('unknown op') } })
+    await h.emit(name, 'paper', 'first error', 'page', 'runtime')
+    h.later(60_000)
+    await h.emit(name, 'paper', 'different error', 'page', 'runtime')
+    assert.equal(h.sent.length, 2, 'distinct document error cards are preserved')
+    assert.equal(h.notices.length, 1, 'lookup failure does not bypass the project cadence')
+    h.later(6 * 60 * 60 * 1000)
+    await h.emit(name, 'paper', 'third error', 'page', 'runtime')
+    assert.equal(h.notices.length, 2)
   })
 }
 

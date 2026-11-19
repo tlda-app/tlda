@@ -109,10 +109,17 @@ export async function reportWorkingAgentLookup(tellAppLane, project, lookup) {
   if (!lookup.incomplete.length) return
   const failures = lookup.incomplete.map(({ agentId, daemonKey, reason }) =>
     `${agentId || 'candidate lookup'} on ${daemonKey || 'unavailable route'}: ${reason}`).join('; ')
-  await tellAppLaneSafely(tellAppLane,
-    `Working-agent recipient lookup for ${project} was incomplete at ${lookup.observedAt}: ${failures}. `
-      + `${lookup.agentIds.length} working agent(s) were confirmed; other project workers could not be determined. Known recipients retain their cards.`,
-    { type: 'working_agent_lookup_incomplete', name: project, ...lookup })
+  // The sync notice mechanism compares conditions, not observation times or
+  // the completion order of concurrent daemon replies. Keep the first report's
+  // timestamp in its visible text while repeat observations increment its count.
+  const condition = JSON.stringify([
+    [...lookup.agentIds].sort(),
+    lookup.incomplete.map(({ agentId, daemonKey, reason }) => JSON.stringify([agentId, daemonKey, reason])).sort(),
+  ])
+  const text = `Working-agent recipient lookup for ${project} was incomplete at ${lookup.observedAt}: ${failures}. `
+    + `${lookup.agentIds.length} working agent(s) were confirmed; other project workers could not be determined. Known recipients retain their cards.`
+  const metadata = { type: 'working_agent_lookup_incomplete', name: project, ...lookup }
+  await tellAppLaneSafely(() => tellAppLane(text, metadata, condition), text, metadata)
 }
 
 // The app lane hears that a project's saves go unattributed, not every card:
