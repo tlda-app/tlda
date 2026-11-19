@@ -4,31 +4,43 @@
 import { execFileSync } from 'node:child_process'
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { CONFIG_DIR, getActiveEnvName, getReadToken, getServerUrl } from '../shared/config.mjs'
 import { daemonStateSuffix } from '../shared/daemon-socket-path.mjs'
+import { assertNoWalkthrough } from '../shared/deck-workflow.mjs'
 import { bookGit, bookSourceBindings, localMountedPath } from '../cli/lib/book-path.mjs'
-import { stagePublishedTree } from '../cli/lib/publish-class-site.mjs'
+import { acquireDestinationCheckoutLock, isPendingPublicationAhead, stagePublishedTree } from '../cli/lib/publish-class-site.mjs'
+import { injectPublicationBridge } from '../server/lib/html-injector.mjs'
 import { refreshPublishedSiteReader } from '../server/lib/publish-copy.mjs'
-import { stripTeachingNotes } from '../shared/teaching-notes-strip.mjs'
+import { assertNoTeachingNotes, stripTeachingNotes } from '../shared/teaching-notes-strip.mjs'
 import { classroomDeliveryCache, isHomeworkMaster, readClassroomDelivery, startClassroomDelivery } from '../server/lib/classroom-delivery.mjs'
 
-const [site, remote, ref, url, project, ...flags] = process.argv.slice(2)
+export function resolveQmdProjectRoots(bindings, project) {
+  const matched = bindings.filter(row => row.name === project)
+  if (!matched.length) throw new Error(`No existing book binding for ${project}`)
+  const rawRoots = new Set(matched.flatMap(row => row.documentRoots || []).map(root => typeof root === 'string' ? root : root?.path))
+  const qmdRoots = [...rawRoots].filter(root => typeof root === 'string' && /\.qmd$/i.test(root))
+  if (!qmdRoots.length) throw new Error(`${project} has no declared QMD roots`)
+  return { matched, roots: new Set(qmdRoots) }
+}
+
 const git = (root, ...args) => execFileSync('git', ['-C', root, ...args], {
   encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
 }).trim()
-let staging
-try {
+
+export async function runServedPublish(argv) {
+  const [site, remote, ref, url, project, ...flags] = argv
+  let staging
+  let releaseLock = null
   if (!site || !remote || !ref?.startsWith('refs/heads/') || !url || !project
     || flags.length > 1 || flags.some(flag => !['--dry-run', '--stage-only'].includes(flag))) {
     throw new Error('Invalid item refresh arguments; use class-publish')
   }
+  const dryRun = flags.includes('--dry-run')
+  const stageOnly = flags.includes('--stage-only')
   const environment = getActiveEnvName() || 'default'
-  const bindings = bookSourceBindings(CONFIG_DIR, daemonStateSuffix(environment)).filter(row => row.name === project)
-  if (!bindings.length) throw new Error(`No existing book binding for ${project}`)
-  const roots = new Set(bindings.flatMap(row => row.documentRoots).map(root => typeof root === 'string' ? root : root?.path))
-  if (!roots.size || [...roots].some(root => typeof root !== 'string' || !/\.qmd$/i.test(root))) {
-    throw new Error(`${project} has no declared QMD roots`)
-  }
+  const allBindings = bookSourceBindings(CONFIG_DIR, daemonStateSuffix(environment))
+  const { matched: bindings, roots } = resolveQmdProjectRoots(allBindings, project)
   const base = getServerUrl(environment).replace(/\/$/, '')
   const headers = { authorization: `Bearer ${getReadToken()}` }
   const read = async path => {
@@ -45,145 +57,175 @@ try {
   let pages = files.filter(file => /\.html?$/.test(file.path)).map(file => `static/book/${file.path}`)
   if (!pages.length && !inventory.homeworkInputs?.length) throw new Error(`${project} has no served HTML page`)
   const destination = resolve(site)
-  const before = { head: git(destination, 'rev-parse', 'HEAD'), branch: git(destination, 'symbolic-ref', 'HEAD') }
-  const verifyDestination = () => {
-    if (git(destination, 'rev-parse', 'HEAD') !== before.head || git(destination, 'symbolic-ref', 'HEAD') !== before.branch
-      || git(destination, 'status', '--porcelain') || git(destination, 'remote', 'get-url', '--push', '--all', remote) !== url) {
-      throw new Error('The selected publication checkout changed while fetching the build; nothing placed')
+  try {
+    if (!dryRun && !stageOnly) {
+      releaseLock = await acquireDestinationCheckoutLock(destination)
     }
-    const advertised = git(destination, 'ls-remote', '--exit-code', url, ref).split('\n')
-    const [remoteHead, remoteRef] = advertised[0]?.split('\t') || []
-    const localReview = flags.includes('--stage-only') && remoteHead
-      && git(destination, 'merge-base', remoteHead, before.head) === remoteHead
-    if (advertised.length !== 1 || remoteRef !== ref || (remoteHead !== before.head && !localReview)) {
-      throw new Error('The selected publication destination moved while fetching the build; nothing placed')
-    }
-  }
-  verifyDestination()
-  const prepared = await stagePublishedTree({ serverUrl: base, project, files: inventory.files, headers, half: '' })
-  staging = prepared.staging
-  const fingerprint = value => JSON.stringify({ files: (value.files || []).map(file => `${file.path}:${file.sha256}`).sort(), homeworkInputs: value.homeworkInputs || [] })
-  if (fingerprint(await read(inventoryPath)) !== fingerprint(inventory)) {
-    throw new Error(`${project}'s served build changed while being fetched; nothing placed`)
-  }
-  verifyDestination()
-  // The page's recorded revision, never the binding's current tip, supplies
-  // the course generator. The public command and posting selection stay the same.
-  for (const root of [...roots].filter(isHomeworkMaster)) {
-    const master = inventory.homeworkInputs?.find(input => input.root === root)
-    if (!master) throw new Error(`${project}: served homework master has no recorded build provenance`)
-    const binding = bindings.find(row => row.documentRoots.some(value => (typeof value === 'string' ? value : value?.path) === root))
-    const sourceDir = localMountedPath(binding.sourceDir)
-    const gitDir = localMountedPath(bookGit(sourceDir, ['rev-parse', '--absolute-git-dir']).trim())
-    const request = { cacheRoot: classroomDeliveryCache(destination), project, root, gitDir,
-      sourceRevision: master.sourceRevision, buildId: master.buildId }
-    let checked = await readClassroomDelivery(request)
-    if (!checked) {
-      const started = performance.now()
-      console.log(`Refresh ${project}: no checked classroom cache for ${root}; rendering the student page and download now`)
-      try {
-        checked = await startClassroomDelivery(request)
-        console.log(`Refresh ${project}: classroom render completed in ${((performance.now() - started) / 1000).toFixed(1)} s`)
-      } catch (error) {
-        console.error(`Refresh ${project}: classroom render failed after ${((performance.now() - started) / 1000).toFixed(1)} s`)
-        throw error
+    const before = { head: git(destination, 'rev-parse', 'HEAD'), branch: git(destination, 'symbolic-ref', 'HEAD') }
+    const verifyDestination = ({ allowStaged = false } = {}) => {
+      const dirty = !stageOnly && (allowStaged
+        ? Boolean(git(destination, 'diff', '--name-only') || git(destination, 'ls-files', '--others', '--exclude-standard'))
+        : Boolean(git(destination, 'status', '--porcelain')))
+      if (git(destination, 'rev-parse', 'HEAD') !== before.head || git(destination, 'symbolic-ref', 'HEAD') !== before.branch
+        || dirty || git(destination, 'remote', 'get-url', '--push', '--all', remote) !== url) {
+        throw new Error('The selected publication checkout changed while fetching the build; nothing placed')
       }
-    }
-    await cp(checked.output, staging, { recursive: true, force: true })
-  }
-  // Include the derived page, its actual resources and editable download in
-  // the existing placement loop. The fetched inventory was checked above.
-  if ([...roots].some(isHomeworkMaster)) {
-    const { readdir } = await import('node:fs/promises')
-    async function paths(dir, prefix = '') {
-      const found = []
-      for (const entry of await readdir(dir, { withFileTypes: true })) {
-        const path = prefix ? `${prefix}/${entry.name}` : entry.name
-        if (entry.isDirectory()) found.push(...await paths(join(dir, entry.name), path))
-        else found.push({ path })
+      const advertised = git(destination, 'ls-remote', '--exit-code', url, ref).split('\n')
+      const [remoteHead, remoteRef] = advertised[0]?.split('\t') || []
+      const localReview = stageOnly && remoteHead
+        && git(destination, 'merge-base', remoteHead, before.head) === remoteHead
+      const pendingAhead = Boolean(remoteHead && isPendingPublicationAhead(destination, remoteHead, before.head))
+      if (advertised.length !== 1 || remoteRef !== ref || (remoteHead !== before.head && !localReview && !pendingAhead)) {
+        throw new Error('The selected publication destination moved while fetching the build; nothing placed')
       }
-      return found
+      return { remoteHead, pendingAhead }
     }
-    files = await paths(staging)
-    pages = files.filter(file => /\.html?$/.test(file.path)).map(file => `static/book/${file.path}`)
+    const initialDestination = verifyDestination()
+    const prepared = await stagePublishedTree({ serverUrl: base, project, files: inventory.files, headers, half: '' })
+    staging = prepared.staging
+    const fingerprint = value => JSON.stringify({ files: (value.files || []).map(file => `${file.path}:${file.sha256}`).sort(), homeworkInputs: value.homeworkInputs || [] })
+    if (fingerprint(await read(inventoryPath)) !== fingerprint(inventory)) {
+      throw new Error(`${project}'s served build changed while being fetched; nothing placed`)
+    }
     verifyDestination()
-  }
-  console.log(`Refresh ${project}: ${files.length} files from its served build${[...roots].some(isHomeworkMaster) ? ' and checked classroom handout' : '; no rendering'}`)
-  for (const page of pages) console.log(`page ${page}`)
-  if (flags.includes('--dry-run')) {
-    console.log('dry run: served files fetched and verified; no source or website files changed, no commit or push')
-  } else {
-    let target = destination
-    if (flags.includes('--stage-only')) {
-      const parent = join(dirname(destination), 'worktrees')
-      await mkdir(parent, { recursive: true })
-      target = await mkdtemp(join(parent, 'class-publish-'))
-      git(destination, 'worktree', 'add', '--quiet', '--detach', target, before.head)
-      console.log(`Review checkout: ${target}`)
-    }
-    const placed = files.map(file => `static/book/${file.path}`)
-    for (const file of files) {
-      const output = join(target, 'static/book', file.path)
-      await mkdir(dirname(output), { recursive: true })
-      await cp(join(staging, file.path), output)
-      // Presenter notes and .discussion blocks are the author's, never the
-      // students'. A build may have carried them (a deck keeps its notes for
-      // the presenter view), so every posted page is stripped here, on every
-      // run, before anything is added.
-      if (/\.html?$/i.test(file.path)) {
-        const { html, removed } = stripTeachingNotes(await readFile(output, 'utf8'))
-        if (removed) {
-          await writeFile(output, html)
-          console.log(`stripped ${removed} presenter note / .discussion block(s) from static/book/${file.path}`)
+    // The page's recorded revision, never the binding's current tip, supplies
+    // the course generator. The public command and posting selection stay the same.
+    for (const root of [...roots].filter(isHomeworkMaster)) {
+      const master = inventory.homeworkInputs?.find(input => input.root === root)
+      if (!master) throw new Error(`${project}: served homework master has no recorded build provenance`)
+      const binding = bindings.find(row => row.documentRoots.some(value => (typeof value === 'string' ? value : value?.path) === root))
+      const sourceDir = localMountedPath(binding.sourceDir)
+      const gitDir = localMountedPath(bookGit(sourceDir, ['rev-parse', '--absolute-git-dir']).trim())
+      const request = { cacheRoot: classroomDeliveryCache(destination), project, root, gitDir,
+        sourceRevision: master.sourceRevision, buildId: master.buildId }
+      let checked = await readClassroomDelivery(request)
+      if (!checked) {
+        const started = performance.now()
+        console.log(`Refresh ${project}: no checked classroom cache for ${root}; rendering the student page and download now`)
+        try {
+          checked = await startClassroomDelivery(request)
+          console.log(`Refresh ${project}: classroom render completed in ${((performance.now() - started) / 1000).toFixed(1)} s`)
+        } catch (error) {
+          console.error(`Refresh ${project}: classroom render failed after ${((performance.now() - started) / 1000).toFixed(1)} s`)
+          throw error
         }
       }
+      await cp(checked.output, staging, { recursive: true, force: true })
     }
-    // The course's own strip and gate, when its publisher names one
-    // (CLASS_PUBLISH_STRIP), run on the placed bytes too, before anything is
-    // added, so the review checkout of `--stage-only` and the commit of a real
-    // post are the same bytes. The course's publisher used to strip only in
-    // its stage-only branch: on 2026-11-14 the stage of nsw-precision-nov05 was
-    // clean and the real post (site commit d554964, reverted) carried 7 notes
-    // asides and 26 discussion blocks. A caller that names none is still
-    // stripped, above.
-    const stripScript = process.env.CLASS_PUBLISH_STRIP
-    if (stripScript) {
-      const placedPages = placed.filter(path => /\.html?$/i.test(path)).map(path => join(target, path))
-      const strip = (...args) => execFileSync('python3', [stripScript, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] })
-      process.stdout.write(strip('--strip', '--strip-notes', ...placedPages))
-      process.stdout.write(strip('--strip-site', target, ...roots))
-      try {
-        strip('--check', '--check-notes', ...placedPages)
-        strip('--check-site', target, ...roots)
-      } catch {
-        throw new Error('discussion/notes gate failed on the placed pages; nothing committed or pushed')
+    // Include the derived page, its actual resources and editable download in
+    // the existing placement loop. The fetched inventory was checked above.
+    if ([...roots].some(isHomeworkMaster)) {
+      const { readdir } = await import('node:fs/promises')
+      async function paths(dir, prefix = '') {
+        const found = []
+        for (const entry of await readdir(dir, { withFileTypes: true })) {
+          const path = prefix ? `${prefix}/${entry.name}` : entry.name
+          if (entry.isDirectory()) found.push(...await paths(join(dir, entry.name), path))
+          else found.push({ path })
+        }
+        return found
       }
-      console.log(`discussion/notes gate: clean (${placedPages.length} page(s))`)
+      files = await paths(staging)
+      pages = files.filter(file => /\.html?$/.test(file.path)).map(file => `static/book/${file.path}`)
+      verifyDestination()
     }
-    git(target, 'add', '--', ...placed)
-    const reader = await refreshPublishedSiteReader(target, { decorateFiles: pages })
-    if (reader.files.length) git(target, 'add', '--', ...reader.files)
-    const allowed = new Set([...placed, ...reader.files])
-    const changed = git(target, 'diff', '--cached', '--name-only', '-z').split('\0').filter(Boolean)
-    if (changed.some(file => !allowed.has(file)) || git(target, 'diff', '--name-only')) {
-      throw new Error('Publication checkout changed outside the selected item and reader metadata; nothing committed or pushed')
-    }
-    if (!changed.length) console.log('The served build is already posted; no changes')
-    else if (flags.includes('--stage-only')) console.log(`Staged ${changed.length} files; nothing committed or pushed`)
-    else {
-      if (git(target, 'rev-parse', 'HEAD') !== before.head || git(target, 'symbolic-ref', 'HEAD') !== before.branch
-        || git(target, 'remote', 'get-url', '--push', '--all', remote) !== url
-        || git(target, 'ls-remote', '--exit-code', url, ref) !== `${before.head}\t${ref}`) {
-        throw new Error('Publication destination changed after placement; nothing committed or pushed')
+    console.log(`Refresh ${project}: ${files.length} files from its served build${[...roots].some(isHomeworkMaster) ? ' and checked classroom handout' : '; no rendering'}`)
+    for (const page of pages) console.log(`page ${page}`)
+    if (dryRun) {
+      console.log('dry run: served files fetched and verified; no source or website files changed, no commit or push')
+    } else {
+      let target = destination
+      if (stageOnly) {
+        const parent = join(dirname(destination), 'worktrees')
+        await mkdir(parent, { recursive: true })
+        target = await mkdtemp(join(parent, 'class-publish-'))
+        git(destination, 'worktree', 'add', '--quiet', '--detach', target, before.head)
+        console.log(`Review checkout: ${target}`)
       }
-      git(target, 'commit', '-m', `Post served ${project}`)
-      execFileSync('git', ['-C', target, '-c', 'http.postBuffer=524288000', 'push', remote, `HEAD:${ref}`], { stdio: 'inherit' })
-      console.log(`Posted ${project} via ${remote}`)
+      const placed = files.map(file => `static/book/${file.path}`)
+      for (const file of files) {
+        const output = join(target, 'static/book', file.path)
+        await mkdir(dirname(output), { recursive: true })
+        await cp(join(staging, file.path), output)
+        // Bridge (fold .library slides & unstretch figures) and strip presenter
+        // notes, .discussion blocks, .agent-new spans, and non-tlda HTML comments
+        // before anything is added.
+        if (/\.html?$/i.test(file.path)) {
+          const rawHtml = await readFile(output, 'utf8')
+          const bridged = injectPublicationBridge(rawHtml)
+          const { html, removed } = stripTeachingNotes(bridged)
+          if (html !== rawHtml) await writeFile(output, html)
+          if (removed) {
+            console.log(`stripped ${removed} student-output annotation/note/comment item(s) from static/book/${file.path}`)
+          }
+        }
+      }
+      git(target, 'add', '--', ...placed)
+      const reader = await refreshPublishedSiteReader(target, { decorateFiles: pages })
+      const stripScript = process.env.CLASS_PUBLISH_STRIP
+      const placedPages = placed.filter(path => /\.html?$/i.test(path))
+      if (stripScript) {
+        const absPages = placedPages.map(path => join(target, path))
+        const strip = (...args) => execFileSync('python3', [stripScript, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] })
+        process.stdout.write(strip('--strip', '--strip-notes', ...absPages))
+        process.stdout.write(strip('--strip-site', target, ...roots))
+        try {
+          strip('--check', '--check-notes', ...absPages)
+          strip('--check-site', target, ...roots)
+        } catch {
+          throw new Error('discussion/notes gate failed on the placed pages; nothing committed or pushed')
+        }
+        console.log(`discussion/notes gate: clean (${absPages.length} page(s))`)
+      }
+      for (const relPage of placedPages) {
+        const checkedHtml = await readFile(join(target, relPage), 'utf8')
+        assertNoWalkthrough(checkedHtml)
+        assertNoTeachingNotes(checkedHtml, relPage)
+      }
+      git(target, 'add', '--', ...placed, ...reader.files)
+      const allowed = new Set([...placed, ...reader.files])
+      const changed = git(target, 'diff', '--cached', '--name-only', '-z').split('\0').filter(Boolean)
+      if (changed.some(file => !allowed.has(file)) || git(target, 'diff', '--name-only')) {
+        throw new Error('Publication checkout changed outside the selected item and reader metadata; nothing committed or pushed')
+      }
+      if (!changed.length) {
+        if (!stageOnly) {
+          const { remoteHead, pendingAhead } = verifyDestination({ allowStaged: true })
+          if (pendingAhead && remoteHead === initialDestination.remoteHead && remoteHead !== before.head) {
+            execFileSync('git', ['-C', target, '-c', 'http.postBuffer=524288000', 'push', remote, `HEAD:${ref}`], { stdio: 'inherit' })
+            console.log(`Pushed pending publication commit(s) for ${project} via ${remote}`)
+          } else {
+            console.log('The served build is already posted; no changes')
+          }
+        } else {
+          console.log('The served build is already posted; no changes')
+        }
+      } else if (stageOnly) {
+        console.log(`Staged ${changed.length} files; nothing committed or pushed`)
+      } else {
+        const { remoteHead, pendingAhead } = verifyDestination({ allowStaged: true })
+        if (git(target, 'rev-parse', 'HEAD') !== before.head || git(target, 'symbolic-ref', 'HEAD') !== before.branch
+          || git(target, 'remote', 'get-url', '--push', '--all', remote) !== url
+          || remoteHead !== initialDestination.remoteHead
+          || (remoteHead !== before.head && !pendingAhead)) {
+          throw new Error('Publication destination changed after placement; nothing committed or pushed')
+        }
+        git(target, 'commit', '-m', `Post served ${project}`)
+        execFileSync('git', ['-C', target, '-c', 'http.postBuffer=524288000', 'push', remote, `HEAD:${ref}`], { stdio: 'inherit' })
+        console.log(`Posted ${project} via ${remote}`)
+      }
     }
+  } finally {
+    if (staging) await rm(staging, { recursive: true, force: true })
+    if (releaseLock) await releaseLock()
   }
-} catch (error) {
-  console.error(`class-publish: ${error.message}`)
-  process.exitCode = 1
-} finally {
-  if (staging) await rm(staging, { recursive: true, force: true })
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    await runServedPublish(process.argv.slice(2))
+  } catch (error) {
+    console.error(`class-publish: ${error.message}`)
+    process.exitCode = 1
+  }
 }

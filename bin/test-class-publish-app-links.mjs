@@ -2,7 +2,7 @@
 // Usage: node bin/test-class-publish-app-links.mjs <course-checkout> <site-repo>
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -84,11 +84,19 @@ try {
   const block = /<!--tlda-file-app-switch-->[\s\S]*?<!--\/tlda-file-app-switch-->/g
   const marker = /<meta\b[^>]*\bname=["']tlda-app-reader["'][^>]*>/gi
   for (const file of changed) {
+    if (file.startsWith('app/')) {
+      const staticCounterpart = `static/${file.slice('app/'.length)}`
+      assert.ok(existsSync(join(review, staticCounterpart)), `redirect ${file} maps to existing ${staticCounterpart}`)
+      const stub = readFileSync(join(review, file), 'utf8')
+      assert.match(stub, new RegExp(`location=${encodeURIComponent(staticCounterpart).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}&(?:amp;)?course=`))
+      assert.match(stub, /location\.replace\([^)]*\+window\.location\.hash\)/)
+      continue
+    }
     const original = execFileSync('git', ['-C', review, 'show', `HEAD:${file}`], { maxBuffer: 64 * 1024 * 1024 }).toString('utf8')
     const actual = readFileSync(join(review, file), 'utf8'), strip = file === 'app.html' ? marker : block
     assert.equal(actual.replace(strip, ''), original.replace(strip, ''), file)
   }
-  pass(`real publication staged: ${changed.length} existing controls/shell only; every other tracked byte preserved`)
+  pass(`real publication staged: ${changed.length} existing controls/shell/app-redirects; every other tracked byte preserved`)
   writeFileSync(join(review, 'toc.json'), readFileSync(join(review, 'toc.json'), 'utf8') + '\n')
   assert.throws(() => assertStagedAppLinks(review, 'review', reviewPlan), /changed during App-link staging/)
   pass('post-staging concurrent metadata edit blocks publication')
@@ -107,7 +115,7 @@ try {
   assert.ok(entry?.startsWith(`${shellConfig.basePath}assets/classroom-`), entry)
   const added = git('-C', classroomReview, 'diff', '--cached', '--no-renames', '--name-only').split('\n').filter(Boolean)
   assert.ok(added.includes(entry.slice(shellConfig.basePath.length)), 'the Classroom entry script is staged')
-  assert.ok(added.every(file => file === 'app.html' || file.startsWith('assets/') || readFileSync(join(classroomReview, file), 'utf8').includes('<!--tlda-file-app-switch-->')), added.join(', '))
+  assert.ok(added.every(file => file === 'app.html' || file.startsWith('assets/') || file.startsWith('app/') || readFileSync(join(classroomReview, file), 'utf8').includes('<!--tlda-file-app-switch-->')), added.join(', '))
   assert.ok(!added.some(file => /\.map$/.test(file) || file === 'index.html'), 'no source maps or root index')
   pass(`Classroom frontend declared: app page and ${added.filter(file => file.startsWith('assets/')).length} assets staged from the app build`)
   // assets/ becomes exactly the current build: earlier builds' files are

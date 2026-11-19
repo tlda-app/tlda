@@ -67,7 +67,13 @@ export function classroomReaderCors(bases) {
     const origin = req.headers.origin
     res.vary('Origin')
     res.set('Access-Control-Allow-Origin', origins.includes(origin) ? origin : '*')
-    if (origins.includes(origin)) res.set('Access-Control-Allow-Credentials', 'true')
+    if (origins.includes(origin)) {
+      res.set('Access-Control-Allow-Credentials', 'true')
+      res.vary('Access-Control-Request-Private-Network')
+      if (req.headers['access-control-request-private-network'] === 'true') {
+        res.set('Access-Control-Allow-Private-Network', 'true')
+      }
+    }
     res.set('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS')
     res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-tlda-student-token')
     const cookieAuth = cookieValue(req, EMBEDDED_CLASSROOM_COOKIE) || cookieValue(req, 'tlda_classroom_token')

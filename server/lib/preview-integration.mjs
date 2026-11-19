@@ -27,7 +27,7 @@ import { bookItemProjectName } from '../../shared/quarto-project-config.mjs'
 import { linkBookOffLoop, retainedLessonOutputs } from './book-link.mjs'
 import { describeArtifactMiss, listRootArtifacts, retainedArtifact } from './build-artifacts.mjs'
 import { declaredEntriesOfRevision } from './build-quarto-project.mjs'
-import { ROOT_REDIRECT, publicationRedirect } from './course-publication-build.mjs'
+import { ROOT_REDIRECT, appPageRedirectStub, publicationRedirect } from './course-publication-build.mjs'
 import { injectPublicationBridge } from './html-injector.mjs'
 import { injectFileAppSwitch, injectHomeScreen } from './presentation-switch.mjs'
 import { createCourseDocumentManifest } from './course-document-manifest.mjs'
@@ -436,9 +436,29 @@ export async function withholdLeakingPages(staging, log) {
   return withheld
 }
 
+function resolvePreviewCourseId(staging, document) {
+  const carried = existsSync(join(staging, 'manifest.json'))
+    ? Object.values(JSON.parse(readFileSync(join(staging, 'manifest.json'), 'utf8')).documents || {})
+    : []
+  return document?.record?.classroomCourseId || (carried.length === 1 ? carried[0].classroomCourseId : null) || null
+}
+
+function writePreviewAppRedirects(staging, pages, courseId) {
+  mkdirSync(join(staging, 'app'), { recursive: true })
+  for (const page of pages) {
+    const target = join(staging, 'app', page.file)
+    mkdirSync(dirname(target), { recursive: true })
+    writeFileSync(target, appPageRedirectStub(`app/${page.file}`, `static/${page.file}`, courseId))
+  }
+  if (!pages.some(page => page.file === 'book/index.html')) {
+    const oldBookEntry = join(staging, 'app', 'book', 'index.html')
+    mkdirSync(dirname(oldBookEntry), { recursive: true })
+    writeFileSync(oldBookEntry, appPageRedirectStub('app/book/index.html', 'static/index.html', courseId))
+  }
+}
+
 async function installClient({ staging, pages, distDir, configDir, publicationConfigDir = null, document, replaceClient }) {
-  const carried = existsSync(join(staging, 'manifest.json')) ? Object.values(JSON.parse(readFileSync(join(staging, 'manifest.json'), 'utf8')).documents || {}) : []
-  const courseId = document.record.classroomCourseId || (carried.length === 1 ? carried[0].classroomCourseId : null)
+  const courseId = resolvePreviewCourseId(staging, document)
   const record = courseId ? { ...document.record, classroomCourseId: courseId } : document.record
   const preserved = !replaceClient && updateCarriedPreviewDocument(staging, pages, record.linkedAt)
   if (!preserved) await patchStagedTreeForDestination({ staging, distDir, configDir, publicationConfigDir, document: { name: document.name, record } })
@@ -520,15 +540,8 @@ export async function installPreparedPreview({ spec, items, outputs, assets = sp
       previousStaticDir: existsSync(join(staticDir, 'static')) ? join(staticDir, 'static') : null,
       previousPages: existsSync(join(staticDir, 'static')) ? readPublicationStaticPages(staticDir) : null,
       indexText: spec.indexText, log })
-    for (const page of half.pages) {
-      const target = join(incoming, 'app', page.file)
-      mkdirSync(dirname(target), { recursive: true })
-      const shell = relative(dirname(target), join(incoming, 'app.html')).split(sep).join('/')
-      writeFileSync(target, publicationRedirect(`${shell}?location=${encodeURIComponent(page.file)}`))
-    }
-    const oldBookEntry = join(incoming, 'app', 'book', 'index.html')
-    mkdirSync(dirname(oldBookEntry), { recursive: true })
-    writeFileSync(oldBookEntry, publicationRedirect('../../app.html?location=index.html'))
+    const courseId = resolvePreviewCourseId(incoming, document)
+    writePreviewAppRedirects(incoming, half.pages, courseId)
     writeFileSync(join(incoming, 'index.html'), ROOT_REDIRECT)
     writeFileSync(join(incoming, 'app', 'page-info.json'), `${JSON.stringify(half.pages, null, 2)}\n`)
     writeFileSync(join(incoming, 'page-info.json'), `${JSON.stringify(half.pages.map(page => ({ ...page, file: `static/${page.file}` })), null, 2)}\n`)
@@ -886,23 +899,16 @@ export async function runPreviewIntegration({
         log,
       })
       // The app carries metadata and a shell, not another copy of the book.
-      mkdirSync(join(staging, 'app'), { recursive: true })
-      for (const page of staticHalf.pages) {
-        const entry = join(staging, 'app', page.file)
-        mkdirSync(dirname(entry), { recursive: true })
-        const shell = relative(dirname(entry), join(staging, 'app.html')).split(sep).join('/')
-        writeFileSync(entry, publicationRedirect(`${shell}?location=${encodeURIComponent(page.file)}`))
-      }
-      const oldBookEntry = join(staging, 'app', 'book', 'index.html')
-      mkdirSync(dirname(oldBookEntry), { recursive: true })
-      writeFileSync(oldBookEntry, publicationRedirect('../../app.html?location=index.html'))
+      const integrationRecord = integrationManifestEntry({ pages: staticHalf.pages, spec, contentTime })
+      const courseId = resolvePreviewCourseId(staging, { name: 'qtm285-book', record: integrationRecord })
+      writePreviewAppRedirects(staging, staticHalf.pages, courseId)
       writeFileSync(join(staging, 'app', 'page-info.json'), `${JSON.stringify(staticHalf.pages, null, 2)}\n`)
       writeFileSync(join(staging, 'page-info.json'), `${JSON.stringify(staticHalf.pages.map(page => ({ ...page, file: `static/${page.file}` })), null, 2)}\n`)
       writeFileSync(join(staging, 'toc.json'), `${JSON.stringify(staticHalf.toc, null, 2)}\n`)
       writeDocumentManifest(staging, createCourseDocumentManifest(staticHalf.pages, 'static/'))
       const skipped = [...notCarried, ...staticHalf.skippedAssets]
       const clientPreserved = await installClient({ staging, pages: staticHalf.pages, distDir, configDir, replaceClient,
-        document: { name: 'qtm285-book', record: integrationManifestEntry({ pages: staticHalf.pages, spec, contentTime }) } })
+        document: { name: 'qtm285-book', record: integrationRecord } })
       const manifest = await previewManifest(staging)
       if (state.rootSha256 && state.rootSha256 === manifest.rootSha256) {
         const serving = await previewManifest(staticDir)

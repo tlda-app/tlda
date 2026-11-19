@@ -4,6 +4,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSy
 import { dirname, join } from 'node:path'
 import { injectFileAppSwitch } from '../server/lib/presentation-switch.mjs'
 import { markAppReaderShell } from '../server/lib/app-link-access.mjs'
+import { publishedAppRedirects } from '../server/lib/course-publication-build.mjs'
 import { publicationDestinationConfig, renderPublishedShell } from '../server/lib/publish-copy.mjs'
 import { CONFIG_DIR } from '../shared/config.mjs'
 
@@ -92,6 +93,14 @@ export function preparePublishedAppLinks(root, remote) {
     const updated = injectFileAppSwitch(source, file, documents[0].classroomCourseId)
     if (source.replace(block, '') !== updated.replace(block, '')) throw new Error(`App-link refresh changed document or bridge bytes: ${file}`)
     if (updated !== source) updates.set(file, updated)
+  }
+  const redirects = publishedAppRedirects(files, {
+    courseId: documents[0].classroomCourseId,
+    hasStaticIndex: before.files.has('static/index.html'),
+    hasBookIndex: before.files.has('static/book/index.html'),
+  })
+  for (const [appFile, stub] of redirects) {
+    if (!before.files.has(appFile) || text(appFile) !== stub) updates.set(appFile, stub)
   }
   if ([...shell.matchAll(marker)].length > 1 || !shell.includes('</head>')) throw new Error('Reader shell has ambiguous marker placement')
   // Stamp the existing shell without reserializing config or rebasing assets.

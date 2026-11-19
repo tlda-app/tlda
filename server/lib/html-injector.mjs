@@ -5083,13 +5083,16 @@ export function injectPublicationBridge(html) {
   const source = html.replace(/<!--tlda-publication-(head|body)-->[\s\S]*?<!--\/tlda-publication-\1-->/g, '')
   if (hasDocumentBridge(source)) return html
   const slides = /<div\b[^>]*\bclass=["'][^"']*\breveal\b[^"']*["']/i.test(source)
+  const normalized = slides
+    ? unstretchSlideFigures(foldHiddenOnlySlides(source, { includeLibrary: false }))
+    : source
   const head = publicationScript(FAULT_BEACON_SCRIPT, true)
     + (slides ? SLIDES_STANDALONE_LAYOUT_STYLE + SLIDE_FIGURE_OWN_SIZE_STYLE + SLIDE_ASIDE_FLOW_STYLE + SLIDE_STEP_CUE_STYLE + publicationScript(SLIDES_HEAD_SCRIPT, true) : '')
   const body = publicationScript(slides ? SLIDES_BRIDGE_SCRIPT : BRIDGE_SCRIPT, true)
   const headBlock = `<!--tlda-publication-head-->${head}<!--/tlda-publication-head-->`
   const bodyBlock = `<!--tlda-publication-body-->${body}<!--/tlda-publication-body-->`
-  const open = /<head\b[^>]*>/i.exec(source)
-  let result = open ? source.slice(0, open.index + open[0].length) + headBlock + source.slice(open.index + open[0].length) : headBlock + source
+  const open = /<head\b[^>]*>/i.exec(normalized)
+  let result = open ? normalized.slice(0, open.index + open[0].length) + headBlock + normalized.slice(open.index + open[0].length) : headBlock + normalized
   const at = lastBodyCloseIndex(result)
   result = at < 0 ? result + bodyBlock : result.slice(0, at) + bodyBlock + result.slice(at)
   return result

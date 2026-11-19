@@ -15,10 +15,10 @@
  * page, because a second way is a second answer to what is published.
  */
 
-import { execFile as execFileCb, spawn } from 'node:child_process'
+import { execFile as execFileCb, execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdtemp, mkdir, rm, cp, readFile, writeFile, readdir, lstat } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, cp, readFile, writeFile, readdir, lstat, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 
@@ -27,6 +27,104 @@ import { parse as parseYaml } from 'yaml'
 import { gitBlobId } from '../../shared/git-blob-id.mjs'
 
 const execFileAsync = promisify(execFileCb)
+
+const PUBLICATION_COMMIT_SUBJECT = /^(?:Post (?:served |ready course materials: )?\S|Publish \S.* to the class site$|Refresh published App-link controls$)/
+
+function isProcessDead(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (error) {
+    return error?.code === 'ESRCH'
+  }
+}
+
+/**
+ * Acquire an exclusive cross-process lock inside `<git-common-dir>/tlda-class-publish.lock`
+ * so concurrent `class-publish` runs serialize cleanly instead of mutating the
+ * destination checkout in place, while keeping the working tree completely clean.
+ */
+export async function acquireDestinationCheckoutLock(checkout, {
+  timeoutMs = Number(process.env.TLDA_PUBLISH_LOCK_TIMEOUT_MS || 180000),
+  pollMs = 150,
+  pid = process.pid,
+} = {}) {
+  const root = resolve(checkout)
+  const { stdout } = await execFileAsync('git', ['-C', root, 'rev-parse', '--git-common-dir'], { encoding: 'utf8' })
+  const commonDir = resolve(root, stdout.trim())
+  const lockDir = join(commonDir, 'tlda-class-publish.lock')
+  const ownerPath = join(lockDir, 'owner.json')
+  const deadline = Date.now() + timeoutMs
+  while (true) {
+    try {
+      await mkdir(lockDir)
+      const owner = { pid, startedAt: new Date().toISOString(), checkout: root }
+      await writeFile(ownerPath, `${JSON.stringify(owner)}\n`)
+      let released = false
+      return async () => {
+        if (released) return
+        released = true
+        await rm(lockDir, { recursive: true, force: true })
+      }
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error
+      let owner = null
+      try {
+        owner = JSON.parse(await readFile(ownerPath, 'utf8'))
+      } catch {
+        owner = null
+      }
+      if (owner?.pid && isProcessDead(owner.pid)) {
+        await rm(lockDir, { recursive: true, force: true })
+        continue
+      }
+      if (!owner) {
+        try {
+          const info = await stat(lockDir)
+          if (info.mtimeMs < Date.now() - 5000) {
+            await rm(lockDir, { recursive: true, force: true })
+            continue
+          }
+        } catch {
+          continue
+        }
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(
+          `Publication checkout ${root} is locked by another class-publish process `
+          + `(pid ${owner?.pid ?? 'unknown'}, started ${owner?.startedAt ?? 'unknown'}, observed ${new Date().toISOString()} at ${lockDir}); nothing written`,
+        )
+      }
+      await new Promise(r => setTimeout(r, pollMs))
+    }
+  }
+}
+
+/**
+ * True when local `head` is strictly a linear fast-forward descendant of
+ * `remoteHead` consisting solely of prior unpushed publication commit(s) that
+ * did not touch `.github/`. Refuses when remote moved ahead, histories diverged,
+ * or arbitrary commits exist.
+ */
+export function isPendingPublicationAhead(checkout, remoteHead, head) {
+  if (!/^[a-f0-9]{40}$/.test(String(remoteHead || '')) || !/^[a-f0-9]{40}$/.test(String(head || '')) || remoteHead === head) {
+    return false
+  }
+  try {
+    execFileSync('git', ['-C', checkout, 'merge-base', '--is-ancestor', remoteHead, head], { stdio: 'ignore' })
+    const merges = execFileSync('git', ['-C', checkout, 'rev-list', '--min-parents=2', `${remoteHead}..${head}`], { encoding: 'utf8' }).trim()
+    if (merges) return false
+    const subjects = execFileSync('git', ['-C', checkout, 'log', '--format=%s', `${remoteHead}..${head}`], { encoding: 'utf8' })
+      .split('\n').map(line => line.trim()).filter(Boolean)
+    if (!subjects.length || subjects.some(subject => !PUBLICATION_COMMIT_SUBJECT.test(subject))) return false
+    const workflowChanges = execFileSync('git', ['-C', checkout, 'diff', '--name-only', `${remoteHead}..${head}`, '--', '.github'], { encoding: 'utf8' }).trim()
+    if (workflowChanges) return false
+    return true
+  } catch {
+    return false
+  }
+}
 
 /**
  * Stage the whole published tree, verified, before the class site is touched.
@@ -410,6 +508,15 @@ export async function writePublishedTree({ staging, checkout, subdirectory, allo
 
 /** Write and commit a complete staged publication, never merge after preview. */
 export async function publishReviewedClassSite({ staging, checkout, subdirectory, allowDeletions = false, repositoryInputs = null, ...commitOptions }) {
+  const releaseLock = await acquireDestinationCheckoutLock(checkout)
+  try {
+    return await publishReviewedClassSiteUnlocked({ staging, checkout, subdirectory, allowDeletions, repositoryInputs, ...commitOptions })
+  } finally {
+    await releaseLock()
+  }
+}
+
+async function publishReviewedClassSiteUnlocked({ staging, checkout, subdirectory, allowDeletions = false, repositoryInputs = null, ...commitOptions }) {
   const prefix = relative(resolve(checkout), resolve(checkout, subdirectory)).split(sep).join('/')
   if (prefix === '..' || prefix.startsWith('../') || !prefix && !Array.isArray(repositoryInputs)) {
     throw new Error('Reviewed publication requires a directory inside the checkout or declared repository inputs for the whole root. Nothing written.')
@@ -446,7 +553,7 @@ export async function publishReviewedClassSite({ staging, checkout, subdirectory
   await writePublishedTree({ staging, checkout, subdirectory, allowDeletions, wholeTreeInputs: prefix ? null : repositoryInputs })
   // Retained pages are already in reviewed. Destination-only bytes cannot be
   // adopted here, including a change between writing and Git staging.
-  return commitAndPushClassSite({ ...commitOptions, checkout, subdirectory,
+  return commitAndPushClassSite({ ...commitOptions, checkout, subdirectory, lockHeld: true,
     exactPaths: paths, publicationTree: expected,
     ...(!prefix ? { publicationInputs: repositoryInputs,
       publicationRoot: createHash('sha256').update(JSON.stringify(expected)).digest('hex') } : {}) })
@@ -460,7 +567,16 @@ export async function publishReviewedClassSite({ staging, checkout, subdirectory
  * again is how somebody checks the first one worked. Everything else throws,
  * because a publish that did not publish must never read like one that did.
  */
-export async function commitAndPushClassSite({ checkout, subdirectory, project, revision, remote = 'origin', branch = 'main', push = true, exactPaths = null, publicationRoot = null, publicationInputs = null, publicationTree = null }) {
+export async function commitAndPushClassSite({ checkout, subdirectory, project, revision, remote = 'origin', branch = 'main', push = true, exactPaths = null, publicationRoot = null, publicationInputs = null, publicationTree = null, lockHeld = false }) {
+  const releaseLock = lockHeld ? null : await acquireDestinationCheckoutLock(checkout)
+  try {
+    return await commitAndPushClassSiteUnlocked({ checkout, subdirectory, project, revision, remote, branch, push, exactPaths, publicationRoot, publicationInputs, publicationTree })
+  } finally {
+    if (releaseLock) await releaseLock()
+  }
+}
+
+async function commitAndPushClassSiteUnlocked({ checkout, subdirectory, project, revision, remote = 'origin', branch = 'main', push = true, exactPaths = null, publicationRoot = null, publicationInputs = null, publicationTree = null }) {
   const git = async (...args) => (await execFileAsync('git', args, { cwd: checkout, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })).stdout
   const prefix = relative(resolve(checkout), resolve(checkout, subdirectory)).split(sep).join('/')
   if (publicationTree) {
@@ -497,6 +613,21 @@ export async function commitAndPushClassSite({ checkout, subdirectory, project, 
         }
         pendingCommit = head
       }
+    }
+  } else if (push) {
+    let remoteLine = ''
+    try {
+      remoteLine = (await git('ls-remote', remote, `refs/heads/${branch}`)).trim()
+    } catch {
+      remoteLine = ''
+    }
+    const remoteHead = remoteLine ? remoteLine.split(/\s+/)[0] : ''
+    const head = (await git('rev-parse', 'HEAD')).trim()
+    if (/^[a-f0-9]{40}$/.test(remoteHead) && head !== remoteHead) {
+      if (!isPendingPublicationAhead(checkout, remoteHead, head)) {
+        throw new Error(`Local HEAD ${head} differs from remote ${remoteHead} and is not a fast-forward publication commit; nothing committed or pushed`)
+      }
+      pendingCommit = head
     }
   }
   const verifyCommittedPublication = async (tree = 'HEAD') => {
@@ -535,7 +666,7 @@ export async function commitAndPushClassSite({ checkout, subdirectory, project, 
     }
     return { changed: false, files: 0, commit: null, pushed: false }
   }
-  if (pendingCommit) throw new Error('The pending reviewed publication has additional changes; nothing committed or pushed')
+  if (pendingCommit && publicationRoot) throw new Error('The pending reviewed publication has additional changes; nothing committed or pushed')
   const stamp = revision ? `@${revision.slice(0, 7)}` : ''
   await git('commit', '--quiet', '--message', `Publish ${project}${stamp} to the class site${publicationRoot ? `\n\nTlda-Publication-Root: ${publicationRoot}` : ''}`)
   const commit = (await git('rev-parse', 'HEAD')).trim()

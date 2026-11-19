@@ -5,18 +5,24 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { assertAppLinksState, assertStagedAppLinks, prepareClassroomAppPage,
   preparePublishedAppLinks, siteGit, stagePublishedAppLinks } from './published-app-links-lib.mjs'
+import { acquireDestinationCheckoutLock } from '../cli/lib/publish-class-site.mjs'
 
 const [site, remote, ref, url, ...flags] = process.argv.slice(2)
+let releaseLock = null
 try {
   if (!site || !remote || !ref?.startsWith('refs/heads/') || !url
     || flags.some(flag => !['--dry-run', '--stage-only'].includes(flag)) || flags.length > 1) {
     throw new Error('Invalid internal App-link publication scope; use class-publish')
   }
   const destination = resolve(site), stageOnly = flags.includes('--stage-only')
+  if (!flags.includes('--dry-run') && !stageOnly) {
+    releaseLock = await acquireDestinationCheckoutLock(destination)
+  }
   const app = dirname(dirname(fileURLToPath(import.meta.url)))
   const implementation = ['bin/class-publish', 'bin/class-publish-app-links.mjs',
     'bin/published-app-links-lib.mjs', 'server/lib/presentation-switch.mjs',
-    'server/lib/app-link-access.mjs', 'shared/classroom-token-read.mjs', 'server/lib/publish-copy.mjs']
+    'server/lib/app-link-access.mjs', 'shared/classroom-token-read.mjs',
+    'server/lib/publish-copy.mjs', 'server/lib/course-publication-build.mjs']
     .map(file => [file, readFileSync(join(app, file))])
   const verifyImplementation = () => {
     for (const [file, bytes] of implementation) {
@@ -83,4 +89,6 @@ try {
 } catch (error) {
   console.error(`STOP: App-link publication failed: ${error.message}. No further publication action taken.`)
   process.exitCode = 1
+} finally {
+  if (releaseLock) await releaseLock()
 }

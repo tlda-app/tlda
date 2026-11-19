@@ -23,9 +23,9 @@ function req(headers = {}) {
     query: {}, params: { courseId: 'course' }, app: { locals: { classroomReaderUrls: [reader] } } }
 }
 function response() {
-  return { code: 200, headers: {}, status(n) { this.code = n; return this },
+  return { code: 200, headers: {}, varied: [], status(n) { this.code = n; return this },
     set(k, v) { this.headers[k] = v; return this }, append(k, v) { (this.headers[k] ||= []).push(v); return this },
-    vary() {}, type() { return this }, json(v) { this.body = v; return this }, send(v) { this.body = v; return this },
+    vary(k) { this.varied.push(k); return this }, type() { return this }, json(v) { this.body = v; return this }, send(v) { this.body = v; return this },
     redirect(n, v) { this.code = n; this.location = v; return this }, sendStatus(n) { this.code = n; return this } }
 }
 
@@ -120,6 +120,32 @@ test('credentialed CORS is exact and cookie writes/socket origins are independen
   const sameOrigin = response(); let sameOriginNext = false; middleware(request, sameOrigin, () => { sameOriginNext = true })
   assert.ok(sameOriginNext)
   request.headers.origin = new URL(reader).origin; assert.equal(classroomSocketOriginAllowed(request), true)
+
+  // Private Network Access preflight and GET from approved reader origin (e.g. qtm285.github.io -> pic Tailscale IP)
+  const pnaPreflight = req({
+    origin: 'https://qtm285.github.io',
+    'access-control-request-private-network': 'true',
+  })
+  pnaPreflight.method = 'OPTIONS'
+  const pnaCors = classroomReaderCors(['https://qtm285.github.io/'])
+  const preflightRes = response()
+  pnaCors(pnaPreflight, preflightRes, () => assert.fail('OPTIONS must terminate'))
+  assert.equal(preflightRes.code, 204)
+  assert.equal(preflightRes.headers['Access-Control-Allow-Origin'], 'https://qtm285.github.io')
+  assert.equal(preflightRes.headers['Access-Control-Allow-Credentials'], 'true')
+  assert.equal(preflightRes.headers['Access-Control-Allow-Private-Network'], 'true')
+  assert.ok(preflightRes.varied.includes('Origin'))
+  assert.ok(preflightRes.varied.includes('Access-Control-Request-Private-Network'))
+
+  // Counterfactual: unapproved origin never receives Access-Control-Allow-Private-Network
+  const unapprovedPna = req({
+    origin: 'https://attacker.example.test',
+    'access-control-request-private-network': 'true',
+  })
+  unapprovedPna.method = 'OPTIONS'
+  const unapprovedRes = response()
+  pnaCors(unapprovedPna, unapprovedRes, () => {})
+  assert.equal(unapprovedRes.headers['Access-Control-Allow-Private-Network'], undefined)
 })
 
 test('denied configured HTML reader receives a 403 capture error; other callers retain JSON', () => {

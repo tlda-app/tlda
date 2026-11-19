@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { unzipSync } from 'fflate'
 import { assertNoSolutionLeak } from '../../shared/solution-pages.mjs'
-import { stripTeachingNotes } from '../../shared/teaching-notes-strip.mjs'
+import { assertNoTeachingNotes, stripTeachingNotes } from '../../shared/teaching-notes-strip.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -63,13 +63,10 @@ export function assertCleanHandoutArchive(bytes, label) {
   if (found.length) throw new Error(`${label}: the student download carries ${found.join('; ')}; refusing to build it`)
 }
 
-const NOTES_HTML = /<(?:aside|div)\b[^>]*\bclass=["'][^"']*(?<![\w-])notes(?![\w-])/i
-
-/** Refuse a student page that carries a solution, a `.discussion` block or presenter notes. */
+/** Refuse a student page that carries a solution, a `.discussion` block, presenter notes, `.agent-new`, or source comments. */
 export function assertCleanStudentPage(html, label) {
   assertNoSolutionLeak(html, label)
-  if (DISCUSSION_HTML.test(html)) throw new Error(`${label}: the student page carries a .discussion block; refusing to build it`)
-  if (NOTES_HTML.test(html)) throw new Error(`${label}: the student page carries presenter notes; refusing to build it`)
+  assertNoTeachingNotes(html, label)
 }
 
 /**

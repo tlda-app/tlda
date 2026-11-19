@@ -6,6 +6,7 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { promisify } from 'node:util'
 import { createCourseDocumentManifest } from './course-document-manifest.mjs'
+import { publishedAppRedirects } from './course-publication-build.mjs'
 import { writeDocumentManifest } from './document-manifest.mjs'
 import { decodeHtmlEntities, extractHtmlToc } from './html-toc-extractor.mjs'
 import { injectPublicationBridge } from './html-injector.mjs'
@@ -14,6 +15,7 @@ import { deckPageInfo } from './slides-parser.mjs'
 import { markAppReaderShell } from './app-link-access.mjs'
 import { assertNoWalkthrough } from '../../shared/deck-workflow.mjs'
 import { assertNoSolutionLeak, isHomeworkHandoutPage } from '../../shared/solution-pages.mjs'
+import { assertNoTeachingNotes, stripTeachingNotes } from '../../shared/teaching-notes-strip.mjs'
 import { assertPreviewCourseDeclarationsUnchanged } from './classroom-publication-course.mjs'
 
 
@@ -120,15 +122,18 @@ export async function declaredSolutionPages(staging) {
 
 export async function patchStagedTreeForDestination({ staging, distDir, configDir, publicationConfigDir = null, document = null, frontend }) {
   const solutionPages = await declaredSolutionPages(staging)
-  async function checkPages(dir) {
+  async function checkPages(dir, inVendorDir = false) {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       const path = join(dir, entry.name)
-      if (entry.isDirectory()) await checkPages(path)
-      else if (/\.html?$/i.test(entry.name)) {
+      if (entry.isDirectory()) {
+        const vendor = inVendorDir || entry.name === 'site_libs' || entry.name.endsWith('_files') || entry.name === 'handoff'
+        await checkPages(path, vendor)
+      } else if (/\.html?$/i.test(entry.name)) {
         const html = await readFile(path, 'utf8')
         assertNoWalkthrough(html)
-        // A homework or exam handout never goes out carrying a solution block.
         const rel = relative(staging, path).split(sep).join('/')
+        if (!inVendorDir) assertNoTeachingNotes(html, rel)
+        // A homework or exam handout never goes out carrying a solution block.
         if (isHomeworkHandoutPage(rel) && !solutionPages.has(rel)) assertNoSolutionLeak(html, rel)
       }
     }
@@ -332,6 +337,14 @@ async function readPublishedSitePages(root, files) {
   return { available, skipped }
 }
 
+function siteAppRedirects(root, pages, courseId) {
+  return publishedAppRedirects(pages.map(page => page.file), {
+    courseId,
+    hasStaticIndex: existsSync(join(root, 'static/index.html')),
+    hasBookIndex: existsSync(join(root, 'static/book/index.html')),
+  })
+}
+
 async function writePublishedSiteReader(root, document, courseId, pages) {
   if (!document?.name || !document.record) throw new Error('Published-site reader requires its existing document record')
   if (typeof courseId !== 'string' || !courseId.trim()) throw new Error('Published-site reader requires its explicit classroom courseId')
@@ -341,6 +354,15 @@ async function writePublishedSiteReader(root, document, courseId, pages) {
   writeDocumentManifest(root, createCourseDocumentManifest(pages, ''))
   await writeFile(join(root, 'toc.json'), `${JSON.stringify(extractHtmlToc(root, pages), null, 2)}\n`)
   await writeFile(join(root, 'manifest.json'), `${JSON.stringify({ documents: { [updated.name]: updated.record } }, null, 2)}\n`)
+  const redirects = siteAppRedirects(root, pages, courseId)
+  for (const [appFile, stub] of redirects) {
+    const target = join(root, appFile)
+    const current = existsSync(target) ? await readFile(target, 'utf8') : null
+    if (current !== stub) {
+      await mkdir(dirname(target), { recursive: true })
+      await writeFile(target, stub)
+    }
+  }
   return updated
 }
 
@@ -348,7 +370,10 @@ async function decoratePublishedSitePages(root, pages, courseId) {
   for (const page of pages) {
     const file = join(root, page.file)
     const html = await readFile(file, 'utf8')
-    const updated = injectFileAppSwitch(injectPublicationBridge(html), page.file, courseId)
+    const bridged = injectFileAppSwitch(injectPublicationBridge(html), page.file, courseId)
+    const { html: updated } = stripTeachingNotes(bridged)
+    assertNoWalkthrough(updated)
+    assertNoTeachingNotes(updated, page.file)
     if (updated !== html) await writeFile(file, updated)
   }
 }
@@ -365,12 +390,13 @@ export async function refreshPublishedSiteReader(siteDir, { decorateFiles = null
   if (typeof courseId !== 'string' || !courseId.trim()) throw new Error('Installed app reader has no declared classroomCourseId; nothing refreshed')
   const { stdout } = await promisify(execFile)('git', ['-C', root, 'ls-files', '-z', '--', 'static'], { maxBuffer: 16 * 1024 * 1024 })
   const { available, skipped } = await readPublishedSitePages(root, stdout.split('\0').filter(Boolean))
-  const candidates = ['page-info.json', 'document-manifest.json', 'toc.json', 'manifest.json', ...available.map(page => page.file)]
+  const redirects = siteAppRedirects(root, available, courseId)
+  const candidates = ['page-info.json', 'document-manifest.json', 'toc.json', 'manifest.json', ...redirects.keys(), ...available.map(page => page.file)]
   const digest = async file => existsSync(join(root, file)) ? createHash('sha256').update(await readFile(join(root, file))).digest('hex') : null
   const before = new Map(await Promise.all(candidates.map(async file => [file, await digest(file)])))
-  await writePublishedSiteReader(root, document, courseId, available)
   await decoratePublishedSitePages(root, decorateFiles === null ? available
     : available.filter(page => decorateFiles.includes(page.file)), courseId)
+  await writePublishedSiteReader(root, document, courseId, available)
   const changed = await Promise.all(candidates.map(async file => before.get(file) !== await digest(file) ? file : null))
   return { files: changed.filter(Boolean), pages: available.length, skipped }
 }
@@ -401,18 +427,21 @@ export async function assemblePublishedSitePreview({ siteDir, into, distDir, con
       if (!available.some(page => page.file === required.file)) throw new Error(`Required published page has no available metadata: ${required.file}`)
       if (required.sha256 && baseline.get(required.file) !== required.sha256) throw new Error(`Required published page differs from its accepted SHA256: ${required.file}`)
     }
+    // Strip/bridge public pages in work before client assembly runs the clean-page gate.
+    await decoratePublishedSitePages(work, available, courseId)
+    for (const page of available) {
+      baseline.set(page.file, createHash('sha256').update(await readFile(join(work, page.file))).digest('hex'))
+    }
     const updatedDocument = await writePublishedSiteReader(work, document, courseId, available)
+    const redirects = siteAppRedirects(work, available, courseId)
     const result = await assemblePreviewCopy({ outputDir: work, into: target, distDir, configDir,
       document: updatedDocument, frontend })
-    const generated = new Set(['app.html', 'page-info.json', 'document-manifest.json', 'toc.json', 'manifest.json'])
+    const generated = new Set(['app.html', 'page-info.json', 'document-manifest.json', 'toc.json', 'manifest.json', ...redirects.keys()])
     for (const [file, expected] of baseline) {
       if (generated.has(file)) continue
       const actual = createHash('sha256').update(await readFile(join(target, file))).digest('hex')
       if (actual !== expected) throw new Error(`Client assembly changed an accepted publication file: ${file}`)
     }
-    // These are the SAME files native readers and the canvas request. Neither
-    // a server-side response patch nor a second app-content tree is needed.
-    await decoratePublishedSitePages(target, available, courseId)
     return { ...result, pages: available.length, skipped, inventory: await previewManifest(target) }
   } finally { await rm(work, { recursive: true, force: true }) }
 }
