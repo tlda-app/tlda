@@ -4,7 +4,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSy
 import { dirname, join } from 'node:path'
 import { injectFileAppSwitch } from '../server/lib/presentation-switch.mjs'
 import { markAppReaderShell } from '../server/lib/app-link-access.mjs'
-import { publishedAppRedirects } from '../server/lib/course-publication-build.mjs'
+import { publishedAppRedirects } from '../shared/publication-redirects.mjs'
 import { publicationDestinationConfig, renderPublishedShell } from '../server/lib/publish-copy.mjs'
 import { CONFIG_DIR } from '../shared/config.mjs'
 

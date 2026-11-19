@@ -22,7 +22,7 @@ try {
   const implementation = ['bin/class-publish', 'bin/class-publish-app-links.mjs',
     'bin/published-app-links-lib.mjs', 'server/lib/presentation-switch.mjs',
     'server/lib/app-link-access.mjs', 'shared/classroom-token-read.mjs',
-    'server/lib/publish-copy.mjs', 'server/lib/course-publication-build.mjs']
+    'server/lib/publish-copy.mjs', 'shared/publication-redirects.mjs']
     .map(file => [file, readFileSync(join(app, file))])
   const verifyImplementation = () => {
     for (const [file, bytes] of implementation) {

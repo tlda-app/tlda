@@ -30,7 +30,6 @@ import { MODES as INTERACTION_MODES, MODE_LABELS as INTERACTION_MODE_LABELS } fr
 import { daemonLifecycleSocketPath, daemonStateSuffix } from '../shared/daemon-socket-path.mjs'
 import { DEV_COMMANDS } from './lib/dev-commands.mjs'
 import { checkoutRemoteUrl, classSiteRefusal, configuredPublicationTarget, publicationWorkflowInputs, publishFilePreview, publishReviewedClassSite, pushTreeToPreviewBox, remoteIsConfiguredTarget, resolvePreviewMachine, stagePublishedTree } from './lib/publish-class-site.mjs'
-import { patchStagedTreeForDestination } from '../server/lib/publish-copy.mjs'
 import { surfaceServesPublishRawApp } from './lib/publish-capability.mjs'
 import { getFunnelUrl, findTailscaleIPv4, findLanIPv4, selectDevShareBase, selectDocShareBase, viewerLoginUrl, detectAuthMode, shareLinkFor } from './lib/share-url.mjs'
 import { scanMarkdownDependencyClosure } from '../shared/markdown-deps.mjs'
@@ -1050,6 +1049,7 @@ async function cmdPublish() {
       }
       writeFileSync(join(staging, 'document-manifest.json'), `${JSON.stringify(documentManifest, null, 2)}\n`)
       const tldaRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
+      const { patchStagedTreeForDestination } = await import('../server/lib/publish-copy.mjs')
       const patched = await patchStagedTreeForDestination({
         staging,
         distDir: join(tldaRoot, 'dist'),
