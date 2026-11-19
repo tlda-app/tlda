@@ -921,6 +921,9 @@ export function createJsonlIngestor({
     const directories = []
     for (const part of shellAttributionParts(command)) {
       const words = [...part.words]
+      // These shell prefixes introduce a command; they are not its executable.
+      // We retain possible writes without attempting to evaluate conditions.
+      while (/^(?:if|then|elif|else|do|while|until|!|\{)$/.test(words[0] || '')) words.shift()
       while (/^\w+=/.test(words[0] || '')) words.shift()
       if (words[0] === 'env' || words[0] === 'command' || words[0] === 'exec') words.shift()
       while (/^\w+=/.test(words[0] || '')) words.shift()
@@ -935,7 +938,7 @@ export function createJsonlIngestor({
       }
       // Retain script attribution, but never borrow its write capability for
       // an adjacent sed/cat/rg read. Quoted search text is not an executable.
-      const writer = /^(?:python3?|node|ruby|tee|mv|cp|rm|rsync|patch|apply_patch|truncate|touch|ln)$/.test(executable)
+      const writer = /^(?:python(?:3(?:\.\d+)*)?|node|ruby|tee|mv|cp|rm|rsync|patch|apply_patch|truncate|touch|ln)$/.test(executable)
         || (/^(?:sed|perl)$/.test(executable) && words.slice(1).some(word => /^-[^-]*i/.test(word)))
         || (executable === 'git' && /^(?:checkout|restore|apply|am|merge|pull|reset|stash|cherry-pick|rebase|switch|mv|rm)$/.test(words[1] || ''))
       const names = writer ? [...words.slice(1), part.body, ...part.outputs] : part.outputs

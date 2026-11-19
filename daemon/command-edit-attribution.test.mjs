@@ -100,6 +100,9 @@ for (const cmd of [
   `sed -n '1,9p' decks/deck.qmd # python3 > deck.qmd`,
   `touch decks/read.qmd; cat decks/deck.qmd`,
   `cat decks/deck.qmd > decks/read.qmd`,
+  `if test -f decks/deck.qmd; then touch decks/read.qmd; fi`,
+  `{ cat decks/deck.qmd; touch decks/read.qmd; }`,
+  `python3.12 -c 'print("inspection")'; cat decks/deck.qmd`,
 ]) {
   test(`read arguments cannot borrow a write cue: ${cmd}`, async t => {
     const h = await qualificationHarness(t)
@@ -126,6 +129,9 @@ for (const cmd of [
   `env MODE=edit python3 -c "open('decks/deck.qmd','w').write('text')"`,
   `bash -lc 'touch decks/deck.qmd; cat decks/read.qmd'`,
   `cat > ./decks/deck.qmd <<-EOF\n\ttext\n\tEOF`,
+  `if test -f decks/deck.qmd; then sed -i '' 's/Hello/World/' decks/deck.qmd; fi; cat decks/read.qmd`,
+  `{ touch decks/deck.qmd; }; cat decks/read.qmd`,
+  `python3.12 -c "open('decks/deck.qmd','w').write('World')"; cat decks/read.qmd`,
 ]) {
   test(`write stays qualified without crediting a neighboring read: ${cmd}`, async t => {
     const h = await qualificationHarness(t)
