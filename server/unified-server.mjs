@@ -13202,7 +13202,11 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
 
   if (type === 'daemon-warning') {
     const { project, message, severity, actor } = msg
-    const baseText = project ? `⚠️ daemon sync error on **${project}**: ${message}` : `⚠️ daemon warning: ${message}`
+    const baseText = project
+      ? msg.warning === 'document-not-in-revision'
+        ? `⚠️ **${project}** document revision excludes files: ${message}`
+        : `⚠️ daemon sync error on **${project}**: ${message}`
+      : `⚠️ daemon warning: ${message}`
 
     // A refused save is not stored as a mark: readers compute whether saves
     // reached the project (lib/source-sync-state.mjs) and are told to ask again.

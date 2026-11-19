@@ -18,6 +18,13 @@ test('an unreached drop keeps its message', () => {
   assert.match(describeDropped(['outline.md']), /no document root reaches it: outline\.md\./)
 })
 
+test('an excluded guidance file does not require becoming a document root', () => {
+  const message = describeDropped(['AGENTS.md'])
+  assert.match(message, /no document root reaches it: AGENTS\.md\./)
+  assert.match(message, /If intended as document content, reference it/)
+  assert.match(message, /Local guidance need not be included\./)
+})
+
 test('a course checkout reports counts and a short sample instead of every dropped path', () => {
   const unreached = Array.from({ length: 1000 }, (_, i) => `decks/lesson-${i}.qmd`)
   const bookOwned = Array.from({ length: 100 }, (_, i) => `shared/chapter-${i}.qmd`)

@@ -34,7 +34,7 @@ export function describeDropped(dropped) {
   const parts = []
   if (unreached.length) {
     const them = unreached.length === 1 ? 'it' : 'them'
-    parts.push(`not in the revision — ${unreached.length} tracked file${unreached.length === 1 ? '' : 's'} in the checkout, but no document root reaches ${them}: ${pathSample(unreached)}. Reference ${them} from a document root, or add ${them} to the project's document roots.`)
+    parts.push(`not in the revision — ${unreached.length} tracked file${unreached.length === 1 ? '' : 's'} in the checkout, but no document root reaches ${them}: ${pathSample(unreached)}. If intended as document content, reference ${them} from a document root or add ${them} to the project's document roots. Local guidance need not be included.`)
   }
   if (bookOwned.length) {
     parts.push(`not in the revision — ${bookOwned.length} file${bookOwned.length === 1 ? '' : 's'} on a ${BOOK_OWNED_REASON}: ${pathSample(bookOwned)}. ${BOOK_OWNED_REMEDY}`)
