@@ -24,6 +24,7 @@ import { SPATIAL_MAP_ZOOM } from '../spatialDocumentWorld'
 import { getOptionalVisibilityViewport, useVisibilityViewportId } from './useIsInViewport'
 import { fetchCachedSvgPage } from '../pageSvgCache'
 import { scaleSvgPage } from '../svgPageSurface'
+import { handleSvgPageLinkClick, rewriteSvgPageLinks } from './svgPageLinks'
 
 export class SvgPageShapeUtil extends BaseBoxShapeUtil<any> {
   static override type = 'svg-page' as const
@@ -409,46 +410,7 @@ function SvgPageComponent({ shape }: { shape: any }) {
       textYCacheRef.current = []
     }
 
-    // Process <a> elements: strip native href (prevents browser navigation),
-    // store the anchor target and title in data attributes, style as clickable
-    const links = el.querySelectorAll('a')
-    for (const link of links) {
-      const href = link.getAttribute('xlink:href') || link.getAttribute('href') || ''
-      const title = link.getAttribute('xlink:title') || ''
-      const match = href.match(/#(.+)$/)
-      if (match) {
-        link.setAttribute('data-anchor', match[1])
-      }
-      if (title) {
-        link.setAttribute('data-title', title)
-      }
-      // Remove native href so browser doesn't try to navigate
-      link.removeAttribute('xlink:href')
-      link.removeAttribute('href')
-      link.style.cursor = 'pointer'
-
-      // Expand hit area: inject a transparent rect with padding so that clicks
-      // near the link text (e.g. on surrounding brackets or whitespace) still fire.
-      // SVG <text> elements have no padding — without this, the clickable area is
-      // exactly the glyph bounding box, making precise clicking necessary.
-      const svgElForLink = link.closest('svg')
-      if (svgElForLink && link.childElementCount > 0) {
-        try {
-          const bbox = (link as unknown as SVGAElement).getBBox()
-          if (bbox.width > 0 && bbox.height > 0) {
-            const pad = 4
-            const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect')
-            rect.setAttribute('x', String(bbox.x - pad))
-            rect.setAttribute('y', String(bbox.y - pad))
-            rect.setAttribute('width', String(bbox.width + pad * 2))
-            rect.setAttribute('height', String(bbox.height + pad * 2))
-            rect.setAttribute('fill', 'transparent')
-            rect.setAttribute('pointer-events', 'all')
-            link.insertBefore(rect, link.firstChild)
-          }
-        } catch { /* getBBox may fail for off-screen elements */ }
-      }
-    }
+    rewriteSvgPageLinks(el)
     if (svgEl) installSyntheticRefLinks(svgEl)
 
     // Apply any pending tint highlights
@@ -456,23 +418,13 @@ function SvgPageComponent({ shape }: { shape: any }) {
     probe.stop(svgInjectTimer, { shapeId: shape.id, pageIndex: shape.props.pageIndex, cached: !!cacheEntry })
   }, [isNearViewport, svgText])
 
-  // Anchor navigation (links inside the SVG) — click events do reach via link targets.
+  // Anchor and external link navigation inside the SVG.
   useEffect(() => {
     const el = containerRef.current
     if (!el) return
 
     const onClick = (e: MouseEvent) => {
-      if (e.metaKey) return
-      const target = (e.target as Element).closest('[data-anchor]')
-      if (!target) return
-      const anchorId = target.getAttribute('data-anchor')
-      const title = target.getAttribute('data-title') || anchorId || ''
-      const navigateToAnchor = getNavigateToAnchor()
-      if (anchorId && navigateToAnchor) {
-        e.preventDefault()
-        e.stopPropagation()
-        navigateToAnchor(anchorId, title)
-      }
+      handleSvgPageLinkClick(e, getNavigateToAnchor())
     }
 
     el.addEventListener('click', onClick)

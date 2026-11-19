@@ -22,6 +22,8 @@ import { presentationLocationMatchesPage, presentationRoute } from '../presentat
 import { createMeasuredGeometryWriter } from '../measuredGeometryWrite'
 import { ANCHOR_RESOLVE_TIMEOUT_MS, bookMemberLinkPath, createLinkPeekTracker, createNavigateDedupe, docviewInLayoutExtent, findNavigateTargetShape, iframeServesShapeId, isFailedDocumentLoad, htmlPageReloadUrl, resolvePageLinkPreviewHref, workspaceLinkHref } from '../html-page-navigation-helpers'
 import { goToDeckPlace, hideSlide, showAnySlidePreview } from '../sourceSlideHover'
+import { getDeviceId, getHumanId, isDeviceReady } from '../fleet/fleet-data.mjs'
+import { dispatchManagedAnnotationViewerRequest } from '../wm/annotation-viewer-surface'
 import { htmlMarkedElementNear, htmlSlideCanvasBox } from '../htmlSourceAnchors'
 import { placeElement, placeStep, resolveSlideFrame } from '../slideFramePlace'
 import { parseDocPlaceFragment } from '../../shared/doc-place.mjs'
@@ -886,6 +888,7 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
     }
   }, [ownsPageLayout, shape.id])
   const docLinkHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const docLinkOutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pageLinkHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pageLinkOutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pageLinkHoverSeqRef = useRef(0)
@@ -1323,29 +1326,57 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
         clearPageLinkHover(true)
         return
       }
+      const clearDocLinkTimers = () => {
+        if (docLinkHoverTimerRef.current) {
+          clearTimeout(docLinkHoverTimerRef.current)
+          docLinkHoverTimerRef.current = null
+        }
+        if (docLinkOutTimerRef.current) {
+          clearTimeout(docLinkOutTimerRef.current)
+          docLinkOutTimerRef.current = null
+        }
+      }
+      const showHtmlDocLinkViewer = (mapped: NonNullable<ReturnType<typeof htmlDocLinkBounds>>) => {
+        const owner = isDeviceReady() ? { userId: getHumanId() || '', deviceId: getDeviceId() || '' } : null
+        const chipRect = topLevelChipRect()
+        if (!owner?.userId || !owner.deviceId || !chipRect) return
+        const label = htmlDocLinkLabel()
+        const refKey = String(e.data?.refLabel || e.data?.refFile || label)
+        const lineKey = String(e.data?.refLine ?? Math.round(mapped.bounds.y))
+        dispatchManagedAnnotationViewerRequest({
+          surfaceKey: `${shape.id}:html-doc-link:${refKey}:${lineKey}`,
+          bounds: mapped.bounds,
+          shapeIds: [shape.id],
+          label,
+          chipRect,
+          owner,
+          source: `${shape.id}:html-doc-link`,
+          viewport: { w: window.innerWidth, h: window.innerHeight },
+        })
+      }
       if (e.data?.type === 'tlda-doc-link-hover') {
-        if (docLinkHoverTimerRef.current) clearTimeout(docLinkHoverTimerRef.current)
+        if (e.data?.shapeId && e.data.shapeId !== shape.id) return
+        clearDocLinkTimers()
         docLinkHoverTimerRef.current = setTimeout(() => {
+          docLinkHoverTimerRef.current = null
           const mapped = htmlDocLinkBounds()
           if (!mapped) return
-          window.dispatchEvent(new CustomEvent('annotation-viewer-show', {
-            detail: {
-              bounds: mapped.bounds,
-              shapeIds: [shape.id],
-              label: htmlDocLinkLabel(),
-              chipRect: topLevelChipRect(),
-            },
-          }))
+          showHtmlDocLinkViewer(mapped)
         }, 300)
         return
       }
       if (e.data?.type === 'tlda-doc-link-out') {
         if (e.data?.shapeId !== shape.id) return
-        if (docLinkHoverTimerRef.current) clearTimeout(docLinkHoverTimerRef.current)
-        window.dispatchEvent(new CustomEvent('annotation-viewer-hide'))
+        clearDocLinkTimers()
+        docLinkOutTimerRef.current = setTimeout(() => {
+          docLinkOutTimerRef.current = null
+          if (document.querySelector('.annotation-viewer:hover')) return
+          hideSlide()
+        }, 120)
         return
       }
       if (e.data?.type === 'tlda-doc-link-click') {
+        clearDocLinkTimers()
         const mapped = htmlDocLinkBounds()
         if (!mapped) return
         const dvShape = activeFleetDocview(editor)
@@ -1363,14 +1394,7 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
             title: htmlDocLinkLabel(),
           })
         }
-        window.dispatchEvent(new CustomEvent('annotation-viewer-show', {
-          detail: {
-            bounds: mapped.bounds,
-            shapeIds: [shape.id],
-            label: htmlDocLinkLabel(),
-            chipRect: topLevelChipRect(),
-          },
-        }))
+        showHtmlDocLinkViewer(mapped)
         return
       }
       if (e.data?.type === 'tlda-touches') {
@@ -2177,6 +2201,7 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
       window.removeEventListener('pointerdown', noteDocviewTouch, true)
       window.removeEventListener('wheel', noteDocviewTouch, true)
       if (docLinkHoverTimerRef.current) clearTimeout(docLinkHoverTimerRef.current)
+      if (docLinkOutTimerRef.current) clearTimeout(docLinkOutTimerRef.current)
       pageLinkHoverSeqRef.current += 1
       if (pageLinkHoverTimerRef.current) clearTimeout(pageLinkHoverTimerRef.current)
       if (pageLinkOutTimerRef.current) clearTimeout(pageLinkOutTimerRef.current)

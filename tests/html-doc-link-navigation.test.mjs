@@ -46,7 +46,7 @@ function harness({ body = '', anchorY = 99, layoutDocview = false, targetPath = 
   const dom = new JSDOM(body, { url: `https://app.example.test${targetPath}` })
   const target = { id: 'shape:target', typeName: 'shape', type: 'html-page', parentId: 'page:one', x: 10, y: 20,
     props: { url: targetPath, source: 'page.qmd', w: 800, h: 1200 } }
-  const calls = { opened: [], centers: [], decks: [], previews: [], docviews: [], created: [], renavigated: [], resolved: [] }
+  const calls = { opened: [], centers: [], decks: [], previews: [], docviews: [], created: [], renavigated: [], resolved: [], viewerRequests: [], viewerHides: 0, legacyEvents: [] }
   const timers = [], polls = []
   const panel = { id: 'shape:docview', typeName: 'shape', type: 'fleet-docview', isLocked: false,
     props: { w: 400, h: 300, page: 0, label: '', targetShapeId: '', useFullBounds: false, yTop: 0, yBottom: 0 } }
@@ -79,7 +79,15 @@ function harness({ body = '', anchorY = 99, layoutDocview = false, targetPath = 
     ...helpers, ...anchors, ...places, ...registry, parseDocPlaceFragment,
     htmlHeadingPositions: new Map([[target.id, { intro: anchorY }]]),
     editor, shape: target, iframeRef: { current: frame },
-    window: { location: dom.window.location, open: (...args) => calls.opened.push(args), dispatchEvent() {} },
+    window: { location: dom.window.location, innerWidth: 1280, innerHeight: 800, open: (...args) => calls.opened.push(args), dispatchEvent: evt => calls.legacyEvents.push(evt?.type || evt) },
+    document: dom.window.document,
+    PDF_HEIGHT: 792,
+    isHtmlPageShapeRecord: record => Boolean(record && record.type === 'html-page'),
+    activeFleetDocview: () => layoutDocview ? store.get(panel.id) : null,
+    docLinkHoverTimerRef: { current: null }, docLinkOutTimerRef: { current: null },
+    isDeviceReady: () => true, getHumanId: () => 'fleet:skip', getDeviceId: () => 'dev-test',
+    dispatchManagedAnnotationViewerRequest: req => { calls.viewerRequests.push(req) },
+    hideSlide: () => { calls.viewerHides += 1 },
     clearPageLinkHover() {}, navigateDedupe: { shouldHandle: () => true },
     setTimeout: fn => { timers.push(fn); return fn }, clearTimeout: cancel(timers),
     setInterval: fn => { polls.push(fn); return fn }, clearInterval: cancel(polls),
@@ -112,10 +120,16 @@ function harness({ body = '', anchorY = 99, layoutDocview = false, targetPath = 
   }
   const navigate = branch('tlda-navigate', 'tlda-navigate-rel')
   const hover = branch('tlda-page-link-hover', 'tlda-page-link-out')
-  return { calls, polls, target, editor, frame, doc: dom.window.document,
+  const docLinkStart = source.indexOf('      const htmlDocLinkBounds = () => {')
+  const docLinkEnd = source.indexOf("      if (e.data?.type === 'tlda-touches') {", docLinkStart)
+  assert.ok(docLinkStart >= 0 && docLinkEnd > docLinkStart)
+  const docLinkMessage = new Function(...Object.keys(deps), compile(`return (e) => { ${source.slice(docLinkStart, docLinkEnd)} }`))(...Object.values(deps))
+  return { calls, polls, timers, target, editor, frame, doc: dom.window.document,
     position: anchor => deps.htmlLinkPosition(editor, target, anchor),
     navigate: data => navigate({ data: { type: 'tlda-navigate', shapeId: target.id, ...data } }),
     hover: async data => { hover({ data: { type: 'tlda-page-link-hover', ...data } }); for (const fn of timers.splice(0)) fn(); await new Promise(resolve => setImmediate(resolve)) },
+    docLink: data => docLinkMessage({ data: { shapeId: target.id, ...data } }),
+    flushTimers: () => { for (const fn of timers.splice(0)) fn() },
     close: () => { registry.htmlIframeElements.delete(target.id); dom.window.close() },
   }
 }
@@ -230,4 +244,35 @@ test('a horizontal deck link centers the addressed slide rather than the whole s
     assert.deepEqual(ui.calls.centers.at(-1), { x: 1610, y: 430 })
     assert.deepEqual(ui.calls.decks.at(-1), { shapeId: ui.target.id, indexh: 1, indexv: 0, step: 1 })
   } finally { globalThis.window = previousWindow; ui.close() }
+})
+
+test('html doc-link hover, click, and mouseout route through managed annotation viewer surface', () => {
+  const ui = harness({ layoutDocview: true })
+  try {
+    const payload = {
+      text: 'Theorem 2.1',
+      refLabel: 'thm:main',
+      refLine: 88,
+      rect: { offsetTop: 300, offsetLeft: 40, width: 120, height: 18, left: 40, top: 300, right: 160, bottom: 318 },
+      docSize: { width: 800, height: 1200 },
+    }
+    ui.docLink({ type: 'tlda-doc-link-hover', ...payload })
+    assert.equal(ui.calls.viewerRequests.length, 0, 'hover waits for hover-intent timer')
+    ui.flushTimers()
+    assert.equal(ui.calls.viewerRequests.length, 1)
+    assert.equal(ui.calls.viewerRequests[0].label, 'Theorem 2.1')
+    assert.deepEqual(ui.calls.viewerRequests[0].owner, { userId: 'fleet:skip', deviceId: 'dev-test' })
+    assert.deepEqual(ui.calls.viewerRequests[0].shapeIds, ['shape:target'])
+    assert.equal(ui.calls.legacyEvents.length, 0, 'must not emit unwired legacy annotation-viewer-* CustomEvents')
+
+    ui.docLink({ type: 'tlda-doc-link-out' })
+    ui.flushTimers()
+    assert.equal(ui.calls.viewerHides, 1)
+
+    ui.docLink({ type: 'tlda-doc-link-click', ...payload })
+    assert.equal(ui.calls.viewerRequests.length, 2)
+    assert.equal(ui.calls.docviews.at(-1).label, 'thm:main')
+    assert.equal(ui.calls.docviews.at(-1).title, 'Theorem 2.1')
+    assert.equal(ui.calls.legacyEvents.length, 0)
+  } finally { ui.close() }
 })

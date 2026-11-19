@@ -129,6 +129,8 @@ export function createIndexEditor(
     sendToBack: () => editor,
     /** No tldraw interaction state machine to cancel out of. */
     cancel: () => editor,
+    /** No undo stack off the canvas. */
+    markHistoryStoppingPoint: () => 'index-mark',
     /** Nothing downstream competes for the event, so nothing has to be claimed. */
     markEventAsHandled: () => {},
 

@@ -195,9 +195,9 @@ export class BrowseIdle extends StateNode {
     this._deselHandler = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null
 
-      // Mark anchor link clicks as handled so tldraw skips setPointerCapture —
-      // letting the click event reach the <a data-anchor> element naturally.
-      if (target?.closest('[data-anchor]')) {
+      // Mark SVG anchor/external link clicks as handled so tldraw skips setPointerCapture —
+      // letting the click event reach the <a data-anchor / data-href> element naturally.
+      if (target?.closest('[data-anchor], [data-href]')) {
         this.editor.markEventAsHandled(e)
       }
 

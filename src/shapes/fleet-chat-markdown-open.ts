@@ -6,6 +6,8 @@ import { clientPointToPage } from '../wm/viewport-coordinates'
 import { getHudEditor } from '../wm/editor-host-bridge'
 import { FLEET_HUD_VIEWPORT_ID } from '../wm/fleet-hud-layer'
 import { openProjectName } from '../openProjectName'
+import { appendToken } from '../authToken'
+import { INDEX_EDITOR_PAGE_ID } from '../fleet/index-editor'
 import { sourceChipFallbackTitle } from '../../shared/markdown-title.mjs'
 import { parseDocPlace } from '../../shared/doc-place.mjs'
 import { createDocCard, createDocCardBeside, docPlaceCard } from './InlineDocShape'
@@ -110,6 +112,10 @@ export function openChatFileCard(editor: Editor, target: HTMLElement, beside?: H
   const file = chatFileCard(target)
   if (!file) return false
   const mainEditor = (window as Window & { __tldraw_editor__?: Editor }).__tldraw_editor__ || editor
+  if (mainEditor.getCurrentPageId() === INDEX_EDITOR_PAGE_ID) {
+    window.open(appendToken(new URL(file.card.url, window.location.href).toString()), '_blank', 'noopener,noreferrer')
+    return true
+  }
   mainEditor.markHistoryStoppingPoint()
   createDocCardBeside(mainEditor, (beside || file.element).getBoundingClientRect(), file.element.getBoundingClientRect(), file.card)
   return true
@@ -194,6 +200,10 @@ export function openChatPlaceLink(editor: Editor, target: HTMLElement, beside?: 
   const place = chatPlaceLink(target)
   if (!place) return false
   const mainEditor = (window as Window & { __tldraw_editor__?: Editor }).__tldraw_editor__ || editor
+  if (mainEditor.getCurrentPageId() === INDEX_EDITOR_PAGE_ID) {
+    window.open(appendToken(new URL(place.href, window.location.href).toString()), '_blank', 'noopener,noreferrer')
+    return true
+  }
   mainEditor.markHistoryStoppingPoint()
   const rect = (beside || place.element).getBoundingClientRect()
   const point = { x: rect.right + 16, y: place.element.getBoundingClientRect().top }
