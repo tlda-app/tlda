@@ -3,6 +3,7 @@ import { createHash } from 'crypto'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+import { shellAttributionParts } from './shell-attribution-parts.mjs'
 
 import { ledgerSessionId, tailLedgerSessionInput } from '../agent-runtime/ledger-session-tail.mjs'
 import { codexRolloutIsTopLevel } from '../agent-runtime/resolve-transcript.mjs'
@@ -907,38 +908,51 @@ export function createJsonlIngestor({
   // in a project's directory credited the next save there to whoever read it:
   // card-wrap-owner ran `git log` in nsw-precision-nov05 and received the build
   // cards for Dan's browser edits (2026-11-11).
-  const COMMAND_WRITES_RE = /(?:^|[^0-9&>])>{1,2}\s*(?!&|\/dev\/null)\S|\b(?:sed|perl)\s+(?:-\w+\s+)*-i|\b(?:python3?|node|ruby|tee|mv|cp|rm|rsync|patch|apply_patch|truncate|touch|ln)\b|\bgit\s+(?:checkout|restore|apply|am|merge|pull|reset|stash|cherry-pick|rebase|switch|mv|rm)\b/
   function recordCommand(agentId, command, workdir = null) {
     if (!agentId || typeof command !== 'string' || !command) return
     if (workdir != null && typeof workdir !== 'string') return
-    if (!COMMAND_WRITES_RE.test(command)) return
     const agent = getAgents().find(item => item.id === agentId)
     // Shell tools can execute outside the process binding's launch directory.
     // Relative workdirs, like relative cd commands, start from that binding.
-    const cwd = workdir
+    let cwd = workdir
       ? (path.isAbsolute(workdir) ? workdir : (agent?.cwd ? path.resolve(agent.cwd, workdir) : null))
       : agent?.cwd
     const now = Date.now()
-    _recentCommands.push({ agentId, cwd: cwd ? canonPath(cwd) : null, command, ts: now })
+    const directories = []
+    for (const part of shellAttributionParts(command)) {
+      const words = [...part.words]
+      while (/^\w+=/.test(words[0] || '')) words.shift()
+      if (words[0] === 'env' || words[0] === 'command' || words[0] === 'exec') words.shift()
+      while (/^\w+=/.test(words[0] || '')) words.shift()
+      const executable = path.basename(words[0] || '')
+      if (/^(?:sh|bash|zsh)$/.test(executable)) {
+        const flag = words.findIndex(word => /^-[a-z]*c$/.test(word))
+        if (flag > 0 && words[flag + 1]) recordCommand(agentId, words[flag + 1], cwd)
+      }
+      if (executable === 'cd' && words[1]) {
+        const target = words.at(-1).replace(/^~(?=\/|$)/, os.homedir())
+        cwd = path.resolve(cwd || os.homedir(), target)
+      }
+      // Retain script attribution, but never borrow its write capability for
+      // an adjacent sed/cat/rg read. Quoted search text is not an executable.
+      const writer = /^(?:python3?|node|ruby|tee|mv|cp|rm|rsync|patch|apply_patch|truncate|touch|ln)$/.test(executable)
+        || (/^(?:sed|perl)$/.test(executable) && words.slice(1).some(word => /^-[^-]*i/.test(word)))
+        || (executable === 'git' && /^(?:checkout|restore|apply|am|merge|pull|reset|stash|cherry-pick|rebase|switch|mv|rm)$/.test(words[1] || ''))
+      const names = writer ? [...words.slice(1), part.body, ...part.outputs] : part.outputs
+      if (names.length) _recentCommands.push({ agentId, cwd: cwd ? canonPath(cwd) : null, command: names.join('\n'), ts: now })
+      if (part.end === '(') directories.push(cwd)
+      if (part.end === ')') cwd = directories.pop() ?? cwd
+    }
     while (_recentCommands.length && (now - _recentCommands[0].ts > EDIT_ATTRIBUTION_WINDOW_MS || _recentCommands.length > 500)) _recentCommands.shift()
   }
-  // The directories a command names a file relative to: the agent's working
-  // directory, and every directory it changes into (`cd dir && cat > file`).
-  function commandDirs(entry) {
-    const dirs = entry.cwd ? [entry.cwd] : []
-    for (const match of entry.command.matchAll(/(?:^|[;&|(\s])cd\s+(['"]?)([^'"\s;&|)]+)\1/g)) {
-      const target = match[2].replace(/^~(?=\/|$)/, os.homedir())
-      const base = entry.cwd || os.homedir()
-      dirs.push(canonPath(path.resolve(base, target)))
-    }
-    return dirs
-  }
   function commandNames(entry, absPath) {
-    if (entry.command.includes(absPath)) return true
-    return commandDirs(entry).some(dir => {
-      const rel = path.relative(dir, absPath)
-      return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel) && entry.command.includes(rel)
-    })
+    // A relative name must not match the tail of an absolute path in another
+    // directory (nor a longer filename). Script string literals still match.
+    const names = target => new RegExp(`(?:^|[^\\w./-])${target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=$|[^\\w./-])`).test(entry.command)
+    if (names(absPath)) return true
+    if (!entry.cwd) return false
+    const rel = path.relative(entry.cwd, absPath)
+    return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel) && (names(rel) || names('./' + rel))
   }
   // Resolve the most-recent agent who edited one of the given absolute paths
   // within the recency window: an Edit/Write record first, then a shell

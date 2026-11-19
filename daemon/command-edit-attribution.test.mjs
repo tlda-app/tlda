@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -31,7 +31,7 @@ function ingestorFor(dir, agents, options = {}) {
 // Only the child transport is replaced. Records pass through the real Codex
 // normalizer, qualification output and parent dispatch; commands stay inert.
 async function qualificationHarness(t) {
-  const dir = mkdtempSync(join(tmpdir(), 'tlda-command-qualification-'))
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'tlda-command-qualification-')))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const sessionId = '11111111-2222-4333-8444-555555555555'
   const agentId = 'fleet:writer'
@@ -75,6 +75,94 @@ async function qualificationHarness(t) {
 
 const shellCall = input => ({ timestamp: '2026-01-01T00:00:00Z', type: 'response_item',
   payload: { type: 'function_call', name: 'exec_command', call_id: 'write-command', arguments: JSON.stringify(input) } })
+
+// A read-only SVG inspection followed by sed was credited with another
+// writer's deck saves. These are inert commands through the real normalizer.
+test('a Python inspection does not qualify a following deck read', async t => {
+  const h = await qualificationHarness(t)
+  const deck = join(h.project, 'decks/deck.qmd')
+  h.dispatch(shellCall({ cmd: `python3 - <<'PY'
+import urllib.request as u,xml.etree.ElementTree as ET, collections
+for url in ('https://example.invalid/figure.svg',):
+ try:
+  s=ET.fromstring(u.urlopen(url,timeout=12).read()); print(s.attrib,collections.Counter(x.get('r') for x in s.iter() if x.tag.endswith('circle')))
+ except Exception as e: print(e)
+PY
+sed -n '1382,1450p' '${deck}'`, workdir: h.launch }))
+  assert.deepEqual(h.ingestor.resolveEditor([deck]), [])
+})
+
+for (const cmd of [
+  `rg -n 'python|node|sed -i|[^>]*>' decks/deck.qmd | head -10`,
+  `sed -n '1,9p' decks/deck.qmd\nprintf '%s' '<div></div>' | rg -o '<div[^>]*>'`,
+  `python3 -c 'print("inspection; only")'; sed -n '1,9p' decks/deck.qmd`,
+  `cat decks/deck.qmd | python3 -c 'import sys; print(sys.stdin.read())'`,
+  `sed -n '1,9p' decks/deck.qmd # python3 > deck.qmd`,
+  `touch decks/read.qmd; cat decks/deck.qmd`,
+  `cat decks/deck.qmd > decks/read.qmd`,
+]) {
+  test(`read arguments cannot borrow a write cue: ${cmd}`, async t => {
+    const h = await qualificationHarness(t)
+    h.dispatch(shellCall({ cmd, workdir: h.project }))
+    assert.deepEqual(h.ingestor.resolveEditor([join(h.project, 'decks/deck.qmd')]), [])
+  })
+}
+
+test('a later reader cannot replace an observed shell writer', async t => {
+  const h = await qualificationHarness(t)
+  const deck = join(h.project, 'decks/deck.qmd')
+  h.ingestor.recordCommand('fleet:actual-writer', `python3 -c "open('${deck}', 'w').write('text')"`)
+  h.dispatch(shellCall({ cmd: `python3 -c 'print(1)'; cat '${deck}'`, workdir: h.project }))
+  assert.equal(h.ingestor.resolveEditor([deck])[0]?.agentId, 'fleet:actual-writer')
+})
+
+for (const cmd of [
+  `printf '%s' text > decks/deck.qmd`,
+  `cat decks/read.qmd >> decks/deck.qmd`,
+  `node -e "require('fs').writeFileSync('decks/deck.qmd', 'one; two')"`,
+  `python3 - <<'PY'\nfrom pathlib import Path\nPath('decks/deck.qmd').write_text('one; two')\nPY\ncat decks/read.qmd`,
+  `cat > decks/deck.qmd <<'EOF'\npython3; cd elsewhere\nEOF\ncat decks/read.qmd`,
+  `sed -i '' 's/a/b/' decks/deck.qmd; cat decks/read.qmd`,
+  `env MODE=edit python3 -c "open('decks/deck.qmd','w').write('text')"`,
+  `bash -lc 'touch decks/deck.qmd; cat decks/read.qmd'`,
+  `cat > ./decks/deck.qmd <<-EOF\n\ttext\n\tEOF`,
+]) {
+  test(`write stays qualified without crediting a neighboring read: ${cmd}`, async t => {
+    const h = await qualificationHarness(t)
+    h.dispatch(shellCall({ cmd, workdir: h.project }))
+    assert.equal(h.ingestor.resolveEditor([join(h.project, 'decks/deck.qmd')])[0]?.agentId, h.agentId)
+    assert.deepEqual(h.ingestor.resolveEditor([join(h.project, 'decks/read.qmd')]), [])
+  })
+}
+
+test('each write uses its own sequential cd directory', async t => {
+  const h = await qualificationHarness(t)
+  h.dispatch(shellCall({ cmd: `cd '${h.project}' && cd decks && touch deck.qmd\ncd '${h.launch}' && cat decks/deck.qmd`, workdir: h.launch }))
+  assert.equal(h.ingestor.resolveEditor([join(h.project, 'decks/deck.qmd')])[0]?.agentId, h.agentId)
+  assert.deepEqual(h.ingestor.resolveEditor([join(h.launch, 'decks/deck.qmd')]), [])
+})
+
+test('absolute writes and subshell directories do not lend attribution to reads', async t => {
+  const h = await qualificationHarness(t)
+  const deck = join(h.project, 'decks/deck.qmd')
+  h.dispatch(shellCall({ cmd: `(cd '${h.project}' && touch decks/deck.qmd); cat decks/deck.qmd`, workdir: h.launch }))
+  assert.equal(h.ingestor.resolveEditor([deck])[0]?.agentId, h.agentId)
+  assert.deepEqual(h.ingestor.resolveEditor([join(h.launch, 'decks/deck.qmd')]), [])
+  h.dispatch(shellCall({ cmd: `touch '${join(h.launch, 'decks/read.qmd')}'`, workdir: h.project }))
+  assert.equal(h.ingestor.resolveEditor([join(h.launch, 'decks/read.qmd')])[0]?.agentId, h.agentId)
+  assert.deepEqual(h.ingestor.resolveEditor([join(h.project, 'decks/read.qmd')]), [])
+})
+
+test('native file-change qualification still overrides a shell attribution', async t => {
+  const h = await qualificationHarness(t)
+  const deck = join(h.project, 'decks/deck.qmd')
+  h.ingestor.recordCommand('fleet:shell-writer', `touch '${deck}'`)
+  h.dispatch({ timestamp: '2026-01-01T00:00:00Z', type: 'event_msg', payload: {
+    type: 'item_completed', item: { type: 'FileChange', id: 'native-edit', status: 'completed',
+      changes: { [deck]: { unified_diff: '-before\n+after' } }, stdout: 'Updated', stderr: '' },
+  } })
+  assert.equal(h.ingestor.resolveEditor([deck])[0]?.agentId, h.agentId)
+})
 
 test('completed shell qualification uses execution cwd, not the same-named launch file', async t => {
   const h = await qualificationHarness(t)
