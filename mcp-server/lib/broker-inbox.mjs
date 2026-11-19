@@ -2,9 +2,10 @@
 // It binds the two durable consumers the server created for the agent -- urgent
 // and ordinary, consumed separately so a stop is never queued behind other
 // mail -- and hands each notification to the harness. One is acknowledged only
-// once the harness has it; that acknowledgment is "delivered". One it could not
-// show is handed back for a later redelivery. The mail itself is in fleet.db and
-// is read with inbox(); the server writes the notice text.
+// once the harness accepts it. Native queue acceptance is not proof of agent
+// receipt. One it could not surface is handed back for a later redelivery.
+// The mail itself is in fleet.db and is read with inbox(); the server writes
+// the notice text.
 //
 // The NATS client is loaded only when a server offers /nats.
 import { NOTIFY_CLASSES, NOTIFY_STREAM, notifyDurable } from '../../shared/fleet-notify-subjects.mjs'

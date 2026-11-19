@@ -97,6 +97,22 @@ could not surface is negatively acknowledged with a delay and comes back; a
 malformed one is terminated. A notice taken and never answered (the process
 died holding it) is redelivered after `ackWait`.
 
+**Ordinary Codex inbox reminders** use `codex queue` with the recipient MCP's
+existing `CODEX_THREAD_ID` and `CODEX_HOME`. Only a generic `Check your inbox()`
+doorbell is enqueued; message previews and instructions stay in durable mail.
+The existing unread/watermark gate, coalescing and broker retry budget remain.
+For a newly submitted reminder, an ACK means the native queue accepted it,
+not that the agent received it or read its inbox. The gate can also retire a
+stale reminder or coalesce it with an earlier accepted reminder. If an enqueue
+response is lost or the existing submission deadline expires, the existing
+broker retry can produce a duplicate reminder. This is at-least-once delivery,
+not exactly-once admission. Three failed attempts exhaust the existing Codex
+budget and report an undelivered notice; the mail stays unread. There is no
+terminal fallback. Native pickup waits
+for idle and can pause in interrupted states. Urgent/control notifications
+retain their separate existing behavior; this does not remove all terminal
+typing or establish an urgent native route.
+
 **Sleep is transparent.** After publishing, the server reads the consumer: no
 waiting puller means nobody is reading for this agent (`no-channel`); a notice
 outstanding and already redelivered means a reader that takes notices and

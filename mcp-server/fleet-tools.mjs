@@ -135,6 +135,7 @@ import { regionTransferDiff, transferRegion } from './lib/region-transfer.mjs';
 import { brokerSocketUrl, createBrokerInbox } from './lib/broker-inbox.mjs';
 import { createChannelDiagnostics } from './lib/channel-diagnostics.mjs';
 import { createTerminalNoticeGate, isInboxNoticeText } from './lib/terminal-notice-gate.mjs';
+import { enqueueCodexInboxNotice, isOrdinaryCodexInboxNotice } from './lib/codex-inbox-queue.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BIN = path.join(__dirname, 'bin');
@@ -7682,6 +7683,7 @@ export async function deliverChannelNotice(content, meta = {}, hold = {}) {
       return notifyOverClaudeChannel(content, meta);
     }
     case 'codex':
+      if (isOrdinaryCodexInboxNotice(content, meta)) return deliverCodexInboxNotice(content, meta);
       return deliverTerminalNotice('codex', content, hold, meta);
     // Muse owns the wake into its level-triggered loop: the notice is
     // accepted (and acknowledged) here, and the loop submits while TLDA
@@ -7732,6 +7734,41 @@ export async function deliverChannelNotice(content, meta = {}, hold = {}) {
       return deliverTerminalNotice('agy', content, hold, meta);
     default:
       throw new Error(`Unhandled harness kind: ${kind}`);
+  }
+}
+
+async function deliverCodexInboxNotice(content, meta) {
+  const session = process.env.FLEET_TMUX_SESSION;
+  if (!session) return false;
+  let lock;
+  try {
+    // Reuse the gate's existing cross-sidecar serialization; this path never
+    // reads a draft for submission, types text, or presses Enter.
+    lock = await acquirePaneInputLock(session, { timeoutMs: 0, op: 'codex-inbox-queue' });
+  } catch (error) {
+    if (error.code === 'PANE_INPUT_LOCK_TIMEOUT') return 'hold';
+    throw error;
+  }
+  try {
+    const gate = await _terminalNoticeGate.evaluateNotice({
+      agentId: activeAgentId() || null, session, harness: 'codex', text: content,
+      eventIds: meta.eventIds, unread: meta.unread, publishedAtMs: meta.publishedAtMs,
+      fromBroker: true, getPaneText: () => tmuxCapturePaneStyled(session),
+      queryUnreadCount: queryCanonicalUnreadCount,
+    });
+    if (gate.action === 'suppress' || gate.action === 'coalesce') {
+      process.stderr.write(`[fleet-channel] codex inbox notice ${gate.action} (${gate.reason})\n`);
+      return true;
+    }
+    // Retain the existing Codex submission deadline; expiry is an uncertain
+    // attempt returned to the broker, never proof that admission failed.
+    const accepted = await enqueueCodexInboxNotice({ timeoutMs: CODEX_NOTIFY_SUBMIT_TIMEOUT_MS });
+    recordTerminalNoticeSubmitted({ session, text: content, eventIds: meta.eventIds });
+    process.stderr.write(`[fleet-channel] codex inbox queue accepted ${accepted.queueId} for thread ${accepted.threadId}; agent receipt and inbox read unconfirmed\n`);
+    // Broker ACK retires this attempt after native persistence, not mail read.
+    return true;
+  } finally {
+    lock.release();
   }
 }
 
