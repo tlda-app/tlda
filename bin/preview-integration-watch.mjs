@@ -27,14 +27,66 @@
  */
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { boundPreviewIntegrationOptions, previewSelectionRefusal, readPreviewSelection, recordPreviewBlocked, runPreviewIntegration } from '../server/lib/preview-integration.mjs'
+import { classroomDeliveryCache } from '../server/lib/classroom-delivery.mjs'
+import { boundPreviewIntegrationOptions, integrationItems, previewSelectionRefusal, readIntegrationArtifact, readPreviewSelection, recordPreviewBlocked, runPreviewIntegration } from '../server/lib/preview-integration.mjs'
 import { readAcceptedCourseSources } from '../server/lib/course-preview-sources.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const CHECKOUT = join(HERE, '..')
+const MAX_FAILURE_BACKOFF_MS = 3600_000
+const SKIP_RECURSIVE_STATIC_DIRS = new Set(['static', 'app', 'assets', 'site-assets', '.github'])
+
+function treeStamp(root, rel = '') {
+  const out = []
+  let entries
+  try { entries = readdirSync(join(root, rel), { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)) } catch { return out }
+  for (const entry of entries) {
+    const childRel = rel ? `${rel}/${entry.name}` : entry.name
+    const full = join(root, childRel)
+    let st
+    try { st = lstatSync(full) } catch { continue }
+    out.push([childRel, st.mtimeMs, st.size, entry.isDirectory()])
+    if (entry.isDirectory() && !entry.isSymbolicLink()) out.push(...treeStamp(root, childRel))
+  }
+  return out
+}
+
+function staticCarryStamp(staticDir) {
+  if (!staticDir || !existsSync(staticDir)) return null
+  const out = []
+  let entries
+  try { entries = readdirSync(staticDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)) } catch { return out }
+  for (const entry of entries) {
+    const full = join(staticDir, entry.name)
+    let st
+    try { st = lstatSync(full) } catch { continue }
+    out.push([entry.name, st.mtimeMs, st.size, entry.isDirectory()])
+    if (entry.isDirectory() && !entry.isSymbolicLink() && !SKIP_RECURSIVE_STATIC_DIRS.has(entry.name)) {
+      out.push(...treeStamp(staticDir, entry.name))
+    }
+  }
+  return out
+}
+
+export function watchPollFingerprint({ selection, projectsDir, storeRoot, staticDir, statePath, appIdentity }) {
+  const { items } = integrationItems(selection.spec, projectsDir)
+  const artifacts = items.map(item => {
+    const r = readIntegrationArtifact(item.project, item.root, item.branch, storeRoot)
+    return [item.project, item.root, r.via, r.entry?.buildId || null, r.entry?.provenance?.sourceRevision || null, r.miss?.buildId || null]
+  })
+  const deliveryDir = staticDir ? classroomDeliveryCache(staticDir) : null
+  return createHash('sha256').update(JSON.stringify({
+    spec: selection.spec,
+    appIdentity,
+    state: statePath && existsSync(statePath) ? readFileSync(statePath, 'utf8') : null,
+    artifacts,
+    deliveryCache: deliveryDir && existsSync(deliveryDir) ? treeStamp(deliveryDir) : null,
+    staticCarry: staticCarryStamp(staticDir),
+  })).digest('hex')
+}
 
 function usage() {
   return 'usage: node bin/preview-integration-watch.mjs [--once] [--interval <seconds>]'
@@ -84,11 +136,32 @@ async function main(argv) {
     log: line => console.log(line),
   }
 
+  let failedKey = null
+  let consecutiveFailures = 0
+  let nextRetryAt = 0
+
   for (;;) {
+    let pollKey = null
     try {
       const selection = await readPreviewSelection({ courseDir, courseProject, ...currentSources })
+      if (!once) {
+        pollKey = watchPollFingerprint({ selection, projectsDir, storeRoot, staticDir, statePath: base.statePath, appIdentity })
+        if (failedKey !== null) {
+          if (pollKey !== failedKey) {
+            failedKey = null
+            consecutiveFailures = 0
+            nextRetryAt = 0
+          } else if (Date.now() < nextRetryAt) {
+            await new Promise(resolveSleep => setTimeout(resolveSleep, intervalMs))
+            continue
+          }
+        }
+      }
       const result = await runPreviewIntegration({ ...base, ...selection,
         publishPrepared: currentSources.publishPrepared || null, selectionChangeOnly: !once, appIdentity })
+      failedKey = null
+      consecutiveFailures = 0
+      nextRetryAt = 0
       console.log(`[preview-integration-watch] pass: ${result.delivered ? `delivered ${result.files} file(s)` : result.reason}`
         + (result.skipped?.length ? ` (${result.skipped.length} member(s) skipped)` : ''))
     } catch (error) {
@@ -96,8 +169,14 @@ async function main(argv) {
       if (refusal) {
         recordPreviewBlocked(base.statePath, refusal)
         console.error(`[preview-integration-watch] blocked: linked ${refusal.kind} is absent: ${refusal.missing}; keeping the served tree`)
+      } else if (once) {
+        console.error(`[preview-integration-watch] pass failed: ${error?.message || error}`)
       } else {
-        console.error(`[preview-integration-watch] pass failed${once ? '' : ' (keeps watching)'}: ${error?.message || error}`)
+        consecutiveFailures = pollKey !== null && pollKey === failedKey ? consecutiveFailures + 1 : 1
+        failedKey = pollKey
+        const backoffMs = Math.min(MAX_FAILURE_BACKOFF_MS, intervalMs * 2 ** (consecutiveFailures - 1))
+        nextRetryAt = Date.now() + backoffMs
+        console.error(`[preview-integration-watch] pass failed (keeps watching; retry in ${Math.round(backoffMs / 1000)}s unless inputs change): ${error?.message || error}`)
       }
       if (once) process.exitCode = 1
     }
@@ -106,4 +185,6 @@ async function main(argv) {
   }
 }
 
-main(process.argv.slice(2)).catch(error => { console.error(error?.message || error); process.exit(1) })
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main(process.argv.slice(2)).catch(error => { console.error(error?.message || error); process.exit(1) })
+}
