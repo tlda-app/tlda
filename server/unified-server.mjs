@@ -4011,7 +4011,7 @@ onGlobalEvent(async (event) => {
       await tellAppLane(`Grammar completion publication failed for ${failure.name}, source ${failure.sourceRevision}, build ${failure.hash}: ${failure.reason}. Observed at ${failure.observedAt}. The committed build was recorded; this revision's automatic Grammar check is not established.`,
         { type: 'build_completion_failed', ...failure })
     }
-    const { name: docName, hash, lintFindings = [], mirrorFailed, buildFailed, buildCancelled, katexError, errors = [], warnings = [], editedBy, syncRefused } = event
+    const { name: docName, hash, lintFindings = [], mirrorFailed, buildFailed, buildCancelled, katexError, errors = [], warnings = [], editedBy: rawEditedBy, syncRefused } = event
     let cardWarnings = warnings
     if (!buildFailed && !buildCancelled) {
       try {
@@ -4046,7 +4046,8 @@ onGlobalEvent(async (event) => {
       : `Build ${hash} — ${docName}`
     // A browser names its editor by the person's id, or by a device id when
     // nobody is signed in; either way no agent caused the save.
-    const saver = editedBy ? await fleetStore.findAgent(editedBy) : null
+    const saver = rawEditedBy ? await fleetStore.findAgent(rawEditedBy) : null
+    const editedBy = saver?.id || rawEditedBy
     const editorIsHuman = !!editedBy && (!saver || !!saver.human)
     // An agent that changed a figure and the prose beside it is asked what the
     // prose change does, on its own card only (figure-prose-lint.mjs).
@@ -4055,7 +4056,7 @@ onGlobalEvent(async (event) => {
       try {
         const { shadowRepoDir } = await import('./lib/shadow-repo.mjs')
         const changes = await figureProseChangesInShadow({ shadowDir: shadowRepoDir(docName), hash })
-        figureFindings = noteFigureProse({ project: docName, agent: saver?.id || editedBy, changes })
+        figureFindings = noteFigureProse({ project: docName, agent: editedBy, changes })
       } catch (figureErr) {
         // Fail soft by design: the finding is optional enrichment of the card,
         // so a lookup failure costs the finding and the card is still sent.

@@ -11,6 +11,7 @@ import {
   type DeckOutlineSlideNode,
 } from '../shared/deck-outline.mjs'
 import { getDeviceId, getHumanId } from './fleet/fleet-data.mjs'
+import { resolveBrowserEditorActor } from '../shared/browser-editor-actor.mjs'
 import { fetchShadowVersions, fetchSourceRevisions, type ShadowVersion } from './historyStore'
 import { lazyModule, useLazyModule } from './lazyModule'
 import { getVimMode, subscribeVimMode } from './vimMode'
@@ -213,7 +214,10 @@ export function DeckOutlineEditPanel({
         file: sourceFile,
         expectedRevision: session.baseRevision,
         nextSource: preview.result.nextSource,
-        editedBy: getHumanId() || getDeviceId() || 'deck-outline',
+        editedBy: resolveBrowserEditorActor({
+          search: typeof window !== 'undefined' ? window.location.search : '',
+          fallback: getHumanId() || getDeviceId() || 'deck-outline',
+        }),
       })
       if (outcome.ok) {
         setCommit({ kind: 'done', revision: outcome.revision ?? null })

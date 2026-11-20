@@ -12,6 +12,7 @@ import {
   type TLViewportId,
 } from 'tldraw'
 import { normalizeSourceManifest, referencedRootsFromPaths } from '../../shared/source-manifest.mjs'
+import { resolveBrowserEditorActor } from '../../shared/browser-editor-actor.mjs'
 import { remoteEditsStayOutOfHistory, undoPreservingRedoSelection as undo, viewSelectionGuard, vimEscapeBeforeCompletion, vimUndoRedoKeepingMode } from './source-editor-history'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
 import { ChangeSet, Compartment, EditorState, Prec, RangeSetBuilder, StateEffect, StateField, Text, type Extension, type RangeValue } from '@codemirror/state'
@@ -457,6 +458,13 @@ function projectApiPath(projectName: string, path: string) {
   return `${STORE_API}/api/projects/${encodeURIComponent(projectName)}${path}`
 }
 
+function browserEditedBy(fallback: string) {
+  return resolveBrowserEditorActor({
+    search: typeof window !== 'undefined' ? window.location.search : '',
+    fallback,
+  })
+}
+
 function sourceSyncPath(projectName: string, sourceFile: string, editedBy: string) {
   const base = new URL(STORE_API)
   base.protocol = base.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -464,7 +472,8 @@ function sourceSyncPath(projectName: string, sourceFile: string, editedBy: strin
   base.search = ''
   // Names the editor on the revisions its typing produces. Not `name=`, which
   // sets the opener's identity.
-  if (editedBy) base.searchParams.set('editedBy', editedBy)
+  const actor = browserEditedBy(editedBy)
+  if (actor) base.searchParams.set('editedBy', actor)
   return appendToken(base.toString())
 }
 
@@ -1750,7 +1759,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
       body: JSON.stringify({
         files: [{ path: sourcePath, content: nextFullText }],
         sourceManifest,
-        editedBy: shape.props.userId || shape.props.deviceId || 'fleet-source-editor',
+        editedBy: browserEditedBy(shape.props.userId || shape.props.deviceId || 'fleet-source-editor'),
         expectedRevision,
         ...(resolveHeld ? { resolveHeld } : {}),
       }),

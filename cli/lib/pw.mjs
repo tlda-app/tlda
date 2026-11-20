@@ -282,6 +282,15 @@ function who() {
   )
 }
 
+export function myFleetAgentActor(env = process.env) {
+  for (const raw of [env.TLDA_PW_AS, env.FLEET_ID, env.FLEET_NAME, env.AGENT_WIN]) {
+    const id = typeof raw === 'string' ? raw.trim() : ''
+    if (!id || id.length > 200 || /\s/.test(id) || /@local$/i.test(id)) continue
+    return id
+  }
+  return null
+}
+
 // Sanitized, URL-safe key identifying this agent's tab.
 function myTabKey() {
   return who().replace(/[^a-zA-Z0-9_.-]/g, '_')
@@ -1479,11 +1488,13 @@ function rewriteGoto(rest) {
   const u = new URL(out[i])
   if (!u.searchParams.has('pwtab')) u.searchParams.set('pwtab', myTabKey())
   if (!u.searchParams.has('pw')) u.searchParams.set('pw', '1')
+  const actor = myFleetAgentActor()
+  if (actor && !u.searchParams.has('pwAgent')) u.searchParams.set('pwAgent', actor)
   out[i] = u.toString()
   return out
 }
 
-export function pwSetupUrl(args, serverUrl = getServerUrl()) {
+export function pwSetupUrl(args, serverUrl = getServerUrl(), env = process.env) {
   let project = null
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--project' && args[i + 1]) {
@@ -1497,6 +1508,8 @@ export function pwSetupUrl(args, serverUrl = getServerUrl()) {
   url.searchParams.set('project', project)
   url.searchParams.set('pw', '1')
   url.searchParams.set('name', myTabKey())
+  const actor = myFleetAgentActor(env)
+  if (actor) url.searchParams.set('pwAgent', actor)
   return url.toString()
 }
 

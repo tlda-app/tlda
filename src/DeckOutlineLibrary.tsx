@@ -10,6 +10,7 @@ import {
   type DeckOutlineSlideNode,
 } from '../shared/deck-outline.mjs'
 import { getDeviceId, getHumanId } from './fleet/fleet-data.mjs'
+import { resolveBrowserEditorActor } from '../shared/browser-editor-actor.mjs'
 import { lazyModule, useLazyModule } from './lazyModule'
 import { deckSourceCommitUrl } from './deckOutlineSources'
 import type { OutlinePeekTarget } from './DeckOutlineEdit'
@@ -69,7 +70,10 @@ export function DeckOutlineLibraryPanel({ projectName, sourceFile, live, onCommi
       file: sourceFile,
       expectedRevision: live.revision,
       nextSource: result.nextSource,
-      editedBy: getHumanId() || getDeviceId() || 'deck-outline-library',
+      editedBy: resolveBrowserEditorActor({
+        search: typeof window !== 'undefined' ? window.location.search : '',
+        fallback: getHumanId() || getDeviceId() || 'deck-outline-library',
+      }),
     }).catch(err => ({ ok: false, stale: false, error: err instanceof Error ? err.message : String(err) }))
     if (outcome.ok) {
       setPending(null)

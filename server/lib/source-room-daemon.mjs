@@ -1295,8 +1295,9 @@ export function createSourceRoomDaemon({
         // that changes the text names an editor.
         const before = Y.encodeStateVector(room.ydoc)
         Y.applyUpdate(room.ydoc, new Uint8Array(Buffer.from(message.update, 'base64')), CLIENT_ORIGIN)
-        if (!Buffer.from(before).equals(Buffer.from(Y.encodeStateVector(room.ydoc)))) noteEditor(project, filePath, editedBy)
+        if (!Buffer.from(before).equals(Buffer.from(Y.encodeStateVector(room.ydoc)))) noteEditor(project, filePath, message.editedBy || editedBy)
       } else if (message?.type === 'flush') {
+        if (message.editedBy) noteEditor(project, filePath, message.editedBy)
         log.info?.(`[source-room] ${room.project}:${room.filePath} flush received ${new Date().toISOString()}`)
         room.flushWanted = true
         void flushRoom(room)

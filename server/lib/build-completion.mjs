@@ -20,7 +20,8 @@ export function completedBuildEvent({ name, hash, sourceRevision, acceptSeq, rev
 
 export async function publishBuildCompletion(event, { store, push, noteUnattributed, tellAppLane }) {
   const { type, timestamp, ...metadata } = event
-  const actor = metadata.actor ? await store.findAgent(metadata.actor) : null
+  const actor = metadata.actor ? await store.findAgent?.(metadata.actor) : null
+  if (actor?.id) metadata.actor = actor.id
   metadata.actorIsAgent = Boolean(actor && !actor.human && actor.id !== 'fleet:tlda')
   const record = await store.insertEventRecord({
     type: 'build_completed', from: 'fleet:tlda', to: [],

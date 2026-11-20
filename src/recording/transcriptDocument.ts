@@ -3,7 +3,15 @@ import * as Y from 'yjs'
 import { ReconnectManager } from '@tldraw/sync-core'
 import { appendToken } from '../authToken'
 import { getHumanId } from '../fleet/fleet-data.mjs'
+import { resolveBrowserEditorActor } from '../../shared/browser-editor-actor.mjs'
 import { setRecordingDocumentTarget } from '../voice.mjs'
+
+function transcriptEditedBy() {
+  return resolveBrowserEditorActor({
+    search: typeof window !== 'undefined' ? window.location.search : '',
+    fallback: getHumanId() || '',
+  }) || undefined
+}
 
 function toBase64(bytes: Uint8Array) {
   let binary = ''
@@ -61,7 +69,7 @@ export async function createTranscriptDocument(
       body: JSON.stringify({
         files: [{ path: target, content }],
         expectedRevision: state.sourceRevision ?? null,
-        editedBy: getHumanId(),
+        editedBy: transcriptEditedBy(),
       }),
     })
     const body = await res.json().catch(() => ({}))
@@ -178,7 +186,7 @@ export async function recordTranscriptDocument(
                 resolveInitial()
               } else if (serverVector) {
                 socket.send(JSON.stringify({ type: 'update', update: toBase64(Y.encodeStateAsUpdate(doc, serverVector)) }))
-                socket.send(JSON.stringify({ type: 'flush', editedBy: getHumanId() }))
+                socket.send(JSON.stringify({ type: 'flush', editedBy: transcriptEditedBy() }))
               }
             }
           }
@@ -200,7 +208,7 @@ export async function recordTranscriptDocument(
   const sendUpdate = (update: Uint8Array, origin: unknown) => {
     if (origin === 'remote') return
     socket.send(JSON.stringify({ type: 'update', update: toBase64(update) }))
-    socket.send(JSON.stringify({ type: 'flush', editedBy: getHumanId() }))
+    socket.send(JSON.stringify({ type: 'flush', editedBy: transcriptEditedBy() }))
   }
   doc.on('update', sendUpdate)
 
@@ -222,7 +230,7 @@ export async function recordTranscriptDocument(
     async stop() {
       voice.stop()
       const expected = ytext.toString()
-      socket.send(JSON.stringify({ type: 'flush', editedBy: getHumanId() }))
+      socket.send(JSON.stringify({ type: 'flush', editedBy: transcriptEditedBy() }))
       const url = appendToken(
         `/source/${encodeURIComponent(project)}/${target.split('/').map(encodeURIComponent).join('/')}`,
       )
