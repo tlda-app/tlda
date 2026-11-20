@@ -3,7 +3,7 @@ import test from 'node:test'
 import { collectDeckLinear, linearizeCloneUrl, runViewerDeckCaptureRequest, WALK_VERSION } from '../src/linearizeDeckExport'
 
 test('clone URLs preserve native scroll progress defaults and explicit configuration', () => {
-  assert.equal(WALK_VERSION, 24)
+  assert.equal(WALK_VERSION, 25)
   const previous = globalThis.window
   Object.assign(globalThis, { window: { location: { href: 'https://example.test/' } } })
   try {
@@ -48,6 +48,7 @@ async function run(
     for (const fn of [...listeners]) fn({ source: clone, data: alterReply ? alterReply(data as Record<string, unknown>) : data })
   })
   const clone = { postMessage(msg: { type: string; indexh?: number; indexv?: number; current?: number; requestId?: string; includeDiagnostics?: boolean; expectedState?: unknown }) {
+    if (msg.type === 'tlda-read-panel-tabs') { emit({ type: 'tlda-panel-tabs', requestId: msg.requestId, defaults: [], extra: [] }); return }
     if (msg.type === 'tlda-slide-goto') slide = msg.indexh!
     if (msg.type === 'tlda-fragment-goto') frame = msg.current!
     if (msg.type === 'tlda-fragment-next') frame++
@@ -108,6 +109,19 @@ test('selected states skip a stalled unrequested slide and all unrequested measu
   assert.deepEqual(calls.filter(c => c.type === 'tlda-measure-rendered-lines').map(c => c.frame), [1, 1, 2, 2])
   assert.equal(calls.filter(c => c.type === 'tlda-fragment-next').length, 2, 'native fragment order is preserved')
   t.diagnostic(`selected capture ${(performance.now() - before).toFixed(2)}ms; unrequested slide has no response`)
+})
+
+test('MCP hold and viewer captures include non-default tabs; Pictures keeps its ordinary final frame', async () => {
+  const tabsReply = (data: Record<string, unknown>) => data.type === 'tlda-panel-tabs'
+    ? { ...data, defaults: ['exercise'], extra: [{ pane: 'proof', label: 'Proof' }] } : data
+  for (const options of [{ captureHold: true }, { capturePanelTabs: true, captureSlidePngs: { pixelWidth: 640 } }]) {
+    const { linear } = await run({ ...options, captureSlides: [1] }, 1, false, false, undefined, 1, null, undefined, tabsReply)
+    assert.deepEqual(linear.frames.map(frame => [frame.frame, frame.tabPane || null]), [[1, null], [2, null], [3, null], [4, null], [4, 'proof']])
+    assert.equal(linear.frames.at(-1)?.tabLabel, 'Proof')
+    assert.ok(linear.frames.every(frame => frame.blocks.length), 'each tab gets its own rendered measurement')
+  }
+  const { linear } = await run({ captureFinalFrame: true, captureSlidePngs: { pixelWidth: 640 }, captureSlides: [1], includeDiagnostics: false }, 1, false, false, undefined, 1, null, undefined, tabsReply)
+  assert.deepEqual(linear.frames.map(frame => [frame.frame, frame.tabPane || null]), [[4, null]])
 })
 
 test('slide pictures capture only the final fragment state through the existing walk', async () => {
@@ -419,6 +433,7 @@ test('runViewerDeckCaptureRequest posts walkVersion and counts rendered pictures
   })
   const clone = {
     postMessage(msg: { type: string; indexh?: number; indexv?: number; current?: number; requestId?: string }) {
+      if (msg.type === 'tlda-read-panel-tabs') { emit({ type: 'tlda-panel-tabs', requestId: msg.requestId, defaults: [], extra: [] }); return }
       if (msg.type === 'tlda-measure-rendered-lines') {
         emit({
           type: 'tlda-rendered-lines',
@@ -519,6 +534,7 @@ test('wide display-math slide Box grows cloneW and re-addresses without clipping
   }
   const clone = {
     postMessage(msg: Record<string, unknown>) {
+      if (msg.type === 'tlda-read-panel-tabs') { emit({ type: 'tlda-panel-tabs', requestId: msg.requestId, defaults: [], extra: [] }); return }
       if (msg.type === 'tlda-measure-rendered-lines') {
         emit({
           type: 'tlda-rendered-lines',

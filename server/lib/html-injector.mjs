@@ -4556,8 +4556,31 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
           }, 50);
         }
       }
+      if (e.data.type === 'tlda-read-panel-tabs' && captureHold) {
+        var tabSection = (deckHeld && deckHeld.section) || Reveal.getCurrentSlide();
+        var captureTabs = tabSection ? Array.from(tabSection.querySelectorAll('.panel-tabset [role="tab"][aria-controls]')).filter(function(tab) {
+          return !tab.closest('aside.notes, .notes, .discussion, .hidden');
+        }) : [];
+        window.parent.postMessage({ type: 'tlda-panel-tabs', requestId: e.data.requestId,
+          defaults: captureTabs.filter(function(tab) { return tab.getAttribute('aria-selected') === 'true'; }).map(function(tab) { return tab.getAttribute('aria-controls'); }),
+          extra: captureTabs.filter(function(tab) { return tab.getAttribute('aria-selected') !== 'true'; }).map(function(tab) { return { pane: tab.getAttribute('aria-controls'), label: (tab.textContent || '').trim() }; }) }, '*');
+      }
       if (e.data.type === 'tlda-fragment-goto') {
         addressFragmentTarget(e.data);
+        if (captureHold && Array.isArray(e.data.tabPanes)) {
+          try {
+            var targetSection = (deckHeld && deckHeld.section) || Reveal.getCurrentSlide();
+            e.data.tabPanes.forEach(function(pane) {
+              var tab = Array.from(targetSection.querySelectorAll('.panel-tabset [role="tab"][aria-controls]')).find(function(tab) { return tab.getAttribute('aria-controls') === pane; });
+              if (!tab) throw new Error('capture tab ' + pane + ' is absent');
+              tab.click();
+              if (tab.getAttribute('aria-selected') !== 'true') throw new Error('capture tab ' + pane + ' did not activate');
+            });
+          } catch (error) {
+            window.parent.postMessage({ type: 'tlda-fragment-state', requestId: e.data.requestId, error: error.message }, '*');
+            return;
+          }
+        }
         if (captureHold && !deckLayoutStyle) {
           // Capture clone: re-establish the scroll position BEFORE the
           // fragment count is applied (see scrollSlideForCapture). The

@@ -423,7 +423,7 @@ export function assembleDeckReadBlocks({ states, manifest, pngBytesFor }) {
           ? `${st.sourceFile}:${st.sourceLine} (slide-level: rendered heading source association; exact line unverified)`
           : `${st.sourceFile}:${st.sourceLine} (slide-level: first rendered block source association; exact line unverified)`
     const header = [
-      `Slide ${st.slideIndex} · frame ${st.frame}/${st.totalFrames} · ${st.title} · ref ${fragmentRef(st)}`,
+      `Slide ${st.slideIndex} · frame ${st.frame}/${st.totalFrames}${st.tabPane ? ` · tab ${st.tabLabel || st.tabPane} (${st.tabPane})` : ''} · ${st.title} · ref ${fragmentRef(st)}`,
       `slide id ${st.slideId} (h${st.indexh}v${st.indexv}) · source ${lineRef}`,
       `artifact ${manifest.artifactId.slice(0, 12)} · captured ${st.capturedAt || manifest.capturedAt} · ${bytes.length} bytes png`,
       ...(Number.isFinite(st.fragmentResetElapsedMs) && st.fragmentResetElapsedMs >= 0
@@ -506,7 +506,7 @@ export function findReusableCapture(record, currentIdentity) {
  */
 export function mergeCaptureStates(priorStates, newStates) {
   const byKey = new Map()
-  for (const st of priorStates || []) byKey.set(`${st.slideIndex}:${st.frame}`, st)
-  for (const st of newStates || []) byKey.set(`${st.slideIndex}:${st.frame}`, st)
+  for (const st of priorStates || []) byKey.set(`${st.slideIndex}:${st.frame}:${st.tabPane || ''}`, st)
+  for (const st of newStates || []) byKey.set(`${st.slideIndex}:${st.frame}:${st.tabPane || ''}`, st)
   return [...byKey.values()].sort((a, b) => a.slideIndex - b.slideIndex || a.frame - b.frame)
 }

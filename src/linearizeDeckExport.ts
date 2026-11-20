@@ -39,7 +39,7 @@
  * ran, and reuse refuses a manifest whose version differs. Review discipline,
  * enforced by reading the diff — there is no automated staleness check.
  */
-export const WALK_VERSION = 24
+export const WALK_VERSION = 25
 
 /** State read synchronously with the PNG's DOM/geometry snapshot. */
 export interface CopiedSlideState {
@@ -119,6 +119,8 @@ export interface LinearFigure {
 }
 
 export interface LinearFrame {
+  tabPane?: string
+  tabLabel?: string
   slideIndex: number
   indexh: number
   indexv: number
@@ -185,6 +187,8 @@ export interface SlidePngOptions {
 
 /** Per-frame capture metadata stashed for a headless invoker (hold mode). */
 export interface LinearizeCaptureFrame {
+  tabPane?: string
+  tabLabel?: string
   key: number
   /** Walk that enumerated this state (WALK_VERSION at run time). */
   walkVersion: number
@@ -589,7 +593,7 @@ async function waitForRelease(key: number): Promise<void> {
 
 export async function collectDeckLinear(
   deckSrc: string,
-  opts: { onProgress?: (progress: LinearizeProgress) => void; onStage?: (stage: LinearizeStage) => void; onFrame?: (frame: LinearFrame) => void | Promise<void>; signal?: AbortSignal; captureHold?: boolean; captureSlidePngs?: SlidePngOptions; captureSlides?: number[]; captureFrames?: number[]; captureFinalFrame?: boolean; captureSlideMap?: LinearizeCaptureSlideAddress[]; captureOverlay?: CaptureOverlay | null; includeDiagnostics?: boolean } = {},
+  opts: { onProgress?: (progress: LinearizeProgress) => void; onStage?: (stage: LinearizeStage) => void; onFrame?: (frame: LinearFrame) => void | Promise<void>; signal?: AbortSignal; captureHold?: boolean; captureSlidePngs?: SlidePngOptions; captureSlides?: number[]; captureFrames?: number[]; captureFinalFrame?: boolean; captureSlideMap?: LinearizeCaptureSlideAddress[]; captureOverlay?: CaptureOverlay | null; includeDiagnostics?: boolean; capturePanelTabs?: boolean } = {},
 ): Promise<LinearDeck> {
   if (opts.signal?.aborted) fail('cancelled')
   const shapeId = `linearize-${Date.now().toString(36)}`
@@ -711,8 +715,21 @@ export async function collectDeckLinear(
       let slideBox = reset.slideBox
       const totalFrames = reset.total + 1
       if (wantedFrames && [...wantedFrames].some(n => n > totalFrames)) fail(`requested frame absent from slide ${s + 1} (${totalFrames} frames)`)
-      for (let f = 0; f < totalFrames; f++) {
+      // MCP captures include non-default tabs at the final fragment. Pictures
+      // does not opt in and keeps its existing final-frame-only behavior.
+      const tabs = hold || opts.capturePanelTabs ? await stage('panel-tabs', async () => {
+        const requestId = `linearize-tabs-${++driver.requestId}`
+        const answer = driver.nextMessage<{ requestId: string; defaults: string[]; extra: { pane: string; label: string }[] }>('tlda-panel-tabs', navigationTimeoutMs, data => data.requestId === requestId)
+        postClone(driver, { type: 'tlda-read-panel-tabs', requestId })
+        return answer
+      }) : { defaults: [], extra: [] }
+      const states = [
+        ...Array.from({ length: totalFrames }, (_, f) => ({ f, tab: null as { pane: string; label: string } | null })),
+        ...tabs.extra.map(tab => ({ f: totalFrames - 1, tab })),
+      ]
+      for (const { f, tab } of states) {
         checkAborted()
+        if (tab) slideBox = (await stage('panel-tab-goto', () => navigateClone(driver, slide, 'tlda-fragment-goto', { current: f, tabPanes: [...tabs.defaults, tab.pane] }, navigationTimeoutMs))).slideBox
         frameNumber = f + 1
         opts.onProgress?.({ slide: s + 1, totalSlides: slides.length, frame: f + 1, totalFrames })
         // Pictures need the final visible state. Keep the existing ordered
@@ -752,6 +769,7 @@ export async function collectDeckLinear(
             ? await stage('raster-slide', () => rasterSlideInClone(driver, pictureState, opts.captureSlidePngs))
             : null
           frames.push({
+            ...(tab ? { tabPane: tab.pane, tabLabel: tab.label } : {}),
             slideIndex: captureSlideIndex,
             indexh: slide.indexh,
             indexv: slide.indexv,
@@ -776,6 +794,7 @@ export async function collectDeckLinear(
           })
           if (hold) {
             const entry: LinearizeCaptureFrame = {
+              ...(tab ? { tabPane: tab.pane, tabLabel: tab.label } : {}),
               key: frames.length,
               walkVersion: WALK_VERSION,
               slideIndex: captureSlideIndex,
@@ -826,11 +845,12 @@ export async function collectDeckLinear(
             checkAborted()
           }
         }
-        if (wantedFrames && f + 1 >= Math.max(...wantedFrames)) break
-        if (f < totalFrames - 1) {
+        if (wantedFrames && f + 1 >= Math.max(...wantedFrames) && !wantedFrames.has(totalFrames)) break
+        if (!tab && f < totalFrames - 1) {
           slideBox = (await stage('fragment-next', () => navigateClone(driver, slide, 'tlda-fragment-next', {}, navigationTimeoutMs))).slideBox
         }
       }
+      if (tabs.extra.length) await stage('panel-tabs-restore', () => navigateClone(driver, slide, 'tlda-fragment-goto', { current: totalFrames - 1, tabPanes: tabs.defaults }, navigationTimeoutMs))
     }
     return { title, deckUrl: deckSrc, collectedAt: new Date().toISOString(), frames }
   } finally {
@@ -1092,6 +1112,7 @@ export async function runViewerDeckCaptureRequest(req: ViewerDeckCaptureRequest)
       throw new Error('the viewer\'s tab was in the background when the request arrived; a background tab runs no animation frames, so the capture cannot draw there')
     }
     const linear = await Promise.race([hidden, collectDeckLinear(deckSrc, {
+      capturePanelTabs: true,
       captureSlidePngs: {
         viewportW: req.viewportW || 1400,
         viewportH: req.viewportH || 1085,
@@ -1112,6 +1133,7 @@ export async function runViewerDeckCaptureRequest(req: ViewerDeckCaptureRequest)
       slideId: f.slideId,
       frame: f.frame,
       totalFrames: f.totalFrames,
+      ...(f.tabPane ? { tabPane: f.tabPane, tabLabel: f.tabLabel } : {}),
       fragmentResetElapsedMs: f.fragmentResetElapsedMs,
       pngBase64: f.pngBase64 || null,
       clip: f.clip || null,

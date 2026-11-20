@@ -108,7 +108,7 @@ test('capture-only slide navigation centers the clone before reporting its box',
   assert.notEqual(captureBranchEnd, -1, 'capture branch must report the measured slide after scrolling')
   const captureBranch = bridgeSource.slice(captureBranchStart, captureBranchEnd)
   assert.match(captureBranch, /scrollSlideForCapture\(gotoTargetSection \|\|/)
-  const helperStart = bridgeSource.indexOf('function scrollSlideForCapture(section)')
+  const helperStart = bridgeSource.indexOf('function scrollSlideForCapture(section,')
   assert.notEqual(helperStart, -1, 'capture scroll helper must exist')
   assert.match(bridgeSource.slice(helperStart), /section\.scrollIntoView\(\{\s*behavior:\s*'instant',\s*block:\s*'center',\s*inline:\s*'center',?\s*\}\)/)
 })
@@ -321,6 +321,14 @@ test('ground pick takes the first opaque color front to back', () => {
 test('fragment refs name the slide id or number plus the frame', () => {
   assert.equal(fragmentRef({ slideIndex: 2, slideId: 'grouped', frame: 1 }), 'grouped:frame-1')
   assert.equal(fragmentRef({ slideIndex: 4, slideId: '', frame: 2 }), 'slide-4:frame-2')
+})
+
+test('tab images remain distinct when captured states are merged', () => {
+  const normal = { slideIndex: 1, frame: 1, png: 'normal.png' }
+  const tab = { ...normal, tabPane: 'proof', tabLabel: 'Proof', png: 'proof.png' }
+  assert.deepEqual(mergeCaptureStates([normal], [tab]), [normal, tab])
+  const replacement = { ...tab, png: 'new-proof.png' }
+  assert.deepEqual(mergeCaptureStates([normal, tab], [replacement]), [normal, replacement])
 })
 
 test('capture-state merge unions disjoint ranges with the new capture winning ties', () => {

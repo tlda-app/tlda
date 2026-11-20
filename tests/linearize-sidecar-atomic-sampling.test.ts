@@ -53,6 +53,9 @@ test('hold-mode sidecar text matches the screenshotted state per frame', async (
           const reply = (data: Record<string, unknown>) => queueMicrotask(() => dispatchToParent!({ ...data,
             requestId: msg.requestId, indexh: msg.indexh, indexv: msg.indexv }))
           switch (msg.type) {
+            case 'tlda-read-panel-tabs':
+              reply({ type: 'tlda-panel-tabs', defaults: [], extra: [] })
+              break
             case 'tlda-slide-goto':
               reply({ type: 'tlda-fragment-state', current: 0, total: 1, slideBox: BOX })
               break

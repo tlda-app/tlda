@@ -447,6 +447,20 @@ test('when Reveal is already ready at script evaluation, tlda-deck-extent waits 
       true,
       'tlda-slide-goto sent right after tlda-deck-extent must be handled by init() message listener',
     )
+    const section = window.document.getElementById('s1')
+    section.insertAdjacentHTML('beforeend', '<div class="panel-tabset"><a role="tab" aria-controls="exercise" aria-selected="true">Exercise</a><a role="tab" aria-controls="proof" aria-selected="false">Proof</a></div><aside class="notes"><div class="panel-tabset"><a role="tab" aria-controls="notes" aria-selected="false">Notes</a></div></aside>')
+    const tabs = [...section.querySelectorAll('.panel-tabset [role="tab"]')]
+    for (const tab of tabs) tab.addEventListener('click', () => {
+      for (const sibling of tab.parentElement.children) sibling.setAttribute('aria-selected', String(sibling === tab))
+    })
+    window.dispatchEvent(new window.MessageEvent('message', { data: { type: 'tlda-read-panel-tabs', requestId: 'tabs' } }))
+    const tabReply = window.postedMessages.find(message => message.requestId === 'tabs')
+    assert.deepEqual(JSON.parse(JSON.stringify(tabReply.defaults)), ['exercise'])
+    assert.deepEqual(JSON.parse(JSON.stringify(tabReply.extra)), [{ pane: 'proof', label: 'Proof' }])
+    window.dispatchEvent(new window.MessageEvent('message', { data: { type: 'tlda-fragment-goto', requestId: 'proof', indexh: 1, indexv: 0, current: 0, tabPanes: ['exercise', 'proof'] } }))
+    assert.equal(tabs[1].getAttribute('aria-selected'), 'true', 'capture activates the actual tab control')
+    window.dispatchEvent(new window.MessageEvent('message', { data: { type: 'tlda-fragment-goto', requestId: 'missing-tab', indexh: 1, indexv: 0, current: 0, tabPanes: ['absent'] } }))
+    assert.match(window.postedMessages.find(message => message.requestId === 'missing-tab')?.error || '', /capture tab absent is absent/)
   } finally {
     dom.window.close()
   }

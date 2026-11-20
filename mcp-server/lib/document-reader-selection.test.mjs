@@ -190,6 +190,47 @@ test('a deck at a version waits for the server to rebuild it, and says it was re
   assert.equal(current.rebuiltMs, null);
 });
 
+test('an unavailable pinned deck waits through the active build and keeps its exact version', async () => {
+  let time = 0;
+  let attempts = 0;
+  const calls = [];
+  const pinned = `/docs/${project}/history/shadow-abcdef1/quarto/${pageFile}`;
+  const reader = createDocumentReader({
+    now: () => time, sleep: async ms => { time += ms; }, buildWaitMs: 3000,
+    serverFetch: async url => {
+      calls.push(url);
+      if (url === metadataUrl) return projectInfo();
+      if (url.endsWith('/build/status')) return { status: 'building' };
+      assert.equal(url, pinned);
+      if (++attempts < 3) throw new Error('Old version unavailable');
+      return '<div class="reveal"><div class="slides"><section class="slide">Ready</section></div></div>';
+    },
+  });
+  await reader.resolveDeckForRead(project, { version: 'abcdef1' });
+  assert.equal(time, 2000);
+  assert.equal(attempts, 3);
+  assert.equal(calls.filter(url => url === pinned).length, 3);
+});
+
+test('view stops waiting when a build fails or its bounded wait expires', async () => {
+  for (const status of ['failed', 'building']) {
+    let time = 0;
+    let attempts = 0;
+    const reader = createDocumentReader({
+      now: () => time, sleep: async ms => { time += ms; }, buildWaitMs: 2000,
+      serverFetch: async url => {
+        if (url === metadataUrl) return projectInfo();
+        if (url.endsWith('/build/status')) return { status };
+        attempts++;
+        throw new Error('Old version unavailable');
+      },
+    });
+    await assert.rejects(reader.resolveDeckForRead(project, { version: 'abcdef1' }), /Old version unavailable/);
+    assert.equal(time, status === 'failed' ? 0 : 2000);
+    assert.equal(attempts, status === 'failed' ? 1 : 3);
+  }
+});
+
 // 2026-11-11, crisis-coordinator-astra: a viewer capture of conditioning-nov12
 // failed at 10 s with "Request timed out" because the POST that waits for the
 // viewer's browser was given the ordinary request limit.

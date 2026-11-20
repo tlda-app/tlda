@@ -225,7 +225,8 @@ function projectMetadataFailure(operation, project, error) {
 
 export function createDocumentReader({ serverFetch, serverUrl: TLDA_SERVER,
   configDir: CONFIG_DIR, environment, projectRoot: PROJECT_ROOT,
-  pinRenderedRevision = false, correlateMetadataRequests = false }) {
+  pinRenderedRevision = false, correlateMetadataRequests = false,
+  buildWaitMs = VERSION_DECK_WAIT_MS, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), now = Date.now }) {
   const getActiveEnvName = () => typeof environment === 'function' ? environment() : environment;
 function selectEligibleDeckEntry(projectName, info, { deckFile } = {}) {
   const pageInfo = Array.isArray(info?.pageInfo) ? info.pageInfo : [];
@@ -311,16 +312,30 @@ async function resolveDeckForRead(projectName, { deckFile, info: suppliedInfo, p
     ? `/docs/${encodeURIComponent(projectName)}/history/shadow-${version7}/quarto/${entry.file.split('/').map(encodeURIComponent).join('/')}`
     : deckDocPath(projectName, entry.file);
   let deckHtml;
-  const fetchStarted = Date.now();
+  const fetchStarted = now();
   try {
-    deckHtml = await serverFetch(deckPath, version7 ? { timeoutMs: VERSION_DECK_WAIT_MS } : {});
+    for (;;) {
+      try {
+        deckHtml = await serverFetch(deckPath, version7 ? { timeoutMs: Math.max(1, buildWaitMs - (now() - fetchStarted)) } : {});
+        break;
+      } catch (error) {
+        // A long HTTP timeout cannot help an immediate 404 while that same
+        // project's build is in flight. Wait only while the server says it
+        // is building, and retry the exact pinned URL; never substitute latest.
+        const remaining = buildWaitMs - (now() - fetchStarted);
+        if (remaining <= 0 || !/Old version unavailable|Not found|HTTP (?:404|503)|built.*unavailable/i.test(error.message || '')) throw error;
+        const status = await serverFetch(`/api/projects/${encodeURIComponent(projectName)}/build/status`);
+        if (status?.status !== 'building') throw error;
+        await sleep(Math.min(1000, remaining));
+      }
+    }
   } catch (e) {
-    const waited = Math.round((Date.now() - fetchStarted) / 1000);
+    const waited = Math.round((now() - fetchStarted) / 1000);
     throw new Error(version7
       ? `deck: cannot fetch "${entry.file}" at version ${version7} after waiting ${waited} s for the server to serve or rebuild it (${e.message}). The recorded builds are listed by project_version.`
       : `deck: cannot fetch built deck "${entry.file}" (${e.message}).`);
   }
-  const fetchMs = Date.now() - fetchStarted;
+  const fetchMs = now() - fetchStarted;
   if (typeof deckHtml !== 'string' || !deckHtml.includes('<section')) {
     throw new Error(`deck: built file "${entry.file}" is not deck HTML.`);
   }
@@ -638,12 +653,12 @@ function viewUploadCache(recordPath, artifactId) {
         const t0 = Date.now();
         const bytesByKey = new Map();
         for (const st of states) {
-          bytesByKey.set(`${st.slideIndex}:${st.frame}`, readDeckPngBytes(reusable, st));
+          bytesByKey.set(`${st.slideIndex}:${st.frame}:${st.tabPane || ''}`, readDeckPngBytes(reusable, st));
         }
         const { content } = assembleDeckReadBlocks({
           states,
           manifest: { artifactId: reusable.artifactId, capturedAt: reusable.capturedAt, identity: reusable.identity },
-          pngBytesFor: (st) => bytesByKey.get(`${st.slideIndex}:${st.frame}`),
+          pngBytesFor: (st) => bytesByKey.get(`${st.slideIndex}:${st.frame}:${st.tabPane || ''}`),
         });
         process.stderr.write(`[mcp] view ready: ${project} slides ${wantedSlides.join(',')} (${states.length} states) in ${Date.now() - t0}ms\n`);
         return withAnnotationNote({ content, uploadCache: viewUploadCache(recordPath, reusable.artifactId),
@@ -690,13 +705,13 @@ function viewUploadCache(recordPath, artifactId) {
               if (allPresent && cachedStates.length > 0) {
                 const bytesByKey = new Map();
                 for (const st of cachedStates) {
-                  bytesByKey.set(`${st.slideIndex}:${st.frame}`, readDeckPngBytes(lockedReusable, st));
+                  bytesByKey.set(`${st.slideIndex}:${st.frame}:${st.tabPane || ''}`, readDeckPngBytes(lockedReusable, st));
                 }
                 return withAnnotationNote({
                     ...assembleDeckReadBlocks({
                       states: cachedStates,
                       manifest: { artifactId: lockedReusable.artifactId, capturedAt: lockedReusable.capturedAt, identity: lockedReusable.identity },
-                      pngBytesFor: (st) => bytesByKey.get(`${st.slideIndex}:${st.frame}`),
+                      pngBytesFor: (st) => bytesByKey.get(`${st.slideIndex}:${st.frame}:${st.tabPane || ''}`),
                     }),
                     uploadCache: viewUploadCache(recordPath, lockedReusable.artifactId),
                     provenance: { artifactId: lockedReusable.artifactId, identity: lockedReusable.identity, selection, capturedAt: lockedReusable.capturedAt },
@@ -803,7 +818,7 @@ function viewUploadCache(recordPath, artifactId) {
               const renderedStates = [];
               for (const st of viewerResp.states) {
                 if (!st.pngBase64) throw new Error(`viewer capture returned empty PNG for slide ${st.slideIndex} frame ${st.frame}`);
-                const pngName = `slide-${st.slideIndex}-frame-${st.frame}.png`;
+                const pngName = `slide-${st.slideIndex}-frame-${st.frame}${st.tabPane ? `-tab-${encodeURIComponent(st.tabPane)}` : ''}.png`;
                 fs.writeFileSync(path.join(tmpDir, pngName), Buffer.from(st.pngBase64, 'base64'));
                 const meta = metaByIndex.get(st.slideIndex);
                 if (!meta) throw new Error(`walked slide ${st.slideIndex} is absent from served deck HTML`);
@@ -817,6 +832,7 @@ function viewUploadCache(recordPath, artifactId) {
                   indexv: st.indexv,
                   slideId: st.slideId,
                   frame: st.frame,
+                  ...(st.tabPane ? { tabPane: st.tabPane, tabLabel: st.tabLabel } : {}),
                   totalFrames: st.totalFrames,
                   fragmentResetElapsedMs: st.fragmentResetElapsedMs,
                   title: meta.title,

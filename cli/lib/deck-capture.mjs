@@ -249,7 +249,7 @@ async function main() {
   // A reader started before the pin was deployed still spawns this runner
   // from the deployed release and passes no --deck-html; for it, fetch the
   // served deck and fail on drift, as that reader expects.
-  const { sha256Hex, artifactIdFor, deckDocPath, deckDocUrl, pickOpaqueGround, renderedFrameText } = await import(join(PROJECT_ROOT, 'mcp-server', 'lib', 'deck-capture.mjs'))
+  const { sha256Hex, artifactIdFor, deckDocPath, deckDocUrl, pickOpaqueGround, renderedFrameText, readRunnerSha } = await import(join(PROJECT_ROOT, 'mcp-server', 'lib', 'deck-capture.mjs'))
   let deckHtml
   if (deckHtmlPath) {
     try {
@@ -543,7 +543,7 @@ async function main() {
           if (topmost !== 'clone') throw new Error(`${where}: clip center is covered by ${topmost}; refusing an occluded capture`)
           if (overlayPath) reportStage('slide-marks', entry)
           const marks = overlayPath ? await readSlideMarks(page, { deckPaths, slideId: entry.slideId }) : null
-          const pngName = `slide-${entry.slideIndex}-frame-${entry.frame}.png`
+          const pngName = `slide-${entry.slideIndex}-frame-${entry.frame}${entry.tabPane ? `-tab-${encodeURIComponent(entry.tabPane)}` : ''}.png`
           reportStage('screenshot', entry)
           // The capture owns one deadline. Playwright's separate 30s default
           // can abort a full-resolution frame while the capture still has time.
@@ -552,6 +552,7 @@ async function main() {
           if (!meta) throw new Error(`walked slide ${entry.slideIndex} is absent from served deck HTML; refusing to ship unpinned states`)
           states.push({
             key: entry.key,
+            ...(entry.tabPane ? { tabPane: entry.tabPane, tabLabel: entry.tabLabel } : {}),
             slideIndex: entry.slideIndex,
             indexh: entry.indexh,
             indexv: entry.indexv,
@@ -586,9 +587,9 @@ async function main() {
         // Merge measured text from the walk's structured frames (same run,
         // same order — keyed by slide+frame, never mixed across runs).
         const textByKey = new Map()
-        for (const f of outcome.frames || []) textByKey.set(`${f.slideIndex}:${f.frame}`, f)
+        for (const f of outcome.frames || []) textByKey.set(`${f.slideIndex}:${f.frame}:${f.tabPane || ''}`, f)
         for (const st of states) {
-          const f = textByKey.get(`${st.slideIndex}:${st.frame}`)
+          const f = textByKey.get(`${st.slideIndex}:${st.frame}:${st.tabPane || ''}`)
           if (!f) throw new Error(`captured slide ${st.slideIndex} frame ${st.frame} has no settled rendered text`)
           st.walkVersion = walkVersion
           st.text = renderedFrameText(f.blocks)
@@ -648,7 +649,7 @@ async function main() {
         deckBytes: deckSha, bridgeSha, walkVersion,
         // Self-hash: the recorded runner leg always describes the code that
         // produced these pixels, so any runner change misses prior captures.
-        runnerSha: sha256Hex(readFileSync(fileURLToPath(import.meta.url), 'utf8')),
+        runnerSha: readRunnerSha(PROJECT_ROOT),
         capture: { viewportW: VIEWPORT.w, viewportH: VIEWPORT.h, dsf },
       },
       assetBytes: {
