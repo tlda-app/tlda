@@ -232,9 +232,13 @@ export function beforeNotesDiv(
 // same Markdown tree that supplies the enclosing native heading fold.
 function sectionIntroEndLine(state: EditorState, range: { from: number; to: number }) {
   let end = state.doc.lineAt(range.to).number
+  let firstSlide = range.to
   syntaxTree(state).iterate({ from: range.from, to: range.to, enter: node => {
-    if (node.name === 'FencedCode' || node.name === 'CodeBlock') return false
+    // Paragraph children are inline syntax, and nothing after the first
+    // slide can change where the section's introduction ends.
+    if (node.from > firstSlide || node.name === 'FencedCode' || node.name === 'CodeBlock' || node.name === 'Paragraph') return false
     if (HEADING.exec(node.name)?.[1] === '2') {
+      firstSlide = node.from
       end = Math.min(end, state.doc.lineAt(node.from).number - 1)
       return false
     }
@@ -447,7 +451,7 @@ export const structuralFolds: Extension = EditorState.transactionExtender.of(tr 
         let headingLine = 0
         let headingLevel = 0
         syntaxTree(state).iterate({ to: startLine.from, enter: node => {
-          if (node.name === 'FencedCode' || node.name === 'CodeBlock') return false
+          if (node.name === 'FencedCode' || node.name === 'CodeBlock' || node.name === 'Paragraph') return false
           const level = Number(HEADING.exec(node.name)?.[1])
           if (level === 1 || level === 2) {
             if (node.from <= startLine.from) {
@@ -461,11 +465,10 @@ export const structuralFolds: Extension = EditorState.transactionExtender.of(tr 
         if (headingLevel === 1) {
           const heading = state.doc.line(headingLine)
           const section = foldable(state, heading.from, heading.to)
-          if (section && [
-            ...(sectionNotesFoldRanges(state, section) || []),
-            ...sectionIntroFoldRanges(state, section, false),
-            ...sectionIntroFoldRanges(state, section, true),
-          ].some(r => r.from === from && r.to === to)) {
+          const matches = (ranges: { from: number; to: number }[] | null) => ranges?.some(r => r.from === from && r.to === to)
+          if (section && (matches(sectionNotesFoldRanges(state, section))
+            || matches(sectionIntroFoldRanges(state, section, false))
+            || matches(sectionIntroFoldRanges(state, section, true)))) {
             folded.add(rangeKey({ from, to }))
             return
           }

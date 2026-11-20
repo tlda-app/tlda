@@ -31,6 +31,7 @@ import { anchorLineForOutlineDepth, foldStillness, foldToDepth, unfoldOutlineToR
 import { quartoLockExtension, toggleHeadingLockInView } from './source-editor-lock'
 import { DeckOutlinePreviewFace, type PreviewOutlineDepth } from './DeckOutlinePreviewFace'
 import { outlineReading } from './source-editor-reading'
+import { cursorLaserPoints } from './source-cursor-laser'
 import { useProjectPreambleMacros } from '../fleet/useProjectPreambleMacros'
 import { getActiveMacros } from '../katexMacros'
 import { parseDeckOutline } from '../../shared/deck-outline.mjs'
@@ -938,7 +939,6 @@ type SourceCursorEditor = {
   scribbles?: {
     startSession: (options: Record<string, unknown>) => string
     addScribbleToSession: (sessionId: string, options: Record<string, unknown>) => { id: string }
-    addPointToSession: (sessionId: string, scribbleId: string, x: number, y: number, z: number) => void
     clearSession?: (sessionId: string) => void
     complete?: (scribbleId: string) => void
     extendSession?: (sessionId: string) => void
@@ -1331,32 +1331,13 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
         fadeEasing: 'ease-in',
         fadeDurationMs: 900,
       })
-      const newScribble = () => mainEditor.scribbles!.addScribbleToSession(sessionId, {
-        color: 'laser',
-        opacity: alpha,
-        size: 6,
-        taper: false,
-      })
-      let scribble = newScribble()
-      for (const [index, stroke] of mark.strokes.entries()) {
-        if (stroke.start && index > 0) {
-          mainEditor.scribbles.complete?.(scribble.id)
-          scribble = newScribble()
-        }
-        const segments = 5
-        for (let i = 0; i < segments; i += 1) {
-          const t = i / (segments - 1)
-          mainEditor.scribbles.addPointToSession(
-            sessionId,
-            scribble.id,
-            stroke.x1 + (stroke.x2 - stroke.x1) * t,
-            stroke.y1 + (stroke.y2 - stroke.y1) * t + Math.sin(t * Math.PI) * 1.5,
-            0.5,
-          )
-          mainEditor.scribbles.tick?.(16)
-        }
+      for (const points of cursorLaserPoints(mark.strokes)) {
+        const scribble = mainEditor.scribbles.addScribbleToSession(sessionId, {
+          color: 'laser', opacity: alpha, size: 6, taper: false, points,
+        })
+        mainEditor.scribbles.complete?.(scribble.id)
       }
-      mainEditor.scribbles.complete?.(scribble.id)
+      mainEditor.scribbles.tick?.(16)
       mainEditor.scribbles.extendSession?.(sessionId)
       laserSessionRef.current = sessionId
     } catch {
