@@ -116,7 +116,7 @@ test('item-worktree build-tree-only edits must render despite an identical sourc
   mkdirSync(acceptedSource)
   writeFileSync(join(acceptedSource, 'main.qmd'), files[0].content)
 
-  for (const path of ['_quarto.yml', '_extensions/filter/filter.lua', 'shared/helper.R', 'notes.md']) {
+  for (const path of ['_quarto.yml', '_extensions/filter/filter.lua', 'shared/helper.R', 'notes.md', 'theme.scss', 'styles.css']) {
     await t.test(path, async () => {
       const changedFull = await git.acceptRevision({ project: 'paper', parent: firstFull,
         files: [...buildFiles.filter(file => file.path !== path), { path, content: 'changed build input\n' }] })
