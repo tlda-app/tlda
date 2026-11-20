@@ -22,6 +22,7 @@ import { promisify } from 'node:util'
 import test, { after, before } from 'node:test'
 
 import { startServer, stopServer, unusedPort } from '../server/lib/unified-server-test-harness.mjs'
+import { installCliTestTeachingRuntime } from '../server/lib/test-support/cli-teaching-runtime.mjs'
 
 const execFile = promisify(execFileCb)
 const CLI = join(dirname(fileURLToPath(import.meta.url)), 'tlda.mjs')
@@ -44,6 +45,7 @@ function cliEnv() {
   // The CLI reads its environment list from ~/.config/tlda; give it a starter one.
   if (!existsSync(join(env.HOME, '.config', 'tlda', 'daemon.yaml'))) {
     execFileSync(process.execPath, [CLI, 'config', 'init'], { env, stdio: 'ignore' })
+    installCliTestTeachingRuntime(join(env.HOME, '.config', 'tlda'))
   }
   return env
 }

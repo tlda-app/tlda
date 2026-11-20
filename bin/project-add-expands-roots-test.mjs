@@ -34,6 +34,7 @@ import { join, dirname, resolve } from 'node:path'
 import { hostname, tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { daemonLifecycleSocketPath, daemonStateSuffix } from '../shared/daemon-socket-path.mjs'
+import { installCliTestTeachingRuntime } from '../server/lib/test-support/cli-teaching-runtime.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const CLI = resolve(HERE, '../cli/tlda.mjs')
@@ -152,6 +153,8 @@ writeFileSync(
   join(config, 'daemon.yaml'),
   `machineId: ${hostname().split('.')[0]}\nenvironments:\n  default: ${ENV_NAME}\n  values:\n    ${ENV_NAME}:\n      database: ${serverUrl}\n      store: ${serverUrl}\n      licenseKey: ""\n`,
 )
+
+installCliTestTeachingRuntime(config, ENV_NAME)
 
 // The binding file `inferProjectName` reads, so the first story can run with no
 // `--project` at all — which is how a person in their own checkout runs it.
