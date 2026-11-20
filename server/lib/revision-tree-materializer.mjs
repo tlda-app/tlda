@@ -49,14 +49,22 @@ export async function materializeAcceptedRevision({ revision, lifecycle, destina
   // Every admitted blob is read, including any a link happens to shadow. The
   // walk below visits nearly all of them anyway, and one spawn for a superset
   // beats two passes to compute an exact set.
-  const blobs = await lifecycle.readRevisionFiles(
-    revision.id,
-    [...entries].filter(([, entry]) => entry.mode !== '160000').map(([path]) => path),
-  )
+  // The manifest's sha256 field holds Git's blob identity. Multiple paths
+  // can name the same blob; read those bytes once within this revision while
+  // still materializing each path with its own mode and link semantics.
+  const pathForBlob = new Map()
+  const readPathFor = new Map()
+  for (const [path, entry] of entries) {
+    if (entry.mode === '160000') continue
+    const key = entry.sha256 || `path:${path}`
+    if (!pathForBlob.has(key)) pathForBlob.set(key, path)
+    readPathFor.set(path, pathForBlob.get(key))
+  }
+  const blobs = await lifecycle.readRevisionFiles(revision.id, [...pathForBlob.values()])
   // A batched read that silently yields `undefined` for a path would write an
   // empty file where content belongs, so absence is resolved to null here and
   // the existing `if (!bytes) throw` below catches it exactly as it always did.
-  const readBlob = path => blobs.get(path) ?? null
+  const readBlob = path => blobs.get(readPathFor.get(path)) ?? null
 
   const carries = path => entries.has(path) || [...entries.keys()].some(entry => entry.startsWith(`${path}/`))
 

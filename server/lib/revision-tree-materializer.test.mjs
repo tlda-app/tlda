@@ -1,15 +1,20 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
 import { materializeAcceptedRevision } from './revision-tree-materializer.mjs'
+import { createSourceGitStore } from './source-git-store.mjs'
 
 function fixture(files) {
   const rows = files.map(([path, mode, content]) => ({ path, mode, content: Buffer.from(content) }))
   return {
-    revision: { id: 'a'.repeat(40), files: rows.map(({ path, mode }) => ({ path, mode })) },
+    revision: { id: 'a'.repeat(40), files: rows.map(({ path, mode, content }) => ({
+      path, mode, sha256: createHash('sha1').update(`blob ${content.length}\0`).update(content).digest('hex'),
+    })) },
     // Matches the real store's contract: many blobs per call, a Map back, null
     // for a path the tree does not hold. Only the fixture changed here -- every
     // assertion below is the one written against the per-file implementation,
@@ -21,6 +26,45 @@ function fixture(files) {
     },
   }
 }
+
+test('reads repeated native Git blobs once while writing independent files and counting every copy', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-revision-repeated-'))
+  try {
+    const gitDir = join(root, 'repo.git')
+    execFileSync('git', ['init', '--bare', '--quiet', gitDir])
+    const store = createSourceGitStore({ gitDir })
+    const binary = Buffer.from([0, 255, 10, 13, 128])
+    const id = await store.acceptRevision({
+      project: 'example',
+      files: [
+        { path: 'data/a.bin', content: binary },
+        { path: 'nested/data/b.bin', content: binary },
+        { path: 'different.bin', content: Buffer.from([0, 254, 10, 13, 128]) },
+        { path: 'empty-a', content: '' },
+        { path: 'empty-b', content: '' },
+      ],
+    })
+    const files = await store.readManifest(id)
+    const calls = []
+    const destination = join(root, 'output')
+    const written = await materializeAcceptedRevision({
+      revision: { id, files }, destination,
+      lifecycle: { async readRevisionFiles(revision, paths) {
+        calls.push({ revision, paths })
+        return store.readRevisionFiles(revision, paths)
+      } },
+    })
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].revision, id)
+    assert.equal(calls[0].paths.length, 3, 'one native read per distinct blob, including the empty blob')
+    for (const entry of files) {
+      assert.deepEqual(readFileSync(join(destination, entry.path)), await store.readRevisionFile(id, entry.path))
+    }
+    assert.deepEqual(written, { files: 5, bytes: 15 })
+    writeFileSync(join(destination, 'data/a.bin'), 'changed')
+    assert.deepEqual(readFileSync(join(destination, 'nested/data/b.bin')), binary, 'outputs are independent files')
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
 
 test('materializes relative file and directory links from admitted revision bytes', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-revision-materialize-'))
@@ -38,6 +82,24 @@ test('materializes relative file and directory links from admitted revision byte
     assert.equal(lstatSync(join(root, 'alias.csv')).isSymbolicLink(), false)
     assert.equal(lstatSync(join(root, 'bin/tool')).mode & 0o777, 0o755)
     assert.throws(() => lstatSync(join(root, '.mcp.json')), /ENOENT/)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('shared blob bytes retain each path mode and relative link interpretation', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-revision-blob-modes-'))
+  try {
+    const f = fixture([
+      ['script', '100755', 'value.csv'],
+      ['a/link', '120000', 'value.csv'],
+      ['b/link', '120000', 'value.csv'],
+      ['a/value.csv', '100644', 'first\n'],
+      ['b/value.csv', '100644', 'second\n'],
+    ])
+    await materializeAcceptedRevision({ ...f, destination: root })
+    assert.equal(readFileSync(join(root, 'script'), 'utf8'), 'value.csv')
+    assert.equal(lstatSync(join(root, 'script')).mode & 0o777, 0o755)
+    assert.equal(readFileSync(join(root, 'a/link'), 'utf8'), 'first\n')
+    assert.equal(readFileSync(join(root, 'b/link'), 'utf8'), 'second\n')
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
