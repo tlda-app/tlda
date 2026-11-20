@@ -72,6 +72,14 @@ if (!EXECUTOR || (PROJECTS && PROJECT) || (STAGING && (PROJECTS || PROJECT || !E
   console.error('staging only: --executor-cache <dir> --staging --executor-url <local URL> --server-url <server URL> [--apply] [--list]')
   process.exit(2)
 }
+if (PROJECTS && existsSync(EXECUTOR) && existsSync(PROJECTS)) {
+  const realExec = realpathSync(EXECUTOR)
+  const realProj = realpathSync(PROJECTS)
+  if (realExec === realProj || realExec.startsWith(realProj + sep) || realProj.startsWith(realExec + sep)) {
+    console.error(`refusing workspace reclaim: --executor-cache (${realExec}) and --projects (${realProj}) overlap`)
+    process.exit(2)
+  }
+}
 // Said by the reclaim itself, because the worker that starts it has usually
 // exited by the time it finishes: a failure carries its project and code into
 // the same log as its removals.
@@ -122,13 +130,23 @@ const notes = []
 const judged = { builds: 0, kept: 0 }
 
 // Rule 1: workspace caches. Only with --projects, which says which exist.
+// `cacheFromInstance` writes top-level cached items (`output`, `build-cache`,
+// `.biber-par-cache`, `.executor-seed.json`) without creating `source/` unless
+// the build produced `source/_freeze`, `source/.quarto`, or knitr `_cache`, so
+// recognize any workspace marker while skipping `rsync-instances` and non-cache
+// directories such as `profiles`.
 const projectExists = name => existsSync(join(PROJECTS, name, 'project.json'))
+const isWorkspaceCache = dir =>
+  existsSync(join(dir, 'source'))
+  || existsSync(join(dir, '.executor-seed.json'))
+  || existsSync(join(dir, 'project.json'))
+  || existsSync(join(dir, '.source-lifecycle'))
 for (const name of PROJECTS && !STAGING ? readdirSync(EXECUTOR) : []) {
-  if (name.startsWith('.')) continue
+  if (name.startsWith('.') || name === 'rsync-instances') continue
   const dir = join(EXECUTOR, name)
   let st
-  try { st = statSync(dir) } catch { continue /* vanished since listing: nothing to reclaim */ }
-  if (!st.isDirectory() || !existsSync(join(dir, 'source'))) continue
+  try { st = lstatSync(dir) } catch { continue /* vanished since listing: nothing to reclaim */ }
+  if (!st.isDirectory() || !isWorkspaceCache(dir)) continue
   if (!projectExists(name)) { plan('workspace', dir, sizeOf(dir), 'project no longer exists'); continue }
   const touched = newestMtime(dir)
   if (touched < idleCutoff) plan('workspace', dir, sizeOf(dir), `idle ${Math.floor((now - touched) / 86400000)} days`)

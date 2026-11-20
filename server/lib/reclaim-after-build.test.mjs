@@ -8,7 +8,7 @@
  */
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -323,5 +323,68 @@ test('a reclaim that cannot start, or fails, is logged and never thrown to the b
     }
   } finally {
     rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('workspace reclaim evicts deleted and idle top-level caches without source/ while preserving active caches, non-cache dirs, symlinks, and overlapping roots', () => {
+  const execRoot = store()
+  const projRoot = store()
+  const outside = store()
+  try {
+    mkdirSync(join(projRoot, 'active-paper'), { recursive: true })
+    writeFileSync(join(projRoot, 'active-paper', 'project.json'), '{}')
+    mkdirSync(join(projRoot, 'idle-paper'), { recursive: true })
+    writeFileSync(join(projRoot, 'idle-paper', 'project.json'), '{}')
+
+    // 1. Deleted project cached by cacheFromInstance (top-level .executor-seed.json + output/, no source/)
+    const deletedCache = join(execRoot, 'deleted-probe', 'output')
+    mkdirSync(deletedCache, { recursive: true })
+    writeFileSync(join(execRoot, 'deleted-probe', '.executor-seed.json'), '{"version":1,"revision":"abc"}')
+    writeFileSync(join(deletedCache, 'main.svg'), '<svg/>')
+
+    // 2. Idle (>7d) existing project with .source-lifecycle + project.json and no source/
+    const idleDir = join(execRoot, 'idle-paper')
+    mkdirSync(join(idleDir, '.source-lifecycle'), { recursive: true })
+    writeFileSync(join(idleDir, 'project.json'), '{}')
+    const oldTime = new Date(Date.now() - 10 * DAY)
+    utimesSync(join(idleDir, 'project.json'), oldTime, oldTime)
+    utimesSync(join(idleDir, '.source-lifecycle'), oldTime, oldTime)
+    utimesSync(idleDir, oldTime, oldTime)
+
+    // 3. Active recent existing project without source/ -> must stay
+    const activeDir = join(execRoot, 'active-paper', 'output')
+    mkdirSync(activeDir, { recursive: true })
+    writeFileSync(join(execRoot, 'active-paper', '.executor-seed.json'), '{"version":1,"revision":"def"}')
+
+    // 4. Non-workspace dirs (`profiles`, `rsync-instances`) and symlinks -> must stay
+    mkdirSync(join(execRoot, 'profiles'), { recursive: true })
+    writeFileSync(join(execRoot, 'profiles', 'cpu.json'), '{}')
+    utimesSync(join(execRoot, 'profiles', 'cpu.json'), oldTime, oldTime)
+    utimesSync(join(execRoot, 'profiles'), oldTime, oldTime)
+    mkdirSync(join(execRoot, 'rsync-instances', 'inst-1', 'source'), { recursive: true })
+    mkdirSync(join(outside, 'target'), { recursive: true })
+    writeFileSync(join(outside, 'target', '.executor-seed.json'), '{}')
+    symlinkSync(join(outside, 'target'), join(execRoot, 'symlinked-cache'))
+
+    // Refuses overlapping --executor-cache and --projects
+    const overlap = spawnSync(process.execPath, [SCRIPT, '--executor-cache', projRoot, '--projects', projRoot, '--apply'], { encoding: 'utf8' })
+    assert.equal(overlap.status, 2)
+    assert.match(overlap.stderr, /overlap/)
+    assert.ok(existsSync(join(projRoot, 'active-paper', 'project.json')))
+
+    // Reclaims exactly the 2 dead/idle workspace caches
+    const run = spawnSync(process.execPath, [SCRIPT, '--executor-cache', execRoot, '--projects', projRoot, '--idle-days', '7', '--apply', '--list'], { encoding: 'utf8' })
+    assert.equal(run.status, 0, run.stderr || run.stdout)
+    assert.match(run.stdout, /removed 2 dirs/)
+    assert.ok(!existsSync(join(execRoot, 'deleted-probe')), run.stdout)
+    assert.ok(!existsSync(idleDir), run.stdout)
+    assert.ok(existsSync(join(execRoot, 'active-paper')), run.stdout)
+    assert.ok(existsSync(join(execRoot, 'profiles', 'cpu.json')), run.stdout)
+    assert.ok(existsSync(join(execRoot, 'rsync-instances', 'inst-1')), run.stdout)
+    assert.ok(existsSync(join(outside, 'target', '.executor-seed.json')), run.stdout)
+  } finally {
+    rmSync(execRoot, { recursive: true, force: true })
+    rmSync(projRoot, { recursive: true, force: true })
+    rmSync(outside, { recursive: true, force: true })
   }
 })
