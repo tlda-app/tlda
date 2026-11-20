@@ -22,6 +22,7 @@
 
 import { decide, readModeForEnv, modeIdentityCandidates, normalizeHookToolCall, MODE_LABELS } from '../shared/agent-mode.mjs'
 import { decideCourseLock, readCourseLockForEnv } from '../shared/course-lock.mjs'
+import { decideDeckSlideEdit } from '../shared/deck-slide-hook.mjs'
 
 let parsedInput = null
 
@@ -115,6 +116,12 @@ async function main() {
     return deny(`Interaction-mode gate: the policy threw while deciding about \`${toolName}\` (${e.message}). The gate denies rather than allowing a call it failed to evaluate.`)
   }
   if (!verdict.allow) return deny(verdict.reason)
+
+  // Freeform Codex patches are strings, while mode normalization consumes
+  // object arguments. Preserve the actual patch for the file-content check.
+  const slideInput = typeof input.tool_input === 'string' ? input.tool_input : toolInput
+  const slides = decideDeckSlideEdit({ toolName, toolInput: slideInput, cwd: input.cwd || input.workspacePaths?.[0] || process.cwd() })
+  if (!slides.allow) return deny(slides.reason)
 
   // The course lock rides the same local-file gate (shared/course-lock.mjs):
   // a course agent writes `.qmd` only inside the course checkout.

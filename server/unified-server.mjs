@@ -121,6 +121,7 @@ import { courseLocationWarnings } from './lib/course-location-warning.mjs'
 import { courseLockRows } from './lib/course-lock-rows.mjs'
 import { clearSourceSyncConflicts, clearSourceSyncRefusal, describeStuckEntry, recordSourceSyncConflicts, recordSourceSyncRefusal, sourceConflictOwner, staleSourceSyncEntries } from './lib/source-sync-conflicts.mjs'
 import { createSourceRoomDaemon, sourceRoomDaemonKey } from './lib/source-room-daemon.mjs'
+import { checkAgentDeckEdits } from './lib/agent-slide-preservation.mjs'
 import { requireTeachingOperation } from '../shared/teaching-guard.mjs'
 import { createGitSyncManager } from '../daemon/git-sync-manager.mjs'
 import { clearSourceEditsForAgent, recordSourceEditActivity, recordSourceEditTurnEnded } from './lib/source-edit-activity.mjs'
@@ -432,6 +433,7 @@ function sourceRoomGitManager(project) {
 }
 
 const sourceRoomDaemon = createSourceRoomDaemon({
+  checkAgentEdits: args => checkAgentDeckEdits({ ...args, fleetStore }),
   projectDir: getProjectDir,
   readProject,
   sourceLifecycleStore,

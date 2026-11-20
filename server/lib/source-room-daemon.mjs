@@ -228,6 +228,7 @@ export function createSourceRoomDaemon({
   // running unlocked is not a fallback.
   serializedPublication,
   textDiff = sourceTextDiff,
+  checkAgentEdits = null,
 }) {
   if (typeof gitSyncManagerForProject !== 'function') {
     throw new Error('createSourceRoomDaemon requires gitSyncManagerForProject')
@@ -1499,6 +1500,23 @@ export function createSourceRoomDaemon({
         const mismatched = normalizedPin === null ? observed !== null : observed !== normalizedPin
         if (mismatched) {
           return { status: 409, body: staleBaseBody({ expectedRevision: normalizedPin, sourceRevision: observed }) }
+        }
+      }
+      if (checkAgentEdits) {
+        const repository = await (await sourceLifecycleStore(project)).gitRepository()
+        const revision = await repository.head(project)
+        try {
+          await checkAgentEdits({
+            editedBy: payload.editedBy,
+            approvalId: payload.approval_id,
+            files: [
+              ...files.map(file => ({ path: file.path, content: Buffer.from(file.content || '', file.encoding === 'base64' ? 'base64' : 'utf8').toString('utf8') })),
+              ...deletedFiles.map(path => ({ path, content: '' })),
+            ],
+            readBefore: async filePath => (await revisionValue(repository, revision, filePath)).text,
+          })
+        } catch (error) {
+          return { status: error.status || 400, body: { ok: false, error: error.message } }
         }
       }
       const gitSync = gitSyncManagerForProject(project)

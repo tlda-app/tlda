@@ -2635,6 +2635,7 @@ export async function commitDeckOutlineSource({
   expectedRevision,
   nextSource,
   editedBy,
+  approvalId,
 }) {
   if (!/^[0-9a-f]{40}$/i.test(String(expectedRevision || ''))) {
     return {
@@ -2650,6 +2651,7 @@ export async function commitDeckOutlineSource({
       files: [{ path: file, content: nextSource }],
       expectedRevision,
       ...(editedBy ? { editedBy } : {}),
+      ...(approvalId != null ? { approval_id: approvalId } : {}),
     }),
   })
   const payload = await res.json().catch(() => ({}))

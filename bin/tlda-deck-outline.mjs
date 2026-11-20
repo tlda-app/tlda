@@ -29,6 +29,7 @@ import {
 } from '../shared/deck-outline.mjs'
 import { bookSourceBindings } from '../cli/lib/book-path.mjs'
 import { moveInOutline, parseMoveOperands } from '../cli/lib/deck-outline-move.mjs'
+import { checkDeckSlidePreservation } from '../shared/deck-slide-preservation.mjs'
 
 const __filename = fileURLToPath(import.meta.url)
 
@@ -36,7 +37,7 @@ const HEADER_RE = /^\uFEFF?[ \t]*<!--\s*tlda-outline:\s*(\{[^\r\n]*?\})\s*-->[ \
 
 export const DECK_OUTLINE_USAGE = `Usage:
   tlda deck-outline checkout <project> [--depth <1..5>] [--file <rel.qmd>] [--out <path>] [--server <url>]
-  tlda deck-outline apply <outline-file> [--dry-run] [--allow-locked] [--delete-removed] [--by <agent>] [--server <url>]
+  tlda deck-outline apply <outline-file> [--dry-run] [--allow-locked] [--delete-removed] [--approval-id <Skip-message-id>] [--by <agent>] [--server <url>]
   tlda deck-outline move <project> <what>... after|before|onto <where> [--dry-run] [--file <rel.qmd>] [--by <agent>] [--server <url>]
 
 Commands:
@@ -70,6 +71,7 @@ Apply options:
   --dry-run          Preview structural & text edits and check locks/stale-base without committing
   --allow-locked     Permit edits to .locked sections or slides
   --delete-removed   Delete slides omitted from the outline instead of keeping them as {.library}
+  --approval-id <id> Cite Skip's explicit cut/unplace instruction; verified on submission
   --by <agent>       Author attribution for source-room commit
   --server <url>     Override server URL recorded in the outline header`
 
@@ -101,7 +103,11 @@ export function parseDeckOutlineArgs(argv = []) {
     for (let i = 1; i < filtered.length; i++) {
       const a = filtered[i]
       if (a === '--dry-run') opts.dryRun = true
-      else if (a === '--file' || a === '--by' || a === '--server' || a === '--token') {
+      else if (a === '--approval-id') {
+        const val = filtered[++i]
+        if (!/^[1-9]\d*$/.test(val || '')) throw new Error('`--approval-id` requires a positive Skip message ID.')
+        opts.approvalId = Number(val)
+      } else if (a === '--file' || a === '--by' || a === '--server' || a === '--token') {
         const val = filtered[++i]
         if (!val || val.startsWith('--')) throw new Error(`\`${a}\` requires a value.`)
         opts[a.slice(2)] = a === '--server' ? trimServerUrl(val) : val
@@ -186,6 +192,10 @@ export function parseDeckOutlineArgs(argv = []) {
       opts.allowLocked = true
     } else if (a === '--delete-removed') {
       opts.deleteRemoved = true
+    } else if (a === '--approval-id') {
+      const val = filtered[++i]
+      if (!/^[1-9]\d*$/.test(val || '')) throw new Error('`--approval-id` requires a positive Skip message ID.')
+      opts.approvalId = Number(val)
     } else if (a === '--by') {
       const val = filtered[++i]
       if (!val || val.startsWith('--')) throw new Error('`--by` requires an author/agent name.')
@@ -608,6 +618,12 @@ export async function applyDeckOutline(options, runtime = {}) {
     throw err
   }
 
+  const agentCaller = process.env.FLEET_ID || process.env.TLDA_AGENT_NAME || (options.by && !['skip', 'fleet:skip'].includes(options.by))
+  if (agentCaller) {
+    const preservation = checkDeckSlidePreservation(live.source, preview.nextSource, { approved: Boolean(options.approvalId) })
+    if (!preservation.allow) throw new Error(preservation.reason)
+  }
+
   if (options.dryRun) {
     return {
       ok: true,
@@ -642,7 +658,7 @@ export async function applyDeckOutline(options, runtime = {}) {
   }
 
   // 4. Commit through revision-checked POST /api/projects/:name/source-room/files.
-  const editedBy = options.by || process.env.TLDA_AGENT_NAME || process.env.USER || 'tlda-deck-outline'
+  const editedBy = process.env.FLEET_ID || options.by || process.env.TLDA_AGENT_NAME || process.env.USER || 'tlda-deck-outline'
   const commitUrl = `${server}/api/projects/${encodeURIComponent(project)}/source-room/files`
   const commitResult = await commitDeckOutlineSource({
     fetchImpl: authedFetch,
@@ -651,6 +667,7 @@ export async function applyDeckOutline(options, runtime = {}) {
     expectedRevision: baseRevision,
     nextSource: preview.nextSource,
     editedBy,
+    approvalId: options.approvalId,
   })
 
   if (commitResult.stale) {
@@ -742,7 +759,7 @@ export async function moveDeckOutline(options, runtime = {}) {
     const { meta, outlineMarkdown } = parseMaterializedDeckOutline(fs.readFileSync(checkedOut.outPath, 'utf8'))
     const moved = moveInOutline(outlineMarkdown, { whats, how, where })
     fs.writeFileSync(checkedOut.outPath, serializeMaterializedDeckOutline({ meta, outlineMarkdown: moved }), 'utf8')
-    const res = await applyDeckOutline({ outlineFile: checkedOut.outPath, dryRun: options.dryRun, by: options.by, server: options.server, token: options.token }, runtime)
+    const res = await applyDeckOutline({ outlineFile: checkedOut.outPath, dryRun: options.dryRun, by: options.by, approvalId: options.approvalId, server: options.server, token: options.token }, runtime)
     return { ...res, movedOutline: moved }
   } finally {
     fs.rmSync(checkedOut.outPath, { force: true })

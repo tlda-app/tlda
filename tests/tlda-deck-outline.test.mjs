@@ -403,6 +403,7 @@ test('checkout, dry-run, apply roundtrip (preserving R chunks + notes + refreshi
       'apply',
       outlinePath,
       '--dry-run',
+      '--approval-id', '7',
       '--token',
       'rw-test',
     ])
@@ -419,6 +420,7 @@ test('checkout, dry-run, apply roundtrip (preserving R chunks + notes + refreshi
       outlinePath,
       '--by',
       'agent-test',
+      '--approval-id', '7',
       '--token',
       'rw-test',
     ])
@@ -427,7 +429,7 @@ test('checkout, dry-run, apply roundtrip (preserving R chunks + notes + refreshi
 
     const projState = mock.projects.get('conditioning-deck')
     assert.equal(projState.commits.length, 1)
-    assert.equal(projState.commits[0].editedBy, 'agent-test')
+    assert.equal(projState.commits[0].editedBy, process.env.FLEET_ID || 'agent-test')
     const committedQmd = projState.files.get('decks/conditioning.qmd')
 
     // Untouched R chunk and speaker notes preserved verbatim!
@@ -481,6 +483,7 @@ test('checkout, dry-run, apply roundtrip (preserving R chunks + notes + refreshi
     await applyDeckOutline({
       outlineFile: outlinePath,
       deleteRemoved: true,
+      approvalId: 7,
       token: 'rw-test',
     })
     assert.doesNotMatch(projState.files.get('decks/conditioning.qmd'), /Bayes rule intuition/)
