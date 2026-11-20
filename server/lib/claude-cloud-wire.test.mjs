@@ -267,7 +267,7 @@ test('hosted view completions notify by owner policy and return inline images', 
     const rpc = await d.start()
     const registration = await fetch(d.base + '/api/projects', { method: 'POST',
       headers: { authorization: 'Bearer ' + d.env.TLDA_TOKEN_RW, 'content-type': 'application/json' },
-      body: JSON.stringify({ name: 'wire-chapter', title: 'Wire fixture', mainFile: 'chapter.qmd', format: 'qmd' }) })
+      body: JSON.stringify({ name: 'wire-chapter', title: 'Wire fixture', mainFile: 'chapter.qmd', format: 'qmd', actor: 'fleet:test-sender' }) })
     assert.ok(registration.ok, await registration.text())
 
     const completed = new Map()

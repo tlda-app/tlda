@@ -38,9 +38,13 @@ export function referenceTimeHtml(event) {
 }
 
 export function renderReferencePreview(event, ctx) {
-  return referenceTimeHtml(event) + (ctx
-    ? renderChatLine(event, ctx)
-    : `<div class="chat-line">${esc(event.text || '(no content)')}</div>`)
+  const line = ctx
+    ? autoDereferenceChatHtml(renderChatLine(event, ctx), {
+      agents: typeof ctx.getAgents === 'function' ? ctx.getAgents() : [],
+      getNickClass: ctx.getNickClass,
+    })
+    : `<div class="chat-line">${esc(event.text || '(no content)')}</div>`
+  return referenceTimeHtml(event) + line
 }
 
 export async function loadReferencePreview(eventRef, searchRef, liveEvents, ctx, fetcher = fetch) {

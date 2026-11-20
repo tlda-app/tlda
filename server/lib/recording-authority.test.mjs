@@ -127,6 +127,16 @@ test('lecture proposal crosses authenticated fleet wire; admitted HTTP can edit 
     human: false,
     metadata: { shell: true },
   })
+  await store.upsertAgent({
+    id: 'fleet:skip',
+    friendly_name: 'skip',
+    labels: [],
+    registered_at: now,
+    last_seen: now,
+    dead: false,
+    human: true,
+    metadata: {},
+  })
   store.close()
 
   writeFileSync(audioPath, Buffer.from('wire-proof-audio'))
@@ -165,7 +175,7 @@ test('lecture proposal crosses authenticated fleet wire; admitted HTTP can edit 
     await waitForServer(child)
     assert.equal((await httpRequest(port, 'POST', '/api/projects', {
       token: rwToken,
-      json: { name: 'wire-class', title: 'Wire class', format: 'svg' },
+      json: { name: 'wire-class', title: 'Wire class', format: 'svg', actor: 'fleet:skip' },
     })).status, 201)
     assert.equal((await httpRequest(port, 'POST', '/api/projects/wire-class/recording', {
       token: rwToken,

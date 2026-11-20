@@ -43,12 +43,17 @@ export function formatViewingHint(ctx, { terse = false } = {}) {
     if (ctx.compareRef) {
       inner = `viewing ${ctx.doc} — comparing old@${ctx.compareRef} vs current@${ctx.version || 'latest'}`
     } else if (terse) {
-      inner = `viewing ${ctx.doc}${ctx.version ? '@' + ctx.version : ''}${staleHint(ctx)}`
+      const slideId = ctx.slide?.id ? `#${String(ctx.slide.id).replace(/^#/, '')}` : ''
+      const terseWhere = ctx.slide
+        ? ` ${ctx.slide.near ? '~s' : 's'}${ctx.slide.n}${slideId}`
+        : ''
+      inner = `viewing ${ctx.doc}${ctx.version ? '@' + ctx.version : ''}${terseWhere}${staleHint(ctx)}`
     } else {
       const sl = ctx.sourceLine
       const srcHint = sl ? ` ${sl.file}:${sl.startLine}${sl.endLine && sl.endLine !== sl.startLine ? '-' + sl.endLine : ''}` : ''
+      const slideId = ctx.slide?.id ? ` (#${String(ctx.slide.id).replace(/^#/, '')})` : ''
       const where = ctx.slide
-        ? ` ${ctx.slide.near ? 'near slide' : 'slide'} ${ctx.slide.n}${ctx.slide.title ? ' ' + JSON.stringify(ctx.slide.title) : ''}`
+        ? ` ${ctx.slide.near ? 'near slide' : 'slide'} ${ctx.slide.n}${ctx.slide.title ? ' ' + JSON.stringify(ctx.slide.title) : ''}${slideId}`
         : ctx.page ? ' p' + (Array.isArray(ctx.page) ? ctx.page.join(',') : ctx.page) : ''
       inner = `viewing ${ctx.doc}${ctx.version ? '@' + ctx.version : ''}${where}${srcHint}${staleHint(ctx)}`
     }

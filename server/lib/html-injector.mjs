@@ -3265,7 +3265,34 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       // invalidated layout again for every remaining section of the deck.
       return groups.map(function(sections) {
         var tallest = 0;
-        sections.forEach(function(sec) { tallest = Math.max(tallest, sec.scrollHeight || 0); });
+        sections.forEach(function(sec) {
+          tallest = Math.max(tallest, sec.scrollHeight || 0);
+          var secRect = typeof sec.getBoundingClientRect === 'function' ? sec.getBoundingClientRect() : null;
+          if (secRect && secRect.height > 0 && typeof sec.querySelectorAll === 'function') {
+            var scale = (sec.offsetHeight || secRect.height) / secRect.height;
+            var nodes = sec.querySelectorAll('p, li, dd, dt, blockquote, figcaption, caption, h1, h2, h3, h4, h5, h6, pre, table, .math.display, mjx-container[display="true"], .katex-display, .callout, img, svg, canvas, video, figure, .cell-output-display');
+            for (var j = 0; j < nodes.length; j++) {
+              var n = nodes[j];
+              if (!n || typeof n.getBoundingClientRect !== 'function') continue;
+              if (n.closest && n.closest('mjx-assistive-mml, .MJX_Assistive_MathML, .katex-mathml, .fragment:not(.visible)')) continue;
+              if (typeof getComputedStyle === 'function') {
+                var visible = true;
+                for (var cur = n; cur && cur !== sec; cur = cur.parentElement) {
+                  var cs = getComputedStyle(cur);
+                  if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse' || cs.contentVisibility === 'hidden' || parseFloat(cs.opacity) === 0)) {
+                    visible = false;
+                    break;
+                  }
+                }
+                if (!visible) continue;
+              }
+              var r = n.getBoundingClientRect();
+              if (r && r.width > 0 && r.height > 0 && r.bottom > secRect.top) {
+                tallest = Math.max(tallest, (r.bottom - secRect.top) * scale);
+              }
+            }
+          }
+        });
         return Math.round(tallest);
       });
     } finally {
@@ -3904,7 +3931,8 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       'body.reveal-viewport.reveal-scroll { height: 100%; overflow-y: auto !important; overflow-x: visible !important; --slide-scale: 1 !important; }',
       '.reveal-viewport.reveal-scroll .slides { overflow: visible !important; }',
       '.reveal-scroll .scroll-page, .reveal-scroll .scroll-page-sticky, .reveal-scroll .scroll-page-content { overflow: visible !important; max-height: none !important; contain: none !important; }',
-      '.reveal .slides section, .reveal .slides section.scrollable { overflow: visible !important; max-height: none !important; contain: none !important; }'
+      '.reveal .slides section, .reveal .slides section.scrollable { overflow: visible !important; max-height: none !important; contain: none !important; }',
+      'body.reveal-scroll[data-tlda-capture-isolated="1"] .scroll-page:not([data-tlda-capture-active="1"]), body[data-tlda-capture-isolated="1"] .reveal-scroll .scroll-page:not([data-tlda-capture-active="1"]) { visibility: hidden !important; pointer-events: none !important; }'
     );
     if (!deckMode) styleRules = styleRules.concat(tldaNavHideRules);
     var style = document.createElement('style');
@@ -4081,11 +4109,24 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       }, 50);
     }
 
+    function isolateCaptureSlide(slide) {
+      if (!captureHold || deckLayoutStyle || !slide || !slide.closest) return;
+      var activePage = slide.closest('.scroll-page');
+      if (!activePage) return;
+      var prior = document.querySelectorAll('.scroll-page[data-tlda-capture-active="1"]');
+      for (var pi = 0; pi < prior.length; pi++) {
+        if (prior[pi] !== activePage) prior[pi].removeAttribute('data-tlda-capture-active');
+      }
+      activePage.setAttribute('data-tlda-capture-active', '1');
+      if (document.body) document.body.setAttribute('data-tlda-capture-isolated', '1');
+    }
+
     // Report fragment state to parent (for SlidesNavigator)
     function reportFragmentState(requestId, cause) {
       if (window.parent === window) return;
       var slide = Reveal.getCurrentSlide();
       if (!slide) return;
+      isolateCaptureSlide(slide);
       var fragments = slide.querySelectorAll('.fragment');
       var total = 0;
       var current = 0;
@@ -5077,6 +5118,87 @@ const SLIDES_HEAD_SCRIPT = `
 // The gate publicationScript puts on every script it attaches to a publication.
 const PUBLICATION_GATE = 'if (new URLSearchParams(window.location.search).has("_tldaShape")) {'
 
+// Outside an interactive HtmlPageShape (standalone tabs, published static pages,
+// and _tldaCapture=1 headless captures), attachCanvasMarksInput never binds to
+// the page's OJS runtime. Define the documented empty grid variables (<name>_marks,
+// <name>_pairs, <name>_connected, <name>_live_table) so OJS cells referencing them
+// render cleanly instead of failing with `<name>_live_table is not defined`.
+const CANVAS_MARKS_STANDALONE_FALLBACK_SCRIPT = `
+<script>
+(function() {
+  var grids = document.querySelectorAll('.canvas-marks[data-ojs-name]');
+  if (!grids.length) return;
+  var params = new URLSearchParams(window.location.search);
+  var embeddedInteractive = window.parent !== window && params.has('_tldaShape') && params.get('_tldaCapture') !== '1';
+  if (embeddedInteractive) return;
+  function parseDeclaredHeaders(raw) {
+    if (!raw || !raw.trim()) return null;
+    var cols = [];
+    var parts = raw.trim().split(/\\s+/);
+    for (var i = 0; i < parts.length; i++) {
+      var colon = parts[i].indexOf(':');
+      if (colon <= 0) continue;
+      cols.push(parts[i].slice(colon + 1));
+    }
+    return cols.length ? cols : null;
+  }
+  function makeFallbackTable(grid) {
+    var table = document.createElement('table');
+    table.setAttribute('style', 'border-collapse: collapse; font-size: 0.9em; margin: 0.2em 0 1em; font-variant-numeric: tabular-nums;');
+    var declared = parseDeclaredHeaders(grid.getAttribute('data-table'));
+    var isPO = grid.getAttribute('data-mode') === 'potential-outcomes';
+    var showX = !isPO || grid.getAttribute('data-label-by') !== 'x';
+    var headers = declared || (isPO ? (showX ? ['j', 'x_j', 'y_j(0)', 'y_j(1)'] : ['j', 'y_j(0)', 'y_j(1)']) : ['j', 'x_j', 'y_j']);
+    var thead = document.createElement('thead');
+    var tr = document.createElement('tr');
+    for (var i = 0; i < headers.length; i++) {
+      var th = document.createElement('th');
+      th.setAttribute('style', 'text-align: left; padding: 0.15em 1.2em 0.15em 0; border-bottom: 1px solid #999; font-weight: 600;');
+      var h = headers[i];
+      var m = /^\\$(.+)\\$$/.exec(h);
+      if (m && window.katex && typeof window.katex.render === 'function') {
+        try { window.katex.render(m[1], th, { throwOnError: false }); } catch (_) { th.textContent = h; }
+      } else {
+        th.textContent = h;
+      }
+      tr.appendChild(th);
+    }
+    thead.appendChild(tr);
+    table.appendChild(thead);
+    table.appendChild(document.createElement('tbody'));
+    return table;
+  }
+  var left = 80;
+  function bindOjs() {
+    var mod = window._ojs && window._ojs.ojsConnector && window._ojs.ojsConnector.mainModule;
+    if (!mod) {
+      if (--left > 0 && typeof setTimeout === 'function') setTimeout(bindOjs, 250);
+      return;
+    }
+    for (var i = 0; i < grids.length; i++) {
+      var grid = grids[i];
+      var name = grid.getAttribute('data-ojs-name');
+      if (!name) continue;
+      var entries = [
+        [name + '_marks', null],
+        [name + '_pairs', []],
+        [name + '_connected', false],
+        [name + '_live_table', makeFallbackTable(grid)]
+      ];
+      for (var k = 0; k < entries.length; k++) {
+        var key = entries[k][0];
+        var val = entries[k][1];
+        try { mod.redefine(key, val); }
+        catch (_) {
+          mod.variable().define(key, [], (function(v) { return function() { return v; }; })(val));
+        }
+      }
+    }
+  }
+  bindOjs();
+})();
+</script>`
+
 function publicationScript(script, publication) {
   if (!publication) return script
   return script.replace('<script>', `<script>\n${PUBLICATION_GATE}`)
@@ -5111,7 +5233,8 @@ export function injectPublicationBridge(html) {
     : source
   const head = publicationScript(FAULT_BEACON_SCRIPT, true)
     + (slides ? SLIDES_STANDALONE_LAYOUT_STYLE + SLIDE_FIGURE_OWN_SIZE_STYLE + SLIDE_ASIDE_FLOW_STYLE + SLIDE_STEP_CUE_STYLE + publicationScript(SLIDES_HEAD_SCRIPT, true) : '')
-  const body = publicationScript(slides ? SLIDES_BRIDGE_SCRIPT : BRIDGE_SCRIPT, true)
+  const hasCanvasMarks = /\bcanvas-marks\b/.test(normalized)
+  const body = publicationScript(slides ? SLIDES_BRIDGE_SCRIPT : BRIDGE_SCRIPT, true) + (hasCanvasMarks ? CANVAS_MARKS_STANDALONE_FALLBACK_SCRIPT : '')
   const headBlock = `<!--tlda-publication-head-->${head}<!--/tlda-publication-head-->`
   const bodyBlock = `<!--tlda-publication-body-->${body}<!--/tlda-publication-body-->`
   const open = /<head\b[^>]*>/i.exec(normalized)
@@ -5150,11 +5273,12 @@ export function injectSlidesBridge(html, { publication = false, deferLiveR = tru
     const headCloseIdx = headCloseMatch.index
     patched = patched.slice(0, headCloseIdx) + publicationScript(FAULT_BEACON_SCRIPT, publication) + SLIDES_STANDALONE_LAYOUT_STYLE + SLIDE_FIGURE_OWN_SIZE_STYLE + SLIDE_ASIDE_FLOW_STYLE + SLIDE_STEP_CUE_STYLE + publicationScript(SLIDES_HEAD_SCRIPT, publication) + patched.slice(headCloseIdx)
   }
+  const slidesTrailing = publicationScript(SLIDES_BRIDGE_SCRIPT, publication) + (/\bcanvas-marks\b/.test(patched) ? CANVAS_MARKS_STANDALONE_FALLBACK_SCRIPT : '')
   const bodyCloseIdx = patched.lastIndexOf('</body>')
   if (bodyCloseIdx !== -1) {
-    return patched.slice(0, bodyCloseIdx) + publicationScript(SLIDES_BRIDGE_SCRIPT, publication) + patched.slice(bodyCloseIdx)
+    return patched.slice(0, bodyCloseIdx) + slidesTrailing + patched.slice(bodyCloseIdx)
   }
-  return patched + publicationScript(SLIDES_BRIDGE_SCRIPT, publication)
+  return patched + slidesTrailing
 }
 
 /**
@@ -5385,7 +5509,7 @@ export function injectBridge(html, basePath = '', ownWorkUrl = '', { publication
   // their clicks to the parent (app/static parity, docs/spec/spec.md §3).
   // Markdown-format documents still get a title through injectChapterTitle,
   // which has no static twin to match.
-  const trailing = publicationScript(NAVIGATION_BASE_SCRIPT, publication) + publicationScript(BRIDGE_SCRIPT, publication) + (ownWorkUrl ? publicationScript(ownWorkScript(ownWorkUrl), publication) : '')
+  const trailing = publicationScript(NAVIGATION_BASE_SCRIPT, publication) + publicationScript(BRIDGE_SCRIPT, publication) + (/\bcanvas-marks\b/.test(patched) ? CANVAS_MARKS_STANDALONE_FALLBACK_SCRIPT : '') + (ownWorkUrl ? publicationScript(ownWorkScript(ownWorkUrl), publication) : '')
     + (publication ? '' : privatePageCaptureScript(privatePageCapture))
 
   const bodyCloseIdx = patched.lastIndexOf('</body>')

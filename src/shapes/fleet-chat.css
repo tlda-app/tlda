@@ -3761,6 +3761,33 @@ body.phone-mode .fleet-agents-shape .fleet-agents-body::-webkit-scrollbar-thumb 
   white-space: normal;
 }
 .fleet-chat-shape span.ref-chip.ref-chip-broken { color: rgba(220, 130, 80, 0.85); }
+/* Dereferenced interactive references (chat#N, ranges, tasks, files, commits,
+   skills, canvas places) hover to preview and click to open; draw them in the
+   same plain link style as .at-ref rather than unstyled body text. */
+.fleet-chat-shape span.ref-chip[data-canonical-event-ref]:not(.ref-chip-broken),
+.fleet-chat-shape span.ref-chip[data-canonical-range-ref]:not(.ref-chip-broken),
+.fleet-chat-shape span.ref-chip[data-task-ref]:not(.ref-chip-broken),
+.fleet-chat-shape span.ref-chip[data-file-ref]:not(.ref-chip-broken),
+.fleet-chat-shape span.ref-chip[data-commit-ref]:not(.ref-chip-broken),
+.fleet-chat-shape span.ref-chip[data-skill-ref]:not(.ref-chip-broken),
+.fleet-chat-shape span.ref-chip[data-canvas-place-ref]:not(.ref-chip-broken) {
+  color: #60a5fa;
+  text-decoration: underline;
+  text-decoration-color: rgba(96, 165, 250, 0.4);
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.fleet-chat-shape span.ref-chip[data-canonical-event-ref]:not(.ref-chip-broken):hover,
+.fleet-chat-shape span.ref-chip[data-canonical-range-ref]:not(.ref-chip-broken):hover,
+.fleet-chat-shape span.ref-chip[data-task-ref]:not(.ref-chip-broken):hover,
+.fleet-chat-shape span.ref-chip[data-file-ref]:not(.ref-chip-broken):hover,
+.fleet-chat-shape span.ref-chip[data-commit-ref]:not(.ref-chip-broken):hover,
+.fleet-chat-shape span.ref-chip[data-skill-ref]:not(.ref-chip-broken):hover,
+.fleet-chat-shape span.ref-chip[data-canvas-place-ref]:not(.ref-chip-broken):hover {
+  color: #60a5fa;
+  text-decoration: underline;
+  text-decoration-color: rgba(96, 165, 250, 0.85);
+}
 .fleet-chat-shape .ref-chip .ref-chip-doc-icon { margin-right: 2px; font-size: 0.85em; }
 .fleet-chat-shape span.ref-chip .ref-chip-dot { display: inline-block; vertical-align: middle; margin-right: 3px; }
 .fleet-chat-shape .ref-chip:hover {

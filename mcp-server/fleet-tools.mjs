@@ -6570,7 +6570,10 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       const body = card
         ? (card.textIsRedundant ? card.markdown : `${card.markdown}\n\n${markedText}`)
         : markedText;
-      const line = `[${ts}${verStr}${refMark}] ${from} → ${to}${amendMark}${taskMark}\n${body}`;
+      const viewMark = (m.type === 'chat' || m.type === 'amend')
+        ? formatViewingHint(m.metadata?.context)
+        : '';
+      const line = `[${ts}${verStr}${refMark}] ${from} → ${to}${viewMark}${amendMark}${taskMark}\n${body}`;
       if (isTaskRead) {
         taskRows.push({ id: m.id, timestamp: m.timestamp, text: line });
         continue;
@@ -6710,6 +6713,11 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       const data = await res.json()
       if (data.error) return { content: [{ type: 'text', text: `No viewing context for ${userId}. They may not have scrolled recently.` }] }
       const parts = [`Document: ${data.doc || '(none)'}`, `Version: ${data.version || '(unknown)'}`]
+      if (data.slide) {
+        const s = data.slide
+        const idTag = s.id ? ` (#${String(s.id).replace(/^#/, '')})` : ''
+        parts.push(`Slide: ${s.near ? 'near ' : ''}${s.n}${s.title ? ' ' + JSON.stringify(s.title) : ''}${idTag}`)
+      }
       if (data.page) parts.push(`Page: ${Array.isArray(data.page) ? data.page.join(', ') : data.page}`)
       if (data.sourceLine) {
         const sl = data.sourceLine

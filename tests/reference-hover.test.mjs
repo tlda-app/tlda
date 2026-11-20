@@ -132,6 +132,7 @@ function mountHover(fetcher, events = [], previewBounds = null, slidePreview = a
     parseCanonicalEventRangeReference, esc, renderMarkdownUtil: md => md,
     getAgents: () => roster, getTasks: () => tasks,
     resolveCanvasPlaceHref: () => null,
+    prefetchChatDocument: () => {}, forgetPrefetchedChatDocument: () => {},
     openChatWithAgentRef: async ref => { openedChats.push(ref) },
   }
   const mount = () => new Function(...Object.keys(deps), body)(...Object.values(deps))

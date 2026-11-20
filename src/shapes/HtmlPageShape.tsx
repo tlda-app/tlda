@@ -43,6 +43,7 @@ import { getOptionalVisibilityViewport, useIsInViewport, useVisibilityViewportId
 import { PDF_HEIGHT } from '../layoutConstants'
 import { deckLayout, deckArrangementOptions, DECK_FRAME_OUTSET, withMeasuredHeights, type DeckSlideRect } from '../loaders/deckLayout'
 import { deckArrangementLevel, deckArrangementPresented, pageNearItsViewport, pageOrArrangementNearViewport } from '../loaders/deckWriting'
+import { clearLiveDeckLayout, recordLiveDeckLayout } from '../loaders/bookDeckInView'
 import { holdDeckStill } from '../deckCameraHold'
 import { deckReloadAddress, noteDeckFragmentReport, noteDeckFrameLoaded } from '../deckFramePlace'
 import { isDeckNavActive, postDeckNavActive, slideIframe } from '../deckNavHandshake'
@@ -2039,7 +2040,10 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
         setDeckFrameRects(layout.rects)
         // The canvas's own frame, not a viewer's copy: keep the slide being
         // looked at where it is on screen while the strip re-lays out.
-        if (!viewportId) holdDeckStill(editor, shape.id, layout.rects, deckArrangementOptions(shape.props.url || '').mode === 'vertical' ? 'y' : 'x')
+        if (!viewportId) {
+          recordLiveDeckLayout(shape.id, layout)
+          holdDeckStill(editor, shape.id, layout.rects, deckArrangementOptions(shape.props.url || '').mode === 'vertical' ? 'y' : 'x')
+        }
         // The shape is the whole strip, so the CANVAS pans across the slides
         // rather than the iframe scrolling between them.
         const deckShape = editor.store.get(shape.id)
@@ -2197,6 +2201,7 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
     window.addEventListener('wheel', noteDocviewTouch, { capture: true, passive: true })
     window.addEventListener('message', handler)
     return () => {
+      if (!viewportId) clearLiveDeckLayout(shape.id)
       window.removeEventListener('message', handler)
       window.removeEventListener('pointerdown', noteDocviewTouch, true)
       window.removeEventListener('wheel', noteDocviewTouch, true)

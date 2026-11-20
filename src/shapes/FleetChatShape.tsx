@@ -162,7 +162,7 @@ import { FleetSearchResultsView } from './FleetSearchResultsView'
 import './fleet-chat.css'
 import { installPenCorrectionConsumer } from '../tools/PenTool/penCorrectionConsumer'
 import { recognizeShapes } from '../handwritingRecognize'
-import { deckSlideInView } from '../loaders/bookDeckInView'
+import { resolveViewerDeckSlide, type ViewerDeckShapeRecord } from '../loaders/bookDeckInView'
 import { applyChatMarks, cycleChatMark, eraseChatMark, markChatSelection, reyankChatMark, yankChatSelection, yankMarkFor, type YankReport } from '../fleet/chat-marks-dom'
 
 const DEFAULT_W = 400
@@ -1347,18 +1347,22 @@ function gatherViewerContext(editor: any, doc: any, chatShapeId?: string, versio
     browser: /Chrome/.test(navigator.userAgent) ? 'chrome' : /Safari/.test(navigator.userAgent) ? 'safari' : /Firefox/.test(navigator.userAgent) ? 'firefox' : 'unknown',
     _viewportEdges: hasSourceMapping(doc) ? viewportEdges : [],
   }
-  // A deck is one page, so the page number cannot tell slides apart: name
-  // the slide in view from the deck's layout.
-  const deckPage = doc.deckLayout && doc.pages?.length === 1 ? doc.pages[0] : null
-  if (deckPage?.bounds && viewport) {
-    const b = deckPage.bounds
-    const slide = deckSlideInView(
-      { x: b.x, y: b.y, w: b.w ?? b.width ?? 0, h: b.h ?? b.height ?? 0 },
-      doc.deckLayout,
-      doc.slideInfo?.[0]?.slides ?? [],
-      viewport,
-    )
-    if (slide) ctx.slide = { n: slide.index + 1, h: slide.indexh, v: slide.indexv, title: slide.title, id: slide.id, ...(slide.near ? { near: true } : {}) }
+  // Resolve the slide in view across standalone horizontal decks, Writing
+  // vertical strips (<shapeId>-writing), and embedded book deck pages.
+  const deckResolution = resolveViewerDeckSlide(doc, viewport, {
+    currentPageId,
+    getShape: (id: string) => (mainEd.getShape?.(id) ?? mainEd.store?.get?.(id)) as ViewerDeckShapeRecord | null | undefined,
+  })
+  if (deckResolution) {
+    const { slide, pageNumber, sourceFile } = deckResolution
+    ctx.slide = { n: slide.index + 1, h: slide.indexh, v: slide.indexv, title: slide.title, id: slide.id, ...(slide.near ? { near: true } : {}) }
+    if (!visiblePages.includes(pageNumber)) {
+      visiblePages.push(pageNumber)
+      ctx.page = visiblePages.length === 1 ? visiblePages[0] : visiblePages
+    }
+    if (sourceFile && !ctx.sourceFiles.includes(sourceFile)) {
+      ctx.sourceFiles = [...ctx.sourceFiles, sourceFile]
+    }
   }
   const stale = computeStaleness(mainEd, doc, version, visiblePages, viewport)
   if (stale) ctx.stale = stale
@@ -5033,7 +5037,7 @@ function FleetChatInner({ shape }: { shape: any }) {
 
     if (openMarkdownChipFromTarget(e.target as HTMLElement, () => e.stopPropagation())) return
     if (openChatFileCard(editor, e.target as HTMLElement, shapeContainerRef.current)) { e.preventDefault(); e.stopPropagation(); return }
-    if (openRecordFromTarget(e.target as HTMLElement)) { e.stopPropagation(); return }
+    if (openRecordFromTarget(e.target as HTMLElement)) { e.preventDefault(); e.stopPropagation(); return }
     if (openAgentChatFromTarget(e.target as HTMLElement)) { e.stopPropagation(); return }
 
     // Copy button on code blocks

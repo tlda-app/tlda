@@ -119,14 +119,47 @@ const STANDALONE_SCRIPT = `
   }
   renote()
 
+  const makeFallbackTable = grid => {
+    const table = document.createElement('table')
+    table.setAttribute('style', 'border-collapse: collapse; font-size: 0.9em; margin: 0.2em 0 1em; font-variant-numeric: tabular-nums;')
+    const raw = (grid.getAttribute('data-table') || '').trim()
+    const declared = raw ? raw.split(/\\s+/).map(p => p.slice(p.indexOf(':') + 1)).filter(Boolean) : []
+    const isPO = grid.getAttribute('data-mode') === 'potential-outcomes'
+    const showX = !isPO || grid.getAttribute('data-label-by') !== 'x'
+    const headers = declared.length ? declared : (isPO ? (showX ? ['j', 'x_j', 'y_j(0)', 'y_j(1)'] : ['j', 'y_j(0)', 'y_j(1)']) : ['j', 'x_j', 'y_j'])
+    const thead = document.createElement('thead')
+    const tr = document.createElement('tr')
+    for (const h of headers) {
+      const th = document.createElement('th')
+      th.setAttribute('style', 'text-align: left; padding: 0.15em 1.2em 0.15em 0; border-bottom: 1px solid #999; font-weight: 600;')
+      const m = /^\\$(.+)\\$$/.exec(h)
+      if (m && window.katex?.render) {
+        try { window.katex.render(m[1], th, { throwOnError: false }) } catch { th.textContent = h }
+      } else {
+        th.textContent = h
+      }
+      tr.append(th)
+    }
+    thead.append(tr)
+    table.append(thead, document.createElement('tbody'))
+    return table
+  }
+
   // The OJS runtime arrives with the page's own scripts, so take the names
   // as soon as it is there rather than guessing at a moment.
   let left = 80
   const take = () => {
     const mod = window._ojs?.ojsConnector?.mainModule
     if (!mod) { if (--left > 0) setTimeout(take, 250); return }
-    for (const name of names) {
-      for (const [key, value] of [[name + '_marks', null], [name + '_connected', false]]) {
+    for (const grid of grids) {
+      const name = grid.getAttribute('data-ojs-name')
+      if (!name) continue
+      for (const [key, value] of [
+        [name + '_marks', null],
+        [name + '_pairs', []],
+        [name + '_connected', false],
+        [name + '_live_table', makeFallbackTable(grid)],
+      ]) {
         try { mod.redefine(key, value) }
         catch { mod.variable().define(key, [], () => value) }
       }
