@@ -128,7 +128,7 @@ test('an existing project does not require a source, and gets past argument hand
     // projects are in, and the one that had no way through this verb.
     const created = await fetch(`${base}/api/projects`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name: project, title: project, format: 'markdown' }),
+      body: JSON.stringify({ name: project, title: project, format: 'markdown', actor: 'skip' }),
     })
     assert.equal(created.status, 201, await created.text())
     const before = await (await fetch(`${base}/api/projects/${project}`)).json()

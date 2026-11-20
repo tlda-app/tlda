@@ -34,4 +34,10 @@ test('new projects require a human caller or a server-verified Skip message; rel
   assert.equal((await post({ actor: 'fleet:agent', approval_id: 7 })).status, 201)
   assert.equal((await post({ actor: 'fleet:agent', relink: true })).status, 200)
   assert.equal((await post({ actor: 'fleet:human', name: 'human-project' })).status, 201)
+  // An agent cannot spoof a devbot probe name when its actor is present.
+  assert.equal((await post({ actor: 'fleet:agent', name: 'devbot-materialize-8fadd543', title: 'Devbot file materialization probe' })).status, 403)
+  // dev-bot's ephemeral health probe is admitted archived so it never clutters the active picker.
+  const devbotRes = await post({ name: 'devbot-materialize-8fadd543', title: 'Devbot file materialization probe', mainFile: 'index.md', format: 'markdown' })
+  assert.equal(devbotRes.status, 201)
+  assert.equal((await devbotRes.json()).archived, true)
 })
