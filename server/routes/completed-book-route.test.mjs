@@ -5,6 +5,8 @@ import { createServer } from 'node:http'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 
 // Completion and Edit await the owning daemon. Anything that changes while that
 // RPC is outstanding (the item's accepted source, the primary book's membership,
@@ -97,6 +99,17 @@ test('completed-book completion and Edit revalidate their starting state after t
   })
   const edit = () => fetch(`${base}/member/edit`, { method: 'POST' })
   const record = async () => store.readProject('member')
+
+  const original = await record()
+  writeFileSync(join(root, 'config', 'daemon.yaml'), `machineId: test\nenvironments:\n  default: test\n  values:\n    test:\n      database: http://127.0.0.1:${server.address().port}\n      store: http://127.0.0.1:${server.address().port}\n      licenseKey: ""\n`)
+  const merged = await promisify(execFile)(process.execPath, [new URL('../../cli/tlda.mjs', import.meta.url).pathname,
+    'project', 'merge-main', 'member', '--server', `http://127.0.0.1:${server.address().port}`, '--token', 'test-token'],
+  { env: { ...process.env, TLDA_ENV: 'test' } })
+  assert.match(merged.stdout, /Merged member into index main; project remains open/)
+  assert.deepEqual(await record(), original, 'merge preserves the active project metadata')
+  assert.deepEqual(requests.map(request => request.operation), ['project-book-completion'], 'merge never closes the worktree')
+  assert.equal(requests[0].params.mergeIntoMain, true)
+  requests.length = 0
 
   // A newer accepted item revision during the completion audit refuses.
   during = () => acceptMember('second')

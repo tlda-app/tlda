@@ -113,7 +113,7 @@ import { bookSourceBindings, resolveBookProject, bookMainDirectory } from './lib
 const PROJECT_SUBS = new Set([
   'open', 'push', 'promote', 'publish', 'list', 'ls', 'status', 'errors',
   'delete', 'rm', 'move', 'rename', 'share', 'scratch', 'link', 'unlink', 'add', 'merge', 'remote',
-  'repo-doctor', 'init-shadow', 'clear-cache', 'reconcile-lifecycle',
+  'repo-doctor', 'init-shadow', 'clear-cache', 'reconcile-lifecycle', 'merge-main',
 ])
 const REMOVED_PROJECT_SUBS = new Set(['create', 'preview', 'init', 'book'])
 const CONFIG_SUBS = new Set(['setup', 'mcp-setup', 'auth'])  // config subs that map to existing handlers
@@ -139,6 +139,7 @@ const PROJECT_COMMANDS = [
   ['link', 'Link an existing project, push files, build'],
   ['add', 'Add a file to the project as a document root'],
   ['merge', 'Land the project\'s version history on a real branch'],
+  ['merge-main', 'Merge a book item into course main, keeping its project open'],
   ['remote', 'Manage the linked Git repository remotes'],
   ['unlink', 'Detach a local checkout from a project'],
   ['open', 'Open the viewer'],
@@ -259,6 +260,7 @@ const command = args[0]
 
 // Per-command help (shown with --help)
 const COMMAND_HELP = {
+  'merge-main': 'tlda project merge-main <project>\n\n  Merge the accepted book-item branch into course main. Keep the project active,\n  its source binding, worktree and branch. Conflicts refuse without closing it.',
   scratch: 'tlda project scratch <file.md> [--title "Title"]\n\n  Publish a scratch markdown file as a standalone page.\n  Creates a markdown project and pushes the file.\n  Subsequent edits are auto-pushed by watch-all.\n\n  --title    Display title (default: first heading or filename)',
   book:    'tlda book link [dir]\n\n  Reads the Quarto book manifest in [dir] and creates one project per manifest item,\n  each on its own Git worktree under [dir]/_projects, with that item as its live root.\n  Append-only: an item whose project exists is left alone, an item whose branch exists\n  attaches to it, and a project is never removed when its item leaves the manifest.\n\n  A book is not a project. The manifest names the items; the items are the projects.\n  Nothing here creates or needs a project standing for the book itself.\n\ntlda book path <project>\n\n  Print only the directory containing the project\'s main QMD, using its existing\n  source binding and any already-mounted NFS export. Exact names or unique prefixes\n  are accepted; ambiguous names or checkouts fail. --list lists bound QMD projects\n  for shell completion. To enable bookcd in zsh, source cli/bookcd.zsh from the\n  installed tlda checkout in ~/.zshrc.\n\ntlda book complete <project>\n\n  Merge the book item\'s tlda/<project> branch into course main (if not already merged),\n  keep its compiled page readable in the book, unbind its watcher, and remove its\n  _projects/<project> worktree and branch.\n\ntlda book edit <project>\n\n  Recreate the _projects/<project> worktree and tlda/<project> branch for a completed\n  book item and re-link its watcher for active editing.',
   link:    'tlda project link <name> <root> [root ...] [--restore] [--source-owner <project>] [--version <branch>@<commit>] [--github] [--title "Title"] [--format slides|html|markdown|qmd]\n\n  Create a project from the current existing Git repository. Positional paths are document roots; each root and its include graph seed project history. --source-owner creates a declared-root projection of an existing project bound to this checkout; the owner remains the only branch and watcher. --version selects the branch and endpoint (default: the checked-out branch at HEAD). --github creates a private repository with the authenticated gh account and adds it through the ordinary Git remote path.\n  --restore registers this checkout and explicit roots for an EXISTING project only. It preserves the branch, files, index and history; it does not seed history or submit source. Ordinary later synchronization still requires tlda/<project>, with off-branch notices unchanged. Cannot combine with history, source-owner, title, format or main-file options.\n  An existing different binding is refused until it is explicitly unlinked.',
@@ -1152,6 +1154,14 @@ async function cmdBookComplete() {
     completeBook: true,
   })
   console.log(green(`✓ Completed ${name} (merged into ${result.completedBook?.book || 'book'} main at ${result.completedBook?.revision?.slice(0, 8) || 'HEAD'}, worktree closed)`))
+}
+
+async function cmdProjectMergeMain() {
+  const positionals = getPositionals()
+  const name = positionals[0]
+  if (positionals.length !== 1 || !name) throw new Error('Usage: tlda project merge-main <project>')
+  const result = await api('POST', `/api/projects/${encodeURIComponent(name)}/merge-book`, {})
+  console.log(green(`✓ Merged ${name} into ${result.mergedBook.book} main; project remains open`))
 }
 
 async function cmdBookEdit() {
@@ -9059,6 +9069,7 @@ async function main() {
       // never stopped. The retry that helps a push hides the failure here.
       case 'add':    await cmdProjectAdd(); break
       case 'merge':  await cmdProjectMerge(); break
+      case 'merge-main': await cmdProjectMergeMain(); break
       case 'remote': await finishCliOperation('project remote', cmdRemote); break
       case 'daemon': await cmdDaemon(); break
       case 'bot': await cmdBot(); break

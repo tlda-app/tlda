@@ -43,10 +43,11 @@ const activeListeners = new Map()
  */
 let store = null
 
-export function configure({ listDocSubscriptions, deliverChat }) {
+export function configure({ listDocSubscriptions, deliverChat, findAgent }) {
   if (typeof listDocSubscriptions !== 'function') throw new Error('listDocSubscriptions required')
   if (typeof deliverChat !== 'function') throw new Error('deliverChat required')
-  store = { listDocSubscriptions, deliverChat }
+  if (typeof findAgent !== 'function') throw new Error('findAgent required')
+  store = { listDocSubscriptions, deliverChat, findAgent }
 }
 
 /** Feedback shape types that get reported as "drawings" */
@@ -66,7 +67,7 @@ function ensureListeners(docName) {
   const displayName = toDisplayName(docName)
 
   const send = async (text, extraMetadata = {}) => {
-    for (const agent of await subscribers(displayName)) {
+    for (const agent of await deliverySubscribers(displayName)) {
       try {
         store.deliverChat({
           from: TLDA_FEEDBACK_FROM,
@@ -188,4 +189,15 @@ export async function subscribers(projectName) {
       .filter(row => row.doc === display)
       .map(row => row.owner)
   )]
+}
+
+// Passive document broadcasts do not wake a sleeping subscriber. Keep the
+// durable subscription (and its room listener) so delivery resumes on wake.
+// Direct chat and task delivery never consult this selection.
+export async function deliverySubscribers(projectName) {
+  const ids = await subscribers(projectName)
+  const agents = await Promise.all(ids.map(id => store.findAgent(id)))
+  return agents.filter(agent => agent && !agent.dead
+    && (agent.human || agent.runtime_status?.status !== 'hibernating'))
+    .map(agent => agent.id)
 }

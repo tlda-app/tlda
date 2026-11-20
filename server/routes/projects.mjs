@@ -1190,6 +1190,31 @@ function refuseCompletedBookItem(project) {
   }
 }
 
+// Merge the accepted item branch without completing the item. The existing
+// daemon audit owns the Git merge; only completion calls its separate close.
+router.post('/:name/merge-book', requireOperatorWrite, async (req, res) => {
+  try {
+    const mergedBook = await serializeProjectStoreOperation(req.params.name, async () => {
+      const start = await bookActionContext(req.params.name, false)
+      const send = req.app?.locals?.sendProjectSourceDaemon
+      if (!send) throw new Error('Project source daemon routing is not configured')
+      return serializeBookPublication(start.project.name, start.primary.owner, async () => {
+        const merged = await send(start.project.name, 'project-book-completion', {
+          book: start.primary.owner, acceptedRevision: start.acceptedRevision, mergeIntoMain: true,
+        })
+        if (merged?.book !== start.primary.owner || merged.branch !== `tlda/${start.project.name}`
+          || !merged.revision || !merged.courseBindingId) {
+          throw new Error(`${start.project.name}: the source daemon did not confirm its merged course branch`)
+        }
+        return merged
+      })
+    })
+    res.json({ ok: true, mergedBook })
+  } catch (error) {
+    res.status(error.status || 409).json({ error: error.message })
+  }
+})
+
 // Archive/unarchive project. Related book actions use the existing per-project
 // store serialization; ordinary Archive keeps its existing mutation/response.
 router.patch('/:name/archive', requireOperatorWrite, async (req, res) => {

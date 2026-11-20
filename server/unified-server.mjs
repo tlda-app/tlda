@@ -3784,6 +3784,7 @@ async function configureTldaFeedback() {
       })
       .filter(Boolean),
     deliverChat: deliverTldaFeedbackChat,
+    findAgent: id => fleetStore.findAgent(id),
   })
   await tldaFeedback.armPersisted()
 }
@@ -4074,7 +4075,7 @@ onGlobalEvent(async (event) => {
     // that the saver could not be identified. Never an owner address: see
     // build-card-recipients.mjs.
     const subs = buildCardRecipients({
-      subscribers: await Promise.all((await tldaFeedback.subscribers(docName)).map(id => fleetStore.findAgent(id))),
+      subscribers: await Promise.all((await tldaFeedback.deliverySubscribers(docName)).map(id => fleetStore.findAgent(id))),
       diagnostic: !!(buildFailed || mirrorFailed || katexError || errors.length || cardWarnings.length || lintFindings.length || figureFindings.length),
       editedBy,
       editorIsHuman,
@@ -5052,7 +5053,7 @@ async function emitKatexErrorCard(docName, error, page) {
   }
   // The agents working on the document, never an owner address: see
   // build-card-recipients.mjs.
-  const subs = new Set(await tldaFeedback.subscribers(docName))
+  const subs = new Set(await tldaFeedback.deliverySubscribers(docName))
   for (const agentId of subs) {
     await fleetStore.chat('fleet:tlda', agentId, text, metadata)
   }
@@ -5075,7 +5076,7 @@ async function emitRuntimeErrorCard(docName, error, page, kind) {
     runtimeError: error, runtimeErrorKind: kind, errors: [], warnings: [],
     lastMirrorSuccess: null, lastBuildSuccess: null, buildFiles: null, timings: null,
   }
-  const subs = new Set(await tldaFeedback.subscribers(docName))
+  const subs = new Set(await tldaFeedback.deliverySubscribers(docName))
   for (const agentId of subs) await fleetStore.chat('fleet:tlda', agentId, text, metadata)
   const lookup = await workingAgentLookup(fleetStore, docName, sendDaemonEphemeral)
   for (const agentId of lookup.agentIds) {

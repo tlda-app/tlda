@@ -162,6 +162,9 @@ test('completion with mergeIntoMain merges into main, closeCompletedBookItem rem
   })
   assert.equal(completed.revision, i.itemHead)
   assert.equal(git(i.course, 'rev-parse', 'refs/heads/main'), i.itemHead)
+  assert.equal(i.bindings.get('chapter'), i.checkout, 'merge alone retains the source binding')
+  assert.equal(git(i.checkout, 'symbolic-ref', '--short', 'HEAD'), 'tlda/chapter')
+  assert.equal(readFileSync(join(i.checkout, 'chapter.qmd'), 'utf8'), '# Finished chapter\n')
 
   // Write generated Quarto output directories that predate .gitignore; close should clean them and remove the worktree.
   mkdirSync(join(i.checkout, '_book'), { recursive: true })
@@ -187,4 +190,16 @@ test('completion with mergeIntoMain merges into main, closeCompletedBookItem rem
   assert.equal(git(i.checkout, 'symbolic-ref', '--short', 'HEAD'), 'tlda/chapter')
   assert.equal(git(i.checkout, 'rev-parse', 'HEAD'), i.itemHead)
   assert.equal(readFileSync(join(i.checkout, 'chapter.qmd'), 'utf8'), '# Finished chapter\n')
+})
+
+test('merge alone refuses diverged content and preserves both active branches', async t => {
+  const i = item(t)
+  writeFileSync(join(i.course, 'chapter.qmd'), '# Independently edited course chapter\n')
+  git(i.course, 'commit', '-qam', 'course edit')
+  const main = git(i.course, 'rev-parse', 'main')
+  await assert.rejects(inspectCompletedBookItem({ project: 'chapter', book: 'book', acceptedRevision: i.acceptedRevision,
+    sourceSync: i.sourceSync, mergeIntoMain: true }), /conflicts with course main/)
+  assert.equal(git(i.course, 'rev-parse', 'main'), main)
+  assert.equal(git(i.checkout, 'rev-parse', 'HEAD'), i.itemHead)
+  assert.equal(i.bindings.get('chapter'), i.checkout)
 })
