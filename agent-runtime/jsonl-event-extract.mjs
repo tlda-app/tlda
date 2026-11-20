@@ -86,7 +86,8 @@ export function parseSessionRecord(obj) {
   const t = obj.type
   if (t === 'progress' || t === 'file-history-snapshot') return null
   const msg = obj.message || {}
-  const ev = { type: t, timestamp: obj.timestamp }
+  const ev = { type: t, timestamp: obj.timestamp,
+    ...(typeof obj.cwd === 'string' && obj.cwd.startsWith('/') ? { cwd: obj.cwd } : {}) }
   if (obj.isApiErrorMessage === true || msg.model === '<synthetic>') ev.synthetic = true
 
   if (t === 'assistant' && msg.content) {

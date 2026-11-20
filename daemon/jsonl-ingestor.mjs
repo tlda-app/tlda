@@ -890,10 +890,11 @@ export function createJsonlIngestor({
   function canonPath(p) {
     try { return fs.realpathSync(p) } catch { return p }
   }
-  function recordEdit(agentId, filePath, operation = null) {
+  function recordEdit(agentId, filePath, operation = null, workdir = null) {
     if (!agentId || !filePath) return
     const agent = getAgents().find(item => item.id === agentId)
-    const absolute = path.isAbsolute(filePath) ? filePath : (agent?.cwd ? path.resolve(agent.cwd, filePath) : null)
+    const cwd = workdir || agent?.cwd
+    const absolute = path.isAbsolute(filePath) ? filePath : (cwd ? path.resolve(cwd, filePath) : null)
     if (!absolute) return
     if (editOperationStore && operation?.operation_id) { editOperationStore.record(agentId, canonPath(absolute), operation); return }
     _lastEditor.set(canonPath(absolute), { agentId, operation, ts: Date.now() })
@@ -1978,9 +1979,9 @@ export function createJsonlIngestor({
       const input = block.input || {}
       const filePath = input.file_path || input.path || ''
       if ((block.name === 'Edit' || block.name === 'Write' || block.name === 'MultiEdit') && filePath) {
-        recordEdit(agentId, filePath, input.edit_operation || null)
+        recordEdit(agentId, filePath, input.edit_operation || null, ev.cwd)
       } else if (block.name === 'Bash') {
-        recordCommand(agentId, input.command, input.workdir)
+        recordCommand(agentId, input.command, input.workdir ?? ev.cwd)
       }
     }
   }

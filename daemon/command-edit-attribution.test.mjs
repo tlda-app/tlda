@@ -30,7 +30,7 @@ function ingestorFor(dir, agents, options = {}) {
 
 // Only the child transport is replaced. Records pass through the real Codex
 // normalizer, qualification output and parent dispatch; commands stay inert.
-async function qualificationHarness(t) {
+async function qualificationHarness(t, harnessKind = 'codex') {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'tlda-command-qualification-')))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const sessionId = '11111111-2222-4333-8444-555555555555'
@@ -57,8 +57,8 @@ async function qualificationHarness(t) {
     session_path: sessionPath, tmux_session: 'test-writer' }
   const ingestor = ingestorFor(dir, [agent], {
     listSessions: async () => ({ sessions: ['test-writer'] }),
-    selectAgentKind: () => 'codex',
-    harnessAdapters: { codex: { activity: { kind: 'codex', backfillSearch: false } } },
+    selectAgentKind: () => harnessKind,
+    harnessAdapters: { [harnessKind]: { activity: { kind: harnessKind, backfillSearch: false } } },
     forkProcess: () => child, watchTree: () => ({ close() {} }),
   })
   t.after(() => ingestor.shutdown())
@@ -66,7 +66,7 @@ async function qualificationHarness(t) {
   const watch = sent.find(message => message.type === 'watch')
   assert.ok(watch, 'owned live tail attached')
   return { ingestor, launch, project, agentId, dispatch(record) {
-    const outputs = extractRecordOutputs({ agentId, sessionId, harnessKind: 'codex' }, record)
+    const outputs = extractRecordOutputs({ agentId, sessionId, harnessKind }, record)
     assert.ok(outputs.some(output => output.type === 'qualification'))
     child.emit('message', { type: 'batch', watchId: watch.watchId, seq: 1, outputs })
     assert.equal(sent.at(-1).ok, true, 'qualification batch acknowledged')
@@ -75,6 +75,21 @@ async function qualificationHarness(t) {
 
 const shellCall = input => ({ timestamp: '2026-01-01T00:00:00Z', type: 'response_item',
   payload: { type: 'function_call', name: 'exec_command', call_id: 'write-command', arguments: JSON.stringify(input) } })
+
+for (const [name, input] of [
+  ['Bash', { command: `python3 -c "open('decks/deck.qmd','w').write('updated')"` }],
+  ['Bash', { command: `(cd decks && python3 -c "open('deck.qmd','w').write('updated')"); cat decks/read.qmd` }],
+  ['Write', { file_path: 'decks/deck.qmd', content: 'updated' }],
+]) {
+  test(`Claude ${name} qualification retains the record's execution directory: ${JSON.stringify(input)}`, async t => {
+    const h = await qualificationHarness(t, 'claude')
+    h.dispatch({ type: 'assistant', cwd: h.project, timestamp: '2026-01-01T00:00:00Z',
+      message: { content: [{ type: 'tool_use', name, id: 'claude-write', input }] } })
+    assert.equal(h.ingestor.resolveEditor([join(h.project, 'decks/deck.qmd')])[0]?.agentId, h.agentId)
+    assert.deepEqual(h.ingestor.resolveEditor([join(h.launch, 'decks/deck.qmd')]), [])
+    assert.deepEqual(h.ingestor.resolveEditor([join(h.project, 'decks/read.qmd')]), [])
+  })
+}
 
 // A read-only SVG inspection followed by sed was credited with another
 // writer's deck saves. These are inert commands through the real normalizer.
