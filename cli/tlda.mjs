@@ -297,6 +297,7 @@ COMMAND_HELP.config += '\n\n  On an installed iMac role, --only imac-role --from
 COMMAND_HELP.config += '\n  Enabling an absent Classroom publication input requires\n  --publication-baseline <absolute existing local manifest>\n  --expect-publication-baseline <reviewed SHA-256>. Review the actual publication\n  against retained room history before choosing the baseline. The hash pins\n  reviewed bytes, not provenance or permission to reassign history. Withdrawal\n  remains supported; every subsequent enable needs the same explicit review.'
 COMMAND_HELP.config += '\n\n  --only fly-readers --from <deployment-owned server.yaml>\n  --expect-server <installed SHA-256> --expect-daemon <installed SHA-256>\n  applies only classroomReaderUrls through the configured guarded Fly receiver.\n  Both installed hashes are required. --dry-run reads and validates without cutover.'
 COMMAND_HELP.config += '\n  --authorize-cloud-account <new-machine> explicitly authorizes a new Claude\n  account directory through the provider browser login before role changes.\n  Existing native logins are reused; prior credentials or account profiles are not replaced.'
+COMMAND_HELP.link += '\n\n  New projects require --approval-id <Skip-message-id> for an agent, or\n  --actor <human-name-or-id> for a human caller. Agent environments supply\n  their own identity and cannot replace it with --actor. Existing-project\n  relinks need no creation approval. Use a Markdown file in an existing\n  project for drafts, reports, and discussion notes.'
 
 // Flags that take a value (--flag value). All others are boolean.
 const VALUE_FLAGS = new Set([
@@ -312,7 +313,7 @@ const VALUE_FLAGS = new Set([
   'homework-root', 'homework', 'project-prefix', 'quarto-bin',
   'handout-generator', 'support-file', 'extension', 'work-dir',
   'to', 'subdir', 'url', 'accepted-revision', 'tree', 'teaching-message-id',
-  'evidence-dir',
+  'evidence-dir', 'approval-id', 'actor',
   // The preview destination's. A flag that is not here returns `true` rather
   // than its value, silently -- `--to-preview tlda-pic` gave `previewApp ===
   // true` and the first thing to actually USE the value threw
@@ -519,6 +520,7 @@ export async function finishCliOperation(label, operation, {
 // --- HTTP helpers ---
 
 async function api(method, path, body = null, { timeoutMs = 30000, token = getToken(), headers = {} } = {}) {
+  if (method === 'POST' && path === '/api/projects') body = projectCreationRequest(body)
   return tldaFetch(path, {
     method, body, timeoutMs, headers: { ...cliTeachingHeaders(), ...headers },
     server: getServer(),
@@ -528,7 +530,16 @@ async function api(method, path, body = null, { timeoutMs = 30000, token = getTo
 }
 
 async function apiAt(server, method, path, body = null, { timeoutMs = 30000, token = null } = {}) {
+  if (method === 'POST' && path === '/api/projects') body = projectCreationRequest(body)
   return tldaFetch(path, { method, body, timeoutMs, server, token })
+}
+
+function projectCreationRequest(body) {
+  return {
+    ...body,
+    actor: process.env.FLEET_ID || process.env.TLDA_AGENT_NAME || getFlag('actor') || body?.actor,
+    approval_id: getFlag('approval-id') || body?.approval_id,
+  }
 }
 
 // A project created through `tlda-dev` is a developer's fixture, so it is

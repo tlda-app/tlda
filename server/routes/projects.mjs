@@ -92,6 +92,7 @@ import { classroomPrincipal, requireClassroomDocumentAccess, requireClassroomDoc
 import { formatForDocumentPath, normalizeDocumentRoots } from '../../shared/document-roots.mjs'
 import { CopyLiveRoomError, copyLiveRoomSnapshot } from '../lib/copy-live-room.mjs'
 import { CopySubmissionTreeError, copySubmissionTree } from '../lib/copy-submission-tree.mjs'
+import { skipApproval } from '../lib/agent-slide-preservation.mjs'
 
 const router = Router()
 const execFileAsync = promisify(execFile)
@@ -530,7 +531,8 @@ router.post('/', requireOperatorWrite, async (req, res) => {
     // creation. Without this a relink to another file left the server building
     // the one it was first linked with. Only a caller that says it is relinking
     // gets this; a plain create of a taken name is still refused.
-    const existing = relink === true || restore === true ? await readProject(name) : null
+    const existing = await readProject(name)
+    if (existing && relink !== true && restore !== true) return res.status(409).json({ error: `Project ${name} already exists` })
     if (restore === true) {
       if (!existing) return res.status(404).json({ error: `Project ${name} does not exist; restore does not create projects` })
       if (existing.archived || existing.sourceOwner) return res.status(409).json({ error: `Project ${name} must be active and have its own source checkout to restore` })
@@ -564,6 +566,13 @@ router.post('/', requireOperatorWrite, async (req, res) => {
         .filter(path => path && !kept.has(path))
       emitGlobalEvent('project-changed', { name })
       return res.status(200).json({ ...project, relinked: true, removedRoots })
+    }
+    const fleetStore = req.app.locals.fleetStore
+    // The ordinary fleet caller attribution is separate from the shared
+    // operator bearer. Missing attribution is never evidence of a human.
+    const human = await fleetStore?.resolveHumanByToken(req.body.actor)
+    if (!human && !await skipApproval(fleetStore, req.body.approval_id)) {
+      return res.status(403).json({ error: 'Project creation requires an identified human caller or approval_id naming Skip\'s explicit request (a chat message from fleet:skip). For short-lived drafts, reports, and discussion notes, use chat or a Markdown (.md) file in an existing project (AGENTS.md §4). With explicit approval, run tlda project link <project> <file> --approval-id <Skip-message-id>.' })
     }
     const project = createProject({ name, title, mainFile, format, documentRoots: normalizeDocumentRoots(documentRoots, { mainFile, format }) })
     await (await sourceLifecycleStore(project.name)).gitRepository()
