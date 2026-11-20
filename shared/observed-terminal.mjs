@@ -25,6 +25,8 @@
 // or "hibernating with unknown activity" -- three names for one cause, none of
 // which points at it. The pane is obvious on sight and opaque as a description.
 
+import { stripVTControlCharacters } from 'node:util'
+
 export function windowTail(output, n = 20) {
   return String(output ?? '').split('\n').slice(-n).join('\n')
 }
@@ -35,13 +37,24 @@ export function windowTail(output, n = 20) {
 // passing nothing gets "now" rather than a report with the time left off.
 export function observedTerminalReport(label, pane, observedAt, lines = 20) {
   const when = observedAt || new Date().toISOString()
+  let omittedQuotaFooter = false
+  const observed = String(pane ?? '').split('\n').map(line => {
+    const plain = stripVTControlCharacters(line)
+    // This Agy model footer is present while Carbon is actively running. It
+    // is account UI, not a tool failure or a reason to re-mint the agent.
+    // Keep genuine error lines and the working/idle indicator verbatim.
+    if (!/Gemini\s+\d+(?:\.\d+)?\s+Carbon\b/.test(plain) || !/AI:\s*Out of credits\s*$/i.test(plain)) return line
+    omittedQuotaFooter = true
+    return plain.replace(/\s*(?:·\s*)?AI:\s*Out of credits\s*$/i, '')
+  }).join('\n')
   return [
     `I, tlda, looked at ${label}'s terminal at ${when} and it looked like this:`,
     '',
     '```',
-    windowTail(pane, lines),
+    windowTail(observed, lines),
     '```',
     '',
+    ...(omittedQuotaFooter ? ['The Carbon account footer was omitted; it does not establish a runtime failure.', ''] : []),
     `That is what the terminal held at ${when}. It could have changed since.`,
     `To look again, say: terminal(agent: "${label}")`,
   ].join('\n')
