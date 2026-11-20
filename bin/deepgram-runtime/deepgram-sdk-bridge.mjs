@@ -146,6 +146,12 @@ function loadVoiceParamOverrides() {
   return {}
 }
 
+const UPSTREAM_CONNECT_TIMEOUT_SEC = 10
+
+function isPermanentAuthOrBillingError(err) {
+  return /\bUnexpected server response:\s*(?:401|402|403)\b/i.test(String(err?.message || ''))
+}
+
 function listenOptions(clientOverrides = {}, rosterKeyterms = []) {
   // Precedence: docs-backed defaults < per-connection client params.
   const overrides = { ...loadVoiceParamOverrides(), ...clientOverrides }
@@ -166,7 +172,7 @@ function listenOptions(clientOverrides = {}, rosterKeyterms = []) {
     queryParams: { keyterm: keyterms },
     Authorization: `Token ${API_KEY}`,
     reconnectAttempts: 30,
-    connectionTimeoutInSeconds: 10,
+    connectionTimeoutInSeconds: UPSTREAM_CONNECT_TIMEOUT_SEC,
   }
 }
 
@@ -230,6 +236,8 @@ wss.on('connection', (browserWs) => {
   let idleClosed = false        // upstream closed by the idle cutoff — wait for `start`
   let reconnectFailures = 0     // consecutive failed/dropped connects (drives backoff)
   let lastConnectAt = 0         // timestamp of the last upstream connect attempt (throttle)
+  let authRejected = false      // upstream rejected credentials/billing (401/402/403) — wait for explicit user intent
+  let recoveryTimer = null      // single scheduled same-epoch recovery after backoff
   let preroll = []              // recent PCM frames buffered while idle (anti-clip on resume)
   let prerollBytes = 0
   // Per-connection tunables — default to the bridge config, overridden by the
@@ -290,8 +298,19 @@ wss.on('connection', (browserWs) => {
     }
   }
 
+  function clearRecoveryTimer() {
+    if (recoveryTimer !== null) {
+      clearTimeout(recoveryTimer)
+      recoveryTimer = null
+    }
+  }
+
+  function currentBackoffMs() {
+    return reconnectFailures > 0 ? Math.min(30000, 1000 * 2 ** (reconnectFailures - 1)) : 0
+  }
+
   function epochQueueMaxBytes() {
-    return 16000 * 2 * Number(listenOptions(clientVoiceParams).connectionTimeoutInSeconds || 10)
+    return 16000 * 2 * UPSTREAM_CONNECT_TIMEOUT_SEC
   }
 
   function emitEpochLoss(transition, reason, rejectedBytes = 0) {
@@ -304,6 +323,7 @@ wss.on('connection', (browserWs) => {
   }
 
   function retireEpoch(reason) {
+    clearRecoveryTimer()
     if (epochTransition?.pcmBytes > 0) emitEpochLoss(epochTransition, reason)
     epochTransition = null
     releaseCarriedEpoch(`retired: ${reason}`)
@@ -326,6 +346,7 @@ wss.on('connection', (browserWs) => {
   }
 
   function revokeConnectionAttempt(context) {
+    clearRecoveryTimer()
     connectionAttemptId++
     connecting = null
     clearInterval(keepAliveInterval)
@@ -485,6 +506,7 @@ wss.on('connection', (browserWs) => {
       }
       console.log('[deepgram-sdk-bridge] connected to Deepgram')
       reconnectFailures = 0
+      authRejected = false
       lastSpeechAt = Date.now()
       const queuedCount = epochTransition?.pcmQueue?.length ?? 0
       const readyResult = readyEpochTransition(epochTransition, epoch, attemptId, frame => sendDeepgramAudio(connection, frame))
@@ -670,12 +692,21 @@ wss.on('connection', (browserWs) => {
       }
       return connecting
     }
-    // STORM GUARD — reconnects only happen here (driven by real audio or an
-    // explicit `start`), never on a self-scheduled timer. After a failure/drop we
-    // back off exponentially, so a session Deepgram keeps closing (its no-audio
-    // timeout, a 402, etc.) can't loop — that loop was the 555K-reconnect storm.
-    // An explicit `start` resets reconnectFailures, so user intent connects now.
-    const backoff = reconnectFailures > 0 ? Math.min(30000, 1000 * 2 ** (reconnectFailures - 1)) : 0
+    // STORM GUARD — reconnects only happen here (driven by real audio, an
+    // explicit user `start`, or a single backoff-delayed same-epoch recovery).
+    // After a failure/drop we back off exponentially, and after an upstream
+    // 401/402/403 rejection we stop automatic retries completely until explicit
+    // user intent (`start` without `epoch`, or `speech_epoch`), so an unpaid or
+    // rejected session cannot loop.
+    if (authRejected) {
+      droppedChunks += initialFrames.length
+      logDiscard('connect-auth-rejected', 'connect suppressed after upstream 401/402/403; waiting for explicit start or new epoch', {
+        epoch, reconnectFailures, droppedFrames: initialFrames.length,
+      })
+      if (initialFrames.length > 0) emitBridgeTelemetry()
+      return null
+    }
+    const backoff = currentBackoffMs()
     if (backoff && Date.now() - lastConnectAt < backoff) {
       // No connection and no message to the client; the frames that asked for this
       // connect are dropped, and counted and logged as such.
@@ -687,6 +718,7 @@ wss.on('connection', (browserWs) => {
       if (initialFrames.length > 0) emitBridgeTelemetry()
       return null
     }
+    clearRecoveryTimer()
     const attemptId = ++connectionAttemptId
     if (epochTransition?.epoch === epoch && epochTransition.state === 'connecting') {
       epochTransition.attemptId = attemptId
@@ -717,11 +749,15 @@ wss.on('connection', (browserWs) => {
     })().catch(err => {
       if (attemptId === connectionAttemptId) connecting = null
       reconnectFailures++
+      const permanentRejection = isPermanentAuthOrBillingError(err)
+      if (permanentRejection && attemptId === connectionAttemptId) authRejected = true
       console.error('[deepgram-sdk-bridge] connect failed:', err.message)
       if (epoch === activeEpoch && attemptId === connectionAttemptId) {
         if (epochTransition) {
           droppedChunks += epochTransition.pcmQueue.length
-          emitEpochLoss(epochTransition, 'connect-failed')
+          if (!permanentRejection || epochTransition.pcmBytes > 0) {
+            emitEpochLoss(epochTransition, 'connect-failed')
+          }
           epochTransition.pcmQueue.length = 0
           epochTransition.pcmBytes = 0
           epochTransition.state = 'recovering'
@@ -762,6 +798,7 @@ wss.on('connection', (browserWs) => {
   }
 
   function disconnectDeepgram() {
+    clearRecoveryTimer()
     manuallyClosed = true
     releaseCarriedEpoch('upstream disconnected')
     clearInterval(keepAliveInterval)
@@ -856,19 +893,46 @@ wss.on('connection', (browserWs) => {
         epochTransition = createEpochTransition(activeEpoch, connectionAttemptId + 1)
         manuallyClosed = false
         idleClosed = false
+        authRejected = false
         reconnectFailures = 0
         connectDeepgram(activeEpoch)
       } else if (msg.type === 'start') {
-        // Explicit user intent (voice ON / resume after idle): clear the idle
-        // gate and reset the backoff so we connect immediately. Pick up any
-        // client-tuned conservation params (Skip's Preferences).
+        // Explicit user intent (voice ON / resume after idle) omits `epoch`: clear
+        // the idle/auth gates and reset backoff so user intent connects immediately.
+        // Same-epoch `start` (`msg.epoch === activeEpoch`, sent automatically by
+        // voice.mjs on `epoch_loss`) is automated recovery, NOT user intent: keep
+        // `reconnectFailures` and `authRejected` intact and honor exponential backoff
+        // so an upstream outage or HTTP 402 cannot tight-loop.
         applyClientParams(msg)
+        clearRecoveryTimer()
         idleClosed = false
-        reconnectFailures = 0
-        if (Number.isSafeInteger(msg.epoch) && msg.epoch === activeEpoch) {
+        const sameEpochRecovery = Number.isSafeInteger(msg.epoch) && msg.epoch === activeEpoch
+        if (sameEpochRecovery) {
+          if (authRejected) {
+            logDiscard('connect-auth-rejected', 'same-epoch recovery suppressed after upstream 401/402/403', {
+              epoch: activeEpoch, reconnectFailures,
+            })
+            return
+          }
           retireEpoch('recovery')
           epochTransition = createEpochTransition(activeEpoch, connectionAttemptId + 1)
+          const backoff = currentBackoffMs()
+          const waitMs = backoff > 0 ? backoff - (Date.now() - lastConnectAt) : 0
+          if (waitMs > 0) {
+            const scheduledEpoch = activeEpoch
+            recoveryTimer = setTimeout(() => {
+              recoveryTimer = null
+              if (!manuallyClosed && !idleClosed && !authRejected && scheduledEpoch === activeEpoch) {
+                connectDeepgram(scheduledEpoch)
+              }
+            }, waitMs + 5)
+            return
+          }
+          connectDeepgram(activeEpoch)
+          return
         }
+        authRejected = false
+        reconnectFailures = 0
         connectDeepgram(activeEpoch)
       } else if (msg.type === 'stop') {
         // Voice OFF must end the upstream Deepgram session, or it stays open

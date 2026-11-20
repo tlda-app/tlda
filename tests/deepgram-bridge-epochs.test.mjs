@@ -12,9 +12,24 @@ import { WebSocket } from 'ws'
 //   1 → an interim result, 2 → an ordinary is_final,
 //   3 → arm: the next Finalize is answered with a from_finalize result.
 // A Finalize that is not armed gets no answer, as Deepgram often does.
+// MOCK_CONNECT_SCRIPT (env) lets tests script sequential connect outcomes:
+// comma-separated entries of 'ok', '402', or 'reset' (repeats the last entry).
 const MOCK_SDK = `import { EventEmitter } from 'node:events';
+  const script = (process.env.MOCK_CONNECT_SCRIPT || 'ok').split(',');
+  let attempts = 0;
   export class DeepgramClient {
     listen = { v1: { connect: async () => {
+      const idx = Math.min(attempts++, script.length - 1);
+      const step = script[idx];
+      console.log('[mock-sdk] connect attempt #' + attempts + ' -> ' + step);
+      if (step === '402') {
+        await new Promise(r => setTimeout(r, 10));
+        throw new Error('Unexpected server response: 402');
+      }
+      if (step === 'reset') {
+        await new Promise(r => setTimeout(r, 10));
+        throw new Error('connect ECONNRESET');
+      }
       const c = new EventEmitter();
       let armed = false;
       const result = (transcript, extra) => setTimeout(() => c.emit('message', {
@@ -47,7 +62,7 @@ function frame(tag, loud = false) {
   return buf
 }
 
-async function withBridge(run) {
+async function withBridge(run, { connectScript = 'ok' } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'bridge-epochs-'))
   const portServer = createServer()
   portServer.listen(0, '127.0.0.1'); await once(portServer, 'listening')
@@ -59,7 +74,7 @@ async function withBridge(run) {
       ? {url:${JSON.stringify('data:text/javascript,' + encodeURIComponent(MOCK_SDK))},shortCircuit:true} : next(s,c)}});`)
   // HOME points at the temp dir so the bridge serves plain ws, not the machine's TLS.
   const child = spawn(process.execPath, ['--import', hook, 'bin/deepgram-runtime/deepgram-sdk-bridge.mjs', '--host', '127.0.0.1', '--port', String(port), '--key', 'synthetic-test-key'],
-    { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, HOME: dir } })
+    { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, HOME: dir, MOCK_CONNECT_SCRIPT: connectScript } })
   const exited = once(child, 'exit')
   const output = { log: '' }
   child.stdout.on('data', b => { output.log += b })
@@ -190,4 +205,74 @@ test('speech_epoch after an idle cutoff clears idleClosed so quiet and loud fram
     }
     assert.match(output.log, /upstream closed.*not redialing — waits for audio\/start \(drop #1\)/)
   })
+})
+
+test('upstream 402 rejection does not loop on client same-epoch recovery start, and recovers on explicit start once cleared', async () => {
+  await withBridge(async ({ ws, waitFor, output }) => {
+    // Mirror src/voice.mjs:3340-3343 automatic same-epoch recovery on epoch_loss:
+    ws.on('message', raw => {
+      const m = JSON.parse(raw)
+      if (m.type === 'epoch_loss') {
+        ws.send(JSON.stringify({ type: 'start', epoch: m.epoch }))
+      }
+    })
+    ws.send(JSON.stringify({ type: 'speech_epoch', epoch: 1 }))
+    ws.send(JSON.stringify({ type: 'start' }))
+
+    await waitFor(m => m.type === 'epoch_error' && m.epoch === 1 && m.reason === 'connect-failed')
+    await waitFor(m => m.type === 'status' && m.status === 'error' && m.epoch === 1)
+
+    // Even if a client sends same-epoch recovery start directly, 402 must remain suppressed:
+    ws.send(JSON.stringify({ type: 'start', epoch: 1 }))
+    await new Promise(r => setTimeout(r, 200))
+
+    const attempts = (output.log.match(/\[mock-sdk\] connect attempt #/g) || []).length
+    assert.equal(attempts, 1, `expected exactly 1 upstream connect attempt on 402 without explicit user start, got ${attempts}:\n${output.log}`)
+  }, { connectScript: '402' })
+
+  // And when explicit user intent (`start` without epoch) arrives after a single 402 clears, it reconnects cleanly:
+  await withBridge(async ({ ws, waitFor, output }) => {
+    ws.on('message', raw => {
+      const m = JSON.parse(raw)
+      if (m.type === 'epoch_loss') {
+        ws.send(JSON.stringify({ type: 'start', epoch: m.epoch }))
+      }
+    })
+    ws.send(JSON.stringify({ type: 'speech_epoch', epoch: 1 }))
+    ws.send(JSON.stringify({ type: 'start' }))
+    await waitFor(m => m.type === 'epoch_error' && m.epoch === 1)
+    await new Promise(r => setTimeout(r, 120))
+    assert.equal((output.log.match(/\[mock-sdk\] connect attempt #/g) || []).length, 1)
+
+    // Explicit user start (no epoch) clears the 402 block and connects immediately:
+    ws.send(JSON.stringify({ type: 'start' }))
+    await waitFor(m => m.type === 'epoch_ready' && m.epoch === 1)
+    ws.send(frame(2, true))
+    const transcript = await waitFor(m => m.type === 'transcript' && m.text === 'Fresh words.')
+    assert.equal(transcript.epoch, 1)
+  }, { connectScript: '402,ok' })
+})
+
+test('transient upstream connect failure backs off same-epoch recovery start instead of tight-looping, then recovers epoch_ready', async () => {
+  await withBridge(async ({ ws, waitFor, output }) => {
+    ws.on('message', raw => {
+      const m = JSON.parse(raw)
+      if (m.type === 'epoch_loss') {
+        ws.send(JSON.stringify({ type: 'start', epoch: m.epoch }))
+      }
+    })
+    ws.send(JSON.stringify({ type: 'speech_epoch', epoch: 1 }))
+    ws.send(JSON.stringify({ type: 'start' }))
+
+    await waitFor(m => m.type === 'epoch_loss' && m.epoch === 1)
+    await new Promise(r => setTimeout(r, 200))
+    const earlyAttempts = (output.log.match(/\[mock-sdk\] connect attempt #/g) || []).length
+    assert.equal(earlyAttempts, 1, `same-epoch recovery must honor 1s backoff rather than redialing immediately, got ${earlyAttempts}`)
+
+    // After the 1s initial backoff elapses, the scheduled same-epoch recovery connects and opens epoch 1:
+    await waitFor(m => m.type === 'epoch_ready' && m.epoch === 1, 160)
+    ws.send(frame(2, true))
+    const transcript = await waitFor(m => m.type === 'transcript' && m.text === 'Fresh words.')
+    assert.equal(transcript.epoch, 1)
+  }, { connectScript: 'reset,ok' })
 })
