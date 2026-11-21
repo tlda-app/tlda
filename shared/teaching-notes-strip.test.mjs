@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import test from 'node:test'
+import { parse } from 'parse5'
 
-import { assertNoTeachingNotes, stripTeachingNotes } from './teaching-notes-strip.mjs'
+import { assertNoTeachingNotes, isTldaStructuralComment, stripTeachingNotes } from './teaching-notes-strip.mjs'
 import { foldHiddenOnlySlides } from '../server/lib/slides-parser.mjs'
 
 test('presenter notes and .discussion blocks are cut out, nested ones with them, and nothing else changes', () => {
@@ -66,4 +68,147 @@ test('assertNoTeachingNotes refuses unhidden .library slide sections and accepts
   assert.throws(() => assertNoTeachingNotes(halfHidden, 'deck.html'), /unhidden \.library slide section \(#lib-child\)/)
   const folded = foldHiddenOnlySlides(unhiddenDeck, { includeLibrary: false })
   assert.doesNotThrow(() => assertNoTeachingNotes(folded, 'deck.html'))
+})
+
+function summarizePublishedDeckHtml(html) {
+  let presenterNotes = 0
+  let nonStructuralComments = 0
+  let chatMarkerComments = 0
+  const structuralMarkers = []
+  const leafSlides = []
+  const ids = new Set()
+  const hrefs = []
+  const visit = node => {
+    if (node.nodeName === '#comment') {
+      if (isTldaStructuralComment(node.data)) structuralMarkers.push(node.data)
+      else {
+        nonStructuralComments += 1
+        if (/chat#\d+|tlda-chat|10\d{5,}/i.test(node.data)) chatMarkerComments += 1
+      }
+      return
+    }
+    if (node.tagName) {
+      const id = node.attrs?.find(attr => attr.name === 'id')?.value
+      if (id) ids.add(id)
+      const href = node.attrs?.find(attr => attr.name === 'href')?.value
+      if (node.tagName === 'a' && href) hrefs.push(href)
+      const cls = new Set(String(node.attrs?.find(attr => attr.name === 'class')?.value || '').split(/\s+/).filter(Boolean))
+      if ((node.tagName === 'aside' || node.tagName === 'div') && cls.has('notes')) presenterNotes += 1
+      if (node.tagName === 'section' && (cls.has('slide') || id === 'title-slide')) {
+        const hasChildSlide = (node.childNodes || []).some(child => child.tagName === 'section')
+        if (!hasChildSlide) {
+          let heading = ''
+          const findHeading = item => {
+            if (/^h[1-6]$/.test(item.tagName || '') && !heading) {
+              const parts = []
+              const walkText = cur => {
+                if (cur.nodeName === '#text') parts.push(cur.value)
+                for (const sub of cur.childNodes || []) walkText(sub)
+              }
+              walkText(item)
+              heading = parts.join('').trim().replace(/\s+/g, ' ')
+            }
+            for (const sub of item.childNodes || []) findHeading(sub)
+          }
+          findHeading(node)
+          leafSlides.push({ id: id || null, heading })
+        }
+      }
+    }
+    for (const child of node.childNodes || []) visit(child)
+    if (node.content) visit(node.content)
+  }
+  visit(parse(html))
+  return { presenterNotes, nonStructuralComments, chatMarkerComments, structuralMarkers, leafSlides, ids, hrefs }
+}
+
+test('comment-only published deck gate: strips 34 chat-marker comments with zero presenter notes while preserving publication markers, schedule link, 21 body slides through Making the Case, and homework anchors', () => {
+  const slideDefs = Array.from({ length: 21 }, (_, idx) => {
+    const n = idx + 1
+    if (n === 4) return { id: 'their-peers', title: 'Their Peers' }
+    if (n === 9) return { id: 'what-do-we-do-about-it', title: 'What Do We Do About It?' }
+    if (n === 15) return { id: 'neymans-formula', title: 'Variance Formula' }
+    if (n === 21) return { id: 'making-the-case', title: 'Making the Case' }
+    return { id: `slide-${n}`, title: `Slide ${n}` }
+  })
+  const chatComments = Array.from({ length: 34 }, (_, idx) => `<!-- internal reference chat#${10000000 + idx} -->`).join('\n')
+  const extraComments = Array.from({ length: 8 }, (_, idx) => `<!-- build note ${idx + 1} -->`).join('\n')
+  const deck = [
+    '<!doctype html><html><head>',
+    '<!--tlda-publication-head--><meta name="viewport" content="width=device-width"><!--/tlda-publication-head-->',
+    '</head><body>',
+    '<nav><a id="schedule-link" href="../../index.html">Schedule</a></nav>',
+    chatComments,
+    extraComments,
+    '<div class="reveal"><div class="slides">',
+    '<section id="title-slide" class="quarto-title-block center"><h1>Precision and Power</h1></section>',
+    ...slideDefs.map(slide => `<section id="${slide.id}" class="slide level2"><h2>${slide.title}</h2><p>Body.</p></section>`),
+    '</div></div>',
+    '<!--tlda-publication-body--><script>window.__pub = 1;</script><!--/tlda-publication-body-->',
+    '<!--tlda-file-app-switch--><a href="../../../app.html?location=static%2Fbook%2Fdecks%2Fexample-deck.html" hidden>Open in App</a><!--/tlda-file-app-switch-->',
+    '</body></html>',
+  ].join('\n')
+
+  const before = summarizePublishedDeckHtml(deck)
+  assert.equal(before.presenterNotes, 0)
+  assert.equal(before.chatMarkerComments, 34)
+  assert.equal(before.nonStructuralComments, 42)
+  assert.throws(() => assertNoTeachingNotes(deck, 'static/book/decks/example-deck.html'), /unstripped HTML comment/)
+
+  const { html: stripped, removed } = stripTeachingNotes(deck)
+  assert.equal(removed, 42)
+  assert.doesNotThrow(() => assertNoTeachingNotes(stripped, 'static/book/decks/example-deck.html'))
+
+  const after = summarizePublishedDeckHtml(stripped)
+  assert.equal(after.presenterNotes, 0)
+  assert.equal(after.chatMarkerComments, 0)
+  assert.equal(after.nonStructuralComments, 0)
+  assert.deepEqual(after.structuralMarkers, [
+    'tlda-publication-head',
+    '/tlda-publication-head',
+    'tlda-publication-body',
+    '/tlda-publication-body',
+    'tlda-file-app-switch',
+    '/tlda-file-app-switch',
+  ])
+  assert.ok(after.hrefs.includes('../../index.html'))
+  assert.equal(after.leafSlides.length, 22)
+  assert.equal(after.leafSlides.length - 1, 21)
+  assert.deepEqual(after.leafSlides, before.leafSlides)
+  assert.deepEqual(after.leafSlides.at(-1), { id: 'making-the-case', heading: 'Making the Case' })
+  for (const anchor of ['their-peers', 'what-do-we-do-about-it', 'neymans-formula']) {
+    assert.ok(after.ids.has(anchor), `expected anchor #${anchor} preserved`)
+  }
+})
+
+test('optional live Git-blob regression check for comment-only published deck', {
+  skip: !(process.env.TLDA_COMMENT_FIXTURE_REPO && process.env.TLDA_COMMENT_FIXTURE_BLOB),
+}, () => {
+  const raw = execFileSync(
+    'git',
+    ['-C', process.env.TLDA_COMMENT_FIXTURE_REPO, 'cat-file', '-p', process.env.TLDA_COMMENT_FIXTURE_BLOB],
+    { encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 },
+  )
+  const before = summarizePublishedDeckHtml(raw)
+  assert.equal(before.presenterNotes, 0)
+  assert.equal(before.chatMarkerComments, 34)
+  assert.throws(() => assertNoTeachingNotes(raw, 'published-deck.html'), /unstripped HTML comment/)
+
+  const { html: stripped, removed } = stripTeachingNotes(raw)
+  assert.equal(removed, before.nonStructuralComments)
+  assert.doesNotThrow(() => assertNoTeachingNotes(stripped, 'published-deck.html'))
+
+  const after = summarizePublishedDeckHtml(stripped)
+  assert.equal(after.chatMarkerComments, 0)
+  assert.equal(after.nonStructuralComments, 0)
+  assert.deepEqual(after.structuralMarkers, before.structuralMarkers)
+  assert.ok(after.structuralMarkers.includes('tlda-publication-head'))
+  assert.ok(after.structuralMarkers.includes('tlda-publication-body'))
+  assert.ok(after.structuralMarkers.includes('tlda-file-app-switch'))
+  assert.equal(after.leafSlides.length - 1, 21)
+  assert.deepEqual(after.leafSlides, before.leafSlides)
+  assert.deepEqual(after.leafSlides.at(-1), { id: 'making-the-case', heading: 'Making the Case' })
+  for (const anchor of ['their-peers', 'what-do-we-do-about-it', 'neymans-formula']) {
+    assert.ok(after.ids.has(anchor), `expected homework anchor #${anchor} preserved`)
+  }
 })
