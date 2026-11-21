@@ -1,5 +1,6 @@
 import { useMemo, useEffect, useRef, useState, useCallback, useContext, createContext, useSyncExternalStore, Component } from 'react'
 import type { ReactNode, ErrorInfo } from 'react'
+import { createPortal } from 'react-dom'
 const _pageLoadStart = typeof performance !== 'undefined' ? performance.now() : 0
 import {
   Tldraw,
@@ -1369,10 +1370,10 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
           used to sit here is gone: it was its own chrome rather than a shape,
           which is why it never looked like the dock it embedded. */}
       </div>
-      {editorRef.current && (
+      {editorRef.current && createPortal(
         <div className="managed-surface-overlay-owner">
           <AnnotationViewer mainEditor={editorRef.current} />
-        </div>
+        </div>, editorRef.current.getContainer(),
       )}
     </>
   )

@@ -108,9 +108,9 @@ const sourcePointer = [
 ]
 // The lines of a held conflict's regions, marked with the pointed-block band and
 // gutter bar. `initial` seeds a freshly built editor with the regions already
-// known; `onDocChanged` lets the notice re-read where the regions are.
+// known. The main update listener keeps an active notice's text current.
 const setConflictLines = StateEffect.define<{ from: number; to: number }[]>()
-function conflictRegionMarks(initial: () => { from: number; to: number }[], onDocChanged: (text: string) => void) {
+function conflictRegionMarks(initial: () => { from: number; to: number }[]) {
   const field = StateField.define<{ from: number; to: number }[]>({
     create: initial,
     update(value, tr) {
@@ -135,7 +135,6 @@ function conflictRegionMarks(initial: () => { from: number; to: number }[], onDo
     field,
     EditorView.decorations.compute([field], state => ranges(state, pointedLine) as DecorationSet),
     gutterLineClass.compute([field], state => ranges(state, pointedGutterMarker)),
-    EditorView.updateListener.of((update) => { if (update.docChanged) onDocChanged(update.state.doc.toString()) }),
   ]
 }
 function showPointedBlock(view: EditorView | null, block: { from: number; to: number } | null) {
@@ -1096,6 +1095,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   const conflictScrolledRef = useRef<string | null>(null)
   const [choosingIncoming, setChoosingIncoming] = useState(false)
   const statusRef = useRef(status)
+  const statusTextRef = useRef(statusText)
   const lookupRef = useRef<LookupData | null>(null)
   const conflictFilesRef = useRef<string[]>([])
   const conflictRawTextRef = useRef('')
@@ -1185,9 +1185,15 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   }, [])
 
   useEffect(() => { statusRef.current = status }, [status])
+  useEffect(() => { statusTextRef.current = statusText }, [statusText])
   useEffect(() => { trackedAnchorRef.current = trackedAnchor }, [trackedAnchor])
   useEffect(() => { vimModeRef.current = vimMode }, [vimMode])
-  useEffect(() => { conflictFilesRef.current = conflictFiles }, [conflictFiles])
+  useEffect(() => {
+    conflictFilesRef.current = conflictFiles
+    // A hold can arrive without a document transaction. Start its notice with
+    // the current buffer, then keep it current only while the hold is active.
+    if (conflictFiles.includes(normalizeFile(file))) setConflictDocText(fullSourceRef.current)
+  }, [conflictFiles, file])
   useEffect(() => {
     if (status !== 'error' && !sourceConnectionNotice) {
       clearChromeCondition(sourceErrorConditionId)
@@ -1891,8 +1897,9 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
     saveSeqRef.current += 1
     if (writeTimerRef.current) window.clearTimeout(writeTimerRef.current)
     const pause = saveTriggerRef.current === 'pause'
-    setStatus('dirty')
-    setStatusText(pause ? 'Sync pending...' : 'Not sent for a build yet')
+    if (statusRef.current !== 'dirty') setStatus('dirty')
+    const message = pause ? 'Sync pending...' : 'Not sent for a build yet'
+    if (statusTextRef.current !== message) setStatusText(message)
     if (sourceRoomSocketRef.current?.readyState !== WebSocket.OPEN) showSourceRoomDisconnected()
     // Without the pause trigger the write waits, armed, for a boundary.
     writeTimerRef.current = pause
@@ -2259,7 +2266,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
             yCollab(ytext, null),
             slidePeek(() => fileRef.current, () => doc?.projectName ?? null),
             sourcePointer,
-            conflictRegionMarks(() => conflictLinesRef.current, setConflictDocText),
+            conflictRegionMarks(() => conflictLinesRef.current),
             ...(mergeDocs
               ? [unifiedMergeView({
                   original: mergeDocs.originalText,
@@ -2287,7 +2294,8 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
 	              if (!update.docChanged) return
 	              const currentText = update.state.doc.toString()
 	              fullSourceRef.current = currentText
-	              setPreviewSourceText(currentText)
+	              if (qmdFaceRef.current === 'preview') setPreviewSourceText(currentText)
+              if (conflictFilesRef.current.includes(normalizeFile(file))) setConflictDocText(currentText)
               currentHasConflictMarkers = conflictMarkersAfterChanges(currentHasConflictMarkers, update.changes, update.state.doc)
               setSourceHasConflictMarkers(currentHasConflictMarkers)
               if (sourceRoomRemoteUpdateRef.current) {

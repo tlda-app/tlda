@@ -433,11 +433,35 @@ const rangeKey = (range: { from: number; to: number }) => `${range.from}:${range
 // list item, or a code fence.
 const MARKDOWN_FOLD_OPENER = /^\s*(?:#{1,6}(?:\s|$)|(?:[-+*]|\d+[.)])\s|`{3,}|~{3,})/
 
+// Editing words inside a prose/list line cannot move a structural boundary.
+// Keep this narrow: only one local typed change, beyond the unchanged line
+// prefix, with no fence/heading/HTML syntax or newline on either side. Remote
+// replacements, undo, indentation and structural edits still reconcile folds.
+function editsOnlyWords(tr: Transaction): boolean {
+  if (!tr.isUserEvent('input.type')) return false
+  let count = 0
+  let safe = false
+  tr.changes.iterChanges((from, to, fromB, toB, inserted) => {
+    if (++count !== 1) { safe = false; return }
+    const before = tr.startState.doc.lineAt(from)
+    const after = tr.newDoc.lineAt(fromB)
+    if (to > before.to || toB > after.to || inserted.lines !== 1) return
+    const prefix = /^[ \t]*(?:(?:[-+*]|\d+[.)])[ \t]+)?[\p{L}\p{N}]/u.exec(before.text)
+    if (!prefix || from < before.from + prefix[0].length) return
+    if (/[#:`~<>{}[\]\\]/.test(before.text + after.text)) return
+    if (!/^[\p{L}\p{N} ]*$/u.test(inserted.toString())
+      || !/^[\p{L}\p{N} ]*$/u.test(tr.startState.doc.sliceString(from, to))) return
+    safe = before.text.slice(0, prefix[0].length) === after.text.slice(0, prefix[0].length)
+  })
+  return count === 1 && safe
+}
+
 /**
  * Folds follow the document's structure through every change.
  */
 export const structuralFolds: Extension = EditorState.transactionExtender.of(tr => {
   if (!tr.docChanged) return null
+  if (editsOnlyWords(tr)) return null
   const state = tr.state
   const effects: StateEffect<unknown>[] = []
   const additions: { from: number; to: number }[] = []
