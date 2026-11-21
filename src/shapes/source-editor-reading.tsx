@@ -1,4 +1,4 @@
-import { EditorState, Prec, StateField, type Extension, type Range } from '@codemirror/state'
+import { EditorState, Prec, StateField, type Extension, type Range, type Transaction } from '@codemirror/state'
 import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view'
 import { createRoot, type Root } from 'react-dom/client'
 import { parseDeckOutline, type DeckOutlineItem, type DeckOutlineNote } from '../../shared/deck-outline.mjs'
@@ -119,6 +119,37 @@ export function outlineReading(options: ReadingOptions): Extension {
     return { rows, pictures, macroKey, rendered }
   }
   type ReadingSource = ReturnType<typeof readSource>
+  const selectedRow = (state: EditorState, source: ReadingSource) => {
+    if (state.selection.ranges.length !== 1 || !state.selection.main.empty) return null
+    const number = state.doc.lineAt(state.selection.main.head).number
+    for (const [start, row] of source.rows) if (number >= start && number <= row.endLine) return start
+    return null
+  }
+  // A selected reading row is already raw source. Ordinary text edits inside
+  // it cannot affect another row's rendering. Keep the existing decorations
+  // mapped until the caret leaves; syntax, line and prefix changes still parse
+  // immediately. Pictures retain their existing title/id update behavior.
+  const plainRowEdit = (tr: Transaction, source: ReadingSource, row: number) => {
+    let plain = true
+    tr.changes.iterChanges((from, to, fromNew, toNew, inserted) => {
+      if (!plain) return
+      const oldLine = tr.startState.doc.lineAt(from), newLine = tr.newDoc.lineAt(fromNew)
+      const entry = source.rows.get(row)!
+      if (to > oldLine.to || inserted.lines !== 1 || oldLine.number < row || oldLine.number > entry.endLine) {
+        plain = false; return
+      }
+      const prefix = (text: string) => text.match(/^\s*(?:#{1,6}\s+|[-+*]\s+|\d+[.)]\s+)?/)![0]
+      const oldPrefix = prefix(oldLine.text), newPrefix = prefix(newLine.text)
+      const changed = tr.startState.doc.sliceString(from, to) + inserted.toString()
+      plain = /^[\p{L}\p{N} ]*$/u.test(changed)
+        && oldPrefix === newPrefix && from >= oldLine.from + oldPrefix.length
+        && toNew <= newLine.to && newLine.number === oldLine.number
+        && !/[{}<>\\]|:::|---|```|~~~|\$\$/.test(oldLine.text + newLine.text)
+        && oldLine.text.trim().length > oldPrefix.trim().length
+        && newLine.text.trim().length > newPrefix.trim().length
+    })
+    return plain
+  }
   const decorate = (state: EditorState, source: ReadingSource) => {
     const ranges: Range<Decoration>[] = []
     const visible: { from: number; to: number }[] = []
@@ -152,15 +183,23 @@ export function outlineReading(options: ReadingOptions): Extension {
     }
     return { decorations: Decoration.set(ranges, true), hidden }
   }
-  const field = StateField.define<{ source: ReadingSource; decorations: DecorationSet; hidden: { from: number; to: number }[] }>({
+  const field = StateField.define<{ source: ReadingSource; dirtyRow: number | null; decorations: DecorationSet; hidden: { from: number; to: number }[] }>({
     create(state) {
       const source = readSource(state.doc.toString())
-      return { source, ...decorate(state, source) }
+      return { source, dirtyRow: null, ...decorate(state, source) }
     },
     update(value, tr) {
       if (!tr.docChanged && !tr.selection) return value
-      const source = tr.docChanged ? readSource(tr.newDoc.toString(), value.source) : value.source
-      return { source, ...decorate(tr.state, source) }
+      const row = selectedRow(tr.startState, value.source)
+      if (!options.pictures && row !== null && (value.dirtyRow === null || value.dirtyRow === row)
+        && (!tr.docChanged || plainRowEdit(tr, value.source, row))
+        && selectedRow(tr.state, value.source) === row) {
+        if (!tr.docChanged) return value
+        return { ...value, dirtyRow: row, decorations: value.decorations.map(tr.changes),
+          hidden: value.hidden.map(gap => ({ from: tr.changes.mapPos(gap.from, 1), to: tr.changes.mapPos(gap.to, -1) })) }
+      }
+      const source = tr.docChanged || value.dirtyRow !== null ? readSource(tr.newDoc.toString(), value.source) : value.source
+      return { source, dirtyRow: null, ...decorate(tr.state, source) }
     },
     // A folded body's control must win where its range starts at the same
     // boundary as omitted setup source, including after Notes reconfiguration.

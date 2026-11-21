@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { registerHooks } from 'node:module'
 import { JSDOM } from 'jsdom'
+import type { Extension, StateField } from '@codemirror/state'
 
 registerHooks({ load(url, context, next) {
   if (url.endsWith('.css')) return { format: 'module', shortCircuit: true, source: '' }
@@ -26,6 +27,7 @@ const {codeFolding, foldEffect, unfoldEffect} = await import('@codemirror/langua
 const {outlineReading} = await import('../src/shapes/source-editor-reading')
 const {quartoLockExtension} = await import('../src/shapes/source-editor-lock')
 const {foldToDepth, quartoCodeFolding, structuralFolds} = await import('../src/shapes/source-editor-fold')
+const readingField = (extension: Extension) => (extension as readonly Extension[])[0] as StateField<{ source: object }>
 
 const scaffoldDeck = ['---', 'title: Deck metadata', '---', '# Section', '## Slide',
   '<!-- author-only comment -->', '::: {.hidden}', '```{r}', '#| include: false', 'hidden_setup()', '```', ':::',
@@ -226,6 +228,58 @@ test('slide unfold controls survive reading reconfiguration before the folding e
       assert.equal(view.state.doc.toString(),scaffoldDeck)
     }
   } finally {view.destroy()}
+})
+
+test('typing in a selected row defers parsing until departure and preserves hidden boundaries and history', () => {
+  const source='# Section\n## Slide\n- Ordinary beat\n<!-- hidden -->\n::: {.notes}\n- `reference`: Speaker words\n:::\n## Next\n- Last\n'
+  for (const target of ['## Slide', '- Ordinary beat', '- `reference`: Speaker words']) {
+    const extension=outlineReading({project:'deck',file:'deck.qmd',pictures:false,notes:true,macros:{},jump:()=>{}})
+    const field=readingField(extension)
+    const at=source.indexOf(target)+target.length
+    const view=new EditorView({parent:document.body,state:EditorState.create({doc:source,selection:{anchor:at},extensions:[markdown(),history(),extension]})})
+    try {
+      const parsed=view.state.field(field).source
+      for (let n=0;n<40;n++) {
+        const end=view.state.selection.main.head
+        view.dispatch({changes:{from:end,insert:'x'},selection:{anchor:end+1},userEvent:'input.type'})
+        assert.equal(view.state.field(field).source,parsed,'ordinary typing must not reparse the deck')
+      }
+      assert.doesNotMatch(view.contentDOM.textContent||'',/hidden|\.notes/)
+      assert.match(view.contentDOM.textContent||'',/xxxxxxxx/)
+      view.dispatch({selection:{anchor:0}})
+      assert.notEqual(view.state.field(field).source,parsed)
+      assert.match(view.contentDOM.textContent||'',/xxxxxxxx/,'leaving renders the current row, not the old parsed text')
+      assert.equal(undo(view),true)
+      assert.equal(view.state.doc.toString(),source)
+      assert.equal(redo(view),true)
+      assert.match(view.state.doc.toString(),/xxxxxxxx/)
+    } finally {view.destroy()}
+  }
+})
+
+test('structural edits, other-row updates and selection ranges invalidate deferred reading immediately', () => {
+  for (const insert of ['\n', '#', ':::', '<!--', '-->', '---', '```', '~~~', '$$', '\\newcommand', '\\DeclareMathOperator']) {
+    const source='# Section\n## Slide\n- Ordinary beat\n## Next\n'
+    const extension=outlineReading({project:'deck',file:'deck.qmd',pictures:false,macros:{},jump:()=>{}})
+    const field=readingField(extension)
+    let state=EditorState.create({doc:source,selection:{anchor:source.indexOf('beat')+4},extensions:[extension]})
+    state=state.update({changes:{from:state.selection.main.head,insert:'x'}}).state
+    const parsed=state.field(field).source
+    state=state.update({changes:{from:state.selection.main.head,insert}}).state
+    assert.notEqual(state.field(field).source,parsed,insert)
+  }
+  const source='# Section\n## Slide\n- Ordinary beat\n## Next\n'
+  const extension=outlineReading({project:'deck',file:'deck.qmd',pictures:false,macros:{},jump:()=>{}})
+  const field=readingField(extension)
+  let state=EditorState.create({doc:source,selection:{anchor:source.indexOf('beat')+4},extensions:[extension]})
+  state=state.update({changes:{from:state.selection.main.head,insert:'x'}}).state
+  let parsed=state.field(field).source
+  state=state.update({changes:{from:source.indexOf('Slide')+5,insert:'Remote'}}).state
+  assert.notEqual(state.field(field).source,parsed)
+  state=state.update({changes:{from:state.selection.main.head,insert:'x'}}).state
+  parsed=state.field(field).source
+  state=state.update({selection:{anchor:0,head:state.doc.length}}).state
+  assert.notEqual(state.field(field).source,parsed)
 })
 
 test.after(()=>dom.window.close())

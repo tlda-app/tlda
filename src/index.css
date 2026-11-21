@@ -35,7 +35,7 @@ body {
 .managed-surface-overlay-owner {
   position: fixed;
   inset: 0;
-  z-index: var(--tlda-z-top-control-popover);
+  z-index: var(--tlda-z-modal-popover);
   pointer-events: none;
 }
 

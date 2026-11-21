@@ -55,6 +55,7 @@ const { quartoEditing } = await import('../src/shapes/source-editor-quarto')
 const {
   quartoLockExtension,
   scanHeadingLocks,
+  getHeadingLocks,
   toggleHeadingLockLine,
   allowLockToggleAnnotation,
 } = await import('../src/shapes/source-editor-lock')
@@ -78,6 +79,22 @@ test('toggleHeadingLockLine adds and removes .locked cleanly while preserving #i
     { nextLine: '## Parked {#s-park .library from=boot@a1b2c3d}', locked: false },
   )
   assert.equal(toggleHeadingLockLine('### Subheading'), null)
+})
+
+test('mapped locks agree with a full scan after body edits and structural boundaries', () => {
+  let state=EditorState.create({doc:'# Open\n## Editable\n- body\n## Protected {.locked}\n- keep\n',extensions:[quartoLockExtension({isRemoteSync:()=>true})]})
+  const change=(from:number,to:number,insert:string)=>{
+    state=state.update({changes:{from,to,insert}}).state
+    assert.deepEqual(getHeadingLocks(state),scanHeadingLocks(state))
+  }
+  for(let n=0;n<40;n++)change(state.doc.line(3).to,state.doc.line(3).to,'x')
+  change(state.doc.line(3).from,state.doc.line(3).from+2,'')
+  change(state.doc.line(3).from,state.doc.line(3).from,'## ')
+  change(0,0,'---\ntitle: Demo\n...\n')
+  change(state.doc.line(3).from,state.doc.line(3).to,'closed')
+  change(state.doc.line(3).from,state.doc.line(3).to,'...')
+  change(state.doc.length,state.doc.length,'```\n## Not a heading\n```\n')
+  change(state.doc.length,state.doc.length,'## New {.locked}\n')
 })
 
 test('scanHeadingLocks & quartoLockExtension refuse local edits inside locked # sections and ## slides while allowing gutter unlock', () => {

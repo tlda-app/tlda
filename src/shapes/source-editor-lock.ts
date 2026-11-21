@@ -168,7 +168,19 @@ export function scanHeadingLocks(state: EditorState): ScannedHeadingLock[] {
 const headingLocksField = StateField.define<ScannedHeadingLock[]>({
   create: state => scanHeadingLocks(state),
   update(value, tr) {
-    return tr.docChanged ? scanHeadingLocks(tr.state) : value
+    if (!tr.docChanged) return value
+    let rescan = false
+    tr.changes.iterChanges((from, to, fromNew, _toNew, inserted) => {
+      const oldLine = tr.startState.doc.lineAt(from)
+      const newLine = tr.newDoc.lineAt(fromNew)
+      // No heading, fence, attribute or frontmatter boundary can change here.
+      // Line numbers and titles are unchanged; only the absolute spans move.
+      if (to > oldLine.to || inserted.lines !== 1
+        || /[#{}`~]|---|\.\.\./.test(oldLine.text + newLine.text)) rescan = true
+    })
+    return rescan ? scanHeadingLocks(tr.state) : value.map(lock => ({
+      ...lock, from: tr.changes.mapPos(lock.from, 1), to: tr.changes.mapPos(lock.to, 1),
+    }))
   },
 })
 

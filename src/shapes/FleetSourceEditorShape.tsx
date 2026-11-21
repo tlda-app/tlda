@@ -32,6 +32,7 @@ import { quartoLockExtension, toggleHeadingLockInView } from './source-editor-lo
 import { DeckOutlinePreviewFace, type PreviewOutlineDepth } from './DeckOutlinePreviewFace'
 import { outlineReading } from './source-editor-reading'
 import { cursorLaserPoints } from './source-cursor-laser'
+import { hasConflictMarkers, conflictMarkersAfterChanges } from './source-editor-conflict-markers'
 import { useProjectPreambleMacros } from '../fleet/useProjectPreambleMacros'
 import { getActiveMacros } from '../katexMacros'
 import { parseDeckOutline } from '../../shared/deck-outline.mjs'
@@ -624,10 +625,6 @@ function conflictedTextFor(payload: any, sourcePath: string): string | null {
   } catch {
     return null
   }
-}
-
-function hasConflictMarkers(text: string) {
-  return text.includes('<<<<<<<') || text.includes('=======') || text.includes('>>>>>>>')
 }
 
 type ConflictSide = 'ours' | 'theirs'
@@ -2240,7 +2237,8 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
         sourceWindowRef.current = sourceWindow
         savedTextRef.current = text
         loadedSourceRevisionRef.current = sourceRevision
-        setSourceHasConflictMarkers(hasConflictMarkers(editorText))
+        let currentHasConflictMarkers = hasConflictMarkers(editorText)
+        setSourceHasConflictMarkers(currentHasConflictMarkers)
         const startState = EditorState.create({
           doc: editorText,
           extensions: [
@@ -2290,11 +2288,12 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
 	              const currentText = update.state.doc.toString()
 	              fullSourceRef.current = currentText
 	              setPreviewSourceText(currentText)
-              setSourceHasConflictMarkers(hasConflictMarkers(currentText))
+              currentHasConflictMarkers = conflictMarkersAfterChanges(currentHasConflictMarkers, update.changes, update.state.doc)
+              setSourceHasConflictMarkers(currentHasConflictMarkers)
               if (sourceRoomRemoteUpdateRef.current) {
-                if (!hasConflictMarkers(currentText)) savedTextRef.current = currentText
-                setStatus(hasConflictMarkers(currentText) ? 'dirty' : 'ready')
-                setStatusText(hasConflictMarkers(currentText) ? 'Resolve conflict markers' : trackedAnchorStatusText(sourceWindowRef.current))
+                if (!currentHasConflictMarkers) savedTextRef.current = currentText
+                setStatus(currentHasConflictMarkers ? 'dirty' : 'ready')
+                setStatusText(currentHasConflictMarkers ? 'Resolve conflict markers' : trackedAnchorStatusText(sourceWindowRef.current))
                 return
               }
 	              if (currentText === savedTextRef.current) {
@@ -2308,7 +2307,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
                 if (writeTimerRef.current) window.clearTimeout(writeTimerRef.current)
                 writeTimerRef.current = null
                 setStatus('dirty')
-                setStatusText(hasConflictMarkers(currentText) ? 'Resolve conflict markers' : 'Ready to resolve')
+                setStatusText(currentHasConflictMarkers ? 'Resolve conflict markers' : 'Ready to resolve')
                 return
               }
               queueWrite()

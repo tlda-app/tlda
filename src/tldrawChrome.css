@@ -15,6 +15,7 @@
   --tlda-z-top-control: 11000;
   --tlda-z-top-control-popover: 11001;
   --tlda-z-modal: 12000;
+  --tlda-z-modal-popover: 12001;
   /* Fog, not white (Skip, 2026-10-06, after asking six times): "anything but
      fucking white ... tlda's fog background color". Embedded documents are
      deliberately transparent so the canvas shows through, so this is the
