@@ -8,6 +8,7 @@ import test from 'node:test'
 
 import { materializeAcceptedRevision } from './revision-tree-materializer.mjs'
 import { createSourceGitStore } from './source-git-store.mjs'
+import { cloneTree } from './build-instance.mjs'
 
 function fixture(files) {
   const rows = files.map(([path, mode, content]) => ({ path, mode, content: Buffer.from(content) }))
@@ -175,4 +176,67 @@ test('reports the files and bytes it wrote, counting each resolved link once', a
     })
     assert.deepEqual(written, { files: 4, bytes: 16 })
   } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('clones repeated self-contained directory aliases independently within one materialization', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-revision-directory-clone-'))
+  try {
+    const f = fixture([
+      ['a/data', '120000', '../data'],
+      ['b/data', '120000', '../data'],
+      ['data/value.csv', '100644', 'value\n'],
+      ['data/tool', '100755', '#!/bin/sh\n'],
+      ['c/shared', '120000', '../shared'],
+      ['d/shared', '120000', '../shared'],
+      ['shared/code.qmd', '120000', 'generated/code.qmd'],
+    ])
+    const clones = []
+    const result = await materializeAcceptedRevision({ ...f, destination: root,
+      cloneDirectory: async (from, to) => { clones.push([from, to]); await cloneTree(from, to) },
+    })
+    assert.deepEqual(clones, [[join(root, 'a/data'), join(root, 'b/data')]])
+    for (const path of ['a/data', 'b/data', 'data']) {
+      assert.equal(lstatSync(join(root, path)).isSymbolicLink(), false)
+      assert.equal(readFileSync(join(root, path, 'value.csv'), 'utf8'), 'value\n')
+      assert.equal(lstatSync(join(root, path, 'tool')).mode & 0o777, 0o755)
+    }
+    writeFileSync(join(root, 'b/data/value.csv'), 'changed')
+    assert.equal(readFileSync(join(root, 'a/data/value.csv'), 'utf8'), 'value\n')
+    assert.equal(readFileSync(join(root, 'data/value.csv'), 'utf8'), 'value\n')
+    mkdirSync(join(root, 'shared/generated'), { recursive: true })
+    writeFileSync(join(root, 'shared/generated/code.qmd'), 'generated')
+    for (const path of ['c/shared', 'd/shared']) {
+      assert.equal(lstatSync(join(root, path)).isSymbolicLink(), true)
+      assert.equal(readFileSync(join(root, path, 'code.qmd'), 'utf8'), 'generated')
+    }
+    assert.deepEqual(result, { files: 9, bytes: 48 + 9 + 9 + 18 })
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('a directory clone failure remains a materialization failure', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-revision-clone-failure-'))
+  try {
+    await assert.rejects(materializeAcceptedRevision({
+      ...fixture([['a', '120000', 'data'], ['b', '120000', 'data'], ['data/x', '100644', 'x']]),
+      destination: root, cloneDirectory: async () => { throw new Error('clone refused') },
+    }), /clone refused/)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('pre-seeded directories neither receive nested clones nor seed unrelated cache files into aliases', async () => {
+  for (const seeded of ['a', 'b']) {
+    const root = mkdtempSync(join(tmpdir(), 'tlda-revision-clone-seeded-'))
+    try {
+      mkdirSync(join(root, seeded, 'cache'), { recursive: true })
+      writeFileSync(join(root, seeded, 'cache/kept'), 'cache')
+      const result = await materializeAcceptedRevision({
+        ...fixture([['a', '120000', 'data'], ['b', '120000', 'data'], ['data/x', '100644', 'x']]),
+        destination: root, cloneDirectory: async () => { assert.fail('seeded directories cannot be clone inputs or outputs') },
+      })
+      assert.equal(readFileSync(join(root, seeded, 'cache/kept'), 'utf8'), 'cache')
+      assert.throws(() => lstatSync(join(root, seeded === 'a' ? 'b' : 'a', 'cache')), /ENOENT/)
+      assert.equal(readFileSync(join(root, 'b/x'), 'utf8'), 'x')
+      assert.deepEqual(result, { files: 3, bytes: 3 })
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  }
 })

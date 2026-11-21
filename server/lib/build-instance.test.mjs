@@ -83,6 +83,24 @@ test('materializes tracked symbolic links as admitted regular files', async () =
   }
 })
 
+test('qmd instance assembly clones repeated private directory aliases', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-build-instance-directory-clone-'))
+  try {
+    const bytes = new Map([['a', Buffer.from('data')], ['b', Buffer.from('data')], ['data/x', Buffer.from('x')]])
+    const lifecycle = {
+      async readRevision() { return { id: 'revision', files: [...bytes.keys()].map(path => ({ path, mode: path === 'data/x' ? '100644' : '120000' })) } },
+      async readRevisionFiles(_revision, paths) { return new Map(paths.map(path => [path, bytes.get(path)])) },
+    }
+    const instance = await materializeBuildInstance({ name: 'example', sourceRevision: 'revision', buildTree: 'revision', lifecycle, temporaryRoot: root, materializeLinks: true })
+    assert.equal(instance.timings.clonedTrees, 1)
+    assert.equal(instance.timings.sourceFiles, 3)
+    assert.equal(instance.timings.sourceBytes, 3)
+    writeFileSync(join(instance.source, 'b/x'), 'changed')
+    assert.equal(readFileSync(join(instance.source, 'a/x'), 'utf8'), 'x')
+    assert.equal(readFileSync(join(instance.source, 'data/x'), 'utf8'), 'x')
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
 test('can seed prior rendered output without mixing it into source', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-build-instance-seed-output-test-'))
   const live = join(root, 'live')

@@ -323,7 +323,7 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
     // qmd projects take this branch, so it is the one a chapter build uses —
     // reporting no size here would leave the case that prompted the work as the
     // one case the instrument says nothing about.
-    const written = await materializeAcceptedRevision({ revision, lifecycle, destination: source })
+    const written = await materializeAcceptedRevision({ revision, lifecycle, destination: source, cloneDirectory: carry })
     fileCount = written.files
     byteCount = written.bytes
   } else {

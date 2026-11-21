@@ -1,4 +1,4 @@
-import { mkdir, writeFile, symlink } from 'node:fs/promises'
+import { lstat, mkdir, writeFile, symlink } from 'node:fs/promises'
 import { dirname, posix } from 'node:path'
 
 function admittedPath(value) {
@@ -30,7 +30,7 @@ export function resolveRevisionLinkTarget(linkPath, blob) {
 // seconds" and not how much it moved cannot tell a slow copy from a big one,
 // and those want opposite fixes. This is the link-materializing path, which is
 // the one qmd projects take — so it is precisely the path a chapter build uses.
-export async function materializeAcceptedRevision({ revision, lifecycle, destination, omitted = new Set(['.mcp.json']) }) {
+export async function materializeAcceptedRevision({ revision, lifecycle, destination, omitted = new Set(['.mcp.json']), cloneDirectory = null }) {
   const entries = new Map((revision?.files || []).map(entry => [admittedPath(entry.path), entry]))
   // Not `files`/`bytes`: `bytes` is already the file buffer inside materialize(),
   // and the shadow makes the counter assign to a const at runtime only.
@@ -73,6 +73,10 @@ export async function materializeAcceptedRevision({ revision, lifecycle, destina
   // refused by `materialize` itself with the chain named, so this walk only
   // needs to not spin.
   const subtreeKeepsLinks = new Map()
+  // Only completed, self-contained directories from THIS materialization.
+  // Never seed from a previous build's source, which may contain generated or
+  // modified files. A clone preserves independent writable output aliases.
+  const materializedDirectories = new Map()
   const walking = new Set()
   function subtreePreservesLinks(path) {
     const known = subtreeKeepsLinks.get(path)
@@ -182,10 +186,28 @@ export async function materializeAcceptedRevision({ revision, lifecycle, destina
     const prefix = `${target}/`
     const children = [...entries].filter(([path]) => path.startsWith(prefix))
     if (children.length === 0) throw new Error(`source link target is not admitted: ${target}`)
+    const prior = materializedDirectories.get(target)
+    // Seeded compiler caches can already occupy a destination. Preserve the
+    // existing overlay behavior there; cp -R would nest into that directory.
+    const occupied = cloneDirectory ? await lstat(outputPath).then(() => true, error => {
+      if (error?.code === 'ENOENT') return false
+      throw error
+    }) : false
+    if (cloneDirectory && prior && !occupied) {
+      await mkdir(dirname(outputPath), { recursive: true })
+      await cloneDirectory(prior.path, outputPath)
+      fileCount += prior.files
+      byteCount += prior.bytes
+      return
+    }
+    const startFiles = fileCount, startBytes = byteCount
     await mkdir(outputPath, { recursive: true })
     const immediate = new Set(children.map(([path]) => path.slice(prefix.length).split('/')[0]))
     for (const child of [...immediate].sort()) {
       await materialize(`${target}/${child}`, `${outputPath}/${child}`, [...stack, target])
+    }
+    if (cloneDirectory && !occupied && !subtreePreservesLinks(target)) {
+      materializedDirectories.set(target, { path: outputPath, files: fileCount - startFiles, bytes: byteCount - startBytes })
     }
   }
 
