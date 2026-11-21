@@ -1,0 +1,54 @@
+diff --git a/node_modules/@codemirror/language/dist/index.js b/node_modules/@codemirror/language/dist/index.js
+--- a/node_modules/@codemirror/language/dist/index.js
++++ b/node_modules/@codemirror/language/dist/index.js
+@@ -1787,10 +1787,20 @@
+         if (!highlighters || !this.tree.length)
+             return Decoration.none;
+         let builder = new RangeSetBuilder();
+-        for (let { from, to } of view.visibleRanges) {
++        let ranges = view.visibleRanges, index = 0;
++        if (ranges.length) {
++            // Reading decorations can leave hundreds of tiny visible ranges.
++            // Walk the tree once, clipping its ordered spans to those ranges,
++            // instead of revisiting preceding siblings for every range.
+             highlightTree(this.tree, highlighters, (from, to, style) => {
+-                builder.add(from, to, this.markCache[style] || (this.markCache[style] = Decoration.mark({ class: style })));
+-            }, from, to);
++                while (index < ranges.length && ranges[index].to <= from)
++                    index++;
++                for (let i = index; i < ranges.length && ranges[i].from < to; i++) {
++                    let start = Math.max(from, ranges[i].from), end = Math.min(to, ranges[i].to);
++                    if (start < end)
++                        builder.add(start, end, this.markCache[style] || (this.markCache[style] = Decoration.mark({ class: style })));
++                }
++            }, ranges[0].from, ranges[ranges.length - 1].to);
+         }
+         return builder.finish();
+     }
+diff --git a/node_modules/@codemirror/language/dist/index.cjs b/node_modules/@codemirror/language/dist/index.cjs
+--- a/node_modules/@codemirror/language/dist/index.cjs
++++ b/node_modules/@codemirror/language/dist/index.cjs
+@@ -1788,10 +1788,20 @@
+         if (!highlighters || !this.tree.length)
+             return view.Decoration.none;
+         let builder = new state.RangeSetBuilder();
+-        for (let { from, to } of view$1.visibleRanges) {
++        let ranges = view$1.visibleRanges, index = 0;
++        if (ranges.length) {
++            // Reading decorations can leave hundreds of tiny visible ranges.
++            // Walk the tree once, clipping its ordered spans to those ranges,
++            // instead of revisiting preceding siblings for every range.
+             highlight.highlightTree(this.tree, highlighters, (from, to, style) => {
+-                builder.add(from, to, this.markCache[style] || (this.markCache[style] = view.Decoration.mark({ class: style })));
+-            }, from, to);
++                while (index < ranges.length && ranges[index].to <= from)
++                    index++;
++                for (let i = index; i < ranges.length && ranges[i].from < to; i++) {
++                    let start = Math.max(from, ranges[i].from), end = Math.min(to, ranges[i].to);
++                    if (start < end)
++                        builder.add(start, end, this.markCache[style] || (this.markCache[style] = view.Decoration.mark({ class: style })));
++                }
++            }, ranges[0].from, ranges[ranges.length - 1].to);
+         }
+         return builder.finish();
+     }
