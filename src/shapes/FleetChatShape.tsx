@@ -2112,6 +2112,7 @@ function threadRowsFromEvents(events: any[], agentLabel: (id: any) => string) {
       from: threadNick(e.from_id || e.from, e.fromName, e.fromNameNow, agentLabel),
       to: threadNicks(e.recipients ?? (e.to_id || e.to), e.toNames ?? e.toName, e.toNamesNow ?? e.toNameNow, agentLabel),
       body,
+      message: convertChatEvent({ ...e }),
     }
   })
 }

@@ -400,7 +400,8 @@ function threadCounts(ctx) {
   }
 }
 
-// One thread row. `msg` is an ordinary message ({ timestamp, from, to, body }),
+// One thread row. `msg` is an ordinary message ({ timestamp, from, to, body },
+// plus `message`, the converted event whose attachments its {{att:N}} name),
 // a tool-activity event ({ timestamp, activity }) whose `activity` is a
 // renderActivityGroup item, or an unparsed blob ({ raw }).
 function renderThreadMsg(msg, ctx) {
@@ -424,7 +425,8 @@ function renderThreadMsg(msg, ctx) {
     verHtml = ` <span class="pretty-ver">@${verMatch[1]}</span>`
   }
   const body = String(msg.body ?? '').trim()
-  const bodyHtml = ctx.renderMarkdown ? ctx.renderMarkdown(esc(body)) : esc(body)
+  const bodyHtml = (ctx.renderMarkdown ? ctx.renderMarkdown(esc(body)) : esc(body))
+    .replace(/\{\{att:(\d+)\}\}/g, (_, idx) => attachmentTokenHtml(msg.message, msg.message?._inlineAttachments, idx).html)
   const isFromUser = from === 'skip' || from === 'Skip'
   const userClass = isFromUser ? ' from-user' : ''
   return `<div class="chat-line${userClass}" data-msg-from="${esc(from)}">
