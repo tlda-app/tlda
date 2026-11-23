@@ -15,7 +15,7 @@ test('existing file routes serve bounded rendered Markdown as inert JSON', async
   const app = express()
   app.use(createFleetRouter({
     requireOperationRead: (_req, _res, next) => next(),
-    fleetStore: { getEventById: async () => ({ from: 'fleet:author' }), getAgentDaemonRoute: async () => ({ daemon_key: 'owner' }) },
+    fleetStore: { getEventById: async () => ({ from: 'fleet:author' }), getAgent: async () => ({ id: 'fleet:author' }), getAgentDaemonRoute: async () => ({ daemon_key: 'owner' }) },
     sendDaemonEphemeral: async () => { reads++; return { text: '# Owned document' } },
   }))
   const server = createServer(app)

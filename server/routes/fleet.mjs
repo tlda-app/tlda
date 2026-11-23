@@ -21,7 +21,7 @@ import { listProjects } from '../lib/project-store.mjs'
 import { deriveBookCollections } from '../lib/book-collections.mjs'
 import { bookPickerParents } from '../../shared/project-picker.mjs'
 import { shadowRepoDir } from '../lib/shadow-repo.mjs'
-import { readSharedDocumentThroughOwner } from '../lib/document-association-sources.mjs'
+import { readHumanMessagePath, readSharedDocumentThroughOwner } from '../lib/document-association-sources.mjs'
 import { fileWindow, parseCommitReference, resolveCommitReference } from '../lib/chat-reference-lookup.mjs'
 import { DEFAULT_PORT, loadServerConfig, resolveConfig } from '../../shared/config.mjs'
 import { parseFilter, evalExpr, labelsForAgent } from '../../shared/fleet-labels.mjs'
@@ -427,7 +427,8 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
 
   // A file named in a message means what it meant to its sender: it is read
   // through the sender's own daemon, relative to the sender's working
-  // directory, by the same operation shared documents are read with.
+  // directory, by the same operation shared documents are read with. A person
+  // has no daemon, so a person's path is read on the machine they sent it from.
   router.get('/api/file-preview', requireRead, async (req, res) => {
     const eventId = Number(req.query.event)
     const filePath = String(req.query.path || '').trim()
@@ -437,9 +438,12 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
     if (req.query.render === 'markdown' && !/\.(md|markdown)$/i.test(filePath)) return res.status(400).json({ error: 'Markdown preview requires a Markdown file' })
     const event = await fleetStore.getEventById(eventId)
     if (!event) return res.status(404).json({ error: `message #${eventId} not found` })
+    const sender = await fleetStore.getAgent(event.from)
     let read
     try {
-      read = await readSharedDocumentThroughOwner({ fleetStore, sendDaemonEphemeral, document: { authorId: event.from, path: filePath } })
+      read = sender?.human === true
+        ? await readHumanMessagePath({ fleetStore, sendDaemonEphemeral, daemonConnections, resolveSpawnMachine, sender, machine: event.metadata?.context?.machine, path: filePath })
+        : await readSharedDocumentThroughOwner({ fleetStore, sendDaemonEphemeral, document: { authorId: event.from, path: filePath } })
     } catch (error) {
       const status = error.code === 'NO_ROUTE' ? 404 : 502
       return res.status(status).json({ error: `${filePath} as sent by ${event.from} in #${eventId}: ${error.message}` })
