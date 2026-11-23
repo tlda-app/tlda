@@ -38,6 +38,30 @@ export function placeElement(doc: Document, place: Place): Element | null {
   return htmlMarkedElementNear(doc, '', place.file || '', place.line)
 }
 
+/**
+ * Show a line place in a loaded page: its block scrolled to the top and, when
+ * the place names a range N-M, every block that starts in it marked the way
+ * the file preview marks its lines. Returns the block scrolled to.
+ */
+export function showLinePlace(doc: Document, place: Place): Element | null {
+  if (place.kind !== 'line') return null
+  const first = placeElement(doc, place)
+  if (place.endLine && place.endLine > place.line) {
+    const blocks = new Set<Element>(first ? [first] : [])
+    for (const el of Array.from(doc.querySelectorAll<HTMLElement>('[id^="line-"], [data-source-line]'))) {
+      const line = Number(el.id.match(/^line-(\d+)$/)?.[1] ?? el.getAttribute('data-source-line'))
+      if (line >= place.line && line <= place.endLine) blocks.add(el)
+    }
+    for (const el of blocks) {
+      // A block inside a marked block is already shown marked.
+      if (Array.from(blocks).some(other => other !== el && other.contains(el))) continue
+      ;(el as HTMLElement).style.background = 'rgba(250, 204, 21, 0.18)'
+    }
+  }
+  first?.scrollIntoView({ block: 'start' })
+  return first
+}
+
 function isLibrarySection(slide: Element | null): boolean {
   if (!slide) return false
   if (slide.classList.contains('library')) return true
@@ -200,5 +224,7 @@ export const sectionSrc = (frame: AnnotationViewerSlideFrame) => {
   }
   return frame.path
 }
+// A Markdown chip's preview is its own rendered page (srcDoc), never a route.
 export const initialSrc = (frame: AnnotationViewerSlideFrame) =>
-  frame.mode === 'section' ? sectionSrc(frame) : frame.at ? frameSrc(frame.path, frame.at, frame.library) : null
+  frame.markdownSource ? null
+    : frame.mode === 'section' ? sectionSrc(frame) : frame.at ? frameSrc(frame.path, frame.at, frame.library) : null

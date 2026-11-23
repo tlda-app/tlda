@@ -166,6 +166,7 @@ test('Markdown preview Go resolves the canvas document without creating a replac
       markdown: { path: '/author/proposal.md', url }, project: 'selected-project', shape: { id: 'shape:chat' },
       chip: { textContent: 'proposal', getBoundingClientRect: () => ({ left: 1, top: 1 }) },
       chipBox: () => ({ left: 1, top: 1 }),
+      lines: null,
       currentManagedSurfaceOwner: () => ({ userId: 'reader', deviceId: 'device' }), managedViewportSize: () => ({ w: 1200, h: 900 }),
       html: '<p>preview bytes</p>', problem: undefined, previewHref: url || '',
     })

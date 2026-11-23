@@ -158,6 +158,7 @@ function mountHover(fetcher, events = [], previewBounds = null, slidePreview = a
     // requests it makes.
     findMarkdownChipShape: markdownHover.findMarkdownChipShape,
     loadMarkdownChipPreview: input => markdownHover.loadMarkdownChipPreview(input, fetcher),
+    markdownChipLines: markdownHover.markdownChipLines,
     dispatchManagedAnnotationViewerRequest: request => viewerRequests.push(request),
     currentManagedSurfaceOwner: () => ({ kind: 'test' }), managedViewportSize: () => ({ w: 1200, h: 800 }),
   }
@@ -663,5 +664,44 @@ test("a person's own message drawn again while its eye opens still reads the pat
     assert.equal(viewerRequests.length, 1, `${mode}: the viewer opens`)
     assert.equal(viewerRequests[0].frame.srcDoc, '<p id="line-1">todo</p>')
     ui.cleanup()
+  }
+})
+
+// Repair A. Before 85dd486 a `file:line` chip previewed a window at that line;
+// the Markdown viewer that replaced it opened every `:N` at the top.
+test('a Markdown path:N chip opens the viewer at line N, and path:N-M marks those lines', async () => {
+  const { renderMarkdownHover } = await import('../server/lib/markdown-hover-preview.mjs')
+  // One list item per source line: line N's block is "Item N".
+  const source = Array.from({ length: 80 }, (_, i) => `- Item ${i + 1}`).join('\n')
+  const html = renderMarkdownHover(source, 'notes/plan.md')
+  for (const [written, place] of [['notes/plan.md:40', { kind: 'line', line: 40 }], ['notes/plan.md:40-42', { kind: 'line', line: 40, endLine: 42 }]]) {
+    const requests = []
+    const viewerRequests = []
+    const ui = mountHover(async url => {
+      requests.push(String(url))
+      return { ok: true, json: async () => ({ html }) }
+    }, [], null, async () => false, {
+      html: `<span class="ref-chip" data-file-ref="${written}" data-token="file:${written}">${written}</span>`, viewerRequests,
+    })
+    ui.enter()
+    for (let i = 0; i < 6; i++) await ui.tick()
+    assert.equal(new URL(requests[0]).searchParams.get('path'), 'notes/plan.md')
+    assert.equal(viewerRequests.length, 1)
+    const frame = viewerRequests[0].frame
+    assert.deepEqual(frame.place, place, `${written}: the viewer is asked for the line`)
+    ui.cleanup()
+
+    // The viewer, on its loaded page, shows that place.
+    const { showLinePlace, initialSrc } = await import('../src/slideFramePlace.ts')
+    assert.equal(initialSrc(frame), null, 'the preview is its own page, not a route')
+    const page = new JSDOM(frame.srcDoc)
+    const scrolled = []
+    page.window.HTMLElement.prototype.scrollIntoView = function (options) { scrolled.push([this, options]) }
+    showLinePlace(page.window.document, frame.place)
+    assert.equal(scrolled.length, 1)
+    assert.equal(scrolled[0][0].textContent.trim(), 'Item 40', `${written}: line 40's block is scrolled into view`)
+    assert.deepEqual(scrolled[0][1], { block: 'start' })
+    const marked = [...page.window.document.querySelectorAll('li')].filter(li => li.style.background).map(li => li.textContent.trim())
+    assert.deepEqual(marked, place.endLine ? ['Item 40', 'Item 41', 'Item 42'] : [], `${written}: marked lines`)
   }
 })

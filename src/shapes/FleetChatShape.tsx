@@ -138,7 +138,7 @@ import {
 } from '../wm/annotation-viewer-surface'
 import { hideSlideUnlessIntoViewer, resolveCanvasPlaceHref, showAnySlidePreview } from '../sourceSlideHover'
 import { bindPreviewEyes, eyeOpenDelayMs, insertPreviewEyes } from '../previewEye'
-import { findMarkdownChipShape, loadMarkdownChipPreview, markdownChipSource } from './markdown-chip-hover.mjs'
+import { findMarkdownChipShape, loadMarkdownChipPreview, markdownChipLines, markdownChipSource } from './markdown-chip-hover.mjs'
 import { createLightboxSurfaceRequest } from '../wm/lightbox-surface'
 import {
   dismissManagedSurface,
@@ -5564,6 +5564,8 @@ function FleetChatInner({ shape }: { shape: any }) {
           problem = error instanceof Error ? error.message : String(error)
         }
         if (!stillHovered() || controller.signal.aborted) return
+        // A `path:N` or `path:N-M` chip opens at line N, its lines marked.
+        const lines = markdownChipLines(chip)
         dispatchManagedAnnotationViewerRequest({
           surfaceKey: `${shape.id}:markdown-preview:${markdown.path}`,
           bounds: { x: 0, y: 0, w: 1, h: 1 },
@@ -5572,7 +5574,7 @@ function FleetChatInner({ shape }: { shape: any }) {
           source: `${shape.id}:markdown-chip`, viewport: managedViewportSize(),
           frame: { mode: 'section', path: '', href: markdown.url || '', at: null,
             markdownSource: { path: markdown.path, url: markdown.url, projectName: project, sourceShapeId: shape.id },
-            place: { kind: 'slide', slideId: '' }, srcDoc: html, problem },
+            place: lines ? { kind: 'line', ...lines } : { kind: 'slide', slideId: '' }, srcDoc: html, problem },
         })
         liveEye().addEventListener('mouseleave', hideSlideUnlessIntoViewer, { once: true })
         return

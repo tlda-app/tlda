@@ -39,7 +39,7 @@ export interface AnnotationViewerSlideFrame {
 	at: { indexh: number; indexv: number } | null
 	library?: boolean
 	problem?: string
-	place: { kind: 'slide'; slideId: string; frame?: number } | { kind: 'line'; line: number; file?: string }
+	place: { kind: 'slide'; slideId: string; frame?: number } | { kind: 'line'; line: number; endLine?: number; file?: string }
 }
 
 export interface AnnotationViewerSurfaceInput {

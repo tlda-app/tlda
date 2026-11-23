@@ -13,7 +13,7 @@
  * and the frame is stepped to the fragment the link names.
  */
 import { useEffect, useRef, useState } from 'react'
-import { frameSrc, initialSrc, placeElement, placeStep, slidePlaceLabel } from '../slideFramePlace'
+import { frameSrc, initialSrc, placeElement, placeStep, showLinePlace, slidePlaceLabel } from '../slideFramePlace'
 import type { AnnotationViewerSlideFrame } from '../wm/annotation-viewer-surface'
 import { applyIframeDarkMode } from '../iframeTheme'
 
@@ -128,7 +128,7 @@ export function SlideIframePreview({ frame, width, height }: { frame: Annotation
             if (frame.place.kind === 'line') {
               try {
                 const doc = iframeRef.current?.contentDocument
-                if (doc) placeElement(doc, frame.place)?.scrollIntoView({ block: 'start' })
+                if (doc) showLinePlace(doc, frame.place)
               } catch { /* same-origin best effort */ }
             }
             setShown(true)

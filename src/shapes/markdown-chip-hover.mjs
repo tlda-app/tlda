@@ -15,6 +15,21 @@ export function markdownChipSource(chip) {
   return /\.(md|markdown)$/i.test(path) ? { path, url } : null
 }
 
+/**
+ * The lines a Markdown chip names: `path:N` or `path:N-M` written as a bare
+ * path (`data-file-ref`) or as a `file:line` reference. Null for a chip with
+ * no line, so it opens at the top.
+ */
+export function markdownChipLines(chip) {
+  if (!markdownChipSource(chip)) return null
+  const data = chip.dataset
+  const written = data.fileRef ? /:(\d+)(?:-(\d+))?$/.exec(String(data.fileRef).trim()) : null
+  const line = Number(written ? written[1] : data.file ? data.line : NaN)
+  const endLine = Number(written ? written[2] : data.file ? data.endLine : NaN)
+  if (!(line >= 1)) return null
+  return endLine > line ? { line, endLine } : { line }
+}
+
 /** Match a chip to a live document, never by basename or an arbitrary suffix. */
 export function findMarkdownChipShape(shapes, sourcePath, projectName, sourceDir = '') {
   const clean = value => String(value || '').replace(/\\/g, '/').replace(/^(\.\/)+/, '')
