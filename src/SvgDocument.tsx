@@ -1524,10 +1524,12 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
               yBottom = smMatch.yBottom ?? PDF_HEIGHT
             }
 
-            // 2. Refine position from SVG anchor index if available (has precise viewBox)
+            // A dvisvgm <view> is a navigation viewport, not the labelled
+            // passage's bounds. Use it only when no source-map page resolved;
+            // otherwise it replaces the passage with a page-sized crop.
             const candidateEntry = anchorIndex.get(anchorId)
             const entry = candidateEntry && (!targetName || document.pages.some(p => p.shapeId === candidateEntry.pageShapeId && p.targetName === targetName)) ? candidateEntry : undefined
-            if (entry) {
+            if (page < 1 && entry) {
               const svgPageIdx = document.pages.findIndex(p => p.shapeId === entry.pageShapeId)
               if (svgPageIdx >= 0) page = svgPageIdx + 1
               const svgVB = getSvgViewBox(entry.pageShapeId)
