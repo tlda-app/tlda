@@ -49,6 +49,10 @@ function capture(store) {
 }
 
 test('required sender bounds preserve complete ranked results and use the sender/time index', () => withStore(store => {
+  // The fixture's match list is short; the bounds under test are a long one's.
+  const shortMatchList = FleetStore.SEARCH_SHORT_MATCH_LIST
+  FleetStore.SEARCH_SHORT_MATCH_LIST = -1
+  try {
   const { prepare, plans } = capture(store)
   const cases = [
     { since: SINCE, before: BEFORE, messageFilterAst: from(lit('fleet:a')) },
@@ -77,9 +81,14 @@ test('required sender bounds preserve complete ranked results and use the sender
     (_, params) => `INDEXED BY idx_events_ts WHERE (${params.split(',').map(() => '? IS NOT NULL').join(' OR ')}) AND`,
   ))
   assert.deepEqual(run(), actual)
+  } finally { FleetStore.SEARCH_SHORT_MATCH_LIST = shortMatchList }
 }))
 
 test('a sender under OR or NOT cannot narrow the date bounds', () => withStore(store => {
+  // The fixture's match list is short; the bounds under test are a long one's.
+  const shortMatchList = FleetStore.SEARCH_SHORT_MATCH_LIST
+  FleetStore.SEARCH_SHORT_MATCH_LIST = -1
+  try {
   const { plans } = capture(store)
   for (const messageFilterAst of [
     { t: 'or', l: from(lit('fleet:a')), r: { t: 'type', v: 'chat' } },
@@ -90,4 +99,5 @@ test('a sender under OR or NOT cannot narrow the date bounds', () => withStore(s
   }
   assert.ok(plans.length > 0)
   assert.ok(plans.every(p => !/INDEXED BY idx_events_from/.test(p.sql)))
+  } finally { FleetStore.SEARCH_SHORT_MATCH_LIST = shortMatchList }
 }))

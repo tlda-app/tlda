@@ -24,6 +24,8 @@ import { FleetStore } from './fleet-store.mjs'
 // So these tests are about rows going missing silently, which is the only way
 // this can fail: a wrong bound returns fewer results and nothing anywhere says so.
 
+const SHORT_MATCH_LIST = FleetStore.SEARCH_SHORT_MATCH_LIST
+
 function storeWith(rows) {
   const dir = mkdtempSync(join(tmpdir(), 'search-bound-'))
   const store = new FleetStore(join(dir, 'fleet.db'), { taskDoc: false })
@@ -31,7 +33,7 @@ function storeWith(rows) {
     "INSERT INTO events (id, type, timestamp, from_id, text) VALUES (?, 'chat', ?, 'fleet:a', ?)"
   )
   for (const [id, timestamp, text] of rows) insert.run(id, timestamp, text)
-  return { store, cleanup: () => { store.close?.(); rmSync(dir, { recursive: true, force: true }) } }
+  return { store, cleanup: () => { FleetStore.SEARCH_SHORT_MATCH_LIST = SHORT_MATCH_LIST; store.close?.(); rmSync(dir, { recursive: true, force: true }) } }
 }
 
 const IN = '2026-08-20T00:00:00.000Z'   // inside the window
@@ -87,6 +89,9 @@ test('a before bound keeps an in-window row whose id sorts above the window', as
 })
 
 test('a window written in the filter expression bounds the full-text walk like the options do', async () => {
+  // These fixtures' match lists are short; this test is about the bounds a
+  // long one gets.
+  FleetStore.SEARCH_SHORT_MATCH_LIST = -1
   const { parseMessageFilter } = await import('../../shared/fleet-labels.mjs')
   const rows = [[5000, IN, 'needle alpha']]
   for (let i = 1; i <= 40; i++) rows.push([5000 + i, OUT, 'needle filler'])
@@ -107,6 +112,9 @@ test('a window written in the filter expression bounds the full-text walk like t
 })
 
 test('a two-sided [since, before) window bounds both min(id) and max(id) subqueries to that slice', async () => {
+  // These fixtures' match lists are short; this test is about the bounds a
+  // long one gets.
+  FleetStore.SEARCH_SHORT_MATCH_LIST = -1
   const BEFORE = '2026-08-25T00:00:00.000Z'
   const LATER = '2026-08-30T00:00:00.000Z'
   // Out-of-order ids across before-window, in-window, and after-window rows.

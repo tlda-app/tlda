@@ -1678,6 +1678,10 @@ export class FleetStore {
     `);
   }
 
+  // Match-list length at or below which a windowed text search skips its
+  // rowid bounds; see matchListIsShort in _searchAllOnce. Negative: never.
+  static SEARCH_SHORT_MATCH_LIST = 5000;
+
   // Standard SELECT for events — aliases from_id so consumers always see `from`,
   // and gathers the recipient set as a JSON array in `to_json`. There is no
   // scalar recipient column: `to` is a list, produced by hydrateEvent() below,
@@ -8541,6 +8545,48 @@ export class FleetStore {
     // lone id to a pair; the Map keys dedupe it.
     const paddedInIds = (ids) => (ids.length === 1 ? [ids[0], ids[0]] : ids);
 
+    // The rowid bounds below are for a term with a long match list: they keep
+    // FTS from walking matches outside the window. Computing them walks the
+    // timestamp index over every row in the window -- about 8M rows for
+    // `since:2026-08-01`, measured at 0.6-14.6s on the live store -- while
+    // `bregman-duality` has 2,384 matches in all of history, read in 40ms.
+    // When the match list is short next to the window, the candidate query
+    // goes without the bounds. Its own timestamp clauses still filter every
+    // candidate, so this changes the cost, not the rows.
+    //
+    // "Short" scales with the window: one id per 300 rows in it, at most
+    // SEARCH_SHORT_MATCH_LIST. Unbounded, each match outside the window costs
+    // a row lookup; bounded, each row in the window costs an index entry. On
+    // the live store a one-day or one-week window with a few thousand matches
+    // was 0.2s bounded and 0.3-0.7s unbounded, so a narrow window keeps its
+    // bounds. The window's size is read from two timestamp-index seeks; ids
+    // and timestamps disagree a little, which only moves this choice, never
+    // the bounds or the rows.
+    const shortMatchList = FleetStore.SEARCH_SHORT_MATCH_LIST;
+    const matchListIsShort = (table, rowTable, tsIndex) => {
+      if (shortMatchList < 0) return false;
+      try {
+        const firstIdFrom = ts => this.db.prepare(
+          `SELECT id FROM ${rowTable} INDEXED BY ${tsIndex} WHERE timestamp >= ? ORDER BY timestamp LIMIT 1`
+        ).get(ts)?.id;
+        // Two scalar subqueries, not `SELECT min(id), max(id)`: together in one
+        // select SQLite scans the table for them (0.7s on events); apart each
+        // is one b-tree seek.
+        const ends = this.db.prepare(
+          `SELECT (SELECT min(id) FROM ${rowTable}) AS lo, (SELECT max(id) FROM ${rowTable}) AS hi`
+        ).get();
+        const lo = since ? firstIdFrom(since) : ends.lo;
+        const hi = before ? (firstIdFrom(before) ?? ends.hi) : ends.hi;
+        const cap = Math.min(shortMatchList, Math.floor(((hi ?? 0) - (lo ?? 0)) / 300));
+        if (!(cap > 0)) return false;
+        return this.db.prepare(
+          `SELECT count(*) AS n FROM (SELECT 1 FROM ${table} WHERE ${table} MATCH ? LIMIT ?)`
+        ).get(ftsQuery, cap + 1).n <= cap;
+      } catch {
+        return false;
+      }
+    };
+
     // Up to a page of rowids matching the whole query as a phrase, for the
     // top-up below. No ORDER BY: ranking happens in JS over pool + top-up, so
     // this stops at the first page of matches instead of ranking every phrase
@@ -8781,6 +8827,9 @@ export class FleetStore {
         // instead of scanning `[0, before)` across the whole history (11.9s per
         // subquery on the 43.8 GB store).
         const eRowidClauses = [];
+        // A sender-bounded range reads only that sender's rows, so it is cheap
+        // whatever the window; the short-list choice below is for the rest.
+        let boundsBySender = false;
         const eRowidParams = [];
         if (since || before) {
           const windowTsWhere = since && before
@@ -8794,6 +8843,7 @@ export class FleetStore {
           // events just to establish the rowid range. Keep all ids in the
           // resolved spans here; the full predicate still checks lexical dates.
           const boundSenders = [...new Set((senderSpans || []).map(span => span.id))];
+          boundsBySender = boundSenders.length > 0;
           const boundIndex = boundSenders.length ? 'idx_events_from' : 'idx_events_ts';
           const boundWhere = boundSenders.length
             ? `from_id IN (${boundSenders.map(() => '?').join(',')}) AND ${windowTsWhere}`
@@ -8809,6 +8859,10 @@ export class FleetStore {
           }
         }
         const hasEventPreFilter = !effectiveHistoryMode && eClauses.length > 0;
+        // The phrase top-up keeps the bounds: its LIMIT applies before the
+        // window filter, so there they decide which rows come back.
+        const eCandidateBounded = !!eRowidClauses.length && hasEventPreFilter && !perTypeHistory
+          && (boundsBySender || !matchListIsShort(searchTable, 'events', 'idx_events_ts'));
         // The pool cut keeps the ORDER BY's head, so the head must look like
         // the JS ranking's verdict, not FTS rank alone: the ranker's type
         // bonuses (chat +90 over task_done +55) dwarf bm25 differences, and a
@@ -8823,7 +8877,7 @@ export class FleetStore {
         // float on bm25, and bonus-ordering would bury a rare-delegate match
         // under common-chat rows before JS narrowing ever sees it.
         const eventPoolOrder = textExpression ? `${searchTable}.rank` : `${eventBonusOrder}, ${searchTable}.rank`;
-        const eventPreWhere = [...eClauses, ...eRowidClauses].join(' AND ');
+        const eventPreWhere = [...eClauses, ...(eCandidateBounded ? eRowidClauses : [])].join(' AND ');
         // Drive the filtered text read from FTS, then look up each event by id.
         // A reorder onto the type index probes FTS once per event of that type;
         // the filters, candidate order and limit must still apply before ranking.
@@ -8880,7 +8934,7 @@ export class FleetStore {
           : effectiveHistoryMode
             ? eParams
             : hasEventPreFilter
-              ? [...eParams.slice(0, -1), ...eRowidParams, ftsQuery, candidateLimit]
+              ? [...eParams.slice(0, -1), ...(eCandidateBounded ? eRowidParams : []), ftsQuery, candidateLimit]
               : [ftsQuery, candidateLimit, ...eParams];
         eventRows = this.db.prepare(eventSql).all(...eventParams).map(r => ({
           source: 'fleet',
@@ -8985,7 +9039,9 @@ export class FleetStore {
         }
       }
       const hasSessionPreFilter = !effectiveHistoryMode && sClauses.length > 0;
-      const sessionPreWhere = [...sClauses, ...sRowidClauses].join(' AND ');
+      const sCandidateBounded = !!sRowidClauses.length && hasSessionPreFilter
+        && !matchListIsShort('session_entries_fts', 'session_entries', 'idx_session_entries_ts');
+      const sessionPreWhere = [...sClauses, ...(sCandidateBounded ? sRowidClauses : [])].join(' AND ');
       const sessionSql = effectiveHistoryMode ? `
         SELECT s.id, s.agent_id, s.session_id, s.role, s.timestamp, s.text,
                ${sSnippetCol}, 0 as fts_rank
@@ -9021,7 +9077,7 @@ export class FleetStore {
       const sessionParams = effectiveHistoryMode
         ? sParams
         : hasSessionPreFilter
-          ? [...sParams.slice(0, -1), ...sRowidParams, ftsQuery, candidateLimit]
+          ? [...sParams.slice(0, -1), ...(sCandidateBounded ? sRowidParams : []), ftsQuery, candidateLimit]
           : [ftsQuery, candidateLimit, ...sParams];
       sessionRows = this.db.prepare(sessionSql).all(...sessionParams).map(r => ({
         source: 'session',
