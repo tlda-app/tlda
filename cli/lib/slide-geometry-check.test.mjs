@@ -396,3 +396,101 @@ describe('slide-geometry-check', () => {
     }
   })
 })
+
+describe('slide-geometry-check fragment reveal rules', () => {
+  let tmpDir
+  let deckHtmlPath
+
+  before(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-slide-reveal-test-'))
+    deckHtmlPath = path.join(tmpDir, 'reveal-deck.html')
+    const figure = '<svg width="320" height="160"><rect width="320" height="160" fill="#ccc" /></svg>'
+    fs.writeFileSync(deckHtmlPath, `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Reveal Rules Test Deck</title>
+  <style>
+    html, body { margin: 0; font-family: Helvetica, Arial, sans-serif; font-size: 28px; line-height: 1.3; }
+    .reveal, .reveal .slides { width: 1050px; height: 700px; position: relative; }
+    .reveal .slides section { width: 1050px; height: 700px; padding: 24px 40px; box-sizing: border-box; display: none; }
+    .reveal .slides section.present { display: block; }
+    h2 { font-size: 40px; margin: 0 0 20px 0; }
+    /* Author CSS that collapses unrevealed fragments instead of reserving their space. */
+    .collapse .fragment:not(.visible) { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="reveal">
+    <div class="slides">
+      <section id="reveal-displaces-figure" class="slide present collapse">
+        <h2>Displaced figure</h2>
+        <p class="fragment">Added text pushes the figure down.</p>
+        ${figure}
+      </section>
+
+      <section id="reveal-reserved-space" class="slide">
+        <h2>Reserved space</h2>
+        ${figure}
+        <p class="fragment">Added text appears in space already reserved.</p>
+        <p>Text after the reveal stays put.</p>
+      </section>
+
+      <section id="reveal-trickle" class="slide">
+        <h2>Trickle</h2>
+        <ul>
+          <li class="fragment">First line.</li>
+          <li class="fragment">Second line.</li>
+          <li class="fragment">Third line.</li>
+          <li class="fragment">Fourth line.</li>
+        </ul>
+      </section>
+
+      <section id="reveal-normal" class="slide">
+        <h2>Normal reveals</h2>
+        <p>The setup stays visible throughout.</p>
+        <div class="fragment">
+          <ul>
+            <li>One point in the group.</li>
+            <li>Another point in the group.</li>
+          </ul>
+        </div>
+        <p class="fragment">A question for the room.</p>
+      </section>
+    </div>
+  </div>
+</body>
+</html>`, 'utf8')
+  })
+
+  after(() => {
+    if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true })
+  })
+
+  it('flags reveals that move content and line-by-line trickles, and passes reserved-space and grouped reveals', async () => {
+    const result = await checkSlideGeometry(deckHtmlPath, { viewport: { width: 1050, height: 700 } })
+    const slide = n => result.slides.find(s => s.slideIndex === n)
+    const rules = n => slide(n).issues.map(i => i.rule)
+
+    const displaced = slide(1).issues.find(i => i.rule === 'reveal-displacement')
+    assert.ok(displaced, `Slide 1 reveal that pushes the figure down must be flagged, got: ${JSON.stringify(slide(1).issues)}`)
+    assert.equal(displaced.severity, 'forbidden')
+    assert.equal(displaced.frame, 1)
+    assert.ok(displaced.details.moved.some(m => m.label === '<svg>' && m.dy > 0), JSON.stringify(displaced.details))
+    assert.match(displaced.message, /reveal-displacement/)
+
+    assert.ok(!rules(2).includes('reveal-displacement'),
+      `Slide 2 reveal into reserved space must not be flagged, got: ${JSON.stringify(slide(2).issues)}`)
+    assert.ok(!rules(2).includes('line-trickle'))
+
+    const trickle = slide(3).issues.find(i => i.rule === 'line-trickle')
+    assert.ok(trickle, `Slide 3 line-by-line reveals must be flagged, got: ${JSON.stringify(slide(3).issues)}`)
+    assert.equal(trickle.severity, 'forbidden')
+    assert.deepEqual(trickle.details.frames, [1, 2, 3, 4])
+    assert.ok(!rules(3).includes('reveal-displacement'))
+
+    assert.equal(slide(4).totalFragments, 2)
+    assert.equal(slide(4).issues.length, 0,
+      `Slide 4 grouped reveals must pass with 0 issues, got: ${JSON.stringify(slide(4).issues)}`)
+  })
+})

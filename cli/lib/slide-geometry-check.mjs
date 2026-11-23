@@ -149,6 +149,16 @@ function measureCurrentSlideInDom({ slideIndex1Based, domSectionIndex, frameInde
     document.querySelector('.reveal .slides section.present') ||
     document.body
 
+  // Stable identity of an element across fragment states of this slide.
+  function domPathKey(el) {
+    const parts = []
+    for (let cur = el; cur && cur !== root; cur = cur.parentElement) {
+      const parent = cur.parentElement
+      parts.push(parent ? Array.prototype.indexOf.call(parent.children, cur) : 0)
+    }
+    return parts.reverse().join('.')
+  }
+
   function isStepCue(el) {
     return Boolean(el && el.closest && el.closest(STEP_CUE_SELECTOR))
   }
@@ -497,7 +507,7 @@ function measureCurrentSlideInDom({ slideIndex1Based, domSectionIndex, frameInde
   const blocks = []
   for (const node of candidateNodes) {
     if (node === slideTitleEl) {
-      if (titleMeasurement) blocks.push(titleMeasurement)
+      if (titleMeasurement) blocks.push({ ...titleMeasurement, domKey: domPathKey(node) })
       continue
     }
     if (isSlideTitleElement(node)) continue
@@ -508,7 +518,7 @@ function measureCurrentSlideInDom({ slideIndex1Based, domSectionIndex, frameInde
       if (liParagraphs.length === 1) continue
     }
     const measured = measureBlockLines(node, false)
-    if (measured) blocks.push(measured)
+    if (measured) blocks.push({ ...measured, domKey: domPathKey(node) })
   }
 
   // Collect visible picture/figure bounding boxes for text-above-figure layout check
@@ -531,6 +541,7 @@ function measureCurrentSlideInDom({ slideIndex1Based, domSectionIndex, frameInde
     pictures.push({
       tag,
       id: picEl.id || null,
+      domKey: domPathKey(picEl),
       kind: picEl.closest('figure, .quarto-figure, .cell-output-display') ? 'figure' : 'picture',
       label: `<${tag}${picEl.id ? '#' + picEl.id : ''}>`,
       columnGroup: colGroup,
@@ -1319,6 +1330,11 @@ export async function checkSlideGeometry(target, options = {}) {
         }
       }
 
+      for (const issue of revealSequenceIssues(meta, frames.slice(0, meta.totalFragments + 1))) {
+        slideIssues.push(issue)
+        allIssues.push(issue)
+      }
+
       const firstFrame = frames[0] || {}
       slidesResult.push({
         slideIndex: meta.slideIndex,
@@ -1360,6 +1376,102 @@ export async function checkSlideGeometry(target, options = {}) {
       await staticServer.close().catch(() => {})
     }
   }
+}
+
+const REVEAL_MOVE_TOLERANCE_PX = 1
+const TRICKLE_MIN_RUN = 3
+
+function revealElements(frame) {
+  const out = new Map()
+  for (const b of frame?.blocks || []) {
+    if (b.domKey == null || !b.rect) continue
+    out.set(b.domKey, { label: `<${b.tag}>`, text: b.text || '', rect: b.rect, block: b })
+  }
+  for (const p of frame?.pictures || []) {
+    if (p.domKey == null || !p.layoutRect) continue
+    out.set(p.domKey, { label: p.label, text: '', rect: p.layoutRect, picture: p })
+  }
+  return out
+}
+
+/**
+ * Rules over consecutive fragment states of one slide (frames[0..totalFragments]):
+ * - reveal-displacement: a reveal moves an element that was already visible.
+ * - line-trickle: TRICKLE_MIN_RUN or more consecutive reveals each add one single-line block.
+ */
+export function revealSequenceIssues(meta, frames) {
+  const issues = []
+  const heading = frames[0]?.heading ?? null
+  const slideId = frames[0]?.slideId ?? meta.slideId ?? null
+  const headingLabel = heading ? `"${heading}"` : '(untitled)'
+  const singleLineSteps = []
+
+  for (let f = 1; f < frames.length; f++) {
+    const before = revealElements(frames[f - 1])
+    const after = revealElements(frames[f])
+
+    const moved = []
+    for (const [key, prev] of before) {
+      const next = after.get(key)
+      if (!next) continue
+      const dx = next.rect.left - prev.rect.left
+      const dy = next.rect.top - prev.rect.top
+      if (Math.abs(dx) > REVEAL_MOVE_TOLERANCE_PX || Math.abs(dy) > REVEAL_MOVE_TOLERANCE_PX) {
+        moved.push({ label: prev.label, text: prev.text.slice(0, 80), dx: Math.round(dx), dy: Math.round(dy) })
+      }
+    }
+    if (moved.length > 0) {
+      const described = moved
+        .map(m => `${m.label}${m.text ? ` "${m.text}"` : ''} by (${m.dx}px, ${m.dy}px)`)
+        .join('; ')
+      issues.push({
+        slideIndex: meta.slideIndex,
+        slideId,
+        heading,
+        frame: f,
+        severity: 'forbidden',
+        rule: 'reveal-displacement',
+        element: moved[0].label,
+        text: moved[0].text,
+        details: { fromFrame: f - 1, toFrame: f, moved },
+        message: `Slide ${meta.slideIndex} (${headingLabel}, frame ${f}) [forbidden] reveal-displacement: revealing fragment ${f} moves content already on the slide: ${described}.`,
+      })
+    }
+
+    const added = [...after.entries()].filter(([key]) => !before.has(key)).map(([, el]) => el)
+    const single =
+      added.length === 1 &&
+      added[0].block &&
+      !added[0].block.isTitle &&
+      Array.isArray(added[0].block.lines) &&
+      added[0].block.lines.length === 1
+    singleLineSteps.push(single ? { frame: f, text: added[0].text, label: added[0].label } : null)
+  }
+
+  let run = []
+  const flushRun = () => {
+    if (run.length >= TRICKLE_MIN_RUN) {
+      issues.push({
+        slideIndex: meta.slideIndex,
+        slideId,
+        heading,
+        frame: run[0].frame,
+        severity: 'forbidden',
+        rule: 'line-trickle',
+        element: run[0].label,
+        text: run[0].text.slice(0, 80),
+        details: { frames: run.map(r => r.frame), lines: run.map(r => r.text) },
+        message: `Slide ${meta.slideIndex} (${headingLabel}, frames ${run[0].frame}-${run[run.length - 1].frame}) [forbidden] line-trickle: ${run.length} consecutive reveals each add a single line (${run.map(r => `frame ${r.frame}: "${r.text.slice(0, 60)}"`).join(' ↵ ')}).`,
+      })
+    }
+    run = []
+  }
+  for (const step of singleLineSteps) {
+    if (step) run.push(step)
+    else flushRun()
+  }
+  flushRun()
+  return issues
 }
 
 export function normalizeSlideHeading(str) {
