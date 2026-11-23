@@ -958,30 +958,99 @@ export function createJsonlIngestor({
     const rel = path.relative(entry.cwd, absPath)
     return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel) && (names(rel) || names('./' + rel))
   }
-  // Resolve the most-recent agent who edited one of the given absolute paths
-  // within the recency window: an Edit/Write record first, then a shell
-  // command naming the file. Returns [] if none match.
+  // Resolve the agents whose unconsumed edits one settle committed: an
+  // Edit/Write record first, then a shell command naming the file. Returns
+  // matches oldest-first, or [] when none match.
+  //
+  // A record credits exactly one settle. `settleEditors` consumes what a
+  // settle committed, and a consumed record is skipped here, so an earlier
+  // agent's edit never stamps a later settle of the same file. With nothing
+  // unconsumed the answer is [] and the trailer says unknown.
+  //
+  // `contents` (absolute path -> committed text, or null for a path the
+  // settle deletes) narrows a recorded operation to one whose content the
+  // settle actually committed; see `committedChange`. A path absent from
+  // `contents`, and a record carrying no content hashes, match by file.
   const EDIT_ATTRIBUTION_WINDOW_MS = 10 * 60 * 1000
-  function resolveEditor(absPaths) {
-    const paths = absPaths.map(canonPath)
+  function resolveEditor(absPaths, { contents = null } = {}) {
+    return unconsumedEditors(absPaths.map(canonPath), contents).map(({ agentId, ts, operation }) => ({ agentId, ts, ...(operation ? { operation } : {}) }))
+  }
+  function unconsumedEditors(paths, contents) {
     const now = Date.now()
+    const committed = (p, operation) => committedChange(operation, p, contents && contents.has(p) ? contents.get(p) : undefined)
     if (editOperationStore) {
       const stored = editOperationStore.pendingForPaths(paths, { sinceMs: now - EDIT_ATTRIBUTION_WINDOW_MS })
-      if (stored.length) return stored
+        .filter(row => committed(row.path, row.operation))
+      if (stored.length) return stored.map(row => ({ ...row, consume: revision => editOperationStore.settle([row.operationId], revision) }))
     }
     let best = null
     for (const p of paths) {
       const rec = _lastEditor.get(p)
-      if (!rec || now - rec.ts > EDIT_ATTRIBUTION_WINDOW_MS) continue
+      if (!rec || rec.settledRevision || now - rec.ts > EDIT_ATTRIBUTION_WINDOW_MS) continue
+      if (!committed(p, rec.operation)) continue
       if (!best || rec.ts > best.ts) best = rec
     }
-    if (best) return [best]
+    if (best) {
+      const rec = best
+      return [{ agentId: rec.agentId, ts: rec.ts, operation: rec.operation, consume: revision => { rec.settledRevision = String(revision) } }]
+    }
     for (let i = _recentCommands.length - 1; i >= 0; i--) {
       const entry = _recentCommands[i]
       if (now - entry.ts > EDIT_ATTRIBUTION_WINDOW_MS) break
-      if (paths.some(p => commandNames(entry, p))) return [{ agentId: entry.agentId, ts: entry.ts }]
+      if (entry.settledRevision) continue
+      if (paths.some(p => commandNames(entry, p))) return [{ agentId: entry.agentId, ts: entry.ts, consume: revision => { entry.settledRevision = String(revision) } }]
     }
     return []
+  }
+  // Mark every record `resolveEditor` would answer for this settle as
+  // consumed by `revision`. Returns the agents it consumed, oldest-first.
+  function settleEditors(absPaths, { contents = null, revision } = {}) {
+    if (!revision) return []
+    const found = unconsumedEditors(absPaths.map(canonPath), contents)
+    for (const rec of found) rec.consume(revision)
+    return found.map(rec => rec.agentId)
+  }
+  // The absolute paths `resolveEditor` could answer for, so a caller reads
+  // committed content only for files somebody has an unconsumed record on.
+  function editedPaths(absPaths) {
+    const now = Date.now()
+    const paths = absPaths.map(canonPath)
+    const stored = editOperationStore
+      ? new Set(editOperationStore.pendingForPaths(paths, { sinceMs: now - EDIT_ATTRIBUTION_WINDOW_MS }).map(row => row.path))
+      : new Set()
+    return paths.filter(p => {
+      if (stored.has(p)) return true
+      const rec = _lastEditor.get(p)
+      return !!rec && !rec.settledRevision && now - rec.ts <= EDIT_ATTRIBUTION_WINDOW_MS && !!rec.operation?.changes
+    })
+  }
+  // The committed-revision lookups the source sync calls: `members` are
+  // project-relative, `readContent(member)` answers the bytes the settle
+  // committed (null when it deletes the file). Content is read only for
+  // members that have a content-bearing unconsumed record.
+  async function committedContents(sourceDir, members, readContent) {
+    const byAbsolute = new Map(members.map(rel => [canonPath(path.resolve(sourceDir, rel)), rel]))
+    const contents = new Map()
+    if (typeof readContent !== 'function') return { paths: [...byAbsolute.keys()], contents }
+    for (const absolute of editedPaths([...byAbsolute.keys()])) {
+      const rel = byAbsolute.get(absolute)
+      if (rel == null) continue
+      let content = null
+      try { content = await readContent(rel) } catch { content = null }
+      contents.set(absolute, typeof content === 'string' ? content : null)
+    }
+    return { paths: [...byAbsolute.keys()], contents }
+  }
+  async function resolveCommittedEditor(sourceDir, members, readContent) {
+    if (!sourceDir || !Array.isArray(members) || members.length === 0) return null
+    const { paths, contents } = await committedContents(sourceDir, members, readContent)
+    const found = resolveEditor(paths, { contents })
+    return found.length ? found[found.length - 1].agentId : null
+  }
+  async function settleCommittedEdits(sourceDir, members, readContent, revision) {
+    if (!sourceDir || !Array.isArray(members) || members.length === 0 || !revision) return []
+    const { paths, contents } = await committedContents(sourceDir, members, readContent)
+    return settleEditors(paths, { contents, revision })
   }
 
   async function syncSessionWatchers(input) {
@@ -2152,6 +2221,9 @@ export function createJsonlIngestor({
     nativeSubagentCwd,
     nativeSubagentRouteForToolUse,
     resolveEditor,
+    settleEditors,
+    resolveCommittedEditor,
+    settleCommittedEdits,
     recordEdit,
     recordCommand,
     hasWatcherForAgent,
@@ -2160,6 +2232,35 @@ export function createJsonlIngestor({
     shutdown,
     saveCursors,
   }
+}
+
+// Whether a settle committed a recorded operation's content at `absPath`.
+// `content` is the committed text, null when the settle deletes the file, and
+// undefined when nobody read it (then the record matches by file, as before).
+//
+// The hashes are `textChange`'s (agent-runtime/edit-operation.mjs): a change
+// landed when the committed file IS its after-text (a Write), or when every
+// non-blank line it added is a line of the committed file. A change that added
+// nothing (a pure deletion) cannot be told apart by content and matches by
+// file. An operation with several changes for the file landed when any one of
+// them did. A record with no hashes matches by file.
+function committedChange(operation, absPath, content) {
+  if (content === undefined) return true
+  const changes = Array.isArray(operation?.changes) ? operation.changes : []
+  if (!changes.length) return true
+  const relevant = changes.length === 1 ? changes : changes.filter(change => typeof change?.path === 'string'
+    && (change.path === absPath || absPath.endsWith('/' + change.path.replace(/^\.\//, ''))))
+  if (!relevant.length) return true
+  const sha = value => createHash('sha256').update(String(value ?? '')).digest('hex')
+  let lines = null
+  return relevant.some(change => {
+    const added = Array.isArray(change.added_line_sha256) ? change.added_line_sha256 : []
+    if (content === null) return added.length === 0
+    if (change.after_sha256 && sha(content) === change.after_sha256) return true
+    if (!added.length) return true
+    lines ||= new Set(content.split('\n').filter(line => line.trim()).map(sha))
+    return added.every(hash => lines.has(hash))
+  })
 }
 
 export function sessionIdForJsonlPath(jsonlPath, agent = null, harnessKind = null) {

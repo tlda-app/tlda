@@ -674,39 +674,6 @@ const museServeIngest = createMuseServeIngest({
   },
 })
 
-/**
- * Which agent's edit is in this proposal, answered from what this daemon already
- * recorded.
- *
- * The ingester stamps `recordEdit(agentId, path, operation)` on every agent
- * Edit/Write/MultiEdit and `resolveEditor` answers "who touched these paths
- * inside the attribution window". That has been live since `140101c7c` and has
- * never left this process, so the server had nothing to stamp `lastEditedBy`
- * with — which is why `resolveEditedBy` failed its ten-minute window for every
- * project and build cards stopped reaching the agent who caused them on
- * 2026-08-21. This is the one hop that was missing.
- *
- * `resolveEditor` returns matches oldest-first, so the last one is the most
- * recent edit.
- *
- * **Never throws and never blocks the push.** Attribution is a nicety on top of
- * somebody's writing reaching the server; a lookup that failed must cost a name
- * on a chat message, not a revision.
- */
-function resolveProposalEditor(sourceDir, members) {
-  if (!sourceDir || !Array.isArray(members) || members.length === 0) return null
-  try {
-    const found = jsonlIngestor.resolveEditor(members.map(rel => path.resolve(sourceDir, rel))) || []
-    return found.length ? found[found.length - 1]?.agentId || null : null
-  } catch (error) {
-    // Swallowed deliberately: attribution is a name on a chat message sitting on
-    // top of somebody's writing reaching the server. Rethrowing here would fail
-    // the push itself, so a broken lookup must cost the name and nothing else.
-    log.warn(`proposal attribution lookup failed: ${error.message}`)
-    return null
-  }
-}
-
 // ---------- source watching ----------
 const daemonGitExecutor = createDaemonGitExecutor()
 const sourceSync = createGitSyncManager({
@@ -729,16 +696,23 @@ const sourceSync = createGitSyncManager({
   // existing authenticated daemon API, so the sweep only stats trees someone
   // is looking at instead of polling every binding.
   fetchViewing: () => daemonApi('GET', '/api/fleet/viewing'),
-  // Commit-time actor stamp: the same `resolveProposalEditor` lookup the
-  // admission message uses, run where the revision is written so the answer
-  // is recorded on the commit instead of living only in a chat message.
-  resolveProposalActor: ({ sourceDir, members }) => {
+  // Commit-time actor stamp, answered from the ingester's edit records: the
+  // newest unconsumed record whose content this commit carries
+  // (`resolveCommittedEditor`). A failed lookup throws into the sync's
+  // `actorMessageBody`, which stamps `record-failed` and still commits.
+  resolveProposalActor: async ({ sourceDir, members, readContent }) => {
     if (!Array.isArray(members) || members.length === 0) return { unknown: 'no-members' }
-    const agent = resolveProposalEditor(sourceDir, members)
+    const agent = await jsonlIngestor.resolveCommittedEditor(sourceDir, members, readContent)
     return agent ? { actor: agent } : { unknown: 'no-observed-edit' }
   },
-  onProposalSubmitted: async ({ project, sourceDir, revision, proposalRef, members = null, forceRebuild = false, explicitOperation, teaching }) => {
-    const editedBy = resolveProposalEditor(sourceDir, members)
+  // Once the revision is submitted, the records it committed are consumed and
+  // credit no later settle.
+  settleProposalActor: ({ sourceDir, members, readContent, revision }) =>
+    jsonlIngestor.settleCommittedEdits(sourceDir, members, readContent, revision),
+  // The admission names the actor the revision's own trailer names, so the
+  // chat message and the commit cannot disagree.
+  onProposalSubmitted: async ({ project, revision, proposalRef, forceRebuild = false, explicitOperation, teaching, actor = null }) => {
+    const editedBy = actor || null
     // Measured on Skip's deck, 2026-10-20/21, 144 confirmations that timed out
     // at the 15 s default: 136 were processed by the server AFTER the deadline
     // (median 44 s late, max 369 s) and 0 were lost; the handler itself takes
