@@ -96,3 +96,30 @@ test('with the manual save trigger, a file switch sends nothing, as click-out do
   e.switchFile()
   assert.deepEqual(e.sent, [])
 })
+
+test('a held-text announcement does not show unsent text as synced; the ack after the send does', () => {
+  const e = editor()
+  e.bindings.savedTextRef.current = original
+  e.localChange(typed)
+  assert.equal(e.status.text, 'Not sent for a build yet')
+  e.ytext.value = typed
+  e.roomStatus({ type: 'status', status: 'queued', building: true, error: 'the live editor retains unpublished changes to revision/manuscript.tex against accepted head abc' })
+  assert.equal(e.status.text, 'Not sent for a build yet', 'the announcement is not an acknowledgment')
+  assert.equal(e.status.status, 'dirty')
+  e.localChange('Line 5.\nnew textx\nLine 6.\n')
+  e.localChange(typed) // back to the announced text: still unsent
+  assert.equal(e.status.text, 'Not sent for a build yet')
+  e.handleWriteOnBlur({ relatedTarget: null })
+  assert.deepEqual(e.sent, [{ type: 'flush' }])
+  e.roomStatus({ type: 'status', status: 'queued', building: true })
+  assert.equal(e.status.text, 'Synced; build queued')
+  assert.equal(e.status.status, 'synced')
+})
+
+test('with nothing armed, a room announcement still reads as synced', () => {
+  const e = editor()
+  e.roomStatus({ type: 'status', status: 'queued', building: true })
+  assert.equal(e.status.text, 'Synced; build queued')
+  e.roomStatus({ type: 'status', status: 'synced' })
+  assert.equal(e.status.text, 'Synced')
+})

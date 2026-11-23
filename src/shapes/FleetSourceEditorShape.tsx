@@ -2072,8 +2072,15 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
               savedTextRef.current = ytext.toString()
               setHeldConflictFile((held) => (held === normalizeFile(file) ? null : held))
               setServerConflictFiles((prev) => prev.filter((candidate) => candidate !== normalizeFile(file)))
-              setStatus('synced')
-              setStatusText(message.building || message.status === 'queued' ? 'Synced; build queued' : 'Synced')
+              // An armed write is text the room has not been sent; the room
+              // announcing what it holds does not acknowledge it.
+              if (writeTimerRef.current) {
+                setStatus('dirty')
+                setStatusText(saveTriggerRef.current === 'pause' ? 'Sync pending...' : 'Not sent for a build yet')
+              } else {
+                setStatus('synced')
+                setStatusText(message.building || message.status === 'queued' ? 'Synced; build queued' : 'Synced')
+              }
             } else if (message.status === 'conflict') {
               // MARK THE FILE. The room is holding this edit because the
               // accepted source changed the same lines, and the document
@@ -2308,8 +2315,13 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
 	              // announced, and a room holding unsent text announces it as
 	              // `queued` too, so matching it does not show the text was sent.
 	              if (currentText === savedTextRef.current) {
-	                setStatus('ready')
-	                setStatusText(trackedAnchorStatusText(sourceWindowRef.current))
+	                if (writeTimerRef.current) {
+	                  setStatus('dirty')
+	                  setStatusText(saveTriggerRef.current === 'pause' ? 'Sync pending...' : 'Not sent for a build yet')
+	                } else {
+	                  setStatus('ready')
+	                  setStatusText(trackedAnchorStatusText(sourceWindowRef.current))
+	                }
 	                return
 	              }
               if (conflictFilesRef.current.includes(normalizeFile(file))) {
