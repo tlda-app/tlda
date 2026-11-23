@@ -3892,9 +3892,13 @@ body.phone-mode .fleet-agents-shape .fleet-agents-body::-webkit-scrollbar-thumb 
 }
 /* Document and place links (`/docs/...#L420`) take the same color as the
    other document references (.doc-link). With no rule they fell back to the
-   browser's default dark blue, unreadable on a dark background. */
+   browser's default dark blue, unreadable on a dark background. An attached
+   or uploaded file chip (a.ref-chip-doc) reverts to that same default and
+   takes the same color. */
 .fleet-chat-shape a.chat-link[data-doc-url]:not([data-link-state="unavailable"]),
-.fleet-chat-shape a.chat-link[data-doc-url]:not([data-link-state="unavailable"]):visited {
+.fleet-chat-shape a.chat-link[data-doc-url]:not([data-link-state="unavailable"]):visited,
+.fleet-chat-shape a.ref-chip.ref-chip-doc:not([data-link-state="unavailable"]),
+.fleet-chat-shape a.ref-chip.ref-chip-doc:not([data-link-state="unavailable"]):visited {
   color: var(--accent);
 }
 a[data-doc-url][data-link-state="unavailable"],
