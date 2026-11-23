@@ -24,6 +24,7 @@ import { createPortal } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { probe } from '../perf-probe'
 import { updateReferenceDocviews } from '../docviewReference'
+import { allLabels } from '../sourceMap'
 import { composerMicAppearance } from '../composerMicAppearance'
 import { isPhoneViewport } from '../phoneViewport'
 import { getReadabilityProfile, readabilityStyleVars } from '../readabilityProfile'
@@ -3898,7 +3899,7 @@ function FleetChatInner({ shape }: { shape: any }) {
     })
   }, [doc?.projectName])
 
-  const refResolver = useMemo(() => lookup ? buildRefResolver(lookup, theoremMap) : null, [lookup, theoremMap])
+  const refResolver = useMemo(() => lookup ? buildRefResolver(lookup, theoremMap, allLabels) : null, [lookup, theoremMap])
 
   // Live data from fleet-data.mjs via SSE (or playback data if inside a PlaybackFrame)
   const frameId = shape.parentId as string | undefined
@@ -5087,12 +5088,15 @@ function FleetChatInner({ shape }: { shape: any }) {
     e.stopPropagation()
     // Update docview shape directly if one exists
     const mainEd = (window as any).__tldraw_editor__ || editor
-    const lbl = target.dataset.refLabel || ''
+    const lbl = target.dataset.refLabel || resolved.label || ''
+    const region = labelRegions[lbl]
+    const top = resolved.pdfY ?? (region?.page === resolved.page ? region.yTop : 0)
+    const bottom = resolved.pdfYBottom ?? (region?.page === resolved.page ? region.yBottom : top + 200)
     if (updateReferenceDocviews(mainEd, {
-      label: lbl, page: resolved.page, yTop: resolved.pdfY || 0,
-      yBottom: (resolved.pdfY || 0) + 200, title: lbl || target.textContent || `p.${resolved.page}`,
+      label: lbl, page: resolved.page, yTop: top,
+      yBottom: bottom, title: target.textContent || lbl || `p.${resolved.page}`,
     }) === 0) mainEd.centerOnPoint(canvasPos, { animation: { duration: 300 } })
-  }, [doc, refResolver, editor, handleRefChipClick, openMarkdownChipFromTarget, openAgentChatFromTarget, openRecordFromTarget, addToast])
+  }, [doc, refResolver, labelRegions, editor, handleRefChipClick, openMarkdownChipFromTarget, openAgentChatFromTarget, openRecordFromTarget, addToast])
 
   const inputAreaRef = useRef<HTMLDivElement>(null)
   const dragClearTimerRef = useRef<number | null>(null)

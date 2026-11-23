@@ -683,6 +683,8 @@ export function linkifyRefCommands(
 export interface ResolvedRef {
   page: number     // 1-indexed
   pdfY?: number    // PDF y-coordinate (for sub-page positioning)
+  pdfYBottom?: number
+  label?: string
 }
 
 /**
@@ -696,7 +698,7 @@ export interface TheoremMapEntry {
   title?: string
 }
 
-export function buildRefResolver(lookup: LookupData, theoremMap?: Record<string, TheoremMapEntry>): (ref: DocRef) => ResolvedRef | null {
+export function buildRefResolver(lookup: LookupData, theoremMap?: Record<string, TheoremMapEntry>, currentLabels?: () => Array<TheoremMapEntry & { yTop?: number; yBottom?: number }>): (ref: DocRef) => ResolvedRef | null {
   // Pre-index: sections in document order, theorem-like envs in order
   const sections: Array<{ num: string; page: number; y: number }> = []
   const envs: Record<string, Array<{ page: number; y: number; idx: number }>> = {}
@@ -741,6 +743,17 @@ export function buildRefResolver(lookup: LookupData, theoremMap?: Record<string,
   }
 
   return (ref: DocRef): ResolvedRef | null => {
+    const types = ref.type === 'section' ? ['sec'] : ref.type === 'equation' ? ['eq']
+      : ref.type === 'theorem' && ref.envType ? labelTypesForEnvType(ref.envType) : []
+    if (types.length && currentLabels) {
+      const matches = currentLabels().filter(entry => types.includes(entry.type)
+        && normalizeRefNumber(entry.number) === normalizeRefNumber(ref.value))
+      if (matches.length > 1) return null
+      if (matches.length === 1) {
+        const entry = matches[0]
+        return { page: entry.page, label: entry.label, pdfY: entry.yTop, pdfYBottom: entry.yBottom }
+      }
+    }
     switch (ref.type) {
       case 'page': {
         const page = parseInt(ref.value)

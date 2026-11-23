@@ -39,3 +39,16 @@ test('reference punctuation stays outside the reference for browser and agent', 
   })
   assert.deepEqual(resolve(findRefs('Lemma S7.1.')[0]), { page: 50 })
 })
+
+test('chat references keep exact rendered regions and refresh target offsets after rebuild', () => {
+  let labels = [
+    { label: 'th:main', type: 'thm', number: '3.1', page: 18, yTop: 461.6, yBottom: 600.4 },
+    { label: 'cor:main', type: 'cor', number: '3.1', page: 21, yTop: 20, yBottom: 140 },
+    { label: 'lem:supp', type: 'lem', number: 'S7.4', page: 169, yTop: 112, yBottom: 219 },
+  ]
+  const resolve = buildRefResolver({ meta: {}, lines: {} }, {}, () => labels)
+  assert.deepEqual(resolve(findRefs('Theorem 3.1')[0]), { page: 18, label: 'th:main', pdfY: 461.6, pdfYBottom: 600.4 })
+  assert.equal(resolve(findRefs('Corollary 3.1')[0]).page, 21)
+  labels = labels.map(label => ({ ...label, page: label.page + 2 }))
+  assert.equal(resolve(findRefs('Lemma S7.4')[0]).page, 171)
+})
