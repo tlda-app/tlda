@@ -1,6 +1,6 @@
 import { existsSync, writeFileSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
-import { join, resolve, sep } from 'node:path'
+import { join, posix, resolve, sep } from 'node:path'
 import { extractHtmlTocAsync } from './html-toc-extractor.mjs'
 import { injectBridge, injectSlidesBridge } from './html-injector.mjs'
 import { assertNoWalkthrough } from '../../shared/deck-workflow.mjs'
@@ -30,6 +30,33 @@ export function landingLinksNotCarried(html, staticDir) {
   return [...missing]
 }
 
+// An app document route as authored (`/docs/<project>/[app/]<course path>`) or
+// as Quarto relativizes it against the member's output root (`../docs/...`).
+const APP_DOCUMENT_HREF = /^(?:\/|(?:\.\.?\/)+)docs\/[^/?#]+\/(?:app\/)?(?!history\/|static\/)([^?#]+\.html)([?#].*)?$/
+
+/**
+ * Point app document routes at the course page the static half carries.
+ *
+ * A book member's file sits at its course path in its project and at
+ * `book/<course path>` here, so `/docs/<project>/app/decks/x.html#s` is
+ * `book/decks/x.html#s`. The static host has no `/docs/` routes; a link that
+ * already reaches a file is left as written.
+ */
+export function staticDocumentLinks(html, pageFile, staticDir) {
+  const root = resolve(staticDir)
+  const pageDir = posix.dirname(pageFile)
+  return html.replace(/(<a\b[^>]*\bhref=)(["'])(.*?)\2/gi, (whole, open, quote, href) => {
+    const match = href.match(APP_DOCUMENT_HREF)
+    if (!match) return whole
+    const asWritten = href.startsWith('/') ? href.slice(1) : posix.join(pageDir, href)
+    let written
+    try { written = decodeURIComponent(asWritten.split(/[?#]/, 1)[0]) } catch { return whole }
+    if (existsSync(join(root, written))) return whole
+    const target = posix.relative(pageDir, `book/${match[1]}`)
+    return `${open}${quote}${target}${match[2] || ''}${quote}`
+  })
+}
+
 export async function instrumentStaticHalfHtml({ staticDir, selectedPages, pages }) {
   const landing = await readFile(join(staticDir, 'index.html'), 'utf8')
   // Instrument the one static tree before it is reviewed. Both plain-file
@@ -37,7 +64,7 @@ export async function instrumentStaticHalfHtml({ staticDir, selectedPages, pages
   // the existing bridge. Each assembly starts from retained member output.
   for (const page of selectedPages) {
     const path = join(staticDir, page.file)
-    const html = await readFile(path, 'utf8')
+    const html = staticDocumentLinks(await readFile(path, 'utf8'), page.file, staticDir)
     assertNoWalkthrough(html)
     if (page.variant !== 'solutions' && isHomeworkHandoutPage(page.file)) assertNoSolutionLeak(html, page.file)
     const bridged = page.variant === 'slides'
