@@ -5372,6 +5372,13 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
           isError: true,
         };
       }
+      // A Claude cloud agent has no terminal: its wake is a turn queued into
+      // its session, and the queue's answer is the whole result.
+      if (data.channel === 'claude-cloud-cli') {
+        return data.ok
+          ? { content: [{ type: 'text', text: `wake ${label}: a turn was queued into cloud session ${data.dispatch?.sessionId || '(unknown)'} (${data.status}${data.dispatch?.duplicate ? ', already queued for this message' : ''}); it is not delivered until that session runs it.` }] }
+          : { content: [{ type: 'text', text: `Lifecycle wake failed: ${data.error}` }], isError: true };
+      }
       if (data.error) {
         // A wake that did not work is where the reader must be shown the
         // terminal rather than handed a symptom name and left to go looking.

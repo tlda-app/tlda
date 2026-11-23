@@ -3244,6 +3244,16 @@ async function performDelegate(msg) {
   }
 }
 
+// One turn keyed to the agent's newest unread delivery, as for a notification
+// (cloud-machine-wake.mjs). Nothing unread is refused by name there.
+async function wakeCloudMachineAgent(agent) {
+  const [newest] = await fleetStore.getInboxDeliveriesLimited(agent.id, 1, 1, { view: 'recent' })
+  const result = await cloudMachineWake.notify(agent.id, newest ? { sourceEventId: newest.id } : {})
+  const label = agent.friendly_name || agent.id
+  if (!result.ok) return { ok: false, agent: label, agent_id: agent.id, channel: 'claude-cloud-cli', reason: result.reason, error: `no turn was queued into ${label}'s cloud session: ${result.reason}` }
+  return { ok: true, agent: label, agent_id: agent.id, ...result }
+}
+
 async function performSpawnRelay(caller, msg) {
   if (!caller?.id) throw new Error('spawn caller identity is required')
   const {
@@ -3280,6 +3290,9 @@ async function performSpawnRelay(caller, msg) {
   if (refresh && !refreshTarget) refreshTarget = await fleetStore?.findAgent(spawnName)
   if ((shouldRespawn || refresh) && !routeTarget) routeTarget = await fleetStore?.findAgent(spawnName) || null
   if ((shouldRespawn || refresh) && !routeTarget) throw new Error(`spawn target not found: ${spawnName}`)
+  // A Claude cloud agent has no daemon process to start: its wake is a turn
+  // queued into its joined session, the transport requestWake selects for it.
+  if (shouldRespawn && !refresh && await cloudMachineWake?.route(routeTarget.id)) return wakeCloudMachineAgent(routeTarget)
   const requestedSpec = { model, project }
   const route = await resolveSpawnMachine({
     caller,

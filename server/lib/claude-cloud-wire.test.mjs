@@ -801,3 +801,34 @@ test('rollback: a migrated row whose binding is restored wakes through the bindi
     throw error
   } finally { await d.cleanup() }
 })
+
+test('lifecycle wake of a Claude cloud agent queues a turn into its session instead of spawning through a daemon', { timeout: 60000 }, async () => {
+  const d = await deployment()
+  const MACHINE = 'claude-cloud-wire', ID = 'fleet:cloudwake', SESSION_W = 'session_cloudwake'
+  try {
+    d.configure(undefined, { tokenGating: false, cloudMachines: { [MACHINE]: { provider: 'claude', accountContext: d.account } } })
+    await d.seed(async store => {
+      // As a join leaves it. No subscription, so the chat below is mail the
+      // agent has not been told about: only the wake can start its turn.
+      await store.upsertAgent({ id: ID, friendly_name: 'cloudwake', human: false, dead: false, metadata: { kind: 'claude', cloud_session_id: SESSION_W, cloud_machine: MACHINE, mintSubscriptionsWrittenAt: '2026-10-23T00:00:00.000Z' } })
+      await store.setAgentDaemonRoute(ID, `${MACHINE}:cloud`)
+      await store.upsertAgent({ id: 'fleet:person', friendly_name: 'person', human: true, dead: false })
+    })
+    const rpc = await d.start()
+    await rpc('login', { name: 'person' })
+    const chat = await rpc('chat', { from: 'fleet:person', to: ID, message: 'Waiting for you.', _tempId: 'cloud-wake-chat' })
+    await sleep(300)
+    assert.equal(d.recorded().length, 0, 'the chat itself queued no turn')
+    // The payload the MCP lifecycle tool sends for action "wake".
+    const woken = await rpc('spawn', { agent: 'cloudwake', fresh: false, await_ready: true })
+    assert.equal(woken.ok, true, JSON.stringify(woken))
+    assert.equal(woken.channel, 'claude-cloud-cli')
+    assert.equal(woken.status, 'queued')
+    const [call] = await d.waitForCalls(1)
+    assert.deepEqual(call.argv, ['-p', '--cloud', SESSION_W, '--output-format', 'json'])
+    assert.equal(parseCloudNotice(call.stdin).eventId, chat.event_ids[0])
+  } catch (error) {
+    error.message += '\nDisposable unified-server log:\n' + d.log()
+    throw error
+  } finally { await d.cleanup() }
+})
