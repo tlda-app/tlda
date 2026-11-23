@@ -100,8 +100,11 @@ export async function listLazyMarkdownColumns(name, { project = null, srcDir = g
   project ||= await readProject(name)
   if (!project) return []
   const selected = columns => outputFile === null ? columns : columns.filter(column => column.file === outputFile)
-  if (project.format === 'markdown') return selected(await listDocumentColumns(name, { project, srcDir }))
-  const parts = selected(await listProjectPartColumns(name, { srcDir }))
+  // A shared document's transient part is served at its own address only; it
+  // is never listed as one of the project's documents.
+  const transient = outputFile === null ? [] : selected(await listProjectPartColumns(name, { srcDir, transient: 'only' }))
+  if (project.format === 'markdown') return [...selected(await listDocumentColumns(name, { project, srcDir })), ...transient]
+  const parts = [...selected(await listProjectPartColumns(name, { srcDir })), ...transient]
   // A built QMD/TeX page usually has no Markdown counterpart. Do not scan
   // every document's include graph just to establish that absence: a deck
   // request otherwise reads the whole course before serving its built HTML.
@@ -143,11 +146,12 @@ export async function markdownProjectRootColumn(name, sourceFile, { srcDir = get
 // to the PARTS root, which is no longer the source directory. Reading it against
 // `srcDir` is how a part would silently vanish from this list — addMarkdownColumn
 // returns on ENOENT rather than throwing.
-export async function listProjectPartColumns(name, { srcDir: _srcDir = getSourceDir(name) } = {}) {
+export async function listProjectPartColumns(name, { srcDir: _srcDir = getSourceDir(name), transient = 'exclude' } = {}) {
   const columns = []
   const manifestRoot = projectPartsRoot(name)
   const manifest = await readProjectPartsManifestAsync(manifestRoot)
   for (const part of manifest.parts || []) {
+    if ((part.metadata?.transient === true) !== (transient === 'only')) continue
     const sourceFile = String(part.path || part.storage?.path || '').replace(/\\/g, '/')
     if (!sourceFile || !/\.(md|markdown)$/i.test(sourceFile)) continue
     await addMarkdownColumn(columns, {

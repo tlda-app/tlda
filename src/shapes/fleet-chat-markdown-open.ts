@@ -24,6 +24,7 @@ import { resolveSourcePlace } from '../sourceMap'
 import { updateReferenceDocviews } from '../docviewReference'
 import { pdfToEditorCanvas, SYNCTEX_VIEWBOX_OFFSET } from '../synctexAnchor'
 import { PDF_HEIGHT } from '../layoutConstants'
+import { followCommit, writeSharedTransientPart, writeTransientPart } from './shared-transient-part'
 
 export type OpenedDocument = { shapeId: TLShapeId; focusError?: string }
 
@@ -159,6 +160,16 @@ function evictSharedDocuments(now: number) {
   while (sharedDocumentSources.size > SHARED_PREOPEN_LIMIT) sharedDocumentSources.delete(sharedDocumentSources.keys().next().value!)
 }
 
+/** The stored upload name of a chip's `/api/file` attachment URL, when it is Markdown. */
+export function uploadedMarkdownName(sourceUrl: string | undefined): string | null {
+  if (!sourceUrl) return null
+  let address: URL
+  try { address = new URL(sourceUrl, window.location.href) } catch { return null }
+  if (address.origin !== window.location.origin || address.pathname !== '/api/file') return null
+  const name = (address.searchParams.get('path') || '').split('/').pop() || ''
+  return !name.startsWith('.') && /\.(md|markdown)$/i.test(name) ? name : null
+}
+
 /** Live messages from someone else: their links pre-open once rendered. */
 export function noteSharedChatMessages(events: readonly { id?: unknown; _dbId?: unknown; from?: unknown; from_id?: unknown }[], me: readonly unknown[]) {
   for (const event of events) {
@@ -179,8 +190,16 @@ export function preopenSharedChatDocuments(root: ParentNode, now = Date.now()) {
       const link = chatPlaceLink(element)
       if (!link || resolveSourcePlace(link.placeHref)) return
       sharedDocumentSources.delete(link.placeHref)
-      sharedDocumentSources.set(link.placeHref, { expires: now + SHARED_PREOPEN_TTL_MS,
-        read: documentSourceFile({ url: link.placeHref }, window.location.href).catch(error => ({ error })) })
+      const read = documentSourceFile({ url: link.placeHref }, window.location.href).catch(error => ({ error }))
+      sharedDocumentSources.set(link.placeHref, { expires: now + SHARED_PREOPEN_TTL_MS, read })
+      void read.then(source => {
+        if ('error' in source || source.version || !/\.(md|markdown)$/i.test(source.file)) return
+        if (source.owner !== openProjectName()) writeSharedTransientPart({ sourceProject: source.owner, sourcePath: source.file })
+      })
+    })
+    line.querySelectorAll<HTMLElement>('.md-file-card[data-url], .ref-chip-doc[data-url]').forEach(chip => {
+      const url = chip.dataset.url || ''
+      if (uploadedMarkdownName(url)) writeSharedTransientPart({ sourceUrl: url })
     })
   })
   evictSharedDocuments(now)
@@ -204,13 +223,36 @@ function markdownPanelPoint(editor: Editor, point: { x: number; y: number }, pla
 }
 
 /** Rendered links arrive in screen coordinates; their destination owns the frame. */
-export async function openChatDocument(editor: Editor, clientPoint: { x: number; y: number }, href: string, title: string, prefetched?: Promise<DocumentSourceRead>, placement: 'click' | 'drop' = 'drop', beforeCreate?: () => void): Promise<OpenedDocument | null> {
+export async function openChatDocument(editor: Editor, clientPoint: { x: number; y: number }, href: string, title: string, prefetched?: Promise<DocumentSourceRead>, placement: 'click' | 'drop' = 'drop', beforeCreate?: () => void, showError?: (message: string) => void): Promise<OpenedDocument | null> {
   const card = docPlaceCard(href, title)
   if (!card) throw new Error(`No rendered document place in ${href}.`)
   const source = await (prefetched || documentSourceFile({ url: href }, window.location.href))
   if ('error' in source) throw source.error
-  beforeCreate?.()
   const { owner, file } = source
+  const openProject = openProjectName()
+  if (/\.(md|markdown)$/i.test(file) && openProject && owner !== openProject && !source.version) {
+    // Another project's Markdown document is added to the open project like
+    // every shared file: shown at once as a transient part, committed behind.
+    const address = new URL(href, window.location.href)
+    const parsed = parseDocPlace(`${address.pathname}${address.hash}`)
+    if (!parsed) throw new Error(`No rendered Markdown place in ${href}.`)
+    const committing = resolveLiveMarkdown(openProject, file, title, undefined, owner)
+    const transient = await writeTransientPart(openProject, { sourceProject: owner, sourcePath: file, title })
+    beforeCreate?.()
+    const opened = await createMarkdownDocviewFromContent(editor, markdownPanelPoint(editor, clientPoint, placement), title, '', {
+      materializedDoc: openProject,
+      materializedFile: `${owner}/${file}`.replace(/\.(md|markdown)$/i, '.html'),
+    }, `/docs/${openProject}/${transient.outputFile}?t=${Date.now()}`, parsed.place)
+    const columnId = opened && (editor.getShape(opened.shapeId)?.props as { targetShapeId?: string } | undefined)?.targetShapeId
+    if (columnId) {
+      followCommit(editor, columnId, openProject, transient.partId, committing, error => {
+        log.error('chat-document', `Could not add ${file} from ${owner} to ${openProject}: ${error}`)
+        showError?.(CHIP_OPEN_FAILED)
+      })
+    }
+    return opened
+  }
+  beforeCreate?.()
   if (/\.(md|markdown)$/i.test(file)) {
     const address = new URL(href, window.location.href)
     const parsed = parseDocPlace(`${address.pathname}${address.hash}`)
@@ -250,6 +292,26 @@ export async function openAnnotationFrame(editor: Editor, point: { x: number; y:
   return opened
 }
 
+/**
+ * A paper's link to a rendered tlda document opens like the same link shared in
+ * chat, in the workspace; any other address keeps opening in a browser tab.
+ */
+export function openPaperDocumentLink(editor: Editor, clientPoint: { x: number; y: number }, href: string, showError?: (message: string) => void) {
+  let address: URL | null = null
+  try { address = new URL(href, window.location.href) } catch { /* not an address */ }
+  if (!address || address.origin !== window.location.origin || !docPlaceCard(`${address.pathname}${address.hash}`, href)) {
+    window.open(href, '_blank', 'noopener,noreferrer')
+    return
+  }
+  editor.markHistoryStoppingPoint()
+  void openChatDocument(editor, clientPoint, `${address.pathname}${address.search}${address.hash}`, address.pathname.split('/').pop() || href, undefined, 'click', undefined, showError)
+    .catch(error => {
+      const message = `Could not open ${href}: ${error instanceof Error ? error.message : String(error)}`
+      log.error('paper-link', message)
+      showError?.(message)
+    })
+}
+
 export function openChatPlaceLink(editor: Editor, target: HTMLElement, beside?: HTMLElement | null, showError?: (message: string) => void): boolean {
   const place = chatPlaceLink(target)
   if (!place) return false
@@ -276,7 +338,7 @@ export function openChatPlaceLink(editor: Editor, target: HTMLElement, beside?: 
   if (!beginChipOpen(place.element, key)) return true
   const prefetched = hoveredDocumentSources.get(place.element) || takeSharedDocument(place.placeHref)
   hoveredDocumentSources.delete(place.element)
-  void openChatDocument(mainEditor, point, place.placeHref, place.card.title, prefetched, 'click')
+  void openChatDocument(mainEditor, point, place.placeHref, place.card.title, prefetched, 'click', undefined, showError)
     .catch(error => {
       const message = `Could not open ${place.card.title}: ${error instanceof Error ? error.message : String(error)}`
       log.error('chat-document', message, { href: place.placeHref })
@@ -375,6 +437,7 @@ export function resolveLiveMarkdown(
   sourcePath: string | undefined,
   _title?: string,
   sourceUrl?: string | undefined,
+  sourceProject?: string,
 ): Promise<{ ok: true; outputFile: string; title?: string } | { ok: false; error: string }> {
   if (!projectName || !sourcePath) {
     return Promise.resolve({ ok: false, error: projectName ? 'no source path' : 'no open document' })
@@ -386,7 +449,7 @@ export function resolveLiveMarkdown(
     // on another machine -- so the chip's uploaded copy travels with the
     // request. It is the only route to the bytes when the clicked document
     // has to be added to this project's branch.
-    body: JSON.stringify({ sourcePath, sourceUrl }),
+    body: JSON.stringify({ sourcePath, sourceUrl, ...(sourceProject ? { sourceProject } : {}) }),
   }).then(async (res) => {
     const result = await res.json().catch(() => null)
     if (!res.ok || !result?.ok || !result?.outputFile) {
@@ -440,6 +503,27 @@ async function openLiveMarkdownDocument(options: LiveMarkdownViewerOptions, befo
   // The open document, not the address bar: pathname routes and in-app
   // navigation open projects ?project= never names.
   const projectName = openProjectName(options.projectName)
+  const upload = uploadedMarkdownName(sourceUrl)
+  if (upload && projectName && sourcePath) {
+    // The click path commits the file exactly as before, in the background.
+    // Its column shows now, from the transient part the share already wrote
+    // (or writes now), and becomes the committed document once that is
+    // published.
+    const committing = resolveLiveMarkdown(projectName, sourcePath, title, sourceUrl)
+    const transient = await writeTransientPart(projectName, { sourceUrl, title })
+    beforeCreate?.()
+    const column = await createTemporaryMarkdownColumn(mainEditor, clientPointToPage(mainEditor, clientPoint), title, '', {
+      ...(sourceShapeId ? { sourceChatShapeId: sourceShapeId } : {}),
+      materializedDoc: projectName,
+      materializedFile: upload.replace(/\.(md|markdown)$/i, '.html'),
+      materializedSourcePath: sourcePath,
+    }, `/docs/${projectName}/${transient.outputFile}?t=${Date.now()}`)
+    followCommit(mainEditor, String(column.shapeId), projectName, transient.partId, committing, error => {
+      log.error(options.logPrefix, 'markdown document could not be added to the project', { title, sourcePath, error })
+      options.showError?.(CHIP_OPEN_FAILED)
+    })
+    return column
+  }
   const resolved = await resolveLiveMarkdown(projectName, sourcePath, title, sourceUrl)
   if (!resolved.ok || !projectName) throw new Error(resolved.ok ? 'No open document.' : resolved.error)
   beforeCreate?.()

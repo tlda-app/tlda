@@ -201,7 +201,7 @@ let navigateToastTimer: ReturnType<typeof setTimeout> | null = null
  * which is a log-only error: the click visibly does nothing and the reader
  * cannot tell a broken app from a link with nowhere to go.
  */
-function showNavigateToast(editor: Editor, shapeId: TLShapeId, message: string) {
+export function showNavigateToast(editor: Editor, shapeId: TLShapeId, message: string) {
   try {
     if (navigateToastTimer) clearTimeout(navigateToastTimer)
     navigateToastTimer = null

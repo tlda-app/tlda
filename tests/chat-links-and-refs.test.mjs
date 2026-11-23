@@ -46,15 +46,17 @@ function evaluateFunction(file, name, globals, marker) {
   return out.run
 }
 
-function setup(html = '', overrides = {}) {
+function setup(html = '', overrides = {}, fetchImpl = null) {
   const dom = new JSDOM(`<main>${html}</main>`, { url: 'https://app.example.test/?project=course' })
   const opened = []
   const markdownPanels = []
   const requests = []
   const agents = [{ id: 'fleet:writer', friendly_name: 'writer' }, { id: 'fleet:reader', friendly_name: 'reader', human: true }]
-  const globals = { window: dom.window, URL, Error, fetch: async url => {
+  const globals = { window: dom.window, URL, Error, fetch: fetchImpl ? (url, init) => { requests.push(url); return fetchImpl(url, init) } : async url => {
     requests.push(url)
     if (url.endsWith('/parts')) return { ok: true, json: async () => ({ ok: true, outputFile: 'notes/proposal.html' }) }
+    if (url.endsWith('/parts/transient')) return { ok: true, json: async () => ({ ok: true, partId: 'transient-part', outputFile: 'parts/transient-part.html' }) }
+    if (url.startsWith('/api/file')) return { ok: true, text: async () => '# Proposal\n' }
     return { ok: true, json: async () => ({ event: { id: 10000001, type: 'chat', from: 'fleet:writer' } }) }
   } }
   const docPlaceCard = evaluateFunction('InlineDocShape.tsx', 'docPlaceCard', {
@@ -91,6 +93,7 @@ function setup(html = '', overrides = {}) {
     '../docviewReference': { updateReferenceDocviews: () => 0 },
     '../synctexAnchor': { pdfToEditorCanvas: () => null, SYNCTEX_VIEWBOX_OFFSET: 0 },
     '../layoutConstants': { PDF_HEIGHT: 792 },
+    '../htmlIframeRegistry': { htmlIframeElements: new Map(), whenHtmlIframeLoaded: () => ({ loaded: Promise.resolve(true), dispose() {} }) },
     '../wm/viewport-coordinates': { clientPointToPage: (_editor, point) => point },
     '../openProjectName': { openProjectName: project => project },
     '../../shared/markdown-title.mjs': {},
@@ -103,10 +106,16 @@ function setup(html = '', overrides = {}) {
     ...overrides,
   }
   const api = {}
-  runInNewContext(compile(read('fleet-chat-markdown-open.ts')), { exports: api, ...globals, require: name => {
+  const requireFrom = name => {
+    if (name === './shared-transient-part') {
+      const transient = {}
+      runInNewContext(compile(read('shared-transient-part.ts')), { exports: transient, ...globals, require: requireFrom })
+      return transient
+    }
     assert.ok(name in imports, name)
     return imports[name]
-  } })
+  }
+  runInNewContext(compile(read('fleet-chat-markdown-open.ts')), { exports: api, ...globals, require: requireFrom })
   return { dom, globals, imports, api, opened, markdownPanels, requests, target: dom.window.document.querySelector('main').firstElementChild }
 }
 
@@ -156,13 +165,18 @@ test('Markdown preview Go resolves the canvas document without creating a replac
       currentManagedSurfaceOwner: () => ({ userId: 'reader', deviceId: 'device' }), managedViewportSize: () => ({ w: 1200, h: 900 }),
       html: '<p>preview bytes</p>', problem: undefined, previewHref: url || '',
     })
-    const result = await h.api.openAnnotationFrame({}, { x: 50, y: 60 }, out.payload.frame, 'proposal')
+    const result = await h.api.openAnnotationFrame({ getShape: () => undefined }, { x: 50, y: 60 }, out.payload.frame, 'proposal')
     assert.equal(result.shapeId, 'shape:document')
     assert.equal(h.markdownPanels.at(-1)[4].materializedDoc, 'selected-project')
     assert.equal(h.markdownPanels.at(-1)[4].materializedSourcePath, '/author/proposal.md')
     assert.equal(h.markdownPanels.at(-1)[3], '', 'hover HTML is never used as the opened document')
   }
-  assert.deepEqual(h.requests, ['/api/projects/selected-project/parts', '/api/projects/selected-project/parts'])
+  // An uploaded chip commits through /parts and shows its transient part at
+  // once; a chip without an upload resolves through /parts alone, as before.
+  assert.deepEqual(h.requests.filter(url => !url.includes('/parts/transient-part')), [
+    '/api/projects/selected-project/parts', '/api/projects/selected-project/parts/transient',
+    '/api/projects/selected-project/parts',
+  ])
   assert.equal(h.opened.length, 0)
   h.dom.window.close()
 })
@@ -322,7 +336,7 @@ function searchMarkdownHarness(html) {
       openMarkdownChipFromTarget: h.api.openMarkdownChipFromTarget,
       openChatMarkdownColumn: h.api.openChatMarkdownColumn,
       openChatPlaceLink: h.api.openChatPlaceLink,
-      editor: { markHistoryStoppingPoint() {}, getCurrentPageId: () => 'page:main' }, shape: { id: 'shape:search' },
+      editor: { markHistoryStoppingPoint() {}, getCurrentPageId: () => 'page:main', getShape: () => undefined }, shape: { id: 'shape:search' },
       containerRef: { current: h.dom.window.document.querySelector('main') },
       docCtx: { projectName: 'selected-project' },
       addToast: error => errors.push(error),
@@ -356,7 +370,7 @@ function renderedSearchHarness(results) {
     isHumanId: id => id === 'fleet:reader', getAgents: () => [], getTasks: () => [], tldaToken: null, renderMarkdown }
   const cards = [], chats = [], tabs = []
   h.dom.window.open = (...args) => tabs.push(args)
-  h.dom.window.__tldraw_editor__ = { markHistoryStoppingPoint() {}, getCurrentPageId: () => 'page:main' }
+  h.dom.window.__tldraw_editor__ = { markHistoryStoppingPoint() {}, getCurrentPageId: () => 'page:main', getShape: () => undefined }
   const imports = {
     tldraw: { stopEventPropagation: event => event.stopPropagation() },
     './InlineDocShape': { docPlaceCard: (url, title) => ({ url, title }), createDocCardBeside: (...args) => cards.push(args) },
@@ -510,7 +524,7 @@ test('Search Markdown chips open once in the existing panel and cancel raw-file 
   assert.equal(h.markdownPanels.length, 1)
   assert.equal(h.opened.length, 1, 'the existing annotation viewer is opened')
   assert.ok(h.requests.includes('/api/projects/selected-project/parts'), 'the open ProjectContext wins over the URL project')
-  assert.equal(new URL(h.markdownPanels[0][5], 'https://app.example.test').pathname, '/docs/selected-project/notes/proposal.html')
+  assert.equal(new URL(h.markdownPanels[0][5], 'https://app.example.test').pathname, '/docs/selected-project/parts/transient-part.html', 'the upload shows at once from its transient part')
   assert.equal(h.errors.length, 0)
   h.dom.window.close()
 })
@@ -538,7 +552,7 @@ function pointerHarness(html) {
   const globals = {
     ...state.globals, CHAT_DOC_LINK_SELECTOR: state.api.CHAT_DOC_LINK_SELECTOR, chatPlaceLink: state.api.chatPlaceLink, chatRecordReference: state.api.chatRecordReference,
     logEl: state.dom.window.document.querySelector('main'),
-    editor: { getCurrentToolId: () => 'select', markEventAsHandled() {} },
+    editor: { getCurrentToolId: () => 'select', markEventAsHandled() {}, getShape: () => undefined },
     isSelectedRef: { current: false }, agentNamesRef: { current: {} }, agentExactNamesRef: { current: {} },
     liveEvents: [], isTouchLikePointer: () => false,
     ctxRef: { current: {} }, getFleetAgentNickColor: () => '#888',
@@ -662,7 +676,7 @@ test('Markdown links from either project and source chips all open the native Ma
   }
   const h = setup()
   for (const sourcePath of ['notes/proposal.md', '/author/checkout/notes/proposal.md']) {
-    await h.api.openLiveMarkdownViewer({ mainEditor: {}, clientPoint: { x: 5, y: 6 }, title: 'proposal', sourcePath,
+    await h.api.openLiveMarkdownViewer({ mainEditor: { getShape: () => undefined }, clientPoint: { x: 5, y: 6 }, title: 'proposal', sourcePath,
       sourceUrl: '/api/file?path=uploads/proposal.md', projectName: 'course', logPrefix: 'test' })
   }
   assert.equal(h.markdownPanels.length, 2, 'relative and sender-local chips resolve live documents')
@@ -680,7 +694,7 @@ test('clicked Markdown links and uploaded files fit the screen in the panel view
   h.imports['./document-download.mjs'].documentSourceFile = async () => ({ owner: 'course', file: 'proposal.md' })
   const rect = { left: 267, right: 1027, top: 700, bottom: 717, width: 760, height: 17 }
   h.target.getBoundingClientRect = () => rect
-  const editor = { markHistoryStoppingPoint() {}, getCurrentPageId: () => 'page:main' }
+  const editor = { markHistoryStoppingPoint() {}, getCurrentPageId: () => 'page:main', getShape: () => undefined }
   h.api.openChatPlaceLink(editor, h.target)
   await settled()
   assert.deepEqual({ ...h.markdownPanels[0][1] }, { x: 542 - 57467, y: 378 + 59588 })
@@ -1008,3 +1022,114 @@ test('mini reference hydration merges outside paging, preferring live IDs and re
   assert.deepEqual(live.map(e => e._dbId), [3, 4], 'subscription paging input is untouched')
   assert.equal(merge(null, live), live)
 })
+
+// One behavior for every shared document: the click path commits it into the
+// open project exactly as before (POST /parts), while a transient part shows it
+// at once and is deleted once the committed document is served.
+function transientHarness({ html = '', open = 'course', source = null } = {}) {
+  const calls = []
+  let finishCommit
+  const commit = new Promise(resolve => { finishCommit = resolve })
+  const fetchImpl = async (url, init = {}) => {
+    const method = init.method || 'GET'
+    calls.push({ url, method, body: init.body ? JSON.parse(init.body) : null })
+    if (url.startsWith('/api/file')) return { ok: true, text: async () => '# Shared\n' }
+    if (url.endsWith('/parts/transient')) return { ok: true, json: async () => ({ ok: true, partId: 'p1', outputFile: 'parts/p1.html' }) }
+    if (url.endsWith('/parts') && method === 'POST') return commit
+    if (method === 'DELETE') return { ok: true, json: async () => ({ ok: true }) }
+    return { ok: true, json: async () => ({}) }
+  }
+  const h = setup(html, { '../openProjectName': { openProjectName: () => open } }, fetchImpl)
+  if (source) h.imports['./document-download.mjs'].documentSourceFile = async () => source
+  const shapes = new Map([['shape:panel', { id: 'shape:panel', type: 'fleet-docview', props: { targetShapeId: 'shape:document' }, meta: {} }],
+    ['shape:document', { id: 'shape:document', type: 'html-page', props: { url: '' }, meta: {} }]])
+  const updates = []
+  const editor = {
+    markHistoryStoppingPoint() {}, getCurrentPageId: () => 'page:main',
+    getShape: id => shapes.get(id), run: fn => fn(), updateShape: update => updates.push(update),
+  }
+  h.imports['./FleetPillShape'].createMarkdownDocviewFromContent = async (...args) => { h.markdownPanels.push(args); return { shapeId: 'shape:panel' } }
+  const served = outputFile => finishCommit({ ok: true, json: async () => ({ ok: true, outputFile }) })
+  return { ...h, calls, editor, updates, served }
+}
+
+test('a shared Markdown upload or a link to another project\'s Markdown writes its transient part on arrival and opens nothing', async () => {
+  const h = transientHarness({
+    html: '<div class="chat-line" data-msg-id="31"><span class="md-file-card" data-url="/api/file?path=%2Fuploads%2F1795-notes.md" data-path="notes.md">notes.md</span>'
+      + '<a class="chat-link" data-doc-url="/docs/notes/week-1.html" href="/docs/notes/app/week-1.html">week 1</a></div>',
+    source: { owner: 'notes', file: 'week-1.md', version: null },
+  })
+  h.api.noteSharedChatMessages([{ _dbId: 31, from: 'fleet:writer' }], ['reader'])
+  h.api.preopenSharedChatDocuments(h.dom.window.document.querySelector('main'))
+  await settled(); await settled()
+  assert.deepEqual(h.calls.map(call => [call.method, call.url, call.body]), [
+    ['POST', '/api/projects/course/parts/transient', { sourceUrl: '/api/file?path=%2Fuploads%2F1795-notes.md' }],
+    ['POST', '/api/projects/course/parts/transient', { sourceProject: 'notes', sourcePath: 'week-1.md' }],
+  ], 'a share writes only the transient part: nothing is committed')
+  assert.equal(h.markdownPanels.length, 0, 'no column opens by itself')
+})
+
+for (const via of ['click', 'Go']) {
+  test(`${via} on a shared Markdown upload shows it before the commit finishes, commits it as before, then swaps and deletes the transient part`, async () => {
+    const h = transientHarness()
+    const sourceUrl = '/api/file?path=%2Fuploads%2F1795-notes.md'
+    const opening = via === 'click'
+      ? h.api.openLiveMarkdownViewer({ mainEditor: h.editor, clientPoint: { x: 0, y: 0 }, title: 'notes.md', sourcePath: 'notes.md', sourceUrl, projectName: 'course', logPrefix: 'test' })
+      : h.api.openAnnotationFrame(h.editor, { x: 0, y: 0 }, { href: sourceUrl, markdownSource: { path: 'notes.md', url: sourceUrl, projectName: 'course' } }, 'notes.md')
+    await opening
+    await settled()
+    assert.equal(h.markdownPanels.length, 1, 'the column is on screen while the commit is still pending')
+    assert.match(h.markdownPanels[0][5], /^\/docs\/course\/parts\/p1\.html\?t=\d+$/)
+    const commit = h.calls.find(call => call.url === '/api/projects/course/parts')
+    assert.deepEqual(commit.body, { sourcePath: 'notes.md', sourceUrl }, 'the click path commits exactly as before')
+    assert.deepEqual(h.calls.find(call => call.url.endsWith('/parts/transient')).body, { sourceUrl, title: 'notes.md' })
+    assert.equal(h.updates.length, 0)
+    h.served('1795-notes.html')
+    await settled(); await settled()
+    assert.match(h.updates[0].props.url, /^\/docs\/course\/1795-notes\.html\?t=\d+$/, 'the column swaps to the committed document')
+    assert.ok(h.calls.some(call => call.method === 'DELETE' && call.url === '/api/projects/course/parts/p1'), 'the transient part is deleted after the swap')
+  })
+}
+
+for (const via of ['chat link', 'paper link']) {
+  test(`a ${via} to another project's Markdown document takes the same add-to-project path`, async () => {
+    const h = transientHarness({
+      html: '<a class="chat-link" data-doc-url="/docs/notes/week-1.html" href="/docs/notes/app/week-1.html">week 1</a>',
+      source: { owner: 'notes', file: 'week-1.md', version: null },
+    })
+    if (via === 'chat link') h.api.openChatPlaceLink(h.editor, h.target)
+    else h.api.openPaperDocumentLink(h.editor, { x: 0, y: 0 }, '/docs/notes/week-1.html')
+    await settled(); await settled()
+    assert.deepEqual(h.calls.find(call => call.url.endsWith('/parts/transient')).body, { sourceProject: 'notes', sourcePath: 'week-1.md', title: via === 'chat link' ? 'week 1' : 'week-1.html' })
+    assert.deepEqual(h.calls.find(call => call.url === '/api/projects/course/parts').body, { sourcePath: 'week-1.md', sourceProject: 'notes' })
+    assert.match(h.markdownPanels[0][5], /^\/docs\/course\/parts\/p1\.html/, 'shown in the open project, not as the other project\'s card')
+    h.served('notes/week-1.html')
+    await settled(); await settled()
+    assert.match(h.updates[0].props.url, /^\/docs\/course\/notes\/week-1\.html/)
+    assert.ok(h.calls.some(call => call.method === 'DELETE'))
+  })
+}
+
+test('a paper link outside tlda documents still opens a browser tab, and the paper uses the shared open', () => {
+  const h = transientHarness()
+  const tabs = []
+  h.dom.window.open = (...args) => tabs.push(args)
+  h.api.openPaperDocumentLink(h.editor, { x: 0, y: 0 }, 'https://example.org/paper.pdf')
+  assert.equal(tabs.length, 1)
+  assert.match(read('SvgPageShape.tsx'), /href => openPaperDocumentLink\(editor,/)
+})
+
+for (const file of ['chapter.qmd', 'paper.tex', 'handout.pdf']) {
+  test(`a paper link to another project's ${file.split('.').pop()} page opens the same card a chat link opens, not a tab, and adds nothing`, async () => {
+    const h = transientHarness({ source: { owner: 'notes', file, version: null } })
+    const tabs = []
+    h.dom.window.open = (...args) => tabs.push(args)
+    h.api.openPaperDocumentLink(h.editor, { x: 0, y: 0 }, '/docs/notes/chapter.html#L4')
+    await settled(); await settled()
+    assert.equal(tabs.length, 0)
+    assert.equal(h.opened.length, 1, 'the card a chat link to this page opens')
+    assert.equal(h.opened[0][3].url, '/docs/notes/chapter.html')
+    assert.equal(h.opened[0][3].line, 4, 'at the linked place')
+    assert.deepEqual(h.calls, [], 'the click path for this type adds nothing to the project')
+  })
+}

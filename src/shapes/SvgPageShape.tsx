@@ -25,6 +25,8 @@ import { getOptionalVisibilityViewport, useVisibilityViewportId } from './useIsI
 import { fetchCachedSvgPage } from '../pageSvgCache'
 import { scaleSvgPage } from '../svgPageSurface'
 import { handleSvgPageLinkClick, rewriteSvgPageLinks } from './svgPageLinks'
+import { openPaperDocumentLink } from './fleet-chat-markdown-open'
+import { showNavigateToast } from './HtmlPageShape'
 
 export class SvgPageShapeUtil extends BaseBoxShapeUtil<any> {
   static override type = 'svg-page' as const
@@ -427,7 +429,8 @@ function SvgPageComponent({ shape }: { shape: any }) {
     const onClick = (e: MouseEvent) => {
       const navigate = getNavigateToAnchor()
       const targetName = getPageFilename(shape.props.pageIndex)?.replace(/-page-\d+\.svg(?:\?.*)?$/, '')
-      handleSvgPageLinkClick(e, navigate ? (anchor, title, target) => navigate(anchor, title, target || targetName) : null, undefined, getIndexDeferredAnchors())
+      handleSvgPageLinkClick(e, navigate ? (anchor, title, target) => navigate(anchor, title, target || targetName) : null,
+        href => openPaperDocumentLink(editor, { x: e.clientX + 16, y: e.clientY }, href, message => showNavigateToast(editor, shape.id, message)), getIndexDeferredAnchors())
     }
 
     el.addEventListener('click', onClick)

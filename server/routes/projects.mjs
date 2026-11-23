@@ -21,7 +21,7 @@ import { isLockedSourceCardRetarget } from '../../shared/document-shape-schemas.
 import { describeSilent, firstAnsweringViewer, mostRecentConnection, VIEWER_PING_WAIT_MS } from '../lib/viewer-capture-target.mjs'
 import { execFile } from 'child_process'
 import { createHash, randomUUID } from 'crypto'
-import { access, mkdir, readFile, readdir, rm, unlink, writeFile } from 'fs/promises'
+import { access, mkdir, readFile, readdir, rm, stat, unlink, writeFile } from 'fs/promises'
 import { existsSync, readFileSync, readdirSync, mkdirSync, statSync, writeFileSync } from 'fs'
 import { join, basename, dirname, resolve, sep, isAbsolute } from 'path'
 import { promisify, isDeepStrictEqual } from 'util'
@@ -90,6 +90,7 @@ import { readShadowChangelog, readShadowIndexInfo } from '../lib/shadow-changelo
 import { clearSourceSyncConflicts, clearSourceSyncRefusal, recordSourceSyncConflicts, recordSourceSyncRefusal, sourceConflictOwner } from '../lib/source-sync-conflicts.mjs'
 import { classroomPrincipal, requireClassroomDocumentAccess, requireClassroomDocumentReader } from './classroom.mjs'
 import { formatForDocumentPath, normalizeDocumentRoots } from '../../shared/document-roots.mjs'
+import { createProjectPartRecord } from '../../shared/project-parts.mjs'
 import { CopyLiveRoomError, copyLiveRoomSnapshot } from '../lib/copy-live-room.mjs'
 import { CopySubmissionTreeError, copySubmissionTree } from '../lib/copy-submission-tree.mjs'
 import { skipApproval } from '../lib/agent-slide-preservation.mjs'
@@ -849,6 +850,37 @@ async function addClickedAttachment(req, name, body) {
   if (!upload.startsWith(`${RESOLVED_UPLOAD_DIR}${sep}`)) throw new Error(`${name}: clicked file is outside the upload directory`)
   const projectPath = basename(upload)
   if (projectPath.startsWith('.') || !/\.(md|markdown)$/i.test(projectPath)) throw new Error(`${name}: clicked attachment is not a Markdown document`)
+  return fileClickedDocument(req, name, projectPath, () => readFile(upload, 'utf8'))
+}
+
+// Another project's Markdown document, shared by link, is added to the open
+// project the same way as an upload: a copy of its accepted bytes at that
+// project's head, filed under `<source project>/<path>`.
+async function addClickedProjectDocument(req, name, body) {
+  const sourceProject = String(body?.sourceProject || '')
+  if (!sourceProject || sourceProject === name) return null
+  const shared = await sharedProjectMarkdown(name, body)
+  return fileClickedDocument(req, name, shared.path, async () => shared.content)
+}
+
+// The accepted bytes of a shared project's Markdown document at its head.
+async function sharedProjectMarkdown(name, body) {
+  const sourceProject = String(body?.sourceProject || '')
+  const path = String(body?.sourcePath || '').replace(/\\/g, '/').replace(/^(\.\/)+/, '')
+  if (!path || path.startsWith('/') || path.split('/').some(part => !part || part === '..' || part.startsWith('.')) || !/\.(md|markdown)$/i.test(path)) {
+    throw Object.assign(new Error(`${name}: ${JSON.stringify(body?.sourcePath ?? null)} is not a Markdown path in ${sourceProject}`), { status: 400 })
+  }
+  if (!await readProject(sourceProject)) throw Object.assign(new Error(`${name}: shared project "${sourceProject}" does not exist`), { status: 404 })
+  const sourceGit = await (await sourceLifecycleStore(sourceProject)).gitRepository()
+  const head = await sourceGit.head(sourceProject)
+  const bytes = head ? (await sourceGit.readRevisionFiles(head, [path])).get(path) : null
+  if (!bytes) throw Object.assign(new Error(`${name}: ${path} is not in ${sourceProject}'s accepted source${head ? ` at ${head}` : ''}`), { status: 404 })
+  return { path: `${sourceProject}/${path}`, content: bytes.toString('utf8') }
+}
+
+// The click path's filing: a path the accepted tree already holds opens as it
+// stands; otherwise its bytes are submitted against the observed head.
+async function fileClickedDocument(req, name, projectPath, readContent) {
   const lifecycle = await sourceLifecycleStore(name)
   const git = await lifecycle.gitRepository()
   const expectedRevision = (await git.head(name)) || null
@@ -857,7 +889,7 @@ async function addClickedAttachment(req, name, body) {
 
   const daemon = req.app?.locals?.sourceRoomDaemon
   if (!daemon?.submitFiles) throw new Error(`${name}: source-room submission is unavailable`)
-  const content = await readFile(upload, 'utf8')
+  const content = await readContent()
   const submitted = await daemon.submitFiles(name, {
     files: [{ path: projectPath, content, encoding: 'utf8' }],
     expectedRevision,
@@ -946,14 +978,15 @@ router.post('/:name/parts', requireOperatorWrite, async (req, res) => {
   try {
     const name = req.params.name
     if (!await readProject(name)) return res.status(404).json({ ok: false, error: `No project "${name}"` })
+    const shared = await addClickedProjectDocument(req, name, req.body)
     // Once the checkout identifies the file, a failed submission is an error;
     // falling back to the upload would silently replace the reader's source.
-    const local = await submitClickedProjectFile(req, name, req.body?.sourcePath)
-    const filed = local
+    const local = shared ? null : await submitClickedProjectFile(req, name, req.body?.sourcePath)
+    const filed = shared || (local
       ? null
       : req.body?.sourceUrl
         ? await addClickedAttachment(req, name, req.body)
-        : await findAcceptedBranchMarkdown(name, req.body?.sourcePath)
+        : await findAcceptedBranchMarkdown(name, req.body?.sourcePath))
     const projectPath = local?.path || filed.projectPath
     if (filed) {
       // Checkout adoption declares its document through the owning daemon.
@@ -971,6 +1004,72 @@ router.post('/:name/parts', requireOperatorWrite, async (req, res) => {
       provenance: req.body?.provenance,
     })
     res.json({ ok: true, ...result, adoption: local, branchAdd: filed, outputFile })
+  } catch (error) {
+    res.status(error.status || 500).json({ ok: false, error: error?.message || String(error) })
+  }
+})
+
+// The transient part of a shared document. Revived from the July project-parts
+// path (7bd831f45, ee031800e; its byte-writing half was removed in 94583b80b):
+// `parts/<id>.md` and its parts-manifest row under the project directory,
+// outside `source/` -- no commit, no build. A share writes it as soon as the
+// message arrives, opening nothing; a click or Go shows it at once from
+// `/docs/<name>/parts/<id>.html` while the click path commits the document, and
+// the client deletes it (DELETE /:name/parts/:id) once the committed document is
+// served. One part per shared source: a repeated share or the click finds it.
+// A part that is never clicked stays uncommitted and unlisted until a later
+// transient write in the same project prunes it, once it is a day old.
+const TRANSIENT_PART_MAX_AGE_MS = 24 * 60 * 60 * 1000
+router.post('/:name/parts/transient', requireOperatorWrite, async (req, res) => {
+  try {
+    const name = req.params.name
+    if (!await readProject(name)) return res.status(404).json({ ok: false, error: `No project "${name}"` })
+    let key, readMarkdown
+    if (req.body?.sourceProject) {
+      key = `project:${req.body.sourceProject}:${req.body.sourcePath}`
+      readMarkdown = async () => (await sharedProjectMarkdown(name, req.body)).content
+    } else {
+      const parsed = new URL(String(req.body?.sourceUrl || ''), 'https://tlda.invalid')
+      const uploadPath = parsed.pathname === '/api/file' && parsed.searchParams.get('path')
+      const upload = uploadPath ? resolve(uploadPath) : ''
+      if (!upload.startsWith(`${RESOLVED_UPLOAD_DIR}${sep}`) || !/\.(md|markdown)$/i.test(upload)) {
+        return res.status(400).json({ ok: false, error: `${name}: a transient part needs a shared Markdown upload or project document` })
+      }
+      key = `upload:${basename(upload)}`
+      readMarkdown = () => readFile(upload, 'utf8')
+    }
+    const root = projectPartsRoot(name)
+    let manifest = await readProjectPartsManifest(name)
+    const held = manifest.parts.find(part => part.metadata?.transientSource === key)
+    if (held && await access(join(root, held.path)).then(() => true, () => false)) {
+      return res.json({ ok: true, partId: held.id, outputFile: markdownColumnFileForSource(held.path) })
+    }
+    // Lazy prune, here and nowhere else: a write first deletes this project's
+    // transient parts older than a day, except the one for this source.
+    // Committed documents and ordinary parts are never touched.
+    const cutoff = Date.now() - TRANSIENT_PART_MAX_AGE_MS
+    const stale = []
+    for (const part of manifest.parts) {
+      if (part.metadata?.transient !== true || part.metadata.transientSource === key) continue
+      const modified = await stat(join(root, part.path)).then(info => info.mtimeMs, () => 0)
+      if (modified < cutoff) stale.push(part)
+    }
+    if (stale.length) {
+      for (const part of stale) await rm(join(root, part.path), { force: true })
+      manifest = { ...manifest, parts: manifest.parts.filter(part => !stale.includes(part)) }
+    }
+    const markdown = await readMarkdown()
+    const id = randomUUID()
+    const path = `parts/${id}.md`
+    await mkdir(join(root, 'parts'), { recursive: true })
+    await writeFile(join(root, path), markdown)
+    const title = typeof req.body?.title === 'string' && req.body.title ? req.body.title : basename(path)
+    await writeProjectPartsManifest(name, {
+      ...manifest,
+      parts: [...manifest.parts.filter(part => part !== held),
+        createProjectPartRecord({ id, kind: 'text', path, title, metadata: { transient: true, transientSource: key } })],
+    })
+    res.json({ ok: true, partId: id, outputFile: markdownColumnFileForSource(path) })
   } catch (error) {
     res.status(error.status || 500).json({ ok: false, error: error?.message || String(error) })
   }
