@@ -51,7 +51,7 @@ async function harness(t) {
     'fleet:agent': { id: 'fleet:agent', route_daemon_key: 'agentbox:testing' },
   }
   const events = {
-    1: { id: 1, from: 'fleet:person', metadata: { context: { machine: 'example-macbook-air-2' } } },
+    1: { id: 1, from: 'fleet:person', text: 'Open ~/notes/todo.md, and ~/notes/missing.md.', metadata: { context: { machine: 'example-macbook-air-2' } } },
     2: { id: 2, from: 'fleet:agent', metadata: null },
   }
   const { createFleetRouter } = await import('./fleet.mjs')
@@ -114,4 +114,15 @@ test('control: an agent\'s path is still read through the agent\'s own daemon ro
   assert.equal(status, 200, JSON.stringify(body))
   assert.match(body.html, /Agent plan/)
   assert.deepEqual(calls, [['agentbox:testing', 'read-document-text', { agent_id: 'fleet:agent', path: 'plan.md' }]])
+})
+
+test('a person\'s path their message does not name is refused before any daemon is called', async t => {
+  const { homes, calls, preview } = await harness(t)
+  await writeFile(join(homes['air:testing'], 'notes', 'secret.md'), '# Not in the message')
+  for (const path of ['~/notes/secret.md', '/Users/person/notes/todo.md', 'notes/todo.md']) {
+    const { status, body } = await preview(1, path)
+    assert.equal(status, 400, `${path}: ${JSON.stringify(body)}`)
+    assert.match(body.error, /does not name this path/)
+  }
+  assert.deepEqual(calls, [])
 })

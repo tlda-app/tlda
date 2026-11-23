@@ -58,3 +58,22 @@ function daemonKeysForMachine(daemonConnections, machine) {
 function tailnetLabel(name) {
   return String(name || '').split('.')[0].toLowerCase().replace(/[^a-z0-9-]+/g, '-')
 }
+
+// A person's path is read only when that person's message names it: as text
+// the chat renders as a file chip, or as a resolved inline attachment. The
+// chip's path is the literal text between the boundaries chat uses for file
+// paths (src/fleet/reference-preview.mjs FILE_PATH_RE), less a `:line` suffix,
+// so the text is matched exactly: no home expansion, and the trailing
+// punctuation the chip leaves out is a boundary here too.
+export function messageNamesPath(event, filePath) {
+  const attachments = event?.metadata?.inline_attachments
+  if (Array.isArray(attachments) && attachments.some(att => att?.path === filePath)) return true
+  const text = String(event?.text || '')
+  for (let at = text.indexOf(filePath); at !== -1; at = text.indexOf(filePath, at + 1)) {
+    const before = text[at - 1] || ''
+    const after = text.slice(at + filePath.length)
+    if (/[\w/:.~&#@;"'-]/.test(before)) continue
+    if (/^(?::\d+(?:-\d+)?)?(?![\w/-])/.test(after) && !/^\.\w/.test(after)) return true
+  }
+  return false
+}
