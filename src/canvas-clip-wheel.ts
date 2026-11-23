@@ -106,23 +106,3 @@ function clampClipCamera(
     y: cleanZero(Math.min(maxY, Math.max(minY, camera.y))),
   }
 }
-
-/**
- * The document a reference viewer may scroll through: every page in the
- * target's column, joined with the target itself. A reference hover opens on
- * its passage and scrolls to the document's edges, never into empty canvas.
- */
-export function documentColumnExtents(
-  pages: ReadonlyArray<ClipBounds>,
-  target: ClipBounds,
-): ClipBounds {
-  let x0 = target.x, y0 = target.y, x1 = target.x + target.w, y1 = target.y + target.h
-  for (const page of pages) {
-    if (page.x + page.w <= target.x || page.x >= target.x + target.w) continue
-    x0 = Math.min(x0, page.x)
-    y0 = Math.min(y0, page.y)
-    x1 = Math.max(x1, page.x + page.w)
-    y1 = Math.max(y1, page.y + page.h)
-  }
-  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
-}
