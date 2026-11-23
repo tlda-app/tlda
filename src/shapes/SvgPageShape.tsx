@@ -120,6 +120,7 @@ function compareErrorSvg(width: number, height: number, message: string) {
 function installSyntheticRefLinks(svgEl: SVGSVGElement) {
   const candidates = svgEl.querySelectorAll<SVGElement>('text[fill], tspan[fill]')
   for (const el of candidates) {
+    if (el.closest('a')) continue
     const fill = (el.getAttribute('fill') || '').toLowerCase()
     if (
       fill !== '#00f' && fill !== '#0000ff' && fill !== 'blue' && fill !== 'rgb(0,0,255)' &&
@@ -424,7 +425,9 @@ function SvgPageComponent({ shape }: { shape: any }) {
     if (!el) return
 
     const onClick = (e: MouseEvent) => {
-      handleSvgPageLinkClick(e, getNavigateToAnchor())
+      const navigate = getNavigateToAnchor()
+      const targetName = getPageFilename(shape.props.pageIndex)?.replace(/-page-\d+\.svg(?:\?.*)?$/, '')
+      handleSvgPageLinkClick(e, navigate ? (anchor, title, target) => navigate(anchor, title, target || targetName) : null)
     }
 
     el.addEventListener('click', onClick)

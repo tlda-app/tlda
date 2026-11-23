@@ -1,7 +1,7 @@
-export function updateReferenceDocviews(editor, reference) {
+export function updateReferenceDocviews(editor, reference, ownsShape) {
   let updated = 0
   for (const shape of editor.getCurrentPageShapes()) {
-    if (shape.type !== 'fleet-docview') continue
+    if (shape.type !== 'fleet-docview' || !ownsShape(shape)) continue
     let sources = ['ref']
     try { sources = JSON.parse(shape.props?.sources || '["ref"]') } catch { sources = ['ref'] }
     if (!Array.isArray(sources) || !sources.includes('ref')) continue

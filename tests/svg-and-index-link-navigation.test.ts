@@ -34,6 +34,8 @@ test('SVG page link rewriting separates intra-document #anchors from external UR
     <a id="ext-frag" href="https://arxiv.org/abs/2401.00001#sec2"><text>arXiv</text></a>
     <a id="ext-plain" xlink:href="https://example.com/ref"><text>Ref</text></a>
     <a id="unsafe" href="javascript:alert(1)"><text>Bad</text></a>
+    <a id="companion" href="manuscript.pdf#theorem.3.1" xlink:title="manuscript.pdf#theorem.3.1"><text>3.1</text></a>
+    <a id="generated" href="supplement-page-98.svg.tmp#loc461" xlink:title="lemma.S7.3"><text>S7.3</text></a>
   </svg></div>`, { url: 'https://app.example.test/' })
   const previousElement = globalThis.Element
   Object.defineProperty(globalThis, 'Element', { configurable: true, value: dom.window.Element })
@@ -75,6 +77,18 @@ test('SVG page link rewriting separates intra-document #anchors from external UR
     assert.equal(clickOn(unsafe), false)
     assert.deepEqual(anchors, [['page.4', 'Page 4']])
     assert.deepEqual(externals, ['https://arxiv.org/abs/2401.00001#sec2', 'https://example.com/ref'])
+    const documentCalls: unknown[] = []
+    for (const id of ['companion', 'generated']) {
+      const link = dom.window.document.getElementById(id)!
+      const event = new dom.window.MouseEvent('click', { bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'target', { value: link.querySelector('text') })
+      handleSvgPageLinkClick(event, (anchor, title, target) => { documentCalls.push([anchor, title, target]); return true }, url => externals.push(url))
+    }
+    assert.deepEqual(documentCalls, [
+      ['theorem.3.1', 'manuscript.pdf#theorem.3.1', 'manuscript'],
+      ['loc461', 'lemma.S7.3', 'supplement'],
+    ])
+    assert.equal(externals.length, 2, 'known document targets stay inside the app')
   } finally {
     Object.defineProperty(globalThis, 'Element', { configurable: true, value: previousElement })
     dom.window.close()

@@ -23,6 +23,7 @@ import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo, use
 import { createPortal } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { probe } from '../perf-probe'
+import { updateReferenceDocviews } from '../docviewReference'
 import { composerMicAppearance } from '../composerMicAppearance'
 import { isPhoneViewport } from '../phoneViewport'
 import { getReadabilityProfile, readabilityStyleVars } from '../readabilityProfile'
@@ -5085,24 +5086,12 @@ function FleetChatInner({ shape }: { shape: any }) {
 
     e.stopPropagation()
     // Update docview shape directly if one exists
-    const mainEd = (window as any).__tldraw_editor__
-    if (mainEd) {
-      const dvShape = mainEd.getCurrentPageShapes()
-        .filter((s: any) => s.type === 'fleet-docview')
-        .find((s: any) => {
-          try { return JSON.parse(s.props?.sources || '["ref"]').includes('ref') } catch { return true }
-        })
-      if (dvShape) {
-        const lbl = target.dataset.refLabel || ''
-        const dvTitle = lbl || `p.${resolved.page}`
-        if ((dvShape as any).isLocked) mainEd.updateShape({ id: dvShape.id, type: dvShape.type, isLocked: false })
-        mainEd.updateShape({
-          id: dvShape.id, type: dvShape.type,
-          props: { ...(dvShape as any).props, mode: 'manual', label: lbl, page: resolved.page, yTop: resolved.pdfY || 0, yBottom: (resolved.pdfY || 0) + 200, title: dvTitle },
-        })
-      }
-    }
-    editor.centerOnPoint(canvasPos, { animation: { duration: 300 } })
+    const mainEd = (window as any).__tldraw_editor__ || editor
+    const lbl = target.dataset.refLabel || ''
+    if (updateReferenceDocviews(mainEd, {
+      label: lbl, page: resolved.page, yTop: resolved.pdfY || 0,
+      yBottom: (resolved.pdfY || 0) + 200, title: lbl || target.textContent || `p.${resolved.page}`,
+    }) === 0) mainEd.centerOnPoint(canvasPos, { animation: { duration: 300 } })
   }, [doc, refResolver, editor, handleRefChipClick, openMarkdownChipFromTarget, openAgentChatFromTarget, openRecordFromTarget, addToast])
 
   const inputAreaRef = useRef<HTMLDivElement>(null)

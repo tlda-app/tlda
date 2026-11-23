@@ -190,7 +190,6 @@ export function useYjsSignals({
     setPreviewResuming(true)
     clearLookupCache(document.name)
     sourceMap.clear()
-    if (hasSynctex) sourceMap.load(document.name)
     proofDataRef.current = null
     setProofDataReady(false)
     setProofFetchSeq(s => s + 1)
@@ -204,6 +203,7 @@ export function useYjsSignals({
       requestHtmlReload(shapeId, url, sourceUrl)
     }).then(async result => {
       if (!isLatest()) return
+      if (hasSynctex) await sourceMap.load(document.name, document.targets)
       setPreviewResuming(false)
       onReloadResult?.(result)
       lookupSnapshotRef.current = hasSynctex ? await loadLookup(document.name) : null

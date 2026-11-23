@@ -84,6 +84,7 @@ import { normalizeBuildTimings } from './build-timings.mjs'
 import { completedBuildEvent } from './build-completion.mjs'
 import { documentAxes } from '../../shared/document-formats.mjs'
 import { sourceLabelTypes, labelIndexType } from '../../shared/tex-label-types.mjs'
+import { parseAuxLabels } from '../../shared/tex-aux-labels.mjs'
 
 // --- Side-effect reporter ----------------------------------------------------
 // Everything in the build that reaches the live server — client broadcasts
@@ -1291,15 +1292,15 @@ async function generateSourceMap(ctx) {
     if (existsSync(auxFile)) {
       const declaredTypes = sourceLabelTypes(ctx.texPath, srcDir)
       const auxText = readFileSync(auxFile, 'utf8')
-      const re = /\\newlabel\{([^}@]+)\}\{\{([^}]*)\}\{([^}]*)\}\{([^}]*)\}/g
-      let m
-      while ((m = re.exec(auxText)) !== null) {
-        const [, label, number, page, title] = m
-        const pageNum = parseInt(page, 10)
-        if (isNaN(pageNum)) continue
-        const type = labelIndexType(label, declaredTypes)
-        labels.push({ label, type, number: number.trim(), page: pageNum, title: title.trim() })
-      }
+      const proofPath = join(buildDir, 'proof-info.json')
+      const regions = existsSync(proofPath) ? JSON.parse(readFileSync(proofPath, 'utf8')).labelRegions || {} : {}
+      labels = parseAuxLabels(auxText).map(label => {
+        const region = regions[label.label]
+        return {
+          ...label, type: labelIndexType(label.label, declaredTypes),
+          ...(region?.page === label.page ? { yTop: region.yTop, yBottom: region.yBottom } : {}),
+        }
+      })
     }
 
     const sourceMap = { labels, pages: pageIndex }

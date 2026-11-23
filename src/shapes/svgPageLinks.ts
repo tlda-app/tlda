@@ -60,7 +60,7 @@ export function rewriteSvgPageLinks(container: ParentNode, doc: Document = docum
 
 export function handleSvgPageLinkClick(
   e: MouseEvent,
-  navigateToAnchor: ((anchorId: string, title: string) => void) | null,
+  navigateToAnchor: ((anchorId: string, title: string, targetName?: string) => unknown) | null,
   openExternal: (href: string) => void = (href) => { window.open(href, '_blank', 'noopener,noreferrer') },
 ): boolean {
   const eventTarget = e.target instanceof Element ? e.target : null
@@ -84,6 +84,10 @@ export function handleSvgPageLinkClick(
   if (!externalHref || DISALLOWED_SVG_HREF_SCHEME.test(externalHref.trim())) return false
   e.preventDefault()
   e.stopPropagation()
+  // dvisvgm emits page-file fragments; xr-hyper emits companion PDF links.
+  // Only a declared document target may consume one as an internal reference.
+  const documentLink = /^([^/#?]+?)(?:-page-\d+\.svg(?:\.tmp)?|\.pdf)#(.+)$/.exec(externalHref)
+  if (documentLink && navigateToAnchor?.(documentLink[2], hrefTarget.getAttribute('data-title') || documentLink[2], documentLink[1]) === true) return true
   openExternal(externalHref)
   return true
 }

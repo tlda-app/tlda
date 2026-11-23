@@ -3,7 +3,8 @@ import type { BuildError } from './useYjsSync'
 import { loadLookup } from './synctexLookup'
 import { lookupSourceLine, pdfToEditorCanvas, SYNCTEX_VIEWBOX_OFFSET } from './synctexAnchor'
 import { PDF_HEIGHT } from './layoutConstants'
-import { buildErrorReferenceFromPosition, updateReferenceDocviews } from '../shared/docview-reference.mjs'
+import { buildErrorReferenceFromPosition, updateReferenceDocviews as updateOwnedReferenceDocviews } from '../shared/docview-reference.mjs'
+import { isMyFleetShape } from './shapes/fleet-ownership'
 
 export interface DocviewReference {
   label: string
@@ -13,7 +14,9 @@ export interface DocviewReference {
   title: string
 }
 
-export { updateReferenceDocviews }
+export function updateReferenceDocviews(editor: Editor, reference: DocviewReference): number {
+  return updateOwnedReferenceDocviews(editor, reference, isMyFleetShape)
+}
 
 export async function showBuildErrorInReferenceDocviews(
   editor: Editor,

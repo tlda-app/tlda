@@ -36,10 +36,11 @@ test('reference updates reach only docviews subscribed to ref and preserve their
       { id: 'shape:ref', type: 'fleet-docview', isLocked: true, props: { sources: '["ref"]', w: 300 } },
       { id: 'shape:errors', type: 'fleet-docview', props: { sources: '["errors"]', w: 301 } },
       { id: 'shape:chat', type: 'fleet-chat', props: {} },
+      { id: 'shape:other-device', type: 'fleet-docview', props: { sources: '["ref"]' } },
     ],
     updateShape: update => updates.push(update),
   }
-  const count = updateReferenceDocviews(editor, { label: '', page: 2, yTop: 242, yBottom: 322, title: 'chapter.tex:20' })
+  const count = updateReferenceDocviews(editor, { label: '', page: 2, yTop: 242, yBottom: 322, title: 'chapter.tex:20' }, shape => shape.id !== 'shape:other-device')
   assert.equal(count, 1)
   assert.deepEqual(updates, [
     { id: 'shape:ref', type: 'fleet-docview', isLocked: false },

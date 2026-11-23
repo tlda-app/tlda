@@ -339,7 +339,7 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
     let refBounds: ClipBounds | null = null
     if (sources.includes('ref') && proofInfo?.labelRegions && label) {
       const region = proofInfo.labelRegions[label]
-      if (region) {
+      if (region && region.page === page && yTop === 0 && yBottom === PDF_HEIGHT) {
         const pageIdx = region.page - 1
         if (pageIdx >= 0 && pageIdx < doc.pages.length) {
           const pageBounds = doc.pages[pageIdx].bounds

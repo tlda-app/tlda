@@ -12,8 +12,9 @@ export const anchorIndex = new Map<string, AnchorEntry>()
 
 // Callback for cross-page navigation — set by SvgDocument
 // anchorId is the <view> element ID (e.g. "loc84"), title is xlink:title (e.g. "equation.28")
-let navigateToAnchor: ((anchorId: string, title: string) => void) | null = null
-export function setNavigateToAnchor(fn: ((anchorId: string, title: string) => void) | null) {
+export type NavigateToAnchor = (anchorId: string, title: string, targetName?: string) => boolean
+let navigateToAnchor: NavigateToAnchor | null = null
+export function setNavigateToAnchor(fn: NavigateToAnchor | null) {
   navigateToAnchor = fn
 }
 export function getNavigateToAnchor() { return navigateToAnchor }

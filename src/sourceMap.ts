@@ -11,6 +11,7 @@
  */
 
 import { appendToken } from './authToken'
+import { THEOREM_REF_TYPES } from '../shared/doc-refs.mjs'
 
 export interface Label {
   label: string       // "cor:scalar-duality"
@@ -20,6 +21,10 @@ export interface Label {
   title: string       // "Scalar specialization"
   file?: string       // "bregman-lower-bound.tex"
   line?: number       // source line
+  anchor?: string     // compiled hyperref destination (not the label prefix)
+  targetName?: string
+  yTop?: number
+  yBottom?: number
 }
 
 interface PageEntry {
@@ -35,6 +40,7 @@ let _pages: Record<string, PageEntry[]> = {}  // page number → sorted entries
 let _docName = ''
 let _loaded = false
 let _loading: Promise<void> | null = null
+let _generation = 0
 
 /**
  * Load source maps for a document. For multi-target docs, fetches per-target
@@ -45,6 +51,7 @@ export function load(projectName: string, targets?: Array<{ name: string; pages:
   if (_loaded && _docName === projectName) return Promise.resolve()
   if (_loading) return _loading
   _docName = projectName
+  const generation = _generation
   _loading = (async () => {
     try {
       if (targets && targets.length > 1) {
@@ -58,7 +65,7 @@ export function load(projectName: string, targets?: Array<{ name: string; pages:
             if (!r.ok) { pageOffset += target.pages; continue }
             const data = await r.json()
             for (const l of (data.labels || []) as Label[]) {
-              allLabels.push({ ...l, page: l.page + pageOffset })
+              allLabels.push({ ...l, page: l.page + pageOffset, targetName: target.name })
             }
             for (const [pageStr, entries] of Object.entries(data.pages || {})) {
               const globalPage = parseInt(pageStr) + pageOffset
@@ -67,6 +74,7 @@ export function load(projectName: string, targets?: Array<{ name: string; pages:
           } catch { /* skip failed target */ }
           pageOffset += target.pages
         }
+        if (generation !== _generation) return
         _labels = allLabels
         _pages = allPages
       } else {
@@ -74,7 +82,8 @@ export function load(projectName: string, targets?: Array<{ name: string; pages:
         const r = await fetch(appendToken(`/docs/${projectName}/source-map.json`))
         if (!r.ok) throw new Error(`${r.status}`)
         const data = await r.json()
-        _labels = data.labels || []
+        if (generation !== _generation) return
+        _labels = (data.labels || []).map((l: Label) => ({ ...l, targetName: targets?.[0]?.name }))
         _pages = data.pages || {}
       }
       _labelsByName.clear()
@@ -100,6 +109,23 @@ export function load(projectName: string, targets?: Array<{ name: string; pages:
  */
 export function resolveLabel(query: string): Label | null {
   return _labelsByName.get(query) || _labelsByNumber.get(query) || null
+}
+
+/** Resolve a document hyperlink in its target's namespace, before considering
+ * old artifacts that did not retain compiled destinations. Never pick the last
+ * of several results sharing a printed number. */
+export function resolveReference(anchor: string, title: string, targetName?: string): Label | null {
+  const labels = _labels.filter(l => !targetName || l.targetName === targetName)
+  const destination = (title || anchor).split('#').pop()!
+  const exact = labels.filter(l => l.anchor === anchor || l.anchor === destination || l.label === anchor)
+  if (exact.length) return exact[0]
+  const match = /^([^.]+)\.(.+)$/.exec(destination)
+  const kind = match?.[1]
+  const types = kind === 'equation' ? ['eq'] : ['section', 'subsection', 'subsubsection'].includes(kind || '') ? ['sec']
+    : THEOREM_REF_TYPES.find((row: any) => row.envType === kind || row.types.includes(kind))?.types
+  const number = types ? match![2] : destination
+  const candidates = labels.filter(l => l.number === number && (!types || types.includes(l.type)))
+  return candidates.length === 1 ? candidates[0] : null
 }
 
 /** Get all labels. */
@@ -163,6 +189,7 @@ export function pageToSource(page: number, y: number): { file: string; line: num
 
 /** Clear cached data (call on rebuild). */
 export function clear() {
+  _generation++
   _labels = []
   _labelsByName.clear()
   _labelsByNumber.clear()

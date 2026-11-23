@@ -1509,23 +1509,24 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
             sourceMap.load(document.name, document.targets?.map(t => ({ name: t.name, pages: t.pages })))
           }
 
-          setNavigateToAnchor((anchorId: string, title: string) => {
+          setNavigateToAnchor((anchorId: string, title: string, targetName?: string) => {
+            if (targetName && !document.targets?.some(t => t.name === targetName)) return false
             let page = -1
             let yTop = 0, yBottom = PDF_HEIGHT
             let labelForRegion = anchorId
 
             // 1. Resolve page from source map (works for all labels, even unloaded pages)
-            const titleParts = (title || anchorId).split('.')
-            const thmNum = titleParts.slice(1).join('.')
-            const smMatch = sourceMap.resolveLabel(anchorId) || sourceMap.resolveLabel(thmNum)
+            const smMatch = sourceMap.resolveReference(anchorId, title, targetName)
             if (smMatch && smMatch.page >= 1 && smMatch.page <= document.pages.length) {
               page = smMatch.page
               labelForRegion = smMatch.label
-              yBottom = PDF_HEIGHT * 0.3
+              yTop = smMatch.yTop ?? 0
+              yBottom = smMatch.yBottom ?? PDF_HEIGHT
             }
 
             // 2. Refine position from SVG anchor index if available (has precise viewBox)
-            const entry = anchorIndex.get(anchorId)
+            const candidateEntry = anchorIndex.get(anchorId)
+            const entry = candidateEntry && (!targetName || document.pages.some(p => p.shapeId === candidateEntry.pageShapeId && p.targetName === targetName)) ? candidateEntry : undefined
             if (entry) {
               const svgPageIdx = document.pages.findIndex(p => p.shapeId === entry.pageShapeId)
               if (svgPageIdx >= 0) page = svgPageIdx + 1
@@ -1540,7 +1541,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
               }
             }
 
-            if (page < 1) return
+            if (page < 1) return false
 
             const labelTitle = smMatch ? `${smMatch.type}.${smMatch.number}` : (title || anchorId)
             const { displayLabel } = anchorIdToLabel(labelTitle)
@@ -1553,6 +1554,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
               yBottom,
               title: dvTitle,
             })
+            return true
           })
 
           const editorSetup = setupSvgEditor(editor, document)
