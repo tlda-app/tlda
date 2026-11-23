@@ -5,6 +5,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const DEV_NULL = '/dev/null'
+const TERMINAL_DEVICES = '(literal "/dev/ptmx") (literal "/dev/tty") (regex #"^/dev/ttys[0-9]+$")'
 const PS_EXEC_RULE = '(allow process-exec (literal "/bin/ps") (with no-sandbox))'
 const FLEET_DB_DENY = path.join(os.homedir(), '.config', 'tlda', 'fleet.db*')
 // Public CA bundles live under secret-shaped names (`**/*.pem` matches
@@ -203,7 +204,11 @@ export function buildSeatbeltProfile(settings) {
   const allowWrite = unique(filesystem.allowWrite || [])
   if (!hasBroadWriteRoot(allowWrite)) {
     lines.push('(deny file-write* (subpath "/"))')
-    lines.push(`(allow file-write* ${allowWrite.map(writeRootMatcher).join(' ')} (literal ${sbplString(DEV_NULL)}))`)
+    // A shell needs a terminal: openpty opens /dev/ptmx and the slave
+    // /dev/ttysN for writing, and a program may reopen /dev/tty. Without
+    // these, a fenced harness that runs commands in a PTY (AGY) gets
+    // "failed to create PTY: operation not permitted" on every command.
+    lines.push(`(allow file-write* ${allowWrite.map(writeRootMatcher).join(' ')} (literal ${sbplString(DEV_NULL)}) ${TERMINAL_DEVICES})`)
   }
 
   const exempt = nameExemption(filesystem)
