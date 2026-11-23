@@ -35,6 +35,11 @@ const anchors = moduleAt('../src/htmlSourceAnchors.ts', {
     clientPointToPage: (editor, point, viewportId) => editor.screenToPage(point, viewportId ? { viewportId } : undefined),
   },
 })
+// The reader's Link previews setting, as src/previewEye.ts reads it.
+let linkPreviewSetting = 'click'
+const previewEye = moduleAt('../src/previewEye.ts', {
+  './readabilityProfile': { getReadabilityProfile: () => ({ linkPreview: linkPreviewSetting }) },
+})
 const places = moduleAt('../src/slideFramePlace.ts', {
   './htmlSourceAnchors': anchors,
   './htmlIframeRegistry': registry,
@@ -76,7 +81,7 @@ function harness({ body = '', anchorY = 99, layoutDocview = false, targetPath = 
   }
   registry.htmlIframeElements.set(target.id, frame)
   const deps = {
-    ...helpers, ...anchors, ...places, ...registry, parseDocPlaceFragment,
+    ...helpers, ...anchors, ...places, ...registry, ...previewEye, parseDocPlaceFragment,
     htmlHeadingPositions: new Map([[target.id, { intro: anchorY }]]),
     editor, shape: target, iframeRef: { current: frame },
     window: { location: dom.window.location, innerWidth: 1280, innerHeight: 800, open: (...args) => calls.opened.push(args), dispatchEvent: evt => calls.legacyEvents.push(evt?.type || evt) },
@@ -127,7 +132,7 @@ function harness({ body = '', anchorY = 99, layoutDocview = false, targetPath = 
   return { calls, polls, timers, target, editor, frame, doc: dom.window.document,
     position: anchor => deps.htmlLinkPosition(editor, target, anchor),
     navigate: data => navigate({ data: { type: 'tlda-navigate', shapeId: target.id, ...data } }),
-    hover: async data => { hover({ data: { type: 'tlda-page-link-hover', ...data } }); for (const fn of timers.splice(0)) fn(); await new Promise(resolve => setImmediate(resolve)) },
+    hover: async data => { hover({ data: { type: 'tlda-page-link-hover', eyeTrigger: 'click', ...data } }); for (const fn of timers.splice(0)) fn(); await new Promise(resolve => setImmediate(resolve)) },
     docLink: data => docLinkMessage({ data: { shapeId: target.id, ...data } }),
     flushTimers: () => { for (const fn of timers.splice(0)) fn() },
     close: () => { registry.htmlIframeElements.delete(target.id); dom.window.close() },
@@ -256,7 +261,7 @@ test('html doc-link hover, click, and mouseout route through managed annotation 
       rect: { offsetTop: 300, offsetLeft: 40, width: 120, height: 18, left: 40, top: 300, right: 160, bottom: 318 },
       docSize: { width: 800, height: 1200 },
     }
-    ui.docLink({ type: 'tlda-doc-link-hover', ...payload })
+    ui.docLink({ type: 'tlda-doc-link-hover', eyeTrigger: 'click', ...payload })
     assert.equal(ui.calls.viewerRequests.length, 0, 'hover waits for hover-intent timer')
     ui.flushTimers()
     assert.equal(ui.calls.viewerRequests.length, 1)
@@ -275,4 +280,29 @@ test('html doc-link hover, click, and mouseout route through managed annotation 
     assert.equal(ui.calls.docviews.at(-1).title, 'Theorem 2.1')
     assert.equal(ui.calls.legacyEvents.length, 0)
   } finally { ui.close() }
+})
+
+test('a rendered page link previews only from the eye trigger the reader chose', async () => {
+  const ui = harness()
+  const payload = {
+    text: 'Theorem 2.1', refLabel: 'thm:main', refLine: 88,
+    rect: { offsetTop: 300, offsetLeft: 40, width: 120, height: 18, left: 40, top: 300, right: 160, bottom: 318 },
+    docSize: { width: 800, height: 1200 },
+  }
+  const path = '/docs/course/page.html'
+  try {
+    for (const [mode, trigger, opens] of [
+      ['click', undefined, false], ['click', 'hover', false], ['click', 'click', true],
+      ['hover', undefined, false], ['hover', 'hover', true], ['hover', 'click', true],
+    ]) {
+      linkPreviewSetting = mode
+      const previews = ui.calls.previews.length
+      await ui.hover({ targetPath: path, anchor: null, eyeTrigger: trigger })
+      assert.equal(ui.calls.previews.length - previews, opens ? 1 : 0, `page link, ${mode} mode, ${trigger ?? 'the words'}`)
+      const requests = ui.calls.viewerRequests.length
+      ui.docLink({ type: 'tlda-doc-link-hover', eyeTrigger: trigger, ...payload })
+      ui.flushTimers()
+      assert.equal(ui.calls.viewerRequests.length - requests, opens ? 1 : 0, `doc-link, ${mode} mode, ${trigger ?? 'the words'}`)
+    }
+  } finally { linkPreviewSetting = 'click'; ui.close() }
 })

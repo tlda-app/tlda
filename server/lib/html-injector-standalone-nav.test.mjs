@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import vm from 'node:vm'
+import { PREVIEW_EYE_BRIDGE } from './html-injector.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const INJECTOR = join(here, 'html-injector.mjs')
@@ -32,7 +33,7 @@ function extractBridge() {
   const end = src.indexOf('\n`\n', open)
   assert.notEqual(end, -1, 'could not find the end of SLIDES_BRIDGE_SCRIPT')
   const text = new vm.Script('`' + src.slice(open + 1, end) + '`').runInNewContext({
-    RENDERED_LINE_MEASUREMENT_BRIDGE: '',
+    RENDERED_LINE_MEASUREMENT_BRIDGE: '', PREVIEW_EYE_BRIDGE,
   })
   return text.replace(/^\s*<script>/, '').replace(/<\/script>\s*$/, '')
 }

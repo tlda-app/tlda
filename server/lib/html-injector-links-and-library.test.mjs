@@ -3,6 +3,21 @@ import test from 'node:test'
 import { JSDOM } from 'jsdom'
 import { injectBridge, injectSlidesBridge } from './html-injector.mjs'
 
+// Previews open from the eye the bridge puts before a link, never from the
+// link's words (src/previewEye.ts).
+function eyeOf(link) {
+  const eye = link.previousElementSibling
+  assert.ok(eye?.classList.contains('tlda-preview-eye'), `an eye stands before #${link.id}`)
+  return eye
+}
+
+function hoverWords(link, MouseEvent, messages) {
+  messages.length = 0
+  link.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+  assert.equal(messages.some(m => m?.type === 'tlda-page-link-hover' || m?.type === 'tlda-doc-link-hover'), false,
+    `resting on #${link.id}'s words previews nothing`)
+}
+
 function assertAllInlineScriptsCompile(html, label) {
   const dom = new JSDOM(html)
   try {
@@ -70,9 +85,10 @@ test('Quarto-relative document routes reach both hover and click as server-root 
         ['bare', '/docs/other/app/decks/lesson.html', null],
         ['ordinary', '../chapters/lesson.html', 'intro'],
       ]) {
-        messages.length = 0
         const link = dom.window.document.getElementById(id)
-        link.dispatchEvent(new dom.window.MouseEvent('mouseover', { bubbles: true }))
+        hoverWords(link, dom.window.MouseEvent, messages)
+        eyeOf(link).dispatchEvent(new dom.window.MouseEvent('mouseover', { bubbles: true }))
+        assert.equal(messages.find(message => message.type === 'tlda-page-link-hover')?.eyeTrigger, 'hover')
         link.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }))
         for (const type of ['tlda-page-link-hover', 'tlda-navigate']) {
           const emitted = messages.filter(message => message.type === type)
@@ -134,17 +150,27 @@ test('injectBridge emits anchorless /docs/... hover, preserves linkUrl.search on
       ['doc-no-anchor', '/docs/other-proj/chapters/ch1.html', 'ch1.html'],
       ['doc-app', '/docs/other-proj/app/chapters/ch2.html', 'ch2.html'],
     ]) {
-      messages.length = 0
       const link = document.getElementById(id)
-      link.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, clientX: 40, clientY: 50 }))
+      hoverWords(link, MouseEvent, messages)
+      link.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }))
+      assert.equal(messages.length, 0, `leaving #${id}'s words sends nothing`)
+      const eye = eyeOf(link)
+      eye.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, clientX: 40, clientY: 50 }))
       const hover = messages.find(m => m?.type === 'tlda-page-link-hover')
       assert.ok(hover, `expected tlda-page-link-hover for #${id}`)
       assert.equal(hover.targetPath, expectedPath)
       assert.equal(hover.targetFile, expectedFile)
       assert.equal(hover.anchor, null)
+      assert.equal(hover.eyeTrigger, 'hover')
 
-      link.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }))
+      eye.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }))
       assert.ok(messages.some(m => m?.type === 'tlda-page-link-out'), `expected tlda-page-link-out for #${id}`)
+
+      messages.length = 0
+      const eyeClick = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })
+      eye.dispatchEvent(eyeClick)
+      assert.equal(eyeClick.defaultPrevented, true)
+      assert.deepEqual(messages.map(m => [m.type, m.eyeTrigger]), [['tlda-page-link-hover', 'click']], `clicking #${id}'s eye previews and never navigates`)
     }
 
     // Absolute same-origin workspace link preserves ?project=deck-proj on click!
@@ -160,6 +186,7 @@ test('injectBridge emits anchorless /docs/... hover, preserves linkUrl.search on
     messages.length = 0
     document.getElementById('ext-link').dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
     assert.equal(messages.some(m => m?.type === 'tlda-page-link-hover'), false, 'external URLs do not emit page-link-hover')
+    assert.equal(document.getElementById('ext-link').previousElementSibling?.classList.contains('tlda-preview-eye'), false, 'external URLs get no eye')
   } finally {
     dom.window.close()
   }
@@ -191,7 +218,7 @@ test('injectBridge emits anchorless /docs/... hover, preserves linkUrl.search on
   }
 })
 
-test('injectSlidesBridge bindPageLinkNavigation handles cross-doc hover & primary click without double-posting split xrefs or touching prose', () => {
+test('injectSlidesBridge bindPageLinkNavigation handles cross-doc hover & primary click without double-posting split xrefs or touching prose', async () => {
   const html = injectSlidesBridge(
     `<!doctype html><html><head></head><body><div class="reveal"><div class="slides">
       <section id="s1" class="slide level2">
@@ -231,6 +258,7 @@ test('injectSlidesBridge bindPageLinkNavigation handles cross-doc hover & primar
   })
 
   try {
+    await new Promise(resolve => setTimeout(resolve, 20))
     const { document, MouseEvent } = dom.window
     assert.equal(
       document.getElementById('prose').querySelectorAll('a').length,
@@ -239,22 +267,31 @@ test('injectSlidesBridge bindPageLinkNavigation handles cross-doc hover & primar
     )
 
     // Anchorless /docs/.../*.html hover in Reveal slide
-    messages.length = 0
-    document.getElementById('cross-doc-bare').dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+    hoverWords(document.getElementById('cross-doc-bare'), MouseEvent, messages)
+    eyeOf(document.getElementById('cross-doc-bare')).dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
     const bareHover = messages.find(m => m?.type === 'tlda-page-link-hover')
     assert.ok(bareHover, 'anchorless /docs/... link inside slide emits tlda-page-link-hover')
     assert.equal(bareHover.targetPath, '/docs/course/chapters/bootstrap.html')
     assert.equal(bareHover.anchor, null)
 
     // Anchored /docs/...#sec-ci hover + primary click
-    messages.length = 0
     const crossDoc = document.getElementById('cross-doc')
-    crossDoc.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, clientX: 80, clientY: 90 }))
+    hoverWords(crossDoc, MouseEvent, messages)
+    eyeOf(crossDoc).dispatchEvent(new MouseEvent('mouseover', { bubbles: true, clientX: 80, clientY: 90 }))
     const hover = messages.find(m => m?.type === 'tlda-page-link-hover')
     assert.ok(hover, 'deck cross-doc link emits tlda-page-link-hover')
     assert.equal(hover.targetPath, '/docs/course/chapters/bootstrap.html')
     assert.equal(hover.targetFile, 'bootstrap.html')
     assert.equal(hover.anchor, 'sec-ci')
+    assert.equal(hover.eyeTrigger, 'hover')
+
+    messages.length = 0
+    eyeOf(crossDoc).dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }))
+    assert.deepEqual(messages.map(m => m.type), ['tlda-page-link-out'])
+    messages.length = 0
+    const eyeClick = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })
+    eyeOf(crossDoc).dispatchEvent(eyeClick)
+    assert.deepEqual(messages.map(m => [m.type, m.eyeTrigger]), [['tlda-page-link-hover', 'click']], 'clicking the eye previews and never navigates')
 
     messages.length = 0
     const clickEvt = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })
@@ -285,6 +322,7 @@ test('injectSlidesBridge bindPageLinkNavigation handles cross-doc hover & primar
       false,
       'same-deck #fig quarto-xref keeps native Reveal/tippy behavior',
     )
+    assert.equal(document.getElementById('same-xref').previousElementSibling?.classList.contains('tlda-preview-eye'), false, 'and gets no eye')
   } finally {
     dom.window.close()
   }
