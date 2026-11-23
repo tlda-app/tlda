@@ -207,6 +207,16 @@ const ALLOWED = {
       + 'returns the wrong rows while every unit test on either side stays green.',
   },
 
+  'server/lib/doc-history-search-wire.test.mjs': {
+    count: 1,
+    category: 'wire test',
+    reason: 'Opens /ws/fleet to prove, on the browser box\'s exact fleet-search request, that `type:document` '
+      + 'answers NOW and REMOVED places from the historical document index with their pinned version links, '
+      + 'and that a plain search with no `type:` answers exactly what it did before the index existed. Both '
+      + 'are decided by the server\'s fleet-search route merging the index into the document rows; the '
+      + 'transport library would answer from the client side of that boundary and test nothing of it.',
+  },
+
   'server/lib/search-result-kind-wire.test.mjs': {
     count: 1,
     category: 'wire test',

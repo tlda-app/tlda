@@ -1,0 +1,189 @@
+// The historical document index, fed from a real git shadow repo into a real
+// fleet store: a new commit is indexed against its parent, the spans of
+// changed and removed files close, and unchanged spans stay open.
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import test from 'node:test'
+
+import { FleetStore } from './fleet-store.mjs'
+import { backfillShadowRepo, feedVersionCommitted, indexShadowCommit, withDocumentHistory } from './doc-history-index.mjs'
+
+const DECK_V1 = `# Potential outcomes
+
+The potential outcome distributions overlap, so the effect is small.
+
+## Interpretation
+
+What the potential outcome distributions look like tells us the spread.
+`
+const DECK_V2 = `# Potential outcomes
+
+## Interpretation
+
+What the potential outcome distributions look like tells us the spread.
+`
+
+function gitIn(dir, ...args) {
+  return execFileSync('git', args, { cwd: dir, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' } }).trim()
+}
+
+function commitBuild(repo, files, when) {
+  for (const [path, text] of Object.entries(files)) {
+    const full = join(repo, path)
+    if (text === null) { rmSync(full); continue }
+    mkdirSync(dirname(full), { recursive: true })
+    writeFileSync(full, text)
+  }
+  execFileSync('git', ['add', '-A'], { cwd: repo })
+  execFileSync('git', ['commit', '-q', '--allow-empty', '-m', `Build at ${when}`], {
+    cwd: repo,
+    env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com', GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when },
+  })
+  return gitIn(repo, 'rev-parse', 'HEAD')
+}
+
+function scratch() {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-doc-history-'))
+  const repo = join(dir, 'shadow-repo')
+  mkdirSync(repo)
+  gitIn(repo, 'init', '-q')
+  const store = new FleetStore(join(dir, 'fleet.db'), { taskDoc: false })
+  return { dir, repo, store, done: async () => { await store.close(); rmSync(dir, { recursive: true, force: true }) } }
+}
+
+function spans(store, project) {
+  return store.db.prepare('SELECT file, first_seq, last_seq, removed_seq FROM doc_presence WHERE project = ? ORDER BY file, first_seq').all(project)
+}
+
+test('the feeder indexes a new commit against its parent and closes the spans of changed and removed files', async () => {
+  const { repo, store, done } = scratch()
+  try {
+    const c1 = commitBuild(repo, { 'decks/deck.qmd': DECK_V1, 'notes.md': 'A note about power.\n', 'figs/plot.png': 'not a document' }, '2026-11-10T16:05:00Z')
+    const first = await feedVersionCommitted({ project: 'nsw', repoDir: repo, hash: c1, store })
+    assert.equal(first.status, 'indexed')
+    assert.equal(first.mode, 'tree', 'nothing indexed before: the whole tree')
+    assert.equal(first.opened, 2, 'two documents; the picture is not one')
+
+    const c2 = commitBuild(repo, { 'decks/deck.qmd': DECK_V2, 'extra.qmd': 'Unrelated.\n' }, '2026-11-10T20:42:00Z')
+    const second = await feedVersionCommitted({ project: 'nsw', repoDir: repo, hash: c2, store })
+    assert.equal(second.mode, 'diff', 'parent is the newest indexed version: diff-tree against it')
+    assert.equal(second.closed, 1)
+    assert.equal(second.opened, 2)
+
+    const c3 = commitBuild(repo, { 'notes.md': null }, '2026-11-11T09:00:00Z')
+    const third = await feedVersionCommitted({ project: 'nsw', repoDir: repo, hash: c3, store })
+    assert.equal(third.mode, 'diff')
+    assert.deepEqual([third.closed, third.opened, third.newBlobs], [1, 0, 0])
+
+    assert.deepEqual(spans(store, 'nsw'), [
+      { file: 'decks/deck.qmd', first_seq: 1, last_seq: 1, removed_seq: 2 },
+      { file: 'decks/deck.qmd', first_seq: 2, last_seq: null, removed_seq: null },
+      { file: 'extra.qmd', first_seq: 2, last_seq: null, removed_seq: null },
+      { file: 'notes.md', first_seq: 1, last_seq: 2, removed_seq: 3 },
+    ])
+
+    // An unchanged paragraph is one block row, not one per version.
+    const interpretation = store.db.prepare("SELECT count(*) AS n FROM doc_blocks WHERE text LIKE 'What the potential%'").get().n
+    assert.equal(interpretation, 1)
+
+    const { rows } = store.searchDocHistory('potential outcome distributions')
+    const removed = rows.find(row => row.versionStatus === 'removed')
+    const now = rows.find(row => row.versionStatus === 'now')
+    assert.ok(removed, `a REMOVED row: ${JSON.stringify(rows)}`)
+    assert.equal(removed.file, 'decks/deck.qmd')
+    assert.equal(removed.line, 3)
+    assert.equal(removed.removedIn.hash, c2)
+    assert.equal(removed.lastVersion.hash, c1)
+    assert.equal(removed.builds, 1)
+    assert.equal(removed.historyUrl, `/docs/nsw/history/shadow-${c1.slice(0, 7)}/quarto/decks/deck.html#L3`)
+    assert.equal(removed.cardUrl, `/docs/nsw/history/shadow-${c1.slice(0, 7)}/quarto/decks/deck.html`)
+    assert.match(removed.label, new RegExp(`REMOVED in ${c2.slice(0, 7)}`))
+    assert.ok(now, `a NOW row: ${JSON.stringify(rows)}`)
+    assert.equal(now.line, 5, 'the line in the current version')
+    assert.equal(now.lastVersion.hash, c3, 'pinned to the newest indexed version')
+    assert.equal(now.firstVersion.hash, c1)
+    assert.equal(now.builds, 3, 'present in all three builds, across two blobs')
+
+    const notes = store.searchDocHistory('note about power').rows
+    assert.deepEqual(notes.map(row => [row.versionStatus, row.removedIn?.hash, row.historyUrl]),
+      [['removed', c3, `/docs/nsw/history/shadow-${c2.slice(0, 7)}/quarto/notes.html#L1`]])
+
+    // Date bounds apply to when the place was present.
+    assert.equal(store.searchDocHistory('note about power', { before: '2026-11-10T00:00:00.000Z' }).rows.length, 0)
+    assert.equal(store.searchDocHistory('note about power', { since: '2026-11-12T00:00:00.000Z' }).rows.length, 0)
+    assert.equal(store.searchDocHistory('note about power', { since: '2026-11-10T18:00:00.000Z' }).rows.length, 1)
+
+    // The same commit twice is a no-op.
+    assert.equal((await indexShadowCommit({ project: 'nsw', repoDir: repo, hash: c3, store })).status, 'already-indexed')
+  } finally {
+    await done()
+  }
+})
+
+test('a version after a gap is indexed from its whole tree, closing spans the gap removed', async () => {
+  const { repo, store, done } = scratch()
+  try {
+    const c1 = commitBuild(repo, { 'a.qmd': 'alpha paragraph\n', 'b.qmd': 'beta paragraph\n' }, '2026-11-01T00:00:00Z')
+    await indexShadowCommit({ project: 'p', repoDir: repo, hash: c1, store })
+    commitBuild(repo, { 'b.qmd': null }, '2026-11-02T00:00:00Z')
+    const c3 = commitBuild(repo, { 'a.qmd': 'alpha paragraph changed\n' }, '2026-11-03T00:00:00Z')
+    const result = await indexShadowCommit({ project: 'p', repoDir: repo, hash: c3, store })
+    assert.equal(result.mode, 'tree')
+    assert.deepEqual(spans(store, 'p'), [
+      { file: 'a.qmd', first_seq: 1, last_seq: 1, removed_seq: 3 },
+      { file: 'a.qmd', first_seq: 3, last_seq: null, removed_seq: null },
+      { file: 'b.qmd', first_seq: 1, last_seq: 1, removed_seq: 3 },
+    ])
+  } finally {
+    await done()
+  }
+})
+
+test('the backfill walks a shadow repo oldest first with the feeder and ends at the same spans', async () => {
+  const fed = scratch()
+  const filled = scratch()
+  try {
+    for (const { repo } of [fed, filled]) {
+      commitBuild(repo, { 'decks/deck.qmd': DECK_V1, 'notes.md': 'A note about power.\n' }, '2026-11-10T16:05:00Z')
+      commitBuild(repo, { 'decks/deck.qmd': DECK_V2 }, '2026-11-10T20:42:00Z')
+      commitBuild(repo, { 'notes.md': null }, '2026-11-11T09:00:00Z')
+    }
+    for (const hash of gitIn(fed.repo, 'rev-list', '--reverse', 'HEAD').split('\n')) {
+      await indexShadowCommit({ project: 'nsw', repoDir: fed.repo, hash, store: fed.store })
+    }
+    const seen = []
+    const result = await backfillShadowRepo({ project: 'nsw', repoDir: filled.repo, store: filled.store, onVersion: r => seen.push(r.mode) })
+    assert.deepEqual(result, { project: 'nsw', versions: 3 })
+    assert.deepEqual(seen, ['tree', 'diff', 'diff'])
+    assert.deepEqual(spans(filled.store, 'nsw'), spans(fed.store, 'nsw'))
+    // Re-running rebuilds the same rows rather than stacking a second copy.
+    await backfillShadowRepo({ project: 'nsw', repoDir: filled.repo, store: filled.store })
+    assert.deepEqual(spans(filled.store, 'nsw'), spans(fed.store, 'nsw'))
+  } finally {
+    await fed.done()
+    await filled.done()
+  }
+})
+
+test('type:document rows: a current-source hit is marked NOW and pinned; REMOVED places keep room on a full page', () => {
+  const history = {
+    rows: [
+      { id: 'h:now', project: 'p', file: 'd.qmd', line: 5, endLine: 5, versionStatus: 'now', lastVersion: { hash: 'c'.repeat(40), ts: 't3' }, firstVersion: { hash: 'a'.repeat(40), ts: 't1' }, builds: 3 },
+      { id: 'h:gone', project: 'p', file: 'd.qmd', line: 3, versionStatus: 'removed' },
+    ],
+    heads: { p: { hash: 'c'.repeat(40), ts: 't3', seq: 3 } },
+  }
+  const scan = [{ id: 'scan', project: 'p', file: 'd.qmd', line: 5, endLine: 5, label: 'd.qmd:5' }]
+  const rows = withDocumentHistory(scan, history, 50)
+  assert.deepEqual(rows.map(row => [row.id, row.versionStatus]), [['scan', 'now'], ['h:gone', 'removed']])
+  assert.equal(rows[0].historyUrl, `/docs/p/history/shadow-ccccccc/quarto/d.html#L5`)
+  assert.equal(rows[0].label, 'd.qmd:5 · NOW')
+  assert.equal(rows[0].builds, 3)
+  const many = Array.from({ length: 10 }, (_, i) => ({ id: `s${i}`, project: 'q', file: 'x.qmd', line: 100 + i, label: 'x' }))
+  const page = withDocumentHistory(many, history, 4)
+  assert.equal(page.length, 4)
+  assert.ok(page.some(row => row.id === 'h:gone'), 'a full page of current hits still shows the removed place')
+})

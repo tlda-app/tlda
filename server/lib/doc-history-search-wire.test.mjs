@@ -1,0 +1,213 @@
+// Historical document search over a real socket against a real server, with a
+// project whose shadow history removed a passage:
+//   - `type:document` answers NOW and REMOVED places, each with its pinned
+//     version link;
+//   - a plain search with no `type:` answers exactly what it answered before
+//     the index existed.
+import assert from 'node:assert/strict'
+import { execFileSync, spawn } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { homedir, tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import test from 'node:test'
+import WebSocket from 'ws'
+
+import { buildFleetSearchFilters, parseSearchQuery } from '../../shared/fleet-search-query.mjs'
+import { FleetStore } from './fleet-store.mjs'
+import { removeTempDir } from './test-support/remove-temp-dir.mjs'
+
+const PROJECT = 'nsw-precision-nov05'
+const DECK = 'decks/nsw-precision-nov05.qmd'
+const DECK_V1 = `# Potential outcomes: two distributions
+
+The potential outcome distributions overlap, so the effect is small.
+
+## Interpretation
+
+What the potential outcome distributions look like tells us the spread.
+`
+const DECK_V2 = `# Potential outcomes: two distributions
+
+## Interpretation
+
+What the potential outcome distributions look like tells us the spread.
+`
+
+const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' }
+
+function commitBuild(repo, files, when) {
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(repo, path)), { recursive: true })
+    writeFileSync(join(repo, path), text)
+  }
+  execFileSync('git', ['add', '-A'], { cwd: repo })
+  execFileSync('git', ['commit', '-q', '-m', `Build at ${when}`], { cwd: repo, env: { ...GIT_ENV, GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when } })
+  return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim()
+}
+
+async function unusedPort() {
+  const server = createServer()
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve) })
+  const port = server.address().port
+  await new Promise(resolve => server.close(resolve))
+  return port
+}
+
+function serverUsesTls() {
+  try {
+    readFileSync(process.env.TLDA_TLS_CERT || join(homedir(), '.config/tlda/localhost+2.pem'))
+    readFileSync(process.env.TLDA_TLS_KEY || join(homedir(), '.config/tlda/localhost+2-key.pem'))
+    return true
+  } catch {
+    return false
+  }
+}
+
+function request(ws, id, type, payload) {
+  return new Promise((resolve, reject) => {
+    const onMessage = raw => {
+      const message = JSON.parse(String(raw))
+      if (message.id !== id) return
+      ws.off('message', onMessage)
+      if (message.error) reject(new Error(message.error)); else resolve(message.result)
+    }
+    ws.on('message', onMessage)
+    ws.send(JSON.stringify({ id, type, ...payload }))
+  })
+}
+
+// A server with the project, its shadow history, and (when `index`) that
+// history in the document index. Everything lives in one temp directory
+// outside the checkout, its config included.
+async function withServer({ index }, fn) {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-doc-history-wire-'))
+  const configDir = join(dir, 'config')
+  mkdirSync(configDir)
+  writeFileSync(join(configDir, 'server.yaml'), '{}\n')
+  writeFileSync(join(configDir, 'daemon.yaml'), JSON.stringify({
+    environments: { default: 'test', values: { test: { database: 'http://127.0.0.1:1', store: 'http://127.0.0.1:1', licenseKey: '' } } },
+  }))
+  const projectDir = join(dir, 'projects', PROJECT)
+  mkdirSync(join(projectDir, '.source-lifecycle'), { recursive: true })
+  mkdirSync(join(projectDir, 'source', 'decks'), { recursive: true })
+  writeFileSync(join(projectDir, 'project.json'), JSON.stringify({ name: PROJECT, title: PROJECT, format: 'quarto', mainFile: DECK, createdAt: '2026-11-10T16:00:00.000Z' }))
+  writeFileSync(join(projectDir, 'source', DECK), DECK_V2)
+  const repo = join(projectDir, 'shadow-repo')
+  mkdirSync(repo)
+  execFileSync('git', ['init', '-q'], { cwd: repo })
+  const c1 = commitBuild(repo, { [DECK]: DECK_V1 }, '2026-11-10T16:05:00Z')
+  const c2 = commitBuild(repo, { [DECK]: DECK_V2 }, '2026-11-10T20:42:00Z')
+
+  const dbPath = join(dir, 'fleet.db')
+  const store = new FleetStore(dbPath, { taskDoc: false })
+  await store.upsertAgent({ id: 'fleet:skip', friendly_name: 'skip', registered_at: '2026-09-20T00:00:00.000Z' })
+  if (index) {
+    const { backfillShadowRepo } = await import('./doc-history-index.mjs')
+    await backfillShadowRepo({ project: PROJECT, repoDir: repo, store })
+  }
+  await store.close()
+
+  const port = await unusedPort()
+  const child = spawn(process.execPath, ['server/unified-server.mjs', '--i-am-tlda-cli'], {
+    cwd: join(import.meta.dirname, '..', '..'),
+    env: {
+      ...process.env,
+      TLDA_CONFIG_DIR: configDir,
+      HOST: '127.0.0.1', PORT: String(port), PROJECTS_DIR: join(dir, 'projects'),
+      TLDA_FLEET_DB: dbPath, TLDA_DEV_SERVER: '1', TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let ws
+  try {
+    let output = ''
+    child.stdout.on('data', c => { output += c })
+    child.stderr.on('data', c => { output += c })
+    const deadline = Date.now() + 90_000
+    while (!output.includes('Unified server running')) {
+      if (child.exitCode != null) throw new Error(`server exited ${child.exitCode}: ${output}`)
+      if (Date.now() >= deadline) throw new Error(`server did not start: ${output}`)
+      await new Promise(r => setTimeout(r, 25))
+    }
+    ws = new WebSocket(`${serverUsesTls() ? 'wss' : 'ws'}://127.0.0.1:${port}/ws/fleet`, { rejectUnauthorized: false })
+    await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject) })
+    await fn(ws, { c1, c2 })
+  } finally {
+    ws?.close()
+    child.kill('SIGTERM')
+    await new Promise(resolve => child.once('exit', resolve))
+    removeTempDir(dir)
+  }
+}
+
+let seq = 0
+async function search(ws, text) {
+  const parsed = parseSearchQuery(text, { autoConjoin: true })
+  const result = await request(ws, `q${++seq}`, 'fleet-search', {
+    me: 'fleet:skip', limit: 50, ...buildFleetSearchFilters(parsed.filters), query: parsed.query,
+  })
+  return result.results
+}
+
+test('`type:document` answers NOW and REMOVED places, each with its pinned version link', { timeout: 180_000 }, async () => {
+  await withServer({ index: true }, async (ws, { c1, c2 }) => {
+    const rows = await search(ws, 'type:document potential outcome distributions')
+    const removed = rows.filter(row => row.versionStatus === 'removed')
+    const now = rows.filter(row => row.versionStatus === 'now')
+    assert.equal(removed.length, 1, JSON.stringify(rows, null, 2))
+    assert.equal(removed[0].file, DECK)
+    assert.equal(removed[0].line, 3)
+    assert.equal(removed[0].removedIn.hash, c2)
+    assert.equal(removed[0].historyUrl, `/docs/${PROJECT}/history/shadow-${c1.slice(0, 7)}/quarto/decks/${PROJECT}.html#L3`)
+    assert.match(removed[0].snippet, /potential outcome distributions overlap/)
+    assert.ok(now.length >= 1, JSON.stringify(rows, null, 2))
+    for (const row of now) {
+      assert.equal(row.historyUrl, `/docs/${PROJECT}/history/shadow-${c2.slice(0, 7)}/quarto/decks/${PROJECT}.html#L${row.line}`)
+      assert.match(row.label, /NOW/)
+    }
+    assert.ok(rows.every(row => row.type === 'document_content'))
+  })
+})
+
+// What a plain search for the lost-picture words answers, pinned field by
+// field from the server before the index existed. Only the fields that say
+// what was found and where; nothing a version index adds.
+const PLAIN_FIELDS = ['source', 'type', 'id', 'project', 'file', 'line', 'endLine', 'label', 'snippet', 'cardUrl', 'sourceKind']
+const pick = row => Object.fromEntries(PLAIN_FIELDS.map(key => [key, row[key] ?? null]))
+const plainRow = (line, endLine, snippet) => ({
+  source: 'project',
+  type: 'document_content',
+  id: `document:${PROJECT}:source:${DECK}:${line}`,
+  project: PROJECT,
+  file: DECK,
+  line,
+  endLine,
+  label: `${DECK}:${line}`,
+  snippet,
+  cardUrl: null,
+  sourceKind: 'source',
+})
+const PLAIN_EXPECTED = [
+  plainRow(5, 5, 'What the potential outcome distributions look like tells us the spread.'),
+  plainRow(1, 1, '# Potential outcomes: two distributions'),
+]
+
+async function assertPlainSearchUnchanged(ws) {
+  const rows = await search(ws, 'potential outcome distributions')
+  assert.deepEqual(rows.map(pick), PLAIN_EXPECTED)
+  for (const row of rows) {
+    for (const key of ['versionStatus', 'historyUrl', 'removedIn', 'lastVersion', 'firstVersion', 'builds']) {
+      assert.equal(Object.hasOwn(row, key), false, `plain search row carries ${key}: ${JSON.stringify(row)}`)
+    }
+  }
+}
+
+// The expectation is today's answer: with no index the same search gives it.
+test('CONTROL: with no index, the plain search answers the pinned rows', { timeout: 180_000 }, async () => {
+  await withServer({ index: false }, assertPlainSearchUnchanged)
+})
+
+test('a plain search with no `type:` is unchanged by the index', { timeout: 180_000 }, async () => {
+  await withServer({ index: true }, assertPlainSearchUnchanged)
+})

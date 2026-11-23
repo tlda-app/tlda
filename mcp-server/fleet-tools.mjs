@@ -5812,6 +5812,18 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
           .filter(Boolean).join(' · ');
         const parts = [];
         if (r.timestamp) parts.push(new Date(r.timestamp).toLocaleString(undefined, displayZoneOptions()));
+        if (r.versionStatus) {
+          // A `type:document` row: whether the place is in the current version
+          // or which version it left in, and the version that last held it.
+          const status = r.versionStatus === 'removed'
+            ? `REMOVED in ${r.removedIn?.hash ? r.removedIn.hash.slice(0, 7) : 'an unindexed version'}`
+            : 'NOW';
+          const pinned = r.historyUrl || (r.lastVersion?.hash ? `version ${r.lastVersion.hash.slice(0, 7)}` : 'not yet in the version index');
+          parts.push(`[document · ${status}] ${where}${r.line ? `:${r.line}` : ''}`);
+          parts.push(snippet);
+          parts.push(pinned);
+          return { timestamp: r.timestamp, text: parts.join(' | ') };
+        }
         parts.push(`[document] ${where}`);
         parts.push(snippet);
         return { timestamp: r.timestamp, text: parts.join(' | ') };

@@ -12,7 +12,8 @@ import winkIts from 'wink-nlp/src/its.js'
 import { normalizeSourceManifest, sourceManifestContext } from '../../shared/source-manifest.mjs'
 import { normalizeDocumentRoots } from '../../shared/document-roots.mjs'
 import { resolveContainedPath } from './path-containment.mjs'
-import { documentBlocks, documentPassages } from '../../shared/document-passages.mjs'
+import { documentBlocks, documentPassages, documentSearchExcerpt } from '../../shared/document-passages.mjs'
+import { DOCUMENT_SEARCH_EXTENSIONS, DOCUMENT_SEARCH_SKIP_DIR, MAX_DOCUMENT_SEARCH_FILE_BYTES, documentSearchExt } from '../../shared/document-search-files.mjs'
 import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
 import { checkpointProjectPartWriteback } from './project-part-writeback.mjs'
 
@@ -64,26 +65,8 @@ const nlp = searchOnly ? winkNLP(model) : null
 
 const normalizeSearchText = (value) => String(value || '').replace(/\s+/g, ' ').trim()
 
-const documentSearchExcerpt = (text, query, terms, max = 260) => {
-  const normalized = normalizeSearchText(text)
-  if (!normalized) return ''
-  const lower = normalized.toLowerCase()
-  const needles = [query, ...terms].map(s => String(s || '').toLowerCase()).filter(Boolean)
-  let idx = needles.map(needle => lower.indexOf(needle)).find(i => i >= 0)
-  if (idx == null || idx < 0) idx = 0
-  const start = Math.max(0, idx - Math.floor(max / 3))
-  const end = Math.min(normalized.length, start + max)
-  const prefix = start > 0 ? '…' : ''
-  const suffix = end < normalized.length ? '…' : ''
-  return `${prefix}${normalized.slice(start, end)}${suffix}`
-}
-
-const sourceSearchFiles = new Set(['.tex', '.bib', '.sty', '.cls', '.md', '.qmd', '.html', '.txt'])
-
-const sourceSearchExt = (file) => {
-  const match = String(file || '').match(/(\.[^./]+)$/)
-  return match ? match[1].toLowerCase() : ''
-}
+const sourceSearchFiles = DOCUMENT_SEARCH_EXTENSIONS
+const sourceSearchExt = documentSearchExt
 
 const documentSearchScore = ({ project, title, label, text }, query, terms, currentProject) => {
   const hay = `${title || ''} ${label || ''} ${text || ''}`.toLowerCase()
@@ -188,8 +171,8 @@ function readProjectPages(name) {
 // revision. The client-sent manifest this used to read (`project_files`) has no
 // writer in the tree, so every project linked since searched as empty.
 // Build output and caches beside the documents are not documents.
-const SOURCE_SKIP_DIR = /^(?:\.|_freeze$|_output$|_book$|_site$|_extensions$|site_libs$|node_modules$)|_(?:files|cache)$/
-const MAX_SEARCH_FILE_BYTES = 2_000_000
+const SOURCE_SKIP_DIR = DOCUMENT_SEARCH_SKIP_DIR
+const MAX_SEARCH_FILE_BYTES = MAX_DOCUMENT_SEARCH_FILE_BYTES
 function sourceSearchFilesOf(sourceRoot) {
   const out = []
   const walk = (dir, rel) => {

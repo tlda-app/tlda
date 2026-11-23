@@ -16,6 +16,7 @@ const METHODS = [
   'resolveAgentSelector',
   'resolveAgentSpans',
   'searchAll',
+  'searchDocHistory',
 ]
 
 function requestContext(args) {

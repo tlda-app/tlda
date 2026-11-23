@@ -12,6 +12,7 @@ const METHODS = new Set([
   'resolveAgentSelector',
   'resolveAgentSpans',
   'searchAll',
+  'searchDocHistory',
 ])
 
 process.on('message', async message => {
@@ -27,7 +28,10 @@ process.on('message', async message => {
   }
   try {
     if (!METHODS.has(method)) throw new Error(`Fleet search process has no method '${method}'`)
-    if (method === 'searchAll' && Number(process.env.TLDA_SEARCH_TEST_BLOCK_MS || 0) > 0) {
+    // Test seam: hold the child inside a synchronous call, as a slow query
+    // does, for the methods named (searchAll unless told otherwise).
+    const blockMethods = String(process.env.TLDA_SEARCH_TEST_BLOCK_METHODS || 'searchAll').split(',')
+    if (blockMethods.includes(method) && Number(process.env.TLDA_SEARCH_TEST_BLOCK_MS || 0) > 0) {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.TLDA_SEARCH_TEST_BLOCK_MS))
     }
     store._activeSearchContext = args.find(arg => arg?._requestContext)?._requestContext || null

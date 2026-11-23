@@ -1,11 +1,10 @@
 /**
  * Which files of a project are searchable documents.
  *
- * The same values as the current-source document search in
- * `server/lib/project-files-store.worker.mjs` (its `sourceSearchFiles`,
- * `SOURCE_SKIP_DIR` and `MAX_SEARCH_FILE_BYTES`), read by
- * `bin/search-part4-estimate.mjs` so the estimate counts the files that search
- * reads.
+ * One definition, read by the current-source document search
+ * (`project-files-store.worker.mjs`) and by the historical document index
+ * (`server/lib/doc-history-index.mjs`), so a file that is searchable now is
+ * the same file that is searchable in a past version.
  */
 export const DOCUMENT_SEARCH_EXTENSIONS = new Set(['.tex', '.bib', '.sty', '.cls', '.md', '.qmd', '.html', '.txt'])
 

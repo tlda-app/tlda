@@ -57,3 +57,18 @@ export function documentPassages(text, terms, phrase = '') {
   }
   return found.sort((a, b) => (b.score - a.score) || (a.line - b.line))
 }
+
+/** A window of `text` around the first place the query or a term occurs. */
+export function documentSearchExcerpt(text, query, terms, max = 260) {
+  const normalized = String(text || '').replace(/\s+/g, ' ').trim()
+  if (!normalized) return ''
+  const lower = normalized.toLowerCase()
+  const needles = [query, ...terms].map(s => String(s || '').toLowerCase()).filter(Boolean)
+  let idx = needles.map(needle => lower.indexOf(needle)).find(i => i >= 0)
+  if (idx == null || idx < 0) idx = 0
+  const start = Math.max(0, idx - Math.floor(max / 3))
+  const end = Math.min(normalized.length, start + max)
+  const prefix = start > 0 ? '…' : ''
+  const suffix = end < normalized.length ? '…' : ''
+  return `${prefix}${normalized.slice(start, end)}${suffix}`
+}

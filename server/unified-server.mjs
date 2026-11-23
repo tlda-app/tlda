@@ -4090,6 +4090,18 @@ onGlobalEvent(async (event) => {
   if (event?.type === 'source-edit') {
     await pushFilteredEvent(event)
   }
+  // The historical document index follows every recorded version: the commit
+  // is diffed against its parent off the store thread, and only the rows go
+  // to the store. A failure costs search that version, never the build.
+  if (event?.type === 'version-committed' && event.name && event.hash) {
+    const { shadowRepoDir } = await import('./lib/shadow-repo.mjs')
+    const { feedVersionCommitted } = await import('./lib/doc-history-index.mjs')
+    try {
+      await feedVersionCommitted({ project: event.name, repoDir: shadowRepoDir(event.name), hash: event.hash, store: fleetStore })
+    } catch (error) {
+      console.error(`[doc-history] ${event.name}@${String(event.hash).slice(0, 7)} was not indexed for historical search: ${error?.message || error}`)
+    }
+  }
   if (event?.type === 'project-changed') {
     broadcastEvent('projects-updated', { name: event.name })
     scheduleCourseLockSync()
@@ -10198,12 +10210,30 @@ async function dispatchFleetWsMessage(ws, msg) {
         // own fields rather than in the filter AST, so nothing else applies them
         // here — a `since: 1d` header sat over rows from weeks earlier. Bounding
         // in the store also means an out-of-window project costs no file reads.
-        const documentRows = await applyRowFilters(await searchProjectContent(msg.query || '', {
+        let documentRows = await applyRowFilters(await searchProjectContent(msg.query || '', {
           limit: msg.limit || 50,
           currentProject: msg.currentProject || null,
           since: msg.since || null,
           before: msg.before || null,
         }))
+        // `type:document` also answers from every past version: NOW and
+        // REMOVED places with their pinned version links. It runs on the
+        // search child, so the per-query bound that kills a slow child
+        // applies to it. A plain search has no `type:` and is not changed.
+        if (resultKind === 'document') {
+          const { withDocumentHistory } = await import('./lib/doc-history-index.mjs')
+          const history = await fleetSearchStore.searchDocHistory(msg.query || '', {
+            limit: msg.limit || 50,
+            since: msg.since || null,
+            before: msg.before || null,
+            headsFor: [...new Set(documentRows.map(row => row.project).filter(Boolean))],
+            _requestContext: searchRequestContext,
+          })
+          documentRows = withDocumentHistory(documentRows, {
+            rows: await applyRowFilters(history.rows),
+            heads: history.heads,
+          }, msg.limit || 50)
+        }
         if (documentRows.length) {
           const identityHead = results.filter(r => r.type === 'project_agent')
           const bodyRows = results.filter(r => r.type !== 'project_agent')

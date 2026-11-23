@@ -48,6 +48,7 @@ import {
 import { agentSpanPredicate, conjunctiveSenderSpans, conjunctiveTimeWindow, filterExcludesSessions, hasConjunctiveId, messageFilterSqlCompiler } from './message-filter-sql.mjs';
 import { createTaskDocMaterializer } from './task-doc-materializer.mjs';
 import { CHAT_HISTORY_EVENT_TYPES, agentSpansCover, earlierBound, laterBound, resolveNameAt } from './fleet-history.mjs';
+import { DOC_HISTORY_SCHEMA, clearDocHistoryProject, docBlobsKnown, docHistoryState, recordDocVersion, searchDocHistory } from './doc-history-index.mjs';
 
 export { CHAT_HISTORY_EVENT_TYPES } from './fleet-history.mjs';
 
@@ -1692,6 +1693,9 @@ export class FleetStore {
       DROP TRIGGER IF EXISTS runtime_status_history_ai;
       DROP TRIGGER IF EXISTS runtime_status_history_au;
     `);
+    // The historical document index (doc-history-index.mjs). Derived from the
+    // shadow repos; empty until a build or a backfill feeds it.
+    this.db.exec(DOC_HISTORY_SCHEMA);
   }
 
   // Match-list length at or below which a windowed text search skips its
@@ -8393,6 +8397,15 @@ export class FleetStore {
   // `before:` call anchors its own windows at `before`.
   static SEARCH_DENSE_TERM_PROBE = 20_001
   static SEARCH_AUTO_WINDOW_DAYS = [7, 90]
+
+  // ---- Historical document index (Search Part 4) ----
+  // The feeder and backfill live in doc-history-index.mjs and read git off
+  // this thread; these are their SQLite halves.
+  recordDocVersion(payload) { return recordDocVersion(this.db, payload) }
+  docBlobsKnown(blobs) { return docBlobsKnown(this.db, blobs) }
+  docHistoryState(project) { return docHistoryState(this.db, project) }
+  clearDocHistoryProject(project) { return clearDocHistoryProject(this.db, project) }
+  searchDocHistory(query, options = {}) { return searchDocHistory(this.db, query, options) }
 
   searchAll(query, options = {}) {
     const { limit = 50, since = null, before = null, historyOnly, agentOnly, distinctTask = false, taskId = null, messageFilterAst = null } = options
