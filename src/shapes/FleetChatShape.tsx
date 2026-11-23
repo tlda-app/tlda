@@ -2127,6 +2127,28 @@ function rememberThreadHtml(key: string, html: string) {
   }
 }
 
+// The read itself, kept by the same key for the page's life. THREAD_HTML_CACHE
+// only holds a finished read that drew small enough, so a rebuilt card searched
+// again whenever its read was still in flight, had failed, or drew more than
+// THREAD_HTML_CACHE_MAX_ENTRY_CHARS -- and the row rebuilds its cards on every
+// new message in its activity group. Slow searches made more reads in flight,
+// which made searches slower. Keeping the pending read, settled or not, makes a
+// rebuild join the read its key already made. A failure stays until Retry,
+// which is the one path that asks the server again.
+const THREAD_READS = new Map<string, Promise<string>>()
+
+function threadRead(key: string, force: boolean, read: () => Promise<string>) {
+  if (force) THREAD_READS.delete(key)
+  const existing = THREAD_READS.get(key)
+  if (existing) return existing
+  const pending = read()
+  THREAD_READS.set(key, pending)
+  while (THREAD_READS.size > THREAD_HTML_CACHE_MAX) {
+    THREAD_READS.delete(THREAD_READS.keys().next().value as string)
+  }
+  return pending
+}
+
 // Floats the card's collapse control at mid-scroller, clamped to its own card.
 //
 // It used to be `position: sticky`, and that stopped working when f34e43f77
@@ -2293,31 +2315,33 @@ function ThreadChatOperationView({
     setLoading(true)
     setError('')
     try {
-      const view = descriptor?.view || {}
-      const agentArg = view.agent || (view.task_id
-        ? (await fleetEphemeral('task-by-id', { task_id: view.task_id }))?.task?.agent
-        : null)
-      if (view.task_id && !view.agent && !agentArg) throw new Error(`Task ${view.task_id} not found`)
-      const requests = threadSearchRequests(descriptor, agentArg ? String(agentArg) : null, currentProject)
-      const fetched = []
-      for (const request of requests) {
-        fetched.push(...await searchFleet(request.query, request.limit, request.filters))
-      }
-      const events = visibleChatEvents(fetched, renderCtx.viewerIsHuman)
-        .filter((r: any) => r.source === 'fleet')
-        .sort((a: any, b: any) => String(a.timestamp || '').localeCompare(String(b.timestamp || '')))
-      const seen = new Set<string>()
-      const deduped = events.filter((e: any) => {
-        const key = e.id != null ? `id:${e.id}` : `${e.timestamp}|${e.from}|${e.type || ''}|${e.text ?? ''}`
-        if (seen.has(key)) return false
-        seen.add(key)
-        return true
+      const drawn = await threadRead(cacheKey, force, async () => {
+        const view = descriptor?.view || {}
+        const agentArg = view.agent || (view.task_id
+          ? (await fleetEphemeral('task-by-id', { task_id: view.task_id }))?.task?.agent
+          : null)
+        if (view.task_id && !view.agent && !agentArg) throw new Error(`Task ${view.task_id} not found`)
+        const requests = threadSearchRequests(descriptor, agentArg ? String(agentArg) : null, currentProject)
+        const fetched = []
+        for (const request of requests) {
+          fetched.push(...await searchFleet(request.query, request.limit, request.filters))
+        }
+        const events = visibleChatEvents(fetched, renderCtx.viewerIsHuman)
+          .filter((r: any) => r.source === 'fleet')
+          .sort((a: any, b: any) => String(a.timestamp || '').localeCompare(String(b.timestamp || '')))
+        const seen = new Set<string>()
+        const deduped = events.filter((e: any) => {
+          const key = e.id != null ? `id:${e.id}` : `${e.timestamp}|${e.from}|${e.type || ''}|${e.text ?? ''}`
+          if (seen.has(key)) return false
+          seen.add(key)
+          return true
+        })
+        // An empty read says so. Rendering the empty wrapper instead leaves a
+        // blank box, which is the thing that reads as broken rather than empty.
+        return deduped.length
+          ? renderThreadRows(threadRowsFromEvents(deduped, renderCtx.agentLabel), renderCtx)
+          : ''
       })
-      // An empty read says so. Rendering the empty wrapper instead leaves a
-      // blank box, which is the thing that reads as broken rather than empty.
-      const drawn = deduped.length
-        ? renderThreadRows(threadRowsFromEvents(deduped, renderCtx.agentLabel), renderCtx)
-        : ''
       rememberThreadHtml(cacheKey, drawn)
       setHtml(drawn)
     } catch (err: any) {
@@ -3612,7 +3636,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
 // Defined outside FleetChatInner so React.memo comparisons are stable.
 // Receives raw rendered HTML from renderChatLine/renderActivityGroup and a
 // postProcess function (useCallback-stable) for chip/link resolution.
-const ChatMessageRow = memo(function ChatMessageRow({
+export const ChatMessageRow = memo(function ChatMessageRow({
   html,
   postProcess,
   itemKey,
