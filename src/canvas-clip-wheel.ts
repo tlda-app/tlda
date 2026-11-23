@@ -61,7 +61,7 @@ export function canvasClipWheelCamera(
       x: screenPoint.x / nextZ - pagePoint.x - (deltaX * panSpeed) / nextZ,
       y: screenPoint.y / nextZ - pagePoint.y,
     }
-    return clampClipCamera(next, bounds, panelWidth, canvasHeight)
+    return options.unboundedPan ? next : clampClipCamera(next, bounds, panelWidth, canvasHeight)
   }
   return canvasClipPanCamera(camera, deltaX, deltaY, bounds, panelWidth, canvasHeight, options)
 }

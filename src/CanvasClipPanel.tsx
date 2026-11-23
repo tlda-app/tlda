@@ -31,6 +31,7 @@ import {
   viewportFrameLayerId,
 } from './wm/editor-wm'
 import { VisibilityViewportProvider } from './shapes/useIsInViewport'
+import { createSoftAxisGains } from './softAxisGains'
 import { canvasClipPanCamera, canvasClipWheelCamera, canvasClipWheelViewportHost, isCanvasClipWheelMessage } from './canvas-clip-wheel'
 import { createCanvasClipShapePredicate } from './canvas-clip-shape-predicate'
 import { attachCanvasClipInput } from './canvas-clip-input'
@@ -113,6 +114,8 @@ interface CanvasClipPanelProps {
   requestedShapeTypes?: string[]
   interactionMode?: 'preview' | 'pinned'
   unboundedPanning?: boolean
+  /** Damp off-axis pan and wheel motion with the app's soft directional lock. */
+  softAxisLock?: boolean
   fitBounds?: boolean
   /**
    * Whether wheel and touch input over this panel's content should drive
@@ -171,6 +174,7 @@ export function CanvasClipPanel({
   requestedShapeIds,
   interactionMode = 'preview',
   unboundedPanning = false,
+  softAxisLock = false,
   fitBounds = false,
   panInteraction,
   wheelToMain = false,
@@ -330,6 +334,14 @@ export function CanvasClipPanel({
     return next
   })()
   const camera = interactiveCamera ?? cameraOverride ?? syncedCamera ?? plannedCamera
+  const softAxisRef = useRef(createSoftAxisGains())
+  const softAxisLockRef = useRef(softAxisLock)
+  softAxisLockRef.current = softAxisLock
+  const axisDeltas = (dx: number, dy: number) => {
+    if (!softAxisLockRef.current) return { dx, dy }
+    const { gx, gy } = softAxisRef.current.gains(dx, dy)
+    return { dx: dx * gx, dy: dy * gy }
+  }
   useEffect(() => {
     const element = canvasRef.current?.querySelector<HTMLElement>('.tl-viewport')
     if (!element) return
@@ -467,9 +479,10 @@ export function CanvasClipPanel({
       const dx = nextCenter.x - lastCenter.x
       const dy = nextCenter.y - lastCenter.y
       lastCenter = nextCenter
+      const soft = axisDeltas(dx, dy)
       setInteractiveCamera(prev => {
         const base = prev ?? restingCameraRef.current
-        return canvasClipPanCamera(base, -dx, -dy, bounds, panelWidth, canvasHeight, {
+        return canvasClipPanCamera(base, -soft.dx, -soft.dy, bounds, panelWidth, canvasHeight, {
           unboundedPan: unboundedPanning,
           cameraOptions,
         })
@@ -509,9 +522,11 @@ export function CanvasClipPanel({
       dispatchMainCanvasWheel(mainEditor, e)
       return
     }
+    const zoom = e.ctrlKey || e.metaKey
+    const soft = zoom ? { dx: e.deltaX, dy: e.deltaY } : axisDeltas(e.deltaX, e.deltaY)
     setInteractiveCamera(prev => {
       const base = prev ?? restingCameraRef.current
-      return canvasClipWheelCamera(base, e.deltaX, e.deltaY, bounds, panelWidth, canvasHeight, {
+      return canvasClipWheelCamera(base, soft.dx, soft.dy, bounds, panelWidth, canvasHeight, {
         zoom: e.ctrlKey || e.metaKey,
         unboundedPan: unboundedPanning,
         cameraOptions,
@@ -560,9 +575,11 @@ export function CanvasClipPanel({
         })
         return
       }
+      const zoom = !!e.data.ctrlKey || !!e.data.metaKey
+      const soft = zoom ? { dx: deltaX, dy: deltaY } : axisDeltas(deltaX, deltaY)
       setInteractiveCamera(prev => {
         const base = prev ?? restingCameraRef.current
-        return canvasClipWheelCamera(base, deltaX, deltaY, bounds, panelWidth, canvasHeight, {
+        return canvasClipWheelCamera(base, soft.dx, soft.dy, bounds, panelWidth, canvasHeight, {
           zoom: !!e.data.ctrlKey || !!e.data.metaKey,
           unboundedPan: unboundedPanning,
           cameraOptions,

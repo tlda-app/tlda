@@ -678,7 +678,8 @@ export function AnnotationViewer({
           requestedShapeIds={data.shapeIds}
           shapePredicate={isDocumentClipContentShape}
           interactionMode={state === 'hovering' ? 'preview' : 'pinned'}
-          unboundedPanning={data.useFullBounds}
+          unboundedPanning
+          softAxisLock
         />
         )}
       </div>

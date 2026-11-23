@@ -59,12 +59,12 @@ test('PIPs share camera physics for pan input while letting drawing input throug
   )
   assert.match(
     panel,
-    /canvasClipPanCamera\(base, -dx, -dy, bounds, panelWidth, canvasHeight, \{[\s\S]*cameraOptions/,
+    /canvasClipPanCamera\(base, -soft\.dx, -soft\.dy, bounds, panelWidth, canvasHeight, \{[\s\S]*cameraOptions/,
     'PIP pointer pan must go through the shared camera helper',
   )
   assert.match(
     panel,
-    /canvasClipWheelCamera\(base, e\.deltaX, e\.deltaY, bounds, panelWidth, canvasHeight, \{[\s\S]*cameraOptions/,
+    /canvasClipWheelCamera\(base, soft\.dx, soft\.dy, bounds, panelWidth, canvasHeight, \{[\s\S]*cameraOptions/,
     'PIP wheel pan and zoom must go through the shared camera helper',
   )
 })
