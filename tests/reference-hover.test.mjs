@@ -87,9 +87,26 @@ test('unreadable, missing, malformed and mismatched references report failure wi
     /Time unavailable.*&lt;img/)
 })
 
+// The production eye module (src/previewEye.ts), with the reader's Link
+// previews setting supplied and the DOM's Element.
+function loadPreviewEye(window, mode) {
+  const code = ts.transpileModule(readFileSync(new URL('../src/previewEye.ts', import.meta.url), 'utf8'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText
+  const exports = {}
+  const require = name => {
+    assert.equal(name, './readabilityProfile')
+    return { getReadabilityProfile: () => ({ linkPreview: mode.current }) }
+  }
+  new Function('exports', 'require', 'Element', code)(exports, require, window.Element)
+  return exports
+}
+
 // Exercise the actual component effect with its real renderer and record
 // converter. This is a DOM regression test, not native-app acceptance.
-function mountHover(fetcher, events = [], previewBounds = null, slidePreview = async () => false, { html = '<a class="ref-chip" data-token="chat#101"><span>chat#101</span></a>', roster = [], tasks = [], openedChats = [] } = {}) {
+// Previews open from the eye the effect puts before each link; `mode` is the
+// reader's Link previews setting.
+function mountHover(fetcher, events = [], previewBounds = null, slidePreview = async () => false, { html = '<a class="ref-chip" data-token="chat#101"><span>chat#101</span></a>', roster = [], tasks = [], openedChats = [], mode = 'hover' } = {}) {
   const source = readFileSync(new URL('../src/shapes/FleetChatShape.tsx', import.meta.url), 'utf8')
   const start = source.indexOf('    const logEl = chatLogEl', source.indexOf('const hoverTimerRef'))
   const end = source.indexOf('\n  }, [chatLogEl', start)
@@ -105,10 +122,10 @@ function mountHover(fetcher, events = [], previewBounds = null, slidePreview = a
       return this.classList.contains('chip-hover-popover') ? previewBounds : getBounds.call(this)
     }
   }
-  const chip = document.querySelector('#log .chat-line > *')
+  const chip = document.querySelector('#log .chat-line > :not(.tlda-preview-eye)')
   let hovered = true
-  const matches = chip.matches.bind(chip)
-  chip.matches = selector => selector === ':hover' ? hovered : matches(selector)
+  const previewMode = { current: mode }
+  const { bindPreviewEyes, insertPreviewEyes } = loadPreviewEye(dom.window, previewMode)
   let timers = []
   const timer = fn => { timers.push(fn); return fn }
   const deps = {
@@ -134,14 +151,20 @@ function mountHover(fetcher, events = [], previewBounds = null, slidePreview = a
     resolveCanvasPlaceHref: () => null,
     prefetchChatDocument: () => {}, forgetPrefetchedChatDocument: () => {},
     openChatWithAgentRef: async ref => { openedChats.push(ref) },
+    bindPreviewEyes, insertPreviewEyes, MutationObserver: dom.window.MutationObserver, Element: dom.window.Element,
   }
   const mount = () => new Function(...Object.keys(deps), body)(...Object.values(deps))
   const readDependencies = () => new Function(...Object.keys(deps), `return ${dependencyList}`)(...Object.values(deps))
   let dependencies = readDependencies()
   let cleanup = mount()
-  const fire = (type, relatedTarget = null, target = chip) => target.dispatchEvent(new dom.window.MouseEvent(type, { bubbles: true, relatedTarget }))
+  // The eye before the chip; the agent-name case has none.
+  const eye = chip.previousElementSibling?.classList.contains('tlda-preview-eye') ? chip.previousElementSibling : null
+  const hoverTarget = eye || chip
+  const matches = hoverTarget.matches.bind(hoverTarget)
+  hoverTarget.matches = selector => selector === ':hover' ? hovered : matches(selector)
+  const fire = (type, relatedTarget = null, target = hoverTarget) => target.dispatchEvent(new dom.window.MouseEvent(type, { bubbles: true, cancelable: true, relatedTarget }))
   return {
-    document, chip, cleanup: () => cleanup(), fire,
+    document, chip, eye, previewMode, cleanup: () => cleanup(), fire,
     updateEvents(next) {
       deps.liveEvents = next
       deps.liveEventsRef.current = next
@@ -180,6 +203,59 @@ test('hover/dismiss/reopen, chip children, click-through and navigation cleanup'
   assert.equal(ui.document.querySelector('.chip-hover-popover'), null)
   ui.enter(); await ui.tick()
   assert.equal(ui.document.querySelector('.chip-hover-popover'), null)
+})
+
+test('the eye before a chip is its only preview trigger, by the reader\'s Link previews setting; clicking the words still reaches the chip', async () => {
+  for (const mode of ['click', 'hover']) {
+    const ui = mountHover(async () => json({ event: original }), [], null, async () => false, { mode })
+    let clicks = 0
+    ui.chip.addEventListener('click', () => clicks++)
+    assert.ok(ui.eye, 'an eye stands before the chip')
+    assert.equal(ui.eye.nextElementSibling, ui.chip)
+    assert.equal(ui.eye.textContent, '', 'the eye adds no text')
+    assert.equal(ui.chip.parentElement.querySelectorAll('.tlda-preview-eye').length, 1)
+
+    // Resting on the words previews nothing.
+    ui.fire('mouseover', null, ui.chip)
+    ui.fire('mouseover', null, ui.chip.querySelector('span'))
+    await ui.tick()
+    assert.equal(ui.document.querySelector('.chip-hover-popover'), null, `${mode}: the words do not preview`)
+
+    // Resting on the eye previews only in Hover mode.
+    ui.enter(); await ui.tick()
+    assert.equal(Boolean(ui.document.querySelector('.chip-hover-popover')), mode === 'hover', `${mode}: resting on the eye`)
+    ui.leave(); await ui.tick()
+    assert.equal(ui.document.querySelector('.chip-hover-popover'), null)
+
+    // Clicking the eye previews in both modes, and is not a click on the chip.
+    ui.enter()
+    const eyeClick = new ui.eye.ownerDocument.defaultView.MouseEvent('click', { bubbles: true, cancelable: true })
+    ui.eye.dispatchEvent(eyeClick)
+    await ui.tick()
+    assert.ok(ui.document.querySelector('.chip-hover-popover'), `${mode}: clicking the eye`)
+    assert.equal(eyeClick.defaultPrevented, true)
+    assert.equal(clicks, 0, 'the eye click does not reach the chip')
+    ui.leave(); await ui.tick()
+    assert.equal(ui.document.querySelector('.chip-hover-popover'), null, 'leaving the eye dismisses its preview')
+
+    // Clicking the words does what it always did.
+    ui.chip.click()
+    assert.equal(clicks, 1)
+    assert.equal(ui.document.querySelector('.chip-hover-popover'), null)
+    ui.cleanup()
+  }
+})
+
+test('chips added to the log later get their eye', async () => {
+  const ui = mountHover(async () => json({ event: original }))
+  const line = ui.document.createElement('div')
+  line.className = 'chat-line'
+  line.innerHTML = '<a class="ref-chip" data-token="chat#101">chat#101</a> and <a class="chat-link" href="https://docs.example.test/guide">guide</a> and <a href="#">nothing</a>'
+  ui.document.querySelector('#log').appendChild(line)
+  await new Promise(resolve => setImmediate(resolve))
+  const eyes = Array.from(line.querySelectorAll('.tlda-preview-eye')).map(eye => eye.nextElementSibling.textContent)
+  assert.deepEqual(eyes, ['chat#101', 'guide'])
+  ui.cleanup()
 })
 
 test('late responses cannot reopen dismissed previews or survive navigation', async () => {
