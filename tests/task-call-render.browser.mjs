@@ -67,11 +67,15 @@ async function seed() {
     await store.share(record)
   }
   // The delegate event the recorded delegation made, which draws its
-  // lifecycle card, stored through the store's own delegate write.
+  // lifecycle card, stored at the call's own time as the server stores it.
   const delegation = recorded.events.find(e => e.kind === 'delegate')
   const delegatedTask = Object.keys(recorded.tasks).find(id => delegation.result.line.includes(id))
   if (!store.db.prepare("SELECT 1 FROM events WHERE type = 'delegate' AND task_id = ?").get(delegatedTask)) {
-    await store.delegate(delegation.from, recorded.tasks[delegatedTask].agent, delegatedTask, recorded.tasks[delegatedTask].description, { message: delegation.input.message })
+    await store.share({
+      type: 'delegate', from: delegation.from, to: recorded.tasks[delegatedTask].agent,
+      text: recorded.tasks[delegatedTask].description, taskId: delegatedTask,
+      metadata: { message: delegation.input.message }, unread: true, timestamp: delegation.ts,
+    })
   }
   store.db.close?.()
 }
