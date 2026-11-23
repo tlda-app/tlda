@@ -52,3 +52,25 @@ test('other project and machine warnings retain their existing notice behavior',
     assert.equal(events.length, 0)
   }
 })
+
+test('a branch refusal is published as a standing condition keyed by its text and saver; other warnings are not', async () => {
+  const { notices } = await dispatch({ project: 'paper', warning: 'sync-refused:not-on-work-branch', severity: 'critical', actor: 'fleet:writer', message: 'checkout is on main' })
+  assert.equal(notices[0].standing, '⚠️ daemon sync error on **paper**: checkout is on main\nfleet:writer')
+  for (const warning of ['sync-refused:WrongHead', 'document-not-in-revision', 'another-warning']) {
+    const other = await dispatch({ project: 'paper', warning, severity: 'critical', message: 'observed condition' })
+    assert.equal(other.notices[0].standing, null, warning)
+  }
+})
+
+test('daemon-sync-ok clears the standing condition it told', async () => {
+  const okStart = source.indexOf("  if (type === 'daemon-sync-ok') {")
+  const okEnd = source.indexOf('\n  }\n', okStart) + 4
+  const cleared = []
+  const context = vm.createContext({
+    type: 'daemon-sync-ok', msg: { project: 'paper' },
+    syncWarningNotices: { slots: new Map(), clearStanding: async project => cleared.push(project) },
+    emitGlobalEvent: () => {},
+  })
+  await vm.runInContext(`(async () => { ${source.slice(okStart, okEnd)} })()`, context)
+  assert.deepEqual(cleared, ['paper'])
+})

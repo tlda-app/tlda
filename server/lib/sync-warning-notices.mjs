@@ -40,8 +40,17 @@ export function createSyncWarningNotices({ fleetStore, sendDaemonEphemeral, daem
     if (eventIds.length) slots.set(key, { eventIds, count: 1, lastSeen: at, baseText, condition })
   }
 
-  async function publish({ project, baseText, metadataType, severity, keySuffix = '', actor = null }) {
-    const metadata = { type: metadataType, docName: project, severity }
+  // `standing` names a condition that stays true until it changes or clears
+  // (a checkout parked off its work branch). It is said once per state: the
+  // newest stored chat that said it is the record, so neither a daemon
+  // restart nor a server restart says it again. A recovery (`clearStanding`)
+  // or a different condition is a new state.
+  async function publish({ project, baseText, metadataType, severity, keySuffix = '', actor = null, standing = null }) {
+    if (standing && project) {
+      const told = await fleetStore?.getLatestStandingSyncWarning?.(project)
+      if (told?.metadata?.standing === standing && !told.metadata.standingCleared) return
+    }
+    const metadata = { type: metadataType, docName: project, severity, ...(standing ? { standing } : {}) }
     const key = `${project || ''}${keySuffix}`
     const saver = actor ? await fleetStore?.findAgent(actor) : null
     const saverId = saver && !saver.human && !saver.dead ? saver.id : null
@@ -78,5 +87,12 @@ export function createSyncWarningNotices({ fleetStore, sendDaemonEphemeral, daem
       text, JSON.stringify([baseText, condition])), project, lookup)
   }
 
-  return { publish, slots }
+  // The project's sync state may have changed: a standing condition told
+  // before is no longer the current one, so its next occurrence is told.
+  async function clearStanding(project) {
+    const told = project ? await fleetStore?.getLatestStandingSyncWarning?.(project) : null
+    if (told && !told.metadata?.standingCleared) await fleetStore.updateEventMetadata(told.id, { standingCleared: new Date(now()).toISOString() })
+  }
+
+  return { publish, clearStanding, slots }
 }

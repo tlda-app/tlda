@@ -13496,7 +13496,10 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
       }
     }
 
-    await publishSyncWarningEvent({ project, baseText, metadataType: 'daemon_warning', severity: severity || 'warning', actor: actor || null })
+    // A checkout parked off its work branch is a standing condition, said
+    // once per state (the daemon's own signature: status, head, reason, actor).
+    const standing = msg.warning === 'sync-refused:not-on-work-branch' ? `${baseText}\n${actor || ''}` : null
+    await publishSyncWarningEvent({ project, baseText, metadataType: 'daemon_warning', severity: severity || 'warning', actor: actor || null, standing })
     return
   }
 
@@ -13508,6 +13511,7 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
       for (const key of syncWarningNotices.slots.keys()) {
         if (key === project || key.startsWith(`${project}|actor:`)) syncWarningNotices.slots.delete(key)
       }
+      await syncWarningNotices.clearStanding(project)
       emitGlobalEvent('sync-changed', { name: project })
     }
     return

@@ -692,7 +692,8 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       const signature = `${result.status || 'unknown'}\n${result.head || ''}\n${result.reason || ''}\n${actor || ''}`
       // A parked checkout is a standing condition, not a new failed save every
       // half hour. Remember only its current signature until it changes or clears.
-      // A fresh process re-announces once; no persisted notification registry.
+      // A fresh process re-announces once; the server tells an unchanged one
+      // only once, by the stored notice (server/lib/sync-warning-notices.mjs).
       const standingBranch = result.status === 'not-on-work-branch' && syncRefusalReminderMs > 0
       if (standingBranch && reportedBranchRefusal === signature) return
       // Deduplicated, but not forever. The same refusal, unchanged for half

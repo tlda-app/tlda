@@ -530,6 +530,11 @@ export class FleetStore {
       CREATE INDEX IF NOT EXISTS idx_events_activity_operation_id
         ON events(json_extract(metadata, '$.client_operation_id'), id)
         WHERE type = 'activity';
+      -- getLatestStandingSyncWarning: the few chats that said a standing sync
+      -- condition, by project, without walking every fleet:tlda chat.
+      CREATE INDEX IF NOT EXISTS idx_events_standing_sync_warning
+        ON events(json_extract(metadata, '$.docName'), timestamp DESC, id DESC)
+        WHERE type = 'chat' AND metadata LIKE '%"standing":%';
       CREATE TABLE IF NOT EXISTS transport_operations (
         operation_id TEXT PRIMARY KEY,
         operation_type TEXT NOT NULL,
@@ -7140,6 +7145,21 @@ export class FleetStore {
     if (!row) return null;
     const meta = row.metadata ? JSON.parse(row.metadata) : null;
     return { ...row, metadata: meta };
+  }
+
+  // The newest chat that said a standing sync condition about `project`
+  // (metadata.standing, written by server/lib/sync-warning-notices.mjs), so a
+  // condition already told is not told again by a restarted daemon or server.
+  getLatestStandingSyncWarning(project) {
+    const row = this.db.prepare(
+      `SELECT ${this._EVT} FROM events INDEXED BY idx_events_standing_sync_warning
+       WHERE type = 'chat' AND metadata LIKE '%"standing":%'
+         AND json_extract(metadata, '$.docName') = ? AND from_id = 'fleet:tlda'
+         AND json_extract(metadata, '$.standing') IS NOT NULL
+       ORDER BY timestamp DESC, id DESC LIMIT 1`
+    ).get(project);
+    if (!row) return null;
+    return { ...row, metadata: row.metadata ? JSON.parse(row.metadata) : null };
   }
 
   getEventById(eventId) {
