@@ -264,11 +264,11 @@ export function BuildProgressPill({ document }: { document: SvgDocument }) {
             )
           })}
           {!folded.this && sections && hasQueue && <>
-          <div className="build-queue-section">Now</div>
+          <div className="build-queue-section">Building now</div>
           {sections.now.lines.map((line, i) => (
             <div key={`now-${i}`} className="build-queue-item">{line}</div>
           ))}
-          <div className="build-queue-section">Next / background</div>
+          <div className="build-queue-section">Waiting</div>
           {sections.next.lines.map((line, i) => (
             <div key={`next-${i}`} className="build-queue-item">{line}</div>
           ))}

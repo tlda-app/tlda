@@ -29,6 +29,8 @@ test('a settled submission reads as the queue settled it, with its reason', () =
   assert.equal(read({ state: 'failed', reason: 'DVI file not created' }).build.result.error, 'DVI file not created')
   assert.equal(read({ state: 'killed', reason: 'superseded' }).status, 'superseded')
   assert.match(read({ state: 'killed', reason: 'needs-rebase' }).build.result.reason, /not an ancestor/)
+  assert.equal(read({ state: 'killed', reason: 'needs-rebase' }).build.result.reasonCode, 'needs-rebase')
+  assert.equal(read({ state: 'killed', reason: 'superseded' }).build.result.reasonCode, 'superseded')
   assert.equal(read({ state: 'killed', reason: 'cancelled' }).status, 'cancelled')
   assert.equal(read({ state: 'killed', reason: null }).build.result.reason, 'this build was stopped without a recorded reason')
 })

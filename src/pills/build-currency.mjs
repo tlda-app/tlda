@@ -66,6 +66,51 @@ function diverged(renderedRevision, renderedSeq, savedRevision, savedSeq) {
   return false
 }
 
+/** The latest-save row in the version wheel; history entries remain builds.
+ * @param {Parameters<typeof describeBuildCurrency>[0] & {
+ *   reason?: string | null, reasonCode?: string | null,
+ *   diagnostics?: { sourceRevision: string | null, acceptSeq: number | null, errorsJson: string } | null
+ * }} options
+ */
+export function describeVersionEntry(options = {}) {
+  const { status, reason, reasonCode, diagnostics, savedRevision, savedSeq } = options
+  if (!revisionValue(savedRevision) && !Number.isInteger(savedSeq)) return null
+  const verdict = describeBuildCurrency(options)
+  let detail = typeof reason === 'string' ? reason.trim() : ''
+  // A retry can have the same revision but a different attempt. Both must
+  // match before a compiler diagnostic can explain this save's outcome.
+  if (status === 'error' && savedRevision && diagnostics?.sourceRevision === savedRevision
+    && Number.isInteger(savedSeq) && diagnostics.acceptSeq === savedSeq) {
+    try {
+      const errors = JSON.parse(diagnostics.errorsJson)
+      const first = Array.isArray(errors) ? errors[0] : null
+      const message = typeof first === 'string' ? first : first?.message
+      if (typeof message === 'string' && message.trim()) detail = message.trim()
+    } catch { /* The recorded outcome still explains a malformed diagnostic. */ }
+  }
+  const line = detail.split(/\r?\n/)[0]
+  let label
+  let red = true
+  if (status === 'error') label = `failed: ${line || 'no error detail recorded'}`
+  else if (status === 'partial') label = `some documents failed${line ? `: ${line}` : ''}`
+  else if (status === 'superseded') {
+    red = false
+    label = reasonCode === 'needs-rebase' ? 'stopped: revision is behind the project head'
+      : reasonCode === 'superseded' ? 'superseded by a newer save'
+        : `superseded${line ? `: ${line}` : ''}`
+  } else if (status === 'cancelled') label = `stopped: ${line || 'no reason recorded'}`
+  else if (status === 'unresolved' || status === 'unknown') label = 'build state unavailable'
+  else if (status === 'building') {
+    red = false
+    label = options.queued ? 'queued' : 'building…'
+  } else if (status === 'success' && verdict.loud) {
+    label = 'built, not yet showing here'
+    detail = 'The latest save has a recorded build, but this viewer has not received that version.'
+  } else if (verdict.loud) label = 'no build recorded'
+  else return null
+  return { text: `latest save · ${label}`, title: detail || verdict.label, red }
+}
+
 /**
  * @param {object} [options]
  * @param {unknown} [options.renderedRevision]
