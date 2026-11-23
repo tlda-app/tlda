@@ -973,26 +973,29 @@ export function createJsonlIngestor({
   // `contents`, and a record carrying no content hashes, match by file.
   const EDIT_ATTRIBUTION_WINDOW_MS = 10 * 60 * 1000
   function resolveEditor(absPaths, { contents = null } = {}) {
-    return unconsumedEditors(absPaths.map(canonPath), contents).map(({ agentId, ts, operation }) => ({ agentId, ts, ...(operation ? { operation } : {}) }))
+    return unconsumedEditors(absPaths.map(canonPath), contents).map(({ agentId, ts, operation, match }) => ({ agentId, ts, ...(operation ? { operation } : {}), ...(match ? { match } : {}) }))
   }
   function unconsumedEditors(paths, contents) {
     const now = Date.now()
     const committed = (p, operation) => committedChange(operation, p, contents && contents.has(p) ? contents.get(p) : undefined)
     if (editOperationStore) {
       const stored = editOperationStore.pendingForPaths(paths, { sinceMs: now - EDIT_ATTRIBUTION_WINDOW_MS })
-        .filter(row => committed(row.path, row.operation))
+        .map(row => ({ ...row, match: committed(row.path, row.operation) }))
+        .filter(row => row.match)
       if (stored.length) return stored.map(row => ({ ...row, consume: revision => editOperationStore.settle([row.operationId], revision) }))
     }
     let best = null
     for (const p of paths) {
       const rec = _lastEditor.get(p)
       if (!rec || rec.settledRevision || now - rec.ts > EDIT_ATTRIBUTION_WINDOW_MS) continue
-      if (!committed(p, rec.operation)) continue
-      if (!best || rec.ts > best.ts) best = rec
+      const match = committed(p, rec.operation)
+      if (!match) continue
+      const rank = (match === 'content') - (best?.match === 'content')
+      if (!best || rank > 0 || (rank === 0 && rec.ts > best.rec.ts)) best = { rec, match }
     }
     if (best) {
-      const rec = best
-      return [{ agentId: rec.agentId, ts: rec.ts, operation: rec.operation, consume: revision => { rec.settledRevision = String(revision) } }]
+      const { rec, match } = best
+      return [{ agentId: rec.agentId, ts: rec.ts, operation: rec.operation, match, consume: revision => { rec.settledRevision = String(revision) } }]
     }
     for (let i = _recentCommands.length - 1; i >= 0; i--) {
       const entry = _recentCommands[i]
@@ -1045,7 +1048,11 @@ export function createJsonlIngestor({
     if (!sourceDir || !Array.isArray(members) || members.length === 0) return null
     const { paths, contents } = await committedContents(sourceDir, members, readContent)
     const found = resolveEditor(paths, { contents })
-    return found.length ? found[found.length - 1].agentId : null
+    // A record matched by its content outranks one matched only by file name
+    // (no hashes, a deletion, or boilerplate-only lines); newest wins within.
+    const credited = found.filter(rec => rec.match === 'content')
+    const pick = credited.length ? credited : found
+    return pick.length ? pick[pick.length - 1].agentId : null
   }
   async function settleCommittedEdits(sourceDir, members, readContent, revision) {
     if (!sourceDir || !Array.isArray(members) || members.length === 0 || !revision) return []
@@ -2234,9 +2241,12 @@ export function createJsonlIngestor({
   }
 }
 
-// Whether a settle committed a recorded operation's content at `absPath`.
-// `content` is the committed text, null when the settle deletes the file, and
-// undefined when nobody read it (then the record matches by file, as before).
+// Whether a settle committed a recorded operation's content at `absPath`, and
+// how strongly: 'content' when the committed text carries what the record
+// added, 'file' when the record can only be matched by the file's name, false
+// when the settle did not commit it. `content` is the committed text, null
+// when the settle deletes the file, and undefined when nobody read it (then
+// the record matches by file, as before).
 //
 // The hashes are `textChange`'s (agent-runtime/edit-operation.mjs): a change
 // landed when the committed file IS its after-text (a Write), or when every
@@ -2244,23 +2254,41 @@ export function createJsonlIngestor({
 // nothing (a pure deletion) cannot be told apart by content and matches by
 // file. An operation with several changes for the file landed when any one of
 // them did. A record with no hashes matches by file.
+//
+// A change whose added lines are all structural boilerplate also matches only
+// by file: `\end{itemize}` is in nearly every LaTeX settle, so its presence
+// says nothing about whose edit this is. Boilerplate is exactly, on a line's
+// trimmed text: blank, a lone `{` or `}`, and `\begin{...}` or `\end{...}`
+// with nothing else on the line. The hashes are of untrimmed lines, so the
+// test reads the committed line that carries each added hash.
+const BOILERPLATE_LINE = /^(?:|\{|\}|\\(?:begin|end)\{[^{}]*\})$/
 function committedChange(operation, absPath, content) {
-  if (content === undefined) return true
+  if (content === undefined) return 'file'
   const changes = Array.isArray(operation?.changes) ? operation.changes : []
-  if (!changes.length) return true
+  if (!changes.length) return 'file'
   const relevant = changes.length === 1 ? changes : changes.filter(change => typeof change?.path === 'string'
     && (change.path === absPath || absPath.endsWith('/' + change.path.replace(/^\.\//, ''))))
-  if (!relevant.length) return true
+  if (!relevant.length) return 'file'
   const sha = value => createHash('sha256').update(String(value ?? '')).digest('hex')
   let lines = null
-  return relevant.some(change => {
+  let best = false
+  for (const change of relevant) {
     const added = Array.isArray(change.added_line_sha256) ? change.added_line_sha256 : []
-    if (content === null) return added.length === 0
-    if (change.after_sha256 && sha(content) === change.after_sha256) return true
-    if (!added.length) return true
-    lines ||= new Set(content.split('\n').filter(line => line.trim()).map(sha))
-    return added.every(hash => lines.has(hash))
-  })
+    if (content === null) {
+      if (!added.length) best = 'file'
+      continue
+    }
+    if (change.after_sha256 && sha(content) === change.after_sha256) return 'content'
+    if (!added.length) { best = 'file'; continue }
+    if (!lines) {
+      lines = new Map()
+      for (const line of content.split('\n')) if (line.trim()) lines.set(sha(line), line)
+    }
+    if (!added.every(hash => lines.has(hash))) continue
+    if (added.some(hash => !BOILERPLATE_LINE.test(lines.get(hash).trim()))) return 'content'
+    best = 'file'
+  }
+  return best
 }
 
 export function sessionIdForJsonlPath(jsonlPath, agent = null, harnessKind = null) {

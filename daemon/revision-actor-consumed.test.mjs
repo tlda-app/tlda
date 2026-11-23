@@ -120,3 +120,21 @@ test('of two records on one file, the settle credits and consumes only the one w
   writeFileSync(h.file, 'delta\n')
   assert.equal((await h.settle()).unknown, 'no-observed-edit')
 })
+
+test('a record that added only boilerplate does not take a settle from the agent whose content it committed', async t => {
+  const h = await harness(t)
+  // A adds a real list; B, later, adds an empty one. Both added `\end{itemize}`,
+  // B's indented, and every line B added is boilerplate.
+  writeFileSync(h.file, 'base\n\\begin{itemize}\n\\item A real point.\n\\end{itemize}\n')
+  h.ingestor.recordEdit('fleet:agent-a', h.file, editOperation('edit', 'fleet:agent-a:op-1', [h.file],
+    [textChange(h.file, 'base', 'base\n\\begin{itemize}\n\\item A real point.\n\\end{itemize}')]))
+  writeFileSync(h.file, 'base\n\\begin{itemize}\n\\item A real point.\n\\end{itemize}\n\\begin{itemize}\n  \\end{itemize}\n')
+  h.ingestor.recordEdit('fleet:agent-b', h.file, editOperation('edit', 'fleet:agent-b:op-2', [h.file],
+    [textChange(h.file, '', '\\begin{itemize}\n  \\end{itemize}')]))
+  const settled = await h.settle()
+  assert.equal(settled.actor, 'fleet:agent-a', "boilerplate lines alone must not credit agent B")
+  // B's record landed by file, as a hashless record does: it is consumed with
+  // this settle and credits no later one.
+  assert.equal(h.store.state('fleet:agent-b:op-2').state, 'settled')
+  assert.equal(h.store.state('fleet:agent-a:op-1').state, 'settled')
+})
