@@ -15,6 +15,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { frameSrc, initialSrc, placeElement, placeStep, slidePlaceLabel } from '../slideFramePlace'
 import type { AnnotationViewerSlideFrame } from '../wm/annotation-viewer-surface'
+import { applyIframeDarkMode } from '../iframeTheme'
 
 type RevealInFrame = { getIndices?: (slide?: Element) => { h: number; v?: number } }
 
@@ -27,6 +28,19 @@ export function SlideIframePreview({ frame, width, height }: { frame: Annotation
   // The frame is reloaded on a corrected slide at most once. A new place is a
   // new component (the viewer keys it by its surface), so nothing here resets.
   const correctedRef = useRef(false)
+
+  // The fast Markdown preview has no document bridge script. Give it the
+  // same theme as the live document without enabling scripts in shared HTML.
+  useEffect(() => {
+    if (!staticMarkdown) return
+    const syncTheme = () => {
+      if (iframeRef.current) applyIframeDarkMode(iframeRef.current, document.documentElement.dataset.theme === 'dark')
+    }
+    syncTheme()
+    const observer = new window.MutationObserver(syncTheme)
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+    return () => observer.disconnect()
+  }, [staticMarkdown])
 
   // Keep clicks on the viewer (including clicks over links) so they still pin
   // it. Only wheel input is forwarded into a document section's own scroller.
@@ -93,7 +107,8 @@ export function SlideIframePreview({ frame, width, height }: { frame: Annotation
 
   const status = frame.problem || `Loading ${frame.mode === 'section' ? `section #${frame.place.kind === 'slide' ? frame.place.slideId : ''}` : slidePlaceLabel(frame.place)}…`
   return (
-    <div ref={containerRef} className="annotation-viewer-slide-frame" style={{ position: 'relative', width, height, background: '#fff' }}>
+    <div ref={containerRef} className="annotation-viewer-slide-frame" style={{ position: 'relative', width, height,
+      background: frame.markdownSource ? 'var(--tlda-canvas-background, var(--color-background, var(--tl-color-background, #f8fafb)))' : '#fff' }}>
       {(src || frame.srcDoc) && (
         <iframe
           ref={iframeRef}
@@ -107,6 +122,9 @@ export function SlideIframePreview({ frame, width, height }: { frame: Annotation
           tabIndex={-1}
           // A section is shown once its page has loaded at its heading or source line.
           onLoad={frame.mode === 'section' ? () => {
+            if (staticMarkdown && iframeRef.current) {
+              applyIframeDarkMode(iframeRef.current, document.documentElement.dataset.theme === 'dark')
+            }
             if (frame.place.kind === 'line') {
               try {
                 const doc = iframeRef.current?.contentDocument
@@ -120,7 +138,8 @@ export function SlideIframePreview({ frame, width, height }: { frame: Annotation
       )}
       {!shown && (
         <div className="annotation-viewer-slide-frame-status" style={{ position: 'absolute', inset: 0, display: 'flex',
-          alignItems: 'center', justifyContent: 'center', padding: 16, textAlign: 'center', font: '13px system-ui, sans-serif', color: '#555' }}>
+          alignItems: 'center', justifyContent: 'center', padding: 16, textAlign: 'center', font: '13px system-ui, sans-serif',
+          color: frame.markdownSource ? 'var(--color-text, var(--tl-color-text, #555))' : '#555' }}>
           {status}
         </div>
       )}

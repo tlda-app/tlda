@@ -61,8 +61,18 @@ function setup(html = '') {
     parseDocPlace,
   })
   const imports = {
+    '../authToken': { appendToken: url => url },
+    '../fleet/index-editor': { INDEX_EDITOR_PAGE_ID: 'page:index' },
     '../logger': { log: { error() {} } },
-    './FleetPillShape': { createMarkdownDocviewFromContent: async (...args) => markdownPanels.push(args), MARKDOWN_DOCVIEW_W: 650, MARKDOWN_DOCVIEW_H: 450 },
+    './FleetPillShape': {
+      createMarkdownDocviewFromContent: async (...args) => markdownPanels.push(args),
+      createTemporaryMarkdownColumn: async (...args) => {
+        markdownPanels.push(args)
+        return { shapeId: 'shape:document', bounds: { x: 400, y: 500, w: 800, h: 1200 },
+          surface: { surfaceId: 'markdown:document', owner: { userId: 'reader', deviceId: 'device' }, payload: { title: args[2] } } }
+      },
+      MARKDOWN_DOCVIEW_W: 650, MARKDOWN_DOCVIEW_H: 450,
+    },
     '../wm/editor-host-bridge': { getHudEditor: () => null },
     '../wm/fleet-hud-layer': { FLEET_HUD_VIEWPORT_ID: 'wm:fleet-hud' },
     './document-download.mjs': { documentSourceFile: async () => ({ owner: 'course', file: 'chapter.qmd' }) },
@@ -71,7 +81,7 @@ function setup(html = '') {
       if (operation === 'task-by-id') return { task: { id: args.task_id, agent: 'fleet:writer' } }
       return { events: [{ id: 102, type: 'delegate', from: 'fleet:reader' }, { id: 101, type: 'delegate', from: 'fleet:reader' }] }
     } },
-    '../wm/annotation-viewer-surface': {},
+    '../wm/annotation-viewer-surface': { dispatchManagedAnnotationViewerRequest: request => opened.push(request) },
     '../fleet/reference-preview.mjs': { documentPreviewTarget, slidePreviewTarget },
     '../slideFramePlace': { resolveSlideFrame: async () => ({ deck: true, at: { indexh: 2, indexv: 0 } }) },
     '../wm/viewport-coordinates': { clientPointToPage: (_editor, point) => point },
@@ -118,7 +128,7 @@ test('preview Go opens nonlocal, historical slide/frame and section addresses th
   h.dom.window.close()
 })
 
-test('Markdown preview Go carries the chip source into the current project panel, including a source-only chip', async () => {
+test('Markdown preview Go resolves the canvas document without creating a replacement panel', async () => {
   const h = setup()
   const ast = ts.createSourceFile('FleetChatShape.tsx', chatSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
   let payload
@@ -129,10 +139,7 @@ test('Markdown preview Go carries the chip source into the current project panel
   }
   find(ast)
   assert.ok(payload, 'exercise the actual absent-canvas Markdown hover payload')
-  h.imports['./FleetPillShape'].createMarkdownDocviewFromContent = async (...args) => {
-    h.markdownPanels.push(args)
-    return { shapeId: 'shape:panel' }
-  }
+  h.imports['./FleetPillShape'].createMarkdownDocviewFromContent = async () => { throw new Error('Go must not create a panel') }
   for (const url of ['/api/file?path=uploads/proposal.md', undefined]) {
     const out = {}
     runInNewContext(compile(`exports.payload = ${payload}`), { exports: out,
@@ -142,7 +149,7 @@ test('Markdown preview Go carries the chip source into the current project panel
       html: '<p>preview bytes</p>', problem: undefined, previewHref: url || '',
     })
     const result = await h.api.openAnnotationFrame({}, { x: 50, y: 60 }, out.payload.frame, 'proposal')
-    assert.equal(result.shapeId, 'shape:panel')
+    assert.equal(result.shapeId, 'shape:document')
     assert.equal(h.markdownPanels.at(-1)[4].materializedDoc, 'selected-project')
     assert.equal(h.markdownPanels.at(-1)[4].materializedSourcePath, '/author/proposal.md')
     assert.equal(h.markdownPanels.at(-1)[3], '', 'hover HTML is never used as the opened document')
@@ -176,13 +183,14 @@ test('a closed preview cannot create a destination after its source lookup, and 
   finishRead({ owner: 'course', file: 'deck.qmd' })
   await assert.rejects(opening, /preview closed/)
   assert.equal(h.opened.length, 0)
+  h.imports['./document-download.mjs'].documentSourceFile = async () => ({ owner: 'course', file: 'notes.md' })
   h.imports['./FleetPillShape'].createMarkdownDocviewFromContent = async () => ({ shapeId: 'shape:panel', focusError: 'section #claim could not be located' })
   await assert.rejects(h.api.openAnnotationFrame({}, { x: 1, y: 1 }, {
-    markdownSource: { path: 'notes.md', projectName: 'course' },
+    href: '/docs/course/notes.html#claim',
   }, 'claim'), /section #claim could not be located/)
   h.imports['./FleetPillShape'].createMarkdownDocviewFromContent = async () => null
   await assert.rejects(h.api.openAnnotationFrame({}, { x: 1, y: 1 }, {
-    markdownSource: { path: 'notes.md', projectName: 'course' },
+    href: '/docs/course/notes.html#claim',
   }, 'claim'), /no document panel could be created/)
   h.dom.window.close()
 })
@@ -228,6 +236,7 @@ function markdownIdentityHarness() {
     },
     MARKDOWN_DOCVIEW_W: 650, MARKDOWN_DOCVIEW_H: 450,
   })
+  h.imports['./FleetPillShape'].createTemporaryMarkdownColumn = column
   h.imports['./FleetPillShape'].createMarkdownDocviewFromContent = panel
   h.imports['./document-download.mjs'].documentSourceFile = async ({ url }) => ({ owner: parseDocPlace(new URL(url, h.dom.window.location.href).pathname).project, file: 'notes/proposal.md' })
   return { ...h, editor, records, panel }
@@ -305,7 +314,7 @@ function searchMarkdownHarness(html) {
       openMarkdownChipFromTarget: h.api.openMarkdownChipFromTarget,
       openChatMarkdownColumn: h.api.openChatMarkdownColumn,
       openChatPlaceLink: h.api.openChatPlaceLink,
-      editor: { markHistoryStoppingPoint() {} }, shape: { id: 'shape:search' },
+      editor: { markHistoryStoppingPoint() {}, getCurrentPageId: () => 'page:main' }, shape: { id: 'shape:search' },
       containerRef: { current: h.dom.window.document.querySelector('main') },
       docCtx: { projectName: 'selected-project' },
       addToast: error => errors.push(error),
@@ -339,7 +348,7 @@ function renderedSearchHarness(results) {
     isHumanId: id => id === 'fleet:reader', getAgents: () => [], getTasks: () => [], tldaToken: null, renderMarkdown }
   const cards = [], chats = [], tabs = []
   h.dom.window.open = (...args) => tabs.push(args)
-  h.dom.window.__tldraw_editor__ = { markHistoryStoppingPoint() {} }
+  h.dom.window.__tldraw_editor__ = { markHistoryStoppingPoint() {}, getCurrentPageId: () => 'page:main' }
   const imports = {
     tldraw: { stopEventPropagation: event => event.stopPropagation() },
     './InlineDocShape': { docPlaceCard: (url, title) => ({ url, title }), createDocCardBeside: (...args) => cards.push(args) },
@@ -397,7 +406,7 @@ test('Search conversation renders and opens the identical authored Chat document
   const chat = setup(renderChatLine(convertChatEvent(result), { ...h.ctx, renderMarkdown: h.renderChatMarkdown }))
   const chatLink = chat.dom.window.document.querySelector('.message-body a')
   for (const state of [h, chat]) state.imports['./document-download.mjs'].documentSourceFile = async () => ({ owner: 'other', file: 'notes/proposal.md' })
-  assert.equal(chat.api.openChatPlaceLink({ markHistoryStoppingPoint() {} }, chatLink), true)
+  assert.equal(chat.api.openChatPlaceLink({ markHistoryStoppingPoint() {}, getCurrentPageId: () => 'page:main' }, chatLink), true)
   assert.equal(h.click({}, link).defaultPrevented, true)
   assert.equal(h.click({}, link).defaultPrevented, true)
   await settled()
@@ -456,7 +465,7 @@ test('Search rendered Markdown attachment chips still use the existing live-file
   assert.equal(h.markdownPanels.length, 1)
   assert.equal(h.markdownPanels[0][4].materializedSourcePath, 'uploads/proposal.md')
   assert.ok(h.requests.includes('/api/projects/selected-project/parts'))
-  assert.equal(h.opened.length, 0)
+  assert.equal(h.opened.length, 1)
   h.dom.window.close()
 })
 
@@ -491,7 +500,7 @@ test('Search Markdown chips open once in the existing panel and cancel raw-file 
   assert.equal(h.click().defaultPrevented, true, 'a repeated click is consumed while the same file opens')
   await settled()
   assert.equal(h.markdownPanels.length, 1)
-  assert.equal(h.opened.length, 0, 'no additional viewer type is created')
+  assert.equal(h.opened.length, 1, 'the existing annotation viewer is opened')
   assert.ok(h.requests.includes('/api/projects/selected-project/parts'), 'the open ProjectContext wins over the URL project')
   assert.equal(new URL(h.markdownPanels[0][5], 'https://app.example.test').pathname, '/docs/selected-project/notes/proposal.html')
   assert.equal(h.errors.length, 0)
@@ -507,7 +516,7 @@ test('Search preserves modified links and reports a failed Markdown open visibly
   assert.equal(h.requests.length, 0)
   assert.equal(h.markdownPanels.length, 0)
   // Exercise the production host's error callback after source resolution.
-  h.imports['./FleetPillShape'].createMarkdownDocviewFromContent = async () => { throw new Error('panel refused') }
+  h.imports['./FleetPillShape'].createTemporaryMarkdownColumn = async () => { throw new Error('document refused') }
   assert.equal(h.click().defaultPrevented, true)
   await settled()
   assert.equal(h.markdownPanels.length, 0)
@@ -574,7 +583,7 @@ test('current, historical and included-file place links click and drag to the sa
     assert.equal(place.card.url, href.split('#')[0])
     assert.equal(place.card.line, 420)
     if (href.includes('@')) assert.equal(place.card.file, 'shared/example.qmd')
-    const editor = { markHistoryStoppingPoint() {} }
+    const editor = { markHistoryStoppingPoint() {}, getCurrentPageId: () => 'page:main' }
     assert.equal(h.api.openChatPlaceLink(editor, h.target), true)
     await settled()
     assert.deepEqual(h.opened[0][3], place.card)
@@ -589,7 +598,7 @@ test('slide and fragment links retain their exact place through click and drag',
     const place = h.api.chatPlaceLink(h.target)
     assert.equal(h.claimed[0].value, `tlda:${href}`)
     assert.equal(place.card.url, href)
-    assert.equal(h.api.openChatPlaceLink({ markHistoryStoppingPoint() {} }, h.target), true)
+    assert.equal(h.api.openChatPlaceLink({ markHistoryStoppingPoint() {}, getCurrentPageId: () => 'page:main' }, h.target), true)
     await settled()
     assert.equal(h.opened[0][3].url, href)
   }
@@ -615,7 +624,7 @@ test('a non-Markdown document link opens its rendered page as a card, at its pla
     const h = pointerHarness(`<a class="chat-link" target="_blank" data-doc-url="${page}" href="${route}">the chapter</a>`)
     h.down(0)
     assert.equal(h.claimed.length, 1, `${route}: a primary press claims the link`)
-    assert.equal(h.api.openChatPlaceLink({ markHistoryStoppingPoint() {} }, h.target), true)
+    assert.equal(h.api.openChatPlaceLink({ markHistoryStoppingPoint() {}, getCurrentPageId: () => 'page:main' }, h.target), true)
     await settled()
     assert.deepEqual({ ...h.opened[0][3] }, { ...card, title: 'the chapter' })
     assert.equal(h.target.getAttribute('href'), route, 'a modified click still opens the workspace')
@@ -629,7 +638,7 @@ test('Markdown links from either project and source chips all open the native Ma
     const href = `/docs/${owner}/app/notes/proposal.html#whole-proposal`
     const h = setup(`<a class="chat-link" data-doc-url="/docs/${owner}/notes/proposal.html" href="${href}">proposal</a>`)
     h.imports['./document-download.mjs'].documentSourceFile = async () => ({ owner, file: 'notes/proposal.md' })
-    const editor = { markHistoryStoppingPoint() {} }
+    const editor = { markHistoryStoppingPoint() {}, getCurrentPageId: () => 'page:main' }
     assert.equal(h.api.openChatPlaceLink(editor, h.target), true)
     assert.equal(h.api.openChatPlaceLink(editor, h.target), true, 'a repeated click is consumed while opening')
     await settled()
@@ -648,8 +657,8 @@ test('Markdown links from either project and source chips all open the native Ma
     await h.api.openLiveMarkdownViewer({ mainEditor: {}, clientPoint: { x: 5, y: 6 }, title: 'proposal', sourcePath,
       sourceUrl: '/api/file?path=uploads/proposal.md', projectName: 'course', logPrefix: 'test' })
   }
-  assert.equal(h.markdownPanels.length, 2, 'relative and sender-local chips open the same native panel')
-  assert.equal(h.opened.length, 0)
+  assert.equal(h.markdownPanels.length, 2, 'relative and sender-local chips resolve live documents')
+  assert.equal(h.opened.length, 2, 'both open the annotation viewer')
 })
 
 test('clicked Markdown links and uploaded files fit the screen in the panel viewport, while non-Markdown cards use the document viewport', async () => {
@@ -663,13 +672,13 @@ test('clicked Markdown links and uploaded files fit the screen in the panel view
   h.imports['./document-download.mjs'].documentSourceFile = async () => ({ owner: 'course', file: 'proposal.md' })
   const rect = { left: 267, right: 1027, top: 700, bottom: 717, width: 760, height: 17 }
   h.target.getBoundingClientRect = () => rect
-  const editor = { markHistoryStoppingPoint() {} }
+  const editor = { markHistoryStoppingPoint() {}, getCurrentPageId: () => 'page:main' }
   h.api.openChatPlaceLink(editor, h.target)
   await settled()
   assert.deepEqual({ ...h.markdownPanels[0][1] }, { x: 542 - 57467, y: 378 + 59588 })
   await h.api.openChatMarkdownColumn({ editor, sourceShapeId: 'shape:chat', title: 'uploaded', sourceEl: h.target,
     sourcePath: '/author/proposal.md', sourceUrl: '/api/file?path=uploads/proposal.md', projectName: 'course', logPrefix: 'test' })
-  assert.deepEqual({ ...h.markdownPanels[1][1] }, { x: 542 - 57467, y: 378 + 59588 })
+  assert.deepEqual({ ...h.markdownPanels[1][1] }, { x: 1043 / 2 - 100, y: 700 / 2 - 500 }, 'source chips create a document in the document viewport')
   await h.api.openChatDocument(editor, { x: 1043, y: 700 }, '/docs/course/proposal.html', 'dropped')
   assert.deepEqual({ ...h.markdownPanels[2][1] }, { x: 1043 - 57467, y: 700 + 59588 }, 'a drop keeps its exact pointer position in the destination frame')
   h.imports['../wm/editor-host-bridge'].getHudEditor = () => null
@@ -679,7 +688,7 @@ test('clicked Markdown links and uploaded files fit the screen in the panel view
   h.imports['./document-download.mjs'].documentSourceFile = async () => ({ owner: 'course', file: 'chapter.qmd' })
   h.api.openChatPlaceLink(editor, h.target)
   await settled()
-  assert.deepEqual({ ...h.opened[0][1] }, { x: 1043 / 2 - 100, y: 700 / 2 - 500 }, 'ordinary cards retain the document camera and placement')
+  assert.deepEqual({ ...h.opened.at(-1)[1] }, { x: 1043 / 2 - 100, y: 700 / 2 - 500 }, 'ordinary cards retain the document camera and placement')
 })
 
 test('dropping a Markdown chip opens the same native panel, carrying its uploaded source through resolution', async () => {
@@ -710,7 +719,7 @@ test('hover starts the existing source lookup; clicking consumes it and leaving 
   h.api.prefetchChatDocument(h.target)
   h.api.prefetchChatDocument(h.target)
   assert.equal(reads, 1, 'pointer movement within the same link does not duplicate the read')
-  h.api.openChatPlaceLink({ markHistoryStoppingPoint() {} }, h.target)
+  h.api.openChatPlaceLink({ markHistoryStoppingPoint() {}, getCurrentPageId: () => 'page:main' }, h.target)
   assert.equal(reads, 1, 'the click shares the pending hover lookup')
   assert.equal(h.markdownPanels.length, 0)
   finishRead({ owner: 'course', file: 'proposal.md' })
@@ -728,7 +737,7 @@ test('a failed hover lookup is reported on click without opening a misleading ca
   h.api.prefetchChatDocument(h.target)
   await settled()
   const errors = []
-  h.api.openChatPlaceLink({ markHistoryStoppingPoint() {} }, h.target, null, error => errors.push(error))
+  h.api.openChatPlaceLink({ markHistoryStoppingPoint() {}, getCurrentPageId: () => 'page:main' }, h.target, null, error => errors.push(error))
   await settled()
   assert.deepEqual(errors, ['Could not open proposal: Source metadata answered HTTP 503'])
   assert.equal(h.opened.length, 0)
@@ -777,7 +786,7 @@ test('a shared file that is not Markdown opens as a document card on its uploade
   for (const [path, icon] of [['report.pdf', '📕'], ['decks/deck.qmd', '📎'], ['plot.html', '📎'], ['data.csv', '📎']]) {
     const url = `/api/file?path=${encodeURIComponent(`/uploads/${path}`)}`
     const h = setup(`<a class="ref-chip ref-chip-doc" href="${url}" data-path="${path}" data-url="${url}"><span class="ref-chip-doc-icon">${icon}</span>${path.split('/').pop()}</a>`)
-    assert.equal(h.api.openChatFileCard({ markHistoryStoppingPoint() {} }, h.target), true, path)
+    assert.equal(h.api.openChatFileCard({ markHistoryStoppingPoint() {}, getCurrentPageId: () => 'page:main' }, h.target), true, path)
     assert.deepEqual({ ...h.opened[0][3] }, { url, title: `${icon}${path.split('/').pop()}` })
   }
   for (const html of [
@@ -786,7 +795,7 @@ test('a shared file that is not Markdown opens as a document card on its uploade
     '<span class="ref-chip ref-chip-doc src-chip" data-path="x.qmd" data-url="/api/file?path=x.qmd">x.qmd</span>',
   ]) {
     const h = setup(html)
-    assert.equal(h.api.openChatFileCard({ markHistoryStoppingPoint() {} }, h.target), false, html)
+    assert.equal(h.api.openChatFileCard({ markHistoryStoppingPoint() {}, getCurrentPageId: () => 'page:main' }, h.target), false, html)
     assert.equal(h.opened.length, 0)
   }
 })

@@ -1,6 +1,6 @@
 import type { Editor, TLShapeId } from 'tldraw'
 import { log } from '../logger'
-import { createMarkdownDocviewFromContent, MARKDOWN_DOCVIEW_W, MARKDOWN_DOCVIEW_H } from './FleetPillShape'
+import { createMarkdownDocviewFromContent, createTemporaryMarkdownColumn, MARKDOWN_DOCVIEW_W, MARKDOWN_DOCVIEW_H } from './FleetPillShape'
 import { getAgents, fleetEphemeral } from '../fleet/fleet-data.mjs'
 import { clientPointToPage } from '../wm/viewport-coordinates'
 import { getHudEditor } from '../wm/editor-host-bridge'
@@ -17,6 +17,7 @@ import { parseCanonicalEventReference } from '../../shared/canonical-references.
 import { fleetSearchResultAgentChatFilter } from '../../shared/filter-semantics.mjs'
 import { fleetFilterForPillDrop } from './fleet-pill-drop-filter'
 import type { AnnotationViewerSlideFrame } from '../wm/annotation-viewer-surface'
+import { dispatchManagedAnnotationViewerRequest } from '../wm/annotation-viewer-surface'
 import { documentPreviewTarget, slidePreviewTarget } from '../fleet/reference-preview.mjs'
 import { resolveSlideFrame } from '../slideFramePlace'
 import { resolveSourcePlace } from '../sourceMap'
@@ -357,11 +358,26 @@ export function resolveLiveMarkdown(
 
 /**
  * Resolve a chip's file as a live document of the open project and open it in
- * the same movable document panel used by native Markdown file drops.
+ * the annotation viewer. Its Go action navigates to the document itself.
  */
 export function openLiveMarkdownViewer(options: LiveMarkdownViewerOptions): Promise<void> {
   const { title, sourcePath, logPrefix, showError } = options
-  return openLiveMarkdownDocument(options).then(() => undefined).catch((err) => {
+  return openLiveMarkdownDocument(options).then(materialized => {
+    const { x, y } = options.clientPoint
+    dispatchManagedAnnotationViewerRequest({
+      surfaceKey: materialized.surface.surfaceId,
+      bounds: materialized.bounds,
+      shapeIds: [materialized.shapeId],
+      label: materialized.surface.payload.title,
+      chipRect: { left: x, right: x, top: y, bottom: y, width: 0, height: 0 },
+      useFullBounds: true,
+      pinned: true,
+      owner: materialized.surface.owner,
+      source: materialized.surface.surfaceId,
+      viewport: { w: window.innerWidth, h: window.innerHeight },
+      centerOnAnchor: true,
+    })
+  }).catch((err) => {
     log.error(logPrefix, 'markdown document panel could not open', {
       title, sourcePath,
       error: err instanceof Error ? err.message : String(err),
@@ -370,8 +386,8 @@ export function openLiveMarkdownViewer(options: LiveMarkdownViewerOptions): Prom
   })
 }
 
-/** Return the existing panel to navigation callers without swallowing its failure. */
-async function openLiveMarkdownDocument(options: LiveMarkdownViewerOptions, beforeCreate?: () => void): Promise<OpenedDocument | null> {
+/** Resolve one canvas document; opening a preview must not create another kind of panel. */
+async function openLiveMarkdownDocument(options: LiveMarkdownViewerOptions, beforeCreate?: () => void) {
   const { mainEditor, clientPoint, title, sourcePath, sourceUrl, sourceShapeId } = options
   // The open document, not the address bar: pathname routes and in-app
   // navigation open projects ?project= never names.
@@ -379,7 +395,7 @@ async function openLiveMarkdownDocument(options: LiveMarkdownViewerOptions, befo
   const resolved = await resolveLiveMarkdown(projectName, sourcePath, title, sourceUrl)
   if (!resolved.ok || !projectName) throw new Error(resolved.ok ? 'No open document.' : resolved.error)
   beforeCreate?.()
-  return createMarkdownDocviewFromContent(mainEditor, markdownPanelPoint(mainEditor, clientPoint, 'click'), resolved.title || title, '', {
+  return createTemporaryMarkdownColumn(mainEditor, clientPointToPage(mainEditor, clientPoint), resolved.title || title, '', {
     ...(sourceShapeId ? { sourceChatShapeId: sourceShapeId } : {}),
     materializedDoc: projectName,
     materializedFile: resolved.outputFile,

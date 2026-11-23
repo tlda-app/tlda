@@ -96,6 +96,15 @@ test('only static Markdown gets parent access; slides keep their existing sandbo
       frame: { ...base, markdownSource: { path: 'notes.md' } }, width: 650, height: 450,
     })))
     assert.equal(document.querySelector('iframe')!.getAttribute('sandbox'), 'allow-same-origin')
+    document.documentElement.dataset.theme = 'dark'
+    await act(async () => root.render(createElement(SlideIframePreview, {
+      key: 'failed-markdown', frame: { ...base, srcDoc: undefined, markdownSource: { path: 'notes.md' }, problem: 'Source unavailable' }, width: 650, height: 450,
+    })))
+    const status = document.querySelector('.annotation-viewer-slide-frame-status') as HTMLElement
+    assert.equal(status.textContent, 'Source unavailable')
+    assert.match(status.style.color, /var\(--color-text/)
+    assert.match((status.parentElement as HTMLElement).style.background, /var\(--tlda-canvas-background/)
+    assert.equal(document.querySelector('iframe'), null, 'a failed preview does not grant iframe access')
     await act(async () => root.render(createElement(SlideIframePreview, { key: 'other', frame: base, width: 650, height: 450 })))
     assert.equal(document.querySelector('iframe')!.getAttribute('sandbox'), '', 'other inline content remains opaque')
     await act(async () => root.render(createElement(SlideIframePreview, {

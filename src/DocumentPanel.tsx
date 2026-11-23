@@ -115,8 +115,9 @@ export function DocumentPanel({ documentTab, projectTab, prefsTab }: {
   const [open, setOpen] = useState(false)
   const [dragOpen, setDragOpen] = useState(false)
   const panelRef = useRef<HTMLDivElement>(null)
-  const openRef = useRef(open)
-  openRef.current = open
+  const visible = open || dragOpen
+  const openRef = useRef(visible)
+  openRef.current = visible
   // Exclusive open mode: button XOR hover. In button mode the hover trigger
   // strip is inert (see .doc-panel--button-mode in DocumentPanel.css); in
   // hover mode the button is not rendered (see PhoneOverlay below).
@@ -140,7 +141,7 @@ export function DocumentPanel({ documentTab, projectTab, prefsTab }: {
   // dismissal behaves identically for mouse, touch and pen. A device-typed
   // branch in a dismiss path is the bug, not the fix.
   useEffect(() => {
-    if (!open) return
+    if (!visible) return
     function onPointerDown(e: PointerEvent) {
       // The toggle button is not "outside". These listeners are CAPTURE phase,
       // so they run before the button's own handler and its
@@ -150,6 +151,7 @@ export function DocumentPanel({ documentTab, projectTab, prefsTab }: {
       if ((e.target as Element)?.closest?.('.phone-toc-btn')) return
       if (panelRef.current && !panelRef.current.contains(e.target as Node)) {
         setOpen(false)
+        setDragOpen(false)
       }
     }
     document.addEventListener('pointerdown', onPointerDown, true)
@@ -167,7 +169,7 @@ export function DocumentPanel({ documentTab, projectTab, prefsTab }: {
       document.removeEventListener('pointerdown', onPointerDown, true)
       window.removeEventListener('message', onFramePointerDown)
     }
-  }, [open])
+  }, [visible])
 
   // Auto-open panel when a fleet drag enters the window — close when drag stops
   const dragTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -175,7 +177,8 @@ export function DocumentPanel({ documentTab, projectTab, prefsTab }: {
     function onDragOver(e: DragEvent) {
       const types = e.dataTransfer?.types
       if (!types?.includes('text/plain') && !types?.includes('application/x-chat-attachment')) return
-      if (!dragOpen) { setDragOpen(true); setTab('document') }
+      setDragOpen(true)
+      setTab('document')
       // Reset close timer on every dragover — if no dragover for 500ms, drag ended
       if (dragTimeout.current) clearTimeout(dragTimeout.current)
       dragTimeout.current = setTimeout(() => setDragOpen(false), 500)
@@ -190,7 +193,7 @@ export function DocumentPanel({ documentTab, projectTab, prefsTab }: {
       window.removeEventListener('drop', onDrop, true)
       if (dragTimeout.current) clearTimeout(dragTimeout.current)
     }
-  }, [dragOpen])
+  }, [])
 
   // TLDraw-native drop target: open panel when shapes are dragged to right edge
   useEffect(() => {
@@ -214,42 +217,28 @@ export function DocumentPanel({ documentTab, projectTab, prefsTab }: {
       const next = detail?.open ?? !openRef.current
       openRef.current = next
       setOpen(next)
-      window.dispatchEvent(new CustomEvent('toc-open-change', { detail: { open: next } }))
+      if (!next) setDragOpen(false)
     }
     window.addEventListener('toc-toggle', onTocToggle)
     return () => window.removeEventListener('toc-toggle', onTocToggle)
   }, [])
 
-  // Report closes the button did not initiate so it renders again.
-  // Mounted alongside the close-on-outside-touch effect above so both observe
-  // the same pointerdown stream; this one only reports, never sets state.
+  // The button follows the actual panel state, including a drag-open panel.
   useEffect(() => {
-    function onPointerDown(e: PointerEvent) {
-      // Same two rules as the effect above, for the same reasons: every pointer
-      // kind dismisses, and the toggle button is not outside. If these two
-      // disagree about what closed the panel, the button stays hidden while the
-      // panel is closed — which is the state this listener exists to prevent.
-      if ((e.target as Element)?.closest?.('.phone-toc-btn')) return
-      if (panelRef.current && !panelRef.current.contains(e.target as Node)) {
-        window.dispatchEvent(new CustomEvent('toc-open-change', { detail: { open: false } }))
-      }
-    }
-    document.addEventListener('pointerdown', onPointerDown, true)
-    return () => document.removeEventListener('pointerdown', onPointerDown, true)
-  }, [])
+    window.dispatchEvent(new CustomEvent('toc-open-change', { detail: { open: visible } }))
+  }, [visible])
 
   return (
     <>
       <div
         ref={panelRef}
-        className={`doc-panel${(open || dragOpen) ? ' doc-panel-open' : ''}${isHtml ? ' doc-panel--html' : ''}${buttonMode ? ' doc-panel--button-mode' : ''}`}
+        className={`doc-panel${visible ? ' doc-panel-open' : ''}${isHtml ? ' doc-panel--html' : ''}${buttonMode ? ' doc-panel--button-mode' : ''}`}
         onPointerDown={(e) => {
           stopEventPropagation(e)
           // Touch tap on collapsed strip → open
           if ((e.nativeEvent as PointerEvent).pointerType !== 'mouse' && !open) {
             openRef.current = true
             setOpen(true)
-            window.dispatchEvent(new CustomEvent('toc-open-change', { detail: { open: true } }))
           }
         }}
         onPointerUp={stopEventPropagation}

@@ -286,7 +286,9 @@ export function AnnotationViewer({
         const bounds = shape && mainEditor.getShapePageBounds(opened.shapeId)
         if (!shape || !bounds) throw new Error('The opened document has no visible canvas destination.')
         const cam = mainEditor.getCamera()
-        const sourceDocument = currentSpatialDocument(mainEditor, spatialWorldDocuments(mainEditor))
+        const documents = spatialWorldDocuments(mainEditor)
+        const sourceDocument = currentSpatialDocument(mainEditor, documents)
+        const targetDocument = documents.find(document => document.id === opened.shapeId)
         recordPlaceDeparture(mainEditor)
         prevViewStackRef.current = [...prevViewStackRef.current, {
           pageId: mainEditor.getCurrentPageId(),
@@ -296,6 +298,9 @@ export function AnnotationViewer({
         }]
         sendCanvasPageShapesToBack(mainEditor)
         suppressFleetHudCameraTracking()
+        if (sourceDocument && targetDocument) {
+          activateSpatialDocument(mainEditor, sourceDocument, targetDocument, cam)
+        }
         // Markdown's existing panel placement uses the HUD when present.
         // Moving the document camera cannot focus a HUD panel. Cards and
         // panels without the HUD are ordinary canvas destinations.

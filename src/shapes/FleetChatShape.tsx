@@ -90,7 +90,7 @@ import { CANONICAL_REFERENCE_SOURCE, canonicalEventReference, parseCanonicalEven
 import { autoDereferenceChatHtml, documentPreviewTarget, findReferencedAgent, loadCommitReferencePreview, loadDocumentLinkPreview, loadFileReferencePreview, loadGuidanceSkillNames, loadProjectLinkPreview, loadRangeReferencePreview, loadReferencePreview, loadSkillReferencePreview, loadTaskReferencePreview, parseFileReference, projectLinkTarget, referenceTimeHtml, renderLinkDestinationPreview, renderReferencePreview, slidePreviewTarget } from '../fleet/reference-preview.mjs'
 import { isTerminalAvailableForAgent, visibleChatEvents } from '../fleet/fleet-chat-visibility.mjs'
 import type { Suggestion } from '../fleet-data-adapter'
-import { dropPillOnTarget, chatInsertBus, filterDropPreview, chipContentStore, openAgentChat } from './FleetPillShape'
+import { dropPillOnTarget, commitRegisteredChatFilterDrop, chatInsertBus, filterDropPreview, chipContentStore, openAgentChat } from './FleetPillShape'
 import { fleetFilterForPillDrop } from './fleet-pill-drop-filter'
 import { agentDisplayLabel, agentExactName, consumePendingVoiceClaim, createFleetShape, isFleetShapeForOwnerKey, nudgeFleetPanelResize, nudgeFleetPanelTranslate } from './fleet-utils'
 import { usePillDrag, type FleetPillDropData } from './FleetAgentsShape'
@@ -6996,18 +6996,13 @@ function FleetChatInner({ shape }: { shape: any }) {
         })
       },
       leave: () => setPillOver(null),
-      // The drop landed on THIS chat, so this chat's frame is the frame it
-      // landed in. Read from a ref rather than closed over, because the target
-      // is registered once and the frame changes when the HUD opens or closes.
-      drop: (payload) => dropPillOnTarget(
-        payload.data.editor,
-        payload.data.pillId as TLShapeId,
-        payload.data.value,
-        payload.data.pagePoint,
-        interactionFrameRef.current,
+      // This registration has already resolved the destination. In particular,
+      // an inbox chat belongs to its own editor, not the drag source's editor.
+      drop: (payload, point) => commitRegisteredChatFilterDrop(
+        editor, shape.id, payload.data.pillType, element.getBoundingClientRect(), point,
       ),
     }, { notifyLeaveOnUnregister: false })
-  }, [isMiniChat])
+  }, [isMiniChat, editor, shape.id])
 
   // Auto-open filter mode when pill hovers over this chat
   useEffect(() => {

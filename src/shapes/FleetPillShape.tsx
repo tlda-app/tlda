@@ -510,6 +510,28 @@ export async function createTemporaryMarkdownColumn(
 }
 
 
+/** Commit a filter drop to the chat already resolved by its DOM registration. */
+export function commitRegisteredChatFilterDrop(
+  editor: Editor, chatId: TLShapeId, pillType: string,
+  bounds: Pick<DOMRect, 'x' | 'y' | 'width' | 'height'>, clientPoint: { x: number; y: number },
+) {
+  // The registered DOM target owns this editor, including standalone inbox
+  // chats. A claimed drop must never be reinterpreted as an empty-canvas drop.
+  if (filterDropPreview.shapeId !== chatId) return
+  const chat = editor.getShape(chatId) as unknown as FleetChatShapeRecord | undefined
+  const role = filterDropPreview.activePaneRole || inferFleetFilterDropRole(
+    { x: bounds.x, y: bounds.y, w: bounds.width, h: bounds.height }, clientPoint,
+  )
+  const preview = filterPreviewForDropRole(filterDropPreview, role)
+  if (!chat || chat.type !== 'fleet-chat' || !preview) return
+  editor.markHistoryStoppingPoint?.()
+  const intent = filterDropPreview.intent
+  intent?.drop({ target: { shapeId: chatId, type: 'fleet-chat' }, surface: 'fleet-chat-filter-overlay' })
+  applyFilterPreviewWithIntent(editor as unknown as FleetFilterIntentEditor, chat, preview, intent)
+  chatInsertBus.dispatchEvent(new CustomEvent('filter-applied', { detail: { chatId } }))
+  if (pillType === 'agent') completeFleetAgentChatDrop(getHumanId(), getDeviceId())
+}
+
 /**
  * Drop a pill value on whatever is under the given page position.
  * - Agent/label pills over fleet-chat → update filter
