@@ -4090,17 +4090,18 @@ onGlobalEvent(async (event) => {
   if (event?.type === 'source-edit') {
     await pushFilteredEvent(event)
   }
-  // The historical document index follows every recorded version: the commit
-  // is diffed against its parent off the store thread, and only the rows go
-  // to the store. A failure costs search that version, never the build.
+  // The historical document index follows every recorded version. This
+  // thread only queues it, in the project's order; the git reads, the
+  // paragraph splitting and the write to doc-history.db run on the fleet
+  // search child, under its per-request bound. A failure costs search that
+  // version, never the build.
   if (event?.type === 'version-committed' && event.name && event.hash) {
     const { shadowRepoDir } = await import('./lib/shadow-repo.mjs')
     const { feedVersionCommitted } = await import('./lib/doc-history-index.mjs')
-    try {
-      await feedVersionCommitted({ project: event.name, repoDir: shadowRepoDir(event.name), hash: event.hash, store: fleetStore })
-    } catch (error) {
+    const job = { project: event.name, hash: event.hash, repoDir: shadowRepoDir(event.name) }
+    feedVersionCommitted(job, version => fleetSearchStore.indexDocVersion(version)).catch(error => {
       console.error(`[doc-history] ${event.name}@${String(event.hash).slice(0, 7)} was not indexed for historical search: ${error?.message || error}`)
-    }
+    })
   }
   if (event?.type === 'project-changed') {
     broadcastEvent('projects-updated', { name: event.name })

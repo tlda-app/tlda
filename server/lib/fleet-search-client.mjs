@@ -12,6 +12,7 @@ const METHODS = [
   'getChatContext',
   'getFleetEventsPage',
   'getSearchStats',
+  'indexDocVersion',
   'resolveAgentQuery',
   'resolveAgentSelector',
   'resolveAgentSpans',

@@ -2,9 +2,10 @@
  * The historical document index: every version of every project's documents,
  * searchable as text (Search Part 4, branch 1).
  *
- * WHAT IT IS. Derived tables in the fleet store, fed from each project's
- * shadow repo, which stays the only source of truth. Dropping the tables and
- * re-running the backfill rebuilds them.
+ * WHAT IT IS. Derived tables in their own SQLite file beside fleet.db
+ * (`doc-history.db`, doc-history-store.mjs), fed from each project's shadow
+ * repo, which stays the only source of truth. Deleting the file and re-running
+ * the backfill rebuilds it; fleet.db is not involved.
  *
  *   doc_versions     one row per indexed shadow commit: project, its position
  *                    in the project's first-parent history (seq), hash, time.
@@ -84,8 +85,8 @@ export const DOC_HISTORY_SCHEMA = `
 `
 
 // ---------------------------------------------------------------------------
-// Store side: synchronous SQLite, run inside the fleet store (writer) or the
-// read-only search child (searchDocHistory).
+// Store side: synchronous SQLite on the doc-history.db connection
+// (doc-history-store.mjs), held by the fleet search child.
 // ---------------------------------------------------------------------------
 
 const textHash = text => createHash('sha1').update(text).digest('hex')
@@ -121,6 +122,10 @@ export function recordDocVersion(db, payload) {
     throw new Error(`recordDocVersion needs project, seq, hash and ts; got ${JSON.stringify({ project, seq, hash, ts })}`)
   }
   if (mode !== 'diff' && mode !== 'tree') throw new Error(`recordDocVersion mode must be 'diff' or 'tree', got ${JSON.stringify(mode)}`)
+  // IMMEDIATE: it reads the newest version and then writes after it, and
+  // another search child may be writing another project's version to the
+  // same file; taking the write lock first makes it wait for that one
+  // instead of failing at its first write.
   return db.transaction(() => {
     const existing = db.prepare('SELECT hash FROM doc_versions WHERE project = ? AND seq = ?').get(project, seq)
     if (existing) {
@@ -188,7 +193,7 @@ export function recordDocVersion(db, payload) {
       }
     }
     return { status: 'indexed', project, seq, hash, mode, opened, closed, newBlobs, newBlocks }
-  })()
+  }).immediate()
 }
 
 const QUARTO_PAGE = /\.(qmd|md|markdown|rmd)$/i
@@ -374,8 +379,9 @@ export function withDocumentHistory(scanRows, history, limit = 50) {
 }
 
 // ---------------------------------------------------------------------------
-// Feeder side: reads a shadow repo with git (asynchronously, off the store
-// thread) and hands the store one version at a time.
+// Feeder side: reads a shadow repo with git and splits its blobs into
+// paragraphs. It runs in the fleet search child, not the server's main thread;
+// the server only queues `{ project, hash }` (feedVersionCommitted).
 // ---------------------------------------------------------------------------
 
 const GIT_ENV = { ...process.env, GIT_OPTIONAL_LOCKS: '0' }
@@ -504,12 +510,18 @@ const backfilling = new Set()
 // same newest-indexed version and race to record after it.
 const feedChains = new Map()
 
-/** The feeder: called once a build has recorded a shadow commit. */
-export function feedVersionCommitted({ project, repoDir, hash, store }) {
+/**
+ * The feeder: called once a build has recorded a shadow commit. It queues the
+ * version behind the project's earlier ones and returns at once; `index(job)`
+ * does the work when its turn comes. The server passes the search child's
+ * `indexDocVersion`, so git and the paragraph splitting run there.
+ */
+export function feedVersionCommitted(job, index = indexShadowCommit) {
+  const { project, hash } = job
   const previous = feedChains.get(project) || Promise.resolve()
   const run = previous.catch(() => {}).then(() => {
     if (backfilling.has(project)) return { status: 'deferred-to-backfill', project, hash }
-    return indexShadowCommit({ project, repoDir, hash, store })
+    return index(job)
   })
   feedChains.set(project, run)
   run.finally(() => { if (feedChains.get(project) === run) feedChains.delete(project) }).catch(() => {})

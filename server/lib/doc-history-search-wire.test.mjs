@@ -104,7 +104,10 @@ async function withServer({ index }, fn) {
   await store.upsertAgent({ id: 'fleet:skip', friendly_name: 'skip', registered_at: '2026-09-20T00:00:00.000Z' })
   if (index) {
     const { backfillShadowRepo } = await import('./doc-history-index.mjs')
-    await backfillShadowRepo({ project: PROJECT, repoDir: repo, store })
+    const { DocHistoryStore, docHistoryDbPath } = await import('./doc-history-store.mjs')
+    const docHistory = new DocHistoryStore(docHistoryDbPath(dbPath))
+    await backfillShadowRepo({ project: PROJECT, repoDir: repo, store: docHistory })
+    docHistory.close()
   }
   await store.close()
 

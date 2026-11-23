@@ -1,6 +1,16 @@
+import { indexShadowCommit } from './doc-history-index.mjs'
+import { DocHistoryStore, docHistoryDbPath } from './doc-history-store.mjs'
 import { FleetStore } from './fleet-store.mjs'
 
 const store = new FleetStore(process.env.TLDA_FLEET_DB, { readonly: true, taskDoc: false })
+// The historical document index, in its own file beside fleet.db. This child
+// both queries it and feeds it: the server's main thread only queues a
+// committed version, and the git reads and paragraph splitting run here.
+const docHistory = new DocHistoryStore(docHistoryDbPath(store.dbPath))
+const DOC_HISTORY_METHODS = {
+  searchDocHistory: (query, options) => docHistory.searchDocHistory(query, options),
+  indexDocVersion: ({ project, hash, repoDir }) => indexShadowCommit({ project, repoDir, hash, store: docHistory }),
+}
 const METHODS = new Set([
   'agentIdsWithModels',
   'distinctAgentModels',
@@ -8,6 +18,7 @@ const METHODS = new Set([
   'getChatContext',
   'getFleetEventsPage',
   'getSearchStats',
+  'indexDocVersion',
   'resolveAgentQuery',
   'resolveAgentSelector',
   'resolveAgentSpans',
@@ -20,6 +31,7 @@ process.on('message', async message => {
   if (message?.kind === 'close') {
     try {
       store.close()
+      docHistory.close()
       process.send?.({ kind: 'result', id, result: null })
     } catch (error) {
       process.send?.({ kind: 'result', id, error: { message: error?.message || String(error), stack: error?.stack || null } })
@@ -35,7 +47,9 @@ process.on('message', async message => {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.TLDA_SEARCH_TEST_BLOCK_MS))
     }
     store._activeSearchContext = args.find(arg => arg?._requestContext)?._requestContext || null
-    const result = await store[method](...args)
+    const result = Object.hasOwn(DOC_HISTORY_METHODS, method)
+      ? await DOC_HISTORY_METHODS[method](...args)
+      : await store[method](...args)
     store._activeSearchContext = null
     const meta = result?.autoWindowSince ? { autoWindowSince: result.autoWindowSince } : undefined
     process.send?.({ kind: 'result', id, result, ...(meta ? { meta } : {}) })
@@ -47,6 +61,7 @@ process.on('message', async message => {
 
 process.on('disconnect', () => {
   store.close()
+  docHistory.close()
   process.exit(0)
 })
 

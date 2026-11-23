@@ -1,5 +1,5 @@
-// The historical document index, fed from a real git shadow repo into a real
-// fleet store: a new commit is indexed against its parent, the spans of
+// The historical document index, fed from a real git shadow repo into its
+// real database file: a new commit is indexed against its parent, the spans of
 // changed and removed files close, and unchanged spans stay open.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 
-import { FleetStore } from './fleet-store.mjs'
+import { DocHistoryStore } from './doc-history-store.mjs'
 import { backfillShadowRepo, feedVersionCommitted, indexShadowCommit, withDocumentHistory } from './doc-history-index.mjs'
 
 const DECK_V1 = `# Potential outcomes
@@ -50,7 +50,7 @@ function scratch() {
   const repo = join(dir, 'shadow-repo')
   mkdirSync(repo)
   gitIn(repo, 'init', '-q')
-  const store = new FleetStore(join(dir, 'fleet.db'), { taskDoc: false })
+  const store = new DocHistoryStore(join(dir, 'doc-history.db'))
   return { dir, repo, store, done: async () => { await store.close(); rmSync(dir, { recursive: true, force: true }) } }
 }
 
