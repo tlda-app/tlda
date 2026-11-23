@@ -48,7 +48,7 @@ const PREFS_SEARCH_TEXT: Record<PrefsSectionId, string> = {
   account: 'account user identity devices switch device name',
   appearance: 'appearance theme colour color scheme dark light system one fog lilac warm power mono blue text font size line height faint opacity chrome content',
   reading: 'reading document toc button click hover region table of contents controls compact icons stingy doc viewer ribbon provenance note color voice notes',
-  input: 'input touch target pointer thumb highlighter edge zone response curve editor vim link previews eye hover click',
+  input: 'input touch target pointer thumb highlighter edge zone response curve editor vim',
   panels: 'panels fleet layout height rail column preferred minimum margin aspect snap strength nudge tool output fold bash write markdown diff thread card messages',
   voice: 'voice backend toggle shortcut right shift f18 meter submit phrases ignored deepgram idle cutoff preroll endpointing browser editor dictation destination',
   radio: 'radio agent subtitles card dwell',
@@ -703,21 +703,6 @@ export function PrefsTab({ query = '', identityContent, accountAdditions }: { qu
             <span className="prefs-num-label">Touch target</span>
             <input type="number" min={24} max={64} step={2} value={activeReadability.touchTarget} onChange={e => setReadability('touchTarget', Number(e.target.value))} className="prefs-num" />
             <span className="prefs-num-unit">px</span>
-          </div>
-        </PrefSubsection>
-
-        <PrefSubsection title="Link previews">
-          <div className="prefs-segment-row">
-            {([['click', 'Click the eye'], ['hover', 'Hover the eye']] as const).map(([mode, label]) => (
-              <button
-                key={mode}
-                type="button"
-                className={`prefs-segment${activeReadability.linkPreview === mode ? ' active' : ''}`}
-                onClick={() => setReadability('linkPreview', mode)}
-              >
-                {label}
-              </button>
-            ))}
           </div>
         </PrefSubsection>
 

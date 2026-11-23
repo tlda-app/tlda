@@ -5675,8 +5675,7 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
   border-radius: 3px;
   overflow: hidden;
 }
-.fleet-outline-preview-peek,
-.tlda-preview-eye {
+.fleet-outline-preview-peek {
   appearance: none;
   border: 0;
   background: transparent;
@@ -5687,28 +5686,13 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
   opacity: 0;
   transition: opacity 120ms ease;
 }
-/* The link preview eye (src/previewEye.ts) is the deck outline's eye, placed
-   before a link. Empty, so it adds no text; the glyph is drawn here. */
-.tlda-preview-eye {
-  user-select: none;
-}
-.tlda-preview-eye::before {
-  content: '👁';
-}
 .fleet-outline-preview-slide-head:hover .fleet-outline-preview-peek,
-.fleet-outline-preview-beat-row:hover .fleet-outline-preview-peek,
-:hover > .tlda-preview-eye {
+.fleet-outline-preview-beat-row:hover .fleet-outline-preview-peek {
   opacity: 0.55;
 }
 .fleet-outline-preview-peek:hover,
-.fleet-outline-preview-peek:focus-visible,
-.tlda-preview-eye:hover {
+.fleet-outline-preview-peek:focus-visible {
   opacity: 1;
-}
-@media (hover: none) {
-  .tlda-preview-eye {
-    opacity: 0.55;
-  }
 }
 .fleet-outline-preview-chip,
 .fleet-outline-preview-jump {
