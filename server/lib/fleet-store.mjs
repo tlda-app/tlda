@@ -8789,13 +8789,23 @@ export class FleetStore {
               ? 'timestamp >= ?'
               : 'timestamp < ?';
           const windowTsParams = since && before ? [since, before] : since ? [since] : [before];
+          // A required sender also bounds every possible FTS result. Reading
+          // that sender's timestamp index avoids aggregating everyone else's
+          // events just to establish the rowid range. Keep all ids in the
+          // resolved spans here; the full predicate still checks lexical dates.
+          const boundSenders = [...new Set((senderSpans || []).map(span => span.id))];
+          const boundIndex = boundSenders.length ? 'idx_events_from' : 'idx_events_ts';
+          const boundWhere = boundSenders.length
+            ? `from_id IN (${boundSenders.map(() => '?').join(',')}) AND ${windowTsWhere}`
+            : windowTsWhere;
+          const boundParams = [...boundSenders, ...windowTsParams];
           if (since) {
-            eRowidClauses.push(`${searchTable}.rowid >= (SELECT min(id) FROM events INDEXED BY idx_events_ts WHERE ${windowTsWhere})`);
-            eRowidParams.push(...windowTsParams);
+            eRowidClauses.push(`${searchTable}.rowid >= (SELECT min(id) FROM events INDEXED BY ${boundIndex} WHERE ${boundWhere})`);
+            eRowidParams.push(...boundParams);
           }
           if (before) {
-            eRowidClauses.push(`${searchTable}.rowid <= (SELECT max(id) FROM events INDEXED BY idx_events_ts WHERE ${windowTsWhere})`);
-            eRowidParams.push(...windowTsParams);
+            eRowidClauses.push(`${searchTable}.rowid <= (SELECT max(id) FROM events INDEXED BY ${boundIndex} WHERE ${boundWhere})`);
+            eRowidParams.push(...boundParams);
           }
         }
         const hasEventPreFilter = !effectiveHistoryMode && eClauses.length > 0;
