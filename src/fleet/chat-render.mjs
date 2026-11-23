@@ -156,7 +156,7 @@ function pendingAttachmentFootnoteHtml(renderedPending) {
   return renderedPending ? `<div class="chat-attachment-footnote">${esc(PENDING_ATTACHMENT_FOOTNOTE)}</div>` : ''
 }
 
-function attachmentTokenHtml(message, inlineAttachments, idx) {
+export function attachmentTokenHtml(message, inlineAttachments, idx) {
   const ref = recipientAttachmentRef(message, idx)
   const att = inlineAttachments?.[+idx]
   if (ref?.state === 'pending') {

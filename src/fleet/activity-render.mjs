@@ -18,7 +18,7 @@
 // }
 
 import katex from 'katex'
-import { agentNameHtml, resolveInlineAttachments } from './chat-render.mjs'
+import { agentNameHtml, attachmentTokenHtml, resolveInlineAttachments } from './chat-render.mjs'
 import { normalizePrettyResult } from '../../shared/activity-pretty-result.mjs'
 import { isDelegationHelpCall } from '../../shared/activity-tool-classification.mjs'
 import { normalizeChatDisplayMathDelimiters } from '../../shared/chat-math-normalize.mjs'
@@ -1460,7 +1460,6 @@ export function renderActivityGroup(group, ctx) {
       // rewrote `_toolArg` to their basenames; `_toolInput` is only the first
       // one's, so the merged list is the truthful call there.
       let arg = t._mergedArgs ? esc(t._toolArg || '') : esc(toolCallArgs(t._toolInput, t._toolArg))
-      arg = arg.replace(/\{\{att:(\d+)\}\}/g, (_, idx) => `<span class="md-file-chip">att:${idx}</span>`)
       let displayName = toolNameRaw
       let detail = t._toolDetail ? `<div class="tool-detail">${esc(t._toolDetail)}</div>` : ''
       // Skill tool: render as an ordinary tool card — surface *which* skill is
@@ -1506,11 +1505,13 @@ export function renderActivityGroup(group, ctx) {
       if (taskAct) arg = esc(taskAct)
       const resultAct = taskAct ? '' : (resultActLine(t._toolResult) || fileToolActLine(t._toolName, t._toolInput))
       if (resultAct) arg = esc(resultAct)
+      const attachmentArgs = html => html.replace(/\{\{att:(\d+)\}\}/g, (_, idx) => attachmentTokenHtml(t, t._inlineAttachments, idx).html)
+      arg = attachmentArgs(arg)
       const shortArgRaw = (!t._mergedArgs && !isSkill && !taskAct && !resultAct) ? toolCallArgs(t._toolInput, t._toolArg) : ''
       const fullArgRaw = shortArgRaw ? toolCallFullArgs(t._toolInput, t._toolArg) : ''
       const isArgShortened = Boolean(showArg && shortArgRaw && fullArgRaw && fullArgRaw !== shortArgRaw && shortArgRaw.includes('…'))
       const expandLineAttrs = isArgShortened
-        ? ` data-short-arg="${esc(shortArgRaw)}" data-full-arg="${esc(fullArgRaw)}" onclick="var a=this.querySelector('.tool-arg');if(a&&this.hasAttribute('data-full-arg')){var exp=this.classList.toggle('tool-line-expanded');a.textContent=exp?this.getAttribute('data-full-arg'):this.getAttribute('data-short-arg')}"`
+        ? ` data-short-arg="${esc(shortArgRaw)}" data-full-arg="${esc(fullArgRaw)}" data-short-arg-html="${esc(attachmentArgs(esc(shortArgRaw)))}" data-full-arg-html="${esc(attachmentArgs(esc(fullArgRaw)))}" onclick="if(event.target.closest('.ref-chip'))return;var a=this.querySelector('.tool-arg');if(a&&this.hasAttribute('data-full-arg')){var exp=this.classList.toggle('tool-line-expanded');a.innerHTML=exp?this.getAttribute('data-full-arg-html'):this.getAttribute('data-short-arg-html')}"`
         : ''
       const durationStr = formatActivityDuration(t._toolDuration ?? t.duration)
       const durationHtml = durationStr ? `<span class="tool-duration">${esc(durationStr)}</span>` : ''
