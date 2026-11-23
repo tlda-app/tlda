@@ -84,6 +84,12 @@ function setup(html = '') {
     '../wm/annotation-viewer-surface': { dispatchManagedAnnotationViewerRequest: request => opened.push(request) },
     '../fleet/reference-preview.mjs': { documentPreviewTarget, slidePreviewTarget },
     '../slideFramePlace': { resolveSlideFrame: async () => ({ deck: true, at: { indexh: 2, indexv: 0 } }) },
+    // TeX source places are exercised in source-map-references.test.ts; these
+    // addresses are not source places.
+    '../sourceMap': { resolveSourcePlace: () => null },
+    '../docviewReference': { updateReferenceDocviews: () => 0 },
+    '../synctexAnchor': { pdfToEditorCanvas: () => null, SYNCTEX_VIEWBOX_OFFSET: 0 },
+    '../layoutConstants': { PDF_HEIGHT: 792 },
     '../wm/viewport-coordinates': { clientPointToPage: (_editor, point) => point },
     '../openProjectName': { openProjectName: project => project },
     '../../shared/markdown-title.mjs': {},
