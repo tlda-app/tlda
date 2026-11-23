@@ -441,23 +441,28 @@ function isReferenceWord(word) {
   return w.endsWith('s') && REFERENCE_WORDS.has(w.slice(0, -1)) && w.length > 4
 }
 
+// "e.g.", also with its letters split by a TeX space (e.\ g., e.\,g., e.~g.)
+// and in italics ({\it e.g.,}, \emph{e.g.}).
+const EG = /(?:\\(?:emph|textit|textsl)\s*\{|\{\s*\\(?:it|em|sl|itshape)\b\s*)?\be\.(?:\s|~|\\[ ,;:!]|\\thinspace\b)*g\.?/gi
+
 // Words of a (math-masked) span that are not reference words, after removing
 // \ref tokens, item labels like (a) or (iii), and e.g./cf.
 function nonReferenceWords(span) {
   REF_TOKEN.lastIndex = 0
   const rest = span.replace(REF_TOKEN, ' ')
     .replace(/\(\s*(?:[a-z]|[ivx]{1,4})\s*\)/g, ' ')
-    .replace(/\be\.\s?g\.?|\bcf\./gi, ' ')
+    .replace(EG, ' ')
+    .replace(/\bcf\./gi, ' ')
   return (rest.match(/[A-Za-z]+/g) || []).filter(w => !isReferenceWord(w))
 }
 
-// A reference parenthetical opens with a reference word or with \\ref, \\eqref
-// or \\cite; an aside that merely contains a reference opens otherwise.
-const REFERENCE_OPENING = /^\s*(?:(?:Assumptions?|Lemmas?|Sections?|Corollar(?:y|ies)|Propositions?|Theorems?|Remarks?|Equations?|Definitions?|Conditions?|Examples?|Figures?|Tables?|Steps?|Chapters?|Parts?|Items?|Appendi(?:x|ces))\b|\\(?:eq)?ref\s*\{|\\cite)/
-// \\ref or \\eqref: a reference into the paper itself.
-const IN_PAPER_REF = /\\(?:eq)?ref\s*\{/
-// "e.g." with its letters split by a TeX space: e.\ g., e.\,g., e.~g.
-const SPLIT_EG = /\be\.(?:\s|~|\\[ ,;:!]|\\thinspace\b)*g\.?/gi
+// A reference parenthetical opens with a reference word or with \\ref, \\eqref,
+// \\cref, \\autoref or \\cite; an aside that merely contains a reference opens otherwise.
+const REFERENCE_OPENING = /^\s*(?:(?:Assumptions?|Lemmas?|Sections?|Corollar(?:y|ies)|Propositions?|Theorems?|Remarks?|Equations?|Definitions?|Conditions?|Examples?|Figures?|Tables?|Steps?|Chapters?|Parts?|Items?|Appendi(?:x|ces))\b|\\(?:eq|c|C|auto)?ref\s*\{|\\cite)/
+// \\ref, \\eqref, \\cref or \\autoref: a reference into the paper itself.
+const IN_PAPER_REF = /\\(?:eq|c|C|auto)?ref\s*\{/
+// A reference qualified only by inline math: (\\ref{a} with $\\eta=1$).
+const MATH_QUALIFIER = /^\s*(?:with|at)\s+⁣+\s*$/
 const R2_REASON = 'a parenthetical reference is a lightweight pointer, so keep it reference-only; move the explanation into the sentence.'
 
 const SUMMARY_LEAD_IN_WORDS = 8
@@ -504,7 +509,7 @@ export const RULES = [
     id: 'parenthetical-more-than-ref',
     severity: 'forbidden',
     types: PROSE_TYPES,
-    description: 'A reference parenthetical, one that opens with a reference word (Lemma, Section, Example, ...) or with \\ref, \\eqref or \\cite, holds words other than reference words. Forbidden with \\ref or \\eqref; discouraged when it cites only external work. An explanatory aside that merely contains a reference is not a reference parenthetical.',
+    description: 'A reference parenthetical, one that opens with a reference word (Lemma, Section, Example, ...) or with \\ref, \\eqref, \\cref, \\autoref or \\cite, holds words other than reference words, beyond a qualifier of "with" or "at" and inline math. Forbidden with \\ref, \\eqref, \\cref or \\autoref; discouraged when it cites only external work. An explanatory aside that merely contains a reference is not a reference parenthetical.',
     source: 'chat#10669010',
     check(unit, { masked }) {
       const out = []
@@ -513,8 +518,10 @@ export const RULES = [
         if (!REFERENCE_OPENING.test(inner)) continue
         REF_TOKEN.lastIndex = 0
         if (!REF_TOKEN.test(inner)) continue
-        const extra = nonReferenceWords(inner.replace(SPLIT_EG, ' '))
+        const extra = nonReferenceWords(inner)
         if (!extra.length) continue
+        REF_TOKEN.lastIndex = 0
+        if (MATH_QUALIFIER.test(inner.replace(REF_TOKEN, ' '))) continue
         const severity = IN_PAPER_REF.test(inner) ? 'forbidden' : 'discouraged'
         out.push(hit(unit, g.start, g.end, `parenthetical reference holds more than the reference (${extra.join(' ')}): ${R2_REASON}`, { severity }))
       }

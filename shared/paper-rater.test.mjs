@@ -340,3 +340,21 @@ test('R2 is forbidden with an in-paper reference and discouraged with an externa
   assert.equal(external.discouraged.filter(h => h.rule === R2).length, 2, 'cite alone is discouraged')
   assert.equal(external.forbidden.filter(h => h.rule === R2).length, 0)
 })
+
+test('R2 accepts a reference qualified only by "with" or "at" and inline math', () => {
+  for (const ok of [
+    'We bound it (\\ref{a} with $\\eta=1$).',
+    'We bound it (Lemma~\\ref{a} at $t=0$).',
+  ]) assert.deepEqual(ofRule(rateText(ok), R2).map(h => h.match), [], ok)
+  assert.equal(ofRule(rateText('We bound it (\\ref{a} with $\\eta=1$ fixed).'), R2).length, 1, 'a prose word beside the math fires')
+})
+
+test('R2 reads \\cref and \\autoref as in-paper references: forbidden', () => {
+  const result = rateText('We bound it (\\cref{a} with the constant doubled).\n\nWe bound it (\\autoref{b} with the constant doubled).')
+  assert.equal(result.forbidden.filter(h => h.rule === R2).length, 2)
+})
+
+test('R3 keeps e.g. whole: split by TeX spacing, {\\it e.g.,} and \\emph{e.g.} are not aside words', () => {
+  const list = '(e.\\ g.\\ Assumption~\\ref{c}(a); {\\it e.g.,} Lemma~\\ref{d}(b); \\emph{e.g.} Step~\\ref{e}(c))'
+  assert.deepEqual(ofRule(rateText(list), 'nested-parenthetical').map(h => h.match), [])
+})
