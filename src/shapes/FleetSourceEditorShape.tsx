@@ -2423,6 +2423,8 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
 	    loadSource()
 		    return () => {
 		      cancelled = true
+      // Write boundary: leaving the file commits, as clicking out does.
+      if (sourceRoomSocketRef.current === roomSocket && saveTriggerRef.current !== 'manual') flushWriteRef.current?.()
       if (sourceRoomSocketRef.current === roomSocket) sourceRoomSocketRef.current = null
       roomSocket?.close()
       roomDoc?.destroy()
