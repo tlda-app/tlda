@@ -27,6 +27,7 @@ import type {
   ManagedSurfaceRequest,
 } from '../wm/managed-surfaces'
 import { requestManagedSurface } from '../wm/managed-surfaces'
+import { dispatchManagedAnnotationViewerHide } from '../wm/annotation-viewer-surface'
 import { sendCanvasPageShapesToBack } from '../shapes/document-pages'
 import { suppressFleetHudCameraTracking } from '../wm/fleet-hud-state'
 import { recordPlaceDeparture } from '../placeStack'
@@ -45,6 +46,14 @@ import { getHudEditor } from '../wm/editor-host-bridge'
 import './AnnotationViewer.css'
 
 type ViewerState = 'hovering' | 'pinned' | 'navigated'
+
+/** The text field under a point, beneath whatever annotation viewer covers it. */
+function textFieldBeneath(x: number, y: number): HTMLElement | null {
+  const under = document.elementsFromPoint(x, y).find(el => !el.closest('.annotation-viewer'))
+  const field = under?.closest('textarea, input, [contenteditable="true"], [contenteditable=""]') as HTMLElement | null
+  if (!field || (field instanceof HTMLInputElement && ['button', 'checkbox', 'radio', 'submit', 'range', 'file', 'image', 'reset', 'color'].includes(field.type))) return null
+  return field
+}
 
 const RETURN_HUD_RIGHT = 'calc(10px + env(safe-area-inset-right))'
 const RETURN_HUD_MARGIN = 10
@@ -251,6 +260,30 @@ export function AnnotationViewer({
       el.removeEventListener('pointerup', onUp, { capture: true })
     }
   }, [data, pinPreview])
+
+  // A preview closes on a press outside it, by mouse, touch or pen, and on Esc,
+  // whatever opened it: a touch screen sends no leave when the next tap lands
+  // elsewhere, and a keyboard has no pointer to move off. An eye's press is
+  // left to the eye's own binding (src/previewEye.ts), which opens or keeps
+  // its preview. A pinned or navigated viewer keeps its own close.
+  const hovering = !!data && state === 'hovering'
+  useEffect(() => {
+    if (!hovering) return
+    const onDown = (e: PointerEvent) => {
+      const target = e.target instanceof Element ? e.target : null
+      if (target?.closest('.annotation-viewer, .tlda-preview-eye')) return
+      dispatchManagedAnnotationViewerHide()
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') dispatchManagedAnnotationViewerHide()
+    }
+    document.addEventListener('pointerdown', onDown, true)
+    document.addEventListener('keydown', onKey, true)
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true)
+      document.removeEventListener('keydown', onKey, true)
+    }
+  }, [hovering])
 
   const shapeIdsKey = useMemo(() => (data?.shapeIds || []).join('\0'), [data?.shapeIds])
   const liveHtmlPageBounds = useValue('annotation-viewer-live-html-page-bounds', () => {
@@ -621,6 +654,17 @@ export function AnnotationViewer({
       }}
       onPointerDownCapture={(e) => {
         if (shouldLetCanvasOwnEvent(e)) return
+        // A preview never blocks typing: one that opened over a text field
+        // (the chat's composer, when the chip sits low) gives a press there to
+        // the field and closes, rather than pinning.
+        const field = state === 'hovering' ? textFieldBeneath(e.clientX, e.clientY) : null
+        if (field) {
+          e.preventDefault()
+          stopEventPropagation(e)
+          dispatchManagedAnnotationViewerHide()
+          field.focus()
+          return
+        }
         if (shouldLetResizeHandleOwnEvent(e)) return
         if (shouldLetPreviewCanvasPan(e)) {
           clickStartRef.current = { x: e.clientX, y: e.clientY }
