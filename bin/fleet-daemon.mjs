@@ -1574,6 +1574,7 @@ agySupervisor = createAgySupervisor({
   bufferActivity,
   indexEntries: entries => sendMsg({ type: 'jsonl-index', entries }),
   submitStatus: envelope => admitEvidence(envelope),
+  recordCommand: (agentId, command, workdir) => jsonlIngestor.recordCommand(agentId, command, workdir),
   isNoise: base => ACTIVITY_NOISE.has(base),
 })
 

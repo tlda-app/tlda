@@ -19,6 +19,7 @@ import Database from 'better-sqlite3'
 import { setImmediate as yieldToLoop } from 'node:timers/promises'
 import { truncatePrettyResult } from '../shared/activity-pretty-result.mjs'
 import { activityResult } from '../shared/activity-result.mjs'
+import { editOperation, textChange } from './edit-operation.mjs'
 import { humanToolName, isPrettyPrintTool, toolBaseName } from '../shared/activity-tool-classification.mjs'
 import { isObservableDaemonProcessBinding } from './daemon-process-binding.mjs'
 import { SEARCH_INDEX_RECORD_BYTES } from '../shared/search-index-record.mjs'
@@ -333,7 +334,10 @@ function agyTaskNotificationEvent(step, payload, ts, isNoise) {
 // User-role text is skipped — the claude path likewise skips user text —
 // and a step whose typed fields are absent emits nothing: fail safe, never a
 // garbage card.
-export function agyStepEvents(step, isNoise, now = () => new Date().toISOString()) {
+// `conversationId` scopes a completed Edit/Write's edit_operation id: `call_N`
+// repeats across conversations, and the edit-operation store keeps only the
+// first row for an id. Without it no edit_operation is attached.
+export function agyStepEvents(step, isNoise, now = () => new Date().toISOString(), conversationId = null) {
   const events = []
   const payload = step?.step_payload
   if (!payload || payload.length === 0) return events
@@ -417,6 +421,13 @@ export function agyStepEvents(step, isNoise, now = () => new Date().toISOString(
     line: status === 'error' ? null : (cleanedResultText || (exitCode != null ? `exit ${exitCode}` : null)),
     read: parseAgyReadRange(rawName, input, rawResultText),
   })
+  // The record every other harness attaches, so a settle of this edit names
+  // this agent (bin/fleet-daemon.mjs bufferActivity -> recordEdit).
+  if (conversationId && status === 'completed' && (tool === 'Edit' || tool === 'Write') && mapped && input?.file_path) {
+    const file = input.file_path
+    const change = tool === 'Write' ? textChange(file, '', input.content ?? '') : textChange(file, input.old_string ?? '', input.new_string ?? '')
+    input.edit_operation = editOperation(tool, `agy:${conversationId}#${step.idx ?? '?'}:${callId || id}`, [file], [change])
+  }
   const evt = { tool, arg: String(arg), ts, id, correlationId: id, status }
   if (input && Object.keys(input).length > 0) evt.input = input
   if (result) evt.result = result
@@ -688,6 +699,7 @@ export async function agyActivityTick(agents, deps) {
     bufferActivity,
     indexEntries,
     submitStatus,
+    recordCommand = null,
     log = console,
     lastSeen,
     isNoise,
@@ -899,7 +911,7 @@ export async function agyActivityTick(agents, deps) {
       if (!await indexRows(rows, agent, convId)) continue
       const events = []
       for (const r of rows) {
-        events.push(...agyStepEvents(r, isNoise))
+        events.push(...agyStepEvents(r, isNoise, undefined, convId))
         const pause = checkpoint(r.step_payload?.length || 0)
         if (pause) await pause
       }
@@ -923,6 +935,11 @@ export async function agyActivityTick(agents, deps) {
       }
       checkCurrent()
       if (events.length) bufferActivity(agent.id, events)
+      // A shell write leaves no Edit/Write record; the ingester credits a
+      // settle to a recent command naming the file, as it does for Claude.
+      if (recordCommand) for (const evt of events) {
+        if (evt.tool === 'Bash' && typeof evt.input?.command === 'string') recordCommand(agent.id, evt.input.command, evt.input.workdir ?? agent.cwd)
+      }
       for (const envelope of envelopes) submitStatus(envelope)
       lastSeen.set(agent.id, rows[rows.length - 1].idx)
       if (!inFlight && fileSig) sigMap?.set(agent.id, fileSig)

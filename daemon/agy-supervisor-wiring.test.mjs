@@ -37,3 +37,14 @@ for (const [label, factory] of [['agy', 'createAgySupervisor'], ['goose', 'creat
     `${label} getAgents must use the ledger projection the JSONL ingestor uses (got: ${text})`,
   )
 })
+
+// An AGY shell write leaves no Edit/Write record; the settle credits it only
+// through the ingester's command record, as it does Claude's Bash.
+test('agy supervisor feeds AGY Bash commands to the ingester', () => {
+  const options = findConstruction('createAgySupervisor').arguments[0]
+  const recordCommand = options.properties.find(
+    (p) => ts.isPropertyAssignment(p) && p.name.getText(ast) === 'recordCommand',
+  )
+  assert.ok(recordCommand, 'agy supervisor wiring passes recordCommand')
+  assert.match(recordCommand.initializer.getText(ast), /jsonlIngestor\.recordCommand\(/)
+})

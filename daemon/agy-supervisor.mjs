@@ -7,6 +7,7 @@ export function createAgySupervisor({
   bufferActivity,
   indexEntries,
   submitStatus,
+  recordCommand,
   isNoise,
   activityMs = 3000,
   home,
@@ -85,7 +86,7 @@ export function createAgySupervisor({
 
         try {
           await agyActivityTick(agents, {
-            bufferActivity, indexEntries, submitStatus, log,
+            bufferActivity, indexEntries, submitStatus, recordCommand, log,
             lastSeen: activityLastSeen, isNoise, home, transcriptPathAllowed,
             yieldControl,
             signal: shutdownRead.signal,

@@ -1,9 +1,17 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import Database from 'better-sqlite3'
+import { execFile as execFileCb } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+import { editOperation, textChange } from './edit-operation.mjs'
+import { createJsonlIngestor } from '../daemon/jsonl-ingestor.mjs'
+import { createGitProjectSync } from '../daemon/git-project-sync.mjs'
+import { EditOperationStore } from '../daemon/edit-operation-store.mjs'
+import { parseActorTrailers } from '../shared/revision-actor-trailers.mjs'
 import { createPermissionLedger } from '../agent-launch/permission-ledger.mjs'
 import { projectJsonlAgentsFromProcessBindings } from '../daemon/jsonl-local-bindings.mjs'
 import { createAgySupervisor } from '../daemon/agy-supervisor.mjs'
@@ -520,11 +528,25 @@ test('Gemini edits, writes, searches and globs land on their own cards', () => {
     ['search_web', { query: 'synthetic difference in differences' },
       'WebSearch', { query: 'synthetic difference in differences' }],
   ]
+  const conversationId = 'aaaaaaaa-0000-4000-8000-0000000000ed'
   for (const [name, args, tool, input] of cases) {
-    const [event] = agyStepEvents(nativeCall(name, args), () => false)
+    const [event] = agyStepEvents(nativeCall(name, args), () => false, undefined, conversationId)
     assert.equal(event.tool, tool, name)
-    assert.deepEqual(event.input, input, `${name} ${JSON.stringify(args)}`)
+    const { edit_operation: operation, ...rest } = event.input
+    assert.deepEqual(rest, input, `${name} ${JSON.stringify(args)}`)
+    if (tool !== 'Edit' && tool !== 'Write') {
+      assert.equal(operation, undefined, `${name} records no edit`)
+      continue
+    }
+    // The record the other harnesses attach, scoped to the conversation and
+    // step, because call_N repeats across conversations.
+    const [before, after] = tool === 'Write' ? ['', input.content] : [input.old_string, input.new_string]
+    assert.deepEqual(operation, editOperation(tool, `agy:${conversationId}#7:call_900001`, [input.file_path],
+      [textChange(input.file_path, before, after)]), name)
   }
+  // Without a conversation to scope it, no edit_operation is attached.
+  const [unscoped] = agyStepEvents(nativeCall('edit_file', { Path: '/example/b.mjs', Target: 'one', Replacement: 'two' }), () => false)
+  assert.equal(unscoped.input.edit_operation, undefined)
 })
 
 test('shapes our cards cannot say keep their own', () => {
@@ -1251,4 +1273,117 @@ test('5892-row permission ledger + 191 agy agents keeps checkpoint verification 
   )
   assert.equal(ledgerScanCount, 1, '5,892-row ledger must be scanned once across both sweeps when bindings are unchanged')
   assert.ok(maxResumeCheckMs < 5, `yield resume checkCurrent() slice must be < 5ms, got ${maxResumeCheckMs.toFixed(3)}ms`)
+})
+
+// ---- an AGY edit, settled, names the AGY agent ----
+//
+// The whole daemon path on real parts: the tick reads a conversation DB, hands
+// its events to bufferActivity, which (as bin/fleet-daemon.mjs bufferActivity
+// does) records each event's edit_operation; the settle's Tlda-Actor trailer
+// comes from the real ingester and edit-operation store.
+async function agySettleHarness(t) {
+  const execFile = promisify(execFileCb)
+  const git = (cwd, args) => execFile('git', args, { cwd, encoding: 'utf8', timeout: 30000 })
+  const quiet = { info() {}, warn() {}, error() {} }
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'agy-settle-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const remote = path.join(root, 'server.git')
+  const checkout = path.join(root, 'checkout')
+  const home = path.join(root, 'home')
+  mkdirSync(path.join(root, 'config'))
+  await git(root, ['init', '--bare', remote])
+  await git(root, ['init', '-b', 'main', checkout])
+  await git(checkout, ['config', 'user.name', 'fixture'])
+  await git(checkout, ['config', 'user.email', 'fixture@example.test'])
+  writeFileSync(path.join(checkout, 'main.tex'), 'base\n')
+  await git(checkout, ['add', '.'])
+  await git(checkout, ['commit', '-m', 'base'])
+  const convId = 'aaaaaaaa-bbbb-4ccc-8ddd-0000000000ed'
+  const cacheDir = path.join(home, '.gemini', 'antigravity-cli', 'cache')
+  mkdirSync(cacheDir, { recursive: true })
+  writeFileSync(path.join(cacheDir, 'last_conversations.json'), JSON.stringify({ [checkout]: convId }))
+  const convDir = path.join(home, '.gemini', 'antigravity-cli', 'conversations')
+  mkdirSync(convDir, { recursive: true })
+  const dbPath = path.join(convDir, `${convId}.db`)
+  const db = new Database(dbPath)
+  db.exec('CREATE TABLE steps (idx integer, step_type integer, status integer, step_payload blob)')
+  db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)').run(0, 14, 3, userStep(1793309897, 'Fix the abstract.'))
+  db.close()
+  const agent = { id: 'fleet:agy-editor', cwd: checkout, tmux_session: 'agy-editor', metadata: { kind: 'agy' } }
+  const store = new EditOperationStore(path.join(root, 'edit-operations.sqlite'))
+  t.after(() => store.close())
+  const ingestor = createJsonlIngestor({
+    configDir: path.join(root, 'config'), cursorsFile: path.join(root, 'config', 'cursors.json'),
+    projectsDir: root, jsonlTranscriptRoots: [path.join(root, 'transcripts')],
+    daemonDir: fileURLToPath(new URL('../bin', import.meta.url)),
+    log: quiet, sendMsg: () => true, sendMsgWithReply: async () => ({}),
+    isConnected: () => true, isServerReady: () => true,
+    getAgents: () => [agent], listSessions: async () => ({ sessions: [] }),
+    selectAgentKind: () => 'claude',
+    harnessAdapters: { claude: { activity: { kind: 'claude', backfillSearch: false } } },
+    bufferActivity: () => true, extractActivityEvents: () => [],
+    daemonKey: 'test:testing', editOperationStore: store,
+  })
+  const sync = createGitProjectSync({
+    sourceDir: checkout, project: 'paper', daemonId: 'daemon-a', bindingId: 'binding-a', remote, log: quiet,
+    resolveActor: async (members, readContent) => {
+      if (!members.length) return { unknown: 'no-members' }
+      const found = await ingestor.resolveCommittedEditor(checkout, members, readContent)
+      return found ? { actor: found } : { unknown: 'no-observed-edit' }
+    },
+    settleActor: (members, readContent, revision) => ingestor.settleCommittedEdits(checkout, members, readContent, revision),
+    onSubmitted: async () => {},
+  })
+  const lastSeen = new Map()
+  const buffered = []
+  const deps = {
+    home, lastSeen, isNoise: () => false, log: quiet,
+    bufferActivity: (agentId, events) => {
+      buffered.push(...events)
+      for (const evt of events) {
+        const operation = evt.input?.edit_operation
+        if (operation) ingestor.recordEdit(agentId, evt.input.file_path, { ...operation, operation_id: `${agentId}:${operation.operation_id}` })
+      }
+    },
+    recordCommand: (agentId, command, workdir) => ingestor.recordCommand(agentId, command, workdir),
+  }
+  await agyActivityTick([agent], deps)
+  assert.equal(lastSeen.get(agent.id), 0, 'first sight snapshots the conversation')
+  return {
+    agent, checkout, store, buffered,
+    file: path.join(checkout, 'main.tex'),
+    async step(idx, payload) {
+      const d = new Database(dbPath)
+      d.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)').run(idx, payload.step_type, payload.status, payload.step_payload)
+      d.close()
+      await agyActivityTick([agent], deps)
+    },
+    async settle() {
+      const result = await sync.submitCurrent()
+      assert.equal(result.ok, true, JSON.stringify(result))
+      return parseActorTrailers((await git(checkout, ['log', '-1', '--format=%B', result.revision])).stdout)
+    },
+  }
+}
+
+test('an AGY edit_file, settled, names the AGY agent', async t => {
+  const h = await agySettleHarness(t)
+  writeFileSync(h.file, 'An abstract with substance.\n')
+  await h.step(1, toolStepWithOutcome('edit_file', { Path: h.file, Target: 'base', Replacement: 'An abstract with substance.' },
+    { idx: 1, callId: 'call_3', outcome: 'Edited', resultText: 'Made 1 replacement.' }))
+  assert.equal(h.buffered.at(-1)?.tool, 'Edit')
+  const trailers = await h.settle()
+  assert.equal(trailers.actor, h.agent.id, `the settle names the AGY agent (got ${JSON.stringify(trailers)})`)
+  const opId = `${h.agent.id}:agy:aaaaaaaa-bbbb-4ccc-8ddd-0000000000ed#1:call_3`
+  assert.equal(h.store.state(opId)?.state, 'settled', 'the settle consumed the AGY record')
+})
+
+test('an AGY run_command that rewrites a bound file, settled, names the AGY agent', async t => {
+  const h = await agySettleHarness(t)
+  writeFileSync(h.file, 'rewritten from a shell\n')
+  await h.step(1, toolStepWithOutcome('run_command', { CommandLine: "sed -i 's/base/rewritten from a shell/' main.tex", Cwd: h.checkout },
+    { idx: 1, callId: 'call_4', exitCode: 0, resultText: '' }))
+  assert.equal(h.buffered.at(-1)?.tool, 'Bash')
+  const trailers = await h.settle()
+  assert.equal(trailers.actor, h.agent.id, `the settle names the AGY agent (got ${JSON.stringify(trailers)})`)
 })
