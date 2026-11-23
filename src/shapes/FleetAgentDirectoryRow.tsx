@@ -573,6 +573,10 @@ function FleetAgentTaskRow({ task, index }: { task: FleetAgentDirectoryTask; ind
   )
 }
 
+// Agent lists show many names in a column, so the card waits longer before
+// opening than it does over a single name in chat.
+export const AGENT_DIRECTORY_HOVER_SHOW_DELAY_MS = 900
+
 export function FleetAgentDirectoryNameColumn({
   row,
   onAgentPointerDown,
@@ -596,7 +600,7 @@ export function FleetAgentDirectoryNameColumn({
           agentId: row.id || row.exactName,
           agentName: row.displayName || row.exactName,
           agent: row.agent,
-        })
+        }, AGENT_DIRECTORY_HOVER_SHOW_DELAY_MS)
       }}
       onMouseLeave={(e) => {
         const related = e.relatedTarget instanceof HTMLElement ? e.relatedTarget : null
