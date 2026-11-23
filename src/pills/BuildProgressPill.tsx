@@ -205,6 +205,7 @@ export function BuildProgressPill({ document }: { document: SvgDocument }) {
     : null
   const building = buildingSaveLabel({
     running: saved?.runningBuild ?? null,
+    runningBuilds: saved?.runningBuilds ?? null,
     savedRevision: saved?.sourceRevision ?? null,
     savedAt: saved?.acceptedAt ?? null,
     queued: saved?.buildQueued === true,

@@ -11,21 +11,35 @@ export function buildProgressLabel({ visible, phase, detail, activityLabel, buil
 }
 
 /**
- * What a running build is building, named by its save's time, and the newer
- * save waiting behind it as a second line. Null when the server does not say
- * which save is running or when it was accepted, so the pill keeps the
- * compiler's own line.
+ * What this project's running builds are building, named by their saves'
+ * times, and the newer save waiting behind them as a second line. Two saves of
+ * one project can build at once, one per execution slot: both are named. Null
+ * when the server does not say which save is running or when it was accepted,
+ * so the pill keeps the compiler's own line.
  * @param {{ running?: { sourceRevision?: string | null, acceptedAt?: string | null } | null,
+ *   runningBuilds?: Array<{ sourceRevision?: string | null, acceptedAt?: string | null }> | null,
  *   savedRevision?: string | null, savedAt?: string | null, queued?: boolean,
  *   formatTime: (ts: number) => string }} input
  */
-export function buildingSaveLabel({ running, savedRevision = null, savedAt = null, queued = false, formatTime }) {
-  const runningAt = running?.acceptedAt ? Date.parse(running.acceptedAt) : NaN
-  if (!Number.isFinite(runningAt)) return null
-  const lines = [`building the ${formatTime(runningAt)} save`]
+export function buildingSaveLabel({ running, runningBuilds = null, savedRevision = null, savedAt = null, queued = false, formatTime }) {
+  const builds = (Array.isArray(runningBuilds) && runningBuilds.length ? runningBuilds : running ? [running] : [])
+    .map(build => ({ revision: build?.sourceRevision ?? null, at: build?.acceptedAt ? Date.parse(build.acceptedAt) : NaN }))
+  if (!builds.length || builds.some(build => !Number.isFinite(build.at))) return null
+  const lines = [builds.length === 1
+    ? `building the ${formatTime(builds[0].at)} save`
+    : `building the ${joinTimes(builds.map(build => formatTime(build.at)))} saves`]
   const latestAt = savedAt ? Date.parse(savedAt) : NaN
-  if (queued && savedRevision && running?.sourceRevision !== savedRevision && Number.isFinite(latestAt)) {
+  if (queued && savedRevision && !builds.some(build => build.revision === savedRevision) && Number.isFinite(latestAt)) {
     lines.push(`${formatTime(latestAt)} save queued`)
   }
   return lines.join('\n')
+}
+
+// "2:12 and 2:13 AM": times that end in the same AM/PM word say it once.
+function joinTimes(times) {
+  const tail = /\s[^\d\s:]+$/.exec(times[0])?.[0]
+  const parts = tail && times.every(time => time.endsWith(tail))
+    ? times.map((time, i) => (i === times.length - 1 ? time : time.slice(0, -tail.length)))
+    : times
+  return parts.length === 2 ? `${parts[0]} and ${parts[1]}` : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`
 }

@@ -131,3 +131,91 @@ test('every finished save is a wheel row at its accept time: none renamed by its
     { save: 'r0810', at: '2026-11-23T13:10:45.000Z', opens: 'shadow-a' },
   ])
 })
+
+// Two saves of one project building at once, one per execution slot (the
+// default two slots; chief's choice for (a), chat#10686757): the wheel's top row
+// is the newest save building, the pill names both saves, and as each build
+// finishes its save becomes a row at its accept time and leaves the pill.
+test('two concurrent builds of one project: the wheel and the pill as both start, the older finishes, then the newer', async t => {
+  const { sourceLifecycleStore } = await import('./project-store.mjs')
+  const { projectRevisionStatus } = await import('./project-revision-status.mjs')
+  const currency = await import('../../src/pills/build-currency.mjs')
+  const progress = await import('../../src/pills/build-progress-label.mjs')
+  const store = new BuildQueueStore(':memory:')
+  const root = mkdtempSync(join(tmpdir(), 'tlda-build-saves-'))
+  await initProjectStore(root)
+  t.after(async () => { await closeProjectStore(); rmSync(root, { recursive: true, force: true }) })
+  createProject({ name: 'paper', mainFile: 'main.tex', format: 'svg' })
+  const workers = []
+  const dispatcher = dispatch.createDispatcherWithOptions({
+    start(job, handlers) { workers.push({ job, handlers }); return { cancel() {} } },
+  }, { store, maxConcurrency: 2 })
+  const lifecycle = await sourceLifecycleStore('paper')
+  const acceptedAt = (revision, iso) => store.db.prepare('UPDATE build_submissions SET created_at = ? WHERE revision = ?').run(iso, revision)
+  const finish = async (revision, shadowVersion) => {
+    lifecycle.recordRevisionPhase('paper', revision, 'version', 'versioned', { shadowVersion, disposition: 'committed' })
+    lifecycle.recordRevisionPhase('paper', revision, 'build', 'built', { ok: true })
+    rendered = revision
+    await workers.find(worker => worker.job.sourceRevision === revision).handlers.onExit(0, null, '')
+    await settle()
+  }
+  const formatTime = ts => new Date(ts).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'UTC' }).replace(/ /g, ' ')
+  let rendered = null
+  // The wheel and pill, read through the functions the two components call,
+  // from the fields the project record sends.
+  const view = () => {
+    const rows = lifecycle.listRevisionLifecycles('paper')
+    const status = projectRevisionStatus(rows, { submission: id => store.submission(id) })
+    const runningBuilds = dispatch.runningBuildsOf?.('paper', dispatcher) ?? []
+    const record = {
+      sourceRevision: status.sourceRevision,
+      acceptSeq: status.acceptSeq,
+      buildStatus: status.status,
+      buildQueued: status.status === 'building' && dispatch.isRevisionQueued('paper', status.sourceRevision, dispatcher),
+      acceptedAt: dispatch.revisionAcceptedAt('paper', status.sourceRevision, dispatcher),
+      runningBuild: dispatch.runningBuildOf('paper', dispatcher),
+      runningBuilds,
+      builtSaves: dispatch.builtSavesOf('paper', rows, { queue: dispatcher }),
+    }
+    const renderedSeq = rows.find(row => row.sourceRevision === rendered)?.acceptSeq ?? null
+    const verdict = currency.describeBuildCurrency({
+      renderedRevision: rendered, renderedSeq, savedRevision: record.sourceRevision, savedSeq: record.acceptSeq,
+      status: record.buildStatus, queued: record.buildQueued,
+    })
+    const top = verdict.loud || verdict.state === 'stale-building' || verdict.state === 'stale-queued'
+      ? currency.wheelSaveEntryText({ state: verdict.state, savedHash: record.sourceRevision.slice(0, 7), savedTime: formatTime(Date.parse(record.acceptedAt)) })
+      : null
+    const wheel = [top, ...(currency.wheelBuiltRows(record.builtSaves) || []).map(row => formatTime(row.timestamp))].filter(Boolean)
+    const building = progress.buildingSaveLabel({
+      running: record.runningBuild, runningBuilds: record.runningBuilds,
+      savedRevision: record.sourceRevision, savedAt: record.acceptedAt, queued: record.buildQueued, formatTime,
+    })
+    const pill = progress.buildProgressLabel({ visible: false, phase: null, detail: null, activityLabel: '', building })
+    return { wheel, pill }
+  }
+
+  // An earlier save, built: 2:07.
+  await dispatcher.admitBuild('paper', { revision: 'r0207', daemonId: 'd1', branch: 'main' })
+  acceptedAt('r0207', '2026-11-23T02:07:10.000Z')
+  await settle()
+  await finish('r0207', 'shadow-a')
+  assert.deepEqual(view(), { wheel: ['2:07 AM'], pill: '' })
+
+  // 2:12 and 2:13: the second save starts its own build beside the first.
+  await dispatcher.admitBuild('paper', { revision: 'r0212', daemonId: 'd1', branch: 'main' })
+  acceptedAt('r0212', '2026-11-23T02:12:20.000Z')
+  await settle()
+  await dispatcher.admitBuild('paper', { revision: 'r0213', daemonId: 'd1', branch: 'main' })
+  acceptedAt('r0213', '2026-11-23T02:13:05.000Z')
+  await settle()
+  assert.deepEqual(workers.map(worker => worker.job.sourceRevision), ['r0207', 'r0212', 'r0213'], 'two slots: both saves build at once')
+  assert.deepEqual(view(), { wheel: ['2:13 AM · building', '2:07 AM'], pill: 'building the 2:12 and 2:13 AM saves' })
+
+  // The 2:12 build finishes: its row at 2:12, the 2:13 save still building.
+  await finish('r0212', 'shadow-b')
+  assert.deepEqual(view(), { wheel: ['2:13 AM · building', '2:12 AM', '2:07 AM'], pill: 'building the 2:13 AM save' })
+
+  // The 2:13 build finishes: idle, every save its own row at its own time.
+  await finish('r0213', 'shadow-c')
+  assert.deepEqual(view(), { wheel: ['2:13 AM', '2:12 AM', '2:07 AM'], pill: '' })
+})

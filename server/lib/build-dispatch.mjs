@@ -1882,12 +1882,21 @@ export function revisionAcceptedAt(project, revision, queue = activeDispatcher) 
  * or null. Another project's build holding the slots is not this project's.
  */
 export function runningBuildOf(project, queue = activeDispatcher) {
-  if (!queue || !project) return null
+  return runningBuildsOf(project, queue).at(-1) ?? null
+}
+
+/**
+ * Every build of this project running now, oldest save first, each with when
+ * its save was accepted. Two saves of one project can build at once, one per
+ * execution slot.
+ */
+export function runningBuildsOf(project, queue = activeDispatcher) {
+  if (!queue || !project) return []
   const { running = [] } = queue.inspect()
-  const job = running
+  return running
     .filter(candidate => candidate.name === project)
-    .sort((a, b) => (b.acceptSeq ?? 0) - (a.acceptSeq ?? 0))[0]
-  return job ? { sourceRevision: job.sourceRevision, acceptSeq: job.acceptSeq, acceptedAt: job.queuedAt ?? null } : null
+    .sort((a, b) => (a.acceptSeq ?? 0) - (b.acceptSeq ?? 0))
+    .map(job => ({ sourceRevision: job.sourceRevision, acceptSeq: job.acceptSeq, acceptedAt: job.queuedAt ?? null }))
 }
 
 /**

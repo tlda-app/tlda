@@ -47,7 +47,7 @@ import {
   serializeProjectStoreOperation,
 } from '../lib/project-store.mjs'
 import { deriveBookCollections, hasRetainedBookPage } from '../lib/book-collections.mjs'
-import { deleteProjectAndBuildSubmissions, serializedPublication, withBuildAdmissionsHeld, rerunFailedRevision, rebuildMissingArtifacts, reconcileStrandedLifecycles, acceptedRevisionBuildStatus, isRevisionQueued, killBuild, revisionAcceptedAt, runningBuildOf, builtSavesOf } from '../lib/build-dispatch.mjs'
+import { deleteProjectAndBuildSubmissions, serializedPublication, withBuildAdmissionsHeld, rerunFailedRevision, rebuildMissingArtifacts, reconcileStrandedLifecycles, acceptedRevisionBuildStatus, isRevisionQueued, killBuild, revisionAcceptedAt, runningBuildOf, runningBuildsOf, builtSavesOf } from '../lib/build-dispatch.mjs'
 
 // The wire status says `building` for a waiting build and a running one alike, as it
 // always has, so nothing that waits on it changes. This says which: true only while
@@ -779,6 +779,9 @@ router.get('/:name', async (req, res) => {
     // version wheel and build pill can name saves by time.
     acceptedAt: revisionAcceptedAt(req.params.name, durableStatus.sourceRevision),
     runningBuild: runningBuildOf(req.params.name),
+    // Every build of this project running now, oldest save first: a second
+    // save can build beside the first, one per execution slot.
+    runningBuilds: runningBuildsOf(req.params.name),
     // The saves whose builds finished, each by its accept time, for the
     // wheel's rows below the latest save.
     builtSaves: builtSavesOf(req.params.name, lifecycles),
