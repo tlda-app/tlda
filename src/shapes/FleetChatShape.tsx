@@ -5483,9 +5483,11 @@ function FleetChatInner({ shape }: { shape: any }) {
       await new Promise(r => setTimeout(r, 500))
       if (hoverSeq !== chipHoverSeq) return
       if (dragCoordinator.isActive || hasActiveFleetPill()) return
-      if (!eye.matches(':hover')) return
       prefetchChatDocument(chip)
-      const stillHovered = () => hoverSeq === chipHoverSeq && chip.isConnected && eye.matches(':hover')
+      // Still wanted until the eye's leave or dismissal path (onChipOut) moves
+      // the sequence on. Not `:hover`: a tap on the eye sets no hover on a
+      // touch screen, since the eye cancels the press the mouse events come from.
+      const stillHovered = () => hoverSeq === chipHoverSeq && chip.isConnected
       const showPopover = (html: string) => {
         const popover = document.createElement('div')
         popover.className = 'chip-hover-popover fleet-chat-shape'
@@ -5596,19 +5598,19 @@ function FleetChatInner({ shape }: { shape: any }) {
       if (chip.tagName === 'A' && !chip.hasAttribute('data-token')
         && (slidePreviewTarget(linkHref, window.location.href) || documentPreviewTarget(linkHref, window.location.href))) {
         const opened = await showAnySlidePreview(chip.getAttribute('href') || '', chip.getBoundingClientRect(), `${shape.id}:slide-link`,
-          () => hoverSeq === chipHoverSeq && chip.isConnected && eye.matches(':hover'))
+          stillHovered)
         if (opened) {
           eye.addEventListener('mouseleave', hideSlideUnlessIntoViewer, { once: true })
           return
         }
-        if (hoverSeq !== chipHoverSeq || !chip.isConnected || !eye.matches(':hover')) return
+        if (!stillHovered()) return
       }
       const projectLink = chip.tagName === 'A' && !chip.hasAttribute('data-token') ? projectLinkTarget(linkHref, window.location.href) : null
       if (projectLink) return showLoaded(loadProjectLinkPreview(projectLink))
       if (chip.dataset.docUrl) {
         const href = chip.getAttribute('href') || chip.dataset.docUrl
         const result = await loadDocumentLinkPreview(href, window.location.href)
-        if (hoverSeq !== chipHoverSeq || !chip.isConnected || !eye.matches(':hover')) return
+        if (!stillHovered()) return
         chip.dataset.linkState = result.state
         const popover = document.createElement('div')
         popover.className = 'chip-hover-popover fleet-chat-shape'
@@ -5637,7 +5639,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       const canonicalSearch = parseCanonicalSearchReference(token)
       if (canonicalEvent || canonicalSearch) {
         const rendered = await loadReferencePreview(canonicalEvent, canonicalSearch, hoverEvents, ctxRef.current)
-        if (hoverSeq !== chipHoverSeq || !chip.isConnected || !eye.matches(':hover')) return
+        if (!stillHovered()) return
         const popover = document.createElement('div')
         popover.className = 'chip-hover-popover fleet-chat-shape'
         popover.innerHTML = rendered
@@ -5698,7 +5700,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       const messageId = chipType === 'msg' ? (Number(refBody) || matchEvent?._dbId) : null
       if (messageId) {
         rendered = await loadReferencePreview({ id: messageId, canonical: `#${messageId}` }, null, hoverEvents, ctxRef.current)
-        if (hoverSeq !== chipHoverSeq || !chip.isConnected || !eye.matches(':hover')) return
+        if (!stillHovered()) return
       } else if (!matchEvent) {
         rendered = '<div class="reference-preview-unavailable">Reference unavailable in loaded messages.</div>'
       } else if (matchEvent._activity && ctxRef.current) {
