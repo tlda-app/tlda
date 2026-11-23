@@ -126,6 +126,8 @@ export function isPendingPublicationAhead(checkout, remoteHead, head) {
   }
 }
 
+const STAGE_FETCH_CONCURRENCY = 8
+
 /**
  * Stage the whole published tree, verified, before the class site is touched.
  *
@@ -145,25 +147,42 @@ export async function stagePublishedTree({ serverUrl, project, files, fetchImpl 
       if (typeof file.path !== 'string' || /[\\\0]/.test(file.path) || file.path.split('/').some(part => !part || part === '.' || part === '..')) {
         throw new Error('The publication inventory contains an unsafe relative path; nothing published')
       }
-      const path = file.path.split('/').map(encodeURIComponent).join('/')
-      const url = fileBaseUrl
-        ? `${fileBaseUrl.replace(/\/$/, '')}/${path}?_tldaPublishRaw=1`
-        : `${serverUrl.replace(/\/$/, '')}/docs/${encodeURIComponent(project)}/${prefix}${path}?_tldaPublishRaw=1`
-      const response = await fetchImpl(url, fileBaseUrl ? { credentials: 'omit', redirect: 'error' } : { headers })
-      if (!response.ok) throw new Error(`${file.path}: the server lists this file and serves ${response.status} for it at ${url}`)
-      const bytes = Buffer.from(await response.arrayBuffer())
-      const digest = createHash('sha256').update(bytes).digest('hex')
-      if (digest !== file.sha256) {
-        throw new Error(`${file.path}: served bytes are not the file the server listed (${digest.slice(0, 12)} against ${file.sha256.slice(0, 12)})`)
-      }
-      const target = join(staging, ...layout(file.path).split('/'))
-      await mkdir(dirname(target), { recursive: true })
-      await writeFile(target, bytes)
     }
+    // A deck is ~160 files (figures, reveal libs) and each request is a round
+    // trip to the server, so one at a time made the fetch the whole cost of a
+    // one-deck post. A few in flight at once; every worker settles before the
+    // staging directory is removed on failure.
+    let next = 0
+    let failure = null
+    const worker = async () => {
+      while (!failure && next < files.length) {
+        const file = files[next++]
+        try { await fetchOne(file) } catch (error) { failure ??= error }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(STAGE_FETCH_CONCURRENCY, files.length) }, worker))
+    if (failure) throw failure
     return { staging, files: files.length }
   } catch (error) {
     await rm(staging, { recursive: true, force: true })
     throw error
+  }
+
+  async function fetchOne(file) {
+    const path = file.path.split('/').map(encodeURIComponent).join('/')
+    const url = fileBaseUrl
+      ? `${fileBaseUrl.replace(/\/$/, '')}/${path}?_tldaPublishRaw=1`
+      : `${serverUrl.replace(/\/$/, '')}/docs/${encodeURIComponent(project)}/${prefix}${path}?_tldaPublishRaw=1`
+    const response = await fetchImpl(url, fileBaseUrl ? { credentials: 'omit', redirect: 'error' } : { headers })
+    if (!response.ok) throw new Error(`${file.path}: the server lists this file and serves ${response.status} for it at ${url}`)
+    const bytes = Buffer.from(await response.arrayBuffer())
+    const digest = createHash('sha256').update(bytes).digest('hex')
+    if (digest !== file.sha256) {
+      throw new Error(`${file.path}: served bytes are not the file the server listed (${digest.slice(0, 12)} against ${file.sha256.slice(0, 12)})`)
+    }
+    const target = join(staging, ...layout(file.path).split('/'))
+    await mkdir(dirname(target), { recursive: true })
+    await writeFile(target, bytes)
   }
 }
 

@@ -30,6 +30,14 @@ const git = (root, ...args) => execFileSync('git', ['-C', root, ...args], {
 }).trim()
 
 export async function runServedPublish(argv) {
+  // Each phase's wall time goes to stderr, so a real post reports where its
+  // minutes went without changing what stdout says.
+  let mark = performance.now()
+  const phase = name => {
+    const now = performance.now()
+    console.error(`timing ${name} ${((now - mark) / 1000).toFixed(2)}s`)
+    mark = now
+  }
   const [site, remote, ref, url, project, ...flags] = argv
   let staging
   let releaseLock = null
@@ -54,6 +62,7 @@ export async function runServedPublish(argv) {
   const inventoryPath = `/api/projects/${encodeURIComponent(project)}/published-tree?tree=rendered&deriveHomework=1`
   const inventory = await read(inventoryPath)
   if (!inventory.files?.length && !inventory.homeworkInputs?.length) throw new Error(`${project} has no served build to post`)
+  phase('inventory')
   let files = inventory.files
   let pages = files.filter(file => /\.html?$/.test(file.path)).map(file => `static/book/${file.path}`)
   if (!pages.length && !inventory.homeworkInputs?.length) throw new Error(`${project} has no served HTML page`)
@@ -82,13 +91,16 @@ export async function runServedPublish(argv) {
       return { remoteHead, pendingAhead }
     }
     const initialDestination = verifyDestination()
+    phase('destination')
     const prepared = await stagePublishedTree({ serverUrl: base, project, files: inventory.files, headers, half: '' })
     staging = prepared.staging
+    phase(`fetch(${inventory.files.length} files)`)
     const fingerprint = value => JSON.stringify({ files: (value.files || []).map(file => `${file.path}:${file.sha256}`).sort(), homeworkInputs: value.homeworkInputs || [] })
     if (fingerprint(await read(inventoryPath)) !== fingerprint(inventory)) {
       throw new Error(`${project}'s served build changed while being fetched; nothing placed`)
     }
     verifyDestination()
+    phase('recheck')
     // The page's recorded revision, never the binding's current tip, supplies
     // the course generator. The public command and posting selection stay the same.
     for (const root of [...roots].filter(isHomeworkMaster)) {
@@ -132,6 +144,7 @@ export async function runServedPublish(argv) {
       pages = files.filter(file => /\.html?$/.test(file.path)).map(file => `static/book/${file.path}`)
       verifyDestination()
     }
+    phase('classroom')
     console.log(`Refresh ${project}: ${files.length} files from its served build${[...roots].some(isHomeworkMaster) ? ' and checked classroom handout' : '; no rendering'}`)
     for (const page of pages) console.log(`page ${page}`)
     if (dryRun) {
@@ -164,7 +177,9 @@ export async function runServedPublish(argv) {
         }
       }
       git(target, 'add', '--', ...placed)
+      phase('place')
       const reader = await refreshPublishedSiteReader(target, { decorateFiles: pages })
+      phase('reader')
       const stripScript = process.env.CLASS_PUBLISH_STRIP
       const placedPages = placed.filter(path => /\.html?$/i.test(path))
       if (stripScript) {
@@ -188,6 +203,7 @@ export async function runServedPublish(argv) {
       for (const relZip of placed.filter(path => /-handout\.zip$/i.test(path))) {
         assertCleanHandoutArchive(await readFile(join(target, relZip)), relZip)
       }
+      phase('gates')
       git(target, 'add', '--', ...placed, ...reader.files)
       const allowed = new Set([...placed, ...reader.files])
       const changed = git(target, 'diff', '--cached', '--name-only', '-z').split('\0').filter(Boolean)
@@ -218,6 +234,7 @@ export async function runServedPublish(argv) {
         }
         git(target, 'commit', '-m', `Post served ${project}`)
         execFileSync('git', ['-C', target, '-c', 'http.postBuffer=524288000', 'push', remote, `HEAD:${ref}`], { stdio: 'inherit' })
+        phase('commit+push')
         console.log(`Posted ${project} via ${remote}`)
       }
     }
