@@ -53,7 +53,6 @@ import {
   dispatchManagedAnnotationViewerHide,
   dispatchManagedAnnotationViewerRequest,
 } from '../wm/annotation-viewer-surface'
-import { bindPreviewEyes, insertPreviewEyes } from '../previewEye'
 import { cancelWMDrop, currentWMDropPointer, finishWMDrop, updateWMDrop } from '../wm/drop-targets'
 
 // CodeMirror imports
@@ -921,10 +920,9 @@ export class MathNoteShapeUtil extends BaseBoxShapeUtil<any> {
     useEffect(() => {
       const el = contentRef.current
       if (!el) return
-      // The eye before a doc-link is its preview trigger (src/previewEye.ts);
-      // resting on the link's words previews nothing.
-      function onMouseOver(target: HTMLElement) {
-        if (!pageDoc) return
+      function onMouseOver(e: MouseEvent) {
+        const target = (e.target as HTMLElement).closest('.doc-link') as HTMLElement | null
+        if (!target || !pageDoc) return
         if (target.classList.contains('doc-link-unresolved')) return
         if (docLinkHoverTimerRef.current) clearTimeout(docLinkHoverTimerRef.current)
         docLinkHoverTimerRef.current = setTimeout(() => {
@@ -957,28 +955,19 @@ export class MathNoteShapeUtil extends BaseBoxShapeUtil<any> {
 	          })
 	        }, 800)
 	      }
-      function onMouseOut(related: Element | null) {
+      function onMouseOut(e: MouseEvent) {
+        const target = e.target as HTMLElement
+        if (!target.closest('.doc-link')) return
+	        const related = e.relatedTarget as HTMLElement | null
 	        if (related?.closest('.annotation-viewer')) return
 	        if (docLinkHoverTimerRef.current) clearTimeout(docLinkHoverTimerRef.current)
 	        dispatchManagedAnnotationViewerHide()
 	      }
-      const docLinkSelector = '.doc-link:not(.doc-link-unresolved)'
-      insertPreviewEyes(el, docLinkSelector)
-      const eyeObserver = new MutationObserver(records => {
-        for (const record of records) {
-          for (const node of Array.from(record.addedNodes)) {
-            if (node instanceof Element) insertPreviewEyes(node, docLinkSelector)
-          }
-        }
-      })
-      eyeObserver.observe(el, { childList: true, subtree: true })
-      const unbindEyes = bindPreviewEyes(el, '.doc-link', {
-        open: link => onMouseOver(link),
-        close: (_link, _eye, related) => onMouseOut(related),
-      })
+      el.addEventListener('mouseover', onMouseOver)
+      el.addEventListener('mouseout', onMouseOut)
       return () => {
-        eyeObserver.disconnect()
-        unbindEyes()
+        el.removeEventListener('mouseover', onMouseOver)
+        el.removeEventListener('mouseout', onMouseOut)
         if (docLinkHoverTimerRef.current) clearTimeout(docLinkHoverTimerRef.current)
       }
     }, [pageDoc, editor])

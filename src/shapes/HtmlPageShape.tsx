@@ -22,7 +22,6 @@ import { presentationLocationMatchesPage, presentationRoute } from '../presentat
 import { createMeasuredGeometryWriter } from '../measuredGeometryWrite'
 import { ANCHOR_RESOLVE_TIMEOUT_MS, bookMemberLinkPath, createLinkPeekTracker, createNavigateDedupe, docviewInLayoutExtent, findNavigateTargetShape, iframeServesShapeId, isFailedDocumentLoad, htmlPageReloadUrl, resolvePageLinkPreviewHref, workspaceLinkHref } from '../html-page-navigation-helpers'
 import { goToDeckPlace, hideSlide, showAnySlidePreview } from '../sourceSlideHover'
-import { eyeTriggerOpens, linkPreviewMode } from '../previewEye'
 import { getDeviceId, getHumanId, isDeviceReady } from '../fleet/fleet-data.mjs'
 import { dispatchManagedAnnotationViewerRequest } from '../wm/annotation-viewer-surface'
 import { htmlMarkedElementNear, htmlSlideCanvasBox } from '../htmlSourceAnchors'
@@ -1268,7 +1267,6 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
       }
       if (e.data?.type === 'tlda-page-link-hover') {
         if (e.data.shapeId && e.data.shapeId !== shape.id) return
-        if (!eyeTriggerOpens(e.data.eyeTrigger, linkPreviewMode())) return
         clearPageLinkHover(false)
         const seq = pageLinkHoverSeqRef.current
         const chipRect = topLevelChipRect()
@@ -1359,7 +1357,6 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
       }
       if (e.data?.type === 'tlda-doc-link-hover') {
         if (e.data?.shapeId && e.data.shapeId !== shape.id) return
-        if (!eyeTriggerOpens(e.data.eyeTrigger, linkPreviewMode())) return
         clearDocLinkTimers()
         docLinkHoverTimerRef.current = setTimeout(() => {
           docLinkHoverTimerRef.current = null

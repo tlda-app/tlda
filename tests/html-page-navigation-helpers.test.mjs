@@ -358,7 +358,7 @@ async function loadInjectedPage(bodyHtml, url = 'https://app.test/docs/homework-
   return { dom, posted }
 }
 
-test('chapter bridge: the eye before anchored deck, homework, and cross-file quarto-xref links posts tlda-page-link-hover and tlda-page-link-out; the words post nothing', async () => {
+test('chapter bridge: hovering anchored deck, homework, and cross-file quarto-xref links posts tlda-page-link-hover and tlda-page-link-out', async () => {
   const { dom, posted } = await loadInjectedPage([
     '<a id="deck-link" href="../decks/nsw-precision-nov05.html#their-peers"><span>their peers</span></a>',
     '<a id="sol-xref" class="quarto-xref" href="homework-06-solutions.html#exr-vote-share-allocation">Exercise 6.2</a>',
@@ -369,17 +369,7 @@ test('chapter bridge: the eye before anchored deck, homework, and cross-file qua
 
   const deckLink = dom.window.document.getElementById('deck-link')
   const deckSpan = deckLink.querySelector('span')
-  // Previews open from the eye before a link (src/previewEye.ts); its words post nothing.
-  const eyeOf = link => {
-    const eye = link.previousElementSibling
-    assert.ok(eye?.classList.contains('tlda-preview-eye'), `an eye stands before #${link.id}`)
-    return eye
-  }
   deckSpan.dispatchEvent(new dom.window.MouseEvent('mouseover', { bubbles: true }))
-  deckLink.dispatchEvent(new dom.window.MouseEvent('mouseout', { bubbles: true, clientX: 40, clientY: 55 }))
-  assert.deepEqual(posted.map(p => p.data?.type).filter(type => /^tlda-page-link-/.test(type)), [])
-  const deckEye = eyeOf(deckLink)
-  deckEye.dispatchEvent(new dom.window.MouseEvent('mouseover', { bubbles: true }))
   const hoverMsgs = posted.filter(p => p.data?.type === 'tlda-page-link-hover')
   assert.equal(hoverMsgs.length, 1)
   assert.equal(hoverMsgs[0].data.shapeId, 'shape:homework-07-page-0')
@@ -387,26 +377,26 @@ test('chapter bridge: the eye before anchored deck, homework, and cross-file qua
   assert.equal(hoverMsgs[0].data.targetPath, '../decks/nsw-precision-nov05.html')
   assert.equal(hoverMsgs[0].data.anchor, 'their-peers')
   assert.equal(hoverMsgs[0].data.text, 'their peers')
-  assert.equal(hoverMsgs[0].data.eyeTrigger, 'hover')
 
-  deckEye.dispatchEvent(new dom.window.MouseEvent('mouseout', { bubbles: true, clientX: 40, clientY: 55 }))
+  // Moving between elements inside the same anchor must not emit mouseout or duplicate hover.
+  deckLink.dispatchEvent(new dom.window.MouseEvent('mouseout', { bubbles: true, relatedTarget: deckSpan }))
+  assert.equal(posted.filter(p => p.data?.type === 'tlda-page-link-out').length, 0)
+
+  deckLink.dispatchEvent(new dom.window.MouseEvent('mouseout', { bubbles: true, clientX: 40, clientY: 55 }))
   const outMsgs = posted.filter(p => p.data?.type === 'tlda-page-link-out')
   assert.equal(outMsgs.length, 1)
   assert.equal(outMsgs[0].data.clientX, 40)
   assert.equal(outMsgs[0].data.clientY, 55)
 
-  // Cross-file quarto-xref has an eye that posts tlda-page-link-hover, while same-document quarto-xref and anchorless links get none.
+  // Cross-file quarto-xref posts tlda-page-link-hover, while same-document quarto-xref and anchorless links do not.
   posted.length = 0
-  eyeOf(dom.window.document.getElementById('sol-xref')).dispatchEvent(new dom.window.MouseEvent('mouseover', { bubbles: true }))
+  dom.window.document.getElementById('sol-xref').dispatchEvent(new dom.window.MouseEvent('mouseover', { bubbles: true }))
   assert.equal(posted.filter(p => p.data?.type === 'tlda-page-link-hover').length, 1)
   assert.equal(posted[0].data.targetPath, 'homework-06-solutions.html')
   assert.equal(posted[0].data.anchor, 'exr-vote-share-allocation')
 
   posted.length = 0
-  for (const id of ['local-xref', 'bare-link']) {
-    const link = dom.window.document.getElementById(id)
-    assert.equal(link.previousElementSibling?.classList.contains('tlda-preview-eye') ?? false, false, `#${id} gets no eye`)
-    link.dispatchEvent(new dom.window.MouseEvent('mouseover', { bubbles: true }))
-  }
+  dom.window.document.getElementById('local-xref').dispatchEvent(new dom.window.MouseEvent('mouseover', { bubbles: true }))
+  dom.window.document.getElementById('bare-link').dispatchEvent(new dom.window.MouseEvent('mouseover', { bubbles: true }))
   assert.equal(posted.filter(p => p.data?.type === 'tlda-page-link-hover').length, 0)
 })

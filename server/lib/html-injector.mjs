@@ -385,89 +385,6 @@ const FAULT_BEACON_SCRIPT = `
 </script>
 `
 
-// The link preview eye (src/previewEye.ts) inside rendered pages and decks.
-// Frames do not load the app's stylesheet, so the eye's rules from
-// src/shapes/fleet-chat.css travel inline.
-const PREVIEW_EYE_CSS = [
-  '.tlda-preview-eye{appearance:none;border:0;background:transparent;padding:0 2px;font-size:10px;line-height:1;cursor:pointer;opacity:0;transition:opacity 120ms ease;user-select:none;}',
-  ".tlda-preview-eye::before{content:'\\1F441';}",
-  ':hover>.tlda-preview-eye{opacity:0.55;}',
-  '.tlda-preview-eye:hover{opacity:1;}',
-  '@media (hover:none){.tlda-preview-eye{opacity:0.55;}}',
-].join('\n')
-
-// Bridge half of the eye. tldaPreviewEyes(selector, accept, open, close) puts
-// an empty eye before each outermost link matching selector and accept, and
-// calls open(link, 'hover'|'click') when the eye is rested on or clicked, and
-// close(link, event) when the pointer leaves it. The parent decides whether a
-// trigger opens under the reader's Link previews setting. The eye is a
-// sibling, so the link's own click and pointerdown paths never see it.
-export const PREVIEW_EYE_BRIDGE = `
-  function tldaPreviewEyes(selector, accept, open, close) {
-    var eyeClass = 'tlda-preview-eye';
-    function insert(root) {
-      if (!root || !root.querySelectorAll) return;
-      var links = Array.prototype.slice.call(root.querySelectorAll(selector));
-      if (root.matches && root.matches(selector)) links.unshift(root);
-      for (var i = 0; i < links.length; i++) {
-        var link = links[i];
-        if (link.parentElement && link.parentElement.closest(selector)) continue;
-        if (!accept(link)) continue;
-        var prev = link.previousElementSibling;
-        if (prev && prev.classList.contains(eyeClass)) continue;
-        var eye = document.createElement('span');
-        eye.className = eyeClass;
-        eye.setAttribute('role', 'button');
-        eye.setAttribute('aria-label', 'Preview');
-        eye.setAttribute('title', 'Preview');
-        link.parentNode.insertBefore(eye, link);
-      }
-    }
-    function hit(target) {
-      var eye = target && target.closest ? target.closest('.' + eyeClass) : null;
-      var link = eye && eye.nextElementSibling;
-      return link && link.matches(selector) ? { eye: eye, link: link } : null;
-    }
-    function start() {
-      var style = document.createElement('style');
-      style.textContent = ${JSON.stringify(PREVIEW_EYE_CSS)};
-      (document.head || document.documentElement).appendChild(style);
-      insert(document.body);
-      new MutationObserver(function(records) {
-        for (var r = 0; r < records.length; r++) {
-          var added = records[r].addedNodes;
-          for (var n = 0; n < added.length; n++) {
-            if (added[n].nodeType === 1 && !added[n].classList.contains(eyeClass)) insert(added[n]);
-          }
-        }
-      }).observe(document.body, { childList: true, subtree: true });
-    }
-    if (document.body) start();
-    else document.addEventListener('DOMContentLoaded', start);
-    document.addEventListener('mouseover', function(e) {
-      var h = hit(e.target);
-      if (!h || (e.relatedTarget && h.eye.contains(e.relatedTarget))) return;
-      open(h.link, 'hover');
-    }, true);
-    document.addEventListener('mouseout', function(e) {
-      var h = hit(e.target);
-      if (!h || (e.relatedTarget && h.eye.contains(e.relatedTarget))) return;
-      close(h.link, e);
-    }, true);
-    // No text selection or drag from the eye; the page's own pointerdown
-    // report to the parent still runs.
-    document.addEventListener('pointerdown', function(e) {
-      if (hit(e.target)) e.preventDefault();
-    }, true);
-    document.addEventListener('click', function(e) {
-      var h = hit(e.target);
-      if (!h) return;
-      e.preventDefault();
-      open(h.link, 'click');
-    }, true);
-  }
-`
-
 const RENDERED_LINE_MEASUREMENT_BRIDGE = `
   // Installed by the Reveal bridge after init. Ordinary document rasters do
   // not request a fragment snapshot and retain their existing path.
@@ -1795,7 +1712,6 @@ const BRIDGE_SCRIPT = `
   var tldaWheelOwner = 'page';
   var tldaWheelViewportId = '';
 ${RENDERED_LINE_MEASUREMENT_BRIDGE}
-${PREVIEW_EYE_BRIDGE}
 
   // Keep the static content layout, including its named grid tracks. The app
   // supplies navigation around the embedded chapter, so Quarto's duplicate
@@ -2087,23 +2003,24 @@ ${PREVIEW_EYE_BRIDGE}
       return /^\\/docs\\/[^/]+\\/.+\\.html(?:\\?|$)/i.test(info.targetPath || '');
     }
 
-    // Previews open from the eye before a link (src/previewEye.ts), never
-    // from its words. The payload is still built from the link.
-    if (window.parent !== window) {
-      tldaPreviewEyes('.doc-link, a[href]', function(link) {
-        if (link.classList.contains('doc-link')) return !link.classList.contains('doc-link-unresolved');
-        if (window.location.search.indexOf('_tldaH=') !== -1) return false;
-        return isPreviewablePageLink(parsePageLinkAnchor(link), link);
-      }, function(link, trigger) {
-        if (link.classList.contains('doc-link')) {
-          var payload = docLinkPayload(link);
-          payload.type = 'tlda-doc-link-hover';
-          payload.eyeTrigger = trigger;
-          window.parent.postMessage(payload, '*');
-          return;
-        }
-        var info = parsePageLinkAnchor(link);
-        var rect = link.getBoundingClientRect();
+    document.addEventListener('mouseover', function(e) {
+      var link = e.target.closest && e.target.closest('.doc-link');
+      if (link) {
+        if (link.classList.contains('doc-link-unresolved')) return;
+        var payload = docLinkPayload(link);
+        payload.type = 'tlda-doc-link-hover';
+        if (window.parent !== window) window.parent.postMessage(payload, '*');
+        return;
+      }
+      if (window.location.search.indexOf('_tldaH=') !== -1) return;
+      var a = e.target.closest && e.target.closest('a[href]');
+      if (!a) return;
+      var related = e.relatedTarget;
+      if (related && related.closest && related.closest('a[href]') === a) return;
+      var info = parsePageLinkAnchor(a);
+      if (!isPreviewablePageLink(info, a)) return;
+      var rect = a.getBoundingClientRect();
+      if (window.parent !== window) {
         window.parent.postMessage({
           type: 'tlda-page-link-hover',
           shapeId: shapeId,
@@ -2119,21 +2036,36 @@ ${PREVIEW_EYE_BRIDGE}
             width: rect.width,
             height: rect.height,
           },
-          eyeTrigger: trigger,
         }, '*');
-      }, function(link, e) {
-        if (link.classList.contains('doc-link')) {
+      }
+    }, true);
+
+    document.addEventListener('mouseout', function(e) {
+      var link = e.target.closest && e.target.closest('.doc-link');
+      if (link) {
+        var related = e.relatedTarget;
+        if (related && related.closest && related.closest('.doc-link') === link) return;
+        if (window.parent !== window) {
           window.parent.postMessage({ type: 'tlda-doc-link-out', shapeId: shapeId }, '*');
-          return;
         }
+        return;
+      }
+      if (window.location.search.indexOf('_tldaH=') !== -1) return;
+      var a = e.target.closest && e.target.closest('a[href]');
+      if (!a) return;
+      var relatedOut = e.relatedTarget;
+      if (relatedOut && relatedOut.closest && relatedOut.closest('a[href]') === a) return;
+      var info = parsePageLinkAnchor(a);
+      if (!isPreviewablePageLink(info, a)) return;
+      if (window.parent !== window) {
         window.parent.postMessage({
           type: 'tlda-page-link-out',
           shapeId: shapeId,
           clientX: e.clientX,
           clientY: e.clientY,
         }, '*');
-      });
-    }
+      }
+    }, true);
 
     function postDocLinkClick(e, docLink) {
       if (!docLink || docLink.classList.contains('doc-link-unresolved')) return false;
@@ -3124,7 +3056,6 @@ const SLIDES_BRIDGE_SCRIPT = `
   var shapeId = params.get('_tldaShape') || '';
   var indexh = parseInt(params.get('_tldaH') || '0', 10);
   var indexv = parseInt(params.get('_tldaV') || '0', 10);
-${PREVIEW_EYE_BRIDGE}
   var deckMode = params.get('_tldaDeck') === '1';
   var captureHold = deckMode && params.get('_tldaCapture') === '1';
   // Legacy per-slide iframes lock to their slide; a standalone deck page
@@ -5014,12 +4945,11 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         !((a.classList && a.classList.contains('quarto-xref')) && !info.targetFile)
       );
     }
-    // Previews open from the eye before a link (src/previewEye.ts), never
-    // from its words. The payload is still built from the link.
-    tldaPreviewEyes('a[href]', function(a) {
-      return previewable(infoFor(a), a);
-    }, function(a, trigger) {
+    document.addEventListener('mouseover', function(e) {
+      var a = e.target.closest && e.target.closest('a[href]');
+      if (!a || (e.relatedTarget && a.contains(e.relatedTarget))) return;
       var info = infoFor(a);
+      if (!previewable(info, a)) return;
       var r = a.getBoundingClientRect();
       window.parent.postMessage(Object.assign({
         type: 'tlda-page-link-hover',
@@ -5033,15 +4963,18 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
           width: r.width,
           height: r.height,
         },
-      }, info, { eyeTrigger: trigger }), '*');
-    }, function(a, e) {
+      }, info), '*');
+    }, true);
+    document.addEventListener('mouseout', function(e) {
+      var a = e.target.closest && e.target.closest('a[href]');
+      if (!a || (e.relatedTarget && a.contains(e.relatedTarget)) || !previewable(infoFor(a), a)) return;
       window.parent.postMessage({
         type: 'tlda-page-link-out',
         shapeId: shapeId,
         clientX: e.clientX,
         clientY: e.clientY,
       }, '*');
-    });
+    }, true);
     document.addEventListener('click', function(e) {
       if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       var a = e.target.closest && e.target.closest('a[href]');
