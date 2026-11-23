@@ -958,7 +958,7 @@ export class MathNoteShapeUtil extends BaseBoxShapeUtil<any> {
 	        }, 800)
 	      }
       function onMouseOut(related: Element | null) {
-	        if (related?.closest('.annotation-viewer')) return
+	        if (related?.closest('.annotation-viewer')) return false
 	        if (docLinkHoverTimerRef.current) clearTimeout(docLinkHoverTimerRef.current)
 	        dispatchManagedAnnotationViewerHide()
 	      }

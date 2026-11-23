@@ -5445,7 +5445,7 @@ function FleetChatInner({ shape }: { shape: any }) {
 	    }
 
     function onDocLinkEyeOut(related: Element | null) {
-      if (related?.closest('.annotation-viewer')) return
+      if (related?.closest('.annotation-viewer')) return false
       if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
       dispatchManagedAnnotationViewerHide()
     }
@@ -5736,11 +5736,16 @@ function FleetChatInner({ shape }: { shape: any }) {
       }
     }
 
-    function onChipOut(chip: HTMLElement, _eye: HTMLElement, related: Element | null) {
+    function onChipOut(chip: HTMLElement, _eye: HTMLElement, related: Element | null, dismiss: boolean) {
       forgetPrefetchedChatDocument(chip)
       ++chipHoverSeq
       chipHoverAbort?.abort()
-      if (related?.closest('.chip-hover-popover')) return
+      if (related?.closest('.chip-hover-popover')) return false
+      // Dismissed: gone now, whatever a phone still counts as hovered.
+      if (dismiss) {
+        document.querySelector('.chip-hover-popover')?.remove()
+        return
+      }
       const leaveSeq = chipHoverSeq
       setTimeout(() => {
         if (leaveSeq === chipHoverSeq && !document.querySelector('.chip-hover-popover:hover')) {
@@ -5919,7 +5924,7 @@ function FleetChatInner({ shape }: { shape: any }) {
 
     function onAnnotationOut(related: Element | null) {
       // Check if moving into the viewer itself
-	      if (related?.closest('.annotation-viewer')) return
+	      if (related?.closest('.annotation-viewer')) return false
 	      if (annotationHoverTimerRef.current) clearTimeout(annotationHoverTimerRef.current)
 	      dispatchManagedAnnotationViewerHide()
 	    }

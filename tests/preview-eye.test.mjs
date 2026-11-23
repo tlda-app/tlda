@@ -119,3 +119,93 @@ test('bound eyes open by the setting, close on leaving, and never press the link
     assert.deepEqual(calls, [], 'unbound')
   }
 })
+
+// Skip, on his iPhone: "I clicked the … eye on something … and the thing popped
+// up and then I clicked off, and it didn't go away." A phone sends the leave
+// path's `mouseout` only when the next tap lands on something it treats as
+// clickable, so a tap elsewhere has to close the preview by itself.
+function boundTouch(mode = 'click') {
+  const m = load('<p><a id="a" href="/x">task</a></p><div id="preview"><span id="inside">preview</span></div><div id="elsewhere">log</div><textarea id="composer"></textarea>', mode)
+  m.insertPreviewEyes(m.root, 'a[href]')
+  const calls = []
+  // The surface's own leave path: a press inside its preview keeps it.
+  const unbind = m.bindPreviewEyes(m.root, 'a[href]', {
+    open: link => calls.push(['open', link.id]),
+    close: (link, _eye, related, dismiss) => {
+      if (related?.closest('#preview')) return false
+      calls.push(['close', link.id, related?.id ?? null, dismiss])
+    },
+  })
+  const eye = m.root.querySelector('#a').previousElementSibling
+  const pointer = (target, type, init = {}) => {
+    const event = new m.dom.window.PointerEvent(type, { bubbles: true, cancelable: true, pointerType: 'touch', clientX: 10, clientY: 10, ...init })
+    target.dispatchEvent(event)
+    return event
+  }
+  const tap = (target, init) => { pointer(target, 'pointerdown', init); pointer(target, 'pointerup', init) }
+  return { m, calls, eye, pointer, tap, unbind, $: id => m.dom.window.document.getElementById(id) }
+}
+
+test('a tap on the eye opens its preview, though the chat sends no click after a tap', () => {
+  for (const mode of ['click', 'hover']) {
+    const t = boundTouch(mode)
+    t.tap(t.eye)
+    assert.deepEqual(t.calls, [['open', 'a']], `${mode}: the lift of a tap opens`)
+    // Where a click does follow the tap, it does not open a second time.
+    t.m.fire(t.eye, 'click')
+    assert.deepEqual(t.calls, [['open', 'a']])
+    t.calls.length = 0
+    // A finger that moved was scrolling.
+    t.pointer(t.eye, 'pointerdown', { clientX: 10, clientY: 10 })
+    t.pointer(t.eye, 'pointerup', { clientX: 10, clientY: 60 })
+    assert.deepEqual(t.calls.filter(c => c[0] === 'open'), [])
+    t.unbind()
+  }
+})
+
+test('a tap outside the eye closes the open preview; a tap inside the preview keeps it', () => {
+  const t = boundTouch()
+  t.tap(t.eye)
+  t.calls.length = 0
+  t.tap(t.$('inside'))
+  assert.deepEqual(t.calls, [], 'pressing inside the preview keeps it')
+  t.tap(t.$('elsewhere'))
+  assert.deepEqual(t.calls, [['close', 'a', 'elsewhere', true]])
+  t.calls.length = 0
+  t.tap(t.$('elsewhere'))
+  assert.deepEqual(t.calls, [], 'nothing open, nothing to close')
+  // The composer is outside too: pressing it closes the preview and is not
+  // itself prevented, so the field takes focus and its keys as before.
+  t.tap(t.eye)
+  t.calls.length = 0
+  const down = t.pointer(t.$('composer'), 'pointerdown')
+  assert.equal(down.defaultPrevented, false)
+  assert.deepEqual(t.calls, [['close', 'a', 'composer', true]])
+  // A mouse press outside closes the same way.
+  t.tap(t.eye)
+  t.calls.length = 0
+  t.pointer(t.$('elsewhere'), 'pointerdown', { pointerType: 'mouse' })
+  assert.deepEqual(t.calls, [['close', 'a', 'elsewhere', true]])
+  t.unbind()
+})
+
+test('Esc closes the open preview, and leaves typing alone otherwise', () => {
+  const t = boundTouch()
+  t.m.fire(t.eye, 'click')
+  t.calls.length = 0
+  const key = (k) => {
+    const event = new t.m.dom.window.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true })
+    t.$('composer').dispatchEvent(event)
+    return event
+  }
+  assert.equal(key('a').defaultPrevented, false)
+  assert.deepEqual(t.calls, [])
+  key('Escape')
+  assert.deepEqual(t.calls, [['close', 'a', null, true]])
+  t.calls.length = 0
+  t.unbind()
+  t.m.fire(t.eye, 'click')
+  t.tap(t.$('elsewhere'))
+  key('Escape')
+  assert.deepEqual(t.calls, [], 'unbound')
+})
