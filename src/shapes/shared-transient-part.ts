@@ -11,7 +11,9 @@ import { htmlIframeElements, whenHtmlIframeLoaded } from '../htmlIframeRegistry'
  * the same document is served. See POST /api/projects/:name/parts/transient.
  */
 
-type TransientSource = { sourceUrl?: string; sourceProject?: string; sourcePath?: string; title?: string }
+// `clicked` marks a click or Go: a use, which keeps the part recent in the
+// project's transient-part cache. A share is not marked.
+type TransientSource = { sourceUrl?: string; sourceProject?: string; sourcePath?: string; title?: string; clicked?: boolean }
 type Committed = Promise<{ ok: true; outputFile: string } | { ok: false; error: string }>
 
 export async function writeTransientPart(projectName: string, body: TransientSource) {

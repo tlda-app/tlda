@@ -1069,6 +1069,43 @@ test('a shared Markdown upload or a link to another project\'s Markdown writes i
   assert.equal(h.markdownPanels.length, 0, 'no column opens by itself')
 })
 
+test('50 live shares render nothing on the canvas: no shape, column, card or iframe, and no part page is fetched, until a click', async () => {
+  const N = 50
+  const lines = Array.from({ length: N }, (_, i) => i % 2
+    ? `<div class="chat-line" data-msg-id="${500 + i}"><span class="md-file-card" data-url="/api/file?path=%2Fuploads%2F17955${i}-notes-${i}.md" data-path="notes-${i}.md">notes-${i}.md</span></div>`
+    : `<div class="chat-line" data-msg-id="${500 + i}"><a class="chat-link" data-doc-url="/docs/notes/week-${i}.html" href="/docs/notes/app/week-${i}.html">week ${i}</a></div>`)
+  const h = transientHarness({ html: lines.join('') })
+  h.imports['./document-download.mjs'].documentSourceFile = async ({ url }) => ({ owner: 'notes', file: url.replace(/^\/docs\/notes\/(.*)\.html$/, '$1.md'), version: null })
+  // Every way this module reaches the canvas, recorded: the HUD editor and the
+  // page's main editor are proxies that log any call at all.
+  const editorCalls = []
+  const spyEditor = new Proxy({}, { get: (_target, key) => (...args) => { editorCalls.push(String(key)); return undefined } })
+  h.imports['../wm/editor-host-bridge'].getHudEditor = () => spyEditor
+  h.dom.window.__tldraw_editor__ = spyEditor
+  const root = h.dom.window.document.querySelector('main')
+  // Messages arrive live one at a time, as the chat notes and renders them.
+  for (let i = 0; i < N; i++) {
+    h.api.noteSharedChatMessages([{ _dbId: 500 + i, from: 'fleet:writer' }], ['reader'])
+    h.api.preopenSharedChatDocuments(root)
+    await settled()
+  }
+  await settled(); await settled()
+  const writes = h.calls.filter(call => call.url === '/api/projects/course/parts/transient')
+  assert.equal(writes.length, N, `every share writes its transient part (${writes.length} of ${N})`)
+  assert.ok(writes.every(call => call.method === 'POST' && call.body.clicked === undefined), 'a share is not a use')
+  assert.deepEqual(h.calls.filter(call => !call.url.endsWith('/parts/transient')), [], 'nothing else is requested: no commit, no part page')
+  assert.equal(h.requests.filter(url => typeof url === 'string' && /^\/docs\/[^/]+\/parts\/.+\.html/.test(url)).length, 0, 'no /docs/<p>/parts/*.html is fetched')
+  assert.equal(h.markdownPanels.length, 0, 'no column or panel')
+  assert.equal(h.opened.length, 0, 'no card, chat or viewer')
+  assert.deepEqual(editorCalls, [], 'no editor call of any kind, so no shape')
+  assert.equal(h.dom.window.document.querySelectorAll('iframe').length, 0, 'no iframe')
+  // Positive control: the same instruments see a click render.
+  h.api.openLiveMarkdownViewer({ mainEditor: spyEditor, clientPoint: { x: 0, y: 0 }, title: 'notes-1.md', sourcePath: 'notes-1.md', sourceUrl: '/api/file?path=%2Fuploads%2F179551-notes-1.md', projectName: 'course', logPrefix: 'test' })
+  await settled(); await settled()
+  assert.equal(h.markdownPanels.length, 1, 'a click opens the column')
+  assert.match(h.markdownPanels[0][5], /^\/docs\/course\/parts\/p1\.html/, 'and only then addresses the part page')
+})
+
 for (const via of ['click', 'Go']) {
   test(`${via} on a shared Markdown upload shows it before the commit finishes, commits it as before, then swaps and deletes the transient part`, async () => {
     const h = transientHarness()
@@ -1082,7 +1119,7 @@ for (const via of ['click', 'Go']) {
     assert.match(h.markdownPanels[0][5], /^\/docs\/course\/parts\/p1\.html\?t=\d+$/)
     const commit = h.calls.find(call => call.url === '/api/projects/course/parts')
     assert.deepEqual(commit.body, { sourcePath: 'notes.md', sourceUrl }, 'the click path commits exactly as before')
-    assert.deepEqual(h.calls.find(call => call.url.endsWith('/parts/transient')).body, { sourceUrl, title: 'notes.md' })
+    assert.deepEqual(h.calls.find(call => call.url.endsWith('/parts/transient')).body, { sourceUrl, title: 'notes.md', clicked: true }, 'a click is a use of the cached part')
     assert.equal(h.updates.length, 0)
     h.served('1795-notes.html')
     await settled(); await settled()
@@ -1100,7 +1137,7 @@ for (const via of ['chat link', 'paper link']) {
     if (via === 'chat link') h.api.openChatPlaceLink(h.editor, h.target)
     else h.api.openPaperDocumentLink(h.editor, { x: 0, y: 0 }, '/docs/notes/week-1.html')
     await settled(); await settled()
-    assert.deepEqual(h.calls.find(call => call.url.endsWith('/parts/transient')).body, { sourceProject: 'notes', sourcePath: 'week-1.md', title: via === 'chat link' ? 'week 1' : 'week-1.html' })
+    assert.deepEqual(h.calls.find(call => call.url.endsWith('/parts/transient')).body, { sourceProject: 'notes', sourcePath: 'week-1.md', title: via === 'chat link' ? 'week 1' : 'week-1.html', clicked: true })
     assert.deepEqual(h.calls.find(call => call.url === '/api/projects/course/parts').body, { sourcePath: 'week-1.md', sourceProject: 'notes' })
     assert.match(h.markdownPanels[0][5], /^\/docs\/course\/parts\/p1\.html/, 'shown in the open project, not as the other project\'s card')
     h.served('notes/week-1.html')

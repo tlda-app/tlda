@@ -237,7 +237,7 @@ export async function openChatDocument(editor: Editor, clientPoint: { x: number;
     const parsed = parseDocPlace(`${address.pathname}${address.hash}`)
     if (!parsed) throw new Error(`No rendered Markdown place in ${href}.`)
     const committing = resolveLiveMarkdown(openProject, file, title, undefined, owner)
-    const transient = await writeTransientPart(openProject, { sourceProject: owner, sourcePath: file, title })
+    const transient = await writeTransientPart(openProject, { sourceProject: owner, sourcePath: file, title, clicked: true })
     beforeCreate?.()
     const opened = await createMarkdownDocviewFromContent(editor, markdownPanelPoint(editor, clientPoint, placement), title, '', {
       materializedDoc: openProject,
@@ -510,7 +510,7 @@ async function openLiveMarkdownDocument(options: LiveMarkdownViewerOptions, befo
     // (or writes now), and becomes the committed document once that is
     // published.
     const committing = resolveLiveMarkdown(projectName, sourcePath, title, sourceUrl)
-    const transient = await writeTransientPart(projectName, { sourceUrl, title })
+    const transient = await writeTransientPart(projectName, { sourceUrl, title, clicked: true })
     beforeCreate?.()
     const column = await createTemporaryMarkdownColumn(mainEditor, clientPointToPage(mainEditor, clientPoint), title, '', {
       ...(sourceShapeId ? { sourceChatShapeId: sourceShapeId } : {}),

@@ -21,7 +21,7 @@ import { isLockedSourceCardRetarget } from '../../shared/document-shape-schemas.
 import { describeSilent, firstAnsweringViewer, mostRecentConnection, VIEWER_PING_WAIT_MS } from '../lib/viewer-capture-target.mjs'
 import { execFile } from 'child_process'
 import { createHash, randomUUID } from 'crypto'
-import { access, mkdir, readFile, readdir, rm, stat, unlink, writeFile } from 'fs/promises'
+import { access, mkdir, readFile, readdir, rm, stat, unlink, utimes, writeFile } from 'fs/promises'
 import { existsSync, readFileSync, readdirSync, mkdirSync, statSync, writeFileSync } from 'fs'
 import { join, basename, dirname, resolve, sep, isAbsolute } from 'path'
 import { promisify, isDeepStrictEqual } from 'util'
@@ -1019,7 +1019,20 @@ router.post('/:name/parts', requireOperatorWrite, async (req, res) => {
 // served. One part per shared source: a repeated share or the click finds it.
 // A part that is never clicked stays uncommitted and unlisted until a later
 // transient write in the same project prunes it, once it is a day old.
+//
+// The transient parts are a per-project LRU cache. "Used" is a write or a click
+// (`clicked: true`), recorded as the part file's mtime. A write evicts the
+// least-recently-used transient parts of other sources while the project holds
+// more than TRANSIENT_PART_MAX_COUNT of them or more than TRANSIENT_PART_MAX_BYTES.
+// An evicted part costs only a re-write when it is clicked: the click writes
+// what it does not find. Bounds measured 2026-11-23 on 52 shared .md uploads
+// from fleet history (p50 12 KB, p95 46 KB, max 55 KB; at most 19 in one
+// message): a write's time grows with the parts held (p50 5 ms at 40, 10 ms at
+// 140, 41 ms at 840), so 50 keeps it near the empty-project cost, and 2 MiB
+// lets the count bind unless the shared documents run above p95.
 const TRANSIENT_PART_MAX_AGE_MS = 24 * 60 * 60 * 1000
+const TRANSIENT_PART_MAX_COUNT = 50
+const TRANSIENT_PART_MAX_BYTES = 2 * 1024 * 1024
 router.post('/:name/parts/transient', requireOperatorWrite, async (req, res) => {
   try {
     const name = req.params.name
@@ -1042,23 +1055,39 @@ router.post('/:name/parts/transient', requireOperatorWrite, async (req, res) => 
     let manifest = await readProjectPartsManifest(name)
     const held = manifest.parts.find(part => part.metadata?.transientSource === key)
     if (held && await access(join(root, held.path)).then(() => true, () => false)) {
+      if (req.body?.clicked === true) {
+        const now = new Date()
+        await utimes(join(root, held.path), now, now)
+      }
       return res.json({ ok: true, partId: held.id, outputFile: markdownColumnFileForSource(held.path) })
     }
-    // Lazy prune, here and nowhere else: a write first deletes this project's
-    // transient parts older than a day, except the one for this source.
-    // Committed documents and ordinary parts are never touched.
+    const markdown = await readMarkdown()
+    // Prune and evict, here and nowhere else: a write first deletes this
+    // project's transient parts older than a day, then the least recently used
+    // while over either bound, never the one for this source. Committed
+    // documents and ordinary parts are never touched.
     const cutoff = Date.now() - TRANSIENT_PART_MAX_AGE_MS
+    const kept = []
     const stale = []
     for (const part of manifest.parts) {
       if (part.metadata?.transient !== true || part.metadata.transientSource === key) continue
-      const modified = await stat(join(root, part.path)).then(info => info.mtimeMs, () => 0)
-      if (modified < cutoff) stale.push(part)
+      const info = await stat(join(root, part.path)).catch(() => null)
+      if (!info || info.mtimeMs < cutoff) stale.push(part)
+      else kept.push({ part, used: info.mtimeMs, bytes: info.size })
+    }
+    kept.sort((a, b) => a.used - b.used)
+    let count = kept.length + 1
+    let bytes = kept.reduce((sum, entry) => sum + entry.bytes, Buffer.byteLength(markdown))
+    for (const entry of kept) {
+      if (count <= TRANSIENT_PART_MAX_COUNT && bytes <= TRANSIENT_PART_MAX_BYTES) break
+      stale.push(entry.part)
+      count -= 1
+      bytes -= entry.bytes
     }
     if (stale.length) {
       for (const part of stale) await rm(join(root, part.path), { force: true })
       manifest = { ...manifest, parts: manifest.parts.filter(part => !stale.includes(part)) }
     }
-    const markdown = await readMarkdown()
     const id = randomUUID()
     const path = `parts/${id}.md`
     await mkdir(join(root, 'parts'), { recursive: true })

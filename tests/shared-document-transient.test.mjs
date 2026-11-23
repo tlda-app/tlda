@@ -183,6 +183,95 @@ test('a transient write prunes day-old transient parts of other sources, and not
   assert.ok((await readProject(PAPER)).documentRoots.length >= 1, 'committed documents are not parts and are not touched')
 })
 
+// The transient parts are a bounded LRU cache per project: 50 parts, 2 MiB.
+async function lruProject(name) {
+  createProject({ name, mainFile: 'main.tex', format: 'svg', documentRoots: [{ path: 'main.tex', format: 'svg' }] })
+  const { app: instance, submissions } = app()
+  const partsRoot = projectPartsRoot(name)
+  const upload = (file, content = `# ${file}\n`) => {
+    const abs = join(uploadsDir, file)
+    writeFileSync(abs, content)
+    return `/api/file?path=${encodeURIComponent(abs)}`
+  }
+  const share = async (sourceUrl, extra = {}) => {
+    const res = await call(instance, 'POST', `/${name}/parts/transient`, { sourceUrl, ...extra })
+    assert.equal(res.status, 200, JSON.stringify(res.body))
+    return res.body.partId
+  }
+  // Last used `minutesAgo`, within the day so the age prune does not apply.
+  const usedAt = (partId, minutesAgo) => {
+    const when = new Date(Date.now() - minutesAgo * 60 * 1000)
+    utimesSync(join(partsRoot, 'parts', `${partId}.md`), when, when)
+  }
+  // An ordinary part and a committed document beside the cache, both older than every transient part.
+  mkdirSync(join(partsRoot, 'parts'), { recursive: true })
+  writeFileSync(join(partsRoot, 'parts', 'scratch.md'), '# Scratch\n')
+  const manifest = await readProjectPartsManifest(name)
+  await writeProjectPartsManifest(name, { ...manifest, parts: [...manifest.parts, {
+    id: '22222222-2222-4222-8222-222222222222', kind: 'text', title: 'Scratch', path: 'parts/scratch.md',
+    storage: { type: 'project', path: 'parts/scratch.md' },
+  }] })
+  const ancient = new Date(Date.now() - 23 * 60 * 60 * 1000)
+  utimesSync(join(partsRoot, 'parts', 'scratch.md'), ancient, ancient)
+  const git = await (await sourceLifecycleStore(name)).gitRepository()
+  const head = await git.head(name)
+  const ids = async () => (await readProjectPartsManifest(name)).parts.map(part => part.id)
+  const transientIds = async () => (await readProjectPartsManifest(name)).parts.filter(part => part.metadata?.transient === true).map(part => part.id)
+  const protectedUntouched = async () => {
+    assert.ok((await ids()).includes('22222222-2222-4222-8222-222222222222'), 'an ordinary part is never evicted')
+    assert.equal(readFileSync(join(partsRoot, 'parts', 'scratch.md'), 'utf8'), '# Scratch\n')
+    assert.equal(await git.head(name), head, 'nothing is committed')
+    assert.deepEqual((await readProject(name)).documentRoots.map(root => root.path), ['main.tex'], 'committed documents are untouched')
+    assert.deepEqual(submissions, [])
+  }
+  const onDisk = partId => existsSync(join(partsRoot, 'parts', `${partId}.md`))
+  return { upload, share, usedAt, transientIds, protectedUntouched, onDisk }
+}
+
+test('a share past 50 transient parts evicts the least recently written or clicked, and nothing else', async () => {
+  const { upload, share, usedAt, transientIds, protectedUntouched, onDisk } = await lruProject('lru-count')
+  const parts = []
+  for (let i = 0; i < 50; i++) {
+    const sourceUrl = upload(`17955000000${String(i).padStart(2, '0')}-shared-${i}.md`)
+    parts.push({ sourceUrl, id: await share(sourceUrl) })
+  }
+  // parts[0] is the oldest; parts[49] the newest.
+  parts.forEach((part, i) => usedAt(part.id, 120 - i))
+  // A click on the oldest makes it the most recently used; a re-share of the
+  // second oldest is not a use and leaves it the least recently used.
+  assert.equal(await share(parts[0].sourceUrl, { clicked: true }), parts[0].id)
+  assert.equal(await share(parts[1].sourceUrl), parts[1].id)
+  assert.deepEqual((await transientIds()).length, 50, 'finding a held part writes nothing')
+  const next = await share(upload('1795500000100-shared-next.md'))
+  const held = await transientIds()
+  assert.equal(held.length, 50, `the count bound holds: ${held.length} transient parts`)
+  assert.ok(held.includes(next) && onDisk(next), 'the part being written is kept')
+  assert.ok(held.includes(parts[0].id) && onDisk(parts[0].id), 'the clicked part is recent and kept')
+  assert.ok(!held.includes(parts[1].id) && !onDisk(parts[1].id), 'the least recently used part is evicted, file and row')
+  assert.ok(parts.slice(2).every(part => held.includes(part.id)), 'only one part is evicted')
+  await protectedUntouched()
+})
+
+test('a share past 2 MiB of transient parts evicts by bytes, least recently used first, and never the part being written', async () => {
+  const { upload, share, usedAt, transientIds, protectedUntouched, onDisk } = await lruProject('lru-bytes')
+  const big = n => `# big\n\n${'x'.repeat(n)}\n`
+  const a = await share(upload('1795600000001-a.md', big(700 * 1024)))
+  const b = await share(upload('1795600000002-b.md', big(700 * 1024)))
+  const c = await share(upload('1795600000003-c.md', big(500 * 1024)))
+  usedAt(a, 30); usedAt(b, 20); usedAt(c, 10)
+  // 1.9 MiB held; a 300 KiB share takes it past 2 MiB with only four parts.
+  const d = await share(upload('1795600000004-d.md', big(300 * 1024)))
+  let held = await transientIds()
+  assert.deepEqual(held.sort(), [b, c, d].sort(), 'the least recently used part is evicted once the bytes pass 2 MiB')
+  assert.equal(onDisk(a), false)
+  // A single document larger than the bound is still written; every other transient part makes room.
+  const huge = await share(upload('1795600000005-huge.md', big(3 * 1024 * 1024)))
+  held = await transientIds()
+  assert.deepEqual(held, [huge], 'the part being written is never evicted, even alone over the bound')
+  assert.ok(onDisk(huge))
+  await protectedUntouched()
+})
+
 test.after(async () => {
   await closeProjectStore()
   rmSync(root, { recursive: true, force: true })
