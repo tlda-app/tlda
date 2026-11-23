@@ -430,6 +430,50 @@ function regexHits(unit, masked, patterns, message) {
   return out
 }
 
+// Words a parenthetical reference may hold besides the reference itself.
+const REFERENCE_WORDS = new Set(('assumption section lemma corollary proposition theorem remark equation definition '
+  + 'condition example figure table step chapter part item appendix see below above eg cf and or of the in supplementary').split(' '))
+const PLURAL_REFERENCE_WORDS = new Map([['corollaries', 'corollary'], ['appendices', 'appendix']])
+
+function isReferenceWord(word) {
+  const w = word.toLowerCase()
+  if (REFERENCE_WORDS.has(w) || PLURAL_REFERENCE_WORDS.has(w)) return true
+  return w.endsWith('s') && REFERENCE_WORDS.has(w.slice(0, -1)) && w.length > 4
+}
+
+// Words of a (math-masked) span that are not reference words, after removing
+// \ref tokens, item labels like (a) or (iii), and e.g./cf.
+function nonReferenceWords(span) {
+  REF_TOKEN.lastIndex = 0
+  const rest = span.replace(REF_TOKEN, ' ')
+    .replace(/\(\s*(?:[a-z]|[ivx]{1,4})\s*\)/g, ' ')
+    .replace(/\be\.\s?g\.?|\bcf\./gi, ' ')
+  return (rest.match(/[A-Za-z]+/g) || []).filter(w => !isReferenceWord(w))
+}
+
+const SUMMARY_LEAD_IN_WORDS = 8
+
+function proseWords(text) {
+  const masked = maskMath(text, ' ')
+  const plain = masked.replace(/\\(?:label|ref|eqref|cref|Cref|cite[pt]?)\*?\s*\{[^}]*\}/g, ' ').replace(/\\[A-Za-z]+\*?/g, ' ')
+  return plain.match(/[A-Za-z]+/g) || []
+}
+
+const LEMMA_ENVS = new Set(['lemma', 'lem'])
+
+const GLOSS_PATTERNS = [
+  /\bfor which\b/i,
+  /\b[Ii]t asks\b/,
+  /\basks that\b/,
+  /,\s*which is\b/,
+  /\bdefined above\b/i,
+  /\bintroduced (?:in|above)\b/i,
+]
+// A sentence that summarizes or states a headline consequence: it opens with
+// one of these after a sentence end, a line start or an \item.
+const SUMMARY_SENTENCE = /(?:^|[.!?]\s+|\n\s*|\\item\s+)(?:In particular|Consequently|As a consequence|In summary|In short|Hence|Thus|Therefore|Overall|Under the conditions of (?:both|all|each|these|the two) parts?)\b/
+const GLOSS_MESSAGE = 'gloss or summary inside a statement; the statement says "if this, then that", so move these words into a sentence or two of prose after the statement'
+
 const PROSE_TYPES = ['statement', 'assumption', 'definition', 'remark', 'proof', 'section-opening', 'prose']
 
 /**
@@ -441,30 +485,26 @@ export const RULES = [
     id: 'gloss-in-statement',
     severity: 'forbidden',
     types: ['statement'],
-    description: 'A statement carries a gloss: "for which ... is sufficient", "it asks", or a relative clause on a hypothesis. Remarks go after the statement.',
+    description: 'A theorem, lemma, proposition or corollary carries a gloss, summary or headline-consequence sentence: "for which", "it asks", "asks that", ", which is", "defined above", "introduced in/above", or a sentence opening "In particular", "Consequently", "Hence", "Thus", "In summary" or "Under the conditions of both parts".',
     source: 'chat#10667966, chat#10667971, chat#10667988',
     check(unit, { masked }) {
-      return regexHits(unit, masked, [
-        /\bfor which\b[^.;]*?\bsufficient\b/i,
-        /\b[Ii]t (?:asks|requires|says|means)\b/,
-        /,\s*which\s+(?:is|are|means|amounts|holds|happens|says|asks)\b/,
-      ], 'gloss inside a statement; a statement says "if this, then that" and remarks follow it')
+      return regexHits(unit, masked, [...GLOSS_PATTERNS, SUMMARY_SENTENCE], GLOSS_MESSAGE)
     },
   },
   {
     id: 'parenthetical-more-than-ref',
     severity: 'forbidden',
     types: PROSE_TYPES,
-    description: 'A parenthetical reference holds more than the reference.',
+    description: 'A parenthetical with a \\ref holds words other than reference words.',
     source: 'chat#10669010',
     check(unit, { masked }) {
       const out = []
       for (const g of parentheticals(masked)) {
-        const inner = unit.text.slice(g.start + 1, g.end - 1)
+        const inner = masked.slice(g.start + 1, g.end - 1)
         REF_TOKEN.lastIndex = 0
         if (!REF_TOKEN.test(inner)) continue
-        const rest = inner.replace(REF_TOKEN, ' ').replace(/\b(?:and|see)\b|[;,~]/g, ' ')
-        if (/[A-Za-z]{2,}/.test(rest)) out.push(hit(unit, g.start, g.end, 'parenthetical reference holds more than the reference; make it just the reference'))
+        const extra = nonReferenceWords(inner)
+        if (extra.length) out.push(hit(unit, g.start, g.end, `parenthetical reference holds more than the reference (${extra.join(' ')}); keep only the reference and say the rest in the sentence`))
       }
       return out
     },
@@ -473,10 +513,11 @@ export const RULES = [
     id: 'nested-parenthetical',
     severity: 'forbidden',
     types: PROSE_TYPES,
-    description: 'A parenthetical nested inside another. Use periods.',
+    description: 'A parenthetical aside of 3 or more non-reference words that contains another parenthetical. Pure reference lists are not asides.',
     source: 'chat#10671288, chat#10671290',
     check(unit, { masked }) {
-      return parentheticals(masked).filter(g => g.maxDepth >= 2)
+      return parentheticals(masked)
+        .filter(g => g.maxDepth >= 2 && nonReferenceWords(masked.slice(g.start + 1, g.end - 1)).length >= 3)
         .map(g => hit(unit, g.start, g.end, 'nested parenthetical; split it into sentences'))
     },
   },
@@ -484,18 +525,19 @@ export const RULES = [
     id: 'defined-above',
     severity: 'forbidden',
     types: ['statement', 'section-opening'],
-    description: '"defined above" or "introduced in Section X" inside a statement or a section opening.',
+    description: '"defined above" or "Section~\\ref{...} introduced" inside a lemma or in a section opening.',
     source: 'chat#10668493, chat#10668496',
     check(unit, { masked }) {
+      if (unit.type === 'statement' && !LEMMA_ENVS.has(unit.env)) return []
       return regexHits(unit, masked, [
-        /\bdefined (?:above|earlier|previously|before|in Section)\b/i,
-        /\bintroduced (?:above|earlier|previously|in (?:Section|Sections|Appendix))\b/i,
-      ], 'statement or opening points elsewhere for its definitions; carry them here')
+        /\bdefined above\b/i,
+        /\bSections?\s*~?\s*\\(?:c|C|auto)?ref\s*\{[^}]*\}\s+introduced\b/,
+      ], 'lemma or opening points elsewhere for its definitions; carry them here')
     },
   },
   {
     id: 'then-in-assumption',
-    severity: 'forbidden',
+    severity: 'discouraged',
     types: ['assumption'],
     description: '"Then" inside an assumption environment; an assumption states conditions, not conclusions.',
     source: 'chat#10668681, chat#10668687',
@@ -507,26 +549,27 @@ export const RULES = [
     id: 'described-subset-of-assumption',
     severity: 'forbidden',
     types: ['statement', 'assumption'],
-    description: 'A hypothesis cites a described subset of an assumption ("the ... conditions of Assumption Y").',
-    source: 'chat#10667229',
+    description: 'A hypothesis cites a described subset of an assumption ("the ... conditions/parts/clauses of Assumption~\\ref").',
+    source: 'chat#10667229, chat#10670988',
     check(unit, { masked }) {
       return regexHits(unit, masked, [
-        /\bthe\s+(?:[\w⁣-]+(?:\s+|~))+?(?:conditions|clauses|parts|items|requirements)\s+of\s+(?:the\s+)?Assumptions?\b/i,
+        /\bthe\s+(?:[\w⁣-]+(?:\s+|~))+?(?:conditions|clauses|parts)\s+of\s+Assumptions?\s*~?\s*\\(?:c|C|auto)?ref\b/i,
       ], 'cites a described subset of an assumption; state the conditions or cite the assumption')
-        .filter(h => !/^the\s+(?:conditions|clauses|parts|items|requirements)\s/i.test(h.match))
+        .filter(h => !/^the\s+(?:conditions|clauses|parts)\s/i.test(h.match))
     },
   },
   {
     id: 'summary-under-lead-in',
     severity: 'forbidden',
-    types: ['section-opening'],
-    description: 'A \\paragraph{Summary} stacked under a lead-in paragraph; the opening is the summary.',
+    types: ['section-opening', 'prose'],
+    description: 'A \\paragraph{Summary} preceded by more than 8 words of prose in the same section; the opening is the summary.',
     source: 'chat#10668327',
     check(unit, { sectionBefore }) {
       if (!/^\s*\\paragraph\*?\s*\{\s*Summary/.test(unit.text)) return []
-      const leadIn = sectionBefore.filter(u => u.type === 'section-opening' && u.parent === null)
-      if (!leadIn.length) return []
-      return [hit(unit, 0, unit.text.indexOf('}') + 1, `Summary paragraph stacked under ${leadIn.length} lead-in paragraph(s) at line ${leadIn[0].startLine}`)]
+      const leadIn = sectionBefore.filter(u => !u.parent && (u.type === 'section-opening' || u.type === 'prose'))
+      const words = leadIn.reduce((n, u) => n + proseWords(u.text).length, 0)
+      if (words <= SUMMARY_LEAD_IN_WORDS) return []
+      return [hit(unit, 0, unit.text.indexOf('}') + 1, `${words} words of prose precede the Summary heading in this section (from line ${leadIn[0].startLine}); the opening is the summary, so cut the lead-in or fold it into the summary`)]
     },
   },
   {
@@ -565,7 +608,7 @@ export const RULES = [
   },
   {
     id: 'comma-for-that-is',
-    severity: 'forbidden',
+    severity: 'discouraged',
     types: ['statement', 'assumption'],
     description: 'A comma standing for "that is" between a phrase and a formula. A comma is not a word.',
     source: 'chat#10667946, chat#10667949, chat#10667950',

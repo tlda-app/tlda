@@ -1,10 +1,11 @@
 // Paper rater against the paper corpus.
 //
-// Every fixture under test/fixtures/paper-rater/ is the smallest verbatim phrase
-// of the paper's source that triggers its rule (the "before", from the passage
-// Skip corrected) or clears it (the "after", from the replacement he went on
-// with). fixtures.json records his correction's message ids and what shows the
-// after was accepted.
+// Every fixture under test/fixtures/paper-rater/ is a minimal phrase. A
+// before/after is corpus evidence only when Skip's own words object to (or
+// accept) that exact text while his viewing header shows the build that holds
+// it; fixtures.json records the chat ids. Where no such text exists the
+// fixture is a synthetic minimal unit and fixtures.json says
+// "no qualifying corpus fixture".
 //
 // Counterfactual: PAPER_RATER_DISABLE=<rule-id>[,<rule-id>] runs the same tests
 // with those rules removed from the rater. Each rule's "fires on its before"
@@ -34,23 +35,32 @@ function rate(fixture, extra = {}) {
 const all = (result) => [...result.forbidden, ...result.discouraged]
 const ofRule = (result, rule) => all(result).filter(f => f.rule === rule)
 
-test('every mechanical rule has a before/after fixture from a correction', () => {
+test('every mechanical rule has a before/after fixture, each cited or marked synthetic', () => {
   const covered = new Set(FIXTURES.rules.map(r => r.rule))
   for (const rule of RULES) assert.ok(covered.has(rule.id), `rule ${rule.id} has no fixture`)
   for (const f of FIXTURES.rules) {
-    assert.ok(f.correction.length && f.correction.every(id => /^chat#\d+$/.test(id)), `${f.rule}: correction ids`)
     assert.ok(RULE_IDS.includes(f.rule), `${f.rule} is a rule`)
     const rule = RULES.find(r => r.id === f.rule)
-    assert.deepEqual(rule.source.split(', '), f.correction, `${f.rule}: the rule names the correction its fixture quotes`)
+    for (const side of ['before', 'after']) {
+      const fx = f[side]
+      if (fx.synthetic) {
+        assert.equal(fx.synthetic, 'no qualifying corpus fixture', `${f.rule} ${side}`)
+        assert.match(read(fx.path).split('\n')[0], /synthetic minimal unit; no qualifying corpus fixture/, `${f.rule} ${side}: the file says it is synthetic`)
+        continue
+      }
+      assert.ok(fx.chat.length && fx.chat.every(id => /^chat#\d+$/.test(id)), `${f.rule} ${side}: chat ids`)
+      for (const id of fx.chat) assert.ok(read(fx.path).split('\n')[0].includes(id), `${f.rule} ${side}: the file cites ${id}`)
+      if (side === 'before') for (const id of fx.chat) assert.ok(rule.source.split(', ').includes(id), `${f.rule}: the rule names the correction its fixture quotes (${id})`)
+    }
   }
 })
 
 for (const f of FIXTURES.rules) {
-  test(`${f.rule} fires on the passage Skip corrected (${f.correction[0]})`, () => {
+  test(`${f.rule} fires on its before (${f.before.chat ? f.before.chat[0] : 'synthetic'})`, () => {
     const hits = ofRule(rate(f.before), f.rule)
     assert.ok(hits.length > 0, `${f.rule} found nothing in ${f.before.path}`)
   })
-  test(`${f.rule} is silent on the accepted replacement`, () => {
+  test(`${f.rule} is silent on its after (${f.after.chat ? f.after.chat[0] : 'synthetic'})`, () => {
     const hits = ofRule(rate(f.after), f.rule)
     assert.deepEqual(hits.map(h => `${h.line}: ${h.match}`), [])
   })
@@ -59,10 +69,10 @@ for (const f of FIXTURES.rules) {
 // What each rule found, so a rule that fires for the wrong reason fails.
 const EXPECTED_MATCH = {
   'gloss-in-statement': [/for which/, /It asks/, /, which is/],
-  'comma-for-that-is': [/vanishes, \$\\bar\\pi \\to 0\$/, /standard error, \$\\bias/, /vanishes, \$\\overline/],
-  'described-subset-of-assumption': [/the permutation and finite-population central-limit conditions of Assumption/],
+  'comma-for-that-is': [/vanishes, \$\\bar\\pi \\to 0\$/],
+  'described-subset-of-assumption': [/the positive-part conditions of Assumptions/],
   'parenthetical-more-than-ref': [/stated in symmetrized form/],
-  'nested-parenthetical': [/corresponding to Assumption/],
+  'nested-parenthetical': [/two analogs of the design conditions/],
   'defined-above': [/defined above/],
   'then-in-assumption': [/Then/],
   'summary-under-lead-in': [/\\paragraph\{Summary/],
@@ -90,25 +100,25 @@ test('the splitter types the units these rules read', () => {
   assert.deepEqual(proof.map(u => u.type), ['proof', 'proof-step', 'proof-step'])
   const remark = splitUnits('\\begin{remark}x\\end{remark}\n\\begin{definition}y\\end{definition}\n', { file: 'r.tex' })
   assert.deepEqual(remark.map(u => u.type), ['remark', 'definition'])
-  const statement = splitUnits(read(byRule['gloss-in-statement'].after.path), { file: 'x.tex' }).find(u => u.type === 'statement')
-  assert.equal(statement.label, 'prop:permutation')
+  const statement = splitUnits(read(byRule['gloss-in-statement'].before.path), { file: 'x.tex' }).find(u => u.type === 'statement')
+  assert.equal(statement.label, 'prop:gloss')
   assert.equal(statement.startLine, 2) // one provenance comment line precedes it
 })
 
 test('a recorded exception suppresses that rule on that unit only', () => {
   const f = FIXTURES.rules.find(r => r.rule === 'gloss-in-statement')
-  const result = rate(f.before, { exceptions: [{ unit: 'prop:permutation', rule: 'gloss-in-statement', reason: 'fixture: exception path' }] })
+  const result = rate(f.before, { exceptions: [{ unit: 'prop:gloss', rule: 'gloss-in-statement', reason: 'fixture: exception path' }] })
   assert.equal(ofRule(result, 'gloss-in-statement').length, 0)
   assert.ok(result.excepted.some(e => e.rule === 'gloss-in-statement' && e.exception.reason === 'fixture: exception path'))
-  const otherRule = rate(f.before, { exceptions: [{ unit: 'prop:permutation', rule: 'comma-for-that-is', reason: 'fixture: another rule' }] })
+  const otherRule = rate(f.before, { exceptions: [{ unit: 'prop:gloss', rule: 'comma-for-that-is', reason: 'fixture: another rule' }] })
   assert.ok(ofRule(otherRule, 'gloss-in-statement').length > 0, 'an exception for another rule does not suppress this one')
-  assert.throws(() => rate(f.before, { exceptions: [{ unit: 'prop:permutation', rule: 'gloss-in-statement' }] }), /reason/)
-  assert.throws(() => rate(f.before, { exceptions: [{ unit: 'prop:permutation', rule: 'no-such-rule', reason: 'x' }] }), /unknown rule/)
+  assert.throws(() => rate(f.before, { exceptions: [{ unit: 'prop:gloss', rule: 'gloss-in-statement' }] }), /reason/)
+  assert.throws(() => rate(f.before, { exceptions: [{ unit: 'prop:gloss', rule: 'no-such-rule', reason: 'x' }] }), /unknown rule/)
 })
 
 test('findings are limited to the units that changed since the previous revision', () => {
   // Two consecutive revisions: the lemma's opening was rewritten (chat#10668514);
-  // the assumption, which cites "the positive-part clauses of Assumptions",
+  // the assumption, which cites "the positive-part conditions of Assumptions",
   // did not change.
   const { previous: prev, current } = FIXTURES.scope
   const files = [{ file: FILE, text: read(current.path) }]
@@ -152,4 +162,111 @@ test('build log: undefined references and overfull boxes, mapped to units', () =
   assert.ok(parsed.some(p => p.rule === 'build-undefined-reference' && p.line === 6), 'undefined reference reported')
   assert.ok(parsed.some(p => p.rule === 'build-overfull-box' && p.line === 56 && p.file === 'sections/appendix.tex'), 'overfull box reported')
   assert.ok(!parsed.some(p => /Underfull/.test(p.quote)))
+})
+
+// ---------------------------------------------------------------------------
+// The forbidden/discouraged split (paper-guidance-opus, chat#10683688) and the
+// scope limits it sets. Inline sources are synthetic minimal units.
+
+const rateText = (text) => rateDocument({ files: [{ file: FILE, text }], options: { disabledRules: DISABLED } })
+
+test('each rule has the severity of the split', () => {
+  const SPLIT = {
+    'gloss-in-statement': 'forbidden', // R1
+    'parenthetical-more-than-ref': 'forbidden', // R2
+    'nested-parenthetical': 'forbidden', // R3
+    'defined-above': 'forbidden', // R4
+    'then-in-assumption': 'discouraged', // R5
+    'described-subset-of-assumption': 'forbidden', // R6
+    'summary-under-lead-in': 'forbidden', // R7
+    // not listed as forbidden by paper-guidance-opus
+    'comma-for-that-is': 'discouraged',
+    'undefined-symbol-in-statement': 'discouraged',
+    'subscript-collides-with-unit-index': 'discouraged',
+    'empirical-without-hat': 'discouraged',
+  }
+  assert.deepEqual(Object.fromEntries(RULES.map(r => [r.id, r.severity])), SPLIT)
+  for (const f of FIXTURES.rules) {
+    if (DISABLED.includes(f.rule)) continue
+    const result = rate(f.before)
+    const bucket = SPLIT[f.rule] === 'forbidden' ? result.forbidden : result.discouraged
+    assert.ok(bucket.some(h => h.rule === f.rule), `${f.rule} is reported as ${SPLIT[f.rule]}`)
+  }
+})
+
+test('R1 reads statements only: "for which" fires in a proposition and not in a paragraph', () => {
+  const sentence = 'The bias is negligible, for which a rate condition holds.'
+  assert.equal(ofRule(rateText(`\\begin{prop}\n${sentence}\n\\end{prop}\n`), 'gloss-in-statement').length, 1)
+  assert.deepEqual(ofRule(rateText(`\\section{S}\n\n${sentence}\n`), 'gloss-in-statement'), [])
+  assert.deepEqual(ofRule(rateText(`\\section{S}\n\nText.\n\\begin{prop}\nIf $A$, then $B$.\n\\end{prop}\n\n${sentence}\n`), 'gloss-in-statement'), [])
+})
+
+test('R1 flags a closing summary sentence inside a statement', () => {
+  const text = [
+    '\\begin{prop}',
+    'If $A$ holds, then $B$ holds.',
+    'Under the conditions of both parts, permutation intervals are exact when the association vanishes.',
+    '\\end{prop}',
+    '\\begin{lemma}',
+    'If $A$ holds, then $C$ holds. In particular, the interval is conservative.',
+    '\\end{lemma}',
+  ].join('\n')
+  const hits = ofRule(rateText(text), 'gloss-in-statement')
+  assert.ok(hits.some(h => /Under the conditions of both parts/.test(h.match)), `closing summary flagged: ${JSON.stringify(hits.map(h => h.match))}`)
+  assert.ok(hits.some(h => /In particular/.test(h.match)), 'headline consequence flagged')
+})
+
+test('R1 tells the writer to move the words into a sentence or two of prose, not into a remark', () => {
+  const [h] = ofRule(rate(FIXTURES.rules.find(r => r.rule === 'gloss-in-statement').before), 'gloss-in-statement')
+  assert.ok(h, 'R1 has a finding to read')
+  assert.match(h.message, /sentence or two of prose after the statement/)
+  assert.doesNotMatch(h.message, /remark/i)
+})
+
+test('no finding tells the writer to add an environment', () => {
+  const ENV_SUGGESTION = /\bremarks?\b|\bdiscussion\b|\benvironment\b|\bblock\b|\\(?:paragraph|begin)\b/i
+  const messages = new Map()
+  for (const f of FIXTURES.rules) for (const h of all(rate(f.before))) messages.set(h.rule, [...(messages.get(h.rule) || []), h.message])
+  const lk = FIXTURES.lock
+  const locks = splitUnits(read(lk.locked.path), { file: FILE }).filter(u => !u.parent).map(u => ({ unit: u.id, hash: u.hash }))
+  for (const h of rateDocument({ files: [{ file: FILE, text: read(lk.changed.path) }], locks, options: { disabledRules: DISABLED } }).forbidden) {
+    messages.set(h.rule, [...(messages.get(h.rule) || []), h.message])
+  }
+  const log = 'Overfull \\hbox (2.15pt too wide) in paragraph at lines 56--57\nLaTeX Warning: Reference `a\' on page 1 undefined on input line 6.'
+  for (const h of parseBuildLog(log, { disabledRules: DISABLED })) messages.set(h.rule, [...(messages.get(h.rule) || []), h.message])
+  for (const id of RULE_IDS) {
+    if (DISABLED.includes(id)) continue
+    assert.ok(messages.has(id), `${id} produced a finding to read`)
+    for (const m of messages.get(id)) assert.doesNotMatch(m, ENV_SUGGESTION, `${id}: ${m}`)
+  }
+})
+
+test('R2 allows the reference words', () => {
+  const text = [
+    '(see Lemma~\\ref{a} below)',
+    '(cf.\\ Section~\\ref{b} of the supplementary Appendix~\\ref{c})',
+    '(e.g., Equation~\\ref{d} or Step~\\ref{e} in Chapter~\\ref{f} above)',
+    '(Assumption~\\ref{g}, Condition~\\ref{h}, Example~\\ref{i}, Figure~\\ref{j} and Table~\\ref{k})',
+    '(Definition~\\ref{l}, Remark~\\ref{m}, Corollary~\\ref{n}, Proposition~\\ref{o}, Theorem~\\ref{p}, Part~\\ref{q}, Item~\\ref{r})',
+  ].join('\n\n')
+  assert.deepEqual(ofRule(rateText(text), 'parenthetical-more-than-ref').map(h => h.match), [])
+  assert.equal(ofRule(rateText('(see Lemma~\\ref{a} for the details)'), 'parenthetical-more-than-ref').length, 1, 'a word outside the list fires')
+})
+
+test('R3 is silent on a pure reference list and fires on an aside', () => {
+  // the reference implementation's exclusions, and the item-label case that was a false positive
+  const text = [
+    '(Assumption~\\ref{a}(b), Assumption~\\ref{b}(a))',
+    '(Assumption~\\ref{c}(a))',
+    '(Assumptions~\\ref{c}(c)--(d))',
+  ].join('\n\n')
+  assert.deepEqual(ofRule(rateText(text), 'nested-parenthetical').map(h => h.match), [])
+  assert.equal(ofRule(rateText('(two analogs, corresponding to Assumption~\\ref{c}(a) and~(c))'), 'nested-parenthetical').length, 1)
+})
+
+test('R7 counts the words of prose before the Summary heading', () => {
+  // opens with the Summary heading; the label line is not prose
+  assert.deepEqual(ofRule(rateText('\\section{S}\n\\label{sec:s}\n\n\\paragraph{Summary.}\nText.\n'), 'summary-under-lead-in'), [])
+  assert.deepEqual(ofRule(rateText('\\section{S}\n\none two three four five six seven eight.\n\n\\paragraph{Summary.}\nText.\n'), 'summary-under-lead-in'), [])
+  assert.equal(ofRule(rateText('\\section{S}\n\none two three four five six seven eight nine.\n\n\\paragraph{Summary.}\nText.\n'), 'summary-under-lead-in').length, 1)
 })

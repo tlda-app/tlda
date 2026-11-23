@@ -1,167 +1,162 @@
 {
+  "_comment": "A before or after counts as corpus evidence only when Skip's own words object to (or accept) that exact text while his viewing header shows the build containing it. Otherwise the fixture is a synthetic minimal unit and says so.",
   "rules": [
     {
       "rule": "gloss-in-statement",
-      "correction": [
-        "chat#10667966",
-        "chat#10667971",
-        "chat#10667988"
-      ],
-      "skipSaid": "'FOR WHICH THIS CONDITION IS SUFFICIENT'!!! ... IF YOU NEED A REMARK LIKE TAHT PUT IT AFTER THE FUCKING STATEMENT / 'IT ASKS'? / a theorem statement says 'if this, then that'",
-      "acceptedEvidence": "chat#10668209 (\"ok\", \"digging into the section now\") on the replacement",
       "before": {
-        "path": "test/fixtures/paper-rater/gloss-in-statement.before.tex"
+        "path": "test/fixtures/paper-rater/gloss-in-statement.before.tex",
+        "synthetic": "no qualifying corpus fixture"
       },
       "after": {
-        "path": "test/fixtures/paper-rater/gloss-in-statement.after.tex"
+        "path": "test/fixtures/paper-rater/gloss-in-statement.after.tex",
+        "synthetic": "no qualifying corpus fixture"
       }
     },
     {
       "rule": "comma-for-that-is",
-      "correction": [
-        "chat#10667946",
-        "chat#10667949",
-        "chat#10667950"
-      ],
-      "skipSaid": "comma is not comma ie / plz be precise in use of language / a comma is not a word",
-      "acceptedEvidence": "chat#10668209 (\"ok\", \"digging into the section now\") on the replacement",
       "before": {
-        "path": "test/fixtures/paper-rater/comma-for-that-is.before.tex"
+        "path": "test/fixtures/paper-rater/comma-for-that-is.before.tex",
+        "synthetic": "no qualifying corpus fixture"
       },
       "after": {
-        "path": "test/fixtures/paper-rater/comma-for-that-is.after.tex"
+        "path": "test/fixtures/paper-rater/comma-for-that-is.after.tex",
+        "synthetic": "no qualifying corpus fixture"
       }
     },
     {
       "rule": "described-subset-of-assumption",
-      "correction": [
-        "chat#10667229"
-      ],
-      "skipSaid": "vague references to assumptions 'the x parts of assumptions blah in appendix'",
-      "acceptedEvidence": "chat#10668209 (\"ok\", \"digging into the section now\") on the replacement",
       "before": {
-        "path": "test/fixtures/paper-rater/described-subset-of-assumption.before.tex"
+        "path": "test/fixtures/paper-rater/described-subset-of-assumption.before.tex",
+        "chat": [
+          "chat#10670988"
+        ],
+        "skipSaid": "I really fucking hate like, referential conditions"
       },
       "after": {
-        "path": "test/fixtures/paper-rater/described-subset-of-assumption.after.tex"
+        "path": "test/fixtures/paper-rater/described-subset-of-assumption.after.tex",
+        "chat": [
+          "chat#10671171"
+        ],
+        "skipSaid": "Okay. This is better."
       }
     },
     {
       "rule": "parenthetical-more-than-ref",
-      "correction": [
-        "chat#10669010"
-      ],
-      "skipSaid": "please manage the complexity of your sentences by making parenthetical refs *just refs*",
-      "acceptedEvidence": "chat#10669016 reports the rewrite \"so parentheticals are just refs\"",
       "before": {
-        "path": "test/fixtures/paper-rater/parenthetical-more-than-ref.before.tex"
+        "path": "test/fixtures/paper-rater/parenthetical-more-than-ref.before.tex",
+        "chat": [
+          "chat#10669010"
+        ],
+        "skipSaid": "please manage the complexity of your sentences by making parenthetical refs *just refs*"
       },
       "after": {
-        "path": "test/fixtures/paper-rater/parenthetical-more-than-ref.after.tex"
+        "path": "test/fixtures/paper-rater/parenthetical-more-than-ref.after.tex",
+        "chat": [
+          "chat#10670864"
+        ],
+        "skipSaid": "we're locked on everything above s 7.1"
       }
     },
     {
       "rule": "nested-parenthetical",
-      "correction": [
-        "chat#10671288",
-        "chat#10671290"
-      ],
-      "skipSaid": "please dont have nested parentheticals / use fucking periods",
-      "acceptedEvidence": "the version idio-point checked for Skip in chat#10671466",
       "before": {
-        "path": "test/fixtures/paper-rater/nested-parenthetical.before.tex"
+        "path": "test/fixtures/paper-rater/nested-parenthetical.before.tex",
+        "synthetic": "no qualifying corpus fixture"
       },
       "after": {
-        "path": "test/fixtures/paper-rater/nested-parenthetical.after.tex"
+        "path": "test/fixtures/paper-rater/nested-parenthetical.after.tex",
+        "synthetic": "no qualifying corpus fixture"
       }
     },
     {
       "rule": "defined-above",
-      "correction": [
-        "chat#10668493",
-        "chat#10668496"
-      ],
-      "skipSaid": "the first fucking sentence is let, like, these two things be the things defined above ... I don't know what the fuck those things are / Has broken references in it",
-      "acceptedEvidence": "the self-contained lemma idio-point pointed Skip to in chat#10668514",
       "before": {
-        "path": "test/fixtures/paper-rater/defined-above.before.tex"
+        "path": "test/fixtures/paper-rater/defined-above.before.tex",
+        "chat": [
+          "chat#10668493"
+        ],
+        "skipSaid": "the first fucking sentence is let, like, these two things be the things defined above"
       },
       "after": {
-        "path": "test/fixtures/paper-rater/defined-above.after.tex"
+        "path": "test/fixtures/paper-rater/defined-above.after.tex",
+        "synthetic": "no qualifying corpus fixture"
       }
     },
     {
       "rule": "then-in-assumption",
-      "correction": [
-        "chat#10668681",
-        "chat#10668687"
-      ],
-      "skipSaid": "what does the 'Then' mean in S7.1b? / then means 'in those terms, our assumptions is...'",
-      "acceptedEvidence": "chat#10668691: \"good. the residuals satisfy is clear\"",
       "before": {
-        "path": "test/fixtures/paper-rater/then-in-assumption.before.tex"
+        "path": "test/fixtures/paper-rater/then-in-assumption.before.tex",
+        "chat": [
+          "chat#10668681"
+        ],
+        "skipSaid": "what does the 'Then' mean i n S7.1b?"
       },
       "after": {
-        "path": "test/fixtures/paper-rater/then-in-assumption.after.tex"
+        "path": "test/fixtures/paper-rater/then-in-assumption.after.tex",
+        "synthetic": "no qualifying corpus fixture"
       }
     },
     {
       "rule": "summary-under-lead-in",
-      "correction": [
-        "chat#10668327"
-      ],
-      "skipSaid": "THE FUCKING OPENING SECTION IS THE FUCKING SUMMARY",
-      "acceptedEvidence": "chat#10668589: \"the first two paragraphs of this summary work fine\"",
       "before": {
-        "path": "test/fixtures/paper-rater/summary-under-lead-in.before.tex"
+        "path": "test/fixtures/paper-rater/summary-under-lead-in.before.tex",
+        "chat": [
+          "chat#10668327"
+        ],
+        "skipSaid": "THE FUCKING OPENING SECTION IS THE FUCKING SUMMARY"
       },
       "after": {
-        "path": "test/fixtures/paper-rater/summary-under-lead-in.after.tex"
+        "path": "test/fixtures/paper-rater/summary-under-lead-in.after.tex",
+        "chat": [
+          "chat#10668589"
+        ],
+        "skipSaid": "the first two paragraphs of this summary work fine"
       }
     },
     {
       "rule": "undefined-symbol-in-statement",
-      "correction": [
-        "chat#10669440",
-        "chat#10669465"
-      ],
-      "skipSaid": "prop s8.1 / what teh fuck is tau / ok has it occurred toyou that i shouldnt have to fucking ask that",
-      "acceptedEvidence": "the self-contained statement idio-point checked in chat#10670161",
       "before": {
-        "path": "test/fixtures/paper-rater/undefined-symbol-in-statement.before.tex"
+        "path": "test/fixtures/paper-rater/undefined-symbol-in-statement.before.tex",
+        "chat": [
+          "chat#10669440",
+          "chat#10669465"
+        ],
+        "skipSaid": "what teh fuck is tau / ok has it occurred toyou that i shouldnt have to fucking ask that"
       },
       "after": {
-        "path": "test/fixtures/paper-rater/undefined-symbol-in-statement.after.tex"
+        "path": "test/fixtures/paper-rater/undefined-symbol-in-statement.after.tex",
+        "synthetic": "no qualifying corpus fixture"
       }
     },
     {
       "rule": "subscript-collides-with-unit-index",
-      "correction": [
-        "chat#10671171",
-        "chat#10671172"
-      ],
-      "skipSaid": "Delta sub naught doesn't seem to be the right name for this stuff. Especially because delta sub naught is a delta sub I",
-      "acceptedEvidence": "the version idio-point verified line by line for Skip (chat#10671466, chat#10671670)",
       "before": {
-        "path": "test/fixtures/paper-rater/subscript-collides-with-unit-index.before.tex"
+        "path": "test/fixtures/paper-rater/subscript-collides-with-unit-index.before.tex",
+        "chat": [
+          "chat#10671171"
+        ],
+        "skipSaid": "Delta sub naught doesn't seem to be the right name for this stuff. Especially because delta sub naught is a delta sub I"
       },
       "after": {
-        "path": "test/fixtures/paper-rater/subscript-collides-with-unit-index.after.tex"
+        "path": "test/fixtures/paper-rater/subscript-collides-with-unit-index.after.tex",
+        "synthetic": "no qualifying corpus fixture"
       }
     },
     {
       "rule": "empirical-without-hat",
-      "correction": [
-        "chat#10671066",
-        "chat#10671071"
-      ],
-      "skipSaid": "why is G not \\hat\\Sigma_X? / why are we not following empirical/pop = hat vs not convention",
-      "acceptedEvidence": "chat#10671171 (\"Okay. This is better.\") on the replacement",
       "before": {
-        "path": "test/fixtures/paper-rater/empirical-without-hat.before.tex"
+        "path": "test/fixtures/paper-rater/empirical-without-hat.before.tex",
+        "chat": [
+          "chat#10671066"
+        ],
+        "skipSaid": "why is G not \\hat\\Sigma_X?"
       },
       "after": {
-        "path": "test/fixtures/paper-rater/empirical-without-hat.after.tex"
+        "path": "test/fixtures/paper-rater/empirical-without-hat.after.tex",
+        "chat": [
+          "chat#10671171"
+        ],
+        "skipSaid": "Okay. This is better."
       }
     }
   ],
