@@ -817,7 +817,7 @@ export function buildRefResolver(lookup: LookupData, theoremMap?: Record<string,
         if (theoremMap && ref.envType) {
           const validTypes: string[] = labelTypesForEnvType(ref.envType)
           for (const entry of Object.values(theoremMap)) {
-            if (entry.number === ref.value && validTypes.includes(entry.type)) {
+            if (normalizeRefNumber(entry.number) === normalizeRefNumber(ref.value) && validTypes.includes(entry.type)) {
               return { page: entry.page }
             }
           }

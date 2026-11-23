@@ -83,6 +83,7 @@ import { parseActorTrailers } from '../../shared/revision-actor-trailers.mjs'
 import { normalizeBuildTimings } from './build-timings.mjs'
 import { completedBuildEvent } from './build-completion.mjs'
 import { documentAxes } from '../../shared/document-formats.mjs'
+import { sourceLabelTypes, labelIndexType } from '../../shared/tex-label-types.mjs'
 
 // --- Side-effect reporter ----------------------------------------------------
 // Everything in the build that reaches the live server — client broadcasts
@@ -1288,6 +1289,7 @@ async function generateSourceMap(ctx) {
     const auxFile = join(buildDir, `${texBase}.aux`)
     let labels = []
     if (existsSync(auxFile)) {
+      const declaredTypes = sourceLabelTypes(ctx.texPath, srcDir)
       const auxText = readFileSync(auxFile, 'utf8')
       const re = /\\newlabel\{([^}@]+)\}\{\{([^}]*)\}\{([^}]*)\}\{([^}]*)\}/g
       let m
@@ -1295,7 +1297,7 @@ async function generateSourceMap(ctx) {
         const [, label, number, page, title] = m
         const pageNum = parseInt(page, 10)
         if (isNaN(pageNum)) continue
-        const type = label.includes(':') ? label.split(':')[0] : 'label'
+        const type = labelIndexType(label, declaredTypes)
         labels.push({ label, type, number: number.trim(), page: pageNum, title: title.trim() })
       }
     }
@@ -1560,6 +1562,7 @@ async function generateTheoremMap(ctx) {
   }
 
   const auxText = readFileSync(auxFile, 'utf8')
+  const declaredTypes = sourceLabelTypes(ctx.texPath, srcDir)
 
   // Parse \newlabel{LABEL}{{NUMBER}{PAGE}{TITLE}{...}} — skip @cref variants
   // Include ALL labels (theorems, equations, sections, figures, etc.)
@@ -1570,7 +1573,7 @@ async function generateTheoremMap(ctx) {
     const [, label, number, page, title] = m
     const pageNum = parseInt(page, 10)
     if (isNaN(pageNum)) continue
-    const type = label.includes(':') ? label.split(':')[0] : 'label'
+    const type = labelIndexType(label, declaredTypes)
     entries.push({ label, type, number: number.trim(), page: pageNum, title: title.trim() })
   }
 

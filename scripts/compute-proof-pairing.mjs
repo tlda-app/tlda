@@ -11,6 +11,7 @@
 
 import { readFileSync, writeFileSync, existsSync } from 'fs'
 import { dirname, basename, join } from 'path'
+import { sourceLabelTypes } from '../shared/tex-label-types.mjs'
 
 const [texFile, lookupPath, outputPath, auxPathArg] = process.argv.slice(2)
 
@@ -20,6 +21,7 @@ if (!texFile || !lookupPath || !outputPath) {
 }
 
 const texContent = readFileSync(texFile, 'utf8')
+const declaredTypes = sourceLabelTypes(texFile)
 const rawLines = texContent.split('\n')
 const lookup = JSON.parse(readFileSync(lookupPath, 'utf8'))
 
@@ -292,9 +294,11 @@ function buildGlobalLabelMap(statements) {
 }
 
 /**
- * Infer type from label prefix (e.g. "eq:foo" → "equation", "lem:bar" → "lemma").
+ * Use the declared environment. Retain prefix inference only for labels whose
+ * environment was not recoverable from the source (for example macro output).
  */
 function inferLabelType(label) {
+  if (declaredTypes.has(label)) return declaredTypes.get(label)
   const prefix = label.split(':')[0]
   const prefixMap = {
     eq: 'equation', thm: 'theorem', lem: 'lemma', prop: 'proposition',

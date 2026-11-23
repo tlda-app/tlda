@@ -50,7 +50,7 @@ export const THEOREM_REF_TYPES = Object.freeze(REF_TYPES.filter(t => t.envType))
  * and the digits: "C5", "C.10", "C 5", "A.1". Source string (not a RegExp) so
  * callers can splice it into a larger pattern with their own flags.
  */
-export const REF_NUMBER_SRC = '[A-Z]?\\.?\\s?\\d[\\d.]*'
+export const REF_NUMBER_SRC = '[A-Z]?\\.?\\s?\\d+(?:\\.\\d+)*'
 
 /**
  * Normalize a captured reference number to its canonical label form:
