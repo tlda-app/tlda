@@ -76,10 +76,10 @@ test('a no-channel receipt says the notification is held on the broker, not that
   )
 })
 
-test('a no-channel receipt for a recipient whose MCP is connected names the closed reader', () => {
+test('a no-channel receipt for a recipient whose MCP is connected says its reader is not pulling', () => {
   assert.equal(
     noChannelReceipt(true),
-    "Accepted for recipient [available]. It was not delivered: recipient's MCP is connected but not reading notifications; the notification is held on the broker for up to 2h until its notification reader binds, which a closed reader does only when the MCP restarts (broker observed no-channel at 2026-11-23T17:00:00.000Z).",
+    "Accepted for recipient [available]. It was not delivered: recipient's MCP is connected but its notification reader is not pulling; the notification is held on the broker for up to 2h until the reader binds (broker observed no-channel at 2026-11-23T17:00:00.000Z).",
   )
 })
 

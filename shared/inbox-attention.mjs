@@ -144,14 +144,16 @@ export function pendingWakeTerms(wakeRequest) {
 // redelivery), so `no-channel` means the notice waits on the broker for a
 // reader, not that it has nowhere to go. `mcpConnected` (the recipient holds an
 // open fleet socket) separates an MCP that is away from one that is connected
-// and not reading: its broker inbox closed, and the MCP does not start another
-// until it restarts.
+// and whose reader is not pulling. The server cannot tell why it is not: it may
+// not have bound yet (the consumer is created just before the first
+// notification, and a Claude MCP starts its reader after its tools are listed)
+// or it may have closed. So the text states only what was observed.
 export function channelSymptomTerms({ symptom, observedAt, mcpConnected, heldFor }) {
   const observed = `broker observed ${symptom} at ${observedAt}`
   if (symptom !== 'no-channel') return `recipient's channel is not acknowledging notifications (${observed})`
   const held = `the notification is held on the broker${heldFor ? ` for up to ${heldFor}` : ''}`
   return mcpConnected
-    ? `recipient's MCP is connected but not reading notifications; ${held} until its notification reader binds, which a closed reader does only when the MCP restarts (${observed})`
+    ? `recipient's MCP is connected but its notification reader is not pulling; ${held} until the reader binds (${observed})`
     : `recipient's MCP is not connected; ${held} and delivered when it reconnects (${observed})`
 }
 
