@@ -5,6 +5,6 @@ export function isActualFleetActivity(type, metadata, text) {
   }
   const syntheticRateLimit = type === 'activity'
     && metadata?.tool === '_text'
-    && /^You['’]ve hit your (?:session|usage|weekly) limit\b/i.test(String(text || '').trim())
+    && /^You['’]ve hit your (?:session|usage|weekly|\d+-hour) limit\b/i.test(String(text || '').trim())
   return type !== 'login' && !metadata?.synthetic && !syntheticRateLimit
 }

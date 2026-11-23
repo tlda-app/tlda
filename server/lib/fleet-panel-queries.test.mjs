@@ -78,7 +78,7 @@ test('bounded activity uses exact writer predicate, including persisted string m
     add('login', 'agent')
     for (const synthetic of [true, 1, 'false', [], {}]) add('activity', 'agent', [], { synthetic })
     add('activity', 'agent', [], JSON.stringify({ synthetic: true }))
-    for (const period of ['session', 'usage', 'weekly']) add('activity', 'agent', [], { tool: '_text' }, ` \nYOU’VE hit your ${period} limit.`)
+    for (const period of ['session', 'usage', 'weekly', '5-hour']) add('activity', 'agent', [], { tool: '_text' }, ` \nYOU’VE hit your ${period} limit.`)
     const excluded = agentActivityPage(db, 'agent', { since: null, until: null })
     assert.equal(excluded.matched, false)
     assert.equal(excluded.nextCursor, null)
@@ -86,6 +86,8 @@ test('bounded activity uses exact writer predicate, including persisted string m
     assert.equal(agentActivityPage(db, 'agent').matched, true)
     assert.equal(isActualFleetActivity('activity', { tool: 'other' }, "You've hit your usage limit"), true)
     assert.equal(isActualFleetActivity('activity', { synthetic: 0 }, ''), true)
+    // The harness's current wording (Nov 23): a usage-limit refusal is not activity.
+    assert.equal(isActualFleetActivity('activity', { tool: '_text' }, "You've hit your 5-hour limit · resets 7am (America/New_York)"), false)
   } finally { db.close() }
 })
 
