@@ -485,7 +485,7 @@ describe('slide-geometry-check fragment reveal rules', () => {
 
     const trickle = slide(3).issues.find(i => i.rule === 'line-trickle')
     assert.ok(trickle, `Slide 3 line-by-line reveals must be flagged, got: ${JSON.stringify(slide(3).issues)}`)
-    assert.equal(trickle.severity, 'forbidden')
+    assert.equal(trickle.severity, 'discouraged')
     assert.deepEqual(trickle.details.frames, [1, 2, 3, 4])
     assert.ok(!rules(3).includes('reveal-displacement'))
 

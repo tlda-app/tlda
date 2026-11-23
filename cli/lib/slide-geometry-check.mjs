@@ -1456,12 +1456,12 @@ export function revealSequenceIssues(meta, frames) {
         slideId,
         heading,
         frame: run[0].frame,
-        severity: 'forbidden',
+        severity: 'discouraged',
         rule: 'line-trickle',
         element: run[0].label,
         text: run[0].text.slice(0, 80),
         details: { frames: run.map(r => r.frame), lines: run.map(r => r.text) },
-        message: `Slide ${meta.slideIndex} (${headingLabel}, frames ${run[0].frame}-${run[run.length - 1].frame}) [forbidden] line-trickle: ${run.length} consecutive reveals each add a single line (${run.map(r => `frame ${r.frame}: "${r.text.slice(0, 60)}"`).join(' ↵ ')}).`,
+        message: `Slide ${meta.slideIndex} (${headingLabel}, frames ${run[0].frame}-${run[run.length - 1].frame}) [discouraged] line-trickle: ${run.length} consecutive reveals each add a single line (${run.map(r => `frame ${r.frame}: "${r.text.slice(0, 60)}"`).join(' ↵ ')}).`,
       })
     }
     run = []
