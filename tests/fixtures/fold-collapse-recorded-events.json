@@ -1,0 +1,41 @@
+{
+ "source": "Recorded fleet activity events as thread(..., types: [\"activity\"]) returns them; the recorder's own truncation markers are kept verbatim. Home directories and project names are replaced with placeholders; nothing else is changed.",
+ "events": [
+  {
+   "id": 10669115,
+   "agent": "fleet:dce6e495",
+   "name": "idio-neon",
+   "ts": "2026-11-23T03:55:21.000Z",
+   "tool": "_reasoning",
+   "arg": "When the primary agent has moved on, avoid interrupting with draft summaries within the primary communication channel. Maintain a live presence to address questions as the review progresses.\n\n\nI'm thinking through how to approach this.\n\n\nThe variance comparison relies on results from Section S3.8, specifically Corollary S3.8 and Proposition S3.8. To establish the conditional KS limit, decomposing the permutation test statistic into two terms, $A_n$ and $B_n$, is sufficient. This requires the conditional distribution of $A_n$ to converge to a normal distribution and $B_n$ to converge to zero in probability jointly over the data and the permutations.\n\n\nThe conditional KS limit relies on decomposing the permutation test statistic into $A_n$ and $B_n$, requiring $A_n$'s conditional distribution to converge to normal and $B_n$ to converge to zero in probability. The key is in maintaining the balance of step 2 while showing the equation $\\sqrt{n\\bar D}\\,\\widehat\\tau^{\\mathrm{perm}} = A_n + B_n$ with reference to \\eqref{eq:fcs-fk}. Finally, step 3 involves the conditional variance and finite-population CLT for $A_n$, and then applying Lemma~\\ref{lem:fcs-cond-slutsky} to drop $B_n$ for the... [truncated 386 chars]",
+   "input": null,
+   "status": null
+  },
+  {
+   "id": 10669117,
+   "agent": "fleet:dce6e495",
+   "name": "idio-neon",
+   "ts": "2026-11-23T03:55:24.000Z",
+   "tool": "invoke_subagent",
+   "arg": "",
+   "input": {
+    "Model": "inherit",
+    "Prompt": "You are drafting a publication-grade, crystal-clear `\\paragraph{Summary.}` for Section S7 (`revision/appendix_folder/appendix_e.tex`, currently lines 4–41) so that it can be independently reviewed against every one of the author's (Skip's) asks before landing quietly behind Skip and his co-reader Dan.\n\nHARD BOUNDARIES:\n- DO NOT edit any file inside `/home/example/work/example-paper-canonical/`.\n- DO NOT call any `tlda` MCP tools (`chat`, `inbox`, etc.).\n- Write your draft ONLY to `/home/example/.gemini/antigravity-cli/brain/00000000-0000-0000-0000-000000000000/scratch/s7-summary-draft.tex`.\n\nFIRST, read `/home/example/work/example-paper-canonical/revision/appendix_folder/appendix_e.tex` (especially lines 1–160, lines 345–465, and lines 635–768) so every label, symbol, and statement matches the rest of Section S7 verbatim. Also read `/home/example/work/example-paper-canonical/revision/preamble.tex` to verify macros (note: `cleveref` is NOT loaded; use `\\ref` and `\\eqref`, never `\\Cref`).\n\nTAKE YOUR TIME AND SATISFY EVERY SINGLE ONE OF SKIP'S ASKS:\n1. **Lead with what the core decoupling tool IS and ho... [truncated 5672 chars]"
+   },
+   "status": "completed"
+  },
+  {
+   "id": 10680918,
+   "agent": "fleet:911f8852",
+   "name": "app-pm-iv",
+   "ts": "2026-11-23T09:10:05.000Z",
+   "tool": "Bash",
+   "arg": "",
+   "input": {
+    "command": "git worktree add -q -b fix/agents-panel-hover-delay /home/example/worktrees/agents-panel-hover-delay main && cd /home/example/worktrees/agents-panel-hover-delay && python3 - <<'EOF'\np='src/shapes/FleetAgentDirectoryRow.tsx'\ns=open(p).read()\nold=\"\"\"        agentHover.schedule(e.currentTarget, {\n          agentId: row.id || row.exactName,\n          agentName: row.displayName || row.exactName,\n          agent: row.agent,\n        })\"\"\"\nnew=\"\"\"        agentHover.schedule(e.currentTarget, {\n          agentId: row.id || row.exactName,\n          agentName: row.displayName || row.exactName,\n          agent: row.agent,\n        }, AGENT_DIRECTORY_HOVER_SHOW_DELAY_MS)\"\"\"\nassert s.count(old)==1\ns=s.replace(old,new)\nanchor=\"export function FleetAgentDirectoryNameColumn({\"\ns=s.replace(anchor,\"// Agent lists show many names in a column, so the card waits longer before\\n// opening than it does over a single name in chat.\\nexport const AGENT_DIRECTORY_HOVER_SHOW_DELAY_MS = 900\\n\\n\"+anchor,1)\nopen(p,'w').write(s)\nEOF\ngit diff",
+    "description": "Create worktree and lengthen the Agents-list hover delay"
+   },
+   "status": "completed"
+  }
+ ]
+}

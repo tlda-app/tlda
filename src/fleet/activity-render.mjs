@@ -261,6 +261,17 @@ function renderMarkdownPrettyResult(toolName, text, ctx) {
   return renderMarkdownBlock(humanizeToolName(toolName), text, ctx)
 }
 
+// The mount point for the chat's one collapse control -- the floating
+// `.semantic-operation-collapse` the thread card and the delegate card use
+// (FleetChatShape.tsx useFloatingCollapse). It rides the fold's left edge at
+// the viewport's middle, so a fold opened onto something long can still be
+// closed from wherever the reader has scrolled to. The shell is empty here;
+// FleetChatShape mounts the button into it and shows it only while the fold
+// is open. `kind` names how that fold closes.
+export function foldCollapseShell(kind) {
+  return `<div class="semantic-operation-expanded-shell fold-collapse-shell" data-fold-kind="${kind}"></div>`
+}
+
 // A block of markdown under a tool line, folded to a few lines with the
 // existing "N lines — show all" control when it is long.
 function renderMarkdownBlock(label, text, ctx, { fold = true } = {}) {
@@ -274,7 +285,7 @@ function renderMarkdownBlock(label, text, ctx, { fold = true } = {}) {
     ? `<span class="code-block-toggle" onclick="(function(e){var w=e.closest('.code-block-wrap'),p=w.querySelector('.fold-body');if(p.classList.contains('code-collapsed')){p.classList.remove('code-collapsed');p.style.maxHeight='';e.textContent='collapse'}else{p.classList.add('code-collapsed');p.style.maxHeight='${(h * 1.4).toFixed(1)}em';e.textContent='${lines.length} lines — show all'}})(this)">${lines.length} lines — show all</span>`
     : ''
   const md = ctx.renderMarkdown ? ctx.renderMarkdown(esc(text)) : esc(text)
-  return `<div class="tool-pretty-result tool-pretty-markdown code-block-wrap">
+  return `<div class="tool-pretty-result tool-pretty-markdown code-block-wrap${shouldFold ? ' fold-collapsible' : ''}">${shouldFold ? foldCollapseShell('code') : ''}
     <div class="code-block-header"><span class="code-block-lang">${esc(label)}</span>${toggleHtml}</div>
     <div class="pretty-msg-body fold-body${foldCls}"${foldStyle}>${md}</div>
   </div>`
@@ -965,8 +976,8 @@ export function renderEditDiff(input, ctx, opts = {}) {
     ? `<div class="edit-diff-loc">${tentativeBadge}${extraBadge}${locText ? `<span class="edit-diff-path">${esc(locText)}</span>` : ''}<span class="edit-diff-stat">+${addCount} −${delCount}</span></div>${revisions}${extraLocHtml}`
     : ''
   const propIdAttr = opts.proposalId ? ` data-proposal-id="${esc(opts.proposalId)}"` : ''
-  const wrapCls = `code-block-wrap code-card edit-diff-wrap${opts.isPropose ? ' edit-diff-propose' : ''}${opts.fromUnified ? ' edit-unified-side-by-side-wrap' : ''}`
-  return `<div class="${wrapCls}"${propIdAttr}>${locHeader}${header}
+  const wrapCls = `code-block-wrap code-card edit-diff-wrap${opts.isPropose ? ' edit-diff-propose' : ''}${opts.fromUnified ? ' edit-unified-side-by-side-wrap' : ''}${shouldFold ? ' fold-collapsible' : ''}`
+  return `<div class="${wrapCls}"${propIdAttr}>${shouldFold ? foldCollapseShell('code') : ''}${locHeader}${header}
     <div class="edit-diff fold-body${isTeX ? ' tex-diff' : ''}${foldCls}" id="${uid}"${foldStyle}>
       <div class="diff-side diff-old"><div class="diff-label">−</div>${renderSide(input.old_string)}</div>
       <div class="diff-side diff-new"><div class="diff-label">+</div>${renderSide(input.new_string)}</div>
@@ -1067,7 +1078,7 @@ export function renderUnifiedEditDiff(input, ctx, opts = {}) {
     ? `<div class="edit-diff-loc">${op ? `<span class="edit-diff-badge">${esc(op)}</span>` : ''}${base ? `<span class="edit-diff-path">${esc(base)}</span>` : ''}<span class="edit-diff-stat">+${addCount} −${delCount}</span></div>`
     : ''
   const moved = input.movedTo ? `<div class="edit-diff-loc"><span class="edit-diff-path">→ ${esc(input.movedTo)}</span></div>` : ''
-  return `<div class="code-block-wrap code-card edit-diff-wrap edit-unified-diff-wrap">${locHeader}${moved}
+  return `<div class="code-block-wrap code-card edit-diff-wrap edit-unified-diff-wrap${shouldFold ? ' fold-collapsible' : ''}">${shouldFold ? foldCollapseShell('code') : ''}${locHeader}${moved}
     <div class="code-block-header"><span class="code-block-lang">diff</span>${toggleHtml}<span class="code-block-copy" title="Copy">⎘</span></div>
     ${copySourceTemplate(diff)}<pre class="edit-unified-diff fold-body${foldCls}"${foldStyle}><code>${body}</code></pre>
   </div>`
@@ -1103,7 +1114,7 @@ export function renderCodeCard(toolName, input, ctx) {
     const toggleHtml = shouldFold
       ? `<span class="code-block-toggle" onclick="(function(e){var w=e.closest('.code-block-wrap'),p=w.querySelector('pre');if(p.classList.contains('code-collapsed')){p.classList.remove('code-collapsed');p.style.maxHeight='';e.textContent='collapse'}else{p.classList.add('code-collapsed');p.style.maxHeight='${(h * 1.4).toFixed(1)}em';e.textContent='${lines.length} lines — show all'}})(this)">${lines.length} lines — show all</span>`
       : ''
-    return `<div class="code-block-wrap code-card">
+    return `<div class="code-block-wrap code-card${shouldFold ? ' fold-collapsible' : ''}">${shouldFold ? foldCollapseShell('code') : ''}
       <div class="code-block-header"><span class="code-block-lang">bash</span>${toggleHtml}<span class="code-block-copy" title="Copy">⎘</span></div>
       ${copySourceTemplate(source)}<pre class="code-bash${foldClass}"${foldStyle}><code data-lang="bash" data-highlighted="1">${highlighted}</code></pre>
     </div>`
@@ -1128,7 +1139,7 @@ export function renderCodeCard(toolName, input, ctx) {
         ? `<span class="code-block-toggle" onclick="(function(e){var w=e.closest('.code-block-wrap'),p=w.querySelector('.diff-tex');if(p.classList.contains('code-collapsed')){p.classList.remove('code-collapsed');p.style.maxHeight='';e.textContent='collapse'}else{p.classList.add('code-collapsed');p.style.maxHeight='${(h * 1.4).toFixed(1)}em';e.textContent='${lines.length} lines — show all'}})(this)">${lines.length} lines — show all</span>`
         : ''
       const rendered = renderTexLines(content, ctx.preambleMacros || {})
-      return `<div class="code-block-wrap code-card" id="${uid}">
+      return `<div class="code-block-wrap code-card${shouldFold ? ' fold-collapsible' : ''}" id="${uid}">${shouldFold ? foldCollapseShell('code') : ''}
         <div class="code-block-header"><span class="code-block-lang">tex</span><span class="tex-filename">${esc(name)}</span>${toggleHtml}<span class="code-block-copy" title="Copy">⎘</span></div>
         ${copySourceTemplate(content)}<div class="diff-tex fold-body${shouldFold ? ' code-collapsed' : ''}"${foldStyle}>${rendered}</div>
       </div>`
@@ -1151,7 +1162,7 @@ export function renderCodeCard(toolName, input, ctx) {
       const body = ctx.renderMarkdown
         ? `<div class="pretty-msg-body md-write-body fold-body${foldCls}"${foldStyle}>${ctx.renderMarkdown(esc(content))}</div>`
         : `<pre class="fold-body${foldCls}" style="${maxH}white-space:pre-wrap;word-break:break-word"><code>${escaped}</code></pre>`
-      return `<div class="code-block-wrap code-card">
+      return `<div class="code-block-wrap code-card${shouldFold ? ' fold-collapsible' : ''}">${shouldFold ? foldCollapseShell('code') : ''}
       <div class="code-block-header"><span class="${chipClass}" data-path="${esc(filePath)}" draggable="true"><span class="md-file-chip">${esc(name)}</span></span>${toggleHtml}<span class="code-block-copy" title="Copy">⎘</span></div>
       ${copySourceTemplate(content)}${body}
     </div>`
@@ -1165,7 +1176,7 @@ export function renderCodeCard(toolName, input, ctx) {
     const toggleHtml = shouldFold
       ? `<span class="code-block-toggle" onclick="(function(e){var w=e.closest('.code-block-wrap'),p=w.querySelector('pre'),c=p.querySelector('code');if(p.classList.contains('code-collapsed')){p.classList.remove('code-collapsed');p.style.maxHeight='';e.textContent='collapse';if(c.dataset.lang&&!c.dataset.highlighted){c.innerHTML=window._highlightSyntax(c.textContent,c.dataset.lang);c.dataset.highlighted='1'}}else{p.classList.add('code-collapsed');p.style.maxHeight='${(h * 1.4).toFixed(1)}em';e.textContent='${lines.length} lines — show all'}})(this)">${lines.length} lines — show all</span>`
       : ''
-    return `<div class="code-block-wrap code-card">
+    return `<div class="code-block-wrap code-card${shouldFold ? ' fold-collapsible' : ''}">${shouldFold ? foldCollapseShell('code') : ''}
       <div class="code-block-header">${langLabel ? `<span class="code-block-lang">${esc(langLabel)}</span>` : ''}${toggleHtml}<span class="code-block-copy" title="Copy">⎘</span></div>
       ${copySourceTemplate(content)}<pre class="${foldClass}"${foldStyle}><code${lang ? ` data-lang="${esc(lang)}"` : ''}${!shouldFold && lang ? ' data-highlighted="1"' : ''}>${highlighted}</code></pre>
     </div>`
@@ -1381,7 +1392,8 @@ export function renderActivityGroup(group, ctx) {
       }
       const previewText = allLines.length > 3 ? allLines.slice(0, 3).join('\n') : `${fullText.slice(0, 240)}…`
       const previewBody = ctx.renderMarkdown ? ctx.renderMarkdown(esc(previewText)) : esc(previewText)
-      return `<div class="activity-reasoning-block activity-reasoning-folded" style="--fold-lines:3">`
+      return `<div class="activity-reasoning-block activity-reasoning-folded fold-collapsible" style="--fold-lines:3">`
+        + foldCollapseShell('reasoning')
         + `<div class="reasoning-body reasoning-short">${previewBody}</div>`
         + `<div class="reasoning-body reasoning-full" style="display:none">${body}</div>`
         + `<div class="pretty-msg-expand reasoning-expand" onclick="var p=this.parentElement;p.classList.remove('activity-reasoning-folded');p.querySelector('.reasoning-short').style.display='none';p.querySelector('.reasoning-full').style.display='';this.style.display='none'">▸ show all (${allLines.length} lines)</div>`
@@ -1511,7 +1523,7 @@ export function renderActivityGroup(group, ctx) {
       const fullArgRaw = shortArgRaw ? toolCallFullArgs(t._toolInput, t._toolArg) : ''
       const isArgShortened = Boolean(showArg && shortArgRaw && fullArgRaw && fullArgRaw !== shortArgRaw && shortArgRaw.includes('…'))
       const expandLineAttrs = isArgShortened
-        ? ` data-short-arg="${esc(shortArgRaw)}" data-full-arg="${esc(fullArgRaw)}" data-short-arg-html="${esc(attachmentArgs(esc(shortArgRaw)))}" data-full-arg-html="${esc(attachmentArgs(esc(fullArgRaw)))}" onclick="if(event.target.closest('.ref-chip'))return;var a=this.querySelector('.tool-arg');if(a&&this.hasAttribute('data-full-arg')){var exp=this.classList.toggle('tool-line-expanded');a.innerHTML=exp?this.getAttribute('data-full-arg-html'):this.getAttribute('data-short-arg-html')}"`
+        ? ` data-short-arg="${esc(shortArgRaw)}" data-full-arg="${esc(fullArgRaw)}" data-short-arg-html="${esc(attachmentArgs(esc(shortArgRaw)))}" data-full-arg-html="${esc(attachmentArgs(esc(fullArgRaw)))}" onclick="if(event.target.closest('.fold-collapse-shell'))return;if(event.target.closest('.ref-chip'))return;var a=this.querySelector('.tool-arg');if(a&&this.hasAttribute('data-full-arg')){var exp=this.classList.toggle('tool-line-expanded');a.innerHTML=exp?this.getAttribute('data-full-arg-html'):this.getAttribute('data-short-arg-html')}"`
         : ''
       const durationStr = formatActivityDuration(t._toolDuration ?? t.duration)
       const durationHtml = durationStr ? `<span class="tool-duration">${esc(durationStr)}</span>` : ''
@@ -1530,7 +1542,8 @@ export function renderActivityGroup(group, ctx) {
           ? renderPrettyResult(t._toolName, t._prettyResult, ctx, t._toolInput, t.timestamp, t._toolArg, t._inlineAttachments)
           : ''
       const resultHtml = renderResultDigest(t._toolResult, ctx, failed, prettyHtml && isDelegationHelpCall(t._toolName, t._toolInput) ? t._prettyResult : '')
-      return `<div class="tool-line${hasDiff}${failed ? ' tool-failed' : ''}${isArgShortened ? ' tool-line-expandable' : ''}"${cmdAttr}${t._toolCallId ? ` data-tool-id="${esc(String(t._toolCallId))}"` : ''} data-line="${num}" data-tool-name="${esc(t._toolName || '')}" data-tool-arg="${esc(t._toolArg || '')}"${expandLineAttrs}>`
+      return `<div class="tool-line${hasDiff}${failed ? ' tool-failed' : ''}${isArgShortened ? ' tool-line-expandable fold-collapsible' : ''}"${cmdAttr}${t._toolCallId ? ` data-tool-id="${esc(String(t._toolCallId))}"` : ''} data-line="${num}" data-tool-name="${esc(t._toolName || '')}" data-tool-arg="${esc(t._toolArg || '')}"${expandLineAttrs}>`
+        + (isArgShortened ? foldCollapseShell('tool-line') : '')
         + `<span class="drag-handle" title="Drag tool call"></span>`
         + `<span class="tool-linenum">${num}</span>`
         + `${countHtml}`

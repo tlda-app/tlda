@@ -1242,6 +1242,42 @@ html.mousemove .fleet-chat-shape .lifecycle-card:hover > .drag-handle {
 .fleet-chat-shape .lifecycle-card.lc-delegate.lc-collapsible {
   padding-left: calc(16px + var(--chat-collapse-gutter));
 }
+/* Every other fold uses the same control: the shell spans the fold, the
+   button inside it is thread's .semantic-operation-collapse placed by
+   useFloatingCollapse, and it shows only while the fold is open. As on the
+   delegate card the gutter is reserved always, so opening and closing never
+   re-wrap the fold. */
+.fleet-chat-shape .fold-collapsible {
+  position: relative;
+}
+.fleet-chat-shape .fold-collapsible > .fold-collapse-shell {
+  display: none;
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  pointer-events: none;
+}
+.fleet-chat-shape .fold-collapsible > .fold-collapse-shell > .semantic-operation-collapse {
+  pointer-events: auto;
+}
+.fleet-chat-shape .code-block-wrap.fold-collapsible:not(:has(> .code-collapsed)) > .fold-collapse-shell,
+.fleet-chat-shape .activity-reasoning-block.fold-collapsible:not(.activity-reasoning-folded) > .fold-collapse-shell,
+.fleet-chat-shape .tool-line.fold-collapsible.tool-line-expanded > .fold-collapse-shell,
+.fleet-chat-shape .build-result-card.fold-collapsible.build-result-expanded > .fold-collapse-shell {
+  display: block;
+}
+.fleet-chat-shape .code-block-wrap.fold-collapsible,
+.fleet-chat-shape .activity-reasoning-block.fold-collapsible,
+.fleet-chat-shape .build-result-card.fold-collapsible {
+  padding-left: var(--chat-collapse-gutter);
+}
+/* A tool line's gutter goes on every line of its card, as the thread card's
+   does, so the card's lines stay aligned. */
+.fleet-chat-shape .tool-run-card:has(.tool-line.fold-collapsible) .tool-line {
+  padding-left: calc(6px + var(--chat-collapse-gutter));
+}
 .fleet-chat-shape .lifecycle-card.lc-attention {
   border-color: rgba(255, 170, 0, 0.3);
   background: rgba(255, 170, 0, 0.05);

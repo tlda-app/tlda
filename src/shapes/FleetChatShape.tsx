@@ -40,7 +40,7 @@ import { sortChatMessagesChronologically } from '../fleet/chat-ordering.mjs'
 // @ts-ignore — vanilla JS module
 import { activityPreambleDoc } from '../fleet/activity-preamble.mjs'
 // @ts-ignore — vanilla JS module
-import { renderActivityGroup, renderThreadRows, scheduleTimeLabel, waitingElapsedLabel } from '../fleet/activity-render.mjs'
+import { foldCollapseShell, renderActivityGroup, renderThreadRows, scheduleTimeLabel, waitingElapsedLabel } from '../fleet/activity-render.mjs'
 import { foldToolCompletions } from '../fleet/activity-duplicate.mjs'
 import { projectViewResults, activityRenderCacheIdentity } from '../fleet/view-result.mjs'
 // @ts-ignore — vanilla JS module
@@ -2358,6 +2358,14 @@ function ThreadChatOperationView({
     if (viewRef.current && html) restoreExpansions(viewRef.current)
   }, [html, restoreExpansions])
 
+  // The rows a thread reads carry their own folds; their collapse mounts here.
+  useLayoutEffect(() => {
+    const root = viewRef.current
+    if (!root || !html) return
+    const roots = mountFoldCollapses(root)
+    return () => { for (const r of roots) r.unmount() }
+  }, [html])
+
   // Two controls, which is what "1 expand and one collapsed" meant: the gap
   // marker in the middle expands, and this floats at the left edge to collapse.
   // It floats because the thing it undoes is what pushes it off screen -- Skip:
@@ -2421,6 +2429,60 @@ function LcCollapseButton({ host, onCollapse }: {
 }) {
   const ref = useFloatingCollapse(host)
   return <button ref={ref} type="button" className="semantic-operation-collapse" onPointerUp={onCollapse}>Collapse</button>
+}
+
+// Closes one fold the way its own expand control left it open. Each fold kept
+// its own expand; this is the other half, run by the floating control.
+function closeFold(fold: HTMLElement, kind: string) {
+  if (kind === 'code') {
+    // The header toggle is the fold's own close: it restores the fold height
+    // and its label, and the chat's click handler forgets the open state.
+    const body = fold.querySelector(':scope > .code-collapsed')
+    const toggle = fold.querySelector(':scope > .code-block-header .code-block-toggle') as HTMLElement | null
+    if (!body && toggle) toggle.click()
+  } else if (kind === 'reasoning') {
+    fold.classList.add('activity-reasoning-folded')
+    const short = fold.querySelector(':scope > .reasoning-short') as HTMLElement | null
+    const full = fold.querySelector(':scope > .reasoning-full') as HTMLElement | null
+    const expand = fold.querySelector(':scope > .reasoning-expand') as HTMLElement | null
+    if (short) short.style.display = ''
+    if (full) full.style.display = 'none'
+    if (expand) expand.style.display = ''
+  } else if (kind === 'tool-line') {
+    if (!fold.classList.contains('tool-line-expanded')) return
+    fold.classList.remove('tool-line-expanded')
+    const arg = fold.querySelector('.tool-arg')
+    if (arg) arg.innerHTML = fold.getAttribute('data-short-arg-html') ?? ''
+  } else if (kind === 'build') {
+    fold.classList.remove('build-result-expanded')
+  }
+}
+
+// Mounts the floating collapse into every fold shell under `root`. The row
+// mounts the folds it draws; a thread card mounts the folds inside the rows it
+// reads, which arrive after the row's own pass.
+function mountFoldCollapses(root: HTMLElement) {
+  const roots: any[] = []
+  root.querySelectorAll<HTMLElement>('.fold-collapse-shell').forEach(shell => {
+    const fold = shell.parentElement
+    if (!fold || shell.dataset.foldMounted) return
+    shell.dataset.foldMounted = '1'
+    const reactRoot = createRoot(shell)
+    reactRoot.render(
+      <LcCollapseButton
+        host={fold}
+        onCollapse={(event: any) => {
+          stopEventPropagation(event)
+          const scroller = fold.closest('.fleet-chat-log') as HTMLElement | null
+          const controlY = collapseControlY(shell.querySelector('.semantic-operation-collapse') as HTMLElement | null)
+          closeFold(fold, shell.dataset.foldKind || '')
+          landCollapsedRemnant(scroller, fold, controlY)
+        }}
+      />,
+    )
+    roots.push({ unmount: () => { delete shell.dataset.foldMounted; reactRoot.unmount() } })
+  })
+  return roots
 }
 
 // A search card's first page, kept for the page's life the way THREAD_HTML_CACHE
@@ -3794,6 +3856,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
       )
       lcRoots.push(root)
     })
+    const foldRoots = mountFoldCollapses(el)
     // Restore delegation-body expand state (each card keyed by index within the row)
     el.querySelectorAll('.lc-more').forEach((more, i) => {
       if (expanded.has(`${itemKey}:lc:${i}`)) {
@@ -3817,6 +3880,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
     return () => {
       for (const root of semanticRoots) root.unmount()
       for (const root of lcRoots) root.unmount()
+      for (const root of foldRoots) root.unmount()
     }
   }, [processed, itemKey, expandedRowsRef, semanticRenderCtx, currentProject, hostShapeId, semanticOperationPageSize, editor])
 
@@ -4615,7 +4679,8 @@ function FleetChatInner({ shape }: { shape: any }) {
         // only "Build failed — <project>" over a hidden body, which is the empty
         // card Skip kept reporting; nothing marked the header as clickable.
         const openCls = statusCls === 'build-result-failed' && hasDetails ? ' build-result-expanded' : ''
-        const html = `<div class="build-result-card ${statusCls}${openCls}">` +
+        const html = `<div class="build-result-card ${statusCls}${openCls}${hasDetails ? ' fold-collapsible' : ''}">` +
+          (hasDetails ? foldCollapseShell('build') : '') +
           `<div class="build-result-header">` +
           `<span class="build-result-icon">🔨</span>` +
           `<span class="build-result-title">${title}</span>` +
