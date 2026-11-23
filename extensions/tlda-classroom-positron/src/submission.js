@@ -10,6 +10,8 @@
 const PLACEHOLDER = /^\s*\*?\(?your answer here\)?\*?\s*$/i
 const MARKDOWN_IMAGE = /!\[[^\]]*\]\(\s*<?([^)>\s]+)>?[^)]*\)/g
 const REMOTE = /^(https?:|data:|mailto:|#)/i
+const EMBED = /<embed\b[^>]*?\bsrc\s*=\s*(["'])([^"']+)\1[^>]*>/gi
+const PDF = /\.pdf$/i
 
 /**
  * The document with code removed, for asking what it *refers to*.
@@ -24,14 +26,76 @@ function withoutCode(source) {
     .replace(/`[^`\n]*`/g, '')
 }
 
-/** Images the document references, ignoring anything remote. */
+function decoded(target) {
+  try { return decodeURIComponent(target.trim()) } catch { return target.trim() }
+}
+
+/** Images the document references, ignoring anything remote. PDFs are reported by `pdfWarnings`. */
 function referencedImages(source) {
   const out = []
   for (const match of withoutCode(source).matchAll(MARKDOWN_IMAGE)) {
-    const target = decodeURIComponent(match[1].trim())
-    if (!REMOTE.test(target)) out.push(target)
+    const target = decoded(match[1])
+    if (!REMOTE.test(target) && !PDF.test(target)) out.push(target)
   }
   return [...new Set(out)]
+}
+
+/** PDFs the text references, as `<embed src>` or as a markdown image. */
+function referencedPdfs(source) {
+  const text = withoutCode(source)
+  const targets = [...text.matchAll(EMBED)].map(match => decoded(match[2]))
+    .concat([...text.matchAll(MARKDOWN_IMAGE)].map(match => decoded(match[1])))
+  return [...new Set(targets.filter(target => PDF.test(target) && !REMOTE.test(target)))]
+}
+
+/**
+ * A reference that leaves the homework folder. The archive is that folder, so a
+ * file reached through `../` or an absolute path is on this laptop and nowhere
+ * else, although it renders perfectly here. Dropping a photo in visual mode is
+ * one way to get such a reference: the Quarto editor writes the path to where
+ * the file already is instead of copying it.
+ */
+function outsideFolder(target) {
+  const normalized = target.replace(/\\/g, '/')
+  if (normalized.startsWith('/') || /^[A-Za-z]:\//.test(normalized)) return true
+  const parts = []
+  for (const part of normalized.split('/')) {
+    if (part === '..') { if (!parts.length) return true; parts.pop() }
+    else if (part && part !== '.') parts.push(part)
+  }
+  return false
+}
+
+/** Answer boxes as 0-based line ranges: `open` is the `::: {#ans-…}` line, `close` its `:::`. */
+function answerBoxes(source) {
+  const lines = source.split('\n')
+  const boxes = []
+  for (let i = 0; i < lines.length; i++) {
+    const open = lines[i].match(/^:::+\s*\{[^}]*#(ans-[A-Za-z0-9_-]+)[^}]*\}/)
+    if (!open) continue
+    let j = i + 1
+    while (j < lines.length && !/^:::+\s*$/.test(lines[j])) j++
+    boxes.push({ id: open[1], open: i, close: j })
+    i = j
+  }
+  return boxes
+}
+
+/** The answer box whose inside holds `line`, or null. */
+function answerBoxAt(source, line) {
+  return answerBoxes(source).find(box => line > box.open && line < box.close) || null
+}
+
+// Quarto's visual editor re-serialises the whole document when it saves: a
+// soft-wrapped paragraph becomes one line, display math joins onto one line,
+// and an inline footnote `^[…]` becomes a `[^n]` reference whose text moves to
+// the end of the document. The handout's own narrative then no longer matches
+// its template line for line, though every word of it is still there. So a line
+// is compared by its words, in order, against the template's words; its
+// punctuation, escapes, emphasis and line breaks are the serialiser's.
+const FOOTNOTE_MARK = /\[\^[^\]\s]+\]:?/g
+function words(text) {
+  return (text.replace(FOOTNOTE_MARK, ' ').toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).join(' ')
 }
 
 /**
@@ -53,7 +117,8 @@ function referencedImages(source) {
  */
 function strayAnswers(source, template) {
   if (!template) return []
-  const templateLines = new Set(template.split('\n').map(line => line.trim()).filter(Boolean))
+  const templateWords = ` ${words(template)} `
+  const own = line => { const found = words(line); return !found || templateWords.includes(` ${found} `) }
   const lines = source.split('\n')
   const found = []
   let i = 0
@@ -67,7 +132,7 @@ function strayAnswers(source, template) {
     let k = j + 1
     const after = []
     while (k < lines.length && !/^:::+/.test(lines[k]) && !/^#{1,6}\s/.test(lines[k])) { after.push(lines[k]); k++ }
-    const stray = after.map(line => line.trim()).filter(line => line && !templateLines.has(line))
+    const stray = after.map(line => line.trim()).filter(line => line && !own(line))
     if (!answered && stray.length) found.push({ id: open[1], firstLine: stray[0].slice(0, 60) })
     i = j + 1
   }
@@ -82,7 +147,9 @@ function strayAnswers(source, template) {
 function problems(source, exists, template) {
   const found = []
   for (const image of referencedImages(source)) {
-    if (!exists(image)) {
+    if (outsideFolder(image)) {
+      found.push(`This references an image outside the homework folder: ${image}. It shows on your screen but would not be handed in. Put a copy in the same folder as the document and refer to it by its name.`)
+    } else if (!exists(image)) {
       found.push(`This references an image that is not beside the document: ${image}. Put it in the same folder and check the name matches.`)
     }
   }
@@ -92,4 +159,28 @@ function problems(source, exists, template) {
   return found
 }
 
-module.exports = { referencedImages, strayAnswers, problems }
+/**
+ * Things worth a look that do not stop the hand-in: a PDF answer that would not
+ * arrive, and a PDF that would arrive but that no answer box shows the grader.
+ * `folderPdfs` lists the PDFs sitting in the document's folder.
+ */
+function pdfWarnings(source, exists, folderPdfs = []) {
+  const found = []
+  for (const pdf of referencedPdfs(source)) {
+    if (outsideFolder(pdf) || !exists(pdf)) {
+      found.push(`This shows a PDF that is not in the homework folder: ${pdf}. It would not be handed in. Use Attach PDF to copy it beside the document.`)
+    }
+  }
+  const lines = source.split('\n')
+  const inBoxes = new Set(answerBoxes(source)
+    .flatMap(box => referencedPdfs(lines.slice(box.open + 1, box.close).join('\n')))
+    .map(pdf => pdf.replace(/^\.\//, '')))
+  for (const name of folderPdfs) {
+    if (!inBoxes.has(name)) {
+      found.push(`${name} is in the homework folder, but no answer box shows it, so the grader will not see it. Put the cursor in the answer box it belongs to and use Attach PDF.`)
+    }
+  }
+  return found
+}
+
+module.exports = { referencedImages, referencedPdfs, strayAnswers, problems, pdfWarnings, answerBoxes, answerBoxAt, outsideFolder }

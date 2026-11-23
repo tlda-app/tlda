@@ -40,6 +40,11 @@
         "command": "tldaClassroom.checkSubmission",
         "title": "Check this submission",
         "category": "Homework"
+      },
+      {
+        "command": "tldaClassroom.attachPdf",
+        "title": "Attach PDF",
+        "category": "Homework"
       }
     ],
     "menus": {
@@ -53,6 +58,11 @@
           "command": "tldaClassroom.zipForSubmission",
           "when": "resourceExtname == .qmd",
           "group": "navigation@2"
+        },
+        {
+          "command": "tldaClassroom.attachPdf",
+          "when": "resourceExtname == .qmd",
+          "group": "navigation@3"
         }
       ]
     }

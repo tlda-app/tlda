@@ -45,3 +45,17 @@ test('updates an older installed palette', t => {
   assert.equal(result.split(marker).length - 1, 1)
   assert.match(result, /\.callout-tip[^}]+#198754/s)
 })
+
+test('a stylesheet that cannot be patched is reported once, not on every activation', async t => {
+  const { mockVscode, withVscode } = require('./vscode-mock')
+  const missing = path.join(os.tmpdir(), 'tlda-classroom-no-quarto-here')
+  const vscode = mockVscode({ extensions: { getExtension: () => ({ extensionPath: missing }) } })
+  const stored = new Map()
+  const context = { subscriptions: [], globalState: { get: key => stored.get(key), update: async (key, value) => { stored.set(key, value) } } }
+  const { loaded: [extension], restore } = withVscode(vscode, ['extension'])
+  t.after(restore)
+  extension.activate(context)
+  extension.activate(context)
+  assert.equal(vscode.calls.warning.length, 1)
+  assert.match(vscode.calls.warning[0].message, /could not style homework callouts in visual mode: ENOENT/)
+})

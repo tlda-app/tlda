@@ -37,6 +37,18 @@ const FILTER_ITEM = /^[ \t]+-\s*(['"]?)([^'"\n]+)\1\s*$/
 // bin/make-handout.py.
 const PLACEHOLDER = /^\s*\*?\(?your answer here\)?\*?\s*$/i
 
+// Quarto's visual editor re-serialises the whole document when it saves: a
+// soft-wrapped paragraph becomes one line, display math joins onto one line,
+// and an inline footnote `^[…]` becomes a `[^n]` reference whose text moves to
+// the end of the document. The handout's own narrative then no longer matches
+// its template line for line, though every word of it is still there. So a line
+// is compared by its words, in order, against the template's words; its
+// punctuation, escapes, emphasis and line breaks are the serialiser's.
+const FOOTNOTE_MARK = /\[\^[^\]\s]+\]:?/g
+function words(text) {
+  return (text.replace(FOOTNOTE_MARK, ' ').toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).join(' ')
+}
+
 /**
  * Answers written underneath the box instead of inside it.
  *
@@ -59,7 +71,8 @@ const PLACEHOLDER = /^\s*\*?\(?your answer here\)?\*?\s*$/i
  */
 export function strayAnswers(source, template) {
   if (!template) return []
-  const templateLines = new Set(template.split('\n').map(line => line.trim()).filter(Boolean))
+  const templateWords = ` ${words(template)} `
+  const own = line => { const found = words(line); return !found || templateWords.includes(` ${found} `) }
   const lines = source.split('\n')
   const found = []
   let i = 0
@@ -73,7 +86,7 @@ export function strayAnswers(source, template) {
     let k = j + 1
     const after = []
     while (k < lines.length && !/^:::+/.test(lines[k]) && !/^#{1,6}\s/.test(lines[k])) { after.push(lines[k]); k++ }
-    const stray = after.map(line => line.trim()).filter(line => line && !templateLines.has(line))
+    const stray = after.map(line => line.trim()).filter(line => line && !own(line))
     if (!answered && stray.length) found.push({ id: open[1], firstLine: stray[0].slice(0, 60) })
     i = j + 1
   }

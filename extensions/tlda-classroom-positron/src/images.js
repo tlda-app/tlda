@@ -16,6 +16,7 @@ const fs = require('fs')
 // "next to the .qmd" is the only place an image can be and still travel.
 
 const IMAGE = /\.(png|jpe?g|gif|webp|svg|heic|heif|tiff?|bmp)$/i
+const PDF = /\.pdf$/i
 
 function uniqueName(dir, base) {
   if (!fs.existsSync(path.join(dir, base))) return base
@@ -76,7 +77,7 @@ class QmdImagePaste {
 }
 
 class QmdImageDrop {
-  async provideDocumentDropEdits(document, _position, dataTransfer) {
+  async provideDocumentDropEdits(document, position, dataTransfer) {
     const uris = dataTransfer.get('text/uri-list')
     if (!uris) return undefined
     const inserted = []
@@ -84,7 +85,16 @@ class QmdImageDrop {
       if (!line.trim()) continue
       let file
       try { file = vscode.Uri.parse(line.trim()).fsPath } catch { continue }
-      if (!IMAGE.test(file) || !fs.existsSync(file)) continue
+      if (!fs.existsSync(file)) continue
+      // A PDF goes where Attach PDF puts one: inside the answer box it answers.
+      if (PDF.test(file)) {
+        const { answerBoxAt } = require('./submission')
+        const { pdfReference, OUTSIDE } = require('./attach-pdf')
+        if (!answerBoxAt(document.getText(), position.line)) { vscode.window.showInformationMessage(OUTSIDE); continue }
+        inserted.push(pdfReference(placeBesideDocument(document.uri.fsPath, file)))
+        continue
+      }
+      if (!IMAGE.test(file)) continue
       const name = placeBesideDocument(document.uri.fsPath, file)
       heicWarning(name)
       inserted.push(markdownFor(name))

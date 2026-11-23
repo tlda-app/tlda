@@ -32,17 +32,6 @@ function generatedHandout() {
   return handout
 }
 
-/**
- * Stand in for the rendered handout. Any rendered artifact exercises the
- * mechanism under test — an HTML line set against a QMD line set — and wrapping
- * the prose is what a render does to it. Rendering the fixture for real would
- * need Quarto, which is minutes and a machine dependency this check does not want.
- */
-function asRenderedHtml(qmd) {
-  const body = qmd.split('\n').map(line => (line.trim() ? `<p>${line.trim()}</p>` : '')).join('\n')
-  return `<!doctype html>\n<html><body>\n${body}\n</body></html>\n`
-}
-
 test('the frozen template must be the homework source, not a render of it', () => {
   const master = fs.readFileSync(path.join(COURSE, 'homework/hw1.qmd'), 'utf8')
   const handout = generatedHandout()
@@ -60,9 +49,13 @@ test('the frozen template must be the homework source, not a render of it', () =
   // The ideal template, for comparison: the handout itself.
   assert.deepEqual(strayAnswers(submission, handout), [], 'the handout QMD must accept it too')
 
-  // What setup used to freeze. This row is the positive control: without it a
-  // green test would prove only that the instrument cannot fire.
-  const stray = strayAnswers(submission, asRenderedHtml(handout))
-  assert.equal(stray.length, 1, 'a rendered template must misread the narrative as a stray answer')
+  // Positive control: without it a green test would prove only that the
+  // instrument cannot fire. An answer typed under the empty box is found against
+  // the master. (The rule compares words, so a rendered-HTML stand-in that keeps
+  // the narrative's words no longer separates the two kinds of template.)
+  const misplaced = submission.replace(/(\{#ans-sum[^}]*\}\n\n:::\n)/, '$1\nThe sum is 5050.\n')
+  assert.notEqual(misplaced, submission)
+  const stray = strayAnswers(misplaced, master)
+  assert.equal(stray.length, 1, 'a typed answer under the box must be found')
   assert.equal(stray[0].id, 'ans-sum')
 })

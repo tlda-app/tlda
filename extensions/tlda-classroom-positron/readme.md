@@ -8,7 +8,15 @@ directly, and confirms when it was received.
 
 **Check this submission** catches problems that a rendered preview can hide:
 an answer written below its answer box instead of inside it, or an image that is
-referenced by the document but missing from the assignment folder.
+referenced by the document but missing from the assignment folder or outside it.
+It also warns, without stopping the hand-in, about a PDF the document shows that
+is missing, and about a PDF in the folder that no answer box shows.
+
+**Attach PDF** puts a PDF of your work — a scan or a typed copy — in the answer
+box where the cursor is. It copies the file beside the document and inserts
+`<embed src="file.pdf" />`, so the grader sees its pages inside that answer.
+Use it in source mode: visual mode does not tell extensions where the cursor is.
+Dropping a PDF into an answer box in source mode does the same.
 
 **Zip for submission** creates the same submission as a ZIP that you can upload
 yourself.

@@ -3,7 +3,8 @@ const vscode = require('vscode')
 const path = require('path')
 const fs = require('fs')
 const { zipSync } = require('fflate')
-const { problems } = require('./submission')
+const { problems, pdfWarnings } = require('./submission')
+const { attachPdf } = require('./attach-pdf')
 const { answerBaseline } = require('./answer-baseline')
 const images = require('./images')
 const visualModeCss = require('./visual-mode-css')
@@ -49,15 +50,24 @@ async function checkSubmission() {
   const dir = path.dirname(file)
   const source = fs.readFileSync(file, 'utf8')
   const found = problems(source, image => fs.existsSync(path.join(dir, image)), answerBaseline(file, source))
-  if (!found.length) {
+  const folderPdfs = fs.readdirSync(dir).filter(name => /\.pdf$/i.test(name))
+  const warned = pdfWarnings(source, pdf => fs.existsSync(path.join(dir, pdf)), folderPdfs)
+  if (!found.length && !warned.length) {
     vscode.window.showInformationMessage('This looks ready to hand in.')
     return
   }
   // One at a time, in a modal: a student who is about to submit should have to
   // read the thing that is wrong, not glance at a status bar.
+  if (!found.length) {
+    vscode.window.showWarningMessage(
+      `This can be handed in. ${warned.length} thing${warned.length === 1 ? '' : 's'} to look at first:`,
+      { modal: true, detail: warned.join('\n\n') },
+    )
+    return
+  }
   vscode.window.showWarningMessage(
     `${found.length} thing${found.length === 1 ? '' : 's'} to fix before handing in:`,
-    { modal: true, detail: found.join('\n\n') },
+    { modal: true, detail: found.concat(warned.length ? ['Also worth a look:', ...warned] : []).join('\n\n') },
   )
 }
 
@@ -174,13 +184,22 @@ function activate(context) {
   try {
     visualModeCss.install(vscode.extensions.getExtension('quarto.quarto')?.extensionPath)
   } catch (error) {
-    vscode.window.showWarningMessage(`tlda Classroom could not style homework callouts in visual mode: ${error.message}`)
+    // Once per failure, not once per activation: the stylesheet belongs to the
+    // Quarto extension, and when its folder cannot be written the student can do
+    // nothing about it. The message names the file and the error, so a new
+    // Quarto install, or a different fault, is reported afresh.
+    const reported = `tldaClassroom.visualModeCssFailure:${error.message}`
+    if (!context.globalState.get(reported)) {
+      context.globalState.update(reported, true)
+      vscode.window.showWarningMessage(`tlda Classroom could not style homework callouts in visual mode: ${error.message}`)
+    }
   }
   // Photos land beside the document, so they travel with the archive.
   images.register(context)
   context.subscriptions.push(
     vscode.window.registerUriHandler({ handleUri: uri => receiveClassroomToken(context, uri) }),
     vscode.commands.registerCommand('tldaClassroom.checkSubmission', checkSubmission),
+    vscode.commands.registerCommand('tldaClassroom.attachPdf', attachPdf),
     vscode.commands.registerCommand('tldaClassroom.zipForSubmission', zipForSubmission),
     vscode.commands.registerCommand('tldaClassroom.submit', () => submitHomework(context)),
     vscode.commands.registerCommand('tldaClassroom.returnToClassroom', async () => {
