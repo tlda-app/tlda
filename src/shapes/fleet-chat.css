@@ -4788,6 +4788,7 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
   cursor: default;
   opacity: 0.05;
 }
+.fleet-chat-shape .fleet-composer-traffic-toggle-dm-chat,
 .fleet-chat-shape .fleet-composer-traffic-toggle-dm-quiet {
   color: var(--text-dim);
 }

@@ -73,6 +73,8 @@ import {
   filterForFleetComposerTrafficMode,
   matchesFleetFilter,
   nextFleetComposerTrafficMode,
+  chatOnlyTrafficHidesEvent,
+  chatOnlyTrafficSuppressesRows,
   quietTrafficHidesEvent,
   quietTrafficSuppressesActivity,
 } from '../../shared/filter-semantics.mjs'
@@ -287,8 +289,8 @@ const anchoredGeometryFromEntry = (
     cache: { total: paddingTop + paddingBottom, bottom: paddingBottom },
   }
 }
-type ChatTrafficMode = 'normal' | 'quiet'
-type ComposerTrafficFilterMode = 'dm-quiet' | 'dm' | 'agent' | 'custom'
+type ChatTrafficMode = 'normal' | 'quiet' | 'chat'
+type ComposerTrafficFilterMode = 'dm-chat' | 'dm-quiet' | 'dm' | 'agent' | 'custom'
 
 // Two nodes and a wire between them. The wire is flat and *carries* a spike
 // where there is activity — Skip: "a wire that is flat and carries one spike /
@@ -303,11 +305,14 @@ const COMPOSER_TRAFFIC_WIRE = 'M3.4 8 H7.25 L7.69 5.4 L8.32 10.6 L8.75 8 H12.6'
 const COMPOSER_TRAFFIC_WIRE_IN_GRAPH = 'M3.4 8 H7.35 L7.73 5.4 L8.27 10.6 L8.65 8 H12.6'
 
 function ComposerTrafficGlyph({ mode }: { mode: ComposerTrafficFilterMode }) {
+  // Chat only draws the two nodes with no wire: nothing but the messages.
   const path = mode === 'dm'
     ? COMPOSER_TRAFFIC_WIRE
     : mode === 'agent'
       ? COMPOSER_TRAFFIC_WIRE_IN_GRAPH
-      : 'M3.4 8 H12.6'
+      : mode === 'dm-chat'
+        ? ''
+        : 'M3.4 8 H12.6'
 
   return (
     <svg
@@ -335,7 +340,7 @@ function ComposerTrafficGlyph({ mode }: { mode: ComposerTrafficFilterMode }) {
           <path d="M12.6 8 C12 9.17 11.6 9.95 11 10.6" />
         </g>
       )}
-      <path d={path} />
+      {path && <path d={path} />}
     </svg>
   )
 }
@@ -4008,6 +4013,7 @@ function FleetChatInner({ shape }: { shape: any }) {
   const [readabilityProfile, setReadabilityProfile] = useState(getReadabilityProfile)
   const { w, h, filter, trafficMode = 'normal' } = shape.props as { w: number; h: number; filter: [string, string][][]; trafficMode?: ChatTrafficMode }
   const quietDmTraffic = quietTrafficSuppressesActivity(filter, trafficMode)
+  const chatOnlyDmTraffic = chatOnlyTrafficSuppressesRows(filter, trafficMode)
   void useValue('editing', () => editor.getEditingShapeId() === shape.id, [editor, shape.id])
   const highlighterActive = useValue('highlighter-active', () => editor.getCurrentToolId() === 'highlight', [editor])
   const [claimVoiceOnMount] = useState(() => consumePendingVoiceClaim(String(shape.id)))
@@ -4435,6 +4441,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       .filter((m: any) => {
         const t = m.type
         if (quietDmTraffic && quietTrafficHidesEvent(m)) return false
+        if (chatOnlyDmTraffic && chatOnlyTrafficHidesEvent(m)) return false
         return t === 'chat' || t === 'delegate' || t === 'task_done' || t === 'report' || t === 'activity' || t === 'kill-session' || t === 'interrupt' || t === 'terminal_attention' || t === 'terminal_card' || t === 'plan_approval' || t === 'timer'
       })
       .filter((m: any) => !m._timer) // skip legacy timer-expired messages (fired→_timerFired and cancelled→_timerCancelled still render)
@@ -4469,7 +4476,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       tasks: ctxTasks,
       agents: ctxAgents,
     })
-  }, [events, quietDmTraffic, viewerIsHuman, ctxTasks, ctxAgents])
+  }, [events, quietDmTraffic, chatOnlyDmTraffic, viewerIsHuman, ctxTasks, ctxAgents])
   const chatMessagesRef = useRef(chatMessages)
   chatMessagesRef.current = chatMessages
 
@@ -7215,7 +7222,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       type: shape.type,
       props: {
         filter: filterForFleetComposerTrafficMode(nextMode, humanFilterLabel, composerAgentLabel),
-        trafficMode: nextMode === 'dm-quiet' ? 'quiet' : 'normal',
+        trafficMode: nextMode === 'dm-quiet' ? 'quiet' : nextMode === 'dm-chat' ? 'chat' : 'normal',
       },
     })
   }, [composerAgentLabel, editor, humanFilterLabel, shape.id, shape.type])
@@ -9069,8 +9076,8 @@ function FleetChatInner({ shape }: { shape: any }) {
               className={`fleet-composer-traffic-toggle fleet-composer-traffic-toggle-${composerTrafficMode}`}
               data-composer-rail-action="traffic"
               data-composer-rail-label="Traffic"
-              data-composer-rail-values="dm-quiet,dm,agent"
-              data-composer-rail-labels="DM|DM tools|All"
+              data-composer-rail-values="dm-chat,dm-quiet,dm,agent"
+              data-composer-rail-labels="Chat only|DM|DM tools|All"
               data-composer-rail-current-value={composerTrafficMode}
               onClick={(e) => {
                 stopEventPropagation(e)
@@ -9079,7 +9086,9 @@ function FleetChatInner({ shape }: { shape: any }) {
               disabled={!composerAgentLabel}
               title={!composerAgentLabel
                 ? 'Choose an agent filter first'
-                : composerTrafficMode === 'dm-quiet'
+                : composerTrafficMode === 'dm-chat'
+                  ? 'Chat only: messages, no activity or terminal'
+                  : composerTrafficMode === 'dm-quiet'
                   ? 'DM, tools hidden'
                   : composerTrafficMode === 'dm'
                     ? 'DM, tools visible'

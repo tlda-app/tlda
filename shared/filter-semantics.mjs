@@ -339,6 +339,29 @@ export function quietTrafficHidesEvent(event) {
   return Boolean(event && (event.type === 'activity' || event._activity) && !event._isText)
 }
 
+// The "Chat only" rung (trafficMode 'chat' on a DM filter): messages only. It
+// hides every activity row, the agent's terminal prose included, and the
+// terminal rows. It is an added choice the reader picks; the quiet rung above
+// and the default keep terminal text as chat#10481280 requires.
+export function chatOnlyTrafficSuppressesRows(filter, trafficMode) {
+  if (trafficMode !== 'chat') return false
+  return Array.isArray(filter) && filter.some((clause) =>
+    Array.isArray(clause) && clause.some((term) => Array.isArray(term) && term[0] === 'dm')
+  )
+}
+
+export function chatOnlyTrafficHidesEvent(event) {
+  if (!event) return false
+  if (event.type === 'activity' || event._activity) return true
+  return event.type === 'terminal_attention' || event.type === 'terminal_card'
+}
+
+function dmTrafficModeFor(trafficMode) {
+  if (trafficMode === 'quiet') return 'dm-quiet'
+  if (trafficMode === 'chat') return 'dm-chat'
+  return 'dm'
+}
+
 function inferFleetComposerTrafficModeFromFilter(filter, trafficMode) {
   if (!Array.isArray(filter)) return 'custom'
   const dmLabel = filter.length === 1 &&
@@ -348,7 +371,7 @@ function inferFleetComposerTrafficModeFromFilter(filter, trafficMode) {
     filter[0][0][0] === 'dm'
       ? filter[0][0][1]
       : ''
-  if (dmLabel) return trafficMode === 'quiet' ? 'dm-quiet' : 'dm'
+  if (dmLabel) return dmTrafficModeFor(trafficMode)
 
   const labels = new Set()
   for (const clause of filter) {
@@ -364,7 +387,7 @@ function inferFleetComposerTrafficModeFromFilter(filter, trafficMode) {
 export function classifyFleetComposerTrafficMode(filter, trafficMode, humanLabel, agentLabel) {
   if (!agentLabel) return inferFleetComposerTrafficModeFromFilter(filter, trafficMode)
   if (sameFleetFilter(filter, buildFleetDmFilter(humanLabel, agentLabel))) {
-    return trafficMode === 'quiet' ? 'dm-quiet' : 'dm'
+    return dmTrafficModeFor(trafficMode)
   }
   if (sameFleetFilter(filter, buildFleetAgentFilter(agentLabel))) return 'agent'
   return 'custom'
