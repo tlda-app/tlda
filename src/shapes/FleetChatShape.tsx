@@ -8012,7 +8012,27 @@ function FleetChatInner({ shape }: { shape: any }) {
 
       let drag: typeof dragRef.current = null
 
-      const place = chatPlaceLink(target)
+      // Agent nick → drag as agent filter pill. Resolved before every container
+      // branch: a name dereferenced inside an activity card, tool line or other
+      // container is the same agent label (it shows the agent card on hover), so
+      // it drags as the agent, as from the Agents panel, not as its container.
+      if (!drag) {
+        const nickEl = target.closest('.agent-nick') as HTMLElement
+        if (nickEl) {
+          const agentId = nickEl.dataset.agentId || ''
+          const fallbackName = nickEl.dataset.agentName || agentId.replace('fleet:', '')
+          const displayName = names[agentId] || fallbackName
+          const exactName = exactNames[agentId] || fallbackName
+          drag = {
+            pillId: null, pillType: 'agent' as any, value: exactName,
+            displayName, color: ctxRef.current.getAgentColor?.(agentId) || getFleetAgentNickColor(agentId),
+            startX: e.clientX, startY: e.clientY,
+            started: false, captureEl: logEl, pointerId: e.pointerId,
+          }
+        }
+      }
+
+      const place = drag ? null : chatPlaceLink(target)
       if (place) {
         drag = {
           pillId: null, pillType: 'doc', value: `tlda:${place.placeHref}`,
@@ -8274,23 +8294,6 @@ function FleetChatInner({ shape }: { shape: any }) {
             content: fileContent, sourceAgent: chatLine?.dataset.msgFrom || undefined,
             filePath, fileUrl,
             markdownChip: /\.(?:md|markdown)(?:$|[?#])/i.test(fileUrl || filePath),
-            startX: e.clientX, startY: e.clientY,
-            started: false, captureEl: logEl, pointerId: e.pointerId,
-          }
-        }
-      }
-
-      // Agent nick → drag as agent filter pill
-      if (!drag) {
-        const nickEl = target.closest('.agent-nick') as HTMLElement
-        if (nickEl) {
-          const agentId = nickEl.dataset.agentId || ''
-          const fallbackName = nickEl.dataset.agentName || agentId.replace('fleet:', '')
-          const displayName = names[agentId] || fallbackName
-          const exactName = exactNames[agentId] || fallbackName
-          drag = {
-            pillId: null, pillType: 'agent' as any, value: exactName,
-            displayName, color: ctxRef.current.getAgentColor?.(agentId) || getFleetAgentNickColor(agentId),
             startX: e.clientX, startY: e.clientY,
             started: false, captureEl: logEl, pointerId: e.pointerId,
           }

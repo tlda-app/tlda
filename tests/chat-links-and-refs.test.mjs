@@ -13,6 +13,7 @@ import { rewriteBareLocalPaths } from '../shared/chat-local-link-safety.mjs'
 import { renderChatLine, esc, timeShort } from '../src/fleet/chat-render.mjs'
 import { groupFleetSearchResults } from '../shared/fleet-search-query.mjs'
 import { autoDereferenceChatHtml, documentPreviewTarget, slidePreviewTarget } from '../src/fleet/reference-preview.mjs'
+import { renderActivityGroup } from '../src/fleet/activity-render.mjs'
 import { convertChatEvent } from '../src/fleet/convert-chat-event.mjs'
 import { parseDocPlace } from '../shared/doc-place.mjs'
 import * as canonical from '../shared/canonical-references.mjs'
@@ -556,7 +557,7 @@ function pointerHarness(html) {
     isSelectedRef: { current: false }, agentNamesRef: { current: {} }, agentExactNamesRef: { current: {} },
     liveEvents: [], isTouchLikePointer: () => false,
     ctxRef: { current: {} }, getFleetAgentNickColor: () => '#888',
-    claimDrag: drag => claimed.push(drag),
+    claimDrag: drag => claimed.push(drag), timeShort, canonicalEventReference: canonical.canonicalEventReference,
   }
   const down = evaluateFunction('FleetChatShape.tsx', 'onPointerDown', globals, 'const isDraggable')
   return { ...state, claimed, down: (button, extra = {}) => down({ target: state.target, button, clientX: 5, clientY: 6, pointerId: 1, ...extra }) }
@@ -1170,3 +1171,48 @@ for (const file of ['chapter.qmd', 'paper.tex', 'handout.pdf']) {
     assert.deepEqual(h.calls, [], 'the click path for this type adds nothing to the project')
   })
 }
+
+// Every agent label that shows the agent card on hover (.agent-nick[data-agent-id])
+// drags as that agent: pillType 'agent' with the agent's exact name, the payload
+// the Agents panel's startDrag(e, 'agent', exactName, ...) sends. The activity
+// card is drawn by its real renderer and dereferenced as postProcess does.
+const labelAgents = [
+  { id: 'fleet:builder', friendly_name: 'idio-build-check' },
+  { id: 'fleet:lead', friendly_name: 'cloud-lead-ii' },
+]
+const activityCtx = {
+  agentLabel: id => labelAgents.find(agent => agent.id === id)?.friendly_name || id,
+  getNickClass: () => 'nick-agent-1',
+  getAgents: () => labelAgents,
+  renderMarkdown: s => s,
+}
+const activityCardHtml = () => autoDereferenceChatHtml(renderActivityGroup([
+  { from: 'fleet:builder', timestamp: '2026-11-23T18:00:00Z', _dbId: 10690001, _toolName: 'mcp__tlda__chat', _toolInput: { to: 'cloud-lead-ii', message: 'build ok' }, _toolStatus: 'completed' },
+], activityCtx), { agents: labelAgents })
+
+function pressInActivityCard(selector) {
+  const h = pointerHarness(activityCardHtml())
+  const target = h.dom.window.document.querySelector(selector)
+  assert.ok(target, `${selector}: the renderer draws this form`)
+  h.down(0, { target })
+  assert.equal(h.claimed.length, 1)
+  return h.claimed[0]
+}
+
+for (const [form, selector, name] of [
+  ['activity card header name', '.activity-header .activity-agent .agent-nick[data-agent-id]', 'idio-build-check'],
+  ['activity card header summary name', '.activity-header .activity-last-tool .agent-nick[data-agent-id]', 'cloud-lead-ii'],
+  ['activity card badge name', '.activity-badge .agent-nick[data-agent-id]', 'idio-build-check'],
+  ['tool-call row argument name', '.tool-line .tool-arg .agent-nick[data-agent-id]', 'cloud-lead-ii'],
+]) {
+  test(`an agent label in the ${form} drags as that agent`, () => {
+    const drag = pressInActivityCard(selector)
+    assert.equal(drag.pillType, 'agent')
+    assert.equal(drag.value, name)
+  })
+}
+
+test('the activity card and tool row drag handles still drag the card and the call', () => {
+  assert.equal(pressInActivityCard('.chat-activity-card > .drag-handle').pillType, 'activity')
+  assert.equal(pressInActivityCard('.tool-line > .drag-handle').pillType, 'tool')
+})
