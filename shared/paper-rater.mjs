@@ -74,12 +74,16 @@ function slug(text) {
 
 /**
  * Math regions of a text as [start, end) offsets, outermost only:
- * $...$, $$...$$, \(...\), \[...\], and display environments.
+ * $...$, $$...$$, \(...\), \[...\], and display environments. A display
+ * environment closed with no opening in the text (a unit that starts inside a
+ * display) is math from the end of the previous region, or the start of the
+ * text, through its \end.
  */
 export function mathRegions(text) {
   const regions = []
   let i = 0
   const envOpen = /\\begin\{(equation|align|gather|multline|eqnarray|flalign|alignat|displaymath|aligned|split|array)(\*?)\}/y
+  const envClose = /\\end\{(?:equation|align|gather|multline|eqnarray|flalign|alignat|displaymath|aligned|split|array)\*?\}/y
   while (i < text.length) {
     const c = text[i]
     if (c === '\\') {
@@ -97,6 +101,13 @@ export function mathRegions(text) {
         const end = text.indexOf(closeTag, i + m[0].length)
         const stop = end < 0 ? text.length : end + closeTag.length
         regions.push([i, stop]); i = stop; continue
+      }
+      envClose.lastIndex = i
+      const c2 = envClose.exec(text)
+      if (c2) {
+        const from = regions.length ? regions[regions.length - 1][1] : 0
+        const stop = i + c2[0].length
+        regions.push([from, stop]); i = stop; continue
       }
       i += 2; continue
     }
@@ -456,11 +467,10 @@ function nonReferenceWords(span) {
   return (rest.match(/[A-Za-z]+/g) || []).filter(w => !isReferenceWord(w))
 }
 
-// A reference parenthetical opens with a reference word or with \\ref, \\eqref,
-// \\cref, \\autoref or \\cite; an aside that merely contains a reference opens otherwise.
-const REFERENCE_OPENING = /^\s*(?:(?:Assumptions?|Lemmas?|Sections?|Corollar(?:y|ies)|Propositions?|Theorems?|Remarks?|Equations?|Definitions?|Conditions?|Examples?|Figures?|Tables?|Steps?|Chapters?|Parts?|Items?|Appendi(?:x|ces))\b|\\(?:eq|c|C|auto)?ref\s*\{|\\cite)/
-// \\ref, \\eqref, \\cref or \\autoref: a reference into the paper itself.
-const IN_PAPER_REF = /\\(?:eq|c|C|auto)?ref\s*\{/
+// A reference parenthetical opens with \\ref, \\eqref, \\cref or \\autoref, or
+// with a reference word directly followed by one of those (Lemma~\\ref{a}). An
+// aside that opens otherwise, or a \\cite parenthetical, is not one.
+const REFERENCE_OPENING = /^\s*(?:(?:Assumptions?|Lemmas?|Sections?|Corollar(?:y|ies)|Propositions?|Theorems?|Remarks?|Equations?|Definitions?|Conditions?|Examples?|Figures?|Tables?|Steps?|Chapters?|Parts?|Items?|Appendi(?:x|ces))\s*~?\s*)?\\(?:eq|c|C|auto)?ref\s*\{/
 // A reference qualified only by inline math: (\\ref{a} with $\\eta=1$).
 const MATH_QUALIFIER = /^\s*(?:with|at)\s+⁣+\s*$/
 const R2_REASON = 'a parenthetical reference is a lightweight pointer, so keep it reference-only; move the explanation into the sentence.'
@@ -475,18 +485,20 @@ function proseWords(text) {
 
 const LEMMA_ENVS = new Set(['lemma', 'lem'])
 
+// Comma-led glosses only: a restrictive "for which" with no comma is part of
+// a condition and does not fire.
 const GLOSS_PATTERNS = [
-  /\bfor which\b/i,
+  /,\s*for which\b/i,
+  /,\s*which\b/i,
   /\b[Ii]t asks\b/,
   /\basks that\b/,
-  /,\s*which is\b/,
   /\bdefined above\b/i,
   /\bintroduced (?:in|above)\b/i,
 ]
 // A sentence that summarizes or states a headline consequence: it opens with
 // one of these after a sentence end, a line start or an \item.
 const SUMMARY_SENTENCE = /(?:^|[.!?]\s+|\n\s*|\\item\s+)(?:In particular|Consequently|As a consequence|In summary|In short|Hence|Thus|Therefore|Overall|Under the conditions of (?:both|all|each|these|the two) parts?)\b/
-const GLOSS_MESSAGE = 'gloss or summary inside a statement; the statement says "if this, then that", so move these words into a sentence or two of prose after the statement'
+const GLOSS_MESSAGE = 'gloss or summary inside a statement; the statement says "if this, then that", so take these words out of the statement and put them in a sentence or two of ordinary prose right after it'
 
 const PROSE_TYPES = ['statement', 'assumption', 'definition', 'remark', 'proof', 'section-opening', 'prose']
 
@@ -499,7 +511,7 @@ export const RULES = [
     id: 'gloss-in-statement',
     severity: 'forbidden',
     types: ['statement'],
-    description: 'A theorem, lemma, proposition or corollary carries a gloss, summary or headline-consequence sentence: "for which", "it asks", "asks that", ", which is", "defined above", "introduced in/above", or a sentence opening "In particular", "Consequently", "Hence", "Thus", "In summary" or "Under the conditions of both parts".',
+    description: 'A theorem, lemma, proposition or corollary carries a gloss, summary or headline-consequence sentence: ", which", ", for which", "it asks", "asks that", "defined above", "introduced in/above", or a sentence opening "In particular", "Consequently", "Hence", "Thus", "In summary" or "Under the conditions of both parts".',
     source: 'chat#10667966, chat#10667971, chat#10667988',
     check(unit, { masked }) {
       return regexHits(unit, masked, [...GLOSS_PATTERNS, SUMMARY_SENTENCE], GLOSS_MESSAGE)
@@ -509,21 +521,18 @@ export const RULES = [
     id: 'parenthetical-more-than-ref',
     severity: 'forbidden',
     types: PROSE_TYPES,
-    description: 'A reference parenthetical, one that opens with a reference word (Lemma, Section, Example, ...) or with \\ref, \\eqref, \\cref, \\autoref or \\cite, holds words other than reference words, beyond a qualifier of "with" or "at" and inline math. Forbidden with \\ref, \\eqref, \\cref or \\autoref; discouraged when it cites only external work. An explanatory aside that merely contains a reference is not a reference parenthetical.',
+    description: 'A reference parenthetical, one that opens with \\ref, \\eqref, \\cref or \\autoref, or with a reference word (Lemma, Section, Example, ...) directly followed by one of those, holds words other than reference words, beyond a qualifier of "with" or "at" and inline math. An aside that opens otherwise, and a \\cite parenthetical, is not a reference parenthetical.',
     source: 'chat#10669010',
     check(unit, { masked }) {
       const out = []
       for (const g of parentheticals(masked)) {
         const inner = masked.slice(g.start + 1, g.end - 1)
         if (!REFERENCE_OPENING.test(inner)) continue
-        REF_TOKEN.lastIndex = 0
-        if (!REF_TOKEN.test(inner)) continue
         const extra = nonReferenceWords(inner)
         if (!extra.length) continue
         REF_TOKEN.lastIndex = 0
         if (MATH_QUALIFIER.test(inner.replace(REF_TOKEN, ' '))) continue
-        const severity = IN_PAPER_REF.test(inner) ? 'forbidden' : 'discouraged'
-        out.push(hit(unit, g.start, g.end, `parenthetical reference holds more than the reference (${extra.join(' ')}): ${R2_REASON}`, { severity }))
+        out.push(hit(unit, g.start, g.end, `parenthetical reference holds more than the reference (${extra.join(' ')}): ${R2_REASON}`))
       }
       return out
     },

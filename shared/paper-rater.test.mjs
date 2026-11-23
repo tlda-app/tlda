@@ -234,10 +234,10 @@ test('R1 flags a closing summary sentence inside a statement', () => {
   assert.ok(hits.some(h => /In particular/.test(h.match)), 'headline consequence flagged')
 })
 
-test('R1 tells the writer to move the words into a sentence or two of prose, not into a remark', () => {
+test('R1 tells the writer to move the words into a sentence or two of ordinary prose right after the statement, not into a remark', () => {
   const [h] = ofRule(rate(FIXTURES.rules.find(r => r.rule === 'gloss-in-statement').before), 'gloss-in-statement')
   assert.ok(h, 'R1 has a finding to read')
-  assert.match(h.message, /sentence or two of prose after the statement/)
+  assert.match(h.message, /a sentence or two of ordinary prose right after it/)
   assert.doesNotMatch(h.message, /remark/i)
 })
 
@@ -308,7 +308,6 @@ test('R2 fires on a reference parenthetical that carries extra words', () => {
     'We bound it (Lemma~\\ref{a} with the constant doubled).',
     'We bound it (\\ref{a} with the constant doubled).',
     'We bound it (\\eqref{a} with the constant doubled).',
-    'We bound it (\\cite{a} for a textbook treatment).',
   ]) assert.equal(ofRule(rateText(ref), R2).length, 1, ref)
 })
 
@@ -332,13 +331,12 @@ test('R2 says a parenthetical reference is a lightweight pointer, and suggests n
   assert.doesNotMatch(h.message, /\bremarks?\b|\bdiscussion\b|\benvironment\b|\bblock\b|\\(?:paragraph|begin)\b/i)
 })
 
-test('R2 is forbidden with an in-paper reference and discouraged with an external citation', () => {
+test('R2 is forbidden with an in-paper reference and gives no finding on a \\cite parenthetical', () => {
   const inPaper = rateText('We bound it (Lemma~\\ref{a} with the constant doubled).\n\nWe bound it (\\eqref{b} with the constant doubled).')
   assert.equal(inPaper.forbidden.filter(h => h.rule === R2).length, 2, 'ref and eqref are forbidden')
   assert.equal(inPaper.discouraged.filter(h => h.rule === R2).length, 0)
   const external = rateText('We bound it (\\cite{a} for a textbook treatment).\n\nWe bound it (Theorem 2 of \\citet{b} with the constant doubled).')
-  assert.equal(external.discouraged.filter(h => h.rule === R2).length, 2, 'cite alone is discouraged')
-  assert.equal(external.forbidden.filter(h => h.rule === R2).length, 0)
+  assert.deepEqual(ofRule(external, R2).map(h => h.match), [], 'a \\cite parenthetical is not forbidden or discouraged')
 })
 
 test('R2 accepts a reference qualified only by "with" or "at" and inline math', () => {
@@ -357,4 +355,70 @@ test('R2 reads \\cref and \\autoref as in-paper references: forbidden', () => {
 test('R3 keeps e.g. whole: split by TeX spacing, {\\it e.g.,} and \\emph{e.g.} are not aside words', () => {
   const list = '(e.\\ g.\\ Assumption~\\ref{c}(a); {\\it e.g.,} Lemma~\\ref{d}(b); \\emph{e.g.} Step~\\ref{e}(c))'
   assert.deepEqual(ofRule(rateText(list), 'nested-parenthetical').map(h => h.match), [])
+})
+
+// ---------------------------------------------------------------------------
+// The final split (paper-guidance-opus, chat#10684606). Inline sources are
+// synthetic minimal phrases.
+
+test('R1 fires on comma-led glosses only: a restrictive "for which" is part of a condition', () => {
+  const R1 = 'gloss-in-statement'
+  for (const gloss of [
+    'If $A$ holds, then $B$ holds, which gives $C$.',
+    'If $A$ holds, then $B$ holds, for which $C$ is sufficient.',
+  ]) assert.equal(ofRule(rateText(`\\begin{lemma}\n${gloss}\n\\end{lemma}\n`), R1).length, 1, gloss)
+  // the published shapes the reference implementation passes
+  for (const restrictive of [
+    'Let $R$ be any integer for which $R \\ge 1$. Then $B$ holds.',
+    'Let $H$ be a set of functions for which $h$ is bounded. Then $B$ holds.',
+    '\\begin{enumerate}\n\\item It satisfies $B$ for every sequence $g_j$ for which $d(g_j) \\to 0$.\n\\end{enumerate}',
+  ]) assert.deepEqual(ofRule(rateText(`\\begin{theorem}\n${restrictive}\n\\end{theorem}\n`), R1).map(h => h.match), [], restrictive)
+})
+
+test('the incident form (Lemma~\\ref{a}, which does X) fires R1 inside a statement and R2 anywhere', () => {
+  const incident = 'We bound it (Lemma~\\ref{a}, which does X).'
+  assert.equal(ofRule(rateText(`\\begin{prop}\n${incident}\n\\end{prop}\n`), 'gloss-in-statement').length, 1, 'R1')
+  const r2 = rateText(incident)
+  assert.equal(r2.forbidden.filter(h => h.rule === R2).length, 1, 'R2')
+})
+
+test('R2 opens a reference parenthetical only with a reference or a reference word directly followed by one', () => {
+  for (const aside of [
+    'We bound it (Lemma 3 of \\cite{a}, with the constant doubled).',
+    'We bound it (Section 2 and \\ref{a} together give the bound).',
+    'We bound it (defined in~\\eqref{a} below).',
+  ]) assert.deepEqual(ofRule(rateText(aside), R2).map(h => h.match), [], aside)
+  for (const ref of [
+    'We bound it (Lemma~\\ref{a} with the constant doubled).',
+    'We bound it (Lemma \\ref{a} with the constant doubled).',
+    'We bound it (\\autoref{a} with the constant doubled).',
+  ]) assert.equal(ofRule(rateText(ref), R2).length, 1, ref)
+})
+
+test('R2 is silent on the published shapes the reference implementation passes', () => {
+  for (const shape of [
+    '(\\ref{a} with $\\eta$)',
+    '(Example~\\ref{a})',
+    '(via \\ref{a})',
+    '(the exact parameters used are the same as those used in Table \\ref{a})',
+    '(i.e., to solve \\ref{a})',
+    '(as in \\ref{a})',
+    '(in the sense of Section~\\ref{a})',
+    '(e.g., \\ref{a})',
+    '(as already required by Assumption \\ref{a})',
+    '(dashed black line in Figure~\\ref{a})',
+    '(see Appendix~\\ref{a} for the list of datasets)',
+    '(similar to what we have done in Appendix~\\ref{a})',
+    '(where $a_t$ defined in \\eqref{a})',
+    '(where $a_t, b_t$ are defined in \\eqref{a})',
+    '(shown in Appendix~\\ref{a})',
+  ]) assert.deepEqual(ofRule(rateText(`We bound it ${shape}.`), R2).map(h => h.match), [], shape)
+})
+
+test('R3 masks a display the unit opens inside of: brackets before its \\end are math', () => {
+  for (const fragment of [
+    'a =& (\\sup_{x}|C_1(x)| + |C_2|) < \\infty,\n\\end{split}\n\\end{equation}\nas the second line shows.',
+    '\\frac{1}{e_t(X_t)}(Y_t-\\mu_t(X_t, w))\n\\Big| H_t \\Big] \\\\\n\\end{aligned}\n\\end{equation*}',
+  ]) assert.deepEqual(ofRule(rateText(fragment), 'nested-parenthetical').map(h => h.match), [], fragment)
+  assert.equal(ofRule(rateText('a =& b,\n\\end{split}\n\\end{equation}\nas shown (in the two analogs of (a) here).'), 'nested-parenthetical').length, 1, 'prose after the \\end is still read')
 })
