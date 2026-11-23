@@ -41,6 +41,7 @@ function cleanProfile(value: Partial<ReadabilityProfile> | undefined): Readabili
     agentsFrac: clamp(Number(p.agentsFrac) || base.agentsFrac, 0.25, 0.6),
     // Not `|| base`: 0 is a meaningful value here — it turns soft snap off.
     nudgeStrength: clamp(Number.isFinite(Number(p.nudgeStrength)) ? Number(p.nudgeStrength) : base.nudgeStrength, 0, 4),
+    linkPreview: p.linkPreview === 'hover' || p.linkPreview === 'click' ? p.linkPreview : base.linkPreview,
   }
 }
 
