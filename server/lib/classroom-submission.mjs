@@ -40,13 +40,63 @@ const PLACEHOLDER = /^\s*\*?\(?your answer here\)?\*?\s*$/i
 // Quarto's visual editor re-serialises the whole document when it saves: a
 // soft-wrapped paragraph becomes one line, display math joins onto one line,
 // and an inline footnote `^[…]` becomes a `[^n]` reference whose text moves to
-// the end of the document. The handout's own narrative then no longer matches
-// its template line for line, though every word of it is still there. So a line
-// is compared by its words, in order, against the template's words; its
-// punctuation, escapes, emphasis and line breaks are the serialiser's.
+// a `[^n]: …` definition at the end of the document. The handout's own narrative
+// then no longer matches its template line for line, though its words are all
+// still there, in order. So a line is the handout's own when its words are one
+// contiguous run of the template's words in the same stretch — after the same
+// answer box, before the next one — with punctuation, escapes, emphasis and line
+// breaks left to the serialiser. A moved footnote's definition is judged against
+// the template's footnotes instead, since where it lands is the serialiser's
+// choice and not the author's.
 const FOOTNOTE_MARK = /\[\^[^\]\s]+\]:?/g
+const NOTE_DEFINITION = /^\[\^[^\]\s]+\]:/
 function words(text) {
-  return (text.replace(FOOTNOTE_MARK, ' ').toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).join(' ')
+  return ` ${(text.replace(FOOTNOTE_MARK, ' ').toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).join(' ')} `
+}
+
+/** `text` with its inline footnotes `^[…]` taken out, and those footnotes. */
+function inlineNotes(text) {
+  const notes = []
+  let rest = ''
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] !== '^' || text[i + 1] !== '[') { rest += text[i]; continue }
+    let depth = 0, j = i + 1
+    for (; j < text.length; j++) {
+      if (text[j] === '[') depth++
+      else if (text[j] === ']' && --depth === 0) break
+    }
+    notes.push(text.slice(i + 2, j))
+    rest += ' '
+    i = j
+  }
+  return { rest, notes }
+}
+
+/** A test of whether a line under box `id` is the template's own text. */
+function templateText(template) {
+  const lines = template.split('\n')
+  const boxes = []
+  for (let i = 0; i < lines.length; i++) {
+    const open = lines[i].match(/^:::+\s*\{[^}]*#(ans-[A-Za-z0-9_-]+)[^}]*\}/)
+    if (!open) continue
+    let j = i + 1
+    while (j < lines.length && !/^:::+\s*$/.test(lines[j])) j++
+    boxes.push({ id: open[1], open: i, close: j })
+    i = j
+  }
+  // Each stretch in both forms: as written, and with its inline footnotes out,
+  // which is how the paragraph reads once the visual editor has moved them.
+  const stretch = text => [words(text), words(inlineNotes(text).rest)]
+  const stretches = new Map(boxes.map((box, n) => [box.id,
+    stretch(lines.slice(box.close + 1, n + 1 < boxes.length ? boxes[n + 1].open : lines.length).join('\n'))]))
+  const whole = stretch(template)
+  const notes = inlineNotes(template).notes.map(words)
+  return (id, line) => {
+    const found = words(line)
+    if (found === '  ') return true
+    if (NOTE_DEFINITION.test(line.trim())) return notes.some(note => note.includes(found))
+    return (stretches.get(id) || whole).some(text => text.includes(found))
+  }
 }
 
 /**
@@ -71,8 +121,7 @@ function words(text) {
  */
 export function strayAnswers(source, template) {
   if (!template) return []
-  const templateWords = ` ${words(template)} `
-  const own = line => { const found = words(line); return !found || templateWords.includes(` ${found} `) }
+  const own = templateText(template)
   const lines = source.split('\n')
   const found = []
   let i = 0
@@ -86,7 +135,7 @@ export function strayAnswers(source, template) {
     let k = j + 1
     const after = []
     while (k < lines.length && !/^:::+/.test(lines[k]) && !/^#{1,6}\s/.test(lines[k])) { after.push(lines[k]); k++ }
-    const stray = after.map(line => line.trim()).filter(line => line && !own(line))
+    const stray = after.map(line => line.trim()).filter(line => line && !own(open[1], line))
     if (!answered && stray.length) found.push({ id: open[1], firstLine: stray[0].slice(0, 60) })
     i = j + 1
   }

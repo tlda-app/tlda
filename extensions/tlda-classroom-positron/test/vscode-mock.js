@@ -7,6 +7,7 @@ function mockVscode(overrides = {}) {
   const vscode = {
     calls,
     Position: class { constructor(line, character) { this.line = line; this.character = character } },
+    WorkspaceEdit: class { constructor() { this.inserts = [] } insert(uri, position, inserted) { this.inserts.push({ uri, position, inserted }) } },
     DocumentDropEdit: class { constructor(insertText) { this.insertText = insertText } },
     DocumentPasteEdit: class { constructor(insertText) { this.insertText = insertText } },
     DocumentDropOrPasteEditKind: { Text: 'text' },
@@ -19,6 +20,7 @@ function mockVscode(overrides = {}) {
       async showWarningMessage(message, options) { calls.warning.push({ message, detail: options?.detail }) },
       async showErrorMessage(message) { calls.error.push(message) },
       async showOpenDialog() { calls.dialogs++; return undefined },
+      async showQuickPick() { return undefined },
       registerUriHandler: () => ({ dispose() {} }),
     },
     workspace: { getConfiguration: () => ({ get: () => undefined }) },

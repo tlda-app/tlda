@@ -76,14 +76,59 @@ test('Attach PDF outside an answer box says so and attaches nothing', async t =>
   assert.deepEqual(fs.readdirSync(path.dirname(qmd)), ['week0.qmd'])
 })
 
-test('Attach PDF in visual mode says it needs source mode and attaches nothing', async t => {
+function visualTab(vscode, qmd) {
+  let text = fs.readFileSync(qmd, 'utf8')
+  const uri = { fsPath: qmd }
+  vscode.window.tabGroups.activeTabGroup.activeTab = { input: { uri, viewType: 'quarto.visualEditor' } }
+  vscode.workspace.openTextDocument = async opened => {
+    assert.equal(opened, uri)
+    return { fileName: qmd, uri, getText: () => text }
+  }
+  vscode.workspace.applyEdit = async edit => {
+    for (const { uri: target, position, inserted } of edit.inserts) {
+      assert.equal(target, uri)
+      vscode.calls.edits.push({ position, inserted })
+      const lines = text.split('\n')
+      lines[position.line] = lines[position.line].slice(0, position.character) + inserted + lines[position.line].slice(position.character)
+      text = lines.join('\n')
+    }
+    return true
+  }
+  return () => text
+}
+
+test('Attach PDF in visual mode asks which answer box, and puts the PDF in the one picked', async t => {
+  const { qmd, scan } = homework(t)
+  const vscode = mockVscode()
+  const text = visualTab(vscode, qmd)
+  let offered
+  vscode.window.showQuickPick = async items => { offered = items; return items.find(item => item.box.id === 'ans-exr-properties-1') }
+  vscode.window.showOpenDialog = async () => { vscode.calls.dialogs++; return [{ fsPath: scan }] }
+  const { loaded: [{ attachPdf }], restore } = withVscode(vscode, ['attach-pdf'])
+  try { await attachPdf() } finally { restore() }
+  const ids = handout.match(/#ans-[A-Za-z0-9_-]+/g).map(id => id.slice(1))
+  assert.deepEqual(offered.map(item => item.box.id), ids, 'every answer box is offered, in document order')
+  const picked = offered.find(item => item.box.id === 'ans-exr-properties-1')
+  assert.equal(picked.label, 'ans-exr-properties-1')
+  assert.equal(picked.description, 'Properties')
+  assert.equal(offered.find(item => item.box.id === 'ans-exr-calculations-1').description, 'Calculations')
+  assert.equal(fs.readFileSync(path.join(path.dirname(qmd), 'my scan.pdf'), 'utf8'), '%PDF-1.4 student scan')
+  assert.equal(vscode.calls.edits.length, 1)
+  const { answerBoxAt } = require('../src/submission')
+  const at = text().split('\n').indexOf('<embed src="my%20scan.pdf" />')
+  assert.equal(answerBoxAt(text(), at).id, 'ans-exr-properties-1')
+  assert.match(vscode.calls.info.at(-1), /^Attached my scan\.pdf to exr-properties-1/)
+})
+
+test('cancelling the answer-box pick in visual mode attaches nothing', async t => {
   const { qmd } = homework(t)
   const vscode = mockVscode()
-  vscode.window.tabGroups.activeTabGroup.activeTab = { input: { uri: { fsPath: qmd }, viewType: 'quarto.visualEditor' } }
-  const { loaded: [{ attachPdf, VISUAL }], restore } = withVscode(vscode, ['attach-pdf'])
+  visualTab(vscode, qmd)
+  vscode.window.showQuickPick = async () => undefined
+  const { loaded: [{ attachPdf }], restore } = withVscode(vscode, ['attach-pdf'])
   try { await attachPdf() } finally { restore() }
-  assert.deepEqual(vscode.calls.error, [VISUAL])
   assert.equal(vscode.calls.dialogs, 0)
+  assert.equal(vscode.calls.edits.length, 0)
   assert.deepEqual(fs.readdirSync(path.dirname(qmd)), ['week0.qmd'])
 })
 

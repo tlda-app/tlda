@@ -15,7 +15,8 @@ is missing, and about a PDF in the folder that no answer box shows.
 **Attach PDF** puts a PDF of your work — a scan or a typed copy — in the answer
 box where the cursor is. It copies the file beside the document and inserts
 `<embed src="file.pdf" />`, so the grader sees its pages inside that answer.
-Use it in source mode: visual mode does not tell extensions where the cursor is.
+In visual mode, which does not tell extensions where the cursor is, it asks
+which answer box instead, listing each by its id and the heading it sits under.
 Dropping a PDF into an answer box in source mode does the same.
 
 **Zip for submission** creates the same submission as a ZIP that you can upload
