@@ -31,3 +31,28 @@ test('click-materialized files retain their original absolute source and exact o
   const old = { ...clicked, props: {}, meta: { materializedDoc: 'notes', materializedFile: 'imports/notes.html' } }
   assert.equal(findMarkdownChipShape([old], 'imports/notes.md', 'notes'), old)
 })
+
+// Skip, 2026-11-23, on a bare `todo-nov23.md` path in chat: "that garbage …
+// sure as fuck isn't an annotation viewer." Every chip kind that names a
+// Markdown file goes to the viewer, not to the raw-lines file preview.
+test('every chat chip kind that names a Markdown file routes to the Markdown viewer', async () => {
+  const { JSDOM } = await import('jsdom')
+  const { markdownChipSource, MARKDOWN_CHIP_SELECTOR } = await import('../src/shapes/markdown-chip-hover.mjs')
+  const { autoDereferenceChatHtml } = await import('../src/fleet/reference-preview.mjs')
+  const { document } = new JSDOM('<!doctype html><body></body>').window
+  const chipFor = html => {
+    document.body.innerHTML = html
+    return document.body.querySelector(MARKDOWN_CHIP_SELECTOR)
+  }
+  // The chips the chat renderer makes from a bare path, as in his message.
+  const bare = chipFor(autoDereferenceChatHtml('see /Users/you/work/ops/todo-nov23.md.'))
+  assert.deepEqual(markdownChipSource(bare), { path: '/Users/you/work/ops/todo-nov23.md', url: undefined })
+  const withLine = chipFor(autoDereferenceChatHtml('see notes/plan.md:12'))
+  assert.equal(markdownChipSource(withLine)?.path, 'notes/plan.md')
+  assert.equal(markdownChipSource(chipFor('<span class="file-line-ref" data-file="notes/plan.md" data-line="12">notes/plan.md:12</span>'))?.path, 'notes/plan.md')
+  assert.deepEqual(markdownChipSource(chipFor('<span class="ref-chip ref-chip-doc" data-path="/r/a.md" data-url="/api/file?path=%2Fu%2Fa.md">a.md</span>')), { path: '/r/a.md', url: '/api/file?path=%2Fu%2Fa.md' })
+  assert.equal(markdownChipSource(chipFor('<span class="md-file-card" data-path="/r/b.markdown"><span class="md-file-chip">b</span></span>'))?.path, '/r/b.markdown')
+  // Other files keep their own preview.
+  assert.equal(markdownChipSource(chipFor(autoDereferenceChatHtml('see src/app.mjs:4'))), null)
+  assert.equal(markdownChipSource(chipFor('<span class="file-line-ref" data-file="a.py" data-line="1">a.py:1</span>')), null)
+})

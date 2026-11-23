@@ -25,6 +25,7 @@ import { updateReferenceDocviews } from '../docviewReference'
 import { pdfToEditorCanvas, SYNCTEX_VIEWBOX_OFFSET } from '../synctexAnchor'
 import { PDF_HEIGHT } from '../layoutConstants'
 import { followCommit, writeSharedTransientPart, writeTransientPart } from './shared-transient-part'
+import { MARKDOWN_CHIP_SELECTOR, markdownChipSource } from './markdown-chip-hover.mjs'
 
 export type OpenedDocument = { shapeId: TLShapeId; focusError?: string }
 
@@ -559,14 +560,14 @@ export function openChatMarkdownColumn(options: MarkdownColumnOptions): Promise<
 
 export function openMarkdownChipFromTarget(options: OpenMarkdownChipOptions): boolean {
   const { target, stopPropagation, openMarkdownColumn, showError } = options
-  const mdChip = target.closest('.ref-chip-doc, .md-file-card') as HTMLElement | null
+  const mdChip = target.closest(`.ref-chip-doc, .md-file-card, ${MARKDOWN_CHIP_SELECTOR}`) as HTMLElement | null
   if (!mdChip) return false
 
   const chipUrl = (mdChip as HTMLElement).dataset.url || ''
-  const chipPath = (mdChip as HTMLElement).dataset.path || ''
   const chipSection = (mdChip as HTMLElement).dataset.section || undefined
 
   if (mdChip.classList.contains('src-chip')) {
+    const chipPath = mdChip.dataset.path || ''
     stopPropagation()
     const openKey = chipOpenKey(chipUrl, chipPath, chipSection)
     // The click is consumed either way — a second click while the first is
@@ -592,6 +593,7 @@ export function openMarkdownChipFromTarget(options: OpenMarkdownChipOptions): bo
     return true
   }
 
+  const chipPath = mdChip.dataset.path || markdownChipSource(mdChip)?.path || ''
   const isMd = /\.(?:md|markdown)(?:$|[?#])/i.test(chipUrl || chipPath)
   if (!isMd || !chipPath) return false
 

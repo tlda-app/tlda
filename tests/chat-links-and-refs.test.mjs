@@ -14,6 +14,7 @@ import { renderChatLine, esc, timeShort } from '../src/fleet/chat-render.mjs'
 import { groupFleetSearchResults } from '../shared/fleet-search-query.mjs'
 import { autoDereferenceChatHtml, documentPreviewTarget, slidePreviewTarget } from '../src/fleet/reference-preview.mjs'
 import { renderActivityGroup } from '../src/fleet/activity-render.mjs'
+import * as markdownChipHover from '../src/shapes/markdown-chip-hover.mjs'
 import { convertChatEvent } from '../src/fleet/convert-chat-event.mjs'
 import { parseDocPlace } from '../shared/doc-place.mjs'
 import * as canonical from '../shared/canonical-references.mjs'
@@ -104,6 +105,7 @@ function setup(html = '', overrides = {}, fetchImpl = null) {
     '../../shared/canonical-references.mjs': canonical,
     '../../shared/filter-semantics.mjs': { fleetSearchResultAgentChatFilter },
     './fleet-pill-drop-filter': { fleetFilterForPillDrop },
+    './markdown-chip-hover.mjs': markdownChipHover,
     ...overrides,
   }
   const api = {}
@@ -161,7 +163,7 @@ test('Markdown preview Go resolves the canvas document without creating a replac
   for (const url of ['/api/file?path=uploads/proposal.md', undefined]) {
     const out = {}
     runInNewContext(compile(`exports.payload = ${payload}`), { exports: out,
-      ref: { path: '/author/proposal.md', url }, project: 'selected-project', shape: { id: 'shape:chat' },
+      markdown: { path: '/author/proposal.md', url }, project: 'selected-project', shape: { id: 'shape:chat' },
       chip: { textContent: 'proposal', getBoundingClientRect: () => ({ left: 1, top: 1 }) },
       currentManagedSurfaceOwner: () => ({ userId: 'reader', deviceId: 'device' }), managedViewportSize: () => ({ w: 1200, h: 900 }),
       html: '<p>preview bytes</p>', problem: undefined, previewHref: url || '',

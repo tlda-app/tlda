@@ -16,8 +16,7 @@ export function createLocalArtifacts({ getServerUrl, getFleetServerUrl, resolveA
     assertChatAttachmentPathAllowed(abs)
     const stat = await fs.promises.stat(abs)
     if (!stat.isFile()) throw new Error(`Document is not a file: ${abs}`)
-    if (stat.size > 1_000_000) throw new Error(`Document exceeds similarity index limit: ${stat.size}`)
-    return { text: (await fs.promises.readFile(abs, 'utf8')).slice(0, 240_000) }
+    return { text: await fs.promises.readFile(abs, 'utf8') }
   }
 
   async function resolveFile({ path: filePath, cwd, server_url }) {

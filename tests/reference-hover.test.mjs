@@ -6,6 +6,7 @@ import { JSDOM } from 'jsdom'
 import { convertChatEvent } from '../src/fleet/convert-chat-event.mjs'
 import { esc, renderChatLine, chatMessageVersion } from '../src/fleet/chat-render.mjs'
 import * as preview from '../src/fleet/reference-preview.mjs'
+import { markdownChipSource } from '../src/shapes/markdown-chip-hover.mjs'
 import { parseCanonicalEventRangeReference, parseCanonicalEventReference, parseCanonicalSearchReference } from '../shared/canonical-references.mjs'
 
 const ctx = {
@@ -152,6 +153,7 @@ function mountHover(fetcher, events = [], previewBounds = null, slidePreview = a
     prefetchChatDocument: () => {}, forgetPrefetchedChatDocument: () => {},
     openChatWithAgentRef: async ref => { openedChats.push(ref) },
     bindPreviewEyes, insertPreviewEyes, MutationObserver: dom.window.MutationObserver, Element: dom.window.Element,
+    markdownChipSource,
   }
   const mount = () => new Function(...Object.keys(deps), body)(...Object.values(deps))
   const readDependencies = () => new Function(...Object.keys(deps), `return ${dependencyList}`)(...Object.values(deps))

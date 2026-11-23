@@ -1,3 +1,20 @@
+export const MARKDOWN_CHIP_SELECTOR = '.ref-chip-doc[data-path], .md-file-card[data-path], .ref-chip[data-file-ref], .file-line-ref[data-file]'
+
+/**
+ * The Markdown file a chat chip names, whichever way the message wrote it: a
+ * file card, a shared-document chip, a bare path (`data-file-ref`, possibly
+ * with `:line`) or a `file:line` reference. Null for any other file.
+ */
+export function markdownChipSource(chip) {
+  if (!chip?.matches?.(MARKDOWN_CHIP_SELECTOR)) return null
+  const data = chip.dataset
+  const path = data.path
+    || (data.fileRef ? String(data.fileRef).trim().replace(/:\d+(?:-\d+)?$/, '') : '')
+    || data.file || ''
+  const url = data.path ? data.url : undefined
+  return /\.(md|markdown)$/i.test(path) ? { path, url } : null
+}
+
 /** Match a chip to a live document, never by basename or an arbitrary suffix. */
 export function findMarkdownChipShape(shapes, sourcePath, projectName, sourceDir = '') {
   const clean = value => String(value || '').replace(/\\/g, '/').replace(/^(\.\/)+/, '')
@@ -37,25 +54,15 @@ export async function loadMarkdownChipPreview({ path, url, eventId, base, signal
   }
   route.searchParams.set('render', 'markdown')
   const response = await fetcher(route.href, { signal })
-  if (!response.ok) throw new Error(response.status === 413 ? 'This document is too large to preview. Click to open it.' : 'This document could not be previewed. Click to open it.')
-  const reader = response.body.getReader()
-  const chunks = []
-  let size = 0
-  try {
-    for (;;) {
-      signal.throwIfAborted()
-      const { done, value } = await reader.read()
-      if (done) break
-      size += value.byteLength
-      if (size > 1024 * 1024) throw new Error('This document is too large to preview. Click to open it.')
-      chunks.push(value)
-    }
-    signal.throwIfAborted()
-    const bytes = new Uint8Array(size)
-    let offset = 0
-    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
-    const result = JSON.parse(new TextDecoder().decode(bytes))
-    if (typeof result.html !== 'string') throw new Error('This document could not be previewed. Click to open it.')
-    return result.html
-  } finally { await reader.cancel(); reader.releaseLock() }
+  if (!response.ok) {
+    const body = (await response.text().catch(() => '')).trim()
+    let detail = body
+    try { detail = JSON.parse(body).error || body } catch { /* plain-text error body */ }
+    throw new Error(`This document could not be previewed (${response.status}${detail ? `: ${detail.slice(0, 300)}` : ''}). Click to open it.`)
+  }
+  signal.throwIfAborted()
+  const result = await response.json()
+  signal.throwIfAborted()
+  if (typeof result.html !== 'string') throw new Error('This document could not be previewed: the server returned no rendered page. Click to open it.')
+  return result.html
 }

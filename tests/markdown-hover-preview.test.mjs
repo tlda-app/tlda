@@ -3,7 +3,7 @@ import test from 'node:test'
 import { mkdtemp, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { readMarkdownHover, renderMarkdownHover, MARKDOWN_HOVER_MAX_BYTES } from '../server/lib/markdown-hover-preview.mjs'
+import { readMarkdownHover, renderMarkdownHover } from '../server/lib/markdown-hover-preview.mjs'
 import { loadMarkdownChipPreview } from '../src/shapes/markdown-chip-hover.mjs'
 
 test('preview uses document Markdown renderer with headings, emphasis and math', () => {
@@ -14,14 +14,20 @@ test('preview uses document Markdown renderer with headings, emphasis and math',
   assert.throws(() => renderMarkdownHover('text', 'script.js'), /Markdown file/)
 })
 
-test('uploaded source read is bounded before rendering', async () => {
+// Skip, 2026-11-23: a Markdown doc opens in the annotation viewer at any size.
+// A 48 KB doc with math rendered to 1.38 MB, past the old client cap.
+test('an uploaded Markdown file over 128 KiB renders whole, with no size refusal', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'markdown-hover-'))
   try {
     const file = join(dir, 'large.md')
-    await writeFile(file, 'x'.repeat(MARKDOWN_HOVER_MAX_BYTES + 1))
-    await assert.rejects(readMarkdownHover(file), error => error.status === 413)
-    await writeFile(file, '# Small')
-    assert.match(await readMarkdownHover(file), /<h1[^>]*>Small/)
+    const paragraph = 'Words and $x_i^2 + \\sum_j y_j$ math.\n\n'
+    const source = `# Large\n\n${paragraph.repeat(Math.ceil(200 * 1024 / paragraph.length))}## End marker\n`
+    await writeFile(file, source)
+    assert.ok(Buffer.byteLength(source) > 128 * 1024)
+    const html = await readMarkdownHover(file)
+    assert.match(html, /<h1[^>]*>Large/)
+    assert.match(html, /End marker/)
+    assert.ok(html.length > 1024 * 1024, `rendered ${html.length} bytes`)
   } finally { await rm(dir, { recursive: true }) }
 })
 
@@ -40,14 +46,17 @@ test('hover fetch uses only existing same-origin file routes and forwards cancel
   await assert.rejects(loadMarkdownChipPreview({ path: '/a.md', eventId: 12, base, signal: controller.signal }, fetcher), { name: 'AbortError' })
 })
 
-test('rendered response is bounded while streaming, and late aborted data is rejected', async () => {
-  let cancelled = false
+test('a rendered response over 1 MiB is returned whole, and late aborted data is rejected', async () => {
   const controller = new AbortController()
   const input = { path: '/a.md', eventId: 1, base: 'https://tlda.example', signal: controller.signal }
-  const large = () => new Response(new ReadableStream({
-    pull(c) { c.enqueue(new Uint8Array(600000)) }, cancel() { cancelled = true },
-  }))
-  await assert.rejects(loadMarkdownChipPreview(input, large), /too large/)
-  assert.equal(cancelled, true)
-  await assert.rejects(loadMarkdownChipPreview(input, async () => { controller.abort(); return new Response('late') }), { name: 'AbortError' })
+  const big = `<h1>Big</h1>${'<p>x</p>'.repeat(300000)}<p>last</p>`
+  const html = await loadMarkdownChipPreview(input, async () => Response.json({ html: big }))
+  assert.equal(html, big)
+  await assert.rejects(loadMarkdownChipPreview(input, async () => { controller.abort(); return Response.json({ html: 'late' }) }), { name: 'AbortError' })
+})
+
+test('a failed preview says what the server reported', async () => {
+  const input = { path: '/a.md', eventId: 1, base: 'https://tlda.example', signal: new AbortController().signal }
+  await assert.rejects(loadMarkdownChipPreview(input, async () => Response.json({ error: 'a.md as sent by fleet:x in #1: ENOENT' }, { status: 502 })),
+    /could not be previewed \(502: a\.md as sent by fleet:x in #1: ENOENT\)/)
 })

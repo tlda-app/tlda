@@ -311,6 +311,11 @@ router.post('/:name/document-associations', requireRead, requireClassroomDocumen
         sendDaemonEphemeral: req.app.locals.sendDaemonEphemeral,
         document,
       })
+      // The similarity index's size bound (its worker cuts the text to its own
+      // window). The owner's daemon returns the whole file, because the same read
+      // serves the Markdown preview at any size.
+      const size = Buffer.byteLength(result.text, 'utf8')
+      if (size > 1_000_000) return res.status(502).json({ error: `Document exceeds similarity index limit: ${size}` })
       documents.push({ ...document, text: result.text })
     } catch (error) {
       return res.status(error.code === 'NO_ROUTE' ? 409 : error.code === 'NO_DAEMON' ? 503 : 502).json({ error: error.message })

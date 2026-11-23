@@ -138,7 +138,7 @@ import {
 } from '../wm/annotation-viewer-surface'
 import { hideSlideUnlessIntoViewer, resolveCanvasPlaceHref, showAnySlidePreview } from '../sourceSlideHover'
 import { bindPreviewEyes, insertPreviewEyes } from '../previewEye'
-import { findMarkdownChipShape, loadMarkdownChipPreview } from './markdown-chip-hover.mjs'
+import { findMarkdownChipShape, loadMarkdownChipPreview, markdownChipSource } from './markdown-chip-hover.mjs'
 import { createLightboxSurfaceRequest } from '../wm/lightbox-surface'
 import {
   dismissManagedSurface,
@@ -5502,18 +5502,19 @@ function FleetChatInner({ shape }: { shape: any }) {
         if (stillHovered()) showPopover(html)
       }
       const ref = chip.dataset
-      if (chip.matches('.md-file-card, .ref-chip-doc') && /\.(md|markdown)$/i.test(ref.path || '')) {
+      const markdown = markdownChipSource(chip)
+      if (markdown) {
         const mainEditor = (window as Window & { __tldraw_editor__?: Editor }).__tldraw_editor__ || editor
         const project = doc?.projectName || ''
-        let found = findMarkdownChipShape(mainEditor.getCurrentPageShapes(), ref.path, project)
+        let found = findMarkdownChipShape(mainEditor.getCurrentPageShapes(), markdown.path, project)
         // Absolute chip paths name the author's checkout. Only its owning
         // daemon can relate that root to this project's relative source paths.
-        if (!found && project && !ref.url && ref.path?.startsWith('/')) {
+        if (!found && project && !markdown.url && markdown.path.startsWith('/')) {
           try {
             const response = await fetch(`/api/projects/${encodeURIComponent(project)}/directory`, { signal: controller.signal })
             const directory = response.ok ? await response.json() : null
             if (!stillHovered()) return
-            if (directory?.sourceDir) found = findMarkdownChipShape(mainEditor.getCurrentPageShapes(), ref.path, project, directory.sourceDir)
+            if (directory?.sourceDir) found = findMarkdownChipShape(mainEditor.getCurrentPageShapes(), markdown.path, project, directory.sourceDir)
           } catch { /* Unavailable source binding keeps the existing click/file-preview path. */ }
         }
         const bounds = found && mainEditor.getShapePageBounds(found.id)
@@ -5522,7 +5523,7 @@ function FleetChatInner({ shape }: { shape: any }) {
             surfaceKey: `${shape.id}:markdown:${found.id}`,
             bounds: { x: bounds.x, y: bounds.y, w: bounds.w, h: bounds.h },
             shapeIds: [found.id],
-            label: chip.textContent?.trim() || ref.path,
+            label: chip.textContent?.trim() || markdown.path,
             chipRect: chip.getBoundingClientRect(),
             useFullBounds: true,
             owner: currentManagedSurfaceOwner(),
@@ -5535,7 +5536,7 @@ function FleetChatInner({ shape }: { shape: any }) {
         let html: string | undefined
         let problem: string | undefined
         try {
-          html = await loadMarkdownChipPreview({ path: ref.path, url: ref.url,
+          html = await loadMarkdownChipPreview({ path: markdown.path, url: markdown.url,
             eventId: Number((chip.closest('[data-msg-id]') as HTMLElement | null)?.dataset.msgId) || null,
             base: window.location.href, signal: controller.signal })
         } catch (error) {
@@ -5544,13 +5545,13 @@ function FleetChatInner({ shape }: { shape: any }) {
         }
         if (!stillHovered() || controller.signal.aborted) return
         dispatchManagedAnnotationViewerRequest({
-          surfaceKey: `${shape.id}:markdown-preview:${ref.path}`,
+          surfaceKey: `${shape.id}:markdown-preview:${markdown.path}`,
           bounds: { x: 0, y: 0, w: 1, h: 1 },
-          label: chip.textContent?.trim() || ref.path,
+          label: chip.textContent?.trim() || markdown.path,
           chipRect: chip.getBoundingClientRect(), owner: currentManagedSurfaceOwner(),
           source: `${shape.id}:markdown-chip`, viewport: managedViewportSize(),
-          frame: { mode: 'section', path: '', href: ref.url || '', at: null,
-            markdownSource: { path: ref.path || '', url: ref.url, projectName: project, sourceShapeId: shape.id },
+          frame: { mode: 'section', path: '', href: markdown.url || '', at: null,
+            markdownSource: { path: markdown.path, url: markdown.url, projectName: project, sourceShapeId: shape.id },
             place: { kind: 'slide', slideId: '' }, srcDoc: html, problem },
         })
         eye.addEventListener('mouseleave', hideSlideUnlessIntoViewer, { once: true })
