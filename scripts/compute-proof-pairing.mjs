@@ -627,8 +627,11 @@ for (const [label, info] of globalLabels) {
   if (excludeRefTypes.has(info.type)) continue
   const regions = mapLinesToRegions(info.startLine, info.endLine)
   if (regions.length > 0) {
+    // SyncTeX may place an environment's closing line on an earlier page.
+    // The compiled label identifies the page containing the reference target.
+    const region = regions.find(r => r.page === auxPages.get(label)?.page) || regions[0]
     labelRegions[label] = {
-      ...regions[0],
+      ...region,
       type: info.type,
       displayLabel: displayName(label, info.type),
     }
