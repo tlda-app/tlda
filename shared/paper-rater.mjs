@@ -451,6 +451,15 @@ function nonReferenceWords(span) {
   return (rest.match(/[A-Za-z]+/g) || []).filter(w => !isReferenceWord(w))
 }
 
+// A reference parenthetical opens with a reference word or with \\ref, \\eqref
+// or \\cite; an aside that merely contains a reference opens otherwise.
+const REFERENCE_OPENING = /^\s*(?:(?:Assumptions?|Lemmas?|Sections?|Corollar(?:y|ies)|Propositions?|Theorems?|Remarks?|Equations?|Definitions?|Conditions?|Examples?|Figures?|Tables?|Steps?|Chapters?|Parts?|Items?|Appendi(?:x|ces))\b|\\(?:eq)?ref\s*\{|\\cite)/
+// \\ref or \\eqref: a reference into the paper itself.
+const IN_PAPER_REF = /\\(?:eq)?ref\s*\{/
+// "e.g." with its letters split by a TeX space: e.\ g., e.\,g., e.~g.
+const SPLIT_EG = /\be\.(?:\s|~|\\[ ,;:!]|\\thinspace\b)*g\.?/gi
+const R2_REASON = 'a parenthetical reference is a lightweight pointer, so keep it reference-only; move the explanation into the sentence.'
+
 const SUMMARY_LEAD_IN_WORDS = 8
 
 function proseWords(text) {
@@ -495,16 +504,19 @@ export const RULES = [
     id: 'parenthetical-more-than-ref',
     severity: 'forbidden',
     types: PROSE_TYPES,
-    description: 'A parenthetical with a \\ref holds words other than reference words.',
+    description: 'A reference parenthetical, one that opens with a reference word (Lemma, Section, Example, ...) or with \\ref, \\eqref or \\cite, holds words other than reference words. Forbidden with \\ref or \\eqref; discouraged when it cites only external work. An explanatory aside that merely contains a reference is not a reference parenthetical.',
     source: 'chat#10669010',
     check(unit, { masked }) {
       const out = []
       for (const g of parentheticals(masked)) {
         const inner = masked.slice(g.start + 1, g.end - 1)
+        if (!REFERENCE_OPENING.test(inner)) continue
         REF_TOKEN.lastIndex = 0
         if (!REF_TOKEN.test(inner)) continue
-        const extra = nonReferenceWords(inner)
-        if (extra.length) out.push(hit(unit, g.start, g.end, `parenthetical reference holds more than the reference (${extra.join(' ')}); keep only the reference and say the rest in the sentence`))
+        const extra = nonReferenceWords(inner.replace(SPLIT_EG, ' '))
+        if (!extra.length) continue
+        const severity = IN_PAPER_REF.test(inner) ? 'forbidden' : 'discouraged'
+        out.push(hit(unit, g.start, g.end, `parenthetical reference holds more than the reference (${extra.join(' ')}): ${R2_REASON}`, { severity }))
       }
       return out
     },

@@ -55,8 +55,26 @@ test('every mechanical rule has a before/after fixture, each cited or marked syn
   }
 })
 
+// Befores that a later narrowing of the rule's scope put out of reach. The
+// fixture stays as recorded; the rule must now be silent on it, and an inline
+// synthetic phrase stands in for it where a test needs a finding to read.
+const BEFORE_OUT_OF_SCOPE = {
+  // R2 reads reference parentheticals only: "REFERENCES IN PARENTHESIS is
+  // about REFERENCES not all parenthetical statements" (Skip, relayed in the
+  // R2 brief). This before opens with "stated", so it is an aside.
+  'parenthetical-more-than-ref': '(Corollary~\\ref{a} in symmetrized form and Lemma~\\ref{b} in full)',
+}
+const rateBefore = (f) => BEFORE_OUT_OF_SCOPE[f.rule] ? rateText(BEFORE_OUT_OF_SCOPE[f.rule]) : rate(f.before)
+
 for (const f of FIXTURES.rules) {
-  test(`${f.rule} fires on its before (${f.before.chat ? f.before.chat[0] : 'synthetic'})`, () => {
+  if (BEFORE_OUT_OF_SCOPE[f.rule]) {
+    test(`${f.rule} is silent on its before, now out of its scope (${f.before.chat[0]})`, () => {
+      assert.deepEqual(ofRule(rate(f.before), f.rule).map(h => `${h.line}: ${h.match}`), [])
+    })
+    test(`${f.rule} fires on the in-scope phrase that stands in for its before`, () => {
+      assert.ok(ofRule(rateBefore(f), f.rule).length > 0, `${f.rule} found nothing in ${BEFORE_OUT_OF_SCOPE[f.rule]}`)
+    })
+  } else test(`${f.rule} fires on its before (${f.before.chat ? f.before.chat[0] : 'synthetic'})`, () => {
     const hits = ofRule(rate(f.before), f.rule)
     assert.ok(hits.length > 0, `${f.rule} found nothing in ${f.before.path}`)
   })
@@ -71,7 +89,7 @@ const EXPECTED_MATCH = {
   'gloss-in-statement': [/for which/, /It asks/, /, which is/],
   'comma-for-that-is': [/vanishes, \$\\bar\\pi \\to 0\$/],
   'described-subset-of-assumption': [/the positive-part conditions of Assumptions/],
-  'parenthetical-more-than-ref': [/stated in symmetrized form/],
+  'parenthetical-more-than-ref': [/in symmetrized form/],
   'nested-parenthetical': [/two analogs of the design conditions/],
   'defined-above': [/defined above/],
   'then-in-assumption': [/Then/],
@@ -82,7 +100,7 @@ const EXPECTED_MATCH = {
 }
 for (const f of FIXTURES.rules) {
   test(`${f.rule} reports the corrected words`, () => {
-    const hits = ofRule(rate(f.before), f.rule)
+    const hits = ofRule(rateBefore(f), f.rule)
     for (const re of EXPECTED_MATCH[f.rule]) {
       assert.ok(hits.some(h => re.test(h.match) || re.test(h.quote) || re.test(h.symbol || '')), `${f.rule}: no finding matches ${re} in ${JSON.stringify(hits.map(h => h.match))}`)
     }
@@ -188,7 +206,7 @@ test('each rule has the severity of the split', () => {
   assert.deepEqual(Object.fromEntries(RULES.map(r => [r.id, r.severity])), SPLIT)
   for (const f of FIXTURES.rules) {
     if (DISABLED.includes(f.rule)) continue
-    const result = rate(f.before)
+    const result = rateBefore(f)
     const bucket = SPLIT[f.rule] === 'forbidden' ? result.forbidden : result.discouraged
     assert.ok(bucket.some(h => h.rule === f.rule), `${f.rule} is reported as ${SPLIT[f.rule]}`)
   }
@@ -226,7 +244,7 @@ test('R1 tells the writer to move the words into a sentence or two of prose, not
 test('no finding tells the writer to add an environment', () => {
   const ENV_SUGGESTION = /\bremarks?\b|\bdiscussion\b|\benvironment\b|\bblock\b|\\(?:paragraph|begin)\b/i
   const messages = new Map()
-  for (const f of FIXTURES.rules) for (const h of all(rate(f.before))) messages.set(h.rule, [...(messages.get(h.rule) || []), h.message])
+  for (const f of FIXTURES.rules) for (const h of all(rateBefore(f))) messages.set(h.rule, [...(messages.get(h.rule) || []), h.message])
   const lk = FIXTURES.lock
   const locks = splitUnits(read(lk.locked.path), { file: FILE }).filter(u => !u.parent).map(u => ({ unit: u.id, hash: u.hash }))
   for (const h of rateDocument({ files: [{ file: FILE, text: read(lk.changed.path) }], locks, options: { disabledRules: DISABLED } }).forbidden) {
@@ -250,7 +268,7 @@ test('R2 allows the reference words', () => {
     '(Definition~\\ref{l}, Remark~\\ref{m}, Corollary~\\ref{n}, Proposition~\\ref{o}, Theorem~\\ref{p}, Part~\\ref{q}, Item~\\ref{r})',
   ].join('\n\n')
   assert.deepEqual(ofRule(rateText(text), 'parenthetical-more-than-ref').map(h => h.match), [])
-  assert.equal(ofRule(rateText('(see Lemma~\\ref{a} for the details)'), 'parenthetical-more-than-ref').length, 1, 'a word outside the list fires')
+  assert.equal(ofRule(rateText('(Lemma~\\ref{a} for the details)'), 'parenthetical-more-than-ref').length, 1, 'a word outside the list fires')
 })
 
 test('R3 is silent on a pure reference list and fires on an aside', () => {
@@ -269,4 +287,56 @@ test('R7 counts the words of prose before the Summary heading', () => {
   assert.deepEqual(ofRule(rateText('\\section{S}\n\\label{sec:s}\n\n\\paragraph{Summary.}\nText.\n'), 'summary-under-lead-in'), [])
   assert.deepEqual(ofRule(rateText('\\section{S}\n\none two three four five six seven eight.\n\n\\paragraph{Summary.}\nText.\n'), 'summary-under-lead-in'), [])
   assert.equal(ofRule(rateText('\\section{S}\n\none two three four five six seven eight nine.\n\n\\paragraph{Summary.}\nText.\n'), 'summary-under-lead-in').length, 1)
+})
+
+// R2 reads reference parentheticals only (Skip: "REFERENCES IN PARENTHESIS is
+// about REFERENCES not all parenthetical statements"). Inline sources are
+// synthetic minimal phrases.
+const R2 = 'parenthetical-more-than-ref'
+
+test('R2 is silent on an explanatory aside that merely contains a reference', () => {
+  for (const aside of [
+    'We bound it (as in \\ref{a}).',
+    'We bound it (via \\ref{a}).',
+    'We bound it (i.e., to solve \\ref{a}).',
+    'We bound it (in the sense of Section~\\ref{a}).',
+  ]) assert.deepEqual(ofRule(rateText(aside), R2).map(h => h.match), [], aside)
+})
+
+test('R2 fires on a reference parenthetical that carries extra words', () => {
+  for (const ref of [
+    'We bound it (Lemma~\\ref{a} with the constant doubled).',
+    'We bound it (\\ref{a} with the constant doubled).',
+    'We bound it (\\eqref{a} with the constant doubled).',
+    'We bound it (\\cite{a} for a textbook treatment).',
+  ]) assert.equal(ofRule(rateText(ref), R2).length, 1, ref)
+})
+
+test('R2 counts Example as a reference word', () => {
+  assert.equal(ofRule(rateText('We bound it (Example~\\ref{a} with the constant doubled).'), R2).length, 1, 'a parenthetical opening with Example is a reference parenthetical')
+  assert.deepEqual(ofRule(rateText('We bound it (Example~\\ref{a} and Lemma~\\ref{b}).'), R2).map(h => h.match), [], 'Example is not an extra word')
+})
+
+test('R2 keeps e.g. whole when TeX spacing splits its punctuation', () => {
+  for (const eg of [
+    'We bound it (Lemma~\\ref{a}; e.\\ g.\\ Lemma~\\ref{b}).',
+    'We bound it (Lemma~\\ref{a}; e.\\,g.\\ Lemma~\\ref{b}).',
+    'We bound it (Lemma~\\ref{a}; e.~g.\\ Lemma~\\ref{b}).',
+  ]) assert.deepEqual(ofRule(rateText(eg), R2).map(h => h.message), [], eg)
+})
+
+test('R2 says a parenthetical reference is a lightweight pointer, and suggests no environment', () => {
+  const [h] = ofRule(rateText('We bound it (Lemma~\\ref{a} with the constant doubled).'), R2)
+  assert.ok(h, 'R2 has a finding to read')
+  assert.ok(h.message.includes('a parenthetical reference is a lightweight pointer, so keep it reference-only; move the explanation into the sentence.'), h.message)
+  assert.doesNotMatch(h.message, /\bremarks?\b|\bdiscussion\b|\benvironment\b|\bblock\b|\\(?:paragraph|begin)\b/i)
+})
+
+test('R2 is forbidden with an in-paper reference and discouraged with an external citation', () => {
+  const inPaper = rateText('We bound it (Lemma~\\ref{a} with the constant doubled).\n\nWe bound it (\\eqref{b} with the constant doubled).')
+  assert.equal(inPaper.forbidden.filter(h => h.rule === R2).length, 2, 'ref and eqref are forbidden')
+  assert.equal(inPaper.discouraged.filter(h => h.rule === R2).length, 0)
+  const external = rateText('We bound it (\\cite{a} for a textbook treatment).\n\nWe bound it (Theorem 2 of \\citet{b} with the constant doubled).')
+  assert.equal(external.discouraged.filter(h => h.rule === R2).length, 2, 'cite alone is discouraged')
+  assert.equal(external.forbidden.filter(h => h.rule === R2).length, 0)
 })
