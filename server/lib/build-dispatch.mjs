@@ -1867,6 +1867,29 @@ export function isRevisionQueued(project, revision, queue = activeDispatcher) {
   return pending.some(mine) && !running.some(mine)
 }
 
+/**
+ * When a revision of this project was accepted: its queue submission's
+ * creation, the row whose id is the revision's `acceptSeq`. Null when this
+ * queue does not hold the revision.
+ */
+export function revisionAcceptedAt(project, revision, queue = activeDispatcher) {
+  if (!queue?.store || !project || !revision) return null
+  return normalizeIsoTimestamp(queue.store.get(project, revision)?.created_at) ?? null
+}
+
+/**
+ * This project's build that is running now, with when its save was accepted,
+ * or null. Another project's build holding the slots is not this project's.
+ */
+export function runningBuildOf(project, queue = activeDispatcher) {
+  if (!queue || !project) return null
+  const { running = [] } = queue.inspect()
+  const job = running
+    .filter(candidate => candidate.name === project)
+    .sort((a, b) => (b.acceptSeq ?? 0) - (a.acceptSeq ?? 0))[0]
+  return job ? { sourceRevision: job.sourceRevision, acceptSeq: job.acceptSeq, acceptedAt: job.queuedAt ?? null } : null
+}
+
 /** Run an operation that no revision admission can interleave with. */
 export function withBuildAdmissionsHeld(operation, queue = dispatcher()) {
   return queue.serializeAdmissions(operation)

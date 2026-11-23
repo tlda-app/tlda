@@ -31,8 +31,11 @@ function wheelRow(verdictInput, savedAt) {
   return currency.wheelSaveEntryText({ state: verdict.state, savedHash, savedTime: savedAt ? t(savedAt) : null })
 }
 
+// The pill's compiling text goes through `buildProgressLabel`, which every
+// revision has; a revision without `buildingSaveLabel` passes no building text,
+// so it fails on the label rather than on a missing function.
 function compilingPill({ running, savedRevision, savedAt, queued }) {
-  const building = progress.buildingSaveLabel({ running, savedRevision, savedAt, queued, formatTime: fmt })
+  const building = progress.buildingSaveLabel?.({ running, savedRevision, savedAt, queued, formatTime: fmt }) ?? null
   return progress.buildProgressLabel({ visible: true, phase: 'compiling', detail: '[3/12] chapter-intro', activityLabel: '', building })
 }
 
@@ -44,29 +47,35 @@ test('state 1, idle: no wheel row, and the pill says built <time>', () => {
   assert.equal(row, null)
   const built = Date.parse(at('07:13'))
   assert.equal(
-    queueLabel.queueLastCompact({ last: { disposition: 'built', revision: REV_1213, acceptSeq: 13, timestamp: built }, subject: 'idiosyncratic-randomization', now }),
+    queueLabel.queueLastCompact({ last: { disposition: 'built', revision: REV_1213, acceptSeq: 13, timestamp: built }, subject: 'example-paper', now }),
     `built ${t(at('07:13'))}`,
   )
 })
 
-test('state 2, latest save building: wheel <time> · building, pill building the <time> save', () => {
+test('state 2, latest save building: wheel row <time> · building', () => {
   const row = wheelRow({
     renderedRevision: REV_1207, renderedSeq: 7, savedRevision: REV_1212, savedSeq: 12,
     status: 'building', queued: false, lastBuild: at('07:12'),
   }, at('07:12'))
   assert.equal(row, `${t(at('07:12'))} · building`)
+})
+
+test('state 2, latest save building: pill building the <time> save', () => {
   assert.equal(
     compilingPill({ running: { sourceRevision: REV_1212, acceptedAt: at('07:12') }, savedRevision: REV_1212, savedAt: at('07:12'), queued: false }),
     `building the ${t(at('07:12'))} save`,
   )
 })
 
-test('state 3, second save queued: wheel <time> · queued, pill names both saves on two lines', () => {
+test('state 3, second save queued: wheel row <time> · queued', () => {
   const row = wheelRow({
     renderedRevision: REV_1207, renderedSeq: 7, savedRevision: REV_1213, savedSeq: 13,
     status: 'building', queued: true, lastBuild: at('07:12'),
   }, at('07:13'))
   assert.equal(row, `${t(at('07:13'))} · queued`)
+})
+
+test('state 3, second save queued: pill names both saves on two lines', () => {
   assert.equal(
     compilingPill({ running: { sourceRevision: REV_1212, acceptedAt: at('07:12') }, savedRevision: REV_1213, savedAt: at('07:13'), queued: true }),
     `building the ${t(at('07:12'))} save\n${t(at('07:13'))} save queued`,

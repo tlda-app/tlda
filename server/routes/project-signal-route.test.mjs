@@ -53,6 +53,11 @@ test('the project says whether its build wrote a table of contents, and whether 
     assert.equal((await info('chapter')).tocAvailable, true)
     assert.equal((await info('deck')).tocAvailable, false)
     assert.equal((await info('deck')).buildQueued, false, 'nothing is queued, and the field is always present')
+    const deck = await info('deck')
+    assert.ok('acceptedAt' in deck, 'the latest save\'s accept time is always a field of the record')
+    assert.equal(deck.acceptedAt, null, 'no save accepted')
+    assert.ok('runningBuild' in deck, 'the running build is always a field of the record')
+    assert.equal(deck.runningBuild, null, 'nothing running')
   })
 })
 

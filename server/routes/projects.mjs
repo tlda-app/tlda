@@ -47,7 +47,7 @@ import {
   serializeProjectStoreOperation,
 } from '../lib/project-store.mjs'
 import { deriveBookCollections, hasRetainedBookPage } from '../lib/book-collections.mjs'
-import { deleteProjectAndBuildSubmissions, serializedPublication, withBuildAdmissionsHeld, rerunFailedRevision, rebuildMissingArtifacts, reconcileStrandedLifecycles, acceptedRevisionBuildStatus, isRevisionQueued, killBuild } from '../lib/build-dispatch.mjs'
+import { deleteProjectAndBuildSubmissions, serializedPublication, withBuildAdmissionsHeld, rerunFailedRevision, rebuildMissingArtifacts, reconcileStrandedLifecycles, acceptedRevisionBuildStatus, isRevisionQueued, killBuild, revisionAcceptedAt, runningBuildOf } from '../lib/build-dispatch.mjs'
 
 // The wire status says `building` for a waiting build and a running one alike, as it
 // always has, so nothing that waits on it changes. This says which: true only while
@@ -773,6 +773,10 @@ router.get('/:name', async (req, res) => {
     ...project,
     buildStatus: durableStatus.status,
     buildQueued,
+    // The latest save's accept time and this project's running build, so the
+    // version wheel and build pill can name saves by time.
+    acceptedAt: revisionAcceptedAt(req.params.name, durableStatus.sourceRevision),
+    runningBuild: runningBuildOf(req.params.name),
     // Whether the build wrote a table of contents. A deck's build removes it on
     // purpose, so a client that asks first never requests a file that is not there.
     tocAvailable,
