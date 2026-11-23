@@ -17,7 +17,8 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import WebSocket from 'ws'
+import { randomUUID } from 'node:crypto'
+import { ResilientWS, rejectWsRequests, startWsRequest } from '../shared/fleet-transport.mjs'
 
 import { convertChatEvent } from '../src/fleet/convert-chat-event.mjs'
 import { semanticOperationDescriptor } from '../src/fleet/activity-render.mjs'
@@ -78,17 +79,32 @@ async function waitForServer(child) {
   }
 }
 
-function send(ws, id, type, payload) {
-  return new Promise((resolve, reject) => {
-    const onMessage = raw => {
-      const message = JSON.parse(String(raw))
-      if (message.id !== id) return
-      ws.off('message', onMessage)
-      if (message.error) reject(new Error(message.error?.message || message.error)); else resolve(message.result)
-    }
-    ws.on('message', onMessage)
-    ws.send(JSON.stringify({ id, type, ...payload }))
+// Opens the fleet socket through the sealed transport library and returns a
+// request function that resolves with each reply's result.
+async function openFleetWire(port) {
+  const pending = new Map()
+  let resolveOpen, rejectOpen
+  const opened = new Promise((resolve, reject) => { resolveOpen = resolve; rejectOpen = reject })
+  const wire = new ResilientWS({
+    url: () => `ws://127.0.0.1:${port}/ws/fleet`,
+    label: 'thread-card-message-id-test',
+    connectAttemptTimeoutMs: 5000,
+    onOpen: () => resolveOpen(),
+    onMessage: message => pending.get(message.id)?.resolve(message),
+    onClose: reason => {
+      rejectOpen(new Error(`fleet wire closed: ${reason}`))
+      rejectWsRequests(pending, request => new Error(`fleet wire closed during ${request.type}: ${reason}`))
+    },
   })
+  wire.connect()
+  await opened
+  const request = async (type, payload) => {
+    const id = randomUUID()
+    const message = await startWsRequest({ pending, id, type, deadlineMs: 60_000, send: () => wire.send({ id, type, ...payload }) })
+    if (message.error) throw new Error(message.error?.message || message.error)
+    return message.result
+  }
+  return { request, close: () => wire.close() }
 }
 
 // Skip's case: app-pm-jr's thread({message_id: 10675745}), activity#10675751.
@@ -135,14 +151,13 @@ test('the card request for Skip\'s recorded case returns the message the call re
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
-  let ws
+  let wire
   try {
     await waitForServer(child)
-    ws = new WebSocket(`ws://127.0.0.1:${port}/ws/fleet`)
-    await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject) })
+    wire = await openFleetWire(port)
     // The payload searchFleet builds from these filters (src/fleet-data-adapter.ts).
     const { filters } = request
-    const result = await send(ws, 'q1', 'fleet-search', {
+    const result = await wire.request('fleet-search', {
       query: request.query, limit: request.limit, me: filters.me,
       filterExpression: filters.filterExpression, eventOnly: filters.eventOnly, historyOnly: filters.historyOnly,
       currentProject: filters.currentProject,
@@ -150,7 +165,7 @@ test('the card request for Skip\'s recorded case returns the message the call re
     assert.deepEqual((result?.results || []).map(row => Number(row.id)), [m.id])
     assert.deepEqual(result.unresolvedNames || [], [])
   } finally {
-    ws?.close()
+    wire?.close()
     child.kill('SIGTERM')
     await new Promise(resolve => child.once('exit', resolve))
     removeTempDir(dir)
