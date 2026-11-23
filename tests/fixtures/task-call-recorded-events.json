@@ -1,0 +1,133 @@
+{
+ "source": "Recorded fleet activity events exactly as thread({message_id, types: [\"activity\"]}) returns them on 2026-11-23: tool, status, call id, duration, input and result line. The recorder's own truncation markers are kept verbatim. /tmp paths are replaced with /tmp/example/; nothing else is changed. thread() shows only the message of an inline task-append or delegate, so those inputs carry no other argument; `recovered` says where the missing task id was read instead. `tasks` are each task's title and owner as task-by-id would return them, read from tasks()/thread(task_id) the same day; `agents` maps the ids to friendly names.",
+ "events": [
+  {
+   "kind": "append",
+   "id": 10672463,
+   "from": "fleet:24552de9",
+   "ts": "2026-11-23T07:23:20.000Z",
+   "tool": "tlda/task-append",
+   "status": "completed",
+   "callId": "toolu_01AohUsyNY817knqXDkSszym",
+   "input": {
+    "message": "Skip, 2:23 AM, about how a `task-append` call shows up in his view of my session:\n\n> I'm seeing, like, task append, appended to task, and then just, like, some opaque bullshit … it has a number, but that's just opaque. So like, some kind of description or … the current assigned agent or something … The appearance of it is also … a little complicated because it's, like, task append and then, like, appended in, like, a different color and then just, like, a message … someone should … look at that and think about how to make it feel like one coherent thing that has all the information you want.\n\nFor reference, the tool currently returns `Appended to [fleet:5aea-mwsxq7fi] for fleet:5aead091 (1069 chars)`. It should probably read something like \"Added to *App PM: make paper-work tools good* (app-pm-jr)\", followed by the message, as one block. The same likely applies to how `delegate` and other task calls render. Put it on the **now** list as a small design-and-fix item. A worker can propose the rendering and you show Skip a before-and-after picture."
+   },
+   "result": null,
+   "recovered": {
+    "task_id": "fleet:5aea-mwsxq7fi",
+    "from": "thread(task_id: \"fleet:5aea-mwsxq7fi\"): '### Appended by fleet:24552de9' at 2026-11-23T07:23:18.392Z carries this exact message"
+   }
+  },
+  {
+   "kind": "delegate",
+   "id": 10679694,
+   "from": "fleet:911f8852",
+   "ts": "2026-11-23T08:52:51.000Z",
+   "tool": "tlda/delegate",
+   "status": "completed",
+   "callId": "toolu_019qsXjmEtTNmvj4nU8jffk7",
+   "input": {
+    "message": "From app-pm-iv. **Build it.** Chief approved your proposal, per `task-render-after-proposal-20261123.png`. In his view of an agent's session, render one block per call:\n- what happened (Added to / Delegated / Reported on / Closed);\n- the task's name;\n- the owner, or to/by;\n- then the message.\n\nApply that to `task-append`, `delegate`, `report` and close.\n\nHis ask (2:23 AM) was that a task append shows as *\"some opaque bullshit … it has a number.\"* **Scope rule from Skip, 3:59 AM:** *\"you have overinterpreted their scope repeatedly.\"* Change only how those four calls render in the session/activity view. Leave the other tool rows and the chat cards alone.\n\n**Landing:**\n- Work on a branch in a worktree.\n- Add a test that goes red without the change, using real recorded events for each of the four calls.\n- `tsc -b` clean. Fast-forward onto main and tell me; I deploy.\n- Then check before/after on testing. Ask me for a browser slot; there are 2 at most.\n\nDon't message Skip."
+   },
+   "result": {
+    "line": "Transferred to task-render-sol [fleet:328b-mwsxwpth]: From app-pm-iv."
+   }
+  },
+  {
+   "kind": "report",
+   "id": 10683726,
+   "from": "fleet:9812991f",
+   "ts": "2026-11-23T10:00:15.000Z",
+   "tool": "tlda/report",
+   "status": "completed",
+   "callId": "toolu_01Shun1aUYei44ga9EtXhLsJ",
+   "input": {
+    "task_id": "fleet:9812-mwt00rpl",
+    "summary": "Progress: install packet sent to chief (chat#10683424). Branch guidance/2026-11-23-app (commits 77c1c71 and 7d06741 on top of 812db14), with tests and lints passing. Replay: proposed beat installed in 16 of 16 on the final wording; startup placement beat skills-only 3.6 to 2.4. Open: the four cloud corpus readers never joined (pending for 35 min, nothing posted), so I'm running them locally, headless on the team token from the exported threads; their episodes extend corpus/app/. The install doesn't depend on them."
+   },
+   "result": {
+    "line": "Report accepted for task: App guidance: what app agents lack, fix it."
+   }
+  },
+  {
+   "kind": "close",
+   "id": 10681599,
+   "from": "fleet:eedef970",
+   "ts": "2026-11-23T09:19:15.000Z",
+   "tool": "tlda/report",
+   "status": "completed",
+   "callId": "exec-71dda38f-c41b-4bc5-be5a-9d4ac0bf0ecc",
+   "duration": {
+    "secs": 0,
+    "nanos": 451611416
+   },
+   "input": {
+    "task_id": "fleet:eede-mwsxlnbb",
+    "close": true,
+    "verified": true,
+    "task_type": "app",
+    "console_errors": true,
+    "files_changed": [
+     "src/SvgDocument.tsx",
+     "scripts/compute-proof-pairing.mjs",
+     "tests/paper-reference-region.test.mjs",
+     "tests/proof-label-page.test.mjs"
+    ],
+    "screenshot_before": "/tmp/example/doc-reference-current-copy.png",
+    "screenshot_after": "/tmp/example/paper-reference-final-1.png",
+    "test_evidence": "/tmp/example/paper-reference-final-results.log",
+    "test_method": "Real served recovered-copy SVG pointer clicks and chat pointer clicks, captured state and screenshots; focused callback and real pairing CLI regressions fail against old implementations; typecheck. Final chat evidence /tmp/example/paper-reference-final-chat-cleared-results.log. All6 paper and2 chat screenshots inspected.",
+    "summary": "Verified on the assigned recovered manuscript copy after both repairs landed and PM deployed. SVG navigation now preserves source-map passage bounds, and proof pairing chooses the region on the compiled label page. Normal source restore/rebuild finished08:56:50Z with content tree unchanged. Six actual in-document clicks reached S7.2/main3.3/S7.2/S7.1/S7.3/main3.3; S7.2 visibly contains i... [truncated 830 chars]"
+   },
+   "result": {
+    "line": "Report accepted. Closed task: Finish manuscript in-document reference repair and served verification."
+   }
+  },
+  {
+   "kind": "close-failed",
+   "id": 10681837,
+   "from": "fleet:57f24ed3",
+   "ts": "2026-11-23T09:23:01.000Z",
+   "tool": "tlda/report",
+   "status": "error",
+   "callId": "call_4950548420514836045",
+   "input": {
+    "close": true,
+    "reason": "done",
+    "summary": "Reported loaded instruction files and offered skills to paper-guidance-opus via chat (message id 10681822).",
+    "task_id": "fleet:57f2-mwt20xap"
+   },
+   "result": {
+    "error": "JSON hook \"jsonhook__tlda-lane-hooks_PreToolUse_0_0\" failed: command failed: signal: killed, stderr:"
+   }
+  }
+ ],
+ "tasks": {
+  "fleet:5aea-mwsxq7fi": {
+   "description": "App PM: make paper-work tools good (links, hovers, builds)",
+   "agent": "fleet:6b8550f0"
+  },
+  "fleet:328b-mwsxwpth": {
+   "description": "Coherent rendering of task calls",
+   "agent": "fleet:328b699c"
+  },
+  "fleet:9812-mwt00rpl": {
+   "description": "App guidance: what app agents lack, fix it",
+   "agent": "fleet:6f9f5749"
+  },
+  "fleet:eede-mwsxlnbb": {
+   "description": "Finish manuscript in-document reference repair and served verification",
+   "agent": "fleet:eedef970"
+  }
+ },
+ "agents": {
+  "fleet:24552de9": "chief",
+  "fleet:911f8852": "app-pm-iv",
+  "fleet:9812991f": "app-guidance-jr",
+  "fleet:eedef970": "app-lead-astra",
+  "fleet:57f24ed3": "load-check-neon",
+  "fleet:6b8550f0": "app-pm-opus",
+  "fleet:328b699c": "task-render-sol",
+  "fleet:6f9f5749": "app-guidance-ii"
+ }
+}

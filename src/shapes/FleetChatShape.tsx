@@ -20,7 +20,7 @@ import {
 import { fleetChatProps } from '../../shared/shapes/fleet-panel-schema.mjs'
 import { timeShort } from '../../shared/time-short.mjs'
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo, useContext, memo, useSyncExternalStore, forwardRef, useImperativeHandle, useId } from 'react'
-import { createPortal } from 'react-dom'
+import { createPortal, flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { probe } from '../perf-probe'
 import { updateReferenceDocviews } from '../docviewReference'
@@ -2522,9 +2522,11 @@ function TaskCallView({ descriptor, renderCtx, host }: { descriptor: any; render
     flushSync(() => { setExpanded(false); setDetails(false) })
     landCollapsedRemnant(scroller, host, y)
   }
-  return <div className={open ? 'semantic-operation-expanded-shell' : ''}>
+  // The shell and its gutter stay mounted, as the delegate card's do, so opening
+  // never re-wraps the card; only the control comes and goes.
+  return <div className="semantic-operation-expanded-shell">
     {open ? <LcCollapseButton host={host} onCollapse={collapse} /> : null}
-    <div className={open ? 'semantic-operation-view' : ''} onClick={event => {
+    <div className="semantic-operation-view" onClick={event => {
       const button = (event.target as HTMLElement).closest('[data-task-call-open]') as HTMLElement | null
       if (!button) return
       stopEventPropagation(event)

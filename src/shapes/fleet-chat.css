@@ -1758,6 +1758,13 @@ html.mousemove .fleet-chat-shape .lifecycle-card:hover > .drag-handle {
 .fleet-chat-shape .task-call-title { margin: 3px 0; }
 .fleet-chat-shape .task-call-owner { margin-bottom: 6px; }
 .fleet-chat-shape .task-call-card pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* The existing fold look (see .code-block-wrap .fold-body.code-collapsed); the
+   card's message is not inside a code-block-wrap. */
+.fleet-chat-shape .task-call-card .fold-body.code-collapsed {
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, #000 70%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent 100%);
+}
 .fleet-chat-shape .tool-sep { color: var(--text-dim); opacity: var(--ui-tone-dormant); }
 .fleet-chat-shape .tool-arg { color: var(--text-dim); opacity: var(--ui-tone-active); }
 .fleet-chat-shape .tool-line-expandable { cursor: pointer; }
