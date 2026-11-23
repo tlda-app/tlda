@@ -4,6 +4,9 @@ export function buildProgressLabel({ visible, phase, detail, activityLabel, buil
     if (phase === 'compiling' && building) return building
     return `${phase}${detail ? ` ${detail}` : ''}`
   }
+  // A build of this project is running whether or not its compiler has said
+  // anything to this document: a LaTeX build reports none here.
+  if (building) return building
   return activityLabel || ''
 }
 

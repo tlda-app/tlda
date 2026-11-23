@@ -52,6 +52,22 @@ export function wheelSaveEntryText({ state, savedHash, savedTime = null }) {
   return `${savedHash} · ${state === 'failed' ? 'build failed' : 'not built'}`
 }
 
+/**
+ * The wheel's rows below the latest save: one per save whose build finished,
+ * newest first, at that save's accept time, and opening the recorded version
+ * that shows it. Null when the server does not send the saves, so the wheel
+ * keeps listing recorded versions.
+ * @param {unknown} builtSaves
+ * @returns {Array<{ key: string, hash: string, timestamp: number }> | null}
+ */
+export function wheelBuiltRows(builtSaves) {
+  if (!Array.isArray(builtSaves) || builtSaves.length === 0) return null
+  const rows = builtSaves
+    .map(save => ({ key: String(save?.sourceRevision ?? ''), hash: String(save?.shadowVersion ?? ''), timestamp: Date.parse(save?.acceptedAt) }))
+    .filter(row => row.key && row.hash && Number.isFinite(row.timestamp))
+  return rows.length ? rows : null
+}
+
 /** @param {unknown} lastBuild @param {number} [now] */
 export function buildAgeLabel(lastBuild, now = Date.now()) {
   if (!lastBuild) return 'never built'

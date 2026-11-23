@@ -1890,6 +1890,35 @@ export function runningBuildOf(project, queue = activeDispatcher) {
   return job ? { sourceRevision: job.sourceRevision, acceptSeq: job.acceptSeq, acceptedAt: job.queuedAt ?? null } : null
 }
 
+/**
+ * The project's most recent saves whose builds finished, newest first, each
+ * with when it was accepted and the recorded version that shows it. One entry
+ * per save, not per recorded version: a save whose render was unchanged, or
+ * that rendered nothing (`not_required`), is shown by the version already
+ * recorded and still gets its own entry. A save with no accept time in this
+ * queue is left out rather than given another time.
+ * @param {string} project
+ * @param {Array<any>} lifecycles the project's lifecycle rows, as listRevisionLifecycles returns them
+ */
+export function builtSavesOf(project, lifecycles, { limit = 5, queue = activeDispatcher } = {}) {
+  if (!queue?.store || !project || !Array.isArray(lifecycles)) return []
+  const ascending = [...lifecycles].sort((a, b) => (a.acceptSeq ?? 0) - (b.acceptSeq ?? 0))
+  const finished = []
+  let shown = null
+  for (const row of ascending) {
+    const versioned = row?.version?.state === 'versioned' ? row.version.result?.shadowVersion : null
+    if (versioned) shown = versioned
+    if (versioned || (row?.build?.state === 'not_required' && shown)) finished.push({ row, shadowVersion: shown })
+  }
+  const saves = []
+  for (let i = finished.length - 1; i >= 0 && saves.length < limit; i -= 1) {
+    const { row, shadowVersion } = finished[i]
+    const acceptedAt = revisionAcceptedAt(project, row.sourceRevision, queue)
+    if (acceptedAt) saves.push({ sourceRevision: row.sourceRevision, acceptSeq: row.acceptSeq ?? null, acceptedAt, shadowVersion })
+  }
+  return saves
+}
+
 /** Run an operation that no revision admission can interleave with. */
 export function withBuildAdmissionsHeld(operation, queue = dispatcher()) {
   return queue.serializeAdmissions(operation)

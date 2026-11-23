@@ -8,9 +8,8 @@ import { FleetNudgeGuides } from '../overlays/FleetNudgeGuides'
 import { FleetHUD } from '../overlays/FleetHUD'
 import { FleetMaximizedPanel } from '../overlays/FleetMaximizedPanel'
 import { FleetIconPill } from '../pills/FleetIconPill'
-import { fetchDocConfig } from '../pageSource'
-import { describeBuildCurrency, shortRevision, wheelSaveEntryText } from '../pills/build-currency.mjs'
-import { onBuildProgressSignal } from '../useYjsSync'
+import { describeBuildCurrency, shortRevision, wheelSaveEntryText, wheelBuiltRows } from '../pills/build-currency.mjs'
+import { useProjectRecord } from '../pills/project-record'
 import { timeShort } from '../../shared/time-short.mjs'
 import type { DocumentControlState } from '../documentControls'
 
@@ -29,14 +28,17 @@ function VersionStamp({ document }: { document: SvgDocument }) {
   const [history, setHistory] = useState<Array<{ hash: string; timestamp: number }>>([])
   const [activeIdx, setActiveIdx] = useState(0)
   const [hovering, setHovering] = useState(false)
-  const [saved, setSaved] = useState<{
-    sourceRevision: string | null
-    acceptSeq: number | null
-    buildStatus: string | null
-    buildQueued: boolean
-    lastBuild: string | null
-    acceptedAt: string | null
-  } | null>(null)
+  // Saved side: the project record, re-read so a save with no following
+  // build shows up here within seconds rather than at the next reload.
+  const record = useProjectRecord(projectName)
+  const saved = record && {
+    sourceRevision: record.sourceRevision ?? null,
+    acceptSeq: typeof record.acceptSeq === 'number' ? record.acceptSeq : null,
+    buildStatus: record.buildStatus ?? null,
+    buildQueued: record.buildQueued === true,
+    lastBuild: record.lastBuild ?? null,
+    acceptedAt: typeof record.acceptedAt === 'string' ? record.acceptedAt : null,
+  }
   const prevHashRef = useRef<string | null>(null)
 
   // Watch the Yjs sentinel — updates exactly when the shadow git commit completes.
@@ -77,40 +79,22 @@ function VersionStamp({ document }: { document: SvgDocument }) {
       }).catch(e => console.warn('[viewer] shadow history fetch failed:', e.message))
   }, [sentinel?.commitHash, projectName])
 
-  // Saved side: the project record, re-read so a save with no following
-  // build shows up here within seconds rather than at the next reload.
-  useEffect(() => {
-    let cancelled = false
-    const read = async () => {
-      try {
-        const config = await fetchDocConfig(projectName)
-        if (cancelled || !config) return
-        setSaved({
-          sourceRevision: config.sourceRevision ?? null,
-          acceptSeq: typeof config.acceptSeq === 'number' ? config.acceptSeq : null,
-          buildStatus: config.buildStatus ?? null,
-          buildQueued: config.buildQueued === true,
-          lastBuild: config.lastBuild ?? null,
-          acceptedAt: typeof config.acceptedAt === 'string' ? config.acceptedAt : null,
-        })
-      } catch {
-        // A failed refresh leaves the last reading rather than blanking:
-        // no reading is not "current".
-      }
-    }
-    void read()
-    const offProgress = onBuildProgressSignal(() => void read())
-    const timer = setInterval(() => void read(), 5000)
-    return () => { cancelled = true; offProgress(); clearInterval(timer) }
-  }, [projectName])
+  // One row per save whose build finished, named by when that save was
+  // accepted, when the server says which saves those are; otherwise the
+  // recorded versions, as before.
+  const builtRows = wheelBuiltRows(record?.builtSaves)
+  const display: Array<{ key: string; hash: string; timestamp: number }> = builtRows
+    ?? (history.length > 0
+      ? history.map((v, i) => ({ key: v.hash, hash: v.hash, timestamp: i === 0 && sentinel ? sentinel.buildReadyAt || v.timestamp : v.timestamp }))
+      : sentinel ? [{ key: sentinel.commitHash, hash: sentinel.commitHash, timestamp: sentinel.buildReadyAt }] : [])
 
   const handleClick = useCallback((idx: number) => {
     if (idx === 0) return
-    const v = history[idx]
+    const v = display[idx]
     if (!v) return
-    ;(window as any).__shadowScrubVersion?.(v)
+    ;(window as any).__shadowScrubVersion?.({ hash: v.hash, timestamp: v.timestamp })
     setActiveIdx(idx)
-  }, [history])
+  }, [display])
 
   const verdict = describeBuildCurrency({
     renderedRevision: sentinel?.sourceRevision ?? null,
@@ -152,11 +136,6 @@ function VersionStamp({ document }: { document: SvgDocument }) {
     return null
   }
 
-  // Use history if loaded; fall back to a single synthetic entry from the sentinel.
-  const display: Array<{ hash: string; timestamp: number }> = history.length > 0
-    ? history
-    : [{ hash: sentinel.commitHash, timestamp: sentinel.buildReadyAt }]
-
   return (
     <div
       className="version-stamp"
@@ -174,15 +153,14 @@ function VersionStamp({ document }: { document: SvgDocument }) {
         </div>
       )}
       {display.map((v, i) => {
-        // Most recent entry: use buildReadyAt (when SVGs were published) not git commit time
-        const ts = i === 0 ? sentinel.buildReadyAt || v.timestamp : v.timestamp
+        const ts = v.timestamp
         const hash7 = v.hash.slice(0, 7)
         const time = timeShort(ts)
         const isActive = i === activeIdx
         const baseOpacity = isActive ? 0.7 : Math.max(0.08, 0.35 - i * 0.07)
         return (
           <div
-            key={v.hash}
+            key={v.key}
             className={`version-stamp-entry${isActive ? ' active' : ''}`}
             style={{ opacity: baseOpacity }}
             onClick={() => handleClick(i)}

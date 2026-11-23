@@ -47,7 +47,7 @@ import {
   serializeProjectStoreOperation,
 } from '../lib/project-store.mjs'
 import { deriveBookCollections, hasRetainedBookPage } from '../lib/book-collections.mjs'
-import { deleteProjectAndBuildSubmissions, serializedPublication, withBuildAdmissionsHeld, rerunFailedRevision, rebuildMissingArtifacts, reconcileStrandedLifecycles, acceptedRevisionBuildStatus, isRevisionQueued, killBuild, revisionAcceptedAt, runningBuildOf } from '../lib/build-dispatch.mjs'
+import { deleteProjectAndBuildSubmissions, serializedPublication, withBuildAdmissionsHeld, rerunFailedRevision, rebuildMissingArtifacts, reconcileStrandedLifecycles, acceptedRevisionBuildStatus, isRevisionQueued, killBuild, revisionAcceptedAt, runningBuildOf, builtSavesOf } from '../lib/build-dispatch.mjs'
 
 // The wire status says `building` for a waiting build and a running one alike, as it
 // always has, so nothing that waits on it changes. This says which: true only while
@@ -758,8 +758,10 @@ router.get('/:name', async (req, res) => {
   const pageInfo = req.classroomReaderPageInfo
 
   const lifecycle = await measureProjectInfoWait(res, 'lifecycleStoreWaitMs', () => sourceLifecycleStore(req.params.name))
-  const durableStatus = measureProjectInfoSync(res, 'lifecycleJournalReadMs', () =>
-    projectRevisionStatus(lifecycle.listRevisionLifecycles(req.params.name)))
+  const { lifecycles, durableStatus } = measureProjectInfoSync(res, 'lifecycleJournalReadMs', () => {
+    const lifecycles = lifecycle.listRevisionLifecycles(req.params.name)
+    return { lifecycles, durableStatus: projectRevisionStatus(lifecycles) }
+  })
   const buildQueued = measureProjectInfoSync(res, 'buildQueueCheckMs', () =>
     buildIsQueued(req.params.name, durableStatus))
   const tocAvailable = await measureProjectInfoWait(res, 'tocAccessWaitMs', () =>
@@ -777,6 +779,9 @@ router.get('/:name', async (req, res) => {
     // version wheel and build pill can name saves by time.
     acceptedAt: revisionAcceptedAt(req.params.name, durableStatus.sourceRevision),
     runningBuild: runningBuildOf(req.params.name),
+    // The saves whose builds finished, each by its accept time, for the
+    // wheel's rows below the latest save.
+    builtSaves: builtSavesOf(req.params.name, lifecycles),
     // Whether the build wrote a table of contents. A deck's build removes it on
     // purpose, so a client that asks first never requests a file that is not there.
     tocAvailable,

@@ -42,6 +42,8 @@ export interface DocConfig {
   acceptedAt?: string | null
   /** This project's build that is running now, with when its save was accepted; absent on a server that does not say. */
   runningBuild?: { sourceRevision: string | null; acceptSeq: number | null; acceptedAt: string | null } | null
+  /** The latest saves whose builds finished, newest first, each with its accept time and the recorded version showing it; absent on a server that does not say. */
+  builtSaves?: Array<{ sourceRevision: string; acceptSeq: number | null; acceptedAt: string; shadowVersion: string }>
   starred?: boolean
   lastBuild?: string
   createdAt?: string

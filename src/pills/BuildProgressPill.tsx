@@ -13,7 +13,7 @@ import { onBuildProgressSignal, onBuildQueueSignal } from '../useYjsSync'
 import { getSignalReplayMs } from '../../shared/signals.ts'
 import type { SvgDocument } from '../svgDocumentLoader'
 import { buildProgressLabel, buildingSaveLabel } from './build-progress-label.mjs'
-import { fetchDocConfig, type DocConfig } from '../pageSource'
+import { useProjectRecord } from './project-record'
 import { timeShort } from '../../shared/time-short.mjs'
 import { sourceActivityFromEvents } from './source-activity-from-events'
 import {
@@ -54,22 +54,11 @@ export function BuildProgressPill({ document }: { document: SvgDocument }) {
   const [projects, setProjects] = useState<ListedProject[]>([])
   const [errors, setErrors] = useState<BuildError[]>([])
   const [folded, setFolded] = useState<Record<string, boolean>>({})
-  const [saved, setSaved] = useState<DocConfig | null>(null)
-
   // Which save is building, and the latest save, by when each was accepted:
-  // the same project record the version wheel reads, re-read as the build
-  // reports progress.
-  useEffect(() => {
-    let cancelled = false
-    const read = () => {
-      fetchDocConfig(document.name)
-        .then(config => { if (!cancelled && config) setSaved(config) })
-        .catch(() => {})
-    }
-    read()
-    const off = onBuildProgressSignal(read)
-    return () => { cancelled = true; off() }
-  }, [document.name])
+  // the same project record the version wheel reads, re-read on a timer as
+  // well as on build signals, so a build that sends this document no compiler
+  // output is still seen running.
+  const saved = useProjectRecord(document.name)
 
   // This project's current errors, from the doc-version sentinel BuildErrorPill
   // reads; each names the document root it belongs to.

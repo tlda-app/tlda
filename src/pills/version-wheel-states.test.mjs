@@ -112,3 +112,43 @@ test('without the save times the wheel names the revision and the pill keeps the
     'compiling [3/12] chapter-intro',
   )
 })
+
+// The pill through a LaTeX build, which sends this document no compiler line:
+// the sequence the real-browser check ran on testing (report#10686192). The pill
+// text is the component's precedence -- queue summary, then the live label, then
+// the last result -- with the live label given no compiler phase at all.
+test('the pill says building the <time> save for the whole build, with no compiler output', () => {
+  const REV_0815 = '0815dddd00000000000000000000000000000000'
+  const REV_0816 = '0816eeee00000000000000000000000000000000'
+  const lastBuilt = { disposition: 'built', revision: REV_1213, acceptSeq: 13, timestamp: Date.parse(at('07:11')) }
+  const pill = ({ record, activityLabel = '', recentTerminal = false, last = lastBuilt }) => {
+    const building = progress.buildingSaveLabel({
+      running: record.runningBuild, savedRevision: record.sourceRevision, savedAt: record.acceptedAt,
+      queued: record.buildQueued, formatTime: fmt,
+    })
+    const summary = queueLabel.queueSummaryLabel({ current: null, last, recentTerminal, subject: 'manuscript' })
+    const live = progress.buildProgressLabel({ visible: false, phase: null, detail: null, activityLabel, building })
+    return summary || live || queueLabel.queueLastCompact({ last, subject: 'manuscript', now })
+  }
+  const running0815 = { sourceRevision: REV_0815, acceptSeq: 15, acceptedAt: at('07:15') }
+
+  // The 8:15 save is building; nothing has come from the compiler.
+  const building = { sourceRevision: REV_0815, acceptedAt: at('07:15'), buildQueued: false, runningBuild: running0815 }
+  assert.equal(pill({ record: building }), `building the ${t(at('07:15'))} save`)
+  // The file's edit note does not hide the build.
+  assert.equal(pill({ record: building, activityLabel: 'Not being edited · last changed 7:15 AM by example-author' }), `building the ${t(at('07:15'))} save`)
+
+  // The 8:16 save arrives mid-build and waits.
+  const queued = { sourceRevision: REV_0816, acceptedAt: at('07:16'), buildQueued: true, runningBuild: running0815 }
+  assert.equal(pill({ record: queued }), `building the ${t(at('07:15'))} save\n${t(at('07:16'))} save queued`)
+
+  // The 8:15 build is done: its result shows for four seconds, then the 8:16 build.
+  const doneLast = { disposition: 'built', revision: REV_0815, acceptSeq: 15, timestamp: Date.parse(at('07:16')) }
+  const second = { sourceRevision: REV_0816, acceptedAt: at('07:16'), buildQueued: false, runningBuild: { sourceRevision: REV_0816, acceptSeq: 16, acceptedAt: at('07:16') } }
+  assert.equal(pill({ record: second, recentTerminal: true, last: doneLast }), 'done · manuscript')
+  assert.equal(pill({ record: second, last: doneLast }), `building the ${t(at('07:16'))} save`)
+
+  // Both done: idle.
+  const idle = { sourceRevision: REV_0816, acceptedAt: at('07:16'), buildQueued: false, runningBuild: null }
+  assert.equal(pill({ record: idle, last: { ...doneLast, revision: REV_0816, acceptSeq: 16, timestamp: Date.parse(at('07:17')) } }), `built ${t(at('07:17'))}`)
+})
