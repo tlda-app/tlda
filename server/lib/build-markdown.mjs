@@ -793,6 +793,25 @@ function installLineAnchorPlugin(md, explicitHeadingIds = new Map()) {
   }
 }
 
+// linkify reads a bare `notes.md` (or `notes.md:12`) as a web host in the `.md`
+// country domain and links it to http://notes.md. Written without a scheme it
+// names the Markdown file, so its link names the file; rewriteMarkdownHrefTargets
+// then points it at the file's page in the project.
+function installMarkdownFileLinkify(md) {
+  md.core.ruler.after('linkify', 'markdown-file-linkify', (state) => {
+    for (const block of state.tokens) {
+      const children = block.type === 'inline' ? block.children || [] : []
+      for (let i = 0; i < children.length; i++) {
+        const open = children[i]
+        if (open.type !== 'link_open' || open.markup !== 'linkify') continue
+        const text = children[i + 1]?.type === 'text' ? children[i + 1].content : ''
+        const file = /^([\w.-]+\.(?:md|markdown))(?::\d+)?$/i.exec(text)
+        if (file) open.attrSet('href', file[1])
+      }
+    }
+  })
+}
+
 function markdownPathToHtmlPath(file) {
   const clean = String(file || '').replace(/\\/g, '/').replace(/^\/+/, '')
   return clean.replace(/\.(md|markdown)$/i, '.html')
@@ -875,6 +894,7 @@ export function renderMarkdownColumnHtml({ source, title, isTaskDoc, agentNames 
     return `<div class="tlda-mermaid-placeholder" data-tlda-mermaid-id="${id}" style="min-height:${minHeight}px"><template data-tlda-mermaid-source>${escHtml(token.content)}</template></div>\n`
   }
   installLineAnchorPlugin(md, explicitHeadingIds)
+  installMarkdownFileLinkify(md)
   const env = {}
   const tokens = md.parse(processedSource, env)
   let content = md.renderer.render(tokens, md.options, env)
