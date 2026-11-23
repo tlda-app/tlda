@@ -89,6 +89,13 @@ test('SVG page link rewriting separates intra-document #anchors from external UR
       ['loc461', 'lemma.S7.3', 'supplement'],
     ])
     assert.equal(externals.length, 2, 'known document targets stay inside the app')
+    const legacy = dom.window.document.getElementById('generated')!
+    const event = new dom.window.MouseEvent('click', { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'target', { value: legacy.querySelector('text') })
+    const attempts: string[] = []
+    handleSvgPageLinkClick(event, (anchor) => { attempts.push(anchor); return anchor === 'S7.3' }, url => externals.push(url))
+    assert.deepEqual(attempts, ['loc461', 'S7.3'], 'older source maps may resolve an unambiguous printed number')
+    assert.equal(externals.length, 2)
   } finally {
     Object.defineProperty(globalThis, 'Element', { configurable: true, value: previousElement })
     dom.window.close()

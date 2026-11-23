@@ -12,6 +12,7 @@
 
 import { appendToken } from './authToken'
 import { THEOREM_REF_TYPES } from '../shared/doc-refs.mjs'
+import { parseDocPlace } from '../shared/doc-place.mjs'
 
 export interface Label {
   label: string       // "cor:scalar-duality"
@@ -160,6 +161,20 @@ export function sourceToPage(file: string, line: number): { page: number; y: num
     }
   }
   return null
+}
+
+/** A source-line link into the open TeX document names a rendered PDF place,
+ * not a standalone HTML file. Resolve it only from this document's source map. */
+export function resolveSourcePlace(href: string): { page: number; y: number; file: string; line: number } | null {
+  let address: URL
+  try { address = new URL(href, window.location.href) } catch { return null }
+  if (address.origin !== window.location.origin) return null
+  const place = parseDocPlace(`${address.pathname}${address.hash}`)
+  if (!place || place.project !== _docName || place.version || place.place?.kind !== 'line') return null
+  const file = place.place.file || place.file.replace(/\.html$/i, '.tex')
+  if (!file.endsWith('.tex')) return null
+  const position = sourceToPage(file, place.place.line)
+  return position ? { ...position, file, line: place.place.line } : null
 }
 
 // --- Reverse lookup: page → source ---

@@ -12,6 +12,8 @@ import { normalizeSourceFile } from './sourceLocation'
 import { dispatchManagedAnnotationViewerHide, dispatchManagedAnnotationViewerRequest } from './wm/annotation-viewer-surface'
 import { documentPreviewTarget, slidePreviewTarget } from './fleet/reference-preview.mjs'
 import { resolveSlideFrame, slidePlaceLabel } from './slideFramePlace'
+import { resolveSourcePlace } from './sourceMap'
+import { pdfToEditorCanvas } from './synctexAnchor'
 
 type DeckShape = { id: string; type?: string; props?: { source?: string; url?: string; h?: number } }
 type CanvasEditor = {
@@ -189,6 +191,20 @@ export function hideSlideUnlessIntoViewer(event: MouseEvent) {
  * after the page has been read: a hover that ended meanwhile opens nothing.
  */
 export async function showAnySlidePreview(hrefOrTarget: string, near: ClientRect, ownerKey: string, stillWanted: () => boolean = () => true): Promise<boolean> {
+  const sourcePlace = resolveSourcePlace(hrefOrTarget)
+  if (sourcePlace) {
+    const point = pdfToEditorCanvas(mainEditor(), sourcePlace.page, 0, sourcePlace.y)
+    const owner = isDeviceReady() ? { userId: getHumanId() || '', deviceId: getDeviceId() || '' } : null
+    if (point && owner?.userId && owner.deviceId && stillWanted()) {
+      dispatchManagedAnnotationViewerRequest({
+        surfaceKey: `${ownerKey}:source:${hrefOrTarget}`,
+        bounds: { x: point.pageBounds.x, y: point.canvasY - 40 * point.scaleY, w: point.pageBounds.width, h: 200 * point.scaleY },
+        shapeIds: [], label: `${sourcePlace.file}:${sourcePlace.line}`, chipRect: near,
+        owner, source: ownerKey, viewport: { w: window.innerWidth, h: window.innerHeight },
+      })
+      return true
+    }
+  }
   const target = slidePreviewTarget(hrefOrTarget, window.location.href) || documentPreviewTarget(hrefOrTarget, window.location.href)
   if (!target) return false
   const { place } = target

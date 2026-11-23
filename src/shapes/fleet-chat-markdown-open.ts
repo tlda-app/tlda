@@ -19,6 +19,10 @@ import { fleetFilterForPillDrop } from './fleet-pill-drop-filter'
 import type { AnnotationViewerSlideFrame } from '../wm/annotation-viewer-surface'
 import { documentPreviewTarget, slidePreviewTarget } from '../fleet/reference-preview.mjs'
 import { resolveSlideFrame } from '../slideFramePlace'
+import { resolveSourcePlace } from '../sourceMap'
+import { updateReferenceDocviews } from '../docviewReference'
+import { pdfToEditorCanvas, SYNCTEX_VIEWBOX_OFFSET } from '../synctexAnchor'
+import { PDF_HEIGHT } from '../layoutConstants'
 
 export type OpenedDocument = { shapeId: TLShapeId; focusError?: string }
 
@@ -130,6 +134,7 @@ const hoveredDocumentSources = new WeakMap<HTMLElement, Promise<DocumentSourceRe
 export function prefetchChatDocument(target: HTMLElement) {
   const link = chatPlaceLink(target)
   if (!link || hoveredDocumentSources.has(link.element)) return
+  if (resolveSourcePlace(link.placeHref)) return
   hoveredDocumentSources.set(link.element, documentSourceFile({ url: link.placeHref }, window.location.href)
     .catch(error => ({ error })))
 }
@@ -202,6 +207,17 @@ export function openChatPlaceLink(editor: Editor, target: HTMLElement, beside?: 
   const mainEditor = (window as Window & { __tldraw_editor__?: Editor }).__tldraw_editor__ || editor
   if (mainEditor.getCurrentPageId() === INDEX_EDITOR_PAGE_ID) {
     window.open(appendToken(new URL(place.href, window.location.href).toString()), '_blank', 'noopener,noreferrer')
+    return true
+  }
+  const sourcePlace = resolveSourcePlace(place.placeHref)
+  if (sourcePlace) {
+    const center = sourcePlace.y + SYNCTEX_VIEWBOX_OFFSET
+    const reference = { label: '', page: sourcePlace.page,
+      yTop: Math.max(0, center - 40), yBottom: Math.min(PDF_HEIGHT, center + 160), title: place.card.title }
+    if (updateReferenceDocviews(mainEditor, reference) === 0) {
+      const point = pdfToEditorCanvas(mainEditor, sourcePlace.page, 0, sourcePlace.y)
+      if (point) mainEditor.centerOnPoint({ x: point.canvasX, y: point.canvasY }, { animation: { duration: 300 } })
+    }
     return true
   }
   mainEditor.markHistoryStoppingPoint()

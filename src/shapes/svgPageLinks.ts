@@ -65,6 +65,15 @@ export function handleSvgPageLinkClick(
 ): boolean {
   const eventTarget = e.target instanceof Element ? e.target : null
   if (!eventTarget) return false
+  const navigate = (link: Element, anchor: string, title: string, targetName?: string) => {
+    if (!navigateToAnchor) return false
+    if (navigateToAnchor(anchor, title, targetName) !== false) return true
+    // Already-built pages may predate retained compiled destinations. Their
+    // printed number is usable only when the document resolver finds it unique.
+    const printed = (link.textContent || '').replace(/\s+/g, '')
+    return /^(?:\d+(?:\.\d+)*|[A-Z](?:\.?\d+)*)$/.test(printed)
+      && navigateToAnchor(printed, printed, targetName) === true
+  }
   const anchorTarget = eventTarget.closest('[data-anchor]')
   if (anchorTarget) {
     if (e.metaKey) return false
@@ -73,7 +82,7 @@ export function handleSvgPageLinkClick(
     if (anchorId && navigateToAnchor) {
       e.preventDefault()
       e.stopPropagation()
-      navigateToAnchor(anchorId, title)
+      navigate(anchorTarget, anchorId, title)
       return true
     }
     return false
@@ -87,7 +96,7 @@ export function handleSvgPageLinkClick(
   // dvisvgm emits page-file fragments; xr-hyper emits companion PDF links.
   // Only a declared document target may consume one as an internal reference.
   const documentLink = /^([^/#?]+?)(?:-page-\d+\.svg(?:\.tmp)?|\.pdf)#(.+)$/.exec(externalHref)
-  if (documentLink && navigateToAnchor?.(documentLink[2], hrefTarget.getAttribute('data-title') || documentLink[2], documentLink[1]) === true) return true
+  if (documentLink && navigate(hrefTarget, documentLink[2], hrefTarget.getAttribute('data-title') || documentLink[2], documentLink[1])) return true
   openExternal(externalHref)
   return true
 }
