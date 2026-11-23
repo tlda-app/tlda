@@ -40,7 +40,7 @@ import { sortChatMessagesChronologically } from '../fleet/chat-ordering.mjs'
 // @ts-ignore — vanilla JS module
 import { activityPreambleDoc } from '../fleet/activity-preamble.mjs'
 // @ts-ignore — vanilla JS module
-import { foldCollapseShell, renderActivityGroup, renderThreadRows, scheduleTimeLabel, waitingElapsedLabel } from '../fleet/activity-render.mjs'
+import { foldCollapseShell, renderActivityGroup, renderThreadRows, renderTaskCallCard, resolveTaskCall, scheduleTimeLabel, waitingElapsedLabel } from '../fleet/activity-render.mjs'
 import { foldToolCompletions } from '../fleet/activity-duplicate.mjs'
 import { projectViewResults } from '../fleet/view-result.mjs'
 import { activityGroupCacheKey } from './chat-render-cache-key'
@@ -2501,6 +2501,41 @@ function mountFoldCollapses(root: HTMLElement) {
   return roots
 }
 
+function TaskCallView({ descriptor, renderCtx, host }: { descriptor: any; renderCtx: any; host: HTMLElement }) {
+  const [resolved, setResolved] = useState<any>(null)
+  const [error, setError] = useState('')
+  const [expanded, setExpanded] = useState(false)
+  const [details, setDetails] = useState(false)
+  const call = descriptor.call
+  useEffect(() => {
+    let live = true
+    void resolveTaskCall(call, fleetEphemeral, searchFleet).then(value => {
+      if (live) setResolved(value)
+    }).catch(err => { if (live) setError(err?.message || 'Task details unavailable.') })
+    return () => { live = false }
+  }, [call])
+  const open = expanded || details
+  const collapse = (event: any) => {
+    stopEventPropagation(event)
+    const scroller = host.closest('.fleet-chat-log') as HTMLElement | null
+    const y = collapseControlY(event.currentTarget)
+    flushSync(() => { setExpanded(false); setDetails(false) })
+    landCollapsedRemnant(scroller, host, y)
+  }
+  return <div className={open ? 'semantic-operation-expanded-shell' : ''}>
+    {open ? <LcCollapseButton host={host} onCollapse={collapse} /> : null}
+    <div className={open ? 'semantic-operation-view' : ''} onClick={event => {
+      const button = (event.target as HTMLElement).closest('[data-task-call-open]') as HTMLElement | null
+      if (!button) return
+      stopEventPropagation(event)
+      if (button.dataset.taskCallOpen === 'message') setExpanded(true)
+      else setDetails(true)
+    }} dangerouslySetInnerHTML={{ __html: renderTaskCallCard(resolved || call, renderCtx, {
+      expanded, details, error, loading: !resolved && !error,
+    }) }} />
+  </div>
+}
+
 // A search card's first page, kept for the page's life the way THREAD_HTML_CACHE
 // keeps a thread card. Chat rows remount their cards whenever the row or its
 // render context changes, and each mount used to search again: one burst sent
@@ -3886,7 +3921,9 @@ export const ChatMessageRow = memo(function ChatMessageRow({
       // both, since wrapping the thread branch too broke its floating collapse
       // button (regressed in 1bbe00cc0, fixed here).
       root.render(
-        descriptor.kind === 'task'
+        descriptor.kind === 'task-call'
+          ? <TaskCallView descriptor={descriptor} renderCtx={semanticRenderCtx} host={body} />
+          : descriptor.kind === 'task'
           ? <TaskBriefView taskId={String(descriptor.task_id || '')} renderCtx={semanticRenderCtx} />
           : descriptor.kind === 'thread'
           ? <ThreadChatOperationView

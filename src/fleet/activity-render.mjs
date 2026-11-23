@@ -525,28 +525,113 @@ export function callTaskId(input, prettyResult = '', resultTaskId = '') {
   return match ? match[0] : ''
 }
 
-// What a report or delegate call says, drawn as the thing itself: the report's
-// summary, or the delegation's brief. A brief given as a file never reaches the
-// call's arguments, so it is read from the task the call created.
-function renderTaskCallBody(toolName, rawInput, prettyResult, ctx, resultTaskId = '') {
-  const { toolName: unwrappedName, input } = unwrapToolCall(toolName, rawInput)
-  const tool = humanizeToolName(unwrappedName)
-  if (!input || typeof input !== 'object') return ''
-  if (tool === 'tlda/report' && typeof input.summary === 'string' && input.summary) {
-    return renderMarkdownBlock('report', input.summary, ctx)
+// The four task operations share one activity card. Chat lifecycle cards and
+// unrelated tool rows keep their own renderers.
+export function taskCallDescriptor(t) {
+  const { toolName, input = {} } = unwrapToolCall(t._toolName, t._toolInput || {})
+  const tool = humanizeToolName(toolName)
+  const kind = tool === 'delegate' && !input.help ? 'delegate'
+    : tool === 'tlda/report' ? (input.close || (input.pass && input.close !== false) ? 'close' : 'report')
+    : ['tlda/task-append', 'tlda/task_append'].includes(tool) ? 'append' : ''
+  if (!kind) return null
+  const result = String(t._prettyResult || t._toolResult?.line || '')
+  return {
+    kind, input, toolName: t._toolName, from: t.from,
+    taskId: callTaskId(input, result, t._resultTaskId),
+    title: input.description || result.match(/(?:Closed task:|for task:) (.+?)\.?$/)?.[1] || '',
+    body: String(kind === 'report' || kind === 'close' ? input.summary || '' : input.message || ''),
+    result, status: t._toolStatus, error: t._toolResult?.error || '',
+    timestamp: t._activityLatency?.jsonlTs || t.timestamp,
+    duration: t._toolDuration, attachments: t._inlineAttachments || [],
+    callId: t._toolCallId || '', eventId: t._dbId || null,
   }
-  if ((tool === 'tlda/task-append' || tool === 'tlda/task_append') && typeof input.message === 'string' && input.message) {
-    return renderMarkdownBlock('appended', input.message, ctx)
+}
+
+function taskCallWindow(call) {
+  const end = Date.parse(call.timestamp)
+  const duration = typeof call.duration === 'object'
+    ? Number(call.duration?.secs || 0) * 1000 + Number(call.duration?.nanos || 0) / 1e6
+    : Number(call.duration || 0)
+  return { start: end - Math.max(duration, 60_000), end: end + 1000 }
+}
+
+// Reads only existing task/event routes. A file argument records its path, not
+// its contents; recover the actual operation from its stored lifecycle event,
+// never from the file as it happens to exist today or the latest whole brief.
+export async function resolveTaskCall(call, request, search) {
+  let taskId = call.taskId
+  let body = call.body
+  const recoverBody = call.status === 'completed' && !call.error
+    && !/queued durably|not confirmed|held locally|delivery unknown|task remains open/i.test(call.result)
+  if (!recoverBody && !taskId) return call
+  const window = taskCallWindow(call)
+  const inWindow = event => {
+    const at = Date.parse(event.timestamp)
+    return at >= window.start && at <= window.end && (event.from || event.from_id) === call.from
   }
-  if (tool === 'delegate') {
-    if (typeof input.message === 'string' && input.message) return renderMarkdownBlock('brief', input.message, ctx)
-    const taskId = callTaskId(input, prettyResult, resultTaskId)
-    if (taskId) {
-      const json = esc(JSON.stringify({ kind: 'task', task_id: taskId }))
-      return `<div class="semantic-operation-body task-brief-body" data-semantic-operation="${json}"></div>`
-    }
+  if (recoverBody && ['report', 'close'].includes(call.kind) && (!taskId || !body)) {
+    const rows = await search(`type:report from:${call.from}`, 100, {
+      since: new Date(window.start).toISOString(), before: new Date(window.end).toISOString(),
+    })
+    const matches = rows.filter(row => inWindow(row)
+      && (!taskId || row.task_id === taskId)
+      && (!body || row.text === body))
+    if (matches.length !== 1) throw new Error('The stored report could not be uniquely matched to this call.')
+    const event = (await request('event-by-id', { event_id: matches[0].id }))?.event
+    if (!event) throw new Error('The stored report is unavailable.')
+    taskId = event.task_id
+    body = event.text
   }
-  return ''
+  if (!taskId) return { ...call, body }
+  const task = (await request('task-by-id', { task_id: taskId }))?.task
+  if (!task) throw new Error(`Task ${taskId} is unavailable.`)
+  if (recoverBody && !body && call.kind === 'delegate') {
+    const events = (await request('task-events', { task_id: taskId }))?.events || []
+    const matches = events.filter(event => event.type === 'delegate' && inWindow(event))
+    if (matches.length !== 1) throw new Error('The stored delegation could not be uniquely matched to this call.')
+    body = matches[0].metadata?.message || ''
+  }
+  if (recoverBody && !body && call.kind === 'append') {
+    const text = String(task.message || '')
+    const additions = [...text.matchAll(/^### Appended by ([^\n]+)\n(?:<!--[^\n]*-->\n)?\nAt: ([^\n]+)\n\n/gm)]
+    const matches = additions.map((match, i) => ({
+      from: match[1], timestamp: match[2],
+      text: text.slice(match.index + match[0].length, additions[i + 1]?.index ?? text.length)
+        .split(/\n\n---\n\n### (?:Handed off to|Delegated to)/)[0].replace(/\n\n---\s*$/, ''),
+    })).filter(inWindow)
+    if (matches.length !== 1) throw new Error('The stored follow-up could not be uniquely matched to this call.')
+    body = matches[0].text
+  }
+  return { ...call, taskId, body, task, title: task.description || call.title }
+}
+
+export function renderTaskCallCard(call, ctx, { expanded = false, details = false, loading = false, error = '' } = {}) {
+  const task = call.task || ctx.getTasks?.().find(task => task.id === call.taskId)
+  const title = task?.description || call.title || (loading ? 'Loading task…' : 'Task name unavailable')
+  const failed = Boolean(call.error) || call.status === 'error'
+  const uncertain = /queued durably|not confirmed|held locally|delivery unknown|task remains open/i.test(call.result)
+  const completed = call.status === 'completed' && !failed && !uncertain
+  const actions = { append: ['Added to', 'Adding to'], delegate: ['Delegated', 'Delegating'], report: ['Reported on', 'Reporting on'], close: ['Closed', 'Closing'] }
+  const action = failed ? `${actions[call.kind][1]} failed` : uncertain ? `${actions[call.kind][1]} · not confirmed` : actions[call.kind][completed ? 0 : 1]
+  const label = id => esc(ctx.agentLabel?.(id) || id || 'unavailable')
+  const owner = call.kind === 'delegate'
+    ? `To ${label(call.input.agent || call.input.mint?.name || task?.agent)} · by ${label(call.from)}`
+    : `Current owner: ${task?.agent ? label(task.agent) : loading ? 'loading…' : 'unavailable'}`
+  const text = call.body || (loading ? 'Loading the message…' : call.input.file ? 'Message unavailable.' : 'No message supplied.')
+  const body = resolveInlineAttachments(text, call.attachments, ctx.renderMarkdown || (value => value))
+  const long = text.split('\n').length > 12 || text.length > 800
+  const folded = long && !expanded
+  const detail = `${call.toolName}\n${JSON.stringify(call.input, null, 2)}${call.result ? `\n\n${call.result}` : ''}${call.taskId ? `\n\nTask: ${call.taskId}` : ''}`
+  return `<div class="tool-line tool-pretty-result task-call-card" data-tool-name="${esc(call.toolName)}"${call.callId ? ` data-tool-id="${esc(call.callId)}"` : ''}>`
+    + `<div class="task-call-action"><strong>${esc(action)}</strong></div>`
+    + `<div class="task-call-title"><em>${esc(title)}</em></div>`
+    + `<div class="tool-detail task-call-owner">${owner}</div>`
+    + `<div class="pretty-msg-body fold-body${folded ? ' code-collapsed' : ''}"${folded ? ' style="max-height:16.8em"' : ''}>${body}</div>`
+    + (folded ? '<button type="button" class="code-block-toggle" data-task-call-open="message">show all</button>' : '')
+    + (failed || uncertain ? `<div class="tool-detail">${esc(call.error || call.result)}</div>` : '')
+    + (error ? `<div class="tool-detail">${esc(error)}</div>` : '')
+    + (details ? `<pre class="tool-detail">${esc(detail)}</pre>` : '<button type="button" class="code-block-toggle" data-task-call-open="details">Details</button>')
+    + '</div>'
 }
 
 // The act a report or delegation performed, in one line.
@@ -1295,23 +1380,6 @@ export function dedupTools(toolItems) {
 
 // --- Main renderer ---
 
-// A delegation and a report each have their card, drawn from the delegate or
-// report event: the card Skip likes. The agent's own call that made it is the
-// same act a second time, and 23fe72ffd drew it with the whole brief, so every
-// Codex delegation showed twice (Skip, 2026-11-11, chat#10344028: "did they
-// ruin the thing I liked too or did they just build a second shitty version of
-// something that already existed and looked good?"). A call that succeeded
-// is left to its card; one that failed made no card and stays.
-function drawnByItsCard(t) {
-  const { toolName, input } = unwrapToolCall(t._toolName, t._toolInput)
-  const tool = humanizeToolName(toolName)
-  if (tool !== 'delegate' && tool !== 'tlda/report') return false
-  if (input?.help) return false
-  // Only a call that completed made its card. A started call, or one with no
-  // status yet, stays as its row until it completes, and so does a failure
-  // (trust review of aaf4bdeb6: a pending or failed call vanished).
-  return t._toolStatus === 'completed' && !t._toolResult?.error
-}
 
 function isReasoningItem(t) {
   return Boolean(t?._isReasoning || t?._toolName === '_reasoning' || t?.tool === '_reasoning')
@@ -1330,7 +1398,7 @@ export function renderActivityGroup(group, ctx) {
   const ctxPct = m._ctxPct ?? agent?.context_pct
   const ctxHtml = ctxPct != null ? `<span class="activity-ctx">${ctxPct}%</span>` : ''
 
-  const tools = group.filter(t => t._toolName && !isReasoningItem(t) && !drawnByItsCard(t))
+  const tools = group.filter(t => t._toolName && !isReasoningItem(t))
   const lastTool = tools.length ? tools[tools.length - 1] : null
   const texts = group.filter(t => t._isText)
   const lastText = texts.length ? texts[texts.length - 1] : null
@@ -1372,7 +1440,7 @@ export function renderActivityGroup(group, ctx) {
     } else if (t._isText) {
       if (currentTools.length) { segments.push({ type: 'tools', items: currentTools }); currentTools = [] }
       segments.push({ type: 'text', item: t })
-    } else if (t._toolName && !drawnByItsCard(t)) {
+    } else if (t._toolName) {
       currentTools.push(t)
     }
   }
@@ -1427,6 +1495,11 @@ export function renderActivityGroup(group, ctx) {
     const deduped = dedupTools(seg.items)
     const toolLines = deduped.map(t => {
       const num = lineNum++
+      const taskCall = taskCallDescriptor(t)
+      if (taskCall) {
+        const descriptor = esc(JSON.stringify({ kind: 'task-call', call: taskCall }))
+        return `<div class="semantic-operation-body task-call-operation" data-semantic-operation="${descriptor}">${renderTaskCallCard(taskCall, ctx, { loading: true })}</div>`
+      }
       // apply_proposal: don't redraw the whole diff (the propose card already
       // showed it). A compact "✓ edit applied" line + a reference to the
       // proposal keeps chat light; hover the reference to see what landed.
@@ -1512,7 +1585,6 @@ export function renderActivityGroup(group, ctx) {
       const cmdAttr = cmd ? ` data-cmd="${esc(cmd)}"` : ''
       const copyBtn = cmd ? `<span class="tool-copy" title="Copy command">⎘</span>` : ''
       const showArg = arg && !codeCardHtml
-      const taskBodyHtml = renderTaskCallBody(t._toolName, t._toolInput, t._prettyResult, ctx, t._resultTaskId)
       const taskAct = taskCallActLine(t._toolName, t._toolInput, t._resultTaskId)
       if (taskAct) arg = esc(taskAct)
       const resultAct = taskAct ? '' : (resultActLine(t._toolResult) || fileToolActLine(t._toolName, t._toolInput))
@@ -1554,7 +1626,6 @@ export function renderActivityGroup(group, ctx) {
         + copyBtn
         + `</div>`
         + resultHtml
-        + taskBodyHtml
         + diffHtml
         + codeCardHtml
         + prettyHtml
@@ -1567,7 +1638,7 @@ export function renderActivityGroup(group, ctx) {
 
   // The rows the card draws, counted once they are drawn: tool rows after
   // dedupTools merges repeats, text blocks that are not empty or fully marked,
-  // and no delegate or report call left to its card.
+  // including the task operations' single activity blocks.
   const drawnCount = drawnTexts + (lineNum - 1)
   // Nothing drawn (only stripped harness tags, say) is no card at all.
   if (drawnCount === 0) return ''

@@ -1750,6 +1750,14 @@ html.mousemove .fleet-chat-shape .lifecycle-card:hover > .drag-handle {
   min-width: 16px;
 }
 .fleet-chat-shape .tool-name { color: var(--text); }
+.fleet-chat-shape .tool-line.task-call-card {
+  display: block;
+  color: var(--text);
+  padding: 8px;
+}
+.fleet-chat-shape .task-call-title { margin: 3px 0; }
+.fleet-chat-shape .task-call-owner { margin-bottom: 6px; }
+.fleet-chat-shape .task-call-card pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .fleet-chat-shape .tool-sep { color: var(--text-dim); opacity: var(--ui-tone-dormant); }
 .fleet-chat-shape .tool-arg { color: var(--text-dim); opacity: var(--ui-tone-active); }
 .fleet-chat-shape .tool-line-expandable { cursor: pointer; }
