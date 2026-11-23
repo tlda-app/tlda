@@ -1,0 +1,185 @@
+{
+  "rules": [
+    {
+      "rule": "gloss-in-statement",
+      "correction": [
+        "chat#10667966",
+        "chat#10667971",
+        "chat#10667988"
+      ],
+      "skipSaid": "'FOR WHICH THIS CONDITION IS SUFFICIENT'!!! ... IF YOU NEED A REMARK LIKE TAHT PUT IT AFTER THE FUCKING STATEMENT / 'IT ASKS'? / a theorem statement says 'if this, then that'",
+      "acceptedEvidence": "chat#10668209 (\"ok\", \"digging into the section now\") on the replacement",
+      "before": {
+        "path": "test/fixtures/paper-rater/gloss-in-statement.before.tex"
+      },
+      "after": {
+        "path": "test/fixtures/paper-rater/gloss-in-statement.after.tex"
+      }
+    },
+    {
+      "rule": "comma-for-that-is",
+      "correction": [
+        "chat#10667946",
+        "chat#10667949",
+        "chat#10667950"
+      ],
+      "skipSaid": "comma is not comma ie / plz be precise in use of language / a comma is not a word",
+      "acceptedEvidence": "chat#10668209 (\"ok\", \"digging into the section now\") on the replacement",
+      "before": {
+        "path": "test/fixtures/paper-rater/comma-for-that-is.before.tex"
+      },
+      "after": {
+        "path": "test/fixtures/paper-rater/comma-for-that-is.after.tex"
+      }
+    },
+    {
+      "rule": "described-subset-of-assumption",
+      "correction": [
+        "chat#10667229"
+      ],
+      "skipSaid": "vague references to assumptions 'the x parts of assumptions blah in appendix'",
+      "acceptedEvidence": "chat#10668209 (\"ok\", \"digging into the section now\") on the replacement",
+      "before": {
+        "path": "test/fixtures/paper-rater/described-subset-of-assumption.before.tex"
+      },
+      "after": {
+        "path": "test/fixtures/paper-rater/described-subset-of-assumption.after.tex"
+      }
+    },
+    {
+      "rule": "parenthetical-more-than-ref",
+      "correction": [
+        "chat#10669010"
+      ],
+      "skipSaid": "please manage the complexity of your sentences by making parenthetical refs *just refs*",
+      "acceptedEvidence": "chat#10669016 reports the rewrite \"so parentheticals are just refs\"",
+      "before": {
+        "path": "test/fixtures/paper-rater/parenthetical-more-than-ref.before.tex"
+      },
+      "after": {
+        "path": "test/fixtures/paper-rater/parenthetical-more-than-ref.after.tex"
+      }
+    },
+    {
+      "rule": "nested-parenthetical",
+      "correction": [
+        "chat#10671288",
+        "chat#10671290"
+      ],
+      "skipSaid": "please dont have nested parentheticals / use fucking periods",
+      "acceptedEvidence": "the version idio-point checked for Skip in chat#10671466",
+      "before": {
+        "path": "test/fixtures/paper-rater/nested-parenthetical.before.tex"
+      },
+      "after": {
+        "path": "test/fixtures/paper-rater/nested-parenthetical.after.tex"
+      }
+    },
+    {
+      "rule": "defined-above",
+      "correction": [
+        "chat#10668493",
+        "chat#10668496"
+      ],
+      "skipSaid": "the first fucking sentence is let, like, these two things be the things defined above ... I don't know what the fuck those things are / Has broken references in it",
+      "acceptedEvidence": "the self-contained lemma idio-point pointed Skip to in chat#10668514",
+      "before": {
+        "path": "test/fixtures/paper-rater/defined-above.before.tex"
+      },
+      "after": {
+        "path": "test/fixtures/paper-rater/defined-above.after.tex"
+      }
+    },
+    {
+      "rule": "then-in-assumption",
+      "correction": [
+        "chat#10668681",
+        "chat#10668687"
+      ],
+      "skipSaid": "what does the 'Then' mean in S7.1b? / then means 'in those terms, our assumptions is...'",
+      "acceptedEvidence": "chat#10668691: \"good. the residuals satisfy is clear\"",
+      "before": {
+        "path": "test/fixtures/paper-rater/then-in-assumption.before.tex"
+      },
+      "after": {
+        "path": "test/fixtures/paper-rater/then-in-assumption.after.tex"
+      }
+    },
+    {
+      "rule": "summary-under-lead-in",
+      "correction": [
+        "chat#10668327"
+      ],
+      "skipSaid": "THE FUCKING OPENING SECTION IS THE FUCKING SUMMARY",
+      "acceptedEvidence": "chat#10668589: \"the first two paragraphs of this summary work fine\"",
+      "before": {
+        "path": "test/fixtures/paper-rater/summary-under-lead-in.before.tex"
+      },
+      "after": {
+        "path": "test/fixtures/paper-rater/summary-under-lead-in.after.tex"
+      }
+    },
+    {
+      "rule": "undefined-symbol-in-statement",
+      "correction": [
+        "chat#10669440",
+        "chat#10669465"
+      ],
+      "skipSaid": "prop s8.1 / what teh fuck is tau / ok has it occurred toyou that i shouldnt have to fucking ask that",
+      "acceptedEvidence": "the self-contained statement idio-point checked in chat#10670161",
+      "before": {
+        "path": "test/fixtures/paper-rater/undefined-symbol-in-statement.before.tex"
+      },
+      "after": {
+        "path": "test/fixtures/paper-rater/undefined-symbol-in-statement.after.tex"
+      }
+    },
+    {
+      "rule": "subscript-collides-with-unit-index",
+      "correction": [
+        "chat#10671171",
+        "chat#10671172"
+      ],
+      "skipSaid": "Delta sub naught doesn't seem to be the right name for this stuff. Especially because delta sub naught is a delta sub I",
+      "acceptedEvidence": "the version idio-point verified line by line for Skip (chat#10671466, chat#10671670)",
+      "before": {
+        "path": "test/fixtures/paper-rater/subscript-collides-with-unit-index.before.tex"
+      },
+      "after": {
+        "path": "test/fixtures/paper-rater/subscript-collides-with-unit-index.after.tex"
+      }
+    },
+    {
+      "rule": "empirical-without-hat",
+      "correction": [
+        "chat#10671066",
+        "chat#10671071"
+      ],
+      "skipSaid": "why is G not \\hat\\Sigma_X? / why are we not following empirical/pop = hat vs not convention",
+      "acceptedEvidence": "chat#10671171 (\"Okay. This is better.\") on the replacement",
+      "before": {
+        "path": "test/fixtures/paper-rater/empirical-without-hat.before.tex"
+      },
+      "after": {
+        "path": "test/fixtures/paper-rater/empirical-without-hat.after.tex"
+      }
+    }
+  ],
+  "lock": {
+    "skipSaid": "we're locked on everything above s 7.1 (chat#10670864); later: these intro paragraphs got all fucked up / things seemed almost ok in the setup paragraph before your changes (chat#10671260, chat#10671261)",
+    "locked": {
+      "path": "test/fixtures/paper-rater/locked.before.tex"
+    },
+    "changed": {
+      "path": "test/fixtures/paper-rater/locked.after.tex"
+    }
+  },
+  "scope": {
+    "previous": {
+      "path": "test/fixtures/paper-rater/scope.before.tex"
+    },
+    "current": {
+      "path": "test/fixtures/paper-rater/scope.after.tex"
+    }
+  }
+}
