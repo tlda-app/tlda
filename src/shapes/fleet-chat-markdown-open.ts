@@ -145,6 +145,54 @@ export function forgetPrefetchedChatDocument(target: HTMLElement) {
   if (link) hoveredDocumentSources.delete(link.element)
 }
 
+// A document someone shares with you is pre-opened when the message arrives:
+// the same source lookup a click runs, without the panel. At most
+// SHARED_PREOPEN_LIMIT are held (oldest dropped first), and each is evicted
+// SHARED_PREOPEN_TTL_MS after arrival, so a late click reads current metadata.
+export const SHARED_PREOPEN_LIMIT = 8
+export const SHARED_PREOPEN_TTL_MS = 5 * 60_000
+const sharedDocumentSources = new Map<string, { read: Promise<DocumentSourceRead>; expires: number }>()
+const sharedMessageIds = new Set<string>()
+
+function evictSharedDocuments(now: number) {
+  for (const [href, entry] of sharedDocumentSources) if (entry.expires <= now) sharedDocumentSources.delete(href)
+  while (sharedDocumentSources.size > SHARED_PREOPEN_LIMIT) sharedDocumentSources.delete(sharedDocumentSources.keys().next().value!)
+}
+
+/** Live messages from someone else: their links pre-open once rendered. */
+export function noteSharedChatMessages(events: readonly { id?: unknown; _dbId?: unknown; from?: unknown; from_id?: unknown }[], me: readonly unknown[]) {
+  for (const event of events) {
+    const id = event._dbId ?? event.id
+    if (id == null || me.some(self => self && (self === event.from || self === event.from_id))) continue
+    sharedMessageIds.add(String(id))
+    if (sharedMessageIds.size > SHARED_PREOPEN_LIMIT) sharedMessageIds.delete(sharedMessageIds.values().next().value!)
+  }
+}
+
+/** Pre-open the document links of any noted message rendered under root. */
+export function preopenSharedChatDocuments(root: ParentNode, now = Date.now()) {
+  if (!sharedMessageIds.size) return
+  root.querySelectorAll<HTMLElement>('[data-msg-id]').forEach(line => {
+    const id = line.dataset.msgId || ''
+    if (!sharedMessageIds.delete(id)) return
+    line.querySelectorAll<HTMLElement>(CHAT_DOC_LINK_SELECTOR).forEach(element => {
+      const link = chatPlaceLink(element)
+      if (!link || resolveSourcePlace(link.placeHref)) return
+      sharedDocumentSources.delete(link.placeHref)
+      sharedDocumentSources.set(link.placeHref, { expires: now + SHARED_PREOPEN_TTL_MS,
+        read: documentSourceFile({ url: link.placeHref }, window.location.href).catch(error => ({ error })) })
+    })
+  })
+  evictSharedDocuments(now)
+}
+
+function takeSharedDocument(placeHref: string, now = Date.now()) {
+  evictSharedDocuments(now)
+  const entry = sharedDocumentSources.get(placeHref)
+  sharedDocumentSources.delete(placeHref)
+  return entry?.read
+}
+
 function markdownPanelPoint(editor: Editor, point: { x: number; y: number }, placement: 'click' | 'drop') {
   // A clicked panel must fit beside the chat when possible. Drops keep the
   // pointer's exact position. Fleet panels use the HUD's frame while it is open.
@@ -226,7 +274,7 @@ export function openChatPlaceLink(editor: Editor, target: HTMLElement, beside?: 
   const point = { x: rect.right + 16, y: place.element.getBoundingClientRect().top }
   const key = chipOpenKey(place.placeHref, '')
   if (!beginChipOpen(place.element, key)) return true
-  const prefetched = hoveredDocumentSources.get(place.element)
+  const prefetched = hoveredDocumentSources.get(place.element) || takeSharedDocument(place.placeHref)
   hoveredDocumentSources.delete(place.element)
   void openChatDocument(mainEditor, point, place.placeHref, place.card.title, prefetched, 'click')
     .catch(error => {

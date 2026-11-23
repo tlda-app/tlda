@@ -739,6 +739,57 @@ test('hover starts the existing source lookup; clicking consumes it and leaving 
   assert.equal(reads, 3, 'a new hover reads current source metadata, not an old cached result')
 })
 
+test('a document shared in a live message is pre-opened on arrival, bounded and evicted', async () => {
+  const link = n => `<a class="chat-link" data-doc-url="/docs/course/doc${n}.html" href="/docs/course/app/doc${n}.html">doc${n}</a>`
+  const h = setup(`<div class="chat-line" data-msg-id="7" data-msg-from="fleet:writer">${link(0)}</div>`
+    + `<div class="chat-line" data-msg-id="8" data-msg-from="reader">${link(1)}</div>`)
+  const reads = []
+  h.imports['./document-download.mjs'].documentSourceFile = async ({ url }) => { reads.push(url); return { owner: 'course', file: 'doc.md' } }
+  const root = h.dom.window.document.querySelector('main')
+  const editor = { markHistoryStoppingPoint() {}, getCurrentPageId: () => 'page:main' }
+  const shared = root.querySelector('a')
+  h.api.noteSharedChatMessages([{ _dbId: 7, from: 'fleet:writer' }, { _dbId: 8, from: 'reader' }], ['reader-id', 'reader'])
+  h.api.preopenSharedChatDocuments(root)
+  assert.deepEqual(reads, ['/docs/course/doc0.html'], 'the arriving share runs the click\'s lookup; my own message does not')
+  h.api.preopenSharedChatDocuments(root)
+  assert.equal(reads.length, 1, 'a re-render does not pre-open the same message again')
+  h.api.openChatPlaceLink(editor, shared)
+  await settled()
+  assert.equal(reads.length, 1, 'the click uses the pre-opened lookup')
+  assert.equal(h.markdownPanels.length, 1)
+  h.api.openChatPlaceLink(editor, shared)
+  await settled()
+  assert.equal(reads.length, 2, 'a click consumes the pre-open')
+
+  // Bound: a burst keeps only the newest SHARED_PREOPEN_LIMIT pre-opens.
+  const limit = h.api.SHARED_PREOPEN_LIMIT
+  const burst = Array.from({ length: limit + 2 }, (_, i) => `<div data-msg-id="${100 + i}">${link(10 + i)}</div>`).join('')
+  root.insertAdjacentHTML('beforeend', burst)
+  h.api.noteSharedChatMessages(Array.from({ length: limit + 2 }, (_, i) => ({ _dbId: 100 + i, from: 'fleet:writer' })), ['reader'])
+  reads.length = 0
+  h.api.preopenSharedChatDocuments(root)
+  assert.equal(reads.length, limit, 'no more than the limit are pre-opened at once')
+  const oldest = root.querySelector('[data-msg-id="102"] a'), newest = root.querySelector(`[data-msg-id="${101 + limit}"] a`)
+  reads.length = 0
+  h.api.openChatPlaceLink(editor, newest)
+  await settled()
+  assert.equal(reads.length, 0, 'a held pre-open serves the click')
+
+  // Eviction: once the TTL has passed, the next arrival evicts the held
+  // pre-opens and a click reads current metadata again.
+  root.insertAdjacentHTML('beforeend', `<div data-msg-id="200">${link(99)}</div>`)
+  h.api.noteSharedChatMessages([{ _dbId: 200, from: 'fleet:writer' }], ['reader'])
+  h.api.preopenSharedChatDocuments(root, Date.now() + h.api.SHARED_PREOPEN_TTL_MS)
+  reads.length = 0
+  h.api.openChatPlaceLink(editor, oldest)
+  await settled()
+  assert.deepEqual(reads, ['/docs/course/doc12.html'], 'an expired pre-open is evicted')
+
+  // Wiring: live arrivals are noted and rendered rows pre-open.
+  assert.match(chatSource, /meta\.reason === 'live'\) noteSharedChatMessages\(/)
+  assert.match(chatSource, /applyChatMarks\(el\)\n\s*preopenSharedChatDocuments\(el\)/)
+})
+
 test('a failed hover lookup is reported on click without opening a misleading card', async () => {
   const h = setup('<a class="chat-link" data-doc-url="/docs/course/proposal.html" href="/docs/course/proposal.html">proposal</a>')
   h.imports['./document-download.mjs'].documentSourceFile = async () => { throw new Error('Source metadata answered HTTP 503') }

@@ -146,7 +146,7 @@ import { clientPointToPage } from '../wm/viewport-coordinates'
 import { fleetInteractionFrame, fleetPointerEventPagePoint } from '../wm/fleet-interaction-frame'
 import { useFleetInteractionFrame } from '../wm/useFleetInteractionFrame'
 import { cancelWMDrop, finishWMDrop, registerWMDropTarget, updateWMDrop, type WMDropPayload } from '../wm/drop-targets'
-import { CHAT_DOC_LINK_SELECTOR, chatPlaceLink, chatRecordReference, openChatRecordReference, openChatFileCard, openChatPlaceLink, prefetchChatDocument, forgetPrefetchedChatDocument, openChatMarkdownColumn, openMarkdownChipFromTarget as openMarkdownChipFromTargetElement } from './fleet-chat-markdown-open'
+import { CHAT_DOC_LINK_SELECTOR, chatPlaceLink, chatRecordReference, openChatRecordReference, openChatFileCard, openChatPlaceLink, prefetchChatDocument, forgetPrefetchedChatDocument, noteSharedChatMessages, preopenSharedChatDocuments, openChatMarkdownColumn, openMarkdownChipFromTarget as openMarkdownChipFromTargetElement } from './fleet-chat-markdown-open'
 import { MINI_CHAT_TYPE, miniChatClassName } from './miniChatType'
 import { consumeBulletContexts, subscribeBulletContext, getBulletContexts } from '../stores/bulletContextStore'
 import { clearComposerDraft, peekClearedComposerDraft, stashClearedComposerDraft, takeClearedComposerDraft, dropClearedComposerDraft } from '../stores/composerDraftStore'
@@ -3782,6 +3782,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
     }
     restorePrettyExpansions(el)
     applyChatMarks(el)
+    preopenSharedChatDocuments(el)
     // No `:semantic:` expansion state to restore: the only control that wrote
     // those keys was the search card's expand button, and it is gone along with
     // the clipped preview it toggled. (`semantic-chat-operation-open`, the other
@@ -9189,7 +9190,10 @@ function useChatFilterSubscription(shape: any) {
       // and refilled the list under a reader who had not asked for anything —
       // and the scroller went to the top. Clearing on a genuine filter CHANGE is
       // handled where the filter is known, in fleet-data's eventBuffer.
-      (events, meta) => { receiveFilterEvents(bufferKey, events, meta) },
+      (events, meta) => {
+        if (meta.reason === 'live') noteSharedChatMessages(events as any[], [getHumanId(), getHumanName()])
+        receiveFilterEvents(bufferKey, events, meta)
+      },
       { humanId: getHumanId(), humanName: getHumanName(), correlationKey: bufferKey },
     )
   }, [dnf, shape.id])
