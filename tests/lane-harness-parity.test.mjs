@@ -254,8 +254,13 @@ test('Agy prepareAgyFleetBundle + buildCmd mount lane AGENTS.md, .agents/skills,
     })
 
     assert.ok(fs.existsSync(path.join(bundle.bundleDir, '.git')))
+    assert.equal(fs.lstatSync(path.join(bundle.bundleDir, 'AGENTS.md')).isSymbolicLink(), false)
     assert.equal(fs.readFileSync(path.join(bundle.bundleDir, 'AGENTS.md'), 'utf8'), '# Class Lane Guidance\nUse class skills.\n')
+    assert.equal(fs.lstatSync(path.join(bundle.bundleDir, '.agents', 'skills')).isSymbolicLink(), false)
+    assert.equal(fs.lstatSync(path.join(bundle.bundleDir, '.agents', 'skills', 'class-story-skill')).isSymbolicLink(), false)
+    assert.equal(fs.lstatSync(path.join(bundle.bundleDir, '.agents', 'skills', 'class-story-skill', 'SKILL.md')).isSymbolicLink(), false)
     assert.ok(fs.existsSync(path.join(bundle.bundleDir, '.agents', 'skills', 'class-story-skill', 'SKILL.md')))
+    assert.equal(fs.lstatSync(path.join(bundle.bundleDir, 'qualifications.json')).isSymbolicLink(), false)
     assert.ok(fs.existsSync(path.join(bundle.bundleDir, 'qualifications.json')))
 
     const hooksJson = JSON.parse(fs.readFileSync(path.join(bundle.bundleDir, '.agents', 'hooks.json'), 'utf8'))
@@ -302,6 +307,110 @@ test('Agy prepareAgyFleetBundle + buildCmd mount lane AGENTS.md, .agents/skills,
     assert.match(cmd, /--settings/)
     assert.ok(cmd.includes(`HOME='${fakeHome}'`), 'HOME stays pointed at ~/.gemini/antigravity-cli home')
     assert.ok(!cmd.includes(`HOME='${bundle.bundleDir}'`), 'HOME is never redirected to the temporary bundle dir')
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('Agy prepareAgyFleetBundle dereferences skills + resources, upgrades older symlink bundles safely, prefers lane/agy, and leaves unbound base clean', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lane-parity-agy-skills-'))
+  try {
+    const fakeHome = path.join(tmp, 'home')
+    fs.mkdirSync(path.join(fakeHome, '.gemini', 'antigravity-cli'), { recursive: true })
+    const workCwd = path.join(tmp, 'paper')
+    fs.mkdirSync(workCwd, { recursive: true })
+
+    // External skill source linked via directory symlink and SKILL.md symlink
+    const sharedSkills = path.join(tmp, 'shared-skills')
+    const linkedSkillSrc = path.join(sharedSkills, 'constructing-arguments')
+    fs.mkdirSync(path.join(linkedSkillSrc, 'references'), { recursive: true })
+    fs.mkdirSync(path.join(linkedSkillSrc, 'scripts'), { recursive: true })
+    fs.writeFileSync(path.join(linkedSkillSrc, 'SKILL.md'), '---\nname: constructing-arguments\ndescription: Math arguments.\n---\n# Constructing Arguments\n')
+    fs.writeFileSync(path.join(linkedSkillSrc, 'references', 'checklist.md'), '# Checklist\nVerify assumptions.\n')
+    fs.writeFileSync(path.join(linkedSkillSrc, 'scripts', 'check.sh'), '#!/bin/sh\necho ok\n', { mode: 0o755 })
+
+    const sharedLiveSkillFile = path.join(sharedSkills, 'live-writing-SKILL.md')
+    fs.writeFileSync(sharedLiveSkillFile, '---\nname: live-writing\ndescription: Live writing.\n---\n# Live Writing\n')
+
+    // Lane root containing both agy/ and codex/ (agy must win over codex fallback)
+    const mathLane = path.join(tmp, 'configs', 'math')
+    const agyDir = path.join(mathLane, 'agy')
+    const codexDir = path.join(mathLane, 'codex')
+    fs.mkdirSync(path.join(agyDir, 'skills', 'live-writing'), { recursive: true })
+    fs.mkdirSync(path.join(agyDir, 'skills', 'transient-skill'), { recursive: true })
+    fs.mkdirSync(path.join(codexDir, 'skills', 'codex-only-skill'), { recursive: true })
+
+    fs.writeFileSync(path.join(agyDir, 'AGENTS.md'), '# Math AGY Guidance\n')
+    fs.writeFileSync(path.join(agyDir, 'qualifications.json'), JSON.stringify({ math: true }))
+    fs.symlinkSync(linkedSkillSrc, path.join(agyDir, 'skills', 'constructing-arguments'))
+    fs.symlinkSync(sharedLiveSkillFile, path.join(agyDir, 'skills', 'live-writing', 'SKILL.md'))
+    fs.writeFileSync(path.join(agyDir, 'skills', 'live-writing', 'critic-gate.md'), '# Critic Gate\n')
+    fs.writeFileSync(path.join(agyDir, 'skills', 'transient-skill', 'SKILL.md'), '---\nname: transient-skill\ndescription: Temporary.\n---\n')
+    fs.writeFileSync(path.join(codexDir, 'AGENTS.md'), '# Math Codex Guidance\n')
+    fs.writeFileSync(path.join(codexDir, 'skills', 'codex-only-skill', 'SKILL.md'), '---\nname: codex-only-skill\ndescription: Codex only.\n---\n')
+
+    // Pre-populate an older symlink-style bundle for the same identity; upgrading
+    // must unlink the symlinks without touching files inside agyDir/skills.
+    const legacyBundle = path.join(tmp, 'tlda-agy-launch', 'legacy-paper-seat')
+    fs.mkdirSync(path.join(legacyBundle, '.agents'), { recursive: true })
+    fs.symlinkSync(path.join(agyDir, 'AGENTS.md'), path.join(legacyBundle, 'AGENTS.md'))
+    fs.symlinkSync(path.join(agyDir, 'skills'), path.join(legacyBundle, '.agents', 'skills'))
+    fs.symlinkSync(path.join(agyDir, 'qualifications.json'), path.join(legacyBundle, 'qualifications.json'))
+
+    const upgraded = prepareAgyFleetBundle({
+      localAgentId: 'legacy-paper-seat',
+      cwd: workCwd,
+      agentConfigDir: mathLane,
+      env: { HOME: fakeHome, TMPDIR: tmp },
+    })
+
+    // Source lane tree remains intact after replacing legacy bundle symlinks
+    assert.ok(fs.existsSync(path.join(agyDir, 'skills', 'live-writing', 'critic-gate.md')))
+    assert.ok(fs.lstatSync(path.join(agyDir, 'skills', 'constructing-arguments')).isSymbolicLink())
+
+    // Bundle contains only agy-scoped skills (not codex-only-skill), all as real dirs/files
+    const bundleSkills = path.join(upgraded.bundleDir, '.agents', 'skills')
+    assert.equal(fs.lstatSync(bundleSkills).isSymbolicLink(), false)
+    assert.equal(fs.existsSync(path.join(bundleSkills, 'codex-only-skill')), false)
+    for (const rel of [
+      ['constructing-arguments'],
+      ['constructing-arguments', 'SKILL.md'],
+      ['constructing-arguments', 'references', 'checklist.md'],
+      ['constructing-arguments', 'scripts', 'check.sh'],
+      ['live-writing'],
+      ['live-writing', 'SKILL.md'],
+      ['live-writing', 'critic-gate.md'],
+    ]) {
+      const p = path.join(bundleSkills, ...rel)
+      assert.ok(fs.existsSync(p), `missing ${rel.join('/')}`)
+      assert.equal(fs.lstatSync(p).isSymbolicLink(), false, `${rel.join('/')} must not be a symlink`)
+    }
+    const scriptMode = fs.statSync(path.join(bundleSkills, 'constructing-arguments', 'scripts', 'check.sh')).mode & 0o111
+    assert.notEqual(scriptMode, 0, 'executable script mode is preserved')
+    assert.equal(fs.readFileSync(path.join(upgraded.bundleDir, 'AGENTS.md'), 'utf8'), '# Math AGY Guidance\n')
+
+    // Repeat launch after removing transient-skill from source lane prunes it from bundle
+    fs.rmSync(path.join(agyDir, 'skills', 'transient-skill'), { recursive: true, force: true })
+    prepareAgyFleetBundle({
+      localAgentId: 'legacy-paper-seat',
+      cwd: workCwd,
+      agentConfigDir: agyDir,
+      env: { HOME: fakeHome, TMPDIR: tmp },
+    })
+    assert.equal(fs.existsSync(path.join(bundleSkills, 'transient-skill')), false)
+    assert.ok(fs.existsSync(path.join(bundleSkills, 'constructing-arguments', 'SKILL.md')))
+
+    // Unbound base launch clears any stale lane artifacts so base stays base
+    const unbound = prepareAgyFleetBundle({
+      localAgentId: 'legacy-paper-seat',
+      cwd: workCwd,
+      agentConfigDir: null,
+      env: { HOME: fakeHome, TMPDIR: tmp },
+    })
+    assert.equal(fs.existsSync(path.join(unbound.bundleDir, 'AGENTS.md')), false)
+    assert.equal(fs.existsSync(path.join(unbound.bundleDir, 'qualifications.json')), false)
+    assert.equal(fs.existsSync(path.join(unbound.bundleDir, '.agents', 'skills')), false)
+    assert.equal(unbound.hooksSpec['tlda-lane-hooks'], undefined)
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }

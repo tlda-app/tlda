@@ -90,10 +90,18 @@ export function agyAgentKickoffTag(tag) {
   const clean = String(tag || '').trim()
   return clean ? `[tlda-agent:${clean}]` : ''
 }
+function resolveAgyConfigDir(agentConfigDir) {
+  if (!agentConfigDir) return null
+  const clean = String(agentConfigDir)
+  const agySubdir = path.join(clean, 'agy')
+  return fs.statSync(agySubdir, { throwIfNoEntry: false })?.isDirectory() ? agySubdir : clean
+}
+
 export function standbyKickoffPrompt(name, { agentTag = null, agentConfigDir = null } = {}) {
+  const effectiveConfigDir = resolveAgyConfigDir(agentConfigDir)
   const marker = agyAgentKickoffTag(agentTag)
-  const lane = agentConfigDir ? resolveLaneArtifacts(agentConfigDir) : null
-  const agentsMd = lane?.agentsMdPath || (agentConfigDir ? path.join(agentConfigDir, 'AGENTS.md') : null)
+  const lane = effectiveConfigDir ? resolveLaneArtifacts(effectiveConfigDir) : null
+  const agentsMd = lane?.agentsMdPath || (effectiveConfigDir ? path.join(effectiveConfigDir, 'AGENTS.md') : null)
   const laneContract = agentsMd
     ? `After login(), read ${agentsMd} before acting. `
     : ''
@@ -179,10 +187,54 @@ function resolveAgyBinary({ pathValue }) {
   throw new Error(`agy binary not found on PATH (${pathValue || '(empty)'})`)
 }
 
-function replaceSymlink(targetPath, sourcePath) {
-  if (!sourcePath) return
+// Antigravity's workspace customization loader skips symlinks inside `--add-dir`
+// bundles (`.agents/skills -> ...`, `.agents/skills/<name> -> ...`, and even a
+// symlinked `SKILL.md` inside a real directory all fail discovery). Materialize
+// real directories and regular files, and unlink any pre-existing symlink
+// directly before writing so repeat launches and older symlink bundles never
+// traverse or mutate the shared lane config tree.
+function removeBundleEntry(targetPath) {
+  const stat = fs.lstatSync(targetPath, { throwIfNoEntry: false })
+  if (!stat) return
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    fs.unlinkSync(targetPath)
+    return
+  }
   fs.rmSync(targetPath, { recursive: true, force: true })
-  fs.symlinkSync(sourcePath, targetPath)
+}
+
+function materializeBundleFile(targetPath, sourcePath) {
+  removeBundleEntry(targetPath)
+  if (!sourcePath) return
+  const stat = fs.statSync(sourcePath)
+  fs.copyFileSync(sourcePath, targetPath)
+  fs.chmodSync(targetPath, stat.mode & 0o777)
+}
+
+function copyDereferencedTree(sourceDir, targetDir, visited = new Set()) {
+  const realSource = fs.realpathSync(sourceDir)
+  if (visited.has(realSource)) return
+  const nextVisited = new Set(visited)
+  nextVisited.add(realSource)
+  fs.mkdirSync(targetDir, { recursive: true, mode: 0o700 })
+  for (const entry of fs.readdirSync(sourceDir)) {
+    const srcItem = path.join(sourceDir, entry)
+    const dstItem = path.join(targetDir, entry)
+    const stat = fs.statSync(srcItem, { throwIfNoEntry: false })
+    if (!stat) continue
+    if (stat.isDirectory()) {
+      copyDereferencedTree(srcItem, dstItem, nextVisited)
+    } else if (stat.isFile()) {
+      fs.copyFileSync(srcItem, dstItem)
+      fs.chmodSync(dstItem, stat.mode & 0o777)
+    }
+  }
+}
+
+function materializeBundleDirectory(targetPath, sourcePath) {
+  removeBundleEntry(targetPath)
+  if (!sourcePath) return
+  copyDereferencedTree(sourcePath, targetPath)
 }
 
 function readExistingTrustedWorkspaces(home = os.homedir()) {
@@ -204,9 +256,10 @@ function readExistingTrustedWorkspaces(home = os.homedir()) {
  * giving Agy agents:
  *   - `.agents/hooks.json`: `agent-mode-hook.mjs` + lane `PreToolUse` /
  *     `PostToolUse` / `PostInvocation` hooks via `lane-hook-bridge.mjs`
- *   - `.agents/skills` -> lane `skills/` (overriding global `~/.gemini/config/skills` base)
- *   - `AGENTS.md` -> lane `AGENTS.md`
- *   - `qualifications.json` -> lane `qualifications.json`
+ *   - `.agents/skills`: dereferenced real copy of lane `skills/` (including
+ *     companion resource files; Agy skips symlinked skill directories/files)
+ *   - `AGENTS.md`: real copy of lane `AGENTS.md`
+ *   - `qualifications.json`: real copy of lane `qualifications.json`
  */
 export function prepareAgyFleetBundle({
   fleetId = null,
@@ -226,10 +279,11 @@ export function prepareAgyFleetBundle({
   fs.mkdirSync(path.join(bundleDir, '.git'), { recursive: true, mode: 0o700 })
   fs.mkdirSync(agentsDir, { recursive: true, mode: 0o700 })
 
-  const lane = resolveLaneArtifacts(agentConfigDir)
-  if (lane.agentsMdPath) replaceSymlink(path.join(bundleDir, 'AGENTS.md'), lane.agentsMdPath)
-  if (lane.skillsDir) replaceSymlink(path.join(agentsDir, 'skills'), lane.skillsDir)
-  if (lane.qualificationsPath) replaceSymlink(path.join(bundleDir, 'qualifications.json'), lane.qualificationsPath)
+  const effectiveConfigDir = resolveAgyConfigDir(agentConfigDir)
+  const lane = resolveLaneArtifacts(effectiveConfigDir)
+  materializeBundleFile(path.join(bundleDir, 'AGENTS.md'), lane.agentsMdPath)
+  materializeBundleDirectory(path.join(agentsDir, 'skills'), lane.skillsDir)
+  materializeBundleFile(path.join(bundleDir, 'qualifications.json'), lane.qualificationsPath)
 
   const hooksSpec = {
     'tlda-interaction-mode': {
@@ -242,13 +296,13 @@ export function prepareAgyFleetBundle({
         },
       ],
     },
-    ...(agentConfigDir ? {
+    ...(effectiveConfigDir ? {
       'tlda-lane-hooks': {
         PreToolUse: [
           {
             matcher: '',
             hooks: [
-              { type: 'command', command: laneHookBridgeCommand({ event: 'PreToolUse', harness: 'agy', agentConfigDir }), timeout: 15 },
+              { type: 'command', command: laneHookBridgeCommand({ event: 'PreToolUse', harness: 'agy', agentConfigDir: effectiveConfigDir }), timeout: 15 },
             ],
           },
         ],
@@ -256,14 +310,14 @@ export function prepareAgyFleetBundle({
           {
             matcher: '',
             hooks: [
-              { type: 'command', command: laneHookBridgeCommand({ event: 'PostToolUse', harness: 'agy', agentConfigDir }), timeout: 15 },
+              { type: 'command', command: laneHookBridgeCommand({ event: 'PostToolUse', harness: 'agy', agentConfigDir: effectiveConfigDir }), timeout: 15 },
             ],
           },
         ],
         PostInvocation: [
           {
             type: 'command',
-            command: laneHookBridgeCommand({ event: 'PostInvocation', harness: 'agy', agentConfigDir }),
+            command: laneHookBridgeCommand({ event: 'PostInvocation', harness: 'agy', agentConfigDir: effectiveConfigDir }),
             timeout: 5,
           },
         ],
@@ -302,6 +356,7 @@ export function buildCmd({
   name,
   cwd,
   effort,
+  agentConfigDir: explicitAgentConfigDir = null,
   resumeId: resume = null,
   includePrompt = true,
   dnsAlias = null,
@@ -310,12 +365,16 @@ export function buildCmd({
   harnessOptions = {},
 } = {}) {
   const { entries } = fleetEnvEntries({ fleetId, localAgentId, tmuxSession, name, config, env })
-  const agentConfigDir = harnessOptions?.env?.TLDA_AGENT_CONFIG_DIR || env?.TLDA_AGENT_CONFIG_DIR || null
+  const rawAgentConfigDir = explicitAgentConfigDir || harnessOptions?.env?.TLDA_AGENT_CONFIG_DIR || env?.TLDA_AGENT_CONFIG_DIR || null
+  const agentConfigDir = resolveAgyConfigDir(rawAgentConfigDir)
   const fleet = Boolean(fleetId || localAgentId || agentConfigDir)
   const bundle = fleet
     ? prepareAgyFleetBundle({ fleetId, localAgentId, name, cwd, agentConfigDir, env, harnessOptions })
     : null
   const effectiveEnvEntries = [...entries]
+  if (agentConfigDir && !effectiveEnvEntries.some(e => e.startsWith('TLDA_AGENT_CONFIG_DIR=')) && !harnessOptions.env?.TLDA_AGENT_CONFIG_DIR) {
+    effectiveEnvEntries.push(`TLDA_AGENT_CONFIG_DIR=${sq(agentConfigDir)}`)
+  }
   if (bundle?.lane?.skillsDir && agentConfigDir && !fs.existsSync(path.join(agentConfigDir, 'skills'))) {
     const overridden = path.dirname(bundle.lane.skillsDir)
     const idx = effectiveEnvEntries.findIndex(e => e.startsWith('TLDA_AGENT_CONFIG_DIR='))
