@@ -13,7 +13,7 @@ import { LineNumberOverlay } from '../LineNumberOverlay'
 import { injectWordSpaces } from '../svgWordSpaces'
 import { subscribeSvgText, getSvgText, setSvgText } from '../stores/svgTextStore'
 import { changeStore, onShapeChangeUpdate, type ChangeRegion } from '../stores/changeStore'
-import { anchorIndex, getNavigateToAnchor } from '../stores/anchorIndex'
+import { anchorIndex, getIndexDeferredAnchors, getNavigateToAnchor } from '../stores/anchorIndex'
 import { svgViewBoxStore } from '../stores/svgViewBoxStore'
 import { setPageRenderHash } from '../stores/renderHashStore'
 import { getPageUrl, getPageFilename } from '../stores/pageUrlStore'
@@ -427,7 +427,7 @@ function SvgPageComponent({ shape }: { shape: any }) {
     const onClick = (e: MouseEvent) => {
       const navigate = getNavigateToAnchor()
       const targetName = getPageFilename(shape.props.pageIndex)?.replace(/-page-\d+\.svg(?:\?.*)?$/, '')
-      handleSvgPageLinkClick(e, navigate ? (anchor, title, target) => navigate(anchor, title, target || targetName) : null)
+      handleSvgPageLinkClick(e, navigate ? (anchor, title, target) => navigate(anchor, title, target || targetName) : null, undefined, getIndexDeferredAnchors())
     }
 
     el.addEventListener('click', onClick)

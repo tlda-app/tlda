@@ -316,6 +316,36 @@ function processPage(
   return svgDoc
 }
 
+/**
+ * Index the hyperref <view> anchors of every page whose SVG has not been read.
+ *
+ * Only pages visible at load are fetched up front; the rest load as they near
+ * the viewport. A citation or cross-reference names its destination by a
+ * dvisvgm <view> id on the target page, so until that page is read the link
+ * cannot resolve. This reads the anchors only: it does not render the pages.
+ */
+export async function indexUnloadedPageAnchors(editor: Editor, document: SvgDocument): Promise<void> {
+  const basePath = document.basePath || `${import.meta.env.BASE_URL || '/'}docs/${document.name}/`
+  const buildHash = currentBuiltHash(editor)
+  const sentinel = editor.store.get('shape:doc-version--sentinel' as TLShapeId) as
+    | { props?: { buildReadyAt?: number } }
+    | undefined
+  const indexed = new Set([...anchorIndex.values()].map(entry => entry.pageShapeId))
+  await Promise.all(document.pages.map(async (page, index) => {
+    if (indexed.has(page.shapeId)) return
+    const pageBasePath = page.targetBasePath || basePath
+    const url = getPageUrl(index) || `${pageBasePath}page-${page.pageInTarget || (index + 1)}.svg`
+    const svgText = getSvgText(page.shapeId)
+      ?? await fetchCachedSvgPage(url, buildHash, { cold: true, buildReadyAt: sentinel?.props?.buildReadyAt })
+    if (svgText === null) return
+    const views = new DOMParser().parseFromString(svgText, 'image/svg+xml').querySelectorAll('view')
+    for (const view of views) {
+      const id = view.getAttribute('id')
+      if (id && !anchorIndex.has(id)) anchorIndex.set(id, { pageShapeId: page.shapeId, viewBox: view.getAttribute('viewBox') || undefined })
+    }
+  }))
+}
+
 /** Fetch a single SVG page, process it immediately, return parsed doc for text extraction. */
 async function fetchPage(
   page: SvgDocument['pages'][number],

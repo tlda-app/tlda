@@ -175,3 +175,38 @@ test('index editor implements markHistoryStoppingPoint and opens standalone chat
     ['https://app.example.test/api/file?path=%2Ftmp%2Ffigure.pdf', '_blank', 'noopener,noreferrer'],
   ])
 })
+
+test('a link to another page of this build never opens a tab, and resolves once deferred pages are indexed', async () => {
+  const { handleSvgPageLinkClick, rewriteSvgPageLinks } = await import('../src/shapes/svgPageLinks.ts')
+  // dvisvgm writes its own output name into every link to another page; a
+  // citation on page 5 points at the bibliography's <view> on page 8.
+  const dom = new JSDOM(`<!doctype html><div id="wrap"><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+    <a id="cite" xlink:href="main-page-5.svg.tmp#loc41" xlink:title="cite.owen2001empirical"><text>Owen</text></a>
+  </svg></div>`, { url: 'https://app.example.test/' })
+  const previousElement = globalThis.Element
+  Object.defineProperty(globalThis, 'Element', { configurable: true, value: dom.window.Element })
+  try {
+    rewriteSvgPageLinks(dom.window.document.getElementById('wrap')!, dom.window.document)
+    const cite = dom.window.document.getElementById('cite')!
+    const indexed = new Set<string>()
+    const navigations: Array<[string, string, string | undefined]> = []
+    const externals: string[] = []
+    let indexCalls = 0
+    const event = new dom.window.MouseEvent('click', { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'target', { value: cite.querySelector('text') })
+    const handled = handleSvgPageLinkClick(
+      event,
+      (anchor, title, target) => { navigations.push([anchor, title, target]); return indexed.has(anchor) },
+      url => externals.push(url),
+      async () => { indexCalls++; indexed.add('loc41') },
+    )
+    assert.equal(handled, true)
+    assert.deepEqual(externals, [], 'a page file of this build is not a URL; it must not open a tab')
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(indexCalls, 1)
+    assert.deepEqual(navigations.at(-1), ['loc41', 'cite.owen2001empirical', 'main'])
+  } finally {
+    Object.defineProperty(globalThis, 'Element', { configurable: true, value: previousElement })
+    dom.window.close()
+  }
+})

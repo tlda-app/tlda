@@ -4,7 +4,7 @@
 
 export { subscribeSvgText, getSvgText, hasSvgText, setSvgText, deleteSvgText, clearSvgTextStore } from './svgTextStore'
 export { svgViewBoxStore, getSvgViewBox, type SvgViewBox } from './svgViewBoxStore'
-export { anchorIndex, setNavigateToAnchor, getNavigateToAnchor, setOnSourceClick, getOnSourceClick, type AnchorEntry } from './anchorIndex'
+export { anchorIndex, setNavigateToAnchor, getNavigateToAnchor, setIndexDeferredAnchors, getIndexDeferredAnchors, setOnSourceClick, getOnSourceClick, type AnchorEntry } from './anchorIndex'
 export {
   changeStore, changedPages, onChangeStoreUpdate, onShapeChangeUpdate,
   setChangeHighlights, dismissPageChanges, dismissAllChanges,

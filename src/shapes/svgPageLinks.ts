@@ -62,6 +62,7 @@ export function handleSvgPageLinkClick(
   e: MouseEvent,
   navigateToAnchor: ((anchorId: string, title: string, targetName?: string) => unknown) | null,
   openExternal: (href: string) => void = (href) => { window.open(href, '_blank', 'noopener,noreferrer') },
+  indexDeferredAnchors: (() => Promise<void>) | null = null,
 ): boolean {
   const eventTarget = e.target instanceof Element ? e.target : null
   if (!eventTarget) return false
@@ -95,8 +96,20 @@ export function handleSvgPageLinkClick(
   e.stopPropagation()
   // dvisvgm emits page-file fragments; xr-hyper emits companion PDF links.
   // Only a declared document target may consume one as an internal reference.
-  const documentLink = /^([^/#?]+?)(?:-page-\d+\.svg(?:\.tmp)?|\.pdf)#(.+)$/.exec(externalHref)
-  if (documentLink && navigate(hrefTarget, documentLink[2], hrefTarget.getAttribute('data-title') || documentLink[2], documentLink[1])) return true
+  const documentLink = /^([^/#?]+?)(-page-\d+\.svg(?:\.tmp)?|\.pdf)#(.+)$/.exec(externalHref)
+  if (documentLink) {
+    const [, targetName, kind, anchor] = documentLink
+    const title = hrefTarget.getAttribute('data-title') || anchor
+    if (navigate(hrefTarget, anchor, title, targetName)) return true
+    // A page file is this build's own output: dvisvgm writes its output name
+    // (`main-page-5.svg.tmp`) into every link to another page. It is never a
+    // URL the browser can open, so it resolves inside the document or not at
+    // all. Its destination may sit on a page that has not loaded yet.
+    if (kind !== '.pdf') {
+      void indexDeferredAnchors?.().then(() => { navigate(hrefTarget, anchor, title, targetName) })
+      return true
+    }
+  }
   openExternal(externalHref)
   return true
 }

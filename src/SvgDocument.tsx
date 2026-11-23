@@ -68,8 +68,8 @@ import { DocViewerStateShapeUtil } from './shapes/DocViewerStateShape'
 import { PlaybackFrameShapeUtil } from './shapes/PlaybackFrameShape'
 import { AvStickyShapeUtil } from './shapes/AvStickyShape'
 import { HtmlSnapshotShapeUtil } from './shapes/HtmlSnapshotShape'
-import { getSvgViewBox, setNavigateToAnchor, setOnSourceClick, anchorIndex, dismissAllChanges, changedPages } from './stores'
-import { fetchSvgPagesAsync } from './editorSetup'
+import { getSvgViewBox, setNavigateToAnchor, setIndexDeferredAnchors, setOnSourceClick, anchorIndex, dismissAllChanges, changedPages } from './stores'
+import { fetchSvgPagesAsync, indexUnloadedPageAnchors } from './editorSetup'
 import { BrowseTool } from './tools/BrowseTool/BrowseTool'
 import { PenTool } from './tools/PenTool/PenTool'
 import { attachBrowsePencilGestures } from './tools/browsePencilGestures'
@@ -1509,6 +1509,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
             sourceMap.load(document.name, document.targets?.map(t => ({ name: t.name, pages: t.pages })))
           }
 
+          setIndexDeferredAnchors(() => indexUnloadedPageAnchors(editor, document))
           setNavigateToAnchor((anchorId: string, title: string, targetName?: string) => {
             if (targetName && !document.targets?.some(t => t.name === targetName)) return false
             let page = -1
