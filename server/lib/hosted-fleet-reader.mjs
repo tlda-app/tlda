@@ -32,7 +32,11 @@ function preview(text) {
   return { text: value.slice(0, PREVIEW), text_truncated: value.length > PREVIEW }
 }
 
-export function createHostedFleetReader({ fleetStore, now = Date.now }) {
+export function createHostedFleetReader({ fleetStore, fleetSearchStore, now = Date.now }) {
+  function historyWorker() {
+    if (!fleetSearchStore) throw new Error('Hosted history/search unavailable: the isolated search worker was not configured')
+    return fleetSearchStore
+  }
   async function tool(binding, name, args = {}) {
     if (binding.fleetRead !== true) invalid('Fleet read access is not configured for this binding')
     if (!keys.has(name) || !args || typeof args !== 'object' || Array.isArray(args) || Object.keys(args).some(key => !keys.get(name).includes(key))) invalid('Invalid fleet read arguments')
@@ -44,7 +48,8 @@ export function createHostedFleetReader({ fleetStore, now = Date.now }) {
     const observed_at = new Date(now()).toISOString()
     if (name === 'search') {
       if (typeof args.query !== 'string' || args.query.length < 2 || args.query.length > 500 || typeof args.agent_id !== 'string' || !/^fleet:[\w-]+$/.test(args.agent_id)) invalid('Search requires query and canonical agent_id')
-      const rows = await fleetStore.searchAll(args.query, { agent: args.agent_id, eventOnly: true, limit })
+      const rows = await historyWorker().searchAll(args.query, { agent: args.agent_id, eventOnly: true, limit,
+        _requestContext: { source: 'hosted-fleet', tool: name, agent: args.agent_id, queryLength: args.query.length, limit } })
       // Recheck the returned identity boundary before releasing snippets; no
       // local session corpus or search-derived reference can expand this scope.
       return { observed_at, results: rows.filter(row => row.source === 'fleet' && (row.from === args.agent_id || row.agentId === args.agent_id || row.recipients?.includes(args.agent_id)))
@@ -80,7 +85,10 @@ export function createHostedFleetReader({ fleetStore, now = Date.now }) {
     if (args.types !== undefined && (!Array.isArray(args.types) || !args.types.length || args.types.length > eventTypes.length || new Set(args.types).size !== args.types.length || args.types.some(type => !eventTypes.includes(type)))) invalid('Invalid event types')
     if (args.agent_id !== undefined && !await fleetStore.getAgent(args.agent_id)) invalid('Agent not found')
     if (args.task_id !== undefined && !await fleetStore.getTask(args.task_id)) invalid('Task not found')
-    const rows = await fleetStore.getFleetEventsPage({ agent: args.agent_id, taskId: args.task_id, beforeId: args.before_id, limit: limit + 1, types: args.types || eventTypes })
+    // History scans belong with search, not on the worker that persists and
+    // delivers messages. A slow history page must not hold every inbox behind it.
+    const rows = await historyWorker().getFleetEventsPage({ agent: args.agent_id, taskId: args.task_id, beforeId: args.before_id, limit: limit + 1, types: args.types || eventTypes,
+      _requestContext: { source: 'hosted-fleet', tool: name, agent: args.agent_id, taskId: args.task_id, beforeId: args.before_id, limit, types: args.types || eventTypes } })
     const selected = rows.slice(0, limit)
     return { observed_at, order: 'newest IDs selected, ascending ID display', has_more: rows.length > limit,
       next_before_id: rows.length > limit ? selected.at(-1).id : null,

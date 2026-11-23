@@ -6,6 +6,7 @@ const METHODS = new Set([
   'distinctAgentModels',
   'getAgentsByIds',
   'getChatContext',
+  'getFleetEventsPage',
   'getSearchStats',
   'resolveAgentQuery',
   'resolveAgentSelector',

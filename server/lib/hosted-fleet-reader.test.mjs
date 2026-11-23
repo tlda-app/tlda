@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import express from 'express'
 import { FleetStoreClient } from './fleet-store-client.mjs'
+import { FleetSearchClient } from './fleet-search-client.mjs'
 import { FleetStore } from './fleet-store.mjs'
 import { createHostedEvents, MCP_VERSION } from './hosted-events.mjs'
 import { createHostedEventsRouter } from '../routes/hosted-events.mjs'
@@ -50,12 +51,18 @@ test('empty typed history stays on identity indexes instead of scanning global a
 async function setup(t, fleetRead = true) {
   const root = mkdtempSync(join(tmpdir(), 'tlda-hosted-fleet-read-'))
   const store = new FleetStoreClient(join(root, 'fleet.db'), { taskDoc: false })
-  t.after(async () => { await store.close(); rmSync(root, { recursive: true, force: true }) })
+  let search
+  t.after(async () => { await search?.close(); await store.close(); rmSync(root, { recursive: true, force: true }) })
   await store.ready()
+  search = new FleetSearchClient(join(root, 'fleet.db'), { workers: 1 })
+  await search.ready()
+  // A passing history/search result must have used the real isolated worker;
+  // silently falling back to the communications worker is the regression.
+  store.searchAll = store.getFleetEventsPage = () => { throw new Error('History scan reached the communications worker') }
   for (const id of [recipientId, peer, 'fleet:other']) await store.upsertAgent({ id, friendly_name: id.slice(6), last_seen: stamp })
   const config = { namespace: 'reader-test', callbackOrigins: [], bindings: [{ recipientId, hostedThreadId: 'existing-thread', tokenEnv: 'READER_TOKEN', ...(fleetRead === undefined ? {} : { fleetRead }) }] }
   const environment = { READER_TOKEN: token }
-  const service = createHostedEvents(config, { fleetStore: store, environment, now: () => Date.parse(stamp) })
+  const service = createHostedEvents(config, { fleetStore: store, fleetSearchStore: search, environment, now: () => Date.parse(stamp) })
   const binding = await service.authenticate('Bearer ' + token)
   return { store, config, service, binding, environment,
     call: (name, args = {}) => service.tool(binding, name, args),
@@ -76,6 +83,18 @@ test('fleet reads are opt-in and cannot be granted or retargeted by tool argumen
   const enabled = await setup(t)
   for (const args of [{ fleetRead: true }, { recipient_id: peer }, { limit: 0 }, { limit: 51 }, { limit: '1' }, { offset: 0 }, { cursor: 'malformed' }]) await assert.rejects(enabled.call('tasks', args))
   for (const args of [{}, { agent_id: peer, task_id: 't' }, { agent_id: 'worker' }, { agent_id: peer, before_id: 0 }, { agent_id: peer, types: [] }, { agent_id: peer, types: ['unknown'] }, { message_id: 1, limit: 1 }, { agent_id: peer, offset: 1 }]) await assert.rejects(enabled.call('thread', args))
+})
+
+test('missing isolated history worker fails explicitly without using the communications worker', async t => {
+  const f = await setup(t)
+  const service = createHostedEvents(f.config, { fleetStore: f.store, environment: f.environment })
+  const binding = await service.authenticate('Bearer ' + token)
+  for (const [name, args] of [['search', { query: 'needle', agent_id: peer }], ['thread', { agent_id: peer }]]) {
+    await assert.rejects(service.tool(binding, name, args), /isolated search worker was not configured/)
+  }
+  const event = await f.event({ text: 'direct event reads remain available' })
+  const result = await service.tool(binding, 'thread', { message_id: event.id })
+  assert.equal(JSON.parse(result.event.content).text, 'direct event reads remain available')
 })
 
 test('task pages and complete task windows expose current ownership and checkpoints without heartbeat/read writes', async t => {

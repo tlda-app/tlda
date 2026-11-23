@@ -4447,6 +4447,7 @@ const cloudCliQueue = createCliQueue()
 const cloudMachineWake = serverRuntimeConfig.cloudMachines ? createCloudMachineWake({ machines: serverRuntimeConfig.cloudMachines, fleetStore, queueCli: cloudCliQueue }) : null
 const hostedEvents = serverRuntimeConfig.hostedEvents ? createHostedEvents(serverRuntimeConfig.hostedEvents, {
   fleetStore,
+  fleetSearchStore,
   log: console,
   projectAgent: agentWithDaemonCapabilities,
   onRead: (agent, event_ids) => broadcastEvent('read-receipt', { agent, event_ids }),

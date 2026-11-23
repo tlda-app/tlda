@@ -10,6 +10,7 @@ const METHODS = [
   'distinctAgentModels',
   'getAgentsByIds',
   'getChatContext',
+  'getFleetEventsPage',
   'getSearchStats',
   'resolveAgentQuery',
   'resolveAgentSelector',

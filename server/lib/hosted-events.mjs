@@ -40,9 +40,9 @@ export function subscriptionSetupNotice(recipientId) {
   ].join('\n')
 }
 
-export function createHostedEvents(config, { fleetStore, environment = process.env, post = postWebhook, now = Date.now, wait = delay, onRead = () => {}, onClaim = () => {}, onTurn, sendChat, documents, queueCli, projectAgent, log = null }) {
+export function createHostedEvents(config, { fleetStore, fleetSearchStore, environment = process.env, post = postWebhook, now = Date.now, wait = delay, onRead = () => {}, onClaim = () => {}, onTurn, sendChat, documents, queueCli, projectAgent, log = null }) {
   validateHostedEventsConfig(config)
-  const fleetReader = createHostedFleetReader({ fleetStore, now })
+  const fleetReader = createHostedFleetReader({ fleetStore, fleetSearchStore, now })
   const bindings = new Map(), tokens = new Map(), inflight = new Map(), mutations = new Map()
   const enrollment = config.ownerLabelEnrollment
   const labelTemplate = enrollment?.enabled ? config.bindings.find(row => row.recipientId === enrollment.templateRecipientId) : null
