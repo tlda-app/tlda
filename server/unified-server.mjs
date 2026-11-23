@@ -115,7 +115,7 @@ import { initProjectStore, listProjects, readProject, updateProject, getProjects
 import { projectRevisionStatus } from './lib/source-lifecycle.mjs'
 import { createSourceGitStore } from './lib/source-git-store.mjs'
 import { sendDaemonHelloProjectHeads } from './lib/daemon-hello-project-heads.mjs'
-import { bookNeighboursForMember, configuredPrimaryBook, deriveBookCollections, servedMemberTitle } from './lib/book-collections.mjs'
+import { bookNeighboursForMember, configuredPrimaryBook, deriveBookCollections, mayBeLinkedBookMember, servedMemberTitle } from './lib/book-collections.mjs'
 import { unpostedDecks, withUnpostedDecks } from './lib/unposted-decks.mjs'
 import { courseLocationWarnings } from './lib/course-location-warning.mjs'
 import { courseLockRows } from './lib/course-lock-rows.mjs'
@@ -7026,8 +7026,10 @@ app.use('/docs', async (req, res, next) => {
           // manifest of item projects, and the collection is where that
           // membership lives. A collections failure degrades to no neighbours,
           // never to a different serve path.
+          // A project that can be no collection's linked member has none, so
+          // its page does not wait on a scan of every project's manifest.
           let prev = null, next = null
-          try {
+          if (mayBeLinkedBookMember(name, project)) try {
             const { collections } = await deriveBookCollections()
             const neighbours = bookNeighboursForMember(name, collections)
             if (neighbours?.prev) prev = { name: neighbours.prev, title: await memberTitle(neighbours.prev) }

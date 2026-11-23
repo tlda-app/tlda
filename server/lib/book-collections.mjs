@@ -346,6 +346,23 @@ export function bookNeighboursForMember(name, collections) {
 }
 
 /**
+ * Whether `name` can be any collection's linked member, from its own record.
+ *
+ * A linked member is the project `bookItemProjectName(item)` names, and only
+ * when `item` is one of its own roots (`resolveBookMember` → `rootBound`). So
+ * a project none of whose roots carries its name is a linked member of no
+ * collection, whatever the manifests say, and `bookNeighboursForMember` is
+ * null for it. Answering that from the record skips a scan of every
+ * project's accepted manifest (seconds on a server with a few hundred
+ * projects) for a result already known.
+ */
+export function mayBeLinkedBookMember(name, record) {
+  const roots = Array.isArray(record?.documentRoots) ? record.documentRoots : []
+  return [record?.mainFile, ...roots.map(entry => (typeof entry === 'string' ? entry : entry?.path))]
+    .some(root => typeof root === 'string' && root && bookItemProjectName(root) === name)
+}
+
+/**
  * Every book collection on this server, derived live.
  *
  * Returns `{ collections, errors }`. `errors` carries one entry per owner
