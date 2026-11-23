@@ -20,10 +20,10 @@ function settledBuild(queued) {
     return { state: 'build_failed', result: { ok: false, error: queued.reason || 'build worker exited without recording a reason' } }
   }
   if (queued.state === 'killed' && queued.reason === 'superseded') {
-    return { state: 'superseded', result: { ok: false, reasonCode: queued.reason, reason: 'a newer revision replaced this build while it was queued' } }
+    return { state: 'superseded', result: { ok: false, reason: 'a newer revision replaced this build while it was queued' } }
   }
   if (queued.state === 'killed' && queued.reason === 'needs-rebase') {
-    return { state: 'superseded', result: { ok: false, reasonCode: queued.reason, reason: 'the project head is not an ancestor of this revision, so this build is behind what the project holds' } }
+    return { state: 'superseded', result: { ok: false, reason: 'the project head is not an ancestor of this revision, so this build is behind what the project holds' } }
   }
   if (queued.state === 'killed') {
     return { state: 'cancelled', result: { ok: false, reason: queued.reason || 'this build was stopped without a recorded reason' } }

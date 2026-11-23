@@ -773,9 +773,6 @@ router.get('/:name', async (req, res) => {
     ...project,
     buildStatus: durableStatus.status,
     buildQueued,
-    buildReason: durableStatus[durableStatus.phase]?.result?.error
-      ?? durableStatus.build?.result?.error ?? durableStatus.build?.result?.reason ?? null,
-    buildReasonCode: durableStatus.build?.result?.reasonCode ?? null,
     // Whether the build wrote a table of contents. A deck's build removes it on
     // purpose, so a client that asks first never requests a file that is not there.
     tocAvailable,

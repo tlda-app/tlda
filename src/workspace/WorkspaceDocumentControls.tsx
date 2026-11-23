@@ -9,7 +9,7 @@ import { FleetHUD } from '../overlays/FleetHUD'
 import { FleetMaximizedPanel } from '../overlays/FleetMaximizedPanel'
 import { FleetIconPill } from '../pills/FleetIconPill'
 import { fetchDocConfig } from '../pageSource'
-import { describeVersionEntry } from '../pills/build-currency.mjs'
+import { describeBuildCurrency, shortRevision } from '../pills/build-currency.mjs'
 import { onBuildProgressSignal } from '../useYjsSync'
 import { timeShort } from '../../shared/time-short.mjs'
 import type { DocumentControlState } from '../documentControls'
@@ -25,7 +25,7 @@ const MAX_VISIBLE_VERSIONS = 5
 function VersionStamp({ document }: { document: SvgDocument }) {
   const projectName = document.name
   const editor = useEditor()
-  const [sentinel, setSentinel] = useState<{ commitHash: string; buildReadyAt: number; sourceRevision: string | null; acceptSeq: number | null; errorsJson: string } | null>(null)
+  const [sentinel, setSentinel] = useState<{ commitHash: string; buildReadyAt: number; sourceRevision: string | null; acceptSeq: number | null } | null>(null)
   const [history, setHistory] = useState<Array<{ hash: string; timestamp: number }>>([])
   const [activeIdx, setActiveIdx] = useState(0)
   const [hovering, setHovering] = useState(false)
@@ -33,8 +33,6 @@ function VersionStamp({ document }: { document: SvgDocument }) {
     sourceRevision: string | null
     acceptSeq: number | null
     buildStatus: string | null
-    buildReason: string | null
-    buildReasonCode: string | null
     buildQueued: boolean
     lastBuild: string | null
   } | null>(null)
@@ -53,7 +51,6 @@ function VersionStamp({ document }: { document: SvgDocument }) {
         buildReadyAt: (p.buildReadyAt || p.timestamp || 0) as number,
         sourceRevision: typeof p.sourceRevision === 'string' ? p.sourceRevision : null,
         acceptSeq: typeof p.acceptSeq === 'number' ? p.acceptSeq : null,
-        errorsJson: typeof p.errorsJson === 'string' ? p.errorsJson : '',
       }
     }
     const v = read()
@@ -91,8 +88,6 @@ function VersionStamp({ document }: { document: SvgDocument }) {
           sourceRevision: config.sourceRevision ?? null,
           acceptSeq: typeof config.acceptSeq === 'number' ? config.acceptSeq : null,
           buildStatus: config.buildStatus ?? null,
-          buildReason: config.buildReason ?? null,
-          buildReasonCode: config.buildReasonCode ?? null,
           buildQueued: config.buildQueued === true,
           lastBuild: config.lastBuild ?? null,
         })
@@ -115,7 +110,7 @@ function VersionStamp({ document }: { document: SvgDocument }) {
     setActiveIdx(idx)
   }, [history])
 
-  const unbuiltEntry = describeVersionEntry({
+  const verdict = describeBuildCurrency({
     renderedRevision: sentinel?.sourceRevision ?? null,
     renderedSeq: sentinel?.acceptSeq ?? null,
     savedRevision: saved?.sourceRevision ?? null,
@@ -123,10 +118,19 @@ function VersionStamp({ document }: { document: SvgDocument }) {
     status: saved?.buildStatus ?? null,
     queued: saved?.buildQueued === true,
     lastBuild: saved?.lastBuild ?? null,
-    reason: saved?.buildReason ?? null,
-    reasonCode: saved?.buildReasonCode ?? null,
-    diagnostics: sentinel,
   })
+  // The wheel gains one entry, red-little in the same styling, when the
+  // latest save is not what the wheel shows: the save has no build (or its
+  // build failed). Normal building transients stay grey — no red flash on
+  // every edit.
+  const savedHash = shortRevision(saved?.sourceRevision) ?? (Number.isInteger(saved?.acceptSeq) ? `·${saved?.acceptSeq}` : null)
+  const unbuiltEntry = (verdict.loud || verdict.state === 'stale-building' || verdict.state === 'stale-queued') && savedHash
+    ? {
+        text: `${savedHash} · ${verdict.state === 'failed' ? 'build failed' : 'not built'}`,
+        title: verdict.label,
+        red: verdict.loud,
+      }
+    : null
 
   if (!sentinel) {
     // No build yet: if a save exists the wheel is just the red entry.

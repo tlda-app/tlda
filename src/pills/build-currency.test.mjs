@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { describeBuildCurrency, describeVersionEntry } from './build-currency.mjs'
+import { describeBuildCurrency } from './build-currency.mjs'
 
 // A save whose build settled as `not_required` rendered nothing because there
 // was nothing for it to render. The pages on screen are the previous
@@ -48,34 +48,4 @@ test('an equal rendered and saved revision is still current', () => {
   })
   assert.equal(verdict.state, 'current')
   assert.equal(verdict.loud, false)
-})
-
-test('the wheel distinguishes queued, running and absent outcomes for the same save', () => {
-  assert.equal(describeVersionEntry({ ...sourceOnly, status: 'building' }).text, 'latest save · building…')
-  assert.equal(describeVersionEntry({ ...sourceOnly, status: 'building', renderedRevision: sourceOnly.savedRevision }).text, 'latest save · building…')
-  assert.equal(describeVersionEntry({ ...sourceOnly, status: 'building', queued: true }).text, 'latest save · queued')
-  assert.equal(describeVersionEntry({ ...sourceOnly, status: null }).text, 'latest save · no build recorded')
-  assert.equal(describeVersionEntry({ ...sourceOnly, status: 'success' }).text, 'latest save · built, not yet showing here')
-  assert.equal(describeVersionEntry({ ...sourceOnly, status: 'success', renderedRevision: sourceOnly.savedRevision }), null)
-  assert.equal(describeVersionEntry(sourceOnly), null)
-  assert.equal(describeVersionEntry({ ...sourceOnly, status: 'building', renderedRevision: null, renderedSeq: null }).text, 'latest save · building…')
-})
-
-test('only recorded supersession gets that word, with behind-head kept distinct', () => {
-  assert.equal(describeVersionEntry({ ...sourceOnly, status: 'superseded', reasonCode: 'superseded' }).text, 'latest save · superseded by a newer save')
-  assert.equal(describeVersionEntry({ ...sourceOnly, status: 'superseded', reasonCode: 'needs-rebase' }).text, 'latest save · stopped: revision is behind the project head')
-  assert.equal(describeVersionEntry({ ...sourceOnly, status: 'unresolved' }).text, 'latest save · build state unavailable')
-  assert.equal(describeVersionEntry({ ...sourceOnly, status: 'cancelled', reason: 'operator cancelled' }).text, 'latest save · stopped: operator cancelled')
-  assert.equal(describeVersionEntry({ ...sourceOnly, status: 'partial' }).text, 'latest save · some documents failed')
-})
-
-test('a compiler error must match both the latest revision and attempt', () => {
-  const failure = { ...sourceOnly, status: 'error', reason: 'LaTeX produced 1 error(s)', diagnostics: {
-    sourceRevision: sourceOnly.savedRevision, acceptSeq: sourceOnly.savedSeq,
-    errorsJson: JSON.stringify([{ message: 'Command \\theHassumption undefined.\nMore detail' }]),
-  } }
-  assert.equal(describeVersionEntry(failure).text, 'latest save · failed: Command \\theHassumption undefined.')
-  assert.equal(describeVersionEntry({ ...failure, diagnostics: { ...failure.diagnostics, sourceRevision: sourceOnly.renderedRevision } }).text, 'latest save · failed: LaTeX produced 1 error(s)')
-  assert.equal(describeVersionEntry({ ...failure, savedSeq: sourceOnly.savedSeq + 1 }).text, 'latest save · failed: LaTeX produced 1 error(s)')
-  assert.equal(describeVersionEntry({ ...failure, diagnostics: { ...failure.diagnostics, errorsJson: '{' } }).text, 'latest save · failed: LaTeX produced 1 error(s)')
 })
