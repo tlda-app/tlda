@@ -817,9 +817,9 @@ function rewriteMarkdownHrefTargets(html, { projectName = null, sourceFile = nul
   })
 }
 
-function markdownTocForSource(source, page) {
+export function markdownTocForSource(source, page) {
   const renderSource = normalizeChatDisplayMathDelimiters(stripMarkdownFrontmatter(source))
-  const slugify = s => s.toLowerCase().replace(/[^\w]+/g, '-').replace(/^-|-$/g, '')
+  const sourceLines = renderSource.split('\n')
   const levels = { 1: 'section', 2: 'subsection', 3: 'subsubsection', 4: 'subsubsection' }
   const toc = []
   const mdToc = new MarkdownIt()
@@ -831,7 +831,12 @@ function markdownTocForSource(source, page) {
     let headingTitle = inlineToken?.children?.map(t => t.content).join('') || ''
     const explicitId = headingTitle.match(/\{#([\w-]+)\}/)
     if (explicitId) headingTitle = headingTitle.replace(/\s*\{#[\w-]+\}/, '').trim()
-    const anchor = explicitId?.[1] || slugify(headingTitle)
+    // The id the rendered heading carries: installLineAnchorPlugin gives a
+    // heading its explicit {#id} or else its source line's id, so a row
+    // naming any other id scrolls nowhere.
+    const line = tocTokens[i].map?.[0]
+    const renderedExplicitId = line != null ? sourceLines[line]?.match(/^#{1,6}\s+.*?\s+\{#([\w-]+)\}\s*$/)?.[1] : null
+    const anchor = renderedExplicitId || (line != null ? `line-${line + 1}` : null)
     if (level <= 4 && headingTitle && anchor) {
       toc.push({ title: headingTitle, level: levels[level] || 'subsubsection', page, anchor })
     }
