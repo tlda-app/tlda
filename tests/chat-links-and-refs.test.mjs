@@ -18,6 +18,7 @@ import { parseDocPlace } from '../shared/doc-place.mjs'
 import * as canonical from '../shared/canonical-references.mjs'
 import { fleetSearchResultAgentChatFilter, fleetSearchResultParticipantLabel } from '../shared/filter-semantics.mjs'
 import { fleetFilterForPillDrop } from '../src/shapes/fleet-pill-drop-filter.ts'
+import { MINI_CHAT_TYPE, miniChatClassName } from '../src/shapes/miniChatType.ts'
 
 const read = name => readFileSync(new URL(`../src/shapes/${name}`, import.meta.url), 'utf8')
 const chatSource = read('FleetChatShape.tsx')
@@ -45,7 +46,7 @@ function evaluateFunction(file, name, globals, marker) {
   return out.run
 }
 
-function setup(html = '') {
+function setup(html = '', overrides = {}) {
   const dom = new JSDOM(`<main>${html}</main>`, { url: 'https://app.example.test/?project=course' })
   const opened = []
   const markdownPanels = []
@@ -99,6 +100,7 @@ function setup(html = '') {
     '../../shared/canonical-references.mjs': canonical,
     '../../shared/filter-semantics.mjs': { fleetSearchResultAgentChatFilter },
     './fleet-pill-drop-filter': { fleetFilterForPillDrop },
+    ...overrides,
   }
   const api = {}
   runInNewContext(compile(read('fleet-chat-markdown-open.ts')), { exports: api, ...globals, require: name => {
@@ -820,6 +822,52 @@ test('unavailable records do not create misleading empty conversations', async (
   const h = setup()
   await assert.rejects(h.api.openChatRecordReference('editor', { x: 0, y: 0 }, 'chat#10000002'), /message unavailable/)
   assert.equal(h.opened.length, 0)
+})
+
+// The production createMiniChat, with the canvas and anchor lookup replaced.
+function realMiniChat(created) {
+  const exports = {}
+  runInNewContext(compile(readFileSync(new URL('../src/shapes/MiniChatShape.tsx', import.meta.url), 'utf8')), {
+    exports, Date, require: name => ({
+      tldraw: { BaseBoxShapeUtil: class {}, createShapeId: () => `shape:mini${created.length}` },
+      react: React,
+      '../../shared/shapes/fleet-panel-schema.mjs': { fleetChatProps: {} },
+      '../fleet/fleet-data.mjs': { getHumanId: () => 'reader' },
+      './FleetChatShape': { FleetChatComponent: () => null },
+      '../noteSourceAnchor': { noteSourceAnchorMeta: async () => ({ anchor: 'line' }) },
+      './miniChatType': { MINI_CHAT_TYPE, miniChatClassName },
+    })[name],
+  })
+  return exports.createMiniChat
+}
+
+// Whether the chat root the shape renders shows its composer under the app's
+// stylesheet (FleetHUD.css carries the mini-chat composer rule).
+function composerShown(shape) {
+  const css = readFileSync(new URL('../src/overlays/FleetHUD.css', import.meta.url), 'utf8')
+  const dom = new JSDOM(`<style>${css}</style><div class="fleet-shape fleet-chat-shape${miniChatClassName(shape)}"><div class="fleet-chat-input-area"><textarea></textarea></div></div>`)
+  const area = dom.window.document.querySelector('.fleet-chat-input-area')
+  return dom.window.getComputedStyle(area).display !== 'none'
+}
+
+test('a chat opened from a reference renders its composer; a peeled message stays history only', async () => {
+  const created = []
+  const editor = { createShape: shape => created.push(shape) }
+  const createMiniChat = realMiniChat(created)
+  const h = setup('', { './MiniChatShape': { createMiniChat } })
+  // Click (openRecordFromTarget) and canvas drop (dropPillOnTarget, below) both
+  // open through openChatRecordReference.
+  await h.api.openChatRecordReference(editor, { x: 12, y: 13 }, 'chat#10000001')
+  await h.api.openChatRecordReference(editor, { x: 12, y: 13 }, 'fleet:abcd-mw123456')
+  for (const shape of created) {
+    assert.equal(shape.type, MINI_CHAT_TYPE)
+    assert.ok(shape.meta.homeMessage, 'still opens at the referenced message')
+    assert.equal(composerShown(shape), true, `${shape.meta.homeMessage}: composer renders`)
+  }
+  // Control: a message dragged out of a chat peels a history-only card.
+  await createMiniChat(editor, { x: 0, y: 0 }, [[['to', 'writer']]], '42')
+  assert.equal(composerShown(created.at(-1)), false, 'peeled mini chat has no composer')
+  assert.equal(composerShown({ type: 'fleet-chat' }), true, 'an ordinary chat has its composer')
 })
 
 function dropHarness(value, pillType, onComposer) {

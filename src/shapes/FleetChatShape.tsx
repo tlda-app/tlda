@@ -146,7 +146,7 @@ import { fleetInteractionFrame, fleetPointerEventPagePoint } from '../wm/fleet-i
 import { useFleetInteractionFrame } from '../wm/useFleetInteractionFrame'
 import { cancelWMDrop, finishWMDrop, registerWMDropTarget, updateWMDrop, type WMDropPayload } from '../wm/drop-targets'
 import { CHAT_DOC_LINK_SELECTOR, chatPlaceLink, chatRecordReference, openChatRecordReference, openChatFileCard, openChatPlaceLink, prefetchChatDocument, forgetPrefetchedChatDocument, openChatMarkdownColumn, openMarkdownChipFromTarget as openMarkdownChipFromTargetElement } from './fleet-chat-markdown-open'
-import { MINI_CHAT_TYPE } from './miniChatType'
+import { MINI_CHAT_TYPE, miniChatClassName } from './miniChatType'
 import { consumeBulletContexts, subscribeBulletContext, getBulletContexts } from '../stores/bulletContextStore'
 import { clearComposerDraft, peekClearedComposerDraft, stashClearedComposerDraft, takeClearedComposerDraft, dropClearedComposerDraft } from '../stores/composerDraftStore'
 import { getPref, subscribePref } from '../preferences'
@@ -8512,7 +8512,7 @@ function FleetChatInner({ shape }: { shape: any }) {
         }}
         onPointerUp={(event) => { if (event.button === 2) allowNativeLinkContextMenu(event) }}
         onContextMenu={allowNativeLinkContextMenu}
-        className={`fleet-shape fleet-chat-shape${shape.type === MINI_CHAT_TYPE ? ' mini-chat-shape' : ''}${readabilityProfile.faint ? ' fleet-faint' : ''}${highlighterActive ? ' fleet-highlight-mode' : ''}`}
+        className={`fleet-shape fleet-chat-shape${miniChatClassName(shape)}${readabilityProfile.faint ? ' fleet-faint' : ''}${highlighterActive ? ' fleet-highlight-mode' : ''}`}
         style={{
           ...fleetStyleVars,
           width: '100%',

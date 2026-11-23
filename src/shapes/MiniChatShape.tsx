@@ -62,8 +62,11 @@ function MiniChat({ shape }: { shape: any }) {
   return <div ref={ref} style={{ display: 'contents' }}><FleetChatComponent shape={shape} /></div>
 }
 
-/** Peel a conversation onto the canvas at `pagePoint`, anchored to the line there, open at `homeMessage`. */
-export async function createMiniChat(editor: Editor, pagePoint: { x: number; y: number }, filter: [string, string][][], homeMessage?: string) {
+/**
+ * Peel a conversation onto the canvas at `pagePoint`, anchored to the line there, open at `homeMessage`.
+ * `composer` keeps the chat's composer (a chat opened from a reference); without it the card is history only.
+ */
+export async function createMiniChat(editor: Editor, pagePoint: { x: number; y: number }, filter: [string, string][][], homeMessage?: string, options: { composer?: boolean } = {}) {
   const anchorMeta = await noteSourceAnchorMeta(editor, pagePoint.x, pagePoint.y)
   const id = createShapeId()
   editor.createShape({
@@ -75,7 +78,7 @@ export async function createMiniChat(editor: Editor, pagePoint: { x: number; y: 
     // shape, and the page showed through the chat at 0.7.
     opacity: 1,
     props: { w: MINI_CHAT_W, h: MINI_CHAT_H, filter, trafficMode: 'normal', userId: getHumanId(), deviceId: '' },
-    meta: { ...anchorMeta, ...(homeMessage ? { homeMessage } : {}), createdAt: Date.now() } as unknown as Partial<JsonObject>,
+    meta: { ...anchorMeta, ...(homeMessage ? { homeMessage } : {}), ...(options.composer ? { composer: true } : {}), createdAt: Date.now() } as unknown as Partial<JsonObject>,
   } as unknown as Parameters<Editor['createShape']>[0])
   return id
 }

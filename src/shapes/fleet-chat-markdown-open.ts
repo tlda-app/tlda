@@ -64,7 +64,7 @@ export async function openChatRecordReference(editor: Editor, point: { x: number
   const filter = fleetSearchResultAgentChatFilter({ ...event, from: sender, to: event.to || event.to_id, agentId: agent }, { agents: getAgents() }) as [string, string][][]
   const conversation = filter.length ? filter : fleetFilterForPillDrop('agent', sender)
   if (!conversation.length) throw new Error(`${reference}: conversation unavailable`)
-  return createMiniChat(editor, point, conversation, String(event.id))
+  return createMiniChat(editor, point, conversation, String(event.id), { composer: true })
 }
 
 /** A document link in chat: what a tap or drag puts on the canvas. */

@@ -319,8 +319,9 @@ body.fleet-hud-open .tl-canvas .fleet-shape.mini-chat-shape {
   visibility: visible;
   pointer-events: all;
 }
-/* History only: a mini chat has no composer. */
-.fleet-shape.mini-chat-shape .fleet-chat-input-area {
+/* History only: a peeled mini chat has no composer. One opened from a
+   reference is a chat like any other and keeps it. */
+.fleet-shape.mini-chat-shape:not(.mini-chat-composer) .fleet-chat-input-area {
   display: none;
 }
 
