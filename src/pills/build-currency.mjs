@@ -37,6 +37,21 @@ function revisionValue(revision) {
   return value && value !== 'unknown' ? value : null
 }
 
+/**
+ * The wheel's top row for a latest save that is not what the wheel shows: the
+ * save's time and its short state. Without the save's time (a server that does
+ * not send it) the row keeps naming the revision as it did.
+ * @param {{ state: string, savedHash: string, savedTime?: string | null }} input
+ */
+export function wheelSaveEntryText({ state, savedHash, savedTime = null }) {
+  const word = state === 'failed' ? 'failed'
+    : state === 'stale-building' ? 'building'
+      : state === 'stale-queued' ? 'queued'
+        : null
+  if (savedTime && word) return `${savedTime} · ${word}`
+  return `${savedHash} · ${state === 'failed' ? 'build failed' : 'not built'}`
+}
+
 /** @param {unknown} lastBuild @param {number} [now] */
 export function buildAgeLabel(lastBuild, now = Date.now()) {
   if (!lastBuild) return 'never built'

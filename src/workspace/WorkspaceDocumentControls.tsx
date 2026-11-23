@@ -9,7 +9,7 @@ import { FleetHUD } from '../overlays/FleetHUD'
 import { FleetMaximizedPanel } from '../overlays/FleetMaximizedPanel'
 import { FleetIconPill } from '../pills/FleetIconPill'
 import { fetchDocConfig } from '../pageSource'
-import { describeBuildCurrency, shortRevision } from '../pills/build-currency.mjs'
+import { describeBuildCurrency, shortRevision, wheelSaveEntryText } from '../pills/build-currency.mjs'
 import { onBuildProgressSignal } from '../useYjsSync'
 import { timeShort } from '../../shared/time-short.mjs'
 import type { DocumentControlState } from '../documentControls'
@@ -35,6 +35,7 @@ function VersionStamp({ document }: { document: SvgDocument }) {
     buildStatus: string | null
     buildQueued: boolean
     lastBuild: string | null
+    acceptedAt: string | null
   } | null>(null)
   const prevHashRef = useRef<string | null>(null)
 
@@ -90,6 +91,7 @@ function VersionStamp({ document }: { document: SvgDocument }) {
           buildStatus: config.buildStatus ?? null,
           buildQueued: config.buildQueued === true,
           lastBuild: config.lastBuild ?? null,
+          acceptedAt: typeof config.acceptedAt === 'string' ? config.acceptedAt : null,
         })
       } catch {
         // A failed refresh leaves the last reading rather than blanking:
@@ -126,7 +128,7 @@ function VersionStamp({ document }: { document: SvgDocument }) {
   const savedHash = shortRevision(saved?.sourceRevision) ?? (Number.isInteger(saved?.acceptSeq) ? `·${saved?.acceptSeq}` : null)
   const unbuiltEntry = (verdict.loud || verdict.state === 'stale-building' || verdict.state === 'stale-queued') && savedHash
     ? {
-        text: `${savedHash} · ${verdict.state === 'failed' ? 'build failed' : 'not built'}`,
+        text: wheelSaveEntryText({ state: verdict.state, savedHash, savedTime: saved?.acceptedAt ? timeShort(saved.acceptedAt) : null }),
         title: verdict.label,
         red: verdict.loud,
       }

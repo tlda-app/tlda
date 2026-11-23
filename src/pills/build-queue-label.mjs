@@ -1,4 +1,5 @@
 import { shortRevision } from './build-currency.mjs'
+import { timeShort } from '../../shared/time-short.mjs'
 
 // Client-side state and text for the structured build-queue display.
 //
@@ -151,9 +152,10 @@ function terminalText(last, subject = null) {
 
 // The persistent idle line: the Last result section in one line, so the
 // result — and the click that opens the full panel — survives the fade.
-/** @param {{ last?: any, subject?: string | null }} input */
-export function queueLastCompact({ last, subject = null }) {
+/** @param {{ last?: any, subject?: string | null, now?: Date }} input */
+export function queueLastCompact({ last, subject = null, now = new Date() }) {
   if (!last) return null
+  if (last.disposition === 'built' && last.timestamp) return `built ${timeShort(last.timestamp, now)}`
   return `Last: ${terminalText(last, subject)}`
 }
 

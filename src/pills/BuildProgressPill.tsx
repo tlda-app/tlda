@@ -12,7 +12,9 @@ import type { ListedProject } from './build-list-model.mjs'
 import { onBuildProgressSignal, onBuildQueueSignal } from '../useYjsSync'
 import { getSignalReplayMs } from '../../shared/signals.ts'
 import type { SvgDocument } from '../svgDocumentLoader'
-import { buildProgressLabel } from './build-progress-label.mjs'
+import { buildProgressLabel, buildingSaveLabel } from './build-progress-label.mjs'
+import { fetchDocConfig, type DocConfig } from '../pageSource'
+import { timeShort } from '../../shared/time-short.mjs'
 import { sourceActivityFromEvents } from './source-activity-from-events'
 import {
   initialQueueState,
@@ -52,6 +54,22 @@ export function BuildProgressPill({ document }: { document: SvgDocument }) {
   const [projects, setProjects] = useState<ListedProject[]>([])
   const [errors, setErrors] = useState<BuildError[]>([])
   const [folded, setFolded] = useState<Record<string, boolean>>({})
+  const [saved, setSaved] = useState<DocConfig | null>(null)
+
+  // Which save is building, and the latest save, by when each was accepted:
+  // the same project record the version wheel reads, re-read as the build
+  // reports progress.
+  useEffect(() => {
+    let cancelled = false
+    const read = () => {
+      fetchDocConfig(document.name)
+        .then(config => { if (!cancelled && config) setSaved(config) })
+        .catch(() => {})
+    }
+    read()
+    const off = onBuildProgressSignal(read)
+    return () => { cancelled = true; off() }
+  }, [document.name])
 
   // This project's current errors, from the doc-version sentinel BuildErrorPill
   // reads; each names the document root it belongs to.
@@ -196,7 +214,14 @@ export function BuildProgressPill({ document }: { document: SvgDocument }) {
   const queueSummary = hasQueue
     ? queueSummaryLabel({ current: queue.current, last: queue.last, recentTerminal, subject })
     : null
-  const legacy = buildProgressLabel({ visible, phase, detail, activityLabel })
+  const building = buildingSaveLabel({
+    running: saved?.runningBuild ?? null,
+    savedRevision: saved?.sourceRevision ?? null,
+    savedAt: saved?.acceptedAt ?? null,
+    queued: saved?.buildQueued === true,
+    formatTime: timeShort,
+  })
+  const legacy = buildProgressLabel({ visible, phase, detail, activityLabel, building })
   const lastCompact = hasQueue ? queueLastCompact({ last: queue.last, subject }) : null
   // Active queue state wins over everything; a fresh terminal wins over
   // presence; live legacy state (churn, editing) wins over a stale result;
@@ -221,6 +246,7 @@ export function BuildProgressPill({ document }: { document: SvgDocument }) {
         onPointerDown={e => e.stopPropagation()}
         onClick={() => setShowQueue(shown => !shown)}
         title="Build queue — click for status, diagnostics and log"
+        style={label.includes('\n') ? { whiteSpace: 'pre' } : undefined}
       >
         {label}
       </span>

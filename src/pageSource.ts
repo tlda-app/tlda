@@ -38,6 +38,10 @@ export interface DocConfig {
   buildPhase?: string | null
   sourceRevision?: string | null
   acceptSeq?: number | null
+  /** When the latest save (`sourceRevision`) was accepted; absent on a server that does not say. */
+  acceptedAt?: string | null
+  /** This project's build that is running now, with when its save was accepted; absent on a server that does not say. */
+  runningBuild?: { sourceRevision: string | null; acceptSeq: number | null; acceptedAt: string | null } | null
   starred?: boolean
   lastBuild?: string
   createdAt?: string
