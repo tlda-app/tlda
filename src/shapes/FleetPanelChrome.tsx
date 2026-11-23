@@ -80,10 +80,20 @@ function useHudPanelChrome(editor: Editor) {
     if (!owner) return
     const ancestors: HTMLElement[] = []
     for (let el = anchor.parentElement; el && el !== host; el = el.parentElement) ancestors.push(el)
-    let disposed = false, queued = false
+    let disposed = false, queued = false, contextQueued = true
     let mirroredSource: Animation | undefined, mirror: Animation | undefined
+    const copiedProperties = new Map<string, string>()
     const write = (name: string, value: string) => {
       if (strip.style.getPropertyValue(name) !== value) strip.style.setProperty(name, value)
+    }
+    // The owner's custom properties change only with an attribute on it or its
+    // ancestry, the document's class or theme, or a media query (resize), so
+    // only those copy them again. Copying every property on every pointer,
+    // scroll and geometry update was 7% of the samples taken during canvas
+    // pans in Skip's profile.
+    const scheduleContext = () => {
+      contextQueued = true
+      schedule()
     }
     const schedule = () => {
       if (disposed || queued) return
@@ -94,14 +104,23 @@ function useHudPanelChrome(editor: Editor) {
       })
     }
     const measure = () => {
-      context.className = `${owner.className}${anchor.closest('.fleet-drag-mode') ? ' fleet-drag-mode' : ''} fleet-hud-chrome-context`
-      context.dataset.fleetLayout = owner.dataset.fleetLayout || ''
-      const ownerStyle = getComputedStyle(owner)
-      for (const name of Array.from(ownerStyle)) {
-        if (name.startsWith('--')) context.style.setProperty(name, ownerStyle.getPropertyValue(name))
+      const contextClass = `${owner.className}${anchor.closest('.fleet-drag-mode') ? ' fleet-drag-mode' : ''} fleet-hud-chrome-context`
+      if (context.className !== contextClass) context.className = contextClass
+      const layout = owner.dataset.fleetLayout || ''
+      if (context.dataset.fleetLayout !== layout) context.dataset.fleetLayout = layout
+      if (contextQueued) {
+        contextQueued = false
+        const ownerStyle = getComputedStyle(owner)
+        for (const name of Array.from(ownerStyle)) {
+          if (!name.startsWith('--')) continue
+          const value = ownerStyle.getPropertyValue(name)
+          if (copiedProperties.get(name) === value) continue
+          copiedProperties.set(name, value)
+          context.style.setProperty(name, value)
+        }
+        if (context.style.font !== ownerStyle.font) context.style.font = ownerStyle.font
+        if (context.style.color !== ownerStyle.color) context.style.color = ownerStyle.color
       }
-      context.style.font = ownerStyle.font
-      context.style.color = ownerStyle.color
       // The sole button tree supplies the inert anchor's intrinsic dimensions.
       const width = `${strip.offsetWidth}px`, height = `${strip.offsetHeight}px`
       if (anchor.style.width !== width) anchor.style.width = width
@@ -164,10 +183,16 @@ function useHudPanelChrome(editor: Editor) {
     // receive the main editor while this DOM belongs to its HUD copy viewport.
     // Ignore same-value writes from other observers; they are not geometry work.
     const observer = new MutationObserver(records => {
-      if (records.some(record => record.oldValue !== (record.target as Element).getAttribute(record.attributeName!))) schedule()
+      if (records.some(record => record.oldValue !== (record.target as Element).getAttribute(record.attributeName!))) scheduleContext()
     })
-    for (const el of [...ancestors, host, document.documentElement, document.body]) {
+    for (const el of [...ancestors, host]) {
       observer.observe(el, { attributes: true, attributeOldValue: true, attributeFilter: ['class', 'style', 'data-fleet-layout', 'hidden', 'inert'] })
+    }
+    // The document root and body only by class and theme, which is what the
+    // chrome's CSS reads there (html.mousemove, body.phone-mode, the theme). Their
+    // inline style is written during gestures and is not chrome state.
+    for (const el of [document.documentElement, document.body]) {
+      observer.observe(el, { attributes: true, attributeOldValue: true, attributeFilter: ['class', 'data-theme'] })
     }
     observer.observe(anchor, { attributes: true, attributeOldValue: true, attributeFilter: ['data-fleet-chrome-hover'] })
     // The existing filterOpen state toggles this direct body's class. Watching
@@ -186,8 +211,20 @@ function useHudPanelChrome(editor: Editor) {
     }
     const transitionEvents = ['transitionrun', 'transitionstart', 'transitionend', 'transitioncancel', 'animationstart', 'animationend', 'animationcancel']
     for (const event of transitionEvents) host.addEventListener(event, transitionChanged, true)
-    for (const event of ['pointerover', 'pointerout', 'focusin', 'focusout']) owner.addEventListener(event, schedule, true)
-    window.addEventListener('resize', schedule)
+    // The chrome's hover CSS reads the owner, its chat log or search results,
+    // and the strip (fleet-chat.css § Button group). Moving between rows inside
+    // one log changes none of those, so it is not a reason to measure.
+    const hoverRegion = (node: EventTarget | null) =>
+      node instanceof Element ? node.closest('.fleet-chat-log, .fleet-search-results') : null
+    const pointerChanged = (event: Event) => {
+      const { target, relatedTarget } = event as PointerEvent
+      const region = hoverRegion(target)
+      if (region && region === hoverRegion(relatedTarget) && owner.contains(region)) return
+      schedule()
+    }
+    for (const event of ['pointerover', 'pointerout']) owner.addEventListener(event, pointerChanged, true)
+    for (const event of ['focusin', 'focusout']) owner.addEventListener(event, schedule, true)
+    window.addEventListener('resize', scheduleContext)
     window.addEventListener('scroll', schedule, true)
     window.visualViewport?.addEventListener('resize', schedule)
     window.visualViewport?.addEventListener('scroll', schedule)
@@ -200,8 +237,9 @@ function useHudPanelChrome(editor: Editor) {
       intersectionObserver.disconnect()
       mirror?.cancel()
       for (const event of transitionEvents) host.removeEventListener(event, transitionChanged, true)
-      for (const event of ['pointerover', 'pointerout', 'focusin', 'focusout']) owner.removeEventListener(event, schedule, true)
-      window.removeEventListener('resize', schedule)
+      for (const event of ['pointerover', 'pointerout']) owner.removeEventListener(event, pointerChanged, true)
+      for (const event of ['focusin', 'focusout']) owner.removeEventListener(event, schedule, true)
+      window.removeEventListener('resize', scheduleContext)
       window.removeEventListener('scroll', schedule, true)
       window.visualViewport?.removeEventListener('resize', schedule)
       window.visualViewport?.removeEventListener('scroll', schedule)

@@ -42,7 +42,8 @@ import { activityPreambleDoc } from '../fleet/activity-preamble.mjs'
 // @ts-ignore — vanilla JS module
 import { foldCollapseShell, renderActivityGroup, renderThreadRows, scheduleTimeLabel, waitingElapsedLabel } from '../fleet/activity-render.mjs'
 import { foldToolCompletions } from '../fleet/activity-duplicate.mjs'
-import { projectViewResults, activityRenderCacheIdentity } from '../fleet/view-result.mjs'
+import { projectViewResults } from '../fleet/view-result.mjs'
+import { activityGroupCacheKey } from './chat-render-cache-key'
 // @ts-ignore — vanilla JS module
 import { highlightSyntax, langFromFilePath, renderMarkdown as renderMarkdownUtil } from '../fleet/utils.mjs'
 // @ts-ignore — vanilla JS module
@@ -369,6 +370,16 @@ type AnchoredChatItem = {
   _divider?: boolean
   _status?: boolean
   _empty?: boolean
+}
+// Same fields, same values: the row it renders is the same row.
+function sameAnchoredChatItem(a: AnchoredChatItem, b: AnchoredChatItem): boolean {
+  if (a === b) return true
+  const aKeys = Object.keys(a)
+  if (aKeys.length !== Object.keys(b).length) return false
+  for (const field of aKeys) {
+    if ((a as Record<string, unknown>)[field] !== (b as Record<string, unknown>)[field]) return false
+  }
+  return true
 }
 type AnchoredChatListHandle = {
   scrollToTail: () => void
@@ -2706,6 +2717,11 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   const sliceRef = useRef<HTMLDivElement | null>(null)
   const heightByKeyRef = useRef<Map<string, number>>(new Map())
   const rowElsRef = useRef<Map<string, HTMLDivElement>>(new Map())
+  // Rows reconcileRowHeights must measure on its next pass; see there.
+  const dirtyRowKeysRef = useRef<Set<string>>(new Set())
+  const measureAllRowsRef = useRef(true)
+  const lastViewportHeightRef = useRef<number | null>(null)
+  const lastRowItemsRef = useRef<Map<string, AnchoredChatItem>>(new Map())
   const modelTopRef = useRef(0)
   const tailEpsRef = useRef(ANCHORED_BOTTOM_TOLERANCE_PX)
   const departEpsRef = useRef(ANCHORED_FOLLOW_OFF_TOLERANCE_PX)
@@ -2760,6 +2776,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   // so a real resize can be told from a re-measure. NaN until the first pass.
   const appliedViewportHeightRef = useRef(Number.NaN)
   const itemKeys = useMemo(() => items.map(item => String(item.key)), [items])
+  const itemByKey = useMemo(() => new Map(items.map(item => [String(item.key), item])), [items])
   const itemKeySignature = useMemo(() => itemKeys.join('\u0001'), [itemKeys])
 
   const geometry = useMemo(() => {
@@ -3332,7 +3349,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     return () => window.removeEventListener('pagehide', flush)
   }, [persistKey])
 
-  // Re-measure every rendered row and absorb the difference.
+  // Re-measure the rendered rows that may have changed and absorb the difference.
   //
   // Called from two places, and it must be both. The layout effect below covers
   // a height change that came WITH a render. `rowSizeObserverRef` covers one
@@ -3343,18 +3360,27 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   // enumerates them and says the ResizeObserver is what reacts to them — that
   // observer watched Virtuoso's item list and went away with Virtuoso in
   // f34e43f77, so between then and now nothing did.
+  //
+  // It measures only the rows that can have changed: a row element that was
+  // just attached, a row whose item changed, and a row the observer reported
+  // (`dirtyRowKeysRef`), or every rendered row when the viewport height moved.
+  // A row that is none of those has the height it had when it was last
+  // measured, because any change to it fires `rowSizeObserverRef`. Measuring
+  // every rendered row on every pass was 27–29% of the samples taken during
+  // canvas pans in Skip's profile, re-reading heights it already had.
   const reconcileRowHeights = useCallback(() => {
-    let topAdjustment = 0
-    let changed = false
-    let actedGrowth = false
-    const modelTop = modelTopRef.current
-    const liveStarts = new Map<string, number>()
-    let liveCursor = 0
-    for (const key of itemKeys) {
-      liveStarts.set(key, liveCursor)
-      liveCursor += heightByKeyRef.current.get(key) ?? ANCHORED_ESTIMATED_ROW_HEIGHT
-    }
-    for (const [key, row] of rowElsRef.current) {
+    const dirty = dirtyRowKeysRef.current
+    const measureAll = measureAllRowsRef.current
+    if (!measureAll && dirty.size === 0) return
+    const measured: Array<[string, number]> = []
+    const retry: string[] = []
+    const rows: Iterable<[string, HTMLDivElement]> = measureAll
+      ? rowElsRef.current
+      : [...dirty].flatMap(key => {
+          const row = rowElsRef.current.get(key)
+          return row ? [[key, row] as [string, HTMLDivElement]] : []
+        })
+    for (const [key, row] of rows) {
       // getBoundingClientRect, as it was at f34e43f77 — the state Skip asked
       // for back. measureRowHeight (getComputedStyle) was introduced with the
       // padding deletion; together they made reaching the bottom depend on
@@ -3363,9 +3389,32 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       // the canvas layer, which he says he has never seen and is not supposed
       // to see. Do not trade this for that again.
       const nextHeight = row.getBoundingClientRect().height
-      if (!Number.isFinite(nextHeight) || nextHeight <= 0) continue
+      // Not measurable yet (detached, display:none): measured again next pass,
+      // as it was when every pass measured every row.
+      if (!Number.isFinite(nextHeight) || nextHeight <= 0) { retry.push(key); continue }
+      measured.push([key, nextHeight])
+    }
+    measureAllRowsRef.current = false
+    dirty.clear()
+    for (const key of retry) dirty.add(key)
+    let topAdjustment = 0
+    let changed = false
+    let actedGrowth = false
+    const modelTop = modelTopRef.current
+    let liveStarts: Map<string, number> | null = null
+    for (const [key, nextHeight] of measured) {
       const previousHeight = heightByKeyRef.current.get(key) ?? ANCHORED_ESTIMATED_ROW_HEIGHT
       if (Math.abs(nextHeight - previousHeight) <= 0.5) continue
+      // Starts as they stood before this pass applied any height, built only
+      // when some row actually changed.
+      if (!liveStarts) {
+        liveStarts = new Map<string, number>()
+        let liveCursor = 0
+        for (const itemKey of itemKeys) {
+          liveStarts.set(itemKey, liveCursor)
+          liveCursor += heightByKeyRef.current.get(itemKey) ?? ANCHORED_ESTIMATED_ROW_HEIGHT
+        }
+      }
       const rowTop = liveStarts.get(key) ?? geometryStartsRef.current.get(key) ?? 0
       const acted = rowActedRef.current
       const pressed = !!acted && acted.key === key && Date.now() - acted.at < ROW_ACTED_WINDOW_MS
@@ -3479,7 +3528,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   // positions the model.
   //
   // Measured here, synchronously, in the same commit that reconcileRowHeights
-  // already reads every rendered row's rect in. Two earlier versions deferred
+  // reads changed rows' rects in. Two earlier versions deferred
   // the read to a timer and an animation frame, and BOTH failed silently on the
   // real surface: measured on the deployed bundle, the timer was scheduled once
   // and cleared before it ever fired, so the detector took no measurement at
@@ -3534,9 +3583,27 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   })
   const visibleItemKeySignature = visibleItems.map(item => String(item.key)).join('\u0001')
 
+  // A render changes a row's height only through a row that is new (marked in
+  // its ref callback), an item that changed, or a new viewport height. Items
+  // arrive as fresh objects on every rebuild of the list, so a changed item is
+  // one whose fields differ, not one whose identity does.
   useLayoutEffect(() => {
+    if (lastViewportHeightRef.current !== viewportHeight) {
+      lastViewportHeightRef.current = viewportHeight
+      measureAllRowsRef.current = true
+    }
+    const previous = lastRowItemsRef.current
+    const next = new Map<string, AnchoredChatItem>()
+    for (const key of rowElsRef.current.keys()) {
+      const item = itemByKey.get(key)
+      if (!item) continue
+      const before = previous.get(key)
+      if (before && !sameAnchoredChatItem(before, item)) dirtyRowKeysRef.current.add(key)
+      next.set(key, item)
+    }
+    lastRowItemsRef.current = next
     reconcileRowHeights()
-  }, [items, visibleItemKeySignature, viewportHeight, reconcileRowHeights])
+  }, [items, itemByKey, visibleItemKeySignature, viewportHeight, reconcileRowHeights])
 
   // Reversal-detector sampling. heightVersion and scrollVersion move on every
   // setModelTop, viewport apply, and reconcile, so this sees the settled
@@ -3561,8 +3628,8 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   // firing said the total height changed and nothing about which row or why,
   // leaving "a row grew after measurement" indistinguishable from "a row was
   // rendered for the first time during a scroll". Observing each row removes
-  // that ambiguity — reconcileRowHeights compares every row against its own
-  // recorded height, so a first render is a row it has no height for yet and a
+  // that ambiguity — reconcileRowHeights compares each reported row against its
+  // own recorded height, so a first render is a row it has no height for yet and a
   // growth is a row whose height moved.
   //
   // Reconciled inside the callback, not deferred to the next frame: the
@@ -3575,13 +3642,35 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   reconcileRowHeightsRef.current = reconcileRowHeights
   const rowSizeObserverRef = useRef<ResizeObserver | null>(null)
   if (!rowSizeObserverRef.current && typeof ResizeObserver !== 'undefined') {
-    rowSizeObserverRef.current = new ResizeObserver(() => {
+    rowSizeObserverRef.current = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const key = (entry.target as HTMLElement).getAttribute('data-chat-item-key')
+        if (key !== null && rowElsRef.current.get(key) === entry.target) dirtyRowKeysRef.current.add(key)
+      }
       reconcileRowHeightsRef.current()
     })
   }
 
   useEffect(() => () => {
     rowSizeObserverRef.current?.disconnect()
+  }, [])
+
+  // One stable ref callback for every row, detached through its cleanup. A
+  // fresh callback each render made React detach and re-attach every row on
+  // every render: each row was unobserved and observed again, and a new
+  // observation reports its size, so every render re-measured every row.
+  const attachRow = useCallback((el: HTMLDivElement) => {
+    const key = el.getAttribute('data-chat-item-key') ?? ''
+    const previous = rowElsRef.current.get(key)
+    if (previous && previous !== el) rowSizeObserverRef.current?.unobserve(previous)
+    if (previous !== el) dirtyRowKeysRef.current.add(key)
+    rowElsRef.current.set(key, el)
+    // Watched individually, so a growth reports which row grew.
+    rowSizeObserverRef.current?.observe(el)
+    return () => {
+      if (rowElsRef.current.get(key) === el) rowElsRef.current.delete(key)
+      rowSizeObserverRef.current?.unobserve(el)
+    }
   }, [])
 
   const onScroll = useCallback(() => {
@@ -3669,18 +3758,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
             return (
               <div
                 key={key}
-                ref={(el) => {
-                  const previous = rowElsRef.current.get(key)
-                  if (previous && previous !== el) rowSizeObserverRef.current?.unobserve(previous)
-                  if (el) {
-                    rowElsRef.current.set(key, el)
-                    // Watched individually, so a growth reports which row grew.
-                    rowSizeObserverRef.current?.observe(el)
-                  } else {
-                    rowElsRef.current.delete(key)
-                    if (previous) rowSizeObserverRef.current?.unobserve(previous)
-                  }
-                }}
+                ref={attachRow}
                 className={'chat-row-wrap' + (item?._divider ? ' queue-divider' : '')}
                 data-chat-item-key={key}
               >
@@ -4538,12 +4616,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       const aid = a0._dbId != null ? `db${a0._dbId}` : a0._tempId ? `tmp${a0._tempId}` : `${a0.from}:${a0.timestamp}`
       const key = `activity:${aid}`
       const groupSize = activityGroup.length
-      const cacheKey = [
-        contentRenderKey,
-        activityPreamble || '',
-        Object.entries(activityMacros).sort(),
-        activityGroup.map(activityRenderCacheIdentity).join(','),
-      ].join('::')
+      const cacheKey = activityGroupCacheKey(contentRenderKey, activityPreamble, activityMacros, activityGroup)
       let html = activityGroupCache.current.get(cacheKey)
       const cached = html !== undefined
       if (html === undefined) {

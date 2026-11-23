@@ -77,7 +77,8 @@ async function mountList({ rowCount = 50 } = {}) {
   // same-items-resize path the browser takes when a row settles (thinking
   // line clearing, card collapsing). Identified by what they observe: only
   // the row observer watches [data-chat-item-key] elements (the viewport
-  // observer watches the scroller, card hooks watch card innards).
+  // observer watches the scroller, card hooks watch card innards). Delivered
+  // with an entry per resized row, as the browser delivers them.
   const rowObserverCbs = new Set()
   Object.assign(globalThis, {
     window: dom.window,
@@ -215,7 +216,8 @@ async function mountList({ rowCount = 50 } = {}) {
   const resizeRowAndFlush = async (key, h) => {
     heights.set(key, h)
     await act(async () => {
-      for (const cb of rowObserverCbs) cb()
+      const target = document.querySelector(`[data-chat-item-key="${key}"]`)
+      for (const cb of rowObserverCbs) cb(target ? [{ target }] : [])
       await sleep(10)
     })
   }
