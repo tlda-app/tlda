@@ -99,3 +99,57 @@ test('a changed head, or a recovery and a new refusal, is said again', async () 
     } finally { store.close() }
   })
 })
+
+// fleet.db maintenance creates the index; the store does not. The statement
+// here is the one handed to maintenance, verbatim.
+const STANDING_INDEX = `CREATE INDEX IF NOT EXISTS idx_events_standing_sync_warning ON events(from_id, json_extract(metadata, '$.docName'), timestamp DESC, id DESC) WHERE type = 'chat' AND metadata LIKE '%"standing":%'`
+
+test('the lookup works without the standing index, and uses it once maintenance creates it', async () => {
+  await withStore(async dbPath => {
+    const clock = { at: Date.parse('2026-11-21T10:00:00Z') }
+    const store = new FleetStore(dbPath, { taskDoc: false })
+    store.upsertAgent({ id: 'fleet:oncall', friendly_name: 'on-call' })
+    try {
+      const indexed = () => store.db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_events_standing_sync_warning'`).get()
+      assert.equal(indexed(), undefined, 'the store does not create the index')
+      const { refused } = server(store, clock)
+      await refused('refs/heads/main')
+      assert.match(store.getLatestStandingSyncWarning('bregman')?.metadata?.standing || '', /refs\/heads\/main/, 'found without the index')
+
+      store.db.exec(STANDING_INDEX)
+      const sqls = []
+      const prepare = store.db.prepare.bind(store.db)
+      store.db.prepare = sql => { sqls.push(sql); return prepare(sql) }
+      assert.match(store.getLatestStandingSyncWarning('bregman')?.metadata?.standing || '', /refs\/heads\/main/, 'found with the index')
+      store.db.prepare = prepare
+      const plan = store.db.prepare(`EXPLAIN QUERY PLAN ${sqls.at(-1)}`).all('bregman').map(row => row.detail).join('\n')
+      assert.match(plan, /USING INDEX idx_events_standing_sync_warning/, plan)
+    } finally { store.close() }
+  })
+})
+
+test('daemon-sync-ok reads the store once per project until a standing notice is said', async () => {
+  await withStore(async dbPath => {
+    const clock = { at: Date.parse('2026-11-21T10:00:00Z') }
+    const store = new FleetStore(dbPath, { taskDoc: false })
+    store.upsertAgent({ id: 'fleet:oncall', friendly_name: 'on-call' })
+    try {
+      let lookups = 0
+      const lookup = store.getLatestStandingSyncWarning.bind(store)
+      store.getLatestStandingSyncWarning = project => { lookups++; return lookup(project) }
+      const { notices, refused } = server(store, clock)
+      // An equal-tree settle sends daemon-sync-ok every time.
+      for (let i = 0; i < 5; i++) await notices.clearStanding('bregman')
+      assert.equal(lookups, 1, 'repeated sync-ok with nothing standing reads the store once')
+
+      await refused('refs/heads/main')
+      lookups = 0
+      for (let i = 0; i < 5; i++) await notices.clearStanding('bregman')
+      assert.equal(lookups, 1, 'after a standing notice, the next sync-ok reads and clears it, once')
+      assert.ok(lookup('bregman').metadata.standingCleared, 'and the stored notice is cleared')
+      clock.at += 60 * 60 * 1000
+      await refused('refs/heads/main')
+      assert.equal(said(store).length, 2, 'so the same refusal after the recovery is said')
+    } finally { store.close() }
+  })
+})

@@ -20,6 +20,11 @@ export const SYNC_WARNING_DEDUP_MS = 5 * 60 * 1000
 export function createSyncWarningNotices({ fleetStore, sendDaemonEphemeral, daemonless = () => false, tellAppLane = async () => null, broadcastEvent = () => {}, now = Date.now }) {
   // key → { eventIds, count, lastSeen, baseText, condition }
   const slots = new Map()
+  // Projects this process knows have no uncleared standing chat: it looked, or
+  // cleared one, and has said no standing condition since. daemon-sync-ok
+  // arrives on every equal-tree settle, so without this each would read the
+  // store; with it a project is read once per process until a standing notice.
+  const noStanding = new Set()
 
   // One slot per key, so the ×N counter counts repeats of the warning however
   // its recipients change.
@@ -50,6 +55,7 @@ export function createSyncWarningNotices({ fleetStore, sendDaemonEphemeral, daem
       const told = await fleetStore?.getLatestStandingSyncWarning?.(project)
       if (told?.metadata?.standing === standing && !told.metadata.standingCleared) return
     }
+    if (standing && project) noStanding.delete(project)
     const metadata = { type: metadataType, docName: project, severity, ...(standing ? { standing } : {}) }
     const key = `${project || ''}${keySuffix}`
     const saver = actor ? await fleetStore?.findAgent(actor) : null
@@ -90,8 +96,10 @@ export function createSyncWarningNotices({ fleetStore, sendDaemonEphemeral, daem
   // The project's sync state may have changed: a standing condition told
   // before is no longer the current one, so its next occurrence is told.
   async function clearStanding(project) {
-    const told = project ? await fleetStore?.getLatestStandingSyncWarning?.(project) : null
+    if (!project || noStanding.has(project)) return
+    const told = await fleetStore?.getLatestStandingSyncWarning?.(project)
     if (told && !told.metadata?.standingCleared) await fleetStore.updateEventMetadata(told.id, { standingCleared: new Date(now()).toISOString() })
+    noStanding.add(project)
   }
 
   return { publish, clearStanding, slots }
