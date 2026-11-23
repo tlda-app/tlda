@@ -2304,9 +2304,10 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
                 setStatusText(currentHasConflictMarkers ? 'Resolve conflict markers' : trackedAnchorStatusText(sourceWindowRef.current))
                 return
               }
+	              // An armed write stays armed. `savedTextRef` is what the room last
+	              // announced, and a room holding unsent text announces it as
+	              // `queued` too, so matching it does not show the text was sent.
 	              if (currentText === savedTextRef.current) {
-	                if (writeTimerRef.current) window.clearTimeout(writeTimerRef.current)
-	                writeTimerRef.current = null
 	                setStatus('ready')
 	                setStatusText(trackedAnchorStatusText(sourceWindowRef.current))
 	                return
