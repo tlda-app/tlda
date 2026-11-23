@@ -25,6 +25,15 @@ export function linkPreviewMode(): LinkPreviewMode {
   return getReadabilityProfile().linkPreview
 }
 
+/**
+ * How long an eye trigger waits before its preview opens. Resting on the eye
+ * waits `hoverMs`, so a pointer passing over it opens nothing; a click or a
+ * tap is the reader asking, so it opens at once.
+ */
+export function eyeOpenDelayMs(trigger: unknown, hoverMs: number): number {
+  return trigger === 'hover' ? hoverMs : 0
+}
+
 /** Whether a trigger of this kind opens a preview under `mode`. */
 export function eyeTriggerOpens(trigger: unknown, mode: LinkPreviewMode): boolean {
   return trigger === 'click' || (trigger === 'hover' && mode === 'hover')
@@ -71,8 +80,8 @@ export function insertPreviewEyes(
 }
 
 export type PreviewEyeHandlers = {
-  /** Today's hover-open path for this link. */
-  open(link: HTMLElement, eye: HTMLElement): void
+  /** Today's hover-open path for this link, told what triggered it. */
+  open(link: HTMLElement, eye: HTMLElement, trigger: 'hover' | 'click'): void
   /**
    * Today's leave path, for the pointer leaving the eye toward `related`, or
    * for a dismissal: a press on `related` outside the eye, or Esc (`related`
@@ -101,9 +110,9 @@ export function bindPreviewEyes(
   // touch screen nothing else does: the leave path runs on `mouseout`, which a
   // phone sends only when the next tap lands on something it thinks clickable.
   let opened: { eye: HTMLElement; link: HTMLElement } | null = null
-  const open = (hit: { eye: HTMLElement; link: HTMLElement }) => {
+  const open = (hit: { eye: HTMLElement; link: HTMLElement }, trigger: 'hover' | 'click') => {
     opened = hit
-    handlers.open(hit.link, hit.eye)
+    handlers.open(hit.link, hit.eye, trigger)
   }
   const dismiss = (related: Element | null) => {
     if (!opened) return
@@ -115,7 +124,7 @@ export function bindPreviewEyes(
     if (!hit) return
     const related = (e as MouseEvent).relatedTarget as Node | null
     if (related && hit.eye.contains(related)) return
-    if (eyeTriggerOpens('hover', mode())) open(hit)
+    if (eyeTriggerOpens('hover', mode())) open(hit, 'hover')
   }
   const onOut = (e: Event) => {
     const hit = eyeAndLink(e.target)
@@ -149,7 +158,7 @@ export function bindPreviewEyes(
     if (Math.abs(pointer.clientX - down.x) > 16 || Math.abs(pointer.clientY - down.y) > 16) return
     e.stopPropagation()
     touchOpenedAt = e.timeStamp
-    if (eyeTriggerOpens('click', mode())) open(hit)
+    if (eyeTriggerOpens('click', mode())) open(hit, 'click')
   }
   const onClick = (e: Event) => {
     const hit = eyeAndLink(e.target)
@@ -157,7 +166,7 @@ export function bindPreviewEyes(
     e.preventDefault()
     e.stopPropagation()
     if (e.timeStamp - touchOpenedAt < 700) return
-    if (eyeTriggerOpens('click', mode())) open(hit)
+    if (eyeTriggerOpens('click', mode())) open(hit, 'click')
   }
   // A press outside the eye closes its preview through the surface's own leave
   // path, given what was pressed, so a press inside the preview keeps it.

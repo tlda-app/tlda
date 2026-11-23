@@ -22,7 +22,7 @@ import { presentationLocationMatchesPage, presentationRoute } from '../presentat
 import { createMeasuredGeometryWriter } from '../measuredGeometryWrite'
 import { ANCHOR_RESOLVE_TIMEOUT_MS, bookMemberLinkPath, createLinkPeekTracker, createNavigateDedupe, docviewInLayoutExtent, findNavigateTargetShape, iframeServesShapeId, isFailedDocumentLoad, htmlPageReloadUrl, resolvePageLinkPreviewHref, workspaceLinkHref } from '../html-page-navigation-helpers'
 import { goToDeckPlace, hideSlide, showAnySlidePreview } from '../sourceSlideHover'
-import { eyeTriggerOpens, linkPreviewMode } from '../previewEye'
+import { eyeOpenDelayMs, eyeTriggerOpens, linkPreviewMode } from '../previewEye'
 import { getDeviceId, getHumanId, isDeviceReady } from '../fleet/fleet-data.mjs'
 import { dispatchManagedAnnotationViewerRequest } from '../wm/annotation-viewer-surface'
 import { htmlMarkedElementNear, htmlSlideCanvasBox } from '../htmlSourceAnchors'
@@ -1288,7 +1288,7 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
             if (!href) return
             await showAnySlidePreview(href, chipRect, 'html-page-link', () => pageLinkHoverSeqRef.current === seq)
           })()
-        }, 300)
+        }, eyeOpenDelayMs(e.data.eyeTrigger, 300))
         return
       }
       if (e.data?.type === 'tlda-page-link-out') {

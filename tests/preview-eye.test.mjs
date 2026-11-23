@@ -209,3 +209,24 @@ test('Esc closes the open preview, and leaves typing alone otherwise', () => {
   key('Escape')
   assert.deepEqual(t.calls, [], 'unbound')
 })
+
+// Resting on the eye waits, so a passing pointer opens nothing; a click or a
+// tap is the reader asking, so it opens at once. The surface learns which.
+test('the eye tells the surface its trigger, and only resting waits', () => {
+  const m = load('<p><a id="a" href="/x">x</a></p>', 'hover')
+  m.insertPreviewEyes(m.root, 'a[href]')
+  const triggers = []
+  const unbind = m.bindPreviewEyes(m.root, 'a[href]', { open: (_link, _eye, trigger) => triggers.push(trigger), close: () => {} })
+  const eye = m.root.querySelector('#a').previousElementSibling
+  m.fire(eye, 'mouseover')
+  m.fire(eye, 'click')
+  for (const type of ['pointerdown', 'pointerup']) {
+    eye.dispatchEvent(new m.dom.window.PointerEvent(type, { bubbles: true, cancelable: true, pointerType: 'touch', clientX: 10, clientY: 10 }))
+  }
+  assert.deepEqual(triggers, ['hover', 'click', 'click'])
+  unbind()
+  assert.equal(m.eyeOpenDelayMs('hover', 500), 500)
+  assert.equal(m.eyeOpenDelayMs('click', 500), 0)
+  assert.equal(m.eyeOpenDelayMs('hover', 300), 300)
+  assert.equal(m.eyeOpenDelayMs('click', 300), 0)
+})

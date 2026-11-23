@@ -126,7 +126,7 @@ function mountHover(fetcher, events = [], previewBounds = null, slidePreview = a
   const chip = document.querySelector('#log .chat-line > :not(.tlda-preview-eye)')
   let hovered = true
   const previewMode = { current: mode }
-  const { bindPreviewEyes, insertPreviewEyes } = loadPreviewEye(dom.window, previewMode)
+  const { bindPreviewEyes, eyeOpenDelayMs, insertPreviewEyes } = loadPreviewEye(dom.window, previewMode)
   let timers = []
   const timer = fn => { timers.push(fn); return fn }
   const deps = {
@@ -152,7 +152,7 @@ function mountHover(fetcher, events = [], previewBounds = null, slidePreview = a
     resolveCanvasPlaceHref: () => null,
     prefetchChatDocument: () => {}, forgetPrefetchedChatDocument: () => {},
     openChatWithAgentRef: async ref => { openedChats.push(ref) },
-    bindPreviewEyes, insertPreviewEyes, MutationObserver: dom.window.MutationObserver, Element: dom.window.Element,
+    bindPreviewEyes, eyeOpenDelayMs, insertPreviewEyes, MutationObserver: dom.window.MutationObserver, Element: dom.window.Element,
     markdownChipSource,
   }
   const mount = () => new Function(...Object.keys(deps), body)(...Object.values(deps))

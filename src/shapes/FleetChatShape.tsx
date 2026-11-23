@@ -137,7 +137,7 @@ import {
   dispatchManagedAnnotationViewerRequest,
 } from '../wm/annotation-viewer-surface'
 import { hideSlideUnlessIntoViewer, resolveCanvasPlaceHref, showAnySlidePreview } from '../sourceSlideHover'
-import { bindPreviewEyes, insertPreviewEyes } from '../previewEye'
+import { bindPreviewEyes, eyeOpenDelayMs, insertPreviewEyes } from '../previewEye'
 import { findMarkdownChipShape, loadMarkdownChipPreview, markdownChipSource } from './markdown-chip-hover.mjs'
 import { createLightboxSurfaceRequest } from '../wm/lightbox-surface'
 import {
@@ -5469,7 +5469,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       }
     }
 
-    async function onChipOver(chip: HTMLElement, eye: HTMLElement) {
+    async function onChipOver(chip: HTMLElement, eye: HTMLElement, trigger: 'hover' | 'click') {
       if (dragCoordinator.isActive || hasActiveFleetPill()) return
       if (!chipPreviews(chip)) return
       // Don't handle annotation chips here (they use AnnotationViewer)
@@ -5479,8 +5479,9 @@ function FleetChatInner({ shape }: { shape: any }) {
       const controller = new AbortController()
       chipHoverAbort = controller
       document.querySelector('.chip-hover-popover')?.remove()
-      // Delay to avoid accidental triggers
-      await new Promise(r => setTimeout(r, 500))
+      // Resting on the eye waits, to avoid accidental triggers; a click or a
+      // tap opens at once.
+      await new Promise(r => setTimeout(r, eyeOpenDelayMs(trigger, 500)))
       if (hoverSeq !== chipHoverSeq) return
       if (dragCoordinator.isActive || hasActiveFleetPill()) return
       prefetchChatDocument(chip)
@@ -5771,7 +5772,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       close: (_link, _eye, related) => onDocLinkEyeOut(related),
     })
     const unbindChipEyes = bindPreviewEyes(logEl, chipPreviewSelector, {
-      open: (chip, eye) => { void onChipOver(chip, eye) },
+      open: (chip, eye, trigger) => { void onChipOver(chip, eye, trigger) },
       close: onChipOut,
     })
     logEl.addEventListener('mouseout', onMouseOut)
