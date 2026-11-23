@@ -27,7 +27,8 @@ import type {
   ManagedSurfaceRequest,
 } from '../wm/managed-surfaces'
 import { requestManagedSurface } from '../wm/managed-surfaces'
-import { sendCanvasPageShapesToBack } from '../shapes/document-pages'
+import { isDocumentPageShape, sendCanvasPageShapesToBack } from '../shapes/document-pages'
+import { documentColumnExtents } from '../canvas-clip-wheel'
 import { suppressFleetHudCameraTracking } from '../wm/fleet-hud-state'
 import { recordPlaceDeparture } from '../placeStack'
 import {
@@ -503,6 +504,19 @@ export function AnnotationViewer({
     }
   }, [data, targetBounds])
 
+  // A document reference opens on its passage (clipBounds) and scrolls through
+  // its whole document, stopping only at the document's edges.
+  const panBounds = useMemo<ClipBounds | null>(() => {
+    if (!data || data.useFullBounds || !clipBounds) return null
+    const pages: ClipBounds[] = []
+    for (const shape of mainEditor.getCurrentPageShapes()) {
+      if (!isDocumentPageShape(shape)) continue
+      const b = mainEditor.getShapePageBounds(shape.id)
+      if (b) pages.push({ x: b.x, y: b.y, w: b.w, h: b.h })
+    }
+    return documentColumnExtents(pages, clipBounds)
+  }, [data, clipBounds, mainEditor])
+
   if (!data || !clipBounds) return null
 
   function returnHudTop() {
@@ -679,6 +693,7 @@ export function AnnotationViewer({
           shapePredicate={isDocumentClipContentShape}
           interactionMode={state === 'hovering' ? 'preview' : 'pinned'}
           unboundedPanning={data.useFullBounds}
+          panBounds={panBounds}
         />
         )}
       </div>

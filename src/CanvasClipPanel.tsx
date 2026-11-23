@@ -113,6 +113,8 @@ interface CanvasClipPanelProps {
   requestedShapeTypes?: string[]
   interactionMode?: 'preview' | 'pinned'
   unboundedPanning?: boolean
+  /** Region pan and zoom may reach. Defaults to `bounds`, which still sets the opening camera. */
+  panBounds?: ClipBounds | null
   fitBounds?: boolean
   /**
    * Whether wheel and touch input over this panel's content should drive
@@ -171,6 +173,7 @@ export function CanvasClipPanel({
   requestedShapeIds,
   interactionMode = 'preview',
   unboundedPanning = false,
+  panBounds,
   fitBounds = false,
   panInteraction,
   wheelToMain = false,
@@ -330,6 +333,7 @@ export function CanvasClipPanel({
     return next
   })()
   const camera = interactiveCamera ?? cameraOverride ?? syncedCamera ?? plannedCamera
+  const panLimit = panBounds ?? bounds
   useEffect(() => {
     const element = canvasRef.current?.querySelector<HTMLElement>('.tl-viewport')
     if (!element) return
@@ -469,7 +473,7 @@ export function CanvasClipPanel({
       lastCenter = nextCenter
       setInteractiveCamera(prev => {
         const base = prev ?? restingCameraRef.current
-        return canvasClipPanCamera(base, -dx, -dy, bounds, panelWidth, canvasHeight, {
+        return canvasClipPanCamera(base, -dx, -dy, panLimit, panelWidth, canvasHeight, {
           unboundedPan: unboundedPanning,
           cameraOptions,
         })
@@ -499,7 +503,7 @@ export function CanvasClipPanel({
       panel.removeEventListener('pointerup', onPointerUp, { capture: true })
       panel.removeEventListener('pointercancel', onPointerUp, { capture: true })
     }
-  }, [bounds, cameraOptions, canvasHeight, mainEditor, panelWidth, plannedCamera, readOnlyCameraInteraction, unboundedPanning])
+  }, [bounds, panLimit, cameraOptions, canvasHeight, mainEditor, panelWidth, plannedCamera, readOnlyCameraInteraction, unboundedPanning])
 
   const handleReadOnlyWheelCapture = useCallback((e: WheelEvent) => {
     if (!readOnlyCameraInteraction || !bounds) return
@@ -511,7 +515,7 @@ export function CanvasClipPanel({
     }
     setInteractiveCamera(prev => {
       const base = prev ?? restingCameraRef.current
-      return canvasClipWheelCamera(base, e.deltaX, e.deltaY, bounds, panelWidth, canvasHeight, {
+      return canvasClipWheelCamera(base, e.deltaX, e.deltaY, panLimit, panelWidth, canvasHeight, {
         zoom: e.ctrlKey || e.metaKey,
         unboundedPan: unboundedPanning,
         cameraOptions,
@@ -521,7 +525,7 @@ export function CanvasClipPanel({
         },
       })
     })
-  }, [bounds, cameraOptions, canvasHeight, mainEditor, panelWidth, plannedCamera, readOnlyCameraInteraction, unboundedPanning, wheelToMain])
+  }, [bounds, panLimit, cameraOptions, canvasHeight, mainEditor, panelWidth, plannedCamera, readOnlyCameraInteraction, unboundedPanning, wheelToMain])
 
   useEffect(() => {
     const panel = panelRef.current
@@ -562,7 +566,7 @@ export function CanvasClipPanel({
       }
       setInteractiveCamera(prev => {
         const base = prev ?? restingCameraRef.current
-        return canvasClipWheelCamera(base, deltaX, deltaY, bounds, panelWidth, canvasHeight, {
+        return canvasClipWheelCamera(base, deltaX, deltaY, panLimit, panelWidth, canvasHeight, {
           zoom: !!e.data.ctrlKey || !!e.data.metaKey,
           unboundedPan: unboundedPanning,
           cameraOptions,
@@ -571,7 +575,7 @@ export function CanvasClipPanel({
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [bounds, cameraOptions, canvasHeight, mainEditor, panelWidth, plannedCamera, readOnly, requestedShapeIdsKey, unboundedPanning, viewportId, wheelToMain])
+  }, [bounds, panLimit, cameraOptions, canvasHeight, mainEditor, panelWidth, plannedCamera, readOnly, requestedShapeIdsKey, unboundedPanning, viewportId, wheelToMain])
 
   useEffect(() => {
     if (!readOnly) return
