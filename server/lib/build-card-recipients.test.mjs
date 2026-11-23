@@ -96,3 +96,17 @@ test('the app lane address resolves live on-call holders through the chat filter
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('cloud seats on a daemonless route are not asked about and do not make the lookup incomplete', async () => {
+  const asked = []
+  const lookup = await workingAgentLookup({ getAliveAgents: async () => [
+    { id: 'fleet:local', route_daemon_key: 'mini:testing', runtime_status: { kind: 'ai', status: 'awake' } },
+    { id: 'fleet:cloud', route_daemon_key: 'claude-cloud-david:cloud', runtime_status: { kind: 'ai', status: 'awake' } },
+  ] }, 'paper', async (key, _op, params) => {
+    asked.push(key)
+    return { outcomes: params.agent_ids.map(agentId => ({ agentId, outcome: 'match' })) }
+  }, { daemonless: key => key === 'claude-cloud-david:cloud' })
+  assert.deepEqual(asked, ['mini:testing'])
+  assert.deepEqual(lookup.agentIds, ['fleet:local'])
+  assert.deepEqual(lookup.incomplete, [])
+})

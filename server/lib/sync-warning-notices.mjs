@@ -17,7 +17,7 @@ import { workingAgentLookup, reportWorkingAgentLookup, tellAppLaneSafely } from 
 
 export const SYNC_WARNING_DEDUP_MS = 5 * 60 * 1000
 
-export function createSyncWarningNotices({ fleetStore, sendDaemonEphemeral, tellAppLane = async () => null, broadcastEvent = () => {}, now = Date.now }) {
+export function createSyncWarningNotices({ fleetStore, sendDaemonEphemeral, daemonless = () => false, tellAppLane = async () => null, broadcastEvent = () => {}, now = Date.now }) {
   // key → { eventIds, count, lastSeen, baseText, condition }
   const slots = new Map()
 
@@ -54,7 +54,7 @@ export function createSyncWarningNotices({ fleetStore, sendDaemonEphemeral, tell
       }, baseText)
     }
 
-    const lookup = project && fleetStore ? await workingAgentLookup(fleetStore, project, sendDaemonEphemeral) : { agentIds: [], incomplete: [] }
+    const lookup = project && fleetStore ? await workingAgentLookup(fleetStore, project, sendDaemonEphemeral, { daemonless }) : { agentIds: [], incomplete: [] }
     const working = lookup.agentIds
     if (working.length) {
       const recipients = []

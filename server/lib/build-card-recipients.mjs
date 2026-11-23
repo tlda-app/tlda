@@ -38,7 +38,9 @@ export function buildCardRecipients({ subscribers = [], diagnostic = false, edit
 
 // Runtime belongs to the server; bound directories belong to each daemon.
 // An incomplete lookup retains confirmed matches but cannot establish absence.
-export async function workingAgentLookup(fleetStore, project, sendDaemonEphemeral) {
+// A seat on a daemonless route (a cloud machine) has no daemon to ask and no
+// locally bound directory, so it is not a candidate rather than a failure.
+export async function workingAgentLookup(fleetStore, project, sendDaemonEphemeral, { daemonless = () => false } = {}) {
   const result = { agentIds: [], incomplete: [], observedAt: new Date().toISOString() }
   const fail = (agentId, daemonKey, reason) => result.incomplete.push({ agentId, daemonKey, reason })
   let agents
@@ -61,6 +63,7 @@ export async function workingAgentLookup(fleetStore, project, sendDaemonEphemera
       fail(agent.id, null, 'daemon route unavailable')
       continue
     }
+    if (daemonless(key)) continue
     if (!groups.has(key)) groups.set(key, new Set())
     groups.get(key).add(agent.id)
   }

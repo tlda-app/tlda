@@ -2280,6 +2280,7 @@ async function tellAppLane(text, metadata = {}) {
 const syncWarningNotices = createSyncWarningNotices({
   fleetStore,
   sendDaemonEphemeral,
+  daemonless,
   tellAppLane,
   broadcastEvent: (...args) => broadcastEvent(...args),
 })
@@ -4087,7 +4088,7 @@ onGlobalEvent(async (event) => {
     }
     const lookup = editedBy && !editorIsHuman
       ? { agentIds: [], incomplete: [] }
-      : await workingAgentLookup(fleetStore, docName, sendDaemonEphemeral)
+      : await workingAgentLookup(fleetStore, docName, sendDaemonEphemeral, { daemonless })
     const workingAgents = lookup.agentIds
     for (const agentId of workingAgents) {
       if (!subs.includes(agentId)) await fleetStore.chat('fleet:tlda', agentId, cardText, metadata)
@@ -5058,7 +5059,7 @@ async function emitKatexErrorCard(docName, error, page) {
   for (const agentId of subs) {
     await fleetStore.chat('fleet:tlda', agentId, text, metadata)
   }
-  const lookup = await workingAgentLookup(fleetStore, docName, sendDaemonEphemeral)
+  const lookup = await workingAgentLookup(fleetStore, docName, sendDaemonEphemeral, { daemonless })
   for (const agentId of lookup.agentIds) {
     if (!subs.has(agentId)) await fleetStore.chat('fleet:tlda', agentId, text, metadata)
   }
@@ -5079,7 +5080,7 @@ async function emitRuntimeErrorCard(docName, error, page, kind) {
   }
   const subs = new Set(await tldaFeedback.deliverySubscribers(docName))
   for (const agentId of subs) await fleetStore.chat('fleet:tlda', agentId, text, metadata)
-  const lookup = await workingAgentLookup(fleetStore, docName, sendDaemonEphemeral)
+  const lookup = await workingAgentLookup(fleetStore, docName, sendDaemonEphemeral, { daemonless })
   for (const agentId of lookup.agentIds) {
     if (!subs.has(agentId)) await fleetStore.chat('fleet:tlda', agentId, text, metadata)
   }
