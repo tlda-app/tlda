@@ -72,3 +72,19 @@ test('a recorded owner route does not fall back when its daemon is absent', asyn
     error => error.code === 'NO_DAEMON',
   )
 })
+
+test('a person\'s path is read without an agent cwd only when it is absolute', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-person-path-'))
+  try {
+    writeFileSync(join(dir, 'todo.md'), 'person todo')
+    const artifacts = createLocalArtifacts({
+      getServerUrl: () => 'http://unused',
+      getFleetServerUrl: () => 'http://unused',
+      resolveAgentCwd: () => null,
+    })
+    assert.deepEqual(await artifacts.handlers['read-document-text']({ path: join(dir, 'todo.md') }), { text: 'person todo' })
+    await assert.rejects(artifacts.handlers['read-document-text']({ path: 'todo.md' }), /not an absolute path/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

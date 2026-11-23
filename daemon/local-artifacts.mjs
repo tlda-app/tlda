@@ -7,9 +7,15 @@ import { MATERIALIZATION_MAX_BYTES, materializeAttachmentBytes } from '../shared
 import { processMessageText } from '../shared/message-processing.mjs'
 
 export function createLocalArtifacts({ getServerUrl, getFleetServerUrl, resolveAgentCwd }) {
+  // With agent_id, the path is the agent's, relative to its working directory.
+  // Without one it is a person's, from a message they sent: a person has no
+  // working directory here, so only an absolute or home path names a file.
   async function readDocumentText({ path: filePath, agent_id }) {
-    const cwd = resolveAgentCwd?.(agent_id)
-    if (!cwd) throw new Error(`agent cwd unavailable for ${agent_id || 'unknown agent'}`)
+    const cwd = agent_id ? resolveAgentCwd?.(agent_id) : null
+    if (agent_id && !cwd) throw new Error(`agent cwd unavailable for ${agent_id}`)
+    if (!agent_id && !path.isAbsolute(filePath) && !filePath.startsWith('~/')) {
+      throw new Error(`${filePath} is not an absolute path, and a person's path has no working directory to resolve it against`)
+    }
     const abs = resolveFilePath(filePath, cwd)
     // A path named in chat is read for whoever opens the message, so the
     // credential stores a chat attachment may not carry are refused here too.
