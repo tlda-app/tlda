@@ -12,7 +12,7 @@ import { normalizeChatDisplayMathDelimiters } from '../shared/chat-math-normaliz
 import { rewriteBareLocalPaths } from '../shared/chat-local-link-safety.mjs'
 import { renderChatLine, esc, timeShort } from '../src/fleet/chat-render.mjs'
 import { groupFleetSearchResults } from '../shared/fleet-search-query.mjs'
-import { autoDereferenceChatHtml, documentPreviewTarget, slidePreviewTarget } from '../src/fleet/reference-preview.mjs'
+import { autoDereferenceChatHtml, documentPreviewTarget, loadDocumentLinkPreview, slidePreviewTarget } from '../src/fleet/reference-preview.mjs'
 import { renderActivityGroup } from '../src/fleet/activity-render.mjs'
 import * as markdownChipHover from '../src/shapes/markdown-chip-hover.mjs'
 import { convertChatEvent } from '../src/fleet/convert-chat-event.mjs'
@@ -87,7 +87,7 @@ function setup(html = '', overrides = {}, fetchImpl = null) {
       return { events: [{ id: 102, type: 'delegate', from: 'fleet:reader' }, { id: 101, type: 'delegate', from: 'fleet:reader' }] }
     } },
     '../wm/annotation-viewer-surface': { dispatchManagedAnnotationViewerRequest: request => opened.push(request) },
-    '../fleet/reference-preview.mjs': { documentPreviewTarget, slidePreviewTarget },
+    '../fleet/reference-preview.mjs': { documentPreviewTarget, slidePreviewTarget, loadDocumentLinkPreview: (value, base) => loadDocumentLinkPreview(value, base, globals.fetch) },
     '../slideFramePlace': { resolveSlideFrame: async () => ({ deck: true, at: { indexh: 2, indexv: 0 } }) },
     // TeX source places are exercised in source-map-references.test.ts; these
     // addresses are not source places.
@@ -809,6 +809,27 @@ test('a document shared in a live message is pre-opened on arrival, bounded and 
   assert.match(chatSource, /applyChatMarks\(el\)\n\s*preopenSharedChatDocuments\(el\)/)
 })
 
+test('a place link to a page the server does not have reports the hover\'s 404 on click, not a "Not built" card', async () => {
+  // Row 9: a LaTeX project's preamble line has no page. Row 13: a PDF project
+  // has no `.html` route. Both projects are built; the address is what is missing.
+  for (const [href, file] of [['/docs/paper/main.html#L40', 'main.tex'], ['/docs/paper-pdf/paper.html', 'paper.pdf']]) {
+    const heads = []
+    const [page, hash = ''] = href.split('#')
+    const route = page.replace(/^\/docs\/([^/]+)\//, '/docs/$1/app/') + (hash ? `#${hash}` : '')
+    const h = setup(`<a class="chat-link" target="_blank" data-doc-url="${page}" href="${route}">place</a>`, {}, async (url, init) => {
+      if (init?.method === 'HEAD') { heads.push(url); return { ok: false, status: 404 } }
+      return { ok: true, json: async () => ({}) }
+    })
+    h.imports['./document-download.mjs'].documentSourceFile = async () => ({ owner: href.split('/')[2], file })
+    const errors = []
+    assert.equal(h.api.openChatPlaceLink({ markHistoryStoppingPoint() {}, getCurrentPageId: () => 'page:main' }, h.target, null, error => errors.push(error)), true)
+    for (let i = 0; i < 5; i++) await settled()
+    assert.deepEqual(heads, [`https://app.example.test${href}`], `${href}: the click checks the address the hover checks`)
+    assert.deepEqual(errors, ['Could not open place: Document unavailable (HTTP 404).'], `${href}: the click reports the hover's finding`)
+    assert.equal(h.opened.length, 0, `${href}: no card that can only say "Not built"`)
+  }
+})
+
 test('a failed hover lookup is reported on click without opening a misleading card', async () => {
   const h = setup('<a class="chat-link" data-doc-url="/docs/course/proposal.html" href="/docs/course/proposal.html">proposal</a>')
   h.imports['./document-download.mjs'].documentSourceFile = async () => { throw new Error('Source metadata answered HTTP 503') }
@@ -1172,7 +1193,7 @@ for (const file of ['chapter.qmd', 'paper.tex', 'handout.pdf']) {
     assert.equal(h.opened.length, 1, 'the card a chat link to this page opens')
     assert.equal(h.opened[0][3].url, '/docs/notes/chapter.html')
     assert.equal(h.opened[0][3].line, 4, 'at the linked place')
-    assert.deepEqual(h.calls, [], 'the click path for this type adds nothing to the project')
+    assert.deepEqual(h.calls.filter(call => call.method !== 'HEAD'), [], 'the click path for this type adds nothing to the project')
   })
 }
 

@@ -338,8 +338,14 @@ export async function indexUnloadedPageAnchors(editor: Editor, document: SvgDocu
     const svgText = getSvgText(page.shapeId)
       ?? await fetchCachedSvgPage(url, buildHash, { cold: true, buildReadyAt: sentinel?.props?.buildReadyAt })
     if (svgText === null) return
-    const views = new DOMParser().parseFromString(svgText, 'image/svg+xml').querySelectorAll('view')
-    for (const view of views) {
+    const svgDoc = new DOMParser().parseFromString(svgText, 'image/svg+xml')
+    // A <view> is placed against its page's viewBox; without it a link lands
+    // at the top of the page rather than at its destination.
+    const pageViewBox = svgDoc.documentElement.getAttribute('viewBox')?.split(/\s+/).map(Number)
+    if (!svgViewBoxStore.has(page.shapeId) && pageViewBox?.length === 4 && pageViewBox.every(Number.isFinite)) {
+      svgViewBoxStore.set(page.shapeId, { minX: pageViewBox[0], minY: pageViewBox[1], width: pageViewBox[2], height: pageViewBox[3] })
+    }
+    for (const view of svgDoc.querySelectorAll('view')) {
       const id = view.getAttribute('id')
       if (id && !anchorIndex.has(id)) anchorIndex.set(id, { pageShapeId: page.shapeId, viewBox: view.getAttribute('viewBox') || undefined })
     }

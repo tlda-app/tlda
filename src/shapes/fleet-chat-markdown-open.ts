@@ -18,7 +18,7 @@ import { fleetSearchResultAgentChatFilter } from '../../shared/filter-semantics.
 import { fleetFilterForPillDrop } from './fleet-pill-drop-filter'
 import type { AnnotationViewerSlideFrame } from '../wm/annotation-viewer-surface'
 import { dispatchManagedAnnotationViewerRequest } from '../wm/annotation-viewer-surface'
-import { documentPreviewTarget, slidePreviewTarget } from '../fleet/reference-preview.mjs'
+import { documentPreviewTarget, loadDocumentLinkPreview, slidePreviewTarget } from '../fleet/reference-preview.mjs'
 import { resolveSlideFrame } from '../slideFramePlace'
 import { resolveSourcePlace } from '../sourceMap'
 import { updateReferenceDocviews } from '../docviewReference'
@@ -258,6 +258,14 @@ export async function openChatDocument(editor: Editor, clientPoint: { x: number;
       })
     }
     return opened
+  }
+  if (!/\.(md|markdown)$/i.test(file)) {
+    // A card loads this same address. When the server answers it with an
+    // error, the card can only say "Not built", which is false for a built
+    // project whose place names no page (a LaTeX preamble line, a PDF's
+    // `.html`). Report what the link's hover reports instead.
+    const availability = await loadDocumentLinkPreview(href, window.location.href)
+    if (availability.state === 'unavailable' && 'label' in availability) throw new Error(availability.label)
   }
   beforeCreate?.()
   if (/\.(md|markdown)$/i.test(file)) {

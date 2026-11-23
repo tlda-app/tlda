@@ -8,6 +8,99 @@ import { createDocumentManifest } from './document-manifest.mjs'
 
 const execFile = promisify(execFileCb)
 
+function escapeXmlAttr(value) {
+  return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+}
+
+function round(value) { return Math.round(value * 1000) / 1000 }
+
+/**
+ * Read the link annotations of a PDF: each one's rectangle on its page and
+ * either the page position it jumps to or the URI it opens.
+ *
+ * `pdftocairo -svg` draws a page's content and drops its annotations, so a
+ * PDF project rendered with it has no links. The links are put back as the
+ * same SVG elements dvisvgm writes for a LaTeX page — an `<a>` over the link's
+ * rectangle and a `<view>` at its destination — so the viewer's existing link
+ * handling serves both. Like dvisvgm, a link to another page names that page's
+ * file (`<target>-page-N.svg#id`); the viewer resolves it inside the document,
+ * reading the target page's anchors first if it has not loaded.
+ *
+ * Coordinates are returned in each page's SVG space as pdftocairo draws it:
+ * points, origin at the crop box's top-left, y downward. A rotated page is
+ * drawn turned, and its links are not placed (returned empty).
+ */
+export async function readPdfLinks(pdfPath, target) {
+  const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs')
+  const loading = getDocument({ data: new Uint8Array(readFileSync(pdfPath)), verbosity: 0, isEvalSupported: false })
+  try {
+    const pdf = await loading.promise
+    const pages = []
+    for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
+      const page = await pdf.getPage(pageNumber)
+      pages.push({ view: page.view, rotate: page.rotate, annotations: page.rotate % 360 === 0 ? await page.getAnnotations({ intent: 'display' }) : [] })
+    }
+    const views = pages.map(() => [])
+    const destinationIds = new Map()
+    const destinationView = async (dest) => {
+      const explicit = typeof dest === 'string' ? await pdf.getDestination(dest) : dest
+      if (!Array.isArray(explicit) || !explicit.length) return null
+      const ref = explicit[0]
+      const index = Number.isInteger(ref) ? ref : await pdf.getPageIndex(ref).catch(() => -1)
+      const destinationPage = pages[index]
+      if (!destinationPage || destinationPage.rotate % 360 !== 0) return null
+      const [x0, , x1, y1] = destinationPage.view
+      const kind = explicit[1]?.name
+      const args = explicit.slice(2)
+      const top = kind === 'XYZ' ? args[1] : kind === 'FitH' || kind === 'FitBH' ? args[0] : kind === 'FitR' ? args[3] : null
+      const y = typeof top === 'number' ? Math.max(0, Math.min(y1 - destinationPage.view[1], y1 - top)) : 0
+      const key = `${index}:${round(y)}`
+      let id = destinationIds.get(key)
+      if (!id) {
+        id = `p${index + 1}-pdfdest-${views[index].length + 1}`
+        destinationIds.set(key, id)
+        views[index].push({ id, viewBox: `0 ${round(y)} ${round(x1 - x0)} ${round(destinationPage.view[3] - destinationPage.view[1])}` })
+      }
+      return { id, page: index + 1 }
+    }
+    const links = []
+    for (const [pageIndex, page] of pages.entries()) {
+      const [x0, , , y1] = page.view
+      const pageLinks = []
+      for (const annotation of page.annotations) {
+        if (annotation.subtype !== 'Link' || !Array.isArray(annotation.rect)) continue
+        const [ax0, ay0, ax1, ay1] = annotation.rect
+        const rect = { x: round(Math.min(ax0, ax1) - x0), y: round(y1 - Math.max(ay0, ay1)), width: round(Math.abs(ax1 - ax0)), height: round(Math.abs(ay1 - ay0)) }
+        if (!(rect.width > 0 && rect.height > 0)) continue
+        if (annotation.url) {
+          pageLinks.push({ ...rect, href: annotation.url, title: annotation.url })
+        } else if (annotation.dest) {
+          const destination = await destinationView(annotation.dest)
+          const file = destination && destination.page !== pageIndex + 1 ? `${target}-page-${destination.page}.svg` : ''
+          if (destination) pageLinks.push({ ...rect, href: `${file}#${destination.id}`, title: typeof annotation.dest === 'string' ? annotation.dest : `page.${destination.page}` })
+        }
+      }
+      links.push(pageLinks)
+    }
+    return pages.map((_, index) => ({ links: links[index], views: views[index] }))
+  } finally {
+    await loading.destroy()
+  }
+}
+
+/** Append a page's link layer (from `readPdfLinks`) to its pdftocairo SVG. */
+export function addPdfLinkLayer(svg, { links = [], views = [] } = {}) {
+  if (!links.length && !views.length) return svg
+  const layer = [
+    ...views.map(view => `<view id="${escapeXmlAttr(view.id)}" viewBox="${view.viewBox}"/>`),
+    ...links.map(link => `<a xlink:href="${escapeXmlAttr(link.href)}"${link.title ? ` xlink:title="${escapeXmlAttr(link.title)}"` : ''}>`
+      + `<rect x="${link.x}" y="${link.y}" width="${link.width}" height="${link.height}" fill="transparent" pointer-events="all"/></a>`),
+  ].join('\n')
+  const end = svg.lastIndexOf('</svg>')
+  if (end < 0) throw new Error('pdftocairo SVG has no closing </svg> to append the link layer to')
+  return `${svg.slice(0, end)}<g>\n${layer}\n</g>\n${svg.slice(end)}`
+}
+
 function decodeXml(value) {
   return value
     .replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Number(code)))
@@ -106,6 +199,7 @@ export async function extractPdfArtifacts({ pdfPath, outDir, target, project, ou
   const { stdout: infoText } = await execFile('pdfinfo', [pdfPath], { encoding: 'utf8' })
   const info = parsePdfInfo(infoText)
   const pages = []
+  const pageLinks = await readPdfLinks(pdfPath, target)
 
   for (let pageNumber = 1; pageNumber <= info.pages; pageNumber++) {
     const size = pageNumber === 1 ? { width: info.width, height: info.height } : await pageSize(pdfPath, pageNumber)
@@ -115,7 +209,8 @@ export async function extractPdfArtifacts({ pdfPath, outDir, target, project, ou
     })
     // Namespace this page's ids before anything can load it beside another page.
     const svgPath = join(outDir, svgFile)
-    writeFileSync(svgPath, namespaceSvgIds(readFileSync(svgPath, 'utf8'), `p${pageNumber}-`))
+    // The link layer is added after, with ids already unique across pages.
+    writeFileSync(svgPath, addPdfLinkLayer(namespaceSvgIds(readFileSync(svgPath, 'utf8'), `p${pageNumber}-`), pageLinks[pageNumber - 1]))
     const { stdout: bboxXml } = await execFile('pdftotext', ['-f', String(pageNumber), '-l', String(pageNumber), '-bbox-layout', pdfPath, '-'], {
       encoding: 'utf8',
       maxBuffer: 50 * 1024 * 1024,
