@@ -22,7 +22,7 @@
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { buildDaemonActivityRecord } from '../server/lib/daemon-activity-ingest.mjs'
 import { FleetStore } from '../server/lib/fleet-store.mjs'
@@ -40,14 +40,15 @@ const url = arg('--url')
 const fleetDb = arg('--fleet-db')
 const shots = arg('--shots')
 const project = arg('--project')
-if (!url || !fleetDb) {
+const invokedDirectly = import.meta.url === pathToFileURL(process.argv[1]).href
+if (invokedDirectly && (!url || !fleetDb)) {
   console.error('usage: fold-collapse-reachable.browser.mjs --url URL --fleet-db PATH [--shots DIR]')
   process.exit(2)
 }
 
 const recorded = JSON.parse(readFileSync(path.join(here, 'fixtures/fold-collapse-recorded-events.json'), 'utf8'))
 
-async function seed() {
+export async function seed(fleetDb) {
   const store = new FleetStore(fleetDb, { taskDoc: false })
   const have = new Set(store.db.prepare('SELECT id FROM agents').all().map(r => r.id))
   const seeded = store.db.prepare("SELECT metadata FROM events WHERE type = 'activity'").all()
@@ -70,7 +71,7 @@ async function seed() {
 }
 
 // Each fold: how to find it, how to open it, and how to tell it is open.
-const FOLDS = [
+export const FOLDS = [
   {
     name: 'reasoning (Antigravity thinking, activity#10669115)',
     fold: '.activity-reasoning-block:has(.reasoning-expand)',
@@ -91,10 +92,10 @@ const FOLDS = [
   },
 ]
 
-async function main() {
-  await seed()
-  const browser = await chromium.launch()
-    const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 2 })
+// Opens the preview with its chat filtered to the recorded agents, placed and
+// sized the same way on every build, and waits for the events to draw.
+export async function openChat(browser, url, project) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 2 })
   await page.goto(`${url}/?name=root${project ? `&project=${encodeURIComponent(project)}` : ''}`, { waitUntil: 'domcontentloaded' })
   // The chat the preview opens with has no filter. Point it at the agents the
   // recorded events came from, as dropping their names onto it would.
@@ -119,6 +120,13 @@ async function main() {
   }, names)
   await page.waitForSelector('.fleet-chat-log .chat-activity-card', { timeout: 60_000 })
   await page.waitForTimeout(1500)
+  return page
+}
+
+async function main() {
+  await seed(fleetDb)
+  const browser = await chromium.launch()
+  const page = await openChat(browser, url, project)
   let failed = 0
   for (const [i, spec] of FOLDS.entries()) {
     const fold = page.locator(`.fleet-chat-log ${spec.fold}`).first()
@@ -176,4 +184,4 @@ async function main() {
   process.exit(failed ? 1 : 0)
 }
 
-main().catch(err => { console.error(err); process.exit(1) })
+if (invokedDirectly) main().catch(err => { console.error(err); process.exit(1) })
