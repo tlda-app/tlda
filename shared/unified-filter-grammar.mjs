@@ -185,6 +185,9 @@ export function parseUnifiedFilter(input, { sort = 'agent' } = {}) {
  */
 function parseIdLiteral(rest, token) {
   const canonical = parseCanonicalEventReference(rest)
+  // An untyped reference -- a bare id of six or more digits, `#<id>`,
+  // `event#<id>` -- names no type, and `type:` of nothing matches no row.
+  if (canonical && !canonical.type) return { t: 'id', v: canonical.id }
   if (canonical) return { t: 'and', l: { t: 'id', v: canonical.id }, r: { t: 'type', v: canonical.type } }
   if (!/^\d+$/.test(rest) || !Number.isSafeInteger(Number(rest)) || Number(rest) <= 0) {
     throw new Error(`filter parse error: "${token}" is not a message id. Pass the number an id: prefix carries (e.g. id:2923649), or its canonical form (e.g. id:chat#2923649).`)

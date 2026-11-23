@@ -14,6 +14,7 @@ import { threadAgentRequest } from './thread-agent-request.mjs'
 import { decodeFilterEntities, parseMessageFilter } from '../../shared/fleet-labels.mjs'
 import { buildFleetSearchFilters, parseSearchQuery } from './search-query.ts'
 import { MAX_THREAD_PAGE_SIZE } from '../../shared/fleet-search-limits.mjs'
+import { parseCanonicalEventReference } from '../../shared/canonical-references.mjs'
 
 // `since`/`until` are relative to when the thread call ran, not to now: "2h"
 // meant two hours before the agent read it. Anchor the shorthand on the
@@ -60,9 +61,22 @@ export function threadWindow(descriptor) {
 // `anchorMs` reaches the query parser for the same reason it does in
 // `semanticSearchRequest`: a recorded filter can carry `since:30m`, and that
 // span meant thirty minutes before the call that wrote it. Omitted, unchanged.
+// The id a `thread({message_id})` call read, parsed the way `thread` parses it
+// (mcp-server/fleet-tools.mjs): the bare number or its canonical `chat#<id>`.
+function recordedMessageId(value) {
+  if (value === undefined || value === null || value === '') return null
+  const raw = String(value).trim()
+  const canonical = parseCanonicalEventReference(raw)
+  const id = canonical ? canonical.id : Number(raw)
+  return Number.isSafeInteger(id) && id > 0 ? id : null
+}
+
 export function threadSearchRequest(descriptor, agent, currentProject, anchorMs = undefined) {
   const view = descriptor?.view || {}
-  const agentRequest = threadAgentRequest(descriptor, agent, currentProject)
+  // `thread` reads a named message before it looks at anything else, so the
+  // card replays that read: the one row `id:` names.
+  const messageId = recordedMessageId(view.message_id)
+  const agentRequest = messageId ? null : threadAgentRequest(descriptor, agent, currentProject)
   const filters = agentRequest?.filters || { eventOnly: true, historyOnly: true, currentProject, throwOnError: true }
   // `me` is lexically bound to the activity row's caller. Keep the recorded
   // expression unchanged while evaluating it in the environment that issued it.
@@ -73,7 +87,9 @@ export function threadSearchRequest(descriptor, agent, currentProject, anchorMs 
   const { since, until, pageSize } = threadWindow(descriptor)
   if (since) filters.since = since
   if (until) filters.before = until
-  if (!agentRequest) {
+  if (messageId) {
+    filters.filterExpression = `id:${messageId}`
+  } else if (!agentRequest) {
     // A stored filter can arrive HTML-escaped, and this card re-runs it to draw
     // itself — so the reader sees `juxtaposition is not valid syntax in "skip
     // &lt;&gt; staff-lead"`, which blames the grammar for something the grammar
