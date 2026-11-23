@@ -5485,15 +5485,34 @@ function FleetChatInner({ shape }: { shape: any }) {
       if (hoverSeq !== chipHoverSeq) return
       if (dragCoordinator.isActive || hasActiveFleetPill()) return
       prefetchChatDocument(chip)
+      // The message the chip is in, read before anything is awaited.
+      const chipRow = chip.closest('[data-msg-id]') as HTMLElement | null
+      const msgId = chipRow?.dataset.msgId || ''
+      const chipIndex = chipRow ? Array.from(chipRow.querySelectorAll(chipPreviewSelector)).indexOf(chip) : -1
+      // A row is drawn again while its chip is open: a person's own message to
+      // an agent turns queued and back as that agent starts and stops thinking
+      // (chat-render.mjs isQueued). The chip is then the same chip in the new
+      // row, at the same place, with the same markup.
+      const liveChip = (): HTMLElement | null => {
+        if (chip.isConnected) return chip
+        if (!/^\d+$/.test(msgId) || chipIndex < 0) return null
+        const again = logEl?.querySelector(`[data-msg-id="${msgId}"]`)?.querySelectorAll<HTMLElement>(chipPreviewSelector)[chipIndex]
+        return again && again.outerHTML === chip.outerHTML ? again : null
+      }
+      const chipBox = () => (liveChip() || chip).getBoundingClientRect()
+      const liveEye = () => {
+        const sibling = liveChip()?.previousElementSibling as HTMLElement | null | undefined
+        return sibling?.classList.contains('tlda-preview-eye') ? sibling : eye
+      }
       // Still wanted until the eye's leave or dismissal path (onChipOut) moves
       // the sequence on. Not `:hover`: a tap on the eye sets no hover on a
       // touch screen, since the eye cancels the press the mouse events come from.
-      const stillHovered = () => hoverSeq === chipHoverSeq && chip.isConnected
+      const stillHovered = () => hoverSeq === chipHoverSeq && !!liveChip()
       const showPopover = (html: string) => {
         const popover = document.createElement('div')
         popover.className = 'chip-hover-popover fleet-chat-shape'
         popover.innerHTML = html
-        const chipRect = chip.getBoundingClientRect()
+        const chipRect = chipBox()
         Object.assign(popover.style, { position: 'fixed', left: `${chipRect.left}px`,
           bottom: `${window.innerHeight - chipRect.top + 4}px`, zIndex: '10000' })
         mountChipPreview(popover)
@@ -5525,20 +5544,20 @@ function FleetChatInner({ shape }: { shape: any }) {
             bounds: { x: bounds.x, y: bounds.y, w: bounds.w, h: bounds.h },
             shapeIds: [found.id],
             label: chip.textContent?.trim() || markdown.path,
-            chipRect: chip.getBoundingClientRect(),
+            chipRect: chipBox(),
             useFullBounds: true,
             owner: currentManagedSurfaceOwner(),
             source: `${shape.id}:markdown-chip`,
             viewport: managedViewportSize(),
           })
-          eye.addEventListener('mouseleave', hideSlideUnlessIntoViewer, { once: true })
+          liveEye().addEventListener('mouseleave', hideSlideUnlessIntoViewer, { once: true })
           return
         }
         let html: string | undefined
         let problem: string | undefined
         try {
           html = await loadMarkdownChipPreview({ path: markdown.path, url: markdown.url,
-            eventId: Number((chip.closest('[data-msg-id]') as HTMLElement | null)?.dataset.msgId) || null,
+            eventId: Number(msgId) || null,
             base: window.location.href, signal: controller.signal })
         } catch (error) {
           if (controller.signal.aborted) return
@@ -5549,13 +5568,13 @@ function FleetChatInner({ shape }: { shape: any }) {
           surfaceKey: `${shape.id}:markdown-preview:${markdown.path}`,
           bounds: { x: 0, y: 0, w: 1, h: 1 },
           label: chip.textContent?.trim() || markdown.path,
-          chipRect: chip.getBoundingClientRect(), owner: currentManagedSurfaceOwner(),
+          chipRect: chipBox(), owner: currentManagedSurfaceOwner(),
           source: `${shape.id}:markdown-chip`, viewport: managedViewportSize(),
           frame: { mode: 'section', path: '', href: markdown.url || '', at: null,
             markdownSource: { path: markdown.path, url: markdown.url, projectName: project, sourceShapeId: shape.id },
             place: { kind: 'slide', slideId: '' }, srcDoc: html, problem },
         })
-        eye.addEventListener('mouseleave', hideSlideUnlessIntoViewer, { once: true })
+        liveEye().addEventListener('mouseleave', hideSlideUnlessIntoViewer, { once: true })
         return
       }
       if (ref.taskRef) return showLoaded(loadTaskReferencePreview(ref.taskRef, getAgents()))
@@ -5569,8 +5588,7 @@ function FleetChatInner({ shape }: { shape: any }) {
         const file = ref.fileRef ? parseFileReference(ref.fileRef)
           : chip.classList.contains('file-line-ref') ? { path: ref.file || '', line: Number(ref.line) || null, endLine: Number(ref.endLine) || null }
           : { path: ref.path || '', line: null, endLine: null }
-        const eventId = Number((chip.closest('[data-msg-id]') as HTMLElement | null)?.dataset.msgId) || null
-        return showLoaded(loadFileReferencePreview({ eventId, ...file }))
+        return showLoaded(loadFileReferencePreview({ eventId: Number(msgId) || null, ...file }))
       }
       if (ref.canvasPlaceRef) {
         const place = ref.canvasPlaceRef
@@ -5578,8 +5596,8 @@ function FleetChatInner({ shape }: { shape: any }) {
         const href = place.startsWith('anchor:')
           ? resolveCanvasPlaceHref('anchor', place.slice('anchor:'.length))
           : resolveCanvasPlaceHref('slide-num', slide, Number(frame) || null)
-        if (href && await showAnySlidePreview(href, chip.getBoundingClientRect(), `${shape.id}:canvas-place`, stillHovered)) {
-          eye.addEventListener('mouseleave', hideSlideUnlessIntoViewer, { once: true })
+        if (href && await showAnySlidePreview(href, chipBox(), `${shape.id}:canvas-place`, stillHovered)) {
+          liveEye().addEventListener('mouseleave', hideSlideUnlessIntoViewer, { once: true })
           return
         }
         if (stillHovered()) {
@@ -5599,10 +5617,10 @@ function FleetChatInner({ shape }: { shape: any }) {
       const linkHref = chip.getAttribute('href') || ''
       if (chip.tagName === 'A' && !chip.hasAttribute('data-token')
         && (slidePreviewTarget(linkHref, window.location.href) || documentPreviewTarget(linkHref, window.location.href))) {
-        const opened = await showAnySlidePreview(chip.getAttribute('href') || '', chip.getBoundingClientRect(), `${shape.id}:slide-link`,
+        const opened = await showAnySlidePreview(chip.getAttribute('href') || '', chipBox(), `${shape.id}:slide-link`,
           stillHovered)
         if (opened) {
-          eye.addEventListener('mouseleave', hideSlideUnlessIntoViewer, { once: true })
+          liveEye().addEventListener('mouseleave', hideSlideUnlessIntoViewer, { once: true })
           return
         }
         if (!stillHovered()) return
@@ -5617,7 +5635,7 @@ function FleetChatInner({ shape }: { shape: any }) {
         const popover = document.createElement('div')
         popover.className = 'chip-hover-popover fleet-chat-shape'
         popover.innerHTML = result.html
-        const chipRect = chip.getBoundingClientRect()
+        const chipRect = chipBox()
         Object.assign(popover.style, { position: 'fixed', left: `${chipRect.left}px`,
           bottom: `${window.innerHeight - chipRect.top + 4}px`, zIndex: '10000' })
         mountChipPreview(popover)
@@ -5629,7 +5647,7 @@ function FleetChatInner({ shape }: { shape: any }) {
         const popover = document.createElement('div')
         popover.className = 'chip-hover-popover fleet-chat-shape'
         popover.innerHTML = html
-        const chipRect = chip.getBoundingClientRect()
+        const chipRect = chipBox()
         Object.assign(popover.style, { position: 'fixed', left: `${chipRect.left}px`,
           bottom: `${window.innerHeight - chipRect.top + 4}px`, zIndex: '10000' })
         mountChipPreview(popover)
@@ -5645,7 +5663,7 @@ function FleetChatInner({ shape }: { shape: any }) {
         const popover = document.createElement('div')
         popover.className = 'chip-hover-popover fleet-chat-shape'
         popover.innerHTML = rendered
-        const chipRect = chip.getBoundingClientRect()
+        const chipRect = chipBox()
         popover.style.position = 'fixed'
         popover.style.left = `${chipRect.left}px`
         popover.style.bottom = `${window.innerHeight - chipRect.top + 4}px`
@@ -5668,7 +5686,7 @@ function FleetChatInner({ shape }: { shape: any }) {
         const popover = document.createElement('div')
         popover.className = 'chip-hover-popover fleet-chat-shape'
         popover.innerHTML = `<div class="chat-activity-inline-wrap">${card.outerHTML}</div>`
-        const chipRect = chip.getBoundingClientRect()
+        const chipRect = chipBox()
         popover.style.position = 'fixed'
         popover.style.left = `${chipRect.left}px`
         popover.style.bottom = `${window.innerHeight - chipRect.top + 4}px`
@@ -5721,7 +5739,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       }
       popover.innerHTML = rendered
 
-      const chipRect = chip.getBoundingClientRect()
+      const chipRect = chipBox()
       popover.style.position = 'fixed'
       popover.style.left = `${chipRect.left}px`
       popover.style.bottom = `${window.innerHeight - chipRect.top + 4}px`

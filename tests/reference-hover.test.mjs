@@ -6,7 +6,7 @@ import { JSDOM } from 'jsdom'
 import { convertChatEvent } from '../src/fleet/convert-chat-event.mjs'
 import { esc, renderChatLine, chatMessageVersion } from '../src/fleet/chat-render.mjs'
 import * as preview from '../src/fleet/reference-preview.mjs'
-import { markdownChipSource } from '../src/shapes/markdown-chip-hover.mjs'
+import * as markdownHover from '../src/shapes/markdown-chip-hover.mjs'
 import { parseCanonicalEventRangeReference, parseCanonicalEventReference, parseCanonicalSearchReference } from '../shared/canonical-references.mjs'
 
 const ctx = {
@@ -107,7 +107,7 @@ function loadPreviewEye(window, mode) {
 // converter. This is a DOM regression test, not native-app acceptance.
 // Previews open from the eye the effect puts before each link; `mode` is the
 // reader's Link previews setting.
-function mountHover(fetcher, events = [], previewBounds = null, slidePreview = async () => false, { html = '<a class="ref-chip" data-token="chat#101"><span>chat#101</span></a>', roster = [], tasks = [], openedChats = [], mode = 'hover' } = {}) {
+function mountHover(fetcher, events = [], previewBounds = null, slidePreview = async () => false, { html = '<a class="ref-chip" data-token="chat#101"><span>chat#101</span></a>', roster = [], tasks = [], openedChats = [], mode = 'hover', project = null, viewerRequests = [] } = {}) {
   const source = readFileSync(new URL('../src/shapes/FleetChatShape.tsx', import.meta.url), 'utf8')
   const start = source.indexOf('    const logEl = chatLogEl', source.indexOf('const hoverTimerRef'))
   const end = source.indexOf('\n  }, [chatLogEl', start)
@@ -130,12 +130,12 @@ function mountHover(fetcher, events = [], previewBounds = null, slidePreview = a
   let timers = []
   const timer = fn => { timers.push(fn); return fn }
   const deps = {
-    chatLogEl: document.querySelector('#log'), doc: null, document, window: dom.window, Node,
+    chatLogEl: document.querySelector('#log'), doc: project ? { projectName: project } : null, document, window: dom.window, Node,
     hoverTimerRef: { current: null }, chipHoverSeqRef: { current: 0 },
     dragCoordinator: { isActive: false }, hasActiveFleetPill: () => false,
     setTimeout: timer, clearTimeout: fn => { timers = timers.filter(t => t !== fn) },
     parseCanonicalEventReference, parseCanonicalSearchReference, liveEvents: events, liveEventsRef: { current: events }, ctxRef: { current: ctx }, w: 500,
-    refResolver: null, editor: {}, shape: { id: 'shape:hover-test' },
+    refResolver: null, editor: { getCurrentPageShapes: () => [], getShapePageBounds: () => null }, shape: { id: 'shape:hover-test' },
     renderChatLine, convertChatEvent, fetch: fetcher,
     showAnySlidePreview: (...args) => slidePreview(...args), hideSlideUnlessIntoViewer: () => {},
     ...preview,
@@ -153,7 +153,13 @@ function mountHover(fetcher, events = [], previewBounds = null, slidePreview = a
     prefetchChatDocument: () => {}, forgetPrefetchedChatDocument: () => {},
     openChatWithAgentRef: async ref => { openedChats.push(ref) },
     bindPreviewEyes, eyeOpenDelayMs, insertPreviewEyes, MutationObserver: dom.window.MutationObserver, Element: dom.window.Element,
-    markdownChipSource,
+    markdownChipSource: markdownHover.markdownChipSource,
+    // The Markdown viewer branch: the canvas this chat is on, and the viewer
+    // requests it makes.
+    findMarkdownChipShape: markdownHover.findMarkdownChipShape,
+    loadMarkdownChipPreview: input => markdownHover.loadMarkdownChipPreview(input, fetcher),
+    dispatchManagedAnnotationViewerRequest: request => viewerRequests.push(request),
+    currentManagedSurfaceOwner: () => ({ kind: 'test' }), managedViewportSize: () => ({ w: 1200, h: 800 }),
   }
   const mount = () => new Function(...Object.keys(deps), body)(...Object.values(deps))
   const readDependencies = () => new Function(...Object.keys(deps), `return ${dependencyList}`)(...Object.values(deps))
@@ -608,5 +614,54 @@ test('current chat preview resolves full history despite a partially held origin
     assert.equal(doc.querySelector('.amend-vlabel').textContent, `V${index + 1}`)
     assert.equal(doc.querySelector('[data-dir="back"]').disabled, index === 0)
     assert.equal(doc.querySelector('[data-dir="fwd"]').disabled, index === 2)
+  }
+})
+
+// Repair B. A person's path in their own message (row 2 on testing d9a8a0437):
+// the eye issued no request. Their message to an agent is drawn again each
+// time that agent starts or stops thinking, since it turns queued; the eye's
+// wait for the absolute path's checkout lookup outlived the chip it was opened
+// on, and the preview was dropped without a word.
+test("a person's own message drawn again while its eye opens still reads the path, with that message's id", async () => {
+  const path = '/Users/you/work/ops/ops/todo-nov23.md'
+  const person = 'human:you', agent = 'fleet:busy-agent', timestamp = '2026-11-23T21:48:24.000Z'
+  // The cause: the person's row changes with the agent's thinking; an agent's row does not.
+  const humanCtx = { ...ctx, isHumanId: id => id.startsWith('human:') }
+  const thinking = { ...humanCtx, thinkingAgents: new Map([[agent, Date.parse(timestamp) - 1000]]) }
+  const theirs = convertChatEvent({ id: 555, type: 'chat', from: person, recipients: [agent], text: `Row 2 human path: ${path}`, timestamp })
+  assert.notEqual(renderChatLine(theirs, humanCtx), renderChatLine(theirs, thinking))
+  assert.match(renderChatLine(theirs, thinking), /chat-line from-user chat-queued/)
+  const agents = convertChatEvent({ id: 556, type: 'chat', from: agent, recipients: [person], text: 'todo-nov23.md', timestamp })
+  assert.equal(renderChatLine(agents, humanCtx), renderChatLine(agents, thinking))
+
+  for (const mode of ['hover', 'click']) {
+    const requests = []
+    const viewerRequests = []
+    let ui
+    ui = mountHover(async url => {
+      requests.push(String(url))
+      if (String(url) === '/api/projects/app-library/directory') {
+        // The agent starts thinking while the lookup is out: the row is drawn again.
+        const row = ui.document.querySelector('[data-msg-id="555"]')
+        row.outerHTML = row.outerHTML.replace('class="chat-line"', 'class="chat-line from-user chat-queued"')
+        return json({ sourceDir: '/Users/you/work/app-library' })
+      }
+      return { ok: true, json: async () => ({ html: '<p id="line-1">todo</p>' }) }
+    }, [], null, async () => false, {
+      html: `<span class="ref-chip" data-file-ref="${path}" data-token="file:${path}">${path}</span>`,
+      project: 'app-library', viewerRequests, mode,
+    })
+    if (mode === 'hover') ui.enter()
+    else { ui.enter(); ui.eye.dispatchEvent(new ui.eye.ownerDocument.defaultView.MouseEvent('click', { bubbles: true, cancelable: true })) }
+    for (let i = 0; i < 6; i++) await ui.tick()
+    const preview = requests.find(url => url.includes('/api/file-preview'))
+    assert.ok(preview, `${mode}: the eye issues the file-preview request (requests: ${JSON.stringify(requests)})`)
+    const query = new URL(preview).searchParams
+    assert.equal(query.get('event'), '555')
+    assert.equal(query.get('path'), path)
+    assert.equal(query.get('render'), 'markdown')
+    assert.equal(viewerRequests.length, 1, `${mode}: the viewer opens`)
+    assert.equal(viewerRequests[0].frame.srcDoc, '<p id="line-1">todo</p>')
+    ui.cleanup()
   }
 })
