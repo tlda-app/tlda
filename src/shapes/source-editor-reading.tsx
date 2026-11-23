@@ -17,11 +17,21 @@ interface ReadingOptions {
 // These are decorations of the existing source document. Selecting a rendered
 // line exposes its original text in the same editor, with the same history,
 // locks and collaboration transaction filters.
+// A click also jumps the deck to the row's slide through the same jump the
+// slide pictures use. The slide is stored as an offset from the row so that
+// mapped decorations keep pointing at it.
 class ReadingText extends WidgetType {
   readonly html: string
   readonly kind: string
-  constructor(html: string, kind: string) { super(); this.html = html; this.kind = kind }
-  override eq(other: ReadingText) { return this.html === other.html && this.kind === other.kind }
+  readonly slideOffset: number
+  readonly jump: (line: number) => void
+  constructor(html: string, kind: string, slideOffset: number, jump: (line: number) => void) {
+    super(); this.html = html; this.kind = kind; this.slideOffset = slideOffset; this.jump = jump
+  }
+  override eq(other: ReadingText) {
+    return this.html === other.html && this.kind === other.kind
+      && this.slideOffset === other.slideOffset && this.jump === other.jump
+  }
   override toDOM(view: EditorView) {
     const span = document.createElement('span')
     span.className = `cm-outline-reading-text cm-outline-reading-${this.kind}`
@@ -32,6 +42,7 @@ class ReadingText extends WidgetType {
       const line = view.state.doc.lineAt(view.posAtDOM(span))
       view.dispatch({ selection: { anchor: line.from }, userEvent: 'select.pointer' })
       view.focus()
+      this.jump(line.number - this.slideOffset)
     })
     return span
   }
@@ -76,36 +87,36 @@ class ReadingPicture extends WidgetType {
 export function outlineReading(options: ReadingOptions): Extension {
   const readSource = (source: string, previous?: { macroKey: string; rendered: Map<string, string> }) => {
     const outline = parseDeckOutline({ source, sourceFile: options.file })
-    const rows = new Map<number, { text: string; kind: string; endLine: number }>()
+    const rows = new Map<number, { text: string; kind: string; endLine: number; slideLine: number }>()
     const pictures = new Map<number, { id: string; title: string }>()
-    const notes = (entries: DeckOutlineNote[]) => {
+    const notes = (entries: DeckOutlineNote[], slideLine: number) => {
       if (!options.notes) return
       for (const note of entries) for (const block of note.blocks?.length ? note.blocks : [note]) {
-        rows.set(block.sourceLine, { text: block.text, kind: 'note', endLine: block.endLine })
+        rows.set(block.sourceLine, { text: block.text, kind: 'note', endLine: block.endLine, slideLine })
       }
     }
-    const items = (entries: DeckOutlineItem[]) => {
+    const items = (entries: DeckOutlineItem[], slideLine: number) => {
       for (const item of entries) {
         // Children have their own decorations. Selecting any part of this
         // source span exposes the entire original block for direct editing.
         const childLines = [...(item.children || []), ...(item.frameItems || [])].map(child => child.sourceLine)
         const endLine = Math.min(item.endLine, ...childLines.map(line => line - 1))
-        rows.set(item.sourceLine, { text: item.text, kind: 'beat', endLine })
-        items(item.children || [])
-        items(item.frameItems || [])
+        rows.set(item.sourceLine, { text: item.text, kind: 'beat', endLine, slideLine })
+        items(item.children || [], slideLine)
+        items(item.frameItems || [], slideLine)
       }
     }
     const sections = [...outline.sections, ...outline.library.filter(e => e.kind === 'section')]
     const slides = [...outline.orphanSlides, ...outline.sections.flatMap(s => s.slides), ...outline.librarySlides]
     for (const section of sections) {
-      rows.set(section.sourceLine, { text: section.title, kind: 'section', endLine: section.sourceLine })
-      items(section.epigraphItems)
-      notes(section.notes)
+      rows.set(section.sourceLine, { text: section.title, kind: 'section', endLine: section.sourceLine, slideLine: section.sourceLine })
+      items(section.epigraphItems, section.sourceLine)
+      notes(section.notes, section.sourceLine)
     }
     for (const slide of slides) {
-      rows.set(slide.sourceLine, { text: slide.title, kind: 'slide', endLine: slide.sourceLine })
-      items(slide.items)
-      notes(slide.notes)
+      rows.set(slide.sourceLine, { text: slide.title, kind: 'slide', endLine: slide.sourceLine, slideLine: slide.sourceLine })
+      items(slide.items, slide.sourceLine)
+      notes(slide.notes, slide.sourceLine)
       if (!slide.library) pictures.set(slide.sourceLine, { id: slide.id, title: slide.title })
     }
     const localMacros = extractQmdMacros(source)
@@ -161,7 +172,7 @@ export function outlineReading(options: ReadingOptions): Extension {
       if (!selected && line.length) {
         const prefix = row.kind === 'beat' ? line.text.match(/^\s*(?:[-+*]|\d+[.)])\s+/)?.[0] || '' : ''
         const html = `<span class="cm-outline-reading-prefix">${escapeHtml(prefix)}</span>${source.rendered.get(row.text)}`
-        ranges.push(Decoration.replace({ widget: new ReadingText(html, row.kind) }).range(line.from, end))
+        ranges.push(Decoration.replace({ widget: new ReadingText(html, row.kind, number - row.slideLine, options.jump) }).range(line.from, end))
       }
     }
     // The parser already decides what the reading outline contains. Source

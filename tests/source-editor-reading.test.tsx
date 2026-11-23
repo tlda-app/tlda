@@ -161,6 +161,34 @@ test('formatted locked headings retain the existing transaction refusal', () => 
   } finally { view.destroy() }
 })
 
+test('clicking an Outline row places the caret as before and jumps the deck to that row\'s slide; the lock glyph does not jump', () => {
+  const source='# Section\n\n## Protected {#a .locked}\n\n- First beat\n\n## Open {#b}\n\n- Second beat\n'
+  const jumps:number[]=[]
+  const view=new EditorView({parent:document.body,state:EditorState.create({doc:source,
+    extensions:[markdown(),quartoLockExtension({}),
+      outlineReading({project:'deck',file:'deck.qmd',pictures:false,macros:{},jump:line=>jumps.push(line)})]})})
+  const press=(el:Element)=>el.dispatchEvent(new dom.window.MouseEvent('mousedown',{bubbles:true,button:0}))
+  try {
+    // JSDOM lays out only the first line block; the section heading's glyph is there.
+    const glyph=view.dom.querySelector('.cm-quarto-lock-glyph[title*="Section"]')
+    assert.ok(glyph,'the section heading shows its gutter lock glyph')
+    press(glyph); glyph.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true,button:0}))
+    assert.deepEqual(jumps,[],'the lock glyph keeps its own click and does not jump')
+    const slide=[...view.dom.querySelectorAll('.cm-outline-reading-slide')].find(e=>e.textContent?.includes('Open'))!
+    press(slide)
+    assert.equal(view.state.doc.lineAt(view.state.selection.main.head).number,7)
+    assert.deepEqual(jumps,[7])
+    const beat=[...view.dom.querySelectorAll('.cm-outline-reading-beat')].find(e=>e.textContent?.includes('First beat'))!
+    press(beat)
+    assert.equal(view.state.selection.main.head,view.state.doc.line(5).from,'caret goes to the row start as today')
+    assert.deepEqual(jumps,[7,3],'a beat jumps to its own slide')
+    press([...view.dom.querySelectorAll('.cm-outline-reading-section')][0]!)
+    assert.equal(view.state.doc.lineAt(view.state.selection.main.head).number,1)
+    assert.deepEqual(jumps,[7,3,1])
+    assert.equal(view.state.doc.toString(),source,'clicking rows never rewrites source')
+  } finally { view.destroy() }
+})
+
 test('multiline reading blocks reveal all original lines when selected for editing', () => {
   const source = '# Section\n\n## Slide\n\nA **bold** paragraph\ncontinued with $x$.\n\n- Parent\n  - Child\n'
   const view = new EditorView({ parent: document.body, state: EditorState.create({ doc: source,
