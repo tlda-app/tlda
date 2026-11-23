@@ -132,11 +132,7 @@ test('every finished save is a wheel row at its accept time: none renamed by its
   ])
 })
 
-// Two saves of one project building at once, one per execution slot (the
-// default two slots; chief's choice for (a), chat#10686757): the wheel's top row
-// is the newest save building, the pill names both saves, and as each build
-// finishes its save becomes a row at its accept time and leaves the pill.
-test('two concurrent builds of one project: the wheel and the pill as both start, the older finishes, then the newer', async t => {
+async function concurrentHarness(t) {
   const { sourceLifecycleStore } = await import('./project-store.mjs')
   const { projectRevisionStatus } = await import('./project-revision-status.mjs')
   const currency = await import('../../src/pills/build-currency.mjs')
@@ -159,7 +155,7 @@ test('two concurrent builds of one project: the wheel and the pill as both start
     await workers.find(worker => worker.job.sourceRevision === revision).handlers.onExit(0, null, '')
     await settle()
   }
-  const formatTime = ts => new Date(ts).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'UTC' }).replace(/ /g, ' ')
+  const formatTime = (ts, { seconds = false } = {}) => new Date(ts).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', ...(seconds ? { second: '2-digit' } : {}), timeZone: 'UTC' }).replace(/ /g, ' ')
   let rendered = null
   // The wheel and pill, read through the functions the two components call,
   // from the fields the project record sends.
@@ -183,9 +179,12 @@ test('two concurrent builds of one project: the wheel and the pill as both start
       status: record.buildStatus, queued: record.buildQueued,
     })
     const top = verdict.loud || verdict.state === 'stale-building' || verdict.state === 'stale-queued'
-      ? currency.wheelSaveEntryText({ state: verdict.state, savedHash: record.sourceRevision.slice(0, 7), savedTime: formatTime(Date.parse(record.acceptedAt)) })
-      : null
-    const wheel = [top, ...(currency.wheelBuiltRows(record.builtSaves) || []).map(row => formatTime(row.timestamp))].filter(Boolean)
+    const builtTimes = (currency.wheelBuiltRows(record.builtSaves) || []).map(row => row.timestamp)
+    const listed = top ? [Date.parse(record.acceptedAt), ...builtTimes] : builtTimes
+    const times = currency.wheelRowTimes(listed, formatTime)
+    const wheel = top
+      ? [currency.wheelSaveEntryText({ state: verdict.state, savedHash: record.sourceRevision.slice(0, 7), savedTime: times[0] }), ...times.slice(1)]
+      : times
     const building = progress.buildingSaveLabel({
       running: record.runningBuild, runningBuilds: record.runningBuilds,
       savedRevision: record.sourceRevision, savedAt: record.acceptedAt, queued: record.buildQueued, formatTime,
@@ -193,21 +192,28 @@ test('two concurrent builds of one project: the wheel and the pill as both start
     const pill = progress.buildProgressLabel({ visible: false, phase: null, detail: null, activityLabel: '', building })
     return { wheel, pill }
   }
+  const admit = async (revision, iso) => {
+    await dispatcher.admitBuild('paper', { revision, daemonId: 'd1', branch: 'main' })
+    acceptedAt(revision, iso)
+    await settle()
+  }
+  return { workers, finish, view, admit }
+}
 
+// Two saves of one project building at once, one per execution slot (the
+// default two slots; chief's choice for (a), chat#10686757): the wheel's top row
+// is the newest save building, the pill names both saves, and as each build
+// finishes its save becomes a row at its accept time and leaves the pill.
+test('two concurrent builds of one project: the wheel and the pill as both start, the older finishes, then the newer', async t => {
+  const { workers, finish, view, admit } = await concurrentHarness(t)
   // An earlier save, built: 2:07.
-  await dispatcher.admitBuild('paper', { revision: 'r0207', daemonId: 'd1', branch: 'main' })
-  acceptedAt('r0207', '2026-11-23T02:07:10.000Z')
-  await settle()
+  await admit('r0207', '2026-11-23T02:07:10.000Z')
   await finish('r0207', 'shadow-a')
   assert.deepEqual(view(), { wheel: ['2:07 AM'], pill: '' })
 
   // 2:12 and 2:13: the second save starts its own build beside the first.
-  await dispatcher.admitBuild('paper', { revision: 'r0212', daemonId: 'd1', branch: 'main' })
-  acceptedAt('r0212', '2026-11-23T02:12:20.000Z')
-  await settle()
-  await dispatcher.admitBuild('paper', { revision: 'r0213', daemonId: 'd1', branch: 'main' })
-  acceptedAt('r0213', '2026-11-23T02:13:05.000Z')
-  await settle()
+  await admit('r0212', '2026-11-23T02:12:20.000Z')
+  await admit('r0213', '2026-11-23T02:13:05.000Z')
   assert.deepEqual(workers.map(worker => worker.job.sourceRevision), ['r0207', 'r0212', 'r0213'], 'two slots: both saves build at once')
   assert.deepEqual(view(), { wheel: ['2:13 AM · building', '2:07 AM'], pill: 'building the 2:12 and 2:13 AM saves' })
 
@@ -218,4 +224,32 @@ test('two concurrent builds of one project: the wheel and the pill as both start
   // The 2:13 build finishes: idle, every save its own row at its own time.
   await finish('r0213', 'shadow-c')
   assert.deepEqual(view(), { wheel: ['2:13 AM', '2:12 AM', '2:07 AM'], pill: '' })
+})
+
+// Two listed saves in one minute are told apart by their seconds; a save alone
+// in its minute keeps the minute format.
+test('two saves in one minute: the wheel rows and the pill name them with seconds', async t => {
+  const { finish, view, admit } = await concurrentHarness(t)
+  await admit('r0937', '2026-11-23T09:37:40.000Z')
+  await finish('r0937', 'shadow-a')
+  await admit('r093812', '2026-11-23T09:38:12.000Z')
+  await admit('r093824', '2026-11-23T09:38:24.000Z')
+  assert.deepEqual(view(), { wheel: ['9:38 AM · building', '9:37 AM'], pill: 'building the 9:38:12 and 9:38:24 AM saves' })
+
+  await finish('r093812', 'shadow-b')
+  assert.deepEqual(view(), { wheel: ['9:38:24 AM · building', '9:38:12 AM', '9:37 AM'], pill: 'building the 9:38 AM save' })
+
+  await finish('r093824', 'shadow-c')
+  assert.deepEqual(view(), { wheel: ['9:38:24 AM', '9:38:12 AM', '9:37 AM'], pill: '' })
+})
+
+test('two saves in different minutes keep the minute format', async t => {
+  const { finish, view, admit } = await concurrentHarness(t)
+  await admit('r0937', '2026-11-23T09:37:50.000Z')
+  await admit('r0938', '2026-11-23T09:38:05.000Z')
+  assert.equal(view().pill, 'building the 9:37 and 9:38 AM saves')
+
+  await finish('r0937', 'shadow-a')
+  await finish('r0938', 'shadow-b')
+  assert.deepEqual(view(), { wheel: ['9:38 AM', '9:37 AM'], pill: '' })
 })

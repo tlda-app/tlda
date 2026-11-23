@@ -8,7 +8,7 @@ import { FleetNudgeGuides } from '../overlays/FleetNudgeGuides'
 import { FleetHUD } from '../overlays/FleetHUD'
 import { FleetMaximizedPanel } from '../overlays/FleetMaximizedPanel'
 import { FleetIconPill } from '../pills/FleetIconPill'
-import { describeBuildCurrency, shortRevision, wheelSaveEntryText, wheelBuiltRows } from '../pills/build-currency.mjs'
+import { describeBuildCurrency, shortRevision, wheelSaveEntryText, wheelBuiltRows, wheelRowTimes } from '../pills/build-currency.mjs'
 import { useProjectRecord } from '../pills/project-record'
 import { timeShort } from '../../shared/time-short.mjs'
 import type { DocumentControlState } from '../documentControls'
@@ -110,9 +110,16 @@ function VersionStamp({ document }: { document: SvgDocument }) {
   // build failed). Normal building transients stay grey — no red flash on
   // every edit.
   const savedHash = shortRevision(saved?.sourceRevision) ?? (Number.isInteger(saved?.acceptSeq) ? `·${saved?.acceptSeq}` : null)
-  const unbuiltEntry = (verdict.loud || verdict.state === 'stale-building' || verdict.state === 'stale-queued') && savedHash
+  const showUnbuilt = (verdict.loud || verdict.state === 'stale-building' || verdict.state === 'stale-queued') && savedHash
+  // Every listed row's time, top first; rows that share a minute show seconds.
+  // Without a build the wheel lists only the top row.
+  const savedAt = showUnbuilt && saved?.acceptedAt ? Date.parse(saved.acceptedAt) : NaN
+  const listed = (Number.isFinite(savedAt) ? [savedAt] : []).concat(sentinel ? display.map(v => v.timestamp) : [])
+  const rowTimes = wheelRowTimes(listed, (ts, options) => timeShort(ts, undefined, options))
+  const displayTimes = Number.isFinite(savedAt) ? rowTimes.slice(1) : rowTimes
+  const unbuiltEntry = showUnbuilt
     ? {
-        text: wheelSaveEntryText({ state: verdict.state, savedHash, savedTime: saved?.acceptedAt ? timeShort(saved.acceptedAt) : null }),
+        text: wheelSaveEntryText({ state: verdict.state, savedHash, savedTime: Number.isFinite(savedAt) ? rowTimes[0] : null }),
         title: verdict.label,
         red: verdict.loud,
       }
@@ -155,7 +162,7 @@ function VersionStamp({ document }: { document: SvgDocument }) {
       {display.map((v, i) => {
         const ts = v.timestamp
         const hash7 = v.hash.slice(0, 7)
-        const time = timeShort(ts)
+        const time = displayTimes[i]
         const isActive = i === activeIdx
         const baseOpacity = isActive ? 0.7 : Math.max(0.08, 0.35 - i * 0.07)
         return (

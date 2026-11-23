@@ -25,6 +25,8 @@
  *   unknown        neither side is known
  */
 
+import { sharesMinute } from '../../shared/time-short.mjs'
+
 /** @param {unknown} revision */
 export function shortRevision(revision) {
   const value = revisionValue(revision)
@@ -66,6 +68,16 @@ export function wheelBuiltRows(builtSaves) {
     .map(save => ({ key: String(save?.sourceRevision ?? ''), hash: String(save?.shadowVersion ?? ''), timestamp: Date.parse(save?.acceptedAt) }))
     .filter(row => row.key && row.hash && Number.isFinite(row.timestamp))
   return rows.length ? rows : null
+}
+
+/**
+ * The times the wheel shows for its listed rows, top first: a row whose save
+ * shares its minute with another listed row carries its seconds.
+ * @param {number[]} timestamps
+ * @param {(ts: number, options?: { seconds?: boolean }) => string} formatTime
+ */
+export function wheelRowTimes(timestamps, formatTime) {
+  return sharesMinute(timestamps).map((seconds, i) => formatTime(timestamps[i], { seconds }))
 }
 
 /** @param {unknown} lastBuild @param {number} [now] */

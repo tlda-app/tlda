@@ -209,7 +209,7 @@ export function BuildProgressPill({ document }: { document: SvgDocument }) {
     savedRevision: saved?.sourceRevision ?? null,
     savedAt: saved?.acceptedAt ?? null,
     queued: saved?.buildQueued === true,
-    formatTime: timeShort,
+    formatTime: (ts, options) => timeShort(ts, undefined, options),
   })
   const legacy = buildProgressLabel({ visible, phase, detail, activityLabel, building })
   const lastCompact = hasQueue ? queueLastCompact({ last: queue.last, subject }) : null
