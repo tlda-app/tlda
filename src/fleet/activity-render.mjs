@@ -627,10 +627,10 @@ export function renderTaskCallCard(call, ctx, { expanded = false, details = fals
     + `<div class="task-call-title"><em>${esc(title)}</em></div>`
     + `<div class="tool-detail task-call-owner">${owner}</div>`
     + `<div class="pretty-msg-body fold-body${folded ? ' code-collapsed' : ''}"${folded ? ' style="max-height:16.8em"' : ''}>${body}</div>`
-    + (folded ? '<button type="button" class="code-block-toggle" data-task-call-open="message">show all</button>' : '')
+    + (folded ? '<span class="code-block-toggle" data-task-call-open="message">show all</span>' : '')
     + (failed || uncertain ? `<div class="tool-detail">${esc(call.error || call.result)}</div>` : '')
     + (error ? `<div class="tool-detail">${esc(error)}</div>` : '')
-    + (details ? `<pre class="tool-detail">${esc(detail)}</pre>` : '<button type="button" class="code-block-toggle" data-task-call-open="details">Details</button>')
+    + (details ? `<pre class="tool-detail">${esc(detail)}</pre>` : '<span class="code-block-toggle" data-task-call-open="details">Details</span>')
     + '</div>'
 }
 

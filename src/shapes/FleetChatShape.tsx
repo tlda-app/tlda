@@ -2510,10 +2510,24 @@ function TaskCallView({ descriptor, renderCtx, host }: { descriptor: any; render
   useEffect(() => {
     let live = true
     void resolveTaskCall(call, fleetEphemeral, searchFleet).then(value => {
-      if (live) setResolved(value)
+      if (!live) return
+      setResolved(value)
+      // The block names its caller and the task's owner, and the owner is not
+      // among the row's own participants; hold both so neither shows as a bare ID.
+      ensureFleetAgentsHeld([value?.task?.agent, call.from].filter((id: any) => typeof id === 'string' && id.startsWith('fleet:')))
     }).catch(err => { if (live) setError(err?.message || 'Task details unavailable.') })
     return () => { live = false }
   }, [call])
+  // Names the owner once ensureFleetAgentsHeld brings it in; the row's own
+  // context was built before that agent was held.
+  const agents = useFleetAgents()
+  const labelCtx = useMemo(() => ({
+    ...renderCtx,
+    agentLabel: (id: string) => {
+      const agent = agents.find((a: any) => a.id === id)
+      return agent ? agentDisplayLabel(agent) : renderCtx.agentLabel?.(id)
+    },
+  }), [agents, renderCtx])
   const open = expanded || details
   const collapse = (event: any) => {
     stopEventPropagation(event)
@@ -2532,7 +2546,7 @@ function TaskCallView({ descriptor, renderCtx, host }: { descriptor: any; render
       stopEventPropagation(event)
       if (button.dataset.taskCallOpen === 'message') setExpanded(true)
       else setDetails(true)
-    }} dangerouslySetInnerHTML={{ __html: renderTaskCallCard(resolved || call, renderCtx, {
+    }} dangerouslySetInnerHTML={{ __html: renderTaskCallCard(resolved || call, labelCtx, {
       expanded, details, error, loading: !resolved && !error,
     }) }} />
   </div>

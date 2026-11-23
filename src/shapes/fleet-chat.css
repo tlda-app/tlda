@@ -1758,6 +1758,7 @@ html.mousemove .fleet-chat-shape .lifecycle-card:hover > .drag-handle {
 .fleet-chat-shape .task-call-title { margin: 3px 0; }
 .fleet-chat-shape .task-call-owner { margin-bottom: 6px; }
 .fleet-chat-shape .task-call-card pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.fleet-chat-shape .task-call-card .code-block-toggle { cursor: pointer; margin-right: 10px; }
 /* The existing fold look (see .code-block-wrap .fold-body.code-collapsed); the
    card's message is not inside a code-block-wrap. */
 .fleet-chat-shape .task-call-card .fold-body.code-collapsed {
