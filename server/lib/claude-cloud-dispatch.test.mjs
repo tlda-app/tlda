@@ -170,6 +170,7 @@ test('CLI refusals retain safe session and exit facts without private provider t
     ['Session session_existing not found', 'CLI reported that the session was not found'],
     ['Session not found: session_existing', 'CLI reported that the session was not found'],
     ['Session expired. Please run /login to sign in again.', 'CLI reported an expired sign-in'],
+    ['Cloud sessions need a claude.ai sign-in. Run `claude auth login` (or /login in a local session), then try again.', 'CLI reported that this account context has no claude.ai sign-in'],
     ["Couldn't verify your organization's policy for cloud sessions. Check your network connection and try again.", 'unclassified provider refusal'],
     ['Cloud session expired.', 'unclassified provider refusal'],
     ['Unable to determine whether session is archived: upstream service unavailable', 'unclassified provider refusal'],

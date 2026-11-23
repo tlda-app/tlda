@@ -18,6 +18,7 @@ function cliRefusal(error, sessionId) {
   if (text === `cloud session ${sessionId} is archived and cannot accept new messages`) return 'CLI reported that the session is archived'
   if (text === `Session ${sessionId} not found` || text === `Session not found: ${sessionId}`) return 'CLI reported that the session was not found'
   if (text === 'Session expired. Please run /login to sign in again.') return 'CLI reported an expired sign-in'
+  if (text === 'Cloud sessions need a claude.ai sign-in. Run `claude auth login` (or /login in a local session), then try again.') return 'CLI reported that this account context has no claude.ai sign-in'
   return 'unclassified provider refusal'
 }
 
