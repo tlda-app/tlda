@@ -1,8 +1,12 @@
 /**
- * A task-append, delegate, report and close call each draw as one block in an
- * agent's session: what happened, the task's name, its owner (or to/by), then
- * the message. Skip, 2026-11-23 2:23 AM, on a task-append: "some opaque
- * bullshit … it has a number". Approved at 4:10 AM.
+ * A task-append draws as one block in an agent's session: what happened, the
+ * task's name, its owner, then the message. Skip, 2026-11-23 2:23 AM, on a
+ * task-append: "some opaque bullshit … it has a number". Approved at 4:10 AM.
+ *
+ * A delegate or report call that completed (a close is a report call) stays
+ * left to its lifecycle card, as on main since 2026-11-11 (chat#10344028): the
+ * server writes a delegate, report or task_done event for it, and that card is
+ * what the chat draws. A call that failed made no card; it draws as the block.
  *
  * The events are recorded ones (tests/fixtures/task-call-recorded-events.json).
  * The module is imported as a namespace so that, against a tree without the
@@ -59,48 +63,48 @@ const request = async (kind, input) => {
   return { task: tasks.find(task => task.id === input.task_id) || null }
 }
 
-const CASES = [
-  { kind: 'append', action: 'Added to', owner: 'Current owner: app-pm-opus', body: ev => ev.input.message },
-  { kind: 'delegate', action: 'Delegated', owner: 'To task-render-sol · by app-pm-iv', body: ev => ev.input.message },
-  { kind: 'report', action: 'Reported on', owner: 'Current owner: app-guidance-ii', body: ev => ev.input.summary },
-  { kind: 'close', action: 'Closed', owner: 'Current owner: app-lead-astra', body: ev => ev.input.summary },
-]
+const groupOf = ev => doc(render.renderActivityGroup([convertChatEvent(structuredClone(envelope(ev)))], ctx))
 
-for (const c of CASES) {
-  test(`recorded ${c.kind} (activity#${recorded(c.kind).id}) draws one block: ${c.action}, task name, owner, message`, async () => {
-    const ev = recorded(c.kind)
-    const item = convertChatEvent(structuredClone(envelope(ev)))
-    const group = doc(render.renderActivityGroup([item], ctx))
+test(`recorded append (activity#${recorded('append').id}) draws one block: Added to, task name, owner, message`, async () => {
+  const ev = recorded('append')
+  const group = groupOf(ev)
 
-    // In the session view, before any task read: one block that already says
-    // what happened and carries the whole message, with no opaque id in sight.
-    const blocks = group.querySelectorAll('.task-call-card')
-    assert.equal(blocks.length, 1, `expected one task-call block; the row drew: ${JSON.stringify(group.body.textContent.slice(0, 200))}`)
-    assert.equal(group.querySelectorAll('.tool-line').length, 1, 'the call draws exactly one row')
-    assert.equal(blocks[0].querySelector('.task-call-action')?.textContent, c.action)
-    assert.equal(blocks[0].querySelector('.pretty-msg-body')?.textContent, c.body(ev))
-    assert.doesNotMatch(blocks[0].querySelector('.task-call-action').textContent + blocks[0].querySelector('.task-call-title').textContent + blocks[0].querySelector('.task-call-owner').textContent, /fleet:[0-9a-f]{4}-/, 'no opaque task id in the header')
+  // In the session view, before any task read: one block that already says
+  // what happened and carries the whole message, with no opaque id in sight.
+  const blocks = group.querySelectorAll('.task-call-card')
+  assert.equal(blocks.length, 1, `expected one task-call block; the row drew: ${JSON.stringify(group.body.textContent.slice(0, 200))}`)
+  assert.equal(group.querySelectorAll('.tool-line').length, 1, 'the call draws exactly one row')
+  assert.equal(blocks[0].querySelector('.task-call-action')?.textContent, 'Added to')
+  assert.equal(blocks[0].querySelector('.pretty-msg-body')?.textContent, ev.input.message)
+  assert.doesNotMatch(blocks[0].querySelector('.task-call-action').textContent + blocks[0].querySelector('.task-call-title').textContent + blocks[0].querySelector('.task-call-owner').textContent, /fleet:[0-9a-f]{4}-/, 'no opaque task id in the header')
 
-    // The mounted view resolves the task through the existing task-by-id read.
-    assert.equal(typeof render.resolveTaskCall, 'function', 'resolveTaskCall is not exported')
-    const descriptor = JSON.parse(group.querySelector('.task-call-operation').getAttribute('data-semantic-operation'))
-    assert.equal(descriptor.kind, 'task-call')
-    const call = await render.resolveTaskCall(descriptor.call, request, async () => [])
-    const card = doc(render.renderTaskCallCard(call, ctx))
-    assert.equal(card.querySelector('.task-call-action').textContent, c.action)
-    assert.equal(card.querySelector('.task-call-title').textContent, fixture.tasks[call.taskId].description)
-    assert.equal(card.querySelector('.task-call-owner').textContent, c.owner)
-    assert.equal(card.querySelector('.pretty-msg-body').textContent, c.body(ev))
-    // The task id stays behind Details, the existing toggle, until it is opened.
-    const header = ['.task-call-action', '.task-call-title', '.task-call-owner'].map(s => card.querySelector(s).textContent).join(' ')
-    assert.ok(!header.includes(call.taskId), header)
-    assert.equal(card.querySelector('[data-task-call-open="details"]').textContent, 'Details')
+  // The mounted view resolves the task through the existing task-by-id read.
+  assert.equal(typeof render.resolveTaskCall, 'function', 'resolveTaskCall is not exported')
+  const descriptor = JSON.parse(group.querySelector('.task-call-operation').getAttribute('data-semantic-operation'))
+  assert.equal(descriptor.kind, 'task-call')
+  const call = await render.resolveTaskCall(descriptor.call, request, async () => [])
+  const card = doc(render.renderTaskCallCard(call, ctx))
+  assert.equal(card.querySelector('.task-call-action').textContent, 'Added to')
+  assert.equal(card.querySelector('.task-call-title').textContent, fixture.tasks[call.taskId].description)
+  assert.equal(card.querySelector('.task-call-owner').textContent, 'Current owner: app-pm-opus')
+  assert.equal(card.querySelector('.pretty-msg-body').textContent, ev.input.message)
+  // The task id stays behind Details, the existing toggle, until it is opened.
+  const header = ['.task-call-action', '.task-call-title', '.task-call-owner'].map(s => card.querySelector(s).textContent).join(' ')
+  assert.ok(!header.includes(call.taskId), header)
+  assert.equal(card.querySelector('[data-task-call-open="details"]').textContent, 'Details')
+})
+
+for (const kind of ['delegate', 'report', 'close']) {
+  test(`recorded completed ${kind} (activity#${recorded(kind).id}) draws nothing: its lifecycle card shows it`, () => {
+    const ev = recorded(kind)
+    assert.equal(ev.status, 'completed')
+    assert.equal(render.renderActivityGroup([convertChatEvent(structuredClone(envelope(ev)))], ctx), '')
   })
 }
 
 test('recorded failed close (activity#10681837) says the close failed and why', () => {
   const ev = recorded('close-failed')
-  const group = doc(render.renderActivityGroup([convertChatEvent(structuredClone(envelope(ev)))], ctx))
+  const group = groupOf(ev)
   const block = group.querySelector('.task-call-card')
   assert.ok(block, 'expected a task-call block for the failed close')
   assert.equal(block.querySelector('.task-call-action').textContent, 'Closing failed')

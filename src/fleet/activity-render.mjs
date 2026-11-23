@@ -1380,6 +1380,23 @@ export function dedupTools(toolItems) {
 
 // --- Main renderer ---
 
+// A delegation and a report each have their card, drawn from the delegate or
+// report event: the card Skip likes. The agent's own call that made it is the
+// same act a second time, and 23fe72ffd drew it with the whole brief, so every
+// Codex delegation showed twice (Skip, 2026-11-11, chat#10344028: "did they
+// ruin the thing I liked too or did they just build a second shitty version of
+// something that already existed and looked good?"). A call that succeeded
+// is left to its card; one that failed made no card and stays.
+function drawnByItsCard(t) {
+  const { toolName, input } = unwrapToolCall(t._toolName, t._toolInput)
+  const tool = humanizeToolName(toolName)
+  if (tool !== 'delegate' && tool !== 'tlda/report') return false
+  if (input?.help) return false
+  // Only a call that completed made its card. A started call, or one with no
+  // status yet, stays as its row until it completes, and so does a failure
+  // (trust review of aaf4bdeb6: a pending or failed call vanished).
+  return t._toolStatus === 'completed' && !t._toolResult?.error
+}
 
 function isReasoningItem(t) {
   return Boolean(t?._isReasoning || t?._toolName === '_reasoning' || t?.tool === '_reasoning')
@@ -1398,7 +1415,7 @@ export function renderActivityGroup(group, ctx) {
   const ctxPct = m._ctxPct ?? agent?.context_pct
   const ctxHtml = ctxPct != null ? `<span class="activity-ctx">${ctxPct}%</span>` : ''
 
-  const tools = group.filter(t => t._toolName && !isReasoningItem(t))
+  const tools = group.filter(t => t._toolName && !isReasoningItem(t) && !drawnByItsCard(t))
   const lastTool = tools.length ? tools[tools.length - 1] : null
   const texts = group.filter(t => t._isText)
   const lastText = texts.length ? texts[texts.length - 1] : null
@@ -1440,7 +1457,7 @@ export function renderActivityGroup(group, ctx) {
     } else if (t._isText) {
       if (currentTools.length) { segments.push({ type: 'tools', items: currentTools }); currentTools = [] }
       segments.push({ type: 'text', item: t })
-    } else if (t._toolName) {
+    } else if (t._toolName && !drawnByItsCard(t)) {
       currentTools.push(t)
     }
   }
@@ -1638,7 +1655,7 @@ export function renderActivityGroup(group, ctx) {
 
   // The rows the card draws, counted once they are drawn: tool rows after
   // dedupTools merges repeats, text blocks that are not empty or fully marked,
-  // including the task operations' single activity blocks.
+  // and no delegate or report call left to its card.
   const drawnCount = drawnTexts + (lineNum - 1)
   // Nothing drawn (only stripped harness tags, say) is no card at all.
   if (drawnCount === 0) return ''

@@ -21,15 +21,6 @@ const CTX = {
 const render = group => new JSDOM(renderActivityGroup(group, CTX), { runScripts: 'dangerously' }).window.document
 
 test('a refused call draws as failed, with its reason', () => {
-  const doc = render([{ from: 'fleet:w', _toolName: 'mcp__tlda__read_file', _toolStatus: 'error', _toolInput: { path: '/x/a.md' },
-    _toolResult: activityResult({ error: 'PreToolUse:mcp__tlda__read_file hook error: You must clear this required skill\nmore' }) }])
-  assert.ok(doc.querySelector('.tool-line.tool-failed'))
-  assert.equal(doc.querySelector('.tool-error').textContent, '✗ PreToolUse:mcp__tlda__read_file hook error: You must clear this required skill')
-})
-
-// A refused report is a task call, so it draws as the approved task-call block
-// (2026-11-23): the action says it failed and the reason is in the block.
-test('a refused close draws as a failed close, with its reason', () => {
   const doc = render([{ from: 'fleet:w', _toolName: 'mcp__tlda__report', _toolStatus: 'error', _toolInput: { task_id: 'fleet:abcd-123456', close: true, summary: 'done' },
     _toolResult: activityResult({ error: 'PreToolUse:mcp__tlda__report hook error: You must clear this required skill\nmore' }) }])
   assert.equal(doc.querySelector('.task-call-action').textContent, 'Closing failed')

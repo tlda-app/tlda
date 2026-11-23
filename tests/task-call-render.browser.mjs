@@ -1,7 +1,9 @@
 #!/usr/bin/env node
-// The task-append, delegate, report and close calls each draw as one block in
-// the real app, and an expanded block closes from the thread card's floating
-// collapse control (useFloatingCollapse), reachable from the block's bottom.
+// A task-append draws as one block in the real app; a completed delegate,
+// report or close call draws nothing and its lifecycle card shows it (the
+// 2026-11-11 suppression, chat#10344028); and an expanded block closes from the
+// thread card's floating collapse control (useFloatingCollapse), reachable
+// from the block's bottom.
 //
 // Runs against the real app served by `tlda-dev serve --loopback`, on recorded
 // events (fixtures/task-call-recorded-events.json) stored into that preview's
@@ -64,6 +66,13 @@ async function seed() {
     record.metadata = { ...record.metadata, recordedEventId: ev.id }
     await store.share(record)
   }
+  // The delegate event the recorded delegation made, which draws its
+  // lifecycle card, stored through the store's own delegate write.
+  const delegation = recorded.events.find(e => e.kind === 'delegate')
+  const delegatedTask = Object.keys(recorded.tasks).find(id => delegation.result.line.includes(id))
+  if (!store.db.prepare("SELECT 1 FROM events WHERE type = 'delegate' AND task_id = ?").get(delegatedTask)) {
+    await store.delegate(delegation.from, recorded.tasks[delegatedTask].agent, delegatedTask, recorded.tasks[delegatedTask].description, { message: delegation.input.message })
+  }
   store.db.close?.()
 }
 
@@ -91,7 +100,7 @@ async function main() {
   // Wait for each block's task read to land.
   await page.waitForFunction(() => {
     const cards = [...document.querySelectorAll('.fleet-chat-log .task-call-card')]
-    return cards.length >= 5 && cards.every(c => !/Loading/.test(c.querySelector('.task-call-title')?.textContent || ''))
+    return cards.length >= 2 && cards.every(c => !/Loading/.test(c.querySelector('.task-call-title')?.textContent || ''))
   }, null, { timeout: 30_000 }).catch(() => {})
   await page.waitForTimeout(800)
   // Owner and to/by names arrive with the agent lookup; report how long the
@@ -113,8 +122,11 @@ async function main() {
   const log = page.locator(LOG).first()
   await log.evaluate(el => { el.scrollTop = 0 })
   const seen = []
+  const delegateCards = new Set()
   for (let step = 0; step < 200; step++) {
     await page.waitForTimeout(500)
+    for (const id of await log.evaluate(el => [...el.querySelectorAll('.lifecycle-card[data-lc-type="delegate"]')]
+      .map(card => `${card.dataset.taskId}|${card.closest('.chat-line')?.dataset.msgId}`))) delegateCards.add(id)
     const cards = log.locator('.task-call-operation')
     for (let i = 0; i < await cards.count(); i++) {
       const host = cards.nth(i)
@@ -142,18 +154,24 @@ async function main() {
     })
     if (done && step > 0) break
   }
-  for (const want of ['Added to', 'Delegated', 'Reported on', 'Closed']) {
-    if (!seen.some(s => s.action === want)) { failed++; console.log(`FAIL no block says "${want}"`) }
+  if (!seen.some(s => s.action === 'Added to')) { failed++; console.log('FAIL no block says "Added to"') }
+  for (const left of ['Delegated', 'Reported on', 'Closed']) {
+    if (seen.some(s => s.action === left)) { failed++; console.log(`FAIL a completed call drew a "${left}" block beside its lifecycle card`) }
+    else console.log(`no "${left}" block: the completed call is left to its lifecycle card`)
   }
+  const delegatedTask = Object.keys(recorded.tasks).find(id => recorded.events.find(e => e.kind === 'delegate').result.line.includes(id))
+  const cardsForDelegation = [...delegateCards].filter(key => key.startsWith(`${delegatedTask}|`))
+  if (cardsForDelegation.length !== 1) { failed++; console.log(`FAIL the delegation drew ${cardsForDelegation.length} lifecycle cards: ${JSON.stringify(cardsForDelegation)}`) }
+  else console.log(`delegation ${delegatedTask}: one lifecycle card (${cardsForDelegation[0]}), no task-call block`)
   // The recorded failed close (activity#10681837) is stored, but this chat has
   // not been seen to draw that agent's rows at all ("No messages"), so its
   // absence is reported rather than counted against the block.
   if (!seen.some(s => s.action === 'Closing failed')) console.log('NOT DRAWN the recorded failed close (activity#10681837); the node test covers its block')
 
-  // The longest message (the delegation's brief) folds; open it and Details,
+  // The append's message folds; open it and Details,
   // put the bottom of the open block at the bottom of the chat, and require the
   // floating collapse in view there, and that pressing it closes the block.
-  const host = log.locator('.task-call-operation:has(.task-call-card[data-tool-name="tlda/delegate"])').first()
+  const host = log.locator('.task-call-operation:has(.task-call-card[data-tool-name="tlda/task-append"])').first()
   await log.evaluate(el => { el.scrollTop = 0 })
   for (let step = 0; step < 200 && !await host.count(); step++) {
     await log.evaluate(el => { el.scrollTop += Math.round(el.clientHeight * 0.2) })

@@ -23,9 +23,15 @@ const doc = html => new JSDOM(html).window.document
 for (const [i, action] of ['Added to', 'Delegated', 'Reported on', 'Closed'].entries()) {
   test(`recorded ${events[i].metadata.tool} ${action}: one named block with owner and the actual message`, async () => {
     const item = convertChatEvent(structuredClone(events[i]))
-    const initial = doc(renderActivityGroup([item], ctx))
-    assert.equal(initial.querySelectorAll('.task-call-card').length, 1)
-    assert.equal(initial.querySelectorAll('.tool-line').length, 1)
+    // A completed delegate or report (a close included) is left to its
+    // lifecycle card (2026-11-11, chat#10344028); only the append draws here.
+    if (i === 0) {
+      const initial = doc(renderActivityGroup([item], ctx))
+      assert.equal(initial.querySelectorAll('.task-call-card').length, 1)
+      assert.equal(initial.querySelectorAll('.tool-line').length, 1)
+    } else {
+      assert.equal(renderActivityGroup([item], ctx), '')
+    }
     const call = await resolveTaskCall(taskCallDescriptor(item), request, async () => [])
     const card = doc(renderTaskCallCard(call, ctx))
     assert.equal(card.querySelector('.task-call-action').textContent, action)

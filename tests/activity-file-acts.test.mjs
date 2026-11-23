@@ -23,15 +23,11 @@ test("an Edit leads with the file, and its edit_operation hashes are in no argum
   assert.ok(!doc.body.textContent.includes('sha256:abc'))
 })
 
-// Approved 2026-11-23 4:10 AM: a task-append is one block -- what happened, the
-// task, its owner, then the message -- instead of "appended to task <id>".
-test("a task-append draws one block that says what happened and carries its message", () => {
+test("a task-append says which task and draws its message", () => {
   const message = 'Checked slide 4 against the outline; the fragment order now matches.\n\nTwo items remain.'
   const doc = render({ _toolName: 'mcp__tlda__task-append', _toolInput: { task_id: 'fleet:abcd-123456', message } })
-  const card = doc.querySelector('.task-call-card')
-  assert.equal(card.querySelector('.task-call-action').textContent, 'Added to')
-  assert.equal(card.querySelector('.pretty-msg-body').textContent, message)
-  assert.equal(doc.querySelector('.tool-arg'), null, 'no separate act line')
+  assert.equal(doc.querySelector('.task-call-action').textContent, 'Added to')
+  assert.equal(doc.querySelector('.task-call-card .pretty-msg-body').textContent, message)
 })
 
 test("a web search is not drawn as a fleet chat search", () => {

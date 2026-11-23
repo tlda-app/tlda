@@ -26,34 +26,30 @@ const CTX = {
 const render = group => new JSDOM(renderActivityGroup(group, CTX)).window.document
 const summary = "Dan's five-slide package is applied and built (nsw-precision-nov05 build 8cb8c3, all five slides checked against his list, nothing left open)."
 
-// Until 2026-11-23 a report or delegation that happened was left to its
-// lifecycle card (2026-11-11, chat#10344028) and its call drew nothing. The
-// task-call rendering Skip approved at 4:10 AM on 2026-11-23 draws each of
-// these calls as one block in the agent's session: what happened, the task, the
-// owner or to/by, then the message.
-test('a report or delegation that happened draws as one task-call block', () => {
-  for (const [call, action] of [
-    [{ _toolName: 'mcp__tlda__report', _toolInput: { task_id: 'fleet:a4f6-mwb95q6y', close: true, summary } }, 'Closed'],
-    [{ _toolName: 'mcp__tlda__delegate', _toolInput: { agent: 'nsw-calc-argon', message: 'Redesign the calculation slides.' } }, 'Delegated'],
-    [{ _toolName: 'tlda/delegate', _toolInput: { agent: 'guidance', message: 'Investigate.' } }, 'Delegated'],
+// 2026-11-11 (chat#10344028): a report or delegation that happened is read in
+// its card, drawn from the report or delegate event. The call that made it is
+// the same act again, so it draws nothing; showing the brief there made every
+// Codex delegation appear twice, the second time as "sloppy garbage".
+test('a report or delegation that happened is left to its card', () => {
+  for (const call of [
+    { _toolName: 'mcp__tlda__report', _toolInput: { task_id: 'fleet:a4f6-mwb95q6y', close: true, summary } },
+    { _toolName: 'mcp__tlda__delegate', _toolInput: { agent: 'nsw-calc-argon', message: 'Redesign the calculation slides.' } },
+    { _toolName: 'tlda/delegate', _toolInput: { agent: 'guidance', message: 'Investigate.' } },
   ]) {
-    const doc = render([{ from: 'fleet:scribe', _toolStatus: 'completed', ...call }])
-    assert.equal(doc.querySelectorAll('.task-call-card').length, 1, call._toolName)
-    assert.equal(doc.querySelector('.task-call-action').textContent, action, call._toolName)
+    assert.equal(renderActivityGroup([{ from: 'fleet:scribe', _toolStatus: 'completed', ...call }], CTX), '', call._toolName)
   }
 })
 
-test('alongside other work the group keeps every row, the delegation as its block', () => {
+test('alongside other work the group keeps the other rows and drops only the delegation', () => {
   const doc = render([
     { from: 'fleet:scribe', _toolName: 'Read', _toolInput: { file_path: '/x/brief.md' }, _toolStatus: 'completed' },
     { from: 'fleet:scribe', _toolName: 'tlda/delegate', _toolInput: { agent: 'guidance', message: 'Investigate.' }, _toolStatus: 'completed' },
   ])
   const names = [...doc.querySelectorAll('.tool-line')].map(line => line.dataset.toolName)
-  assert.deepEqual(names, ['Read', 'tlda/delegate'])
-  assert.ok(doc.querySelector('.tool-line[data-tool-name="tlda/delegate"]').classList.contains('task-call-card'))
+  assert.deepEqual(names, ['Read'])
 })
 
-test('a delegation that failed says so and shows what it tried', () => {
+test('a delegation that failed made no card, so its row shows what it tried', () => {
   const brief = 'Redesign the calculation slides.\n\nRead the thread first.\n'
   const doc = render([{ from: 'fleet:scribe', _toolName: 'mcp__tlda__delegate', _toolInput: { agent: 'nsw-calc-argon', message: brief }, _toolStatus: 'error', _toolResult: { error: true, line: 'Delegate failed: no such agent' } }])
   assert.equal(doc.querySelector('.task-call-action').textContent, 'Delegating failed')
@@ -80,13 +76,13 @@ test("the act line names what a report or delegation did (used when the call fai
   )
 })
 
-test('the group badge counts the rows it draws, the delegation block among them', () => {
+test('the group badge counts the rows it draws, not a delegation left to its card', () => {
   const doc = render([
     { from: 'fleet:scribe', _toolName: 'Read', _toolInput: { file_path: '/x/a.md' }, _toolStatus: 'completed' },
     { from: 'fleet:scribe', _toolName: 'Bash', _toolInput: { command: 'ls' }, _toolStatus: 'completed' },
     { from: 'fleet:scribe', _toolName: 'tlda/delegate', _toolInput: { agent: 'guidance', message: 'Investigate.' }, _toolStatus: 'completed' },
   ])
-  assert.equal([...doc.querySelectorAll('.activity-count')].map(badge => badge.textContent).every(count => count === '3'), true)
+  assert.equal([...doc.querySelectorAll('.activity-count')].map(badge => badge.textContent).every(count => count === '2'), true)
 })
 
 // Trust review of aaf4bdeb6: the suppression also hid a delegate or report
