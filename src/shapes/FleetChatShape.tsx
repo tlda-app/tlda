@@ -134,6 +134,7 @@ import {
   dispatchManagedAnnotationViewerRequest,
 } from '../wm/annotation-viewer-surface'
 import { hideSlideUnlessIntoViewer, resolveCanvasPlaceHref, showAnySlidePreview } from '../sourceSlideHover'
+import { bindPreviewEyes, insertPreviewEyes } from '../previewEye'
 import { findMarkdownChipShape, loadMarkdownChipPreview } from './markdown-chip-hover.mjs'
 import { createLightboxSurfaceRequest } from '../wm/lightbox-surface'
 import {
@@ -5162,15 +5163,23 @@ function FleetChatInner({ shape }: { shape: any }) {
     let chipHoverSeq = 0
     let chipHoverAbort: AbortController | null = null
     const referenceHoverSelector = '.ref-chip[data-token], .apply-ref[data-token], .file-line-ref[data-file], .md-file-card[data-path], .ref-chip-doc[data-path]'
-    function findHoverTarget(target: HTMLElement) {
-      // A reference owns its label, even when that label contains a link.
-      return target.closest(referenceHoverSelector)
-        || (target.closest('.doc-link, .ref-chip, .apply-ref') ? null : target.closest('a[href]'))
+    // A reference owns its label, even when that label contains a link; a
+    // plain link previews only outside references.
+    const chipPreviewSelector = `${referenceHoverSelector}, a[href]`
+    function chipPreviews(link: HTMLElement) {
+      if (link.matches(referenceHoverSelector)) return true
+      if (link.parentElement?.closest('.doc-link, .ref-chip, .apply-ref') || link.matches('.ref-chip, .apply-ref')) return false
+      const href = link.getAttribute('href') || ''
+      if (!href || href === '#') return false
+      try { return /^https?:$/.test(new URL(href, window.location.href).protocol) } catch { return false }
     }
+    // The eye before a link is its preview trigger (src/previewEye.ts). Its
+    // words are not: resting on them previews nothing.
+    const eyeLinkSelector = `.doc-link:not(.doc-link-unresolved), ${chipPreviewSelector}, .ref-chip[data-bounds]`
+    const eyeLinkAccepted = (link: HTMLElement) => link.matches('.doc-link, .ref-chip[data-bounds]') || chipPreviews(link)
 
-    function onMouseOver(e: MouseEvent) {
-      const target = (e.target as HTMLElement).closest('.doc-link') as HTMLElement | null
-      if (!target || !doc) return
+    function onMouseOver(target: HTMLElement) {
+      if (!doc) return
       if (target.classList.contains('doc-link-unresolved')) return
 
       if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
@@ -5228,12 +5237,18 @@ function FleetChatInner({ shape }: { shape: any }) {
 
     function onMouseOut(e: MouseEvent) {
       const target = e.target as HTMLElement
-      if (!target.closest('.doc-link') && !target.closest('.screenshot-inline')) return
+      if (!target.closest('.screenshot-inline')) return
 	      const related = e.relatedTarget as HTMLElement | null
 	      if (related?.closest('.annotation-viewer')) return
 	      if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
 	      dispatchManagedAnnotationViewerHide()
 	    }
+
+    function onDocLinkEyeOut(related: Element | null) {
+      if (related?.closest('.annotation-viewer')) return
+      if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
+      dispatchManagedAnnotationViewerHide()
+    }
 
     // Chip hover — show popover for msg/activity/tool reference chips. The
     // apply-line's proposal ref (.apply-ref) opts into this same machinery via a
@@ -5254,11 +5269,9 @@ function FleetChatInner({ shape }: { shape: any }) {
       }
     }
 
-    async function onChipOver(e: MouseEvent) {
+    async function onChipOver(chip: HTMLElement, eye: HTMLElement) {
       if (dragCoordinator.isActive || hasActiveFleetPill()) return
-      const chip = findHoverTarget(e.target as HTMLElement) as HTMLElement | null
-      if (!chip) return
-      if (e.relatedTarget instanceof Node && chip.contains(e.relatedTarget)) return
+      if (!chipPreviews(chip)) return
       // Don't handle annotation chips here (they use AnnotationViewer)
       if (chip.classList.contains('ref-chip-annotation')) return
       const hoverSeq = ++chipHoverSeq
@@ -5270,9 +5283,9 @@ function FleetChatInner({ shape }: { shape: any }) {
       await new Promise(r => setTimeout(r, 500))
       if (hoverSeq !== chipHoverSeq) return
       if (dragCoordinator.isActive || hasActiveFleetPill()) return
-      if (!chip.matches(':hover')) return
+      if (!eye.matches(':hover')) return
       prefetchChatDocument(chip)
-      const stillHovered = () => hoverSeq === chipHoverSeq && chip.isConnected && chip.matches(':hover')
+      const stillHovered = () => hoverSeq === chipHoverSeq && chip.isConnected && eye.matches(':hover')
       const showPopover = (html: string) => {
         const popover = document.createElement('div')
         popover.className = 'chip-hover-popover fleet-chat-shape'
@@ -5314,7 +5327,7 @@ function FleetChatInner({ shape }: { shape: any }) {
             source: `${shape.id}:markdown-chip`,
             viewport: managedViewportSize(),
           })
-          chip.addEventListener('mouseleave', hideSlideUnlessIntoViewer, { once: true })
+          eye.addEventListener('mouseleave', hideSlideUnlessIntoViewer, { once: true })
           return
         }
         let html: string | undefined
@@ -5338,7 +5351,7 @@ function FleetChatInner({ shape }: { shape: any }) {
             markdownSource: { path: ref.path || '', url: ref.url, projectName: project, sourceShapeId: shape.id },
             place: { kind: 'slide', slideId: '' }, srcDoc: html, problem },
         })
-        chip.addEventListener('mouseleave', hideSlideUnlessIntoViewer, { once: true })
+        eye.addEventListener('mouseleave', hideSlideUnlessIntoViewer, { once: true })
         return
       }
       if (ref.taskRef) return showLoaded(loadTaskReferencePreview(ref.taskRef, getAgents()))
@@ -5362,7 +5375,7 @@ function FleetChatInner({ shape }: { shape: any }) {
           ? resolveCanvasPlaceHref('anchor', place.slice('anchor:'.length))
           : resolveCanvasPlaceHref('slide-num', slide, Number(frame) || null)
         if (href && await showAnySlidePreview(href, chip.getBoundingClientRect(), `${shape.id}:canvas-place`, stillHovered)) {
-          chip.addEventListener('mouseleave', hideSlideUnlessIntoViewer, { once: true })
+          eye.addEventListener('mouseleave', hideSlideUnlessIntoViewer, { once: true })
           return
         }
         if (stillHovered()) {
@@ -5383,19 +5396,19 @@ function FleetChatInner({ shape }: { shape: any }) {
       if (chip.tagName === 'A' && !chip.hasAttribute('data-token')
         && (slidePreviewTarget(linkHref, window.location.href) || documentPreviewTarget(linkHref, window.location.href))) {
         const opened = await showAnySlidePreview(chip.getAttribute('href') || '', chip.getBoundingClientRect(), `${shape.id}:slide-link`,
-          () => hoverSeq === chipHoverSeq && chip.isConnected && chip.matches(':hover'))
+          () => hoverSeq === chipHoverSeq && chip.isConnected && eye.matches(':hover'))
         if (opened) {
-          chip.addEventListener('mouseleave', hideSlideUnlessIntoViewer, { once: true })
+          eye.addEventListener('mouseleave', hideSlideUnlessIntoViewer, { once: true })
           return
         }
-        if (hoverSeq !== chipHoverSeq || !chip.isConnected || !chip.matches(':hover')) return
+        if (hoverSeq !== chipHoverSeq || !chip.isConnected || !eye.matches(':hover')) return
       }
       const projectLink = chip.tagName === 'A' && !chip.hasAttribute('data-token') ? projectLinkTarget(linkHref, window.location.href) : null
       if (projectLink) return showLoaded(loadProjectLinkPreview(projectLink))
       if (chip.dataset.docUrl) {
         const href = chip.getAttribute('href') || chip.dataset.docUrl
         const result = await loadDocumentLinkPreview(href, window.location.href)
-        if (hoverSeq !== chipHoverSeq || !chip.isConnected || !chip.matches(':hover')) return
+        if (hoverSeq !== chipHoverSeq || !chip.isConnected || !eye.matches(':hover')) return
         chip.dataset.linkState = result.state
         const popover = document.createElement('div')
         popover.className = 'chip-hover-popover fleet-chat-shape'
@@ -5424,7 +5437,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       const canonicalSearch = parseCanonicalSearchReference(token)
       if (canonicalEvent || canonicalSearch) {
         const rendered = await loadReferencePreview(canonicalEvent, canonicalSearch, hoverEvents, ctxRef.current)
-        if (hoverSeq !== chipHoverSeq || !chip.isConnected || !chip.matches(':hover')) return
+        if (hoverSeq !== chipHoverSeq || !chip.isConnected || !eye.matches(':hover')) return
         const popover = document.createElement('div')
         popover.className = 'chip-hover-popover fleet-chat-shape'
         popover.innerHTML = rendered
@@ -5485,7 +5498,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       const messageId = chipType === 'msg' ? (Number(refBody) || matchEvent?._dbId) : null
       if (messageId) {
         rendered = await loadReferencePreview({ id: messageId, canonical: `#${messageId}` }, null, hoverEvents, ctxRef.current)
-        if (hoverSeq !== chipHoverSeq || !chip.isConnected || !chip.matches(':hover')) return
+        if (hoverSeq !== chipHoverSeq || !chip.isConnected || !eye.matches(':hover')) return
       } else if (!matchEvent) {
         rendered = '<div class="reference-preview-unavailable">Reference unavailable in loaded messages.</div>'
       } else if (matchEvent._activity && ctxRef.current) {
@@ -5523,12 +5536,8 @@ function FleetChatInner({ shape }: { shape: any }) {
       }
     }
 
-    function onChipOut(e: MouseEvent) {
-      const chip = findHoverTarget(e.target as HTMLElement)
-      if (!chip) return
-      const related = e.relatedTarget as HTMLElement | null
-      if (related instanceof Node && chip.contains(related)) return
-      forgetPrefetchedChatDocument(chip as HTMLElement)
+    function onChipOut(chip: HTMLElement, _eye: HTMLElement, related: Element | null) {
+      forgetPrefetchedChatDocument(chip)
       ++chipHoverSeq
       chipHoverAbort?.abort()
       if (related?.closest('.chip-hover-popover')) return
@@ -5540,17 +5549,31 @@ function FleetChatInner({ shape }: { shape: any }) {
       }, 200)
     }
 
-    logEl.addEventListener('mouseover', onMouseOver)
-    logEl.addEventListener('mouseover', onChipOver)
+    insertPreviewEyes(logEl, eyeLinkSelector, eyeLinkAccepted)
+    const eyeObserver = new MutationObserver(records => {
+      for (const record of records) {
+        for (const node of Array.from(record.addedNodes)) {
+          if (node instanceof Element) insertPreviewEyes(node, eyeLinkSelector, eyeLinkAccepted)
+        }
+      }
+    })
+    eyeObserver.observe(logEl, { childList: true, subtree: true })
+    const unbindDocLinkEyes = bindPreviewEyes(logEl, '.doc-link', {
+      open: link => onMouseOver(link),
+      close: (_link, _eye, related) => onDocLinkEyeOut(related),
+    })
+    const unbindChipEyes = bindPreviewEyes(logEl, chipPreviewSelector, {
+      open: (chip, eye) => { void onChipOver(chip, eye) },
+      close: onChipOut,
+    })
     logEl.addEventListener('mouseout', onMouseOut)
-    logEl.addEventListener('mouseout', onChipOut)
     return () => {
       ++chipHoverSeq
       chipHoverAbort?.abort()
-      logEl.removeEventListener('mouseover', onMouseOver)
-      logEl.removeEventListener('mouseover', onChipOver)
+      eyeObserver.disconnect()
+      unbindDocLinkEyes()
+      unbindChipEyes()
       logEl.removeEventListener('mouseout', onMouseOut)
-      logEl.removeEventListener('mouseout', onChipOut)
       if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
       document.querySelector('.chip-hover-popover')?.remove()
     }
@@ -5662,10 +5685,9 @@ function FleetChatInner({ shape }: { shape: any }) {
     const logEl = chatLogEl
     if (!logEl) return
 
-    function onAnnotationOver(e: MouseEvent) {
-      // Match annotation chips AND any ref-chip with bounds data (doc region refs)
-      const chip = (e.target as HTMLElement).closest('.ref-chip[data-bounds]') as HTMLElement | null
-      if (!chip) return
+    // Annotation chips AND any ref-chip with bounds data (doc region refs),
+    // from the eye before the chip (src/previewEye.ts).
+    function onAnnotationOver(chip: HTMLElement) {
       if (annotationHoverTimerRef.current) clearTimeout(annotationHoverTimerRef.current)
       annotationHoverTimerRef.current = setTimeout(() => {
         const boundsStr = chip.dataset.bounds
@@ -5695,21 +5717,19 @@ function FleetChatInner({ shape }: { shape: any }) {
 	      }, 500)
     }
 
-    function onAnnotationOut(e: MouseEvent) {
-      const target = e.target as HTMLElement
-      if (!target.closest('.ref-chip[data-bounds]')) return
+    function onAnnotationOut(related: Element | null) {
       // Check if moving into the viewer itself
-	      const related = e.relatedTarget as HTMLElement | null
 	      if (related?.closest('.annotation-viewer')) return
 	      if (annotationHoverTimerRef.current) clearTimeout(annotationHoverTimerRef.current)
 	      dispatchManagedAnnotationViewerHide()
 	    }
 
-    logEl.addEventListener('mouseover', onAnnotationOver)
-    logEl.addEventListener('mouseout', onAnnotationOut)
+    const unbindAnnotationEyes = bindPreviewEyes(logEl, '.ref-chip[data-bounds]', {
+      open: chip => onAnnotationOver(chip),
+      close: (_chip, _eye, related) => onAnnotationOut(related),
+    })
     return () => {
-      logEl.removeEventListener('mouseover', onAnnotationOver)
-      logEl.removeEventListener('mouseout', onAnnotationOut)
+      unbindAnnotationEyes()
       if (annotationHoverTimerRef.current) clearTimeout(annotationHoverTimerRef.current)
     }
   }, [chatLogEl, shape.id])
