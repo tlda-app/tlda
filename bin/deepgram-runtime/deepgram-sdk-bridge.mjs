@@ -584,6 +584,8 @@ wss.on('connection', (browserWs) => {
           is_final: msg.is_final || false,
           speech_final: msg.speech_final || false,
           from_finalize: msg.from_finalize || false,
+          start: Number.isFinite(msg.start) ? msg.start : null,
+          duration: Number.isFinite(msg.duration) ? msg.duration : null,
           timestamp: Date.now(),
           epoch: stamped,
           words: audioClock.words(alt.words),

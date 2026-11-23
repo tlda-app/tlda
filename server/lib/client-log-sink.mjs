@@ -46,7 +46,7 @@ export function createClientLogHandler({ clientLogFile, recordLivePerfEntry = ()
         ...(entry.data !== undefined ? { data: entry.data } : {}),
         ...(entry.session ? { session: entry.session } : {}),
       }
-      if (obj.ns === 'live-perf' || obj.ns === 'socket-transition') {
+      if (obj.ns === 'live-perf' || obj.ns === 'socket-transition' || obj.ns === 'voice-utterance') {
         if (obj.ns === 'live-perf') recordLivePerfEntry(obj)
         if (evidenceStore) {
           let audience = null

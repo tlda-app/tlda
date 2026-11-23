@@ -13,6 +13,7 @@
 import { appendToken } from './authToken.ts'
 import { log } from './logger.ts'
 import { createSocketTransitionTracker } from './socketTransitions.mjs'
+import { perfTabId } from './perfTabId.ts'
 
 // Observation only: one record per open/close of the Deepgram bridge socket.
 // Paths that retire a socket with onclose nulled record their close here too.
@@ -3201,17 +3202,29 @@ function replaceTextareaValue(text) {
   return true
 }
 
+// The field holds `_left + interim + _right`; the send word is spoken at the caret, so
+// only the speech before it loses the word. Text right of the caret is his too: when a
+// re-partition left the earlier dictation there, writing the buffers alone sent only
+// the newest words and erased the rest.
+function withTextRightOfVoice(text) {
+  return [text, (_right || '').trim()].filter(Boolean).join(' ')
+}
+
 function submitTextareaViaMagicWord(cleanText, submittedText) {
   if (!_activeTextarea || activeSendTargets().length === 0) return false
   if (!_activeTargetHandle?.submitCurrent) return false
-  replaceTextareaValue(cleanText)
+  const composed = withTextRightOfVoice(cleanText)
+  replaceTextareaValue(composed)
+  _voiceSendComposerText = composed
   return _activeTargetHandle.submitCurrent(submittedText)
 }
 
 function handleSendMagicWord(leftTrimmed) {
   const closeText = splitSendAndCloseMagicWord(leftTrimmed)
   if (closeText !== null && _activeTextarea && _activeTargetHandle?.submitAlternate) {
-    replaceTextareaValue(closeText)
+    const composed = withTextRightOfVoice(closeText)
+    replaceTextareaValue(composed)
+    _voiceSendComposerText = composed
     return _activeTargetHandle.submitAlternate(leftTrimmed)
   }
   const cleanText = splitSendMagicWord(leftTrimmed)
@@ -3272,6 +3285,7 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
   }
   try {
     const msg = JSON.parse(event.data)
+    if (msg.type === 'transcript' && msg.is_final && msg.text) recordVoiceEvidenceFinal(msg)
 
     // Before composer epoch/content guards: these words belong to captured
     // audio, including a late final after Wrap, not to the current text field.
@@ -4352,6 +4366,49 @@ function stopDeepgramMic() {
   }
 }
 
+// --- Voice evidence: one record per sent message ---
+//
+// When words go missing between what he said and what was sent, the question is
+// whether Deepgram never returned them or this file dropped them. The record holds
+// the Deepgram finals in arrival order, with their audio `start`/`duration`, and the
+// composer text at send. It goes out as `voice-utterance` through /api/log, which
+// retains it in the client-evidence pool of the viewer's audience
+// (server/lib/client-log-sink.mjs), the same way live-perf samples are retained.
+const VOICE_EVIDENCE_MAX_FINALS = 200
+let _voiceEvidenceFinals = []
+let _voiceSendComposerText = null
+
+function recordVoiceEvidenceFinal(msg) {
+  if (_voiceEvidenceFinals.length >= VOICE_EVIDENCE_MAX_FINALS) _voiceEvidenceFinals.shift()
+  _voiceEvidenceFinals.push({
+    text: String(msg.text),
+    start: Number.isFinite(msg.start) ? msg.start : null,
+    duration: Number.isFinite(msg.duration) ? msg.duration : null,
+    speechFinal: !!msg.speech_final,
+    fromFinalize: !!msg.from_finalize,
+    epoch: Number.isFinite(msg.epoch) ? msg.epoch : null,
+    clientEpoch: _speechEpoch,
+    at: new Date().toISOString(),
+  })
+}
+
+function emitVoiceUtteranceEvidence(submittedText) {
+  const composerText = _voiceSendComposerText ?? submittedText
+  _voiceSendComposerText = null
+  const finals = _voiceEvidenceFinals
+  _voiceEvidenceFinals = []
+  if (_backend !== 'deepgram') return
+  const humanId = getHumanId()
+  log.metric('voice-utterance', 'voice utterance sent', {
+    tabId: perfTabId,
+    viewer: humanId ? { id: humanId } : null,
+    epoch: _speechEpoch,
+    finals,
+    composerText: composerText == null ? null : String(composerText),
+    voiceBuffers: { left: _left || '', interim: _interim || '', right: _right || '' },
+  })
+}
+
 // --- After-send state reset ---
 // Called after any send (Enter key or voice-send keyword) to prepare for the
 // next message. Resets text buffers and handles recognition restart.
@@ -4359,6 +4416,7 @@ function stopDeepgramMic() {
 function afterSend(submittedTextOverride) {
   if (_documentRecording) return
   const submittedText = submittedTextOverride ?? currentSubmittedVoiceText()
+  emitVoiceUtteranceEvidence(submittedText)
   advanceSpeechEpoch('send')
   closeVoiceSpanBoundary('message-send', submittedText)
   if (_backend === 'whisper-stream') {
