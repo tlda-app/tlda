@@ -137,6 +137,24 @@ export function pendingWakeTerms(wakeRequest) {
   return `Recipient is hibernating; notification queued; automatic wake requested at ${wakeRequest.requested_at} (${confirmation}). Delivery is pending`
 }
 
+// Why an accepted notification has not reached the recipient, when the broker
+// took it and then observed a channel symptom. It was published to the
+// recipient's durable consumer (server/lib/fleet-broker.mjs
+// `notifyConsumerConfig`: explicit acknowledgment, deliver all, unlimited
+// redelivery), so `no-channel` means the notice waits on the broker for a
+// reader, not that it has nowhere to go. `mcpConnected` (the recipient holds an
+// open fleet socket) separates an MCP that is away from one that is connected
+// and not reading: its broker inbox closed, and the MCP does not start another
+// until it restarts.
+export function channelSymptomTerms({ symptom, observedAt, mcpConnected, heldFor }) {
+  const observed = `broker observed ${symptom} at ${observedAt}`
+  if (symptom !== 'no-channel') return `recipient's channel is not acknowledging notifications (${observed})`
+  const held = `the notification is held on the broker${heldFor ? ` for up to ${heldFor}` : ''}`
+  return mcpConnected
+    ? `recipient's MCP is connected but not reading notifications; ${held} until its notification reader binds, which a closed reader does only when the MCP restarts (${observed})`
+    : `recipient's MCP is not connected; ${held} and delivered when it reconnects (${observed})`
+}
+
 export function formatAttentionReceipt({ recipientLabel, status, tag, priority, delivery, notifyBy, notificationPolicy, reason, recipientDead, wake_request }) {
   // A dead recipient's inbox status is the presence it last set while alive
   // (or the 'available' default) — stale either way, and "Available" beside

@@ -170,7 +170,7 @@ test('chat and roster expose broker channel health without changing awake or res
     assert.equal(receipt.channel_health.symptom, 'no-channel')
     assert.ok(Number.isFinite(Date.parse(receipt.channel_health.observed_at)))
     const shown = formatRecipientStatusSummary(sent.recipients, [], sent.receipts)
-    assert.match(shown, /Accepted.*not delivered.*channel is not connected/)
+    assert.match(shown, /Accepted.*not delivered: recipient's MCP is not connected; the notification is held on the broker for up to 2h and delivered when it reconnects \(broker observed no-channel at /)
     assert.ok(shown.includes(receipt.channel_health.observed_at))
     assert.doesNotMatch(shown, /Notify queued/)
     const inbox = await request(ws, 2, 'my-task', { agent: 'fleet:recipient', peek: true })
@@ -182,7 +182,7 @@ test('chat and roster expose broker channel health without changing awake or res
       assert.ok(!result.isError, JSON.stringify(result))
       return result.content.filter(block => block.type === 'text').map(block => block.text).join('\n')
     }
-    assert.match(await sendThroughMcp('awake receipt proof'), /not delivered.*channel is not connected/)
+    assert.match(await sendThroughMcp('awake receipt proof'), /not delivered: recipient's MCP is not connected; the notification is held on the broker/)
 
     // Same absent reader, but a daemon-reported absent process. The sender
     // must see a pending wake, and must not wait for the wake RPC to finish.

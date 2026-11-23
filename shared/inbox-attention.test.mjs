@@ -59,3 +59,33 @@ test('a wake request for a disconnected daemon stays explicitly queued', () => {
   assert.match(shown, /queued for the disconnected daemon/)
   assert.match(shown, /Delivery is pending/)
 })
+
+// Read through the namespace so the receipt text is what fails, not the import.
+const attention = await import('./inbox-attention.mjs')
+const noChannelReceipt = mcpConnected => formatAttentionReceipt({
+  recipientLabel: 'recipient',
+  status: 'available',
+  delivery: 'accepted',
+  reason: attention.channelSymptomTerms?.({ symptom: 'no-channel', observedAt: '2026-11-23T17:00:00.000Z', mcpConnected, heldFor: '2h' }),
+})
+
+test('a no-channel receipt says the notification is held on the broker, not that it has no reader', () => {
+  assert.equal(
+    noChannelReceipt(false),
+    "Accepted for recipient [available]. It was not delivered: recipient's MCP is not connected; the notification is held on the broker for up to 2h and delivered when it reconnects (broker observed no-channel at 2026-11-23T17:00:00.000Z).",
+  )
+})
+
+test('a no-channel receipt for a recipient whose MCP is connected names the closed reader', () => {
+  assert.equal(
+    noChannelReceipt(true),
+    "Accepted for recipient [available]. It was not delivered: recipient's MCP is connected but not reading notifications; the notification is held on the broker for up to 2h until its notification reader binds, which a closed reader does only when the MCP restarts (broker observed no-channel at 2026-11-23T17:00:00.000Z).",
+  )
+})
+
+test('a channel-silent receipt keeps its wording', () => {
+  assert.equal(
+    attention.channelSymptomTerms?.({ symptom: 'channel-silent', observedAt: '2026-11-23T17:00:00.000Z', mcpConnected: true, heldFor: '2h' }),
+    "recipient's channel is not acknowledging notifications (broker observed channel-silent at 2026-11-23T17:00:00.000Z)",
+  )
+})

@@ -244,6 +244,7 @@ import {
   parseDurationMs,
   parsePriorityPhrase,
   pendingWakeTerms,
+  channelSymptomTerms,
   validateDeliveryChannel,
 } from '../shared/inbox-attention.mjs'
 import {
@@ -10816,7 +10817,7 @@ async function dispatchFleetWsMessage(ws, msg) {
           channel_health: result.channel_health,
           ...(result.wake_request ? { wake_request: result.wake_request } : {}),
           reason: result.wake_request ? pendingWakeTerms(result.wake_request)
-            : `recipient's channel ${result.symptom === 'no-channel' ? 'is not connected' : 'is not acknowledging notifications'} (broker observed ${result.symptom} at ${result.channel_health.observed_at})`,
+            : channelSymptomTerms({ symptom: result.symptom, observedAt: result.channel_health.observed_at, mcpConnected: hasOpenFleetSocketForAgent(wake.to), heldFor: serverRuntimeConfig.broker?.maxAge }),
         })
         continue
       }
