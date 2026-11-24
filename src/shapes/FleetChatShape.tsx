@@ -5575,7 +5575,7 @@ function FleetChatInner({ shape }: { shape: any }) {
           chipRect: chipBox(), owner: currentManagedSurfaceOwner(),
           source: `${shape.id}:markdown-chip`, viewport: managedViewportSize(),
           frame: { mode: 'section', path: '', href: markdown.url || '', at: null,
-            markdownSource: { path: markdown.path, url: markdown.url, projectName: project, sourceShapeId: shape.id },
+            markdownSource: { path: markdown.path, url: markdown.url, projectName: project, sourceShapeId: shape.id, eventId: Number(msgId) || null },
             place: lines ? { kind: 'line', ...lines } : { kind: 'slide', slideId: '' }, srcDoc: html, problem },
         })
         liveEye().addEventListener('mouseleave', hideSlideUnlessIntoViewer, { once: true })

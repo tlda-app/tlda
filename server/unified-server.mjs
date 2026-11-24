@@ -7378,6 +7378,7 @@ app.locals.fleetStore = fleetStore
 app.locals.humanPresence = humanPresence
 app.locals.sendFleetPush = sendFleetPush
 app.locals.sendDaemonEphemeral = sendDaemonEphemeral
+app.locals.daemonConnections = daemonConnections
 app.locals.sourceRoomDaemon = sourceRoomDaemon
 app.locals.sendProjectSourceDaemon = sendProjectSourceDaemon
 // Whether a project's checkouts hold saves that have not reached it, computed

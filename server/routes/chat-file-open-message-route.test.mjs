@@ -1,0 +1,135 @@
+// A chip in a message naming a sender-relative Markdown path, clicked while a
+// different project (whose accepted source lacks the path) is open, opens the
+// sender's bytes — the same copy the preview showed — instead of 404ing on
+// the viewed project's accepted source.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import express from 'express'
+import { createServer } from 'node:http'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import projectRoutes from './projects.mjs'
+import { closeProjectStore, initProjectStore, projectPartsRoot, readProjectPartsManifest, sourceDir, sourceLifecycleStore } from '../lib/project-store.mjs'
+
+const SENDER_BYTES = '# Sender notes\n\nas written in the sender checkout.\n'
+const EVENT_ID = 7
+
+async function withPartsServer({ sender, machine = null }, fn) {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-chat-file-open-'))
+  const app = express()
+  app.use(express.json())
+  app.use((req, _res, next) => { req.authLevel = 'rw'; next() })
+  const submissions = []
+  const reads = []
+  app.locals.fleetStore = {
+    getEventById: async id => id === EVENT_ID ? {
+      id: EVENT_ID, type: 'chat', from: sender.id, text: 'see notes/shared.md for details',
+      metadata: machine ? { context: { machine } } : {},
+    } : null,
+    getAgent: async () => sender,
+    getAgentDaemonRoute: async () => ({ daemon_key: 'owner:test' }),
+    liveHumans: async () => [],
+  }
+  app.locals.sendDaemonEphemeral = async (key, op, params) => { reads.push({ key, op, params }); return { text: SENDER_BYTES } }
+  app.locals.daemonConnections = new Map(machine ? [[`${machine}:test`, { _machineId: machine, readyState: 1 }]] : [])
+  // The room daemon's half, honestly: the bytes land in project source and the
+  // lifecycle advances past a real revision holding them.
+  app.locals.sourceRoomDaemon = {
+    async submitFiles(project, payload) {
+      submissions.push({ project, payload })
+      const file = payload.files[0]
+      const dest = join(sourceDir(project), file.path)
+      mkdirSync(dirname(dest), { recursive: true })
+      writeFileSync(dest, file.content)
+      const git = await (await sourceLifecycleStore(project)).gitRepository()
+      const head = await git.head(project)
+      const revision = await git.acceptRevision({ project, parent: head, files: [{ path: file.path, content: file.content }] })
+      await git.advanceHead(project, revision, head)
+      return { status: 200, body: { ok: true, revision } }
+    },
+  }
+  app.use('/api/projects', projectRoutes)
+  const server = createServer(app)
+  try {
+    await initProjectStore(join(root, 'projects'))
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    const base = `http://127.0.0.1:${server.address().port}/api/projects`
+    const created = await fetch(base, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'recovered', mainFile: 'main.md', format: 'markdown' }),
+    })
+    assert.equal(created.status, 201)
+    await fn(base, { submissions, reads })
+  } finally {
+    if (server.listening) await new Promise(resolve => server.close(resolve))
+    await closeProjectStore()
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+const agent = { id: 'fleet:author' }
+const human = { id: 'fleet:skip', human: true }
+
+test('a message-relative path opens the sender bytes although the open project lacks the path', async () => {
+  await withPartsServer({ sender: agent }, async (base, { submissions, reads }) => {
+    const response = await fetch(`${base}/recovered/parts`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sourcePath: 'notes/shared.md', event: EVENT_ID }),
+    })
+    assert.equal(response.status, 200)
+    const result = await response.json()
+    assert.equal(result.ok, true)
+    assert.match(result.outputFile, /\.html$/)
+    assert.equal(reads.length, 1, 'the bytes come from the sender daemon read')
+    assert.deepEqual(reads[0].params, { agent_id: 'fleet:author', path: 'notes/shared.md' })
+    assert.equal(submissions.length, 1)
+    assert.equal(submissions[0].payload.files[0].content, SENDER_BYTES, 'the filed copy is the previewed copy')
+  })
+})
+
+test('without the message identity the same path still 404s on the open project', async () => {
+  await withPartsServer({ sender: agent }, async base => {
+    const response = await fetch(`${base}/recovered/parts`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sourcePath: 'notes/shared.md' }),
+    })
+    assert.equal(response.status, 404)
+    assert.match((await response.json()).error, /not in the accepted source/)
+  })
+})
+
+test('a person sender is read on the sending machine with the naming gate intact', async () => {
+  await withPartsServer({ sender: human, machine: 'mini' }, async (base, { reads }) => {
+    const response = await fetch(`${base}/recovered/parts`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sourcePath: 'notes/shared.md', event: EVENT_ID }),
+    })
+    assert.equal(response.status, 200)
+    assert.equal((await response.json()).ok, true)
+    assert.equal(reads[0].key, 'mini:test', 'read on the machine the message was sent from')
+  })
+  await withPartsServer({ sender: human, machine: 'mini' }, async base => {
+    const response = await fetch(`${base}/recovered/parts`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sourcePath: 'notes/other.md', event: EVENT_ID }),
+    })
+    assert.equal(response.status, 400)
+    assert.match((await response.json()).error, /does not name this path/)
+  })
+})
+
+test('the click transient part reads the message copy too', async () => {
+  await withPartsServer({ sender: agent }, async base => {
+    const response = await fetch(`${base}/recovered/parts/transient`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sourcePath: 'notes/shared.md', event: EVENT_ID, title: 'shared.md', clicked: true }),
+    })
+    assert.equal(response.status, 200)
+    const result = await response.json()
+    assert.equal(result.ok, true)
+    const parts = (await readProjectPartsManifest('recovered')).parts
+    assert.equal(parts.length, 1)
+    assert.equal(readFileSync(join(projectPartsRoot('recovered'), parts[0].path), 'utf8'), SENDER_BYTES)
+  })
+})

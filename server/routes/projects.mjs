@@ -70,6 +70,7 @@ import { clearCompilerCache } from '../lib/clear-compiler-cache.mjs'
 import { isCacheFailure } from '../../shared/cache-failure.mjs'
 import { measureProjectInfoSync, measureProjectInfoWait } from '../lib/http-project-info-observation.mjs'
 import { NO_SOURCE_LOOKUP_MESSAGE, projectHasSourceLookup } from '../../shared/source-lookup.mjs'
+import { resolveSpawnMachine } from '../lib/spawn-routing.mjs'
 import { basenameOf, pageOffsetFor, projectTargets, resolveLineAcrossRoots } from '../../shared/root-lookup.mjs'
 import { markdownColumnFileForSource, markdownProjectRootColumn, listProjectPartColumns, pageInfoFromDocumentColumns, listLazyMarkdownColumns, markdownDocumentColumnForOutputFile } from '../lib/document-columns.mjs'
 import { extractQuartoProjectMacros } from '../lib/quarto-macros.mjs'
@@ -84,7 +85,7 @@ import { FORMATS_WITH_OWN_PAGE_INFO } from '../../shared/document-formats.mjs'
 import { gitBlobId } from '../../shared/git-blob-id.mjs'
 import { writeSentinel } from '../lib/sentinel.mjs'
 import { scanMarkdownDeps } from '../../shared/markdown-deps.mjs'
-import { readSharedDocumentThroughOwner } from '../lib/document-association-sources.mjs'
+import { messageNamesPath, readHumanMessagePath, readSharedDocumentThroughOwner } from '../lib/document-association-sources.mjs'
 import { readShadowChangelog, readShadowIndexInfo } from '../lib/shadow-changelog.mjs'
 import { clearSourceSyncConflicts, clearSourceSyncRefusal, recordSourceSyncConflicts, recordSourceSyncRefusal, sourceConflictOwner } from '../lib/source-sync-conflicts.mjs'
 import { classroomPrincipal, requireClassroomDocumentAccess, requireClassroomDocumentReader } from './classroom.mjs'
@@ -857,6 +858,51 @@ async function addClickedAttachment(req, name, body) {
   return fileClickedDocument(req, name, projectPath, () => readFile(upload, 'utf8'))
 }
 
+// The bytes of a path as its sender meant it: the same read the
+// /api/file-preview hover uses — through the sender's daemon, or the sending
+// machine for a person behind the message-names-path gate — so a file that
+// previews opens the same copy. No new resolver: the two reader functions and
+// the gate are shared. Null when the body carries no message identity.
+async function readMessageDocument(req, body) {
+  const eventId = Number(body?.event)
+  const filePath = String(body?.sourcePath || '').trim()
+  if (!Number.isSafeInteger(eventId) || eventId <= 0 || !filePath) return null
+  const fleetStore = req.app?.locals?.fleetStore
+  const sendDaemonEphemeral = req.app?.locals?.sendDaemonEphemeral
+  const event = await fleetStore?.getEventById?.(eventId)
+  if (!event) throw Object.assign(new Error(`message #${eventId} not found`), { status: 404 })
+  const sender = await fleetStore?.getAgent?.(event.from)
+  if (sender?.human === true && !messageNamesPath(event, filePath)) {
+    throw Object.assign(new Error(`${filePath} as sent by ${event.from} in #${eventId}: message #${eventId} does not name this path, so it is not read`), { status: 400 })
+  }
+  try {
+    const read = sender?.human === true
+      ? await readHumanMessagePath({ fleetStore, sendDaemonEphemeral, daemonConnections: req.app?.locals?.daemonConnections, resolveSpawnMachine, sender, machine: event.metadata?.context?.machine, path: filePath })
+      : await readSharedDocumentThroughOwner({ fleetStore, sendDaemonEphemeral, document: { authorId: event.from, path: filePath } })
+    if (typeof read?.text !== 'string') throw new Error('the sender did not return readable text')
+    return { eventId, filePath, text: read.text }
+  } catch (error) {
+    if (error.status) throw error
+    const status = error.code === 'NO_ROUTE' ? 404 : 502
+    throw Object.assign(new Error(`${filePath} as sent by ${event.from} in #${eventId}: ${error.message}`), { status })
+  }
+}
+
+// A path named in a chat message, opened from another project: the sender's
+// bytes filed under the path as written. Behind the stronger identities (the
+// shared project's bytes, a bound checkout, an upload) and ahead of the
+// viewed project's accepted source — when the sender's copy cannot be read,
+// that failure is the answer, never a different project's bytes.
+async function addClickedMessageDocument(req, name, body) {
+  const read = await readMessageDocument(req, body)
+  if (!read) return null
+  const relative = read.filePath.replace(/\\/g, '/').replace(/^(\.\/)+/, '')
+  if (!relative || relative.startsWith('/') || relative.split('/').some(part => !part || part === '..' || part.startsWith('.')) || !/\.(md|markdown)$/i.test(relative)) {
+    throw Object.assign(new Error(`${name}: ${JSON.stringify(body?.sourcePath ?? null)} is not a project-relative Markdown path`), { status: 400 })
+  }
+  return fileClickedDocument(req, name, relative, async () => read.text)
+}
+
 // Another project's Markdown document, shared by link, is added to the open
 // project the same way as an upload: a copy of its accepted bytes at that
 // project's head, filed under `<source project>/<path>`.
@@ -990,7 +1036,7 @@ router.post('/:name/parts', requireOperatorWrite, async (req, res) => {
       ? null
       : req.body?.sourceUrl
         ? await addClickedAttachment(req, name, req.body)
-        : await findAcceptedBranchMarkdown(name, req.body?.sourcePath))
+        : (await addClickedMessageDocument(req, name, req.body)) || await findAcceptedBranchMarkdown(name, req.body?.sourcePath))
     const projectPath = local?.path || filed.projectPath
     if (filed) {
       // Checkout adoption declares its document through the owning daemon.
@@ -1045,6 +1091,9 @@ router.post('/:name/parts/transient', requireOperatorWrite, async (req, res) => 
     if (req.body?.sourceProject) {
       key = `project:${req.body.sourceProject}:${req.body.sourcePath}`
       readMarkdown = async () => (await sharedProjectMarkdown(name, req.body)).content
+    } else if (Number.isSafeInteger(Number(req.body?.event)) && Number(req.body.event) > 0 && req.body?.sourcePath) {
+      key = `message:${Number(req.body.event)}:${req.body.sourcePath}`
+      readMarkdown = async () => (await readMessageDocument(req, req.body)).text
     } else {
       const parsed = new URL(String(req.body?.sourceUrl || ''), 'https://tlda.invalid')
       const uploadPath = parsed.pathname === '/api/file' && parsed.searchParams.get('path')

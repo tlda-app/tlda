@@ -202,6 +202,12 @@ export function preopenSharedChatDocuments(root: ParentNode, now = Date.now()) {
       const url = chip.dataset.url || ''
       if (uploadedMarkdownName(url)) writeSharedTransientPart({ sourceUrl: url })
     })
+    line.querySelectorAll<HTMLElement>('.md-file-card[data-path]:not([data-url]), .ref-chip-doc[data-path]:not([data-url])').forEach(chip => {
+      const path = chip.dataset.path || ''
+      if (!/\.(md|markdown)$/i.test(path)) return
+      const title = chip.querySelector('.md-file-chip')?.textContent?.trim() || chip.textContent?.trim() || undefined
+      writeSharedTransientPart({ sourcePath: path, event: id, title })
+    })
   })
   evictSharedDocuments(now)
 }
@@ -275,6 +281,7 @@ export async function openAnnotationFrame(editor: Editor, point: { x: number; y:
     opened = await openLiveMarkdownDocument({
       mainEditor: editor, clientPoint: point, title,
       sourcePath: source.path, sourceUrl: source.url, sourceShapeId: source.sourceShapeId,
+      sourceEvent: source.eventId ?? null,
       projectName: source.projectName, logPrefix: 'annotation-viewer',
     }, beforeCreate)
   } else {
@@ -424,6 +431,8 @@ type LiveMarkdownViewerOptions = {
   sourcePath?: string
   sourceUrl?: string
   sourceShapeId?: string
+  /** The chat message carrying the chip, when the chip is in a message. */
+  sourceEvent?: string | number | null
   logPrefix: string
   showError?: (message: string) => void
   projectName?: string | null
@@ -439,6 +448,7 @@ export function resolveLiveMarkdown(
   _title?: string,
   sourceUrl?: string | undefined,
   sourceProject?: string,
+  sourceEvent?: string | number | null,
 ): Promise<{ ok: true; outputFile: string; title?: string } | { ok: false; error: string }> {
   if (!projectName || !sourcePath) {
     return Promise.resolve({ ok: false, error: projectName ? 'no source path' : 'no open document' })
@@ -449,8 +459,10 @@ export function resolveLiveMarkdown(
     // The server cannot read the sender's absolute path -- it names a file
     // on another machine -- so the chip's uploaded copy travels with the
     // request. It is the only route to the bytes when the clicked document
-    // has to be added to this project's branch.
-    body: JSON.stringify({ sourcePath, sourceUrl, ...(sourceProject ? { sourceProject } : {}) }),
+    // has to be added to this project's branch. A chip with no upload travels
+    // with its message instead: the event id lets the server read the path
+    // as its sender meant it, the same copy the preview showed.
+    body: JSON.stringify({ sourcePath, sourceUrl, ...(sourceProject ? { sourceProject } : {}), ...(sourceEvent ? { event: sourceEvent } : {}) }),
   }).then(async (res) => {
     const result = await res.json().catch(() => null)
     if (!res.ok || !result?.ok || !result?.outputFile) {
@@ -500,7 +512,7 @@ export function openLiveMarkdownViewer(options: LiveMarkdownViewerOptions): Prom
 
 /** Resolve one canvas document; opening a preview must not create another kind of panel. */
 async function openLiveMarkdownDocument(options: LiveMarkdownViewerOptions, beforeCreate?: () => void) {
-  const { mainEditor, clientPoint, title, sourcePath, sourceUrl, sourceShapeId } = options
+  const { mainEditor, clientPoint, title, sourcePath, sourceUrl, sourceShapeId, sourceEvent } = options
   // The open document, not the address bar: pathname routes and in-app
   // navigation open projects ?project= never names.
   const projectName = openProjectName(options.projectName)
@@ -510,8 +522,8 @@ async function openLiveMarkdownDocument(options: LiveMarkdownViewerOptions, befo
     // Its column shows now, from the transient part the share already wrote
     // (or writes now), and becomes the committed document once that is
     // published.
-    const committing = resolveLiveMarkdown(projectName, sourcePath, title, sourceUrl)
-    const transient = await writeTransientPart(projectName, { sourceUrl, title, clicked: true })
+    const committing = resolveLiveMarkdown(projectName, sourcePath, title, sourceUrl, undefined, sourceEvent)
+    const transient = await writeTransientPart(projectName, { sourceUrl, title, clicked: true, ...(sourceEvent ? { event: sourceEvent } : {}) })
     beforeCreate?.()
     const column = await createTemporaryMarkdownColumn(mainEditor, clientPointToPage(mainEditor, clientPoint), title, '', {
       ...(sourceShapeId ? { sourceChatShapeId: sourceShapeId } : {}),
@@ -525,7 +537,7 @@ async function openLiveMarkdownDocument(options: LiveMarkdownViewerOptions, befo
     })
     return column
   }
-  const resolved = await resolveLiveMarkdown(projectName, sourcePath, title, sourceUrl)
+  const resolved = await resolveLiveMarkdown(projectName, sourcePath, title, sourceUrl, undefined, sourceEvent)
   if (!resolved.ok || !projectName) throw new Error(resolved.ok ? 'No open document.' : resolved.error)
   beforeCreate?.()
   return createTemporaryMarkdownColumn(mainEditor, clientPointToPage(mainEditor, clientPoint), resolved.title || title, '', {
@@ -545,6 +557,9 @@ export function openChatMarkdownColumn(options: MarkdownColumnOptions): Promise<
   const left = Math.max(12, placement.right + 16)
   const top = Math.max(12, sourceRect.top)
   const mainEditor = (window as Window & { __tldraw_editor__?: Editor }).__tldraw_editor__ || editor
+  // The chip's message, when it is in one: chips in search results or Go have
+  // no enclosing message and keep resolving without it.
+  const sourceEvent = sourceEl.closest('[data-msg-id]')?.getAttribute('data-msg-id') || null
   return openLiveMarkdownViewer({
     mainEditor,
     clientPoint: { x: left, y: top },
@@ -552,6 +567,7 @@ export function openChatMarkdownColumn(options: MarkdownColumnOptions): Promise<
     sourcePath,
     sourceUrl,
     sourceShapeId,
+    sourceEvent,
     logPrefix,
     showError,
     projectName: options.projectName,
