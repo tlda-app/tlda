@@ -64,6 +64,11 @@ export function createBuildQueue({
   serializeProject = async (_project, operation) => operation(),
   logError = (name, error) => console.error(`[build-queue] worker error for ${name}: ${error.message}`),
   getIsViewed = null,
+  // Called once per source transaction the queue accepts: a revision admitted
+  // for the first time whose base is the current head. Not for a duplicate
+  // admission, a rebuild of a settled row, or a `needs-rebase` refusal. It runs
+  // after the admission is durable and its failure never fails the admission.
+  onAccepted = async () => {},
 }, options = {}) {
   const configured = Number(options.maxConcurrency)
   const maxConcurrency = Number.isFinite(configured) && configured >= 1 ? configured : 2
@@ -469,6 +474,7 @@ export function createBuildQueue({
         return existing
       })
     }
+    let accepted = null
     return serializeProject(project, () => transition(async () => {
       // First, before `store.admit` and before any terminal row is removed for
       // a retry. A throw here leaves the queue exactly as it was: no pending
@@ -476,6 +482,7 @@ export function createBuildQueue({
       // valid terminal row destroyed on the way to refusing.
       await checkBeforeAdmit(project, { revision, liveRoots })
       let admittedRow = store.get(project, revision)
+      const firstAdmission = !admittedRow
       if (admittedRow && retryTerminal && ['complete', 'failed', 'killed'].includes(admittedRow.state)) {
         store.removeTerminalRevision(project, revision)
         admittedRow = null
@@ -490,6 +497,7 @@ export function createBuildQueue({
           state: valid ? 'pending' : 'killed',
           reason: valid ? null : 'needs-rebase',
         }).row
+        if (valid && firstAdmission) accepted = { project, revision, previous: head || null }
       }
       // BEFORE the thin and the drain below, which is the whole point of its
       // position: `drain()` can start a worker, and a worker that starts before
@@ -502,7 +510,13 @@ export function createBuildQueue({
         await drain()
       }
       return admittedRow
-    }))
+    })).then(row => {
+      if (accepted) {
+        const event = accepted
+        void Promise.resolve().then(() => onAccepted(event)).catch(error => logError(project, error))
+      }
+      return row
+    })
   }
 
   async function publishedHeadChanged(project, head) {

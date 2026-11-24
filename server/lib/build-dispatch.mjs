@@ -51,6 +51,8 @@ import { parseGuardedSourcePinTrailer } from '../../shared/guarded-source-pin-tr
 import { markdownColumnFileForSource } from './document-columns.mjs'
 import { readLinkedBookRenderMetadata } from './book-render-metadata.mjs'
 import { normalizeIsoTimestamp } from './build-timings.mjs'
+import { changedTextRegions } from './changed-text-regions.mjs'
+import { emitSourceEditEvent } from './source-edit-event.mjs'
 
 // Lazy Markdown has no compiled build to advance the doc-version sentinel.
 // After its source publishes, reload only existing live columns for that diff.
@@ -113,6 +115,43 @@ async function readRevisionActor(git, sourceRevision) {
   } catch {
     return { actor: null, actorDaemon: null, actorUnknown: 'trailer-unreadable' }
   }
+}
+
+/**
+ * The `source-edit` event for one accepted source transaction.
+ *
+ * Emitted from the queue's single accept point (`admitBuild`), which every
+ * source route reaches: a browser save through the source room and a checkout
+ * edit from a machine daemon both arrive as a proposal ref and are admitted
+ * there. `previous` is the head the transaction was checked against, so the
+ * regions are what this revision adds to accepted source. The actor is the
+ * revision's own `Tlda-Actor` trailer, the same one its build card names; a
+ * revision with no recorded actor has nobody to address and emits nothing.
+ */
+export async function emitAcceptedSourceEdit({ project, revision, previous }, emit = emitGlobalEvent) {
+  const git = await (await sourceLifecycleStore(project)).gitRepository()
+  const { actor } = await readRevisionActor(git, revision)
+  if (!actor) return null
+  // With no accepted head every file is new. `diffRevisions(null, …)` is not
+  // that: `diff-tree --root` on a commit that has a parent diffs against the
+  // parent, and a room's revision is parented on its build-tree commit.
+  const changed = previous
+    ? (await git.diffRevisions(previous, revision)).changed
+    : (await git.readManifest(revision)).map(entry => entry.path)
+  const paths = changed.filter(path => /\.(?:tex|md|qmd)$/.test(path))
+  if (paths.length === 0) return null
+  const [before, after] = await Promise.all([
+    previous ? git.readRevisionFiles(previous, paths) : new Map(),
+    git.readRevisionFiles(revision, paths),
+  ])
+  const acceptedChangedFiles = paths.map(path => ({
+    path,
+    regions: changedTextRegions(before.get(path)?.toString('utf8') ?? '', after.get(path)?.toString('utf8') ?? ''),
+  }))
+  return emitSourceEditEvent({
+    emit, project, editedBy: actor, sourceRevision: revision,
+    result: { ok: true, acceptedChangedFiles },
+  })
 }
 
 /**
@@ -1720,6 +1759,7 @@ export function createDispatcherWithOptions(transport, options = {}) {
     recordAdmission,
     checkBeforeAdmit: refuseConflictingLiveRoots,
     recordDisposition: (job, state, result) => recordDisposition(job, state, result, sinks),
+    onAccepted: accepted => emitAcceptedSourceEdit(accepted, sinks.emitGlobalEvent),
     async getCurrentHead(name) {
       return (await (await sourceLifecycleStore(name)).gitRepository()).head(name)
     },
