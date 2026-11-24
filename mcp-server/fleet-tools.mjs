@@ -7917,12 +7917,13 @@ async function deliverTerminalNotice(harness, content, hold, meta = {}) {
         recordTerminalNoticeSubmitted({ session, text: line, eventIds: meta.eventIds });
         return true;
       }
-      // Our notice was in agy's composer and left it without an Enter this
-      // process can account for. agy may already have taken it (mid-turn it
-      // queues the input and runs it after the turn), so it is recorded as
-      // submitted: the next offer meets the gate's unconsumed-notice rule
-      // instead of being typed again as a fresh notice before inbox() runs.
-      if (outcome === 'retry' && harness === 'agy' && reachedComposer) {
+      // Our notice was in the composer and left it without an Enter this
+      // process can account for. The harness may already have taken it (agy
+      // mid-turn queues the input and runs it after the turn; Codex submits
+      // on an Enter we cannot attribute), so it is recorded as submitted:
+      // the next offer meets the gate's unconsumed-notice rule instead of
+      // being typed again as a fresh notice before inbox() runs.
+      if (outcome === 'retry' && reachedComposer) {
         logEvent({ type: 'notice-left-composer', harness, tmuxSession: session, eventIds: sameNotice ? (meta.eventIds ?? null) : null, brokerSeq: hold.seq ?? null, text: typed });
         recordTerminalNoticeSubmitted({ session, text: typed, eventIds: sameNotice ? meta.eventIds : [] });
       }

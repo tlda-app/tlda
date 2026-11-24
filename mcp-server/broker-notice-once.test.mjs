@@ -5,7 +5,7 @@
 // without progress); the inbox, the harness surface and the panes are real.
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -303,35 +303,51 @@ for (const held of [false, true]) {
 
 // Ordinary Codex mail goes through its native queue, which needs a live Codex
 // thread; an urgent notice takes the terminal path, which is what is shared
-// with agy. A plain `›` composer that submits on Enter.
+// with agy. A plain `›` composer that submits on Enter. With `takes-own`, a
+// line that has sat in the composer for 300ms is taken without an Enter from
+// this process, as in agy's pane above. With `deaf`, input never shows in the
+// composer; every byte the pane was sent is appended to the file named next.
 const CODEX_PANE = `
+import { appendFileSync } from 'node:fs'
+const [mode, inputLog] = process.argv.slice(2)
 process.stdin.setRawMode(true)
 const received = []
 let buf = ''
+let own = null
+function submit() {
+  if (buf) { received.push(buf); buf = '' }
+  draw()
+}
 function draw() {
   const composer = buf ? '› ' + buf : '› \\x1b[2mAsk Codex to do anything\\x1b[0m'
   const lines = [...received.map(line => '${MARKER}' + line), '', composer, '', '  GPT-6-Astra high · /example/work · Task']
   process.stdout.write('\\x1b[2J\\x1b[H' + lines.join('\\r\\n'))
 }
 process.stdin.on('data', d => {
+  if (mode === 'deaf') { appendFileSync(inputLog, d); return }
   for (const ch of d.toString('utf8')) {
     if (ch === '\\r' || ch === '\\n') { if (buf) { received.push(buf); buf = '' } }
     else buf += ch
   }
   draw()
+  if (mode === 'takes-own' && buf) { clearTimeout(own); own = setTimeout(submit, 300) }
 })
 draw()
 setTimeout(() => process.exit(0), 120000)
 `
 
+function startCodexPane(t, session, ...args) {
+  const script = join(mkdtempSync(join(tmpdir(), 'codex-once-pane-')), 'pane.mjs')
+  writeFileSync(script, CODEX_PANE)
+  execFileSync('tmux', ['new-session', '-d', '-x', '200', '-y', '30', '-s', session, 'sh', '-c', `stty -echo; exec ${process.execPath} ${script} ${args.join(' ')}`])
+  t.after(() => { try { execFileSync('tmux', ['kill-session', '-t', session]) } catch {} })
+  for (let i = 0; i < 50 && !/^›/m.test(capture(session)); i++) execFileSync('sleep', ['0.1'])
+}
+
 for (const held of [false, true]) {
   test(`codex: a ${held ? 'held, then bound' : 'live'} urgent notice is typed once`, { skip: skipWithoutTmux, timeout: 60_000 }, async t => {
     const session = `codex-once-${held ? 'h' : 'l'}-${process.pid}`
-    const script = join(mkdtempSync(join(tmpdir(), 'codex-once-pane-')), 'pane.mjs')
-    writeFileSync(script, CODEX_PANE)
-    execFileSync('tmux', ['new-session', '-d', '-x', '200', '-y', '30', '-s', session, 'sh', '-c', `stty -echo; exec ${process.execPath} ${script}`])
-    t.after(() => { try { execFileSync('tmux', ['kill-session', '-t', session]) } catch {} })
-    for (let i = 0; i < 50 && !/^›/m.test(capture(session)); i++) execFileSync('sleep', ['0.1'])
+    startCodexPane(t, session)
     harnessEnv(t, 'codex', session)
     const broker = fakeBroker()
     const text = '🚨 Urgent: stop and check your inbox'
@@ -345,3 +361,51 @@ for (const held of [false, true]) {
     assert.equal(record.deliveryCount, 1)
   })
 }
+
+// agy's incident shape on Codex's terminal path. An urgent inbox notice reaches
+// the composer and leaves it without an Enter this process can account for, so
+// the showing ends `retry`. It was submitted all the same: offered again before
+// the agent's inbox(), it must not be typed a second time.
+const urgentInboxNotice = id => `🚨 Urgent: Check your inbox(). You have a message from sender-${id}: stop the deploy`
+
+for (const held of [false, true]) {
+  for (const attached of [true, false]) {
+    test(`codex: a ${held ? 'held, then bound' : 'live'} urgent notice Codex took on its own is not typed again (${attached ? 'attached' : 'detached'})`, { skip: skipWithoutTmux, timeout: 60_000 }, async t => {
+      const session = `codex-once-own-${held ? 'h' : 'l'}${attached ? 'a' : 'd'}-${process.pid}`
+      startCodexPane(t, session, 'takes-own')
+      if (attached) await attach(t, session)
+      harnessEnv(t, 'codex', session)
+      const broker = fakeBroker()
+      const text = urgentInboxNotice(6)
+      let record
+      if (held) record = broker.publish({ text, eventIds: [906], cls: 'ctl' })
+      await startInbox(t, broker)
+      if (!held) record = broker.publish({ text, eventIds: [906], cls: 'ctl' })
+      await until(() => record.acked || received(session).length > 1, 15_000)
+      await sleep(1500)
+      assert.deepEqual(received(session), [text], 'typed once before inbox()')
+      assert.ok(record.acked, 'acknowledged')
+      assert.ok(record.deliveryCount > 1, 'the first showing ended retry and was offered again')
+      recordInboxNoticeRead({ eventIds: [906] })
+      await sleep(2000)
+      assert.deepEqual(received(session), [text], 'not typed again once inbox() has read it')
+    })
+  }
+}
+
+// A Codex notice never seen in the composer is still not delivered: it is
+// offered again and typed then.
+test('codex: an urgent notice that never reached the composer is typed again on the next offer', { skip: skipWithoutTmux, timeout: 60_000 }, async t => {
+  const session = `codex-once-deaf-${process.pid}`
+  const inputLog = join(mkdtempSync(join(tmpdir(), 'codex-once-deaf-')), 'input')
+  writeFileSync(inputLog, '')
+  startCodexPane(t, session, 'deaf', inputLog)
+  harnessEnv(t, 'codex', session)
+  const broker = fakeBroker()
+  const text = urgentInboxNotice(7)
+  const record = broker.publish({ text, eventIds: [907], cls: 'ctl' })
+  await startInbox(t, broker, { maxFailedDeliveries: 2 })
+  assert.ok(await until(() => record.termed, 30_000), 'given up after its bounded failures')
+  const typed = readFileSync(inputLog, 'utf8').split(text).length - 1
+  assert.equal(typed, 2, 'typed again after the first never appeared')
+})
