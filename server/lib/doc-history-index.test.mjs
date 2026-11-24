@@ -2,8 +2,8 @@
 // real database file: a new commit is indexed against its parent, the spans of
 // changed and removed files close, and unchanged spans stay open.
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -186,4 +186,48 @@ test('type:document rows: a current-source hit is marked NOW and pinned; REMOVED
   const page = withDocumentHistory(many, history, 4)
   assert.equal(page.length, 4)
   assert.ok(page.some(row => row.id === 'h:gone'), 'a full page of current hits still shows the removed place')
+})
+
+test('an oversized blob is skipped without its content ever being read', () => {
+  const { dir, repo, done } = scratch()
+  const finish = async () => { await done() }
+  try {
+    const big = `x\n${'y'.repeat(2_000_000)}\n`
+    commitBuild(repo, { 'decks/deck.qmd': DECK_V1, 'huge.md': big }, '2026-11-12T10:00:00Z')
+    const oversized = gitIn(repo, 'rev-parse', 'HEAD:huge.md')
+    // A git shim that fails any content batch naming the oversized blob, so
+    // the test observes the read itself rather than only its output. The
+    // feeder runs in a child process because its git environment is fixed at
+    // import time.
+    const bin = join(dir, 'bin')
+    mkdirSync(bin)
+    const shim = join(bin, 'git')
+    writeFileSync(shim, '#!/bin/sh\nif [ "$1" = "cat-file" ] && [ "$2" = "--batch" ]; then\n  tmp=$(mktemp)\n  cat > "$tmp"\n  if grep -qF "$OVERSIZED_BLOB" "$tmp"; then rm -f "$tmp"; echo "oversized blob content requested" >&2; exit 1; fi\n  "$REAL_GIT" "$@" < "$tmp"; code=$?; rm -f "$tmp"; exit $code\nfi\nexec "$REAL_GIT" "$@"\n')
+    chmodSync(shim, 0o755)
+    const driver = join(dir, 'feed-once.mjs')
+    writeFileSync(driver, `import { DocHistoryStore } from ${JSON.stringify(join(import.meta.dirname, 'doc-history-store.mjs'))}\nimport { indexShadowCommit } from ${JSON.stringify(join(import.meta.dirname, 'doc-history-index.mjs'))}\nconst store = new DocHistoryStore(process.argv[3])\ntry {\n  const result = await indexShadowCommit({ project: 'p4', repoDir: process.argv[2], store })\n  const blobs = store.db.prepare('SELECT blob, bytes, skipped FROM doc_blobs ORDER BY blob').all()\n  console.log(JSON.stringify({ result, blobs }))\n} finally { await store.close() }\n`)
+    const realGit = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
+    const run = spawnSync(process.execPath, [driver, repo, join(dir, 'doc-history.db')], {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${bin}${process.platform === 'win32' ? ';' : ':'}${process.env.PATH}`, REAL_GIT: realGit, OVERSIZED_BLOB: oversized },
+    })
+    assert.equal(run.status, 0, `feeder failed: ${(run.stderr || '').slice(-400)}`)
+    const { blobs } = JSON.parse(run.stdout)
+    const skipped = blobs.find(row => row.blob === oversized)
+    assert.deepEqual(skipped, { blob: oversized, bytes: Buffer.byteLength(big), skipped: 'too-large' })
+    assert.ok(blobs.some(row => row.skipped === null), 'an ordinary blob is still indexed')
+    return finish()
+  } catch (error) {
+    return finish().then(() => { throw error })
+  }
+})
+
+test('a backfill of a shadow repo with no commits records no versions instead of failing', async () => {
+  const { store, repo, done } = scratch()
+  try {
+    const result = await backfillShadowRepo({ project: 'empty', repoDir: repo, store })
+    assert.deepEqual(result, { project: 'empty', versions: 0 })
+  } finally {
+    await done()
+  }
 })

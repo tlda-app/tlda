@@ -397,6 +397,34 @@ function git(repoDir, args, { encoding = 'utf8' } = {}) {
   })
 }
 
+/**
+ * Blob sizes for `ids`, read with one `git cat-file --batch-check`: no
+ * content crosses, so blobs over the skip threshold are never read.
+ * Missing ids are absent from the map.
+ */
+export function blobSizes(repoDir, ids) {
+  const wanted = [...new Set(ids)]
+  if (!wanted.length) return Promise.resolve(new Map())
+  return new Promise((resolve, reject) => {
+    const child = spawn('git', ['cat-file', '--batch-check=%(objectname) %(objectsize)'], { cwd: repoDir, env: GIT_ENV, stdio: ['pipe', 'pipe', 'pipe'] })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', chunk => { stdout += chunk })
+    child.stderr.on('data', chunk => { stderr += chunk })
+    child.on('error', reject)
+    child.on('close', code => {
+      if (code !== 0) return reject(new Error(`git cat-file --batch-check in ${repoDir} exited ${code}: ${stderr.trim()}`))
+      const sizes = new Map()
+      for (const line of stdout.split('\n')) {
+        const [id, size] = line.trim().split(' ')
+        if (id && size && size !== 'missing') sizes.set(id, Number(size))
+      }
+      resolve(sizes)
+    })
+    child.stdin.end(`${wanted.join('\n')}\n`)
+  })
+}
+
 /** Blob contents for `ids`, read with one `git cat-file --batch`. */
 export function readBlobs(repoDir, ids) {
   const wanted = [...new Set(ids)]
