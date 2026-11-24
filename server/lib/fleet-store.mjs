@@ -7277,10 +7277,16 @@ export class FleetStore {
   }
 
   listPendingTimerEvents() {
+    // The LIKE prefilter keeps json_extract off fired and cancelled timers
+    // (pending:false, the bulk of timer history); the exact predicate stays
+    // in SQL so the returned set is unchanged. Pending is always a JSON
+    // boolean — creation writes true, fire/cancel patch false — so the
+    // literal `true` prefilter cannot miss a pending timer.
     const rows = this.db.prepare(`
       SELECT ${this._EVT}
       FROM events
       WHERE type = 'timer'
+        AND metadata LIKE '%"pending":true%'
         AND json_extract(COALESCE(metadata, '{}'), '$.pending') = 1
       ORDER BY json_extract(metadata, '$.fire_at') ASC, id ASC
     `).all();
