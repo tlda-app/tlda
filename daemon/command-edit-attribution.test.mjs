@@ -288,6 +288,46 @@ test('a command that changes directory and names the file relative to it attribu
   }
 })
 
+// 2026-11-24: idio-mgr-fable-jr wrote fix_coldread.py through a heredoc and ran
+// it; the script rewrote appendix_e.tex and the settle went uncredited. The
+// creation names only the script — its body names the settled files.
+test('a heredoc-created script attributes the files its body writes', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'tlda-command-attribution-heredoc-')))
+  try {
+    mkdirSync(join(dir, 'transcripts'), { recursive: true })
+    const project = join(dir, 'project')
+    mkdirSync(join(project, 'revision', 'appendix_folder'), { recursive: true })
+    const appendix = join(project, 'revision', 'appendix_folder', 'appendix_e.tex')
+    writeFileSync(appendix, 'x')
+    const scratch = join(dir, 'scratch')
+    mkdirSync(scratch, { recursive: true })
+    const ingestor = ingestorFor(dir, [{ id: 'fleet:writer', cwd: scratch }])
+    ingestor.recordCommand('fleet:writer', `cat > fix_coldread.py <<'PYEOF'\nE='${appendix}'\ns=open(E).read()\nopen(E,'w').write(s)\nPYEOF`, scratch)
+    assert.equal(ingestor.resolveEditor([appendix]).at(-1)?.agentId, 'fleet:writer')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a heredoc creating a non-script keeps naming only its outputs', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'tlda-command-attribution-heredoc-plain-')))
+  try {
+    mkdirSync(join(dir, 'transcripts'), { recursive: true })
+    const project = join(dir, 'project')
+    mkdirSync(project, { recursive: true })
+    const appendix = join(project, 'appendix_e.tex')
+    writeFileSync(appendix, 'x')
+    writeFileSync(join(project, 'notes.md'), 'x')
+    const ingestor = ingestorFor(dir, [{ id: 'fleet:writer', cwd: project }])
+    // The body is the note's content, which merely mentions the settled file.
+    ingestor.recordCommand('fleet:writer', `cat > notes.md <<'EOF'\nsee ${appendix} for details\nEOF`, project)
+    assert.deepEqual(ingestor.resolveEditor([appendix]), [], 'content mentions credit nobody')
+    assert.equal(ingestor.resolveEditor([join(project, 'notes.md')]).at(-1)?.agentId, 'fleet:writer', 'the created file still matches')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 // 2026-11-11: card-wrap-owner ran `git log -- decks/deck.qmd` in a project and
 // was credited with the next browser save there. A read writes nothing.
 test('a read-only command that names the file does not attribute the save', () => {

@@ -942,7 +942,16 @@ export function createJsonlIngestor({
       const writer = /^(?:python(?:3(?:\.\d+)*)?|node|ruby|tee|mv|cp|rm|rsync|patch|apply_patch|truncate|touch|ln)$/.test(executable)
         || (/^(?:sed|perl)$/.test(executable) && words.slice(1).some(word => /^-[^-]*i/.test(word)))
         || (executable === 'git' && /^(?:checkout|restore|apply|am|merge|pull|reset|stash|cherry-pick|rebase|switch|mv|rm)$/.test(words[1] || ''))
-      const names = writer ? [...words.slice(1), part.body, ...part.outputs] : part.outputs
+      // A heredoc creating a script names the script's targets in its body: an
+      // agent that writes fix_coldread.py through `cat` and runs it leaves no
+      // Edit/Write, and the run names only the script. The body is retained
+      // so the settle the script's run commits matches, the same as a stdin
+      // script's body. Only script outputs qualify — a heredoc creating a
+      // note or document names its outputs alone, never its content.
+      const createsScript = !writer && part.body
+        && part.outputs.some(output => /\.(?:py|pyw|sh|bash|zsh|js|mjs|cjs|rb|pl)$/i.test(output))
+      const names = writer ? [...words.slice(1), part.body, ...part.outputs]
+        : createsScript ? [part.body, ...part.outputs] : part.outputs
       if (names.length) _recentCommands.push({ agentId, cwd: cwd ? canonPath(cwd) : null, command: names.join('\n'), ts: now })
       if (part.end === '(') directories.push(cwd)
       if (part.end === ')') cwd = directories.pop() ?? cwd
