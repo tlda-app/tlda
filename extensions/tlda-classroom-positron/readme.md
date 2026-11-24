@@ -9,8 +9,10 @@ directly, and confirms when it was received.
 **Check this submission** catches problems that a rendered preview can hide:
 an answer written below its answer box instead of inside it, or an image that is
 referenced by the document but missing from the assignment folder or outside it.
-It also warns, without stopping the hand-in, about a PDF the document shows that
-is missing, and about a PDF in the folder that no answer box shows.
+It also warns, without stopping the hand-in, about an attached PDF that went
+missing, and about a PDF in the folder that no answer box shows. A PDF in
+image form that is missing still stops the hand-in until it is fixed or
+explicitly overridden.
 
 **Attach PDF** puts a PDF of your work — a scan or a typed copy — in the answer
 box where the cursor is. It copies the file beside the document and inserts

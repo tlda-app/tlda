@@ -30,21 +30,20 @@ function decoded(target) {
   try { return decodeURIComponent(target.trim()) } catch { return target.trim() }
 }
 
-/** Images the document references, ignoring anything remote. PDFs are reported by `pdfWarnings`. */
+/** Images the document references, ignoring anything remote. A PDF in image form refuses through `problems`, as before. */
 function referencedImages(source) {
   const out = []
   for (const match of withoutCode(source).matchAll(MARKDOWN_IMAGE)) {
     const target = decoded(match[1])
-    if (!REMOTE.test(target) && !PDF.test(target)) out.push(target)
+    if (!REMOTE.test(target)) out.push(target)
   }
   return [...new Set(out)]
 }
 
-/** PDFs the text references, as `<embed src>` or as a markdown image. */
+/** PDFs the text references as `<embed src>`, which warn through `pdfWarnings` instead of refusing. */
 function referencedPdfs(source) {
   const text = withoutCode(source)
   const targets = [...text.matchAll(EMBED)].map(match => decoded(match[2]))
-    .concat([...text.matchAll(MARKDOWN_IMAGE)].map(match => decoded(match[1])))
   return [...new Set(targets.filter(target => PDF.test(target) && !REMOTE.test(target)))]
 }
 
@@ -209,9 +208,9 @@ function problems(source, exists, template) {
 }
 
 /**
- * Things worth a look that do not stop the hand-in: a PDF answer that would not
- * arrive, and a PDF that would arrive but that no answer box shows the grader.
- * `folderPdfs` lists the PDFs sitting in the document's folder.
+ * Things worth a look that do not stop the hand-in: an attached PDF answer
+ * that went missing, and a PDF that would arrive but that no answer box shows
+ * the grader. `folderPdfs` lists the PDFs sitting in the document's folder.
  */
 function pdfWarnings(source, exists, folderPdfs = []) {
   const found = []
