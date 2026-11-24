@@ -19,7 +19,7 @@ import Database from 'better-sqlite3'
 import { setImmediate as yieldToLoop } from 'node:timers/promises'
 import { truncatePrettyResult } from '../shared/activity-pretty-result.mjs'
 import { activityResult } from '../shared/activity-result.mjs'
-import { editOperation, textChange } from './edit-operation.mjs'
+import { editOperation, snippetChange, textChange } from './edit-operation.mjs'
 import { humanToolName, isPrettyPrintTool, toolBaseName } from '../shared/activity-tool-classification.mjs'
 import { isObservableDaemonProcessBinding } from './daemon-process-binding.mjs'
 import { SEARCH_INDEX_RECORD_BYTES } from '../shared/search-index-record.mjs'
@@ -425,7 +425,7 @@ export function agyStepEvents(step, isNoise, now = () => new Date().toISOString(
   // this agent (bin/fleet-daemon.mjs bufferActivity -> recordEdit).
   if (conversationId && status === 'completed' && (tool === 'Edit' || tool === 'Write') && mapped && input?.file_path) {
     const file = input.file_path
-    const change = tool === 'Write' ? textChange(file, '', input.content ?? '') : textChange(file, input.old_string ?? '', input.new_string ?? '')
+    const change = tool === 'Write' ? textChange(file, '', input.content ?? '') : snippetChange(file, input.old_string ?? '', input.new_string ?? '')
     input.edit_operation = editOperation(tool, `agy:${conversationId}#${step.idx ?? '?'}:${callId || id}`, [file], [change])
   }
   const evt = { tool, arg: String(arg), ts, id, correlationId: id, status }

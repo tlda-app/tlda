@@ -7,7 +7,7 @@ import Database from 'better-sqlite3'
 import { execFile as execFileCb } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { editOperation, textChange } from './edit-operation.mjs'
+import { editOperation, snippetChange, textChange } from './edit-operation.mjs'
 import { createJsonlIngestor } from '../daemon/jsonl-ingestor.mjs'
 import { createGitProjectSync } from '../daemon/git-project-sync.mjs'
 import { EditOperationStore } from '../daemon/edit-operation-store.mjs'
@@ -542,7 +542,7 @@ test('Gemini edits, writes, searches and globs land on their own cards', () => {
     // step, because call_N repeats across conversations.
     const [before, after] = tool === 'Write' ? ['', input.content] : [input.old_string, input.new_string]
     assert.deepEqual(operation, editOperation(tool, `agy:${conversationId}#7:call_900001`, [input.file_path],
-      [textChange(input.file_path, before, after)]), name)
+      [(tool === 'Write' ? textChange : snippetChange)(input.file_path, before, after)]), name)
   }
   // Without a conversation to scope it, no edit_operation is attached.
   const [unscoped] = agyStepEvents(nativeCall('edit_file', { Path: '/example/b.mjs', Target: 'one', Replacement: 'two' }), () => false)
@@ -1376,6 +1376,39 @@ test('an AGY edit_file, settled, names the AGY agent', async t => {
   assert.equal(trailers.actor, h.agent.id, `the settle names the AGY agent (got ${JSON.stringify(trailers)})`)
   const opId = `${h.agent.id}:agy:aaaaaaaa-bbbb-4ccc-8ddd-0000000000ed#1:call_3`
   assert.equal(h.store.state(opId)?.state, 'settled', 'the settle consumed the AGY record')
+})
+
+// An agy edit replaces a snippet, like a Claude Edit. Hashing the snippet's
+// lines as whole lines meant an edit to part of a line matched no committed
+// line, and the settle stamped no-observed-edit over the agy agent.
+test('an AGY edit_file to part of a line, settled, names the AGY agent', async t => {
+  const h = await agySettleHarness(t)
+  writeFileSync(h.file, 'A based abstract with substance.\n')
+  await h.step(1, toolStepWithOutcome('edit_file', { Path: h.file, Target: 'base', Replacement: 'based abstract with' },
+    { idx: 1, callId: 'call_5', outcome: 'Edited', resultText: 'Made 1 replacement.' }))
+  assert.equal(h.buffered.at(-1)?.tool, 'Edit')
+  const trailers = await h.settle()
+  assert.equal(trailers.actor, h.agent.id, `the settle names the AGY agent (got ${JSON.stringify(trailers)})`)
+})
+
+test('an AGY replace_file_content spanning lines from mid-line, settled, names the AGY agent', async t => {
+  const h = await agySettleHarness(t)
+  writeFileSync(h.file, 'The base case.\nA whole new line.\nThe end of it.\n')
+  await h.step(1, toolStepWithOutcome('replace_file_content', { TargetFile: h.file, TargetContent: 'base', ReplacementContent: 'base case.\nA whole new line.\nThe end' },
+    { idx: 1, callId: 'call_6', outcome: 'Edited', resultText: 'Made 1 replacement.' }))
+  assert.equal(h.buffered.at(-1)?.tool, 'Edit')
+  const trailers = await h.settle()
+  assert.equal(trailers.actor, h.agent.id, `the settle names the AGY agent (got ${JSON.stringify(trailers)})`)
+})
+
+test('an AGY multi-line edit whose whole lines never landed credits nobody', async t => {
+  const h = await agySettleHarness(t)
+  await h.step(1, toolStepWithOutcome('replace_file_content', { TargetFile: h.file, TargetContent: 'base', ReplacementContent: 'base\nA line that never landed.\nend' },
+    { idx: 1, callId: 'call_7', outcome: 'Edited', resultText: 'Made 1 replacement.' }))
+  writeFileSync(h.file, 'Written by nobody the daemon saw.\n')
+  const trailers = await h.settle()
+  assert.equal(trailers.actor, null, `no agent is credited (got ${JSON.stringify(trailers)})`)
+  assert.equal(trailers.unknown, 'no-observed-edit')
 })
 
 test('an AGY run_command that rewrites a bound file, settled, names the AGY agent', async t => {
