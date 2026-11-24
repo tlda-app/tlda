@@ -128,9 +128,12 @@ const skipWithoutTmux = tmuxAvailable() ? false : 'tmux not available'
 // has sat in the composer for 300ms is taken without an Enter from this
 // process: the notice leaves the composer by a hand other than ours, which is
 // how agy is observed to take a paste mid-turn (it queues it) or how an Enter
-// this process cannot attribute lands.
+// this process cannot attribute lands. With `takes-at-once`, a line is taken
+// as it arrives, so the composer is never drawn holding it: the notice left
+// the composer before any read of it.
 const AGY_PANE = `
-const takesOwn = process.argv[2] === 'takes-own'
+const mode = process.argv[2]
+const takesOwn = mode === 'takes-own'
 process.stdin.setRawMode(true)
 const received = []
 let buf = ''
@@ -153,6 +156,7 @@ process.stdin.on('data', d => {
     if (ch === '\\r' || ch === '\\n') submit()
     else buf += ch
   }
+  if (mode === 'takes-at-once') submit()
   draw()
   if (takesOwn && buf) { clearTimeout(own); own = setTimeout(submit, 300) }
 })
@@ -180,7 +184,8 @@ async function attach(t, session) {
   delete env.TMUX
   // util-linux script takes the command with -c; BSD script takes it after the file.
   const args = process.platform === 'linux' ? ['-q', '-c', `tmux attach -t ${session}`, '/dev/null'] : ['-q', '/dev/null', 'tmux', 'attach', '-t', session]
-  const client = spawn('script', args, { env, stdio: 'ignore' })
+  // Its stdin stays open: at end of input `script` sends the pane an EOF (^D).
+  const client = spawn('script', args, { env, stdio: ['pipe', 'ignore', 'ignore'] })
   t.after(() => client.kill())
   for (let i = 0; i < 50; i++) {
     if (execFileSync('tmux', ['list-clients', '-t', session], { encoding: 'utf8' }).trim()) return
@@ -251,6 +256,25 @@ for (const held of [true, false]) {
     recordInboxNoticeRead({ eventIds: [10705323] })
     await sleep(4000)
     assert.deepEqual(received(session), [notice(2)], 'not typed again once inbox() has read it and the pane is idle')
+  })
+}
+
+// The same, when agy takes the notice before its composer is ever read
+// holding it: the notice shows on the pane, outside the composer.
+for (const held of [true, false]) {
+  test(`agy: a ${held ? 'held, then bound' : 'live'} notice agy took before its composer was read is not typed again`, { skip: skipWithoutTmux, timeout: 60_000 }, async t => {
+    const session = `agy-once-fast-${held ? 'h' : 'l'}-${process.pid}`
+    startAgyPane(t, session, 'takes-at-once')
+    await attach(t, session)
+    harnessEnv(t, 'agy', session)
+    const broker = fakeBroker()
+    let record
+    if (held) record = broker.publish({ text: notice(8), eventIds: [908] })
+    await startInbox(t, broker)
+    if (!held) record = broker.publish({ text: notice(8), eventIds: [908] })
+    await until(() => record.acked || received(session).length > 1, 20_000)
+    assert.deepEqual(received(session), [notice(8)], 'typed once before inbox()')
+    assert.ok(record.acked, 'acknowledged')
   })
 }
 

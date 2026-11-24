@@ -7887,6 +7887,13 @@ async function deliverTerminalNotice(harness, content, hold, meta = {}) {
         }
         return submitted;
       }
+      // The copies of this notice the pane shows before the write. One more
+      // afterwards, with the composer empty, is the notice taken between two
+      // of finishAttachedNotice's reads.
+      if (attached) {
+        try { write.copiesBefore = noticeCopies(await tmuxCapturePaneStyled(session), line); }
+        catch { return 'hold'; }
+      }
       // A timeout can happen after tmux accepted input. Record the attempt
       // before the input-writing command, so a retry never appends a copy.
       if (harness === 'codex') typeCodexNotice(session, line, write);
@@ -7937,6 +7944,15 @@ async function deliverTerminalNotice(harness, content, hold, meta = {}) {
 
 const noticeText = text => String(text).replace(/\s+/g, '');
 
+// How many times a notice's text shows anywhere on a captured pane.
+function noticeCopies(pane, line) {
+  const shown = noticeText(stripAnsi(pane));
+  const wanted = noticeText(line);
+  let copies = 0;
+  for (let at = shown.indexOf(wanted); wanted && at !== -1; at = shown.indexOf(wanted, at + wanted.length)) copies++;
+  return copies;
+}
+
 // Attached delivery never presses Enter over human additions. A parked notice
 // remains one broker offer with write/seen observations, and is never retyped.
 // A visible notice leaving after our Enter confirms terminal submission.
@@ -7946,8 +7962,9 @@ export async function finishAttachedNotice(harness, session, state, {
   sendEnter = () => execFileSync('tmux', ['send-keys', '-t', session, 'Enter'], { timeout: 5000 }),
 } = {}) {
   const line = state.text;
+  let pane = '';
   const read = async () => {
-    const pane = await capture(session);
+    pane = await capture(session);
     if (dialogAwaitingKeypress(pane)) return null;
     return harness === 'codex' ? codexComposerText(pane) : agyComposerText(pane);
   };
@@ -7975,6 +7992,10 @@ export async function finishAttachedNotice(harness, session, state, {
   do {
     current = await read();
     if (observe(current)) break;
+    // The composer is empty but the pane shows one more copy of the notice
+    // than before the write: it reached the composer and was taken between
+    // two reads. It ends as a notice that left the composer.
+    if (current === '' && !state.seen && state.copiesBefore !== undefined && noticeCopies(pane, line) > state.copiesBefore) state.seen = true;
     if (current === '' && state.seen) return state.entered ? true : 'retry';
     // Typed input renders a few characters at a time; a strict prefix of
     // the notice is still arriving, not a person's change.
