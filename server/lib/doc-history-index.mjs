@@ -522,9 +522,19 @@ export async function indexShadowCommit({ project, repoDir, hash = 'HEAD', store
     newBlobIds = tree.map(entry => entry.blob)
   }
   const known = new Set(await store.docBlobsKnown([...new Set(newBlobIds)]))
-  const toRead = [...new Set(newBlobIds)].filter(blob => !known.has(blob))
+  const unseen = [...new Set(newBlobIds)].filter(blob => !known.has(blob))
+  // Size before read: blobs over the skip threshold are recorded from the
+  // probe alone, never read in full — the skipped-large blobs of a big
+  // project (dot-claude) cost minutes of git I/O when read.
+  const sizes = await blobSizes(repoDir, unseen)
+  const toRead = unseen.filter(blob => (sizes.get(blob) ?? 0) <= MAX_DOCUMENT_SEARCH_FILE_BYTES)
   const contents = await readBlobs(repoDir, toRead)
-  const blobs = toRead.map(blob => blobRecord(blob, contents.get(blob)))
+  const blobs = unseen.map(blob => {
+    const size = sizes.get(blob)
+    if (size == null) return { blob, bytes: 0, blocks: [], skipped: 'missing' }
+    if (size > MAX_DOCUMENT_SEARCH_FILE_BYTES) return { blob, bytes: size, blocks: [], skipped: 'too-large' }
+    return blobRecord(blob, contents.get(blob))
+  })
   return store.recordDocVersion({ project, seq, hash: full, ts, mode: diffable ? 'diff' : 'tree', changes, tree, blobs })
 }
 
@@ -571,7 +581,15 @@ export async function backfillShadowRepo({ project, repoDir, store, onVersion = 
     for (;;) {
       const state = await store.docHistoryState(project)
       const range = state ? `${state.hash}..HEAD` : 'HEAD'
-      const commits = (await git(repoDir, ['rev-list', '--reverse', '--first-parent', range])).split('\n').filter(Boolean)
+      let commits
+      try {
+        commits = (await git(repoDir, ['rev-list', '--reverse', '--first-parent', range])).split('\n').filter(Boolean)
+      } catch (error) {
+        // A shadow repo with no commits yet (no HEAD): nothing to index, not
+        // a failure. Later passes already hold a state hash, so HEAD exists.
+        if (!state && /unknown revision|ambiguous argument/.test(error?.message || '')) break
+        throw error
+      }
       if (!commits.length) break
       for (const hash of commits) {
         const result = await indexShadowCommit({ project, repoDir, hash, store })

@@ -6,8 +6,9 @@
  *   node bin/search-part4-estimate.mjs [--projects-dir <dir>] [--json] [--project <name>]...
  *
  * For each project's shadow repo (`<projects-dir>/<name>/shadow-repo`) it
- * reads every commit's document files with git (`rev-list --objects`,
- * `cat-file --batch`) and reports what `doc-history-index.mjs` would store:
+ * sizes every commit's document files with git (`rev-list --objects`,
+ * `cat-file --batch-check`), reads only the under-threshold ones
+ * (`cat-file --batch`), and reports what `doc-history-index.mjs` would store:
  * distinct document blobs and their bytes, paragraph blocks, distinct
  * paragraph text, presence spans, and an estimated table + FTS size. Paragraph
  * text is deduplicated across all projects, as the index does.
@@ -62,6 +63,31 @@ function git(repoDir, args) {
       if (error) reject(new Error(`git ${args.join(' ')} in ${repoDir} failed: ${String(stderr || '').trim() || error.message}`))
       else resolvePromise(stdout)
     })
+  })
+}
+
+/** Blob sizes for `ids` with one `git cat-file --batch-check`: no content crosses. */
+function eachBlobSize(repoDir, ids) {
+  if (!ids.length) return Promise.resolve(new Map())
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn('git', ['cat-file', '--batch-check=%(objectname) %(objectsize)'], { cwd: repoDir, env: GIT_ENV, stdio: ['pipe', 'pipe', 'pipe'] })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', chunk => { stdout += chunk })
+    child.stderr.on('data', chunk => { stderr += chunk })
+    child.on('error', reject)
+    child.on('close', code => {
+      if (code !== 0) reject(new Error(`git cat-file --batch-check in ${repoDir} exited ${code}: ${stderr.trim()}`))
+      else {
+        const sizes = new Map()
+        for (const line of stdout.split('\n')) {
+          const [id, size] = line.trim().split(' ')
+          if (id && size && size !== 'missing') sizes.set(id, Number(size))
+        }
+        resolvePromise(sizes)
+      }
+    })
+    child.stdin.end(`${ids.join('\n')}\n`)
   })
 }
 
@@ -126,8 +152,16 @@ async function estimateProject(name, repoDir, seenBlocks) {
     newDistinctBlockBytes: 0,
     presenceSpans: spans,
   }
-  await eachBlob(repoDir, ids, (id, bytes) => {
-    if (bytes.length > MAX_DOCUMENT_SEARCH_FILE_BYTES || bytes.includes(0)) { result.skippedBlobs++; return }
+  // Size before read, as the feeder does: over-threshold blobs are counted
+  // skipped from the probe alone, never read in full.
+  const sizes = await eachBlobSize(repoDir, ids)
+  const readable = []
+  for (const id of ids) {
+    if ((sizes.get(id) ?? 0) > MAX_DOCUMENT_SEARCH_FILE_BYTES) result.skippedBlobs++
+    else readable.push(id)
+  }
+  await eachBlob(repoDir, readable, (id, bytes) => {
+    if (bytes.includes(0)) { result.skippedBlobs++; return }
     result.documentBlobs++
     result.documentBlobBytes += bytes.length
     for (const block of documentBlocks(bytes.toString('utf8'))) {
