@@ -170,3 +170,71 @@ export function lintChatOutbound({ text = '', source = null, outline = false, co
   if (!fileBacked.pass) return fileBacked
   return lintOutlineDepth(text, { ...normalized.outlineDepth, marked: outline })
 }
+
+/**
+ * docs-link: the `/docs/<project>/<path>` links a chat body carries as links
+ * -- Markdown link destinations (inline or reference-style) and HTML anchors.
+ * Code spans and fenced blocks are quotes, not links, and are skipped; an
+ * absolute URL is another site's address and is never judged here. Each entry
+ * is `{ href, project, filePath, fragment }` with the path decoded and
+ * normalized the way the `/docs` route canonicalizes a request.
+ */
+export function docsLinksInChat(text) {
+  const prose = String(text || '')
+    .replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[^\n]*$|(?![\s\S]))/gm, '')
+    .replace(/(`+)[\s\S]*?\1/g, '')
+  const hrefs = []
+  const inline = /\]\(\s*<?(\/docs\/[^\s)>]+)>?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g
+  const reference = /^ {0,3}\[[^\]\n]+\]:\s*<?(\/docs\/[^\s>]+)>?/gm
+  const anchor = /<a\b[^>]*\bhref\s*=\s*["'](\/docs\/[^"']+)["']/gi
+  for (const re of [inline, reference, anchor]) {
+    for (const match of prose.matchAll(re)) hrefs.push(match[1])
+  }
+  const links = []
+  const seen = new Set()
+  for (const href of hrefs) {
+    if (seen.has(href)) continue
+    seen.add(href)
+    const hashAt = href.indexOf('#')
+    const beforeHash = hashAt < 0 ? href : href.slice(0, hashAt)
+    const fragment = hashAt < 0 ? '' : href.slice(hashAt + 1)
+    const pathname = beforeHash.split('?')[0]
+    const parts = pathname.slice('/docs/'.length).split('/')
+    let project, rawFile
+    try {
+      project = decodeURIComponent(parts.shift() || '')
+      rawFile = decodeURIComponent(parts.join('/'))
+    } catch {
+      continue
+    }
+    if (!project || /[/\\\0]/.test(project) || project === '.' || project === '..') continue
+    if (project === 'manifest.json') continue
+    const normalized = rawFile ? posixNormalize(rawFile) : ''
+    if (normalized === '..' || normalized.startsWith('../')) continue
+    const filePath = rawFile.endsWith('/') && normalized && !normalized.endsWith('/') ? `${normalized}/` : normalized
+    links.push({ href, project, filePath, fragment })
+  }
+  return links
+}
+
+function posixNormalize(file) {
+  const out = []
+  for (const segment of file.split('/')) {
+    if (segment === '' || segment === '.') continue
+    if (segment === '..') {
+      if (out.length && out[out.length - 1] !== '..') out.pop()
+      else out.push('..')
+    } else out.push(segment)
+  }
+  return out.join('/')
+}
+
+/**
+ * The refusal for links that reach no page: each link and its project, then
+ * the fix. No trailing period: the refusal template appends one.
+ */
+export function docsLinkRefusal(unreachable) {
+  return unreachable
+    .map(({ href, project }) => `\`${href}\` in project ${project}: no page is built for it; write the file's path relative to your working directory and it uploads`)
+    .join('\n')
+}

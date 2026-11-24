@@ -84,6 +84,27 @@ chat is never shape-scanned. A marked message needs at least two list-shaped
 lines at one depth to fail — a single line is a note — and marked prose-heavy
 messages pass.
 
+## File references
+
+A chat may not name a file that is not there (Skip, 2026-11-24). Two checks,
+each where its files are, and neither configurable:
+
+- **`/docs` links, at server ingress** (`docs-link`). Every
+  `/docs/<project>/...` Markdown link or anchor in an agent's message must
+  reach a built page -- decided by the same lookup the `/docs` route serves
+  from (`lazyMarkdownColumnForPage`, then the project's `output/`) -- or a
+  place: a `#L<line>` of a source file the project holds (a LaTeX page has no
+  `.html`), or a past build the version holds. Code spans, fenced blocks,
+  absolute URLs and other routes are not links it judges.
+- **Local paths, in the sender's MCP** (`missingLocalReferences` in
+  `shared/message-processing.mjs`), before upload, against the sender's own
+  filesystem: the paths the upload detector finds in prose and Markdown
+  links, plus paths in inline code. Fenced blocks and URLs are not checked.
+  The server never re-checks a local path: it cannot see the sender's disk.
+
+Both skip humans and amends. Tests: `test/chat-docs-link-ingress-wire.test.mjs`
+and `mcp-server/chat-local-path-check.test.mjs`.
+
 ## Deliberate non-goals
 
 - No length rule, and no shape inference on unmarked messages. A previous

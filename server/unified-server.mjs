@@ -98,7 +98,8 @@ import { serverOwnerUpsertRow } from './lib/server-owner-row.mjs'
 import { resolveLocalImage } from '../shared/local-image.mjs'
 import { formatDisplayTimestamp } from '../shared/display-time.mjs'
 import { NOTIFICATION_MARKER, systemMessage } from '../shared/terminal-system-markers.mjs'
-import { lintChatOutbound } from '../shared/chat-linters.mjs'
+import { docsLinkRefusal, docsLinksInChat, lintChatOutbound } from '../shared/chat-linters.mjs'
+import { parseDocPlaceFragment } from '../shared/doc-place.mjs'
 import { listModels as listSpawnModels, resolveModelSpec } from '../agent-launch/models.mjs'
 import { readDaemonConfig, readDaemonConfigForCwd, withDaemonModelAliases } from '../agent-launch/permission-ledger.mjs'
 import { DEFAULT_SUBSCRIPTION_QUERY, DEFAULT_SUBSCRIPTION_POLICY, MINT_SLOTS } from '../shared/subscriptions.mjs'
@@ -6084,6 +6085,75 @@ async function docPathExists(path) {
 }
 
 /**
+ * The Markdown column the `/docs/<name>/<page>.html` route renders on request
+ * for this page, or null. Markdown-format projects: main file + parts. Any
+ * other format: its Markdown PARTS still render through the same renderer --
+ * the parent project's own format only owns its own main document.
+ *
+ * Falling through to the project source is what keeps a linked document
+ * reachable now that it is no longer one of this document's pages. "Is this a
+ * page of the open document" and "can this project render this markdown file"
+ * are different questions; only the first one is a page list, and answering
+ * both from it is what made linked files chapters.
+ */
+async function lazyMarkdownColumnForPage(name, project, filePath, markImported = () => {}) {
+  const { listLazyMarkdownColumns, markdownDocumentColumnForOutputFile } = await import('./lib/document-columns.mjs')
+  const srcDir = join(PROJECTS_DIR, name, 'source')
+  markImported()
+  const columns = await listLazyMarkdownColumns(name, { project, srcDir, outputFile: filePath })
+  return columns.find(c => c.file === filePath)
+    || (project.format === 'markdown'
+      ? await markdownDocumentColumnForOutputFile(name, filePath, { srcDir })
+      : null)
+}
+
+/**
+ * Whether a chat link into `/docs/<project>/...` reaches something for its
+ * reader, decided the way the `/docs` route below serves it: a page is built
+ * when the route renders it as a lazy Markdown column or finds it in the
+ * project's output. An unbuilt page is still a place when the link names a
+ * source line (`#L…`) of a source file the project holds -- a LaTeX page has
+ * no `.html`, and its line link opens through the source. A past build's page
+ * reaches its reader when that version holds the document.
+ *
+ * True when the link reaches no page and no place; false when it reaches
+ * its reader or is not a page link this check judges.
+ */
+async function unreachableDocsLink(link) {
+  const { project: name, filePath, fragment } = link
+  if (filePath.startsWith('history/')) {
+    const quarto = filePath.match(/^history\/shadow-([a-f0-9]{7,40})\/quarto\/(.+\.html)$/)
+    if (!quarto) return false
+    try {
+      if (await docPathExists(join(PROJECTS_DIR, name, filePath))) return false
+      const { historicalDocumentForPage } = await import('./lib/historical-page.mjs')
+      return !await historicalDocumentForPage(name, quarto[1], quarto[2])
+    } catch (e) {
+      // A question that could not be answered is not a reason to refuse a send.
+      console.warn(`[chat docs-link] history lookup failed for ${name}/${filePath}, accepting: ${e?.message || e}`)
+      return false
+    }
+  }
+  // The app route presents the same page inside the workspace.
+  const page = filePath === 'app' ? '' : filePath.startsWith('app/') ? filePath.slice('app/'.length) : filePath
+  const servedPage = page === '' || page.endsWith('/') ? `${page}index.html` : page
+  if (!servedPage.endsWith('.html') || servedPage === '_combined.html') return false
+  const project = await readProject(name).catch(() => null)
+  if (project && await lazyMarkdownColumnForPage(name, project, servedPage).catch(() => null)) return false
+  if (await resolvePublishedAssetPath(join(PROJECTS_DIR, name, 'output'), servedPage).catch(() => null)) return false
+  const place = project && fragment ? parseDocPlaceFragment(fragment) : null
+  if (place?.kind !== 'line') return true
+  const sourceRoot = join(PROJECTS_DIR, name, 'source')
+  if (place.file) {
+    const contained = resolveContainedPath(sourceRoot, place.file)
+    return !(contained && await docPathExists(contained))
+  }
+  const stem = servedPage.replace(/\.html$/i, '')
+  const entries = await fs.promises.readdir(join(sourceRoot, dirname(stem)), { withFileTypes: true }).catch(() => [])
+  return !entries.some(entry => entry.isFile() && entry.name.replace(/\.[^.]+$/, '') === basename(stem))
+}
+
+/**
  * Where this reader's own handed-in work lives, for the homework page they are
  * reading — or '' when that is not a thing they may have.
  *
@@ -6953,24 +7023,9 @@ app.use('/docs', async (req, res, next) => {
     try {
       const project = await readProject(name)
       if (project) {
-        const { listLazyMarkdownColumns, markdownDocumentColumnForOutputFile } = await import('./lib/document-columns.mjs')
         const { renderMarkdownColumnHtml } = await import('./lib/build-markdown.mjs')
-        // Markdown-format projects: main file + parts (existing behavior).
-        // Any other format: its markdown PARTS still render through this same
-        // markdown renderer — the parent project's own format only owns its
-        // own main document, not its parts.
-        const srcDir = join(PROJECTS_DIR, name, 'source')
-        markdownTiming.mark() // project lookup and renderer imports
-        const columns = await listLazyMarkdownColumns(name, { project, srcDir, outputFile: filePath })
-        // Falling through to the project source is what keeps a linked document
-        // reachable now that it is no longer one of this document's pages. "Is
-        // this a page of the open document" and "can this project render this
-        // markdown file" are different questions; only the first one is a page
-        // list, and answering both from it is what made linked files chapters.
-        const column = columns.find(c => c.file === filePath)
-          || (project.format === 'markdown'
-            ? await markdownDocumentColumnForOutputFile(name, filePath, { srcDir })
-            : null)
+        // project lookup and renderer imports are marked inside the lookup
+        const column = await lazyMarkdownColumnForPage(name, project, filePath, markdownTiming.mark)
         markdownTiming.mark() // column lookup, including linked-file fallback
         if (column) {
           // Read against the root the column was listed from. A part lives under
@@ -10512,6 +10567,27 @@ async function dispatchFleetWsMessage(ws, msg) {
           detail: { from, to: rawTo, linter: lintVerdict.linter },
         })
         error(lintVerdict.error)
+        return
+      }
+    }
+    // docs-link (docs/chat-linters.md): an agent's `/docs/<project>/...` link
+    // must reach a built page or a source place, decided by the same lookup
+    // the `/docs` route serves from. Humans are never gated; an amend is a
+    // separate message type and never reaches here.
+    if (from !== SERVER_OWNER_ID && senderAgent?.human !== true) {
+      const unreachable = []
+      for (const link of docsLinksInChat(text)) {
+        if (await unreachableDocsLink(link)) unreachable.push(link)
+      }
+      if (unreachable.length) {
+        controlPlaneTraces.append({
+          trace_id: traceId,
+          component: 'server',
+          operation: 'chat.lint-refused',
+          status: 'refused',
+          detail: { from, to: rawTo, linter: 'docs-link' },
+        })
+        error(docsLinkRefusal(unreachable))
         return
       }
     }

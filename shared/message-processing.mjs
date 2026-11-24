@@ -175,6 +175,40 @@ export function detectAttachments(message, agentCwd, serverBaseUrl = null, optio
   return { resolvedMessage: working, inlineAttachments }
 }
 
+// The file references in a chat body that name no file on this machine, as
+// `{ path }`, resolved against `agentCwd` the way an upload
+// resolves it. Prose and Markdown link targets go through detectAttachments,
+// the same detector that turns an existing path into an upload; inline code
+// spans are read with its path pattern too, since a path quoted in code still
+// tells the reader a file is there. Fenced blocks (commands, logs) and URLs
+// are not checked. Runs where the sender's files are: in the sender's MCP.
+export function missingLocalReferences(message, agentCwd, serverBaseUrl = null) {
+  const missing = []
+  const { inlineAttachments } = detectAttachments(message, agentCwd, serverBaseUrl)
+  for (const att of inlineAttachments) {
+    if (att.broken) missing.push({ path: att.path })
+  }
+  const outsideFences = String(message || '').replace(/```[\s\S]*?```/g, '')
+  for (const [, span] of outsideFences.matchAll(/`([^`\n]+)`/g)) {
+    const quoted = span
+      .replace(/\bhttps?:\/\/\S+/g, ' ')
+      .replace(DOC_ROUTE_RE, m => (isDocRoute(m) ? ' ' : m))
+    for (const [, filePath] of quoted.matchAll(pathRe)) {
+      const resolved = resolveFilePath(filePath, agentCwd)
+      if (!fs.existsSync(resolved)) missing.push({ path: resolved })
+    }
+  }
+  const seen = new Set()
+  return missing.filter(ref => !seen.has(ref.path) && seen.add(ref.path))
+}
+
+// The sender-side refusal: each missing file and where it was looked for,
+// then the fix.
+export function missingLocalReferencesRefusal(missing, agentCwd) {
+  return `⚠ Message NOT sent — ${missing.length === 1 ? 'a file it names is' : `${missing.length} files it names are`} not on this machine:\n`
+    + missing.map(ref => `- no file at ${ref.path} (resolved against cwd ${agentCwd}); write the file's path relative to your working directory and it uploads`).join('\n')
+}
+
 // Upload all attachments to the server. Mutates att.url / att.broken in place.
 // If upload fails, marks att.broken = true so the renderer shows a broken-chip style.
 export async function uploadAttachments(inlineAttachments, serverBaseUrl) {
