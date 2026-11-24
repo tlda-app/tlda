@@ -248,6 +248,14 @@ const ALLOWED = {
       + 'so the socket bypasses the client transport library; the MCP-side check is covered by '
       + 'mcp-server/chat-local-path-check.test.mjs, which constructs no socket. Endpoint: /ws/fleet.',
   },
+  'test/mint-rule-ingress-wire.test.mjs': {
+    count: 1,
+    category: 'tooling',
+    reason: 'Sends raw `chat`, `delegate` and `task-append` frames over a bare socket to prove the server-side '
+      + 'mint rule refuses a paper agent\'s send to an agent it did not mint and lets each allowed case through. '
+      + 'Same boundary reasoning as test/chat-linters-ingress-wire.test.mjs: the server ingress path is the '
+      + 'subject, so the socket bypasses the client transport library. Endpoint: /ws/fleet.',
+  },
   'test/chat-linters-ingress-wire.test.mjs': {
     count: 1,
     category: 'tooling',
