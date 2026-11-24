@@ -54,3 +54,23 @@ test('lintSectionOrientation asks for an orientation and names a missing item', 
   assert.match(editPassed[0].message, /marked done Nov 23, 9:43 PM, and this edit adds text under it/)
   assert.deepEqual(lintSectionOrientation(bare, 'deck.qmd'), [])
 })
+
+test('in a manuscript, only the sections after \\appendix owe an orientation', () => {
+  // As the paper's revision/manuscript.tex is laid out: the body's sections,
+  // then \appendix, then the published appendix's heading.
+  const manuscript = [
+    '\\section{Introduction}', '\\input{sections/introduction}',
+    '\\section{Framework}', '\\input{sections/framework}',
+    '\\section{Conclusion}\\label{sec:conc}', '\\input{sections/conclusion}',
+    '\\appendix',
+    '\\section{Additional details}', '\\input{sections/appendix_published}',
+  ].join('\n')
+  const findings = lintSectionOrientation(manuscript, 'revision/manuscript.tex')
+  assert.deepEqual(findings.map(f => f.line), [8])
+  assert.match(findings[0].message, /"Additional details" has no orientation/)
+  // A body section's block is still checked for its items, as outside an appendix.
+  const partialBody = manuscript.replace('\\input{sections/framework}', '\\begin{orientation}\n\\item[Reference] R.\n\\end{orientation}\n\\input{sections/framework}')
+  assert.ok(lintSectionOrientation(partialBody, 'revision/manuscript.tex').some(f => /missing \\item\[Differences\]/.test(f.message)))
+  // A file with no \appendix and no appendix name owes nothing.
+  assert.deepEqual(lintSectionOrientation(manuscript.replace('\\appendix\n', ''), 'revision/manuscript.tex'), [])
+})

@@ -49,8 +49,13 @@ export function lintSectionOrientation(rawText, filePath, { addedLines = null } 
     unit.added++
   }
 
-  // In an appendix every section and subsection has its own orientation.
-  const isAppendix = /appendix|supplement/i.test(filePath) || /^\s*\\appendix\b/m.test(rawText)
+  // In an appendix every section and subsection has its own orientation. A
+  // file named as an appendix is one throughout; in any other file, only the
+  // sections after its `\appendix` are (a manuscript's body comes before it).
+  const pathIsAppendix = /appendix|supplement/i.test(filePath)
+  const appendixLine = lines.findIndex(line => /^\s*\\appendix\b/.test(line)) + 1
+  const inAppendix = unit => pathIsAppendix || (appendixLine > 0 && unit.line > appendixLine)
+  const isAppendix = units.some(inAppendix)
   const missingMessage = unit => `"${unit.title}" has no orientation at its head: \\begin{orientation} with Reference, Differences, Idea and Intention (skill orienting-a-section). If you cannot name the reference, ask him`
   const findings = []
   const checked = new Set()
@@ -71,7 +76,7 @@ export function lintSectionOrientation(rawText, filePath, { addedLines = null } 
 
   if (isAppendix) {
     const owed = new Set()
-    for (const unit of units) {
+    for (const unit of units.filter(inAppendix)) {
       if (unit.plan && unit.plan.touched) checkItems(unit.plan)
       if (unit.added === 0) continue
       let nearest = true
@@ -83,13 +88,12 @@ export function lintSectionOrientation(rawText, filePath, { addedLines = null } 
       }
     }
     for (const unit of units) if (owed.has(unit)) findings.push({ line: unit.line, message: missingMessage(unit) })
-    const others = units.filter(u => u.level <= 2 && !u.plan && !owed.has(u)).length
+    const others = units.filter(u => inAppendix(u) && u.level <= 2 && !u.plan && !owed.has(u)).length
     if (owed.size && others) findings.push({ line: 1, message: `${others} other sections and subsections of this appendix have no orientation; every section and subsection of an appendix has one` })
-    return findings
   }
 
   // Outside an appendix no block is owed. One that is there is checked.
-  for (const unit of units) {
+  for (const unit of units.filter(unit => !inAppendix(unit))) {
     let plan = null
     for (let u = unit; u && !plan; u = u.parent) plan = u.plan
     if (!plan) continue
