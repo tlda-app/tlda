@@ -16,7 +16,7 @@
 // Keys are exact recorded strings. Values must be live ledger aliases.
 // Consumers: the agents panel (`formatFleetAgentModel`) and the fleet-table
 // roster (`fleet-roster-truth.mjs`).
-export const GEMINI_MODELS = Object.freeze(['carbon', 'argon', 'hydrogen'])
+export const GEMINI_MODELS = Object.freeze(['carbon', 'argon', 'hydrogen', 'neon'])
 
 export const MODEL_FAMILY_ALIASES = Object.freeze({
   gemini: GEMINI_MODELS,
@@ -27,10 +27,11 @@ export const RETIRED_MODEL_ALIASES = {
   // Claude-harness `muse` became `muse-claude` and was then removed.
   'muse-meta': 'muse',
   // Raw provider IDs for the Gemini 4 family resolve to their canonical
-  // model aliases (`carbon`, `argon`, `hydrogen`).
+  // model aliases (`carbon`, `argon`, `hydrogen`, `neon`).
   'gemini-4-carbon': 'carbon',
   'gemini-4-argon': 'argon',
   'gemini-4-hydrogen': 'hydrogen',
+  'gemini-4-neon': 'neon',
 }
 
 export function resolveModelAlias(name) {

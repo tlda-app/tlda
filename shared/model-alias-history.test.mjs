@@ -17,6 +17,7 @@ test('a retired alias resolves to the alias that replaced it', () => {
   assert.equal(resolveModelAlias('gemini-4-carbon'), 'carbon')
   assert.equal(resolveModelAlias('gemini-4-argon'), 'argon')
   assert.equal(resolveModelAlias('gemini-4-hydrogen'), 'hydrogen')
+  assert.equal(resolveModelAlias('gemini-4-neon'), 'neon')
 })
 
 test('a live alias resolves to itself', () => {
@@ -25,6 +26,7 @@ test('a live alias resolves to itself', () => {
   assert.equal(resolveModelAlias('carbon'), 'carbon')
   assert.equal(resolveModelAlias('argon'), 'argon')
   assert.equal(resolveModelAlias('hydrogen'), 'hydrogen')
+  assert.equal(resolveModelAlias('neon'), 'neon')
 })
 
 test('unknown strings pass through untouched', () => {
@@ -45,8 +47,8 @@ test('every map value is a string (a live alias, not a chain)', () => {
 })
 
 test('GEMINI_MODELS and MODEL_FAMILY_ALIASES name the modern Gemini set', () => {
-  assert.deepEqual(GEMINI_MODELS, ['carbon', 'argon', 'hydrogen'])
-  assert.deepEqual(MODEL_FAMILY_ALIASES.gemini, ['carbon', 'argon', 'hydrogen'])
+  assert.deepEqual(GEMINI_MODELS, ['carbon', 'argon', 'hydrogen', 'neon'])
+  assert.deepEqual(MODEL_FAMILY_ALIASES.gemini, ['carbon', 'argon', 'hydrogen', 'neon'])
 })
 
 test('expandModelSelector expands gemini and concrete aliases with retired/raw forms', () => {
@@ -55,18 +57,22 @@ test('expandModelSelector expands gemini and concrete aliases with retired/raw f
     'carbon',
     'argon',
     'hydrogen',
+    'neon',
     'gemini-4-carbon',
     'gemini-4-argon',
     'gemini-4-hydrogen',
+    'gemini-4-neon',
   ])
   assert.deepEqual(expandModelSelector('GEMINI'), [
     'gemini',
     'carbon',
     'argon',
     'hydrogen',
+    'neon',
     'gemini-4-carbon',
     'gemini-4-argon',
     'gemini-4-hydrogen',
+    'gemini-4-neon',
   ])
   assert.deepEqual(expandModelSelector('muse'), ['muse', 'muse-meta'])
   assert.deepEqual(expandModelSelector('carbon'), ['carbon', 'gemini-4-carbon'])
@@ -83,8 +89,11 @@ test('matchesModelSelector matches gemini family and concrete/retired aliases st
     'gemini-4-carbon',
     'gemini-4-argon',
     'gemini-4-hydrogen',
+    'neon',
+    'gemini-4-neon',
     'CARBON',
     'GEMINI-4-HYDROGEN',
+    'NEON',
   ]) {
     assert.equal(matchesModelSelector(recorded, 'gemini'), true, `${recorded} should match gemini`)
     assert.equal(matchesModelSelector(recorded, 'GEMINI'), true, `${recorded} should match GEMINI`)
@@ -99,7 +108,7 @@ test('matchesModelSelector matches gemini family and concrete/retired aliases st
   assert.equal(matchesModelSelector('argon', 'carbon'), false)
 })
 
-test('roster model:gemini filter matches carbon, argon, and hydrogen rows and excludes gemini-flash and opus-agy', () => {
+test('roster model:gemini filter matches carbon, argon, hydrogen, and neon rows and excludes gemini-flash and opus-agy', () => {
   const mkAgent = (id, model) => ({
     id: `fleet:${id}`,
     friendly_name: id,
@@ -113,7 +122,9 @@ test('roster model:gemini filter matches carbon, argon, and hydrogen rows and ex
     mkAgent('a-carbon', 'carbon'),
     mkAgent('a-argon', 'argon'),
     mkAgent('a-hydrogen', 'hydrogen'),
+    mkAgent('a-neon', 'neon'),
     mkAgent('a-raw-carbon', 'gemini-4-carbon'),
+    mkAgent('a-raw-neon', 'gemini-4-neon'),
     mkAgent('a-flash', 'gemini-flash'),
     mkAgent('a-opus-agy', 'opus-agy'),
     mkAgent('a-muse', 'muse'),
@@ -122,6 +133,7 @@ test('roster model:gemini filter matches carbon, argon, and hydrogen rows and ex
   assert.equal(evalExpr(ast, ['model:carbon']), true)
   assert.equal(evalExpr(ast, ['model:argon']), true)
   assert.equal(evalExpr(ast, ['model:hydrogen']), true)
+  assert.equal(evalExpr(ast, ['model:neon']), true)
   assert.equal(evalExpr(ast, ['model:gemini-flash']), false)
   const page = filteredFleetRosterPage(roster, {
     filterAst: ast,
@@ -129,6 +141,6 @@ test('roster model:gemini filter matches carbon, argon, and hydrogen rows and ex
   })
   assert.deepEqual(
     page.rows.map(r => r.friendly_name).sort(),
-    ['a-argon', 'a-carbon', 'a-hydrogen', 'a-raw-carbon'],
+    ['a-argon', 'a-carbon', 'a-hydrogen', 'a-neon', 'a-raw-carbon', 'a-raw-neon'],
   )
 })
