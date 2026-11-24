@@ -239,6 +239,15 @@ const ALLOWED = {
       + 'subject. Endpoint: /ws/fleet.',
   },
 
+  'test/chat-docs-link-ingress-wire.test.mjs': {
+    count: 1,
+    category: 'tooling',
+    reason: 'Sends raw `chat` frames over a bare socket to prove the server-side ingress refuses an agent\'s '
+      + '`/docs` link that reaches no built page or source place, and stores nothing for a refused send. Same '
+      + 'boundary reasoning as test/chat-linters-ingress-wire.test.mjs: the server ingress path is the subject, '
+      + 'so the socket bypasses the client transport library; the MCP-side check is covered by '
+      + 'mcp-server/chat-local-path-check.test.mjs, which constructs no socket. Endpoint: /ws/fleet.',
+  },
   'test/chat-linters-ingress-wire.test.mjs': {
     count: 1,
     category: 'tooling',
