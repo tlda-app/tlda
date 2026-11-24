@@ -213,6 +213,8 @@ import { resolveFreshSpawnAvailabilityModels } from './lib/spawn-availability-mo
 import { appendTaskLifecycle, completeTaskLifecycle, transferTaskLifecycle } from './lib/task-lifecycle.mjs'
 import { writeCandidateClip } from './lib/recording-publication.mjs'
 import { livenessFromCheckAliveResult, runMoveAccountLifecycle, runWakeRouteLifecycle } from './lib/wake-route-lifecycle.mjs'
+import { limitEvidenceAgents, limitedAccounts, usageLimitMoveTarget } from './lib/usage-limit-move.mjs'
+import { isActualFleetActivity, isUsageLimitRefusal } from './lib/fleet-event-activity.mjs'
 import { rejectMatchingWsRequests } from '../shared/fleet-transport.mjs'
 import {
   createDaemonRpcSender,
@@ -3735,7 +3737,22 @@ async function performSpawnRelay(caller, msg) {
 
 // Wire fleet store events → WS broadcast
 if (fleetStore) {
-  fleetStore.onEvent?.((event) => broadcastEvent('fleet-event', event))
+  fleetStore.onEvent?.((event) => {
+    broadcastEvent('fleet-event', event)
+    rebroadcastOnUsageLimitChange(event)
+  })
+}
+
+// An agent row's `usage_limit` is derived from its newest events, so the event
+// that sets it, and the first real activity after it, change the row. Only
+// those two are rebroadcast; every other event leaves the field as it was.
+function rebroadcastOnUsageLimitChange(event) {
+  const from = event?.from_id
+  if (!from) return
+  if (isUsageLimitRefusal(event.type, event.metadata, event.text)
+    || (isActualFleetActivity(event.type, event.metadata, event.text) && _lastAgentJson.get(from)?.includes('"usage_limit":{'))) {
+    broadcastState(from)
+  }
 }
 
 // Backfill session_entries from JSONL files as delayed background work.
@@ -4173,6 +4190,17 @@ function resolveRpc(op, agent) {
 
 function agentDaemonAddress(agent) {
   return agent?.route_daemon_key || null
+}
+
+async function usageLimitMoveFor(agent, choices) {
+  if (!agent?.usage_limit) return null
+  const evidence = limitEvidenceAgents(await fleetStore.getAliveAgents(), agent.id)
+  const limited = await limitedAccounts(evidence, async other => {
+    const { seat } = await agentRouteOrError(other)
+    if (!seat || daemonConnections.get(seat.daemon_key)?.readyState !== 1) return null
+    return sendDaemonDurable(seat.daemon_key, 'agent-accounts', { fleet_id: other.id })
+  })
+  return usageLimitMoveTarget({ agent, choices, limited })
 }
 
 // Liveness is checked here, explicitly, rather than inferred from the absence of
@@ -11658,7 +11686,13 @@ async function dispatchFleetWsMessage(ws, msg) {
         }
         throw rpcErr
       }
-      if (type === 'agent-accounts') { reply({ agent: agent.friendly_name || agent.id, ...choices }); return }
+      if (type === 'agent-accounts') {
+        // The chat composer asks this for a usage-limited agent: the account it
+        // may be moved to, or null (server/lib/usage-limit-move.mjs).
+        const extra = msg.usage_limit_move ? { usage_limit_move: await usageLimitMoveFor(agent, choices) } : {}
+        reply({ agent: agent.friendly_name || agent.id, ...choices, ...extra })
+        return
+      }
       const account = typeof msg.account === 'string' ? msg.account : ''
       const moved = await runMoveAccountLifecycle({
         agent,

@@ -93,6 +93,8 @@ import { CANONICAL_REFERENCE_SOURCE, canonicalEventReference, parseCanonicalEven
 import { autoDereferenceChatHtml, documentPreviewTarget, findReferencedAgent, loadCommitReferencePreview, loadDocumentLinkPreview, loadFileReferencePreview, loadGuidanceSkillNames, loadProjectLinkPreview, loadRangeReferencePreview, loadReferencePreview, loadSkillReferencePreview, loadTaskReferencePreview, parseFileReference, projectLinkTarget, referenceTimeHtml, renderLinkDestinationPreview, renderReferencePreview, slidePreviewTarget } from '../fleet/reference-preview.mjs'
 import { isTerminalAvailableForAgent, visibleChatEvents } from '../fleet/fleet-chat-visibility.mjs'
 import type { Suggestion } from '../fleet-data-adapter'
+import { FleetUsageLimitNotice } from './FleetUsageLimitNotice'
+import { usageLimitedTarget } from '../fleet/usage-limited-target'
 import { dropPillOnTarget, commitRegisteredChatFilterDrop, chatInsertBus, filterDropPreview, chipContentStore, openAgentChat } from './FleetPillShape'
 import { fleetFilterForPillDrop } from './fleet-pill-drop-filter'
 import { agentDisplayLabel, agentExactName, consumePendingVoiceClaim, createFleetShape, isFleetShapeForOwnerKey, nudgeFleetPanelResize, nudgeFleetPanelTranslate } from './fleet-utils'
@@ -7775,6 +7777,13 @@ function FleetChatInner({ shape }: { shape: any }) {
     ))
   }, [deadTargetAgent?.id])
 
+  const usageLimitTarget = useMemo(
+    () => usageLimitedTarget(sendTargets, agents, resolveTargetAgent, agentDisplayName),
+    [sendTargets, agents, resolveTargetAgent, agentDisplayName],
+  )
+  const loadUsageLimitOffer = useCallback((agentId: string) => fleetEphemeral('agent-accounts', { agent: agentId, usage_limit_move: true }), [])
+  const moveUsageLimitedAgent = useCallback((agentId: string, account: string) => fleetDurable('move-account', { agent: agentId, account }), [])
+
   const triggerReanimate = useCallback((agent: { id: string; name: string }) => {
     setReanimateStatus({ agentId: agent.id, state: 'pending' })
     fleetDurable('reanimate', { agent: agent.id })
@@ -9029,6 +9038,9 @@ function FleetChatInner({ shape }: { shape: any }) {
               >{reanimateStatus?.state === 'pending' ? 'reanimating...' : 'reanimate?'}</span>
               {reanimateStatus?.message && <span className="fleet-dead-reanimate-status">{reanimateStatus.message}</span>}
             </div>
+          )}
+          {!deadTargetAgent && (
+            <FleetUsageLimitNotice target={usageLimitTarget} loadOffer={loadUsageLimitOffer} move={moveUsageLimitedAgent} />
           )}
           <div style={{ position: 'relative' }}>
             {/* Ghost drop preview — purple lozenges per dragged file (picture

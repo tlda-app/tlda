@@ -22,7 +22,7 @@ import path from 'path';
 import os from 'os';
 import { isDeepStrictEqual } from 'node:util';
 import { taskStateDigest } from '../../shared/task-state-digest.mjs';
-import { isActualFleetActivity } from './fleet-event-activity.mjs';
+import { isActualFleetActivity, isUsageLimitRefusal } from './fleet-event-activity.mjs';
 import { chatCounterpartsForCandidates, agentActivityPage } from './fleet-panel-queries.mjs';
 
 import { createLiveStore } from '../../shared/live-store.ts';
@@ -328,6 +328,14 @@ export { PSEUDO_LABELS };
 // hours, then tracks. Both are env-tunable without a deploy.
 const ACTIVITY_FTS_RETENTION_DAYS = envNumber('TLDA_ACTIVITY_FTS_RETENTION_DAYS', 30)
 const ACTIVITY_FTS_PRUNE_BATCH_MAX = envNumber('TLDA_ACTIVITY_FTS_PRUNE_BATCH_MAX', 2000)
+
+// { at, text } of the refusal that left an agent at its usage limit, or null.
+function usageLimitFromJson(json) {
+  if (!json) return null
+  let limit
+  try { limit = JSON.parse(json) } catch { return null }
+  return isUsageLimitRefusal('activity', { tool: '_text' }, limit?.text) ? { at: limit.at, text: limit.text } : null
+}
 
 export class FleetStore {
   constructor(dbPath, options = {}) {
@@ -1918,6 +1926,17 @@ export class FleetStore {
       'lineages.friendly_name AS lineage_name',
       'route.agent_id IS NOT NULL AS route_present',
       'route.daemon_key AS route_daemon_key',
+      // The usage-limit refusal is the one sender event that does not advance
+      // last_active (isActualFleetActivity), so a refusal newer than
+      // last_active is the agent's newest word: it is limited until it acts
+      // again. Only the events after last_active are read.
+      `CASE WHEN agents.dead = 0 AND agents.human = 0 THEN (
+        SELECT json_object('at', e.timestamp, 'text', e.text) FROM events e INDEXED BY idx_events_from
+        WHERE e.from_id = agents.id AND e.timestamp > COALESCE(agents.last_active, '')
+          AND e.type = 'activity' AND json_extract(e.metadata, '$.tool') = '_text'
+          AND e.text LIKE '%hit your%limit%'
+        ORDER BY e.timestamp DESC LIMIT 1
+      ) END AS usage_limit_json`,
     ].join(', ');
     const AGENT_JOIN = `FROM agents
       LEFT JOIN lineages ON lineages.id = agents.lineage_id
@@ -5844,8 +5863,9 @@ export class FleetStore {
   _hydrateAgent(row) {
     const lastActive = row.last_active || null
     const metadata = row.metadata ? JSON.parse(row.metadata) : null
+    const { usage_limit_json: usageLimitJson, ...stored } = row
     const baseAgent = {
-      ...row,
+      ...stored,
       labels: row.labels ? JSON.parse(row.labels) : [],
       dead: !!row.dead,
       human: !!row.human,
@@ -5854,6 +5874,7 @@ export class FleetStore {
       pretty_name: parsePrettyName(row.pretty_name),
       last_active: lastActive,
       lineage_id: row.lineage_id || null,
+      usage_limit: usageLimitFromJson(usageLimitJson),
       // Names are opaque atoms. Stack position is separate lineage data.
       lineage_name: row.lineage_name || null,
       // The seat facts the runtime projection needs, and only those three.
