@@ -17,6 +17,23 @@ import { workingAgentLookup, reportWorkingAgentLookup, tellAppLaneSafely } from 
 
 export const SYNC_WARNING_DEDUP_MS = 5 * 60 * 1000
 
+// Slot identity for a daemon warning: the warning name plus the stable cause,
+// so repeats of the identical failure share one counted chat while a changed
+// cause opens a new one. An rpc deadline error carries per-request volatile
+// bits (request id, deadline and timeout timestamps) that would otherwise
+// make every repeat a new condition; the rpc type is the failure. Anything
+// else coalesces on the message as written — a new volatile shape shows as
+// repeat chats (today's behavior) rather than aliasing distinct failures
+// into one count.
+const RPC_TIMEOUT = /^daemon request timed out: (\S+)/
+export function daemonWarningSlot(warning, message) {
+  const name = warning || 'unnamed'
+  const text = message == null ? '' : String(message)
+  const timeout = RPC_TIMEOUT.exec(text)
+  const cause = timeout ? `rpc-timeout:${timeout[1]}` : text
+  return { keySuffix: `|warning|${name}|${cause}`, condition: `${name}|${cause}` }
+}
+
 export function createSyncWarningNotices({ fleetStore, sendDaemonEphemeral, daemonless = () => false, tellAppLane = async () => null, broadcastEvent = () => {}, now = Date.now }) {
   // key → { eventIds, count, lastSeen, baseText, condition }
   const slots = new Map()
@@ -50,7 +67,7 @@ export function createSyncWarningNotices({ fleetStore, sendDaemonEphemeral, daem
   // newest stored chat that said it is the record, so neither a daemon
   // restart nor a server restart says it again. A recovery (`clearStanding`)
   // or a different condition is a new state.
-  async function publish({ project, baseText, metadataType, severity, keySuffix = '', actor = null, standing = null }) {
+  async function publish({ project, baseText, metadataType, severity, keySuffix = '', actor = null, standing = null, condition = null }) {
     if (standing && project) {
       const told = await fleetStore?.getLatestStandingSyncWarning?.(project)
       if (told?.metadata?.standing === standing && !told.metadata.standingCleared) return
@@ -58,6 +75,9 @@ export function createSyncWarningNotices({ fleetStore, sendDaemonEphemeral, daem
     if (standing && project) noStanding.delete(project)
     const metadata = { type: metadataType, docName: project, severity, ...(standing ? { standing } : {}) }
     const key = `${project || ''}${keySuffix}`
+    // The match identity: the stable condition when the caller names one
+    // (daemon warnings), else the text itself, as before.
+    const match = condition ?? baseText
     const saver = actor ? await fleetStore?.findAgent(actor) : null
     const saverId = saver && !saver.human && !saver.dead ? saver.id : null
     // The saver has its own slot, so a second saver refused for the same
@@ -66,7 +86,7 @@ export function createSyncWarningNotices({ fleetStore, sendDaemonEphemeral, daem
       await tell(`${key}|actor:${saverId}`, async () => {
         const event = await fleetStore?.share?.({ type: 'chat', from: 'fleet:tlda', to: saverId, text: baseText, metadata })
         return event ? [event.id] : []
-      }, baseText)
+      }, baseText, match)
     }
 
     const lookup = project && fleetStore ? await workingAgentLookup(fleetStore, project, sendDaemonEphemeral, { daemonless }) : { agentIds: [], incomplete: [] }
@@ -84,9 +104,9 @@ export function createSyncWarningNotices({ fleetStore, sendDaemonEphemeral, daem
           if (event) eventIds.push(event.id)
         }
         return eventIds
-      }, baseText)
+      }, baseText, match)
     } else {
-      await tell(key, async () => (await tellAppLaneSafely(tellAppLane, baseText, metadata))?.event_ids || [], baseText)
+      await tell(key, async () => (await tellAppLaneSafely(tellAppLane, baseText, metadata))?.event_ids || [], baseText, match)
     }
     await reportWorkingAgentLookup((text, metadata, condition) => tell(`${key}|lookup`,
       async () => (await tellAppLane(text, metadata))?.event_ids || [],

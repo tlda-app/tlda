@@ -38,7 +38,7 @@ import { buildCardMetadata } from './lib/build-timings.mjs'
 import { publishBuildCompletion } from './lib/build-completion.mjs'
 import { launchMetadataDiffPatch, preserveRecordedLaunchMetadata } from './lib/agent-launch-metadata.mjs'
 import { checkMintRule, instructionLine, projectsOf } from './lib/mint-rule.mjs'
-import { createSyncWarningNotices } from './lib/sync-warning-notices.mjs'
+import { createSyncWarningNotices, daemonWarningSlot } from './lib/sync-warning-notices.mjs'
 import { createFigureProseMemory, figureProseChangesInShadow } from './lib/figure-prose-lint.mjs'
 import { normalizeTaskThreadCursor } from '../shared/task-thread-page.mjs'
 import { fleetSearchLimit } from '../shared/fleet-search-limits.mjs'
@@ -13499,7 +13499,7 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
     // A checkout parked off its work branch is a standing condition, said
     // once per state (the daemon's own signature: status, head, reason, actor).
     const standing = msg.warning === 'sync-refused:not-on-work-branch' ? `${baseText}\n${actor || ''}` : null
-    await publishSyncWarningEvent({ project, baseText, metadataType: 'daemon_warning', severity: severity || 'warning', actor: actor || null, standing })
+    await publishSyncWarningEvent({ project, baseText, metadataType: 'daemon_warning', severity: severity || 'warning', actor: actor || null, standing, ...daemonWarningSlot(msg.warning, msg.message) })
     return
   }
 
@@ -13509,7 +13509,7 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
     const { project } = msg
     if (project) {
       for (const key of syncWarningNotices.slots.keys()) {
-        if (key === project || key.startsWith(`${project}|actor:`)) syncWarningNotices.slots.delete(key)
+        if (key === project || key.startsWith(`${project}|warning|`) || key.startsWith(`${project}|actor:`)) syncWarningNotices.slots.delete(key)
       }
       await syncWarningNotices.clearStanding(project)
       emitGlobalEvent('sync-changed', { name: project })

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createSyncWarningNotices } from './sync-warning-notices.mjs'
+import { createSyncWarningNotices, daemonWarningSlot } from './sync-warning-notices.mjs'
 
 const agents = [
   { id: 'fleet:aaaa1111', friendly_name: 'scribe', route_daemon_key: 'machine:testing', runtime_status: { kind: 'ai', status: 'awake' } },
@@ -156,4 +156,41 @@ test('a changed condition reaches chat immediately instead of incrementing the o
   }
   assert.deepEqual(chats.map(chat => chat.text), ['checkout is on main', 'checkout is on draft', 'checkout is on main'])
   assert.deepEqual(updates, [])
+})
+
+test('repeated rpc-timeout warnings with different request ids coalesce into one counted chat', async () => {
+  const { chats, updates, notices } = harness()
+  const warn = id => notices.publish({
+    baseText: `⚠️ daemon warning: daemon request timed out: native-subagent-provenance id=daemon:20357:${id} deadlineAtUtc=2026-11-24T16:2${id}:00.000Z timedOutAtUtc=2026-11-24T16:2${id}:15.000Z`,
+    metadataType: 'daemon_warning',
+    severity: 'warning',
+    ...daemonWarningSlot('native-subagent-registration-failed', `daemon request timed out: native-subagent-provenance id=daemon:20357:${id} deadlineAtUtc=2026-11-24T16:2${id}:00.000Z timedOutAtUtc=2026-11-24T16:2${id}:15.000Z`),
+  })
+  await warn(3)
+  await warn(4)
+  assert.equal(chats.length, 1, 'one chat for the repeated identical failure')
+  assert.equal(updates.length, 1, 'the repeat increments rather than sending again')
+  assert.match(updates[0].text, /×2/, 'with a growing count')
+})
+
+test('a changed warning cause opens a new chat rather than joining the old count', async () => {
+  const { chats, updates, notices } = harness()
+  for (const rpc of ['native-subagent-provenance', 'subagent-observed']) {
+    await notices.publish({
+      baseText: `⚠️ daemon warning: daemon request timed out: ${rpc} id=daemon:20357:3 deadlineAtUtc=2026-11-24T16:23:00.000Z timedOutAtUtc=2026-11-24T16:23:15.000Z`,
+      metadataType: 'daemon_warning',
+      severity: 'warning',
+      ...daemonWarningSlot('native-subagent-registration-failed', `daemon request timed out: ${rpc} id=daemon:20357:3 deadlineAtUtc=2026-11-24T16:23:00.000Z timedOutAtUtc=2026-11-24T16:23:15.000Z`),
+    })
+  }
+  assert.equal(chats.length, 2, 'a changed cause is a new chat')
+  assert.deepEqual(updates, [])
+})
+
+test('daemonWarningSlot keeps the warning name and drops request volatile bits', async () => {
+  const timeout = daemonWarningSlot('native-subagent-registration-failed', 'daemon request timed out: native-subagent-provenance id=daemon:20357:75 deadlineAtUtc=2026-11-24T16:23:00.000Z timedOutAtUtc=2026-11-24T16:23:15.000Z')
+  assert.equal(timeout.condition, 'native-subagent-registration-failed|rpc-timeout:native-subagent-provenance')
+  assert.equal(timeout.keySuffix, '|warning|native-subagent-registration-failed|rpc-timeout:native-subagent-provenance')
+  const plain = daemonWarningSlot('source-startup-warning', 'cannot read source dir')
+  assert.equal(plain.condition, 'source-startup-warning|cannot read source dir')
 })
