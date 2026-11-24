@@ -1081,18 +1081,24 @@ export function createGitProjectSync({
       // pretence this replaces, its retained artifacts stay served, and the way to build one again
       // is to re-link it as an item project on its own worktree.
       const buildTreeTrailer = namesBuildTree ? buildTreeMessageBody(buildTreeSource) : null
-      const args = ['commit-tree', tree, '-m', REVISION_COMMIT_SUBJECT, '-m', await actorMessageBody([...members], tree)]
-      if (buildTreeTrailer) args.push('-m', buildTreeTrailer)
+      // ONE TRAILER BLOCK, the message's final paragraph. Git reads trailers from the last
+      // paragraph only (`%(trailers)`, `interpret-trailers`), so a revision whose actor sat in a
+      // paragraph of its own above the operation read to git as carrying only
+      // `Tlda-Source-Operation`, and no actor or unknown at all. The parsers here are line-wise
+      // and read either layout.
+      const trailers = [await actorMessageBody([...members], tree)]
+      if (buildTreeTrailer) trailers.push(buildTreeTrailer)
       // CARRIED THROUGH THE FILTER. A revision derived from a commit that carried a guarded
       // source pin must still carry it: filtering writes this message from scratch, so a trailer
       // the caller put on the source commit is dropped unless it is handed over. `exact: true` on
       // the push does not carry it — that is the client's expectation, not the server's pin.
-      if (extraTrailers) args.push('-m', extraTrailers)
+      if (extraTrailers) trailers.push(extraTrailers)
       // THE OPERATION THAT MADE THIS REVISION, on the revision itself, so a push
       // that fails (a deploy stopping the server at that second) can be sent
       // again after a restart as what it was. Not an extraTrailer: an unchanged
       // proposal is still reused above rather than rewritten with a new stamp.
-      if (SOURCE_OPERATIONS.has(sourceOperation)) args.push('-m', `${SOURCE_OPERATION_TRAILER}: ${sourceOperation}`)
+      if (SOURCE_OPERATIONS.has(sourceOperation)) trailers.push(`${SOURCE_OPERATION_TRAILER}: ${sourceOperation}`)
+      const args = ['commit-tree', tree, '-m', REVISION_COMMIT_SUBJECT, '-m', trailers.join('\n')]
       const remoteParent = await rev('refs/tlda/remote/observed')
       const parents = []
       // A supplied build tree is a parent too: the proposal push carries the build tree only as
