@@ -107,7 +107,7 @@ const STANDING_INDEX = `CREATE INDEX IF NOT EXISTS idx_events_standing_sync_warn
 test('the lookup works without the standing index, and uses it once maintenance creates it', async () => {
   await withStore(async dbPath => {
     const clock = { at: Date.parse('2026-11-21T10:00:00Z') }
-    const store = new FleetStore(dbPath, { taskDoc: false })
+    let store = new FleetStore(dbPath, { taskDoc: false })
     store.upsertAgent({ id: 'fleet:oncall', friendly_name: 'on-call' })
     try {
       const indexed = () => store.db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_events_standing_sync_warning'`).get()
@@ -117,6 +117,10 @@ test('the lookup works without the standing index, and uses it once maintenance 
       assert.match(store.getLatestStandingSyncWarning('bregman')?.metadata?.standing || '', /refs\/heads\/main/, 'found without the index')
 
       store.db.exec(STANDING_INDEX)
+      // The store notices the maintenance index at open, so a restart (or a
+      // deploy's restart) picks it up; until then the walk covers lookups.
+      store.close()
+      store = new FleetStore(dbPath, { taskDoc: false })
       const sqls = []
       const prepare = store.db.prepare.bind(store.db)
       store.db.prepare = sql => { sqls.push(sql); return prepare(sql) }
@@ -124,6 +128,86 @@ test('the lookup works without the standing index, and uses it once maintenance 
       store.db.prepare = prepare
       const plan = store.db.prepare(`EXPLAIN QUERY PLAN ${sqls.at(-1)}`).all('bregman').map(row => row.detail).join('\n')
       assert.match(plan, /USING INDEX idx_events_standing_sync_warning/, plan)
+    } finally { store.close() }
+  })
+})
+
+test('the no-index lookup plan walks fleet:tlda rows newest-first, never the whole event table', async () => {
+  await withStore(async dbPath => {
+    const clock = { at: Date.parse('2026-11-21T10:00:00Z') }
+    const store = new FleetStore(dbPath, { taskDoc: false })
+    store.upsertAgent({ id: 'fleet:oncall', friendly_name: 'on-call' })
+    try {
+      const { refused } = server(store, clock)
+      await refused('refs/heads/main')
+      const sqls = []
+      const prepare = store.db.prepare.bind(store.db)
+      store.db.prepare = sql => { sqls.push(sql); return prepare(sql) }
+      store.getLatestStandingSyncWarning('bregman')
+      store.db.prepare = prepare
+      const params = Array((sqls.at(-1).match(/\?/g) || []).length).fill('bregman')
+      const plan = store.db.prepare(`EXPLAIN QUERY PLAN ${sqls.at(-1)}`).all(...params).map(row => row.detail).join('\n')
+      assert.doesNotMatch(plan, /SCAN events/, `no bare table scan without the index:\n${plan}`)
+      assert.match(plan, /SEARCH events USING (COVERING )?INDEX idx_events_from/, `the walk rides a from_id index:\n${plan}`)
+      assert.match(plan, /CO-ROUTINE|MATERIALIZE/i, `the window is bounded in a subquery before filtering:\n${plan}`)
+    } finally { store.close() }
+  })
+})
+
+test('a standing warning older than the walk window reads as none', async () => {
+  await withStore(async dbPath => {
+    const clock = { at: Date.parse('2026-11-21T10:00:00Z') }
+    const store = new FleetStore(dbPath, { taskDoc: false })
+    store.upsertAgent({ id: 'fleet:oncall', friendly_name: 'on-call' })
+    try {
+      const { refused } = server(store, clock)
+      await refused('refs/heads/main')
+      const base = Date.now()
+      // 26,000 newer fleet:tlda chats bury the standing past the 25,000-row
+      // walk window. Missing it proves the lookup examined at most the
+      // window, not the table: a full scan would find it.
+      const insert = store.db.prepare(`INSERT INTO events (type, timestamp, from_id, text, metadata) VALUES ('chat', ?, 'fleet:tlda', 'filler', '{}')`)
+      store.db.transaction(() => {
+        for (let i = 1; i <= 26000; i++) insert.run(new Date(base + i * 1000).toISOString())
+      })()
+      assert.equal(store.getLatestStandingSyncWarning('bregman'), null, 'a standing past the window reads as none')
+    } finally { store.close() }
+  })
+  await withStore(async dbPath => {
+    const clock = { at: Date.parse('2026-11-21T10:00:00Z') }
+    const store = new FleetStore(dbPath, { taskDoc: false })
+    store.upsertAgent({ id: 'fleet:oncall', friendly_name: 'on-call' })
+    try {
+      const { refused } = server(store, clock)
+      await refused('refs/heads/main')
+      const base = Date.now()
+      const insert = store.db.prepare(`INSERT INTO events (type, timestamp, from_id, text, metadata) VALUES ('chat', ?, 'fleet:tlda', 'filler', '{}')`)
+      store.db.transaction(() => {
+        for (let i = 1; i <= 100; i++) insert.run(new Date(base + i * 1000).toISOString())
+      })()
+      assert.match(store.getLatestStandingSyncWarning('bregman')?.metadata?.standing || '', /refs\/heads\/main/, 'a standing inside the window is found')
+    } finally { store.close() }
+  })
+})
+
+test('with the maintenance index present the lookup pins it', async () => {
+  await withStore(async dbPath => {
+    const clock = { at: Date.parse('2026-11-21T10:00:00Z') }
+    let store = new FleetStore(dbPath, { taskDoc: false })
+    store.upsertAgent({ id: 'fleet:oncall', friendly_name: 'on-call' })
+    try {
+      const { refused } = server(store, clock)
+      await refused('refs/heads/main')
+      store.db.exec(STANDING_INDEX)
+      // The store checks for the maintenance index once, at open.
+      store.close()
+      store = new FleetStore(dbPath, { taskDoc: false })
+      const sqls = []
+      const prepare = store.db.prepare.bind(store.db)
+      store.db.prepare = sql => { sqls.push(sql); return prepare(sql) }
+      assert.match(store.getLatestStandingSyncWarning('bregman')?.metadata?.standing || '', /refs\/heads\/main/, 'found with the index')
+      store.db.prepare = prepare
+      assert.match(sqls.at(-1), /INDEXED BY idx_events_standing_sync_warning/, 'the indexed path pins the index')
     } finally { store.close() }
   })
 })

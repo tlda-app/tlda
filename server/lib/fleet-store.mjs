@@ -441,6 +441,14 @@ export class FleetStore {
       this._backfillAgentModels();
       this._indexChatMarkedEvents();
     }
+    // The maintenance-built partial index for standing sync warnings, noticed
+    // once at open: present means the lookup pins it, absent means it walks.
+    // The store never builds it — that scan belongs to the maintenance
+    // window, not to startup. A restart (every deploy restarts) picks up an
+    // index maintenance created while this process was running.
+    this._hasStandingSyncWarningIndex = !!this.db.prepare(
+      `SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_events_standing_sync_warning'`
+    ).get();
     this._listeners = []; // SSE broadcast callbacks
     this._taskDocMaterializer = !readonly && options.taskDoc === true && process.env.TLDA_TASK_DOC_DISABLE !== '1'
       ? createTaskDocMaterializer({ fleetStore: this, ...(options.taskDocOptions || {}) })
@@ -7142,22 +7150,54 @@ export class FleetStore {
     return { ...row, metadata: meta };
   }
 
+  // Rows of the no-index walk window below: 25,000 newest fleet:tlda chats,
+  // about 30 days at the November 2026 rate (~839/day). A standing older than
+  // the window reads as none — one re-told warning per restart for that
+  // project, self-healing once re-told — which beats the 60-80s full-history
+  // scan this replaced: three 53-63s scans held the single store worker
+  // during the 2026-11-24 reconnect storm and timed out provenance traffic.
+  static STANDING_WALK_ROWS = 25000;
+
   // The newest chat that said a standing sync condition about `project`
   // (metadata.standing, written by server/lib/sync-warning-notices.mjs), so a
   // condition already told is not told again by a restarted daemon or server.
-  // The type, LIKE and docName terms match the partial index
-  // idx_events_standing_sync_warning, created by fleet.db maintenance rather
-  // than here; the planner uses it when it exists and the query works without it.
+  // With the maintenance index present the query pins it (the planner is not
+  // trusted here — see getChatMarkedEvents); without it, a bounded
+  // newest-first walk over fleet:tlda's own chats, exact-matched in code.
   getLatestStandingSyncWarning(project) {
-    const row = this.db.prepare(
-      `SELECT ${this._EVT} FROM events
-       WHERE type = 'chat' AND metadata LIKE '%"standing":%'
-         AND json_extract(metadata, '$.docName') = ? AND from_id = 'fleet:tlda'
-         AND json_extract(metadata, '$.standing') IS NOT NULL
-       ORDER BY timestamp DESC, id DESC LIMIT 1`
-    ).get(project);
-    if (!row) return null;
-    return { ...row, metadata: row.metadata ? JSON.parse(row.metadata) : null };
+    if (this._hasStandingSyncWarningIndex) {
+      const row = this.db.prepare(
+        `SELECT ${this._EVT} FROM events INDEXED BY idx_events_standing_sync_warning
+         WHERE type = 'chat' AND metadata LIKE '%"standing":%'
+           AND json_extract(metadata, '$.docName') = ? AND from_id = 'fleet:tlda'
+           AND json_extract(metadata, '$.standing') IS NOT NULL
+         ORDER BY timestamp DESC, id DESC LIMIT 1`
+      ).get(project);
+      if (!row) return null;
+      return { ...row, metadata: row.metadata ? JSON.parse(row.metadata) : null };
+    }
+    // The inner LIMIT bounds the rows SQLite examines; the LIKE prefilter
+    // keeps JSON parsing off rows that cannot match; the exact docName and
+    // standing match happens in code over the few survivors, so LIKE
+    // metacharacters in a project name cannot change the answer. Unparseable
+    // metadata is skipped, matching json_extract's NULL on the same row.
+    const rows = this.db.prepare(`
+      SELECT id, type, timestamp, from_id, text, metadata, task_id, agent_id FROM (
+        SELECT id, type, timestamp, from_id, text, metadata, task_id, agent_id FROM events
+        WHERE from_id = 'fleet:tlda' AND type = 'chat'
+        ORDER BY timestamp DESC, id DESC LIMIT ${FleetStore.STANDING_WALK_ROWS}
+      ) WHERE metadata LIKE '%"standing":%'
+      ORDER BY timestamp DESC, id DESC
+    `).all();
+    for (const row of rows) {
+      let meta = null;
+      try { meta = row.metadata ? JSON.parse(row.metadata) : null; } catch { continue; }
+      if (meta && meta.docName === project && meta.standing != null) {
+        const { from_id, ...rest } = row;
+        return { ...rest, from: from_id, metadata: meta };
+      }
+    }
+    return null;
   }
 
   getEventById(eventId) {
