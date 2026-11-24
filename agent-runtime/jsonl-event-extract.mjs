@@ -2,7 +2,7 @@ import fs from 'fs'
 import { truncatePrettyResult } from '../shared/activity-pretty-result.mjs'
 import { ACTIVITY_NOISE, isPrettyPrintTool } from '../shared/activity-tool-classification.mjs'
 import { activityResult } from '../shared/activity-result.mjs'
-import { editOperation, textChange } from './edit-operation.mjs'
+import { editOperation, snippetChange, textChange } from './edit-operation.mjs'
 import { matchesCodexCompletion } from './codex-activity.mjs'
 
 function todoSummary(todos) {
@@ -30,7 +30,8 @@ function normalizedToolInput(name, input, id) {
   const pairs = kind === 'multiedit'
     ? (input.edits || []).map(item => [item.old_string || '', item.new_string || ''])
     : [[input.old_string ?? input.before ?? '', input.new_string ?? input.after ?? input.content ?? '']]
-  return { ...input, edit_operation: editOperation(kind, id, [file], pairs.map(pair => textChange(file, pair[0], pair[1]))) }
+  const change = kind === 'write' ? textChange : snippetChange
+  return { ...input, edit_operation: editOperation(kind, id, [file], pairs.map(pair => change(file, pair[0], pair[1]))) }
 }
 
 function patchEdit(file, hunks) {
