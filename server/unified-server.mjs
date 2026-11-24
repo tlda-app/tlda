@@ -37,7 +37,7 @@ import { APP_LANE_ADDRESS, APP_LANE_LABEL, buildCardRecipients, createUnattribut
 import { buildCardMetadata } from './lib/build-timings.mjs'
 import { publishBuildCompletion } from './lib/build-completion.mjs'
 import { launchMetadataDiffPatch, preserveRecordedLaunchMetadata } from './lib/agent-launch-metadata.mjs'
-import { checkMintRule, instructionLine } from './lib/mint-rule.mjs'
+import { checkMintRule, instructionLine, projectsOf } from './lib/mint-rule.mjs'
 import { createSyncWarningNotices } from './lib/sync-warning-notices.mjs'
 import { createFigureProseMemory, figureProseChangesInShadow } from './lib/figure-prose-lint.mjs'
 import { normalizeTaskThreadCursor } from '../shared/task-thread-page.mjs'
@@ -3041,20 +3041,62 @@ async function failServerMintShell(agentId, reason) {
 // Returns `{ error }` for a refusal the caller should surface, or
 // `{ reply, finish }` on success. `finish` is the post-reply work (the wake);
 // the WS case runs it after replying, exactly as the inline body did.
+const mintRuleStore = {
+  getLatestContactsTo: id => fleetStore.getLatestContactsTo(id),
+  getActiveTasksByAgent: id => fleetStore.getActiveTasksByAgent(id),
+  getEventById: id => fleetStore.getEventById(id),
+}
+
 // The mint rule (mint-rule.mjs) against this server's store and projects.
 // A paper is a project whose source is LaTeX, as for build cards.
+// An agent minted before the server recorded `minted_by` carries none until
+// its daemon reports it; a hibernating one has not. Ask its daemon, which holds
+// the mint record, and write down what it says. An unanswered daemon leaves
+// the row as it was.
+async function withRecordedMinters(rows) {
+  const missing = rows.filter(row => row?.id && !row.human && !row.metadata?.minted_by && row.route_daemon_key)
+  const byDaemon = new Map()
+  for (const row of missing) {
+    if (!byDaemon.has(row.route_daemon_key)) byDaemon.set(row.route_daemon_key, [])
+    byDaemon.get(row.route_daemon_key).push(row)
+  }
+  await Promise.all([...byDaemon].map(async ([daemonKey, group]) => {
+    let minters
+    try {
+      minters = (await sendDaemonEphemeral(daemonKey, 'agent-minters', { fleet_ids: group.map(row => row.id) }, { timeoutMs: 3000 }))?.minters || {}
+    } catch (error) {
+      console.warn(`[mint-rule] ${daemonKey} did not report minters for ${group.map(row => row.id).join(',')}: ${error.message}`)
+      return
+    }
+    for (const row of group) {
+      const mintedBy = minters[row.id]
+      if (typeof mintedBy !== 'string' || !mintedBy.startsWith('fleet:')) continue
+      row.metadata = { ...(row.metadata || {}), minted_by: mintedBy }
+      await fleetStore.updateAgentMeta(row.id, { minted_by: mintedBy })
+    }
+  }))
+  return rows
+}
+
+const isPaperProjectName = async name => {
+  const project = await readProject(name).catch(() => null)
+  return !!project && sourceFormat(project) === 'tex'
+}
+
 async function checkServerMintRule(senderAgent, recipientIds, text) {
-  if (!fleetStore || !senderAgent) return { ok: true }
+  if (!fleetStore || !senderAgent || senderAgent.human) return { ok: true }
+  // Only a paper agent's send is checked; nothing is asked of a daemon for any other.
+  let paper = false
+  for (const name of projectsOf(senderAgent)) if (await isPaperProjectName(name)) { paper = true; break }
+  if (!paper) return { ok: true }
+  await withRecordedMinters([senderAgent])
   return checkMintRule({
     sender: senderAgent,
     recipientIds,
     text,
-    store: fleetStore,
+    store: { ...mintRuleStore, getAgentsByIds: async ids => withRecordedMinters(await fleetStore.getAgentsByIds(ids)) },
     ownerId: SERVER_OWNER_ID,
-    isPaperProject: async name => {
-      const project = await readProject(name).catch(() => null)
-      return !!project && sourceFormat(project) === 'tex'
-    },
+    isPaperProject: isPaperProjectName,
   })
 }
 

@@ -28,6 +28,8 @@ const DELEGATOR = 'fleet:math-guidance-fable'
 const WROTE_FIRST = 'fleet:math-guidance-opus'
 const BOT = 'fleet:grammar'
 const DECK_AGENT = 'fleet:deck-writer'
+// Minted by the sender before the server recorded minters, on a daemon that is not connected.
+const UNRECORDED = 'fleet:idio-s73-ref-carbon'
 
 const REFUSAL = [
   "⚠ Not sent: idio-s72-neon is Skip's agent. You didn't mint it.",
@@ -154,12 +156,14 @@ test('a paper agent reaches an agent it did not mint only on Skip\'s instruction
     [WROTE_FIRST, { labels: ['project:guidance'] }],
     [BOT, { metadata: { kind: 'bot' } }],
     [DECK_AGENT, { labels: ['project:lecture-deck'] }],
+    [UNRECORDED, { labels: paperLabels }],
   ]) {
     await seed.upsertAgent({
       id, friendly_name: id.slice('fleet:'.length), labels: extra.labels || [], registered_at: stamp, last_seen: stamp,
       dead: false, human: !!extra.human, metadata: extra.metadata || {},
     })
   }
+  seed.setAgentDaemonRoute(UNRECORDED, 'mini:testing')
   seed.upsertTask({ id: 'task-from-guidance', agent: SENDER, description: 'Orientation blocks', message: 'brief', delegated_by: DELEGATOR, delegated_at: stamp, status: 'pending' })
   seed.upsertTask({ id: 'task-of-s72', agent: NOT_MINTED, description: 'S7.2', message: 'brief', delegated_by: SKIP, delegated_at: stamp, status: 'pending' })
   seed.close()
@@ -227,6 +231,13 @@ os.setPriority = (...args) => {
       assert.match(before.error || '', /math-guidance-opus is Skip's agent/)
       await accepted(SENDER, 'Does S8 have its orientation block?', WROTE_FIRST)
       await accepted(WROTE_FIRST, 'Here is S8.')
+    })
+
+    await t.test('a minter its daemon cannot report is not assumed: refused, and promptly', async () => {
+      const started = Date.now()
+      const refused = await sendChat(ws, { message: 'Status?', to: UNRECORDED, from: SENDER })
+      assert.match(refused.error || '', /idio-s73-ref-carbon is Skip's agent/)
+      assert.ok(Date.now() - started < 10_000, `took ${Date.now() - started} ms`)
     })
 
     await t.test('an agent outside a paper is not checked', async () => {

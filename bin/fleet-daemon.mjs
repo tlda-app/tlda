@@ -2743,6 +2743,13 @@ machineRpc.register({
   'mint': rpcMint,
   'wake': params => rpcWake(params, { cause: `server request${params?.fleet_operation?.sender ? ` from ${params.fleet_operation.sender}` : ''}` }),
   'app-surface': () => readAppSurface(),
+  // Who minted each agent, from this daemon's mint records, for the server's
+  // mint rule (server/lib/mint-rule.mjs) on agents whose row predates it.
+  'agent-minters': ({ fleet_ids = [] } = {}) => ({
+    minters: Object.fromEntries((Array.isArray(fleet_ids) ? fleet_ids : [])
+      .map(id => [id, launchMetadataForAgent(id)?.mintedBy || null])
+      .filter(([, mintedBy]) => mintedBy)),
+  }),
   'agent-accounts': params => {
     const identifier = params.fleet_id || params.fleetId
     const facts = mintStore.resolve(identifier)
