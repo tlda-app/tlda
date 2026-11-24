@@ -48,14 +48,34 @@ async function unusedPort() {
   return port
 }
 
-async function waitForServer(child) {
-  let output = ''
-  child.stdout.on('data', chunk => { output += chunk })
-  child.stderr.on('data', chunk => { output += chunk })
+// The server child's output, kept so a boot failure can carry it. `closed`
+// settles once the child has exited and its pipes have drained.
+function watchServer(child) {
+  const watch = { stdout: '', stderr: '', exit: null }
+  child.stdout.on('data', chunk => { watch.stdout += chunk })
+  child.stderr.on('data', chunk => { watch.stderr += chunk })
+  watch.closed = new Promise(resolve => {
+    child.once('error', error => { watch.stderr += `\n[spawn error] ${error.stack || error}` })
+    child.once('close', (code, signal) => { watch.exit = { code, signal }; resolve() })
+  })
+  return watch
+}
+
+const STDERR_TAIL_LINES = 40
+function stderrTail(watch) {
+  const lines = watch.stderr.trimEnd().split('\n')
+  return lines.slice(-STDERR_TAIL_LINES).join('\n') || '(empty)'
+}
+
+async function waitForServer(watch, port) {
   const deadline = Date.now() + 90_000
-  while (!output.includes('Unified server running')) {
-    if (child.exitCode != null) throw new Error(`server exited ${child.exitCode}: ${output}`)
-    if (Date.now() > deadline) throw new Error(`server did not start: ${output}`)
+  while (!watch.stdout.includes('Unified server running')) {
+    if (watch.exit) {
+      throw new Error(`server child on port ${port} exited before it was ready (code ${watch.exit.code}, signal ${watch.exit.signal}); last ${STDERR_TAIL_LINES} stderr lines:\n${stderrTail(watch)}`)
+    }
+    if (Date.now() > deadline) {
+      throw new Error(`server child on port ${port} printed no "Unified server running" within 90s; last ${STDERR_TAIL_LINES} stderr lines:\n${stderrTail(watch)}`)
+    }
     await new Promise(resolve => setTimeout(resolve, 25))
   }
 }
@@ -165,10 +185,12 @@ os.setPriority = (...args) => {
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
+  const watch = watchServer(child)
 
   let ws
+  let failure = null
   try {
-    await waitForServer(child)
+    await waitForServer(watch, port)
     ws = await openSocket(`ws://127.0.0.1:${port}/ws/fleet`)
     const accepted = []
     const accept = async (message, from = SENDER) => {
@@ -238,9 +260,22 @@ os.setPriority = (...args) => {
       const chats = (await burst).filter(event => event.type === 'chat')
       assert.deepEqual(chats.map(event => event.text).sort(), accepted.filter(a => !a.message.startsWith('Minimal')).map(a => a.message).sort())
     })
-  } finally {
-    ws?.close()
-    child.kill('SIGKILL')
-    rmSync(root, { recursive: true, force: true })
+  } catch (error) {
+    failure = error
   }
+  // Teardown: the child must be gone before its temp dir is removed (a live
+  // server still writes there, and rmSync then fails ENOTEMPTY). A teardown
+  // failure never replaces the test's own failure; it is appended to it.
+  const teardownErrors = []
+  try { ws?.close() } catch (error) { teardownErrors.push(error) }
+  if (!watch.exit) child.kill('SIGKILL')
+  await watch.closed
+  try { rmSync(root, { recursive: true, force: true }) } catch (error) { teardownErrors.push(error) }
+  if (failure) {
+    if (teardownErrors.length) {
+      failure.message += `\n[teardown also failed, secondary] ${teardownErrors.map(error => error.message).join('; ')}`
+    }
+    throw failure
+  }
+  if (teardownErrors.length) throw teardownErrors[0]
 })

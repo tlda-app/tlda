@@ -22,10 +22,13 @@ if (process.env.CHAT_LOCAL_PATH_CHECK_CWD) {
       process.chdir(cwd)
       const env = { ...process.env, PWD: cwd, CHAT_LOCAL_PATH_CHECK_CWD: cwd }
       delete env.NODE_TEST_CONTEXT
-      const run = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], { cwd, env, encoding: 'utf8', timeout: 120_000 })
-      // The child's own TAP: ten checks, each must pass.
+      const run = spawnSync(process.execPath, ['--test-reporter=tap', fileURLToPath(import.meta.url)], { cwd, env, encoding: 'utf8', timeout: 120_000 })
+      // The child reports in TAP, asked for explicitly: the default reporter's
+      // summary differs across Node versions (`# pass 10` vs `ℹ pass 10`).
+      // Ten checks, each must pass.
       assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`)
-      assert.match(run.stdout, /# pass 10\n/, run.stdout)
+      assert.match(run.stdout, /^# pass 10$/m, run.stdout)
+      assert.match(run.stdout, /^# fail 0$/m, run.stdout)
     } finally {
       process.chdir(previous)
       rmSync(cwd, { recursive: true, force: true })
