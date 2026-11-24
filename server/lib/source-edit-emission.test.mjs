@@ -88,9 +88,9 @@ async function seedHead(git, project, files) {
 }
 
 test('an accepted browser save emits exactly one source-edit with files, regions, revision and actor', async t => {
-  const { root, git, dispatcher, events, eventsReach } = await harness(t, 'deck', 'decks/topic.qmd')
-  const working = join(root, 'deck', '.source-room', 'working')
-  mkdirSync(join(working, 'decks'), { recursive: true })
+  const { root, git, dispatcher, events, eventsReach } = await harness(t, 'notes', 'notes/topic.md')
+  const working = join(root, 'notes', '.source-room', 'working')
+  mkdirSync(join(working, 'notes'), { recursive: true })
   await execFile('git', ['init', '-b', 'main'], { cwd: working })
   await execFile('git', ['config', 'user.name', 'source-room'], { cwd: working })
   await execFile('git', ['config', 'user.email', 'room@tlda'], { cwd: working })
@@ -117,13 +117,13 @@ test('an accepted browser save emits exactly one source-edit with files, regions
   })
   daemon = createSourceRoomDaemon({
     projectDir: project => join(root, project),
-    readProject: async name => ({ name, mainFile: 'decks/topic.qmd' }),
+    readProject: async name => ({ name, mainFile: 'notes/topic.md' }),
     sourceLifecycleStore: async () => ({
       gitRepository: async () => ({ head: async () => null }),
       readCurrentFile: async () => null,
       readRevisionFile: async () => Buffer.from(''),
     }),
-    readClientSourceManifest: async () => ['decks/topic.qmd'],
+    readClientSourceManifest: async () => ['notes/topic.md'],
     gitSyncManagerForProject: () => manager,
     serializedPublication: async (_project, operation) => operation(),
     pushDelayMs: 5,
@@ -136,7 +136,7 @@ test('an accepted browser save emits exactly one source-edit with files, regions
   ws.readyState = 1
   ws.send = raw => outbound.push(JSON.parse(String(raw)))
   ws.close = () => { ws.readyState = 3 }
-  await daemon.handleSocket('deck', 'decks/topic.qmd', ws, { editedBy: null })
+  await daemon.handleSocket('notes', 'notes/topic.md', ws, { editedBy: null })
   const syncMsg = outbound.find(m => m.type === 'sync')
   assert.ok(syncMsg, 'room emitted initial sync')
   const clientDoc = new Y.Doc()
@@ -155,19 +155,19 @@ test('an accepted browser save emits exactly one source-edit with files, regions
   const [proposal] = proposals
   // The receive-pack path and the daemon's explicit admission message both
   // name the same proposal; the second is a duplicate acknowledgement.
-  await dispatcher.admitBuild('deck', proposal)
-  await dispatcher.admitBuild('deck', proposal)
+  await dispatcher.admitBuild('notes', proposal)
+  await dispatcher.admitBuild('notes', proposal)
 
   assert.equal(await eventsReach(1), 1, 'exactly one source-edit for one accepted save')
   const [event] = events
   assert.equal(event.type, 'source-edit')
   assert.equal(event.to, 'fleet:browser-writer', 'addressed to the editor the revision records')
-  assert.equal(event.metadata.project, 'deck')
+  assert.equal(event.metadata.project, 'notes')
   assert.equal(event.metadata.sourceRevision, proposal.revision)
   assert.deepEqual(event.metadata.files, [
     // `changedTextRegions` against an absent file: its one empty line matches
     // the blank line, so the new text arrives as two regions.
-    { path: 'decks/topic.qmd', regions: [{ startLine: 1, content: '## Slide' }, { startLine: 3, content: 'Body, it runs on.\n' }] },
+    { path: 'notes/topic.md', regions: [{ startLine: 1, content: '## Slide' }, { startLine: 3, content: 'Body, it runs on.\n' }] },
   ])
 })
 
@@ -226,4 +226,28 @@ test('a refused save (revision conflict) emits no source-edit', async t => {
   assert.equal(row.state, 'killed')
   assert.equal(row.terminal_reason || row.reason, 'needs-rebase')
   assert.equal(await eventsReach(2, 1_000), 1, 'a refused revision emits nothing')
+})
+
+test('an accepted edit touching only a .qmd file emits no source-edit', async t => {
+  const { git, dispatcher, eventsReach } = await harness(t, 'quarto', 'main.tex')
+  const head = await seedHead(git, 'quarto', [
+    { path: 'main.tex', content: 'a\n' },
+    { path: 'decks/topic.qmd', content: '## Slide\n' },
+  ])
+  // Positive control: an accepted .tex edit on the same harness emits.
+  const edit = await propose(git, 'quarto', { parent: head, files: [
+    { path: 'main.tex', content: 'a\nb\n' },
+    { path: 'decks/topic.qmd', content: '## Slide\n' },
+  ] })
+  await dispatcher.admitBuild('quarto', edit.proposal)
+  assert.equal(await eventsReach(1), 1, 'the control edit emitted')
+  await git.advanceHead('quarto', edit.revision, head)
+
+  const quarto = await propose(git, 'quarto', { parent: edit.revision, files: [
+    { path: 'main.tex', content: 'a\nb\n' },
+    { path: 'decks/topic.qmd', content: '## Slide\n\nBody, it runs on.\n' },
+  ] })
+  const row = await dispatcher.admitBuild('quarto', quarto.proposal)
+  assert.equal(row.state, 'pending', 'the .qmd revision was admitted')
+  assert.equal(await eventsReach(2, 1_000), 1, 'a .qmd-only edit emits nothing')
 })
