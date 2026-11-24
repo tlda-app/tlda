@@ -12,11 +12,11 @@ import {
   createShapeId,
   stopEventPropagation,
   useEditor,
-  useToasts,
   useValue,
   type Editor,
   type TLShapeId,
 } from 'tldraw'
+import { useToasts } from './shapeToasts'
 import { fleetChatProps } from '../../shared/shapes/fleet-panel-schema.mjs'
 import { timeShort } from '../../shared/time-short.mjs'
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo, useContext, memo, useSyncExternalStore, forwardRef, useImperativeHandle, useId } from 'react'

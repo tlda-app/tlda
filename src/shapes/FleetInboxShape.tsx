@@ -15,9 +15,9 @@ import {
   HTMLContainer,
   stopEventPropagation,
   useEditor,
-  useToasts,
   useValue,
 } from 'tldraw'
+import { useToasts } from './shapeToasts'
 import { fleetInboxProps } from '../../shared/shapes/fleet-panel-schema.mjs'
 import { fleetParticipantResolver } from '../fleet/participant-resolver'
 import { inboxThreadBuckets, isUnreadForMe, olderHistoryUnloaded } from '../fleet/inbox-threads'

@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { stopEventPropagation, useToasts } from 'tldraw'
+import { stopEventPropagation } from 'tldraw'
+import { useToasts } from './shapeToasts'
 import { DownloadIcon } from '../DownloadIcon'
 import { appendToken } from '../authToken'
 import { documentDownloadTarget } from './document-download.mjs'

@@ -11,11 +11,11 @@ import {
   stopEventPropagation,
   useEditor,
   useValue,
-  useToasts,
   createShapeId,
   type Editor,
   type TLShapeId,
 } from 'tldraw'
+import { useToasts } from './shapeToasts'
 import * as autocompleteCore from '@algolia/autocomplete-core'
 import { createFleetShape, agentDisplayLabel, nudgeFleetPanelResize, nudgeFleetPanelTranslate } from './fleet-utils'
 import { FleetPanelButtonGroup } from './FleetPanelChrome'
