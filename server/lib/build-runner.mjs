@@ -82,7 +82,8 @@ import { isCacheFailure } from '../../shared/cache-failure.mjs'
 import { parseActorTrailers } from '../../shared/revision-actor-trailers.mjs'
 import { normalizeBuildTimings } from './build-timings.mjs'
 import { completedBuildEvent } from './build-completion.mjs'
-import { documentAxes } from '../../shared/document-formats.mjs'
+import { documentAxes, sourceFormat } from '../../shared/document-formats.mjs'
+import { orientationWarnings } from './orientation-warnings.mjs'
 import { sourceLabelTypes, labelIndexType } from '../../shared/tex-label-types.mjs'
 import { parseAuxLabels } from '../../shared/tex-aux-labels.mjs'
 
@@ -2011,6 +2012,11 @@ export async function recordBuildVersion({
   const beforeCommitSnapshotAt = Date.now()
   const result = await commitSnapshot(name, sourceRevision, { forceEmpty, snapshotSourceDir, expectedHistoryHead })
   const afterCommitSnapshotAt = Date.now()
+  // A paper's section orientations, read from the version just recorded, go
+  // in its document warnings (orientation-warnings.mjs).
+  if (project && sourceFormat(project) === 'tex') {
+    warnings = [...(warnings || []), ...await orientationWarnings(shadowRepoDir(name))]
+  }
   // Reported at each terminal point below rather than here: a line printed at
   // this position covers only the prefix and leaves the sentinel write and the
   // phase record -- the rest of the step -- unmeasured.
