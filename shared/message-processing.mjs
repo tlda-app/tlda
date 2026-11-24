@@ -152,6 +152,7 @@ export function detectAttachments(message, agentCwd, serverBaseUrl = null, optio
   // 3b. Bare file paths — any match enters the pipeline; missing files are marked broken.
   working = working.replace(pathRe, (match, filePath) => {
     const resolved = resolveFilePath(filePath, agentCwd)
+    options.onBarePath?.(filePath, resolved)
     if (
       fs.existsSync(resolved) &&
       typeof options.preserveBarePath === 'function' &&
@@ -179,14 +180,20 @@ export function detectAttachments(message, agentCwd, serverBaseUrl = null, optio
 // `{ path }`, resolved against `agentCwd` the way an upload
 // resolves it. Prose and Markdown link targets go through detectAttachments,
 // the same detector that turns an existing path into an upload; inline code
-// spans are read with its path pattern too, since a path quoted in code still
-// tells the reader a file is there. Fenced blocks (commands, logs) and URLs
+// spans are read with its path pattern too, bare names included, since a path
+// quoted in code still tells the reader a file is there. Fenced blocks (commands, logs) and URLs
 // are not checked. Runs where the sender's files are: in the sender's MCP.
 export function missingLocalReferences(message, agentCwd, serverBaseUrl = null) {
   const missing = []
-  const { inlineAttachments } = detectAttachments(message, agentCwd, serverBaseUrl)
+  // A bare token in prose counts as a path only when it is shaped like one: it
+  // holds a `/` or starts with `./` or `~/`. `node.js` in a sentence is a word.
+  const bareWords = new Set()
+  const onBarePath = (raw, resolved) => {
+    if (!raw.includes('/')) bareWords.add(resolved)
+  }
+  const { inlineAttachments } = detectAttachments(message, agentCwd, serverBaseUrl, { onBarePath })
   for (const att of inlineAttachments) {
-    if (att.broken) missing.push({ path: att.path })
+    if (att.broken && !bareWords.has(att.path)) missing.push({ path: att.path })
   }
   const outsideFences = String(message || '').replace(/```[\s\S]*?```/g, '')
   for (const [, span] of outsideFences.matchAll(/`([^`\n]+)`/g)) {

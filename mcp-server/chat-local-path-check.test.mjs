@@ -23,9 +23,9 @@ if (process.env.CHAT_LOCAL_PATH_CHECK_CWD) {
       const env = { ...process.env, PWD: cwd, CHAT_LOCAL_PATH_CHECK_CWD: cwd }
       delete env.NODE_TEST_CONTEXT
       const run = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], { cwd, env, encoding: 'utf8', timeout: 120_000 })
-      // The child's own TAP: seven checks, each must pass.
+      // The child's own TAP: ten checks, each must pass.
       assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`)
-      assert.match(run.stdout, /# pass 7\n/, run.stdout)
+      assert.match(run.stdout, /# pass 10\n/, run.stdout)
     } finally {
       process.chdir(previous)
       rmSync(cwd, { recursive: true, force: true })
@@ -65,6 +65,8 @@ async function runChecks(cwd) {
   process.env.TLDA_TOKEN_AGENT = 'chat-local-path-check-control'
   mkdirSync(join(cwd, 'notes'), { recursive: true })
   writeFileSync(join(cwd, 'notes', 'present.md'), '# Present\n')
+  mkdirSync(join(cwd, 'revision', 'appendix_folder'), { recursive: true })
+  writeFileSync(join(cwd, 'revision', 'appendix_folder', 'appendix_b.tex'), '\\section{B}\n')
   const { __setFleetTransportForTest, handleFleetTool } = await import('./fleet-tools.mjs')
 
   let senderHuman = false
@@ -128,6 +130,24 @@ async function runChecks(cwd) {
 
   await test('fenced blocks, URLs and an existing quoted path are not refused', async () => {
     const r = await chat({ message: 'Ran:\n\n```\ncat notes/missing-in-fence.md\n```\n\nsee https://example.com/x/readme.md and `notes/present.md`' })
+    assert.equal(r.result.isError, undefined, r.text)
+    assert.ok(r.sent.some(s => s.operation === 'chat'), r.text)
+  })
+
+  await test('a prose word shaped like a file name is not a path', async () => {
+    const r = await chat({ message: 'Built with node.js today.' })
+    assert.equal(r.result.isError, undefined, r.text)
+    assert.ok(r.sent.some(s => s.operation === 'chat'), r.text)
+  })
+
+  await test('a backticked bare name that does not resolve is refused', async () => {
+    const r = await chat({ message: 'Section S3 is in `appendix_b.tex`.' })
+    assert.equal(r.text, refusal(join(cwd, 'appendix_b.tex')))
+    assert.deepEqual(r.sent, [])
+  })
+
+  await test('a backticked path that resolves is accepted', async () => {
+    const r = await chat({ message: 'Section S3 is in `revision/appendix_folder/appendix_b.tex`.' })
     assert.equal(r.result.isError, undefined, r.text)
     assert.ok(r.sent.some(s => s.operation === 'chat'), r.text)
   })
