@@ -35,7 +35,7 @@ export function lintSectionOrientation(rawText, filePath, { addedLines = null } 
     unitOfLine[i] = unit
     const begin = /\\begin\{orientation\}(\[\s*done\b[^\]]*\])?/.exec(trimmed)
     if (begin && unit) {
-      inPlan = { line: i + 1, done: Boolean(begin[1]), status: (begin[1] || '').replace(/^\[\s*|\s*\]$/g, ''), items: new Set(), touched: false }
+      inPlan = { line: i + 1, title: unit.title, done: Boolean(begin[1]), status: (begin[1] || '').replace(/^\[\s*|\s*\]$/g, ''), items: new Set(), touched: false }
       if (!unit.plan) unit.plan = inPlan
     }
     if (inPlan) {
@@ -56,7 +56,7 @@ export function lintSectionOrientation(rawText, filePath, { addedLines = null } 
   const appendixLine = lines.findIndex(line => /^\s*\\appendix\b/.test(line)) + 1
   const inAppendix = unit => pathIsAppendix || (appendixLine > 0 && unit.line > appendixLine)
   const isAppendix = units.some(inAppendix)
-  const missingMessage = unit => `"${unit.title}" has no orientation at its head: \\begin{orientation} with Reference, Differences, Idea and Intention (skill orienting-a-section). If you cannot name the reference, ask him`
+  const missingMessage = unit => `"${unit.title}" has no orientation (Reference, Differences, Idea, Intention)`
   const findings = []
   const checked = new Set()
   // An edit that adds text under an orientation marked done is told so: done
@@ -65,13 +65,13 @@ export function lintSectionOrientation(rawText, filePath, { addedLines = null } 
   const checkPassed = (unit, plan) => {
     if (addedLines === null || !plan.done || unit.added === 0 || passed.has(plan)) return
     passed.add(plan)
-    findings.push({ line: plan.line, message: `this section's orientation is marked ${plan.status}, and this edit adds text under it after that. Tell him: a section marked done and then changed is not the section that was marked` })
+    findings.push({ line: plan.line, message: `"${unit.title}" is marked ${plan.status}, and this edit adds text under it` })
   }
   const checkItems = plan => {
     if (plan.done || checked.has(plan)) return
     checked.add(plan)
     const missing = ORIENTATION_ITEMS.filter(name => !plan.items.has(name))
-    if (missing.length) findings.push({ line: plan.line, message: `this orientation is missing ${missing.map(m => `\\item[${m}]`).join(', ')}` })
+    if (missing.length) findings.push({ line: plan.line, message: `"${plan.title}" is missing ${missing.map(m => `\\item[${m}]`).join(', ')}` })
   }
 
   if (isAppendix) {
@@ -89,7 +89,7 @@ export function lintSectionOrientation(rawText, filePath, { addedLines = null } 
     }
     for (const unit of units) if (owed.has(unit)) findings.push({ line: unit.line, message: missingMessage(unit) })
     const others = units.filter(u => inAppendix(u) && u.level <= 2 && !u.plan && !owed.has(u)).length
-    if (owed.size && others) findings.push({ line: 1, message: `${others} other sections and subsections of this appendix have no orientation; every section and subsection of an appendix has one` })
+    if (owed.size && others) findings.push({ line: 1, message: `${others} other sections and subsections of this appendix have no orientation` })
   }
 
   // Outside an appendix no block is owed. One that is there is checked.

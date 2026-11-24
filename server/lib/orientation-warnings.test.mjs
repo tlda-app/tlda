@@ -46,7 +46,7 @@ test('each appendix section without an orientation is a warning at its heading l
   assert.deepEqual(warnings.map(w => [w.category, w.file, w.line]), [
     [ORIENTATION_CATEGORY, 'revision/appendix_folder/appendix_e.tex', 9],
   ])
-  assert.match(warnings[0].message, /^Orientation: "Proof of the tail bound" has no orientation at its head/)
+  assert.match(warnings[0].message, /^Orientation: "Proof of the tail bound" has no orientation \(Reference, Differences, Idea, Intention\)$/)
 })
 
 test('a block missing an item is a warning at the block', async t => {
