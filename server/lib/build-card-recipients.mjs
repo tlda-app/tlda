@@ -27,13 +27,23 @@ export const APP_LANE_ADDRESS = 'on-call & !human & !bot'
 // "An agent's build error ... is never shown or sent to him". A browser edit
 // by a person goes to the agents working on the project, like a save with no
 // saver, but it is attributed, so the app lane is not told.
-export function buildCardRecipients({ subscribers = [], diagnostic = false, editedBy = null, editorIsHuman = false, projectAgentIds = [] } = {}) {
+//
+// A paper (a LaTeX project) has no such fallback: a save nobody is credited
+// with goes to its subscribers only. Every agent near a paper is not its
+// author, and a card that reaches all of them reaches none of them.
+export function buildCardRecipients({ subscribers = [], diagnostic = false, editedBy = null, editorIsHuman = false, projectAgentIds = [], paper = false } = {}) {
   const recipients = new Set(subscribers
     .filter(agent => agent?.id && !agent.dead && !(diagnostic && agent.human))
     .map(agent => agent.id))
   if (editedBy && !editorIsHuman) recipients.add(editedBy)
-  else for (const id of projectAgentIds) if (id) recipients.add(id)
+  else if (fallsBackToProjectAgents({ editedBy, editorIsHuman, paper })) for (const id of projectAgentIds) if (id) recipients.add(id)
   return [...recipients]
+}
+
+// Whether a card also goes to the agents working on the project: a person's
+// save always, an unattributed save unless the project is a paper.
+export function fallsBackToProjectAgents({ editedBy = null, editorIsHuman = false, paper = false } = {}) {
+  return editedBy ? !!editorIsHuman : !paper
 }
 
 // Runtime belongs to the server; bound directories belong to each daemon.

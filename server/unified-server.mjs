@@ -33,7 +33,7 @@ if (!process.argv.includes('--i-am-tlda-cli')) {
 // First import: takes the broker password out of process.env before any other
 // module runs or any worker or child is created. See broker-password.mjs.
 import { brokerPasswordEnvironment } from './lib/broker-password-at-start.mjs'
-import { APP_LANE_ADDRESS, APP_LANE_LABEL, buildCardRecipients, createUnattributedNotice, workingAgentLookup, reportWorkingAgentLookup, tellAppLaneSafely } from './lib/build-card-recipients.mjs'
+import { APP_LANE_ADDRESS, APP_LANE_LABEL, buildCardRecipients, createUnattributedNotice, fallsBackToProjectAgents, workingAgentLookup, reportWorkingAgentLookup, tellAppLaneSafely } from './lib/build-card-recipients.mjs'
 import { buildCardMetadata } from './lib/build-timings.mjs'
 import { publishBuildCompletion } from './lib/build-completion.mjs'
 import { launchMetadataDiffPatch, preserveRecordedLaunchMetadata } from './lib/agent-launch-metadata.mjs'
@@ -84,7 +84,7 @@ import { archiveServedSourceMaps, createSourceMapArchiveGate } from './lib/sourc
 import { profileIdentity } from '../shared/client-profile-metadata.mjs'
 import { createRotatingAppender } from '../shared/rotating-log.mjs'
 import { BARE_METADATA, resolveAssetAsync } from '../shared/doc-assets.mjs'
-import { viewFormat, hasSourceMapping } from '../shared/document-formats.mjs'
+import { viewFormat, hasSourceMapping, sourceFormat } from '../shared/document-formats.mjs'
 import { resolveContainedPath } from './lib/path-containment.mjs'
 import { resolvePublishedAssetPath } from './lib/site-lib-asset.mjs'
 import { sendArtifactFile } from './lib/artifact-response.mjs'
@@ -4107,18 +4107,23 @@ onGlobalEvent(async (event) => {
     // the agents working on the project get it, and the app lane hears only
     // that the saver could not be identified. Never an owner address: see
     // build-card-recipients.mjs.
+    // A paper is a project whose source is LaTeX; its unattributed cards go
+    // to subscribers only (build-card-recipients.mjs).
+    const cardProject = await readProject(docName).catch(() => null)
+    const paper = !!cardProject && sourceFormat(cardProject) === 'tex'
     const subs = buildCardRecipients({
       subscribers: await Promise.all((await tldaFeedback.deliverySubscribers(docName)).map(id => fleetStore.findAgent(id))),
       diagnostic: !!(buildFailed || mirrorFailed || katexError || errors.length || cardWarnings.length || lintFindings.length || figureFindings.length),
       editedBy,
       editorIsHuman,
+      paper,
     })
     // Existing recipients do not wait on a remote directory lookup or its
     // diagnostic. The fallback adds only recipients not already sent this card.
     for (const agentId of subs) {
       await fleetStore.chat('fleet:tlda', agentId, cardText, metadata)
     }
-    const lookup = editedBy && !editorIsHuman
+    const lookup = !fallsBackToProjectAgents({ editedBy, editorIsHuman, paper })
       ? { agentIds: [], incomplete: [] }
       : await workingAgentLookup(fleetStore, docName, sendDaemonEphemeral, { daemonless })
     const workingAgents = lookup.agentIds
@@ -4133,7 +4138,10 @@ onGlobalEvent(async (event) => {
         const destination = lookup.incomplete.length
           ? `${workingAgents.length} confirmed working agent(s); the lookup was incomplete, so other project workers could not be determined`
           : workingAgents.length ? `the ${workingAgents.length} awake agent(s) working on it` : 'no working agent, since none awake is working on it'
-        const notice = `A save of ${docName} built (${hash || 'no build'}) with no saver identified; its working-agent fallback reached ${destination}. Further unattributed saves of ${docName} in the next six hours are not reported.`
+        const reached = paper
+          ? `the card went to its ${subs.length} subscriber(s) only, since ${docName} is a paper and has no working-agent fallback`
+          : `its working-agent fallback reached ${destination}`
+        const notice = `A save of ${docName} built (${hash || 'no build'}) with no saver identified; ${reached}. Further unattributed saves of ${docName} in the next six hours are not reported.`
         await tellAppLaneSafely(tellAppLane, notice, { type: 'build_unattributed', name: docName, hash: hash || null })
       }
       await reportWorkingAgentLookup(tellAppLane, docName, lookup)
