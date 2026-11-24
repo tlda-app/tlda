@@ -91,10 +91,12 @@ export async function resolveAssetAsync(projectsDir, name, logicalName) {
   const direct = join(outDir, logicalName)
   if (await exists(direct)) return direct
   if (!BARE_METADATA.has(logicalName)) return null
+  // The same primary-target read as the sync resolver: a mainFile-derived
+  // base answered for whichever document that field named and defaulted to a
+  // document nothing had built. The two resolvers must agree.
   let base = null
   try {
-    const project = JSON.parse(await readFile(join(projectsDir, name, 'project.json'), 'utf8'))
-    base = (project.mainFile || 'main.tex').replace(/\.tex$/, '').split('/').pop()
+    base = texBaseOf(JSON.parse(await readFile(join(projectsDir, name, 'project.json'), 'utf8')))
   } catch {
     return null
   }

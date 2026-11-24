@@ -102,3 +102,58 @@ test('readShadowChangelog omits -U0 when no lookup table exists and passes -U0 w
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('readShadowChangelog maps hunks in every root to global pages', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'shadow-changelog-multi-'))
+  try {
+    await initProjectStore(join(root, 'projects'))
+    await createProject({ name: 'two-root', mainFile: 'manuscript.tex', format: 'svg' })
+    await updateProject('two-root', {
+      pages: 8,
+      targets: [
+        { texBase: 'manuscript', mainFile: 'manuscript.tex', pages: 3 },
+        { texBase: 'supplementary_appendix', mainFile: 'supplementary_appendix.tex', pages: 5 },
+      ],
+    })
+    mkdirSync(outputDir('two-root'), { recursive: true })
+    writeFileSync(join(outputDir('two-root'), 'manuscript-lookup.json'), JSON.stringify({
+      meta: { texFile: 'manuscript.tex' },
+      lines: { 1: { page: 1 }, 2: { page: 2 }, 3: { page: 3 } },
+    }))
+    writeFileSync(join(outputDir('two-root'), 'supplementary_appendix-lookup.json'), JSON.stringify({
+      meta: { texFile: 'supplementary_appendix.tex' },
+      lines: { 1: { page: 1 }, 2: { page: 1 }, 3: { page: 2 } },
+    }))
+    const repoDir = getShadowRepoDir('two-root')
+    mkdirSync(repoDir, { recursive: true })
+    execFileSync('git', ['init', '-q'], { cwd: repoDir })
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir })
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repoDir })
+    writeFileSync(join(repoDir, 'manuscript.tex'), 'line 1\nline 2\nline 3\n')
+    writeFileSync(join(repoDir, 'supplementary_appendix.tex'), 'line 1\nline 2\nline 3\n')
+    execFileSync('git', ['add', '.'], { cwd: repoDir })
+    execFileSync('git', ['commit', '-q', '-m', 'init'], {
+      cwd: repoDir,
+      env: { ...process.env, GIT_AUTHOR_DATE: '1700000000 +0000', GIT_COMMITTER_DATE: '1700000000 +0000' },
+    })
+    writeFileSync(join(repoDir, 'manuscript.tex'), 'line 1\nline 2 edited\nline 3\n')
+    writeFileSync(join(repoDir, 'supplementary_appendix.tex'), 'line 1\nline 2\nline 3 edited\n')
+    execFileSync('git', ['add', '.'], { cwd: repoDir })
+    execFileSync('git', ['commit', '-q', '-m', 'edit both roots'], {
+      cwd: repoDir,
+      env: { ...process.env, GIT_AUTHOR_DATE: '1700000060 +0000', GIT_COMMITTER_DATE: '1700000060 +0000' },
+    })
+    const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoDir, encoding: 'utf8' }).trim()
+
+    const changelog = await readShadowChangelog('two-root', { limit: null })
+    assert.equal(changelog.totalPages, 8)
+    assert.deepEqual(changelog.commits, [{
+      hash: head,
+      timestamp: 1700000060000,
+      changedPages: [2, 5],
+    }])
+  } finally {
+    await closeProjectStore()
+    rmSync(root, { recursive: true, force: true })
+  }
+})

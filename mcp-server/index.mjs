@@ -4,7 +4,7 @@
  */
 
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { readSourceLookup, lineInLookup } from '../shared/source-lookup.mjs';
+import { readSourceLookup } from '../shared/source-lookup.mjs';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
   CallToolRequestSchema,
@@ -35,12 +35,13 @@ import { connectSSE } from '../shared/sse-parser.mjs';
 import { WebSocketServer } from 'ws';
 import { getIndexAbove } from '@tldraw/utils';
 import { findRenderedText } from './svg-text.mjs';
-import { initDataSource, readJsonSync, readJson, readManifestSync, readManifest, localProjectDir, isRemote } from './data-source.mjs';
+import { initDataSource, readJsonSync, readManifestSync, readManifest, localProjectDir, isRemote, readSourceMapsSync } from './data-source.mjs';
 import { resolveToken } from './resolve-token.mjs';
 import { tagSearchNote } from './tag-search-note.mjs';
 import { annotationWhere, formatHighlight, formatNote } from './format-annotation.mjs';
 import { formatDisplayTimestamp } from '../shared/display-time.mjs';
-import { stageNote, stageHighlight, stageCard } from './lib/annotate.mjs';
+import { stageNote, stageHighlight, stageCard, lookupLine, lookupLineAsync, resolveProjectLineSync, resolveProjectLine, lookupMissError, scanNearbyLines } from './lib/annotate.mjs';
+import { resolveLineAcrossRoots, resolveLabelAcrossRoots, describeLookups, projectTargets, pageOffsetFor } from '../shared/root-lookup.mjs';
 import { resolveMarkdownSelectorBody } from './lib/markdown-selector-body.mjs';
 import {
   isHtmlDoc, docToCanvas, canvasToDoc, getPageWidth,
@@ -114,7 +115,9 @@ async function readWithStatus(url) {
 }
 const sourceLookupFetchers = {
   fetchProject: (name) => readWithStatus(`${TLDA_SERVER}/api/projects/${encodeURIComponent(name)}`),
-  fetchLookup: (name) => readWithStatus(`${TLDA_SERVER}/docs/${encodeURIComponent(name)}/lookup.json`),
+  fetchLookup: (name, texBase) => readWithStatus(texBase
+    ? `${TLDA_SERVER}/docs/${encodeURIComponent(name)}/${encodeURIComponent(texBase)}-lookup.json`
+    : `${TLDA_SERVER}/docs/${encodeURIComponent(name)}/lookup.json`),
 };
 
 async function fetchShapes(projectName, typeFilter) {
@@ -429,26 +432,9 @@ function checkProjectBuildStatusDisk(projectName) {
 initDataSource(PROJECT_ROOT, ALLOW_LOCAL_DOC_DISK ? null : TLDA_SERVER);
 
 // ---- Lookup.json support ----
-
-function loadLookup(projectName) {
-  return readJsonSync(projectName, 'lookup.json');
-}
-
-async function loadLookupAsync(projectName) {
-  return await readJson(projectName, 'lookup.json');
-}
-
-function lookupLine(projectName, lineNum, file) {
-  const lookup = loadLookup(projectName);
-  if (!lookup?.lines) return null;
-  return lineInLookup(lookup, lineNum, file);
-}
-
-async function lookupLineAsync(projectName, lineNum, file) {
-  const lookup = await loadLookupAsync(projectName);
-  if (!lookup?.lines) return null;
-  return lineInLookup(lookup, lineNum, file);
-}
+// Line resolution lives in lib/annotate.mjs (imported above) so every tool —
+// note, draw, scroll, the understanding ribbon — resolves through the same
+// root-aware path. This file keeps no local copy.
 
 
 // Find the source (file, 1-based line) where `\label{label}` is written. The
@@ -506,8 +492,7 @@ function validateRefs(text, projectName) {
   }
   if (refs.length === 0) return { warnings: [], refs: [] }
 
-  const sm = readJsonSync(projectName, 'source-map.json')
-  const labels = sm?.labels || []
+  const labels = readSourceMapsSync(projectName).flatMap(({ map }) => map?.labels || [])
   const labelSet = new Set(labels.map(e => e.label))
 
   const warnings = []
@@ -539,13 +524,10 @@ function formatRefWarnings(validation) {
 // Coordinate mapping now lives in lib/formatCoords.mjs (imported above)
 
 function findNearbyLines(projectName, canvasBBox) {
-  const lookup = loadLookup(projectName);
-  if (!lookup?.lines) return [];
-
   // Convert bbox corners to doc-local coordinates
   const topLeft = canvasToDoc(projectName, canvasBBox.minX, canvasBBox.minY);
   const bottomRight = canvasToDoc(projectName, canvasBBox.maxX, canvasBBox.maxY);
-  const page = topLeft.page; // assume stroke doesn't span pages
+  const page = topLeft.page; // assume stroke doesn't span pages; global across roots
 
   // Y margin: generous to catch lines near the stroke
   const yMargin = 15; // PDF points
@@ -555,11 +537,10 @@ function findNearbyLines(projectName, canvasBBox) {
   const useXFilter = strokeW > 50; // only filter X for wide horizontal strokes
 
   const matches = [];
-  for (const [lineNum, entry] of Object.entries(lookup.lines)) {
-    if (entry.page !== page) continue;
+  for (const entry of scanNearbyLines(projectName, page)) {
     if (entry.y < topLeft.pdfY - yMargin || entry.y > bottomRight.pdfY + yMargin) continue;
     if (useXFilter && (entry.x > bottomRight.pdfX + 20 || entry.x < topLeft.pdfX - 20)) continue;
-    matches.push({ line: parseInt(lineNum), content: entry.content, x: entry.x, y: entry.y });
+    matches.push({ line: entry.line, file: entry.file, content: entry.content, x: entry.x, y: entry.y });
   }
   matches.sort((a, b) => a.line - b.line);
   return matches;
@@ -1220,7 +1201,8 @@ function toFloat16(value) {
 
 async function scrollToLine(doc, line, file) {
   // For markdown/HTML docs: use element ID scrolling (no synctex lookup)
-  const linePos = lookupLine(doc, line, file);
+  const resolved = resolveProjectLineSync(doc, line, file);
+  const linePos = resolved.pos;
   if (!linePos) {
     // Try element-based scroll for markdown docs
     const elementId = `line-${line}`;
@@ -1230,7 +1212,11 @@ async function scrollToLine(doc, line, file) {
       });
       return { ok: true, elementId, method: 'scroll-to-element' };
     } catch (e) {
-      return { ok: false, error: `Line ${line}${file ? ' in ' + path.basename(file) : ''} not found in lookup.json for project "${doc}". Element scroll also failed: ${e.message}` };
+      const where = `Line ${line}${file ? ' in ' + path.basename(file) : ''}`;
+      const miss = resolved.multi
+        ? `${where} was not found in "${doc}"'s source lookups (checked ${resolved.checked})`
+        : `${where} not found in lookup.json for project "${doc}"`;
+      return { ok: false, error: `${miss}. Element scroll also failed: ${e.message}` };
     }
   }
 
@@ -2986,14 +2972,19 @@ const handleToolWithOutput = withToolOutput(async (request) => {
     }
 
     try {
-      // The coordinates come from the lookup just read, not from the cache the
-      // synchronous lookupLine reads, which a cold or expired cache leaves empty.
-      const { problem: lookupProblem, lookup } = await readSourceLookup(doc, sourceLookupFetchers);
+      // The coordinates come from the lookups just read, not from the cache
+      // the synchronous lookupLine reads, which a cold or expired cache
+      // leaves empty.
+      const { problem: lookupProblem, lookups } = await readSourceLookup(doc, sourceLookupFetchers);
       if (lookupProblem) return { content: [{ type: 'text', text: lookupProblem }], isError: true };
-      const fromPos = lineInLookup(lookup, fromLine, file);
-      const toPos = lineInLookup(lookup, toLine, toFile || file);
-      if (!fromPos) return { content: [{ type: 'text', text: `Line ${fromLine} not found in lookup` }], isError: true };
-      if (!toPos) return { content: [{ type: 'text', text: `Line ${toLine} not found in lookup` }], isError: true };
+      const multiArrow = lookups.length > 1;
+      const arrowMiss = lineNum => multiArrow
+        ? `Line ${lineNum} not found in "${doc}"'s source lookups (checked ${describeLookups(lookups)})`
+        : `Line ${lineNum} not found in lookup`;
+      const fromPos = resolveLineAcrossRoots(lookups, file, fromLine);
+      const toPos = resolveLineAcrossRoots(lookups, toFile || file, toLine);
+      if (!fromPos) return { content: [{ type: 'text', text: arrowMiss(fromLine) }], isError: true };
+      if (!toPos) return { content: [{ type: 'text', text: arrowMiss(toLine) }], isError: true };
 
       const fromCanvas = pdfToCanvas(fromPos.page, fromPos.x, fromPos.y);
       const toCanvas = pdfToCanvas(toPos.page, toPos.x, toPos.y);
@@ -3056,7 +3047,7 @@ const handleToolWithOutput = withToolOutput(async (request) => {
         meta: {
           createdAt: Date.now(),
           createdBy: 'claude',
-          sourceAnchor: { file: file || './' + (fromPos.texFile || 'main.tex'), line: fromLine },
+          sourceAnchor: { file: './' + (fromPos.matchedFile || fromPos.texFile || 'main.tex'), line: fromLine },
           ...(process.env.FLEET_ID ? { fleet_id: process.env.FLEET_ID } : {}),
           ...(process.env.FLEET_NAME ? { friendly_name: process.env.FLEET_NAME } : {}),
         },
@@ -3081,10 +3072,12 @@ const handleToolWithOutput = withToolOutput(async (request) => {
     }
     try {
       // Look up canvas positions for start and end lines
-      const startPos = await lookupLineAsync(doc, startLine, file);
-      const endPos = await lookupLineAsync(doc, endLine, file);
-      if (!startPos) return { content: [{ type: 'text', text: `Line ${startLine} not found in lookup` }], isError: true };
-      if (!endPos) return { content: [{ type: 'text', text: `Line ${endLine} not found in lookup` }], isError: true };
+      const startResolved = await resolveProjectLine(doc, startLine, file);
+      const endResolved = await resolveProjectLine(doc, endLine, file);
+      const startPos = startResolved.pos;
+      const endPos = endResolved.pos;
+      if (!startPos) return { content: [{ type: 'text', text: lookupMissError(doc, startLine, startResolved) }], isError: true };
+      if (!endPos) return { content: [{ type: 'text', text: lookupMissError(doc, endLine, endResolved) }], isError: true };
 
       const startCanvas = pdfToCanvas(startPos.page, startPos.x, startPos.y);
       const endCanvas = pdfToCanvas(endPos.page, endPos.x, endPos.y);
@@ -3300,40 +3293,49 @@ const handleToolWithOutput = withToolOutput(async (request) => {
     try {
       const tldaProjectsDir = path.join(os.homedir(), 'work', 'tlda', 'server', 'projects');
       const q = query.trim();
-      let entry = null;
 
-      // Resolve texBase from project.json for prefixed output files
-      let texBase = 'main';
+      // Resolve texBases from project.json for prefixed output files, every
+      // target in order; without recorded targets, the one legacy base.
+      let bases = ['main'];
+      let targets = null;
       try {
         const pj = JSON.parse(fs.readFileSync(path.join(tldaProjectsDir, doc, 'project.json'), 'utf8'));
-        if (pj.mainFile) texBase = pj.mainFile.replace(/\.tex$/, '');
+        targets = projectTargets(pj);
+        if (targets) {
+          bases = targets.map(t => t.texBase);
+        } else if (pj.mainFile) {
+          bases = [pj.mainFile.replace(/\.tex$/, '')];
+        }
       } catch {}
 
-      const smPath = path.join(tldaProjectsDir, doc, 'output', `${texBase}-source-map.json`);
-
-      if (fs.existsSync(smPath)) {
-        const sm = JSON.parse(fs.readFileSync(smPath, 'utf8'));
-        const labels = sm.labels || [];
-        entry = labels.find(e => e.label === q || e.number === q);
-        if (!entry) entry = labels.find(e => e.label.includes(q) || e.number.includes(q));
-      } else {
+      const sourceMaps = [];
+      for (const texBase of bases) {
+        const smPath = path.join(tldaProjectsDir, doc, 'output', `${texBase}-source-map.json`);
+        if (!fs.existsSync(smPath)) continue;
+        try {
+          sourceMaps.push({ texBase, map: JSON.parse(fs.readFileSync(smPath, 'utf8')) });
+        } catch { /* an unreadable target map simply does not match */ }
+      }
+      if (sourceMaps.length === 0) {
         return { content: [{ type: 'text', text: `lookup_theorem: source map unavailable for ${doc} (build the project first).` }], isError: true };
       }
 
-      if (!entry) {
-        let available = '';
-        if (fs.existsSync(smPath)) {
-          const sm = JSON.parse(fs.readFileSync(smPath, 'utf8'));
-          const named = (sm.labels || []).filter(e => ['thm','lem','prop','cor','def','ass'].includes(e.type));
-          available = named.map(e => `${e.number} (${e.label})`).join(', ');
-        }
+      const resolved = resolveLabelAcrossRoots(sourceMaps, q);
+      if (!resolved) {
+        const named = sourceMaps.flatMap(({ map }) => map.labels || [])
+          .filter(e => ['thm','lem','prop','cor','def','ass'].includes(e.type));
+        const available = named.map(e => `${e.number} (${e.label})`).join(', ');
         return { content: [{ type: 'text', text: `No match for "${q}" in ${doc}.${available ? '\nAvailable: ' + available : ''}` }] };
       }
+      const entry = resolved.entry;
+      const page = targets && targets.length > 1
+        ? entry.page + pageOffsetFor(targets, resolved.targetIndex)
+        : entry.page;
       const typeName = { thm: 'THM', lem: 'LEM', prop: 'PROP', cor: 'COR', def: 'DEF', ass: 'ASS', eq: 'EQ', sec: 'SEC', fig: 'FIG' }[entry.type] || entry.type.toUpperCase();
       const lines = [
         `**${typeName} ${entry.number}** — ${entry.title || '(no title)'}`,
         `Label: \`${entry.label}\``,
-        `Page: ${entry.page}`,
+        `Page: ${page}`,
         entry.file ? `Source: ${entry.file}:${entry.line}` : 'Source: unknown',
       ];
       return { content: [{ type: 'text', text: lines.join('\n') }] };

@@ -4,6 +4,7 @@ import { join } from 'path'
 import { promisify } from 'util'
 import { outputDir, readProject } from './project-store.mjs'
 import { getShadowRepoDir } from './shadow-repo.mjs'
+import { projectTargets, pageOffsetFor } from '../../shared/root-lookup.mjs'
 
 const execFileAsync = promisify(execFileCb)
 
@@ -96,16 +97,24 @@ export async function readShadowChangelog(name, { limit = 200, signal } = {}) {
     return { commits: [], totalPages: 0 }
   }
 
-  const primaryTexBase = (project.mainFile || 'main.tex').replace(/\.tex$/, '').split('/').pop()
-  const lookupPath = join(outputDir(name), `${primaryTexBase}-lookup.json`)
+  // Every target's lookup in recorded order, primary first; without recorded
+  // targets, the one legacy primary read. Pages are global across roots, and
+  // a file mapped by two roots keeps the first root's pages.
+  const targets = projectTargets(project)
+  const lookupPaths = targets
+    ? targets.map(t => join(outputDir(name), `${t.texBase}-lookup.json`))
+    : [join(outputDir(name), `${(project.mainFile || 'main.tex').replace(/\.tex$/, '').split('/').pop()}-lookup.json`)]
   const filePages = new Map()
   let totalPages = project.pages || 0
 
-  if (existsSync(lookupPath)) {
+  lookupPaths.forEach((lookupPath, targetIndex) => {
+    if (!existsSync(lookupPath)) return
     try {
       const lookup = JSON.parse(readFileSync(lookupPath, 'utf8'))
       const lines = lookup.lines || {}
       const mainFile = lookup.meta?.texFile || project.mainFile || 'main.tex'
+      const offset = targets && targets.length > 1 ? pageOffsetFor(targets, targetIndex) : 0
+      const localPages = new Map()
 
       for (const [key, entry] of Object.entries(lines)) {
         if (!entry.page) continue
@@ -113,15 +122,18 @@ export async function readShadowChangelog(name, { limit = 200, signal } = {}) {
         const file = colonIdx >= 0 ? key.slice(0, colonIdx) : mainFile
         const lineNum = parseInt(colonIdx >= 0 ? key.slice(colonIdx + 1) : key, 10)
         if (Number.isNaN(lineNum)) continue
-        if (!filePages.has(file)) filePages.set(file, new Map())
-        filePages.get(file).set(lineNum, entry.page)
-        if (entry.page > totalPages) totalPages = entry.page
+        if (!localPages.has(file)) localPages.set(file, new Map())
+        localPages.get(file).set(lineNum, entry.page + offset)
+        if (entry.page + offset > totalPages) totalPages = entry.page + offset
+      }
+      for (const [file, lineMap] of localPages) {
+        if (!filePages.has(file)) filePages.set(file, lineMap)
       }
     } catch {
       // A missing or malformed lookup leaves the changelog unmapped, matching
       // the existing endpoint's fallback to commit timestamps without pages.
     }
-  }
+  })
 
   // Only request patch hunks (`-U0`) when a line-to-page lookup table exists.
   // Projects without `*-lookup.json` (e.g. Quarto/Markdown) never map diff hunks

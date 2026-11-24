@@ -61,3 +61,40 @@ test('cold cache: an arrow on a LaTeX project takes its endpoints from the looku
   assert.deepEqual(lineInLookup(lookup, 30, 'chapters/intro.tex'), { page: 2, x: 5, y: 6, content: 'b', texFile: 'main.tex' })
   assert.equal(lineInLookup(lookup, 99), null)
 })
+
+const twoTargets = [
+  { texBase: 'manuscript', mainFile: 'manuscript.tex', pages: 3 },
+  { texBase: 'supplementary_appendix', mainFile: 'supplementary_appendix.tex', pages: 5 },
+]
+const multiFetchers = (projectBody, byTexBase) => ({
+  fetchProject: async () => ({ status: 200, body: projectBody }),
+  fetchLookup: async (name, texBase) => byTexBase[texBase],
+})
+
+test('a two-root project reads every target lookup, primary first', async () => {
+  const bodies = {
+    manuscript: { status: 200, body: { lines: { 12: { page: 1, x: 1, y: 1, content: 'a' } }, meta: {} } },
+    supplementary_appendix: { status: 200, body: { lines: { 7: { page: 1, x: 2, y: 2, content: 'b' } }, meta: {} } },
+  }
+  const { problem, lookup, lookups } = await readSourceLookup('paper',
+    multiFetchers({ ...latex, targets: twoTargets }, bodies))
+  assert.equal(problem, null)
+  assert.equal(lookup, bodies.manuscript.body, 'legacy lookup stays the primary body')
+  assert.deepEqual(lookups.map(l => l.texBase), ['manuscript', 'supplementary_appendix'])
+  assert.equal(lookups[1].pages, 5)
+})
+
+test('one usable root carries the project; none usable names every fetch outcome', async () => {
+  const bodies = {
+    manuscript: { status: 404 },
+    supplementary_appendix: { status: 200, body: { lines: { 7: { page: 1, x: 2, y: 2, content: 'b' } }, meta: {} } },
+  }
+  const partial = await readSourceLookup('paper', multiFetchers({ ...latex, targets: twoTargets }, bodies))
+  assert.equal(partial.problem, null)
+  assert.deepEqual(partial.lookups.map(l => l.texBase), ['supplementary_appendix'])
+  const none = await readSourceLookup('paper', multiFetchers({ ...latex, targets: twoTargets },
+    { manuscript: { status: 404 }, supplementary_appendix: { status: 200, body: { lines: {} } } }))
+  assert.match(none.problem, /^"paper" is LaTeX-rendered but has no usable source lookup \(checked manuscript-lookup\.json: HTTP 404, no lookup yet; supplementary_appendix-lookup\.json: HTTP 200, empty; last build success at 2026-10-25T05:00:00Z\)$/)
+  assert.equal(none.lookup, null)
+  assert.deepEqual(none.lookups, [])
+})

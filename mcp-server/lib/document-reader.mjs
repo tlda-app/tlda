@@ -9,6 +9,7 @@ import { spawn } from 'node:child_process';
 import lockfile from 'proper-lockfile';
 import { parseRevealSlides } from '../../server/lib/slides-parser.mjs';
 import { parseDeckOutline, formatDeckOutlineMarkdown } from '../../shared/deck-outline.mjs';
+import { projectTargets, resolveLabelAcrossRoots } from '../../shared/root-lookup.mjs';
 import { readerCompanionPage, READER_COMPANION_FILE } from '../../server/lib/reader-companion.mjs';
 import { annotationShapeTypes, deckAnnotationOverlays, findDeckStripPage, OVERLAY_DEFS } from './deck-annotation-overlay.mjs';
 import {
@@ -425,18 +426,37 @@ function viewUploadCache(recordPath, artifactId) {
     let resolvedRef = null;
     let refNote = '';
     if (args.ref && !(args.startLine > 0)) {
-      const texBase = String(mainFile || 'main').replace(/\.tex$/, '');
-      let sm;
-      try { sm = await serverFetch(`/docs/${encodeURIComponent(doc)}/${encodeURIComponent(texBase)}-source-map.json`); }
-      catch (e) { return { content: [{ type: 'text', text: `read_project: ref lookup unavailable for ${doc} (${e.message} — build the project first).` }], isError: true }; }
+      // Labels live in per-target source maps; a label resolves through the
+      // root that defines it. Without recorded targets this is the one
+      // legacy main-file map read.
+      const targets = projectTargets(cfg);
+      const bases = targets ? targets.map(t => t.texBase) : [String(mainFile || 'main').replace(/\.tex$/, '')];
+      const sourceMaps = [];
+      let fetchError = null;
+      for (const texBase of bases) {
+        try {
+          sourceMaps.push({ texBase, map: await serverFetch(`/docs/${encodeURIComponent(doc)}/${encodeURIComponent(texBase)}-source-map.json`) });
+        } catch (e) { fetchError ??= e; }
+      }
+      if (sourceMaps.length === 0) {
+        return { content: [{ type: 'text', text: `read_project: ref lookup unavailable for ${doc} (${fetchError?.message || 'not found'} — build the project first).` }], isError: true };
+      }
       const q = String(args.ref).trim();
-      const e = (sm.labels || []).find(x => x.label === q || x.number === q)
-            || (sm.labels || []).find(x => x.label?.includes(q) || x.number?.includes(q));
-      if (!e) return { content: [{ type: 'text', text: `read_project: ref "${q}" not found in ${doc}'s source map.` }], isError: true };
+      const match = resolveLabelAcrossRoots(sourceMaps, q);
+      if (!match) {
+        const suffix = bases.length > 1 ? `'s source maps (checked ${bases.join(', ')})` : `'s source map`;
+        return { content: [{ type: 'text', text: `read_project: ref "${q}" not found in ${doc}${suffix}.` }], isError: true };
+      }
+      const e = match.entry;
       let found = null;
       try {
         const { files = [] } = await serverFetch(`/api/projects/${encodeURIComponent(doc)}/files`);
-        const candidates = [mainFile, ...files]
+        // Every root's rendered files: the source maps' page index carries
+        // each target's .tex files with their project-relative paths, which
+        // the bare file listing does not include for TeX projects.
+        const mapFiles = sourceMaps.flatMap(({ map }) =>
+          Object.values(map?.pages || {}).flat().map(entry => entry?.file))
+        const candidates = [mainFile, ...(targets || []).map(t => t.mainFile), ...files, ...mapFiles]
           .filter((candidate, index, all) => candidate?.endsWith('.tex') && all.indexOf(candidate) === index);
         const escapedLabel = String(e.label).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         const labelPattern = new RegExp(String.raw`\\label\s*\{\s*${escapedLabel}\s*\}`);

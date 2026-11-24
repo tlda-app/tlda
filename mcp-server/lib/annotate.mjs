@@ -15,7 +15,8 @@ import { getIndexAbove } from '@tldraw/utils';
 import { tldaFetch } from '../../shared/http-client.mjs';
 import { docToCanvas, isHtmlDoc, pdfToCanvas, getPageWidth } from './formatCoords.mjs';
 import { loadHtmlLayout } from './htmlCoords.mjs';
-import { readJson, readJsonSync, ensureProject } from '../data-source.mjs';
+import { readJson, readJsonSync, ensureProject, readLookups, readLookupsSync } from '../data-source.mjs';
+import { resolveLineAcrossRoots, describeLookups, scanLinesOnGlobalPage } from '../../shared/root-lookup.mjs';
 
 const DEFAULT_SERVER = process.env.TLDA_SYNC_SERVER || null;
 
@@ -23,19 +24,25 @@ export function generateShapeId() {
   return 'shape:' + Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 12);
 }
 
-// Resolve a source line to its lookup entry. Sync: reads the cached/disk
-// lookup.json (callers pre-fetch via ensureProject so remote mode is warm).
-function lookupLineInData(lookup, lineNum, file) {
-  let entry = null;
-  if (file) entry = lookup.lines[`${path.basename(file)}:${lineNum}`];
-  if (!entry) entry = lookup.lines[lineNum.toString()];
-  if (!entry) return null;
-  return { page: entry.page, x: entry.x, y: entry.y, content: entry.content, texFile: lookup.meta?.texFile };
+// Resolve a source line to its lookup entry across every target root, with
+// the GLOBAL page. Sync: reads the cached/disk lookups (callers pre-fetch
+// via ensureProject so remote mode is warm). One target resolves exactly
+// like the old bare-lookup read; the returned position also carries which
+// root resolved it (texBase, targetIndex, matchedFile, localPage).
+export function resolveProjectLineSync(projectName, lineNum, file) {
+  const { multi, entries } = readLookupsSync(projectName);
+  return { pos: resolveLineAcrossRoots(entries, file, lineNum), multi, checked: describeLookups(entries) };
+}
+export async function resolveProjectLine(projectName, lineNum, file) {
+  const { multi, entries } = await readLookups(projectName);
+  return { pos: resolveLineAcrossRoots(entries, file, lineNum), multi, checked: describeLookups(entries) };
 }
 export function lookupLine(projectName, lineNum, file) {
-  const lookup = readJsonSync(projectName, 'lookup.json');
-  if (!lookup?.lines) return null;
-  return lookupLineInData(lookup, lineNum, file);
+  return resolveProjectLineSync(projectName, lineNum, file).pos;
+}
+// Every mapped line on a global canvas page, for pen-stroke matching.
+export function scanNearbyLines(projectName, globalPage) {
+  return scanLinesOnGlobalPage(readLookupsSync(projectName).entries, globalPage);
 }
 
 const SIZE_PRESETS = {
@@ -104,7 +111,8 @@ export async function stageNote(doc, line, text, {
 
   let linePos;
   if (line) {
-    linePos = lookupLine(doc, line, file);
+    const resolved = resolveProjectLineSync(doc, line, file);
+    linePos = resolved.pos;
     // A rendered page (Quarto, Markdown) has no lookup.json: where a line
     // lands is known only to the browser that drew it. The note goes beside
     // the page carrying the line, and the viewer moves it onto the line, as a
@@ -112,7 +120,11 @@ export async function stageNote(doc, line, text, {
     if (!linePos) {
       const htmlNote = await stageHtmlNote(doc, line, text, { color, width, height, side, file, choices, server, fleetId, fleetName, markdownSelectorSource, collapsed });
       if (htmlNote) return htmlNote;
-      return { ok: false, error: `Line ${line}${file ? ' in ' + path.basename(file) : ''} not found in lookup.json for doc "${doc}", and it has no rendered page on its canvas to place the note beside` };
+      const where = `Line ${line}${file ? ' in ' + path.basename(file) : ''}`;
+      const tail = 'and it has no rendered page on its canvas to place the note beside';
+      return { ok: false, error: resolved.multi
+        ? `${where} was not found in "${doc}"'s source lookups (checked ${resolved.checked}), ${tail}`
+        : `${where} not found in lookup.json for doc "${doc}", ${tail}` };
     }
   } else if (pageNum) {
     linePos = { page: pageNum, x: 0, y: 150, texFile: null, content: '' };
@@ -153,7 +165,10 @@ export async function stageNote(doc, line, text, {
     opacity: 1,
     props: { w: width, h: height, text, color, autoSize: true, ...(collapsed ? { collapsed: true } : {}), ...(choices?.length ? { choices, selectedChoice: -1 } : {}) },
     meta: {
-      sourceAnchor: { file: `./${linePos.texFile || doc + '.tex'}`, line, column: -1, content: linePos.content },
+      // The anchor names the file the line resolved in: the requested input
+      // file when one matched, else the resolving root's main file. Anchoring
+      // every note to the root dropped appendix lines onto the wrong file.
+      sourceAnchor: { file: `./${linePos.matchedFile || linePos.texFile || doc + '.tex'}`, line, column: -1, content: linePos.content },
       ...(fleetId ? { fleet_id: fleetId } : {}),
       ...(fleetName ? { friendly_name: fleetName } : {}),
       ...(markdownSelectorSource ? { markdownSelectorSource } : {}),
@@ -219,7 +234,8 @@ export async function stageCard(doc, line, {
 } = {}) {
   const targetFromProject = fromProject || doc;
   await ensureProject(doc);
-  const linePos = lookupLine(doc, line, file);
+  const resolved = resolveProjectLineSync(doc, line, file);
+  const linePos = resolved.pos;
   // A rendered page (Quarto, Markdown, HTML) has no lookup.json: where a line
   // lands is known only to the browser that drew it. So the card goes beside
   // the page and carries the line as its source anchor, and the viewer moves it
@@ -238,7 +254,10 @@ export async function stageCard(doc, line, {
       : [];
     const target = matching.find(s => !s.meta?.spatialWorldDocument) || matching[0];
     if (!target) {
-      return { ok: false, error: `Line ${line} of "${doc}": no lookup.json, and no rendered page of ${docPage?.file || file || 'it'} on its canvas to place the card beside.` };
+      const tail = `no rendered page of ${docPage?.file || file || 'it'} on its canvas to place the card beside.`;
+      return { ok: false, error: resolved.multi
+        ? `Line ${line} of "${doc}" was not found in its source lookups (checked ${resolved.checked}), and ${tail}`
+        : `Line ${line} of "${doc}": no lookup.json, and ${tail}` };
     }
     htmlTarget = { shape: target, file: file || docPage.source?.file || target.props?.source || '' };
   }
@@ -318,7 +337,7 @@ export async function stageCard(doc, line, {
         sourceAnchor: { anchored: true, file: htmlTarget.file, line, page: 0, shapeId: htmlTarget.shape.id },
         placeOnAnchor: true,
       } : {
-        sourceAnchor: { file: `./${linePos.texFile || doc + '.tex'}`, line, column: -1, content: linePos.content },
+        sourceAnchor: { file: `./${linePos.matchedFile || linePos.texFile || doc + '.tex'}`, line, column: -1, content: linePos.content },
       }),
     },
     parentId: htmlTarget?.shape?.parentId || 'page:page',
@@ -337,9 +356,14 @@ export async function stageCard(doc, line, {
 // ---- highlight staging (full-line line-range; the drill cue primitive) ----
 
 export async function lookupLineAsync(projectName, lineNum, file) {
-  const lookup = await readJson(projectName, 'lookup.json');
-  if (!lookup?.lines) return null;
-  return lookupLineInData(lookup, lineNum, file);
+  return (await resolveProjectLine(projectName, lineNum, file)).pos;
+}
+
+// The terse miss message stays byte-identical for one lookup; with several
+// roots it names what was checked.
+export function lookupMissError(doc, lineNum, resolved) {
+  if (!resolved?.multi) return `Line ${lineNum} not found in lookup`;
+  return `Line ${lineNum} not found in "${doc}"'s source lookups (checked ${resolved.checked})`;
 }
 
 async function getNextShapeIndex(projectName, server) {
@@ -402,10 +426,12 @@ export async function stageHighlight(doc, startLine, endLine, {
 } = {}) {
   endLine = endLine ?? startLine;
   await ensureProject(doc);
-  const startPos = await lookupLineAsync(doc, startLine, file);
-  const endPos = await lookupLineAsync(doc, endLine, file);
-  if (!startPos) return { ok: false, error: `Line ${startLine} not found in lookup` };
-  if (!endPos) return { ok: false, error: `Line ${endLine} not found in lookup` };
+  const startResolved = await resolveProjectLine(doc, startLine, file);
+  const endResolved = await resolveProjectLine(doc, endLine, file);
+  const startPos = startResolved.pos;
+  const endPos = endResolved.pos;
+  if (!startPos) return { ok: false, error: lookupMissError(doc, startLine, startResolved) };
+  if (!endPos) return { ok: false, error: lookupMissError(doc, endLine, endResolved) };
 
   const startCanvas = pdfToCanvas(startPos.page, startPos.x, startPos.y);
   const endCanvas = pdfToCanvas(endPos.page, endPos.x, endPos.y);
@@ -440,7 +466,7 @@ export async function stageHighlight(doc, startLine, endLine, {
     props: { segments, color, size: 's', isComplete: true, isPen: false, scale: 1, scaleX: 1, scaleY: 1 },
     meta: {
       createdAt: Date.now(), createdBy: 'claude',
-      sourceAnchor: { file: file || './' + (startPos.texFile || 'main.tex'), line: startLine },
+      sourceAnchor: { file: './' + (startPos.matchedFile || startPos.texFile || 'main.tex'), line: startLine },
       ...(fleetId ? { fleet_id: fleetId } : {}),
       ...(fleetName ? { friendly_name: fleetName } : {}),
     },

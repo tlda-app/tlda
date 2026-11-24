@@ -70,6 +70,7 @@ import { clearCompilerCache } from '../lib/clear-compiler-cache.mjs'
 import { isCacheFailure } from '../../shared/cache-failure.mjs'
 import { measureProjectInfoSync, measureProjectInfoWait } from '../lib/http-project-info-observation.mjs'
 import { NO_SOURCE_LOOKUP_MESSAGE, projectHasSourceLookup } from '../../shared/source-lookup.mjs'
+import { basenameOf, pageOffsetFor, projectTargets, resolveLineAcrossRoots } from '../../shared/root-lookup.mjs'
 import { markdownColumnFileForSource, markdownProjectRootColumn, listProjectPartColumns, pageInfoFromDocumentColumns, listLazyMarkdownColumns, markdownDocumentColumnForOutputFile } from '../lib/document-columns.mjs'
 import { extractQuartoProjectMacros } from '../lib/quarto-macros.mjs'
 import { createRecordingRouter, recordingDecidesByRoom as decidesByRoom } from './recordings.mjs'
@@ -3108,6 +3109,28 @@ function wordSpanAtColumn(lineText, column) {
   return { start: pos, end: Math.min(len, pos + 1) }
 }
 
+/**
+ * Which build target renders a source file, for the synctex span routes.
+ * The file's lookup entry names its root; geometry pages are local to that
+ * root, so the caller offsets them to global canvas pages. Falls back to the
+ * legacy primary default when the file matches no root's lookup.
+ */
+export function highlightTargetOffset(name, project, file, line) {
+  const targets = projectTargets(project)
+  if (!targets || targets.length <= 1) return { texBase: undefined, pageOffset: 0 }
+  const outDir = getOutputDir(name)
+  const entries = targets.map(target => {
+    let lookup = null
+    try {
+      lookup = JSON.parse(readFileSync(join(outDir, `${target.texBase}-lookup.json`), 'utf8'))
+    } catch { /* a missing target lookup simply does not match */ }
+    return { ...target, lookup }
+  })
+  const resolved = resolveLineAcrossRoots(entries, file, line)
+  if (!resolved || resolved.matchedFile !== basenameOf(file)) return { texBase: undefined, pageOffset: 0 }
+  return { texBase: resolved.texBase, pageOffset: pageOffsetFor(targets, resolved.targetIndex) }
+}
+
 // POST /:name/source-cursor — word-level source cursor location using highlight span resolver
 router.post('/:name/source-cursor', requireRead, async (req, res) => {
   const name = req.params.name
@@ -3127,13 +3150,15 @@ router.post('/:name/source-cursor', requireRead, async (req, res) => {
     const wordSpan = wordSpanAtColumn(lineText, column)
     if (!wordSpan) return res.status(404).json({ error: `No word near ${file}:${line}:${column}` })
 
+    const target = highlightTargetOffset(name, project, file, line)
     const geometry = await sourceTextSpanToPdfSpans(name, file, sourceLines, {
       startLine: line,
       startCol: wordSpan.start,
       endLine: line,
       endCol: wordSpan.end,
-    })
+    }, target.texBase ? { texBase: target.texBase } : {})
     if (!geometry) return res.status(404).json({ error: `Could not compute cursor position for ${file}:${line}` })
+    geometry.page += target.pageOffset
 
     res.json({
       ok: true,
@@ -3180,15 +3205,17 @@ router.post('/:name/highlight', requireRead, async (req, res) => {
       endLine: matchEndLine,
       endCol: matchEndCol,
     } = match
+    const target = highlightTargetOffset(name, project, mainFile, matchStartLine)
     const geometry = await sourceTextSpanToPdfSpans(name, mainFile, sourceLines, {
       startLine: matchStartLine,
       startCol: matchStartCol,
       endLine: matchEndLine,
       endCol: matchEndCol,
-    })
+    }, target.texBase ? { texBase: target.texBase } : {})
     if (!geometry) {
       return res.status(404).json({ error: `Could not compute highlight position for lines ${matchStartLine}–${matchEndLine}` })
     }
+    geometry.page += target.pageOffset
 
     const page = geometry.page
     const segments = []
