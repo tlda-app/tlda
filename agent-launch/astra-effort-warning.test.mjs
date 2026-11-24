@@ -70,3 +70,66 @@ test('the warning does not change the resolved effort', () => {
   assert.equal(chosen.options.effort, 'medium')
   assert.equal(chosen.spec.harnessOptions.effort, 'medium')
 })
+
+// The warning covers the Astra family, not the one `astra` alias. The real
+// config defines `astra` (gpt-6-astra, default medium) and `astra62`
+// (gpt-6.2-astra, default xhigh); both must be judged by the same rule.
+const FAMILY_CONFIG = {
+  modelCatalog: { default: 'sol' },
+  modelSpecs: {
+    astra: {
+      alias: 'astra',
+      id: 'gpt-6-astra',
+      harness: 'codex',
+      options: { effort: { default: 'medium', values: EFFORTS } },
+    },
+    astra62: {
+      alias: 'astra62',
+      id: 'gpt-6.2-astra',
+      harness: 'codex',
+      options: { effort: { default: 'xhigh', values: EFFORTS } },
+    },
+    sol: {
+      alias: 'sol',
+      id: 'gpt-6.1-sol',
+      harness: 'codex',
+      options: { effort: { default: 'medium', values: EFFORTS } },
+    },
+  },
+}
+
+function familyLines(kwargs, config = FAMILY_CONFIG) {
+  const chosen = normalizeSpawnModelKwargs(kwargs, { config })
+  return formatModelOptionWarnings(chosen.warnings, { agent: 'seat-1' })
+}
+
+test('astra62 with an explicit high warns', () => {
+  assert.deepEqual(familyLines({ model: 'astra62', effort: 'high' }), [
+    'warning: seat-1: astra62 effort=high — Astra seats run at xhigh or above',
+  ])
+})
+
+test('astra62 at its default xhigh does not warn', () => {
+  assert.equal(familyLines({ model: 'astra62', effort: 'medium' }).length, 1, 'positive control')
+  assert.deepEqual(familyLines({ model: 'astra62' }), [])
+})
+
+test('a further Astra alias, unnamed in code, warns below xhigh', () => {
+  const config = {
+    ...FAMILY_CONFIG,
+    modelSpecs: {
+      ...FAMILY_CONFIG.modelSpecs,
+      astra7: {
+        alias: 'astra7',
+        id: 'gpt-7-astra',
+        harness: 'codex',
+        options: { effort: { default: 'xhigh', values: EFFORTS } },
+      },
+    },
+  }
+  assert.deepEqual(familyLines({ model: 'astra7', effort: 'low' }, config), [
+    'warning: seat-1: astra7 effort=low — Astra seats run at xhigh or above',
+  ])
+  assert.deepEqual(familyLines({ model: 'astra7' }, config), [])
+  assert.deepEqual(familyLines({ model: 'sol', effort: 'low' }, config), [])
+})

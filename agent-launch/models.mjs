@@ -239,10 +239,10 @@ export function normalizeSpawnModelKwargs(kwargs = {}, { config = {}, allowDefau
   visit(baseSpec.options || {})
 
   // Astra seats run at xhigh or above. Unlike a configured `warn`, this fires
-  // on the default too: the astra alias defaults below xhigh, so a mint that
-  // names no effort is exactly the case to say something about. "Below" is the
-  // order the astra spec declares its effort values in.
-  const astraWarning = astraEffortWarning(baseSpec, options.effort, activeOptionSpecs.effort, config)
+  // on the default too: an Astra-family alias may default below xhigh, so a
+  // mint that names no effort is exactly the case to say something about.
+  // "Below" is the order the resolved spec declares its effort values in.
+  const astraWarning = astraEffortWarning(baseSpec, options.effort, activeOptionSpecs.effort)
   if (astraWarning) warnings.push(astraWarning)
 
   let codexControls = {}
@@ -306,15 +306,16 @@ export function normalizeSpawnModelKwargs(kwargs = {}, { config = {}, allowDefau
   }
 }
 
-function astraEffortWarning(spec, effort, effortSpec, config) {
+// The Astra family is every model whose id ends in `-astra` (`gpt-6-astra`,
+// `gpt-6.2-astra`, ...). Membership is read off the resolved spec, so an alias
+// added for a new Astra model is covered without naming it here.
+function isAstraFamilyModel(spec) {
+  return /-astra$/.test(String(spec?.id || ''))
+}
+
+function astraEffortWarning(spec, effort, effortSpec) {
   if (!effort || !effortSpec) return null
-  let astra
-  try {
-    astra = resolveModelSpec('astra', { config })
-  } catch {
-    return null
-  }
-  if (spec.id !== astra.id || spec.harness !== astra.harness) return null
+  if (!isAstraFamilyModel(spec)) return null
   const order = Object.keys(effortSpec.values || {})
   const floor = order.indexOf('xhigh')
   const at = order.indexOf(effort)
