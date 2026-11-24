@@ -2032,26 +2032,37 @@ async function waitForAgyPane(sessionName, timeoutMs, predicate) {
 // composer is the proof the Enter landed. Failing that, the error carries
 // what the composer showed and the broker tries a bounded number of times
 // (AGY_NOTIFY_DELIVERIES).
-async function tmuxSubmitTextVerifiedAgy(sessionName, text, { alreadyTyped = false } = {}) {
+//
+// `write` is the broker delivery's write record (deliverTerminalNotice). It
+// holds the text before the paste and keeps it when the paste was seen in the
+// composer, so a delivery offered again after an unconfirmed submission is
+// finished there rather than pasted a second time: agy queues input submitted
+// mid-turn and runs it after the turn, so a second paste is a second notice.
+async function tmuxSubmitTextVerifiedAgy(sessionName, text, { alreadyTyped = false, write = {} } = {}) {
   const line = String(text || '').replace(/\s*\n\s*/g, ' · ').trim();
   if (!line) return false;
   const probe = agyProbe(line);
-  if (!alreadyTyped) tmuxPasteNotice(sessionName, line);
+  if (!alreadyTyped) tmuxPasteNotice(sessionName, line, () => { write.text = line; });
   // Give the paste a moment to render so the Enter does not land before it.
   // The notice is confirmed only once it has been seen in the composer and
   // then left it: a pane that never showed the paste has not taken it.
-  let seen = false;
-  await waitForAgyPane(sessionName, AGY_NOTIFY_TYPE_TIMEOUT_MS, pane => (seen = agyRegionHas(agyComposerRegion(pane), probe)));
+  let seen = !!write.seen;
+  await waitForAgyPane(sessionName, AGY_NOTIFY_TYPE_TIMEOUT_MS, pane => (seen = agyRegionHas(agyComposerRegion(pane), probe) || seen));
+  if (seen) write.seen = true;
   let last = null;
   for (let attempt = 1; attempt <= AGY_NOTIFY_SUBMIT_ATTEMPTS; attempt++) {
     execFileSync('tmux', ['send-keys', '-t', sessionName, 'Enter'], { timeout: 5000 });
+    write.entered = true;
     last = await waitForAgyPane(sessionName, AGY_NOTIFY_SUBMIT_TIMEOUT_MS, pane => {
       const region = agyComposerRegion(pane);
-      if (agyRegionHas(region, probe)) seen = true;
+      if (agyRegionHas(region, probe)) seen = write.seen = true;
       return seen && region !== null && !agyRegionHas(region, probe);
     });
     if (last.ok) return true;
   }
+  // Never seen in the composer: nothing of ours is there to finish, and the
+  // next offer may paste it again.
+  if (!seen) for (const key of Object.keys(write)) delete write[key];
   const region = agyComposerRegion(last.pane);
   throw new Error(`notification not confirmed submitted in ${sessionName} after ${AGY_NOTIFY_SUBMIT_ATTEMPTS} Enters (${seen ? 'it reached the composer' : 'it never appeared in the composer'}); composer showed ${region === null ? 'no `>` line' : JSON.stringify(region.trimEnd().slice(-300))}`);
 }
@@ -2063,13 +2074,13 @@ function tmuxPasteNotice(sessionName, line, beforePaste = () => {}) {
   execFileSync('tmux', ['paste-buffer', '-p', '-d', '-b', buffer, '-t', sessionName], { timeout: 5000 });
 }
 
-function submitNotificationIntoAgyPane(content) {
+function submitNotificationIntoAgyPane(content, write) {
   const sess = process.env.FLEET_TMUX_SESSION;
   if (!sess) {
     process.stderr.write('[fleet-channel] no FLEET_TMUX_SESSION for terminal notification\n');
     return false;
   }
-  return tmuxSubmitTextVerifiedAgy(sess, content);
+  return tmuxSubmitTextVerifiedAgy(sess, content, { write });
 }
 
 async function notifyOverClaudeChannel(content, meta = {}) {
@@ -7865,9 +7876,13 @@ async function deliverTerminalNotice(harness, content, hold, meta = {}) {
         return true;
       }
       if (await waitingForTypist(harness, composerEmpty, hold, { observeAttached: value => { attached = value; } })) return 'hold';
+      // Every notice typed into a pane says so, with what it carried, in this
+      // agent's message log: a notice shown twice then names both writes.
+      logEvent({ type: 'notice-typed', harness, tmuxSession: session, attached, gate: gate.reason, eventIds: meta.eventIds ?? null, brokerSeq: hold.seq ?? null, text: line });
       if (!attached && harness === 'agy') {
-        const submitted = await submitNotificationIntoAgyPane(content);
+        const submitted = await submitNotificationIntoAgyPane(content, write);
         if (submitted === true) {
+          for (const key of Object.keys(write)) delete write[key];
           recordTerminalNoticeSubmitted({ session, text: line, eventIds: meta.eventIds });
         }
         return submitted;
@@ -7889,16 +7904,27 @@ async function deliverTerminalNotice(harness, content, hold, meta = {}) {
       if (current === null) return 'hold';
       if (current === '') outcome = write.entered ? true : 'retry';
       else if (!noticeText(current).includes(noticeText(write.text)) && current !== write.rendered) outcome = 'retry';
-      else outcome = await tmuxSubmitTextVerifiedAgy(session, write.text, { alreadyTyped: true });
+      else outcome = await tmuxSubmitTextVerifiedAgy(session, write.text, { alreadyTyped: true, write });
     }
     if (outcome === true || outcome === 'retry') {
       const sameNotice = write.text === line;
+      const typed = write.text;
+      const reachedComposer = !!write.seen;
       for (const key of Object.keys(write)) delete write[key];
       // A newer ordinary notice may have inherited the old write. Finish
       // that write, then offer the newer pointer normally on the next retry.
       if (outcome === true && sameNotice) {
         recordTerminalNoticeSubmitted({ session, text: line, eventIds: meta.eventIds });
         return true;
+      }
+      // Our notice was in agy's composer and left it without an Enter this
+      // process can account for. agy may already have taken it (mid-turn it
+      // queues the input and runs it after the turn), so it is recorded as
+      // submitted: the next offer meets the gate's unconsumed-notice rule
+      // instead of being typed again as a fresh notice before inbox() runs.
+      if (outcome === 'retry' && harness === 'agy' && reachedComposer) {
+        logEvent({ type: 'notice-left-composer', harness, tmuxSession: session, eventIds: sameNotice ? (meta.eventIds ?? null) : null, brokerSeq: hold.seq ?? null, text: typed });
+        recordTerminalNoticeSubmitted({ session, text: typed, eventIds: sameNotice ? meta.eventIds : [] });
       }
       return 'hold';
     }
@@ -8178,6 +8204,21 @@ let _brokerInboxAgentId = null;
 let _channelDiagnostics = null;
 const TERMINAL_NOTICE_DELIVERIES = { agy: AGY_NOTIFY_DELIVERIES, codex: CODEX_NOTIFY_DELIVERIES };
 
+// What the broker inbox hands each notification to.
+export function surfaceBrokerNotice(payload, hold = {}, info = null) {
+  return deliverChannelNotice(payload.text, {
+    event_type: 'notification',
+    priority: payload.priority,
+    eventIds: payload.event_ids ?? payload.eventIds,
+    unread: payload.unread,
+    msgId: payload.msgId,
+    publishedAtMs: payload.publishedAtMs ?? (Number.isFinite(Number(info?.timestampNanos)) && Number(info.timestampNanos) > 0
+      ? Math.floor(Number(info.timestampNanos) / 1e6)
+      : undefined),
+    fromBroker: true,
+  }, hold);
+}
+
 async function ensureBrokerInbox() {
   const agentId = activeAgentId();
   if (!agentId || (_brokerInbox && _brokerInboxAgentId === agentId)) return;
@@ -8190,17 +8231,7 @@ async function ensureBrokerInbox() {
   const inbox = createBrokerInbox({
     url: brokerSocketUrl(TLDA_FLEET_WS_SERVER, _tldaToken),
     agentId,
-    surface: (payload, hold = {}, info = null) => deliverChannelNotice(payload.text, {
-      event_type: 'notification',
-      priority: payload.priority,
-      eventIds: payload.event_ids ?? payload.eventIds,
-      unread: payload.unread,
-      msgId: payload.msgId,
-      publishedAtMs: payload.publishedAtMs ?? (Number.isFinite(Number(info?.timestampNanos)) && Number(info.timestampNanos) > 0
-        ? Math.floor(Number(info.timestampNanos) / 1e6)
-        : undefined),
-      fromBroker: true,
-    }, hold),
+    surface: surfaceBrokerNotice,
     // Until a Claude has called a tool, a notice shown may have reached no
     // listener; it is handed back and shown again (see `_clientListedTools`).
     heard: () => _clientHasRequested || !claudeHarness(),

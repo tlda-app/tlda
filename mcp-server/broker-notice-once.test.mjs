@@ -1,0 +1,347 @@
+// One broker notification reaches the agent once, on each harness, whether the
+// reader was bound when it was published (live) or bound later (held, then
+// bound). The broker is an in-process stand-in for the agent's two durable
+// consumers with the redelivery rules the inbox relies on (nak delay, ack_wait
+// without progress); the inbox, the harness surface and the panes are real.
+import assert from 'node:assert/strict'
+import { execFileSync, spawn } from 'node:child_process'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+
+const AGENT = 'fleet:notice-once'
+process.env.FLEET_ID = AGENT
+const configDir = mkdtempSync(join(tmpdir(), 'broker-notice-once-'))
+process.env.TLDA_CONFIG_DIR = configDir
+process.env.TLDA_ENV = 'notice-once-test'
+writeFileSync(join(configDir, 'daemon.yaml'), [
+  'environments:',
+  '  default: notice-once-test',
+  '  values:',
+  '    notice-once-test:',
+  '      database: http://127.0.0.1:1',
+  '      store: http://127.0.0.1:1',
+  '      licenseKey: ""',
+  '',
+].join('\n'))
+
+const { createBrokerInbox } = await import('./lib/broker-inbox.mjs')
+const { NOTIFY_STREAM, notifySubject } = await import('../shared/fleet-notify-subjects.mjs')
+const { surfaceBrokerNotice, initFleet, recordInboxNoticeRead, __resetTerminalNoticeGateForTest, __closeFleetChannelForTest } = await import('./fleet-tools.mjs')
+// initFleet opens the fleet channel, which would keep reconnecting to nothing.
+test.after(() => __closeFleetChannelForTest())
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+const MARKER = 'PANE-RECEIVED:'
+
+// --- the broker stand-in -------------------------------------------------
+
+function fakeBroker({ ackWaitMs = 30_000 } = {}) {
+  const callbacks = new Map() // class -> consume callback, once bound
+  const stored = []
+  const classOf = stream => Object.keys(NOTIFY_STREAM).find(cls => NOTIFY_STREAM[cls] === stream)
+  let seq = 0
+  function offer(record) {
+    record.deliveryCount++
+    let settled = false
+    let timer = null
+    const lease = () => {
+      clearTimeout(timer)
+      timer = setTimeout(() => { if (!settled) { settled = true; offer(record) } }, ackWaitMs)
+      timer.unref?.()
+    }
+    const settle = () => { settled = true; clearTimeout(timer) }
+    lease()
+    callbacks.get(record.cls)({
+      subject: record.subject,
+      seq: record.seq,
+      info: { deliveryCount: record.deliveryCount, streamSequence: record.seq, timestampNanos: record.at * 1e6 },
+      json: () => JSON.parse(record.data),
+      working: () => { if (!settled) lease() },
+      ack: () => { if (!settled) { settle(); record.acked = true } },
+      term: () => { if (!settled) { settle(); record.termed = true } },
+      nak: (delayMs = 0) => {
+        if (settled) return
+        settle()
+        setTimeout(() => offer(record), delayMs).unref?.()
+      },
+    })
+  }
+  const client = async () => ({
+    wsconnect: async () => ({ close: async () => {} }),
+    jetstream: () => ({
+      consumers: {
+        get: async stream => ({
+          info: async () => ({ config: { ack_wait: ackWaitMs * 1e6 } }),
+          consume: async ({ callback }) => {
+            const cls = classOf(stream)
+            callbacks.set(cls, callback)
+            // Bound: what waited for this reader is delivered now.
+            for (const record of stored.filter(r => r.cls === cls && !r.deliveryCount)) offer(record)
+            return { closed: () => new Promise(() => {}), stop() {} }
+          },
+        }),
+      },
+    }),
+  })
+  function publish({ text, eventIds, cls = 'msg', priority = cls === 'ctl' ? 'urgent' : 'normal' }) {
+    const record = {
+      cls, seq: ++seq, at: Date.now(), deliveryCount: 0, acked: false, termed: false,
+      subject: notifySubject(AGENT, cls),
+      data: JSON.stringify({ v: 2, recipient: AGENT, text, priority, unread: 1, event_ids: eventIds }),
+    }
+    stored.push(record)
+    if (callbacks.has(cls)) offer(record)
+    return record
+  }
+  return { client, publish }
+}
+
+// The inbox as ensureBrokerInbox makes it, on the stand-in.
+async function startInbox(t, broker, { maxFailedDeliveries = Infinity } = {}) {
+  const inbox = createBrokerInbox({
+    url: 'ws://broker.invalid', agentId: AGENT, surface: surfaceBrokerNotice, loadClient: broker.client,
+    heard: () => true, log: () => {}, redeliverAfterFailureMs: 500, maxFailedDeliveries,
+  })
+  t.after(() => inbox.stop())
+  await inbox.start()
+  await sleep(50)
+  return inbox
+}
+
+async function until(predicate, ms = 10_000) {
+  for (const deadline = Date.now() + ms; !predicate() && Date.now() < deadline;) await sleep(50)
+  return predicate()
+}
+
+// --- panes ---------------------------------------------------------------
+
+function tmuxAvailable() {
+  try { execFileSync('tmux', ['-V'], { stdio: 'ignore' }); return true } catch { return false }
+}
+const skipWithoutTmux = tmuxAvailable() ? false : 'tmux not available'
+
+// agy's frame: the transcript, the `>` composer, a rule and the footer. A
+// submitted line goes into the transcript with the marker and the footer
+// reads `esc to cancel` for a moment, as a turn. With `takes-own`, a line that
+// has sat in the composer for 300ms is taken without an Enter from this
+// process: the notice leaves the composer by a hand other than ours, which is
+// how agy is observed to take a paste mid-turn (it queues it) or how an Enter
+// this process cannot attribute lands.
+const AGY_PANE = `
+const takesOwn = process.argv[2] === 'takes-own'
+process.stdin.setRawMode(true)
+const received = []
+let buf = ''
+let busyUntil = 0
+let own = null
+function draw() {
+  const footer = Date.now() < busyUntil ? 'esc to cancel' : '? for shortcuts'
+  const lines = [...received.map(line => '${MARKER}' + line), '', '> ' + buf, '─'.repeat(40), footer]
+  process.stdout.write('\\x1b[2J\\x1b[H' + lines.join('\\r\\n'))
+}
+function submit() {
+  if (!buf) return
+  received.push(buf)
+  buf = ''
+  busyUntil = Date.now() + 3000
+  draw()
+}
+process.stdin.on('data', d => {
+  for (const ch of d.toString('utf8').replace(/\\x1b\\[20[01]~/g, '')) {
+    if (ch === '\\r' || ch === '\\n') submit()
+    else buf += ch
+  }
+  draw()
+  if (takesOwn && buf) { clearTimeout(own); own = setTimeout(submit, 300) }
+})
+setInterval(draw, 500)
+draw()
+setTimeout(() => process.exit(0), 120000)
+`
+
+function capture(name) {
+  return execFileSync('tmux', ['capture-pane', '-p', '-J', '-t', name], { encoding: 'utf8' })
+}
+const received = name => capture(name).split('\n').filter(line => line.startsWith(MARKER)).map(line => line.slice(MARKER.length).trim())
+
+function startAgyPane(t, name, mode = '') {
+  const script = join(mkdtempSync(join(tmpdir(), 'agy-once-pane-')), 'pane.mjs')
+  writeFileSync(script, AGY_PANE)
+  execFileSync('tmux', ['new-session', '-d', '-x', '200', '-y', '30', '-s', name, 'sh', '-c', `stty -echo; exec ${process.execPath} ${script} ${mode}`])
+  t.after(() => { try { execFileSync('tmux', ['kill-session', '-t', name]) } catch {} })
+  for (let i = 0; i < 50 && !/^> /m.test(capture(name)); i++) execFileSync('sleep', ['0.1'])
+}
+
+// A client attached through a pseudo-terminal, as the app's terminal view does.
+async function attach(t, session) {
+  const env = { ...process.env }
+  delete env.TMUX
+  // util-linux script takes the command with -c; BSD script takes it after the file.
+  const args = process.platform === 'linux' ? ['-q', '-c', `tmux attach -t ${session}`, '/dev/null'] : ['-q', '/dev/null', 'tmux', 'attach', '-t', session]
+  const client = spawn('script', args, { env, stdio: 'ignore' })
+  t.after(() => client.kill())
+  for (let i = 0; i < 50; i++) {
+    if (execFileSync('tmux', ['list-clients', '-t', session], { encoding: 'utf8' }).trim()) return
+    await sleep(100)
+  }
+  throw new Error(`no client attached to ${session}`)
+}
+
+function harnessEnv(t, harness, session = null) {
+  const before = { harness: process.env.FLEET_HARNESS, session: process.env.FLEET_TMUX_SESSION }
+  process.env.FLEET_HARNESS = harness
+  if (session) process.env.FLEET_TMUX_SESSION = session
+  else delete process.env.FLEET_TMUX_SESSION
+  __resetTerminalNoticeGateForTest()
+  t.after(() => {
+    for (const [key, value] of [['FLEET_HARNESS', before.harness], ['FLEET_TMUX_SESSION', before.session]]) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    __resetTerminalNoticeGateForTest()
+  })
+}
+
+const notice = id => `📬 Check your inbox(). You have a message from sender-${id}: Cold read of the staging notes`
+
+// --- agy -----------------------------------------------------------------
+
+for (const held of [false, true]) {
+  for (const attached of [false, true]) {
+    test(`agy: a ${held ? 'held, then bound' : 'live'} notice is typed once (${attached ? 'attached' : 'detached'})`, { skip: skipWithoutTmux, timeout: 60_000 }, async t => {
+      const session = `agy-once-${held ? 'h' : 'l'}${attached ? 'a' : 'd'}-${process.pid}`
+      startAgyPane(t, session)
+      if (attached) await attach(t, session)
+      harnessEnv(t, 'agy', session)
+      const broker = fakeBroker()
+      let record
+      if (held) record = broker.publish({ text: notice(1), eventIds: [10705641] })
+      await startInbox(t, broker)
+      if (!held) record = broker.publish({ text: notice(1), eventIds: [10705641] })
+      assert.ok(await until(() => record.acked), 'acknowledged')
+      await sleep(1500)
+      assert.deepEqual(received(session), [notice(1)])
+      assert.equal(record.deliveryCount, 1)
+    })
+  }
+}
+
+// The incident's shape. The notice reaches agy's composer and agy takes it
+// without an Enter this process can account for, so the showing ends `retry`.
+// It was submitted all the same: offered again before the agent's inbox(), it
+// must not be typed a second time (agy would run that copy after the turn,
+// after inbox() read the mail). Then inbox() reads it, the pane goes idle, and
+// nothing types it again.
+for (const held of [true, false]) {
+  test(`agy: a ${held ? 'held, then bound' : 'live'} notice agy took on its own is not typed again before or after inbox()`, { skip: skipWithoutTmux, timeout: 60_000 }, async t => {
+    const session = `agy-once-own-${held ? 'h' : 'l'}-${process.pid}`
+    startAgyPane(t, session, 'takes-own')
+    await attach(t, session)
+    harnessEnv(t, 'agy', session)
+    const broker = fakeBroker()
+    let record
+    if (held) record = broker.publish({ text: notice(2), eventIds: [10705323] })
+    await startInbox(t, broker)
+    if (!held) record = broker.publish({ text: notice(2), eventIds: [10705323] })
+    await until(() => record.acked || received(session).length > 1, 10_000)
+    assert.deepEqual(received(session), [notice(2)], 'typed once before inbox()')
+    assert.ok(record.acked, 'acknowledged')
+    recordInboxNoticeRead({ eventIds: [10705323] })
+    await sleep(4000)
+    assert.deepEqual(received(session), [notice(2)], 'not typed again once inbox() has read it and the pane is idle')
+  })
+}
+
+// A paste agy never shows is still not delivered: it is offered again and
+// typed then (at-least-once for a notice that truly did not arrive).
+// Each showing waits out agy's type and submit windows (about 50s).
+test('agy: a notice that never reached the composer is typed again on the next offer', { skip: skipWithoutTmux, timeout: 180_000 }, async t => {
+  const session = `agy-once-deaf-${process.pid}`
+  execFileSync('tmux', ['new-session', '-d', '-s', session, 'sh', '-c', `printf '> '; stty raw -echo; sleep 90`])
+  t.after(() => { try { execFileSync('tmux', ['kill-session', '-t', session]) } catch {} })
+  await sleep(300)
+  harnessEnv(t, 'agy', session)
+  const broker = fakeBroker()
+  const pastes = []
+  const record = broker.publish({ text: notice(3), eventIds: [903] })
+  const inbox = createBrokerInbox({
+    url: 'ws://broker.invalid', agentId: AGENT, loadClient: broker.client, heard: () => true, log: () => {},
+    redeliverAfterFailureMs: 200, maxFailedDeliveries: 2, gaveUp: () => {},
+    surface: async (payload, hold, info) => {
+      pastes.push(info.deliveryCount)
+      return surfaceBrokerNotice(payload, hold, info)
+    },
+  })
+  t.after(() => inbox.stop())
+  await inbox.start()
+  assert.ok(await until(() => record.termed, 150_000), 'given up after its bounded failures')
+  assert.deepEqual(pastes, [1, 2], 'offered and pasted again after the first never appeared')
+})
+
+// --- Claude --------------------------------------------------------------
+
+for (const held of [false, true]) {
+  test(`claude: a ${held ? 'held, then bound' : 'live'} notice is sent over the channel once`, { timeout: 30_000 }, async t => {
+    harnessEnv(t, 'claude')
+    const sent = []
+    initFleet({ notification: async notification => { sent.push(notification.params.content) } })
+    const broker = fakeBroker()
+    let record
+    if (held) record = broker.publish({ text: notice(4), eventIds: [904] })
+    await startInbox(t, broker)
+    if (!held) record = broker.publish({ text: notice(4), eventIds: [904] })
+    assert.ok(await until(() => record.acked), 'acknowledged')
+    await sleep(1000)
+    assert.deepEqual(sent, [notice(4)])
+    assert.equal(record.deliveryCount, 1)
+  })
+}
+
+// --- Codex ---------------------------------------------------------------
+
+// Ordinary Codex mail goes through its native queue, which needs a live Codex
+// thread; an urgent notice takes the terminal path, which is what is shared
+// with agy. A plain `›` composer that submits on Enter.
+const CODEX_PANE = `
+process.stdin.setRawMode(true)
+const received = []
+let buf = ''
+function draw() {
+  const composer = buf ? '› ' + buf : '› \\x1b[2mAsk Codex to do anything\\x1b[0m'
+  const lines = [...received.map(line => '${MARKER}' + line), '', composer, '', '  GPT-6-Astra high · /example/work · Task']
+  process.stdout.write('\\x1b[2J\\x1b[H' + lines.join('\\r\\n'))
+}
+process.stdin.on('data', d => {
+  for (const ch of d.toString('utf8')) {
+    if (ch === '\\r' || ch === '\\n') { if (buf) { received.push(buf); buf = '' } }
+    else buf += ch
+  }
+  draw()
+})
+draw()
+setTimeout(() => process.exit(0), 120000)
+`
+
+for (const held of [false, true]) {
+  test(`codex: a ${held ? 'held, then bound' : 'live'} urgent notice is typed once`, { skip: skipWithoutTmux, timeout: 60_000 }, async t => {
+    const session = `codex-once-${held ? 'h' : 'l'}-${process.pid}`
+    const script = join(mkdtempSync(join(tmpdir(), 'codex-once-pane-')), 'pane.mjs')
+    writeFileSync(script, CODEX_PANE)
+    execFileSync('tmux', ['new-session', '-d', '-x', '200', '-y', '30', '-s', session, 'sh', '-c', `stty -echo; exec ${process.execPath} ${script}`])
+    t.after(() => { try { execFileSync('tmux', ['kill-session', '-t', session]) } catch {} })
+    for (let i = 0; i < 50 && !/^›/m.test(capture(session)); i++) execFileSync('sleep', ['0.1'])
+    harnessEnv(t, 'codex', session)
+    const broker = fakeBroker()
+    const text = '🚨 Urgent: stop and check your inbox'
+    let record
+    if (held) record = broker.publish({ text, eventIds: [905], cls: 'ctl' })
+    await startInbox(t, broker)
+    if (!held) record = broker.publish({ text, eventIds: [905], cls: 'ctl' })
+    assert.ok(await until(() => record.acked, 20_000), 'acknowledged')
+    await sleep(1500)
+    assert.deepEqual(received(session), [text])
+    assert.equal(record.deliveryCount, 1)
+  })
+}
