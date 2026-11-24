@@ -5969,7 +5969,7 @@ export async function runFleetSpawn(spawnArgs, {
       },
       { config: withDaemonModelAliases({}, readDaemonConfig(defaultDaemonConfigPath(configDir))) },
     )
-    for (const line of formatModelOptionWarnings(chosen.warnings)) console.warn(yellow(`  ${line}`))
+    for (const line of formatModelOptionWarnings(chosen.warnings, { agent: name || session })) console.warn(yellow(`  ${line}`))
   } catch (e) {
     // Only a model that will not resolve is swallowed, and only because the
     // launch below resolves the same model and reports it properly -- a wake

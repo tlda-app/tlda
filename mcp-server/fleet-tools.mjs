@@ -790,7 +790,7 @@ async function validateSpawnRequest(opts = {}) {
   try {
     const normalized = normalizeSpawnModelKwargs({ model, ...kwargs }, { config });
     // A warned value is still a legal choice. It launches, and it says so.
-    return { error: null, warnings: formatModelOptionWarnings(normalized.warnings) };
+    return { error: null, warnings: normalized.warnings };
   } catch (e) {
     return { error: e.message || String(e), warnings: [] };
   }
@@ -3977,7 +3977,7 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
       // both -- is in the outbox under one operation_id and will be retried. It
       // is no longer a point at which half the work is silently discarded.
       if (spawnResult?.queued) {
-        return { content: [{ type: 'text', text: `Mint of ${agentName} with its task is queued durably (operation_id: ${spawnResult.operation_id}); it will be retried under that id. The delegation travels with the mint, so nothing is lost -- do not re-send.\ntask: ${headline}` }] };
+        return { content: [{ type: 'text', text: `${formatModelOptionWarnings(mintWarnings, { agent: agentName }).map(line => `${line}\n`).join('')}Mint of ${agentName} with its task is queued durably (operation_id: ${spawnResult.operation_id}); it will be retried under that id. The delegation travels with the mint, so nothing is lost -- do not re-send.\ntask: ${headline}` }] };
       }
 
       const shellAgentId = spawnResult?.agent_id || spawnResult?.agentId || spawnResult?.agent?.id;
@@ -4001,7 +4001,7 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
       return {
         content: [{
           type: 'text',
-          text: `${rotationNotice}${mintWarnings.map(line => `${line}\n`).join('')}Minted ${assignedName} and ${args.handoff ? 'handed off' : 'delegated'} [${spawnResult.task_id}] to ${shellAgentId}: ${headline}\nmint_mailbox_id: ${spawnResult.mailbox_id || '(none)'}\nagent_id: ${shellAgentId}\nfriendly_name: ${assignedName}\nThe task is attached now; the agent is still starting and is notified when it joins. A launch failure retracts the task.${waitHint}`,
+          text: `${rotationNotice}${formatModelOptionWarnings(mintWarnings, { agent: assignedName }).map(line => `${line}\n`).join('')}Minted ${assignedName} and ${args.handoff ? 'handed off' : 'delegated'} [${spawnResult.task_id}] to ${shellAgentId}: ${headline}\nmint_mailbox_id: ${spawnResult.mailbox_id || '(none)'}\nagent_id: ${shellAgentId}\nfriendly_name: ${assignedName}\nThe task is attached now; the agent is still starting and is notified when it joins. A launch failure retracts the task.${waitHint}`,
         }],
       };
     }

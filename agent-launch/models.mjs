@@ -238,6 +238,13 @@ export function normalizeSpawnModelKwargs(kwargs = {}, { config = {}, allowDefau
   }
   visit(baseSpec.options || {})
 
+  // Astra seats run at xhigh or above. Unlike a configured `warn`, this fires
+  // on the default too: the astra alias defaults below xhigh, so a mint that
+  // names no effort is exactly the case to say something about. "Below" is the
+  // order the astra spec declares its effort values in.
+  const astraWarning = astraEffortWarning(baseSpec, options.effort, activeOptionSpecs.effort, config)
+  if (astraWarning) warnings.push(astraWarning)
+
   let codexControls = {}
   let spec = baseSpec
   if (baseSpec.harness === 'codex') {
@@ -299,9 +306,27 @@ export function normalizeSpawnModelKwargs(kwargs = {}, { config = {}, allowDefau
   }
 }
 
+function astraEffortWarning(spec, effort, effortSpec, config) {
+  if (!effort || !effortSpec) return null
+  let astra
+  try {
+    astra = resolveModelSpec('astra', { config })
+  } catch {
+    return null
+  }
+  if (spec.id !== astra.id || spec.harness !== astra.harness) return null
+  const order = Object.keys(effortSpec.values || {})
+  const floor = order.indexOf('xhigh')
+  const at = order.indexOf(effort)
+  if (floor < 0 || at < 0 || at >= floor) return null
+  return { option: 'effort', value: effort, model: spec.alias, message: 'Astra seats run at xhigh or above' }
+}
+
 // One line per warned choice, for a caller that has somewhere to print it.
-export function formatModelOptionWarnings(warnings = []) {
-  return warnings.map(({ option, value, model, message }) => `warning: ${model} ${option}=${value} — ${message}`)
+// With `agent`, each line names the agent being launched.
+export function formatModelOptionWarnings(warnings = [], { agent = '' } = {}) {
+  const who = agent ? `${agent}: ` : ''
+  return warnings.map(({ option, value, model, message }) => `warning: ${who}${model} ${option}=${value} — ${message}`)
 }
 
 function resolveHarnessModel(harness, model, options = {}) {
