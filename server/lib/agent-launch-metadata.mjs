@@ -5,6 +5,8 @@ const RECORDED_LAUNCH_META_KEYS = [
   'permissionGrant',
   'launchWarnings',
   'optionsRecorded',
+  // Who minted the agent; the mint rule (mint-rule.mjs) reads it.
+  'minted_by',
 ]
 
 function isPlainObject(value) {
@@ -57,6 +59,13 @@ export function extractLaunchMetadataPatch(source) {
   const rawWarnings = nested?.launchWarnings ?? source.launchWarnings ?? source.launch_warnings
   if (Array.isArray(rawWarnings) && rawWarnings.length > 0) {
     patch.launchWarnings = rawWarnings
+  }
+
+  // The daemon's mint record names who asked for the agent. Only an agent or
+  // person id is recorded; a local CLI mint has no fleet requester.
+  const rawMintedBy = nested?.mintedBy ?? source.mintedBy
+  if (typeof rawMintedBy === 'string' && rawMintedBy.startsWith('fleet:')) {
+    patch.minted_by = rawMintedBy
   }
 
   return Object.keys(patch).length > 0 ? patch : null

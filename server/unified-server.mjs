@@ -37,6 +37,7 @@ import { APP_LANE_ADDRESS, APP_LANE_LABEL, buildCardRecipients, createUnattribut
 import { buildCardMetadata } from './lib/build-timings.mjs'
 import { publishBuildCompletion } from './lib/build-completion.mjs'
 import { launchMetadataDiffPatch, preserveRecordedLaunchMetadata } from './lib/agent-launch-metadata.mjs'
+import { checkMintRule, instructionLine } from './lib/mint-rule.mjs'
 import { createSyncWarningNotices } from './lib/sync-warning-notices.mjs'
 import { createFigureProseMemory, figureProseChangesInShadow } from './lib/figure-prose-lint.mjs'
 import { normalizeTaskThreadCursor } from '../shared/task-thread-page.mjs'
@@ -3040,6 +3041,23 @@ async function failServerMintShell(agentId, reason) {
 // Returns `{ error }` for a refusal the caller should surface, or
 // `{ reply, finish }` on success. `finish` is the post-reply work (the wake);
 // the WS case runs it after replying, exactly as the inline body did.
+// The mint rule (mint-rule.mjs) against this server's store and projects.
+// A paper is a project whose source is LaTeX, as for build cards.
+async function checkServerMintRule(senderAgent, recipientIds, text) {
+  if (!fleetStore || !senderAgent) return { ok: true }
+  return checkMintRule({
+    sender: senderAgent,
+    recipientIds,
+    text,
+    store: fleetStore,
+    ownerId: SERVER_OWNER_ID,
+    isPaperProject: async name => {
+      const project = await readProject(name).catch(() => null)
+      return !!project && sourceFormat(project) === 'tex'
+    },
+  })
+}
+
 async function performDelegate(msg) {
   const {
     agent: agentQuery,
@@ -3092,6 +3110,11 @@ async function performDelegate(msg) {
   if (task_id && !existingTask) return { error: `task not found: ${task_id}` }
   if (existingTask && (existingTask.status === 'done' || existingTask.status === 'retracted')) return { error: `cannot delegate closed task: ${task_id}` }
   const fromAgent = from ? await fleetStore.findAgent(from) : null
+  // The mint rule is not an authorization gate: it is Skip's rule on paper
+  // agents (mint-rule.mjs), and an agent just minted for this delegate is the
+  // sender's own.
+  const mintVerdict = await checkServerMintRule(fromAgent, [resolved.id], taskMsg || description)
+  if (!mintVerdict.ok) return { error: mintVerdict.error }
   // No authorization gate here. The fence lives in the MCP layer, which is where
   // agents act — see the authorization gate section in AGENTS.md. The HTTP twin at
   // POST /api/tasks/delegate is ungated in the same way, so the two agree on who
@@ -3402,6 +3425,9 @@ async function performSpawnRelay(caller, msg) {
         // choice is made. Daemon verdicts for this row must arrive from this
         // key. Additive — no other mint consumer reads it.
         spawn_daemon_key: `${machineId}:${route.env_name}`,
+        // Who minted it: the mint rule (mint-rule.mjs) lets an agent reach the
+        // agents it minted. The daemon reports the same from its mint record.
+        minted_by: caller.id,
       },
     })
     // Both slots, written where the row is made, because this is the mint.
@@ -9537,6 +9563,11 @@ async function dispatchFleetWsMessage(ws, msg) {
     const callerRow = rawFrom ? await fleetStore.findAgent(rawFrom).catch(() => null) : null
     const caller = { id: callerRow?.id || rawFrom || null, human: !!callerRow?.human }
     const ownerRow = task.agent ? await fleetStore.findAgent(task.agent).catch(() => null) : null
+    // Mint rule (mint-rule.mjs): appending to another agent's task reaches it.
+    if (ownerRow) {
+      const mintVerdict = await checkServerMintRule(callerRow, [ownerRow.id], message)
+      if (!mintVerdict.ok) { error(mintVerdict.error); return }
+    }
     let outcome
     try {
       outcome = await appendTaskLifecycle({
@@ -10465,8 +10496,11 @@ async function dispatchFleetWsMessage(ws, msg) {
   }
 
   if (type === 'chat') {
-    const { message: text, to: rawTo, max_recipients: rawMaxRecipients, from: rawFrom, metadata, inline_attachments, attachments, context, preambleRef, source, outline: rawOutline } = msg
-    if (!rawTo || !text) { error('missing to or message'); return }
+    const { message: sentText, to: rawTo, max_recipients: rawMaxRecipients, from: rawFrom, metadata, inline_attachments, attachments, context, preambleRef, source, outline: rawOutline } = msg
+    if (!rawTo || !sentText) { error('missing to or message'); return }
+    // A send on Skip's named instruction past the mint rule opens with a line
+    // naming it (mint-rule.mjs), so it is reassigned there.
+    let text = sentText
     const maxRecipients = rawMaxRecipients == null ? Infinity : Number(rawMaxRecipients)
     if (maxRecipients !== Infinity && (!Number.isInteger(maxRecipients) || maxRecipients < 1)) { error('max_recipients must be a positive integer'); return }
     const traceId = metadata?.trace_id || msg.trace_id || (msg._tempId ? `chat:${msg._tempId}` : createTraceId('chat'))
@@ -10627,6 +10661,21 @@ async function dispatchFleetWsMessage(ws, msg) {
         return
       }
     }
+    // Mint rule (mint-rule.mjs): a paper agent reaches an agent it did not mint
+    // only on Skip's instruction, named by its chat id.
+    const mintVerdict = await checkServerMintRule(senderAgent, recipients, text)
+    if (!mintVerdict.ok) {
+      controlPlaneTraces.append({
+        trace_id: traceId,
+        component: 'server',
+        operation: 'chat.mint-rule-refused',
+        status: 'refused',
+        detail: { from, to: rawTo },
+      })
+      error(mintVerdict.error)
+      return
+    }
+    if (mintVerdict.instruction) text = `${instructionLine(mintVerdict.instruction)}\n\n${text}`
     // Stamp the human sender's physical machine onto the message context so any
     // agent can see what machine Skip is on without inferring from Tailscale.
     // Resolved server-side from the connection's tailnet IP; fail-visible (omit

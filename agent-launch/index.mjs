@@ -190,10 +190,15 @@ export function launchMetadataFromRecipe(recipe = {}, { permissionGrant = null }
         recipe.modelSpec || {},
       )
     : {}
+  // Who asked for the mint, so the server can record whose agent it is.
+  const mintedBy = typeof recipe?.requester?.id === 'string' && recipe.requester.id.startsWith('fleet:')
+    ? recipe.requester.id
+    : null
   return {
     ...(model ? { model: String(model) } : {}),
     ...(resolvedGrant ? { permissionGrant: resolvedGrant } : {}),
     ...optionMeta,
+    ...(mintedBy ? { mintedBy } : {}),
   }
 }
 
