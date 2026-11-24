@@ -178,15 +178,21 @@ function startAgyPane(t, name, mode = '') {
   for (let i = 0; i < 50 && !/^> /m.test(capture(name)); i++) execFileSync('sleep', ['0.1'])
 }
 
+const utilLinuxScript = (() => {
+  try { return execFileSync('script', ['--version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).includes('util-linux') } catch { return false }
+})()
+
 // A client attached through a pseudo-terminal, as the app's terminal view does.
 async function attach(t, session) {
   const env = { ...process.env }
   delete env.TMUX
   // util-linux script takes the command with -c; BSD script takes it after the file.
-  const args = process.platform === 'linux' ? ['-q', '-c', `tmux attach -t ${session}`, '/dev/null'] : ['-q', '/dev/null', 'tmux', 'attach', '-t', session]
-  // Its stdin stays open: at end of input `script` sends the pane an EOF (^D).
-  const client = spawn('script', args, { env, stdio: ['pipe', 'ignore', 'ignore'] })
-  t.after(() => client.kill())
+  const command = utilLinuxScript ? `script -q -c 'tmux attach -t ${session}' /dev/null` : `script -q /dev/null tmux attach -t ${session}`
+  // At the end of its input `script` sends the pane an EOF (^D), so its
+  // input is a pipe from a sleep that outlives the test. A shell pipe, not
+  // Node's stdio pipe (a socket), so BSD script reads it as it reads a pipe.
+  const client = spawn('sh', ['-c', `sleep 600 | ${command}`], { env, stdio: 'ignore', detached: true })
+  t.after(() => { try { process.kill(-client.pid) } catch {} })
   for (let i = 0; i < 50; i++) {
     if (execFileSync('tmux', ['list-clients', '-t', session], { encoding: 'utf8' }).trim()) return
     await sleep(100)
