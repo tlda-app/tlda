@@ -160,16 +160,18 @@ test('Markdown preview Go resolves the canvas document without creating a replac
   find(ast)
   assert.ok(payload, 'exercise the actual absent-canvas Markdown hover payload')
   h.imports['./FleetPillShape'].createMarkdownDocviewFromContent = async () => { throw new Error('Go must not create a panel') }
+  const msgId = '10724100'
   for (const url of ['/api/file?path=uploads/proposal.md', undefined]) {
     const out = {}
     runInNewContext(compile(`exports.payload = ${payload}`), { exports: out,
       markdown: { path: '/author/proposal.md', url }, project: 'selected-project', shape: { id: 'shape:chat' },
       chip: { textContent: 'proposal', getBoundingClientRect: () => ({ left: 1, top: 1 }) },
       chipBox: () => ({ left: 1, top: 1 }),
-      lines: null,
+      lines: null, msgId,
       currentManagedSurfaceOwner: () => ({ userId: 'reader', deviceId: 'device' }), managedViewportSize: () => ({ w: 1200, h: 900 }),
       html: '<p>preview bytes</p>', problem: undefined, previewHref: url || '',
     })
+    assert.equal(out.payload.frame.markdownSource.eventId, Number(msgId), 'the preview frame carries the message event through to open')
     const result = await h.api.openAnnotationFrame({ getShape: () => undefined }, { x: 50, y: 60 }, out.payload.frame, 'proposal')
     assert.equal(result.shapeId, 'shape:document')
     assert.equal(h.markdownPanels.at(-1)[4].materializedDoc, 'selected-project')
