@@ -1,9 +1,5 @@
-// The mint rule at ingress (server/lib/mint-rule.mjs): a paper agent's chat,
-// delegate or task-append to an agent it did not mint is refused unless it
-// names Skip's instruction by chat id. Boots a real server on a temp projects
-// dir and speaks the WS frames the MCP sends. The names are the ones from the
-// night it was asked for: idio-mgr-fable sent idio-s72-neon instructions six
-// times after being told not to.
+// Contact is not an app-enforced minter rule. Exercise the real chat, delegate
+// and task-append ingress with paper agents that did not mint one another.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -30,12 +26,6 @@ const BOT = 'fleet:grammar'
 const DECK_AGENT = 'fleet:deck-writer'
 // Minted by the sender before the server recorded minters, on a daemon that is not connected.
 const UNRECORDED = 'fleet:idio-s73-ref-carbon'
-
-const REFUSAL = [
-  "⚠ Not sent: idio-s72-neon is Skip's agent. You didn't mint it.",
-  'Message it only on his instruction: send again with on: chat#<id>,',
-  'naming his message that tells you to.',
-].join('\n')
 
 async function unusedPort() {
   const server = createServer()
@@ -116,7 +106,7 @@ function writeFile(path, text) {
   writeFileSync(path, text)
 }
 
-test('a paper agent reaches an agent it did not mint only on Skip\'s instruction', async (t) => {
+test('paper agents contact agents they did not mint without a permission citation', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-mint-rule-'))
   const configDir = join(root, 'config')
   const projects = join(root, 'projects')
@@ -165,7 +155,7 @@ test('a paper agent reaches an agent it did not mint only on Skip\'s instruction
   }
   seed.setAgentDaemonRoute(UNRECORDED, 'mini:testing')
   seed.upsertTask({ id: 'task-from-guidance', agent: SENDER, description: 'Orientation blocks', message: 'brief', delegated_by: DELEGATOR, delegated_at: stamp, status: 'pending' })
-  seed.upsertTask({ id: 'task-of-s72', agent: NOT_MINTED, description: 'S7.2', message: 'brief', delegated_by: SKIP, delegated_at: stamp, status: 'pending' })
+  seed.upsertTask({ id: 'task-of-s72', agent: NOT_MINTED, description: 'S7.2', message: 'brief', delegated_by: SENDER, delegated_at: stamp, status: 'pending' })
   seed.close()
 
   const shimPath = join(root, 'setpriority-eacces-shim.cjs')
@@ -207,14 +197,15 @@ os.setPriority = (...args) => {
       return reply.result
     }
 
-    await t.test('a paper agent\'s chat to an agent it did not mint is refused with the exact text', async () => {
-      const refused = await sendChat(ws, { message: 'Leave S7.2 to me and stop editing it.', to: NOT_MINTED, from: SENDER })
-      assert.equal(refused.error, REFUSAL)
+    await t.test('direct chat needs no citation and is stored verbatim', async () => {
+      const message = 'Here is the report.'
+      const sent = await accepted(NOT_MINTED, message)
+      const read = await sendFrame(ws, { type: 'event-by-id', event_id: sent.event_ids[0] })
+      assert.equal(read.result?.event?.text, message)
     })
 
-    await t.test('a group send that reaches one such agent is refused', async () => {
-      const refused = await sendChat(ws, { message: 'Status?', to: `${OWN} | ${NOT_MINTED}`, from: SENDER })
-      assert.equal(refused.error, REFUSAL)
+    await t.test('a group send can reach an agent the sender did not mint', async () => {
+      await accepted(`${OWN} | ${NOT_MINTED}`, 'Status?')
     })
 
     await t.test('each allowed recipient passes', async () => {
@@ -226,17 +217,13 @@ os.setPriority = (...args) => {
       await accepted(BOT)
     })
 
-    await t.test('a reply to an agent that wrote first passes; before it wrote, refused', async () => {
-      const before = await sendChat(ws, { message: 'Here is S8.', to: WROTE_FIRST, from: SENDER })
-      assert.match(before.error || '', /math-guidance-opus is Skip's agent/)
-      await accepted(SENDER, 'Does S8 have its orientation block?', WROTE_FIRST)
+    await t.test('contact does not require the recipient to write first', async () => {
       await accepted(WROTE_FIRST, 'Here is S8.')
     })
 
-    await t.test('a minter its daemon cannot report is not assumed: refused, and promptly', async () => {
+    await t.test('a missing minter record does not block contact or require a daemon', async () => {
       const started = Date.now()
-      const refused = await sendChat(ws, { message: 'Status?', to: UNRECORDED, from: SENDER })
-      assert.match(refused.error || '', /idio-s73-ref-carbon is Skip's agent/)
+      await accepted(UNRECORDED, 'Status?')
       assert.ok(Date.now() - started < 10_000, `took ${Date.now() - started} ms`)
     })
 
@@ -244,28 +231,21 @@ os.setPriority = (...args) => {
       await accepted(NOT_MINTED, 'A question about the deck.', DECK_AGENT)
     })
 
-    await t.test('Skip\'s instruction named by chat id lets it through, and the copy says so', async () => {
-      const instruction = await accepted(SENDER, 'Tell idio-s72-neon to stop on S7.2.', SKIP)
-      const id = instruction.event_ids[0]
-      const sent = await accepted(NOT_MINTED, `Skip says stop on S7.2.\non: chat#${id}`)
+    await t.test('citation-looking text is ordinary text, neither validated nor rewritten', async () => {
+      const message = 'Report.\non: chat#0'
+      const sent = await accepted(NOT_MINTED, message)
       const read = await sendFrame(ws, { type: 'event-by-id', event_id: sent.event_ids[0] })
-      assert.ok(read.result?.event?.text?.startsWith(`on Skip's instruction (chat#${id})\n\n`), JSON.stringify(read.result?.event?.text))
+      assert.equal(read.result?.event?.text, message)
     })
 
-    await t.test('naming a message that is not his is refused', async () => {
-      const own = await accepted(OWN, 'Draft S7.3.')
-      const id = own.event_ids[0]
-      const refused = await sendChat(ws, { message: `Stop on S7.2.\non: chat#${id}`, to: NOT_MINTED, from: SENDER })
-      assert.equal(refused.error, `⚠ Not sent: chat#${id} is from idio-mgr-fable, not from Skip.`)
-    })
-
-    await t.test('delegate and task-append to an agent it did not mint are refused the same way', async () => {
+    await t.test('delegate needs no permission citation', async () => {
       const delegated = await sendFrame(ws, { type: 'delegate', from: SENDER, agent: NOT_MINTED, description: 'Rewrite S7.2', message: 'Rewrite S7.2.' })
-      assert.equal(delegated.error, REFUSAL)
+      assert.ok(delegated.result?.ok, JSON.stringify(delegated))
+    })
+
+    await t.test('a task delegator can append without having minted its owner', async () => {
       const appended = await sendFrame(ws, { type: 'task-append', from: SENDER, task_id: 'task-of-s72', message: 'Also fix the lemma.' })
-      assert.equal(appended.error, REFUSAL)
-      const own = await sendFrame(ws, { type: 'delegate', from: SENDER, agent: OWN, description: 'Draft S7.3', message: 'Draft S7.3.' })
-      assert.ok(own.result?.ok, JSON.stringify(own))
+      assert.ok(appended.result?.ok, JSON.stringify(appended))
     })
   } catch (error) {
     failure = error

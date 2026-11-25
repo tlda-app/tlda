@@ -1,5 +1,4 @@
-// The minter reaches the server's agent row from the daemon's mint record, so
-// agents minted before the server recorded `minted_by` itself are covered too.
+// Launch provenance reaches the agent row and survives later metadata merges.
 import assert from 'node:assert/strict'
 import test from 'node:test'
 

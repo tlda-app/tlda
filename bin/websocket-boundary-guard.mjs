@@ -262,7 +262,7 @@ const ALLOWED = {
     count: 1,
     category: 'tooling',
     reason: 'Sends raw `chat`, `delegate` and `task-append` frames over a bare socket to prove the server-side '
-      + 'mint rule refuses a paper agent\'s send to an agent it did not mint and lets each allowed case through. '
+      + 'paper-agent contact, delegation and task follow-ups require no minter permission citation. '
       + 'Same boundary reasoning as test/chat-linters-ingress-wire.test.mjs: the server ingress path is the '
       + 'subject, so the socket bypasses the client transport library. Endpoint: /ws/fleet.',
   },

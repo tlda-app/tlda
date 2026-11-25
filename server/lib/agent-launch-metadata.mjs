@@ -5,7 +5,7 @@ const RECORDED_LAUNCH_META_KEYS = [
   'permissionGrant',
   'launchWarnings',
   'optionsRecorded',
-  // Who minted the agent; the mint rule (mint-rule.mjs) reads it.
+  // Preserve who requested the launch as provenance.
   'minted_by',
 ]
 
