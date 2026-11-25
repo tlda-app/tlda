@@ -1,5 +1,5 @@
 import type React from 'react'
-import { memo } from 'react'
+import { memo, useLayoutEffect, useRef } from 'react'
 import { stopEventPropagation } from 'tldraw'
 import type { Editor } from 'tldraw'
 import { createDocCardBeside, docPlaceCard } from './InlineDocShape'
@@ -16,8 +16,18 @@ const SEARCH_GROUP_INITIAL_LIMIT = 6
 
 // Preserve the result's DOM (including selection and opened folds) when a
 // parent update produces the same HTML. A fresh innerHTML prop rewrites it.
-const SearchResultBody = memo(function SearchResultBody({ html }: { html: string }) {
-  return <div dangerouslySetInnerHTML={{ __html: html }} />
+type MountResultFolds = (root: HTMLElement) => () => void
+
+const SearchResultBody = memo(function SearchResultBody({ html, resultKey, mount }: {
+  html: string
+  resultKey: string
+  mount?: MountResultFolds
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (ref.current && mount) return mount(ref.current)
+  }, [html, resultKey, mount])
+  return <div ref={ref} data-search-result-key={resultKey} dangerouslySetInnerHTML={{ __html: html }} />
 })
 
 // A bare onPointerUp fires on ANY release over the element — including a
@@ -133,6 +143,7 @@ export function FleetSearchResultsView({
   queryError,
   expandedSearchGroups,
   setExpandedSearchGroups,
+  mountResultFolds,
   ctx,
   agents,
   onOpenChatForResult,
@@ -150,6 +161,7 @@ export function FleetSearchResultsView({
   queryError?: string | null
   expandedSearchGroups: Record<string, boolean>
   setExpandedSearchGroups: React.Dispatch<React.SetStateAction<Record<string, boolean>>>
+  mountResultFolds?: MountResultFolds
   ctx: any
   agents: any[]
   onOpenChatForResult: (result: any) => void
@@ -201,9 +213,10 @@ export function FleetSearchResultsView({
     const openDocument = r.type === 'document_content' && !place
       ? () => window.open(appendToken(`${window.location.origin}/?project=${encodeURIComponent(r.project || r.doc)}`), '_blank')
       : null
+    const resultKey = `${groupId}-${r.source || 'result'}-${r.type || r.role || 'row'}-${r.id || i}`
     return (
       <div
-        key={`${groupId}-${r.source || 'result'}-${r.type || r.role || 'row'}-${r.id || i}`}
+        key={resultKey}
         className={`fleet-search-result fleet-search-result-${groupId}`}
         title={place ? 'Tap: card beside this panel. Drag: card where you drop it.' : r.type === 'document_content' ? 'Open document' : undefined}
         onPointerDown={(e) => {
@@ -246,7 +259,7 @@ export function FleetSearchResultsView({
           openDocument()
         }}
       >
-        <SearchResultBody html={lineHtml} />
+        <SearchResultBody html={lineHtml} resultKey={resultKey} mount={mountResultFolds} />
         {r.type !== 'document_content' && (
           <span
             className="search-result-open"

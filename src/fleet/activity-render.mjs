@@ -1482,8 +1482,8 @@ export function renderActivityGroup(group, ctx) {
       const previewText = allLines.length > 3 ? allLines.slice(0, 3).join('\n') : `${fullText.slice(0, 240)}…`
       const previewBody = ctx.renderMarkdown ? ctx.renderMarkdown(esc(previewText)) : esc(previewText)
       const first = seg.items[0]
-      const foldId = first._dbId ?? first._tempId ?? first.timestamp ?? segIndex
-      return `<div class="activity-reasoning-block activity-reasoning-folded fold-collapsible" data-fold-id="${esc(String(foldId))}" style="--fold-lines:3">`
+      const foldId = first._dbId ?? first._tempId ?? (first.timestamp && `${first.from}:${first.timestamp}`)
+      return `<div class="activity-reasoning-block activity-reasoning-folded fold-collapsible" data-fold-id="${esc(String(foldId ?? ''))}" style="--fold-lines:3">`
         + foldCollapseShell('reasoning')
         + `<div class="reasoning-body reasoning-short">${previewBody}</div>`
         + `<div class="reasoning-body reasoning-full" style="display:none">${body}</div>`
@@ -1637,7 +1637,8 @@ export function renderActivityGroup(group, ctx) {
           ? renderPrettyResult(t._toolName, t._prettyResult, ctx, t._toolInput, t.timestamp, t._toolArg, t._inlineAttachments, failed)
           : ''
       const resultHtml = renderResultDigest(t._toolResult, ctx, failed, prettyHtml && isDelegationHelpCall(t._toolName, t._toolInput) ? t._prettyResult : '')
-      return `<div class="tool-line${hasDiff}${failed ? ' tool-failed' : ''}${isArgShortened ? ' tool-line-expandable fold-collapsible' : ''}"${cmdAttr}${t._toolCallId ? ` data-tool-id="${esc(String(t._toolCallId))}"` : ''} data-line="${num}" data-tool-name="${esc(t._toolName || '')}" data-tool-arg="${esc(t._toolArg || '')}"${expandLineAttrs}>`
+      const foldId = t._toolCallId || t._dbId || t._tempId || (t.timestamp && `${t.from}:${t.timestamp}`)
+      return `<div class="tool-line${hasDiff}${failed ? ' tool-failed' : ''}${isArgShortened ? ' tool-line-expandable fold-collapsible' : ''}"${cmdAttr}${t._toolCallId ? ` data-tool-id="${esc(String(t._toolCallId))}"` : ''} data-fold-id="${esc(String(foldId ?? ''))}" data-line="${num}" data-tool-name="${esc(t._toolName || '')}" data-tool-arg="${esc(t._toolArg || '')}"${expandLineAttrs}>`
         + (isArgShortened ? foldCollapseShell('tool-line') : '')
         + `<span class="drag-handle" title="Drag tool call"></span>`
         + `<span class="tool-linenum">${num}</span>`

@@ -2280,7 +2280,7 @@ function useFloatingCollapse(host: HTMLElement) {
 // given as a file carries none in its call, so its activity row draws the
 // stored message here.
 const TASK_BRIEF_CACHE = new Map<string, string>()
-function TaskBriefView({ taskId, renderCtx }: { taskId: string; renderCtx: any }) {
+function TaskBriefView({ taskId, renderCtx, expandedRows }: { taskId: string; renderCtx: any; expandedRows: Set<string> }) {
   const [html, setHtml] = useState(TASK_BRIEF_CACHE.get(taskId) ?? '')
   const [error, setError] = useState('')
   useEffect(() => {
@@ -2300,9 +2300,10 @@ function TaskBriefView({ taskId, renderCtx }: { taskId: string; renderCtx: any }
     }).catch((err: any) => { if (live) setError(err?.message || 'task read failed') })
     return () => { live = false }
   }, [taskId, renderCtx])
+  const rendered = useRenderedFolds(html, expandedRows)
   if (error) return <div className="tool-detail">{`brief of ${taskId} unavailable: ${error}`}</div>
   if (!html) return <div className="tool-detail">{`loading the brief of ${taskId}…`}</div>
-  return <div dangerouslySetInnerHTML={{ __html: html }} />
+  return <div data-semantic-key={taskId} {...rendered} />
 }
 
 function ThreadChatOperationView({
@@ -2409,6 +2410,7 @@ function ThreadChatOperationView({
     const scroller = shell?.closest('.fleet-chat-log') as HTMLElement | null
     const controlY = collapseControlY(collapseRef.current)
     root.querySelectorAll<HTMLElement>('.pretty-more-rows').forEach((moreRows, index) => {
+      if (moreRows.closest('.thread-shell') !== shell) return
       // The row-height change re-renders the anchored list; clear the remembered
       // fold first so its restore pass does not immediately reopen this middle.
       forgetExpansion(moreRows, index)
@@ -2478,6 +2480,10 @@ function closeFold(fold: HTMLElement, kind: string) {
     fold.classList.remove('tool-line-expanded')
     const arg = fold.querySelector('.tool-arg')
     if (arg) arg.innerHTML = fold.getAttribute('data-short-arg-html') ?? ''
+  } else if (kind === 'delegate') {
+    fold.classList.remove('lc-open')
+    const more = fold.querySelector<HTMLElement>('.lc-more')
+    if (more) more.style.display = 'none'
   } else if (kind === 'build') {
     fold.classList.remove('build-result-expanded')
   }
@@ -2487,22 +2493,90 @@ function closeFold(fold: HTMLElement, kind: string) {
 // mounts the folds it draws; a thread card mounts the folds inside the rows it
 // reads, which arrive after the row's own pass.
 function mountFoldCollapses(root: HTMLElement, expandedRows: Set<string>) {
-  const roots: any[] = []
-  root.querySelectorAll<HTMLElement>('.fold-collapse-shell').forEach(shell => {
+  const roots: Array<{ unmount: () => void }> = []
+  const item = root.closest<HTMLElement>('[data-item-key]')?.dataset.itemKey
+  const scope = root.closest<HTMLElement>('[data-semantic-key]')?.dataset.semanticKey
+  const result = root.dataset.searchResultKey
+  // Code fences in regular Markdown use the same header toggle but have no
+  // floating shell. Thread contents arrive later and call this same mount.
+  root.querySelectorAll<HTMLElement>('.code-block-wrap').forEach((wrap, index) => {
+    const toggle = wrap.querySelector<HTMLElement>(':scope > .code-block-header .code-block-toggle')
+    const body = wrap.querySelector<HTMLElement>(':scope > .fold-body, :scope > pre')
+    if (!toggle || !body) return
+    // A tool's result cards follow its line. Earlier streamed tools can move
+    // the card within the group, so count only its own sibling result cards.
+    let tool: Element | null = null
+    let withinTool = 0
+    if (wrap.parentElement?.classList.contains('tool-run-body')) {
+      tool = wrap.previousElementSibling
+      while (tool && !tool.classList.contains('tool-line')) {
+        if (tool.classList.contains('code-block-wrap')) withinTool++
+        tool = tool.previousElementSibling
+      }
+    }
+    const source = tool?.getAttribute('data-fold-id')
+    const key = JSON.stringify([source && !scope ? null : item, scope, result, 'code', source || null, source ? withinTool : index])
+    if (expandedRows.has(key)) {
+      body.classList.remove('code-collapsed')
+      body.style.maxHeight = ''
+      toggle.textContent = 'collapse'
+    }
+    const remember = () => {
+      if (body.classList.contains('code-collapsed')) expandedRows.delete(key)
+      else expandedRows.add(key)
+    }
+    toggle.addEventListener('click', remember)
+    roots.push({ unmount: () => toggle.removeEventListener('click', remember) })
+  })
+  root.querySelectorAll<HTMLElement>('.fold-collapse-shell, .lc-collapse-shell').forEach((shell, index) => {
     const fold = shell.parentElement
     if (!fold || shell.dataset.foldMounted) return
     shell.dataset.foldMounted = '1'
-    const opener = fold.querySelector<HTMLElement>(':scope > .reasoning-expand')
-    const reasoningKey = JSON.stringify([
-      fold.closest<HTMLElement>('[data-item-key]')?.dataset.itemKey,
-      fold.closest<HTMLElement>('[data-semantic-key]')?.dataset.semanticKey,
-      'reasoning', fold.dataset.foldId,
-    ])
-    const remember = () => expandedRows.add(reasoningKey)
-    if (opener) {
-      if (expandedRows.has(reasoningKey)) setReasoningExpanded(fold, true)
-      opener.addEventListener('click', remember)
+    const kind = shell.dataset.foldKind || 'delegate'
+    const source = fold.dataset.foldId || (kind === 'delegate' ? fold.closest<HTMLElement>('[data-msg-id]')?.dataset.msgId : '')
+    const key = JSON.stringify([source && !scope ? null : item, scope, result, kind, source || index])
+    const closedKey = key + ':closed'
+    const remember = (open: boolean) => {
+      if (open) expandedRows.add(key)
+      else expandedRows.delete(key)
+      // A failed build is open by default. Preserve an explicit close, too.
+      if (kind === 'build') {
+        if (open) expandedRows.delete(closedKey)
+        else expandedRows.add(closedKey)
+      }
     }
+    let control: HTMLElement | null = null
+    let clicked = () => remember(true)
+    if (kind === 'reasoning') {
+      control = fold.querySelector(':scope > .reasoning-expand')
+      if (expandedRows.has(key)) setReasoningExpanded(fold, true)
+    } else if (kind === 'tool-line') {
+      control = fold
+      if (expandedRows.has(key)) {
+        fold.classList.add('tool-line-expanded')
+        const arg = fold.querySelector('.tool-arg')
+        if (arg) arg.innerHTML = fold.dataset.fullArgHtml ?? ''
+      }
+      clicked = () => remember(fold.classList.contains('tool-line-expanded'))
+    } else if (kind === 'delegate') {
+      control = fold.querySelector('.lc-expand-btn')
+      const more = fold.querySelector<HTMLElement>('.lc-more')
+      const open = () => {
+        fold.classList.add('lc-open')
+        if (more) more.style.display = ''
+      }
+      if (expandedRows.has(key)) open()
+      clicked = () => {
+        open()
+        remember(true)
+      }
+    } else if (kind === 'build') {
+      control = fold.querySelector(':scope > .build-result-header')
+      if (expandedRows.has(key)) fold.classList.add('build-result-expanded')
+      if (expandedRows.has(closedKey)) fold.classList.remove('build-result-expanded')
+      clicked = () => remember(fold.classList.toggle('build-result-expanded'))
+    }
+    control?.addEventListener('click', clicked)
     const reactRoot = createRoot(shell)
     reactRoot.render(
       <LcCollapseButton
@@ -2511,14 +2585,14 @@ function mountFoldCollapses(root: HTMLElement, expandedRows: Set<string>) {
           stopEventPropagation(event)
           const scroller = fold.closest('.fleet-chat-log') as HTMLElement | null
           const controlY = collapseControlY(shell.querySelector('.semantic-operation-collapse') as HTMLElement | null)
-          if (opener) expandedRows.delete(reasoningKey)
-          closeFold(fold, shell.dataset.foldKind || '')
+          if (control) remember(false)
+          closeFold(fold, kind)
           landCollapsedRemnant(scroller, fold, controlY)
         }}
       />,
     )
     roots.push({ unmount: () => {
-      opener?.removeEventListener('click', remember)
+      control?.removeEventListener('click', clicked)
       delete shell.dataset.foldMounted
       reactRoot.unmount()
     } })
@@ -2526,11 +2600,29 @@ function mountFoldCollapses(root: HTMLElement, expandedRows: Set<string>) {
   return roots
 }
 
-function TaskCallView({ descriptor, renderCtx, host }: { descriptor: any; renderCtx: any; host: HTMLElement }) {
+// These semantic bodies render their own HTML after their asynchronous reads.
+function useRenderedFolds(html: string, expandedRows: Set<string>) {
+  const ref = useRef<HTMLDivElement>(null)
+  const contents = useMemo(() => ({ __html: html }), [html])
+  useLayoutEffect(() => {
+    if (!ref.current) return
+    const mounts = mountFoldCollapses(ref.current, expandedRows)
+    return () => { for (const mount of mounts) mount.unmount() }
+  }, [html, expandedRows])
+  return { ref, dangerouslySetInnerHTML: contents }
+}
+
+function TaskCallView({ descriptor, renderCtx, host, expandedRows, foldKey }: {
+  descriptor: any
+  renderCtx: any
+  host: HTMLElement
+  expandedRows: Set<string>
+  foldKey: string
+}) {
   const [resolved, setResolved] = useState<any>(null)
   const [error, setError] = useState('')
-  const [expanded, setExpanded] = useState(false)
-  const [details, setDetails] = useState(false)
+  const [expanded, setExpanded] = useState(() => expandedRows.has(foldKey + ':message'))
+  const [details, setDetails] = useState(() => expandedRows.has(foldKey + ':details'))
   const call = descriptor.call
   useEffect(() => {
     let live = true
@@ -2553,11 +2645,16 @@ function TaskCallView({ descriptor, renderCtx, host }: { descriptor: any; render
       return agent ? agentDisplayLabel(agent) : renderCtx.agentLabel?.(id)
     },
   }), [agents, renderCtx])
+  const rendered = useRenderedFolds(renderTaskCallCard(resolved || call, labelCtx, {
+    expanded, details, error, loading: !resolved && !error,
+  }), expandedRows)
   const open = expanded || details
   const collapse = (event: any) => {
     stopEventPropagation(event)
     const scroller = host.closest('.fleet-chat-log') as HTMLElement | null
     const y = collapseControlY(event.currentTarget)
+    expandedRows.delete(foldKey + ':message')
+    expandedRows.delete(foldKey + ':details')
     flushSync(() => { setExpanded(false); setDetails(false) })
     landCollapsedRemnant(scroller, host, y)
   }
@@ -2569,11 +2666,10 @@ function TaskCallView({ descriptor, renderCtx, host }: { descriptor: any; render
       const button = (event.target as HTMLElement).closest('[data-task-call-open]') as HTMLElement | null
       if (!button) return
       stopEventPropagation(event)
+      expandedRows.add(foldKey + ':' + button.dataset.taskCallOpen)
       if (button.dataset.taskCallOpen === 'message') setExpanded(true)
       else setDetails(true)
-    }} dangerouslySetInnerHTML={{ __html: renderTaskCallCard(resolved || call, labelCtx, {
-      expanded, details, error, loading: !resolved && !error,
-    }) }} />
+    }} data-semantic-key={foldKey} {...rendered} />
   </div>
 }
 
@@ -2609,7 +2705,11 @@ function SemanticChatOperationView({
   currentProject,
   hostShapeId,
   pageSize,
+  expandedRows,
+  itemKey,
 }: {
+  expandedRows: Set<string>
+  itemKey: string
   descriptor: any
   renderCtx: any
   currentProject?: string
@@ -2623,7 +2723,13 @@ function SemanticChatOperationView({
   const [error, setError] = useState('')
   const [searched, setSearched] = useState(false)
   const [hasMore, setHasMore] = useState(true)
-  const [expandedSearchGroups, setExpandedSearchGroups] = useState<Record<string, boolean>>({})
+  const groupPrefix = JSON.stringify([itemKey, descriptor.semanticKey, 'search-group']) + ':'
+  const [expandedSearchGroups, setExpandedSearchGroups] = useState<Record<string, boolean>>(() =>
+    Object.fromEntries([...expandedRows].filter(key => key.startsWith(groupPrefix)).map(key => [key.slice(groupPrefix.length), true])))
+  const mountResultFolds = useCallback((root: HTMLElement) => {
+    const mounts = mountFoldCollapses(root, expandedRows)
+    return () => { for (const mount of mounts) mount.unmount() }
+  }, [expandedRows])
   const loadedRef = useRef(false)
   const searchVisibleLimitRef = useRef(pageSize)
   const nextBeforeRef = useRef<string | null>(null)
@@ -2678,7 +2784,6 @@ function SemanticChatOperationView({
         nextBeforeRef.current = null
         setHasMore(false)
       }
-      setExpandedSearchGroups({})
     } catch (err: any) {
       setError(err?.message || 'search failed')
     } finally {
@@ -2691,7 +2796,6 @@ function SemanticChatOperationView({
     setSearched(false)
     setError('')
     setHasMore(true)
-    setExpandedSearchGroups({})
     loadedRef.current = false
     searchVisibleLimitRef.current = pageSize
     nextBeforeRef.current = null
@@ -2736,7 +2840,15 @@ function SemanticChatOperationView({
           searched={searched}
           queryError={error}
           expandedSearchGroups={expandedSearchGroups}
-          setExpandedSearchGroups={setExpandedSearchGroups}
+          setExpandedSearchGroups={update => {
+            const groups = typeof update === 'function' ? update(expandedSearchGroups) : update
+            for (const [id, open] of Object.entries(groups)) {
+              if (open) expandedRows.add(groupPrefix + id)
+              else expandedRows.delete(groupPrefix + id)
+            }
+            setExpandedSearchGroups(groups)
+          }}
+          mountResultFolds={mountResultFolds}
           ctx={renderCtx}
           agents={renderCtx.getAgents?.() || []}
           onOpenChatForResult={openChatForResult}
@@ -3963,9 +4075,10 @@ export const ChatMessageRow = memo(function ChatMessageRow({
       // button (regressed in 1bbe00cc0, fixed here).
       root.render(
         descriptor.kind === 'task-call'
-          ? <TaskCallView descriptor={descriptor} renderCtx={semanticRenderCtx} host={body} />
+          ? <TaskCallView descriptor={descriptor} renderCtx={semanticRenderCtx} host={body} expandedRows={expanded}
+              foldKey={JSON.stringify([itemKey, 'task-call', descriptor.call.callId || descriptor.call.eventId || descriptor.call.timestamp])} />
           : descriptor.kind === 'task'
-          ? <TaskBriefView taskId={String(descriptor.task_id || '')} renderCtx={semanticRenderCtx} />
+          ? <TaskBriefView taskId={String(descriptor.task_id || '')} renderCtx={semanticRenderCtx} expandedRows={expanded} />
           : descriptor.kind === 'thread'
           ? <ThreadChatOperationView
               descriptor={descriptor}
@@ -3985,72 +4098,41 @@ export const ChatMessageRow = memo(function ChatMessageRow({
               currentProject={currentProject}
               hostShapeId={hostShapeId}
               pageSize={semanticOperationPageSize}
+              expandedRows={expanded}
+              itemKey={itemKey}
             />
           </EditorContext.Provider>,
       )
       semanticRoots.push(root)
     })
-    // Mount the borrowed edge collapse control into each delegate card that has
-    // a body. Same component family as the thread mount above: one React root
-    // per card, unmounted with the row.
-    const lcRoots: any[] = []
-    el.querySelectorAll<HTMLElement>('.lc-collapse-shell').forEach(shell => {
-      const card = shell.closest('.lifecycle-card') as HTMLElement | null
-      if (!card) return
-      const root = createRoot(shell)
-      root.render(
-        <LcCollapseButton
-          host={card}
-          onCollapse={(event: any) => {
-            stopEventPropagation(event)
-            const scroller = card.closest('.fleet-chat-log') as HTMLElement | null
-            const controlY = collapseControlY(shell.querySelector('.semantic-operation-collapse') as HTMLElement | null)
-            const more = card.querySelector('.lc-more') as HTMLElement | null
-            if (more) more.style.display = 'none'
-            card.classList.remove('lc-open')
-            landCollapsedRemnant(scroller, card, controlY)
-            const itemRow = shell.closest('[data-item-key]') as HTMLElement | null
-            if (itemRow && more) {
-              const allMores = Array.from(itemRow.querySelectorAll('.lc-more'))
-              expanded.delete(`${itemKey}:lc:${Math.max(0, allMores.indexOf(more))}`)
-            }
-          }}
-        />,
-      )
-      lcRoots.push(root)
-    })
     const foldRoots = mountFoldCollapses(el, expanded)
-    // Restore delegation-body expand state (each card keyed by index within the row)
-    el.querySelectorAll('.lc-more').forEach((more, i) => {
-      if (expanded.has(`${itemKey}:lc:${i}`)) {
-        (more as HTMLElement).style.display = ''
-        ;(more as HTMLElement).closest('.lifecycle-card')?.classList.add('lc-open')
-      }
-    })
-    // Restore code-block expand state (each block keyed by index within the row)
-    el.querySelectorAll('.code-block-wrap').forEach((wrap, i) => {
-      if (expanded.has(`${itemKey}:code:${i}`)) {
-        const body = wrap.querySelector('.fold-body, pre') as HTMLElement | null
-        if (body) { body.classList.remove('code-collapsed'); body.style.maxHeight = '' }
-        const toggle = wrap.querySelector('.code-block-toggle') as HTMLElement | null
-        if (toggle) toggle.textContent = 'collapse'
-      }
-    })
     if (probe.isEnabled('chat')) {
       const dt = performance.now() - t0
       if (dt > 1) probe.record('chat', 'chat-row-layout-restore', dt, { itemKey })
     }
     return () => {
       for (const root of semanticRoots) root.unmount()
-      for (const root of lcRoots) root.unmount()
       for (const root of foldRoots) root.unmount()
     }
   }, [processed, itemKey, expandedRowsRef, semanticRenderCtx, currentProject, hostShapeId, semanticOperationPageSize, editor])
 
+  const toggleThreadMiddle = (event: React.MouseEvent<HTMLDivElement>) => {
+    const button = (event.target as HTMLElement).closest<HTMLElement>('.pretty-expand-btn')
+    const more = button?.parentElement?.querySelector<HTMLElement>(':scope > .pretty-more-rows')
+    if (!button || !more) return
+    const open = more.style.display === 'none'
+    button.dataset.collapsedLabel ||= button.textContent || 'Expand'
+    more.style.display = open ? '' : 'none'
+    button.textContent = open ? '' : button.dataset.collapsedLabel
+    button.classList.toggle('thread-fold-open', open)
+    button.closest('.thread-shell')?.classList.toggle('thread-middle-open', open)
+    const index = Array.from(event.currentTarget.querySelectorAll('.pretty-expand-btn')).indexOf(button)
+    const key = prettyFoldKey(itemKey, button, Math.max(0, index))
+    if (open) expandedRowsRef.current.add(key)
+    else expandedRowsRef.current.delete(key)
+  }
   return (
-    <>
-      <div ref={divRef} data-item-key={itemKey} dangerouslySetInnerHTML={{ __html: processed }} />
-    </>
+    <div ref={divRef} data-item-key={itemKey} onClick={toggleThreadMiddle} dangerouslySetInnerHTML={{ __html: processed }} />
   )
 }, (prev, next) => prev.html === next.html && prev.postProcess === next.postProcess && prev.itemKey === next.itemKey && prev.expandedRowsRef === next.expandedRowsRef && prev.currentProject === next.currentProject && prev.semanticRenderCtx === next.semanticRenderCtx && prev.hostShapeId === next.hostShapeId && prev.semanticOperationPageSize === next.semanticOperationPageSize && prev.editor === next.editor)
 
@@ -6681,26 +6763,6 @@ function FleetChatInner({ shape }: { shape: any }) {
         }
         return
       }
-      // Expand delegation body (full message + criteria). Expand-only: collapse
-      // is the borrowed thread edge control, which rides the viewport instead
-      // of scrolling away with the top of a giant card (Skip, 2026-09-27).
-      const lcExpand = (e.target as HTMLElement).closest('.lc-expand-btn') as HTMLElement | null
-      if (lcExpand) {
-        const card = lcExpand.closest('.lifecycle-card') as HTMLElement | null
-        const more = card?.querySelector('.lc-more') as HTMLElement | null
-        if (more) {
-          more.style.display = ''
-          card?.classList.add('lc-open')
-          const itemRow = lcExpand.closest('[data-item-key]') as HTMLElement | null
-          const itemKey = itemRow?.getAttribute('data-item-key')
-          if (itemRow && itemKey) {
-            const allMores = Array.from(itemRow.querySelectorAll('.lc-more'))
-            const key = `${itemKey}:lc:${Math.max(0, allMores.indexOf(more))}`
-            expandedRowsRef.current.add(key)
-          }
-        }
-        return
-      }
       // Approve/deny buttons on permission prompt cards
       const lcApproveBtn = (e.target as HTMLElement).closest('.lc-approve-btn') as HTMLElement | null
       if (lcApproveBtn) {
@@ -6795,74 +6857,7 @@ function FleetChatInner({ shape }: { shape: any }) {
           return
         }
       }
-      // Build result card — toggle expand/collapse
-      const buildHeader = (e.target as HTMLElement).closest('.build-result-header') as HTMLElement
-      if (buildHeader) {
-        const card = buildHeader.closest('.build-result-card') as HTMLElement
-        if (card) {
-          card.classList.toggle('build-result-expanded')
-          return
-        }
-      }
-      // Code block fold/unfold — track in expandedRowsRef so state survives re-renders
-      const codeToggle = (e.target as HTMLElement).closest('.code-block-toggle') as HTMLElement
-      if (codeToggle) {
-        const wrap = codeToggle.closest('.code-block-wrap') as HTMLElement
-        const itemRow = codeToggle.closest('[data-item-key]') as HTMLElement
-        if (wrap && itemRow) {
-          const itemKey = itemRow.getAttribute('data-item-key')
-          const allWraps = Array.from(itemRow.querySelectorAll('.code-block-wrap'))
-          const idx = allWraps.indexOf(wrap)
-          const key = `${itemKey}:code:${idx}`
-          const pre = wrap.querySelector('.fold-body, pre')
-          if (pre) {
-            // Inline onclick already toggled the class, so check current state
-            const isNowExpanded = !pre.classList.contains('code-collapsed')
-            if (isNowExpanded) expandedRowsRef.current.add(key)
-            else expandedRowsRef.current.delete(key)
-          }
-        }
-      }
-      // Expand tool result (show more search results / earlier thread messages)
-      const expandBtn = (e.target as HTMLElement).closest('.pretty-expand-btn') as HTMLElement
-      if (expandBtn) {
-        // Only the thread card's gap marker reaches here now. The search card's
-        // expand/collapse pair was deleted along with the clipped preview it
-        // toggled, so `.semantic-chat-operation` -- emitted only by that card --
-        // no longer contains a `.pretty-expand-btn`, and the ownership check
-        // that used to disambiguate the two went with it.
-        //
-        // This says nothing about the search card having no way to reveal more.
-        // It does, and the controls are React, in FleetSearchResultsView -- so
-        // they are invisible to a grep for `.pretty-expand-btn` and this comment
-        // reads as though the affordance is gone. It nearly sent an agent to
-        // investigate a deletion that had not happened.
-        const moreRows = expandBtn.parentElement?.querySelector('.pretty-more-rows') as HTMLElement
-        if (moreRows) {
-          const wasExpanded = moreRows.style.display !== 'none'
-          if (!expandBtn.dataset.collapsedLabel) {
-            expandBtn.dataset.collapsedLabel = expandBtn.textContent || 'Expand'
-          }
-          moreRows.style.display = wasExpanded ? 'none' : ''
-          // Open, the marker stops being a control and becomes the fold line --
-          // Skip: "the expand doesn't flip to collapse when expanded but almost
-          // vanishes. perhaps just a faint line running from spine across the
-          // card like a fold line." Collapsing is the spine's job from here.
-          expandBtn.textContent = wasExpanded ? (expandBtn.dataset.collapsedLabel || 'Expand') : ''
-          expandBtn.classList.toggle('thread-fold-open', !wasExpanded)
-          // The floating collapse only exists while there is something to
-          // collapse; see ThreadChatOperationView.
-          expandBtn.closest('.thread-shell')?.classList.toggle('thread-middle-open', !wasExpanded)
-          const itemKey = expandBtn.closest('[data-item-key]')?.getAttribute('data-item-key')
-          if (itemKey) {
-            const allBtns = Array.from(expandBtn.closest('[data-item-key]')?.querySelectorAll('.pretty-expand-btn') || [])
-            const key = prettyFoldKey(itemKey, expandBtn, Math.max(0, allBtns.indexOf(expandBtn)))
-            if (wasExpanded) expandedRowsRef.current.delete(key)
-            else expandedRowsRef.current.add(key)
-          }
-        }
-        return
-      }
+
 	      const img = (e.target as HTMLElement).closest('img') as HTMLImageElement
 	      if (!img) return
 	      e.stopPropagation()

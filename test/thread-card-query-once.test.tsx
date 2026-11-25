@@ -76,10 +76,14 @@ for (const [key, value] of Object.entries({
   Reflect.set(globalThis, key, value)
 }
 
-const { renderActivityGroup } = await import('../src/fleet/activity-render.mjs')
+const { renderChatLine } = await import('../src/fleet/chat-render.mjs')
+const { renderMarkdown } = await import('../src/fleet/utils.mjs')
+const { renderActivityGroup, foldCollapseShell } = await import('../src/fleet/activity-render.mjs')
 const { ChatMessageRow } = await import('../src/shapes/FleetChatShape')
 
 const renderCtx = () => ({
+  isHumanId: (id: string) => id === "fleet:skip",
+  sendTargets: [],
   agentLabel: (id: any) => String(id),
   getNickClass: () => 'nick-agent-0',
   getAgents: () => [],
@@ -89,6 +93,8 @@ const renderCtx = () => ({
   langFromFilePath: () => '',
   viewerIsHuman: true,
 })
+
+const recorded = JSON.parse(readFileSync(new URL('../tests/fixtures/fold-collapse-recorded-events.json', import.meta.url), 'utf8')).events
 
 let calls: any[][] = []
 let answer: (...args: any[]) => Promise<any[]> = async () => []
@@ -245,9 +251,7 @@ test('a thread card searches again when its arguments change, once per change', 
 })
 
 test('an open recorded reasoning block survives updated activity and virtual row remount until closed', async () => {
-  const stored = JSON.parse(readFileSync(new URL('../tests/fixtures/fold-collapse-recorded-events.json', import.meta.url), 'utf8'))
-  const event = stored.events.find((e: any) => e.id === 10669115)
-  const thinking = { _dbId: event.id, from: event.agent, timestamp: event.ts, _toolName: event.tool, _toolArg: event.arg }
+  const thinking = recordedActivity(10669115)
   const render = (more: string) => renderActivityGroup([{ ...thinking, _toolArg: thinking._toolArg + more }], renderCtx())
   const remembered = { current: new Set<string>() }
   let row = mountRow(remembered)
@@ -268,5 +272,194 @@ test('an open recorded reasoning block survives updated activity and virtual row
   })
   await row.render(render(' done'))
   assert.equal(full().style.display, 'none')
+  await row.unmount()
+})
+
+const context = { ...renderCtx(), foldHeights: { write: 3, md: 3, diff: 3 }, isHumanId: () => false, sendTargets: [] }
+const lines = Array.from({ length: 18 }, (_, i) => 'line ' + i).join('\n')
+
+function recordedActivity(id: number) {
+  const ev = recorded.find((event: any) => event.id === id)
+  return { _dbId: id, from: ev.agent, timestamp: ev.ts, _toolName: ev.tool, _toolArg: ev.arg, _toolInput: ev.input }
+}
+
+for (const [label, activity] of [
+  ['recorded Bash', recordedActivity(10680918)],
+  ['write', { _toolName: 'Write', _toolInput: { file_path: 'a.js', content: lines } }],
+  ['Markdown write', { _toolName: 'Write', _toolInput: { file_path: 'a.md', content: lines } }],
+  ['TeX write', { _toolName: 'Write', _toolInput: { file_path: 'a.tex', content: lines } }],
+  ['edit diff', { _toolName: 'Edit', _toolInput: { file_path: 'a.txt', old_string: lines, new_string: lines + ' changed' } }],
+] as const) {
+  test(label + ' keeps the header and floating close in sync across row replacement', async () => {
+    const row = mountRow()
+    const html = renderActivityGroup([{ from: 'fleet:writer', ...activity }], context)
+    const body = () => row.container.querySelector<HTMLElement>('.code-block-wrap > :is(.fold-body, pre)')!
+    await row.render(html)
+    assert.ok(body().classList.contains('code-collapsed'))
+    row.container.querySelector<HTMLElement>('.code-block-toggle')!.click()
+    await row.render(html + '<p>next message</p>')
+    assert.equal(body().classList.contains('code-collapsed'), false)
+    await act(async () => {
+      row.container.querySelector('.code-block-wrap .semantic-operation-collapse')!.dispatchEvent(new dom.window.Event('pointerup', { bubbles: true }))
+    })
+    await row.render(html)
+    assert.ok(body().classList.contains('code-collapsed'))
+    await row.unmount()
+  })
+}
+
+test('shortened tool arguments, delegation body and build header retain independent choices', async () => {
+  const row = mountRow()
+  const card = renderChatLine({ _evType: 'delegate', _taskId: 'test', from: 'fleet:writer',
+    recipients: ['fleet:reader'], _message: 'Read the draft', _criteria: ['report'], _dbId: '9' }, context)
+  // Build markup is normally emitted by FleetChatInner's build-result branch.
+  const build = '<div class="build-result-card build-result-expanded">' + foldCollapseShell('build')
+    + '<div class="build-result-header">Failed build</div><div class="build-result-body">detail</div></div>'
+  const html = renderActivityGroup([recordedActivity(10669117)], context) + card + build
+  const get = (sel: string) => row.container.querySelector<HTMLElement>(sel)!
+  await row.render(html)
+  get('.tool-line-expandable').click()
+  get('.lc-expand-btn').click()
+  get('.build-result-header').click()
+  await row.render(html + '<p>next</p>')
+  assert.ok(get('.tool-line-expandable').classList.contains('tool-line-expanded'))
+  assert.equal(get('.tool-arg').innerHTML, get('.tool-line-expandable').dataset.fullArgHtml)
+  assert.equal(get('.lc-more').style.display, '')
+  assert.equal(get('.build-result-card').classList.contains('build-result-expanded'), false)
+  get('.build-result-header').click()
+  await act(async () => {
+    for (const selector of ['.tool-line-expandable', '.lifecycle-card']) {
+      get(selector + ' .semantic-operation-collapse').dispatchEvent(new dom.window.Event('pointerup', { bubbles: true }))
+    }
+  })
+  await row.render(html)
+  assert.equal(get('.tool-line-expandable').classList.contains('tool-line-expanded'), false)
+  assert.equal(get('.lc-more').style.display, 'none')
+  assert.ok(get('.build-result-card').classList.contains('build-result-expanded'))
+  await row.unmount()
+})
+
+test('a reasoning fold inside asynchronously read thread rows restores after the parent is replaced', async () => {
+  const ev = recordedActivity(10669115)
+  answer = async () => [{ source: 'fleet', id: ev._dbId, type: 'activity', from: ev.from, timestamp: ev.timestamp,
+    text: ev._toolName, metadata: { tool: ev._toolName, arg: ev._toolArg } }]
+  const row = mountRow()
+  const draw = (n: number) => rowHtml(n, { agent: 'skip', since: '7h', page_size: 120 })
+  await row.render(draw(0))
+  await settle()
+  row.container.querySelector<HTMLElement>('.thread-shell .reasoning-expand')!.click()
+  await row.render(draw(1))
+  await settle()
+  assert.equal(row.container.querySelector<HTMLElement>('.thread-shell .reasoning-full')!.style.display, '')
+  await row.unmount()
+})
+
+test('task-call message and details restore on remount and clear on floating close', async () => {
+  const row = mountRow()
+  const html = renderActivityGroup([{ from: 'fleet:writer', _dbId: 71, _toolName: 'mcp__tlda__report',
+    _toolInput: { summary: lines.repeat(8) } }], context)
+  const get = (sel: string) => row.container.querySelector<HTMLElement>(sel)
+  await row.render(html)
+  for (const part of ['message', 'details']) {
+    await act(async () => { get('[data-task-call-open="' + part + '"]')!.click() })
+  }
+  await row.render(html + '<p>later</p>')
+  assert.ok(get('.task-call-card pre.tool-detail'))
+  assert.equal(get('[data-task-call-open="message"]'), null)
+  await act(async () => {
+    get('.semantic-operation-collapse')!.dispatchEvent(new dom.window.Event('pointerup', { bubbles: true }))
+  })
+  await row.render(html)
+  assert.ok(get('[data-task-call-open="message"]'))
+  assert.ok(get('[data-task-call-open="details"]'))
+  await row.unmount()
+})
+
+test('semantic search retains revealed result groups when streamed activity remounts the card', async () => {
+  answer = async () => threadEvents(12)
+  const row = mountRow()
+  const search = { from: 'fleet:caller', timestamp: '2026-11-23T08:30:00.000Z', _toolName: 'mcp__tlda__search', _toolInput: { query: 'semantic-fold-control' } }
+  const html = renderActivityGroup([search], context)
+  await row.render(html)
+  await settle()
+  const before = row.container.querySelectorAll('.fleet-search-result').length
+  const more = row.container.querySelector<HTMLElement>('.fleet-search-load-more')!
+  assert.ok(more)
+  await act(async () => {
+    for (const type of ['pointerdown', 'pointerup']) more.dispatchEvent(new dom.window.MouseEvent(type, { bubbles: true }))
+  })
+  const after = row.container.querySelectorAll('.fleet-search-result').length
+  assert.equal(after, 12)
+  assert.ok(after > before)
+  await row.render(html + '<p>new activity</p>')
+  await settle()
+  assert.equal(row.container.querySelectorAll('.fleet-search-result').length, after)
+  await row.unmount()
+})
+
+test('prepending a tool does not move the open code fold onto the new tool', async () => {
+  const row = mountRow()
+  const bash = recordedActivity(10680918)
+  const write = { from: bash.from, _dbId: 995, _toolName: 'Write', _toolInput: { file_path: 'fresh.js', content: lines } }
+  await row.render(renderActivityGroup([bash], context))
+  row.container.querySelector<HTMLElement>('.code-block-toggle')!.click()
+  await row.render(renderActivityGroup([write, bash], context))
+  const cards = row.container.querySelectorAll('.code-card')
+  assert.equal(cards.length, 2)
+  assert.ok(cards[0].querySelector(':scope > .code-collapsed'))
+  assert.equal(cards[1].querySelector(':scope > .code-collapsed'), null)
+  await row.unmount()
+})
+
+test('the thread gap remembers its range across replacements and floating Collapse clears it', async () => {
+  answer = async () => threadEvents(24)
+  const row = mountRow()
+  const draw = (n: number) => rowHtml(n, { agent: 'skip', since: '8h', page_size: 120 })
+  const middle = () => row.container.querySelector<HTMLElement>('.pretty-more-rows')!
+  await row.render(draw(0))
+  await settle()
+  assert.equal(middle().style.display, 'none')
+  row.container.querySelector<HTMLElement>('.pretty-expand-btn')!.click()
+  await row.render(draw(1))
+  await settle()
+  assert.equal(middle().style.display, '')
+  await act(async () => {
+    row.container.querySelector('.thread-shell > .semantic-operation-collapse')!.dispatchEvent(new dom.window.Event('pointerup', { bubbles: true }))
+  })
+  await row.render(draw(2))
+  await settle()
+  assert.equal(middle().style.display, 'none')
+  await row.unmount()
+})
+
+test('the long single-line Show all control survives an inbound sibling message', async () => {
+  const row = mountRow()
+  const activity = recordedActivity(10669115)
+  const html = renderActivityGroup([{ ...activity, _toolArg: activity._toolArg.replace(/\s+/g, ' ') }], context)
+  await row.render(html)
+  const control = row.container.querySelector<HTMLElement>('.reasoning-expand')!
+  assert.match(control.textContent!, /show all \(1 lines\)/)
+  control.click()
+  await row.render(html + '<p>incoming</p>')
+  assert.equal(row.container.querySelector<HTMLElement>('.reasoning-full')!.style.display, '')
+  await row.unmount()
+})
+
+test('fenced code inside one semantic result stays open without opening a sibling result', async () => {
+  const code = ['\u0060\u0060\u0060js', lines, '\u0060\u0060\u0060'].join('\n')
+  answer = async () => threadEvents(2).map(event => ({ ...event, text: code }))
+  const row = mountRow()
+  const search = { from: 'fleet:caller', timestamp: '2026-11-23T08:30:00.000Z', _toolName: 'mcp__tlda__search', _toolInput: { query: 'two code results' } }
+  const html = renderActivityGroup([search], context)
+  const ctx = { ...context, renderMarkdown }
+  await row.render(html, ctx)
+  await settle()
+  const toggles = () => row.container.querySelectorAll<HTMLElement>('.fleet-search-result .code-block-toggle')
+  assert.equal(toggles().length, 2)
+  toggles()[1].click()
+  await row.render(html + '<p>later</p>', ctx)
+  await settle()
+  assert.match(toggles()[0].textContent!, /show all/)
+  assert.equal(toggles()[1].textContent, 'collapse')
   await row.unmount()
 })
