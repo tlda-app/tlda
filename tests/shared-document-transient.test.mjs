@@ -18,7 +18,7 @@ process.env.TLDA_CONFIG_DIR = configDir
 writeFileSync(join(configDir, 'server.yaml'), `uploadDir: ${JSON.stringify(uploadsDir)}\n`)
 
 const express = (await import('express')).default
-const { initProjectStore, closeProjectStore, createProject, readProject, sourceLifecycleStore, readProjectPartsManifest, writeProjectPartsManifest, projectPartsRoot } = await import('../server/lib/project-store.mjs')
+const { initProjectStore, closeProjectStore, createProject, readProject, projectDocumentRoots, sourceLifecycleStore, readProjectPartsManifest, writeProjectPartsManifest, projectPartsRoot } = await import('../server/lib/project-store.mjs')
 await initProjectStore(projectsDir)
 const { default: projectsRouter } = await import('../server/routes/projects.mjs')
 const { listProjectPartColumns } = await import('../server/lib/document-columns.mjs')
@@ -122,6 +122,34 @@ test('an uploaded chip still commits exactly as before: same path, bytes, head a
   const listing = await call(instance, 'GET', `/${PAPER}/parts`)
   assert.deepEqual(listing.body.filter(row => row.file === res.body.outputFile).map(row => row.source.file), [res.body.projectPath])
   assert.equal((await readProjectPartsManifest(PAPER)).parts.length, 0, 'the accepted source is listed without a second storage copy')
+})
+
+test('Parts lists a servable legacy Markdown root tagged svg once, without listing an undeclared neighbor', async () => {
+  const name = 'legacy-root-copy'
+  const roots = [
+    { path: 'main.tex', format: 'svg' }, { path: 'notes.markdown', format: 'svg' },
+    { path: 'included.md', format: 'markdown' }, { path: 'slides.md', format: 'slides' },
+  ]
+  createProject({ name, mainFile: 'main.tex', format: 'svg', documentRoots: roots })
+  const source = join(projectsDir, name, 'source')
+  writeFileSync(join(source, 'main.tex'), '\\documentclass{article}\n')
+  writeFileSync(join(source, 'notes.markdown'), '# Filed notes\n\n[Details](included.md)\n')
+  writeFileSync(join(source, 'included.md'), '# Details\n')
+  writeFileSync(join(source, 'slides.md'), '# Talk\n')
+  writeFileSync(join(source, 'neighbor.md'), '# Not declared\n')
+  const { app: instance } = app()
+  assert.deepEqual((await readProject(name)).documentRoots, roots)
+  const files = await call(instance, 'GET', `/${name}/files`)
+  assert.ok((await projectDocumentRoots(name)).some(root => root.path === 'notes.markdown' && root.format === 'markdown'))
+  assert.ok(files.body.documents.some(row => row.sourceFile === 'notes.markdown' && row.format === 'markdown'))
+  const { listLazyMarkdownColumns } = await import('../server/lib/document-columns.mjs')
+  assert.equal((await listLazyMarkdownColumns(name, { outputFile: 'notes.html' }))[0].sourceFile, 'notes.markdown')
+  const listed = await call(instance, 'GET', `/${name}/parts`)
+  assert.equal(listed.status, 200)
+  assert.deepEqual(listed.body.map(row => [row.file, row.source.file]), [
+    ['notes.html', 'notes.markdown'], ['included.html', 'included.md'],
+  ], 'keeps the previously listed explicit Markdown root and does not reclassify the declared slides')
+  assert.deepEqual((await readProject(name)).documentRoots, roots)
 })
 
 test('another project\'s Markdown document is committed through the same click path, as a copy at its head', async () => {

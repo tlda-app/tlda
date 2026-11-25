@@ -309,7 +309,7 @@ export function spatialDocumentIdentity(
   url: string,
   meta: Record<string, unknown>,
 ) {
-  const durableKey = meta.sharedDocPath || meta.materializedFile
+  const durableKey = meta.spatialWorldIdentity || meta.sharedDocPath || meta.materializedFile
   if (typeof durableKey === 'string' && durableKey) return durableKey
   const stableUrl = url.replace(/([?&])t=\d+(&|$)/, '$1').replace(/[?&]$/, '')
   return `${title}\0${stableUrl}`

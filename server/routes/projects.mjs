@@ -1164,8 +1164,16 @@ router.get('/:name/parts', requireRead, async (req, res) => {
   const columns = await listProjectPartColumns(req.params.name)
   // Clicked files are durable document roots in project source, not copies
   // in the parts manifest. List them at their actual served address.
+  let computedRoots
   for (const root of normalizeDocumentRoots(project.documentRoots, project)) {
-    if (root.format !== 'markdown' || root.path === project.mainFile) continue
+    if (root.path === project.mainFile) continue
+    if (root.format !== 'markdown') {
+      // Older declarations can carry the parent TeX project's svg tag.
+      // Use the same computed identity as Files and the Markdown reader.
+      if (root.format !== 'svg' || !/\.(md|markdown)$/i.test(root.path)) continue
+      computedRoots ??= await projectDocumentRoots(req.params.name, { project })
+      if (!computedRoots.some(doc => doc.path === root.path && doc.format === 'markdown')) continue
+    }
     const outputFile = markdownColumnFileForSource(root.path)
     if (columns.some(column => column.file === outputFile)) continue
     const column = await markdownProjectRootColumn(req.params.name, root.path)

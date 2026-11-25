@@ -15,7 +15,7 @@ import { closeProjectStore, initProjectStore, projectPartsRoot, readProjectParts
 const SENDER_BYTES = '# Sender notes\n\nas written in the sender checkout.\n'
 const EVENT_ID = 7
 
-async function withPartsServer({ sender, machine = null }, fn) {
+async function withPartsServer({ sender, machine = null, namedPath = 'notes/shared.md' }, fn) {
   const root = mkdtempSync(join(tmpdir(), 'tlda-chat-file-open-'))
   const app = express()
   app.use(express.json())
@@ -24,7 +24,7 @@ async function withPartsServer({ sender, machine = null }, fn) {
   const reads = []
   app.locals.fleetStore = {
     getEventById: async id => id === EVENT_ID ? {
-      id: EVENT_ID, type: 'chat', from: sender.id, text: 'see notes/shared.md for details',
+      id: EVENT_ID, type: 'chat', from: sender.id, text: `see ${namedPath} for details`,
       metadata: machine ? { context: { machine } } : {},
     } : null,
     getAgent: async () => sender,
@@ -131,5 +131,25 @@ test('the click transient part reads the message copy too', async () => {
     const parts = (await readProjectPartsManifest('recovered')).parts
     assert.equal(parts.length, 1)
     assert.equal(readFileSync(join(projectPartsRoot('recovered'), parts[0].path), 'utf8'), SENDER_BYTES)
+  })
+})
+
+test('an absolute human-message preview uses the named path and the sending machine', async () => {
+  const path = '/fixture/sender/notes.markdown'
+  await withPartsServer({ sender: human, machine: 'fixture-host', namedPath: path }, async (base, { reads, submissions }) => {
+    const preview = body => fetch(`${base}/recovered/parts/transient`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    })
+    assert.equal((await preview({ sourcePath: path })).status, 400)
+    assert.equal((await preview({ sourcePath: path, event: EVENT_ID + 1 })).status, 404)
+    assert.equal((await preview({ sourcePath: '/fixture/elsewhere/notes.markdown', event: EVENT_ID })).status, 400)
+    assert.deepEqual(reads, [])
+    const response = await preview({ sourcePath: path, event: EVENT_ID, clicked: true })
+    assert.equal(response.status, 200)
+    assert.deepEqual(reads, [{ key: 'fixture-host:test', op: 'read-document-text', params: { path } }])
+    const result = await response.json()
+    const part = (await readProjectPartsManifest('recovered')).parts.find(row => row.id === result.partId)
+    assert.equal(readFileSync(join(projectPartsRoot('recovered'), part.path), 'utf8'), SENDER_BYTES)
+    assert.deepEqual(submissions, [])
   })
 })

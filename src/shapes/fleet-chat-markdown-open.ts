@@ -547,20 +547,25 @@ async function openLiveMarkdownDocument(options: LiveMarkdownViewerOptions, befo
   const upload = uploadedMarkdownName(sourceUrl)
   if (!projectName) throw new Error('No open project for this Markdown file.')
   const committing = resolveLiveMarkdown(projectName, sourcePath, title, sourceUrl, undefined, sourceEvent)
-  // A named relative message path and a stored upload each have an existing
-  // authenticated transient reader. An absolute checkout path without an
-  // upload must first resolve through its owner.
-  const relative = sourcePath?.replace(/^(?:\.\/)+/, '')
-  const messagePath = !sourceUrl && Number.isSafeInteger(Number(sourceEvent)) && Number(sourceEvent) > 0
-    && relative && /\.(md|markdown)$/i.test(relative) && relative.split('/').every(part => part && !part.startsWith('.') && !part.includes('\\'))
-    ? relative : null
-  const previewName = upload || messagePath
+  const eventId = Number(sourceEvent)
+  const recordedMarkdown = !sourceUrl && Number.isSafeInteger(eventId) && eventId > 0
+    && sourcePath && /\.(md|markdown)$/i.test(sourcePath)
+  const absoluteMessage = recordedMarkdown && sourcePath.startsWith('/')
+  const relative = recordedMarkdown && !absoluteMessage ? sourcePath.replace(/^(?:\.\/)+/, '') : ''
+  const isRelativeFile = relative.split('/').every(part => part && !part.startsWith('.') && !part.includes('\\'))
+  const previewName = upload || (isRelativeFile ? relative : null)
   const meta = {
     ...(sourceShapeId ? { sourceChatShapeId: sourceShapeId } : {}),
     ...(sourcePath ? { materializedSourcePath: sourcePath } : {}),
+    // Only the checkout owner can name an absolute path's destination. Until
+    // it does, the same recorded share should reopen the same reader.
+    ...(absoluteMessage ? {
+      spatialWorldIdentity: JSON.stringify(['message', projectName, eventId, sourcePath]),
+      materializedProjectPath: null,
+    } : {}),
     materializedDoc: projectName,
   }
-  if (previewName) {
+  if (previewName || absoluteMessage) {
     const source = upload ? { sourceUrl } : { sourcePath }
     // A failed preview preparation must not discard a successful filing or
     // send a second submission. The original request still owns the result.
@@ -574,7 +579,7 @@ async function openLiveMarkdownDocument(options: LiveMarkdownViewerOptions, befo
       beforeCreate?.()
       const column = await createTemporaryMarkdownColumn(mainEditor, clientPointToPage(mainEditor, clientPoint), title, '', {
         ...meta, markdownPartState: 'filing',
-        materializedFile: previewName.replace(/\.(md|markdown)$/i, '.html'),
+        materializedFile: previewName ? previewName.replace(/\.(md|markdown)$/i, '.html') : null,
         sourceFileName: sourcePath?.split('/').pop() || previewName,
       }, `/docs/${projectName}/${transient.outputFile}?t=${Date.now()}`)
       followCommit(mainEditor, String(column.shapeId), projectName, transient.partId, committing, error => {

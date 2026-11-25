@@ -180,11 +180,10 @@ test('Markdown preview Go resolves the canvas document without creating a replac
     assert.equal(h.markdownPanels.at(-1)[4].materializedSourcePath, '/author/proposal.md')
     assert.equal(h.markdownPanels.at(-1)[3], '', 'hover HTML is never used as the opened document')
   }
-  // An uploaded chip commits through /parts and shows its transient part at
-  // once; a chip without an upload resolves through /parts alone, as before.
+  // Both the upload and the recorded absolute path have an authorized preview.
   assert.deepEqual(h.requests.filter(url => !url.includes('/parts/transient-part')), [
     '/api/projects/selected-project/parts', '/api/projects/selected-project/parts/transient',
-    '/api/projects/selected-project/parts',
+    '/api/projects/selected-project/parts', '/api/projects/selected-project/parts/transient',
   ])
   assert.equal(h.opened.length, 0)
   h.dom.window.close()
@@ -1077,11 +1076,15 @@ function transientHarness({ html = '', open = 'course', source = null } = {}) {
   const updates = []
   const editor = {
     markHistoryStoppingPoint() {}, getCurrentPageId: () => 'page:main',
-    getShape: id => shapes.get(id), run: fn => fn(), updateShape: update => updates.push(update),
+    getShape: id => shapes.get(id), run: fn => fn(), updateShape: update => {
+      updates.push(update)
+      const old = shapes.get(update.id)
+      shapes.set(update.id, { ...old, props: { ...old.props, ...update.props }, meta: { ...old.meta, ...update.meta } })
+    },
   }
   h.imports['./FleetPillShape'].createMarkdownDocviewFromContent = async (...args) => { h.markdownPanels.push(args); return { shapeId: 'shape:panel' } }
   const refused = error => finishCommit({ ok: false, status: 409, json: async () => ({ error }) })
-  const served = outputFile => finishCommit({ ok: true, json: async () => ({ ok: true, outputFile }) })
+  const served = (outputFile, projectPath) => finishCommit({ ok: true, json: async () => ({ ok: true, outputFile, projectPath }) })
   return { ...h, calls, editor, updates, served, refused }
 }
 
@@ -1147,6 +1150,58 @@ test('a stored upload with only its URL opens and files exactly once on the orig
   await settled(); await settled()
   assert.equal(h.updates.at(-1).meta.markdownPartState, null)
   assert.match(h.updates.at(-1).props.url, /991-one\.html/)
+})
+
+test('a recorded absolute Markdown path stays readable when checkout filing is refused', async () => {
+  const sourcePath = '/fixture/sender/notes.markdown'
+  const h = transientHarness({ html: `<div data-msg-id="35"><span class="md-file-card" data-path="${sourcePath}">notes</span></div>` })
+  const { claimed, errors } = clickStoredMarkdown(h)
+  assert.equal(claimed, true)
+  await settled(); await settled()
+  assert.equal(h.markdownPanels.length, 1, 'the original click shows the owner preview while filing is held')
+  assert.deepEqual(h.calls.find(c => c.url.endsWith('/parts/transient')).body, { sourcePath, event: '35', title: 'notes', clicked: true })
+  const meta = h.markdownPanels[0][4]
+  assert.equal(meta.materializedSourcePath, sourcePath)
+  assert.ok(!meta.materializedFile && !meta.materializedProjectPath, 'the sender path is not a destination')
+  assert.equal(meta.markdownPartState, 'filing')
+  h.refused('checkout filing refused')
+  await settled(); await settled()
+  assert.equal(h.updates.at(-1).meta.markdownPartState, 'unconfirmed')
+  assert.match(errors.join(' '), /checkout filing refused/)
+  assert.equal(h.calls.filter(c => c.method === 'DELETE').length, 0)
+})
+
+test('successful absolute-path filing keeps the original reader and scrolls it to the same position', async () => {
+  const h = transientHarness({ html: '<div data-msg-id="35"><span class="md-file-card" data-path="/fixture/sender/notes.md">notes</span></div>' })
+  const scrolls = []
+  const { errors } = clickStoredMarkdown(h)
+  await settled(); await settled()
+  const [id] = h.opened[0].shapeIds
+  h.imports['../htmlIframeRegistry'].htmlIframeElements.set(id, {
+    contentWindow: { scrollX: 16, scrollY: 245, scrollTo: (x, y) => scrolls.push([x, y]) },
+  })
+  h.served('accepted/selected.html', 'accepted/selected.markdown')
+  await settled(); await settled()
+  assert.equal(h.opened.length, 1)
+  assert.equal(h.updates.length, 1)
+  assert.equal(h.updates[0].id, id)
+  assert.equal(h.updates[0].meta.markdownPartState, null)
+  assert.equal(h.updates[0].meta.materializedFile, 'accepted/selected.html')
+  assert.equal(h.updates[0].props.source, 'accepted/selected.markdown')
+  assert.deepEqual(scrolls, [[16, 245]])
+  assert.deepEqual(errors, [])
+})
+
+test('an absolute path without a canonical message can only resolve through checkout filing', async () => {
+  const h = transientHarness({ html: '<span class="md-file-card" data-path="/fixture/sender/notes.md">notes</span>' })
+  const { errors } = clickStoredMarkdown(h)
+  await settled(); await settled()
+  assert.deepEqual(h.calls.map(c => c.url), ['/api/projects/course/parts'])
+  assert.equal(h.markdownPanels.length, 0)
+  h.refused('no checkout')
+  await settled(); await settled()
+  assert.equal(h.markdownPanels.length, 0)
+  assert.equal(errors.length, 1)
 })
 
 test('a relative path in its original message previews before filing and retains a truthful preview on refusal', async () => {
