@@ -3,8 +3,7 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  background: color-mix(in srgb, var(--surface) 86%, transparent);
-  backdrop-filter: blur(6px);
+  background: transparent;
   border: 1px solid var(--border);
   border-radius: 4px;
   color: var(--text);

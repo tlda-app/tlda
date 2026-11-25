@@ -198,6 +198,21 @@ test('retained TeX opens in the workspace HUD and Follow leaves Vim in control o
     await page.mouse.wheel(0, 80)
     await page.waitForFunction(y => window.__tldraw_editor__.getCamera().y !== y, originalY)
 
+    await page.evaluate(() => {
+      const editor = window.__tldraw_editor__
+      const { x, y } = editor.screenToPage({ x: 950, y: 550 })
+      editor.createShape({ id: 'shape:library-control', type: 'fleet-deck-library', x, y,
+        props: { userId: 'fleet:control', deviceId: 'device-control' } })
+    })
+    assert.deepEqual(await panel.evaluate(el => {
+      const { borderTopWidth, borderTopStyle, borderTopColor } = getComputedStyle(el)
+      return [borderTopWidth, borderTopStyle, borderTopColor]
+    }), ['1px', 'solid', 'rgba(128, 128, 128, 0.1)'])
+    const library = page.locator('.fleet-hud-wrap .tl-shape .fleet-deck-library')
+    assert.deepEqual(await library.evaluate(el => {
+      const { backgroundColor, backdropFilter } = getComputedStyle(el)
+      return [backgroundColor, backdropFilter]
+    }), ['rgba(0, 0, 0, 0)', 'none'])
   } finally {
     await browser.close()
     canvas.close()

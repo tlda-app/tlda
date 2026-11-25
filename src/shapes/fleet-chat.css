@@ -5112,7 +5112,6 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
   overflow: hidden;
   border-radius: 0;
   background: transparent;
-  border: 0;
   color: var(--text, #a8a8c0);
   box-shadow: none;
 }
