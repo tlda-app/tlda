@@ -5780,7 +5780,7 @@ function FleetChatInner({ shape }: { shape: any }) {
         const file = ref.fileRef ? parseFileReference(ref.fileRef)
           : chip.classList.contains('file-line-ref') ? { path: ref.file || '', line: Number(ref.line) || null, endLine: Number(ref.endLine) || null }
           : { path: ref.path || '', line: null, endLine: null }
-        return showLoaded(loadFileReferencePreview({ eventId: Number(msgId) || null, ...file }))
+        return showLoaded(loadFileReferencePreview({ eventId: Number(ref.fileEvent || msgId) || null, ...file }))
       }
       if (ref.canvasPlaceRef) {
         const place = ref.canvasPlaceRef

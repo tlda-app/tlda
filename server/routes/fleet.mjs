@@ -12,6 +12,8 @@ import { Router } from 'express'
 import { pendingNativeSubagentNotifications } from '../lib/native-subagent-notifications.mjs'
 import { announcePageJson } from '../../shared/pagination-announce.mjs'
 import fs from 'fs'
+import { missingLiteralLeanReference } from '../../shared/lean-line-reference.mjs'
+import { sendLeanSourcePage } from '../lib/lean-source-page.mjs'
 import { readMarkdownHover, renderMarkdownHover } from '../lib/markdown-hover-preview.mjs'
 import path from 'path'
 import os from 'os'
@@ -442,11 +444,23 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
     if (sender?.human === true && !messageNamesPath(event, filePath)) {
       return res.status(400).json({ error: `${filePath} as sent by ${event.from} in #${eventId}: message #${eventId} does not name this path, so it is not read` })
     }
+    const readFromOwner = () => sender?.human === true
+      ? readHumanMessagePath({ fleetStore, sendDaemonEphemeral, daemonConnections, resolveSpawnMachine, sender, machine: event.metadata?.context?.machine, path: filePath })
+      : readSharedDocumentThroughOwner({ fleetStore, sendDaemonEphemeral, document: { authorId: event.from, path: filePath } })
     let read
     try {
-      read = sender?.human === true
-        ? await readHumanMessagePath({ fleetStore, sendDaemonEphemeral, daemonConnections, resolveSpawnMachine, sender, machine: event.metadata?.context?.machine, path: filePath })
-        : await readSharedDocumentThroughOwner({ fleetStore, sendDaemonEphemeral, document: { authorId: event.from, path: filePath } })
+      if (req.query.render === 'lean') {
+        // This opens the full source. Keep it tied to the file named in
+        // this event, including a terminal text event's original attachment.
+        const cited = event.metadata?.tool === '_text' ? { ...event, text: event.metadata.arg } : event
+        const attachments = event.metadata?.inline_attachments
+        if (!messageNamesPath(cited, filePath) &&
+            !(Array.isArray(attachments) && attachments.some(att => missingLiteralLeanReference(att)?.path === filePath))) {
+          return res.status(400).type('text').send(`Message #${eventId} does not name this source file.`)
+        }
+        return await sendLeanSourcePage(res, filePath, req.query, async () => (await readFromOwner()).text)
+      }
+      read = await readFromOwner()
     } catch (error) {
       const status = error.code === 'NO_ROUTE' ? 404 : 502
       return res.status(status).json({ error: `${filePath} as sent by ${event.from} in #${eventId}: ${error.message}` })
@@ -807,6 +821,9 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
         res.download(resolved, path.basename(resolved), { dotfiles: 'allow' })
         return
       }
+      if (req.query.render === 'lean') {
+        return await sendLeanSourcePage(res, resolved, req.query, () => fs.promises.readFile(resolved, 'utf8'))
+      }
       if (req.query.render === 'markdown') {
         const html = await readMarkdownHover(resolved)
         if (!req.aborted && !res.destroyed) res.set('Cache-Control', 'no-store').json({ html })
@@ -814,7 +831,7 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
       }
       res.sendFile(resolved, { dotfiles: 'allow' })
     }
-    catch (e) { res.status(e.status || 404).send(e.message) }
+    catch (e) { res.status(e.status || 404).type('text').send(e.message) }
   })
 
   // --- POST /api/tasks/delegate ---

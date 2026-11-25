@@ -1,6 +1,7 @@
 // message-processing.mjs — shared pipeline for chat message text processing.
 // Used by MCP chat()/compose(), daemon rechat RPC, and server unquote-file.
 import { describeFetchError } from './fetch-error.mjs'
+import { parseLeanLineReference } from './lean-line-reference.mjs'
 import fs from 'fs'
 import path from 'path'
 import { assertChatAttachmentPathAllowed, guessMimeType, resolveFilePath, uploadBufferToServer, uploadFileToServer } from './chat-file-processing.mjs'
@@ -104,14 +105,25 @@ export function detectAttachments(message, agentCwd, serverBaseUrl = null, optio
   // or non-file authored links are masked before bare-path detection so labels
   // like [docs/report.md](https://...) are not validated as files.
   working = working.replace(/(?<!!)\[([^\]\n]*)\]\(((?:\\.|[^)\\\n])+)\)/g, (m, label, href) => {
-    const filePath = apiFileUrlToLocalPath(href, serverBaseUrl) || markdownHrefToLocalPath(href, agentCwd)
+    const apiPath = apiFileUrlToLocalPath(href, serverBaseUrl)
+    let filePath = apiPath || markdownHrefToLocalPath(href, agentCwd)
+    // The explicit link still shares a snapshot. Upload the file, and carry
+    // the source location separately. Ordinary files (including literal
+    // colon-named files) keep their existing attachment semantics.
+    let location = null
+    if (!apiPath && (!filePath || !fs.existsSync(filePath))) {
+      const ref = parseLeanLineReference(filePath || href)
+      const source = ref && (filePath ? ref.path : markdownHrefToLocalPath(ref.path, agentCwd))
+      if (source) {
+        filePath = source
+        location = { line: ref.line, ...(ref.endLine ? { endLine: ref.endLine } : {}) }
+      }
+    }
     if (!filePath) return maskToken('L', m)
     const id = attIdx++
-    if (fs.existsSync(filePath)) {
-      inlineAttachments.push({ type: 'file', id, path: filePath, name: path.basename(filePath), label })
-    } else {
-      inlineAttachments.push({ type: 'file', id, path: filePath, name: path.basename(filePath), label, broken: true })
-    }
+    const attachment = { type: 'file', id, path: filePath, name: path.basename(filePath), label, ...location }
+    if (!fs.existsSync(filePath)) attachment.broken = true
+    inlineAttachments.push(attachment)
     return `{{att:${id}}}`
   })
   // 3a. Markdown image syntax is the explicit request to render an image.

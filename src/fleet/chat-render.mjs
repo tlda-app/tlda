@@ -1,3 +1,4 @@
+import { leanSourceLocation, missingLiteralLeanReference } from '../../shared/lean-line-reference.mjs'
 import { renderReviewedAction } from './reviewed-action-card.mjs'
 // chat-render.mjs — Standalone chat line renderer.
 //
@@ -157,6 +158,39 @@ function pendingAttachmentFootnoteHtml(renderedPending) {
   return renderedPending ? `<div class="chat-attachment-footnote">${esc(PENDING_ATTACHMENT_FOOTNOTE)}</div>` : ''
 }
 
+// Plain citations and old records open through the message owner's existing
+// read route. An explicit share with uploaded bytes stays on that snapshot.
+function leanSourceLink(ref, eventId, label, uploadUrl) {
+  const origin = globalThis.window?.location?.origin || 'https://tlda.local'
+  let url
+  if (uploadUrl) {
+    try { url = new URL(uploadUrl, origin) } catch { return null }
+    if (url.origin !== origin || url.pathname !== '/api/file' || !url.searchParams.get('path')) return null
+  } else {
+    if (!Number.isSafeInteger(eventId) || eventId <= 0) return null
+    url = new URL('/api/file-preview', origin)
+    url.searchParams.set('path', ref.path)
+    url.searchParams.set('event', String(eventId))
+  }
+  url.searchParams.set('render', 'lean')
+  url.searchParams.set('line', String(ref.line))
+  if (ref.endLine) url.searchParams.set('endLine', String(ref.endLine))
+  const location = `${ref.path}:${ref.line}${ref.endLine ? '-' + ref.endLine : ''}`
+  const hover = uploadUrl ? '' : ` data-file-event="${eventId}" data-file="${esc(ref.path)}" data-line="${ref.line}"${ref.endLine ? ` data-end-line="${ref.endLine}"` : ''}`
+  return `<a class="chat-link${uploadUrl ? '' : ' file-line-ref'}" href="${esc(url.pathname + url.search)}#L${ref.line}" target="_blank" rel="noopener" title="${esc(location)}"${hover}>${esc(label || location)}</a>`
+}
+
+// The Markdown renderer has already excluded existing anchors and fenced code.
+// Bind its generated Lean spans to this individual recorded event.
+function bindLeanLineReferences(html, eventId) {
+  if (!eventId || !/\.lean"/i.test(html)) return html
+  return html.replace(/<span class="file-line-ref" data-file="([^"]+\.lean)" data-line="(\d+)"(?: data-end-line="(\d+)")? title="[^"]*">[^<]*<\/span>/gi,
+    (span, path, line, end) => {
+      const ref = leanSourceLocation(decodeHtmlAttr(path), line, end)
+      return (ref && leanSourceLink(ref, eventId)) || span
+    })
+}
+
 export function attachmentTokenHtml(message, inlineAttachments, idx) {
   const ref = recipientAttachmentRef(message, idx)
   const att = inlineAttachments?.[+idx]
@@ -171,6 +205,15 @@ export function attachmentTokenHtml(message, inlineAttachments, idx) {
     const name = esc(att.label || att.name || att.path?.split('/').pop() || 'file')
     const filePath = esc(att.path || '')
     const reason = att.error || att.reason || (att.broken ? 'upload failed or file not found' : '')
+    const legacy = missingLiteralLeanReference(att)
+    if (legacy) {
+      const html = leanSourceLink(legacy, message?._dbId)
+      if (html) return { html, pending: false }
+    } else if (att.line && att.url && !att.broken) {
+      const location = leanSourceLocation(att.path, att.line, att.endLine)
+      const html = location && leanSourceLink(location, message?._dbId, att.label, att.url)
+      if (html) return { html, pending: false }
+    }
     // An attachment that did not upload still renders as the path. It used to
     // render as "⚠ <path> unavailable: upload failed or file not found",
     // replacing the message.
@@ -288,7 +331,7 @@ function resolveMarkdownImages(text, inlineAttachments) {
 
 export function resolveInlineAttachments(text, inlineAttachments, renderMarkdown, message = null) {
   const processed = resolveMarkdownImages(text, inlineAttachments)
-  let html = chipifyMarkdownApiFileLinks(renderMarkdown(esc(processed)))
+  let html = bindLeanLineReferences(chipifyMarkdownApiFileLinks(renderMarkdown(esc(processed))), message?._dbId)
   let renderedPendingPlaceholder = false
   // Replace remaining {{att:N}} markers
   html = html.replace(/\{\{att:(\d+)\}\}/g, (_, idx) => {
@@ -926,6 +969,7 @@ export function renderChatLine(m, ctx) {
       attachHtml = ' ' + attachHtml
     }
   }
+  displayText = bindLeanLineReferences(displayText, m._dbId)
   // Queued local messages reached the durable outbox and will deliver on
   // reconnect. They are not resendable failures.
   if (m._queued) {

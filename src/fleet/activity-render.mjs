@@ -1525,7 +1525,7 @@ export function renderActivityGroup(group, ctx) {
       // renders. renderMarkdown expects esc()'d input.
       const allLines = fullText.split('\n')
       const long = allLines.length > 12 || fullText.length > 800
-      const body = resolveInlineAttachments(fullText, t._inlineAttachments || [], ctx.renderMarkdown || (text => text))
+      const body = resolveInlineAttachments(fullText, t._inlineAttachments || [], ctx.renderMarkdown || (text => text), t)
       if (!fullText) return ''
       drawnTexts++
       return `<div class="activity-text-block${long ? ' scrollable' : ''}"><div class="pretty-msg-body">${body}</div></div>`

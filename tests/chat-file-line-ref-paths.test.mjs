@@ -101,3 +101,61 @@ test('the fixed reference and a bare absolute path both route to the Markdown vi
   assert.ok(bare?.matches('.ref-chip[data-file-ref]'), bare?.outerHTML)
   assert.deepEqual(markdownChipSource(bare), { path: '/Users/you/work/ops/ops/todo-nov23.md', url: undefined })
 })
+
+const { convertChatEvent } = await import('../src/fleet/convert-chat-event.mjs')
+const { renderActivityGroup } = await import('../src/fleet/activity-render.mjs')
+const ctx = { agentLabel: id => id, getNickClass: () => '', getAgents: () => [], renderMarkdown }
+
+// A later activity shares the card. The cited file belongs to the actual text event.
+function activityBody(arg, attachments = []) {
+  const event = (id, arg, inline_attachments = []) => convertChatEvent({
+    id, type: 'activity', from: 'fleet:reviewer', timestamp: '2026-01-01T12:00:00Z',
+    metadata: { tool: '_text', arg, inline_attachments },
+  })
+  const body = document.createElement('div')
+  body.innerHTML = autoDereferenceChatHtml(renderActivityGroup([event(41, arg, attachments), event(42, 'Later activity.')], ctx))
+  return body
+}
+
+const leanPath = '/Users/example/work/second-project/scratch/Example.lean'
+const citation = leanPath + ':23'
+
+test('the italicized Lean citation opens the whole path at its cited line on the sending event', () => {
+  const body = activityBody('The reviewer reports a checked result. *' + citation + '*')
+  const anchor = body.querySelector('em a[href]')
+  assert.ok(anchor, body.querySelector('.pretty-msg-body')?.innerHTML)
+  assert.equal(anchor.textContent, citation)
+  assert.deepEqual(Object.fromEntries(new URL(anchor.href).searchParams), {
+    path: leanPath, event: '41', render: 'lean', line: '23',
+  })
+  assert.equal(new URL(anchor.href).hash, '#L23')
+})
+
+test('stored missing-literal-filename Lean attachment opens at the location on its own event', () => {
+  const att = { type: 'file', id: 0, label: 'Lean declaration', name: 'Example.lean:23',
+    path: citation, broken: true, error: 'no file at ' + citation + ' as seen from this process (cwd /app)' }
+  const body = activityBody('The reviewer reports a checked result. {{att:0}}', [att])
+  const anchor = body.querySelector('.pretty-msg-body a[href]')
+  assert.ok(anchor, body.querySelector('.pretty-msg-body')?.innerHTML)
+  assert.equal(new URL(anchor.href).searchParams.get('event'), '41')
+  assert.equal(new URL(anchor.href).searchParams.get('path'), leanPath)
+  assert.equal(new URL(anchor.href).hash, '#L23')
+  assert.equal(activityBody('{{att:0}}', [{ ...att, error: 'upload refused' }]).querySelector('.pretty-msg-body a'), null)
+})
+
+test('ordinary chat keeps the exact source location and excludes external links and fenced examples', async () => {
+  const { renderChatLine } = await import('../src/fleet/chat-render.mjs')
+  const body = document.createElement('div')
+  const message = convertChatEvent({ id: 65, type: 'chat', from: 'fleet:reviewer',
+    timestamp: '2026-01-01T12:00:00Z',
+    text: `*${citation}* and [external](https://example.test/Proof.lean:12)\n\n\`\`\`\n${citation}\n\`\`\`` })
+  body.innerHTML = autoDereferenceChatHtml(renderChatLine(message, {
+    ...ctx, isHumanId: () => false, getTasks: () => [], sendTargets: [],
+  }))
+  const citations = body.querySelectorAll('a.file-line-ref')
+  assert.equal(citations.length, 1)
+  assert.equal(new URL(citations[0].href).searchParams.get('event'), '65')
+  assert.equal(citations[0].dataset.fileEvent, '65')
+  assert.ok(body.querySelector('a[href="https://example.test/Proof.lean:12"]'))
+  assert.ok(body.querySelector('pre')?.textContent.includes(citation))
+})

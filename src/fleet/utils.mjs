@@ -446,7 +446,7 @@ export function renderMarkdown(html, extraMacros) {
     // A reference starts at the start of its path: a leading `/` or `~/` is
     // part of it, and no match may start inside a path or a name, so
     // `/a/todo-nov23.md:12` is one reference rather than `-nov23.md:12`.
-    return segment.replace(/(?<![\w/.~"'-])((?:~\/|\/)?(?:[\w.-]+\/)*[\w.-]+\.(md|qmd|rmd|txt|mjs|cjs|js|jsx|ts|tsx|py|r|tex|json|yaml|yml|css|html|sh)):(\d+)(?:-(\d+))?\b/gi, (m, file, ext, line, endLine) => {
+    return segment.replace(/(?<![\w/.~"'-])((?:~\/|\/)?(?:[\w.-]+\/)*[\w.-]+\.(md|qmd|rmd|txt|mjs|cjs|js|jsx|ts|tsx|py|r|tex|json|yaml|yml|css|html|sh|lean)):(\d+)(?:-(\d+))?\b/gi, (m, file, ext, line, endLine) => {
       const endAttr = endLine ? ` data-end-line="${endLine}"` : ''
       const label = `${esc(file)}:${line}${endLine ? `-${endLine}` : ''}`
       return `<span class="file-line-ref" data-file="${esc(file)}" data-line="${line}"${endAttr} title="${label}">${label}</span>`
