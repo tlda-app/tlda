@@ -1,6 +1,9 @@
 // The explicit item refresh copies served builds and derives homework handouts
 // from the exact revision recorded by the served master.
 // Schedule readiness controls links; selecting an item here is the posting action.
+import { tmpdir } from 'node:os'
+import { reviewCourseItem } from './reviewed-course-item.mjs'
+import { inFleetWriterContext } from '../shared/reviewed-writer.mjs'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -98,6 +101,7 @@ export async function runServedPublish(argv) {
   }
   const [site, remote, ref, url, project, ...flags] = argv
   let staging
+  let reviewRoot
   let releaseLock = null
   if (!site || !remote || !ref?.startsWith('refs/heads/') || !url || !project
     || flags.length > 1 || flags.some(flag => !['--dry-run', '--stage-only'].includes(flag))) {
@@ -105,6 +109,8 @@ export async function runServedPublish(argv) {
   }
   const dryRun = flags.includes('--dry-run')
   const stageOnly = flags.includes('--stage-only')
+  const guarded = !dryRun && !stageOnly && inFleetWriterContext()
+  if (guarded && !canDisplayPushAddress(url)) throw new Error('The push address cannot be reviewed safely')
   const environment = getActiveEnvName() || 'default'
   const allBindings = bookSourceBindings(CONFIG_DIR, daemonStateSuffix(environment))
   const { matched: bindings, roots } = resolveQmdProjectRoots(allBindings, project)
@@ -127,7 +133,9 @@ export async function runServedPublish(argv) {
   if (!pages.length && !inventory.homeworkInputs?.length) throw new Error(`${project} has no served HTML page`)
   const destination = resolve(site)
   try {
-    if (!dryRun && !stageOnly) {
+    if (guarded) {
+      reviewRoot = await mkdtemp(join(tmpdir(), 'course-item-review-'))
+    } else if (!dryRun && !stageOnly) {
       releaseLock = await acquireDestinationCheckoutLock(destination)
     }
     const before = { head: git(destination, 'rev-parse', 'HEAD'), branch: git(destination, 'symbolic-ref', 'HEAD') }
@@ -169,7 +177,7 @@ export async function runServedPublish(argv) {
       const binding = bindings.find(row => row.documentRoots.some(value => (typeof value === 'string' ? value : value?.path) === root))
       const sourceDir = localMountedPath(binding.sourceDir)
       const gitDir = localMountedPath(bookGit(sourceDir, ['rev-parse', '--absolute-git-dir']).trim())
-      const request = { cacheRoot: classroomDeliveryCache(destination), project, root, gitDir,
+      const request = { cacheRoot: guarded ? join(reviewRoot, 'delivery') : classroomDeliveryCache(destination), project, root, gitDir,
         sourceRevision: master.sourceRevision, buildId: master.buildId }
       let checked = await readClassroomDelivery(request)
       if (!checked) {
@@ -211,7 +219,11 @@ export async function runServedPublish(argv) {
       console.log('dry run: served files fetched and verified; no source or website files changed, no commit or push')
     } else {
       let target = destination
-      if (stageOnly) {
+      if (guarded) {
+        target = join(reviewRoot, 'site')
+        execFileSync('git', ['clone', '--quiet', '--no-local', '--no-checkout', '--', destination, target])
+        git(target, 'checkout', '--quiet', '--detach', before.head)
+      } else if (stageOnly) {
         const parent = join(dirname(destination), 'worktrees')
         await mkdir(parent, { recursive: true })
         target = await mkdtemp(join(parent, 'class-publish-'))
@@ -269,6 +281,15 @@ export async function runServedPublish(argv) {
       const changed = git(target, 'diff', '--cached', '--name-only', '-z').split('\0').filter(Boolean)
       if (changed.some(file => !allowed.has(file)) || git(target, 'diff', '--name-only')) {
         throw new Error('Publication checkout changed outside the selected item and reader metadata; nothing committed or pushed')
+      }
+      if (guarded) {
+        return await reviewCourseItem({ target, destination, remote, ref, url, project, environment, mainFile: record.mainFile,
+          inventory, before, remoteHead: initialDestination.remoteHead, acquireLock: acquireDestinationCheckoutLock,
+          readInventory: () => read(inventoryPath),
+          readMainFile: async () => (await read('/api/projects/' + encodeURIComponent(project) + '?include=page-info')).mainFile,
+          readBinding: () => resolveQmdProjectRoots(bookSourceBindings(CONFIG_DIR, daemonStateSuffix(environment)), project)
+            .matched.map(({ sourceDir, documentRoots }) => ({ sourceDir, documentRoots })),
+        })
       }
       if (stageOnly) {
         const latestInventory = await read(inventoryPath)
@@ -330,6 +351,7 @@ export async function runServedPublish(argv) {
       }
     }
   } finally {
+    if (reviewRoot) await rm(reviewRoot, { recursive: true, force: true })
     if (staging) await rm(staging, { recursive: true, force: true })
     if (releaseLock) await releaseLock()
   }

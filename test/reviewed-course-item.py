@@ -1,0 +1,112 @@
+import hashlib, json, os, shutil, subprocess, sys, tempfile, threading
+from queue import Queue, Empty
+from pathlib import Path
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
+APP = Path(__file__).resolve().parents[1]
+COURSE_LIB = Path(sys.argv[1]).resolve() / 'bin'
+with tempfile.TemporaryDirectory(prefix='oneshot-entry-') as tmp:
+    root = Path(tmp)
+    course = root/'course'; site = root/'work'/'site'; bare = root/'remote.git'; config = root/'config'; bindir = root/'bin'
+    env = dict(PATH=f"{bindir}:{Path(shutil.which('node')).parent}:/usr/local/bin:/usr/bin:/bin", HOME=tmp, TLDA_CONFIG_DIR=str(config), TLDA_ENV='testing', TLDA_TOKEN_READ='synthetic', TLDA_TOKEN='synthetic', GIT_CONFIG_NOSYSTEM='1', GIT_TERMINAL_PROMPT='0', GIT_ALLOW_PROTOCOL='file', TMPDIR=tmp)
+    def git(cwd, *args): return subprocess.check_output(['git','-C',str(cwd), *args], env=env, text=True,stderr=subprocess.STDOUT).strip()
+    def initialize(path):
+        path.mkdir(parents=True)
+        git(path,'init','-q','-b','main'); git(path,'config','user.name','Synthetic'); git(path,'config','user.email','test@example.invalid')
+    def put(path, s): path.parent.mkdir(parents=True,exist_ok=True); path.write_text(s)
+    initialize(site); initialize(course); bare.mkdir(); git(bare,'init','-q','--bare','-b','main')
+    for name in ['publish-item.sh','resolve-publish-destination.py','strip-discussion.py']:
+        put(course/'bin'/name,(COURSE_LIB/name).read_text())
+    put(course/'index.qmd','Synthetic index\n');put(course/'sample.qmd','Synthetic sample\n')
+    git(course,'add','.');git(course,'commit','-qm','Synthetic course')
+    index=course/'_projects'/'index';git(course,'worktree','add','-qb','tlda/index',str(index))
+    put(site/'check-published-tree.py','# synthetic site marker\n')
+    put(site/'static/book/index.html','<title>Index</title>')
+    put(site/'retired.txt','previously posted\n')
+    git(site,'add','.');git(site,'commit','-qm','Synthetic site');git(site,'remote','add','review',str(bare));git(bare,'fetch',str(site),'refs/heads/main:refs/heads/main');git(site,'config','branch.main.remote','review');git(site,'config','branch.main.merge','refs/heads/main')
+    git(site,'fetch','review');remote_head=git(bare,'rev-parse','main')
+    put(site/'intermediate.txt','Synthetic intermediate content\n');git(site,'add','intermediate.txt');git(site,'commit','-qm','Post served intermediate file')
+    git(site,'rm','-q','intermediate.txt');git(site,'commit','-qm','Post served remove intermediate file')
+    git(site,'rm','-q','retired.txt');git(site,'commit','-qm','Post served synthetic pending change');local_head=git(site,'rev-parse','HEAD')
+    config.mkdir();bindir.mkdir();(bindir/'tlda').symlink_to(APP/'cli/tlda.mjs')
+    page=b'<!DOCTYPE html><html><head><title>Sample</title></head><body><p>Synthetic item</p></body></html>'
+    class Server(BaseHTTPRequestHandler):
+        def do_GET(self):
+            path=urlsplit(self.path).path
+            if path in ('/api/projects/index','/api/projects/sample'):
+                name=path.split('/')[-1]; payload=json.dumps({'name':name,'mainFile':name+'.qmd'}).encode()
+            elif path=='/api/projects/sample/published-tree':
+                payload=json.dumps({'sourceRevision':hashlib.sha256(page).hexdigest(),'files':[{'path':'sample.html','sha256':hashlib.sha256(page).hexdigest(),'size':len(page)}],'homeworkInputs':[]}).encode()
+            elif path=='/docs/sample/sample.html': payload=page
+            else: self.send_error(404); return
+            self.send_response(200);self.end_headers();self.wfile.write(payload)
+        def log_message(self,*args): pass
+    server=ThreadingHTTPServer(('127.0.0.1',0),Server);threading.Thread(target=server.serve_forever,daemon=True).start()
+    url=f'http://127.0.0.1:{server.server_port}'
+    operator = subprocess.Popen(['node', str(APP/'test/fixtures/review-operator.mjs')], env=env,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    events = Queue()
+    def read_events():
+        for line in operator.stdout:
+            if line.startswith('REVIEW '): events.put(json.loads(line[7:]))
+    threading.Thread(target=read_events, daemon=True).start()
+    fleet = 'http://127.0.0.1:' + str(events.get(timeout=10)['port'])
+    put(config/'daemon.yaml',json.dumps({'machineId':'synthetic','environments':{'default':'testing','values':{'testing':{'database':fleet,'store':url,'licenseKey':''}}}}))
+    put(config/'source-bindings.testing.json',json.dumps({'index':{'sourceDir':str(index),'documentRoots':['index.qmd']},'sample':{'sourceDir':str(course),'documentRoots':['sample.qmd']}}))
+
+    cmd = ['sh', str(APP/'bin/class-publish'), 'review', '--refresh', 'sample']
+    agent = {**env, 'FLEET_ID': 'fleet:fixture-writer'}
+    def run(decision, expected, on_review=lambda m: None):
+        process = subprocess.Popen(cmd, cwd=root, env=agent, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            event = events.get(timeout=15)['requested']
+            manifest = event['metadata']['reviewedAction']['manifest']
+            assert manifest['destination']['url']==str(bare) and manifest['destination']['ref']=='refs/heads/main'
+            on_review(manifest)
+            operator.stdin.write(json.dumps({'eventId':event['id'],'decision':decision})+'\n')
+            operator.stdin.flush()
+            stdout, stderr = process.communicate(timeout=25)
+            updates = []
+            while True:
+                try: updates.append(events.get(timeout=.15)['updated'])
+                except Empty: break
+            assert updates[-1]['state']==expected, (stdout, stderr, [r['state'] for r in updates])
+            assert (process.returncode==0)==(expected=='pushed'), (stdout, stderr)
+            return manifest, updates
+        finally:
+            if process.poll() is None: process.kill(); process.communicate()
+    try:
+        def before(m):
+            assert git(bare,'rev-parse','main')==remote_head and git(site,'rev-parse','HEAD')==local_head
+            assert len(m['pendingCommits'])==3 and any(x['path']=='intermediate.txt' for x in m['pendingCommits'][0]['changes'])
+            assert not (site/'.git/worktrees').exists() and git(site,'status','--porcelain')==''
+        run('decline','declined',before)
+        def change_page(m):
+            global page
+            before(m); page=page.replace(b'Synthetic item',b'Revised synthetic item')
+        run('allow','stale',change_page)
+        def change_ref(m):
+            before(m);git(site,'config','branch.main.merge','refs/heads/other')
+        run('allow','stale',change_ref)
+        git(site,'config','branch.main.merge','refs/heads/main')
+        m,states=run('allow','pushed',before)
+        assert [s['state'] for s in states]==['allowed','running','pushed']
+        assert git(bare,'rev-parse','main')==m['finalHead']==git(site,'rev-parse','HEAD')
+        assert git(bare,'rev-parse','main^{tree}')==m['tree']
+        put(site/'prior.txt','synthetic prior')
+        git(site,'add','prior.txt');git(site,'commit','-qm','Post served synthetic pending')
+        m,states=run('allow','pushed')
+        assert m['finalHead']==m['prior']['head'] and git(bare,'rev-parse','main')==m['finalHead']
+        page=page.replace(b'Revised',b'Unknown')
+        hook=bare/'hooks/pre-receive';put(hook,'#!/bin/sh\nexit 1\n');hook.chmod(0o755)
+        old_remote=git(bare,'rev-parse','main')
+        m,states=run('allow','partial')
+        assert git(site,'rev-parse','HEAD')==m['finalHead'] and git(bare,'rev-parse','main')==old_remote
+        assert states[-1]['result']['stage']=='conditional push'
+        hook.unlink()
+        # Same normal command from outside the fleet context, synthetic file remote only.
+        subprocess.run(cmd,env=env,cwd=root,check=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        assert git(bare,'rev-parse','main')==m['finalHead']
+        print('PASS: decline, source/ref drift, exact pending history and final tree, new and pending-only local bare pushes, partial outcome, direct command.')
+    finally:
+        operator.stdin.close();operator.wait(timeout=10); server.shutdown()
