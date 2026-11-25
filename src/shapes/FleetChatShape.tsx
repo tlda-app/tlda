@@ -634,7 +634,7 @@ type TerminalHoverPaneProps = {
 // A failed load is shown where the pane would open, with a retry.
 function TerminalHoverPane(props: TerminalHoverPaneProps) {
   const { xterm, error, retry } = useXterm()
-  if (xterm) return <TerminalHoverPaneLoaded {...props} Terminal={xterm.Terminal} />
+  if (xterm) return <TerminalHoverPaneLoaded key={props.agentId} {...props} Terminal={xterm.Terminal} />
   if (!error) return null
   const rect = props.anchorRef.current?.getBoundingClientRect()
   return createPortal(
@@ -698,6 +698,8 @@ function TerminalHoverPaneLoaded({ agentId, agentName, pinned, terminalInputAllo
   const bodyRef = useRef<HTMLDivElement>(null)
   const termRef = useRef<Terminal | null>(null)
   const terminalTransportRef = useRef<TerminalTransport | null>(null)
+  const latestSubmit = useRef(0)
+  const [submitError, setSubmitError] = useState('')
   const pinnedRef = useRef(pinned)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const [status, setStatus] = useState<'connecting' | 'connected' | 'error'>('connecting')
@@ -889,9 +891,18 @@ function TerminalHoverPaneLoaded({ agentId, agentName, pinned, terminalInputAllo
     terminalTransportRef.current?.input(data)
   }
 
-  const submitInput = (text: string) => {
-    if (!terminalInputAllowed) return
-    terminalTransportRef.current?.submit(text)
+  const submitInput = async (text: string) => {
+    const attempt = ++latestSubmit.current
+    setSubmitError('')
+    try {
+      if (!terminalInputAllowed) throw new Error('Terminal text input is disabled. Input was not sent.')
+      const transport = terminalTransportRef.current
+      if (!transport) throw new Error('Terminal connection unavailable. Input was not sent.')
+      return await transport.submit(text)
+    } catch (error) {
+      if (latestSubmit.current === attempt) setSubmitError(error instanceof Error ? error.message : String(error))
+      return false
+    }
   }
 
   const interruptTerminal = () => {
@@ -999,7 +1010,7 @@ function TerminalHoverPaneLoaded({ agentId, agentName, pinned, terminalInputAllo
               <ComposerField
                 sendTargets={[agentId]}
                 agentNames={{ [agentId]: agentName || shortId }}
-                onSend={(text) => { submitInput(text); return true }}
+                onSend={submitInput}
                 onTerminalControl={(data) => sendInput(data)}
                 inputRef={inputRef}
                 className="fleet-terminal-hover-input"
@@ -1034,6 +1045,7 @@ function TerminalHoverPaneLoaded({ agentId, agentName, pinned, terminalInputAllo
               />
             </>
           )}
+          {submitError && <div role="status">{submitError}</div>}
           <button
             className="fleet-terminal-hover-jump-bottom"
             title="Send Ctrl+End"

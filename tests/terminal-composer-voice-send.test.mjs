@@ -15,7 +15,7 @@ test('terminal composer Enter uses its voice-aware submission boundary', () => {
   // The pane renders the shared primitive with the terminal policy, and its
   // transport stays PTY: submit goes to submitInput, control bytes to sendInput.
   assert.match(pane, /<ComposerField[\s\S]*keyPolicy="terminal"/)
-  assert.match(pane, /onSend=\{\(text\) => \{ submitInput\(text\); return true \}\}/)
+  assert.match(pane, /onSend=\{submitInput\}/)
   assert.match(pane, /onTerminalControl=\{\(data\) => sendInput\(data\)\}/)
   assert.match(pane, /submitViaVoiceFinal=\{false\}/)
   // No inline submission boundary remains in the pane — it lives in the primitive.
@@ -56,6 +56,6 @@ test('voice submits every textarea composer through submitCurrent only', () => {
   const magic = source.slice(magicStart, magicEnd)
 
   assert.ok(magicStart >= 0 && magicEnd > magicStart)
-  assert.match(magic, /replaceTextareaValue\(cleanText\)[\s\S]*submitCurrent\(submittedText\)/)
-  assert.doesNotMatch(source, /sendVoice/)
+  assert.match(magic, /const composed = withTextRightOfVoice\(cleanText\)[\s\S]*replaceTextareaValue\(composed\)[\s\S]*submitCurrent\(submittedText\)/)
+  assert.doesNotMatch(source, /\bsendVoice\b/)
 })

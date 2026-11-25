@@ -227,6 +227,7 @@ import { isPlanModeResponse, planModeResponseKey } from './lib/plan-mode-respons
 import { SpawnBounceError, SpawnLibrarian, resolveSpawnCollision } from '../shared/spawn-librarian.ts'
 import { MailboxLibrarian } from '../shared/mailbox-librarian.ts'
 import { trimTerminalSeedBlankRows } from '../shared/terminal-seed.mjs'
+import { terminalSubmitReply } from './lib/terminal-submit.mjs'
 import { partialSkillReadSummaries, recordPartialSkillReads, skillReadRanges } from '../shared/partial-skill-reads.mjs'
 import { daemonAddress } from '../shared/agent-move-target.mjs'
 import { readBuildInfo } from './lib/build-info.mjs'
@@ -8079,11 +8080,12 @@ server.on('upgrade', async (req, socket, head) => {
       ws._agentId = agent.id
       ws._machineId = seat.machine_id
       const terminalInputAllowed = daemonTerminalInputAllowed(seat.daemon_key)
-      sendTerminalFrame(ws, {
+      const sendCapabilities = (submitReceipts = false) => sendTerminalFrame(ws, {
         type: 'capabilities',
         terminalInputAllowed,
-        capabilities: { terminalInputAllowed },
+        capabilities: { terminalInputAllowed, ...(submitReceipts && { submitReceipts: true }) },
       }, { agentId: agent.id, operation: 'terminal-capabilities' })
+      sendCapabilities()
 
       // Add to watcher set, then start the daemon poll. Always — this set only
       // records which browsers are attached, and says nothing about whether the
@@ -8156,15 +8158,11 @@ server.on('upgrade', async (req, socket, head) => {
               }
             }
           } else if (msg.type === 'submit' && typeof msg.text === 'string') {
-            try {
-              await sendDaemonEphemeral(seat.daemon_key, 'send-text', {
+            const reply = await terminalSubmitReply(msg.operation_id, () =>
+              sendDaemonEphemeral(seat.daemon_key, 'send-text', {
                 agent_id: agent.id, text: msg.text, enter: true,
-              })
-            } catch (e) {
-              if (ws.readyState === 1) {
-                sendTerminalFrame(ws, { type: 'error', message: e.message }, { agentId: agent.id, operation: 'terminal-submit' })
-              }
-            }
+              }))
+            sendTerminalFrame(ws, reply, { agentId: agent.id, operation: 'terminal-submit' })
           } else if (msg.type === 'resize' && msg.cols && msg.rows) {
             try {
               await sendDaemonEphemeral(seat.daemon_key, 'terminal-resize', {
@@ -8186,6 +8184,9 @@ server.on('upgrade', async (req, socket, head) => {
           }
         })
       })
+
+      // Advertise receipt support only once this socket can receive submits.
+      if (terminalInputAllowed) sendCapabilities(true)
 
       const cleanup = async () => {
         const set = terminalWatchers.get(agent.id)

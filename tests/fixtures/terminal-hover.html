@@ -1,0 +1,23 @@
+<!doctype html>
+<div id="anchor"></div>
+<div id="root"></div>
+<script>
+  window.observeTerminalSocket()
+  const endpoint = { http: location.origin, ws: 'ws://' + location.host }
+  window.__TLDA_CONFIG__ = { name: 'test', database: endpoint, store: endpoint, licenseKey: '' }
+</script>
+<script type="module">
+  import { createElement } from 'react'
+  import { createRoot } from 'react-dom/client'
+  import { TerminalHoverPane } from '../../src/shapes/FleetChatShape'
+  import { submitTextareaViaMagicWord } from '../../src/voice.mjs'
+
+  const root = createRoot(document.querySelector('#root'))
+  const anchorRef = { current: document.querySelector('#anchor') }
+  window.dictatedSend = submitTextareaViaMagicWord
+  window.mount = (key = 'first') => root.render(createElement(TerminalHoverPane, {
+    key, agentId: 'fleet:test', agentName: 'Test terminal', pinned: true,
+    terminalInputAllowed: true, anchorRef, onDismiss() {}, onMouseEnter() {}, onMouseLeave() {},
+  }))
+  window.mount()
+</script>

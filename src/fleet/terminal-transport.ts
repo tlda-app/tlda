@@ -1,19 +1,22 @@
 import { appendToken } from '../authToken'
 import { getFleetWsBase } from './fleet-data.mjs'
 import { createFleetOperationTransport } from '../../shared/fleet-operation-transport.mjs'
+import { rejectWsRequests, startWsRequest } from '../../shared/ws-request-policy.mjs'
+
+type TerminalCapabilities = { terminalInputAllowed?: boolean; submitReceipts?: boolean }
 
 export type TerminalTransportFrame =
   | { type: 'output'; data: string; encoding?: string }
   | { type: 'size'; cols: number; rows: number }
-  | { type: 'capabilities'; terminalInputAllowed?: boolean; capabilities?: { terminalInputAllowed?: boolean } }
+  | { type: 'capabilities'; terminalInputAllowed?: boolean; capabilities?: TerminalCapabilities }
   | { type: 'error'; message?: string }
-  | { type: string; data?: string; encoding?: string; message?: string; cols?: number; rows?: number; terminalInputAllowed?: boolean; capabilities?: { terminalInputAllowed?: boolean } }
+  | { type: string; data?: string; encoding?: string; message?: string; cols?: number; rows?: number; terminalInputAllowed?: boolean; capabilities?: TerminalCapabilities }
 
 export interface TerminalTransport {
   close(): void
   input(data: string): boolean
   resize(cols: number, rows: number): boolean
-  submit(text: string): boolean
+  submit(text: string): Promise<boolean>
   isOpen(): boolean
 }
 
@@ -34,6 +37,12 @@ export function openTerminalTransport(options: TerminalTransportOptions): Termin
   const socket = new WebSocket(appendToken(
     `${getFleetWsBase()}/ws/terminal?agent=${encodeURIComponent(options.agentId)}`,
   ))
+  let submitReceipts = false
+  const pending = new Map<string, { resolve(value: boolean): void; reject(error: Error): void }>()
+  const loseReceipts = () => {
+    submitReceipts = false
+    rejectWsRequests(pending, () => new Error('Terminal input outcome unknown. The connection was lost before the daemon receipt arrived.'))
+  }
 
   const send = (frame: object) => {
     if (socket.readyState !== WebSocket.OPEN) return false
@@ -44,24 +53,59 @@ export function openTerminalTransport(options: TerminalTransportOptions): Termin
   socket.onopen = () => options.onOpen?.()
   socket.onmessage = (event) => {
     try {
-      options.onFrame?.(JSON.parse(event.data))
+      const frame = JSON.parse(event.data)
+      if (frame.id && ('result' in frame || 'error' in frame)) {
+        const request = pending.get(frame.id)
+        if (!request) return
+        if (frame.error) request.reject(new Error(frame.error.message || String(frame.error)))
+        else if (frame.result?.ok === true) request.resolve(true)
+        else request.reject(new Error('Terminal input outcome unknown. No positive daemon receipt was received.'))
+        return
+      }
+      if (frame.type === 'capabilities') submitReceipts = frame.capabilities?.submitReceipts === true
+      options.onFrame?.(frame)
     } catch {
       // A malformed terminal frame cannot be applied to the current PTY.
     }
   }
-  socket.onerror = () => options.onError?.()
-  socket.onclose = (event) => options.onClose?.(event)
+  socket.onerror = () => {
+    loseReceipts()
+    options.onError?.()
+  }
+  socket.onclose = (event) => {
+    loseReceipts()
+    options.onClose?.(event)
+  }
 
   const operationTransport = createFleetOperationTransport({
     name: 'browser-terminal',
     resolveDestination: () => options.agentId,
     sendEphemeral: (operation: string, frame: object, transportOptions: any) => {
-      const sent = send({
+      const wire = {
         ...frame,
         operation_id: transportOptions.envelope.operation_id,
         fleet_operation: transportOptions.envelope,
-      })
-      if (!sent && (operation === 'terminal-input' || operation === 'terminal-submit')) {
+      }
+      if (operation === 'terminal-submit') {
+        if (socket.readyState !== WebSocket.OPEN) throw new Error('Terminal connection unavailable. Input was not sent.')
+        if (!submitReceipts) throw new Error('Input was not sent. This terminal connection is not ready to confirm dispatch.')
+        let reason = 'The terminal socket is no longer open.'
+        return startWsRequest({
+          pending, id: wire.operation_id, type: operation,
+          idleTimeoutMs: undefined, deadlineMs: undefined, makeDeadlineError: undefined,
+          makeSendError: () => new Error(`Terminal input was not sent. ${reason}`),
+          send: () => {
+            try {
+              return send(wire)
+            } catch (error) {
+              reason = error instanceof Error ? error.message : String(error)
+              return false
+            }
+          },
+        })
+      }
+      const sent = send(wire)
+      if (!sent && operation === 'terminal-input') {
         queueMicrotask(() => options.onFrame?.({
           type: 'error',
           message: 'Terminal connection unavailable; input was not sent.',
@@ -73,6 +117,7 @@ export function openTerminalTransport(options: TerminalTransportOptions): Termin
 
   return {
     close() {
+      loseReceipts()
       socket.close()
     },
     input(data) {
@@ -81,7 +126,7 @@ export function openTerminalTransport(options: TerminalTransportOptions): Termin
     resize(cols, rows) {
       return operationTransport.ephemeral('terminal-resize', { type: 'resize', cols, rows })
     },
-    submit(text) {
+    async submit(text) {
       return operationTransport.ephemeral('terminal-submit', { type: 'submit', text })
     },
     isOpen() {
