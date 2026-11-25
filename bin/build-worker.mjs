@@ -17,11 +17,11 @@ import { buildDocument } from '../server/lib/build-document.mjs'
 import { buildProjectPartsView } from '../server/lib/project-parts-build.mjs'
 import { missingDeclaredMainFile, missingMainFileMessage, shouldBuildOnPush } from '../server/lib/build-decision.mjs'
 import { projectRevisionStatus as revisionStatusOf, resolveScopeHeads } from '../server/lib/source-lifecycle.mjs'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import { readingMembershipChanged, refreshReadingMaps } from '../server/lib/lean-reading-refresh.mjs'
+import { candidateReadingChange, changedReadings, refreshReadingMaps } from '../server/lib/lean-reading-refresh.mjs'
 import { acceptedReadingFiles } from '../server/lib/lean-reading.mjs'
-import { materializeBuildInstance } from '../server/lib/build-instance.mjs'
+import { cloneTree, materializeBuildInstance } from '../server/lib/build-instance.mjs'
 import { assembleBuildTimings, normalizeBuildTimings } from '../server/lib/build-timings.mjs'
 import { parseBuildTreeTrailer } from '../shared/build-tree-trailers.mjs'
 import { installBuildInstanceCleanup } from '../server/lib/build-instance-cleanup.mjs'
@@ -313,8 +313,7 @@ export async function renderRelevance(msg, lifecycle) {
     // would silently adopt any suppression the function grows later, and two of
     // the verdicts it already returns must not suppress a render.
     const outsideTree = decision.build === false && decision.reason === 'outside-tree'
-    const refreshReading = outsideTree && !forceRebuild && project.format === 'svg'
-      && await readingMembershipChanged(project, msg, git, scopeHead, scopeChangedFiles)
+    const inspectReading = outsideTree && !forceRebuild && project.format === 'svg' && scopeChangedFiles.some(candidateReadingChange)
     const ordinaryRoots = declaredRootOf(project)
     // Item-local config, extensions and shared inputs may occur only in the
     // named build tree. Equal source closures alone cannot suppress a render.
@@ -335,9 +334,9 @@ export async function renderRelevance(msg, lifecycle) {
       && existsSync(join(projectDir(msg.name), 'output'))
       && (project?.format !== 'qmd' || roots.every(root => !!retainedArtifact(msg.name, root, msg.branch || 'main')))
     return {
-      refreshReading,
-      skip: (unchangedBuiltSource || outsideTree) && !forceRebuild && !refreshReading,
-      reason: forceRebuild ? 'forced-rebuild' : refreshReading ? 'reading-changed' : unchangedBuiltSource ? 'unchanged since the successful build' : decision.reason,
+      inspectReading, successfulBuildHead,
+      skip: (unchangedBuiltSource || outsideTree) && !forceRebuild,
+      reason: forceRebuild ? 'forced-rebuild' : unchangedBuiltSource ? 'unchanged since the successful build' : decision.reason,
       changedFiles,
       scopeChangedFiles,
       // The last revision that actually built, which the scope set diffs
@@ -587,7 +586,7 @@ process.on('message', async (msg) => {
       lifecycle,
       seedProject: liveProject,
       // A skipped render publishes source alone, so there is no output to seed.
-      seedOutput: relevance?.refreshReading || (isQmd && !relevance?.skip),
+      seedOutput: isQmd && !relevance?.skip,
       materializeLinks: isQmd,
     })
     const materializedAt = Date.now()
@@ -597,6 +596,17 @@ process.on('message', async (msg) => {
       job: msg,
       instanceTimings: instance.timings,
     })
+    const readings = relevance?.inspectReading
+      ? await changedReadings(acceptedProject, msg, await lifecycle.gitRepository(), relevance, instance) : null
+    if (readings) {
+      relevance.skip = false
+      relevance.reason = 'reading-changed'
+      const priorOutput = join(liveProject, 'output')
+      if (existsSync(priorOutput)) {
+        rmdirSync(instance.output)
+        await cloneTree(priorOutput, instance.output)
+      }
+    }
     if (isQmd) ordinarySourceRelevance(msg, relevance, join(instanceProject, 'source'))
     // Say what the silent half of the build just spent. Without this the gap
     // between "revision accepted" and the first Quarto line is unexplained
@@ -664,8 +674,8 @@ process.on('message', async (msg) => {
       // LaTeX reached it inside `runBuild`. `buildDocument` versions the
       // adapters that do not version themselves, and skips the two LaTeX ones
       // that do -- so it stays exactly one version per build either way.
-      if (relevance?.refreshReading) {
-        reusedPaper = await refreshReadingMaps(project, msg, await lifecycle.gitRepository(), instanceProject)
+      if (readings) {
+        reusedPaper = await refreshReadingMaps(project, msg, await lifecycle.gitRepository(), instanceProject, relevance.successfulBuildHead, readings)
         if (!reusedPaper) {
           // A cold executor or an older map cannot authenticate retained geometry.
           rmSync(join(instanceProject, 'output'), { recursive: true, force: true })

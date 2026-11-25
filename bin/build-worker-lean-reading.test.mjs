@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
-import { fork } from 'node:child_process'
+import { fork, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -28,7 +29,7 @@ test('ordinary accepted worker publishes and versions only admitted reading chan
   const lifecycle = await sourceLifecycleStore(name), git = await lifecycle.gitRepository()
   const output = join(dir, name, 'output')
   mkdirSync(output, { recursive: true })
-  const files = { 'main.tex': paper, 'Local/A.lean': 'import Local.B\n', 'Local/B.lean': 'def n := 3\n' }
+  const files = { 'assets/unrelated.bin': Buffer.alloc(65536), 'main.tex': paper, 'Local/A.lean': 'import Local.B\n', 'Local/B.lean': 'def n := 3\n' }
   let sourceRevision = null, buildTree = null, seq = 0
   async function accept(omit = []) {
     const entries = Object.entries(files).map(([path, content]) => ({ path, content }))
@@ -52,10 +53,16 @@ test('ordinary accepted worker publishes and versions only admitted reading chan
   })) writeFileSync(join(output, file), body)
   let successfulBuildHead = sourceRevision
   let lastVersion = null
-  async function push({ expected, omit = [], indexed = true }) {
+  let heldDvi = dvi
+  async function push({ expected, omit = [], indexed = true, full = false }) {
     const previous = sourceRevision
     await accept(omit)
-    const worker = fork(new URL('./build-worker.mjs', import.meta.url), [], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] })
+    const trace = join(dir, 'git-trace-' + seq), receipt = join(dir, 'io-' + seq)
+    const worker = fork(new URL('./build-worker.mjs', import.meta.url), [], {
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+      execArgv: ['--require', fileURLToPath(new URL('../test/fixtures/reader-worker-io.cjs', import.meta.url))],
+      env: { ...process.env, GIT_TRACE2_EVENT: trace, READER_IO_RECEIPT: receipt },
+    })
     let logs = '', published = false, disposition, failure
     worker.stdout.on('data', chunk => { logs += chunk })
     worker.stderr.on('data', chunk => { logs += chunk })
@@ -65,9 +72,9 @@ test('ordinary accepted worker publishes and versions only admitted reading chan
         let result = {}
         if (m.m === 'publishBuildInstance') {
           const [p, rev, occurrence, instance, reports, items] = m.a
-          assert.deepEqual(items, expected ? ['source', 'output'] : ['source'])
+          assert.deepEqual(items, full ? null : expected ? ['source', 'output'] : ['source'])
           assert.equal(reports.filter(r => r.method === 'finalizeBuildVersion').length, Number(expected))
-          result = await publishBuildInstance(p, rev, occurrence, instance, reports, items, {})
+          result = await publishBuildInstance(p, rev, occurrence, instance, reports, items ?? undefined, {})
           assert.equal(result.published, true)
           published = true
         }
@@ -86,8 +93,27 @@ test('ordinary accepted worker publishes and versions only admitted reading chan
     assert.ok(published, logs)
     assert.equal(disposition, expected ? 'built' : 'not_required')
     assert.equal(await git.head(name), sourceRevision)
-    assert.deepEqual(readFileSync(join(output, 'main.dvi')), dvi)
-    assert.equal(readFileSync(join(output, 'main-page-2.svg'), 'utf8'), '<svg>untouched</svg>')
+    if (full) heldDvi = readFileSync(join(output, 'main.dvi'))
+    else assert.deepEqual(readFileSync(join(output, 'main.dvi')), heldDvi)
+    if (heldDvi === dvi) assert.equal(readFileSync(join(output, 'main-page-2.svg'), 'utf8'), '<svg>untouched</svg>')
+    const io = JSON.parse(readFileSync(receipt))
+    const archives = readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+      .filter(e => e.event === 'cmd_name' && e.name === 'archive').length
+    const oldPaths = io.batches.flat().filter(record => !record.startsWith(buildTree + ':')).map(record => record.split(':')[1])
+    t.diagnostic(`accept ${seq}: archives=${archives}, staged asset=${io.asset}, old blobs=[${oldPaths}], reader DVI=${io.dvi}, SyncTeX=${io.synctex}, bytes=${io.bytes}`)
+    await t.test('reader I/O at accept ' + seq, () => {
+      assert.equal(archives, 0, 'no historical or current tree archive for membership')
+      assert.equal(io.asset, 1, 'only the ordinary instance reads the unrelated asset')
+      if (!full) {
+        assert.equal(io.synctex, 0)
+        assert.equal(io.dvi, Number(expected), 'one DVI verification per refresh')
+      } else if (!indexed) {
+        assert.deepEqual([io.synctex, io.dvi, io.bytes], [0, 0, 0], 'ordinary paper incurs no reader artifact I/O')
+        const map = JSON.parse(readFileSync(join(output, 'main-source-map.json')))
+        assert.deepEqual(Object.keys(map).sort(), ['labels', 'pages'])
+      }
+      assert.ok(oldPaths.length <= 1 && oldPaths.every(p => p === path), 'only the removed companion needs a former blob')
+    })
     const index = (await pageReading({ name, outDir: output }, 'main', 1))?.metadata
     if (indexed) {
       if (expected) assert.equal(index.revision, sourceRevision)
@@ -95,7 +121,7 @@ test('ordinary accepted worker publishes and versions only admitted reading chan
     } else assert.equal(index, undefined)
     if (expected) {
       assert.equal(existsSync(join(output, 'main-page-1.svg')), false)
-      assert.equal(readFileSync(join(dir, name, 'source/main.bbl'), 'utf8'), 'fixture bibliography')
+      if (heldDvi === dvi) assert.equal(readFileSync(join(dir, name, 'source/main.bbl'), 'utf8'), 'fixture bibliography')
       const version = lifecycle.listRevisionLifecycles(name).find(row => row.sourceRevision === sourceRevision)?.version
       assert.equal(version?.state, 'versioned')
       assert.notEqual(version.result.shadowVersion, lastVersion)
@@ -120,4 +146,12 @@ test('ordinary accepted worker publishes and versions only admitted reading chan
   await push({ expected: true })
   delete files[path]
   await push({ expected: true, indexed: false })
+  if (spawnSync('pdflatex', ['--version']).status === 0) {
+    files['main.tex'] = ['\\documentclass{article}', '\\begin{document}', paper, '\\end{document}'].join('\n')
+    await push({ expected: true, full: true, indexed: false })
+    files[path] = author
+    await push({ expected: true, full: true })
+    files[path] = author.replace('by trivial', 'by exact True.intro')
+    await push({ expected: true })
+  }
 })

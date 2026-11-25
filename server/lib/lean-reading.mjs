@@ -33,40 +33,44 @@ export async function acceptedReadingFiles(repoDir, revision, paths, input = rev
   return new Set([...accepted].filter(([path, blob]) => frozen.get(path) === blob).map(([path]) => path))
 }
 
-export async function collectReadingBlocks(source, root, documentRoots, readAccepted) {
+export function readingBlocksFor({ sources, companions, associations }) {
   const blocks = []
-  if (!readAccepted || !existsSync(join(source, 'checks'))) return blocks
-  scanTexDependencyClosure(root, source, { documentRoots, onCompanions({ sources, companions, associations }) {
-    const scopes = new Map()
-    for (const companion of companions) {
-      const owned = associations.filter(a => a.path === companion.file)
-      if (!owned.length) continue
-      const sha256 = digest(companion.content)
-      for (const block of parseSymbolicBlocks(companion.content)) {
-        const file = owned.find(a => a.label === block.label)?.file
-        if (!file) continue
-        if (!scopes.has(file)) {
-          const content = sources.find(s => s.file === file).content
-          scopes.set(file, { scope: texReadingScopes(content), paperSha256: digest(content) })
-        }
-        const { scope, paperSha256 } = scopes.get(file)
-        const definition = scope.labels.find(l => l.label === block.label)
-        if (!definition) continue
-        const match = matchReadingQuotes(scope.text, definition.ranges, block.quotes)
-        blocks.push({ path: companion.file, sha256, label: block.label, part: block.part,
-          startLine: block.startLine, endLine: block.endLine, file, paperSha256, definitionLine: definition.line,
-          passageLine: match.status === 'matched' ? match.quotes[0]?.sourceLine : undefined,
-          status: match.status === 'differs' && !match.quotes.some(q => q.sourceLine) ? 'unplaced' : match.status })
+  const scopes = new Map()
+  for (const companion of companions) {
+    const owned = associations.filter(a => a.path === companion.file)
+    if (!owned.length) continue
+    const sha256 = digest(companion.content)
+    for (const block of parseSymbolicBlocks(companion.content)) {
+      const file = owned.find(a => a.label === block.label)?.file
+      if (!file) continue
+      if (!scopes.has(file)) {
+        const content = sources.find(s => s.file === file).content
+        scopes.set(file, { scope: texReadingScopes(content), paperSha256: digest(content) })
       }
+      const { scope, paperSha256 } = scopes.get(file)
+      const definition = scope.labels.find(l => l.label === block.label)
+      if (!definition) continue
+      const match = matchReadingQuotes(scope.text, definition.ranges, block.quotes)
+      blocks.push({ path: companion.file, sha256, label: block.label, part: block.part,
+        startLine: block.startLine, endLine: block.endLine, file, paperSha256, definitionLine: definition.line,
+        passageLine: match.status === 'matched' ? match.quotes[0]?.sourceLine : undefined,
+        status: match.status === 'differs' && !match.quotes.some(q => q.sourceLine) ? 'unplaced' : match.status })
     }
-  } })
+  }
+  return blocks
+}
+
+export async function collectReadingBlocks(source, root, documentRoots, readAccepted) {
+  let blocks = []
+  if (!readAccepted || !existsSync(join(source, 'checks'))) return blocks
+  scanTexDependencyClosure(root, source, { documentRoots, onCompanions: association => { blocks = readingBlocksFor(association) } })
   if (!blocks.length) return []
   const paths = [...new Set(blocks.map(block => block.path))]
   const admitted = await readAccepted(paths)
   return blocks.filter(block => admitted.has(block.path))
 }
 
-export function readingIndex(identity, blocks, labels, positions, dviPath) {
+export function readingIndex(identity, blocks, labels, positions, dviPath, { dvi, keepEmpty = false } = {}) {
   if (!blocks.length || !commit.test(identity.revision) || !commit.test(identity.input)) return null
   const pages = {}
   for (const block of blocks) {
@@ -85,17 +89,8 @@ export function readingIndex(identity, blocks, labels, positions, dviPath) {
     const entry = { ...block, anchor: heading.anchor, y: point.y, paperLine: passage ? block.passageLine : block.definitionLine }
     ;(pages[point.page] ??= []).push(entry)
   }
-  return Object.keys(pages).length ? { ...identity, dvi: digest(readFileSync(dviPath)), pages } : null
-}
-
-// The same map can serve a later companion-only acceptance if its exact
-// producing paper inputs and DVI still agree. This also covers first admission.
-export function readingGeometry(ctx, synctexPath, index) {
-  const { name: project, mainFile: root, texBase: target, sourceRevision: revision, readingInput: input } = ctx
-  if (!commit.test(revision) || !commit.test(input)) return null
-  const produced = join(ctx.buildDir, target + '.synctex.gz')
-  if (!synctexPath || !existsSync(produced) || !readFileSync(produced).equals(readFileSync(synctexPath))) return null
-  return { project, root, target, revision, input, dvi: index?.dvi || digest(readFileSync(join(ctx.buildDir, target + '.dvi'))) }
+  if (!keepEmpty && !Object.keys(pages).length) return null
+  return { ...identity, dvi: dvi ?? digest(readFileSync(dviPath)), pages }
 }
 
 export function currentReadingIndex(ctx, labels, pages, synctexPath) {
@@ -108,7 +103,7 @@ export function currentReadingIndex(ctx, labels, pages, synctexPath) {
   if (!synctexPath || !existsSync(produced) || !readFileSync(produced).equals(readFileSync(synctexPath))) return null
   return readingIndex({ project, root, target, input, revision, sourceRevision: revision }, blocks, labels, (file, line) =>
     Object.entries(pages).flatMap(([page, rows]) => rows.filter(r => r.file === file && r.line === line).map(r => ({ page: Number(page), y: r.y }))),
-    join(ctx.buildDir, target + '.dvi'))
+    join(ctx.buildDir, target + '.dvi'), { keepEmpty: true })
 }
 
 // Read only the marker for ordinary papers. File identities straddling a

@@ -98,20 +98,49 @@ export function symbolicCompanionAssociations(sources, companions, { mainFile, d
   return associations
 }
 
+function readingPathFilter(exclusions) {
+  return rel => excludedReadingPath(rel)
+    || exclusions.some(prefix => rel === prefix || rel.startsWith(`${prefix.replace(/\/$/, '')}/`))
+}
+
+// Ownership always uses the same confined TeX graph, even when comparing
+// companion bytes from two acceptances around an unchanged paper.
+export function symbolicPaperSources(root, mainFile, documentRoots, exclusions, sources, tree) {
+  const excluded = readingPathFilter(exclusions)
+  const confined = rel => tree ? tree.file(rel, excluded) : diskMemberPaths(rel, root, excluded)
+  const reached = sources?.every(source => confined(source.file))
+    ? sources : scanTexSources(mainFile, root, confined, tree).sources
+  const stems = new Set(reached.filter(source => /\.tex$/i.test(source.file)).map(source => path.posix.parse(source.file).name))
+  const siblingFiles = () => {
+    const files = new Set()
+    for (const sibling of documentRoots) {
+      if (sibling === mainFile || !/\.tex$/i.test(sibling) || !confined(sibling)) continue
+      for (const file of scanTexSources(sibling, root, confined, tree).tex) {
+        if (stems.has(path.posix.parse(file).name) && confined(file)) files.add(file)
+      }
+    }
+    return files
+  }
+  return { reached, stems, siblingFiles, excluded, confined }
+}
+
+export function localLeanImports(content) {
+  const paths = []
+  for (const match of maskLeanNonCode(content).matchAll(/^[ \t]*(?:public[ \t]+)?import[ \t]+([^\n]+)/gm)) {
+    for (const module of match[1].trim().split(/\s+/)) {
+      if (/^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/.test(module)) paths.push(`${module.replace(/\./g, '/')}.lean`)
+    }
+  }
+  return paths
+}
+
 function addSymbolicDependencies(root, sources, assets, exclude, mainFile, documentRoots, onCompanions, admitted) {
   if (!fs.lstatSync(path.join(root, 'checks'), { throwIfNoEntry: false })?.isDirectory()) return
   let realRoot
   try { realRoot = fs.realpathSync.native(root) } catch { return }
   if (!exclude && !diskMemberPaths(CLOSURE_CONFIG_NAME, realRoot)) return
   const exclusions = exclude ?? readClosureConfig(realRoot).excludes
-  const excluded = rel => excludedReadingPath(rel)
-    || exclusions.some(prefix => rel === prefix || rel.startsWith(`${prefix.replace(/\/$/, '')}/`))
-  const confined = rel => diskMemberPaths(rel, realRoot, excluded)
-  // Keep ordinary TeX membership unchanged. If an edge left the allowed
-  // source tree, its descendants cannot establish a symbolic owner.
-  const reached = sources?.every(source => confined(source.file))
-    ? sources : scanTexSources(mainFile, realRoot, confined).sources
-  const stems = new Set(reached.filter(source => /\.tex$/i.test(source.file)).map(source => path.posix.parse(source.file).name))
+  const { reached, stems, siblingFiles, excluded, confined } = symbolicPaperSources(realRoot, mainFile, documentRoots, exclusions, sources)
   const companions = []
   const visit = rel => {
     if (!confined(rel)) return
@@ -130,14 +159,7 @@ function addSymbolicDependencies(root, sources, assets, exclude, mainFile, docum
   }
   visit('checks')
   if (!companions.length) return
-  const siblingSources = new Set()
-  for (const sibling of documentRoots) {
-    if (sibling === mainFile || !/\.tex$/i.test(sibling) || !confined(sibling)) continue
-    for (const file of scanTexSources(sibling, realRoot, confined).tex) {
-      if (stems.has(path.posix.parse(file).name) && confined(file)) siblingSources.add(file)
-    }
-  }
-  const associations = symbolicCompanionAssociations(reached, companions, { mainFile, documentRoots, siblingSources })
+  const associations = symbolicCompanionAssociations(reached, companions, { mainFile, documentRoots, siblingSources: siblingFiles() })
   if (associations.length) onCompanions?.({ sources: reached, companions, associations })
   const pending = associations.map(item => item.path)
   const seen = new Set()
@@ -155,21 +177,10 @@ function addSymbolicDependencies(root, sources, assets, exclude, mainFile, docum
     for (const member of members) assets.add(member)
     // Lean's literal module name identifies one local source file. Do not
     // search installed packages, .lake, or sweep a module's sibling directory.
-    for (const match of maskLeanNonCode(content).matchAll(/^[ \t]*(?:public[ \t]+)?import[ \t]+([^\n]+)/gm)) {
-      for (const module of match[1].trim().split(/\s+/)) {
-        if (/^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/.test(module)) pending.push(`${module.replace(/\./g, '/')}.lean`)
-      }
-    }
+    pending.push(...localLeanImports(content))
   }
 }
 
-
-// Dispatch asks the same owner/import walk about the exact accepted files.
-export function symbolicMembers(root, mainFile, documentRoots, admitted) {
-  const members = new Set()
-  addSymbolicDependencies(root, null, members, undefined, mainFile, documentRoots, undefined, admitted)
-  return members
-}
 
 function projectRelativeRef(raw) {
   const ref = String(raw || '').trim().replace(/^["']|["']$/g, '')
@@ -186,7 +197,7 @@ function projectRelativeRef(raw) {
 //
 // Every candidate still passes the containment check below, so adding a base
 // cannot widen what counts as a member.
-function resolveWithExtensions(searchDirs, root, ref, implicit) {
+function resolveWithExtensions(searchDirs, root, ref, implicit, tree) {
   const candidates = [ref, ...implicit.map(ext => `${ref}${ext}`)]
   for (const from of [...new Set(searchDirs)]) {
     for (const candidate of candidates) {
@@ -194,12 +205,12 @@ function resolveWithExtensions(searchDirs, root, ref, implicit) {
       const rel = path.relative(root, abs).replace(/\\/g, '/')
       if (!rel || rel.startsWith('../') || path.isAbsolute(rel)) continue
       try {
-        if (!fs.statSync(abs).isFile()) continue
+        if (tree ? !tree.file(rel) : !fs.statSync(abs).isFile()) continue
         if (/\.pdf$/i.test(rel)) {
           const svgAbs = abs.replace(/\.pdf$/i, '.svg')
           const svgRel = rel.replace(/\.pdf$/i, '.svg')
           try {
-            if (fs.statSync(svgAbs).isFile()) return svgRel
+            if (tree ? tree.file(svgRel) : fs.statSync(svgAbs).isFile()) return svgRel
           } catch {
             // No author SVG sibling: the PDF itself is the source asset.
           }
@@ -265,7 +276,7 @@ export function scanTexDeps(content) {
 // resolve to nothing so the caller can report them rather than silently
 // dropping them — a reference to a file that is not there is a real defect in
 // the document, and the source validator already has a channel for it.
-function scanTexSources(mainFile, root, allowed = null) {
+function scanTexSources(mainFile, root, allowed = null, tree) {
   const main = String(mainFile || '').replace(/\\/g, '/').replace(/^\/+/, '')
   const tex = new Set()
   const assets = new Set()
@@ -287,8 +298,11 @@ function scanTexSources(mainFile, root, allowed = null) {
     if (!rel || rel.startsWith('../') || path.isAbsolute(rel) || (allowed && !allowed(rel))) continue
     let content
     try {
-      if (!fs.statSync(abs).isFile()) throw new Error('not a file')
-      content = fs.readFileSync(abs, 'utf8')
+      if (tree) content = tree.read(rel)
+      else {
+        if (!fs.statSync(abs).isFile()) throw new Error('not a file')
+        content = fs.readFileSync(abs, 'utf8')
+      }
     } catch {
       missing.push({ from: current, ref: current, path: rel })
       continue
@@ -297,7 +311,8 @@ function scanTexSources(mainFile, root, allowed = null) {
     sources.push({ file: rel, content })
     const baseDir = path.dirname(abs)
     for (const dep of scanTexDeps(content)) {
-      const targetRel = resolveWithExtensions([mainDir, baseDir, root], root, dep.ref, dep.implicit)
+      if (tree && !dep.followable) continue
+      const targetRel = resolveWithExtensions([mainDir, baseDir, root], root, dep.ref, dep.implicit, tree)
       if (!targetRel) {
         // A \usepackage naming a real LaTeX distribution package is not a
         // missing project file, so only followable refs are reported absent.

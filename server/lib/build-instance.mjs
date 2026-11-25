@@ -426,6 +426,7 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
     project,
     source,
     output,
+    files: revision.files,
     // Counts as well as milliseconds: a slow phase and a large phase want
     // different fixes, and "13 seconds" alone cannot tell you which this is.
     timings: {

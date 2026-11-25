@@ -85,7 +85,7 @@ import { completedBuildEvent } from './build-completion.mjs'
 import { documentAxes, sourceFormat } from '../../shared/document-formats.mjs'
 import { orientationWarnings } from './orientation-warnings.mjs'
 import { sourceLabelTypes, labelIndexType } from '../../shared/tex-label-types.mjs'
-import { collectReadingBlocks, currentReadingIndex, readingGeometry } from './lean-reading.mjs'
+import { collectReadingBlocks, currentReadingIndex } from './lean-reading.mjs'
 import { parseAuxLabels } from '../../shared/tex-aux-labels.mjs'
 
 // --- Side-effect reporter ----------------------------------------------------
@@ -1305,12 +1305,11 @@ async function generateSourceMap(ctx) {
       })
     }
 
-    let leanReading, geometry
+    let leanReading
     try {
       leanReading = currentReadingIndex(ctx, labels, pageIndex, synctex.synctexPath)
-      geometry = readingGeometry(ctx, synctex.synctexPath, leanReading)
     } catch (error) { addLog(`Lean reading unavailable for ${texBase}: ${error.message}`) }
-    const sourceMap = { ...(leanReading && { leanReading }), ...(geometry && { geometry }), labels, pages: pageIndex }
+    const sourceMap = { ...(leanReading && { leanReading }), labels, pages: pageIndex }
     const outPath = join(outDir, `${texBase}-source-map.json`)
     writeFileSync(outPath, JSON.stringify(sourceMap))
     const sizeKB = Math.round(statSync(outPath).size / 1024)
@@ -1816,11 +1815,11 @@ export function relevantPathForInput(raw, { srcDir, realSrcDir, realAuthorDir })
 // Used when project.json doesn't explicitly declare mainFiles[], so the
 // user can flip arxiv-mode by editing source — toggling \arxivtrue (which
 // controls whether xr loads) implicitly adds/removes secondary targets.
-function detectXrSiblings(srcDir, mainFile) {
+function detectXrSiblings(srcDir, mainFile, tree) {
   const mainPath = join(srcDir, mainFile)
-  if (!existsSync(mainPath)) return []
+  if (tree ? !tree.file(mainFile) : !existsSync(mainPath)) return []
   let source
-  try { source = readFileSync(mainPath, 'utf8') } catch { return [] }
+  try { source = tree ? tree.read(mainFile) : readFileSync(mainPath, 'utf8') } catch { return [] }
   // Strip comments so commented-out \externaldocument lines don't trigger.
   // (Inline % comments only — not full-line escape handling.)
   const stripped = source.replace(/(^|[^\\])%[^\n]*/g, '$1')
@@ -1829,15 +1828,15 @@ function detectXrSiblings(srcDir, mainFile) {
     const stem = m[1].trim()
     const rel = stem.endsWith('.tex') ? stem : stem + '.tex'
     if (rel === mainFile) continue
-    if (existsSync(join(srcDir, rel))) out.push(rel)
+    if (tree ? tree.file(rel) : existsSync(join(srcDir, rel))) out.push(rel)
   }
   return out
 }
 
-export function texRenderRoots(project, srcDir) {
+export function texRenderRoots(project, srcDir, tree) {
   const mainFile = project.mainFile || 'main.tex'
   return latexDocumentRootPaths(project.documentRoots, {
-    mainFile, format: project.format, xrSiblings: detectXrSiblings(srcDir, mainFile),
+    mainFile, format: project.format, xrSiblings: detectXrSiblings(srcDir, mainFile, tree),
   })
 }
 

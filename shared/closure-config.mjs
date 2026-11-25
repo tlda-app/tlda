@@ -56,6 +56,10 @@ export function readClosureConfig(projectDir) {
   } catch (error) {
     throw new Error(`${abs}: cannot be read: ${error?.message || error}`, { cause: error })
   }
+  return parseClosureConfig(text)
+}
+
+export function parseClosureConfig(text) {
   const excludes = []
   const includes = []
   for (const raw of text.split('\n')) {
