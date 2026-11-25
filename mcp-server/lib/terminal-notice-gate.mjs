@@ -127,6 +127,7 @@ function sanitizeGateEntry(raw, maxAckedEventIds) {
         submittedAtMs: Number(raw.unconsumedNotice.submittedAtMs),
         readSeqAtSubmit: Number(raw.unconsumedNotice.readSeqAtSubmit),
         text: typeof raw.unconsumedNotice.text === 'string' ? raw.unconsumedNotice.text : '',
+        eventIds: normalizeEventIds(raw.unconsumedNotice.eventIds),
       }
     : null
   return {

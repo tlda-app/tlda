@@ -7,6 +7,7 @@ import path from 'node:path'
 
 import {
   createTerminalNoticeGate,
+  noticeGateStateFileFor,
   isInboxNoticeText,
   isPaneBusyForInboxCoalesce,
 } from '../mcp-server/lib/terminal-notice-gate.mjs'
@@ -84,6 +85,24 @@ const CODEX_IDLE_PANE = [
   '',
   '  GPT-6-Astra high · /example/work · Task',
 ].join('\n')
+
+test('a reloaded pane notice retains submitted source IDs and accepts legacy records without them', t => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-reload-'))
+  t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }))
+  const scope = { agentId: 'fleet:offline', session: 'offline-pane' }
+  const gate = createTerminalNoticeGate({ stateDir })
+  gate.noteNoticeSubmitted({ ...scope, text: 'Check your inbox()', eventIds: [901, '901', 903] })
+  const reload = () => createTerminalNoticeGate({ stateDir }).loadState(scope)
+  assert.deepEqual(reload().unconsumedNotice.eventIds, ['901', '903'])
+  assert.deepEqual(reload().ackedEventIds, [])
+
+  const file = noticeGateStateFileFor('session:' + scope.session, stateDir)
+  const legacy = JSON.parse(fs.readFileSync(file, 'utf8'))
+  delete legacy.unconsumedNotice.eventIds
+  fs.writeFileSync(file, JSON.stringify(legacy))
+  assert.deepEqual(reload().unconsumedNotice.eventIds, [])
+  assert.equal(reload().unconsumedNotice.session, scope.session)
+})
 
 test('isInboxNoticeText and isPaneBusyForInboxCoalesce classify inbox notices and busy/compacting/idle panes across harnesses', () => {
   assert.equal(isInboxNoticeText('📬 Check your inbox(). You have a message from skip: hi (2 unread)'), true)
