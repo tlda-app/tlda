@@ -7876,7 +7876,16 @@ async function deliverTerminalNotice(harness, content, hold, meta = {}) {
       if (parked) write.text = parked;
     }
     let attached = false;
+    const sourceRead = eventIds => _terminalNoticeGate.readReason({ session, agentId: activeAgentId(), eventIds });
     if (write.text) {
+      // inbox() can read the original source while its paste is parked behind
+      // a human edit. Retire our write without touching the composer. A
+      // replacement offer still needs its own read receipt or another offer.
+      if (write.brokerSeq != null && sourceRead(write.eventIds)) {
+        const sameOffer = write.brokerSeq === hold.seq;
+        for (const key of Object.keys(write)) delete write[key];
+        return sameOffer || sourceRead(meta.eventIds) ? true : 'hold';
+      }
       // Attachment can change while a previously typed notice is parked.
       try { attached = await tmuxClientCount(session) > 0; }
       catch { return 'hold'; }
@@ -7911,7 +7920,7 @@ async function deliverTerminalNotice(harness, content, hold, meta = {}) {
         catch { return 'hold'; }
       }
       // inbox() may have consumed this source during the async pane checks.
-      if (ordinaryAgy && _terminalNoticeGate.readReason({ ...meta, session, agentId: activeAgentId() })) return true;
+      if (ordinaryAgy && sourceRead(meta.eventIds)) return true;
       if (ordinaryAgy && hold.seq != null) {
         // The durable can replace an ordinary offer while this write is parked.
         // Identical preview text on a new sequence still belongs to the old write.
