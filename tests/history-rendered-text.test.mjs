@@ -66,6 +66,70 @@ test('unsupported transforms, competing font styles and absent font data refuse 
     page.replace('font-family:Probe;src:', 'font-family:Other;src:')]) assert.throws(() => positionedPage(invalid))
 })
 
+test('measured typeset punctuation, complete ligatures and a discretionary hyphen keep their original glyph boxes', () => {
+  const line = "Calf's shelf---a gift from saffron."
+  const pg = svg([[10,8,'Calf’s'],[44,8,'shelf—a'],[84,8,'gift'],[108,8,'from'],[132,8,'saﬀ-'],[10,20,'ron.']])
+  assert.deepEqual(span(pg,line,line,[8,20]),[
+    {y:8,xStart:10,xEnd:152},{y:20,xStart:10,xEnd:30},
+  ])
+  assert.throws(() => span(pg,line,'saf',[8,20]), /unique/)
+  assert.throws(() => span(pg.replace('saﬀ-', 'saﬀ,'),line,line,[8,20]), /unique/)
+  assert.throws(() => span(pg,line,line,[8]), /baseline/)
+})
+
+test('the owning native baseline can distinguish two printed copies but a tie refuses both', () => {
+  const pg = svg([[10,8,'amber'],[39,8,'box'],[10,24,'amber'],[39,24,'box']])
+  assert.deepEqual(span(pg,'amber box','amber',[24]),[{y:24,xStart:10,xEnd:35}])
+  assert.throws(() => span(pg,'amber box','amber',[8,24]), /unique/)
+  assert.throws(() => span(svg([[10,8,'amber'],[39,8,'box'],[70,8,'amber'],[99,8,'box']]),'amber box','amber',[8]), /unique/)
+  const uncertain = svg([[10,8,'amber'],[39,8,'box'],[10,24,'amber'],[37,24,'box']])
+  assert.throws(() => span(uncertain,'amber box','amber',[8,24]), /unique/)
+  const partial = svg([[10,8,'saffron'],[49,8,'drops'],[10,24,'saﬀron'],[44,24,'drops']])
+  assert.throws(() => span(partial,'saffron drops','saf',[8,24]), /unique/)
+})
+
+test('a tightly justified row needs complete literal text and a native x anchor in each uncertain gap', () => {
+  const line = 'tile pin amber', info = {colStart:5,colEnd:8}
+  const runs = [[0,8,'tile'],[22,8,'pin'],[39,8,'amber']]
+  const p = positionedPage(svg(runs),1)
+  const points = [21,38].map(x=>({page:1,x:x*72.27/72,y:8*72.27/72}))
+  assert.deepEqual(renderedSpan(p,line,line,info,points),[{page:1,y:8,xStart:22,xEnd:37}])
+  for (const invalid of [points.slice(0,1),points.map(r=>({...r,x:r.x+20})),points.map(r=>({...r,y:r.y+20}))]) {
+    assert.throws(() => renderedSpan(p,line,line,info,invalid))
+  }
+  assert.throws(() => renderedSpan(positionedPage(svg([...runs,[70,8,'extra']]),1),line,line,info,points))
+  assert.throws(() => renderedSpan(p,line+'\n'+line,line,info,points))
+  const afterUnicode = '🍀{}'+line
+  const at = afterUnicode.indexOf('pin')
+  assert.deepEqual(renderedSpan(p,afterUnicode,afterUnicode,{colStart:at,colEnd:at+3},points),
+    [{page:1,y:8,xStart:22,xEnd:37}])
+  const wrapped = 'headtile pin amber'
+  const wrappedInfo = {colStart:9,colEnd:12}
+  const wrappedPage = word => positionedPage(svg([[10,4,word],...runs]),1)
+  assert.deepEqual(renderedSpan(wrappedPage('head-'),wrapped,wrapped,wrappedInfo,points),
+    [{page:1,y:8,xStart:22,xEnd:37}])
+  assert.throws(() => renderedSpan(wrappedPage('tail-'),wrapped,wrapped,wrappedInfo,points))
+})
+
+test('a split source line keeps each measured fragment on its own page', async () => {
+  const { renderedSpanOnPages } = await import('../server/lib/history-rendered-text.mjs')
+  const line = 'amber box silver tray'
+  const pages = [positionedPage(svg([[10,24,'amber'],[39,24,'box']]),1),
+    positionedPage(svg([[20,8,'silver'],[54,8,'tray']]),2)]
+  const records = [{page:1,y:24*72.27/72},{page:2,y:8*72.27/72}]
+  const place = (layouts,info,recs=records) => renderedSpanOnPages(layouts,line,line,info,recs)
+  assert.deepEqual(place(pages,{colStart:6,colEnd:16}),[
+    {page:1,y:24,xStart:39,xEnd:54},{page:2,y:8,xStart:20,xEnd:50},
+  ])
+  assert.deepEqual(place(pages,{colStart:17,colEnd:21}),[{page:2,y:8,xStart:54,xEnd:74}])
+  assert.throws(() => place(pages.slice(0,1),{colStart:6,colEnd:16}), /missing.*2/)
+  assert.throws(() => place([pages[0],positionedPage(svg([[20,8,'silver'],[54,8,'tray']]),3)],
+    {colStart:6,colEnd:16},[records[0],{...records[1],page:3}]), /unique/)
+  const repeat = [1,2].map(page => positionedPage(svg([[10,8,'amber'],[39,8,'box']]),page))
+  const atEight = [1,2].map(page => ({page,y:8*72.27/72}))
+  assert.throws(() => renderedSpanOnPages(repeat,'amber box','amber box',{colStart:0,colEnd:5},atEight), /unique/)
+})
+
 test('ordinary whole-document request uses the published source and each pane’s cached bytes', async t => {
   const { execFileSync } = await import('node:child_process')
   const { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } = await import('node:fs')
@@ -129,10 +193,10 @@ test('ordinary whole-document request uses the published source and each pane’
   const app=express();app.use(express.json());app.use('/api/projects/:name/history',routes)
   server=app.listen(0,'127.0.0.1')
   await new Promise(resolve=>server.once('listening',resolve))
-  const post=async (revision=old, currentOccurrence=occurrence, historicalRevision=revision) => {
+  const post=async (revision=old, currentOccurrence=occurrence, historicalRevision=revision, page=1) => {
     const resp=await fetch(`http://127.0.0.1:${server.address().port}/api/projects/${name}/history/diff-region`,{
       method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
-        hash7:revision.slice(0,7),historicalRevision,page:1,pdfYMin:0,pdfYMax:792,triggerId:'whole-doc:'+revision,publish:false,currentOccurrence,
+        hash7:revision.slice(0,7),historicalRevision,page,pdfYMin:0,pdfYMax:792,triggerId:'whole-doc:'+revision,publish:false,currentOccurrence,
       }),
     })
     return [resp.status,await resp.json()]
@@ -156,6 +220,37 @@ test('ordinary whole-document request uses the published source and each pane’
   finally { rmSync(extracted,{recursive:true,force:true}) }
   const setHeader = path => writeFileSync(join(oldDir,'notes.synctex.gz'),map(path,27))
   setHeader(join(producer,file))
+  await store.updateProject(name,{targets:[{texBase:'notes',mainFile:file,pages:2}]})
+  writeFileSync(join(oldDir,'notes.meta.json'),JSON.stringify({pages:2}))
+  const splitMap = input => gzipSync(`SyncTeX Version:1\nInput:1:${input}\nUnit:1\nMagnification:1000\n{1\nx1,1:0,0\n}\n{2\nx1,1:0,0\n}\n`)
+  const leadPage = svg([[20,0,'before']])
+  for (const [dir,input,word] of [[oldDir,join(producer,file),'copper'],[out,join(src,file),'silver']]) {
+    writeFileSync(join(dir,'notes.synctex.gz'),splitMap(input))
+    writeFileSync(join(dir,'notes-page-1.svg'),leadPage)
+    writeFileSync(join(dir,'notes-page-2.svg'),svg([[10,0,word],[44,0,'after']]))
+  }
+  for (const page of [1,2]) {
+    const [splitStatus,body] = await post(old,occurrence,old,page)
+    assert.equal(splitStatus,200,JSON.stringify(body))
+    assert.deepEqual(body.shapes.map(shape=>shape.meta.diffType),page === 1 ? [] : ['addition','deletion'])
+    assert.deepEqual(body.pageProofs,[
+      {pane:'current',page:1,sha256:digest(leadPage)},
+      {pane:'current',page:2,sha256:digest(svg([[10,0,'silver'],[44,0,'after']]))},
+      {pane:'historical',page:1,sha256:digest(leadPage)},
+      {pane:'historical',page:2,sha256:digest(svg([[10,0,'copper'],[44,0,'after']]))},
+    ])
+  }
+  rmSync(join(out,'notes-page-2.svg'))
+  const [missingNeighbor,missingDetail]=await post()
+  assert.equal(missingNeighbor,422)
+  assert.match(missingDetail.detail,/cached current notes-page-2.svg missing/)
+  assert.equal(missingDetail.shapes,undefined)
+  await store.updateProject(name,{targets:[{texBase:'notes',mainFile:file,pages:1}]})
+  writeFileSync(join(oldDir,'notes.meta.json'),JSON.stringify({pages:1}))
+  setHeader(join(producer,file))
+  writeFileSync(join(out,'notes.synctex.gz'),map(join(src,file),18))
+  writeFileSync(join(oldDir,'notes-page-1.svg'),oldPage)
+  writeFileSync(join(out,'notes-page-1.svg'),newPage)
   const [modern,modernResult] = await post()
   assert.equal(modern,200,JSON.stringify(modernResult))
   assert.deepEqual(modernResult,result)

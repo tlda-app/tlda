@@ -1626,21 +1626,22 @@ router.post('/diff-region', requireRead, async (req, res) => {
   const renderedPages = new Map()
   const pageProofs = []
   const checkedMaps = new Set(historicalMap ? [historicalMap] : [])
-  async function pageGeometry(version, globalPage) {
+  async function pageGeometry(version, localPage, globalPage) {
     const pane = version ? 'historical' : 'current'
-    if (!renderedPages.has(pane)) {
+    const key = `${pane}:${localPage}`
+    if (!renderedPages.has(key)) {
       const dir = version ? historicalCtx(name, version, texBase).outDir : outputDir(name)
       // Read only the exact cached artifact. A request for comparison never
       // makes a new render to fill a gap in the evidence.
-      const filename = `${texBase}-page-${local}.svg`
+      const filename = `${texBase}-page-${localPage}.svg`
       const bytes = await readFile(join(dir, filename)).catch(error => {
         if (error.code === 'ENOENT') throw new Error(`cached ${pane} ${filename} missing (ENOENT)`)
         throw error
       })
-      renderedPages.set(pane, placement.positionedPage(bytes.toString('utf8')))
+      renderedPages.set(key, placement.positionedPage(bytes.toString('utf8'),localPage))
       pageProofs.push({ pane, page: globalPage, sha256: createHash('sha256').update(bytes).digest('hex') })
     }
-    return renderedPages.get(pane)
+    return renderedPages.get(key)
   }
   const yMargin = 20  // allow some slack around the highlighted region
 
@@ -1664,11 +1665,13 @@ router.post('/diff-region', requireRead, async (req, res) => {
             const count = liveTargets.find(t => t.texBase === texBase)?.pages
             if (count && [...pages].some(p => p > count)) throw new Error('changed text falls outside the compared page range')
             if (!pages.has(local)) continue
-            if (pages.size !== 1) throw new Error('source line spans multiple candidate pages')
+            if (pages.size > 2 || Math.max(...pages) - Math.min(...pages) > 1) {
+              throw new Error('source line extends beyond a single page break')
+            }
             if (!publishedInput) throw new Error('displayed producing occurrence unavailable')
-            const rendered = await pageGeometry(side.version, side.globalPage(local))
-            const spans = placement.renderedSpan(rendered, side.lines.join('\n'), side.lines[info.lineNum - 1], info, records)
-            geometry = { pdfSpans: spans.map(span => ({ ...span, page: local })) }
+            const candidates = []
+            for (const p of pages) candidates.push(await pageGeometry(side.version, p, side.globalPage(p)))
+            geometry = { pdfSpans: placement.renderedSpanOnPages(candidates, side.lines.join('\n'), side.lines[info.lineNum - 1], info, records) }
           } catch (e) {
             return res.status(422).json({
               error: 'Incomplete TeX diff coverage',
