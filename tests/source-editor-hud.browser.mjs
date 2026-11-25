@@ -310,3 +310,41 @@ test('tapping Follow in the tablet HUD preserves the active Vim pane and selecti
     daemon.closeAll()
   }
 })
+
+test('a tablet reader can tap Close history with all comparison controls present', async t => {
+  const { daemon, revision } = await retainedSource(t)
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
+  const page = await browser.newPage({ viewport: { width: 768, height: 920 }, hasTouch: true })
+  const canvas = new TLSocketRoom({ schema: syncSchema })
+  try {
+    await mountApp(page, daemon, canvas)
+    const oldest = { hash: revision, timestamp: Date.UTC(2026, 0, 1) }
+    const newest = { hash: 'b'.repeat(40), timestamp: Date.UTC(2026, 0, 2) }
+    await page.route('**/history/shadow/bounds', route => route.fulfill({ json: { oldest, newest } }))
+    await page.route('**/history/source-revisions?*', route => route.fulfill({ json: { versions: [newest, oldest] } }))
+    await page.route('**/history/shadow/*/meta', route => route.fulfill({ json: { pages: 1, targets: [{ texBase: 'article', pages: 1 }] } }))
+    const url = new URL(page.url())
+    url.searchParams.set('history', oldest.hash)
+    url.searchParams.set('historyTime', String(oldest.timestamp))
+    await page.goto(url.href)
+    const bar = page.locator('.shadow-scrubber-bar')
+    await bar.getByRole('combobox').waitFor()
+    await bar.getByRole('button', { name: 'Show edit bridge' }).waitFor()
+    await bar.getByRole('button', { name: 'Show diff' }).waitFor()
+    const close = bar.getByTitle('Close history', { exact: true })
+    for (const width of [1400, 390, 768]) {
+      await page.setViewportSize({ width, height: 920 })
+      assert.ok(await close.evaluate(el => {
+        const button = el.getBoundingClientRect()
+        const bar = el.parentElement.getBoundingClientRect()
+        return button.left >= bar.left && button.right <= bar.right && button.right <= innerWidth
+      }), `the full close button must fit inside the scrubber at ${width}px`)
+    }
+    await close.tap()
+    await bar.waitFor({ state: 'detached' })
+  } finally {
+    await browser.close()
+    canvas.close()
+    daemon.closeAll()
+  }
+})
