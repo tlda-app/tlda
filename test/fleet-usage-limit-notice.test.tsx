@@ -5,8 +5,7 @@ import { JSDOM } from 'jsdom'
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 
-// The composer's usage-limit notice: the dead-agent notice's element and
-// classes, offering the move the server names, and nothing when it names none.
+// The dated refusal belongs to the agent. The optional account choice is manual.
 
 const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/' })
 Object.assign(globalThis, { window: dom.window, document: dom.window.document, React, IS_REACT_ACT_ENVIRONMENT: true })
@@ -42,7 +41,7 @@ const click = (el: Element) => act(async () => {
   el.dispatchEvent(new dom.window.MouseEvent('pointerup', { bubbles: true }))
 })
 
-test('a limited agent the server can move shows the prompt in the dead notice markup', async () => {
+test('an offered account is an explicit move with unknown remaining usage', async () => {
   const asked: string[] = []
   const view = await mount({
     target: LIMITED,
@@ -51,9 +50,10 @@ test('a limited agent the server can move shows the prompt in the dead notice ma
   })
   try {
     assert.deepEqual(asked, ['fleet:limited'])
-    assert.equal(view.host.innerHTML,
-      '<div class="fleet-dead-agent-notice"><span>limited hit its usage limit</span>'
-      + '<span class="fleet-dead-reanimate" role="button">move to team?</span></div>')
+    assert.equal(view.host.querySelector('time')?.dateTime, LIMITED.at)
+    assert.match(view.host.textContent || '', /reset time unknown/i)
+    assert.match(view.host.textContent || '', /remaining usage on team is unknown/i)
+    assert.match(view.host.querySelector('[role="button"]')?.textContent || '', /move to team/i)
   } finally { await view.unmount() }
 })
 
@@ -68,19 +68,15 @@ test('the click sends move-account with that account: moving..., then restarted 
   try {
     await click(view.host.querySelector('.fleet-dead-reanimate')!)
     assert.deepEqual(moves, [['fleet:limited', 'team']])
-    const pending = view.host.querySelector('.fleet-dead-reanimate')!
-    assert.equal(pending.className, 'fleet-dead-reanimate is-pending')
-    assert.equal(pending.textContent, 'moving...')
-    await click(pending)
-    assert.equal(moves.length, 1, 'a pending move is not sent twice')
+    assert.match(view.host.textContent || '', /moving limited to team/i)
+    assert.equal(view.host.querySelector('[role="button"]'), null)
 
     // The move's lifecycle event clears the limit, which can reach the browser
     // before the reply does; the line stays for the move in flight.
     await view.rerender({ target: null })
     await act(async () => { reply.resolve({ ok: true, agent: 'limited', account: 'team', action: 'respawned' }) })
-    assert.equal(view.host.innerHTML,
-      '<div class="fleet-dead-agent-notice"><span>limited hit its usage limit</span>'
-      + '<span class="fleet-dead-reanimate-status">restarted on team</span></div>')
+    assert.match(view.host.textContent || '', /limited restarted on team/i)
+    assert.doesNotMatch(view.host.textContent || '', /hit its usage limit/i)
   } finally { await view.unmount() }
 })
 
@@ -100,11 +96,25 @@ test('a failed move shows the server error verbatim in the red variant', async (
   } finally { await view.unmount() }
 })
 
-test('nothing is shown when the server names no account, or the agent is not limited', async () => {
-  for (const reply of [{ ok: true, accounts: [], usage_limit_move: null }, { ok: true, usage_limit_move: null }]) {
-    const view = await mount({ target: LIMITED, loadOffer: async () => reply, move: async () => ({ ok: true }) })
-    try { assert.equal(view.host.innerHTML, '') } finally { await view.unmount() }
+test('a reported refusal remains visible while the lookup is pending, empty or unavailable', async () => {
+  const lookup = deferred<Reply>()
+  for (const loadOffer of [
+    () => lookup.promise,
+    async () => ({ ok: true, accounts: [], usage_limit_move: null }),
+    async () => ({ ok: false, error: 'offline' }),
+    async () => { throw new Error('unreachable') },
+  ]) {
+    const view = await mount({ target: LIMITED, loadOffer, move: assert.fail })
+    try {
+      assert.match(view.host.textContent || '', /limited hit its usage limit/)
+      assert.match(view.host.textContent || '', /reset time unknown/i)
+      assert.equal(view.host.querySelector('time')?.dateTime, LIMITED.at)
+      assert.equal(view.host.querySelector('[role="button"]'), null)
+    } finally { await view.unmount() }
   }
+})
+
+test('a target without a confirmed refusal shows no usage notice', async () => {
   let asked = 0
   const view = await mount({ target: null, loadOffer: async () => { asked++; return { usage_limit_move: 'team' } }, move: async () => ({ ok: true }) })
   try {
@@ -131,4 +141,30 @@ test('the target is a live limited agent; dead agents and humans are left to the
   assert.equal(usageLimitedTarget(['gone'], [{ id: 'fleet:gone', friendly_name: 'gone', dead: true, usage_limit: limit }], resolve, name), null)
   assert.equal(usageLimitedTarget(['skip'], [{ id: 'fleet:skip', friendly_name: 'skip', human: true, usage_limit: limit }], resolve, name), null)
   assert.equal(usageLimitedTarget(['fine'], [{ id: 'fleet:fine', friendly_name: 'fine', usage_limit: null }], resolve, name), null)
+})
+
+test('a late lookup for the previous refusal cannot offer its account on the next one', async () => {
+  const old = deferred<Reply>()
+  const view = await mount({ target: LIMITED, loadOffer: () => old.promise, move: assert.fail })
+  try {
+    const next = { ...LIMITED, name: 'other', id: 'fleet:other', at: '2026-11-24T06:00:00.000Z' }
+    await view.rerender({ target: next, loadOffer: async () => ({ usage_limit_move: null }) })
+    await act(async () => old.resolve({ usage_limit_move: 'team' }))
+    assert.match(view.host.textContent || '', /other hit its usage limit/)
+    assert.equal(view.host.querySelector('time')?.dateTime, next.at)
+    assert.equal(view.host.querySelector('[role="button"]'), null)
+  } finally { await view.unmount() }
+})
+
+test('an account that changed before the click reports the unchanged result', async () => {
+  const view = await mount({
+    target: LIMITED,
+    loadOffer: async () => ({ usage_limit_move: 'team' }),
+    move: async () => ({ ok: true, action: 'unchanged' }),
+  })
+  try {
+    await click(view.host.querySelector('[role="button"]')!)
+    assert.match(view.host.textContent || '', /limited is already on team/)
+    assert.doesNotMatch(view.host.textContent || '', /restarted/)
+  } finally { await view.unmount() }
 })

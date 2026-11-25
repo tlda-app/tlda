@@ -9138,7 +9138,7 @@ function FleetChatInner({ shape }: { shape: any }) {
             </div>
           )}
           {!deadTargetAgent && (
-            <FleetUsageLimitNotice target={usageLimitTarget} loadOffer={loadUsageLimitOffer} move={moveUsageLimitedAgent} />
+            <FleetUsageLimitNotice key={sendTargetsKey} target={usageLimitTarget} loadOffer={loadUsageLimitOffer} move={moveUsageLimitedAgent} />
           )}
           <div style={{ position: 'relative' }}>
             {/* Ghost drop preview — purple lozenges per dragged file (picture
