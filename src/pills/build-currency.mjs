@@ -46,6 +46,7 @@ function revisionValue(revision) {
  * @param {{ state: string, savedHash: string, savedTime?: string | null }} input
  */
 export function wheelSaveEntryText({ state, savedHash, savedTime = null }) {
+  if (state === 'superseded') return `${savedTime || savedHash} · superseded`
   const word = state === 'failed' ? 'failed'
     : state === 'stale-building' ? 'building'
       : state === 'stale-queued' ? 'queued'
@@ -143,6 +144,14 @@ export function describeBuildCurrency({
       : 'no save recorded'
   const base = `${renderedName} → ${savedName} · ${age}`
 
+  if (status === 'superseded') {
+    return {
+      state: 'superseded',
+      loud: true,
+      label: `Build superseded · ${savedName}`,
+      title: 'The build for this save was superseded.',
+    }
+  }
   if (status === 'error') {
     // NO RENDERED REVISION HERE, and it is not a layout change: the clause was
     // FALSE in this branch. `renderedRevision` comes from the Yjs sentinel, which

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import * as currency from './build-currency.mjs'
 import * as progress from './build-progress-label.mjs'
 import * as queueLabel from './build-queue-label.mjs'
+import { projectRevisionStatus } from '../../server/lib/project-revision-status.mjs'
 import { timeShort } from '../../shared/time-short.mjs'
 
 // The four approved states of the version wheel's top row and the build pill
@@ -151,4 +152,24 @@ test('the pill says building the <time> save for the whole build, with no compil
   // Both done: idle.
   const idle = { sourceRevision: REV_0816, acceptedAt: at('07:16'), buildQueued: false, runningBuild: null }
   assert.equal(pill({ record: idle, last: { ...doneLast, revision: REV_0816, acceptSeq: 16, timestamp: Date.parse(at('07:17')) } }), `built ${t(at('07:17'))}`)
+})
+
+test('wheel distinguishes queue receipts from a save with no recorded build', () => {
+  const row = { project: 'paper', sourceRevision: REV_1212, acceptSeq: 12, build: { state: 'pending' } }
+  const shown = (receipt, savedAt = at('07:12')) => {
+    const status = projectRevisionStatus([row], { submission: () => receipt && {
+      project: row.project, revision: row.sourceRevision, ...receipt,
+    } })
+    return wheelRow({ renderedRevision: REV_1207, renderedSeq: 7, savedRevision: status.sourceRevision,
+      savedSeq: status.acceptSeq, status: status.status, queued: receipt?.state === 'pending' }, savedAt)
+  }
+  const time = t(at('07:12'))
+  assert.equal(shown({ state: 'pending' }), time + ' · queued')
+  assert.equal(shown({ state: 'running' }), time + ' · building')
+  assert.equal(shown({ state: 'failed' }), time + ' · failed')
+  assert.equal(shown(null), '1212bbb · not built')
+  for (const reason of ['superseded', 'needs-rebase']) {
+    assert.equal(shown({ state: 'killed', reason }), time + ' · superseded')
+    assert.equal(shown({ state: 'killed', reason }, null), '1212bbb · superseded')
+  }
 })
