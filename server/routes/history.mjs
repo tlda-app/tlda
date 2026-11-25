@@ -615,13 +615,13 @@ router.get('/shadow/source', requireRead, async (req, res) => {
   }
 
   try {
-    const { repoDir, input, revision, sourceRevision = revision, timestamp } = await historicalRenderInput(name, version)
+    const { repoDir, input, revision, sourceRevision = revision, timestamp, producerAcceptSeq } = await historicalRenderInput(name, version)
     const { stdout } = await execFileAsync(
       'git',
       ['show', `${input}:${file}`],
       { cwd: repoDir, encoding: 'utf8', timeout: 10000, maxBuffer: 20 * 1024 * 1024 },
     )
-    res.json({ project: name, version, sourceRevision, input, timestamp, file, content: stdout })
+    res.json({ project: name, version, sourceRevision, input, ...(producerAcceptSeq && { producerAcceptSeq }), timestamp, file, content: stdout })
   } catch (e) {
     res.status(404).json({ error: `Could not read ${file} at ${version}: ${e.message}` })
   }

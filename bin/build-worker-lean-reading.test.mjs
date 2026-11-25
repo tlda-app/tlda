@@ -126,7 +126,9 @@ test('ordinary accepted worker publishes and versions only admitted reading chan
       } else if (!indexed) {
         assert.deepEqual([io.synctex, io.dvi, io.bytes], [0, 0, 0], 'ordinary paper incurs no reader artifact I/O')
         const map = JSON.parse(readFileSync(join(output, 'main-source-map.json')))
-        assert.deepEqual(Object.keys(map).sort(), ['labels', 'pages'])
+        assert.deepEqual(Object.keys(map).sort(), ['labels', 'pages', 'publication'])
+        assert.deepEqual(map.publication, { project: name, sourceRevision, input: buildTree, acceptSeq: seq,
+          root: 'main.tex', target: 'main', roots: ['main.tex'], pages: 1 })
       }
       assert.ok(oldPaths.length <= 1 && oldPaths.every(p => p === path), 'only the removed companion needs a former blob')
     })

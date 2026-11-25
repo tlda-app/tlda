@@ -14,7 +14,7 @@ export const SOURCE_TOOL = {
           version: { type: 'string', description: 'Project snapshot-history Git hash, such as the version recorded by a build (optional; excludes sourceRevision).' },
           sourceRevision: { type: 'string', description: 'Source Git commit in the owning checkout, distinct from a build/history version (optional; excludes version).' },
           ref: { type: 'string', description: 'Label or theorem number to jump to, e.g. "thm:main" or "2.1" (optional).' },
-          include: { type: 'string', enum: ['location', 'source'], description: 'For a ref lookup, return only its resolved location or include surrounding source. Defaults to source.' },
+          include: { type: 'string', enum: ['location', 'source'], description: 'For a ref lookup, return its location or surrounding source. In a location, page and localPage use target-local numbering. viewerPage requires verified target counts from the same build. A pinned label can have a source line with compiledPageStatus unavailable. Defaults to source.' },
           before: { type: 'number', description: 'With `ref`: how many lines above the anchor to start (default 3).' },
         },
         required: ['project'],

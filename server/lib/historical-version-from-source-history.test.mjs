@@ -172,6 +172,7 @@ test('a historical build reads its originating accepted revision’s named input
   record(accepted, 1, { buildReadyAt: 1, forceEmpty: false })
   const input = await historicalRenderInput(name, version.slice(0, 7))
   assert.equal(input.input, manuscriptRevision)
+  assert.equal(input.producerAcceptSeq, 1)
   assert.equal(input.sourceRevision, accepted)
   assert.equal(input.revision, version)
   const extracted = await checkoutHistoricalRenderInput(name, version)

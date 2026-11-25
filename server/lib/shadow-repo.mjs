@@ -1013,6 +1013,7 @@ export async function historicalRenderInput(name, ref) {
   const timestamp = Number(stdout.slice(newline + 1, dateEnd)) * 1000
   let named = parseBuildTreeTrailer(stdout.slice(dateEnd + 1))
   let sourceRevision = revision
+  let producerAcceptSeq
   if (!named && repoDir === shadowRepoDir(name)) {
     const lifecycle = await sourceLifecycleStore(name)
     const rows = lifecycle.listRevisionLifecycles(name).filter(row =>
@@ -1026,6 +1027,7 @@ export async function historicalRenderInput(name, ref) {
       if (origins.length !== 1) {
         throw new Error(`Historical version ${revision}: producing build unresolved (${origins.length} originating version records, ${rows.length} matching records)`)
       }
+      producerAcceptSeq = origins[0].acceptSeq
       sourceRevision = origins[0].sourceRevision
       const git = await lifecycle.gitRepository()
       const meta = await git.readCommitMeta(sourceRevision)
@@ -1041,7 +1043,7 @@ export async function historicalRenderInput(name, ref) {
   if (!named) return { revision, repoDir, input: revision, named: false, timestamp }
   try {
     const inputRepo = await historicalRepoDir(name, named)
-    return { revision, sourceRevision, repoDir: inputRepo, input: named, named: true, timestamp }
+    return { revision, sourceRevision, ...(producerAcceptSeq && { producerAcceptSeq }), repoDir: inputRepo, input: named, named: true, timestamp }
   } catch (cause) {
     throw new Error(`Historical version ${revision} names unavailable Tlda-Build-Tree ${named}: ${cause.message}`, { cause })
   }

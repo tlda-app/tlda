@@ -224,6 +224,23 @@ function projectMetadataFailure(operation, project, error) {
   return `${operation}: ${description} "${project}" (${error.message}).`;
 }
 
+function joinedViewerPage(maps, targets, producer, localPage) {
+  if (!Array.isArray(targets) || !Number.isSafeInteger(localPage) || localPage < 1 ||
+      !Array.isArray(producer.roots) || targets.length !== producer.roots.length ||
+      targets.some((target, i) => target.mainFile !== producer.roots[i])) return null;
+  let offset = 0;
+  for (const target of targets) {
+    const p = maps.find(item => item.texBase === target.texBase)?.map?.publication;
+    if (!p || p.project !== producer.project || p.sourceRevision !== producer.sourceRevision ||
+        p.input !== producer.input || p.acceptSeq !== producer.acceptSeq || p.root !== target.mainFile ||
+        p.target !== target.texBase || !Number.isSafeInteger(p.pages) || p.pages <= 0 ||
+        p.pages !== target.pages || JSON.stringify(p.roots) !== JSON.stringify(producer.roots)) return null;
+    if (p.target === producer.target) return localPage <= p.pages ? offset + localPage : null;
+    offset += p.pages;
+  }
+  return null;
+}
+
 export function createDocumentReader({ serverFetch, serverUrl: TLDA_SERVER,
   configDir: CONFIG_DIR, environment, projectRoot: PROJECT_ROOT,
   pinRenderedRevision = false, correlateMetadataRequests = false,
@@ -403,19 +420,29 @@ function viewUploadCache(recordPath, artifactId) {
 
     let sourceRevision = null;
     let historyVersion = null;
+    let historicalInput = null;
+    let producerAcceptSeq = null;
+    let matchedSource;
+    let stampedMap = false;
     const fetchSource = async (sourceFile) => {
       if (args.version) {
         const result = await serverFetch(`/api/projects/${encodeURIComponent(doc)}/history/shadow/source?version=${encodeURIComponent(args.version)}&file=${encodeURIComponent(sourceFile)}`);
         historyVersion = result.version;
+        if (args.ref) sourceRevision = result.sourceRevision ?? null;
+        historicalInput = result.input;
+        producerAcceptSeq = result.producerAcceptSeq;
         return result.content;
       }
       const url = `/api/projects/${encodeURIComponent(doc)}/source/${encodeURIComponent(sourceFile)}`
         + (args.sourceRevision ? `?revision=${encodeURIComponent(args.sourceRevision)}` : '');
-      if (!withIdentity && !args.sourceRevision) return serverFetch(url);
+      if (!withIdentity && !args.sourceRevision && args.include !== 'location' && !stampedMap) return serverFetch(url);
       const response = await serverFetch(url, { raw: true });
-      if (!response.ok) throw new Error(`HTTP ${response.status} reading ${sourceFile}`);
+      if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status} reading ${sourceFile}`), { status: response.status });
       sourceRevision = response.headers.get('X-TLDA-Source-Revision');
-      if (!sourceRevision) throw new Error('source response has no revision identity');
+      if (args.ref && args.sourceRevision && !sourceRevision?.toLowerCase().startsWith(args.sourceRevision.toLowerCase())) {
+        throw new Error('source response does not match the requested revision');
+      }
+      if (!sourceRevision && (withIdentity || args.sourceRevision)) throw new Error('source response has no revision identity');
       return response.text();
     };
 
@@ -438,16 +465,27 @@ function viewUploadCache(recordPath, artifactId) {
           sourceMaps.push({ texBase, map: await serverFetch(`/docs/${encodeURIComponent(doc)}/${encodeURIComponent(texBase)}-source-map.json`) });
         } catch (e) { fetchError ??= e; }
       }
-      if (sourceMaps.length === 0) {
+      const pinned = Boolean(args.version || args.sourceRevision);
+      if (!pinned && args.include !== 'location' && sourceMaps.length === 0) {
         return { content: [{ type: 'text', text: `read_project: ref lookup unavailable for ${doc} (${fetchError?.message || 'not found'} — build the project first).` }], isError: true };
       }
       const q = String(args.ref).trim();
       const match = resolveLabelAcrossRoots(sourceMaps, q);
-      if (!match) {
+      if (!match && !pinned && args.include !== 'location') {
         const suffix = bases.length > 1 ? `'s source maps (checked ${bases.join(', ')})` : `'s source map`;
         return { content: [{ type: 'text', text: `read_project: ref "${q}" not found in ${doc}${suffix}.` }], isError: true };
       }
-      const e = match.entry;
+      const e = match?.entry ?? { label: q };
+      const targetMap = sourceMaps.find(item => item.texBase === match?.texBase)?.map;
+      const publication = targetMap?.publication;
+      stampedMap = Boolean(publication);
+      const exact = entry => entry.label === q || entry.number === q;
+      const matches = sourceMaps.flatMap(({ map }) => map.labels || []).filter(
+        match && exact(e) ? exact : entry => entry.label?.includes(q) || entry.number?.includes(q));
+      const strict = pinned || args.include === 'location' || Boolean(publication);
+      if (strict && !pinned && matches.length > 1) {
+        return { isError: true, content: [{ type: 'text', text: `ref: ambiguous compiled label "${q}" in ${doc}.` }] };
+      }
       let found = null;
       try {
         const { files = [] } = await serverFetch(`/api/projects/${encodeURIComponent(doc)}/files`);
@@ -458,40 +496,72 @@ function viewUploadCache(recordPath, artifactId) {
           Object.values(map?.pages || {}).flat().map(entry => entry?.file))
         const candidates = [mainFile, ...(targets || []).map(t => t.mainFile), ...files, ...mapFiles]
           .filter((candidate, index, all) => candidate?.endsWith('.tex') && all.indexOf(candidate) === index);
-        const escapedLabel = String(e.label).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const labelPattern = new RegExp(String.raw`\\label\s*\{\s*${escapedLabel}\s*\}`);
+        const labels = pinned && e.label !== q ? [q, e.label] : [e.label];
+        const patterns = labels.map(label => {
+          const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          return new RegExp(String.raw`\\label\s*\{\s*${escaped}\s*\}`);
+        });
+        const hits = new Map();
         for (const candidate of candidates) {
-          let candidateSource;
-          try {
-            candidateSource = await fetchSource(candidate);
-          } catch (sourceError) {
-            if (sourceError.status === 404) continue;
-            throw sourceError;
+          let text;
+          try { text = await fetchSource(candidate); }
+          catch (error) { if (error.status === 404) continue; throw error; }
+          const lines = text.split('\n');
+          for (let i = 0; i < lines.length; i++) {
+            const code = lines[i].replace(/(^|[^\\])((?:\\\\)*)%.*/, '$1$2');
+            for (let j = 0; j < patterns.length; j++) {
+              if (!patterns[j].test(code)) continue;
+              const label = labels[j];
+              if (hits.has(label)) hits.set(label, { ambiguous: true });
+              else hits.set(label, { label, file: candidate, line: i + 1, sourceRevision, historicalInput, producerAcceptSeq, text });
+            }
+            if (!strict && hits.size) break;
           }
-          const sourceLines = candidateSource.split('\n');
-          const index = sourceLines.findIndex(line => labelPattern.test(line));
-          if (index >= 0) {
-            found = { file: candidate, line: index + 1 };
-            break;
-          }
+          if (!strict && hits.size) break;
         }
+        found = hits.get(labels[0]) ?? hits.get(labels[1]);
+        if (found?.ambiguous) throw new Error(`ambiguous source declaration for ${q}`);
+        matchedSource = found?.text;
       } catch (e) {
         return { content: [{ type: 'text', text: `read_project: failed to resolve ref "${q}" in ${doc}: ${e.message}` }], isError: true };
       }
+      if (!found && (!match || pinned)) return { isError: true, content: [{ type: 'text', text: `ref: no source declaration found for "${q}" in the selected source.` }] };
       if (!found) return { content: [{ type: 'text', text: `read_project: ref "${q}" matched label ${e.label} (p.${e.page}) but its \\label{} line wasn't found in the source files — the project may need a rebuild.` }], isError: true };
       anchorLine = found.line;
       relFile = found.file;   // read the file the label actually lives in
-      resolvedRef = { query: q, label: e.label, number: e.number || null, page: e.page || null, file: found.file, line: found.line };
-      refNote = ` (ref "${q}" → ${e.number || e.label} @ ${found.file}:${found.line})`;
+      sourceRevision = found.sourceRevision;
+      const target = targets?.find(t => t.texBase === match?.texBase);
+      const root = target?.mainFile ?? (!targets ? mainFile : null);
+      const sourceInTarget = found.file === root || Object.values(targetMap?.pages || {}).some(
+        entries => Array.isArray(entries) && entries.some(entry => entry.file === found.file));
+      const verified = publication && sourceInTarget && publication.project === doc && publication.root === root &&
+        publication.target === match?.texBase && /^[0-9a-f]{40}$/.test(publication.input) &&
+        /^[0-9a-f]{40}$/.test(publication.sourceRevision) && Number.isSafeInteger(publication.acceptSeq) &&
+        publication.acceptSeq > 0 && publication.sourceRevision === sourceRevision &&
+        (!args.version || (publication.input === found.historicalInput && publication.acceptSeq === found.producerAcceptSeq));
+      const compiled = found.label === e.label && (!strict || matches.length === 1) && (verified || (!publication && !pinned));
+      if (!compiled && found.label !== q) {
+        return { isError: true, content: [{ type: 'text', text: `ref: no verified compiled match for "${q}" at the selected source; use the exact source label.` }] };
+      }
+      const localPage = compiled ? e.page ?? null : null;
+      const viewerPage = verified && compiled ? joinedViewerPage(sourceMaps, targets, publication, localPage) : null;
+      resolvedRef = { query: q, label: found.label, number: compiled ? e.number || null : null, page: localPage,
+        localPage, viewerPage, pageConvention: localPage === null ? null : 'target-local',
+        compiledPageStatus: localPage === null ? 'unavailable' : verified ? 'verified' : 'legacy-unverified',
+        target: compiled ? match.texBase : null, root: compiled ? root : null,
+        ...(verified && compiled && { producer: { sourceRevision, input: publication.input, acceptSeq: publication.acceptSeq } }),
+        file: found.file, line: found.line };
+      refNote = ` (ref "${q}" → ${resolvedRef.number || found.label} @ ${found.file}:${found.line})`;
+      if (!compiled) refNote += ' [compiled page unavailable]';
     }
     if (args.include === 'location' && resolvedRef) {
-      return { content: [{ type: 'text', text: JSON.stringify({ project: doc, version: args.version || null, ...(args.sourceRevision && { sourceRevision }), ...resolvedRef }, null, 2) }] };
+      return { content: [{ type: 'text', text: JSON.stringify({ project: doc, version: args.version || null, ...(sourceRevision && { sourceRevision }), ...resolvedRef }, null, 2) }] };
     }
 
     // Read current source or a past source directly from the store server.
     let data, versionNote = '';
     try {
-      data = await fetchSource(relFile);
+      data = matchedSource ?? await fetchSource(relFile);
       if (args.version) versionNote = ` @${args.version}`;
     } catch (e) {
       return { content: [{ type: 'text', text: `read_project: couldn't read ${relFile}${args.version ? ` @${args.version}` : ''}${args.sourceRevision ? ` revision ${args.sourceRevision}` : ''}: ${e.message}` }], isError: true };

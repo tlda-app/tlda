@@ -1309,7 +1309,7 @@ async function generateSourceMap(ctx) {
     try {
       leanReading = currentReadingIndex(ctx, labels, pageIndex, synctex.synctexPath)
     } catch (error) { addLog(`Lean reading unavailable for ${texBase}: ${error.message}`) }
-    const sourceMap = { ...(leanReading && { leanReading }), labels, pages: pageIndex }
+    const sourceMap = { ...(leanReading && { leanReading }), labels, pages: pageIndex, ...(ctx.mapPublication && { publication: ctx.mapPublication }) }
     const outPath = join(outDir, `${texBase}-source-map.json`)
     writeFileSync(outPath, JSON.stringify(sourceMap))
     const sizeKB = Math.round(statSync(outPath).size / 1024)
@@ -2602,6 +2602,10 @@ async function _runBuildInner(name, { sourceRevision = null, readingInput = null
       if (hasSynctex) await extractWordSynctex(tCtx)
       if (hasSynctex) await computeProofPairing(tCtx)
       await generateTheoremMap(tCtx)
+      if (isFinalPass && /^[a-f0-9]{40}$/.test(sourceRevision) && /^[a-f0-9]{40}$/.test(readingInput) && Number.isSafeInteger(acceptSeq) && acceptSeq > 0) {
+        tCtx.mapPublication = { project: name, sourceRevision, input: readingInput, acceptSeq, root: mf,
+          target: tBase, roots: mainFiles, pages: expectedPages ?? null }
+      }
       await generateSourceMap(tCtx)
       writeRelevantFiles(tCtx)
 
