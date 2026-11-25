@@ -5,6 +5,9 @@ import { JSDOM } from 'jsdom'
 
 // Isolate the component's input routing from deck discovery and the registry.
 registerHooks({ load(url, context, next) {
+  // Reading requests use the injected server config. These document input
+  // tests do not open a reading or start its network client.
+  if (url.endsWith('/src/leanReadingRequest.ts')) return { format: 'module', shortCircuit: true, source: 'export const requestReading = () => { throw Error("unexpected reading request") }' }
   if (url.endsWith('/src/slideFramePlace.ts')) return { format: 'module', shortCircuit: true, source: `
     export const initialSrc = frame => frame.srcDoc ? null : frame.path;
     export const frameSrc = path => path;
@@ -67,6 +70,17 @@ test('section wheels scroll the frame while preserving the parent click surface'
     wheel(-100)
     wheel(0, 0, 80)
     assert.equal(scroller.scrollLeft, 80)
+    const fence = doc.body.appendChild(doc.createElement('pre'))
+    const code = fence.appendChild(doc.createElement('code'))
+    Object.defineProperties(fence, { clientWidth: { value: 200 }, scrollWidth: { value: 1000 } })
+    iframe.getBoundingClientRect = () => new dom.window.DOMRect(0, 0, 650, 450)
+    doc.elementFromPoint = () => code
+    wheel(0, 0, 20)
+    assert.equal(fence.scrollLeft, 0, 'a non-Markdown section keeps its own scrolling')
+    doc.body.setAttribute('data-tlda-markdown', '')
+    wheel(0, 0, 96)
+    assert.equal(fence.scrollLeft, 96, 'a linked Markdown section scrolls its own code fence')
+    assert.equal(scroller.scrollLeft, 100)
     assert.equal(escapedWheels, 0, 'wheel edges cannot pan the workspace')
     assert.equal(iframe.style.pointerEvents, 'none', 'content links cannot consume the pin click')
     wrapper.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
@@ -115,10 +129,29 @@ test('only static Markdown gets parent access; slides keep their existing sandbo
     wheel(0, -40, true)
     assert.equal(fence.scrollLeft, 80)
     assert.equal(doc.documentElement.scrollTop, 18)
+    const touch = (type: string, points: [number, number][]) => {
+      const event = new dom.window.Event(type, { cancelable: true, bubbles: true })
+      Object.defineProperty(event, 'touches', { value: points.map(([clientX, clientY]) => ({ clientX, clientY })) })
+      preview.parentElement!.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+    touch('touchstart', [[50, 40]])
+    assert.equal(touch('touchmove', [[20, 41]]), true)
+    assert.equal(fence.scrollLeft, 140, 'finger travel is converted to iframe CSS pixels')
+    assert.equal(doc.documentElement.scrollTop, 18)
+    touch('touchstart', [[20, 41], [90, 55]])
+    assert.equal(touch('touchmove', [[15, 41], [95, 55]]), false, 'two fingers retain the existing gesture')
+    touch('touchend', [])
+    touch('touchstart', [[50, 40]])
+    touch('touchmove', [[50, 30]])
+    assert.equal(doc.documentElement.scrollTop, 28, 'a vertical swipe scrolls the static reader')
+    assert.equal(fence.scrollLeft, 140)
+    touch('touchcancel', [])
+    assert.equal(touch('touchmove', [[35, 15]]), false)
     doc.elementFromPoint = () => doc.body
     wheel(30, 10)
     assert.equal(doc.documentElement.scrollLeft, 30)
-    assert.equal(doc.documentElement.scrollTop, 28)
+    assert.equal(doc.documentElement.scrollTop, 38)
     document.documentElement.dataset.theme = 'dark'
     await act(async () => root.render(createElement(SlideIframePreview, {
       key: 'failed-markdown', frame: { ...base, srcDoc: undefined, markdownSource: { path: 'notes.md' }, problem: 'Source unavailable' }, width: 650, height: 450,

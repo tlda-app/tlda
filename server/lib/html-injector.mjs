@@ -19,7 +19,7 @@
 // with no maths reads as a page whose maths works.
 // Transport and envelope copy src/crashBeacon.ts; keep them in step.
 import { privatePageCaptureScript } from './private-page-capture.mjs'
-import { markdownFenceWheelX, scrollMarkdownFence } from '../../shared/markdown-fence-wheel.mjs'
+import { fitMarkdownFenceScrollRange, markdownFenceWheelX, overflowingCodeFence, scrollMarkdownFence } from '../../shared/markdown-fence-wheel.mjs'
 import { OVERLAY_SVG_ATTRIBUTES, OVERLAY_SVG_ELEMENTS } from '../../shared/overlay-svg.mjs'
 import { EMBEDDED_PAGE_CHROME_CSS } from '../../shared/html-snapshot-resources.mjs'
 import { readSlideMarks } from '../../shared/slide-marks.mjs'
@@ -1856,13 +1856,22 @@ ${PREVIEW_EYE_BRIDGE}
       return !!(target && target.closest && target.closest('.tlda-scroll'));
     }
     ${markdownFenceWheelX}
+    ${overflowingCodeFence}
+    ${fitMarkdownFenceScrollRange}
     ${scrollMarkdownFence}
+    function documentCodeFence(target) {
+      return document.body.hasAttribute('data-tlda-markdown') && overflowingCodeFence(target);
+    }
     document.addEventListener('wheel', function(e) {
       if (tldaAllowsInternalScroll(e.target)) return;
       e.preventDefault();
       if (window.parent !== window) {
         var dx = e.deltaX;
-        if (document.body.hasAttribute('data-tlda-markdown') && scrollMarkdownFence(e.target, markdownFenceWheelX(e), e.deltaMode)) {
+        var sideways = markdownFenceWheelX(e);
+        var fence = sideways && documentCodeFence(e.target);
+        if (fence) {
+          if (tldaWheelOwner !== 'clip') fitMarkdownFenceScrollRange(fence);
+          scrollMarkdownFence(fence, sideways, e.deltaMode);
           if (e.shiftKey || !e.deltaY) return;
           dx = 0;
         }
@@ -1914,6 +1923,10 @@ ${PREVIEW_EYE_BRIDGE}
       if (tldaAllowsInternalScroll(e.target)) {
         tldaLastTouch = null;
         return;
+      }
+      if (e.touches?.length === 1 && tldaWheelOwner !== 'clip') {
+        var fence = documentCodeFence(e.target);
+        if (fence) fitMarkdownFenceScrollRange(fence);
       }
       if (!e.touches || e.touches.length < 2) {
         tldaLastTouch = null;

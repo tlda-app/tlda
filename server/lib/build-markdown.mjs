@@ -918,7 +918,7 @@ export function renderMarkdownColumnHtml({ sourceBytes, source = sourceBytes?.to
     h2 { font-size: 1.35em; }
     h3 { font-size: 1.1em; }
     p { margin: 0 0 1em; }
-    pre { background: #f5f5f5; padding: 1em; border-radius: 4px; overflow-x: auto; font-size: 0.88em; }
+    pre { background: #f5f5f5; padding: 1em calc(1em + var(--tlda-fence-hidden-right, 0px)) 1em calc(1em + var(--tlda-fence-hidden-left, 0px)); border-radius: 4px; overflow-x: auto; font-size: 0.88em; }
     code { font-family: 'SF Mono', 'Fira Mono', monospace; font-size: 0.9em; background: rgba(0,0,0,0.06); padding: 0.1em 0.35em; border-radius: 3px; }
     pre code { background: none; padding: 0; }
     pre > code.language-markdown, pre > code.language-md { white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -11,7 +11,7 @@
  * This replaces the old copy-store approach (separate editor + bidirectional sync).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { markdownFenceWheelX, scrollMarkdownFenceInFrame } from '../shared/markdown-fence-wheel.mjs'
+import { beginMarkdownFenceDrag, markdownFenceWheelX, scrollMarkdownFenceInFrame } from '../shared/markdown-fence-wheel.mjs'
 import { TldrawViewport, Vec, stopEventPropagation, useValue } from 'tldraw'
 import type { Editor, TLShape, TLViewportId } from 'tldraw'
 import {
@@ -427,6 +427,17 @@ export function CanvasClipPanel({
     return Math.max(minH, Math.min(contentH, window.innerHeight * maxHeightFraction))
   }, [bounds, panelWidth, maxHeightFraction])
 
+  // The same document can have several mounted iframes. Only the one in
+  // this viewport is under the reader's finger or wheel.
+  const markdownShapeId = requestedShapeIds?.length === 1 ? requestedShapeIds[0] : null
+  const isMarkdownClip = !!markdownShapeId && !!mainEditor.getShape(markdownShapeId as TLShape['id'])?.meta?.temporaryMarkdownColumn
+  const dragFence = useRef<ReturnType<typeof beginMarkdownFenceDrag>>(null)
+  const markdownFrame = useCallback(() => {
+    if (!isMarkdownClip || !markdownShapeId) return null
+    const frame = canvasRef.current?.querySelector<HTMLIFrameElement>(`[data-shape-id="${CSS.escape(markdownShapeId)}"] iframe`)
+    return frame?.contentDocument?.body?.hasAttribute('data-tlda-markdown') ? frame : null
+  }, [isMarkdownClip, markdownShapeId])
+
   useEffect(() => {
     if (!readOnlyCameraInteraction || !bounds) return
     const panel = panelRef.current
@@ -462,6 +473,8 @@ export function CanvasClipPanel({
       if (!shouldHandle(e)) return
       active.set(e.pointerId, { x: e.clientX, y: e.clientY })
       lastCenter = center()
+      dragFence.current = e.pointerType === 'touch' && e.isPrimary && active.size === 1 && !wheelToMain
+        ? beginMarkdownFenceDrag(markdownFrame(), e) : null
       try { panel.setPointerCapture(e.pointerId) } catch {
         // Pointer capture can fail for synthetic/cancelled touches; panel listeners still pan without it.
       }
@@ -470,6 +483,15 @@ export function CanvasClipPanel({
       e.stopImmediatePropagation()
     }
     const onPointerMove = (e: PointerEvent) => {
+      // Bounds may settle and rebind these listeners while a finger is down.
+      // Keep its fence until release, cancellation, or another contact.
+      if (e.pointerType === 'touch' && e.isPrimary && dragFence.current?.(e)) {
+        active.set(e.pointerId, { x: e.clientX, y: e.clientY })
+        lastCenter = center()
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        return
+      }
       if (!active.has(e.pointerId)) return
       active.set(e.pointerId, { x: e.clientX, y: e.clientY })
       const nextCenter = center()
@@ -493,6 +515,7 @@ export function CanvasClipPanel({
       e.stopImmediatePropagation()
     }
     const onPointerUp = (e: PointerEvent) => {
+      dragFence.current = null
       if (!active.has(e.pointerId)) return
       active.delete(e.pointerId)
       lastCenter = center()
@@ -513,7 +536,7 @@ export function CanvasClipPanel({
       panel.removeEventListener('pointerup', onPointerUp, { capture: true })
       panel.removeEventListener('pointercancel', onPointerUp, { capture: true })
     }
-  }, [bounds, cameraOptions, canvasHeight, mainEditor, panelWidth, plannedCamera, readOnlyCameraInteraction, unboundedPanning])
+  }, [bounds, cameraOptions, canvasHeight, mainEditor, markdownFrame, panelWidth, plannedCamera, readOnlyCameraInteraction, unboundedPanning, wheelToMain])
 
   const handleReadOnlyWheelCapture = useCallback((e: WheelEvent) => {
     if (!readOnlyCameraInteraction || !bounds) return
@@ -526,18 +549,9 @@ export function CanvasClipPanel({
     const zoom = e.ctrlKey || e.metaKey
     let dx = e.deltaX
     const sideways = markdownFenceWheelX(e)
-    if (sideways && requestedShapeIds?.length === 1) {
-      const id = requestedShapeIds[0]
-      if (mainEditor.getShape(id as TLShape['id'])?.meta?.temporaryMarkdownColumn) {
-        // This shape can be mounted in several viewports. Read the visible
-        // iframe in this panel, not the copy on the main canvas.
-        const frame = canvasRef.current?.querySelector<HTMLIFrameElement>(`[data-shape-id="${CSS.escape(id)}"] iframe`)
-        if (frame?.contentDocument?.body?.hasAttribute('data-tlda-markdown')
-          && scrollMarkdownFenceInFrame(frame, e, sideways)) {
-          if (e.shiftKey || !e.deltaY) return
-          dx = 0
-        }
-      }
+    if (sideways && scrollMarkdownFenceInFrame(markdownFrame(), e, sideways)) {
+      if (e.shiftKey || !e.deltaY) return
+      dx = 0
     }
     const soft = zoom ? { dx, dy: e.deltaY } : axisDeltas(dx, e.deltaY)
     setInteractiveCamera(prev => {
@@ -552,7 +566,7 @@ export function CanvasClipPanel({
         },
       })
     })
-  }, [bounds, cameraOptions, canvasHeight, mainEditor, panelWidth, plannedCamera, readOnlyCameraInteraction, requestedShapeIds, unboundedPanning, wheelToMain])
+  }, [bounds, cameraOptions, canvasHeight, mainEditor, markdownFrame, panelWidth, plannedCamera, readOnlyCameraInteraction, unboundedPanning, wheelToMain])
 
   useEffect(() => {
     const panel = panelRef.current
@@ -736,6 +750,9 @@ export function CanvasClipPanel({
               // draw-through drew nothing. It catches input only while the tool
               // is one that moves the view.
               pointerEvents: drawingToolOut ? 'none' : 'auto',
+              // The clip handles one finger. Let the browser retain pinch
+              // zoom without cancelling a fence drag halfway through.
+              touchAction: !wheelToMain && isMarkdownClip ? 'pinch-zoom' : undefined,
               background: 'transparent',
             }}
           />

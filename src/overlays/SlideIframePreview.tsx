@@ -18,7 +18,7 @@ import { readCompanion, type PaperLink } from '../leanReading'
 import { requestReading } from '../leanReadingRequest'
 import type { AnnotationViewerSlideFrame } from '../wm/annotation-viewer-surface'
 import { applyIframeDarkMode } from '../iframeTheme'
-import { markdownFenceWheelX, scrollMarkdownFenceInFrame } from '../../shared/markdown-fence-wheel.mjs'
+import { beginMarkdownFenceDrag, markdownFenceWheelX, scrollMarkdownFenceInFrame } from '../../shared/markdown-fence-wheel.mjs'
 
 type RevealInFrame = { getIndices?: (slide?: Element) => { h: number; v?: number } }
 
@@ -35,6 +35,15 @@ function ReadingPreview({ link }: { link: PaperLink }) {
 }
 
 type PreviewProps = { frame: AnnotationViewerSlideFrame; width: number; height: number }
+function previewDocument(iframe: HTMLIFrameElement | null) {
+  try { return iframe?.contentDocument ?? null } catch { return null }
+}
+
+function markdownSectionDocument(doc: Document | null, frame: AnnotationViewerSlideFrame) {
+  return frame.mode === 'section' && !!doc
+    && (frame.srcDoc ? !!frame.markdownSource : doc.body?.hasAttribute('data-tlda-markdown'))
+}
+
 export function SlideIframePreview(props: PreviewProps) {
   const reading = props.frame.reading
   return reading ? <ReadingPreview key={props.frame.href + ':' + reading.link.entry.startLine} link={reading.link} /> : <DocumentFrame {...props} />
@@ -63,7 +72,7 @@ function DocumentFrame({ frame, width, height }: PreviewProps) {
   }, [staticMarkdown])
 
   // Keep clicks on the viewer (including clicks over links) so they still pin
-  // it. Only wheel input is forwarded into a document section's own scroller.
+  // it. Forward scrolling to the document underneath that click surface.
   useEffect(() => {
     const container = containerRef.current
     if (frame.mode !== 'section' || !container) return
@@ -71,8 +80,7 @@ function DocumentFrame({ frame, width, height }: PreviewProps) {
       event.preventDefault()
       event.stopPropagation()
       const iframe = iframeRef.current
-      let doc: Document | null = null
-      try { doc = iframe?.contentDocument || null } catch { return }
+      const doc = previewDocument(iframe)
       const scroller = doc?.scrollingElement
       if (!iframe || !doc || !scroller) return
       const lineHeight = event.deltaMode === 1
@@ -82,7 +90,7 @@ function DocumentFrame({ frame, width, height }: PreviewProps) {
       const unitY = event.deltaMode === 2 ? iframe.clientHeight : event.deltaMode === 1 ? lineHeight : 1
       // The preview owns the pointer, so the browser cannot scroll a fence
       // inside its iframe. Route sideways gestures to the fence under it.
-      if (staticMarkdown && scrollMarkdownFenceInFrame(iframe, event, markdownFenceWheelX(event))) {
+      if (markdownSectionDocument(doc, frame) && scrollMarkdownFenceInFrame(iframe, event, markdownFenceWheelX(event))) {
         if (!event.shiftKey) scroller.scrollTop += event.deltaY * unitY
         return
       }
@@ -91,7 +99,42 @@ function DocumentFrame({ frame, width, height }: PreviewProps) {
     }
     container.addEventListener('wheel', onWheel, { passive: false })
     return () => container.removeEventListener('wheel', onWheel)
-  }, [frame.mode, staticMarkdown])
+  }, [frame])
+
+  useEffect(() => {
+    const host = containerRef.current
+    const iframe = iframeRef.current
+    if (frame.mode !== 'section' || !host || !iframe) return
+    let lastY: number | null = null
+    let dragFence: ReturnType<typeof beginMarkdownFenceDrag> = null
+    const end = () => { lastY = null; dragFence = null }
+    const start = (event: TouchEvent) => {
+      end()
+      if (event.touches.length !== 1 || !markdownSectionDocument(previewDocument(iframe), frame)) return
+      const touch = event.touches[0]
+      lastY = touch.clientY
+      dragFence = beginMarkdownFenceDrag(iframe, touch)
+    }
+    const move = (event: TouchEvent) => {
+      if (lastY === null || event.touches.length !== 1) return
+      const scroller = previewDocument(iframe)?.scrollingElement
+      if (!scroller) return
+      const touch = event.touches[0]
+      if (!dragFence?.(touch)) scroller.scrollTop += lastY - touch.clientY
+      lastY = touch.clientY
+      event.preventDefault()
+    }
+    host.addEventListener('touchstart', start, { passive: true })
+    host.addEventListener('touchmove', move, { passive: false })
+    host.addEventListener('touchend', end)
+    host.addEventListener('touchcancel', end)
+    return () => {
+      host.removeEventListener('touchstart', start)
+      host.removeEventListener('touchmove', move)
+      host.removeEventListener('touchend', end)
+      host.removeEventListener('touchcancel', end)
+    }
+  }, [frame])
 
   // Once the frame is ready, check its slide against the live page and step it
   // to the fragment the place names.

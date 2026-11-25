@@ -76,8 +76,9 @@ test('the embedded page bridge routes only horizontal movement inside an overflo
       await page.waitForFunction(count => window.wheels.length > count, count, { timeout: 3000 })
       return page.evaluate(() => window.wheels.at(-1))
     }
-    assert.deepEqual(await forwarded(60, 0), [60, 0, false], 'right edge releases camera pan')
+    await page.mouse.wheel(60, 0)
     assert.deepEqual(await forwarded(0, 20), [0, 20, false])
+    assert.deepEqual(await page.evaluate(() => window.wheels), [[0, 20, false]], 'horizontal momentum at the edge stays with the fence')
     assert.deepEqual(await forwarded(0, -20, true), [0, -20, true])
     await page.keyboard.down('Shift')
     await page.mouse.wheel(0, -5000)
@@ -91,6 +92,44 @@ test('the embedded page bridge routes only horizontal movement inside an overflo
     await fence.hover()
     assert.deepEqual(await forwarded(80, 0), [80, 0, false], 'ordinary embedded HTML retains camera gestures')
     assert.equal(await fence.evaluate(p => p.scrollLeft), 0)
+  } finally {
+    await browser.close()
+  }
+})
+
+test('a code fence wider than the screen can bring both ends of its line into view at the current zoom', async () => {
+  const browser = await chromium.launch(process.env.TLDA_TEST_CHROMIUM
+    ? { executablePath: process.env.TLDA_TEST_CHROMIUM } : {})
+  try {
+    const page = await browser.newPage({ offline: true, viewport: { width: 390, height: 600 } })
+    await page.setContent('<iframe style="position:fixed;left:-205px;top:0;width:800px;height:500px;border:none"></iframe>')
+    const code = '  ' + '1234567890'.repeat(40) + 'END'
+    const html = renderMarkdownColumnHtml({ title: 'Narrow reader', source: ['```js', code, '```'].join('\n') })
+    const iframe = page.locator('iframe')
+    await iframe.evaluate((f, markup) => new Promise(resolve => { f.onload = resolve; f.srcdoc = markup }), injectBridge(html))
+    const frame = await (await iframe.elementHandle()).contentFrame()
+    await page.mouse.move(180, (await frame.locator('pre').boundingBox()).y + 12)
+    await page.mouse.wheel(6000, 0)
+    await frame.waitForFunction(() => {
+      const p = document.querySelector('pre')
+      return p.scrollLeft > 0 && p.scrollLeft === p.scrollWidth - p.clientWidth
+    })
+    const characterX = end => frame.evaluate(last => {
+      const text = document.querySelector('pre code').firstChild
+      const offset = last ? text.length - 2 : 0 // the renderer appends a newline
+      const range = document.createRange()
+      range.setStart(text, offset)
+      range.setEnd(text, offset + 1)
+      return window.frameElement.getBoundingClientRect().left + range.getBoundingClientRect().left
+    }, end)
+    const last = await characterX(true)
+    assert.ok(last > 0 && last < 390)
+    await page.mouse.wheel(-6000, 0)
+    await frame.waitForFunction(() => document.querySelector('pre').scrollLeft === 0)
+    const first = await characterX(false)
+    assert.ok(first >= 0 && first < last)
+    assert.equal(await frame.locator('pre code').textContent(), code + '\n')
+    assert.equal((await iframe.boundingBox()).x, -205)
   } finally {
     await browser.close()
   }
