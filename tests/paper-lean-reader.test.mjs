@@ -48,8 +48,11 @@ test('open and return through the ordinary card, with independent versions and s
   const editor = { createShape: s => result.cards.push(s), getShape: id => id === original.id ? selection.get() : null,
     getCurrentPageShapes: () => [original], getShapePageBounds: () => ({ x: 50, y: 90, maxX: 662, w: 612, h: 792 }),
     centerOnPoint: point => result.centres.push(point) }
+  // tldraw's test mode disables the cross-window preferences channel.
+  process.env.NODE_ENV = 'test'
+  const { useValue } = require('tldraw')
   const tldraw = { BaseBoxShapeUtil: class {}, T: { optional: v => v }, createShapeId: () => 'shape:card',
-    useEditor: () => editor, useValue: require('@tldraw/state-react').useValue, stopEventPropagation: e => e.stopPropagation() }
+    useEditor: () => editor, useValue, stopEventPropagation: e => e.stopPropagation() }
   const changed = tex.replace('x+3', 'x+4')
   let sources = new Map()
   let corrupt = false
