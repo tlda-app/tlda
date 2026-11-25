@@ -85,7 +85,7 @@ import { completedBuildEvent } from './build-completion.mjs'
 import { documentAxes, sourceFormat } from '../../shared/document-formats.mjs'
 import { orientationWarnings } from './orientation-warnings.mjs'
 import { sourceLabelTypes, labelIndexType } from '../../shared/tex-label-types.mjs'
-import { collectReadingBlocks, currentReadingIndex } from './lean-reading.mjs'
+import { collectReadingBlocks, currentReadingIndex, readingGeometry } from './lean-reading.mjs'
 import { parseAuxLabels } from '../../shared/tex-aux-labels.mjs'
 
 // --- Side-effect reporter ----------------------------------------------------
@@ -1305,10 +1305,12 @@ async function generateSourceMap(ctx) {
       })
     }
 
-    let leanReading
-    try { leanReading = currentReadingIndex(ctx, labels, pageIndex, synctex.synctexPath) }
-    catch (error) { addLog(`Lean reading unavailable for ${texBase}: ${error.message}`) }
-    const sourceMap = { ...(leanReading && { leanReading }), labels, pages: pageIndex }
+    let leanReading, geometry
+    try {
+      leanReading = currentReadingIndex(ctx, labels, pageIndex, synctex.synctexPath)
+      geometry = readingGeometry(ctx, synctex.synctexPath, leanReading)
+    } catch (error) { addLog(`Lean reading unavailable for ${texBase}: ${error.message}`) }
+    const sourceMap = { ...(leanReading && { leanReading }), ...(geometry && { geometry }), labels, pages: pageIndex }
     const outPath = join(outDir, `${texBase}-source-map.json`)
     writeFileSync(outPath, JSON.stringify(sourceMap))
     const sizeKB = Math.round(statSync(outPath).size / 1024)
@@ -1830,6 +1832,13 @@ function detectXrSiblings(srcDir, mainFile) {
     if (existsSync(join(srcDir, rel))) out.push(rel)
   }
   return out
+}
+
+export function texRenderRoots(project, srcDir) {
+  const mainFile = project.mainFile || 'main.tex'
+  return latexDocumentRootPaths(project.documentRoots, {
+    mainFile, format: project.format, xrSiblings: detectXrSiblings(srcDir, mainFile),
+  })
 }
 
 // Topologically sort mainFiles so xr-dependents come AFTER their targets.
@@ -2428,13 +2437,7 @@ async function _runBuildInner(name, { sourceRevision = null, readingInput = null
   // Explicit document roots are render entry points. xr siblings remain
   // source-derived additions so toggling an externaldocument declaration can
   // still add or remove a dependent document.
-  const primary = project.mainFile || 'main.tex'
-  const xrSiblings = detectXrSiblings(srcDir, primary)
-  const mainFiles = latexDocumentRootPaths(project.documentRoots, {
-    mainFile: primary,
-    format: project.format,
-    xrSiblings,
-  })
+  const mainFiles = texRenderRoots(project, srcDir)
 
   // Validate all targets exist before starting any work.
   for (const mf of mainFiles) {

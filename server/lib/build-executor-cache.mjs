@@ -35,12 +35,13 @@ function companionFigureRelative(cacheRelative) {
  * beside `<stem>_cache` before `output/` is removed, because a knitr cache hit
  * emits figure markup without re-rendering plot files.
  */
-export function reconcileCache(projectWorkspace, publishedHead) {
+export function reconcileCache(projectWorkspace, publishedHead, retainedRenderHead = null) {
   const workspaceSource = join(projectWorkspace, 'source')
   const knitrCacheKept = normalizeKnitrCacheKept(chunkCacheDirectories(workspaceSource))
   const marker = readSeedMarker(projectWorkspace)
-  if (marker?.revision && publishedHead && marker.revision === publishedHead) {
-    return { warm: true, reason: `cache holds ${publishedHead.slice(0, 12)}`, knitrCacheKept }
+  // A source-only acceptance leaves the same published paper in place.
+  if (marker?.revision && (marker.revision === publishedHead || marker.revision === retainedRenderHead)) {
+    return { warm: true, reason: `cache holds ${marker.revision.slice(0, 12)}`, knitrCacheKept }
   }
   const workspaceOutput = join(projectWorkspace, 'output')
   for (const cacheRelative of chunkCacheDirectories(workspaceSource)) {

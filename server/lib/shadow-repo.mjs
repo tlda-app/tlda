@@ -1006,10 +1006,12 @@ export async function checkoutSource(name, ref) {
 export async function historicalRenderInput(name, ref) {
   if (!/^[a-f0-9]{7,40}$/i.test(ref)) throw new Error(`Invalid historical version: ${ref}`)
   const repoDir = await historicalRepoDir(name, ref)
-  const { stdout } = await execFileAsync('git', ['show', '-s', '--format=%H%n%B', ref], { cwd: repoDir })
+  const { stdout } = await execFileAsync('git', ['show', '-s', '--format=%H%n%at%n%B', ref], { cwd: repoDir })
   const newline = stdout.indexOf('\n')
   const revision = stdout.slice(0, newline)
-  let named = parseBuildTreeTrailer(stdout.slice(newline + 1))
+  const dateEnd = stdout.indexOf('\n', newline + 1)
+  const timestamp = Number(stdout.slice(newline + 1, dateEnd)) * 1000
+  let named = parseBuildTreeTrailer(stdout.slice(dateEnd + 1))
   let sourceRevision = revision
   if (!named && repoDir === shadowRepoDir(name)) {
     const lifecycle = await sourceLifecycleStore(name)
@@ -1036,10 +1038,10 @@ export async function historicalRenderInput(name, ref) {
   }
   // Older ordinary snapshots remain inspectable as recorded. Their projection
   // cannot prove that an absent file was absent from the producing build.
-  if (!named) return { revision, repoDir, input: revision, named: false }
+  if (!named) return { revision, repoDir, input: revision, named: false, timestamp }
   try {
     const inputRepo = await historicalRepoDir(name, named)
-    return { revision, sourceRevision, repoDir: inputRepo, input: named, named: true }
+    return { revision, sourceRevision, repoDir: inputRepo, input: named, named: true, timestamp }
   } catch (cause) {
     throw new Error(`Historical version ${revision} names unavailable Tlda-Build-Tree ${named}: ${cause.message}`, { cause })
   }
@@ -1052,7 +1054,7 @@ export async function checkoutHistoricalRenderInput(name, ref, onInput) {
   return extractHistoricalTree(name, repoDir, input)
 }
 
-async function extractHistoricalTree(name, repoDir, ref) {
+export async function extractHistoricalTree(name, repoDir, ref) {
   const tmpDir = await mkdtemp(join(tmpdir(), `tlda-shadow-${name}-${ref.slice(0, 7)}-`))
   try {
     // tar can accept a complete stream even when git reports a late failure.

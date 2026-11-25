@@ -16,14 +16,21 @@ const git = promisify(execFile)
 
 // Ask about exactly the discovered author paths in the accepted projection.
 // A tracked file may exist in the fuller render input despite being excluded.
-export async function acceptedReadingFiles(repoDir, revision, paths) {
-  if (!commit.test(revision) || !paths.length) return new Set()
+async function regularBlobs(repoDir, revision, paths) {
   const { stdout } = await git('git', ['--literal-pathspecs', 'ls-tree', '-rz', revision, '--', ...paths],
     { cwd: repoDir, maxBuffer: 8 * 1024 * 1024 })
-  return new Set(stdout.split('\0').flatMap(record => {
-    const match = /^100(?:644|755) blob [a-f0-9]+\t([\s\S]+)$/.exec(record)
-    return match ? [match[1]] : []
+  return new Map(stdout.split('\0').flatMap(record => {
+    const match = /^100(?:644|755) blob ([a-f0-9]+)\t([\s\S]+)$/.exec(record)
+    return match ? [[match[2], match[1]]] : []
   }))
+}
+
+export async function acceptedReadingFiles(repoDir, revision, paths, input = revision, inputRepo = repoDir) {
+  if (!commit.test(revision) || !commit.test(input) || !paths.length) return new Set()
+  const accepted = await regularBlobs(repoDir, revision, paths)
+  if (input === revision) return new Set(accepted.keys())
+  const frozen = await regularBlobs(inputRepo, input, paths)
+  return new Set([...accepted].filter(([path, blob]) => frozen.get(path) === blob).map(([path]) => path))
 }
 
 export async function collectReadingBlocks(source, root, documentRoots, readAccepted) {
@@ -79,6 +86,16 @@ export function readingIndex(identity, blocks, labels, positions, dviPath) {
     ;(pages[point.page] ??= []).push(entry)
   }
   return Object.keys(pages).length ? { ...identity, dvi: digest(readFileSync(dviPath)), pages } : null
+}
+
+// The same map can serve a later companion-only acceptance if its exact
+// producing paper inputs and DVI still agree. This also covers first admission.
+export function readingGeometry(ctx, synctexPath, index) {
+  const { name: project, mainFile: root, texBase: target, sourceRevision: revision, readingInput: input } = ctx
+  if (!commit.test(revision) || !commit.test(input)) return null
+  const produced = join(ctx.buildDir, target + '.synctex.gz')
+  if (!synctexPath || !existsSync(produced) || !readFileSync(produced).equals(readFileSync(synctexPath))) return null
+  return { project, root, target, revision, input, dvi: index?.dvi || digest(readFileSync(join(ctx.buildDir, target + '.dvi'))) }
 }
 
 export function currentReadingIndex(ctx, labels, pages, synctexPath) {

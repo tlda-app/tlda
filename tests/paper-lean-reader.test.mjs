@@ -56,7 +56,7 @@ test('open and return through the ordinary card, with independent versions and s
     const q = new URL(url, 'http://localhost').searchParams
     const version = q.get('version'), file = q.get('file')
     const content = file === path ? author : version === a ? tex : changed
-    return { ok: true, json: async () => ({ project: 'example', input: sha(version).slice(0, 40), sourceRevision: version, version, file, content: corrupt ? content + 'wrong' : content }) }
+    return { ok: true, json: async () => ({ project: 'example', input: sha(version).slice(0, 40), sourceRevision: version, version, file, timestamp: version === a ? 1000 : 2000, content: corrupt ? content + 'wrong' : content }) }
   }
   const common = { tldraw, '../leanReading': reading, '../leanReadingRequest': { requestReading } }
   const { LeanSourceBody } = load('../src/shapes/LeanSourceBody.tsx', { ...common, '../readingQuoteMath': load('../src/readingQuoteMath.ts', {}),
@@ -105,7 +105,77 @@ test('open and return through the ordinary card, with independent versions and s
   const reads = result.reads.length
   await show(svg(a), b)
   assert.equal(document.querySelector('#overlay a'), null, 'old SVG cannot supply a link to the newly selected version')
-  assert.ok(document.querySelector('#card button').disabled)
+  const restored = { ...original, id: 'shape:restored', props: { compareRef: a } }
+  const getShape = editor.getShape
+  editor.getShape = id => id === restored.id ? restored : getShape(id)
+  let reopened
+  window.__shadowScrubVersion = (version, page) => { reopened = { version, page } }
+  await click('#card button')
+  assert.ok(reopened, 'Back to paper requests the pinned history version after the column changes')
+  assert.deepEqual(reopened.version, { hash: a, timestamp: 1000 })
+  assert.deepEqual([reopened.page.project, reopened.page.target, reopened.page.page], ['example', 'main', 4])
+  store.setSvgText(restored.id, svg(b, changed))
+  await act(async () => reopened.page.finish(restored.id))
+  assert.equal(result.centres.length, 1, 'a different version never receives focus')
+  await click('#card button')
+  store.setSvgText(restored.id, svg(a).replace(sha('DVI-' + a), sha('rebuilt DVI')).replace('"y":38', '"y":43'))
+  await act(async () => reopened.page.finish(restored.id))
+  assert.deepEqual(result.centres.at(-1), { x: 356, y: 205 }, 'focus uses the reopened version’s measured quote position')
+  // Mount the normal history controller and its lazy measured column. Page 4
+  // of main is row 6 and starts outside the viewport.
+  const dimensions = { PDF_WIDTH: 612, PDF_HEIGHT: 792, TARGET_WIDTH: 612, PAGE_GAP: 20 }
+  const columnShapes = new Map()
+  Object.assign(editor, {
+    getShape: id => columnShapes.get(id) ?? getShape(id),
+    getShapePageBounds: id => {
+      const s = columnShapes.get(id)
+      return s ? { x: s.x, y: s.y, w: s.props.w, h: s.props.h } : { x: 50, y: 90, maxX: 662, w: 612, h: 792 }
+    },
+    getCurrentPageShapes: () => [original, ...columnShapes.values()],
+    createShape: s => s.type === 'inline-doc' ? result.cards.push(s) : columnShapes.set(s.id, s),
+    updateShape: s => columnShapes.set(s.id, { ...columnShapes.get(s.id), ...s }),
+    deleteShapes: ids => ids.forEach(id => columnShapes.delete(id)),
+    getViewportPageBounds: () => ({ x: -3000, y: 0, w: 500, h: 400 }),
+    store: { listen: () => () => {} },
+  })
+  const { usePageColumn } = load('../src/hooks/usePageColumn.ts', {
+    tldraw, '../layoutConstants': dimensions, '../stores': { ...store, svgViewBoxStore: new Map() },
+    '../stores/pageUrlStore': { getPageFilename: () => undefined },
+    '../wm/page-column-surface': { createPageColumnSurfaceRequest: p => p, pageColumnShapeMeta: () => ({}),
+      createPageColumnHandleSurfaceRequest: p => p, pageColumnHandleShapeMeta: () => ({}) },
+    '../wm/managed-surfaces': { requestManagedSurface: (_window, request) => request },
+  })
+  const metaReads = [], pageReads = []
+  const { useShadowOverlay } = load('../src/hooks/useShadowOverlay.ts', {
+    tldraw, './usePageColumn': { usePageColumn }, '../layoutConstants': dimensions,
+    '../fleet/fleet-data.mjs': { getHumanId: () => 'fixture', getDeviceId: () => 'fixture', isDeviceReady: () => true },
+    '../workshopEffects': { useWorkshopEffects: () => false }, '../fleet/identity-epoch.mjs': { readIdentityEpoch: () => 1 },
+    '../../shared/document-formats.mjs': { hasSourceMapping: () => false },
+    '../historyStore': { fetchShadowMeta: async (_project, hash) => {
+      metaReads.push(hash)
+      return { pages: 8, targets: [{ texBase: 'other', pages: 2 }, { texBase: 'main', pages: 6 }] }
+    } },
+  }, true)
+  const paperDoc = { format: 'svg', pages: [{ shapeId: original.id, src: 'main-page-4.svg', bounds: { x: 50, y: 90, width:612, height:792 } }] }
+  const history = createRoot(document.body.appendChild(document.createElement('div')))
+  function History() {
+    useShadowOverlay({ current: editor }, paperDoc, 'example', { current: new Set() }, { current: [] }, { current: null })
+    return null
+  }
+  t.mock.method(globalThis, 'fetch', async url => {
+    pageReads.push(url)
+    return { ok: true, text: async () => svg(a).replace(sha('DVI-' + a), sha('rebuilt')).replace('"y":38', '"y":43') }
+  })
+  await act(async () => history.render(React.createElement(History)))
+  await act(async () => window.__shadowScrubVersion({ hash: b, timestamp: 2000 }))
+  await click('#card button')
+  assert.deepEqual(metaReads, [b, a])
+  assert.deepEqual(pageReads, ['/docs/example/history/shadow-aaaaaaa/main-page-4.svg'])
+  const reopenedShape = [...columnShapes.values()].find(s => s.props.compareRef === a)
+  assert.equal(reopenedShape.props.pageIndex, 5, 'history resolves the target-local page behind the sibling')
+  assert.deepEqual(result.centres.at(-1), { x: reopenedShape.x + 306, y: reopenedShape.y + 115 })
+  await act(async () => window.__shadowScrubVersion(null))
+  await act(async () => history.unmount())
   await show('<svg/>', b)
   assert.equal(document.querySelector('#overlay a'), null)
   assert.equal(document.querySelector('#card pre').textContent, author)

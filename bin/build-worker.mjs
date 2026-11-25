@@ -7,7 +7,7 @@
 // writes) are shipped back to the parent over IPC, which performs them in the
 // server process where the live rooms actually are. See setBuildReporter.
 
-import { getBuildReporter, setBuildReporter, setBuildOutputSink } from '../server/lib/build-runner.mjs'
+import { finalizeBuildVersion, getBuildReporter, setBuildReporter, setBuildOutputSink } from '../server/lib/build-runner.mjs'
 import { getProjectsDir, initProjectStore, readProject, projectDir, sourceLifecycleStore, setProjectPathOverride } from '../server/lib/project-store.mjs'
 import { reasonWithStack } from '../server/lib/child-output.mjs'
 import { ordinaryRootsToCompile } from '../server/lib/build-quarto-project.mjs'
@@ -17,8 +17,9 @@ import { buildDocument } from '../server/lib/build-document.mjs'
 import { buildProjectPartsView } from '../server/lib/project-parts-build.mjs'
 import { missingDeclaredMainFile, missingMainFileMessage, shouldBuildOnPush } from '../server/lib/build-decision.mjs'
 import { projectRevisionStatus as revisionStatusOf, resolveScopeHeads } from '../server/lib/source-lifecycle.mjs'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
+import { readingMembershipChanged, refreshReadingMaps } from '../server/lib/lean-reading-refresh.mjs'
 import { acceptedReadingFiles } from '../server/lib/lean-reading.mjs'
 import { materializeBuildInstance } from '../server/lib/build-instance.mjs'
 import { assembleBuildTimings, normalizeBuildTimings } from '../server/lib/build-timings.mjs'
@@ -312,6 +313,8 @@ export async function renderRelevance(msg, lifecycle) {
     // would silently adopt any suppression the function grows later, and two of
     // the verdicts it already returns must not suppress a render.
     const outsideTree = decision.build === false && decision.reason === 'outside-tree'
+    const refreshReading = outsideTree && !forceRebuild && project.format === 'svg'
+      && await readingMembershipChanged(project, msg, git, scopeHead, scopeChangedFiles)
     const ordinaryRoots = declaredRootOf(project)
     // Item-local config, extensions and shared inputs may occur only in the
     // named build tree. Equal source closures alone cannot suppress a render.
@@ -332,8 +335,9 @@ export async function renderRelevance(msg, lifecycle) {
       && existsSync(join(projectDir(msg.name), 'output'))
       && (project?.format !== 'qmd' || roots.every(root => !!retainedArtifact(msg.name, root, msg.branch || 'main')))
     return {
-      skip: (unchangedBuiltSource || outsideTree) && !forceRebuild,
-      reason: forceRebuild ? 'forced-rebuild' : unchangedBuiltSource ? 'unchanged since the successful build' : decision.reason,
+      refreshReading,
+      skip: (unchangedBuiltSource || outsideTree) && !forceRebuild && !refreshReading,
+      reason: forceRebuild ? 'forced-rebuild' : refreshReading ? 'reading-changed' : unchangedBuiltSource ? 'unchanged since the successful build' : decision.reason,
       changedFiles,
       scopeChangedFiles,
       // The last revision that actually built, which the scope set diffs
@@ -567,6 +571,7 @@ process.on('message', async (msg) => {
     const beforeMaterializeAt = Date.now()
     // Declared here because the buildDocument call is in a nested block and the
     // span line reads them.
+    let reusedPaper = false
     let beforeBuildDocumentAt = null
     let afterBuildDocumentAt = null
     const instance = await materializeBuildInstance({
@@ -582,7 +587,7 @@ process.on('message', async (msg) => {
       lifecycle,
       seedProject: liveProject,
       // A skipped render publishes source alone, so there is no output to seed.
-      seedOutput: isQmd && !relevance?.skip,
+      seedOutput: relevance?.refreshReading || (isQmd && !relevance?.skip),
       materializeLinks: isQmd,
     })
     const materializedAt = Date.now()
@@ -659,7 +664,19 @@ process.on('message', async (msg) => {
       // LaTeX reached it inside `runBuild`. `buildDocument` versions the
       // adapters that do not version themselves, and skips the two LaTeX ones
       // that do -- so it stays exactly one version per build either way.
-      if (relevance?.skip) {
+      if (relevance?.refreshReading) {
+        reusedPaper = await refreshReadingMaps(project, msg, await lifecycle.gitRepository(), instanceProject)
+        if (!reusedPaper) {
+          // A cold executor or an older map cannot authenticate retained geometry.
+          rmSync(join(instanceProject, 'output'), { recursive: true, force: true })
+          mkdirSync(join(instanceProject, 'output'))
+        }
+      }
+      if (reusedPaper) {
+        writeFileSync(join(instanceProject, 'output', 'build.stamp'), String(msg.acceptSeq))
+        await finalizeBuildVersion({ name: msg.name, projDir: instanceProject, sourceRevision: msg.sourceRevision,
+          acceptSeq: msg.acceptSeq, expectedPages: project.pages, emitSuccessCard: false, forceEmpty: true })
+      } else if (relevance?.skip) {
         // Nothing this revision changed is read by the render, so the render is
         // skipped and the revision still lands: `['source']` below advances the
         // source and the head while the last good render stays published.
@@ -676,7 +693,7 @@ process.on('message', async (msg) => {
           name: msg.name,
           sourceRevision: msg.sourceRevision,
           readingInput: msg.buildTree,
-          readAcceptedReadings: async paths => acceptedReadingFiles((await lifecycle.gitRepository()).gitDir, msg.sourceRevision, paths),
+          readAcceptedReadings: async paths => acceptedReadingFiles((await lifecycle.gitRepository()).gitDir, msg.sourceRevision, paths, msg.buildTree),
           acceptSeq: msg.acceptSeq,
           readBookRenderMetadata: paths => callParent('readLinkedBookRenderMetadata', [msg.name, msg.sourceRevision, paths]),
           changedFiles: relevance?.changedFiles,
@@ -721,7 +738,7 @@ process.on('message', async (msg) => {
     }
     // A full project build replaces the whole published set. The unit-overlay
     // and scope-row variants went with the document coordinate.
-    const replacedItems = relevance?.skip ? ['source'] : null
+    const replacedItems = relevance?.skip ? ['source'] : reusedPaper ? ['source', 'output'] : null
     // Printed before the publish RPC, so that call is the boundary.
     console.log(
       `[build-worker] ${msg.name}: spans --`

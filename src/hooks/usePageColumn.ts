@@ -50,6 +50,7 @@ export interface PageColumnOptions {
 }
 
 export interface PageColumnHandle {
+  loadTargetPage: (target: string, localPage: number) => Promise<TLShapeId | null>
   loadedPages: ReadonlySet<number>
   destroy: () => void
   setColumnX: (x: number) => void
@@ -190,7 +191,7 @@ class PageColumn {
   options: PageColumnOptions
   columnId: string
   loaded = new Set<number>()
-  private fetching = new Set<number>()
+  private fetching = new Map<number, Promise<void>>()
   destroyed = false
   columnX: number
   private yOffset: number
@@ -453,21 +454,35 @@ class PageColumn {
     this.loaded.add(pageNum)
   }
 
-  private async createPage(pageNum: number) {
-    if (this.destroyed || this.loaded.has(pageNum) || this.fetching.has(pageNum)) return
-    if (this.options.htmlPages) {
-      this.fetching.add(pageNum)
-      try {
-        await this.createHtmlPage(pageNum)
-      } catch (e) {
-        console.warn(`[page-column] old html page ${pageNum} failed:`, e)
-      } finally {
-        this.fetching.delete(pageNum)
-      }
-      return
+  async loadTargetPage(target: string, localPage: number) {
+    const filename = target + '-page-' + localPage + '.svg'
+    for (let row = 1; row <= this.options.totalPages; row++) {
+      const actual = this.options.source.shadowTargets?.length
+        ? resolveHistoricalFilename(this.options.source.shadowTargets, row)
+        : getPageFilename(row - 1)
+      if (actual !== filename) continue
+      await this.createPage(row)
+      const id = makeShapeId(this.columnId, row)
+      return !this.destroyed && this.editor.getShape(id) ? id : null
     }
-    this.fetching.add(pageNum)
+    return null
+  }
+
+  private async createPage(pageNum: number) {
+    if (this.destroyed || this.loaded.has(pageNum)) return
+    const active = this.fetching.get(pageNum)
+    if (active) return active
+    const request = this.fetchPage(pageNum)
+    this.fetching.set(pageNum, request)
+    try { await request } finally { this.fetching.delete(pageNum) }
+  }
+
+  private async fetchPage(pageNum: number) {
     try {
+      if (this.options.htmlPages) {
+        await this.createHtmlPage(pageNum)
+        return
+      }
       let svgText: string
       let isErrorRow = false
       try {
@@ -532,8 +547,6 @@ class PageColumn {
       this.loaded.add(pageNum)
     } catch (e) {
       console.warn(`[page-column] fetch page ${pageNum} failed:`, e)
-    } finally {
-      this.fetching.delete(pageNum)
     }
   }
 
@@ -620,7 +633,7 @@ class PageColumn {
       this.editor.deleteShapes([s.id])
     }
     this.loaded = new Set()
-    this.fetching = new Set()
+    this.fetching.clear()
   }
 
   setColumnX(x: number) {
@@ -814,9 +827,13 @@ export function usePageColumn(
   const setColumnX = useCallback((x: number) => { columnRef.current?.setColumnX(x) }, [])
   const setYOffset = useCallback((dy: number) => { columnRef.current?.setYOffset(dy) }, [])
 
+  const loadTargetPage = useCallback(async (target: string, page: number) =>
+    columnRef.current?.loadTargetPage(target, page) ?? null, [])
+
   if (!editor || !options) return null
 
   return {
+    loadTargetPage,
     loadedPages: columnRef.current?.loaded ?? new Set(),
     destroy,
     setColumnX,

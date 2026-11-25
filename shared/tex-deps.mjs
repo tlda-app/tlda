@@ -98,7 +98,7 @@ export function symbolicCompanionAssociations(sources, companions, { mainFile, d
   return associations
 }
 
-function addSymbolicDependencies(root, sources, assets, exclude, mainFile, documentRoots, onCompanions) {
+function addSymbolicDependencies(root, sources, assets, exclude, mainFile, documentRoots, onCompanions, admitted) {
   if (!fs.lstatSync(path.join(root, 'checks'), { throwIfNoEntry: false })?.isDirectory()) return
   let realRoot
   try { realRoot = fs.realpathSync.native(root) } catch { return }
@@ -109,7 +109,7 @@ function addSymbolicDependencies(root, sources, assets, exclude, mainFile, docum
   const confined = rel => diskMemberPaths(rel, realRoot, excluded)
   // Keep ordinary TeX membership unchanged. If an edge left the allowed
   // source tree, its descendants cannot establish a symbolic owner.
-  const reached = sources.every(source => confined(source.file))
+  const reached = sources?.every(source => confined(source.file))
     ? sources : scanTexSources(mainFile, realRoot, confined).sources
   const stems = new Set(reached.filter(source => /\.tex$/i.test(source.file)).map(source => path.posix.parse(source.file).name))
   const companions = []
@@ -123,7 +123,7 @@ function addSymbolicDependencies(root, sources, assets, exclude, mainFile, docum
       // No directory-link traversal: it can cycle or alias the same companion.
       if (entry.isDirectory()) {
         if (!isGeneratedSourceHistoryPath(file + '/', noSiblingOutputs)) visit(file)
-      } else if (entry.name.endsWith('.lean') && confined(file)) {
+      } else if (entry.name.endsWith('.lean') && (!admitted || admitted.has(file)) && confined(file)) {
         try { companions.push({ file, content: fs.readFileSync(path.join(realRoot, file), 'utf8') }) } catch { /* Not a readable source. */ }
       }
     }
@@ -143,7 +143,7 @@ function addSymbolicDependencies(root, sources, assets, exclude, mainFile, docum
   const seen = new Set()
   while (pending.length) {
     const file = pending.shift()
-    if (seen.has(file)) continue
+    if (seen.has(file) || (admitted && !admitted.has(file))) continue
     seen.add(file)
     const members = confined(file)
     if (!members) continue
@@ -163,6 +163,13 @@ function addSymbolicDependencies(root, sources, assets, exclude, mainFile, docum
   }
 }
 
+
+// Dispatch asks the same owner/import walk about the exact accepted files.
+export function symbolicMembers(root, mainFile, documentRoots, admitted) {
+  const members = new Set()
+  addSymbolicDependencies(root, null, members, undefined, mainFile, documentRoots, undefined, admitted)
+  return members
+}
 
 function projectRelativeRef(raw) {
   const ref = String(raw || '').trim().replace(/^["']|["']$/g, '')

@@ -344,3 +344,18 @@ test('an async onCache completes before releasing the worker, and still replies 
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('cache a published paper reading refresh for the next accepted worker', async () => {
+  const { root, instance } = instanceTree()
+  try {
+    const cached = []
+    const handoff = createHandoff({ job: { name: 'paper', project: { format: 'svg' }, stagePath: join(root, 'stage') },
+      send() {}, onCache: from => cached.push(from) })
+    const channel = { send() {} }
+    for (const [id, items] of [['source'], ['source', 'output']].entries()) {
+      await handoff.fromWorker({ t: 'rpc', id, m: 'publishBuildInstance', a: ['paper', 'revision', 1, instance, [], items] }, channel)
+      await handoff.fromServer({ t: 'rpc-result', id, ok: true, result: { published: true } }, channel)
+    }
+    assert.deepEqual(cached, [instance])
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})

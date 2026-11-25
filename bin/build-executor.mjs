@@ -423,7 +423,8 @@ function handleJob(socket, frame) {
         // than being read out of a store this machine does not have.
         writeFileSync(join(projectWorkspace, 'project.json'), JSON.stringify(job.project, null, 2))
         mark('cacheReconcileStart')
-        cache = reconcileCache(projectWorkspace, job.publishedHead)
+        cache = reconcileCache(projectWorkspace, job.publishedHead,
+          job.project?.format === 'svg' ? job.scopeHeads?.successfulBuildHead : null)
         mark('cacheReconcileEnd')
         await materializeRevision(projectWorkspace, job, mark)
       })

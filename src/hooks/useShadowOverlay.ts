@@ -504,7 +504,29 @@ export function useShadowOverlay(
     }
   }, [committedVersion?.hash, visible, projectName, columnX, shadowTotalPages, shadowTargets, shadowYOffset, identityEpoch, htmlPages, isDeck, rememberPlacement])
 
-  usePageColumn(editorRef.current, columnOptions)
+  const column = usePageColumn(editorRef.current, columnOptions)
+  const [returnPage, setReturnPage] = useState<{
+    hash: string; project: string; target: string; page: number; finish: (id: TLShapeId | null) => void
+  } | null>(null)
+  const loadTargetPage = column?.loadTargetPage
+  useEffect(() => {
+    if (!returnPage) return
+    if (!visible || committedVersion?.hash !== returnPage.hash || projectName !== returnPage.project) {
+      setReturnPage(null)
+      return
+    }
+    if (!layoutForRender) return
+    let current = true
+    const request = loadTargetPage && !layoutForRender.error
+      ? loadTargetPage(returnPage.target, returnPage.page) : Promise.resolve(null)
+    void request.then(id => {
+      if (current) {
+        returnPage.finish(id)
+        setReturnPage(null)
+      }
+    })
+    return () => { current = false }
+  }, [returnPage, layoutForRender, loadTargetPage, visible, committedVersion?.hash, projectName])
 
   // Show the overlay — navigate to most recent historical build so slider is visible
   const show = useCallback(async () => {
@@ -556,7 +578,11 @@ export function useShadowOverlay(
   }, [projectName])
 
   // Handle scrub by known version object (from VersionStamp clicks)
-  const handleScrubVersion = useCallback((version: ShadowVersion | null) => {
+  const handleScrubVersion = useCallback((version: ShadowVersion | null, page?: {
+    project: string; target: string; page: number; finish: (id: TLShapeId | null) => void
+  }) => {
+    if (page && page.project !== projectName) { page.finish(null); return }
+    setReturnPage(version && page ? { ...page, hash: version.hash } : null)
     const s = settersRef.current
     if (scrubTimerRef.current) { clearTimeout(scrubTimerRef.current); scrubTimerRef.current = null }
     if (!version) {
@@ -568,7 +594,7 @@ export function useShadowOverlay(
       s.setActiveVersion(version)
       s.setCommittedVersion(version)
     }
-  }, [])
+  }, [projectName])
 
   const initialHistoryHandledRef = useRef(false)
   useEffect(() => {

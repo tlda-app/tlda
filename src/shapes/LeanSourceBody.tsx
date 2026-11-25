@@ -5,7 +5,7 @@ import { readCompanion, readQuote, readingFraction, readingPage, returnEntry, ty
 import { requestReading } from '../leanReadingRequest'
 import { renderReadingPassage } from '../readingQuoteMath'
 
-function PaperReturn({ link }: { link: PaperLink }) {
+function PaperReturn({ link, timestamp }: { link: PaperLink; timestamp?: number }) {
   const editor = useEditor()
   const shapeId = link.shapeId as TLShapeId
   const subscribe = useCallback((notify: () => void) => subscribeSvgText(shapeId, notify), [shapeId])
@@ -16,19 +16,35 @@ function PaperReturn({ link }: { link: PaperLink }) {
     return p?.compareRef || p?.compareHash7
   }
   const available = String(shape?.type) === 'svg-page' && returnEntry(link, readingPage(link.project, svg, versionOf(shape)))
-  return <button type="button" disabled={!available} title={available ? link.entry.file + ' · line ' + link.entry.paperLine : 'The original paper page is no longer displayed.'}
+  const [problem, setProblem] = useState('')
+  const mounted = useRef(false)
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+  const focus = (id: TLShapeId | null) => {
+    if (!id || !mounted.current) return false
+    const current = editor.getShape(id)
+    const bytes = getSvgText(id)
+    if (String(current?.type) !== 'svg-page' || !bytes) return false
+    const entry = returnEntry(link, readingPage(link.project, bytes, versionOf(current)))
+    const bounds = editor.getShapePageBounds(id)
+    if (!entry || !bounds) return false
+    const root = new DOMParser().parseFromString(bytes, 'image/svg+xml').documentElement
+    const at = readingFraction(root as unknown as SVGSVGElement, entry)
+    if (at === null) return false
+    editor.centerOnPoint({ x: bounds.x + bounds.w / 2, y: bounds.y + at * bounds.h })
+    return true
+  }
+  return <><button type="button" disabled={!available && timestamp === undefined} title={link.entry.file + ' · line ' + link.entry.paperLine}
     onClick={event => {
       event.stopPropagation()
-      const current = editor.getShape(shapeId)
-      const bytes = getSvgText(shapeId)
-      if (String(current?.type) !== 'svg-page' || !bytes) return
-      const entry = returnEntry(link, readingPage(link.project, bytes, versionOf(current)))
-      const bounds = editor.getShapePageBounds(shapeId)
-      if (!entry || !bounds) return
-      const root = new DOMParser().parseFromString(bytes, 'image/svg+xml').documentElement
-      const at = readingFraction(root as unknown as SVGSVGElement, entry)
-      if (at !== null) editor.centerOnPoint({ x: bounds.x + bounds.w / 2, y: bounds.y + at * bounds.h })
-    }}>Back to paper</button>
+      setProblem('')
+      if (focus(shapeId)) return
+      const scrub = (window as any).__shadowScrubVersion
+      if (timestamp === undefined || !scrub) { setProblem('Paper history is unavailable.'); return }
+      scrub({ hash: link.revision, timestamp }, { project: link.project, target: link.target, page: link.page,
+        finish: (id: TLShapeId | null) => {
+          if (mounted.current && !focus(id)) setProblem('The original quote could not be located in this version.')
+        } })
+    }}>Back to paper</button>{problem && <span role="status">{problem}</span>}</>
 }
 
 /** A section of the ordinary text card, opened at its exact author line. */
@@ -55,7 +71,7 @@ export function LeanSourceBody({ link, height }: { link: PaperLink; height: numb
   const lines = source?.text.split('\n')
   return <div style={{ height, overflow: 'hidden', display: 'flex', flexDirection: 'column', background: '#fff', color: '#222', pointerEvents: 'all' }}
     onPointerDown={stopEventPropagation} onWheel={stopEventPropagation}>
-    <div><PaperReturn link={link} /></div>
+    <div><PaperReturn link={link} timestamp={source?.timestamp} /></div>
     {problem && <div role="status">{problem}</div>}
     {!source && !problem && <div role="status">Opening file…</div>}
     {source && <div>No compilation recorded</div>}

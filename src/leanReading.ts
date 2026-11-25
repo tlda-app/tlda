@@ -45,14 +45,14 @@ async function sourceText(link: PaperLink, file: string, sha: string, request: t
     || typeof record.content !== 'string') throw new Error(`The pinned input for ${file} is unavailable.`)
   const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(record.content)))
   if (Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('') !== sha) throw new Error(`Source digest differs for ${file}.`)
-  return record.content as string
+  return { text: record.content as string, timestamp: Number.isFinite(record.timestamp) ? Number(record.timestamp) : undefined }
 }
 export async function readCompanion(link: PaperLink, request: typeof fetch, signal?: AbortSignal) {
   const entry = link.entry
-  const text = await sourceText(link, entry.path, entry.sha256, request, signal)
+  const { text, timestamp } = await sourceText(link, entry.path, entry.sha256, request, signal)
   const block = parseSymbolicBlocks(text).find(b => b.label === entry.label && b.startLine === entry.startLine && b.endLine === entry.endLine)
   if (!block) throw new Error(`The pinned block in ${entry.path} could not be located.`)
-  return { text, block }
+  return { text, block, timestamp }
 }
 export interface LocatedQuote {
   line: number; quote: string; paperText?: string
@@ -60,7 +60,7 @@ export interface LocatedQuote {
 }
 export async function readQuote(link: PaperLink, quotes: {quote: string; line: number}[], request: typeof fetch, signal?: AbortSignal): Promise<{ status: string; reason: string | null; quotes: LocatedQuote[] }> {
   const entry = link.entry
-  const text = await sourceText(link, entry.file, entry.paperSha256, request, signal)
+  const { text } = await sourceText(link, entry.file, entry.paperSha256, request, signal)
   const scope = texReadingScopes(text)
   const definitions = scope.labels.filter(item => item.label === entry.label)
   if (definitions.length !== 1) throw new Error('The defining label is ambiguous in this input.')
@@ -69,9 +69,10 @@ export async function readQuote(link: PaperLink, quotes: {quote: string; line: n
 // Check on activation as well as render: a column can change while its card
 // stays open. Only the same local page, defining line and build may take focus.
 export function returnEntry(link: PaperLink, displayed: ReadingPage | null) {
-  if (!displayed || !(['project','revision','sourceRevision','input','root','target','page','dvi'] as const).every(k => displayed[k] === link[k])) return null
-  return displayed.entries.find(e => e.path === link.entry.path && e.sha256 === link.entry.sha256 && e.label === link.entry.label
-    && e.endLine === link.entry.endLine && e.paperSha256 === link.entry.paperSha256 && e.y === link.entry.y && e.startLine === link.entry.startLine && e.file === link.entry.file && e.paperLine === link.entry.paperLine && e.anchor === link.entry.anchor) || null
+  if (!displayed || !(['project','revision','sourceRevision','input','root','target','page'] as const).every(k => displayed[k] === link[k])) return null
+  const matches = displayed.entries.filter(e => e.path === link.entry.path && e.sha256 === link.entry.sha256 && e.label === link.entry.label
+    && e.endLine === link.entry.endLine && e.paperSha256 === link.entry.paperSha256 && e.startLine === link.entry.startLine && e.file === link.entry.file && e.paperLine === link.entry.paperLine && e.part === link.entry.part)
+  return matches.length === 1 ? matches[0] : null
 }
 
 // The viewBox is read from this displayed SVG. An unmapped definition can

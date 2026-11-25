@@ -84,9 +84,10 @@ export function createHandoff({ job, send, cloneImpl = cloneTree, rsyncParent, o
   const publications = new Map()
 
   function forwardPublication(message, channel, instanceProject, envelope) {
-    // Partial/source-only publications do not contain a complete reusable
-    // render. Only the full publication can replace the compiler cache.
-    if (message.m === 'publishBuildInstance' && !Array.isArray(message.a?.[5])) {
+    // A reading refresh publishes the whole ordinary paper output as well.
+    const items = message.a?.[5]
+    const completePaper = job.project?.format === 'svg' && items?.includes('source') && items.includes('output')
+    if (message.m === 'publishBuildInstance' && (!Array.isArray(items) || completePaper)) {
       publications.set(message.id, { instanceProject, channel })
     }
     send(envelope)

@@ -204,3 +204,15 @@ test('cacheFromInstanceAsync clones cached trees, cleans salvaged companions and
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('source-only admissions retain an exactly identified paper render', t => {
+  const root = mkdtempSync(join(tmpdir(), 'paper-cache-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  mkdirSync(join(root, 'output'))
+  writeFileSync(join(root, 'output/main.dvi'), 'paper')
+  writeFileSync(join(root, SEED_MARKER), JSON.stringify({ version: 1, revision: 'built' }))
+  assert.equal(reconcileCache(root, 'notes', 'built').warm, true)
+  assert.equal(readFileSync(join(root, 'output/main.dvi'), 'utf8'), 'paper')
+  assert.equal(reconcileCache(root, 'notes', 'other-build').warm, false)
+  assert.equal(existsSync(join(root, 'output/main.dvi')), false)
+})

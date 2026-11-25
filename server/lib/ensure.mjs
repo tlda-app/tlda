@@ -602,7 +602,7 @@ async function buildHistoricalDvi(ctx) {
         }
         const revision = origin.sourceRevision || origin.revision
         blocks = await collectReadingBlocks(tmpSrc, historicalRoot, roots, async paths =>
-          acceptedReadingFiles(await historicalRepoDir(ctx.name, revision), revision, paths))
+          acceptedReadingFiles(await historicalRepoDir(ctx.name, revision), revision, paths, origin.input, origin.repoDir))
         if (blocks.length) {
           readingDir = mkdtempSync(join(tmpdir(), 'tlda-reading-lines-'))
           const file = join(readingDir, 'lines.json')
