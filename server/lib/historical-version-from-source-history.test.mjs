@@ -17,7 +17,7 @@ import test from 'node:test'
 import { execFileSync } from 'node:child_process'
 
 import { closeProjectStore, createProject, initProjectStore, projectDir, sourceLifecycleStore } from './project-store.mjs'
-import { checkoutSource, historicalRepoDir } from './shadow-repo.mjs'
+import { checkoutSource, historicalRepoDir, historicalRenderInput, checkoutHistoricalRenderInput } from './shadow-repo.mjs'
 
 const git = (cwd, ...args) => execFileSync('git', args, {
   cwd,
@@ -38,7 +38,7 @@ const git = (cwd, ...args) => execFileSync('git', args, {
 async function projectWithBothHistories(name) {
   const store = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-two-histories-'))
   await initProjectStore(store)
-  createProject({ name, title: name, mainFile: 'main.tex', format: 'latex' })
+  createProject({ name, title: name, mainFile: 'main.tex' })
 
   // Build history: one shadow commit holding what a build rendered.
   const shadowDir = path.join(projectDir(name), 'shadow-repo')
@@ -139,4 +139,45 @@ test('an unknown version names both histories and what each answered', async t =
       return true
     },
   )
+})
+
+test('a historical build reads its originating accepted revision’s named input across repositories', async t => {
+  const fixture = await projectWithBothHistories('historical-input')
+  const { name, work, shadowDir, sourceGitDir, manuscriptRevision } = fixture
+  t.after(async () => {
+    await closeProjectStore()
+    fs.rmSync(fixture.store, { recursive: true, force: true })
+    fs.rmSync(work, { recursive: true, force: true })
+  })
+  const lifecycle = await sourceLifecycleStore(name)
+  git(shadowDir, 'rm', 'main.tex')
+  fs.writeFileSync(path.join(shadowDir, 'scratch'), 'projection')
+  git(shadowDir, 'add', 'scratch')
+  git(shadowDir, 'commit', '-qm', 'Build at 1')
+  const version = git(shadowDir, 'rev-parse', 'HEAD')
+  const record = (source, seq, result) => {
+    lifecycle.recordRevisionAdmission(name, source, seq)
+    lifecycle.recordRevisionPhase(name, source, 'version', 'versioned', { shadowVersion: version, ...result })
+  }
+  record(manuscriptRevision, 2, { disposition: 'unchanged', buildReadyAt: 2, forceEmpty: false })
+  await assert.rejects(historicalRenderInput(name, version), /producing build unresolved/)
+  git(work, 'rm', '-r', 'main.tex', 'figures')
+  fs.writeFileSync(path.join(work, 'scratch'), 'accepted projection')
+  git(work, 'add', 'scratch')
+  git(work, 'commit', '-qm', 'Change scratch\n\nTlda-Build-Tree: ' + manuscriptRevision)
+  const accepted = git(work, 'rev-parse', 'HEAD')
+  git(work, 'push', '-q', sourceGitDir, 'main:refs/heads/manuscript')
+  record(accepted, 1, { buildReadyAt: 1, forceEmpty: false })
+  const input = await historicalRenderInput(name, version.slice(0, 7))
+  assert.equal(input.input, manuscriptRevision)
+  assert.equal(input.sourceRevision, accepted)
+  assert.equal(input.revision, version)
+  const extracted = await checkoutHistoricalRenderInput(name, version)
+  t.after(() => fs.rmSync(extracted, { recursive: true, force: true }))
+  assert.equal(fs.readFileSync(path.join(extracted, 'main.tex'), 'utf8'), 'the manuscript as the author wrote it\n')
+  const projection = await checkoutSource(name, version)
+  t.after(() => fs.rmSync(projection, { recursive: true, force: true }))
+  assert.equal(fs.existsSync(path.join(projection, 'main.tex')), false)
+  record('f'.repeat(40), 3, { disposition: 'committed' })
+  await assert.rejects(historicalRenderInput(name, version), /2 originating version records/)
 })

@@ -7,13 +7,14 @@
  * Storage: server/projects/{name}/shadow-repo/
  */
 
-import { exec as execCb } from 'child_process'
+import { execFile, exec as execCb } from 'child_process'
 import { promisify } from 'util'
+const execFileAsync = promisify(execFile)
 const _execAsyncRaw = promisify(execCb)
 const execAsync = (cmd, opts = {}) => _execAsyncRaw(cmd, { maxBuffer: 50 * 1024 * 1024, ...opts })
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, copyFileSync, renameSync, cpSync, rmSync, symlinkSync, lstatSync, statSync } from 'fs'
-import { readdir as readdirAsync, rm as rmAsync, cp as cpAsync } from 'fs/promises'
+import { mkdtemp, readdir as readdirAsync, rm as rmAsync, cp as cpAsync } from 'fs/promises'
 import { join, relative, basename, dirname, resolve } from 'path'
 import lockfile from 'proper-lockfile'
 
@@ -44,6 +45,7 @@ import { tmpdir } from 'os'
 import { createHash } from 'crypto'
 import { projectDir, liveProjectDir, sourceDir, outputDir, readProject, sourceLifecycleStore } from './project-store.mjs'
 import { markdownVersionTriggerProjection } from '../../shared/markdown-volatile.mjs'
+import { parseBuildTreeTrailer } from '../../shared/build-tree-trailers.mjs'
 import { isOsMetadataPath } from '../../shared/source-manifest.mjs'
 
 const GITIGNORE_CONTENT = `# Build artifacts
@@ -981,8 +983,8 @@ export async function historicalMainFile(name, version, mainFile, srcDir) {
   }
 
   throw Object.assign(new Error(
-    `No document root in ${name}@${version}: tried ${tried.join(', ')}, and that revision holds none of them. ` +
-    `Its tree carries ${readdirSync(srcDir).length} top-level entries.`,
+    `No document root in ${name}@${version}: tried ${tried.join(', ')}, and the extracted tree holds none of them. ` +
+    `It carries ${readdirSync(srcDir).length} top-level entries.`,
   ), { code: 'HISTORICAL_DOCUMENT_ABSENT' })
 }
 
@@ -996,9 +998,57 @@ export async function historicalMainFile(name, version, mainFile, srcDir) {
 export async function checkoutSource(name, ref) {
   const repoDir = await historicalRepoDir(name, ref)
 
-  const tmpDir = join(tmpdir(), `tlda-shadow-${name}-${ref.slice(0, 7)}-${Date.now()}`)
-  mkdirSync(tmpDir, { recursive: true })
+  return extractHistoricalTree(name, repoDir, ref)
+}
 
+// Rendering may require a fuller tree than the version's own projection.
+// Restore/revert continue to extract the selected revision itself.
+export async function historicalRenderInput(name, ref) {
+  if (!/^[a-f0-9]{7,40}$/i.test(ref)) throw new Error(`Invalid historical version: ${ref}`)
+  const repoDir = await historicalRepoDir(name, ref)
+  const { stdout } = await execFileAsync('git', ['show', '-s', '--format=%H%n%B', ref], { cwd: repoDir })
+  const newline = stdout.indexOf('\n')
+  const revision = stdout.slice(0, newline)
+  let named = parseBuildTreeTrailer(stdout.slice(newline + 1))
+  let sourceRevision = revision
+  if (!named && repoDir === shadowRepoDir(name)) {
+    const lifecycle = await sourceLifecycleStore(name)
+    const rows = lifecycle.listRevisionLifecycles(name).filter(row =>
+      row.version?.state === 'versioned' && row.version.result?.shadowVersion === revision)
+    if (rows.length) {
+      // recordVersion's commit path records buildReadyAt and forceEmpty. Its
+      // reuse path records a disposition as well. A reused stamp cannot
+      // attribute the original history entry to the later accepted revision.
+      const origins = rows.filter(({ version: { result } }) => result.disposition === 'committed' ||
+        (result.disposition == null && Number.isFinite(result.buildReadyAt) && typeof result.forceEmpty === 'boolean'))
+      if (origins.length !== 1) {
+        throw new Error(`Historical version ${revision}: producing build unresolved (${origins.length} originating version records, ${rows.length} matching records)`)
+      }
+      sourceRevision = origins[0].sourceRevision
+      const git = await lifecycle.gitRepository()
+      const meta = await git.readCommitMeta(sourceRevision)
+      if (!meta) throw new Error(`Historical version ${revision}: accepted revision ${sourceRevision} unavailable`)
+      named = parseBuildTreeTrailer(meta.message)
+    }
+  }
+  // Older ordinary snapshots remain inspectable as recorded. Their projection
+  // cannot prove that an absent file was absent from the producing build.
+  if (!named) return { revision, repoDir, input: revision, named: false }
+  try {
+    const inputRepo = await historicalRepoDir(name, named)
+    return { revision, sourceRevision, repoDir: inputRepo, input: named, named: true }
+  } catch (cause) {
+    throw new Error(`Historical version ${revision} names unavailable Tlda-Build-Tree ${named}: ${cause.message}`, { cause })
+  }
+}
+
+export async function checkoutHistoricalRenderInput(name, ref) {
+  const { repoDir, input } = await historicalRenderInput(name, ref)
+  return extractHistoricalTree(name, repoDir, input)
+}
+
+async function extractHistoricalTree(name, repoDir, ref) {
+  const tmpDir = await mkdtemp(join(tmpdir(), `tlda-shadow-${name}-${ref.slice(0, 7)}-`))
   try {
     await execAsync(
       `git -C "${repoDir}" archive "${ref}" | tar x -C "${tmpDir}"`,
@@ -1274,7 +1324,7 @@ export async function ensureShadowDvi(name, hash7) {
       if (existsSync(dviFile)) return
 
       console.log(`[shadow] Compiling ${name}@${hash7}...`)
-      const tmpSrc = await checkoutSource(name, hash7)
+      const tmpSrc = await checkoutHistoricalRenderInput(name, hash7)
       try {
         mkdirSync(cacheDir, { recursive: true })
         // Directory-aware, loud-on-failure compile (shared with ensure.mjs).

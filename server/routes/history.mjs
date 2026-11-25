@@ -17,7 +17,7 @@ const execAsync = promisify(execCb)
 const execFileAsync = promisify(execFileCb)
 import { requireRead, requireOperatorWrite } from '../lib/auth.mjs'
 import { readProject, outputDir, projectDir, sourceDir as getSourceDir, sourceLifecycleStore, validateSourceFilePath } from '../lib/project-store.mjs'
-import { listVersions, listVersionRange, versionAt, versionTimestamp, checkoutSource, getShadowRepoDir, historicalRepoDir, getTimeBounds, adjacentVersion, ensureShadowDvi } from '../lib/shadow-repo.mjs'
+import { listVersions, listVersionRange, versionAt, versionTimestamp, checkoutSource, getShadowRepoDir, historicalRenderInput, getTimeBounds, adjacentVersion, ensureShadowDvi } from '../lib/shadow-repo.mjs'
 import { ensure, historicalCtx } from '../lib/ensure.mjs'
 import { announcePageJson } from '../../shared/pagination-announce.mjs'
 import { broadcastSignal, putShape, upsertShape } from '../lib/sync-rooms.mjs'
@@ -547,10 +547,10 @@ router.get('/shadow/source', requireRead, async (req, res) => {
   }
 
   try {
-    const repoDir = await historicalRepoDir(name, version)
+    const { repoDir, input } = await historicalRenderInput(name, version)
     const { stdout } = await execFileAsync(
       'git',
-      ['show', `${version}:${file}`],
+      ['show', `${input}:${file}`],
       { cwd: repoDir, encoding: 'utf8', timeout: 10000, maxBuffer: 20 * 1024 * 1024 },
     )
     res.json({ project: name, version, file, content: stdout })
@@ -1244,9 +1244,9 @@ router.post('/diff-region', requireRead, async (req, res) => {
   // The version may be a build in the shadow repo or a revision in this
   // project's accepted source history, so ask which repository holds it
   // rather than assuming the build history (see `historicalRepoDir`).
-  let repoDir
+  let renderInput
   try {
-    repoDir = await historicalRepoDir(name, hash7)
+    renderInput = await historicalRenderInput(name, hash7)
   } catch (e) {
     return res.status(404).json({ error: e.message })
   }
@@ -1298,15 +1298,15 @@ router.post('/diff-region', requireRead, async (req, res) => {
     // 3. Read FULL historical source via git show in shadow-repo
     let historicalLines = []
     if (!historicalTargetAbsent) try {
-      const { stdout } = await execAsync(
-        `git show "${hash7}:${relHitFile}"`,
-        { cwd: repoDir, timeout: 10000, maxBuffer: 10 * 1024 * 1024 },
+      const { stdout } = await execFileAsync(
+        'git', ['show', `${renderInput.input}:${relHitFile}`],
+        { cwd: renderInput.repoDir, timeout: 10000, maxBuffer: 10 * 1024 * 1024 },
       )
       historicalLines = stdout.split('\n')
     } catch (e) {
       // Historical absence is measured, never inferred from this failure:
       // only a successful empty tree read falls through with empty lines.
-      if (!await historicalPathAbsent(repoDir, hash7, relHitFile)) {
+      if (!await historicalPathAbsent(renderInput.repoDir, renderInput.input, relHitFile)) {
         return res.status(404).json({ error: `Historical source not found at ${hash7}:${relHitFile}: ${e.message}` })
       }
     }

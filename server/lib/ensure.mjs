@@ -334,10 +334,10 @@ const RECIPES = [
       if (!ctx.version) {
         throw new Error(`[ensure] ${target} is historical-only; live .bbl is published to the source mirror (rebuild required)`)
       }
-      const { checkoutSource, compileHistoricalDvi, historicalMainFile } = await import('./shadow-repo.mjs')
+      const { checkoutHistoricalRenderInput, compileHistoricalDvi, historicalMainFile } = await import('./shadow-repo.mjs')
       const mainFile = await targetMainFile(ctx.name, texBase)
       const cachedDvi = readFileSync(artifactPath(ctx, `${texBase}.dvi`))
-      const tmpSrc = await checkoutSource(ctx.name, ctx.version)
+      const tmpSrc = await checkoutHistoricalRenderInput(ctx.name, ctx.version)
       try {
         // The root as this revision names it: today's name when it is there,
         // its former name across a rename. See `historicalMainFile`.
@@ -574,7 +574,7 @@ function dviPageCount(dviPath) {
  * save DVI + synctex.gz to ctx.outDir, extract lookup.json.
  */
 async function buildHistoricalDvi(ctx) {
-  const { checkoutSource, compileHistoricalDvi, historicalMainFile } = await import('./shadow-repo.mjs')
+  const { checkoutHistoricalRenderInput, compileHistoricalDvi, historicalMainFile } = await import('./shadow-repo.mjs')
 
   const texBase = ctx.texBase
   const mainFile = await targetMainFile(ctx.name, texBase)
@@ -582,7 +582,7 @@ async function buildHistoricalDvi(ctx) {
   console.log(`[ensure] Compiling ${ctx.name}@${ctx.version}...`)
   mkdirSync(ctx.outDir, { recursive: true })
 
-  const tmpSrc = await checkoutSource(ctx.name, ctx.version)
+  const tmpSrc = await checkoutHistoricalRenderInput(ctx.name, ctx.version)
   try {
     // The root as this revision names it: today's name when it is there, its
     // former name across a rename. See `historicalMainFile`.
