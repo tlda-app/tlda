@@ -44,10 +44,11 @@ test('unchanged search result HTML preserves its DOM across parent updates', asy
     id: i + 1, source: 'fleet', type: 'chat', from: 'fleet:example',
     text: `Result ${i}: **unchanged text**`, timestamp: '2026-01-01T12:00:00Z',
   }))
+  const mountResultFolds = () => () => {} // These text-only hits have no fold controls.
   let label = 'Example'
   const render = (loading = false) => root.render(h(FleetSearchResultsView, {
     results: results.map(result => ({ ...result })), loading, searched: true,
-    expandedSearchGroups: {}, setExpandedSearchGroups: () => {}, agents: [],
+    mountResultFolds, expandedSearchGroups: {}, setExpandedSearchGroups: () => {}, agents: [],
     // Context/callback identities can change without changing rendered content.
     ctx: {
       viewerIsHuman: true, agentLabel: () => label, getNickClass: () => 'nick-agent-0',

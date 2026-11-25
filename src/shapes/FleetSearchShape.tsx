@@ -47,6 +47,7 @@ import { markFleetPillActive, markFleetPillInactive, transientFleetPillProps } f
 import { dragCoordinator } from './dragCoordinator'
 import { fleetPointerEventPagePoint } from '../wm/fleet-interaction-frame'
 import { useFleetInteractionFrame } from '../wm/useFleetInteractionFrame'
+import { useMountResultFolds } from './FleetChatShape'
 import { FleetSearchResultsView, noteSearchPressStart, searchPressVerified, visibleFleetSearchResultCount } from './FleetSearchResultsView'
 import { usePillDrag as useCanonicalPillDrag } from './FleetAgentsShape'
 import { ProjectContext } from '../PanelContext'
@@ -329,7 +330,7 @@ export class FleetSearchShapeUtil extends BaseBoxShapeUtil<any> {
 
 
 
-function FleetSearchInner({ shape }: { shape: any }) {
+function FleetSearchInner({ shape, expandedRows }: { shape: any; expandedRows: Set<string> }) {
   const editor = useEditor()
   const { addToast } = useToasts()
   const { w, h } = shape.props
@@ -397,6 +398,7 @@ function FleetSearchInner({ shape }: { shape: any }) {
   const autocompleteRef = useRef(autocomplete)
   const autocompleteApiRef = useRef<ReturnType<typeof autocompleteCore.createAutocomplete<SearchAutocompleteSuggestion, React.SyntheticEvent, React.MouseEvent, React.KeyboardEvent>> | null>(null)
   const [results, setResults] = useState<any[]>([])
+  const mountResultFolds = useMountResultFolds(expandedRows)
   const [expandedSearchGroups, setExpandedSearchGroups] = useState<Record<string, boolean>>({})
   const [loading, setLoading] = useState(false)
   const [loadingOlder, setLoadingOlder] = useState(false)
@@ -1032,6 +1034,7 @@ function FleetSearchInner({ shape }: { shape: any }) {
             queryError={queryError}
             expandedSearchGroups={expandedSearchGroups}
             setExpandedSearchGroups={setExpandedSearchGroups}
+            mountResultFolds={mountResultFolds}
             ctx={ctx}
             agents={agents}
             onOpenChatForResult={openChatForResult}
@@ -1066,9 +1069,10 @@ function FleetSearchInner({ shape }: { shape: any }) {
 
 const FleetSearchComponent = memo(function FleetSearchComponent({ shape }: { shape: any }) {
   const { w, h } = shape.props as { w: number; h: number }
+  const [expandedRows] = useState(() => new Set<string>())
   const isInViewport = useIsInViewport(shape.id)
   if (!isInViewport) {
     return <HTMLContainer id={shape.id}><div style={{ width: w, height: h }} /></HTMLContainer>
   }
-  return <FleetSearchInner shape={shape} />
+  return <FleetSearchInner shape={shape} expandedRows={expandedRows} />
 }, (prev, next) => prev.shape.props === next.shape.props)

@@ -2221,9 +2221,13 @@ function landCollapsedRemnant(scroller: HTMLElement | null, remnant: HTMLElement
   if (next != null) scroller.scrollTop = next
 }
 
+function foldScroller(host: HTMLElement) {
+  return host.closest<HTMLElement>('.fleet-chat-log, .fleet-search-results')
+}
+
 function collapseControlY(control: HTMLElement | null): number | null {
   if (!control || control.offsetParent === null) return null
-  const scroller = control.closest('.fleet-chat-log') as HTMLElement | null
+  const scroller = foldScroller(control)
   if (!scroller) return null
   return control.getBoundingClientRect().top - scroller.getBoundingClientRect().top
 }
@@ -2231,7 +2235,7 @@ function collapseControlY(control: HTMLElement | null): number | null {
 function useFloatingCollapse(host: HTMLElement) {
   const ref = useRef<HTMLButtonElement>(null)
   useLayoutEffect(() => {
-    const scroller = host.closest('.fleet-chat-log') as HTMLElement | null
+    const scroller = foldScroller(host)
     if (!scroller) return
     let frame = 0
     const place = () => {
@@ -2583,7 +2587,7 @@ function mountFoldCollapses(root: HTMLElement, expandedRows: Set<string>) {
         host={fold}
         onCollapse={(event: any) => {
           stopEventPropagation(event)
-          const scroller = fold.closest('.fleet-chat-log') as HTMLElement | null
+          const scroller = foldScroller(fold)
           const controlY = collapseControlY(shell.querySelector('.semantic-operation-collapse') as HTMLElement | null)
           if (control) remember(false)
           closeFold(fold, kind)
@@ -2598,6 +2602,13 @@ function mountFoldCollapses(root: HTMLElement, expandedRows: Set<string>) {
     } })
   })
   return roots
+}
+
+export function useMountResultFolds(expandedRows: Set<string>) {
+  return useCallback((root: HTMLElement) => {
+    const mounts = mountFoldCollapses(root, expandedRows)
+    return () => { for (const mount of mounts) mount.unmount() }
+  }, [expandedRows])
 }
 
 // These semantic bodies render their own HTML after their asynchronous reads.
@@ -2726,10 +2737,7 @@ function SemanticChatOperationView({
   const groupPrefix = JSON.stringify([itemKey, descriptor.semanticKey, 'search-group']) + ':'
   const [expandedSearchGroups, setExpandedSearchGroups] = useState<Record<string, boolean>>(() =>
     Object.fromEntries([...expandedRows].filter(key => key.startsWith(groupPrefix)).map(key => [key.slice(groupPrefix.length), true])))
-  const mountResultFolds = useCallback((root: HTMLElement) => {
-    const mounts = mountFoldCollapses(root, expandedRows)
-    return () => { for (const mount of mounts) mount.unmount() }
-  }, [expandedRows])
+  const mountResultFolds = useMountResultFolds(expandedRows)
   const loadedRef = useRef(false)
   const searchVisibleLimitRef = useRef(pageSize)
   const nextBeforeRef = useRef<string | null>(null)

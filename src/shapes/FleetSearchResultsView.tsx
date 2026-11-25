@@ -21,11 +21,11 @@ type MountResultFolds = (root: HTMLElement) => () => void
 const SearchResultBody = memo(function SearchResultBody({ html, resultKey, mount }: {
   html: string
   resultKey: string
-  mount?: MountResultFolds
+  mount: MountResultFolds
 }) {
   const ref = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
-    if (ref.current && mount) return mount(ref.current)
+    if (ref.current) return mount(ref.current)
   }, [html, resultKey, mount])
   return <div ref={ref} data-search-result-key={resultKey} dangerouslySetInnerHTML={{ __html: html }} />
 })
@@ -161,7 +161,7 @@ export function FleetSearchResultsView({
   queryError?: string | null
   expandedSearchGroups: Record<string, boolean>
   setExpandedSearchGroups: React.Dispatch<React.SetStateAction<Record<string, boolean>>>
-  mountResultFolds?: MountResultFolds
+  mountResultFolds: MountResultFolds
   ctx: any
   agents: any[]
   onOpenChatForResult: (result: any) => void

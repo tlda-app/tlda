@@ -6,27 +6,36 @@ import { pathToFileURL } from 'node:url'
 
 import { JSDOM } from 'jsdom'
 import React, { act } from 'react'
-import { createRoot } from 'react-dom/client'
 
 // A thread card re-runs its recorded `thread` call as a `fleet-search`. The card
 // lives inside a chat row, and the row rebuilds its card roots every time its
 // HTML changes -- which, for an activity group on a live stream, is every new
 // activity row from that agent. This counts the searches those rebuilds issue.
 //
-// `searchFleet` is the one function that sends `fleet-search`; the chat shape's
-// import of it is pointed at a counter. Everything else is the real module.
+// Both search entry points read fixture pages through the same counted adapter.
+// The standalone panel's agent, project, and task subscriptions stay local here.
 const adapterUrl = pathToFileURL(new URL('../src/fleet-data-adapter.ts', import.meta.url).pathname).href
 const countingAdapter = `data:text/javascript,${encodeURIComponent(`
 export * from ${JSON.stringify(adapterUrl)}
+const empty = []
+export const useFleetChatAgents = () => empty
+export const useFleetProjects = () => empty
+export const useFleetTasks = () => empty
 export function searchFleet(...args) { return globalThis.__threadCardSearch(...args) }
 `)}`
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
+    // Node resolves the package's UMD entry. Expose the named export that Vite uses.
+    if (specifier === '@algolia/autocomplete-core' && context.parentURL?.endsWith('/FleetSearchShape.tsx')) {
+      const source = `import core from ${JSON.stringify(nextResolve(specifier, context).url)}
+        export const createAutocomplete = core.createAutocomplete`
+      return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(source) }
+    }
     if (specifier === 'xterm') {
       return { shortCircuit: true, url: 'data:text/javascript,export class Terminal {}' }
     }
-    if (specifier === '../fleet-data-adapter' && context.parentURL?.endsWith('/src/shapes/FleetChatShape.tsx')) {
+    if (specifier === '../fleet-data-adapter' && /\/src\/shapes\/Fleet(?:Chat|Search)Shape\.tsx$/.test(context.parentURL ?? '')) {
       return { shortCircuit: true, url: countingAdapter }
     }
     return nextResolve(specifier, context)
@@ -76,6 +85,7 @@ for (const [key, value] of Object.entries({
   Reflect.set(globalThis, key, value)
 }
 
+const { createRoot } = await import('react-dom/client')
 const { renderChatLine } = await import('../src/fleet/chat-render.mjs')
 const { renderMarkdown } = await import('../src/fleet/utils.mjs')
 const { renderActivityGroup, foldCollapseShell } = await import('../src/fleet/activity-render.mjs')
@@ -462,4 +472,116 @@ test('fenced code inside one semantic result stays open without opening a siblin
   assert.match(toggles()[0].textContent!, /show all/)
   assert.equal(toggles()[1].textContent, 'collapse')
   await row.unmount()
+})
+
+test('semantic continuation appends older results without moving or reopening a code fold', async () => {
+  const cursor = '2026-11-22T00:00:00.000Z'
+  const code = ['\u0060\u0060\u0060js', lines, '\u0060\u0060\u0060'].join('\n')
+  const rows = threadEvents(3).map(event => ({ ...event, text: code }))
+  const older = { ...rows[2], timestamp: '2026-11-21T12:00:00.000Z' }
+  calls = []
+  answer = async (_query, _limit, filters) => filters.before === cursor
+    ? [rows[1], older]
+    : Object.assign(rows.slice(0, 2), { nextBefore: cursor })
+  const row = mountRow()
+  const search = { from: 'fleet:caller', timestamp: '2026-11-23T08:30:00.000Z',
+    _toolName: 'mcp__tlda__search', _toolInput: { query: 'semantic continuation fold' } }
+  const html = renderActivityGroup([search], context)
+  const ctx = { ...context, renderMarkdown }
+  const toggle = (id: number) => row.container.querySelector<HTMLElement>(
+    `[data-search-result-key="conversation-fleet-chat-${id}"] .code-block-toggle`,
+  )!
+  try {
+    await row.render(html, ctx)
+    await settle()
+    const opened = toggle(2)
+    assert.ok(opened.closest('.code-block-wrap')!.querySelector('pre.code-collapsed'))
+    opened.click()
+    assert.equal(opened.textContent, 'collapse')
+    const more = row.container.querySelector<HTMLElement>('.fleet-search-load-more')!
+    await act(async () => {
+      for (const type of ['pointerdown', 'pointerup']) more.dispatchEvent(new dom.window.MouseEvent(type, { bubbles: true }))
+    })
+    await settle()
+    assert.equal(calls.length, 2)
+    assert.equal(calls[1][2].before, cursor)
+    assert.equal(row.container.querySelectorAll('[data-search-result-key]').length, 3)
+    assert.equal(toggle(2), opened)
+    assert.equal(opened.closest('.code-block-wrap')!.querySelector('pre.code-collapsed'), null)
+    assert.equal(opened.textContent, 'collapse')
+    assert.match(toggle(1).textContent!, /show all/)
+    assert.match(toggle(3).textContent!, /show all/)
+    opened.click()
+    await row.render(html + '<p>incoming</p>', ctx)
+    await settle()
+    assert.match(toggle(2).textContent!, /show all/)
+    assert.ok(toggle(2).closest('.code-block-wrap')!.querySelector('pre.code-collapsed'))
+  } finally {
+    await row.unmount()
+  }
+})
+
+test('standalone search restores a delegate fold on result replacement and remembers its explicit close', async () => {
+  const { FleetSearchShapeUtil } = await import('../src/shapes/FleetSearchShape')
+  const { EditorProvider, TldrawUiToastsProvider } = await import('tldraw')
+  const editor = {
+    getShapePageBounds: () => null, getSelectedShapeIds: () => [], getEditingShapeId: () => null,
+    markEventAsHandled() {},
+  } as any
+  const util = new FleetSearchShapeUtil(editor)
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  const delegates = threadEvents(2).map(event => ({
+    ...event, type: 'delegate', metadata: { taskId: String(event.id), message: 'Review the draft' },
+  }))
+  let detail = 'First result'
+  calls = []
+  const codeHit = { ...threadEvents(3)[2], text: ['\u0060\u0060\u0060js', lines, '\u0060\u0060\u0060'].join('\n') }
+  answer = async () => [...delegates.map(event => ({ ...event, text: detail })), codeHit]
+  const submit = async () => {
+    const input = container.querySelector('input')!
+    await act(async () => {
+      input.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    await settle()
+  }
+  const card = (id: number) => container.querySelector<HTMLElement>(`[data-search-result-key$="-delegate-${id}"] .lifecycle-card`)!
+  try {
+    await act(async () => {
+      root.render(<EditorProvider editor={editor}><TldrawUiToastsProvider>
+        {util.component({ id: 'shape:search', type: 'fleet-search', props: util.getDefaultProps() })}
+      </TldrawUiToastsProvider></EditorProvider>)
+    })
+    const input = container.querySelector('input')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(input, 'draft')
+      input.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+    })
+    await submit()
+    assert.equal(calls.length, 1)
+    const codeHitBody = container.querySelector('[data-search-result-key$="-chat-3"]')!
+    assert.ok(codeHitBody.querySelector('pre')!.textContent!.includes(lines))
+    assert.equal(codeHitBody.querySelector('.code-block-toggle'), null)
+    const original = card(2)
+    assert.ok(original)
+    original.querySelector<HTMLElement>('.lc-expand-btn')!.click()
+    assert.equal(original.querySelector<HTMLElement>('.lc-more')!.style.display, '')
+    assert.match(original.querySelector('.lc-more')!.textContent!, /Review the draft/)
+    detail = 'Updated result'
+    await submit()
+    assert.notEqual(card(2), original)
+    assert.ok(card(2).classList.contains('lc-open'))
+    assert.equal(card(1).querySelector<HTMLElement>('.lc-more')!.style.display, 'none')
+    await act(async () => {
+      card(2).querySelector('.semantic-operation-collapse')!.dispatchEvent(new dom.window.Event('pointerup', { bubbles: true }))
+    })
+    detail = 'Third result'
+    await submit()
+    assert.equal(card(2).querySelector<HTMLElement>('.lc-more')!.style.display, 'none')
+    assert.equal(calls.length, 3)
+  } finally {
+    await act(async () => root.unmount())
+    container.remove()
+  }
 })
