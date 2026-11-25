@@ -147,6 +147,9 @@ function TerminalComponentLoaded({ shape, Terminal }: { shape: any; Terminal: ty
   const [statusMsg, setStatusMsg] = useState('')
   const [inputFocused, setInputFocused] = useState(false)
   const [inputValue, setInputValue] = useState('')
+  const draftGeneration = useRef(0)
+  const pendingSubmit = useRef<TerminalTransport | null>(null)
+  const [submitNotice, setSubmitNotice] = useState('')
   const [terminalInputAllowed, setTerminalInputAllowed] = useState(false)
   const terminalInputAllowedRef = useRef(false)
   const { agents, error: agentsError } = useAgents()
@@ -228,6 +231,9 @@ function TerminalComponentLoaded({ shape, Terminal }: { shape: any; Terminal: ty
 
   // Connect WebSocket when agentId changes
   useEffect(() => {
+    setSubmitNotice('')
+    setTerminalInputAllowed(false)
+    terminalInputAllowedRef.current = false
     if (!agentId) {
       setStatus('disconnected')
       setStatusMsg('')
@@ -239,10 +245,11 @@ function TerminalComponentLoaded({ shape, Terminal }: { shape: any; Terminal: ty
 
     setStatus('connecting')
     terminalTransportRef.current?.close()
-
+    let active = true
     const terminalTransport = openTerminalTransport({
       agentId,
       onOpen: () => {
+        if (!active) return
         setStatus('connected')
         setStatusMsg('')
         const term = termRef.current
@@ -256,6 +263,7 @@ function TerminalComponentLoaded({ shape, Terminal }: { shape: any; Terminal: ty
         }
       },
       onFrame: (msg) => {
+        if (!active) return
         if (msg.type === 'output' && msg.data && termRef.current) {
           termRef.current.reset()
           termRef.current.write(msg.data)
@@ -267,10 +275,12 @@ function TerminalComponentLoaded({ shape, Terminal }: { shape: any; Terminal: ty
         }
       },
       onError: () => {
+        if (!active) return
         setStatus('error')
         setStatusMsg('WebSocket error')
       },
       onClose: (evt) => {
+        if (!active) return
         setStatus((current) => {
           if (current === 'connecting' || current === 'connected') {
             setStatusMsg(evt.reason || 'connection closed')
@@ -283,6 +293,9 @@ function TerminalComponentLoaded({ shape, Terminal }: { shape: any; Terminal: ty
     terminalTransportRef.current = terminalTransport
 
     return () => {
+      active = false
+      pendingSubmit.current = null
+      terminalTransportRef.current = null
       terminalTransport.close()
     }
   }, [agentId])
@@ -316,12 +329,28 @@ function TerminalComponentLoaded({ shape, Terminal }: { shape: any; Terminal: ty
   }, [agentId])
 
   // Handle input bar submit
-  const handleInputSubmit = useCallback(() => {
-    if (!inputValue.trim() && !inputValue) return
-    // Send the text followed by Enter (\r)
-    sendInput(inputValue + '\r')
-    setInputValue('')
-  }, [inputValue, sendInput])
+  const handleInputSubmit = useCallback(async () => {
+    if (!inputValue || pendingSubmit.current) return
+    const transport = terminalTransportRef.current
+    if (!transport || !terminalInputAllowed) {
+      setSubmitNotice('Input was not sent. Terminal input is unavailable.')
+      return
+    }
+    const submittedGeneration = draftGeneration.current
+    pendingSubmit.current = transport
+    setSubmitNotice('Waiting for terminal confirmation…')
+    try {
+      const sent = await transport.inputWithReceipt(inputValue + '\r')
+      if (pendingSubmit.current !== transport) return
+      if (!sent) throw new Error('Terminal input outcome unknown. No positive daemon receipt was received.')
+      if (draftGeneration.current === submittedGeneration) setInputValue('')
+      setSubmitNotice('')
+    } catch (error) {
+      if (pendingSubmit.current === transport) setSubmitNotice(error instanceof Error ? error.message : String(error))
+    } finally {
+      if (pendingSubmit.current === transport) pendingSubmit.current = null
+    }
+  }, [inputValue, terminalInputAllowed])
 
   // Handle input bar key events
   const handleInputKeyDown = useCallback((e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -329,11 +358,12 @@ function TerminalComponentLoaded({ shape, Terminal }: { shape: any; Terminal: ty
 
     if (e.key === 'Enter') {
       e.preventDefault()
-      handleInputSubmit()
+      void handleInputSubmit()
     } else if (e.key === 'c' && e.ctrlKey) {
       // Ctrl+C — send interrupt
       e.preventDefault()
       interruptTerminal()
+      draftGeneration.current++
       setInputValue('')
     } else if (e.key === 'Tab') {
       // Tab completion
@@ -413,8 +443,8 @@ function TerminalComponentLoaded({ shape, Terminal }: { shape: any; Terminal: ty
           )}
         </div>
 
-        {/* Input bar — only shown when connected */}
-        {isConnected && (
+        {submitNotice && <div className="terminal-shape-submit-notice" role="status">{submitNotice}</div>}
+        {(isConnected || (terminalInputAllowed && inputValue.length > 0)) && (
           <div className="terminal-shape-input-bar"
             onPointerDown={stopEventPropagation}
             onPointerMove={stopEventPropagation}
@@ -427,7 +457,11 @@ function TerminalComponentLoaded({ shape, Terminal }: { shape: any; Terminal: ty
                   className="terminal-shape-input"
                   type="text"
                   value={inputValue}
-                  onChange={(e) => { stopEventPropagation(e as any); setInputValue(e.target.value) }}
+                  onChange={(e) => {
+                    stopEventPropagation(e as any)
+                    draftGeneration.current++
+                    setInputValue(e.target.value)
+                  }}
                   onKeyDown={handleInputKeyDown}
                   onKeyUp={(e) => stopEventPropagation(e as any)}
                   onFocus={() => setInputFocused(true)}

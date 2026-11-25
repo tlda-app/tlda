@@ -25,7 +25,7 @@ test('terminal composer Enter uses its voice-aware submission boundary', () => {
 
   const field = fs.readFileSync(new URL('../src/shapes/ComposerField.tsx', import.meta.url), 'utf8')
   // The shared boundary: empty-guard, submit, clear, voice settlement, history.
-  assert.match(field, /const text = rawText\.trim\(\)[\s\S]*if \(!ta \|\| !text/)
+  assert.match(field, /const text = keyPolicy === 'terminal' \? rawText : rawText\.trim\(\)[\s\S]*if \(!ta \|\| !text\.trim\(\)/)
   assert.match(field, /const result = onSend\(text, sendTargets\)/)
   assert.match(field, /completeMessageSend\(submittedText \?\? text\)/)
   assert.match(field, /sentHistoryRef\.current = \[\.\.\.sentHistoryRef\.current, text\]/)

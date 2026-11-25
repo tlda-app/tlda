@@ -10,6 +10,9 @@
   import { createElement } from 'react'
   import { createRoot } from 'react-dom/client'
   import { TerminalHoverPane } from '../../src/shapes/FleetChatShape'
+  import { Tldraw } from 'tldraw'
+  import 'tldraw/tldraw.css'
+  import { TerminalShapeUtil } from '../../src/shapes/TerminalShape'
   import { submitTextareaViaMagicWord } from '../../src/voice.mjs'
 
   const root = createRoot(document.querySelector('#root'))
@@ -20,4 +23,11 @@
     terminalInputAllowed: true, anchorRef, onDismiss() {}, onMouseEnter() {}, onMouseLeave() {},
   }))
   window.mount()
+  window.mountCanvas = () => {
+    document.querySelector('#root').style.cssText = 'position:fixed;inset:0'
+    root.render(createElement(Tldraw, { shapeUtils: [TerminalShapeUtil], hideUi: true,
+      assetUrls: { translations: { en: '/fixture-translations.json' } },
+      onMount: editor => { editor.createShape({ type: 'terminal', x: 40, y: 40, props: { agentId: 'fleet:test' } }) },
+    }))
+  }
 </script>

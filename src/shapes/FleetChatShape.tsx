@@ -699,7 +699,7 @@ function TerminalHoverPaneLoaded({ agentId, agentName, pinned, terminalInputAllo
   const termRef = useRef<Terminal | null>(null)
   const terminalTransportRef = useRef<TerminalTransport | null>(null)
   const latestSubmit = useRef(0)
-  const [submitError, setSubmitError] = useState('')
+  const [submitNotice, setSubmitNotice] = useState('')
   const pinnedRef = useRef(pinned)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const [status, setStatus] = useState<'connecting' | 'connected' | 'error'>('connecting')
@@ -893,14 +893,16 @@ function TerminalHoverPaneLoaded({ agentId, agentName, pinned, terminalInputAllo
 
   const submitInput = async (text: string) => {
     const attempt = ++latestSubmit.current
-    setSubmitError('')
+    setSubmitNotice('Waiting for terminal confirmation…')
     try {
       if (!terminalInputAllowed) throw new Error('Terminal text input is disabled. Input was not sent.')
       const transport = terminalTransportRef.current
       if (!transport) throw new Error('Terminal connection unavailable. Input was not sent.')
-      return await transport.submit(text)
+      const sent = await transport.submit(text)
+      if (latestSubmit.current === attempt) setSubmitNotice('')
+      return sent
     } catch (error) {
-      if (latestSubmit.current === attempt) setSubmitError(error instanceof Error ? error.message : String(error))
+      if (latestSubmit.current === attempt) setSubmitNotice(error instanceof Error ? error.message : String(error))
       return false
     }
   }
@@ -1045,7 +1047,7 @@ function TerminalHoverPaneLoaded({ agentId, agentName, pinned, terminalInputAllo
               />
             </>
           )}
-          {submitError && <div role="status">{submitError}</div>}
+          {submitNotice && <div role="status">{submitNotice}</div>}
           <button
             className="fleet-terminal-hover-jump-bottom"
             title="Send Ctrl+End"

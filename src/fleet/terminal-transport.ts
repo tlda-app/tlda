@@ -2,8 +2,9 @@ import { appendToken } from '../authToken'
 import { getFleetWsBase } from './fleet-data.mjs'
 import { createFleetOperationTransport } from '../../shared/fleet-operation-transport.mjs'
 import { rejectWsRequests, startWsRequest } from '../../shared/ws-request-policy.mjs'
+import { TERMINAL_RECEIPT_TIMEOUT_MS } from '../../shared/terminal-input-policy.mjs'
 
-type TerminalCapabilities = { terminalInputAllowed?: boolean; submitReceipts?: boolean }
+type TerminalCapabilities = { terminalInputAllowed?: boolean; submitReceipts?: boolean; inputReceipts?: boolean }
 
 export type TerminalTransportFrame =
   | { type: 'output'; data: string; encoding?: string }
@@ -15,6 +16,7 @@ export type TerminalTransportFrame =
 export interface TerminalTransport {
   close(): void
   input(data: string): boolean
+  inputWithReceipt(data: string): Promise<boolean>
   resize(cols: number, rows: number): boolean
   submit(text: string): Promise<boolean>
   isOpen(): boolean
@@ -37,10 +39,10 @@ export function openTerminalTransport(options: TerminalTransportOptions): Termin
   const socket = new WebSocket(appendToken(
     `${getFleetWsBase()}/ws/terminal?agent=${encodeURIComponent(options.agentId)}`,
   ))
-  let submitReceipts = false
+  let capabilities: TerminalCapabilities = {}
   const pending = new Map<string, { resolve(value: boolean): void; reject(error: Error): void }>()
   const loseReceipts = () => {
-    submitReceipts = false
+    capabilities = {}
     rejectWsRequests(pending, () => new Error('Terminal input outcome unknown. The connection was lost before the daemon receipt arrived.'))
   }
 
@@ -62,7 +64,7 @@ export function openTerminalTransport(options: TerminalTransportOptions): Termin
         else request.reject(new Error('Terminal input outcome unknown. No positive daemon receipt was received.'))
         return
       }
-      if (frame.type === 'capabilities') submitReceipts = frame.capabilities?.submitReceipts === true
+      if (frame.type === 'capabilities') capabilities = frame.capabilities || {}
       options.onFrame?.(frame)
     } catch {
       // A malformed terminal frame cannot be applied to the current PTY.
@@ -80,19 +82,21 @@ export function openTerminalTransport(options: TerminalTransportOptions): Termin
   const operationTransport = createFleetOperationTransport({
     name: 'browser-terminal',
     resolveDestination: () => options.agentId,
-    sendEphemeral: (operation: string, frame: object, transportOptions: any) => {
+    sendEphemeral: (operation: string, frame: { receipt?: boolean }, transportOptions: any) => {
       const wire = {
         ...frame,
         operation_id: transportOptions.envelope.operation_id,
         fleet_operation: transportOptions.envelope,
       }
-      if (operation === 'terminal-submit') {
+      if (operation === 'terminal-submit' || frame.receipt) {
         if (socket.readyState !== WebSocket.OPEN) throw new Error('Terminal connection unavailable. Input was not sent.')
-        if (!submitReceipts) throw new Error('Input was not sent. This terminal connection is not ready to confirm dispatch.')
+        const supported = frame.receipt ? capabilities.inputReceipts : capabilities.submitReceipts
+        if (supported !== true) throw new Error('Input was not sent. This terminal connection is not ready to confirm dispatch.')
         let reason = 'The terminal socket is no longer open.'
         return startWsRequest({
           pending, id: wire.operation_id, type: operation,
-          idleTimeoutMs: undefined, deadlineMs: undefined, makeDeadlineError: undefined,
+          idleTimeoutMs: undefined, deadlineMs: TERMINAL_RECEIPT_TIMEOUT_MS,
+          makeDeadlineError: () => new Error(`Terminal input outcome unknown. No dispatch receipt arrived within ${TERMINAL_RECEIPT_TIMEOUT_MS / 1000} seconds. Check the terminal before sending again.`),
           makeSendError: () => new Error(`Terminal input was not sent. ${reason}`),
           send: () => {
             try {
@@ -122,6 +126,9 @@ export function openTerminalTransport(options: TerminalTransportOptions): Termin
     },
     input(data) {
       return operationTransport.ephemeral('terminal-input', { type: 'input', data })
+    },
+    async inputWithReceipt(data) {
+      return operationTransport.ephemeral('terminal-input', { type: 'input', data, receipt: true })
     },
     resize(cols, rows) {
       return operationTransport.ephemeral('terminal-resize', { type: 'resize', cols, rows })

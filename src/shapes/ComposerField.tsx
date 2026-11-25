@@ -209,6 +209,7 @@ export function ComposerField({
   const submitCurrentRef = useRef<(submittedText?: string) => boolean>(() => false)
   const submitAlternateRef = useRef<(submittedText?: string) => boolean>(() => false)
   const sendPendingRef = useRef(false)
+  const draftGeneration = useRef(0)
   const sendOwnerRef = useRef(0)
   useEffect(() => () => { sendOwnerRef.current += 1 }, [])
   const voiceTargetRef = useRef<ComposerFieldVoiceHandle>({
@@ -255,6 +256,7 @@ export function ComposerField({
   /** Persist what is in the field right now. Called from every path that changes
    *  `.value`, including the ones that bypass the input event (Escape, history). */
   const recordDraft = (ta: HTMLTextAreaElement) => {
+    draftGeneration.current++
     if (draftKey) saveComposerDraft(draftKey, ta.value)
     syncComposerOverflow(ta, style?.maxHeight)
   }
@@ -262,13 +264,14 @@ export function ComposerField({
   const submitCurrent = (submittedText?: string) => {
     const ta = inputRef.current
     const rawText = ta?.value || ''
-    const text = rawText.trim()
-    if (!ta || !text || sendTargets.length === 0 || sendPendingRef.current) return false
+    const text = keyPolicy === 'terminal' ? rawText : rawText.trim()
+    if (!ta || !text.trim() || sendTargets.length === 0 || sendPendingRef.current) return false
     if (keyPolicy === 'chat' && onCommand?.(text, sendTargets, ta)) {
       syncComposerOverflow(ta, style?.maxHeight)
       return true
     }
     const sendOwner = sendOwnerRef.current
+    const submittedGeneration = draftGeneration.current
     const restore = () => {
       if (sendOwnerRef.current !== sendOwner) return
       ta.value = ta.value ? `${rawText}\n${ta.value}` : rawText
@@ -287,7 +290,7 @@ export function ComposerField({
       }
       // Voice may revise the field while the transport is pending. Clear only
       // the exact text this operation submitted; newer words are the next draft.
-      if (ta.value === rawText) {
+      if (ta.value === rawText && (keyPolicy !== 'terminal' || draftGeneration.current === submittedGeneration)) {
         ta.value = ''
         if (draftKey) clearComposerDraft(draftKey)
         ta.style.height = ''

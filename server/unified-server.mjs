@@ -228,6 +228,7 @@ import { SpawnBounceError, SpawnLibrarian, resolveSpawnCollision } from '../shar
 import { MailboxLibrarian } from '../shared/mailbox-librarian.ts'
 import { trimTerminalSeedBlankRows } from '../shared/terminal-seed.mjs'
 import { terminalSubmitReply } from './lib/terminal-submit.mjs'
+import { TERMINAL_RECEIPT_TIMEOUT_MS } from '../shared/terminal-input-policy.mjs'
 import { partialSkillReadSummaries, recordPartialSkillReads, skillReadRanges } from '../shared/partial-skill-reads.mjs'
 import { daemonAddress } from '../shared/agent-move-target.mjs'
 import { readBuildInfo } from './lib/build-info.mjs'
@@ -8083,7 +8084,7 @@ server.on('upgrade', async (req, socket, head) => {
       const sendCapabilities = (submitReceipts = false) => sendTerminalFrame(ws, {
         type: 'capabilities',
         terminalInputAllowed,
-        capabilities: { terminalInputAllowed, ...(submitReceipts && { submitReceipts: true }) },
+        capabilities: { terminalInputAllowed, ...(submitReceipts && { submitReceipts: true, inputReceipts: true }) },
       }, { agentId: agent.id, operation: 'terminal-capabilities' })
       sendCapabilities()
 
@@ -8148,6 +8149,14 @@ server.on('upgrade', async (req, socket, head) => {
         try { msg = JSON.parse(raw.toString()) } catch { return }
         await fleetOperationContext.run(msg.fleet_operation || null, async () => {
           if (msg.type === 'input' && typeof msg.data === 'string') {
+            if (msg.receipt === true) {
+              const reply = await terminalSubmitReply(msg.operation_id, () =>
+                sendDaemonEphemeral(seat.daemon_key, 'terminal-input', {
+                  agent_id: agent.id, data: msg.data,
+                }, { timeoutMs: TERMINAL_RECEIPT_TIMEOUT_MS }))
+              sendTerminalFrame(ws, reply, { agentId: agent.id, operation: 'terminal-input' })
+              return
+            }
             try {
               await sendDaemonEphemeral(seat.daemon_key, 'terminal-input', {
                 agent_id: agent.id, data: msg.data,
@@ -8161,7 +8170,7 @@ server.on('upgrade', async (req, socket, head) => {
             const reply = await terminalSubmitReply(msg.operation_id, () =>
               sendDaemonEphemeral(seat.daemon_key, 'send-text', {
                 agent_id: agent.id, text: msg.text, enter: true,
-              }))
+              }, { timeoutMs: TERMINAL_RECEIPT_TIMEOUT_MS }))
             sendTerminalFrame(ws, reply, { agentId: agent.id, operation: 'terminal-submit' })
           } else if (msg.type === 'resize' && msg.cols && msg.rows) {
             try {

@@ -1,3 +1,7 @@
+// Allow the daemon's 30-second pane-lock wait to finish before reporting
+// uncertainty. Expiry settles the caller only; it never resends the input.
+export const TERMINAL_RECEIPT_TIMEOUT_MS = 45_000
+
 export function terminalInputAllowedFromConfig(config = {}) {
   return config?.terminalInputAllowed === true
 }

@@ -7,9 +7,10 @@ import test from 'node:test'
 import { build } from 'vite'
 import { chromium } from 'playwright'
 import { terminalSubmitReply } from '../server/lib/terminal-submit.mjs'
+import { TERMINAL_RECEIPT_TIMEOUT_MS } from '../shared/terminal-input-policy.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
-const capabilities = { type: 'capabilities', terminalInputAllowed: true, capabilities: { terminalInputAllowed: true, submitReceipts: true } }
+const capabilities = { type: 'capabilities', terminalInputAllowed: true, capabilities: { terminalInputAllowed: true, submitReceipts: true, inputReceipts: true } }
 
 test('terminal bridge replies to the requesting operation with daemon evidence', async () => {
   for (const via of ['pty', 'tmux', 'msp']) {
@@ -34,7 +35,8 @@ test('the terminal upgrade advertises readiness after seeding and answers once o
   const ws = new EventEmitter(), frames = [], calls = []
   ws.readyState = 1
   let attached
-  const watch = Promise.withResolvers(), receipt = Promise.withResolvers()
+  const watch = Promise.withResolvers()
+  let receipt = Promise.withResolvers()
   const context = new AsyncLocalStorage()
   // Drive the registered upgrade branch without starting the unified server,
   // opening a daemon connection, or attaching to an agent's terminal.
@@ -50,7 +52,7 @@ test('the terminal upgrade advertises readiness after seeding and answers once o
       calls.push({ seat, op, args, parent: context.getStore()?.operation_id })
       return receipt.promise
     },
-    terminalSubmitReply,
+    terminalSubmitReply, TERMINAL_RECEIPT_TIMEOUT_MS,
   }
   const AsyncFunction = (async () => {}).constructor
   await new AsyncFunction(...Object.keys(deps), server.slice(start, end))(...Object.values(deps))
@@ -68,6 +70,22 @@ test('the terminal upgrade advertises readiness after seeding and answers once o
   assert.equal(frames.at(-1).id, 'one', 'the socket must receive the daemon refusal for this operation')
   assert.match(frames.at(-1).error, /terminal-not-ready/)
   assert.deepEqual(readyFrame, capabilities)
+  for (const result of [{ ok: false, reason: 'no active pty' }, { ok: true }]) {
+    receipt = Promise.withResolvers()
+    const id = 'canvas-' + result.ok
+    const raw = onMessage(JSON.stringify({ type: 'input', data: '  λ  \r', receipt: true, operation_id: id, fleet_operation: { operation_id: id } }))
+    assert.deepEqual(calls.at(-1), { seat: 'seat', op: 'terminal-input', args: { agent_id: 'test', data: '  λ  \r' }, parent: id })
+    assert.ok(!frames.some(frame => frame.id === id))
+    receipt.resolve(result)
+    await raw
+    assert.equal(frames.at(-1).id, id)
+    if (result.ok) assert.deepEqual(frames.at(-1).result, result)
+    else assert.match(frames.at(-1).error, /no active pty/)
+  }
+  const replies = frames.length
+  await onMessage(JSON.stringify({ type: 'input', data: '\t' }))
+  assert.equal(calls.at(-1).args.data, '\t')
+  assert.equal(frames.length, replies)
 })
 
 // Mount the same pinned hover pane as FleetChatShape, including its lazy xterm,
@@ -93,7 +111,7 @@ async function paneBundle() {
   return new Map(output.map(file => [file.fileName, file]))
 }
 
-test('pinned hover Enter retains the draft until its own receipt, including across disconnect and remount', async t => {
+test('pinned and canvas terminal fields retain edited drafts through refusal, disconnect and timeout', async t => {
   const files = await paneBundle()
   const browser = await chromium.launch({ headless: true, ...(process.env.TLDA_TEST_CHROMIUM && { executablePath: process.env.TLDA_TEST_CHROMIUM }) })
   t.after(() => browser.close())
@@ -119,6 +137,7 @@ test('pinned hover Enter retains the draft until its own receipt, including acro
   const site = 'http://terminal.test'
   await page.route('**/*', route => {
     const url = new URL(route.request().url())
+    if (url.origin === site && url.pathname === '/fixture-translations.json') return route.fulfill({ json: {} })
     const file = files.get(url.pathname.slice(1))
     if (url.origin !== site || !file) return route.abort()
     if (file.type === 'chunk') return route.fulfill({ contentType: 'application/javascript', body: file.code })
@@ -126,14 +145,15 @@ test('pinned hover Enter retains the draft until its own receipt, including acro
       : file.fileName.endsWith('.css') ? 'text/css' : 'application/octet-stream'
     return route.fulfill({ contentType, body: Buffer.from(file.source) })
   })
-  const sockets = [], submits = [], inputs = []
+  const sockets = [], submits = [], inputs = [], canvasSubmits = []
   await page.routeWebSocket('**/*', socket => {
     if (new URL(socket.url()).pathname !== '/ws/terminal') return socket.close()
     sockets.push(socket)
     socket.onMessage(data => {
       const frame = JSON.parse(String(data))
       if (frame.type === 'submit') submits.push(frame)
-      if (frame.type === 'input') inputs.push(frame.data)
+      if (frame.type === 'input' && frame.receipt) canvasSubmits.push(frame)
+      else if (frame.type === 'input') inputs.push(frame.data)
     })
   })
   await page.goto(site + '/tests/fixtures/terminal-hover.html')
@@ -215,4 +235,73 @@ test('pinned hover Enter retains the draft until its own receipt, including acro
   await reply(sockets[2], last, { ok: false, reason: 'terminal-not-ready' })
   await status.filter({ hasText: 'terminal-not-ready' }).waitFor()
   assert.equal(await field.inputValue(), 'new typing before the daemon replied')
+
+  await enter('  same draft  ')
+  const identical = await next(7)
+  assert.equal(submits[6].text, '  same draft  ')
+  await field.fill('')
+  await field.fill('  same draft  ')
+  await reply(sockets[2], identical, { ok: true })
+  assert.equal(await field.inputValue(), '  same draft  ')
+
+  await page.clock.install()
+  await enter('delayed')
+  const late = await next(8)
+  await status.filter({ hasText: /waiting for terminal confirmation/i }).waitFor()
+  await page.clock.fastForward(TERMINAL_RECEIPT_TIMEOUT_MS + 1000)
+  await status.filter({ hasText: /outcome unknown/i }).waitFor()
+  assert.equal(await field.inputValue(), 'delayed')
+  await reply(sockets[2], late, { ok: true })
+  assert.equal(await field.inputValue(), 'delayed')
+  assert.equal(submits.length, 8)
+  await field.press('Enter')
+  await reply(sockets[2], await next(9), { ok: true })
+  await waitText('')
+
+  await page.evaluate(() => window.mountCanvas())
+  await t.waitFor(() => assert.equal(sockets.length, 4))
+  const canvasSocket = sockets[3]
+  const canvasField = page.locator('input.terminal-shape-input')
+  const canvasStatus = page.locator('.terminal-shape-submit-notice')
+  await deliver(canvasSocket, { ...capabilities, capabilities: { terminalInputAllowed: true, submitReceipts: true } })
+  await canvasField.fill('  same λ  ')
+  await canvasField.press('Enter')
+  await canvasStatus.filter({ hasText: /not sent/i }).waitFor()
+  assert.equal(canvasSubmits.length, 0)
+  await deliver(canvasSocket, capabilities)
+  const canvasEnter = async count => {
+    await canvasField.press('Enter')
+    await t.waitFor(() => assert.equal(canvasSubmits.length, count))
+    const frame = canvasSubmits.at(-1)
+    assert.equal(frame.operation_id, frame.fleet_operation.operation_id)
+    assert.equal(frame.data, '  same λ  \r')
+    return frame.operation_id
+  }
+  const raw = await canvasEnter(1)
+  await canvasField.press('Enter')
+  await reply(canvasSocket, raw + '-wrong', { ok: true })
+  assert.equal(await canvasField.inputValue(), '  same λ  ')
+  await reply(canvasSocket, raw, { ok: false, reason: 'no active pty' })
+  await canvasStatus.filter({ hasText: 'no active pty' }).waitFor()
+  assert.equal(canvasSubmits.length, 1)
+  const replacement = await canvasEnter(2)
+  await canvasField.fill('')
+  await canvasField.fill('  same λ  ')
+  await reply(canvasSocket, replacement, { ok: true })
+  await canvasStatus.waitFor({ state: 'hidden' })
+  assert.equal(await canvasField.inputValue(), '  same λ  ')
+  const silent = await canvasEnter(3)
+  await page.clock.fastForward(TERMINAL_RECEIPT_TIMEOUT_MS + 1000)
+  await canvasStatus.filter({ hasText: /outcome unknown/i }).waitFor()
+  await reply(canvasSocket, silent, { ok: true })
+  assert.equal(await canvasField.inputValue(), '  same λ  ')
+  assert.equal(canvasSubmits.length, 3)
+  await reply(canvasSocket, await canvasEnter(4), { ok: true })
+  await page.waitForFunction(() => document.querySelector('input.terminal-shape-input')?.value === '')
+  await canvasField.fill('  same λ  ')
+  await canvasEnter(5)
+  canvasSocket.close({ code: 1001, reason: 'test disconnect' })
+  await canvasStatus.filter({ hasText: /outcome unknown/i }).waitFor()
+  assert.equal(await canvasField.inputValue(), '  same λ  ')
+  assert.equal(canvasSubmits.length, 5)
 })
