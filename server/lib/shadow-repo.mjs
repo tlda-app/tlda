@@ -1029,6 +1029,9 @@ export async function historicalRenderInput(name, ref) {
       const meta = await git.readCommitMeta(sourceRevision)
       if (!meta) throw new Error(`Historical version ${revision}: accepted revision ${sourceRevision} unavailable`)
       named = parseBuildTreeTrailer(meta.message)
+      if (!named) {
+        throw new Error(`Historical version ${revision}: its originating accepted revision ${sourceRevision} does not name a Tlda-Build-Tree. The producing render input is unresolved.`)
+      }
     }
   }
   // Older ordinary snapshots remain inspectable as recorded. Their projection

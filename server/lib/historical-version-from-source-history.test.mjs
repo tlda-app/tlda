@@ -159,6 +159,8 @@ test('a historical build reads its originating accepted revision’s named input
     lifecycle.recordRevisionAdmission(name, source, seq)
     lifecycle.recordRevisionPhase(name, source, 'version', 'versioned', { shadowVersion: version, ...result })
   }
+  record(manuscriptRevision, 2, { disposition: 'committed' })
+  await assert.rejects(historicalRenderInput(name, version), /does not name a Tlda-Build-Tree/)
   record(manuscriptRevision, 2, { disposition: 'unchanged', buildReadyAt: 2, forceEmpty: false })
   await assert.rejects(historicalRenderInput(name, version), /producing build unresolved/)
   git(work, 'rm', '-r', 'main.tex', 'figures')

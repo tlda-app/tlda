@@ -653,7 +653,18 @@ router.get('/shadow/:hash7/meta', requireRead, async (req, res) => {
       targets.push({ texBase: t.texBase, pages: sidecar.pages })
     }
     if (targets.length === 0) {
-      return res.status(404).json({ error: `None of this project's documents existed in ${name}@${hash7}` })
+      let selected
+      try {
+        selected = await historicalRenderInput(name, hash7)
+      } catch (error) {
+        return res.status(409).json({ error: error.message })
+      }
+      if (!selected.named) {
+        return res.status(409).json({
+          error: `Historical version ${hash7}: the recorded projection contains none of the selected document roots. The producing build input and rendered root could not be verified for this selection.`,
+        })
+      }
+      return res.status(404).json({ error: `No selected document root in the verified build input ${selected.input} for ${name}@${hash7}` })
     }
     const total = targets.reduce((sum, t) => sum + t.pages, 0)
     return res.json({ pages: total, targets, hash7, compiledAt: Date.now() })
