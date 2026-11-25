@@ -98,14 +98,16 @@ test('only static Markdown gets parent access; slides keep their existing sandbo
     })))
     const preview = document.querySelector('iframe')!
     assert.equal(preview.getAttribute('sandbox'), 'allow-same-origin')
+    preview.getBoundingClientRect = () => new dom.window.DOMRect(10, 20, 325, 225)
+    Object.defineProperties(preview, { clientWidth: { value: 650 }, clientHeight: { value: 450 } })
     const doc = preview.contentDocument!
     doc.body.innerHTML = '<pre><code>long code</code></pre>'
     const fence = doc.querySelector('pre')!
     Object.defineProperties(fence, { clientWidth: { value: 300 }, scrollWidth: { value: 1000 } })
     Object.defineProperty(doc, 'scrollingElement', { value: doc.documentElement })
-    doc.elementFromPoint = () => fence.firstElementChild
+    doc.elementFromPoint = (x, y) => x === 80 && y === 40 ? fence.firstElementChild : doc.body
     const wheel = (deltaX: number, deltaY: number, shiftKey = false) => {
-      preview.parentElement!.dispatchEvent(new dom.window.WheelEvent('wheel', { deltaX, deltaY, shiftKey, cancelable: true }))
+      preview.parentElement!.dispatchEvent(new dom.window.WheelEvent('wheel', { deltaX, deltaY, shiftKey, clientX: 50, clientY: 40, cancelable: true }))
     }
     wheel(120, 18)
     assert.equal(fence.scrollLeft, 120)

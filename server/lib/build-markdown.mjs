@@ -938,7 +938,7 @@ export function renderMarkdownColumnHtml({ sourceBytes, source = sourceBytes?.to
 ${taskDocAssets.style}
   </style>
 </head>
-<body${isTaskDoc ? ' class="task-doc-body"' : ''}>
+<body${isTaskDoc ? ' class="task-doc-body"' : ''} data-tlda-markdown>
 ${content}
 ${taskDocAssets.script}
 </body>

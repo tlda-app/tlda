@@ -11,6 +11,7 @@
  * This replaces the old copy-store approach (separate editor + bidirectional sync).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { markdownFenceWheelX, scrollMarkdownFenceInFrame } from '../shared/markdown-fence-wheel.mjs'
 import { TldrawViewport, Vec, stopEventPropagation, useValue } from 'tldraw'
 import type { Editor, TLShape, TLViewportId } from 'tldraw'
 import {
@@ -523,7 +524,22 @@ export function CanvasClipPanel({
       return
     }
     const zoom = e.ctrlKey || e.metaKey
-    const soft = zoom ? { dx: e.deltaX, dy: e.deltaY } : axisDeltas(e.deltaX, e.deltaY)
+    let dx = e.deltaX
+    const sideways = markdownFenceWheelX(e)
+    if (sideways && requestedShapeIds?.length === 1) {
+      const id = requestedShapeIds[0]
+      if (mainEditor.getShape(id as TLShape['id'])?.meta?.temporaryMarkdownColumn) {
+        // This shape can be mounted in several viewports. Read the visible
+        // iframe in this panel, not the copy on the main canvas.
+        const frame = canvasRef.current?.querySelector<HTMLIFrameElement>(`[data-shape-id="${CSS.escape(id)}"] iframe`)
+        if (frame?.contentDocument?.body?.hasAttribute('data-tlda-markdown')
+          && scrollMarkdownFenceInFrame(frame, e, sideways)) {
+          if (e.shiftKey || !e.deltaY) return
+          dx = 0
+        }
+      }
+    }
+    const soft = zoom ? { dx, dy: e.deltaY } : axisDeltas(dx, e.deltaY)
     setInteractiveCamera(prev => {
       const base = prev ?? restingCameraRef.current
       return canvasClipWheelCamera(base, soft.dx, soft.dy, bounds, panelWidth, canvasHeight, {
@@ -536,7 +552,7 @@ export function CanvasClipPanel({
         },
       })
     })
-  }, [bounds, cameraOptions, canvasHeight, mainEditor, panelWidth, plannedCamera, readOnlyCameraInteraction, unboundedPanning, wheelToMain])
+  }, [bounds, cameraOptions, canvasHeight, mainEditor, panelWidth, plannedCamera, readOnlyCameraInteraction, requestedShapeIds, unboundedPanning, wheelToMain])
 
   useEffect(() => {
     const panel = panelRef.current

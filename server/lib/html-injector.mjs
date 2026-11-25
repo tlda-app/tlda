@@ -19,6 +19,7 @@
 // with no maths reads as a page whose maths works.
 // Transport and envelope copy src/crashBeacon.ts; keep them in step.
 import { privatePageCaptureScript } from './private-page-capture.mjs'
+import { markdownFenceWheelX, scrollMarkdownFence } from '../../shared/markdown-fence-wheel.mjs'
 import { OVERLAY_SVG_ATTRIBUTES, OVERLAY_SVG_ELEMENTS } from '../../shared/overlay-svg.mjs'
 import { EMBEDDED_PAGE_CHROME_CSS } from '../../shared/html-snapshot-resources.mjs'
 import { readSlideMarks } from '../../shared/slide-marks.mjs'
@@ -1854,15 +1855,22 @@ ${PREVIEW_EYE_BRIDGE}
     function tldaAllowsInternalScroll(target) {
       return !!(target && target.closest && target.closest('.tlda-scroll'));
     }
+    ${markdownFenceWheelX}
+    ${scrollMarkdownFence}
     document.addEventListener('wheel', function(e) {
       if (tldaAllowsInternalScroll(e.target)) return;
       e.preventDefault();
       if (window.parent !== window) {
+        var dx = e.deltaX;
+        if (document.body.hasAttribute('data-tlda-markdown') && scrollMarkdownFence(e.target, markdownFenceWheelX(e), e.deltaMode)) {
+          if (e.shiftKey || !e.deltaY) return;
+          dx = 0;
+        }
         window.parent.postMessage({
           type: tldaWheelOwner === 'clip' ? 'tlda-clip-wheel' : 'tlda-wheel',
           shapeId: shapeId,
           viewportId: tldaWheelViewportId,
-          deltaX: e.deltaX, deltaY: e.deltaY, deltaMode: e.deltaMode,
+          deltaX: dx, deltaY: e.deltaY, deltaMode: e.deltaMode,
           clientX: e.clientX, clientY: e.clientY,
           ctrlKey: e.ctrlKey, metaKey: e.metaKey,
         }, '*');
