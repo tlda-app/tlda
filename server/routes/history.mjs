@@ -154,7 +154,7 @@ export async function runLatexdiffFiles(oldPath, newPath, opts = {}) {
       'latexdiff',
       // We read change markers without compiling the marked-up document.
       // The default float macros themselves contain \DIFadd{#1} and \DIFdel{#1}.
-      ['--math-markup=0', '--preamble=/dev/null', oldPath, newPath],
+      ['--math-markup=0', '--encoding=utf8', '--preamble=/dev/null', oldPath, newPath],
       { timeout: LATEXDIFF_TIMEOUT_MS, maxBuffer: 10 * 1024 * 1024, ...opts },
     )
     return stdout
