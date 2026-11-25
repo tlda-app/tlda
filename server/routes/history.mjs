@@ -1230,6 +1230,14 @@ router.post('/diff-region', requireRead, async (req, res) => {
   // Records mode (whole-document): compute only, write nothing. Divider
   // callers send the default publish:true and keep the legacy putShape path.
   const wantRecords = publish === false
+  const wholeDocument = wantRecords && typeof triggerId === 'string' && triggerId.startsWith('whole-doc:')
+  const wholePage = wholeDocument && pdfYMin === 0 && pdfYMax === _PDF_HEIGHT
+  if (wholePage && !Object.hasOwn(req.body, 'currentOccurrence')) {
+    return res.status(428).json({
+      error: 'Reload this tab to use Show diff',
+      detail: 'The request is missing proof of the displayed version. Reload the paper and try again.',
+    })
+  }
 
   // 0. Resolve the requested GLOBAL page to its target block and LOCAL page.
   // Both callers (whole-document loop, divider) address global pages; the
@@ -1292,10 +1300,9 @@ router.post('/diff-region', requireRead, async (req, res) => {
 
   // 1. Reverse synctex: find source line range covering this y-region
   const synctex = await loadSynctex(name, texBase)
-  const comparisonMap = publish === false && typeof triggerId === 'string' && triggerId.startsWith('whole-doc:') ? synctex : null
+  const comparisonMap = wholeDocument ? synctex : null
   if (!synctex) return res.status(404).json({ error: `No synctex data for current version (target ${texBase})` })
 
-  const wholePage = comparisonMap && pdfYMin === 0 && pdfYMax === _PDF_HEIGHT
   const margin = 8
   const { records, inputMap } = synctex
   const texFileIds = new Set()

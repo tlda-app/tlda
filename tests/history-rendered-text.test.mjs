@@ -193,10 +193,10 @@ test('ordinary whole-document request uses the published source and each pane’
   const app=express();app.use(express.json());app.use('/api/projects/:name/history',routes)
   server=app.listen(0,'127.0.0.1')
   await new Promise(resolve=>server.once('listening',resolve))
-  const post=async (revision=old, currentOccurrence=occurrence, historicalRevision=revision, page=1) => {
+  const post=async (revision=old, currentOccurrence=occurrence, historicalRevision=revision, page=1, overrides={}) => {
     const resp=await fetch(`http://127.0.0.1:${server.address().port}/api/projects/${name}/history/diff-region`,{
       method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
-        hash7:revision.slice(0,7),historicalRevision,page,pdfYMin:0,pdfYMax:792,triggerId:'whole-doc:'+revision,publish:false,currentOccurrence,
+        hash7:revision.slice(0,7),historicalRevision,page,pdfYMin:0,pdfYMax:792,triggerId:'whole-doc:'+revision,publish:false,currentOccurrence,...overrides,
       }),
     })
     return [resp.status,await resp.json()]
@@ -277,6 +277,13 @@ test('ordinary whole-document request uses the published source and each pane’
   assert.equal(missing,422);assert.match(problem.detail,/current.*notes\.tex:1.*ENOENT/);assert.equal(problem.shapes,undefined)
   const [same,empty]=await post(current)
   assert.equal(same,200);assert.deepEqual(empty,{shapeIds:[],shapes:[],pageProofs:[]})
+  for (const revision of [old, current]) {
+    const [status,body] = await post(revision,occurrence,revision,1,{currentOccurrence:undefined,historicalRevision:undefined})
+    assert.equal(status,428)
+    assert.match(body.error,/reload this tab/i)
+    assert.match(body.detail,/displayed.*version/i)
+    assert.equal(body.shapes,undefined)
+  }
   const [wrongOccurrence,error]=await post(old,{...occurrence,acceptSeq:40})
   assert.equal(wrongOccurrence,422);assert.match(error.detail,/build stamp/)
 
