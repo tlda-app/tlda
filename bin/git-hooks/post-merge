@@ -49,22 +49,17 @@ esac
 
 SHA="$(git rev-parse --short HEAD 2>/dev/null)"
 
-# `nohup`, so the check survives the shell that merged. A plain background
-# subshell dies with its parent: measured the same day, one produced NO status
-# file and NO stderr when its parent went away — a check that runs and reports
-# nothing, which is precisely the failure this hook exists to remove. Ordinary
-# background children are also reaped when an agent's turn ends.
-#
-# The work lives in a separate script invoked with ARGUMENTS rather than an
-# inlined `sh -c '...'`. Inlining looked simpler and was wrong: the quoted body
-# does not inherit the caller's shell variables, so every path arrived empty and
-# the hook announced "main does not compile at " with no sha, no errors and no
-# log — ON A TREE THAT COMPILED FINE. A checker that cries wolf gets muted, and
-# then it protects nothing.
-nohup sh "$WORKER" \
+# The invoking command's process group can be terminated as soon as Git exits.
+# Wait here until the worker has spawned in its own session, then release it.
+node -e '
+  const { spawn } = require("node:child_process")
+  const check = spawn("nohup", ["sh", ...process.argv.slice(1)], { detached: true, stdio: "ignore" })
+  check.once("spawn", () => check.unref())
+  check.once("error", error => console.error("Could not start main build check:", error.message))
+' "$WORKER" \
   "$REPO_ROOT" \
   "$GIT_DIR_PATH/tlda-main-build-status" \
   "${TMPDIR:-/tmp}/tlda-main-tsc-$SHA.log" \
-  "$SHA" </dev/null >/dev/null 2>&1 &
+  "$SHA"
 
 exit 0
