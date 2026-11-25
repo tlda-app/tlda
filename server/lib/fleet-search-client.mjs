@@ -4,6 +4,7 @@ import { constants as osConstants, homedir, setPriority } from 'node:os'
 import { join } from 'node:path'
 
 import { loadServerConfig } from '../../shared/config.mjs'
+import { chainDocumentHistory } from './doc-history-index.mjs'
 
 const METHODS = [
   'agentIdsWithModels',
@@ -231,7 +232,12 @@ export class FleetSearchClient {
     this._workers = []
     const count = Number.isFinite(workers) && workers >= 1 ? Math.floor(workers) : searchWorkerCount()
     for (let i = 0; i < count; i++) this._spawn(i)
-    for (const method of METHODS) this[method] = (...args) => this._call(method, args)
+    // Use the feeder's ordering before timed transport admission. A valid
+    // transaction may outlast the queue bound; its successor has not entered
+    // that queue until the prior write's handler has returned.
+    for (const method of METHODS) this[method] = (...args) => DOC_HISTORY_WRITES.has(method) && !this._closed
+      ? chainDocumentHistory(this, () => this._call(method, args))
+      : this._call(method, args)
   }
 
   _spawn(index) {

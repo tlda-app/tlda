@@ -107,7 +107,7 @@ import { labelsForAgent, parseFilter, parseMessageFilter, evalExpr } from '../sh
 import { matchesModelSelector } from '../shared/model-alias-history.mjs'
 import { agentNodesInMessageFilter, conjunctiveTimeWindow, filterExcludesSessions } from './lib/message-filter-sql.mjs'
 import { parseAgentSelector as parseUnifiedAgentSelector } from '../shared/unified-filter-grammar.mjs'
-import { conjunctiveDocumentProject, documentResultFilter, resultKindFilter, SEARCH_RESULT_KINDS } from '../shared/fleet-search-query.mjs'
+import { documentProjectFilter, documentResultFilter, resultKindFilter, SEARCH_RESULT_KINDS } from '../shared/fleet-search-query.mjs'
 // See the `model:` resolution in the fleet-search handler.
 const MODEL_PREFILTER_MAX_AGENTS = 50
 import { daemonHelloDecision } from '../shared/daemon-identity.mjs'
@@ -9870,7 +9870,7 @@ async function dispatchFleetWsMessage(ws, msg) {
       const messageFilter = msg.filterExpression ? resultKindFilter(resultKind === 'document'
         ? documentResultFilter(parseFilter(msg.filterExpression))
         : parseMessageFilter(msg.filterExpression)) : null
-      const documentProject = conjunctiveDocumentProject(messageFilter)
+      const projectFilter = documentProjectFilter(messageFilter)
       // Resolve every agent leaf ONCE, onto the tree, and send the tree to the
       // store so the filter is in the WHERE clause rather than applied to
       // whatever the LIMIT happened to return. `matchesMessageNode` below stays
@@ -10149,7 +10149,7 @@ async function dispatchFleetWsMessage(ws, msg) {
         let documentRows = await applyRowFilters(await searchProjectContent(msg.query || '', {
           limit: msg.limit || 50,
           currentProject: msg.currentProject || null,
-          project: documentProject,
+          projectFilter,
           since: msg.since || null,
           before: msg.before || null,
         }))
@@ -10161,7 +10161,7 @@ async function dispatchFleetWsMessage(ws, msg) {
           const { withDocumentHistory } = await import('./lib/doc-history-index.mjs')
           const history = await fleetSearchStore.searchDocHistory(msg.query || '', {
             limit: msg.limit || 50,
-            project: documentProject,
+            projectFilter,
             since: msg.since || null,
             before: msg.before || null,
             headsFor: [...new Set(documentRows.map(row => row.project).filter(Boolean))],

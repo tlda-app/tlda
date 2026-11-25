@@ -811,9 +811,30 @@ export function documentResultFilter(node) {
   return desugarMessageFilter(node)
 }
 
-// Only a project every match must satisfy can narrow the read before LIMIT.
-export function conjunctiveDocumentProject(node) {
-  if (node?.t === 'project') return node.v
-  if (node?.t === 'and') return conjunctiveDocumentProject(node.l) || conjunctiveDocumentProject(node.r)
+// Keep the Boolean context of project terms, including OR and NOT. A filter
+// with no project term needs no project prefilter at either document store.
+export function documentProjectFilter(node) {
+  if (node?.t === 'project') return node
+  if (node?.t === 'and' || node?.t === 'or') return documentProjectFilter(node.l) || documentProjectFilter(node.r) ? node : null
+  if (node?.t === 'not') return documentProjectFilter(node.x) ? node : null
+  return null
+}
+
+// false means this project cannot match; null means another row field still
+// decides. Preserve that unknown through negation rather than dropping it.
+export function documentProjectMatch(node, project) {
+  if (!node) return null
+  if (node.t === 'project') return project === node.v
+  if (node.t === 'type') return node.v === 'document_content'
+  if (node.t === 'not') {
+    const x = documentProjectMatch(node.x, project)
+    return x == null ? null : !x
+  }
+  if (node.t === 'and' || node.t === 'or') {
+    const l = documentProjectMatch(node.l, project)
+    const r = documentProjectMatch(node.r, project)
+    if (node.t === 'and') return l === false || r === false ? false : l === true && r === true ? true : null
+    return l === true || r === true ? true : l === false && r === false ? false : null
+  }
   return null
 }

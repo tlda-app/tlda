@@ -78,7 +78,9 @@ const tick = () => new Promise(resolve => setImmediate(resolve))
 
 test('document writes outlive query deadlines on one child while another answers search', { timeout: 5000 }, async () => {
   const previous = process.env.TLDA_SEARCH_QUERY_TIMEOUT_MS
+  const previousQueue = process.env.TLDA_SEARCH_REQUEST_TIMEOUT_MS
   process.env.TLDA_SEARCH_QUERY_TIMEOUT_MS = '100'
+  process.env.TLDA_SEARCH_REQUEST_TIMEOUT_MS = '75'
   const client = new StubClient('/nonexistent.db', { workers: 2 })
   let requestsSettled = Promise.resolve()
   try {
@@ -86,6 +88,7 @@ test('document writes outlive query deadlines on one child while another answers
     const writer = client._workers[0].child
     const reader = client._workers[1].child
     const first = client.backfillDocHistory({ project: 'first', repoDir: '/example' })
+    await tick()
     const second = client.indexDocVersion({ project: 'second', repoDir: '/example', hash: 'head' })
     const search = client.searchDocHistory('variance')
     requestsSettled = Promise.allSettled([first, second, search])
@@ -95,8 +98,10 @@ test('document writes outlive query deadlines on one child while another answers
     assert.deepEqual(await search, { rows: [] })
     await new Promise(resolve => setTimeout(resolve, 200))
     assert.equal(writer.killed, undefined, 'a query deadline must not abort the indexing transaction')
+    assert.equal(client._queue.length, 0, 'the second write waits before timed transport admission')
     writer.emit('message', { id: writer.sent[0].id, result: { versions: 1 } })
     assert.deepEqual(await first, { versions: 1 })
+    await tick()
     assert.equal(writer.sent[1].method, 'indexDocVersion')
     writer.emit('message', { id: writer.sent[1].id, result: { status: 'indexed' } })
     assert.deepEqual(await second, { status: 'indexed' })
@@ -106,7 +111,42 @@ test('document writes outlive query deadlines on one child while another answers
     await requestsSettled
     if (previous == null) delete process.env.TLDA_SEARCH_QUERY_TIMEOUT_MS
     else process.env.TLDA_SEARCH_QUERY_TIMEOUT_MS = previous
+    if (previousQueue == null) delete process.env.TLDA_SEARCH_REQUEST_TIMEOUT_MS
+    else process.env.TLDA_SEARCH_REQUEST_TIMEOUT_MS = previousQueue
   }
+})
+
+test('a failed document write does not strand its successor', { timeout: 5000 }, async () => {
+  const client = new StubClient('/nonexistent.db', { workers: 2 })
+  let requestsSettled = Promise.resolve()
+  try {
+    await client.ready()
+    const writer = client._workers[0].child
+    const first = client.backfillDocHistory({ project: 'first', repoDir: '/example' })
+    const second = client.indexDocVersion({ project: 'second', repoDir: '/example', hash: 'head' })
+    requestsSettled = Promise.allSettled([first, second])
+    await tick()
+    writer.emit('message', { id: writer.sent[0].id, error: { message: 'git read failed' } })
+    await assert.rejects(first, /git read failed/)
+    await tick()
+    assert.equal(writer.sent[1].method, 'indexDocVersion')
+    writer.emit('message', { id: writer.sent[1].id, result: { status: 'indexed' } })
+    assert.deepEqual(await second, { status: 'indexed' })
+    assert.equal(writer.sent.length, 2)
+  } finally { await client.close(); await requestsSettled }
+})
+
+test('client close settles document writes waiting before transport admission', { timeout: 5000 }, async () => {
+  const client = new StubClient('/nonexistent.db', { workers: 2 })
+  await client.ready()
+  const first = client.backfillDocHistory({ project: 'first', repoDir: '/example' })
+  const second = client.indexDocVersion({ project: 'second', repoDir: '/example', hash: 'head' })
+  const requestsSettled = Promise.allSettled([first, second])
+  await tick()
+  await client.close()
+  const results = await requestsSettled
+  assert.ok(results.every(result => result.status === 'rejected' && /closed|exited/.test(result.reason.message)))
+  await assert.rejects(client.indexDocVersion({ project: 'after-close' }), /closed/)
 })
 
 // Bounded so that WITHOUT the fix this fails in five seconds instead of hanging

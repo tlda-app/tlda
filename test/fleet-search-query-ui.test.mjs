@@ -1,7 +1,20 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { groupFleetSearchResults, rankSearchResults } from '../shared/fleet-search-query.mjs'
+import { documentProjectFilter, documentProjectMatch, documentResultFilter, groupFleetSearchResults, parseSearchQuery, rankSearchResults, resultKindFilter } from '../shared/fleet-search-query.mjs'
+import { parseFilter } from '../shared/fleet-labels.mjs'
+
+test('document project prefilters preserve Boolean context and unknown row fields', () => {
+  const filter = query => documentProjectFilter(resultKindFilter(documentResultFilter(parseFilter(parseSearchQuery(query, { autoConjoin: true }).filters.filterExpression))))
+  const wanted = filter('type:document (project:a | project:b)')
+  assert.deepEqual(['a', 'b', 'excluded'].map(name => documentProjectMatch(wanted, name)), [true, true, false])
+  const negated = filter('type:document !(project:excluded & type:document)')
+  assert.deepEqual(['a', 'b', 'excluded'].map(name => documentProjectMatch(negated, name)), [true, true, false])
+  const unknown = filter('type:document !(project:a & since:2026-11-01)')
+  assert.equal(documentProjectMatch(unknown, 'a'), null, 'the date can still decide whether a row from a matches')
+  assert.equal(documentProjectMatch(unknown, 'b'), true)
+  assert.equal(filter('type:document since:2026-11-01'), null)
+})
 
 test('multimodal search ranking keeps conversation ahead of low-specificity document and session echoes', () => {
   const rows = [

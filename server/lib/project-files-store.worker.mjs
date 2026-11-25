@@ -13,6 +13,7 @@ import { normalizeSourceManifest, sourceManifestContext } from '../../shared/sou
 import { normalizeDocumentRoots } from '../../shared/document-roots.mjs'
 import { resolveContainedPath } from './path-containment.mjs'
 import { documentBlocks, documentPassages, documentSearchExcerpt } from '../../shared/document-passages.mjs'
+import { documentProjectMatch } from '../../shared/fleet-search-query.mjs'
 import { DOCUMENT_SEARCH_EXTENSIONS, DOCUMENT_SEARCH_SKIP_DIR, MAX_DOCUMENT_SEARCH_FILE_BYTES, documentSearchExt } from '../../shared/document-search-files.mjs'
 import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
 import { checkpointProjectPartWriteback } from './project-part-writeback.mjs'
@@ -385,6 +386,7 @@ function searchContent(query, options = {}) {
   // project.json parses per search), and only these have documents.
   const projects = projectsWithSource()
     .filter(name => !options.project || name === String(options.project))
+    .filter(name => documentProjectMatch(options.projectFilter, name) !== false)
     .map(name => readProject(name))
     .filter(p => p?.name && !p.archived)
     // The bound is project-granular, so it is applied before the file reads

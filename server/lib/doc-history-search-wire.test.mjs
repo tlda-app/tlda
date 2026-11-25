@@ -80,7 +80,7 @@ function request(ws, id, type, payload) {
 // A server with the project, its shadow history, and (when `index`) that
 // history in the document index. Everything lives in one temp directory
 // outside the checkout, its config included.
-async function withServer({ index, projectAgent = false }, fn) {
+async function withServer({ index, projectAgent = false, competition = false }, fn) {
   const dir = mkdtempSync(join(tmpdir(), 'tlda-doc-history-wire-'))
   const configDir = join(dir, 'config')
   mkdirSync(configDir)
@@ -98,6 +98,27 @@ async function withServer({ index, projectAgent = false }, fn) {
   execFileSync('git', ['init', '-q'], { cwd: repo })
   const c1 = commitBuild(repo, { [DECK]: DECK_V1 }, '2026-11-10T16:05:00Z')
   const c2 = commitBuild(repo, { [DECK]: DECK_V2 }, '2026-11-10T20:42:00Z')
+  const competitors = []
+  if (competition) {
+    for (const name of ['000-excluded', 'second-project']) {
+      const root = join(dir, 'projects', name)
+      mkdirSync(join(root, '.source-lifecycle'), { recursive: true })
+      mkdirSync(join(root, 'source'), { recursive: true })
+      const files = name === '000-excluded'
+        ? Object.fromEntries(Array.from({ length: 30 }, (_, f) => [`part-${f}.qmd`, Array.from({ length: 70 }, (_, p) => `The potential outcome distributions overlap in excluded passage ${f}-${p}.`).join('\n\n')]))
+        : { [DECK]: DECK_V2.replace('What the potential', 'Second project: what the potential') }
+      writeFileSync(join(root, 'project.json'), JSON.stringify({ name, title: name, format: 'quarto', mainFile: Object.keys(files)[0], createdAt: name === '000-excluded' ? '2026-11-24T00:00:00.000Z' : '2026-11-10T16:00:00.000Z' }))
+      for (const [file, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(root, 'source', file)), { recursive: true })
+        writeFileSync(join(root, 'source', file), text)
+      }
+      const shadow = join(root, 'shadow-repo')
+      mkdirSync(shadow)
+      execFileSync('git', ['init', '-q'], { cwd: shadow })
+      commitBuild(shadow, files, '2026-11-24T00:00:00Z')
+      competitors.push({ project: name, repoDir: shadow })
+    }
+  }
 
   const dbPath = join(dir, 'fleet.db')
   const store = new FleetStore(dbPath, { taskDoc: false })
@@ -107,7 +128,9 @@ async function withServer({ index, projectAgent = false }, fn) {
     const { backfillShadowRepo } = await import('./doc-history-index.mjs')
     const { DocHistoryStore, docHistoryDbPath } = await import('./doc-history-store.mjs')
     const docHistory = new DocHistoryStore(docHistoryDbPath(dbPath))
+    if (competition) await backfillShadowRepo({ ...competitors[0], store: docHistory })
     await backfillShadowRepo({ project: PROJECT, repoDir: repo, store: docHistory })
+    if (competition) await backfillShadowRepo({ ...competitors[1], store: docHistory })
     docHistory.close()
   }
   await store.close()
@@ -137,7 +160,7 @@ async function withServer({ index, projectAgent = false }, fn) {
     }
     ws = new WebSocket(`${serverUsesTls() ? 'wss' : 'ws'}://127.0.0.1:${port}/ws/fleet`, { rejectUnauthorized: false })
     await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject) })
-    await fn(ws, { c1, c2 })
+    await fn(ws, { c1, c2, dbPath })
   } finally {
     ws?.close()
     child.kill('SIGTERM')
@@ -214,6 +237,37 @@ test('an empty document query cannot leak the project agents that an untyped que
     const identities = await search(ws, `project:${PROJECT}`)
     assert.ok(identities.some(row => row.type === 'project_agent' && row.id === 'fleet:project-worker'), JSON.stringify(identities))
     assert.deepEqual(await search(ws, `type:document project:${PROJECT}`), [])
+  })
+})
+
+test('project OR and NOT filter before source result and historical candidate limits', { timeout: 180_000 }, async t => {
+  await withServer({ index: true, competition: true }, async (ws, { dbPath }) => {
+    const phrase = 'potential outcome distributions'
+    const sourceControl = await search(ws, phrase)
+    assert.equal(sourceControl.length, 50)
+    assert.ok(sourceControl.every(row => row.project === '000-excluded' && row.sourceKind === 'source'))
+    const { DocHistoryStore, docHistoryDbPath } = await import('./doc-history-store.mjs')
+    const historyStore = new DocHistoryStore(docHistoryDbPath(dbPath))
+    const historyControl = historyStore.searchDocHistory(phrase, { limit: 50 })
+    historyStore.close()
+    assert.equal(historyControl.candidates, 2000)
+    assert.ok(historyControl.rows.every(row => row.project === '000-excluded'))
+    const queries = [
+      `type:document (project:${PROJECT} | project:second-project) ${phrase}`,
+      `type:document !project:000-excluded ${phrase}`,
+    ]
+    const results = []
+    for (const query of queries) results.push({ query, rows: await search(ws, query) })
+    t.diagnostic(JSON.stringify({ sourceControl: sourceControl.length, historyCandidates: historyControl.candidates,
+      queries: results.map(({ query, rows }) => ({ query, rows: rows.length, sourceRows: rows.filter(row => row.sourceKind === 'source').length,
+        removedRows: rows.filter(row => row.versionStatus === 'removed').length, projects: [...new Set(rows.map(row => row.project))] })) }))
+    for (const { query, rows } of results) {
+      assert.deepEqual([...new Set(rows.map(row => row.project))].sort(), [PROJECT, 'second-project'].sort(), query)
+      for (const name of [PROJECT, 'second-project']) {
+        assert.ok(rows.some(row => row.project === name && row.sourceKind === 'source'), `${query}: current-source places missing from ${name}`)
+      }
+      assert.ok(rows.some(row => row.versionStatus === 'removed'), `${query}: historical place missing`)
+    }
   })
 })
 

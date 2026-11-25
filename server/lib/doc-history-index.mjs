@@ -31,6 +31,7 @@ import { createHash } from 'node:crypto'
 import { documentBlocks, documentSearchExcerpt } from '../../shared/document-passages.mjs'
 import { isDocumentSearchPath, MAX_DOCUMENT_SEARCH_FILE_BYTES } from '../../shared/document-search-files.mjs'
 import { ftsQueryTerms } from '../../shared/fts-query.mjs'
+import { documentProjectMatch } from '../../shared/fleet-search-query.mjs'
 
 export const DOC_HISTORY_SCHEMA = `
   CREATE TABLE IF NOT EXISTS doc_versions (
@@ -250,15 +251,24 @@ export function searchDocHistory(db, query, options = {}) {
   for (const name of options.headsFor || []) headOf(String(name))
   if (!ftsTerms.length) return { rows: [], heads, candidates: 0 }
 
+  let projects = project ? [project] : null
+  if (options.projectFilter) {
+    const names = projects || db.prepare('SELECT DISTINCT project FROM doc_presence').all().map(row => row.project)
+    projects = names.filter(name => documentProjectMatch(options.projectFilter, name) !== false)
+    if (!projects.length) return { rows: [], heads, candidates: 0 }
+  }
+  const projectParams = projects ? [JSON.stringify(projects)] : []
+  const projectSql = projects ? 'p.project IN (SELECT value FROM json_each(?))' : null
+
   const ftsQuery = ftsTerms.map(term => `"${term.replace(/"/g, '""')}"`).join(' ')
-  const projectPredicate = project ? `EXISTS (
+  const projectPredicate = projectSql ? `EXISTS (
     SELECT 1 FROM doc_blob_blocks bb JOIN doc_presence p ON p.blob = bb.blob
-    WHERE bb.block_id = b.id AND p.project = ?
+    WHERE bb.block_id = b.id AND ${projectSql}
   )` : null
   const blocks = db.prepare(
     `SELECT b.id, b.text FROM doc_blocks b JOIN doc_blocks_fts ON b.id = doc_blocks_fts.rowid
       WHERE doc_blocks_fts MATCH ? ${projectPredicate ? `AND ${projectPredicate}` : ''} LIMIT ?`,
-  ).all(ftsQuery, ...(project ? [project] : []), candidateLimit)
+  ).all(ftsQuery, ...projectParams, candidateLimit)
   const matched = new Map()
   for (const block of blocks) {
     const lower = block.text.toLowerCase()
@@ -273,8 +283,8 @@ export function searchDocHistory(db, query, options = {}) {
     spans.push(...db.prepare(
       `SELECT bb.block_id, bb.start_line, bb.end_line, p.project, p.file, p.first_seq, p.last_seq, p.removed_seq
          FROM doc_blob_blocks bb JOIN doc_presence p ON p.blob = bb.blob
-        WHERE bb.block_id IN (${chunk.map(() => '?').join(',')})${project ? ' AND p.project = ?' : ''}`,
-    ).all(...chunk, ...(project ? [project] : [])))
+        WHERE bb.block_id IN (${chunk.map(() => '?').join(',')})${projectSql ? ` AND ${projectSql}` : ''}`,
+    ).all(...chunk, ...projectParams))
   }
 
   const places = new Map()
@@ -550,10 +560,19 @@ export async function indexShadowCommit({ project, repoDir, hash = 'HEAD', store
 // when it gets there; indexing it out of order would be refused.
 const backfilling = new Set()
 
-// One project's versions are indexed one at a time, in the order their
-// builds announced them: two builds finishing together must not both read the
-// same newest-indexed version and race to record after it.
+// The same ordering backs per-project feeds and each client's write
+// submissions. Waiting here precedes timed transport admission.
 const feedChains = new Map()
+
+// Each caller receives its own failure; a failed write must not strand the
+// following work. The chain's entry goes away when its last caller settles.
+export function chainDocumentHistory(key, work) {
+  const previous = feedChains.get(key) || Promise.resolve()
+  const run = previous.catch(() => {}).then(work)
+  feedChains.set(key, run)
+  run.finally(() => { if (feedChains.get(key) === run) feedChains.delete(key) }).catch(() => {})
+  return run
+}
 
 /**
  * The feeder: called once a build has recorded a shadow commit. It queues the
@@ -563,14 +582,10 @@ const feedChains = new Map()
  */
 export function feedVersionCommitted(job, index = indexShadowCommit) {
   const { project, hash } = job
-  const previous = feedChains.get(project) || Promise.resolve()
-  const run = previous.catch(() => {}).then(() => {
+  return chainDocumentHistory(project, () => {
     if (backfilling.has(project)) return { status: 'deferred-to-backfill', project, hash }
     return index(job)
   })
-  feedChains.set(project, run)
-  run.finally(() => { if (feedChains.get(project) === run) feedChains.delete(project) }).catch(() => {})
-  return run
 }
 
 /**
@@ -578,7 +593,7 @@ export function feedVersionCommitted(job, index = indexShadowCommit) {
  * A complete prefix resumes as-is. An index that began at a later build (or
  * skipped a build) must replace its spans from the start; blob text is reused.
  * `maxVersions` lets the production caller yield the search child after each
- * commit, so a whole repo cannot occupy one request's execution bound.
+ * commit rather than monopolizing it for the whole repository.
  */
 export async function backfillShadowRepo({ project, repoDir, store, onVersion = null, maxVersions = Infinity }) {
   if (backfilling.has(project)) throw new Error(`a backfill of ${project} is already running in this process`)
