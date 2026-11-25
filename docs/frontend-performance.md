@@ -29,6 +29,8 @@ assuming a workstation's default config directory is the server's directory.
 | Build propagation | Existing `client-event` events of type `deck-reload` have `timingMs`, refreshed/slide counts and outcome. Export only the allowlisted values below. |
 | Interaction latency | Existing `source=web-vitals` samples contain INP and other named metrics. Keep numeric metric fields only; attribution can contain selectors, URLs and other identifying strings. Absence of an INP report does not prove no input delay. |
 
+At server startup, `TLDA_BROWSER_RECORDING_MIN_FREE_BYTES` can override the free-space floor for both browser evidence pools. It accepts a positive byte count and defaults to `TLDA_CLIENT_EVIDENCE_MIN_FREE_BYTES` (40 GiB when unset). The server-data early warning stays 2 GiB above the legacy setting.
+
 Select the actual user's viewer locally using `data.viewer`, then distinguish
 their tabs by `data.sessionId`, timestamps and the operator's verified target.
 Export aliases such as `human-tab-A`, not identity or project names. Current

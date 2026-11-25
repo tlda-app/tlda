@@ -79,7 +79,7 @@ import { createFleetFrameStallTracker, resolveStallMs } from './lib/fleet-frame-
 import { createClientLogHandler } from './lib/client-log-sink.mjs'
 import { createRuntimeErrorCardFanin } from './lib/runtime-error-card-fanin.mjs'
 import { createClientProfileWindowHandler } from './lib/client-profile-window-sink.mjs'
-import { createClientEvidenceStore } from './lib/client-evidence-store.mjs'
+import { createClientEvidenceStore, DEFAULT_MIN_FREE_BYTES } from './lib/client-evidence-store.mjs'
 import { archiveServedSourceMaps, createSourceMapArchiveGate } from './lib/source-map-archive.mjs'
 import { profileIdentity } from '../shared/client-profile-metadata.mjs'
 import { createRotatingAppender } from '../shared/rotating-log.mjs'
@@ -4977,7 +4977,7 @@ clientEvidence.start()
 const dataDiskHealth = createDataDiskHealth({
   dbPath: fleetStore.resolvedDbPath,
   config: serverRuntimeConfig.diskHealth,
-  clientEvidenceMinFreeBytes: clientEvidence.snapshot().minFreeBytes,
+  clientEvidenceMinFreeBytes: DEFAULT_MIN_FREE_BYTES,
   sendChat: payload => dispatchInternalChat(payload),
 })
 let sourceMapArchive = { pending: true }

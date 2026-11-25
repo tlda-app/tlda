@@ -53,10 +53,10 @@ export const DEFAULT_BUDGETS = Object.freeze({
   human: envNumber('TLDA_CLIENT_EVIDENCE_HUMAN_MAX_BYTES', 30 * GiB),
   agent: envNumber('TLDA_CLIENT_EVIDENCE_AGENT_MAX_BYTES', 256 * MiB),
 })
-// Writes stop, and say so, when the volume would keep less than this free. The
-// budget bounds what the store holds; this bounds what it may take from a
-// volume that builds and the fleet database also need.
+// The legacy reserve anchors the server-data warning and defaults browser recording.
 export const DEFAULT_MIN_FREE_BYTES = envNumber('TLDA_CLIENT_EVIDENCE_MIN_FREE_BYTES', 40 * GiB)
+
+const recordingMinFreeBytes = envNumber('TLDA_BROWSER_RECORDING_MIN_FREE_BYTES', DEFAULT_MIN_FREE_BYTES)
 
 export function clientEvidenceDirFor(baseDir) {
   return join(baseDir, 'client-evidence')
@@ -89,7 +89,7 @@ const SHA_IN_NAME = /-(?:cpu|live|trig)-([a-f\d]{9}|nosha)(?:[-.])/
 export function createClientEvidenceStore({
   baseDir,
   budgets = DEFAULT_BUDGETS,
-  minFreeBytes = DEFAULT_MIN_FREE_BYTES,
+  minFreeBytes = recordingMinFreeBytes,
   recentWriteMs = 60_000,
   fs = fsp,
   now = () => Date.now(),

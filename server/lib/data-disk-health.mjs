@@ -83,7 +83,7 @@ export function createDataDiskHealth({ dbPath, config, clientEvidenceMinFreeByte
       }
       const observation = snapshot
       const label = key === 'evidence'
-        ? `${thresholdBytes / GiB} GiB (client-evidence floor ${clientEvidenceMinFreeBytes / GiB} GiB; re-arms at ${(thresholdBytes + GiB) / GiB} GiB)`
+        ? `${thresholdBytes / GiB} GiB (warning baseline ${clientEvidenceMinFreeBytes / GiB} GiB; re-arms at ${(thresholdBytes + GiB) / GiB} GiB)`
         : `${thresholdBytes / 1e9} GB`
       const message = `Server-data disk space below ${label}: ${observation.freeBytes} bytes available of ${observation.totalBytes} at ${observation.observedAt}.`
       try {

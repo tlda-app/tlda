@@ -64,6 +64,35 @@ test('evidence warning uses the store floor and one alert survives flapping and 
   assert.equal(recovered.sent.length, 1, 'full recovery persists and permits the next episode')
 })
 
+test('browser recording override preserves the legacy warning and enforces the recording floor', async t => {
+  const env = { ...process.env, TLDA_CLIENT_EVIDENCE_MIN_FREE_BYTES: String(20 * GiB) }
+  delete env.TLDA_BROWSER_RECORDING_MIN_FREE_BYTES
+  t.mock.property(process, 'env', env)
+  const legacy = await import('./client-evidence-store.mjs?legacy')
+  assert.equal(legacy.createClientEvidenceStore({ baseDir: configDir }).snapshot().minFreeBytes, 20 * GiB)
+
+  env.TLDA_BROWSER_RECORDING_MIN_FREE_BYTES = String(15 * GiB)
+  const overridden = await import('./client-evidence-store.mjs?override')
+  const f = fixture({ clientEvidenceMinFreeBytes: overridden.DEFAULT_MIN_FREE_BYTES })
+  f.free(21 * GiB)
+  await f.monitor.check()
+  assert.equal(f.sent[0]?.metadata.thresholdBytes, 22 * GiB)
+
+  let free = 16 * GiB, clock = Date.now()
+  const store = overridden.createClientEvidenceStore({ baseDir: configDir, now: () => clock,
+    fs: { ...await import('node:fs/promises'), statfs: async () => ({ bavail: free, bsize: 1 }) } })
+  assert.equal(store.snapshot().minFreeBytes, 15 * GiB)
+  for (const audience of ['human', 'agent']) {
+    const entry = { audience, at: new Date(), text: 'test' }
+    clock += 30_000
+    free = 16 * GiB
+    await store.appendLive(entry)
+    clock += 30_000
+    free = 15 * GiB - 1
+    await assert.rejects(store.appendLive(entry), /keeps at least/)
+  }
+})
+
 test('evidence warning follows a non-default floor', async () => {
   const f = fixture({ clientEvidenceMinFreeBytes: 30 * GiB })
   f.free(32 * GiB); await f.monitor.check()
