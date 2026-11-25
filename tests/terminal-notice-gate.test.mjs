@@ -117,6 +117,26 @@ test('isInboxNoticeText and isPaneBusyForInboxCoalesce classify inbox notices an
   assert.equal(isPaneBusyForInboxCoalesce('codex', CODEX_IDLE_PANE), false)
 })
 
+test('a full read binds only ID-less writes observed for this inbox before the fetch, across gate reload', t => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-publication-'))
+  t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }))
+  const reload = () => createTerminalNoticeGate({ stateDir })
+  const scope = { harness: 'agy', session: 'pane', agentId: 'fleet:fixture' }
+  const old = 'NOTIFY/1/1024', other = 'NOTIFY/1/2048'
+  const gate = reload()
+  gate.observePublication(scope, old)
+  const publicationsAtRead = reload().publicationsBeforeRead(scope)
+  assert.equal(publicationsAtRead.length, 1)
+  assert.deepEqual(reload().publicationsBeforeRead({ ...scope, agentId: 'fleet:other' }), [])
+  gate.observePublication(scope, other)
+  gate.noteInboxRead({ ...scope, publicationsAtRead, drainedAll: false })
+  assert.equal(reload().readReason({ ...scope, publication: old }), null)
+  gate.noteInboxRead({ ...scope, publicationsAtRead, drainedAll: true })
+  assert.equal(reload().readReason({ ...scope, publication: old }), 'publication-already-drained')
+  assert.equal(reload().readReason({ ...scope, publication: other }), null)
+  assert.equal(reload().readReason({ ...scope, publication: old, agentId: 'fleet:other' }), null)
+})
+
 test('AGY compares source membership on this pane, including partial reads and mixed batches', async () => {
   let now = 20_000
   const gate = createTerminalNoticeGate({ stateDir: null, now: () => now })

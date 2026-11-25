@@ -2038,7 +2038,7 @@ async function waitForAgyPane(sessionName, timeoutMs, predicate) {
 // composer, so a delivery offered again after an unconfirmed submission is
 // finished there rather than pasted a second time: agy queues input submitted
 // mid-turn and runs it after the turn, so a second paste is a second notice.
-async function tmuxSubmitTextVerifiedAgy(sessionName, text, { alreadyTyped = false, write = {} } = {}) {
+async function tmuxSubmitTextVerifiedAgy(sessionName, text, { alreadyTyped = false, write = {}, wasRead } = {}) {
   const line = String(text || '').replace(/\s*\n\s*/g, ' · ').trim();
   if (!line) return false;
   const probe = agyProbe(line);
@@ -2051,6 +2051,7 @@ async function tmuxSubmitTextVerifiedAgy(sessionName, text, { alreadyTyped = fal
   if (seen) write.seen = true;
   let last = null;
   for (let attempt = 1; attempt <= AGY_NOTIFY_SUBMIT_ATTEMPTS; attempt++) {
+    if (wasRead?.()) return 'hold';
     execFileSync('tmux', ['send-keys', '-t', sessionName, 'Enter'], { timeout: 5000 });
     write.entered = true;
     last = await waitForAgyPane(sessionName, AGY_NOTIFY_SUBMIT_TIMEOUT_MS, pane => {
@@ -2074,13 +2075,13 @@ function tmuxPasteNotice(sessionName, line, beforePaste = () => {}) {
   execFileSync('tmux', ['paste-buffer', '-p', '-d', '-b', buffer, '-t', sessionName], { timeout: 5000 });
 }
 
-function submitNotificationIntoAgyPane(content, write) {
+function submitNotificationIntoAgyPane(content, write, wasRead) {
   const sess = process.env.FLEET_TMUX_SESSION;
   if (!sess) {
     process.stderr.write('[fleet-channel] no FLEET_TMUX_SESSION for terminal notification\n');
     return false;
   }
-  return tmuxSubmitTextVerifiedAgy(sess, content, { write });
+  return tmuxSubmitTextVerifiedAgy(sess, content, { write, wasRead });
 }
 
 async function notifyOverClaudeChannel(content, meta = {}) {
@@ -5158,6 +5159,13 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       return { content: formatInboxContent({ text: principalText, messages: principalRows }) };
     }
 
+    // Only publications known before fetching the page can belong to this
+    // read. A different offer may arrive while its rows are being rendered or acknowledged.
+    const publicationsAtRead = process.env.FLEET_HARNESS === 'agy' && process.env.FLEET_TMUX_SESSION &&
+      activeAgentId() === BASE_AGENT_ID && activeFleetServerUrl() === TLDA_FLEET_SERVER &&
+      !args?.peek && (args?.drain || view !== 'recent')
+      ? _terminalNoticeGate.publicationsBeforeRead({ session: process.env.FLEET_TMUX_SESSION, agentId: activeAgentId() }) : [];
+
     // drain: page through the whole backlog rather than the first page.
     //
     // Paging is oldest-first, so an agent a thousand messages behind is shown a
@@ -5174,6 +5182,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       let drained = 0;
       let pages = 0;
       let stopped = null;
+      let sawEmptyPage = false;
       // Bounded so a server that keeps handing back the same page cannot spin
       // forever; 500 pages is far past any real backlog.
       while (pages < 500) {
@@ -5185,7 +5194,10 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
           break;
         }
         const pageMessages = page.messages || [];
-        if (!pageMessages.length) break;
+        if (!pageMessages.length) {
+          sawEmptyPage = Array.isArray(page.messages);
+          break;
+        }
         // A page whose ids we have all seen means acknowledgement is not
         // advancing. Stop and say so rather than looping on it.
         const fresh = pageMessages.filter(m => !seen.has(m.id));
@@ -5226,6 +5238,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
         recordInboxNoticeRead({
           eventIds: ackedEventIds,
           drainedAll: !stopped,
+          publicationsAtRead: sawEmptyPage ? publicationsAtRead : [],
         });
       }
 
@@ -5293,12 +5306,17 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
     if (delivered) for (const [id, brief] of briefUpdates) _inboxBriefSeen.set(id, brief);
     if (delivered) text = '';
     let ackFailed = false;
+    let publicationsDrained = Array.isArray(data.messages) && data.counts?.messages_truncated === false;
     if (!args?.peek && data.messages?.length) {
       try {
-        await mcpFleetTransport.ephemeral('ack-inbox', {
+        const ack = await mcpFleetTransport.ephemeral('ack-inbox', {
           agent: activeAgentId(),
           event_ids: data.messages.map(message => message.id),
         });
+        if (publicationsAtRead.length && publicationsDrained) {
+          const readIds = new Set(ack?.ok === true && Array.isArray(ack.event_ids) ? ack.event_ids : []);
+          publicationsDrained = data.messages.every(message => readIds.has(message.id));
+        }
       } catch (e) {
         ackFailed = true;
         text += `\n\n⚠️ Inbox acknowledgement failed; these messages remain unread: ${e.message}`;
@@ -5308,6 +5326,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       recordInboxNoticeRead({
         eventIds: (data.messages || []).map(message => message.id),
         drainedAll: view !== 'recent' && !data.counts?.messages_truncated,
+        publicationsAtRead: publicationsDrained ? publicationsAtRead : [],
       });
     }
     if (!args?.peek && activeNativeBinding()?.child_agent_id && PARENT_AGENT_ID) {
@@ -7700,13 +7719,14 @@ function armBrokerInbox() {
 
 const _terminalNoticeGate = createTerminalNoticeGate();
 
-export function recordInboxNoticeRead({ eventIds = [], drainedAll = false } = {}) {
+export function recordInboxNoticeRead({ eventIds = [], drainedAll = false, publicationsAtRead = [] } = {}) {
   return _terminalNoticeGate.noteInboxRead({
     harness: process.env.FLEET_HARNESS,
     agentId: activeAgentId() || null,
     session: process.env.FLEET_TMUX_SESSION || null,
     eventIds,
     drainedAll,
+    publicationsAtRead,
   });
 }
 
@@ -7876,15 +7896,17 @@ async function deliverTerminalNotice(harness, content, hold, meta = {}) {
       if (parked) write.text = parked;
     }
     let attached = false;
-    const sourceRead = eventIds => _terminalNoticeGate.readReason({ session, agentId: activeAgentId(), eventIds });
+    const sourceRead = (eventIds, publication) => _terminalNoticeGate.readReason({ session, agentId: activeAgentId(), eventIds, publication });
+    const sameOffer = () => write.publication ? write.publication === meta.publication : write.brokerSeq === hold.seq;
+    const publicationRead = () => write.publication && sourceRead([], write.publication);
     if (write.text) {
       // inbox() can read the original source while its paste is parked behind
       // a human edit. Retire our write without touching the composer. A
       // replacement offer still needs its own read receipt or another offer.
-      if (write.brokerSeq != null && sourceRead(write.eventIds)) {
-        const sameOffer = write.brokerSeq === hold.seq;
+      if (write.brokerSeq != null && sourceRead(write.eventIds, write.publication)) {
+        const acknowledge = sameOffer() || sourceRead(meta.eventIds, meta.publication);
         for (const key of Object.keys(write)) delete write[key];
-        return sameOffer || sourceRead(meta.eventIds) ? true : 'hold';
+        return acknowledge ? true : 'hold';
       }
       // Attachment can change while a previously typed notice is parked.
       try { attached = await tmuxClientCount(session) > 0; }
@@ -7920,19 +7942,22 @@ async function deliverTerminalNotice(harness, content, hold, meta = {}) {
         catch { return 'hold'; }
       }
       // inbox() may have consumed this source during the async pane checks.
-      if (ordinaryAgy && sourceRead(meta.eventIds)) return true;
+      if (ordinaryAgy && sourceRead(meta.eventIds, meta.publication)) return true;
       if (ordinaryAgy && hold.seq != null) {
         // The durable can replace an ordinary offer while this write is parked.
         // Identical preview text on a new sequence still belongs to the old write.
         write.brokerSeq = hold.seq;
         write.eventIds = meta.eventIds;
         write.publication = meta.publication;
+        if (meta.publication && Number(meta.unread) > 0) {
+          _terminalNoticeGate.observePublication({ session, agentId: activeAgentId() }, meta.publication);
+        }
       }
       // Every notice typed into a pane says so, with what it carried, in this
       // agent's message log: a notice shown twice then names both writes.
       logEvent({ type: 'notice-typed', harness, tmuxSession: session, attached, gate: gate.reason, eventIds: meta.eventIds ?? null, brokerSeq: hold.seq ?? null, text: line });
       if (!attached && harness === 'agy') {
-        const submitted = await submitNotificationIntoAgyPane(content, write);
+        const submitted = await submitNotificationIntoAgyPane(content, write, publicationRead);
         if (submitted === true) {
           for (const key of Object.keys(write)) delete write[key];
           recordTerminalNoticeSubmitted({ session, text: line, eventIds: meta.eventIds, publication: meta.publication });
@@ -7945,7 +7970,7 @@ async function deliverTerminalNotice(harness, content, hold, meta = {}) {
       else tmuxPasteNotice(session, line, () => { write.text = line; });
     }
     let outcome;
-    if (attached || write.brokerSeq != null) outcome = await finishAttachedNotice(harness, session, write);
+    if (attached || write.brokerSeq != null) outcome = await finishAttachedNotice(harness, session, write, { wasRead: publicationRead });
     else if (harness === 'codex') outcome = await submitCodexNotice(session, write);
     else {
       // An uncertain write may never have reached the composer. Detaching
@@ -7959,7 +7984,7 @@ async function deliverTerminalNotice(harness, content, hold, meta = {}) {
       else outcome = await tmuxSubmitTextVerifiedAgy(session, write.text, { alreadyTyped: true, write });
     }
     if (outcome === true || outcome === 'retry') {
-      const sameNotice = write.text === line && (write.brokerSeq == null || write.brokerSeq === hold.seq);
+      const sameNotice = write.text === line && (write.brokerSeq == null || sameOffer());
       const typedIds = write.eventIds ?? (sameNotice ? meta.eventIds : []);
       const typedSeq = write.brokerSeq ?? (sameNotice ? hold.seq : null) ?? null;
       const publication = write.publication;
@@ -8007,6 +8032,7 @@ function noticeCopies(pane, line) {
 // If it leaves without that Enter, retry rather than assume it was submitted.
 export async function finishAttachedNotice(harness, session, state, {
   capture = tmuxCapturePaneStyled,
+  wasRead,
   sendEnter = () => execFileSync('tmux', ['send-keys', '-t', session, 'Enter'], { timeout: 5000 }),
 } = {}) {
   const line = state.text;
@@ -8071,6 +8097,7 @@ export async function finishAttachedNotice(harness, session, state, {
   current = await read();
   if (current === '') return state.entered ? true : 'retry';
   if (!observe(current)) return 'hold';
+  if (wasRead?.()) return 'hold';
   state.entered = false;
   sendEnter();
   state.entered = true;

@@ -50,6 +50,18 @@ test('human additions before or after the first notice capture are never submitt
   }
 })
 
+test('inbox consumption during the final pane check holds the paste without Enter', async () => {
+  const state = { text: '📬 Check your inbox().' }
+  let captures = 0
+  const outcome = await finishAttachedNotice('agy', 'probe', state, {
+    capture: async () => { captures++; return `> ${state.text}\n──────────────` },
+    wasRead: () => captures === 2,
+    sendEnter: () => assert.fail('inbox already drained this publication'),
+  })
+  assert.equal(outcome, 'hold')
+  assert.equal(captures, 2)
+})
+
 test('a failed Enter cannot make a subsequent clear count as delivery', async () => {
   const state = { text: '📬 Check your inbox().' }
   await assert.rejects(finishAttachedNotice('agy', 'probe', state, { capture: async () => `> ${state.text}\n──────────────`, sendEnter: () => { throw new Error('Enter timeout') } }), /Enter timeout/)

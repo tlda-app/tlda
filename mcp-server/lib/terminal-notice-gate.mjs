@@ -74,12 +74,18 @@ function atOrBelowWatermark(id, watermark) {
   return Number.isInteger(n) && n > 0 && n <= watermark
 }
 
-function readSuppression(state, ids, publishedAtMs) {
+// A native child or a replacement seat can read a different inbox on the same pane.
+const publicationPrefix = agentId => JSON.stringify(agentId) + '/'
+const publicationKey = (agentId, publication) => agentId && publication ? publicationPrefix(agentId) + publication : null
+
+function readSuppression(state, ids, publishedAtMs, publication) {
   if (ids.length) {
     const acked = new Set(state.ackedEventIds)
     if (ids.every(id => acked.has(id))) return 'events-already-acked'
     if (ids.every(id => atOrBelowWatermark(id, state.watermarkEventId))) return 'below-inbox-watermark'
     if (ids.every(id => acked.has(id) || atOrBelowWatermark(id, state.watermarkEventId))) return 'events-already-read'
+  } else if (publication && state.drainedPublications.includes(publication)) {
+    return 'publication-already-drained'
   } else if (Number.isFinite(publishedAtMs) && state.lastInboxReadAtMs > 0 && publishedAtMs <= state.lastInboxReadAtMs) {
     return 'older-than-last-inbox-read'
   }
@@ -131,6 +137,8 @@ function emptyGateEntry() {
     lastInboxReadAtMs: 0,
     watermarkEventId: 0,
     ackedEventIds: [],
+    observedPublications: [],
+    drainedPublications: [],
     unconsumedNotice: null,
     updatedAtMs: 0,
   }
@@ -138,9 +146,8 @@ function emptyGateEntry() {
 
 function sanitizeGateEntry(raw, maxAckedEventIds) {
   if (!raw || typeof raw !== 'object') return emptyGateEntry()
-  const acked = Array.isArray(raw.ackedEventIds)
-    ? raw.ackedEventIds.filter(x => typeof x === 'string' && x).slice(-maxAckedEventIds)
-    : []
+  const strings = values => Array.isArray(values)
+    ? values.filter(x => typeof x === 'string' && x).slice(-maxAckedEventIds) : []
   const unconsumed = raw.unconsumedNotice && typeof raw.unconsumedNotice === 'object'
     && Number.isFinite(raw.unconsumedNotice.submittedAtMs)
     && Number.isInteger(raw.unconsumedNotice.readSeqAtSubmit)
@@ -157,7 +164,9 @@ function sanitizeGateEntry(raw, maxAckedEventIds) {
     inboxReadSeq: Number.isInteger(raw.inboxReadSeq) && raw.inboxReadSeq >= 0 ? raw.inboxReadSeq : 0,
     lastInboxReadAtMs: Number.isFinite(raw.lastInboxReadAtMs) && raw.lastInboxReadAtMs >= 0 ? Number(raw.lastInboxReadAtMs) : 0,
     watermarkEventId: Number.isInteger(raw.watermarkEventId) && raw.watermarkEventId >= 0 ? raw.watermarkEventId : 0,
-    ackedEventIds: acked,
+    ackedEventIds: strings(raw.ackedEventIds),
+    observedPublications: strings(raw.observedPublications),
+    drainedPublications: strings(raw.drainedPublications),
     unconsumedNotice: unconsumed,
     updatedAtMs: Number.isFinite(raw.updatedAtMs) ? Number(raw.updatedAtMs) : 0,
   }
@@ -169,7 +178,7 @@ function mergeGateEntries(a, b, maxAckedEventIds) {
   const inboxReadSeq = Math.max(a.inboxReadSeq, b.inboxReadSeq)
   const lastInboxReadAtMs = Math.max(a.lastInboxReadAtMs, b.lastInboxReadAtMs)
   const watermarkEventId = Math.max(a.watermarkEventId, b.watermarkEventId)
-  const mergedAcked = [...new Set([...a.ackedEventIds, ...b.ackedEventIds])].slice(-maxAckedEventIds)
+  const mergeIds = (left, right) => [...new Set([...left, ...right])].slice(-maxAckedEventIds)
 
   const candidates = [a.unconsumedNotice, b.unconsumedNotice]
     .filter(u => u && u.readSeqAtSubmit === inboxReadSeq)
@@ -178,7 +187,9 @@ function mergeGateEntries(a, b, maxAckedEventIds) {
     inboxReadSeq,
     lastInboxReadAtMs,
     watermarkEventId,
-    ackedEventIds: mergedAcked,
+    ackedEventIds: mergeIds(a.ackedEventIds, b.ackedEventIds),
+    observedPublications: mergeIds(a.observedPublications, b.observedPublications),
+    drainedPublications: mergeIds(a.drainedPublications, b.drainedPublications),
     unconsumedNotice: candidates[0] || null,
     updatedAtMs: Math.max(a.updatedAtMs || 0, b.updatedAtMs || 0),
   }
@@ -261,7 +272,16 @@ export function createTerminalNoticeGate({
     }
   }
 
-  function noteInboxRead({ agentId = null, session = null, harness = null, eventIds = [], drainedAll = false } = {}) {
+  // Only ordinary, unread-backed AGY mail without event IDs enters this list.
+  // JetStream keeps the same publication identity on redelivery and rebind.
+  function observePublication(scope, publication) {
+    const { keys, state, currentMs } = loadState(scope)
+    const key = publicationKey(scope.agentId, publication)
+    if (!key || state.observedPublications.includes(key)) return
+    saveState(keys, { ...state, observedPublications: [...state.observedPublications, key].slice(-maxAckedEventIds), updatedAtMs: currentMs })
+  }
+
+  function noteInboxRead({ agentId = null, session = null, harness = null, eventIds = [], drainedAll = false, publicationsAtRead = [] } = {}) {
     const { keys, state, currentMs } = loadState({ agentId, session })
     const ids = normalizeEventIds(eventIds)
     const ackedSet = new Set(state.ackedEventIds)
@@ -286,6 +306,10 @@ export function createTerminalNoticeGate({
       lastInboxReadAtMs: currentMs,
       watermarkEventId: watermark,
       ackedEventIds: [...ackedSet].slice(-maxAckedEventIds),
+      observedPublications: state.observedPublications,
+      drainedPublications: drainedAll && harness === 'agy'
+        ? [...new Set([...state.drainedPublications, ...publicationsAtRead])].slice(-maxAckedEventIds)
+        : state.drainedPublications,
       unconsumedNotice: stillSubmitted.length || keepPublication
         ? { ...previous, eventIds: stillSubmitted, readSeqAtSubmit: state.inboxReadSeq + 1 } : null,
       updatedAtMs: currentMs,
@@ -341,7 +365,7 @@ export function createTerminalNoticeGate({
     const ordinaryAgy = isOrdinaryAgyMail({ harness, fromBroker, priority, unread, text })
     // For an ordinary AGY offer without source IDs, a partial inbox read
     // after publication cannot tell us what was consumed.
-    const alreadyRead = readSuppression(state, ids, ordinaryAgy ? undefined : publishedAtMs)
+    const alreadyRead = readSuppression(state, ids, ordinaryAgy ? undefined : publishedAtMs, ordinaryAgy ? publicationKey(agentId, publication) : null)
     if (alreadyRead) return { action: 'suppress', reason: alreadyRead }
 
     const checkServerDrained = async () => {
@@ -351,8 +375,11 @@ export function createTerminalNoticeGate({
       try {
         const liveUnread = await queryUnreadCount()
         if (liveUnread === 0) {
-          if (state.unconsumedNotice && loadState({ agentId, session }).state.inboxReadSeq === state.inboxReadSeq) {
-            saveState(keys, { ...state, unconsumedNotice: null, updatedAtMs: currentMs })
+          if (state.unconsumedNotice) {
+            const latest = loadState({ agentId, session }).state
+            if (latest.inboxReadSeq === state.inboxReadSeq && latest.unconsumedNotice?.submittedAtMs === state.unconsumedNotice.submittedAtMs) {
+              saveState(keys, { ...latest, unconsumedNotice: null, updatedAtMs: now() })
+            }
           }
           return true
         }
@@ -430,8 +457,12 @@ export function createTerminalNoticeGate({
 
   return {
     evaluateNotice,
-    readReason({ agentId, session, eventIds }) {
-      return readSuppression(loadState({ agentId, session }).state, normalizeEventIds(eventIds))
+    observePublication,
+    publicationsBeforeRead(scope) {
+      return loadState(scope).state.observedPublications.filter(key => key.startsWith(publicationPrefix(scope.agentId)))
+    },
+    readReason({ agentId, session, eventIds, publication }) {
+      return readSuppression(loadState({ agentId, session }).state, normalizeEventIds(eventIds), undefined, publicationKey(agentId, publication))
     },
     noteInboxRead,
     noteNoticeSubmitted,
