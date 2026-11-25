@@ -145,7 +145,7 @@ import { markdownResponseTiming } from './lib/markdown-response-timing.mjs'
 import { classroomPrincipal, createClassroomRouter, logClassroomRefusal, requireClassroomDocumentAccess, requireClassroomDocumentReader, serveReceivedClassroomSubmission } from './routes/classroom.mjs'
 import { createClassroomSubmissionFiles } from './lib/classroom-submission-files.mjs'
 import { ClassroomStore } from './lib/classroom-store.mjs'
-import { installReviewedActionRoutes } from './routes/reviewed-actions.mjs'
+import { installReviewedActionRoutes, installLegacyPromptResponseRoute, recordLegacyResponse } from './routes/reviewed-actions.mjs'
 import { initAuth, isTokenGatingEnabled, resolveIdentity, extractToken, requireRead, requireOperatorWrite, loginRoute } from './lib/auth.mjs'
 import { mayUseFleetSocket, sendFleetPush } from './lib/fleet-socket-access.mjs'
 import { createHostedEvents } from './lib/hosted-events.mjs'
@@ -6114,20 +6114,13 @@ app.post('/api/plan-mode-respond', requireRead, async (req, res) => {
 
 installReviewedActionRoutes(app, {
   getStore: () => fleetStore, ownerId: SERVER_OWNER_ID,
-  projectUpdate: event => pushFilteredEvent(event, { updateOnly: true }),
+  projectUpdate: async event => {
+    const [resolved] = await fleetStore.resolveChatRows([event], { serverOwnerId: SERVER_OWNER_ID, serverOwnerName: SERVER_OWNER_NAME })
+    if (resolved) await pushFilteredEvent(resolved, { updateOnly: true })
+  },
 })
 
-app.post('/api/prompt-respond', requireRead, async (req, res) => {
-  const { eventId, response } = req.body || {}
-  if (!eventId) return res.status(400).json({ error: 'Missing eventId' })
-  if (!fleetStore) return res.status(503).json({ error: 'Fleet not initialized' })
-  try {
-    const patch = await fleetStore.respondToLegacyPrompt(eventId, response)
-    if (!patch) return res.status(409).json({ error: 'Use the reviewed action decision' })
-    broadcastEvent('event-update', { id: eventId, metadata_patch: patch })
-    res.json({ ok: true })
-  } catch (e) { res.status(500).json({ error: e.message }) }
-})
+installLegacyPromptResponseRoute(app, () => fleetStore, broadcastEvent)
 
 // ---------- Doc asset serving ----------
 // Serves from server/projects/{name}/output/ at /docs/{name}/*
@@ -11963,9 +11956,9 @@ async function dispatchFleetWsMessage(ws, msg) {
     const { eventId, response } = msg
     if (!eventId) { error('Missing eventId'); return }
     try {
-      const patch = await fleetStore.respondToLegacyPrompt(eventId, response)
-      if (!patch) { error('Use the reviewed action decision'); return }
-      broadcastEvent('event-update', { id: eventId, metadata_patch: patch })
+      if (!await recordLegacyResponse(fleetStore, eventId, response, broadcastEvent)) {
+        error('Use the reviewed action decision'); return
+      }
       reply({ ok: true })
     } catch (e) { error(e.message) }
     return

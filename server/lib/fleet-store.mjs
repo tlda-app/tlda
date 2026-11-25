@@ -15,7 +15,7 @@
  *   - lifecycle: name_change, deregister, cleanup, adopt, etc.
  */
 
-import { reviewDigest, actionTitles, destinationKey, checkResult } from './reviewed-fleet-action.mjs';
+import { reviewDigest, actionTitles, destinationKey, checkResult, checkReconciliation } from './reviewed-fleet-action.mjs';
 import Database from 'better-sqlite3';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -6991,7 +6991,7 @@ export class FleetStore {
   createReviewedAction(from, to, manifest) {
     if (!from || !to) throw new Error('Missing reviewed action participants');
     const digest = reviewDigest(manifest);
-    const reviewedAction = { manifest, digest, writer: from, destinationKey: destinationKey(manifest), state: 'pending' };
+    const reviewedAction = { manifest, digest, revision: 0, writer: from, destinationKey: destinationKey(manifest), state: 'pending' };
     return this._insertEventRecord({ type: 'terminal_attention', from, to, text: actionTitles[manifest.kind],
       metadata: { agentId: from, reviewedAction } }, { notify: true }, true);
   }
@@ -7009,7 +7009,7 @@ export class FleetStore {
       const patch = transition(review, new Date().toISOString());
       const result = this.db.prepare(`UPDATE events SET metadata = json_set(metadata, '$.reviewedAction', json(?))
         WHERE id = ? AND json_extract(metadata, '$.reviewedAction.state') = ?`).run(
-        JSON.stringify({ ...review, ...patch }), id, expected);
+        JSON.stringify({ ...review, ...patch, revision: (review.revision || 0) + 1 }), id, expected);
       return { changed: result.changes === 1, state: patch.state };
     }).immediate();
   }
@@ -7021,26 +7021,51 @@ export class FleetStore {
     }));
   }
 
-  claimReviewedAction(id, kind, digest, observedDigest, writer) {
+  claimReviewedAction(id, kind, digest, observedDigest, writer, differences = []) {
     if (!writer || !/^[a-f0-9]{64}$/.test(observedDigest)) throw new Error('Missing writer or observation');
     const claimId = crypto.randomUUID();
     const result = this._transitionReview(id, kind, digest, 'allowed', (review, at) => {
       if (review.writer !== writer) throw new Error('Different reviewed writer');
-      if (observedDigest !== digest) return { state: 'stale', observedDigest, observedAt: at };
+      if (observedDigest !== digest) return { state: 'stale', observedDigest, observedAt: at, differences };
       const blocked = this.db.prepare(`SELECT id FROM events WHERE type = 'terminal_attention' AND id <> ?
-        AND json_extract(metadata, '$.reviewedAction.destinationKey') = ?
-        AND json_extract(metadata, '$.reviewedAction.state') IN ('running','unknown','partial') LIMIT 1`).get(id, review.destinationKey);
+        AND (json_extract(metadata, '$.reviewedAction.destinationKey') = ?
+          OR (? = 'course' AND json_extract(metadata, '$.reviewedAction.manifest.destination.checkout') = ?))
+        AND json_extract(metadata, '$.reviewedAction.state') IN ('running','unknown','partial') LIMIT 1`)
+        .get(id, review.destinationKey, kind, review.manifest.destination.checkout || null);
       if (blocked) throw new Error(`Reconcile reviewed action ${blocked.id} before starting another operation`);
       return { state: 'running', claim: { id: claimId, writer, at } };
     });
     return result.changed && result.state === 'running' ? { ...result, claimId } : result;
   }
 
+  recordReviewedPushHead(id, digest, claimId, head, tree, parent) {
+    return this._transitionReview(id, 'course', digest, 'running', (review, at) => {
+      const { manifest } = review;
+      if (!claimId || review.claim.id !== claimId || review.pushHead || !/^[a-f0-9]{40}$/.test(head)
+          || tree !== manifest.tree || (manifest.commit.existing ? head !== manifest.commit.existing : parent !== manifest.commit.parent)) {
+        throw new Error('Prepared commit differs or has already been recorded');
+      }
+      return { state: 'running', pushHead: { head, tree, at } };
+    });
+  }
+
   finishReviewedAction(id, kind, digest, claimId, result) {
     return this._transitionReview(id, kind, digest, 'running', (review, at) => {
       if (!claimId || review.claim.id !== claimId) throw new Error('Different writer claim');
-      const verified = checkResult(kind, result);
+      if (result?.state === 'pushed' && review.pushHead?.head !== result.observedHead) throw new Error('Remote head differs from recorded push');
+      const verified = checkResult(review.manifest, result);
       return { state: verified.state, result: { ...verified, at } };
+    });
+  }
+
+  // Reconciliation records current observations under the same writer lock.
+  // Never return a claim, clear the first outcome or put a decision back in queue.
+  reconcileReviewedAction(id, kind, digest, expected, claimId, writer, observation) {
+    if (!['running','unknown','partial'].includes(expected)) throw new Error('Review is not awaiting reconciliation');
+    return this._transitionReview(id, kind, digest, expected, (review, at) => {
+      if (review.writer !== writer || !claimId || review.claim.id !== claimId) throw new Error('Different writer claim');
+      const proven = checkReconciliation(review, observation);
+      return { state: proven.state, reconciliation: { ...proven, previousState: review.state, at } };
     });
   }
 
@@ -7111,7 +7136,7 @@ export class FleetStore {
       }
       this._replaceEventMetadata.run({ metadata: JSON.stringify(metadata), id: eventId });
       return { metadata, supersededNow };
-    })();
+    }).immediate();
   }
 
   // Record that a recipient's notice was not delivered, against the metadata as
@@ -7145,7 +7170,7 @@ export class FleetStore {
       if (!changed) return null;
       this._replaceEventMetadata.run({ metadata: JSON.stringify(next), id: eventId });
       return next;
-    })();
+    }).immediate();
   }
 
   replaceEventTextAndMetadata(eventId, newText, metadata) {

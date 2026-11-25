@@ -2,12 +2,21 @@
 # class-publish <website-remote> [--refresh <book-project> | --refresh-app-links] [--dry-run | --stage-only]
 # Post a selected item's served build, or reconcile the configured course inventory.
 set -eu
+# A guarded review only reads the destination before consent. Even a Git
+# status refresh from the course resolver must leave the index alone.
+if [ -n "${FLEET_ID:-}${FLEET_NAME:-}${FLEET_HARNESS:-}${FLEET_TMUX_SESSION:-}${TMUX:-}" ]; then
+  export GIT_OPTIONAL_LOCKS=0
+fi
 die() { printf 'class-publish: %s\n' "$*" >&2; exit 1; }
-REMOTE=; DRY=; STAGE=; REFRESH=; APP_LINKS=
+RECONCILE=; REMOTE=; DRY=; STAGE=; REFRESH=; APP_LINKS=
 while [ $# -gt 0 ]; do
   case $1 in
     --dry-run|-n) DRY=--dry-run; shift ;;
     --stage-only) STAGE=--stage-only; shift ;;
+    --reconcile-review)
+      [ -z "$RECONCILE" ] && [ $# -gt 1 ] || die '--reconcile-review requires one event ID'
+      RECONCILE=$2; shift 2
+      case $RECONCILE in ''|0*|*[!0-9]*) die 'invalid review event ID' ;; esac ;;
     --refresh-app-links) [ -z "$APP_LINKS" ] || die 'duplicate --refresh-app-links'; APP_LINKS=--refresh-app-links; shift ;;
     --refresh)
       [ -z "$REFRESH" ] && [ $# -gt 1 ] || die '--refresh requires one exact bound book project'
@@ -22,6 +31,10 @@ done
 [ -z "$APP_LINKS" ] || {
   [ -z "$REFRESH" ] || die '--refresh-app-links cannot be mixed with item --refresh'
 }
+if [ -n "$RECONCILE" ]; then
+  [ -n "$REFRESH" ] && [ -z "$DRY$STAGE$APP_LINKS" ] || die 'use --reconcile-review with the reviewed --refresh only'
+  export TLDA_COURSE_REVIEW_READBACK="$RECONCILE" GIT_OPTIONAL_LOCKS=0
+fi
 [ -n "$REMOTE" ] || die 'no default website remote is configured; use class-publish <website-remote> [--dry-run]'
 INDEX=$(tlda book path index) || exit 1
 INDEX=$(cd "$INDEX" && pwd -P)

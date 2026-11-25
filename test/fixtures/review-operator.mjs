@@ -9,7 +9,7 @@ import { installReviewedActionRoutes } from '../../server/routes/reviewed-action
 import { initAuth } from '../../server/lib/auth.mjs'
 import { convertChatEvent } from '../../src/fleet/convert-chat-event.mjs'
 import { renderChatLine } from '../../src/fleet/chat-render.mjs'
-import { clickReviewedDecision } from '../../src/fleet/reviewed-action-card.mjs'
+import { handleReviewedCardClick } from '../../src/fleet/reviewed-action-card.mjs'
 
 const store = new FleetStoreClient(join(process.env.TLDA_CONFIG_DIR, 'fixture.db'), { taskDoc: false })
 const ownerId = 'fleet:fixture-operator'
@@ -18,21 +18,60 @@ await store.upsertAgent({ id: 'fleet:fixture-writer', friendly_name: 'fixture-wr
 initAuth({ tokenGating: true, tokensFromEnvironmentOnly: true })
 const app = express()
 app.use(express.json({ limit: '50mb' }))
-const emit = data => console.log('REVIEW ' + JSON.stringify(data))
-store.onEvent(event => { if (event.metadata?.reviewedAction) emit({ requested: event }) })
-installReviewedActionRoutes(app, { getStore: () => store, ownerId, projectUpdate: event => emit({ updated: event.metadata.reviewedAction }) })
+let loseFinish = false
+app.use((req, res, next) => {
+  if (loseFinish && req.path.endsWith('/finish')) {
+    loseFinish = false
+    return res.status(503).json({ error: 'Synthetic lost finish receipt' })
+  }
+  next()
+})
+const emit = (data) => console.log('REVIEW ' + JSON.stringify(data))
+store.onEvent((event) => {
+  if (event.metadata?.reviewedAction) emit({ requested: event })
+})
+installReviewedActionRoutes(app, {
+  getStore: () => store,
+  ownerId,
+  projectUpdate: (event) => emit({ updated: event.metadata.reviewedAction }),
+})
 const server = app.listen(0, '127.0.0.1', () => emit({ port: server.address().port }))
 for await (const line of createInterface({ input: process.stdin })) {
-  const { eventId, decision } = JSON.parse(line)
+  const { eventId, decision, fault } = JSON.parse(line)
+  if (fault === 'loseFinish') {
+    loseFinish = true
+    emit({ ready: true })
+    continue
+  }
   const event = await store.getEventById(eventId)
-  const dom = new JSDOM(renderChatLine(convertChatEvent(event), {
-    agentLabel: () => 'writer', getNickClass: () => '', getAgents: () => [], getTasks: () => [], isHumanId: () => true, viewerIsHuman: true,
-  }))
+  const dom = new JSDOM(
+    renderChatLine(convertChatEvent(event), {
+      agentLabel: () => 'writer',
+      getNickClass: () => '',
+      getAgents: () => [],
+      getTasks: () => [],
+      isHumanId: () => true,
+      viewerIsHuman: true,
+    })
+  )
   const button = dom.window.document.querySelector('[data-review-decision="' + decision + '"]')
-  const request = (path, init) => fetch('http://127.0.0.1:' + server.address().port + path, {
-    ...init, headers: { ...init.headers, authorization: 'Bearer ' + process.env.TLDA_TOKEN_READ },
+  const request = (url, init) =>
+    fetch(url, {
+      ...init,
+      headers: { ...init.headers, authorization: 'Bearer ' + process.env.TLDA_TOKEN_READ },
+    })
+  let dispatched
+  dom.window.document.body.addEventListener('click', (e) => {
+    dispatched = handleReviewedCardClick(
+      e,
+      [convertChatEvent(event)],
+      'http://127.0.0.1:' + server.address().port,
+      request
+    )
   })
-  await clickReviewedDecision(button, request)
+  dom.window.document.querySelector('summary').click()
+  button.click()
+  await dispatched
   dom.window.close()
 }
 await store.close()

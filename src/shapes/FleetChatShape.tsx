@@ -1,4 +1,4 @@
-import { clickReviewedDecision } from '../fleet/reviewed-action-card.mjs'
+import { handleReviewedCardClick } from '../fleet/reviewed-action-card.mjs'
 /**
  * FleetChatShape — tldraw canvas shape that renders fleet chat messages.
  *
@@ -5064,6 +5064,9 @@ function FleetChatInner({ shape }: { shape: any }) {
           renderM._amendStepper || '',
           renderM._failed ? 'failed' : '',
           renderM._queued ? 'queued' : '',
+          renderM._reviewedAction?.revision ?? '',
+          renderM._reviewedAction?.digest || '',
+          renderM._reviewedAction?.result?.at || '',
           senderPreambleDoc || '',
           lineMacros === preambleMacros ? 'viewer' : senderPreambleDoc || 'sender',
           previousChatLineTimestamp || '',
@@ -6790,12 +6793,7 @@ function FleetChatInner({ shape }: { shape: any }) {
         }
         return
       }
-      const reviewButton = (e.target as HTMLElement).closest('[data-review-decision]')
-      if (reviewButton) {
-        e.stopPropagation()
-        void clickReviewedDecision(reviewButton)
-        return
-      }
+      if (handleReviewedCardClick(e, liveEventsRef.current, FLEET_API)) return
       // Approve/deny buttons on permission prompt cards
       const lcApproveBtn = (e.target as HTMLElement).closest('.lc-approve-btn') as HTMLElement | null
       if (lcApproveBtn) {

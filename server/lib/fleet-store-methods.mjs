@@ -52,6 +52,8 @@ export const FLEET_STORE_METHODS = Object.freeze([
   'decideReviewedAction',
   'claimReviewedAction',
   'finishReviewedAction',
+  'recordReviewedPushHead',
+  'reconcileReviewedAction',
   'respondToLegacyPrompt',
   'clearSkillReads',
   'consumeTaskChanges',

@@ -265,7 +265,13 @@ export function applyFilterEvents(
   buffer.store.bulk((store) => {
     for (const raw of events) {
       const event = asFleetEvent(raw)
-      const present = !!store.get(event.id)
+      const current = store.get(event.id)
+      const present = !!current
+      // History and filtered updates can arrive in either order. A prior
+      // snapshot cannot put consumed controls back on this operator's screen.
+      const previousReview = current?._reviewedAction as { revision?: number } | undefined
+      const incomingReview = event._reviewedAction as { revision?: number } | undefined
+      if (previousReview && (previousReview.revision ?? 0) > (incomingReview?.revision ?? -1)) continue
       // You cannot update what you do not hold. An updateOnly push is a re-send
       // of a row that changed — a recurring timer re-broadcasting its task's
       // delegate row on every fire — carrying that row's ORIGINAL id and

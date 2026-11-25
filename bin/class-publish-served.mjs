@@ -2,7 +2,7 @@
 // from the exact revision recorded by the served master.
 // Schedule readiness controls links; selecting an item here is the posting action.
 import { tmpdir } from 'node:os'
-import { reviewCourseItem } from './reviewed-course-item.mjs'
+import { reviewCourseItem, reconcileCourseItem } from './reviewed-course-item.mjs'
 import { inFleetWriterContext } from '../shared/reviewed-writer.mjs'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -112,6 +112,11 @@ export async function runServedPublish(argv) {
   const guarded = !dryRun && !stageOnly && inFleetWriterContext()
   if (guarded && !canDisplayPushAddress(url)) throw new Error('The push address cannot be reviewed safely')
   const environment = getActiveEnvName() || 'default'
+  const readback = process.env.TLDA_COURSE_REVIEW_READBACK
+  if (readback) {
+    if (flags.length || !inFleetWriterContext()) throw new Error('Use the original supported writer for readback')
+    return reconcileCourseItem({ id: readback, project, environment, destination: resolve(site), remote, ref, url })
+  }
   const allBindings = bookSourceBindings(CONFIG_DIR, daemonStateSuffix(environment))
   const { matched: bindings, roots } = resolveQmdProjectRoots(allBindings, project)
   const base = getServerUrl(environment).replace(/\/$/, '')
@@ -283,12 +288,12 @@ export async function runServedPublish(argv) {
         throw new Error('Publication checkout changed outside the selected item and reader metadata; nothing committed or pushed')
       }
       if (guarded) {
+        const bindingIdentity = rows => rows.map(({ sourceDir, documentRoots }) => ({ sourceDir, documentRoots }))
         return await reviewCourseItem({ target, destination, remote, ref, url, project, environment, mainFile: record.mainFile,
-          inventory, before, remoteHead: initialDestination.remoteHead, acquireLock: acquireDestinationCheckoutLock,
+          inventory, before, pages, sourceBinding: bindingIdentity(bindings), remoteHead: initialDestination.remoteHead, acquireLock: acquireDestinationCheckoutLock,
           readInventory: () => read(inventoryPath),
           readMainFile: async () => (await read('/api/projects/' + encodeURIComponent(project) + '?include=page-info')).mainFile,
-          readBinding: () => resolveQmdProjectRoots(bookSourceBindings(CONFIG_DIR, daemonStateSuffix(environment)), project)
-            .matched.map(({ sourceDir, documentRoots }) => ({ sourceDir, documentRoots })),
+          readBinding: () => bindingIdentity(resolveQmdProjectRoots(bookSourceBindings(CONFIG_DIR, daemonStateSuffix(environment)), project).matched),
         })
       }
       if (stageOnly) {
