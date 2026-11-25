@@ -918,6 +918,7 @@ export function renderMarkdownColumnHtml({ source, title, isTaskDoc, agentNames 
     pre { background: #f5f5f5; padding: 1em; border-radius: 4px; overflow-x: auto; font-size: 0.88em; }
     code { font-family: 'SF Mono', 'Fira Mono', monospace; font-size: 0.9em; background: rgba(0,0,0,0.06); padding: 0.1em 0.35em; border-radius: 3px; }
     pre code { background: none; padding: 0; }
+    pre > code.language-markdown, pre > code.language-md { white-space: pre-wrap; overflow-wrap: anywhere; }
     blockquote { margin: 1em 0; padding: 0 0 0 1em; border-left: 3px solid #ccc; color: #555; }
     table { border-collapse: collapse; width: 100%; margin: 1em 0; }
     th, td { border: 1px solid #ddd; padding: 0.5em 0.75em; text-align: left; }

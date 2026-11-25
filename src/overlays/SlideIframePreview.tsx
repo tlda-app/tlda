@@ -60,12 +60,23 @@ export function SlideIframePreview({ frame, width, height }: { frame: Annotation
         : 1
       const unitX = event.deltaMode === 2 ? iframe.clientWidth : event.deltaMode === 1 ? lineHeight : 1
       const unitY = event.deltaMode === 2 ? iframe.clientHeight : event.deltaMode === 1 ? lineHeight : 1
+      // The preview owns the pointer, so the browser cannot scroll a fence
+      // inside its iframe. Route sideways gestures to the fence under it.
+      if (staticMarkdown && (event.deltaX || event.shiftKey)) {
+        const rect = iframe.getBoundingClientRect()
+        const fence = doc.elementFromPoint(event.clientX - rect.left, event.clientY - rect.top)?.closest('pre')
+        if (fence && fence.scrollWidth > fence.clientWidth) {
+          fence.scrollLeft += (event.deltaX || event.deltaY) * unitX
+          if (!event.shiftKey) scroller.scrollTop += event.deltaY * unitY
+          return
+        }
+      }
       scroller.scrollLeft += event.deltaX * unitX
       scroller.scrollTop += event.deltaY * unitY
     }
     container.addEventListener('wheel', onWheel, { passive: false })
     return () => container.removeEventListener('wheel', onWheel)
-  }, [frame.mode])
+  }, [frame.mode, staticMarkdown])
 
   // Once the frame is ready, check its slide against the live page and step it
   // to the fragment the place names.

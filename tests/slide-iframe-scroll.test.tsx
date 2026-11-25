@@ -10,6 +10,7 @@ registerHooks({ load(url, context, next) {
     export const frameSrc = path => path;
     export const placeElement = () => null;
     export const placeStep = () => 0;
+    export const showLinePlace = () => {};
     export const slidePlaceLabel = () => 'Document preview';
   ` }
   return next(url, context)
@@ -95,7 +96,27 @@ test('only static Markdown gets parent access; slides keep their existing sandbo
     await act(async () => root.render(createElement(SlideIframePreview, {
       frame: { ...base, markdownSource: { path: 'notes.md' } }, width: 650, height: 450,
     })))
-    assert.equal(document.querySelector('iframe')!.getAttribute('sandbox'), 'allow-same-origin')
+    const preview = document.querySelector('iframe')!
+    assert.equal(preview.getAttribute('sandbox'), 'allow-same-origin')
+    const doc = preview.contentDocument!
+    doc.body.innerHTML = '<pre><code>long code</code></pre>'
+    const fence = doc.querySelector('pre')!
+    Object.defineProperties(fence, { clientWidth: { value: 300 }, scrollWidth: { value: 1000 } })
+    Object.defineProperty(doc, 'scrollingElement', { value: doc.documentElement })
+    doc.elementFromPoint = () => fence.firstElementChild
+    const wheel = (deltaX: number, deltaY: number, shiftKey = false) => {
+      preview.parentElement!.dispatchEvent(new dom.window.WheelEvent('wheel', { deltaX, deltaY, shiftKey, cancelable: true }))
+    }
+    wheel(120, 18)
+    assert.equal(fence.scrollLeft, 120)
+    assert.equal(doc.documentElement.scrollTop, 18)
+    wheel(0, -40, true)
+    assert.equal(fence.scrollLeft, 80)
+    assert.equal(doc.documentElement.scrollTop, 18)
+    doc.elementFromPoint = () => doc.body
+    wheel(30, 10)
+    assert.equal(doc.documentElement.scrollLeft, 30)
+    assert.equal(doc.documentElement.scrollTop, 28)
     document.documentElement.dataset.theme = 'dark'
     await act(async () => root.render(createElement(SlideIframePreview, {
       key: 'failed-markdown', frame: { ...base, srcDoc: undefined, markdownSource: { path: 'notes.md' }, problem: 'Source unavailable' }, width: 650, height: 450,
