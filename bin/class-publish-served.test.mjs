@@ -91,6 +91,7 @@ test('class-publish-served end-to-end: auxiliary .md roots, --stage-only on dirt
     + '<section id="spare" class="slide level2 library"><h2>Library bank</h2></section>'
     + '</div></div></body></html>'
 
+  let sourceRevision = null
   let onInventory = () => {}
   const server = createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1')
@@ -103,6 +104,7 @@ test('class-publish-served end-to-end: auxiliary .md roots, --stage-only on dirt
       onInventory()
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({
+        sourceRevision,
         files: [{
           path: 'decks/ordinary-sampling-ii-nov17.html',
           size: Buffer.byteLength(deckHtml, 'utf8'),
@@ -208,16 +210,53 @@ test('class-publish-served end-to-end: auxiliary .md roots, --stage-only on dirt
 
   // The input can change while the reader metadata and public pages are
   // being prepared, after the original fetch/recheck already succeeded.
+  function staleEvidence(result, message) {
+    const prefix = 'class-publish: ' + message + ' '
+    const line = result.stderr.split('\n').find(line => line.startsWith(prefix + '{'))
+    assert.ok(line, result.stderr)
+    const evidence = JSON.parse(line.slice(prefix.length))
+    assert.equal(evidence.producer, 'class-publish-served --stage-only')
+    assert.equal(new Date(evidence.priorObservedAt).toISOString(), evidence.priorObservedAt)
+    assert.equal(new Date(evidence.observedAt).toISOString(), evidence.observedAt)
+    assert.ok(evidence.priorObservedAt <= evidence.observedAt)
+    assert.doesNotMatch(line, /test-token|https?:|Speaker secret|private author note/)
+    return evidence
+  }
+  const inventoryDigest = html => sha256(JSON.stringify({
+    files: [`decks/ordinary-sampling-ii-nov17.html:${sha256(html)}`], homeworkInputs: [],
+  }))
+  const priorInputs = inventoryDigest(deckHtml)
   let reads = 0
-  onInventory = () => { if (++reads === 3) deckHtml += '\n' }
+  onInventory = () => {
+    if (++reads === 3) {
+      deckHtml += '\n'
+      sourceRevision = sha256('new source')
+    }
+  }
   const stale = await runServed('--stage-only')
   assert.notEqual(stale.status, 0)
-  assert.match(stale.stderr, /served inputs changed during staging/)
+  const inputEvidence = staleEvidence(stale, 'The served inputs changed during staging.')
+  assert.deepEqual(inputEvidence.before, { sourceRevision: null, files: 1, homeworkInputs: 0, fingerprintSha256: priorInputs })
+  assert.deepEqual(inputEvidence.after, { sourceRevision, files: 1, homeworkInputs: 0, fingerprintSha256: inventoryDigest(deckHtml) })
   assert.doesNotMatch(stale.stdout, /^Staged publication review:/m)
   onInventory = () => {}
   const newInput = await runServed('--stage-only')
   assert.equal(newInput.status, 0, newInput.stderr)
   assert.notDeepEqual(receipt(newInput.stdout).inputFiles, reviewed.inputFiles)
+
+  // A revision-only change still refuses the review. A malformed revision
+  // received from the inventory must not copy a URL or credentials to stderr.
+  const priorRevision = sourceRevision
+  reads = 0
+  onInventory = () => { if (++reads === 3) sourceRevision = 'https://example.invalid/sensitive-placeholder' }
+  const changedRevision = await runServed('--stage-only')
+  assert.notEqual(changedRevision.status, 0)
+  assert.doesNotMatch(changedRevision.stdout, /^Staged publication review:/m)
+  const redacted = staleEvidence(changedRevision, 'The served inputs changed during staging.')
+  assert.equal(redacted.before.sourceRevision, priorRevision)
+  assert.equal(redacted.after.sourceRevision, '[redacted]')
+  assert.equal(redacted.before.fingerprintSha256, redacted.after.fingerprintSha256)
+  sourceRevision = priorRevision
 
   reads = 0
   onInventory = () => {
@@ -225,9 +264,24 @@ test('class-publish-served end-to-end: auxiliary .md roots, --stage-only on dirt
   }
   const changedRef = await runServed('--stage-only')
   assert.notEqual(changedRef.status, 0)
-  assert.match(changedRef.stderr, /destination ref changed during staging/)
+  const destinationEvidence = staleEvidence(changedRef, 'The destination ref changed during staging.')
+  assert.deepEqual(destinationEvidence.before, { requestedRef: 'refs/heads/main', remoteHead: baseHead, checkoutHead: baseHead })
+  assert.deepEqual(destinationEvidence.after, { configuredRef: 'refs/heads/other', remoteHead: baseHead, reviewHead: baseHead })
   assert.doesNotMatch(changedRef.stdout, /^Staged publication review:/m)
   assert.equal(git(bare, 'rev-parse', 'refs/heads/main'), baseHead)
+  for (const [value, expected] of [[null, null], ['https://example.invalid/sensitive-placeholder', '[redacted]']]) {
+    reads = 0
+    onInventory = () => {
+      if (++reads !== 3) return
+      if (value === null) git(site, 'config', '--unset', 'branch.main.merge')
+      else git(site, 'config', 'branch.main.merge', value)
+    }
+    const unavailable = await runServed('--stage-only')
+    assert.notEqual(unavailable.status, 0)
+    assert.doesNotMatch(unavailable.stdout, /^Staged publication review:/m)
+    assert.doesNotMatch(unavailable.stderr, /sensitive-placeholder/)
+    assert.equal(staleEvidence(unavailable, 'The destination ref changed during staging.').after.configuredRef, expected)
+  }
   git(site, 'config', 'branch.main.merge', 'refs/heads/main')
   onInventory = () => {}
 

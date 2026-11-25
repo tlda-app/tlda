@@ -2,6 +2,7 @@
 // from the exact revision recorded by the served master.
 // Schedule readiness controls links; selecting an item here is the posting action.
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -52,6 +53,40 @@ function canDisplayPushAddress(address) {
     && (!url.username || (url.protocol === 'ssh:' && url.username === 'git'))
 }
 
+// Review errors may be shared. Leave paths, URLs and arbitrary inventory
+// metadata out of them. Hash exactly the inventory string used for comparison.
+function inventoryEvidence(inventory, fingerprint) {
+  let sourceRevision = inventory.sourceRevision ?? null
+  if (sourceRevision !== null && !(typeof sourceRevision === 'string' && /^[a-f0-9]{7,64}$/i.test(sourceRevision))) {
+    sourceRevision = '[redacted]'
+  }
+  return {
+    sourceRevision,
+    files: inventory.files?.length ?? 0,
+    homeworkInputs: inventory.homeworkInputs?.length ?? 0,
+    fingerprintSha256: createHash('sha256').update(fingerprint).digest('hex'),
+  }
+}
+
+function displayReviewRef(ref) {
+  if (!ref) return null
+  return /^refs\/heads\/[\w./-]+$/u.test(ref) && !ref.includes('//') ? ref : '[redacted]'
+}
+
+function readOptionalGitValue(root, ...args) {
+  try { return git(root, ...args) } catch (error) {
+    // --get-all and rev-parse --verify --quiet return 1 for a missing value.
+    if (error.status === 1) return null
+    throw error
+  }
+}
+
+function staleReview(message, priorObservedAt, before, after) {
+  return new Error(message + ' ' + JSON.stringify({
+    producer: 'class-publish-served --stage-only', priorObservedAt, observedAt: new Date().toISOString(), before, after,
+  }))
+}
+
 export async function runServedPublish(argv) {
   // Each phase's wall time goes to stderr, so a real post reports where its
   // minutes went without changing what stdout says.
@@ -84,6 +119,7 @@ export async function runServedPublish(argv) {
   if (!roots.has(record.mainFile)) throw new Error(`${project}: served main file differs from its existing binding`)
   const inventoryPath = `/api/projects/${encodeURIComponent(project)}/published-tree?tree=rendered&deriveHomework=1`
   const inventory = await read(inventoryPath)
+  const inventoryObservedAt = stageOnly ? new Date().toISOString() : null
   if (!inventory.files?.length && !inventory.homeworkInputs?.length) throw new Error(`${project} has no served build to post`)
   phase('inventory')
   let files = inventory.files
@@ -114,6 +150,7 @@ export async function runServedPublish(argv) {
       return { remoteHead, pendingAhead }
     }
     const initialDestination = verifyDestination()
+    const destinationObservedAt = stageOnly ? new Date().toISOString() : null
     phase('destination')
     const prepared = await stagePublishedTree({ serverUrl: base, project, files: inventory.files, headers, half: '' })
     staging = prepared.staging
@@ -235,14 +272,20 @@ export async function runServedPublish(argv) {
       }
       if (stageOnly) {
         const latestInventory = await read(inventoryPath)
-        if (latestInventory.sourceRevision !== inventory.sourceRevision || fingerprint(latestInventory) !== fingerprint(inventory)) {
-          throw new Error('The served inputs changed during staging. Review the current build again.')
+        const priorInputs = fingerprint(inventory)
+        const latestInputs = fingerprint(latestInventory)
+        if (latestInventory.sourceRevision !== inventory.sourceRevision || latestInputs !== priorInputs) {
+          throw staleReview('The served inputs changed during staging.', inventoryObservedAt,
+            inventoryEvidence(inventory, priorInputs), inventoryEvidence(latestInventory, latestInputs))
         }
         const { remoteHead } = verifyDestination()
         const branchName = before.branch.slice('refs/heads/'.length)
-        const configuredRef = git(destination, 'config', '--get-all', `branch.${branchName}.merge`)
-        if (remoteHead !== initialDestination.remoteHead || configuredRef !== ref || git(target, 'rev-parse', 'HEAD') !== before.head) {
-          throw new Error('The destination ref changed during staging. Review the current destination again.')
+        const configuredRef = readOptionalGitValue(destination, 'config', '--get-all', `branch.${branchName}.merge`)
+        const reviewHead = readOptionalGitValue(target, 'rev-parse', '--verify', '--quiet', 'HEAD')
+        if (remoteHead !== initialDestination.remoteHead || configuredRef !== ref || reviewHead !== before.head) {
+          throw staleReview('The destination ref changed during staging.', destinationObservedAt,
+            { requestedRef: displayReviewRef(ref), remoteHead: initialDestination.remoteHead, checkoutHead: before.head },
+            { configuredRef: displayReviewRef(configuredRef), remoteHead, reviewHead })
         }
         // A review is routinely shared. Only record an address that can be
         // displayed intact without disclosing embedded transport credentials.
