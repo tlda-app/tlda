@@ -213,7 +213,9 @@ export function createDaemonWakeCore({
           latestProcess = attemptResult
           launchReturnedProcess = true
         }
-        if (!resumed) resumed = attemptResult
+        // Keep the receipt paired with the process we will confirm. Callers
+        // that return no process facts still get their original resume result.
+        if (launchReturnedProcess || !resumed) resumed = attemptResult
         resumeError = null
       } catch (error) {
         resumeError = error

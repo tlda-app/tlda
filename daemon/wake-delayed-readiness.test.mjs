@@ -8,6 +8,37 @@ const facts = {
   launchRecipe: { kind: 'claude', model: 'example' }, processState: { tmux_session: 'old-binding' },
 }
 
+for (const timing of ['immediately', 'during the retry delay']) {
+  test(`wake saves and returns the second launch when it becomes ready ${timing}`, async () => {
+    const first = { tmux_session: 'fleet-example', session_id: facts.sessionId, session_base: '/first' }
+    const second = { ...first, session_base: '/second' }
+    const writes = []
+    let launches = 0
+    let ready = false
+    const wake = createDaemonWakeCore({
+      store: {
+        resolve: () => facts,
+        updateProcessState: (mintId, state) => {
+          writes.push(state)
+          return { ...facts, processState: state }
+        },
+      },
+      resumeSession: async () => {
+        launches += 1
+        return launches === 1 ? first : second
+      },
+      processAlive: async current => current.processState === second && (timing === 'immediately' || ready),
+      retryPolicy: () => ({ attempts: 3, delayMs: 1 }),
+      sleep: async () => { ready = launches === 2 },
+    })
+
+    const result = await wake({ fleet_id: facts.fleetId })
+    assert.equal(launches, 2)
+    assert.deepEqual(writes, [second])
+    assert.deepEqual(result, { ok: true, resumed: true, ...facts, processState: second, ...second })
+  })
+}
+
 for (const confirmExisting of [false, true]) {
   test(`delayed readiness confirms this request's launch before retrying (confirmation=${confirmExisting})`, async () => {
     const launched = { tmux_session: 'fleet-example', session_id: facts.sessionId }
