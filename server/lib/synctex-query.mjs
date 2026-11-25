@@ -615,11 +615,9 @@ export async function sourceTextSpanToPdfSpans(projectName, file, sourceLines, s
   if (!data) return null
 
   const targetFileId = targetFileIdForSynctex(data, file)
-  // Opt-in generated-input geometry (diff route's .bbl branch only): admit
-  // the target file's own input id alongside .tex. A null target means this
-  // version's synctex has no such input, so there is no geometry to map —
-  // return null rather than misattribute another input's records. Callers
-  // without the flag see exactly the previous behavior.
+  // A diff that requires this input cannot use another file's records when
+  // the input is missing. Generated bibliography inputs also need their own
+  // id admitted alongside the ordinary .tex inputs.
   if (opts.includeTargetInput === true && targetFileId == null) return null
   const sourceFileIds = sourceFileIdsForSynctex(data, opts.includeTargetInput === true ? targetFileId : null)
   const recordsByLine = new Map()

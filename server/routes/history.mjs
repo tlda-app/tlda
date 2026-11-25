@@ -125,23 +125,17 @@ function _readBraced(str, start) {
 
 /**
  * Parse latexdiff output → arrays of changed text strings.
- * Extracts \DIFadd{...} content (added in new) and \DIFdel{...} content (deleted from old).
+ * Ordinary text and text inside floats use the same markers with an optional FL suffix.
  */
 function _parseDiffOutput(diffText) {
   const addTexts = [], delTexts = []
-  let i = 0
-  while (i < diffText.length) {
-    if (diffText.startsWith('\\DIFadd{', i)) {
-      const { content, nextI } = _readBraced(diffText, i + 8)
-      if (content.trim()) addTexts.push(content.trim())
-      i = nextI
-    } else if (diffText.startsWith('\\DIFdel{', i)) {
-      const { content, nextI } = _readBraced(diffText, i + 8)
-      if (content.trim()) delTexts.push(content.trim())
-      i = nextI
-    } else {
-      i++
-    }
+  const marker = /\\DIF(add|del)(?:FL)?\{/g
+  let match
+  while ((match = marker.exec(diffText)) !== null) {
+    const { content, nextI } = _readBraced(diffText, marker.lastIndex)
+    const texts = match[1] === 'add' ? addTexts : delTexts
+    if (content.trim()) texts.push(content.trim())
+    marker.lastIndex = nextI
   }
   return { addTexts, delTexts }
 }
@@ -158,7 +152,9 @@ export async function runLatexdiffFiles(oldPath, newPath, opts = {}) {
   try {
     const { stdout } = await execFileAsync(
       'latexdiff',
-      ['--math-markup=0', oldPath, newPath],
+      // We read change markers without compiling the marked-up document.
+      // The default float macros themselves contain \DIFadd{#1} and \DIFdel{#1}.
+      ['--math-markup=0', '--preamble=/dev/null', oldPath, newPath],
       { timeout: LATEXDIFF_TIMEOUT_MS, maxBuffer: 10 * 1024 * 1024, ...opts },
     )
     return stdout
@@ -1483,7 +1479,15 @@ router.post('/diff-region', requireRead, async (req, res) => {
       for (const info of side.changes) {
         const geometry = await sourceTextSpanToPdfSpans(name, relHitFile, side.lines, {
           startLine: info.lineNum, startCol: info.colStart, endLine: info.lineNum, endCol: info.colEnd,
-        }, { texBase, version: side.version, includeTargetInput: generated === true, synctexData: generated ? side.map : undefined })
+        }, { texBase, version: side.version, includeTargetInput: generated === true || !!comparisonMap, synctexData: generated ? side.map : undefined })
+        // An unlocated edit cannot be ruled out on this page. A located edit
+        // on a different page is excluded normally by the filter below.
+        if (comparisonMap && !geometry?.pdfSpans.length) {
+          return res.status(422).json({
+            error: 'Incomplete TeX diff coverage',
+            detail: `${side.version || 'current'} ${relHitFile}:${info.lineNum}: no SyncTeX position for the changed text`,
+          })
+        }
         for (const span of geometry?.pdfSpans ?? []) {
           if (span.page !== local || span.y < pdfYMin - yMargin || span.y > pdfYMax + yMargin) continue
           const key = JSON.stringify([span.xStart, span.xEnd, span.y])
