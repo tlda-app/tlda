@@ -24,11 +24,18 @@
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import type { Editor, TLShapeId } from 'tldraw'
 
 const FAIL_ONCE = new Response('{}', { status: 500 })
-const RECOVERED = Response.json({ shapeIds: [] })
+const RECOVERED = Response.json({ shapeIds: [], shapes: [], pageProofs: [] })
+const pages = [{ shapeId: 'shape:test-page' as TLShapeId }]
 
-async function setup(fetchImpl: (url: string) => Promise<Response>) {
+async function setup(fetchImpl: (url: string, init?: RequestInit) => Promise<Response>) {
+  const published: unknown[] = []
+  const editor = {
+    getShape: (id: string) => id === pages[0].shapeId ? { id, type: 'svg-page' } : undefined,
+    getCurrentPageShapes: () => [], createShapes: (shapes: unknown[]) => published.push(...shapes),
+  } as unknown as Editor
   const { JSDOM } = await import('jsdom')
   const dom = new JSDOM('<div id="root"></div>', { url: 'https://example.invalid/' })
   Object.assign(globalThis, {
@@ -44,13 +51,13 @@ async function setup(fetchImpl: (url: string) => Promise<Response>) {
   const { useWholeDocumentDiff } = await import('../src/hooks/useWholeDocumentDiff')
 
   function Harness() {
-    const editorRef = useRef(null)
+    const editorRef = useRef(editor)
     const {
       wholeDocumentDiffVisible,
       wholeDocumentDiffLoading,
       wholeDocumentDiffError,
       toggleWholeDocumentDiff,
-    } = useWholeDocumentDiff(editorRef, 'test-proj', 'abcdef123456', 1, 500, 0)
+    } = useWholeDocumentDiff(editorRef, 'test-proj', 'abcdef123456', pages, 500, 0)
     // Same expression as the scrubber button in src/panels/TocTab.tsx.
     const label = wholeDocumentDiffLoading
       ? 'Diffing…'
@@ -76,12 +83,12 @@ async function setup(fetchImpl: (url: string) => Promise<Response>) {
     })
     await flush()
   }
-  return { button, click, flush, cleanup: () => { root.unmount(); dom.window.close() } }
+  return { button, click, flush, published, cleanup: () => { act(() => root.unmount()); dom.window.close() } }
 }
 
 test('toggling the diff off after a failure clears the scrubber error', async () => {
   let calls = 0
-  const ui = await setup(async () => (calls === 0 ? (calls += 1, FAIL_ONCE) : RECOVERED))
+  const ui = await setup(async () => (calls === 0 ? (calls += 1, FAIL_ONCE.clone()) : RECOVERED.clone()))
   try {
     assert.equal(ui.button().textContent, 'Show diff')
     await ui.click()
@@ -99,7 +106,7 @@ test('toggling the diff off after a failure clears the scrubber error', async ()
 
 test('positive control: re-showing the diff after recovery renders it', async () => {
   let calls = 0
-  const ui = await setup(async () => (calls === 0 ? (calls += 1, FAIL_ONCE) : RECOVERED))
+  const ui = await setup(async () => (calls === 0 ? (calls += 1, FAIL_ONCE.clone()) : RECOVERED.clone()))
   try {
     await ui.click()
     assert.equal(ui.button().textContent, 'Diff failed')
@@ -108,4 +115,22 @@ test('positive control: re-showing the diff after recovery renders it', async ()
     await ui.flush(6)
     assert.equal(ui.button().textContent, 'Hide diff', 'the instrument must be able to reach the rendered state once fetch recovers')
   } finally { ui.cleanup() }
+})
+
+
+test('Show diff refuses a stale pane digest before creating a collected highlight', async () => {
+  const { setSvgText, clearSvgTextStore } = await import('../src/stores/svgTextStore')
+  setSvgText(pages[0].shapeId, 'a different displayed publication')
+  let request: Record<string, unknown> | undefined
+  const ui = await setup(async (_url, init) => {
+    request = JSON.parse(String(init?.body))
+    return Response.json({ shapes: [{ id: 'shape:must-not-appear' }],
+      pageProofs: [{ pane: 'current', page: 1, sha256: 'f'.repeat(64) }] })
+  })
+  try {
+    await ui.click()
+    assert.equal(request?.historicalRevision, 'abcdef123456')
+    assert.equal(ui.button().textContent, 'Diff failed')
+    assert.deepEqual(ui.published, [])
+  } finally { ui.cleanup(); clearSvgTextStore() }
 })

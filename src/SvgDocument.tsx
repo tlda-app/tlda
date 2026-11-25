@@ -667,7 +667,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
     editorRef,
     projectName,
     shadowActiveVersion?.hash ?? null,
-    document.pages.length,
+    document.pages,
     shadowColumnX,
     shadowYOffset,
   )

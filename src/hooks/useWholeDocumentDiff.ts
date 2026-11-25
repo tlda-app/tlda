@@ -1,16 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { Editor, TLShapeId } from 'tldraw'
+import { useValue, type Editor, type TLShapeId } from 'tldraw'
+import { subscribeSvgText } from '../stores/svgTextStore'
+import { verifyHistoryPage, type PageProof } from '../historyPageProof'
 import { PDF_HEIGHT } from '../layoutConstants'
 import { diffHtmlPages } from '../htmlCompare'
+
+function displayedPublication(editor: Editor | null) {
+  const shape = editor?.getShape('shape:doc-version--sentinel' as TLShapeId)
+  return shape?.props as { commitHash?: string; sourceRevision?: string; acceptSeq?: number; buildReadyAt?: number } | undefined
+}
 
 export function useWholeDocumentDiff(
   editorRef: React.MutableRefObject<Editor | null>,
   projectName: string,
   activeHash: string | null,
-  pageCount: number,
+  pages: readonly { shapeId: TLShapeId }[],
   columnX: number,
   shadowYOffset: number,
 ) {
+  const pageCount = pages.length
+  const occurrence = useValue('whole-diff-current-occurrence', () => displayedPublication(editorRef.current), [editorRef.current])
+  const { commitHash, sourceRevision, acceptSeq, buildReadyAt } = occurrence ?? {}
   const [visible, setVisible] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -39,6 +49,7 @@ export function useWholeDocumentDiff(
     }
 
     let cancelled = false
+    const unsubscribe: (() => void)[] = []
     clear()
     setLoading(true)
     setError(null)
@@ -46,6 +57,8 @@ export function useWholeDocumentDiff(
 
     void (async () => {
       const collected: any[] = []
+      const checkedPages: Awaited<ReturnType<typeof verifyHistoryPage>>[] = []
+      const currentOccurrence = { commitHash, sourceRevision, acceptSeq, buildReadyAt }
       try {
         // An HTML document: each current page against its old render beside
         // it, every word. The pages are already loaded; nothing goes to the
@@ -78,6 +91,8 @@ export function useWholeDocumentDiff(
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               hash7: activeHash.slice(0, 7),
+              currentOccurrence,
+              historicalRevision: activeHash,
               page,
               pdfYMin: 0,
               pdfYMax: PDF_HEIGHT,
@@ -92,10 +107,15 @@ export function useWholeDocumentDiff(
             const reason = [problem?.error, problem?.detail].filter(Boolean).join(' — ')
             throw new Error(`Page ${page} (HTTP ${response.status})${reason ? ': ' + reason : ''}`)
           }
-          const body = await response.json() as { shapes?: unknown }
+          const body = await response.json() as { shapes?: unknown; pageProofs?: PageProof[] }
           // A missing shapes array is a malformed reply, never an empty page.
           if (!Array.isArray(body.shapes)) {
             throw new Error(`whole-document diff failed on page ${page}: malformed response (missing shapes)`)
+          }
+          if (!Array.isArray(body.pageProofs)) throw new Error('Missing TeX page verification in diff response')
+          for (const proof of body.pageProofs) {
+            if (!editorNow) throw new Error('Cannot verify the displayed TeX page')
+            checkedPages.push(await verifyHistoryPage(editorNow, proof, pages, activeHash))
           }
           collected.push(...body.shapes)
         }
@@ -107,8 +127,24 @@ export function useWholeDocumentDiff(
         if (!editor) {
           throw new Error('whole-document diff failed: editor unavailable at publish time')
         }
+        if (!htmlCurrent.length) {
+          const now = displayedPublication(editor)
+          if (now?.commitHash !== commitHash || now?.sourceRevision !== sourceRevision ||
+              now?.acceptSeq !== acceptSeq || now?.buildReadyAt !== buildReadyAt) {
+            throw new Error('Displayed publication changed during comparison')
+          }
+        }
+        for (const page of checkedPages) page.check()
         if (collected.length > 0) {
           editor.createShapes(collected as Parameters<Editor['createShapes']>[0])
+        }
+        for (const page of checkedPages) {
+          unsubscribe.push(subscribeSvgText(page.shapeId, () => {
+            if (!cancelled) {
+              clear()
+              setError('Displayed SVG changed after comparison')
+            }
+          }))
         }
         shapeIdsRef.current = new Set(collected.map(s => (s as { id: TLShapeId }).id))
       } catch (error) {
@@ -120,9 +156,10 @@ export function useWholeDocumentDiff(
 
     return () => {
       cancelled = true
+      for (const stop of unsubscribe) stop()
       clear()
     }
-  }, [visible, activeHash, pageCount, columnX, shadowYOffset, projectName, editorRef, clear])
+  }, [visible, activeHash, commitHash, sourceRevision, acceptSeq, buildReadyAt, pages, pageCount, columnX, shadowYOffset, projectName, editorRef, clear])
 
   const toggle = useCallback(() => setVisible(value => !value), [])
   return { wholeDocumentDiffVisible: visible, wholeDocumentDiffLoading: loading, wholeDocumentDiffError: error, toggleWholeDocumentDiff: toggle }

@@ -8,7 +8,7 @@
 
 import { Router } from 'express'
 import { join, basename, dirname } from 'path'
-import { access, cp, mkdtemp, readFile, readdir, rm, writeFile } from 'fs/promises'
+import { access, cp, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'fs/promises'
 import { openSync, closeSync, fstatSync, readFileSync, statSync } from 'fs'
 import { exec as execCb, execFile as execFileCb } from 'child_process'
 import { promisify } from 'util'
@@ -20,12 +20,13 @@ import { readProject, outputDir, projectDir, sourceDir as getSourceDir, sourceLi
 import { listVersions, listVersionRange, versionAt, versionTimestamp, checkoutSource, getShadowRepoDir, historicalRenderInput, getTimeBounds, adjacentVersion, ensureShadowDvi } from '../lib/shadow-repo.mjs'
 import { ensure, historicalCtx } from '../lib/ensure.mjs'
 import { announcePageJson } from '../../shared/pagination-announce.mjs'
-import { broadcastSignal, putShape, upsertShape } from '../lib/sync-rooms.mjs'
+import { broadcastSignal, getRecord, putShape, upsertShape } from '../lib/sync-rooms.mjs'
 import { EDIT_CARD_H, EDIT_CARD_W } from '../../shared/edit-card-metrics.mjs'
 import { attributeEditsToBuilds, editsFromActivity } from '../lib/edit-bridge-attribution.mjs'
 import { summarizeChange } from '../lib/edit-bridge-change.mjs'
 import { loadProofInfo, dryRunInvalidation } from '../lib/invalidation-graph.mjs'
 import { loadSynctex, sourceTextSpanToPdfSpans } from '../lib/synctex-query.mjs'
+import { readPublishedAcceptSeq } from '../lib/build-runner.mjs'
 import { retainedBuildFile } from '../lib/retained-build-file.mjs'
 
 async function pathExists(path) {
@@ -1176,6 +1177,39 @@ async function historicalPathAbsent(repoDir, hash7, relPath) {
   return out === ''
 }
 
+function recordedRelativePath(path, srcDir, name, version) {
+  if (!path) return null
+  // The historical compiler's checkout name carries both project and selection.
+  if (version) {
+    const prefix = '/tlda-shadow-' + name + '-' + version + '-'
+    const index = path.lastIndexOf(prefix)
+    if (index >= 0) return /^\d+\/(.+)$/.exec(path.slice(index + prefix.length))?.[1] ?? null
+  }
+  if (path.includes('/tlda-build-instance-') && !path.includes('/' + name + '/source/')) return null
+  return synctexInputToRel(path, srcDir)
+}
+
+function exactInputId(map, file, srcDir, name, version) {
+  const ids = [...(map?.recordedInputMap ?? [])]
+    .filter(([, path]) => recordedRelativePath(path, srcDir, name, version) === file)
+  return ids.length === 1 ? ids[0][0] : null
+}
+
+async function publishedTexInput(name, occurrence) {
+  const stamp = readPublishedAcceptSeq(outputDir(name))
+  if (!Number.isSafeInteger(stamp) || stamp < 1 || stamp !== occurrence?.acceptSeq) {
+    throw new Error('displayed acceptance does not match the published build stamp')
+  }
+  const sentinel = await getRecord(`doc-${name}`, 'shape:doc-version--sentinel')
+  const props = sentinel?.props
+  if (sentinel?.type !== 'doc-version' || !/^[0-9a-f]{40}$/.test(props?.sourceRevision ?? '') ||
+      !Number.isFinite(props.buildReadyAt) ||
+      ['sourceRevision', 'commitHash', 'acceptSeq', 'buildReadyAt'].some(key => props[key] !== occurrence[key])) {
+    throw new Error('displayed acceptance does not identify the published source occurrence')
+  }
+  return historicalRenderInput(name, props.sourceRevision)
+}
+
 router.post('/diff-region', requireRead, async (req, res) => {
   const { name } = req.params
   const { hash7, page, pdfYMin, pdfYMax, columnX = 848, shadowYOffset = 0, triggerId = '', publish = true } = req.body ?? {}
@@ -1227,6 +1261,7 @@ router.post('/diff-region', requireRead, async (req, res) => {
   // (coalesced with the column's own ensure), never substituted.
   let historicalOffset = 0
   let historicalTargetAbsent = false
+  let historicalTargetPages
   if (liveTargets.length > 0) {
     try {
       for (const t of liveTargets) {
@@ -1242,6 +1277,7 @@ router.post('/diff-region', requireRead, async (req, res) => {
       if (ownHistPages == null) {
         return res.status(500).json({ error: `No measured historical page count for target ${texBase}` })
       }
+      historicalTargetPages = ownHistPages
       historicalTargetAbsent = ownHistPages === 0
     } catch (e) {
       return res.status(500).json({ error: e.message })
@@ -1253,6 +1289,7 @@ router.post('/diff-region', requireRead, async (req, res) => {
   const comparisonMap = publish === false && typeof triggerId === 'string' && triggerId.startsWith('whole-doc:') ? synctex : null
   if (!synctex) return res.status(404).json({ error: `No synctex data for current version (target ${texBase})` })
 
+  const wholePage = comparisonMap && pdfYMin === 0 && pdfYMax === _PDF_HEIGHT
   const margin = 8
   const { records, inputMap } = synctex
   const texFileIds = new Set()
@@ -1260,8 +1297,7 @@ router.post('/diff-region', requireRead, async (req, res) => {
 
   const regionRecords = records.filter(r =>
     r.page === local &&
-    r.y >= pdfYMin - margin &&
-    r.y <= pdfYMax + margin,
+    (wholePage || (r.y >= pdfYMin - margin && r.y <= pdfYMax + margin)),
   )
   const pageRecords = regionRecords.filter(r => texFileIds.has(r.inputId))
   // Generated-input split: the target's OWN .bbl (basename match) is
@@ -1330,6 +1366,9 @@ router.post('/diff-region', requireRead, async (req, res) => {
     return res.status(404).json({ error: e.message })
   }
 
+  if (Object.hasOwn(req.body, 'currentOccurrence') && comparisonMap && req.body.historicalRevision !== renderInput.revision) {
+    return res.status(422).json({ error: 'Incomplete TeX diff coverage', detail: 'selected historical revision differs from the resolved render input' })
+  }
   // 2-4. Once per distinct .tex input in the region: read FULL current and
   // historical sources, run latexdiff on the FULL pair. One latexdiff per
   // distinct file — typically one; regions where \input files meet pay a few.
@@ -1345,9 +1384,17 @@ router.post('/diff-region', requireRead, async (req, res) => {
   const targetMain = liveTargets.length > 0
     ? (liveTargets.find(t => t.texBase === texBase)?.mainFile || project.mainFile)
     : (project.mainFile || 'main.tex')
-  const seenInputIds = [...new Set(pageRecords.map(r => r.inputId))]
+  const strictTex = comparisonMap && Object.hasOwn(req.body, 'currentOccurrence')
+  let historicalMap
+  let publishedInput, publicationError
+  if (strictTex && pageRecords.length) try {
+    publishedInput = await publishedTexInput(name, req.body.currentOccurrence)
+  } catch (e) {
+    publicationError = e
+  }
+  const seenInputIds = publicationError ? [] : [...new Set(pageRecords.map(r => r.inputId))]
   for (const inputId of seenInputIds) {
-    const hitFileAbsolute = inputMap.get(inputId)
+    const hitFileAbsolute = (strictTex ? synctex.recordedInputMap : inputMap).get(inputId)
     const relHitFile = synctexInputToRel(hitFileAbsolute, srcDir)
     if (relHitFile == null) {
       return res.status(404).json({
@@ -1368,7 +1415,11 @@ router.post('/diff-region', requireRead, async (req, res) => {
     const currentSourcePath = resolveCurrentSourcePath(hitFileAbsolute, srcDir, targetMain)
     let currentLines
     try {
-      currentLines = (await readFile(currentSourcePath, 'utf8')).split('\n')
+      const text = publishedInput
+        ? (await execFileAsync('git', ['show', `${publishedInput.input}:${relHitFile}`],
+          { cwd: publishedInput.repoDir, timeout: 10000, maxBuffer: 10 * 1024 * 1024 })).stdout
+        : await readFile(currentSourcePath, 'utf8')
+      currentLines = text.split('\n')
     } catch (e) {
       return res.status(500).json({ error: `Cannot read current source: ${e.message}` })
     }
@@ -1529,6 +1580,26 @@ router.post('/diff-region', requireRead, async (req, res) => {
     fileDiffs.push({ relHitFile: ownBblName, currentLines: currentBblLines, historicalLines: historicalBblLines, addedSpans: bblAddedSpans, deletedSpans: bblDeletedSpans, generated: true })
   }
 
+  if (wholePage && strictTex && !historicalTargetAbsent && (historicalTargetPages == null || local <= historicalTargetPages)) {
+    const currentCount = liveTargets.find(t => t.texBase === texBase)?.pages
+    if (local === currentCount && historicalTargetPages > currentCount) {
+      return res.status(422).json({ error: 'Incomplete TeX diff coverage', detail: `Historical target ${texBase} has pages beyond the compared range` })
+    }
+    historicalMap = await loadSynctex(name, texBase, { version: hash7, cachedOnly: true })
+    if (!historicalMap) return res.status(422).json({ error: 'Incomplete TeX diff coverage', detail: `No cached historical SyncTeX for ${texBase} at ${hash7}` })
+    const currentFiles = new Set(pageRecords.map(r => recordedRelativePath(synctex.recordedInputMap.get(r.inputId), srcDir, name)))
+    const historicalIds = new Set(historicalMap.records.filter(r => r.page === local).map(r => r.inputId))
+    for (const id of historicalIds) {
+      const path = historicalMap.recordedInputMap.get(id)
+      const rel = recordedRelativePath(path, srcDir, name, hash7)
+      if (!path || (path.endsWith('.tex') && (!rel || !currentFiles.has(rel))) ||
+          (path?.endsWith('.bbl') && (!ownBblRecords.length || basename(path) !== ownBblName))) {
+        return res.status(422).json({ error: 'Incomplete TeX diff coverage', detail: `Unpaired historical input ${path ? basename(path) : id} on target ${texBase} page ${local}` })
+      }
+    }
+  }
+  if (publicationError) return res.status(422).json({ error: 'Incomplete TeX diff coverage', detail: publicationError.message })
+
   // 5. Resolve exact source spans through the shared current/historical SyncTeX algorithm.
   // Span pages are per-target locals; the canvas stacks global pages, so each
   // side globalizes through its own block layout (current counts for the main
@@ -1540,6 +1611,26 @@ router.post('/diff-region', requireRead, async (req, res) => {
   // Filter: only include changes whose PDF position falls in the requested page/Y range
   const shapeIds = []
   const shapes = []
+  let placement
+  const renderedPages = new Map()
+  const pageProofs = []
+  const checkedMaps = new Set(historicalMap ? [historicalMap] : [])
+  async function pageGeometry(version, globalPage) {
+    const pane = version ? 'historical' : 'current'
+    if (!renderedPages.has(pane)) {
+      const dir = version ? historicalCtx(name, version, texBase).outDir : outputDir(name)
+      // Read only the exact cached artifact. A request for comparison never
+      // makes a new render to fill a gap in the evidence.
+      const filename = `${texBase}-page-${local}.svg`
+      const bytes = await readFile(join(dir, filename)).catch(error => {
+        if (error.code === 'ENOENT') throw new Error(`cached ${pane} ${filename} missing (ENOENT)`)
+        throw error
+      })
+      renderedPages.set(pane, placement.positionedPage(bytes.toString('utf8')))
+      pageProofs.push({ pane, page: globalPage, sha256: createHash('sha256').update(bytes).digest('hex') })
+    }
+    return renderedPages.get(pane)
+  }
   const yMargin = 20  // allow some slack around the highlighted region
 
   for (const { relHitFile, currentLines, historicalLines, addedSpans, deletedSpans, generated } of fileDiffs) {
@@ -1549,19 +1640,40 @@ router.post('/diff-region', requireRead, async (req, res) => {
     ]) {
       const seen = new Set()
       for (const info of side.changes) {
-        const geometry = await sourceTextSpanToPdfSpans(name, relHitFile, side.lines, {
-          startLine: info.lineNum, startCol: info.colStart, endLine: info.lineNum, endCol: info.colEnd,
-        }, { texBase, version: side.version, includeTargetInput: generated === true || !!comparisonMap, synctexData: generated ? side.map : undefined })
-        // An unlocated edit cannot be ruled out on this page. A located edit
-        // on a different page is excluded normally by the filter below.
-        if (comparisonMap && !geometry?.pdfSpans.length) {
-          return res.status(422).json({
-            error: 'Incomplete TeX diff coverage',
-            detail: `${side.version || 'current'} ${relHitFile}:${info.lineNum}: no SyncTeX position for the changed text`,
-          })
+        let geometry
+        if (comparisonMap && !generated) {
+          try {
+            if (side.version && historicalMap === undefined) historicalMap = await loadSynctex(name, texBase, { version: hash7, cachedOnly: true })
+            const map = side.version ? historicalMap : synctex
+            const inputId = exactInputId(map, relHitFile, srcDir, name, side.version)
+            placement ??= await import('../lib/history-rendered-text.mjs')
+            const records = placement.changedLineRecords(map, inputId, side.lines, info)
+            checkedMaps.add(map)
+            const pages = new Set(records.map(r => r.page))
+            const count = liveTargets.find(t => t.texBase === texBase)?.pages
+            if (count && [...pages].some(p => p > count)) throw new Error('changed text falls outside the compared page range')
+            if (!pages.has(local)) continue
+            if (pages.size !== 1) throw new Error('source line spans multiple candidate pages')
+            if (!publishedInput) throw new Error('displayed producing occurrence unavailable')
+            const rendered = await pageGeometry(side.version, side.globalPage(local))
+            const spans = placement.renderedSpan(rendered, side.lines.join('\n'), side.lines[info.lineNum - 1], info, records)
+            geometry = { pdfSpans: spans.map(span => ({ ...span, page: local })) }
+          } catch (e) {
+            return res.status(422).json({
+              error: 'Incomplete TeX diff coverage',
+              detail: `${side.version || 'current'} ${relHitFile}:${info.lineNum}: ${e.message}`,
+            })
+          }
+        } else {
+          geometry = await sourceTextSpanToPdfSpans(name, relHitFile, side.lines, {
+            startLine: info.lineNum, startCol: info.colStart, endLine: info.lineNum, endCol: info.colEnd,
+          }, { texBase, version: side.version, includeTargetInput: generated === true, synctexData: generated ? side.map : undefined })
+          if (comparisonMap && !geometry?.pdfSpans.length) {
+            return res.status(422).json({ error: 'Incomplete TeX diff coverage', detail: `${side.version || 'current'} ${relHitFile}:${info.lineNum}: no SyncTeX position for the changed text` })
+          }
         }
         for (const span of geometry?.pdfSpans ?? []) {
-          if (span.page !== local || span.y < pdfYMin - yMargin || span.y > pdfYMax + yMargin) continue
+          if (span.page !== local || (!wholePage && (span.y < pdfYMin - yMargin || span.y > pdfYMax + yMargin))) continue
           const key = JSON.stringify([span.xStart, span.xEnd, span.y])
           if (seen.has(key)) continue
           seen.add(key)
@@ -1579,7 +1691,19 @@ router.post('/diff-region', requireRead, async (req, res) => {
     }
   }
 
-  res.json(wantRecords ? { shapeIds, shapes } : { shapeIds })
+  if (comparisonMap && pageRecords.length && !publishedInput) {
+    return res.status(422).json({ error: 'Incomplete TeX diff coverage', detail: 'displayed producing occurrence unavailable' })
+  }
+  for (const map of checkedMaps) {
+    const st = await stat(map.synctexPath).catch(() => null)
+    if (!st || st.ino !== map.ino || st.mtimeMs !== map.mtimeMs) {
+      return res.status(409).json({ error: 'Compared SyncTeX input changed during placement' })
+    }
+  }
+  if (publishedInput && readPublishedAcceptSeq(outputDir(name)) !== req.body.currentOccurrence.acceptSeq) {
+    return res.status(409).json({ error: 'Published TeX occurrence changed during comparison' })
+  }
+  res.json(wantRecords ? { shapeIds, shapes, ...(strictTex ? { pageProofs } : {}) } : { shapeIds })
 })
 
 /**

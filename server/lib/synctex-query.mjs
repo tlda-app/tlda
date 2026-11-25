@@ -97,7 +97,8 @@ export async function loadSynctex(projectName, texBase, opts = {}) {
   if (version) {
     if (variant) return null
     if (!texBase) return null
-    synctexPath = await ensure(historicalCtx(projectName, version, texBase), `${texBase}.synctex.gz`)
+    const ctx = historicalCtx(projectName, version, texBase)
+    synctexPath = opts.cachedOnly ? join(ctx.outDir, `${texBase}.synctex.gz`) : await ensure(ctx, `${texBase}.synctex.gz`)
   } else if (variant === 'word') {
     if (!texBase) return null
     synctexPath = join(outDir, `${texBase}-word.synctex.gz`)
@@ -270,6 +271,8 @@ export async function loadSynctex(projectName, texBase, opts = {}) {
     }
   }
 
+  const recordedInputMap = new Map(inputMap)
+
   // --- Remap ephemeral build paths to live source paths ---
   // LaTeX runs in a per-target scratch dir that is deleted after the build,
   // so every .tex Input: line points at a path that no longer exists and the
@@ -302,7 +305,7 @@ export async function loadSynctex(projectName, texBase, opts = {}) {
   }
 
   const result = {
-    records, inputMap, unit, magnification, synctexPath,
+    records, inputMap, recordedInputMap, unit, magnification, synctexPath,
     ino: parsedIno, mtimeMs: parsedMtimeMs, dirIno: parsedDirIno, dirMtimeMs: parsedDirMtimeMs,
     fromOutputFallback, mirrorCandidate,
   }
