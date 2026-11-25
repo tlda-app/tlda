@@ -255,6 +255,76 @@ export function locateSemanticChanges(texts, source, ranges) {
   return { spans, total: texts.length, mapped: texts.length - unmatched.length, unmatched }
 }
 
+// Read one complete projection against its own input, retaining original UTF-16
+// columns. latexdiff can change ordinary whitespace inside a marked deletion.
+// Each non-space character must still occur at the same ordinal in the source.
+function sourceProjection(source, changedRanges) {
+  const spans = []
+  const space = /[ \t\r\n]/
+  let pos = 0, lineNum = 1, lineStart = 0
+  function consume(text, marked = false) {
+    let first = -1
+    const firstSpan = spans.length
+    for (let i = 0; i < text.length; i++) {
+      if (space.test(text[i])) continue
+      const gap = pos
+      while (space.test(source[pos])) {
+        if (source[pos++] === '\n') { lineNum++; lineStart = pos }
+      }
+      if (source[pos] !== text[i]) return false
+      if (first < 0) first = pos
+      else if (!marked && (pos > gap) !== space.test(text[i - 1])) return false
+      if (marked) {
+        const col = pos - lineStart
+        if (spans.length === firstSpan || spans.at(-1).lineNum !== lineNum) {
+          spans.push({ lineNum, colStart: col, colEnd: col + 1 })
+        } else {
+          spans.at(-1).colEnd = col + 1
+        }
+      }
+      pos++
+    }
+    if (!marked) return true
+    if (first < 0 || (/\w/.test(source[first]) && /\w/.test(source[first - 1] ?? '')) ||
+        (/\w/.test(source[pos - 1]) && /\w/.test(source[pos] ?? ''))) return false
+    return spans.slice(firstSpan).some(({ lineNum, colStart, colEnd }) =>
+      changedRanges.get(lineNum - 1)?.some(([a, b]) => a < colEnd && colStart < b))
+  }
+  return { consume, spans, finished: () => !/[^ \t\r\n]/.test(source.slice(pos)) }
+}
+
+// Resolve ambiguous phrase searches only when ordinary marked blocks can be
+// read back as BOTH complete inputs, including all intervening unchanged text.
+// Other latexdiff constructs keep their existing incomplete-coverage result.
+function locateProjectedChanges(diff, oldText, newText, removed, added) {
+  if (oldText.includes('\\DIF') || newText.includes('\\DIF')) return null
+  const sides = { del: sourceProjection(oldText, removed), add: sourceProjection(newText, added) }
+  const context = text => sides.del.consume(text) && sides.add.consume(text)
+  const marker = /\\DIF(add|del)(begin|end)?(FL)?(?![a-zA-Z])/g
+  let active = null, last = 0, match
+  while ((match = marker.exec(diff))) {
+    const between = diff.slice(last, match.index)
+    if (active ? /[^ \t\r\n]/.test(between) : !context(between)) return null
+    const [, side, boundary, float] = match
+    const block = side + (float ?? '')
+    if (boundary === 'begin') {
+      if (active) return null
+      active = block
+    } else if (boundary === 'end') {
+      if (active !== block) return null
+      active = null
+    } else {
+      if (active !== block || diff[marker.lastIndex] !== '{') return null
+      const { content, nextI } = _readBraced(diff, marker.lastIndex + 1)
+      if (nextI > diff.length || content.includes('\\DIF') || !sides[side].consume(content, true)) return null
+      marker.lastIndex = nextI
+    }
+    last = marker.lastIndex
+  }
+  if (active || !context(diff.slice(last)) || !sides.del.finished() || !sides.add.finished()) return null
+  return { addedSpans: sides.add.spans, deletedSpans: sides.del.spans }
+}
+
 /**
  * Build a diff highlight shape record WITHOUT writing it (pure).
  * Geometry and identity are exactly what _createHighlightShape writes;
@@ -1005,6 +1075,8 @@ export async function _latexdiffFullFiles(historicalFull, currentFull, locate = 
     const additions = locateSemanticChanges(parsed.addTexts, newText, added)
     const deletions = locateSemanticChanges(parsed.delTexts, oldText, removed)
     if (additions.unmatched.length || deletions.unmatched.length) {
+      const projected = locateProjectedChanges(ldOut, oldText, newText, removed, added)
+      if (projected) return projected
       const { spans: addedSpans, ...addedCoverage } = additions
       const { spans: deletedSpans, ...deletedCoverage } = deletions
       const error = new Error(`Exact source mapping incomplete: additions ${additions.mapped}/${additions.total}, deletions ${deletions.mapped}/${deletions.total}`)

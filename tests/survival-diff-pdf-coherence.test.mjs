@@ -564,6 +564,75 @@ test('ordered repeated multiline additions and deletions map to distinct origina
   }
 })
 
+test('full latexdiff context identifies overlapping repeated phrases in each input', async t => {
+  try { execFileSync('latexdiff', ['--version'], { stdio: 'ignore' }) }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error
+    return t.skip('requires latexdiff')
+  }
+  const old = 'One: the red bead.\nTwo: the red bead.\nEnd: the red bead.'
+  const current = 'One: a blue bead and the red cube.\nTwo: the red cube.\nEnd: the red bead.'
+  assert.deepEqual(await compareRenderSources({}, old, current), {
+    deletedSpans: [{ lineNum: 1, colStart: 5, colEnd: 17 }, { lineNum: 2, colStart: 13, colEnd: 17 }],
+    addedSpans: [{ lineNum: 1, colStart: 5, colEnd: 33 }, { lineNum: 2, colStart: 13, colEnd: 17 }],
+  })
+})
+
+test('rewritten whitespace in multiline deletion markers maps to authored columns', async t => {
+  try { execFileSync('latexdiff', ['--version'], { stdio: 'ignore' }) }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error
+    return t.skip('requires latexdiff')
+  }
+  const old = 'The brass clamp: it closes.\nIn the lip, the seal slips.\nThe upper clasp: it opens.'
+  const current = 'No clamp.\nOn the lip the seal slips;\nthe upper clasp opens.'
+  assert.deepEqual(await compareRenderSources({}, old, current), {
+    deletedSpans: [
+      { lineNum: 1, colStart: 0, colEnd: 27 }, { lineNum: 2, colStart: 0, colEnd: 11 },
+      { lineNum: 2, colStart: 26, colEnd: 27 }, { lineNum: 3, colStart: 0, colEnd: 19 },
+    ],
+    addedSpans: [
+      { lineNum: 1, colStart: 0, colEnd: 9 }, { lineNum: 2, colStart: 0, colEnd: 10 },
+      { lineNum: 2, colStart: 25, colEnd: 26 }, { lineNum: 3, colStart: 0, colEnd: 15 },
+    ],
+  })
+})
+
+test('recovery requires complete ordered projections and changed tokens on both sides', async t => {
+  const bin = mkdtempSync(join(tmpdir(), 'tlda-marked-source-'))
+  const previous = process.env.PATH
+  process.env.PATH = `${bin}:${previous}`
+  t.after(() => { process.env.PATH = previous; rmSync(bin, { recursive: true, force: true }) })
+  const command = join(bin, 'latexdiff')
+  writeFileSync(command, '#!/usr/bin/env node\nprocess.stdout.write(require("fs").readFileSync(__dirname + "/marked"))\n')
+  chmodSync(command, 0o755)
+  const old = 'First left pin.\nNext left pin.\nFixed text.'
+  const current = 'First gold ring and blue tab.\nNext blue tab.\nFixed text.'
+  const mark = (side, value) => `\\DIF${side}begin \\DIF${side}{${value}}\\DIF${side}end `
+  // The deleted wrapper lost a space. Both the short and long markers also
+  // occur inside other changed phrases. The final line never changed.
+  const marked = 'First ' + mark('del', 'leftpin') + mark('add', 'gold ring and blue tab') + '.\nNext ' +
+    mark('del', 'left pin') + mark('add', 'blue tab') + '.\nFixed text.'
+  const compare = output => {
+    writeFileSync(join(bin, 'marked'), output)
+    return compareRenderSources({}, old, current)
+  }
+  assert.deepEqual(await compare(marked), {
+    deletedSpans: [{ lineNum: 1, colStart: 6, colEnd: 14 }, { lineNum: 2, colStart: 5, colEnd: 13 }],
+    addedSpans: [{ lineNum: 1, colStart: 6, colEnd: 28 }, { lineNum: 2, colStart: 5, colEnd: 13 }],
+  })
+  for (const [reason, output] of [
+    ['wrong deletion', marked.replace('leftpin', 'leftpeg')],
+    ['wrong addition', marked.replace('gold ring', 'gold link')],
+    ['missing trailing context', marked.replace('Fixed text.', '')],
+    ['different unmarked word boundary', marked.replace('Fixed text.', 'Fixedtext.')],
+    ['mismatched block', marked.replace('\\DIFdelend', '\\DIFaddend')],
+    ['unchanged source marked', marked.replace('Fixed text.', mark('del', 'Fixed') + mark('add', 'Fixed') + 'text.')],
+  ]) {
+    await assert.rejects(compare(output), err => err.coverage && /Exact source mapping incomplete/.test(err.message), reason)
+  }
+})
+
 test('math-only edits map on both sides and identical unchanged formulas stay clear', async t => {
   try { execFileSync('latexdiff', ['--version'], { stdio: 'ignore' }) }
   catch (error) {
