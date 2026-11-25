@@ -7,6 +7,7 @@ import { loadServerConfig } from '../../shared/config.mjs'
 
 const METHODS = [
   'agentIdsWithModels',
+  'backfillDocHistory',
   'distinctAgentModels',
   'getAgentsByIds',
   'getChatContext',
@@ -19,6 +20,8 @@ const METHODS = [
   'searchAll',
   'searchDocHistory',
 ]
+
+const DOC_HISTORY_WRITES = new Set(['indexDocVersion', 'backfillDocHistory'])
 
 function requestContext(args) {
   for (const arg of args || []) {
@@ -355,45 +358,55 @@ export class FleetSearchClient {
     }).join('; ')
   }
 
-  // Hand queued requests, oldest first, to ready workers with nothing running.
+  // Hand queued requests to ready workers, with document writes on one child.
   // Called whenever that can change: a request queued, a reply, a child ready.
   _drain() {
     if (this._closed) return
     for (const worker of this._workers) {
       if (!this._queue.length) return
       if (!worker.isReady || worker.inflight.size) continue
-      this._dispatch(worker, this._queue.shift())
+      // SQLite has one writer. Keep document ingestion on one child, leaving
+      // the other search children able to answer while a large commit writes.
+      const next = worker.index === 0 ? 0 : this._queue.findIndex(waiter => !DOC_HISTORY_WRITES.has(waiter.method))
+      if (next < 0) continue
+      this._dispatch(worker, this._queue.splice(next, 1)[0])
     }
   }
 
   _dispatch(worker, waiter) {
     clearTimeout(waiter.timer)
-    const timeoutMs = queryTimeoutMs()
+    waiter.timer = null
     waiter.startedAt = performance.now()
     const queuedMs = waiter.startedAt - waiter.queuedAt
-    waiter.timer = setTimeout(() => {
-      // Logged durably before the deletes: what timed out, on which worker,
-      // how long it had waited, and how many requests were still queued.
-      logSearchRecycle({
-        kind: 'request-timeout',
-        worker: worker.index,
-        method: waiter.method,
-        timeoutMs,
-        queuedMs: Math.round(queuedMs),
-        context: waiter.context || null,
-        queuedCount: this._queue.length,
-      })
-      this._pending.delete(waiter.id)
-      worker.inflight.delete(waiter.id)
-      console.warn(`[fleet-search-request] TIMEOUT after ${timeoutMs}ms running ${waiter.method} on worker ${worker.index} ${JSON.stringify(waiter.context || {})}`)
-      waiter.reject(searchTimeoutError({ method: waiter.method, timeoutMs, worker: worker.index, queuedMs, context: waiter.context }))
-      // `better-sqlite3` is synchronous, so the child's event loop is inside
-      // the query and cannot read an IPC cancel or run a signal handler.
-      // Killing the process is the only thing that reaches it. The `exit`
-      // handler respawns it, and its `ready` drains the queue.
-      this._recycle(worker, `a ${waiter.method}() request exceeded ${timeoutMs}ms`)
-    }, timeoutMs)
-    waiter.timer.unref?.()
+    // Query deadlines cancel reads, not indexing transactions. Large commits
+    // can legitimately take longer to write; killing them rolls the work back.
+    // Queued requests retain the existing queue-wait bound.
+    if (!DOC_HISTORY_WRITES.has(waiter.method)) {
+      const timeoutMs = queryTimeoutMs()
+      waiter.timer = setTimeout(() => {
+        // Logged durably before the deletes: what timed out, on which worker,
+        // how long it had waited, and how many requests were still queued.
+        logSearchRecycle({
+          kind: 'request-timeout',
+          worker: worker.index,
+          method: waiter.method,
+          timeoutMs,
+          queuedMs: Math.round(queuedMs),
+          context: waiter.context || null,
+          queuedCount: this._queue.length,
+        })
+        this._pending.delete(waiter.id)
+        worker.inflight.delete(waiter.id)
+        console.warn(`[fleet-search-request] TIMEOUT after ${timeoutMs}ms running ${waiter.method} on worker ${worker.index} ${JSON.stringify(waiter.context || {})}`)
+        waiter.reject(searchTimeoutError({ method: waiter.method, timeoutMs, worker: worker.index, queuedMs, context: waiter.context }))
+        // `better-sqlite3` is synchronous, so the child's event loop is inside
+        // the query and cannot read an IPC cancel or run a signal handler.
+        // Killing the process is the only thing that reaches it. The `exit`
+        // handler respawns it, and its `ready` drains the queue.
+        this._recycle(worker, `a ${waiter.method}() request exceeded ${timeoutMs}ms`)
+      }, timeoutMs)
+      waiter.timer.unref?.()
+    }
     worker.inflight.add(waiter.id)
     worker.child.send({ id: waiter.id, method: waiter.method, args: waiter.args })
   }

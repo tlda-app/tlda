@@ -1,4 +1,4 @@
-import { indexShadowCommit } from './doc-history-index.mjs'
+import { backfillShadowRepo, indexShadowCommit } from './doc-history-index.mjs'
 import { DocHistoryStore, docHistoryDbPath } from './doc-history-store.mjs'
 import { FleetStore } from './fleet-store.mjs'
 
@@ -10,9 +10,11 @@ const docHistory = new DocHistoryStore(docHistoryDbPath(store.dbPath))
 const DOC_HISTORY_METHODS = {
   searchDocHistory: (query, options) => docHistory.searchDocHistory(query, options),
   indexDocVersion: ({ project, hash, repoDir }) => indexShadowCommit({ project, repoDir, hash, store: docHistory }),
+  backfillDocHistory: ({ project, repoDir }) => backfillShadowRepo({ project, repoDir, store: docHistory, maxVersions: 1 }),
 }
 const METHODS = new Set([
   'agentIdsWithModels',
+  'backfillDocHistory',
   'distinctAgentModels',
   'getAgentsByIds',
   'getChatContext',

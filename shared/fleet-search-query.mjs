@@ -1,4 +1,4 @@
-import { JuxtapositionError, parseAgentSelector as parseUnifiedAgentSelector, parseUnifiedFilter } from './unified-filter-grammar.mjs'
+import { desugarMessageFilter, JuxtapositionError, parseAgentSelector as parseUnifiedAgentSelector, parseUnifiedFilter } from './unified-filter-grammar.mjs'
 
 /**
  * The caller's own tokens with `&` written in at the junctions they left bare,
@@ -797,4 +797,23 @@ export function resultKindFilter(node) {
   if (node.t === 'and' || node.t === 'or') return { ...node, l: resultKindFilter(node.l), r: resultKindFilter(node.r) }
   if (node.t === 'not') return { ...node, x: resultKindFilter(node.x) }
   return node
+}
+
+// `project:` historically selects a project's agents. For document results it
+// selects the document's project, before `involving:` becomes from/to nodes.
+export function documentResultFilter(node) {
+  if (!node) return node
+  if (node.t === 'involving' && node.x?.t === 'lit' && node.x.v.startsWith('project:')) {
+    return { t: 'project', v: node.x.v.slice('project:'.length) }
+  }
+  if (node.t === 'and' || node.t === 'or') return { ...node, l: documentResultFilter(node.l), r: documentResultFilter(node.r) }
+  if (node.t === 'not') return { ...node, x: documentResultFilter(node.x) }
+  return desugarMessageFilter(node)
+}
+
+// Only a project every match must satisfy can narrow the read before LIMIT.
+export function conjunctiveDocumentProject(node) {
+  if (node?.t === 'project') return node.v
+  if (node?.t === 'and') return conjunctiveDocumentProject(node.l) || conjunctiveDocumentProject(node.r)
+  return null
 }

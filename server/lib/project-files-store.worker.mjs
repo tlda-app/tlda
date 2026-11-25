@@ -384,6 +384,7 @@ function searchContent(query, options = {}) {
   // thousands of dirs (30,862 on the serving box — 418ms of readdir +
   // project.json parses per search), and only these have documents.
   const projects = projectsWithSource()
+    .filter(name => !options.project || name === String(options.project))
     .map(name => readProject(name))
     .filter(p => p?.name && !p.archived)
     // The bound is project-granular, so it is applied before the file reads

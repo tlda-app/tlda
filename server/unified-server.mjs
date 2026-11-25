@@ -107,7 +107,7 @@ import { labelsForAgent, parseFilter, parseMessageFilter, evalExpr } from '../sh
 import { matchesModelSelector } from '../shared/model-alias-history.mjs'
 import { agentNodesInMessageFilter, conjunctiveTimeWindow, filterExcludesSessions } from './lib/message-filter-sql.mjs'
 import { parseAgentSelector as parseUnifiedAgentSelector } from '../shared/unified-filter-grammar.mjs'
-import { resultKindFilter, SEARCH_RESULT_KINDS } from '../shared/fleet-search-query.mjs'
+import { conjunctiveDocumentProject, documentResultFilter, resultKindFilter, SEARCH_RESULT_KINDS } from '../shared/fleet-search-query.mjs'
 // See the `model:` resolution in the fleet-search handler.
 const MODEL_PREFILTER_MAX_AGENTS = 50
 import { daemonHelloDecision } from '../shared/daemon-identity.mjs'
@@ -4028,7 +4028,7 @@ onGlobalEvent(async (event) => {
   // The historical document index follows every recorded version. This
   // thread only queues it, in the project's order; the git reads, the
   // paragraph splitting and the write to doc-history.db run on the fleet
-  // search child, under its per-request bound. A failure costs search that
+  // search child, separate from query deadlines. A failure costs search that
   // version, never the build.
   if (event?.type === 'version-committed' && event.name && event.hash) {
     const { shadowRepoDir } = await import('./lib/shadow-repo.mjs')
@@ -9842,6 +9842,7 @@ async function dispatchFleetWsMessage(ws, msg) {
           case 'since': return !row.timestamp || row.timestamp >= node.v
           case 'before': return !row.timestamp || row.timestamp < node.v
           case 'type': return row.type === node.v || row.role === node.v
+          case 'project': return row.project === node.v
           // The sender's present model — or the owner's where the row has no
           // sender, since a session or activity row belongs to its owner the
           // way a message belongs to its sender. Recipients never count:
@@ -9866,7 +9867,10 @@ async function dispatchFleetWsMessage(ws, msg) {
 
       // Support lineage search: agents[] (array of fleet IDs to union)
       let searchAgent = msg.agents?.length ? msg.agents : msg.agent;
-      const messageFilter = msg.filterExpression ? resultKindFilter(parseMessageFilter(msg.filterExpression)) : null
+      const messageFilter = msg.filterExpression ? resultKindFilter(resultKind === 'document'
+        ? documentResultFilter(parseFilter(msg.filterExpression))
+        : parseMessageFilter(msg.filterExpression)) : null
+      const documentProject = conjunctiveDocumentProject(messageFilter)
       // Resolve every agent leaf ONCE, onto the tree, and send the tree to the
       // store so the filter is in the WHERE clause rather than applied to
       // whatever the LIMIT happened to return. `matchesMessageNode` below stays
@@ -9954,7 +9958,8 @@ async function dispatchFleetWsMessage(ws, msg) {
       let resolvedAgentIds = []
       let searchAgentSpans = null
       if (msg.agent) resolvedAgentIds = (Array.isArray(msg.agent) ? msg.agent : [msg.agent]).filter(Boolean)
-      if (msg.agentQuery || msg.agentResolve) {
+      const documentProjectSelector = resultKind === 'document' && msg.project && msg.agentResolve?.fragment === `project:${msg.project}`
+      if ((msg.agentQuery || msg.agentResolve) && !documentProjectSelector) {
         const selector = { ...(msg.agentResolve || { fragment: msg.agentQuery }), _requestContext: searchRequestContext }
         const spans = await fleetSearchStore.resolveAgentSpans(selector)
         const ids = [...new Set(spans.map(span => span.id))]
@@ -10131,7 +10136,7 @@ async function dispatchFleetWsMessage(ws, msg) {
       }
       const naturalMatchedAgent = naturalResolvedIds.length > 0 && !msg.eventType && !resultKind && !msg.eventOnly && !msg.historyOnly
       const agentIdentityQuery = naturalAgentOnly || naturalMatchedAgent || msg.agentIdentityQuery === true || msg.agentResolve?.scope === 'any'
-      if (agentIdentityQuery && (!hasText || naturalAgentOnly || naturalMatchedAgent)) {
+      if (resultKind !== 'document' && agentIdentityQuery && (!hasText || naturalAgentOnly || naturalMatchedAgent)) {
         const identityLimit = naturalMatchedAgent && !naturalAgentOnly ? 10 : resolvedAgentIds.length
         results = [...await agentIdentityRows(resolvedAgentIds.slice(0, identityLimit)), ...results]
       }
@@ -10144,6 +10149,7 @@ async function dispatchFleetWsMessage(ws, msg) {
         let documentRows = await applyRowFilters(await searchProjectContent(msg.query || '', {
           limit: msg.limit || 50,
           currentProject: msg.currentProject || null,
+          project: documentProject,
           since: msg.since || null,
           before: msg.before || null,
         }))
@@ -10155,6 +10161,7 @@ async function dispatchFleetWsMessage(ws, msg) {
           const { withDocumentHistory } = await import('./lib/doc-history-index.mjs')
           const history = await fleetSearchStore.searchDocHistory(msg.query || '', {
             limit: msg.limit || 50,
+            project: documentProject,
             since: msg.since || null,
             before: msg.before || null,
             headsFor: [...new Set(documentRows.map(row => row.project).filter(Boolean))],
@@ -13695,6 +13702,30 @@ server.listen(PORT, HOST, () => {
   app.locals.selfBaseUrl = localServerBaseUrl()
   const proto = useTls ? 'https' : 'http'
   console.log(`Unified server running on ${proto}://${HOST}:${PORT}`)
+  // Fill old versions even when no build occurs after boot. Each commit runs
+  // on the existing search child and gives the queue a turn before the next.
+  // The same per-project chain keeps live build feeds behind its backfill.
+  ;(async () => {
+    const { shadowRepoDir } = await import('./lib/shadow-repo.mjs')
+    const { feedVersionCommitted } = await import('./lib/doc-history-index.mjs')
+    for (const project of await listProjects()) {
+      const repoDir = shadowRepoDir(project.name)
+      try { await fs.promises.access(join(repoDir, '.git')) } catch (error) {
+        if (error.code === 'ENOENT') continue
+        throw error
+      }
+      try {
+        await feedVersionCommitted({ project: project.name, repoDir }, async job => {
+          let result
+          do { result = await fleetSearchStore.backfillDocHistory(job) } while (result.more)
+          return result
+        })
+      } catch (error) {
+        // Its durable prefix resumes on the next boot; keep filling the other projects.
+        console.error(`[doc-history] backfill of ${project.name} failed: ${error?.message || error}`)
+      }
+    }
+  })().catch(error => console.error(`[doc-history] startup backfill failed: ${error?.message || error}`))
   if (useTls) console.log(`  TLS: ${TLS_CERT}`)
   console.log(`  Projects: ${PROJECTS_DIR}`)
   if (existsSync(distDir)) {

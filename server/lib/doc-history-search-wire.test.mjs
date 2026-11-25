@@ -80,7 +80,7 @@ function request(ws, id, type, payload) {
 // A server with the project, its shadow history, and (when `index`) that
 // history in the document index. Everything lives in one temp directory
 // outside the checkout, its config included.
-async function withServer({ index }, fn) {
+async function withServer({ index, projectAgent = false }, fn) {
   const dir = mkdtempSync(join(tmpdir(), 'tlda-doc-history-wire-'))
   const configDir = join(dir, 'config')
   mkdirSync(configDir)
@@ -102,6 +102,7 @@ async function withServer({ index }, fn) {
   const dbPath = join(dir, 'fleet.db')
   const store = new FleetStore(dbPath, { taskDoc: false })
   await store.upsertAgent({ id: 'fleet:skip', friendly_name: 'skip', registered_at: '2026-09-20T00:00:00.000Z' })
+  if (projectAgent) await store.upsertAgent({ id: 'fleet:project-worker', friendly_name: 'project-worker', labels: [`project:${PROJECT}`] })
   if (index) {
     const { backfillShadowRepo } = await import('./doc-history-index.mjs')
     const { DocHistoryStore, docHistoryDbPath } = await import('./doc-history-store.mjs')
@@ -116,6 +117,7 @@ async function withServer({ index }, fn) {
     cwd: join(import.meta.dirname, '..', '..'),
     env: {
       ...process.env,
+      TLDA_ENV: 'test',
       TLDA_CONFIG_DIR: configDir,
       HOST: '127.0.0.1', PORT: String(port), PROJECTS_DIR: join(dir, 'projects'),
       TLDA_FLEET_DB: dbPath, TLDA_DEV_SERVER: '1', TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1',
@@ -139,7 +141,7 @@ async function withServer({ index }, fn) {
   } finally {
     ws?.close()
     child.kill('SIGTERM')
-    await new Promise(resolve => child.once('exit', resolve))
+    if (child.exitCode == null && child.signalCode == null) await new Promise(resolve => child.once('exit', resolve))
     removeTempDir(dir)
   }
 }
@@ -152,6 +154,19 @@ async function search(ws, text) {
   })
   return result.results
 }
+
+test('server startup indexes earlier versions without a version-committed event', { timeout: 180_000 }, async () => {
+  await withServer({ index: false }, async (ws, { c1 }) => {
+    let rows = []
+    const deadline = Date.now() + 10_000
+    do {
+      rows = await search(ws, 'type:document potential outcome distributions overlap')
+      if (rows.some(row => row.versionStatus === 'removed')) break
+      await new Promise(resolve => setTimeout(resolve, 50))
+    } while (Date.now() < deadline)
+    assert.ok(rows.some(row => row.versionStatus === 'removed' && row.lastVersion.hash === c1), JSON.stringify(rows))
+  })
+})
 
 test('`type:document` answers NOW and REMOVED places, each with its pinned version link', { timeout: 180_000 }, async () => {
   await withServer({ index: true }, async (ws, { c1, c2 }) => {
@@ -170,6 +185,35 @@ test('`type:document` answers NOW and REMOVED places, each with its pinned versi
       assert.match(row.label, /NOW/)
     }
     assert.ok(rows.every(row => row.type === 'document_content'))
+  })
+})
+
+test('document project filters select places without requiring a matching project agent', { timeout: 180_000 }, async () => {
+  await withServer({ index: true }, async ws => {
+    for (const query of [
+      `type:document project:${PROJECT} potential outcome distributions`,
+      `project:${PROJECT} type:document potential outcome distributions`,
+      `type:document (project:other | project:${PROJECT}) potential outcome distributions`,
+      `type:document !project:other potential outcome distributions`,
+    ]) {
+      const rows = await search(ws, query)
+      assert.ok(rows.length > 0, `${query}: no documents`)
+      assert.ok(rows.every(row => row.type === 'document_content' && row.project === PROJECT), query)
+      assert.ok(rows.some(row => row.versionStatus === 'removed'), `${query}: removed place missing`)
+      assert.ok(rows.every(row => row.historyUrl), `${query}: pinned links missing`)
+    }
+    assert.deepEqual(await search(ws, 'type:document project:other potential outcome distributions'), [])
+    assert.deepEqual(await search(ws, `type:document project:${PROJECT}`), [])
+    assert.deepEqual(await search(ws, `type:document project:${PROJECT} since:2027-01-01 potential outcome distributions`), [])
+    assert.deepEqual(await search(ws, `type:document project:${PROJECT} from:skip potential outcome distributions`), [])
+  })
+})
+
+test('an empty document query cannot leak the project agents that an untyped query finds', { timeout: 180_000 }, async () => {
+  await withServer({ index: false, projectAgent: true }, async ws => {
+    const identities = await search(ws, `project:${PROJECT}`)
+    assert.ok(identities.some(row => row.type === 'project_agent' && row.id === 'fleet:project-worker'), JSON.stringify(identities))
+    assert.deepEqual(await search(ws, `type:document project:${PROJECT}`), [])
   })
 })
 

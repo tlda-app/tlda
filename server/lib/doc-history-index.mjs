@@ -92,7 +92,9 @@ export const DOC_HISTORY_SCHEMA = `
 const textHash = text => createHash('sha1').update(text).digest('hex')
 
 export function docHistoryState(db, project) {
-  return db.prepare('SELECT seq, hash, ts FROM doc_versions WHERE project = ? ORDER BY seq DESC LIMIT 1').get(project) || null
+  return db.prepare(`SELECT seq, hash, ts,
+    (SELECT COUNT(*) FROM doc_versions WHERE project = ?) AS versions
+    FROM doc_versions WHERE project = ? ORDER BY seq DESC LIMIT 1`).get(project, project) || null
 }
 
 export function docBlobsKnown(db, blobs) {
@@ -249,9 +251,14 @@ export function searchDocHistory(db, query, options = {}) {
   if (!ftsTerms.length) return { rows: [], heads, candidates: 0 }
 
   const ftsQuery = ftsTerms.map(term => `"${term.replace(/"/g, '""')}"`).join(' ')
+  const projectPredicate = project ? `EXISTS (
+    SELECT 1 FROM doc_blob_blocks bb JOIN doc_presence p ON p.blob = bb.blob
+    WHERE bb.block_id = b.id AND p.project = ?
+  )` : null
   const blocks = db.prepare(
-    'SELECT b.id, b.text FROM doc_blocks_fts JOIN doc_blocks b ON b.id = doc_blocks_fts.rowid WHERE doc_blocks_fts MATCH ? LIMIT ?',
-  ).all(ftsQuery, candidateLimit)
+    `SELECT b.id, b.text FROM doc_blocks b JOIN doc_blocks_fts ON b.id = doc_blocks_fts.rowid
+      WHERE doc_blocks_fts MATCH ? ${projectPredicate ? `AND ${projectPredicate}` : ''} LIMIT ?`,
+  ).all(ftsQuery, ...(project ? [project] : []), candidateLimit)
   const matched = new Map()
   for (const block of blocks) {
     const lower = block.text.toLowerCase()
@@ -567,16 +574,18 @@ export function feedVersionCommitted(job, index = indexShadowCommit) {
 }
 
 /**
- * Rebuild one project's history in the index, oldest commit first, with the
- * same function the feeder uses. Clears the project's versions and spans
- * first; paragraph text already indexed is reused. Walks until it reaches the
- * tip, including commits made while it ran.
+ * Fill one project's history, oldest unindexed commit first, with the feeder.
+ * A complete prefix resumes as-is. An index that began at a later build (or
+ * skipped a build) must replace its spans from the start; blob text is reused.
+ * `maxVersions` lets the production caller yield the search child after each
+ * commit, so a whole repo cannot occupy one request's execution bound.
  */
-export async function backfillShadowRepo({ project, repoDir, store, onVersion = null }) {
+export async function backfillShadowRepo({ project, repoDir, store, onVersion = null, maxVersions = Infinity }) {
   if (backfilling.has(project)) throw new Error(`a backfill of ${project} is already running in this process`)
   backfilling.add(project)
   try {
-    await store.clearDocHistoryProject(project)
+    const initial = await store.docHistoryState(project)
+    if (initial && initial.versions !== initial.seq) await store.clearDocHistoryProject(project)
     let versions = 0
     for (;;) {
       const state = await store.docHistoryState(project)
@@ -595,6 +604,7 @@ export async function backfillShadowRepo({ project, repoDir, store, onVersion = 
         const result = await indexShadowCommit({ project, repoDir, hash, store })
         versions++
         onVersion?.(result)
+        if (versions >= maxVersions) return { project, versions, more: true }
       }
     }
     return { project, versions }

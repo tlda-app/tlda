@@ -159,13 +159,45 @@ test('the backfill walks a shadow repo oldest first with the feeder and ends at 
     assert.deepEqual(result, { project: 'nsw', versions: 3 })
     assert.deepEqual(seen, ['tree', 'diff', 'diff'])
     assert.deepEqual(spans(filled.store, 'nsw'), spans(fed.store, 'nsw'))
-    // Re-running rebuilds the same rows rather than stacking a second copy.
-    await backfillShadowRepo({ project: 'nsw', repoDir: filled.repo, store: filled.store })
+    // Re-running does no indexing, and keeps the same spans.
+    assert.deepEqual(await backfillShadowRepo({ project: 'nsw', repoDir: filled.repo, store: filled.store }), { project: 'nsw', versions: 0 })
     assert.deepEqual(spans(filled.store, 'nsw'), spans(fed.store, 'nsw'))
   } finally {
     await fed.done()
     await filled.done()
   }
+})
+
+test('backfill resumes a prefix, repairs a previously indexed tail, and yields after one version', async () => {
+  const { repo, store, done } = scratch()
+  try {
+    const c1 = commitBuild(repo, { 'a.qmd': 'alpha old paragraph\n' }, '2026-11-01T00:00:00Z')
+    commitBuild(repo, { 'a.qmd': 'alpha new paragraph\n' }, '2026-11-02T00:00:00Z')
+    const c3 = commitBuild(repo, { 'b.qmd': 'beta paragraph\n' }, '2026-11-03T00:00:00Z')
+    await indexShadowCommit({ project: 'p', repoDir: repo, hash: c3, store })
+    assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM doc_versions WHERE project = ?').get('p').n, 1)
+    assert.deepEqual(await backfillShadowRepo({ project: 'p', repoDir: repo, store, maxVersions: 1 }), { project: 'p', versions: 1, more: true })
+    assert.equal(store.docHistoryState('p').hash, c1)
+    const seen = []
+    assert.deepEqual(await backfillShadowRepo({ project: 'p', repoDir: repo, store, onVersion: r => seen.push(r.seq) }), { project: 'p', versions: 2 })
+    assert.deepEqual(seen, [2, 3])
+    assert.equal(store.searchDocHistory('alpha old').rows[0].versionStatus, 'removed')
+    assert.deepEqual(await backfillShadowRepo({ project: 'p', repoDir: repo, store }), { project: 'p', versions: 0 })
+  } finally { await done() }
+})
+
+test('a history project filter applies before the candidate limit', async () => {
+  const { repo, store, done } = scratch()
+  try {
+    const first = commitBuild(repo, { 'a.qmd': 'variance in another project\n' }, '2026-11-01T00:00:00Z')
+    await indexShadowCommit({ project: 'other', repoDir: repo, hash: first, store })
+    const second = commitBuild(repo, { 'a.qmd': 'variance in the requested project\n' }, '2026-11-02T00:00:00Z')
+    await indexShadowCommit({ project: 'requested', repoDir: repo, hash: second, store })
+    const rows = store.searchDocHistory('variance', { project: 'requested', candidateLimit: 1 }).rows
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0].project, 'requested')
+    assert.deepEqual(store.searchDocHistory('variance', { project: 'missing', candidateLimit: 1 }).rows, [])
+  } finally { await done() }
 })
 
 test('type:document rows: a current-source hit is marked NOW and pinned; REMOVED places keep room on a full page', () => {
