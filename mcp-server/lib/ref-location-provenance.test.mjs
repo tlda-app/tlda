@@ -14,7 +14,9 @@ function fixture() {
   }))
   const files = { 'paper.tex': '', 'supp.tex': '', 'part.tex': '% \\label{lem:sample}\n\\label{lem:sample}' }
   const history = { version, sourceRevision: revision, input, producerAcceptSeq: 9 }
+  const calls = []
   const reader = createDocumentReader({ serverFetch: async (url, opts) => {
+    calls.push(url)
     const { pathname, searchParams } = new URL(url, 'http://fixture.invalid')
     if (pathname === '/api/projects/demo') return { mainFile: 'paper.tex', targets }
     if (pathname.endsWith('/files')) return { files: Object.keys(files) }
@@ -31,7 +33,7 @@ function fixture() {
     const result = await reader.readSource({ project: 'demo', ref: 'lem:sample', include: 'location', ...args })
     return result.isError ? result.content[0].text : JSON.parse(result.content[0].text)
   }
-  return { maps, files, history, read }
+  return { maps, files, history, read, calls, reader }
 }
 
 test('ref keeps local pages and derives viewer pages from the same producer in target order', async () => {
@@ -72,4 +74,45 @@ test('legacy local page is marked and ambiguity never produces a verified locati
   maps[0].labels.length = 0
   files['paper.tex'] = files['part.tex']
   assert.match(await read(), /ambiguous source declaration/)
+})
+
+test('duplicate declarations require a choice and each selector keeps its own publication and source', async () => {
+  const { maps, files, history, read, reader } = fixture()
+  files['paper.tex'] = '\\label{lem:sample}'
+  maps[0].labels = [{ label: 'lem:sample', number: 'A', page: 5 }]
+  const request = { project: 'demo', ref: 'lem:sample', include: 'location', version }
+  const ambiguous = async () => {
+    const result = await reader.readSource(request)
+    assert.equal(result.isError, true)
+    return result.structuredContent.candidates
+  }
+  const choices = await ambiguous()
+  assert.deepEqual(choices.map(c => [c.target,c.file,c.line,c.number,c.localPage,c.producer.acceptSeq]),
+    [['paper','paper.tex',1,'A',5,9], ['supp','part.tex',2,'1',3,9]])
+  for (const selector of [{ file: 'paper.tex' }, { target: 'paper' }, { target: 'paper', file: 'paper.tex' }]) {
+    const hit = await read({ version, ...selector })
+    assert.deepEqual([hit.root,hit.line,hit.page,hit.viewerPage], ['paper.tex',1,5,5])
+  }
+  const supplement = await read({ version, target: 'supp' })
+  assert.deepEqual([supplement.file,supplement.page,supplement.viewerPage], ['part.tex',3,10])
+  assert.match(await read({ file:'part.tex', target:'paper' }), /not recorded/)
+  maps[0].publication.acceptSeq++
+  assert.deepEqual((await ambiguous()).map(c => c.target), ['supp'])
+  const stale = await read({ version, file:'paper.tex' })
+  assert.equal(stale.line, 1)
+  assert.equal(stale.page, null)
+  assert.equal((await read({ version, target:'supp' })).viewerPage, null)
+  history.input = 'f'.repeat(40)
+  assert.deepEqual(await ambiguous(), [])
+})
+
+test('selectors cannot authorize unrelated or escaping source reads', async () => {
+  const { read, calls, maps } = fixture()
+  maps[1].pages[3].push({ file:'../private.tex', line:1 })
+  for (const file of ['../private.tex', '/private.tex', 'C:/private.tex', 'outside.tex']) {
+    assert.equal(typeof await read({file}), 'string')
+  }
+  assert.match(await read({ target:'../private' }), /unknown target/)
+  await read({ target:'supp' })
+  assert.equal(calls.some(url => /private|outside/.test(url)), false)
 })
