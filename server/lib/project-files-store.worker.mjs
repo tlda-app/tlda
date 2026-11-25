@@ -443,7 +443,7 @@ function searchContent(query, options = {}) {
       const timestamp = projectSearchTimestamp(project)
       // The places in the file, not the file: up to three passages each, at
       // their line, with the page a card of that place shows.
-      const passages = documentPassages(entry.text, terms, q.toLowerCase()).slice(0, 3)
+      const passages = documentPassages(entry.text, terms, q.toLowerCase(), 3)
       if (passages.length === 0) continue
       if (pages === null || pagesFor !== entry.project) { pages = readProjectPages(entry.project); pagesFor = entry.project }
       const cardPage = entry.file ? cardPageFor(entry.project, entry.file, pages) : null

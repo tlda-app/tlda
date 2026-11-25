@@ -31,12 +31,14 @@ export function documentBlocks(text) {
  * the phrase itself beats scattered words, and fewer paragraphs beat more.
  * Passages never overlap.
  */
-export function documentPassages(text, terms, phrase = '') {
+export function documentPassages(text, terms, phrase = '', limit = Infinity) {
   const want = terms.filter(Boolean)
   if (want.length === 0) return []
   const blocks = documentBlocks(text)
   const lower = blocks.map(block => block.text.toLowerCase())
   const found = []
+  const bestScore = (phrase ? 80 : 0) + (MAX_SPAN - 1) * 15
+  let bestCount = 0
   for (let i = 0; i < blocks.length; i++) {
     if (!want.some(term => lower[i].includes(term))) continue
     let j = i
@@ -47,15 +49,19 @@ export function documentPassages(text, terms, phrase = '') {
     }
     if (!want.every(term => joined.includes(term))) continue
     const span = j - i + 1
+    const score = (phrase && joined.replace(/\s+/g, ' ').includes(phrase) ? 80 : 0) + (MAX_SPAN - span) * 15
     found.push({
       line: blocks[i].start,
       endLine: blocks[j].end,
       text: blocks.slice(i, j + 1).map(block => block.text).join('\n\n'),
-      score: (phrase && joined.replace(/\s+/g, ' ').includes(phrase) ? 80 : 0) + (MAX_SPAN - span) * 15,
+      score,
     })
+    // Later lines lose ties. Once the requested slots have maximum scores,
+    // no subsequent passage can enter the result.
+    if (score === bestScore && ++bestCount === limit) break
     i = j
   }
-  return found.sort((a, b) => (b.score - a.score) || (a.line - b.line))
+  return found.sort((a, b) => (b.score - a.score) || (a.line - b.line)).slice(0, limit)
 }
 
 /** A window of `text` around the first place the query or a term occurs. */

@@ -35,3 +35,11 @@ test('the phrase itself ranks first', () => {
   assert.equal(hits[0].line, 3)
   assert.ok(hits[0].score >= 80)
 })
+
+test('bounded passages preserve later higher scores and earliest ties', () => {
+  const text = ['alpha', 'beta', 'beta alpha', ...Array(8).fill('alpha beta')].join('\n\n')
+  for (const phrase of ['', 'alpha beta', 'absent']) {
+    const all = documentPassages(text, ['alpha', 'beta'], phrase)
+    for (const limit of [1, 3, 20]) assert.deepEqual(documentPassages(text, ['alpha', 'beta'], phrase, limit), all.slice(0, limit))
+  }
+})
