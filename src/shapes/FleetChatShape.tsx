@@ -47,7 +47,7 @@ import { activityGroupCacheKey } from './chat-render-cache-key'
 // @ts-ignore — vanilla JS module
 import { highlightSyntax, langFromFilePath, renderMarkdown as renderMarkdownUtil } from '../fleet/utils.mjs'
 // @ts-ignore — vanilla JS module
-import { initVoice, setVoiceTarget, resetTranscript, restartRecording, toggleRecording, sendCurrentText, isRecording, onRecordingChange, dumpVoiceTarget } from '../voice.mjs'
+import { initVoice, setVoiceTarget, resetTranscript, restartRecording, toggleRecording, sendCurrentText, submitWhenVoiceFinal, isRecording, onRecordingChange, dumpVoiceTarget } from '../voice.mjs'
 // @ts-ignore — vanilla JS module
 import { getAgents, getHumanId, getHumanName, getDeviceId, getLastViewingContext, isDeviceReady, updateEventById, sendViewingContext, setViewingEnrichFn, setFleetEventsLiveTailPinned, clearFleetEventsLiveTailPinned, oldestBufferedEventTimestamp, recordBrowserActivityRendered, fleetDurable, fleetEphemeral, sendKey, getLastEventId, convertChatEvent, noteRenameFilterRewrite } from '../fleet/fleet-data.mjs'
 // Deliberately NOT calling forgetPanel() on unmount: a panel's tail state
@@ -9042,9 +9042,12 @@ function FleetChatInner({ shape }: { shape: any }) {
             document.body,
           )}
           <SendHint
-            filter={filter}
             sendTargets={sendTargets}
             inputRef={inputRef}
+            onSubmit={() => {
+              const target = composerVoiceTargetSnapshotRef.current?.()
+              if (target && !submitWhenVoiceFinal(() => target.submitCurrent())) target.submitCurrent()
+            }}
             onInterruptTier={(tier) => runInterruptTierRef.current(tier, 'rail')}
             onActivateVoice={() => {
               const ta = inputRef.current as HTMLTextAreaElement | null
@@ -9542,24 +9545,28 @@ export function computeInterruptDragTier({
 }
 
 function SendHint({
-  filter: _filter,
   sendTargets,
   inputRef,
+  onSubmit,
   onInterruptTier,
   onActivateVoice,
 }: {
-  filter: [string, string][][]
   sendTargets: string[]
   inputRef: React.RefObject<HTMLTextAreaElement | null>
+  onSubmit: () => void
   onInterruptTier: (tier: number) => void
   onActivateVoice?: () => void
 }) {
   // kind: '' (hidden) | 'empty' (no text, show target) | 'newline' | 'enter'
   const [kind, setKind] = useState<'' | 'empty' | 'newline' | 'enter'>('')
+  const [hasText, setHasText] = useState(false)
   // Tier under the finger while dragging up; 0 = not dragging or below the
   // first detent.
   const [dragTier, setDragTier] = useState(0)
-  const dragRef = useRef<{ startY: number; step: number; tier: number; chatTop: number | null } | null>(null)
+  const dragRef = useRef<{
+    pointerId: number; startX: number; startY: number; step: number
+    tier: number; moved: boolean; chatTop: number | null
+  } | null>(null)
 
   const hasTargets = sendTargets.length > 0
 
@@ -9580,6 +9587,8 @@ function SendHint({
   // guessed.
   const onPointerDown = useCallback((e: React.PointerEvent) => {
     stopEventPropagation(e)
+    if (e.button !== 0 || !e.isPrimary || dragRef.current) return
+    e.preventDefault() // Keep the textarea's focus and selection during a tap or pull.
     onActivateVoice?.()
     const ta = inputRef.current as HTMLTextAreaElement | null
     if (!hasTargets) {
@@ -9591,13 +9600,13 @@ function SendHint({
     const chatEl = (e.currentTarget as HTMLElement).closest('.fleet-chat-shape, .tl-shape') as HTMLElement | null
     const chatRect = chatEl ? chatEl.getBoundingClientRect() : null
     const chatTop = chatRect && chatRect.height > 0 ? chatRect.top : null
-    dragRef.current = { startY: e.clientY, step, tier: 0, chatTop }
+    dragRef.current = { pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, step, tier: 0, moved: false, chatTop }
     ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
   }, [hasTargets, inputRef, onActivateVoice])
 
   const onPointerMove = useCallback((e: React.PointerEvent) => {
     const d = dragRef.current
-    if (!d) return
+    if (!d || d.pointerId !== e.pointerId) return
     stopEventPropagation(e)
     const tier = computeInterruptDragTier({
       startY: d.startY,
@@ -9605,37 +9614,35 @@ function SendHint({
       step: d.step,
       chatTop: d.chatTop,
     })
+    if (tier > 0 || Math.hypot(e.clientX - d.startX, e.clientY - d.startY) > 16) d.moved = true
     if (tier !== d.tier) { d.tier = tier; setDragTier(tier) }
   }, [])
 
-  const endDrag = useCallback((e: React.PointerEvent) => {
+  const activate = () => {
+    const ta = inputRef.current
+    onActivateVoice?.()
+    if (hasTargets && ta?.value.trim()) onSubmit()
+    else ta?.focus()
+  }
+
+  const endDrag = (e: React.PointerEvent) => {
     const d = dragRef.current
-    if (!d) return
+    if (!d || d.pointerId !== e.pointerId) return
     stopEventPropagation(e)
     dragRef.current = null
     setDragTier(0)
-    try { (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId) } catch { /* pointer already gone */ }
+    if (e.type !== 'pointerup') return
     if (d.tier >= 1) {
       onInterruptTier(d.tier)
       return
     }
-    onActivateVoice?.()
-    const ta = inputRef.current as HTMLTextAreaElement | null
-    if (ta && document.activeElement !== ta) ta.focus()
-  }, [inputRef, onActivateVoice, onInterruptTier])
-
-  const dragProps = hasTargets ? {
-    onPointerDown,
-    onPointerMove,
-    onPointerUp: endDrag,
-    onPointerCancel: endDrag,
-  } : {
-    onPointerDown,
+    if (!d.moved && Math.hypot(e.clientX - d.startX, e.clientY - d.startY) <= 16) activate()
   }
 
   const update = useCallback(() => {
     const el = inputRef.current as HTMLTextAreaElement | null
     const val = el?.value ?? ''
+    setHasText(Boolean(val.trim()))
     if (!val) {
       setKind(hasTargets ? 'empty' : '')
       return
@@ -9666,25 +9673,11 @@ function SendHint({
     }
   }, [inputRef, update])
 
-  // Mid-drag the hint says which tier is armed, so releasing is never a guess.
-  if (dragTier > 0) {
-    return (
-      <span
-        className={`fleet-chat-send-hint send-hint-arming send-hint-arming-${dragTier}`}
-        {...dragProps}
-      >
-        {INTERRUPT_TIER_LABEL[dragTier]}
-      </span>
-    )
-  }
-
-  if (kind === '') return null
-  if (kind === 'newline') return <span className="fleet-chat-send-hint" {...dragProps}>↵ newline</span>
+  if (kind === '' && dragTier === 0) return null
 
   // 'empty' and 'enter' both show the target list. 'enter' prefixes the ↵ glyph; with no targets
   // it's just ↵.
   const enterPrefix = kind === 'enter' ? '↵ ' : ''
-  if (!hasTargets) return <span className="fleet-chat-send-hint" {...dragProps}>↵</span>
 
   const targets = sendTargets.map((t, i) => (
     <span key={t} className="send-hint-target" style={{ display: 'inline-flex', alignItems: 'center' }}>
@@ -9694,13 +9687,24 @@ function SendHint({
   ))
 
   return (
-    <span
-      className="fleet-chat-send-hint"
-      style={{ display: 'inline-flex', alignItems: 'center', gap: 0 }}
-      {...dragProps}
+    <button
+      type="button"
+      className={`fleet-chat-send-hint${dragTier ? ` send-hint-arming send-hint-arming-${dragTier}` : ''}`}
+      aria-label={hasTargets && hasText ? 'Send message' : 'Focus composer'}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={endDrag}
+      onPointerCancel={endDrag}
+      onLostPointerCapture={endDrag}
+      onClick={e => {
+        stopEventPropagation(e)
+        if (e.detail === 0) activate() // Keyboard and assistive activation. Pointers already acted on release.
+      }}
     >
-      {enterPrefix}→&nbsp;{targets}
-    </span>
+      {dragTier > 0 ? INTERRUPT_TIER_LABEL[dragTier]
+        : kind === 'newline' ? '↵ newline'
+        : hasTargets ? <>{enterPrefix}→&nbsp;{targets}</> : '↵'}
+    </button>
   )
 }
 
