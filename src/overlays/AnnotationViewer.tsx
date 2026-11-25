@@ -319,6 +319,13 @@ export function AnnotationViewer({
         const shape = mainEditor.getShape(opened.shapeId)
         const bounds = shape && mainEditor.getShapePageBounds(opened.shapeId)
         if (!shape || !bounds) throw new Error('The opened document has no visible canvas destination.')
+        if (data.frame.reading) {
+          focusReadingCard(mainEditor, opened.shapeId)
+          dispatchManagedAnnotationViewerHide()
+          setData(null)
+          setState('hovering')
+          return
+        }
         const cam = mainEditor.getCamera()
         const documents = spatialWorldDocuments(mainEditor)
         const sourceDocument = currentSpatialDocument(mainEditor, documents)
@@ -338,13 +345,10 @@ export function AnnotationViewer({
         // Markdown's existing panel placement uses the HUD when present.
         // Moving the document camera cannot focus a HUD panel. Cards and
         // panels without the HUD are ordinary canvas destinations.
-        if (data.frame.reading) focusReadingCard(mainEditor, opened.shapeId)
-        else {
-          if ((shape.type as string) !== 'fleet-docview' || !getHudEditor()) {
-            mainEditor.centerOnPoint(bounds.center, { animation: { duration: 300 } })
-          }
-          mainEditor.select(opened.shapeId)
+        if ((shape.type as string) !== 'fleet-docview' || !getHudEditor()) {
+          mainEditor.centerOnPoint(bounds.center, { animation: { duration: 300 } })
         }
+        mainEditor.select(opened.shapeId)
         forwardViewStackRef.current = []
         syncNavDepth()
         setState('navigated')

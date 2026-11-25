@@ -63,7 +63,7 @@ test('open and return through the ordinary card, with independent versions and s
   let selected = [], camera = { x: 0, y: 0, z: 1 }, count = 0
   Object.assign(editor, {
     markHistoryStoppingPoint() {}, select(id) { selected = [id] },
-    getSelectedShapeIds: () => selected, getCurrentPageId: () => 'page:workspace',
+    getOnlySelectedShapeId: () => selected.length === 1 ? selected[0] : null, getSelectedShapeIds: () => selected, getCurrentPageId: () => 'page:workspace',
     getCamera: () => camera, setCamera: c => { camera = c },
     getViewportScreenBounds: () => ({ width: window.innerWidth, height: window.innerHeight }),
     getBaseZoom: () => 1, options: { zoomToFitPadding: 32 }, zoomToBounds: Editor.prototype.zoomToBounds,
@@ -91,7 +91,7 @@ test('open and return through the ordinary card, with independent versions and s
     '../stores/svgTextStore': store })
   const shared = load('../src/shapes/SharedFileBody.tsx', { tldraw, './LeanSourceBody': { LeanSourceBody } })
   const doc = load('../src/shapes/InlineDocShape.tsx', { ...common, './SharedFileBody': shared,
-    '../../shared/doc-place.mjs': { parseDocPlace: () => null }, '../authToken': { appendToken: url => url },
+    '../appCameraMoves': load('../src/appCameraMoves.ts', {}), '../../shared/doc-place.mjs': { parseDocPlace: () => null }, '../authToken': { appendToken: url => url },
     './DocumentDownloadButton': { DocumentDownloadButton: () => null } }, true)
   const wm = load('../src/wm/managed-surfaces.ts', { '../../packages/tldraw-wm/src/managed-surfaces.ts': load('../packages/tldraw-wm/src/managed-surfaces.ts', {}) })
   const surface = load('../src/wm/annotation-viewer-surface.ts', { './managed-surfaces.ts': wm }, true)
@@ -144,7 +144,8 @@ test('open and return through the ordinary card, with independent versions and s
   for (const [width, height, initialZoom] of [[1600,900,0.7],[1120,760,0.5],[1600,900,1],[1120,760,1]]) {
     window.innerWidth = width; window.innerHeight = height
     for (const action of ['link','eye']) {
-      camera = { x: 0, y: 0, z: initialZoom }
+      camera = { x: 47, y: -15, z: initialZoom }
+      const departure = { ...camera }
       const papers = paperIds()
       let shape
       if (action === 'link') shape = await openCard()
@@ -168,10 +169,16 @@ test('open and return through the ordinary card, with independent versions and s
       assert.deepEqual([x,y,shape.props.w,shape.props.h], [(width-520)/2,(height-420)/2,520,420])
       assert.equal(document.querySelector('#card pre').textContent, author)
       assert.deepEqual(paperIds(), papers)
-      await act(async () => { press(document.querySelector('#card [title="Close"]'), 'pointerdown') })
+      const dismiss = initialZoom === 1 ? 'Escape' : 'Close'
+      await act(async () => {
+        if (dismiss === 'Close') press(document.querySelector('#card [title="Close"]'), 'pointerdown')
+        else window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      })
+      assert.deepEqual(camera, departure, 'the comparison camera returns immediately on dismiss')
+      assert.equal(document.querySelector('.annotation-viewer-return-hud'), null)
       assert.equal(editor.getShape(shape.id), null)
       assert.deepEqual(paperIds(), papers)
-      t.diagnostic(width+'×'+height+' from '+initialZoom+'× via '+action+' → '+x+','+y+' 520×420 at 1×')
+      t.diagnostic(width+'×'+height+' from '+initialZoom+'× via '+action+' → '+x+','+y+' 520×420 at 1×; '+dismiss+' → '+JSON.stringify(camera))
     }
   }
   const pinned = await openCard()

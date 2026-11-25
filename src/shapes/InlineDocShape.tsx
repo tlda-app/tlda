@@ -27,6 +27,7 @@ import { parseDocPlace } from '../../shared/doc-place.mjs'
 import { resolveSlideFrame } from '../slideFramePlace'
 import { log } from '../logger'
 import { SlideIframePreview } from '../overlays/SlideIframePreview'
+import { focusWithCameraReturn, returnFromCameraFocus } from '../appCameraMoves'
 import { pinnedSourceUrl, type PaperLink } from '../leanReading'
 import { SharedFileBody } from './SharedFileBody'
 import { documentSourceFile } from './document-download.mjs'
@@ -171,7 +172,7 @@ export function createReadingCard(editor: Editor, link: PaperLink, paperOffsetY:
 
 export function focusReadingCard(editor: Editor, id: TLShapeId) {
   const bounds = editor.getShapePageBounds(id)
-  if (bounds) editor.zoomToBounds(bounds, { targetZoom: 1, immediate: true })
+  if (bounds) focusWithCameraReturn(editor, id, () => editor.zoomToBounds(bounds, { targetZoom: 1, immediate: true }))
   editor.select(id)
 }
 
@@ -550,10 +551,27 @@ function cardSlidePlace(url: string, deck: boolean, line?: number, file?: string
   return line ? { kind: 'line', line, ...(file ? { file } : {}) } : { kind: 'slide', slideId: '' }
 }
 
-function CloseDocCard({ shapeId }: { shapeId: TLShapeId }) {
+function CloseDocCard({ shapeId, reading = false }: { shapeId: TLShapeId; reading?: boolean }) {
   const editor = useEditor()
+  useEffect(() => {
+    if (!reading) return
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || editor.getOnlySelectedShapeId() !== shapeId ||
+        document.querySelector('.annotation-viewer') || (event.target instanceof Element && event.target.closest('input, textarea, [contenteditable="true"], [role="dialog"]'))) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      returnFromCameraFocus(editor, shapeId)
+      editor.deleteShapes([shapeId])
+    }
+    window.addEventListener('keydown', escape, true)
+    return () => window.removeEventListener('keydown', escape, true)
+  }, [editor, reading, shapeId])
   return <div className="doc-card-ctl doc-card-close" title="Close"
-    onPointerDown={event => { stopEventPropagation(event); editor.deleteShapes([shapeId]) }}>×</div>
+    onPointerDown={event => {
+      stopEventPropagation(event)
+      if (reading) returnFromCameraFocus(editor, shapeId)
+      editor.deleteShapes([shapeId])
+    }}>×</div>
 }
 
 function InlineDocFrame({ shape, deck = false, resolving = false }: { shape: any; deck?: boolean; resolving?: boolean }) {
@@ -590,7 +608,7 @@ function InlineDocFrame({ shape, deck = false, resolving = false }: { shape: any
         onPointerMove={stopEventPropagation}
         onPointerUp={stopEventPropagation}
       >
-        {shape.meta?.leanReading && <CloseDocCard shapeId={shape.id} />}
+        {shape.meta?.leanReading && <CloseDocCard shapeId={shape.id} reading />}
         <DocumentDownloadButton url={url} />
         {hasTitle && (
           <div style={{
