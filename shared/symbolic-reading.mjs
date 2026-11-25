@@ -47,6 +47,44 @@ export function parseSymbolicBlocks(content) {
   }))
 }
 
+// A header identifies the TeX scope. Consecutive quote lines may describe one
+// proof, but a later quote introducing a new declaration starts a new reading.
+export function readingsInHeader(header) {
+  if (header.quotes.length < 2) return [header]
+  const lines = header.text.split('\n')
+  const code = maskLeanNonCode(header.text).split('\n')
+  const declaration = /^(?:(?:private|protected|noncomputable|unsafe|partial|nonrec|meta)\s+)*(?:theorem|lemma|def|abbrev|example|instance|opaque|axiom|structure|class|inductive)\b/
+  const starts = [0]
+  let q = 0, pending = null, previousDeclaration = null
+  for (let i = 0; i < lines.length; i++) {
+    if (header.quotes[q]?.line === header.startLine + i) {
+      pending ??= q
+      q++
+      continue
+    }
+    const command = code[i].trim().replace(/^(?:@\[[^\]]*\]\s*)+/u, '')
+    if (!command) continue
+    if (declaration.test(command)) {
+      const indent = code[i].search(/\S/)
+      if (pending !== null) {
+        const quoteLine = header.quotes[pending].line - header.startLine
+        // An indented quote inside a proof is not a new top-level reading.
+        if (previousDeclaration === indent && lines[quoteLine].search(/\S/) === indent) starts.push(pending)
+        previousDeclaration = indent
+      }
+    }
+    pending = null
+  }
+  if (starts.length === 1) return [header]
+  return starts.map((from, i) => {
+    const until = starts[i + 1]
+    const startLine = i ? header.quotes[from].line : header.startLine
+    const endLine = until === undefined ? header.endLine : header.quotes[until].line - 1
+    return { ...header, quotes: header.quotes.slice(from, until), startLine, endLine,
+      text: lines.slice(startLine - header.startLine, endLine - header.startLine + 1).join('\n') }
+  })
+}
+
 /** Preserve source offsets, including escaped percent signs. */
 export function maskTexComments(content) {
   return String(content || '').split('\n').map(line => {

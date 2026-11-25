@@ -7,7 +7,7 @@ import { existsSync, createReadStream, readFileSync, statSync, renameSync, rmSyn
 import { open } from 'node:fs/promises'
 import { join } from 'node:path'
 import { scanTexDependencyClosure } from '../../shared/tex-deps.mjs'
-import { parseSymbolicBlocks, texReadingScopes, matchReadingQuotes } from '../../shared/symbolic-reading.mjs'
+import { parseSymbolicBlocks, readingsInHeader, texReadingScopes, matchReadingQuotes } from '../../shared/symbolic-reading.mjs'
 
 const commit = /^[a-f0-9]{40}$/
 const digest = bytes => createHash('sha256').update(bytes).digest('hex')
@@ -40,7 +40,7 @@ export function readingBlocksFor({ sources, companions, associations }) {
     const owned = associations.filter(a => a.path === companion.file)
     if (!owned.length) continue
     const sha256 = digest(companion.content)
-    for (const block of parseSymbolicBlocks(companion.content)) {
+    for (const block of parseSymbolicBlocks(companion.content).flatMap(readingsInHeader)) {
       const file = owned.find(a => a.label === block.label)?.file
       if (!file) continue
       if (!scopes.has(file)) {

@@ -1,8 +1,8 @@
-import { matchReadingQuotes, parseSymbolicBlocks, texReadingScopes } from '../shared/symbolic-reading.mjs'
+import { matchReadingQuotes, parseSymbolicBlocks, readingsInHeader, texReadingScopes } from '../shared/symbolic-reading.mjs'
 
 export interface ReadingEntry {
   path: string; sha256: string; file: string; paperSha256: string; label: string; part: string
-  startLine: number; endLine: number; paperLine: number; y: number | null; anchor: string
+  startLine: number; endLine: number; passageLine?: number; paperLine: number; y: number | null; anchor: string
   status: 'matched' | 'differs' | 'unplaced' | 'commentary'
 }
 export interface ReadingPage {
@@ -94,7 +94,10 @@ async function sourceText(link: PaperLink, file: string, sha: string, request: t
 export async function readCompanion(link: PaperLink, request: typeof fetch, signal?: AbortSignal) {
   const entry = link.entry
   const { text, timestamp } = await sourceText(link, entry.path, entry.sha256, request, signal)
-  const block = parseSymbolicBlocks(text).find(b => b.label === entry.label && b.startLine === entry.startLine && b.endLine === entry.endLine)
+  const header = parseSymbolicBlocks(text).find(b => b.label === entry.label && b.startLine <= entry.startLine && b.endLine >= entry.endLine)
+  // Older published links address the entire header, including all its proofs.
+  const block = header?.startLine === entry.startLine && header.endLine === entry.endLine ? header
+    : header && readingsInHeader(header).find(b => b.startLine === entry.startLine && b.endLine === entry.endLine)
   if (!block) throw new Error(`The pinned block in ${entry.path} could not be located.`)
   return { text, block, timestamp }
 }

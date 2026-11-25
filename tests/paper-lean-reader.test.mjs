@@ -7,6 +7,7 @@ import ts from 'typescript'
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { JSDOM } from 'jsdom'
+import { readingBlocksFor, readingIndex } from '../server/lib/lean-reading.mjs'
 import * as parser from '../shared/symbolic-reading.mjs'
 
 const require = createRequire(import.meta.url)
@@ -50,12 +51,13 @@ test('open and return through the ordinary card, with independent versions and s
   const tldraw = { BaseBoxShapeUtil: class {}, T: { optional: v => v }, createShapeId: () => 'shape:card',
     useEditor: () => editor, useValue: require('@tldraw/state-react').useValue, stopEventPropagation: e => e.stopPropagation() }
   const changed = tex.replace('x+3', 'x+4')
+  let sources = new Map()
   let corrupt = false
   const requestReading = async url => {
     result.reads.push(url)
     const q = new URL(url, 'http://localhost').searchParams
     const version = q.get('version'), file = q.get('file')
-    const content = file === path ? author : version === a ? tex : changed
+    const content = sources.get(file) ?? (file === path ? author : version === a ? tex : changed)
     return { ok: true, json: async () => ({ project: 'example', input: sha(version).slice(0, 40), sourceRevision: version, version, file, timestamp: version === a ? 1000 : 2000, content: corrupt ? content + 'wrong' : content }) }
   }
   const common = { tldraw, '../leanReading': reading, '../leanReadingRequest': { requestReading } }
@@ -82,8 +84,8 @@ test('open and return through the ordinary card, with independent versions and s
   async function click(selector) {
     await act(async () => { document.querySelector(selector).click(); await settle() })
   }
-  async function openCard() {
-    await click('#overlay a')
+  async function openCard(selector = '#overlay a') {
+    await click(selector)
     const shape = result.cards.at(-1)
     assert.equal(shape.type, 'inline-doc')
     assert.ok(shape.meta.leanReading, 'the ordinary text card retains its producing input and paper anchor')
@@ -216,4 +218,43 @@ test('open and return through the ordinary card, with independent versions and s
       return true
     })
   }
+  // Open independent readings in author order, including two quotations that
+  // share one proof and a quote for which only heading geometry was published.
+  const grouped = ['-- ---- \\ref{section:g} (detail) ----', '-- > Third.', 'lemma third : True := by trivial',
+    '-- > First.', '-- author note', '-- > Second.', 'lemma first : True := by trivial',
+    '-- > Fourth.', 'lemma fourth : True := by trivial', '-- trailing note'].join('\n')
+  const paper = ['\\section{Group}\\label{section:g}', 'First.', 'Second.', 'Third.', 'Fourth.'].join('\n')
+  sources = new Map([[path, grouped], ['main.tex', paper]])
+  corrupt = false
+  const blocks = readingBlocksFor({ sources: [{ file: 'main.tex', content: paper }], companions: [{ file: path, content: grouped }],
+    associations: [{ label: 'section:g', path, file: 'main.tex' }] })
+  const identity = { project: 'example', root: 'main.tex', target: 'main', revision: a, sourceRevision: a, input: sha(a).slice(0,40) }
+  const index = readingIndex(identity, blocks, [{ label: 'section:g', page: 1, yTop: 10, anchor: 'section.1' }],
+    (_file, line) => line === 5 ? [] : [{ page: 1, y: line * 10 }], null, { dvi: sha('fixture render') })
+  const page = { ...identity, page: 1, dvi: index.dvi, entries: index.pages[1] }
+  const markup = page => '<svg viewBox="0 0 612 792"><metadata id="tlda-lean-reading">' + JSON.stringify(page) + '</metadata></svg>'
+  await show(markup(page), a)
+  assert.equal(document.querySelectorAll('#overlay a').length, 3)
+  const expected = [['third', 40], ['first', 20], ['fourth', 10]]
+  for (const [i, [name, y]] of expected.entries()) {
+    const selector = '#overlay a[data-block="' + i + '"]'
+    const chip = document.querySelector(selector)
+    assert.equal(chip.parentElement.parentElement.style.top, y + 'px')
+    assert.ok(chip.previousElementSibling.classList.contains('tlda-preview-eye'))
+    await act(async () => { chip.previousElementSibling.click(); await settle() })
+    assert.match(result.previews.at(-1).frame.srcDoc, new RegExp('lemma ' + name))
+    const shape = await openCard(selector)
+    assert.equal(shape.meta.leanReading.entry.startLine, [1,4,8][i])
+    assert.equal(document.querySelector('#card pre').textContent, grouped)
+    assert.equal(document.querySelector('#card pre span').textContent.match(/lemma /g).length, 1)
+    assert.match(document.querySelector('#card').textContent, /Quoted text matches/)
+    if (i === 2) assert.match(document.querySelector('#card').textContent, /source line 5.*heading on page 1/)
+    await click('#card button')
+    assert.equal(result.centres.at(-1).y, 90 + y)
+  }
+  const legacy = { ...page, entries: [{ ...page.entries[0], endLine: grouped.split('\n').length }] }
+  await show(markup(legacy), a)
+  await openCard()
+  assert.equal(document.querySelector('#card pre span').textContent, grouped, 'published header-wide ranges remain readable')
+
 })

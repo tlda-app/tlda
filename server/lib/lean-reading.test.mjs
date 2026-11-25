@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { acceptedReadingFiles, collectReadingBlocks, currentReadingIndex, pageReading, stampReadingPage } from './lean-reading.mjs'
+import { acceptedReadingFiles, readingBlocksFor, collectReadingBlocks, currentReadingIndex, pageReading, stampReadingPage } from './lean-reading.mjs'
 import { closeProjectStore, createProject, initProjectStore, projectDir, updateProject } from './project-store.mjs'
 import { ensure, historicalCtx } from './ensure.mjs'
 import history from '../routes/history.mjs'
@@ -171,4 +171,26 @@ test('ordinary current TeX adapter emits reader metadata only on its owned targe
     assert.ok(readFileSync(await ensure(ctx, 'main-page-1.svg'), 'utf8').includes(revision))
     assert.doesNotMatch(readFileSync(await ensure({ ...ctx, texBase: 'sibling' }, 'sibling-page-1.svg'), 'utf8'), /tlda-lean-reading/)
   }
+})
+
+// Synthetic equivalents of the two shared-header reports. The private author
+// files are checked separately; no manuscript text is part of this fixture.
+test('shared headers yield independent quote/proof positions and keep single-proof quotes ordered', () => {
+  const paper = ['\\section{One}\\label{sec:one}', 'Alpha is first.', 'Beta is second.',
+    '\\section{Two}\\label{sec:two}', 'Term A.', 'Term B.', 'Term C.',
+    '\\section{Three}\\label{sec:three}', 'First group.', 'Second group.', 'Repeated.', 'Repeated.',
+    '\\section{Elsewhere}', 'Outside.'].join('\n')
+  const author = ['-- ---- \\ref{sec:one} (bounds) ----', '-- > Beta is second.', 'lemma a : True := by trivial',
+    '-- > Alpha is first.', '@[simp] private theorem b : True := by trivial',
+    '-- ---- \\ref{sec:two} (item) ----', '-- > Term A.', 'lemma apart : True := by trivial',
+    '-- > Term B.', 'lemma bpart : True := by trivial', '-- > Term C.', 'lemma cpart : True := by trivial',
+    '-- ---- \\ref{sec:three} ----', '-- > First group.', '-- retained author note', '-- > Second group.', 'lemma joint : True := by trivial',
+    '-- > Second group.', '-- > First group.', 'lemma wrongOrder : True := by trivial',
+    '-- > Repeated.', 'lemma ambiguous : True := by trivial', '-- > Outside.', 'lemma missing : True := by trivial'].join('\n')
+  const file = 'main.tex', path = 'checks/main/shared.lean'
+  const blocks = readingBlocksFor({ sources: [{ file, content: paper }], companions: [{ file: path, content: author }],
+    associations: ['sec:one','sec:two','sec:three'].map(label => ({ label, path, file })) })
+  assert.deepEqual(blocks.map(b => b.passageLine), [3,2,5,6,7,9,undefined,undefined,undefined])
+  assert.deepEqual(blocks.map(b => b.status), [...Array(6).fill('matched'), ...Array(3).fill('unplaced')])
+  assert.deepEqual(blocks.slice(0,5).map(b => b.part), ['(bounds)','(bounds)','(item)','(item)','(item)'])
 })
