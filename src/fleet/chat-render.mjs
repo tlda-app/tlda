@@ -1,3 +1,4 @@
+import { renderReviewedAction } from './reviewed-action-card.mjs'
 // chat-render.mjs — Standalone chat line renderer.
 //
 // Extracted from chat.mjs for use in tldraw FleetChatShape
@@ -590,6 +591,7 @@ export function renderChatLine(m, ctx) {
 
   // --- Terminal attention card (permission prompt auto-pop) ---
   if (m._evType === 'terminal_attention') {
+    if (m._reviewedAction) return renderReviewedAction(m, esc, timeShort(m.timestamp), ctx.viewerIsHuman)
     const ts = timeShort(m.timestamp)
     const label = esc(m._agentLabel || agentLabel(m.from))
     const reason = esc(m._reason || 'needs attention')

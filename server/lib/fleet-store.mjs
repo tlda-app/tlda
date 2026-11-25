@@ -15,6 +15,7 @@
  *   - lifecycle: name_change, deregister, cleanup, adopt, etc.
  */
 
+import { reviewDigest, actionTitles, destinationKey, checkResult } from './reviewed-fleet-action.mjs';
 import Database from 'better-sqlite3';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -1867,7 +1868,7 @@ export class FleetStore {
     `);
 
     this._updateEventMetadata = this.db.prepare(`
-      UPDATE events SET metadata = json_patch(COALESCE(metadata, '{}'), ?) WHERE id = ?
+      UPDATE events SET metadata = json_patch(COALESCE(metadata, '{}'), json_remove(?, '$.reviewedAction')) WHERE id = ?
     `);
 
     // Distinct from _updateEventMetadata above, which MERGES via json_patch.
@@ -1875,12 +1876,18 @@ export class FleetStore {
     // want a removed key to stay removed need replacement — json_patch would
     // keep the old key, and additionally reads a null value as "delete this
     // key", so the two are not interchangeable in either direction.
+    // Restore the protected subtree from the row at UPDATE time. A recipient
+    // delivering an older complete metadata snapshot cannot undo a decision.
+    const replacement = `CASE WHEN json_type(metadata, '$.reviewedAction') = 'object'
+      THEN json_set(json_remove(@metadata, '$.reviewedAction'), '$.reviewedAction', json_extract(metadata, '$.reviewedAction'))
+      ELSE json_remove(@metadata, '$.reviewedAction') END`;
     this._replaceEventMetadata = this.db.prepare(`
-      UPDATE events SET metadata = ? WHERE id = ?
+      UPDATE events SET metadata = ${replacement} WHERE id = @id
     `);
 
     this._replaceEventTextAndMetadata = this.db.prepare(`
-      UPDATE events SET text = ?, metadata = ? WHERE id = ?
+      UPDATE events SET text = CASE WHEN json_type(metadata, '$.reviewedAction') IS NULL THEN @text ELSE text END,
+        metadata = ${replacement} WHERE id = @id
     `);
 
     this._unreadPendingRow = this.db.prepare(`
@@ -2258,7 +2265,7 @@ export class FleetStore {
    * @param {boolean} [event.unread] - If true, the recipients start unread
    * @returns {Object} The inserted event with its ID
    */
-  async _insertEventRecord(event, { notify = true } = {}) {
+  async _insertEventRecord(event, { notify = true } = {}, typedReview = false) {
     const ts = event.timestamp || new Date().toISOString();
     let metadata = event.metadata || null;
     // One send is one event with a recipient list. A scalar `to` is accepted as
@@ -2274,6 +2281,9 @@ export class FleetStore {
       }
       if (!metadata || typeof metadata !== 'object') metadata = {};
       metadata = { ...metadata, addressed_to: [...addressed] };
+    }
+    if (!typedReview && metadata && Object.hasOwn(metadata, 'reviewedAction')) {
+      throw new Error('Use the typed operation review');
     }
     const meta = metadata ? JSON.stringify(metadata) : null;
 
@@ -6978,6 +6988,69 @@ export class FleetStore {
     return result.changes > 0;
   }
 
+  createReviewedAction(from, to, manifest) {
+    if (!from || !to) throw new Error('Missing reviewed action participants');
+    const digest = reviewDigest(manifest);
+    const reviewedAction = { manifest, digest, writer: from, destinationKey: destinationKey(manifest), state: 'pending' };
+    return this._insertEventRecord({ type: 'terminal_attention', from, to, text: actionTitles[manifest.kind],
+      metadata: { agentId: from, reviewedAction } }, { notify: true }, true);
+  }
+
+  // Only these typed operations replace lifecycle fields. BEGIN IMMEDIATE
+  // serializes competing workers, including the unresolved-destination check.
+  _transitionReview(id, kind, digest, expected, transition) {
+    return this.db.transaction(() => {
+      const row = this.getEventById(id);
+      const review = row?.metadata?.reviewedAction;
+      if (row?.type !== 'terminal_attention' || !review || review.manifest.kind !== kind || review.digest !== digest) {
+        throw new Error('Review identity or digest differs');
+      }
+      if (review.state !== expected) return { changed: false, state: review.state };
+      const patch = transition(review, new Date().toISOString());
+      const result = this.db.prepare(`UPDATE events SET metadata = json_set(metadata, '$.reviewedAction', json(?))
+        WHERE id = ? AND json_extract(metadata, '$.reviewedAction.state') = ?`).run(
+        JSON.stringify({ ...review, ...patch }), id, expected);
+      return { changed: result.changes === 1, state: patch.state };
+    }).immediate();
+  }
+
+  decideReviewedAction(id, kind, digest, decision, principalKind) {
+    if (principalKind !== 'operator' || !['allow', 'decline'].includes(decision)) throw new Error('Invalid operator decision');
+    return this._transitionReview(id, kind, digest, 'pending', (_, at) => ({
+      state: decision === 'allow' ? 'allowed' : 'declined', decision: { value: decision, role: principalKind, at },
+    }));
+  }
+
+  claimReviewedAction(id, kind, digest, observedDigest, writer) {
+    if (!writer || !/^[a-f0-9]{64}$/.test(observedDigest)) throw new Error('Missing writer or observation');
+    const claimId = crypto.randomUUID();
+    const result = this._transitionReview(id, kind, digest, 'allowed', (review, at) => {
+      if (review.writer !== writer) throw new Error('Different reviewed writer');
+      if (observedDigest !== digest) return { state: 'stale', observedDigest, observedAt: at };
+      const blocked = this.db.prepare(`SELECT id FROM events WHERE type = 'terminal_attention' AND id <> ?
+        AND json_extract(metadata, '$.reviewedAction.destinationKey') = ?
+        AND json_extract(metadata, '$.reviewedAction.state') IN ('running','unknown','partial') LIMIT 1`).get(id, review.destinationKey);
+      if (blocked) throw new Error(`Reconcile reviewed action ${blocked.id} before starting another operation`);
+      return { state: 'running', claim: { id: claimId, writer, at } };
+    });
+    return result.changed && result.state === 'running' ? { ...result, claimId } : result;
+  }
+
+  finishReviewedAction(id, kind, digest, claimId, result) {
+    return this._transitionReview(id, kind, digest, 'running', (review, at) => {
+      if (!claimId || review.claim.id !== claimId) throw new Error('Different writer claim');
+      const verified = checkResult(kind, result);
+      return { state: verified.state, result: { ...verified, at } };
+    });
+  }
+
+  respondToLegacyPrompt(id, response) {
+    const patch = response === 'approved' ? { approvedAt: new Date().toISOString() } : { rejectedAt: new Date().toISOString() };
+    const result = this.db.prepare(`UPDATE events SET metadata = json_patch(COALESCE(metadata, '{}'), ?)
+      WHERE id = ? AND json_type(metadata, '$.reviewedAction') IS NULL`).run(JSON.stringify(patch), id);
+    return result.changes === 1 ? patch : null;
+  }
+
   claimTimerTerminal(eventId, { to, metadataPatch, unread = false } = {}) {
     const claim = this.db.transaction(() => {
       const result = this.db.prepare(`
@@ -6999,6 +7072,7 @@ export class FleetStore {
   }
 
   updateEventMetadata(eventId, patch) {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('Expected a metadata patch');
     this._updateEventMetadata.run(JSON.stringify(patch), eventId);
   }
 
@@ -7014,7 +7088,8 @@ export class FleetStore {
   // dropped would survive, and a null value would delete a key rather than
   // store one. Callers here have already derived the complete object.
   replaceEventMetadata(eventId, metadata) {
-    this._replaceEventMetadata.run(JSON.stringify(metadata), eventId);
+    if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) throw new Error('Expected metadata');
+    this._replaceEventMetadata.run({ metadata: JSON.stringify(metadata), id: eventId });
   }
 
   updateRecipientAttachment(eventId, recipientId, attachmentId, record, { supersede = false, now = new Date().toISOString() } = {}) {
@@ -7034,7 +7109,7 @@ export class FleetStore {
           placeholder_superseded_attachment_ids: Array.from(ids),
         };
       }
-      this._replaceEventMetadata.run(JSON.stringify(metadata), eventId);
+      this._replaceEventMetadata.run({ metadata: JSON.stringify(metadata), id: eventId });
       return { metadata, supersededNow };
     })();
   }
@@ -7068,13 +7143,14 @@ export class FleetStore {
         ...(metadata.subscription_deliveries ? { subscription_deliveries: apply(metadata.subscription_deliveries) } : {}),
       };
       if (!changed) return null;
-      this._replaceEventMetadata.run(JSON.stringify(next), eventId);
+      this._replaceEventMetadata.run({ metadata: JSON.stringify(next), id: eventId });
       return next;
     })();
   }
 
   replaceEventTextAndMetadata(eventId, newText, metadata) {
-    this._replaceEventTextAndMetadata.run(newText, JSON.stringify(metadata), eventId);
+    if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) throw new Error('Expected metadata');
+    this._replaceEventTextAndMetadata.run({ text: newText, metadata: JSON.stringify(metadata), id: eventId });
   }
 
   // Has this recipient's copy of the event not been read yet? Absent row and
@@ -7094,7 +7170,7 @@ export class FleetStore {
   }
 
   updateEventText(eventId, newText) {
-    this.db.prepare('UPDATE events SET text = ? WHERE id = ?').run(newText, eventId);
+    this.db.prepare("UPDATE events SET text = ? WHERE id = ? AND json_type(metadata, '$.reviewedAction') IS NULL").run(newText, eventId);
   }
 
   // Edit a message in place, retaining the prior text in metadata.amend_history
@@ -7106,8 +7182,7 @@ export class FleetStore {
     if (row.metadata) { try { meta = JSON.parse(row.metadata); } catch { meta = {}; } }
     if (!Array.isArray(meta.amend_history)) meta.amend_history = [];
     meta.amend_history.push({ text: row.text, ts: new Date().toISOString() });
-    this.db.prepare('UPDATE events SET text = ?, metadata = ? WHERE id = ?')
-      .run(newText, JSON.stringify(meta), eventId);
+    this.replaceEventTextAndMetadata(eventId, newText, meta);
     return true;
   }
 

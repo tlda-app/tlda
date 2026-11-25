@@ -1,3 +1,4 @@
+import { clickReviewedDecision } from '../fleet/reviewed-action-card.mjs'
 /**
  * FleetChatShape — tldraw canvas shape that renders fleet chat messages.
  *
@@ -6787,6 +6788,12 @@ function FleetChatInner({ shape }: { shape: any }) {
             })
             .catch((err: Error) => sendMessage(getHumanId(), `⚠️ plan mode toggle failed for ${agentName}: ${err.message}`, {}))
         }
+        return
+      }
+      const reviewButton = (e.target as HTMLElement).closest('[data-review-decision]')
+      if (reviewButton) {
+        e.stopPropagation()
+        void clickReviewedDecision(reviewButton)
         return
       }
       // Approve/deny buttons on permission prompt cards

@@ -56,6 +56,7 @@ export function convertChatEvent(e) {
     msg._agent = e.agent_id || e.from || ''
   } else if (type === 'terminal_attention') {
     msg._evType = 'terminal_attention'
+    if (e.metadata?.reviewedAction) msg._reviewedAction = e.metadata.reviewedAction
     msg._reason = e.metadata?.reason || ''
     msg._agentLabel = e.metadata?.agentLabel || ''
     msg._snippet = e.metadata?.snippet || ''
