@@ -1054,7 +1054,7 @@ export async function checkoutHistoricalRenderInput(name, ref, onInput) {
   return extractHistoricalTree(name, repoDir, input)
 }
 
-export async function extractHistoricalTree(name, repoDir, ref) {
+async function extractHistoricalTree(name, repoDir, ref) {
   const tmpDir = await mkdtemp(join(tmpdir(), `tlda-shadow-${name}-${ref.slice(0, 7)}-`))
   try {
     // tar can accept a complete stream even when git reports a late failure.

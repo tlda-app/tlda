@@ -187,5 +187,33 @@ test('open and return through the ordinary card, with independent versions and s
   assert.equal(next.meta.leanReading.entry.paperLine, 2)
   assert.deepEqual([...document.querySelectorAll('#card [style*="background-color"]')].map(el => el.textContent), ['4','3'])
   corrupt = true
-  await assert.rejects(reading.readCompanion(pinned.meta.leanReading, requestReading), /digest differs/)
+  const origin = pinned.meta.leanReading
+  await assert.rejects(reading.readCompanion(origin, requestReading), err => {
+    assert.match(err.message, /Source digest differs/)
+    for (const value of [sha(author), sha(author + 'wrong'), '/history/shadow/source', path, a]) assert.ok(err.message.includes(value))
+    assert.match(err.message, /Observed \d{4}-\d\d-\d\dT/)
+    assert.ok(!err.message.includes('lemma keep'))
+    return true
+  })
+  const badIdentity = async url => {
+    const record = await (await requestReading(url)).json()
+    return { ok: true, json: async () => ({ ...record, input: b, file: 'private-returned-text' }) }
+  }
+  await assert.rejects(reading.readCompanion(origin, badIdentity), err => {
+    assert.ok(err.message.includes('input expected ' + origin.input + ', returned ' + b))
+    assert.ok(err.message.includes('file expected ' + path + ', returned SHA-256 ' + sha('private-returned-text')))
+    assert.ok(!err.message.includes('private-returned-text'))
+    return true
+  })
+  for (const [error, visible] of [
+    ['Could not read input: path does not exist in revision. private-fixture-marker', 'absent from the historical input'],
+    ['private-fixture-marker'.repeat(200), 'HTTP 404. Observed'],
+  ]) {
+    const failed = async () => Response.json({ error }, { status: 404 })
+    await assert.rejects(reading.readCompanion(origin, failed), err => {
+      assert.ok(err.message.includes('HTTP 404') && err.message.includes(visible))
+      assert.ok(!err.message.includes('private-fixture-marker'))
+      return true
+    })
+  }
 })

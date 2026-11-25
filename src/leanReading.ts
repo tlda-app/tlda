@@ -37,14 +37,58 @@ export function paperLink(page: ReadingPage, entry: ReadingEntry, shapeId: strin
 export function pinnedSourceUrl(link: PaperLink, file = link.entry.path) {
   return `/api/projects/${encodeURIComponent(link.project)}/history/shadow/source?${new URLSearchParams({ version: link.revision, file })}`
 }
+// Only report recognized history-route failures. Its raw error can include
+// Git command lines, host paths or file contents.
+async function historyError(response: Response) {
+  if (!response.headers?.get('content-type')?.includes('application/json')) return ''
+  const reader = response.body?.getReader()
+  if (!reader) return ''
+  const decoder = new TextDecoder()
+  let text = '', size = 0
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      size += value.byteLength
+      if (size > 2048) return ''
+      text += decoder.decode(value, { stream: true })
+    }
+    const message = JSON.parse(text + decoder.decode())?.error
+    if (typeof message !== 'string') return ''
+    if (message === 'Project not found') return ' Project not found.'
+    if (/does not exist in|exists on disk, but not in/.test(message)) return ' The requested file is absent from the historical input.'
+    if (/ambiguous|multiple producing/i.test(message)) return ' The historical input is ambiguous.'
+    if (/unknown revision|unknown version|bad object|not a valid object/i.test(message)) return ' The historical revision was not found.'
+    return ''
+  } catch { return '' } finally { void reader.cancel().catch(() => {}); reader.releaseLock() }
+}
+async function textDigest(text: string) {
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))
+  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
+}
 async function sourceText(link: PaperLink, file: string, sha: string, request: typeof fetch, signal?: AbortSignal) {
-  const res = await request(pinnedSourceUrl(link, file), { signal })
-  if (!res.ok) throw new Error(`${file} at ${link.revision.slice(0, 7)} could not be read (HTTP ${res.status}).`)
-  const record = await res.json()
-  if (record.project !== link.project || record.version !== link.revision || record.input !== link.input || record.sourceRevision !== link.sourceRevision || record.file !== file
-    || typeof record.content !== 'string') throw new Error(`The pinned input for ${file} is unavailable.`)
-  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(record.content)))
-  if (Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('') !== sha) throw new Error(`Source digest differs for ${file}.`)
+  const location = `GET /api/projects/${encodeURIComponent(link.project)}/history/shadow/source · ${file} at ${link.revision}`
+  const issue = (detail: string) => new Error(`${detail} Observed ${new Date().toISOString()} at ${location}.`)
+  let res: Response
+  try { res = await request(pinnedSourceUrl(link, file), { signal }) }
+  catch (error) { if (signal?.aborted) throw error; throw issue('The history request did not return an HTTP response.') }
+  if (!res.ok) throw issue(`HTTP ${res.status}.${await historyError(res)}`)
+  let record
+  try { record = await res.json() } catch { throw issue('The history response could not be decoded as JSON.') }
+  const differences = []
+  const expected = { project: link.project, version: link.revision, input: link.input, sourceRevision: link.sourceRevision, file }
+  for (const [field, value] of Object.entries(expected)) {
+    const returned = record?.[field]
+    if (returned === value) continue
+    // Unexpected filenames and project names can contain arbitrary text.
+    const observed = typeof returned !== 'string' ? '(missing or invalid)'
+      : ['version','input','sourceRevision'].includes(field) && hash.test(returned) ? returned : 'SHA-256 ' + await textDigest(returned)
+    differences.push(`${field} expected ${value}, returned ${observed}`)
+  }
+  if (differences.length) throw issue(`Historical source identity mismatch. ${differences.join('. ')}.`)
+  if (typeof record.content !== 'string') throw issue('The history response contained no source text.')
+  const actual = await textDigest(record.content)
+  if (actual !== sha) throw issue(`Source digest differs. Expected SHA-256 ${sha}, returned ${actual}.`)
   return { text: record.content as string, timestamp: Number.isFinite(record.timestamp) ? Number(record.timestamp) : undefined }
 }
 export async function readCompanion(link: PaperLink, request: typeof fetch, signal?: AbortSignal) {

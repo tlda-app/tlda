@@ -134,7 +134,7 @@ export function localLeanImports(content) {
   return paths
 }
 
-function addSymbolicDependencies(root, sources, assets, exclude, mainFile, documentRoots, onCompanions, admitted) {
+function addSymbolicDependencies(root, sources, assets, exclude, mainFile, documentRoots, onCompanions) {
   if (!fs.lstatSync(path.join(root, 'checks'), { throwIfNoEntry: false })?.isDirectory()) return
   let realRoot
   try { realRoot = fs.realpathSync.native(root) } catch { return }
@@ -152,7 +152,7 @@ function addSymbolicDependencies(root, sources, assets, exclude, mainFile, docum
       // No directory-link traversal: it can cycle or alias the same companion.
       if (entry.isDirectory()) {
         if (!isGeneratedSourceHistoryPath(file + '/', noSiblingOutputs)) visit(file)
-      } else if (entry.name.endsWith('.lean') && (!admitted || admitted.has(file)) && confined(file)) {
+      } else if (entry.name.endsWith('.lean') && confined(file)) {
         try { companions.push({ file, content: fs.readFileSync(path.join(realRoot, file), 'utf8') }) } catch { /* Not a readable source. */ }
       }
     }
@@ -165,7 +165,7 @@ function addSymbolicDependencies(root, sources, assets, exclude, mainFile, docum
   const seen = new Set()
   while (pending.length) {
     const file = pending.shift()
-    if (seen.has(file) || (admitted && !admitted.has(file))) continue
+    if (seen.has(file)) continue
     seen.add(file)
     const members = confined(file)
     if (!members) continue

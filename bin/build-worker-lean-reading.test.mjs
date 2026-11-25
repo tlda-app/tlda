@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { fork, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -21,6 +21,15 @@ const name = 'reader-fixture'
 
 test('ordinary accepted worker publishes and versions only admitted reading changes, reusing the paper', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'tlda-reader-worker-'))
+  const engine = spawnSync('/bin/sh', ['-c', 'command -v pdflatex'], { encoding: 'utf8' }).stdout.trim()
+  assert.ok(engine.startsWith('/'), 'the full-render control requires pdflatex')
+  const identity = spawnSync(engine, ['--version'], { encoding: 'utf8' })
+  assert.equal(identity.status, 0, identity.stderr)
+  t.diagnostic(engine + ' -> ' + realpathSync(engine) + ' · ' + identity.stdout.split('\n')[0])
+  const bin = join(dir, 'bin')
+  mkdirSync(bin)
+  writeFileSync(join(bin, 'pdflatex'), ['#!/bin/sh', '"$TEST_PDFLATEX" "$@"', 'status=$?',
+    'echo "$status" >> "$TEST_TEX_EXITS"', 'exit "$status"', ''].join('\n'), { mode: 0o755 })
   const direct = getBuildReporter()
   t.after(async () => { setBuildReporter(direct); await closeProjectStore(); rmSync(dir, { recursive: true, force: true }) })
   await initProjectStore(dir)
@@ -61,7 +70,7 @@ test('ordinary accepted worker publishes and versions only admitted reading chan
     const worker = fork(new URL('./build-worker.mjs', import.meta.url), [], {
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
       execArgv: ['--require', fileURLToPath(new URL('../test/fixtures/reader-worker-io.cjs', import.meta.url))],
-      env: { ...process.env, GIT_TRACE2_EVENT: trace, READER_IO_RECEIPT: receipt },
+      env: { ...process.env, PATH: bin + ':' + process.env.PATH, TEST_PDFLATEX: engine, TEST_TEX_EXITS: join(dir, 'tex-' + seq), GIT_TRACE2_EVENT: trace, READER_IO_RECEIPT: receipt },
     })
     let logs = '', published = false, disposition, failure
     worker.stdout.on('data', chunk => { logs += chunk })
@@ -100,7 +109,14 @@ test('ordinary accepted worker publishes and versions only admitted reading chan
     const archives = readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
       .filter(e => e.event === 'cmd_name' && e.name === 'archive').length
     const oldPaths = io.batches.flat().filter(record => !record.startsWith(buildTree + ':')).map(record => record.split(':')[1])
-    t.diagnostic(`accept ${seq}: archives=${archives}, staged asset=${io.asset}, old blobs=[${oldPaths}], reader DVI=${io.dvi}, SyncTeX=${io.synctex}, bytes=${io.bytes}`)
+    const texLog = join(dir, 'tex-' + seq)
+    const texExits = existsSync(texLog) ? readFileSync(texLog, 'utf8').trim().split('\n').map(Number) : []
+    assert.equal(texExits.length > 0, full, 'only full renders invoke TeX')
+    if (full) {
+      assert.ok(texExits.every(exit => exit === 0), JSON.stringify(texExits))
+      assert.equal(heldDvi[0], 247, 'published DVI starts with PRE')
+    }
+    t.diagnostic(`accept ${seq}: disposition=${disposition}, pdflatex exits=[${texExits}], archives=${archives}, staged asset=${io.asset}, old blobs=[${oldPaths}], reader DVI=${io.dvi}, SyncTeX=${io.synctex}, bytes=${io.bytes}`)
     await t.test('reader I/O at accept ' + seq, () => {
       assert.equal(archives, 0, 'no historical or current tree archive for membership')
       assert.equal(io.asset, 1, 'only the ordinary instance reads the unrelated asset')
@@ -146,12 +162,10 @@ test('ordinary accepted worker publishes and versions only admitted reading chan
   await push({ expected: true })
   delete files[path]
   await push({ expected: true, indexed: false })
-  if (spawnSync('pdflatex', ['--version']).status === 0) {
-    files['main.tex'] = ['\\documentclass{article}', '\\begin{document}', paper, '\\end{document}'].join('\n')
-    await push({ expected: true, full: true, indexed: false })
-    files[path] = author
-    await push({ expected: true, full: true })
-    files[path] = author.replace('by trivial', 'by exact True.intro')
-    await push({ expected: true })
-  }
+  files['main.tex'] = ['\\documentclass{article}', '\\begin{document}', paper, '\\end{document}'].join('\n')
+  await push({ expected: true, full: true, indexed: false })
+  files[path] = author
+  await push({ expected: true, full: true })
+  files[path] = author.replace('by trivial', 'by exact True.intro')
+  await push({ expected: true })
 })
