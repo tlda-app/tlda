@@ -80,6 +80,17 @@ export function bookPickerParents(projects, parents, collections) {
   }))
 }
 
+/** Put a preferred project first without separating its children from it. */
+export function currentProjectFirst(rows, currentProject) {
+  const index = rows.findIndex(row => row.project === currentProject)
+  if (index <= 0) return rows
+  const depth = rows[index].depth
+  let end = index + 1
+  while (end < rows.length && rows[end].depth > depth) end++
+  const branch = rows.slice(index, end).map(row => ({ ...row, depth: row.depth - depth }))
+  return [...branch, ...rows.slice(0, index), ...rows.slice(end)]
+}
+
 export function duplicateProjectTitles(projects) {
   const namesByTitle = new Map()
   for (const project of projects) {

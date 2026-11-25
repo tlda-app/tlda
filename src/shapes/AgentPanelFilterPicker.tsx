@@ -12,13 +12,15 @@ function localDateValue(value: string): string {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
 }
 
-export function AgentPanelFilterPicker({ filter, field, query, options, loading, error, onField, onChange, onClose }: {
-  filter: AgentPanelFilter; field: AgentFilterField; query: string; options: AgentPanelFilterOptions
+export function AgentPanelFilterPicker({ filter, field, query, options, currentProject, loading, error, onField, onChange, onClose }: {
+  filter: AgentPanelFilter; field: AgentFilterField; query: string; options: AgentPanelFilterOptions; currentProject: string
   loading: boolean; error: string; onField: (field: AgentFilterField) => void
   onChange: (value: AgentPanelFilter) => void; onClose: () => void
 }) {
   const candidates = field === 'name' ? options.names : field === 'model' ? options.models : field === 'project' ? options.projects : []
   const matches = candidates.filter(value => value.toLowerCase().includes(query.toLowerCase()))
+  const visibleChoices = matches.slice(0, 100)
+  visibleChoices.splice(field === 'project' && currentProject && matches[0] === currentProject ? 1 : 0, 0, '')
   const apply = (value: AgentPanelFilter) => { onChange(value); onClose() }
   return <div className="fleet-agents-mint-picker fleet-agents-filter-picker" aria-label="Agent filter selector">
     <div className="fleet-agents-mint-fields">
@@ -45,10 +47,10 @@ export function AgentPanelFilterPicker({ filter, field, query, options, loading,
         <button type="button" className={'fleet-agents-mint-choice' + (!filter.talkedToMe ? ' is-active' : '')}
           onClick={() => apply({ ...filter, talkedToMe: false })}>Anyone</button>
       </> : <>
-        <button type="button" className="fleet-agents-mint-choice" onClick={() => apply({ ...filter, [field]: '' })}>Any {field}</button>
-        {matches.slice(0, 100).map(value => <button key={value} type="button"
-          className={'fleet-agents-mint-choice' + (filter[field] === value ? ' is-active' : '')}
-          onMouseDown={e => e.preventDefault()} onClick={() => apply({ ...filter, [field]: value })}>{value}</button>)}
+        {visibleChoices.map(value => <button key={value} type="button"
+          className={'fleet-agents-mint-choice' + ((value || field === 'project') && filter[field] === value ? ' is-active' : '')}
+          aria-pressed={field === 'project' ? filter.project === value : undefined}
+          onMouseDown={e => e.preventDefault()} onClick={() => apply({ ...filter, [field]: value })}>{value || `Any ${field}`}</button>)}
         {matches.length > 100 && <span className="fleet-agents-mint-empty">{matches.length} values — type to narrow</span>}
         {field === 'project' && <span className="fleet-agents-mint-empty">Includes descendant projects</span>}
       </>}

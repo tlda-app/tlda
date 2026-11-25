@@ -1,6 +1,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { bookPickerRows, nearestEnclosingProjects, projectPickerRows, duplicateProjectTitles } from './project-picker.mjs'
+import { bookPickerRows, currentProjectFirst, nearestEnclosingProjects, projectPickerRows, duplicateProjectTitles } from './project-picker.mjs'
+
+test('a current project leads with its children, keeping other branches and missing-project order intact', () => {
+  const rows = projectPickerRows(['book', 'chapter', 'section', 'sibling', 'other'], { chapter: 'book', section: 'chapter', sibling: 'book' })
+  assert.deepEqual(currentProjectFirst(rows, 'chapter'), [
+    { project: 'chapter', depth: 0 }, { project: 'section', depth: 1 },
+    { project: 'book', depth: 0 }, { project: 'sibling', depth: 1 }, { project: 'other', depth: 0 },
+  ])
+  assert.equal(currentProjectFirst(rows, ''), rows)
+  assert.equal(currentProjectFirst(rows, 'missing'), rows)
+})
 
 test('directory parents use the nearest bound ancestor, never a name or path prefix', () => {
   const bindings = [

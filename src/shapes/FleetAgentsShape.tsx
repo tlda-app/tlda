@@ -27,7 +27,7 @@ import { Virtuoso } from 'react-virtuoso'
 import { useFleetAgents, useFleetTasks, useFleetContext, useFleetProjectChoices, useFleetMintProjects, useFleetBookCollections, useFleetIdentity, resolveFleetAgentLabelIds, fleetEphemeral, fleetDurable, hibernateSession, spawnAgent, loadNextAgentsPage, loadAwakeFleetAgents } from '../fleet-data-adapter'
 import { useFleetChatAgents } from '../fleet-data-adapter'
 import { agentPanelSortDescription, clickColumn, fleetAgentProject, normalizeAgentsView, shouldPageMoreAgentRows, type AgentPanelSort, type AgentPanelView } from './fleet-agent-panel-order'
-import { bookPickerRows } from '../../shared/project-picker.mjs'
+import { bookPickerRows, currentProjectFirst } from '../../shared/project-picker.mjs'
 import { dropPillOnTarget, openAgentChat } from './FleetPillShape'
 import { deleteFleetPill } from './fleet-pill-forensics'
 import { markFleetPillActive, markFleetPillInactive, transientFleetPillProps } from './fleet-pill-transient'
@@ -83,8 +83,8 @@ const CAT_NAMES = [
   'pebble', 'sage', 'jinx', 'kiwi', 'marble', 'rumble',
 ]
 
-function completeSegment(typed: string, candidates: string[]): string {
-  if (!typed) return ''
+function completeSegment(typed: string, candidates: string[], keepExactProject: boolean): string {
+  if (!typed || (keepExactProject && candidates.includes(typed))) return ''
   const match = candidates.find(c => c.startsWith(typed) && c !== typed)
   return match ? match.slice(typed.length) : ''
 }
@@ -128,7 +128,7 @@ function getGhostCompletion(input: string, projects: string[], catName: string, 
   const { pos, prefix } = activeMintToken(input)
   const pool = pos === 1 ? projects : pos === 2 ? CAT_NAMES : pos === 3 ? models : optionCandidates(prefix, optionSpecs)
   const typed = pos === 4 ? (prefix.includes(':') ? prefix.slice(prefix.indexOf(':') + 1) : prefix) : prefix
-  const completion = completeSegment(typed, pool)
+  const completion = completeSegment(typed, pool, pos === 1)
   if (pos === 4) return completion
   const remaining = defaults.slice(pos)
   return completion + (remaining.length ? ` ${remaining.join(' ')}` : '')
@@ -142,7 +142,7 @@ function getStagedTabCompletion(input: string, projects: string[], catName: stri
   const { pos, prefix } = activeMintToken(input)
   const pool = pos === 1 ? projects : pos === 2 ? CAT_NAMES : pos === 3 ? models : optionCandidates(prefix, optionSpecs)
   const typed = pos === 4 ? (prefix.includes(':') ? prefix.slice(prefix.indexOf(':') + 1) : prefix) : prefix
-  const completion = typed ? completeSegment(typed, pool) : (pos <= 3 ? defaults[pos - 1] || '' : '')
+  const completion = typed ? completeSegment(typed, pool, pos === 1) : (pos <= 3 ? defaults[pos - 1] || '' : '')
   return pos < 3 ? `${completion} ` : completion
 }
 
@@ -160,7 +160,7 @@ function getSegmentCandidates(input: string, projects: string[], models: string[
   const typed = pos === 4 ? (prefix.includes(':') ? prefix.slice(prefix.indexOf(':') + 1) : prefix) : prefix
   const lower = typed.toLowerCase()
   const candidates = typed
-    ? pool.filter(c => c.toLowerCase().startsWith(lower) && c !== typed)
+    ? pool.filter(c => c.toLowerCase().startsWith(lower) && (pos === 1 || c !== typed))
     : pool
   return { pos, prefix, candidates }
 }
@@ -753,6 +753,11 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   const [filterField, setFilterField] = useState<AgentFilterField>('name')
   const [filterQuery, setFilterQuery] = useState('')
   const filteredRoster = useAgentPanelFilter(panelFilter, userId || '', false, filterOpen, !!frameId?.startsWith('shape:'))
+  const filterOptions = useMemo(() => {
+    const options = filteredRoster.options
+    if (!currentDoc || !options.projects.includes(currentDoc)) return options
+    return { ...options, projects: [currentDoc, ...options.projects.filter(project => project !== currentDoc)] }
+  }, [filteredRoster.options, currentDoc])
   const filterSummary = agentPanelFilterSummary(panelFilter)
   const scopedToCurrentProject = isProjectOnlyFilter(panelFilter, currentDoc)
   const listedAgents = useMemo(() => {
@@ -816,8 +821,8 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   const projectParents = useMemo(() => Object.fromEntries(projectChoices.map(project => [project.name, project.pickerParent])), [projectChoices])
   const bookCollections = useFleetBookCollections()
   const projectList = useMemo(
-    () => bookPickerRows(rawProjectList, projectParents, bookCollections).map(row => row.project),
-    [rawProjectList, projectParents, bookCollections],
+    () => currentProjectFirst(bookPickerRows(rawProjectList, projectParents, bookCollections), currentDoc).map(row => row.project),
+    [rawProjectList, projectParents, bookCollections, currentDoc],
   )
   const projectContextKey = useMemo(() => allProjectChoices.map(project => project.name).join('\0'), [allProjectChoices])
   const projectContextNames = useMemo(() => projectContextKey ? projectContextKey.split('\0') : [], [projectContextKey])
@@ -900,14 +905,16 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     () => getSegmentCandidates(spawnDoc, projectList, spawnModels, activeOptionSpecs),
     [spawnDoc, projectList, spawnModels, activeOptionSpecs],
   )
-  // Grouped by the BOOK, not by the directory that happens to enclose each
-  // item's checkout: the book leads the list and its items follow in manifest
-  // order. Outside the book the directory rule still applies.
   const projectCandidateRows = useMemo(
-    () => bookPickerRows(projectList, projectParents, bookCollections, project => rawCandidates.includes(project)),
-    [projectList, projectParents, bookCollections, rawCandidates],
+    () => {
+      const rows = bookPickerRows(rawProjectList, projectParents, bookCollections, project => rawCandidates.includes(project))
+      return rawCandidates.includes(currentDoc) ? currentProjectFirst(rows, currentDoc) : rows
+    },
+    [rawProjectList, projectParents, bookCollections, rawCandidates, currentDoc],
   )
   const segCandidates = segPos === 1 ? projectCandidateRows.filter(row => rawCandidates.includes(row.project)).map(row => row.project) : rawCandidates
+  const selectedMintProject = parsedSpawn.project || defaultMintProject
+  const highlightedCandidate = segCandidates[dropdownIdx] ?? (segPos === 1 ? selectedMintProject : undefined)
   const projectInvalid = useMemo(
     () => projectUnresolvable(spawnDoc, projectList, currentDoc),
     [spawnDoc, projectList, currentDoc],
@@ -1240,7 +1247,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
               closeFieldSelector()
             }}>
             {filterOpen && <AgentPanelFilterPicker filter={panelFilter} field={filterField} query={filterQuery}
-              options={filteredRoster.options} loading={filteredRoster.loading} error={filteredRoster.error}
+              options={filterOptions} currentProject={currentDoc} loading={filteredRoster.loading} error={filteredRoster.error}
               onField={field => { setFilterField(field); setFilterQuery(''); spawnInputRef.current?.focus() }}
               onChange={updatePanelFilter} onClose={closeFieldSelector} />}
             {spawnFocused && !filterOpen && (
@@ -1268,7 +1275,8 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                     <button
                       key={candidate}
                       type="button"
-                      className={'fleet-agents-mint-choice' + (segCandidates[dropdownIdx] === candidate ? ' is-active' : '')}
+                      className={'fleet-agents-mint-choice' + (highlightedCandidate === candidate ? ' is-active' : '')}
+                      aria-pressed={segPos === 1 ? selectedMintProject === candidate : undefined}
                       style={segPos === 1 ? { marginLeft: depth * 14, flexBasis: `calc(100% - ${depth * 14}px)` } : undefined}
                       disabled={!rawCandidates.includes(candidate)}
                       onMouseEnter={() => setDropdownIdx(segCandidates.indexOf(candidate))}
@@ -1301,9 +1309,10 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                   if (filterOpen) {
                     if (e.key === 'Enter' && ['name', 'model', 'project'].includes(filterField)) {
                       e.preventDefault()
-                      const pool = filterField === 'name' ? filteredRoster.options.names : filterField === 'model' ? filteredRoster.options.models : filteredRoster.options.projects
-                      const value = pool.find(value => value.toLowerCase() === filterQuery.toLowerCase()) || pool.find(value => value.toLowerCase().includes(filterQuery.toLowerCase()))
-                      if (value) {
+                      const pool = filterField === 'name' ? filterOptions.names : filterField === 'model' ? filterOptions.models : filterOptions.projects
+                      const value = filterField === 'project' && !filterQuery ? panelFilter.project
+                        : pool.find(value => value.toLowerCase() === filterQuery.toLowerCase()) || pool.find(value => value.toLowerCase().includes(filterQuery.toLowerCase()))
+                      if (value !== undefined) {
                         updatePanelFilter(current => ({ ...current, [filterField]: value }))
                         closeFieldSelector()
                       }
