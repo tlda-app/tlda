@@ -25,3 +25,16 @@
 .document-download-button svg { display: block; width: 12px; height: 12px; }
 .doc-card .document-download-host > .document-download-button,
 .annotation-viewer .document-download-button { display: none; }
+
+.markdown-part-status {
+  position: absolute;
+  top: 4px;
+  right: 34px;
+  z-index: 4;
+  padding: 2px 5px;
+  border-radius: 3px;
+  font: 11px/1.3 system-ui, sans-serif;
+  background: var(--color-panel, #fff);
+  color: var(--color-text-2, #575757);
+  pointer-events: none;
+}

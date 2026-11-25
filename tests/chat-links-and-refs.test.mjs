@@ -1,3 +1,4 @@
+import { coalesceInflight } from '../shared/inflight-coalesce.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -10,7 +11,7 @@ import MarkdownIt from 'markdown-it'
 import { marked } from 'marked'
 import { normalizeChatDisplayMathDelimiters } from '../shared/chat-math-normalize.mjs'
 import { rewriteBareLocalPaths } from '../shared/chat-local-link-safety.mjs'
-import { renderChatLine, esc, timeShort } from '../src/fleet/chat-render.mjs'
+import { attachmentTokenHtml, renderChatLine, esc, timeShort } from '../src/fleet/chat-render.mjs'
 import { groupFleetSearchResults } from '../shared/fleet-search-query.mjs'
 import { autoDereferenceChatHtml, documentPreviewTarget, loadDocumentLinkPreview, slidePreviewTarget } from '../src/fleet/reference-preview.mjs'
 import { renderActivityGroup } from '../src/fleet/activity-render.mjs'
@@ -54,7 +55,7 @@ function setup(html = '', overrides = {}, fetchImpl = null) {
   const markdownPanels = []
   const requests = []
   const agents = [{ id: 'fleet:writer', friendly_name: 'writer' }, { id: 'fleet:reader', friendly_name: 'reader', human: true }]
-  const globals = { window: dom.window, URL, Error, fetch: fetchImpl ? (url, init) => { requests.push(url); return fetchImpl(url, init) } : async url => {
+  const globals = { window: dom.window, URL, Error, AbortController, fetch: fetchImpl ? (url, init) => { requests.push(url); return fetchImpl(url, init) } : async url => {
     requests.push(url)
     if (url.endsWith('/parts')) return { ok: true, json: async () => ({ ok: true, outputFile: 'notes/proposal.html' }) }
     if (url.endsWith('/parts/transient')) return { ok: true, json: async () => ({ ok: true, partId: 'transient-part', outputFile: 'parts/transient-part.html' }) }
@@ -66,9 +67,10 @@ function setup(html = '', overrides = {}, fetchImpl = null) {
     parseDocPlace,
   })
   const imports = {
+    '../../shared/inflight-coalesce.mjs': { coalesceInflight },
     '../authToken': { appendToken: url => url },
     '../fleet/index-editor': { INDEX_EDITOR_PAGE_ID: 'page:index' },
-    '../logger': { log: { error() {} } },
+    '../logger': { log: { error() {}, warn() {} } },
     './FleetPillShape': {
       createMarkdownDocviewFromContent: async (...args) => markdownPanels.push(args),
       createTemporaryMarkdownColumn: async (...args) => {
@@ -81,7 +83,7 @@ function setup(html = '', overrides = {}, fetchImpl = null) {
     '../wm/editor-host-bridge': { getHudEditor: () => null },
     '../wm/fleet-hud-layer': { FLEET_HUD_VIEWPORT_ID: 'wm:fleet-hud' },
     './document-download.mjs': { documentSourceFile: async () => ({ owner: 'course', file: 'chapter.qmd' }) },
-    '../fleet/fleet-data.mjs': { getAgents: () => agents, fleetEphemeral: async (operation, args) => {
+    '../fleet/fleet-data.mjs': { getAgents: () => agents, getDeviceId: () => 'test-device', getHumanId: () => 'test-reader', whenDeviceReady: async () => {}, fleetEphemeral: async (operation, args) => {
       requests.push({ operation, ...args })
       if (operation === 'task-by-id') return { task: { id: args.task_id, agent: 'fleet:writer' } }
       return { events: [{ id: 102, type: 'delegate', from: 'fleet:reader' }, { id: 101, type: 'delegate', from: 'fleet:reader' }] }
@@ -379,6 +381,7 @@ function renderedSearchHarness(results) {
   h.dom.window.open = (...args) => tabs.push(args)
   h.dom.window.__tldraw_editor__ = { markHistoryStoppingPoint() {}, getCurrentPageId: () => 'page:main', getShape: () => undefined }
   const imports = {
+    react: React,
     tldraw: { stopEventPropagation: event => event.stopPropagation() },
     './InlineDocShape': { docPlaceCard: (url, title) => ({ url, title }), createDocCardBeside: (...args) => cards.push(args) },
     '../authToken': { appendToken: url => url },
@@ -1077,9 +1080,90 @@ function transientHarness({ html = '', open = 'course', source = null } = {}) {
     getShape: id => shapes.get(id), run: fn => fn(), updateShape: update => updates.push(update),
   }
   h.imports['./FleetPillShape'].createMarkdownDocviewFromContent = async (...args) => { h.markdownPanels.push(args); return { shapeId: 'shape:panel' } }
+  const refused = error => finishCommit({ ok: false, status: 409, json: async () => ({ error }) })
   const served = outputFile => finishCommit({ ok: true, json: async () => ({ ok: true, outputFile }) })
-  return { ...h, calls, editor, updates, served }
+  return { ...h, calls, editor, updates, served, refused }
 }
+
+test('a missing transient preview still opens the original successful filing', async () => {
+  const posts = []
+  const h = setup('', {}, async (route, init) => {
+    posts.push([route, init.method])
+    if (route.endsWith('/transient')) return { ok: false, status: 503, json: async () => ({ error: 'preview unavailable' }) }
+    return { ok: true, json: async () => ({ ok: true, outputFile: '991-note.html', projectPath: '991-note.markdown' }) }
+  })
+  await h.api.openLiveMarkdownViewer({ mainEditor: {}, clientPoint: { x: 50, y: 50 }, title: 'note',
+    sourceUrl: '/api/file?path=%2Fuploads%2F991-note.markdown', projectName: 'course', logPrefix: 'test' })
+  assert.deepEqual(posts, [['/api/projects/course/parts', 'POST'], ['/api/projects/course/parts/transient', 'POST']])
+  assert.equal(h.markdownPanels.length, 1)
+  assert.equal(h.markdownPanels[0][4].materializedProjectPath, '991-note.markdown')
+  assert.equal(h.markdownPanels[0][4].markdownPartState, null)
+})
+
+test('a click without an open project reads the stored Markdown and creates no part; Go reports the absent destination', async () => {
+  const url = '/api/file?path=%2Fuploads%2F99-note.md'
+  const h = setup('', { '../openProjectName': { openProjectName: () => null } }, async (href, init) => {
+    assert.equal(init?.method || 'GET', 'GET')
+    assert.equal(new URL(href).pathname, '/api/file')
+    return { ok: true, json: async () => ({ html: '<h1>Recorded note</h1>' }) }
+  })
+  const errors = []
+  await h.api.openLiveMarkdownViewer({ mainEditor: {}, clientPoint: { x: 50, y: 50 }, title: 'note.md', sourceUrl: url, logPrefix: 'test', showError: e => errors.push(e) })
+  assert.equal(h.requests.length, 1)
+  assert.equal(h.markdownPanels.length, 0)
+  assert.deepEqual(errors, [])
+  assert.equal(h.opened[0].frame.srcDoc, '<h1>Recorded note</h1>')
+  await assert.rejects(h.api.openAnnotationFrame({}, { x: 0, y: 0 }, h.opened[0].frame, 'note.md'), /No open project/)
+  assert.equal(h.requests.length, 1)
+})
+
+function clickStoredMarkdown(h) {
+  const chip = h.dom.window.document.querySelector('.ref-chip-doc, .md-file-card')
+  const errors = []
+  const claimed = h.api.openMarkdownChipFromTarget({
+    target: chip, stopPropagation() {}, showError: e => errors.push(e),
+    openMarkdownColumn: (title, sourceEl, source) => h.api.openChatMarkdownColumn({
+      editor: h.editor, sourceShapeId: 'shape:chat', projectName: 'course', title, sourceEl,
+      sourcePath: source.path, sourceUrl: source.url, logPrefix: 'test', showError: e => errors.push(e),
+    }),
+  })
+  return { claimed, errors }
+}
+
+test('a stored upload with only its URL opens and files exactly once on the original click', async () => {
+  const url = '/api/file?render=markdown&path=%2Fuploads%2F991-one.markdown'
+  const html = attachmentTokenHtml({}, [{ type: 'file', name: 'unrelated-label.md', url }], 0).html
+  const h = transientHarness({ html })
+  assert.equal(clickStoredMarkdown(h).claimed, true)
+  assert.equal(clickStoredMarkdown(h).claimed, true)
+  await settled(); await settled()
+  assert.equal(h.markdownPanels.length, 1)
+  assert.equal(h.markdownPanels[0][4].markdownPartState, 'filing')
+  const commits = h.calls.filter(c => c.url.endsWith('/parts'))
+  assert.equal(commits.length, 1)
+  assert.equal(commits[0].body.sourceUrl, url)
+  assert.notEqual(commits[0].body.sourcePath, 'unrelated-label.md')
+  h.served('991-one.html')
+  await settled(); await settled()
+  assert.equal(h.updates.at(-1).meta.markdownPartState, null)
+  assert.match(h.updates.at(-1).props.url, /991-one\.html/)
+})
+
+test('a relative path in its original message previews before filing and retains a truthful preview on refusal', async () => {
+  const h = transientHarness({ html: '<div data-msg-id="35"><span class="md-file-card" data-path="notes/outline.markdown">outline</span></div>' })
+  const { claimed, errors } = clickStoredMarkdown(h)
+  assert.equal(claimed, true)
+  await settled(); await settled()
+  assert.equal(h.markdownPanels.length, 1, 'preview visible with commit held')
+  assert.equal(h.markdownPanels[0][4].markdownPartState, 'filing')
+  assert.deepEqual(h.calls.find(c => c.url.endsWith('/parts/transient')).body, { sourcePath: 'notes/outline.markdown', event: '35', title: 'outline', clicked: true })
+  assert.deepEqual(h.calls.find(c => c.url.endsWith('/parts')).body, { sourcePath: 'notes/outline.markdown', sourceUrl: '', event: '35' })
+  h.refused('source revision changed')
+  await settled(); await settled()
+  assert.equal(h.updates.at(-1).meta.markdownPartState, 'unconfirmed')
+  assert.match(errors.join(' '), /source revision changed/)
+  assert.equal(h.calls.filter(c => c.method === 'DELETE').length, 0, 'the currently displayed preview remains readable')
+})
 
 test('a shared Markdown upload or a link to another project\'s Markdown writes its transient part on arrival and opens nothing', async () => {
   const h = transientHarness({

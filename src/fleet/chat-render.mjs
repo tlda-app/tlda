@@ -185,9 +185,9 @@ export function attachmentTokenHtml(message, inlineAttachments, idx) {
         pending: false,
       }
     }
-    const fileUrl = att.url ? esc(att.url) : ''
+    const fileUrl = att.url || ''
     const isImage = /\.(png|jpg|jpeg|gif|webp|svg)$/i.test(att.name || att.path || '')
-    if (isImage && fileUrl) return { html: `<img class="chat-image" src="${fileUrl}" alt="${name}">`, pending: false }
+    if (isImage && fileUrl) return { html: `<img class="chat-image" src="${esc(fileUrl)}" alt="${name}">`, pending: false }
     // A same-machine preserved bare path never gets uploaded — that's the
     // point, no round-trip — so it has no fileUrl to render an <img> from
     // here. It isn't broken; say so plainly instead of "unavailable".

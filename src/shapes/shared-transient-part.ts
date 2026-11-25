@@ -14,7 +14,7 @@ import { htmlIframeElements, whenHtmlIframeLoaded } from '../htmlIframeRegistry'
 // `clicked` marks a click or Go: a use, which keeps the part recent in the
 // project's transient-part cache. A share is not marked.
 type TransientSource = { sourceUrl?: string; sourceProject?: string; sourcePath?: string; event?: string | number; title?: string; clicked?: boolean }
-type Committed = Promise<{ ok: true; outputFile: string } | { ok: false; error: string }>
+type Committed = Promise<{ ok: true; outputFile: string; projectPath?: string } | { ok: false; error: string }>
 
 export async function writeTransientPart(projectName: string, body: TransientSource) {
   const response = await fetch(`/api/projects/${encodeURIComponent(projectName)}/parts/transient`, {
@@ -49,8 +49,8 @@ function deleteTransientPart(projectName: string, partId: string) {
 /**
  * When the click path's commit is served, the column swaps from its transient
  * part to the committed document at the reader's scroll position, and the
- * transient part is deleted. A failed commit deletes it too, so the column
- * shows the existing failed-load state, and reports through `fail`.
+ * transient part is deleted. If filing fails, the existing preview remains
+ * readable under the usual transient-part cache policy.
  */
 export function followCommit(
   editor: Editor,
@@ -61,23 +61,41 @@ export function followCommit(
   fail: (error: string) => void,
 ) {
   const id = columnId as TLShapeId
+  const previewUrl = (editor.getShape(id)?.props as { url?: string } | undefined)?.url
   void committing.then(async resolved => {
     const shape = editor.getShape(id)
-    if (!resolved.ok || !shape) {
-      await deleteTransientPart(projectName, partId)
+    if (!shape) {
       if (!resolved.ok) fail(resolved.error)
+      else await deleteTransientPart(projectName, partId)
       return
     }
-    const scrollY = htmlIframeElements.get(columnId)?.contentWindow?.scrollY || 0
+    // A later open can reuse this shape before the older request finishes.
+    // Its result and reader position belong to that later open.
+    if ((shape.props as { url?: string }).url !== previewUrl) return
+    if (!resolved.ok) {
+      editor.run(() => editor.updateShape({
+        id, type: shape.type, meta: { markdownPartState: 'unconfirmed' },
+      }), { ignoreShapeLock: true })
+      fail(resolved.error)
+      return
+    }
+    const frame = htmlIframeElements.get(columnId)?.contentWindow
+    const scrollX = frame?.scrollX || 0
+    const scrollY = frame?.scrollY || 0
     const url = `/docs/${projectName}/${resolved.outputFile}?t=${Date.now()}`
     const waiting = whenHtmlIframeLoaded(columnId, new URL(appendToken(`${url}&_tldaShape=${columnId}`), window.location.href).href)
     const timeout = window.setTimeout(waiting.dispose, 10000)
     editor.run(() => editor.updateShape({
-      id, type: shape.type, props: { url }, meta: { ...shape.meta, materializedFile: resolved.outputFile },
+      id, type: shape.type,
+      props: { url, ...(resolved.projectPath ? { source: resolved.projectPath } : {}) },
+      meta: { ...shape.meta, markdownPartState: null, materializedFile: resolved.outputFile, materializedProjectPath: resolved.projectPath || null },
     } as Parameters<Editor['updateShape']>[0]), { ignoreShapeLock: true })
     const loaded = await waiting.loaded
     window.clearTimeout(timeout)
-    if (loaded && scrollY) htmlIframeElements.get(columnId)?.contentWindow?.scrollTo(0, scrollY)
-    await deleteTransientPart(projectName, partId)
+    const currentUrl = (editor.getShape(id)?.props as { url?: string } | undefined)?.url
+    if (loaded && currentUrl === url && (scrollX || scrollY)) htmlIframeElements.get(columnId)?.contentWindow?.scrollTo(scrollX, scrollY)
+    if (!currentUrl || new URL(currentUrl, window.location.href).pathname !== `/docs/${projectName}/parts/${partId}.html`) {
+      await deleteTransientPart(projectName, partId)
+    }
   })
 }

@@ -1,7 +1,8 @@
 import type { Editor, TLShapeId } from 'tldraw'
+import { coalesceInflight } from '../../shared/inflight-coalesce.mjs'
 import { log } from '../logger'
 import { createMarkdownDocviewFromContent, createTemporaryMarkdownColumn, MARKDOWN_DOCVIEW_W, MARKDOWN_DOCVIEW_H } from './FleetPillShape'
-import { getAgents, fleetEphemeral } from '../fleet/fleet-data.mjs'
+import { getAgents, fleetEphemeral, getDeviceId, getHumanId, whenDeviceReady } from '../fleet/fleet-data.mjs'
 import { clientPointToPage } from '../wm/viewport-coordinates'
 import { getHudEditor } from '../wm/editor-host-bridge'
 import { FLEET_HUD_VIEWPORT_ID } from '../wm/fleet-hud-layer'
@@ -25,7 +26,7 @@ import { updateReferenceDocviews } from '../docviewReference'
 import { pdfToEditorCanvas, SYNCTEX_VIEWBOX_OFFSET } from '../synctexAnchor'
 import { PDF_HEIGHT } from '../layoutConstants'
 import { followCommit, writeSharedTransientPart, writeTransientPart } from './shared-transient-part'
-import { MARKDOWN_CHIP_SELECTOR, markdownChipSource } from './markdown-chip-hover.mjs'
+import { MARKDOWN_CHIP_SELECTOR, markdownChipSource, loadMarkdownChipPreview } from './markdown-chip-hover.mjs'
 
 export type OpenedDocument = { shapeId: TLShapeId; focusError?: string }
 
@@ -248,7 +249,9 @@ export async function openChatDocument(editor: Editor, clientPoint: { x: number;
     beforeCreate?.()
     const opened = await createMarkdownDocviewFromContent(editor, markdownPanelPoint(editor, clientPoint, placement), title, '', {
       materializedDoc: openProject,
+      markdownPartState: 'filing',
       materializedFile: `${owner}/${file}`.replace(/\.(md|markdown)$/i, '.html'),
+      sourceFileName: file.split('/').pop() || file,
     }, `/docs/${openProject}/${transient.outputFile}?t=${Date.now()}`, parsed.place)
     const columnId = opened && (editor.getShape(opened.shapeId)?.props as { targetShapeId?: string } | undefined)?.targetShapeId
     if (columnId) {
@@ -454,6 +457,9 @@ type LiveMarkdownViewerOptions = {
  * Resolve a chip's file as a live document of the open project: the rendered
  * page it is served as. Click, drop and card all start here.
  */
+type FilingResult = { ok: true; outputFile: string; projectPath?: string; title?: string } | { ok: false; error: string }
+const pendingFilings = new Map<string, Promise<FilingResult>>()
+
 export function resolveLiveMarkdown(
   projectName: string | null,
   sourcePath: string | undefined,
@@ -461,20 +467,15 @@ export function resolveLiveMarkdown(
   sourceUrl?: string | undefined,
   sourceProject?: string,
   sourceEvent?: string | number | null,
-): Promise<{ ok: true; outputFile: string; title?: string } | { ok: false; error: string }> {
-  if (!projectName || !sourcePath) {
+): Promise<FilingResult> {
+  if (!projectName || (!sourcePath && !uploadedMarkdownName(sourceUrl))) {
     return Promise.resolve({ ok: false, error: projectName ? 'no source path' : 'no open document' })
   }
-  return fetch(`/api/projects/${projectName}/parts`, {
+  const body = JSON.stringify({ sourcePath, sourceUrl, ...(sourceProject ? { sourceProject } : {}), ...(sourceEvent ? { event: sourceEvent } : {}) })
+  return coalesceInflight(pendingFilings, JSON.stringify([projectName, body]), () => fetch(`/api/projects/${projectName}/parts`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    // The server cannot read the sender's absolute path -- it names a file
-    // on another machine -- so the chip's uploaded copy travels with the
-    // request. It is the only route to the bytes when the clicked document
-    // has to be added to this project's branch. A chip with no upload travels
-    // with its message instead: the event id lets the server read the path
-    // as its sender meant it, the same copy the preview showed.
-    body: JSON.stringify({ sourcePath, sourceUrl, ...(sourceProject ? { sourceProject } : {}), ...(sourceEvent ? { event: sourceEvent } : {}) }),
+    body,
   }).then(async (res) => {
     const result = await res.json().catch(() => null)
     if (!res.ok || !result?.ok || !result?.outputFile) {
@@ -484,42 +485,57 @@ export function resolveLiveMarkdown(
     return {
       ok: true as const,
       outputFile: result.outputFile as string,
+      ...(typeof result.projectPath === 'string' ? { projectPath: result.projectPath } : {}),
       ...(resolvedTitle ? { title: resolvedTitle } : {}),
     }
   }).catch((err) => ({
     ok: false as const,
     error: err instanceof Error ? err.message : String(err),
-  }))
+  })))
 }
 
 /**
  * Resolve a chip's file as a live document of the open project and open it in
  * the annotation viewer. Its Go action navigates to the document itself.
  */
-export function openLiveMarkdownViewer(options: LiveMarkdownViewerOptions): Promise<void> {
-  const { title, sourcePath, logPrefix, showError } = options
-  return openLiveMarkdownDocument(options).then(materialized => {
-    const { x, y } = options.clientPoint
+export async function openLiveMarkdownViewer(options: LiveMarkdownViewerOptions): Promise<void> {
+  const { title, sourcePath, sourceUrl, sourceEvent, sourceShapeId, logPrefix, showError } = options
+  const { x, y } = options.clientPoint
+  const placement = {
+    chipRect: { left: x, right: x, top: y, bottom: y, width: 0, height: 0 },
+    pinned: true, viewport: { w: window.innerWidth, h: window.innerHeight }, centerOnAnchor: true,
+  }
+  try {
+    const projectName = openProjectName(options.projectName)
+    if (!projectName) {
+      const path = sourcePath || uploadedMarkdownName(sourceUrl)
+      if (!path || (!uploadedMarkdownName(sourceUrl) && !sourceEvent)) throw new Error('No open project or recorded preview.')
+      // The index has no filing destination. Show the existing authorized
+      // file preview there without creating a project or a canvas document.
+      const html = await loadMarkdownChipPreview({ path, url: sourceUrl, eventId: sourceEvent,
+        base: window.location.href, signal: new AbortController().signal }, fetch)
+      await whenDeviceReady()
+      dispatchManagedAnnotationViewerRequest({
+        ...placement, surfaceKey: `markdown-preview:${sourceEvent || ''}:${sourceUrl || path}`,
+        bounds: { x: 0, y: 0, w: 1, h: 1 }, label: title,
+        owner: { userId: getHumanId(), deviceId: getDeviceId() }, source: sourceShapeId,
+        frame: { mode: 'section', path: '', href: sourceUrl || '', at: null, srcDoc: html,
+          place: { kind: 'slide', slideId: '' }, markdownSource: { path, url: sourceUrl, sourceShapeId, eventId: sourceEvent } },
+      })
+      return
+    }
+    const materialized = await openLiveMarkdownDocument({ ...options, projectName })
     dispatchManagedAnnotationViewerRequest({
-      surfaceKey: materialized.surface.surfaceId,
-      bounds: materialized.bounds,
-      shapeIds: [materialized.shapeId],
-      label: materialized.surface.payload.title,
-      chipRect: { left: x, right: x, top: y, bottom: y, width: 0, height: 0 },
-      useFullBounds: true,
-      pinned: true,
-      owner: materialized.surface.owner,
-      source: materialized.surface.surfaceId,
-      viewport: { w: window.innerWidth, h: window.innerHeight },
-      centerOnAnchor: true,
+      ...placement, surfaceKey: materialized.surface.surfaceId,
+      bounds: materialized.bounds, shapeIds: [materialized.shapeId], label: materialized.surface.payload.title,
+      useFullBounds: true, owner: materialized.surface.owner, source: materialized.surface.surfaceId,
     })
-  }).catch((err) => {
+  } catch (err) {
     log.error(logPrefix, 'markdown document panel could not open', {
-      title, sourcePath,
-      error: err instanceof Error ? err.message : String(err),
+      title, sourcePath, error: err instanceof Error ? err.message : String(err),
     })
     showError?.(CHIP_OPEN_FAILED)
-  })
+  }
 }
 
 /** Resolve one canvas document; opening a preview must not create another kind of panel. */
@@ -529,34 +545,53 @@ async function openLiveMarkdownDocument(options: LiveMarkdownViewerOptions, befo
   // navigation open projects ?project= never names.
   const projectName = openProjectName(options.projectName)
   const upload = uploadedMarkdownName(sourceUrl)
-  if (upload && projectName && sourcePath) {
-    // The click path commits the file exactly as before, in the background.
-    // Its column shows now, from the transient part the share already wrote
-    // (or writes now), and becomes the committed document once that is
-    // published.
-    const committing = resolveLiveMarkdown(projectName, sourcePath, title, sourceUrl, undefined, sourceEvent)
-    const transient = await writeTransientPart(projectName, { sourceUrl, title, clicked: true, ...(sourceEvent ? { event: sourceEvent } : {}) })
-    beforeCreate?.()
-    const column = await createTemporaryMarkdownColumn(mainEditor, clientPointToPage(mainEditor, clientPoint), title, '', {
-      ...(sourceShapeId ? { sourceChatShapeId: sourceShapeId } : {}),
-      materializedDoc: projectName,
-      materializedFile: upload.replace(/\.(md|markdown)$/i, '.html'),
-      materializedSourcePath: sourcePath,
-    }, `/docs/${projectName}/${transient.outputFile}?t=${Date.now()}`)
-    followCommit(mainEditor, String(column.shapeId), projectName, transient.partId, committing, error => {
-      log.error(options.logPrefix, 'markdown document could not be added to the project', { title, sourcePath, error })
-      options.showError?.(CHIP_OPEN_FAILED)
-    })
-    return column
+  if (!projectName) throw new Error('No open project for this Markdown file.')
+  const committing = resolveLiveMarkdown(projectName, sourcePath, title, sourceUrl, undefined, sourceEvent)
+  // A named relative message path and a stored upload each have an existing
+  // authenticated transient reader. An absolute checkout path without an
+  // upload must first resolve through its owner.
+  const relative = sourcePath?.replace(/^(?:\.\/)+/, '')
+  const messagePath = !sourceUrl && Number.isSafeInteger(Number(sourceEvent)) && Number(sourceEvent) > 0
+    && relative && /\.(md|markdown)$/i.test(relative) && relative.split('/').every(part => part && !part.startsWith('.') && !part.includes('\\'))
+    ? relative : null
+  const previewName = upload || messagePath
+  const meta = {
+    ...(sourceShapeId ? { sourceChatShapeId: sourceShapeId } : {}),
+    ...(sourcePath ? { materializedSourcePath: sourcePath } : {}),
+    materializedDoc: projectName,
   }
-  const resolved = await resolveLiveMarkdown(projectName, sourcePath, title, sourceUrl, undefined, sourceEvent)
-  if (!resolved.ok || !projectName) throw new Error(resolved.ok ? 'No open document.' : resolved.error)
+  if (previewName) {
+    const source = upload ? { sourceUrl } : { sourcePath }
+    // A failed preview preparation must not discard a successful filing or
+    // send a second submission. The original request still owns the result.
+    const transient = await writeTransientPart(projectName, {
+      ...source, title, clicked: true, ...(sourceEvent ? { event: sourceEvent } : {}),
+    }).catch(error => {
+      log.warn(options.logPrefix, 'could not prepare Markdown preview', { title, error: String(error) })
+      return null
+    })
+    if (transient) {
+      beforeCreate?.()
+      const column = await createTemporaryMarkdownColumn(mainEditor, clientPointToPage(mainEditor, clientPoint), title, '', {
+        ...meta, markdownPartState: 'filing',
+        materializedFile: previewName.replace(/\.(md|markdown)$/i, '.html'),
+        sourceFileName: sourcePath?.split('/').pop() || previewName,
+      }, `/docs/${projectName}/${transient.outputFile}?t=${Date.now()}`)
+      followCommit(mainEditor, String(column.shapeId), projectName, transient.partId, committing, error => {
+        log.error(options.logPrefix, 'Markdown filing was not confirmed', { title, sourcePath, error })
+        const message = `Filing ${title} in ${projectName} was not confirmed. ${error}`
+        options.showError?.(message)
+      })
+      return column
+    }
+  }
+  const resolved = await committing
+  if (!resolved.ok) throw new Error(resolved.error)
   beforeCreate?.()
   return createTemporaryMarkdownColumn(mainEditor, clientPointToPage(mainEditor, clientPoint), resolved.title || title, '', {
-    ...(sourceShapeId ? { sourceChatShapeId: sourceShapeId } : {}),
-    materializedDoc: projectName,
+    ...meta, markdownPartState: null,
     materializedFile: resolved.outputFile,
-    materializedSourcePath: sourcePath,
+    materializedProjectPath: resolved.projectPath || null,
   }, `/docs/${projectName}/${resolved.outputFile}?t=${Date.now()}`)
 }
 
@@ -622,8 +657,8 @@ export function openMarkdownChipFromTarget(options: OpenMarkdownChipOptions): bo
   }
 
   const chipPath = mdChip.dataset.path || markdownChipSource(mdChip)?.path || ''
-  const isMd = /\.(?:md|markdown)(?:$|[?#])/i.test(chipUrl || chipPath)
-  if (!isMd || !chipPath) return false
+  const upload = uploadedMarkdownName(chipUrl)
+  if (!upload && (!chipPath || !/\.(?:md|markdown)(?:$|[?#])/i.test(chipUrl || chipPath))) return false
 
   stopPropagation()
   const openKey = chipOpenKey(chipUrl, chipPath)

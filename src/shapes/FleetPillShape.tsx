@@ -315,6 +315,7 @@ async function createMarkdownDocviewShapeFromPill(
     await createMarkdownDocviewFromContent(editor, pagePoint, resolved.title || markdownBasenameFallback(filePath) || title, '', {
       materializedDoc: projectName,
       materializedFile: resolved.outputFile,
+      materializedProjectPath: resolved.projectPath || null,
     }, `/docs/${projectName}/${resolved.outputFile}`)
     return true
   } catch (e) {
@@ -418,8 +419,9 @@ export async function createTemporaryMarkdownColumn(
     : spatialDocumentIdentity(title, url, meta)
   const shapeId = spatialDocumentShapeId(identity)
   const materializedFile = typeof meta.materializedFile === 'string' ? meta.materializedFile : ''
-  const sourceFile = typeof meta.sharedDocPath === 'string' && meta.sharedDocPath
-    ? meta.sharedDocPath
+  const acceptedPath = meta.materializedProjectPath || meta.sharedDocPath
+  const sourceFile = typeof acceptedPath === 'string' && acceptedPath
+    ? acceptedPath
     : materializedFile.replace(/\.html$/i, '.md')
   const existing = editor.getShape(shapeId)
   const sourceShape = findSpatialSourceShape(editor, shapeId)

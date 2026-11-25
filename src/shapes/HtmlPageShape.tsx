@@ -2301,6 +2301,11 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
         ? { onPointerDown: onInertPointerDown, onPointerUp: onInertPointerUp }
         : {})}
       >
+        {(shape.meta?.markdownPartState === 'filing' || shape.meta?.markdownPartState === 'unconfirmed') && (
+          <span role="status" className="markdown-part-status">
+            {shape.meta.markdownPartState === 'filing' ? 'Preview · Adding to project…' : 'Preview · Filing unconfirmed'}
+          </span>
+        )}
         <DocumentDownloadButton url={urlWithParams || shape.props.url} source={shape.meta?.materializedDoc ? '' : shape.props.source} project={project?.projectName} />
         {/* =====================================================================
             DO NOT CHANGE — SLIDE UNCLIPPING INVARIANT (Skip, 2026-11-05):

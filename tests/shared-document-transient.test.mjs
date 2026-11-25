@@ -116,6 +116,12 @@ test('an uploaded chip still commits exactly as before: same path, bytes, head a
   assert.deepEqual(submissions, [{ name: PAPER, files: [{ path: '1795439050727-go-timing-check.md', content: '# Go timing\n' }], expectedRevision: head }])
   assert.equal(res.body.outputFile, '1795439050727-go-timing-check.html')
   assert.deepEqual((await readProject(PAPER)).documentRoots.map(r => r.path), ['main.tex', '1795439050727-go-timing-check.md'])
+  const reopened = await call(instance, 'POST', `/${PAPER}/parts`, { sourceUrl: `/api/file?path=${encodeURIComponent(abs)}` })
+  assert.equal(reopened.body.branchAdd.added, false)
+  assert.equal(submissions.length, 1)
+  const listing = await call(instance, 'GET', `/${PAPER}/parts`)
+  assert.deepEqual(listing.body.filter(row => row.file === res.body.outputFile).map(row => row.source.file), [res.body.projectPath])
+  assert.equal((await readProjectPartsManifest(PAPER)).parts.length, 0, 'the accepted source is listed without a second storage copy')
 })
 
 test('another project\'s Markdown document is committed through the same click path, as a copy at its head', async () => {

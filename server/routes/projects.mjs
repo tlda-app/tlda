@@ -1157,14 +1157,20 @@ router.post('/:name/parts/transient', requireOperatorWrite, async (req, res) => 
   }
 })
 
-// Markdown-part columns for a project whose own main document is NOT
-// markdown — e.g. the scratch/notes parts on a LaTeX/svg project. Any
-// project format can have parts; each part always renders through the
-// markdown renderer regardless of the parent project's own format.
+// Parts available to open, independently of the project's primary document.
 router.get('/:name/parts', requireRead, async (req, res) => {
   const project = await readProject(req.params.name)
   if (!project) return res.status(404).json({ error: 'Project not found' })
   const columns = await listProjectPartColumns(req.params.name)
+  // Clicked files are durable document roots in project source, not copies
+  // in the parts manifest. List them at their actual served address.
+  for (const root of normalizeDocumentRoots(project.documentRoots, project)) {
+    if (root.format !== 'markdown' || root.path === project.mainFile) continue
+    const outputFile = markdownColumnFileForSource(root.path)
+    if (columns.some(column => column.file === outputFile)) continue
+    const column = await markdownProjectRootColumn(req.params.name, root.path)
+    if (column) columns.push(column)
+  }
   res.json(pageInfoFromDocumentColumns(req.params.name, columns))
 })
 
