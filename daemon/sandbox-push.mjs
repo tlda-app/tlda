@@ -5,6 +5,7 @@ import { createSign, randomUUID } from 'node:crypto'
 import { execFile as execFileCb } from 'node:child_process'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
+import lockfile from 'proper-lockfile'
 
 const execFile = promisify(execFileCb)
 const worker = fileURLToPath(import.meta.url)
@@ -182,6 +183,19 @@ function pushEnvironment(token) {
 }
 
 async function pushBranches(common, updates) {
+  let release
+  while (!release) {
+    try { release = await lockfile.lock(common, { lockfilePath: path.join(common, 'sandbox-push.lock') }) } catch (error) {
+      // An active holder is the only reason to wait. A permanent filesystem
+      // error must reach the failure log rather than retry forever.
+      if (error.code !== 'ELOCKED') throw error
+      await new Promise(resolve => setTimeout(resolve, 100))
+    }
+  }
+  try { await pushLockedBranches(common, updates) } finally { await release() }
+}
+
+async function pushLockedBranches(common, updates) {
   const report = (state, target, detail = '') => console.log(JSON.stringify({
     observedAt: new Date().toISOString(), state, repository: common, ...target, detail,
   }))
@@ -190,7 +204,7 @@ async function pushBranches(common, updates) {
   // foreground captures only its immutable branch events, never configuration
   // discovery, credentials or network work.
   for (const remote of await sandboxPushRemotes(common)) {
-    for (const update of updates.filter(isBranchUpdate)) {
+    for (const update of new Map(updates.filter(isBranchUpdate).map(update => [update.ref, update])).values()) {
       const target = { remote: remote.name, url: remote.url, ...update }
       if (ownsBranch(update.ref, remote.excludes)) report('legacy-owned', target)
       else targets.push(target)
@@ -202,7 +216,20 @@ async function pushBranches(common, updates) {
     for (const target of targets) report('failed', target, `Authentication: ${error.message}`)
     return
   }
-  for (const target of targets) {
+  for (let target of targets) {
+    try {
+      // Resolve after acquiring the repository lock and immediately before
+      // pushing. A queued branch-creation or post-commit event may name an
+      // older tip, or its branch may already have been removed.
+      const current = await execFile('git', ['--git-dir', common, 'rev-parse', '--verify', '--quiet', target.ref], { encoding: 'utf8' })
+      target = { ...target, commit: current.stdout.trim() }
+    } catch (error) {
+      if (error.code === 1) {
+        report('skipped', target, 'The local branch was deleted before the queued push ran')
+        continue
+      }
+      throw error
+    }
     report('pushing', target)
     try {
       const result = await execFile('git', ['--git-dir', common, 'push', '--porcelain', target.url, `${target.commit}:${target.ref}`], {
@@ -210,7 +237,22 @@ async function pushBranches(common, updates) {
       })
       report('pushed', target, result.stdout.trim())
     } catch (error) {
-      report('failed', target, `git push exited ${error.code ?? 'unknown'}; signal=${error.signal ?? 'none'}; stdout=${error.stdout?.trim() || '(none)'}; stderr=${error.stderr || error.message}`)
+      const failure = `git push exited ${error.code ?? 'unknown'}; signal=${error.signal ?? 'none'}; stdout=${error.stdout?.trim() || '(none)'}; stderr=${error.stderr || error.message}`
+      let observed
+      try {
+        const remote = await execFile('git', ['--git-dir', common, 'ls-remote', '--refs', target.url, target.ref], {
+          env, encoding: 'utf8', timeout: 15000,
+        })
+        observed = remote.stdout.trim()
+      } catch (confirmationError) {
+        report('failed', target, `${failure}; remote-tip confirmation also failed: ${confirmationError.stderr || confirmationError.message}`)
+        continue
+      }
+      if (observed === `${target.commit}\t${target.ref}`) {
+        report('pushed', target, `Remote already at the requested commit, confirmed after rejection: ${failure}`)
+      } else {
+        report('failed', target, `${failure}; observed remote tip: ${observed || '(branch absent)'}`)
+      }
     }
   }
 }

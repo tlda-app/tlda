@@ -20,7 +20,9 @@ name the `tlda-sandbox` organization on GitHub. It ignores tags, deleted refs,
 detached commits and internal project refs. Committed ref transactions cover
 ordinary commits, fast-forward landings and `commit-tree`/`update-ref` changes.
 Post-commit also invokes the worker; duplicate attempts for the same tip are
-safe, ordinary non-force pushes. Network operations run in a detached child
+serialized by a lock in the common Git directory. Queued events for a ref use
+its current local tip when they run, and a deleted local branch is skipped.
+Network operations run in a detached child
 with all standard streams redirected; the hook does not wait for a push or
 change the commit's exit status.
 
@@ -49,3 +51,6 @@ repository, remote, destination ref, commit, push results and failures. A
 legacy-owned ref is logged as skipped before authentication or network work.
 Diverged branches, including `main`, fail with Git's refusal inline: the worker
 never force-pushes, merges, deletes refs or retries a failed push.
+After a rejected push, it reads the remote tip once. An exact match to the
+requested commit is recorded as pushed; a different or unreadable remote tip
+remains a failure with both observations inline.
