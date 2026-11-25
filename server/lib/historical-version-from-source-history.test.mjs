@@ -183,3 +183,38 @@ test('a historical build reads its originating accepted revision’s named input
   record('f'.repeat(40), 3, { disposition: 'committed' })
   await assert.rejects(historicalRenderInput(name, version), /2 originating version records/)
 })
+
+test('checkout rejects the archive error even when tar extracts successfully', async t => {
+  const fixture = await projectWithBothHistories('archive-failure')
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'archive-failure-bin-'))
+  const originalPath = process.env.PATH
+  t.after(async () => {
+    process.env.PATH = originalPath
+    await closeProjectStore()
+    for (const dir of [bin, fixture.store, fixture.work]) fs.rmSync(dir, { recursive: true, force: true })
+  })
+  const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim()
+  fs.writeFileSync(path.join(bin, 'git'), [
+    '#!/bin/sh',
+    'if [ "$3" = archive ]; then',
+    `  "${realGit}" "$@" || exit $?`,
+    '  echo "archive stream finalization failed" >&2',
+    '  exit 73',
+    'fi',
+    `exec "${realGit}" "$@"`,
+  ].join('\n'), { mode: 0o755 })
+  const realTar = execFileSync('which', ['tar'], { encoding: 'utf8' }).trim()
+  fs.writeFileSync(path.join(bin, 'tar'), [
+    '#!/bin/sh',
+    `"${realTar}" "$@" || exit $?`,
+    `echo "$3" > "${bin}/extracted"`,
+  ].join('\n'), { mode: 0o755 })
+  process.env.PATH = bin + path.delimiter + originalPath
+  await assert.rejects(checkoutSource(fixture.name, fixture.buildRevision), error => {
+    assert.equal(error.code, 73)
+    assert.match(error.stderr, /archive stream finalization failed/)
+    return true
+  })
+  const extracted = fs.readFileSync(path.join(bin, 'extracted'), 'utf8').trim()
+  assert.equal(fs.existsSync(extracted), false)
+})

@@ -1053,10 +1053,14 @@ export async function checkoutHistoricalRenderInput(name, ref) {
 async function extractHistoricalTree(name, repoDir, ref) {
   const tmpDir = await mkdtemp(join(tmpdir(), `tlda-shadow-${name}-${ref.slice(0, 7)}-`))
   try {
-    await execAsync(
-      `git -C "${repoDir}" archive "${ref}" | tar x -C "${tmpDir}"`,
-      { timeout: 30000 },
-    )
+    // tar can accept a complete stream even when git reports a late failure.
+    // Prefer the producer's status when both stages fail.
+    await execFileAsync('/bin/bash', ['-c', [
+      'git -C "$1" archive "$2" | tar x -C "$3"',
+      'status=("${PIPESTATUS[@]}")',
+      'if (( status[0] != 0 )); then exit "${status[0]}"; fi',
+      'exit "${status[1]}"',
+    ].join('\n'), 'extract-historical-tree', repoDir, ref, tmpDir], { timeout: 30000 })
   } catch (error) {
     // Creation failure must not litter: the caller never receives the path,
     // so nothing else can release it.
