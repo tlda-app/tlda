@@ -136,6 +136,10 @@ test('a source-only publication advances the head without touching the published
       props: { w: 800, h: 15431, source: 'notes.md', url: '/docs/paper/notes.html?t=17&view=wide?section=2#section%20one' },
       meta: { temporaryMarkdownColumn: true, materializedDoc: name, materializedFile: 'notes.html', owner: 'reader' },
     }
+    const alias = {
+      ...live, id: 'shape:live-alias', props: { ...live.props, url: '/docs/paper/index.html' },
+      meta: { ...live.meta, materializedFile: 'index.html', sharedDocPath: 'notes.md' },
+    }
     const untouched = [
       { ...live, id: 'shape:pinned', props: { ...live.props, url: '/docs/paper/history/shadow-1234567/quarto/notes.html#section' } },
       { ...live, id: 'shape:unchanged', props: { ...live.props, source: 'main.md', url: '/docs/paper/main.html' }, meta: { ...live.meta, materializedFile: 'main.html' } },
@@ -143,7 +147,7 @@ test('a source-only publication advances the head without touching the published
       { ...live, id: 'shape:deck', meta: { ...live.meta, temporaryMarkdownColumn: false } },
       { ...live, id: 'shape:external', props: { ...live.props, url: 'https://example.com/docs/paper/notes.html' } },
     ]
-    for (const shape of [live, ...untouched]) await putShape(roomName, shape)
+    for (const shape of [live, alias, ...untouched]) await putShape(roomName, shape)
     await writeSentinel(roomName, { commitHash: 'rendered', sourceRevision: rendered, acceptSeq: 1 })
     const sentinel = await getRecord(roomName, DOC_VERSION_SENTINEL_ID)
 
@@ -171,6 +175,8 @@ test('a source-only publication advances the head without touching the published
     assert.equal(lifecycle.listRevisionLifecycles(name).find(item => item.sourceRevision === notes)?.build?.state,
       'not_required', 'a revision that did not render must not record itself as built')
 
+    assert.notEqual((await getRecord(roomName, alias.id)).props.url, alias.props.url,
+      'a linked index.html follows its identified source even if their basenames differ')
     const refreshed = await getRecord(roomName, live.id)
     const refreshUrl = new URL(refreshed.props.url, 'https://example.invalid')
     assert.match(refreshUrl.searchParams.get('_tldaReload'), /^\d+$/,
@@ -214,6 +220,19 @@ test('a source-only publication advances the head without touching the published
     const stale = await publishBuildInstance(name, notes, 2, skipped, [], ['source'])
     assert.equal(stale.published, false)
     assert.deepEqual(await getRecord(roomName, live.id), deletedPage)
+
+    const rebuilt = await git.acceptRevision({
+      project: name, parent: after, message: 'render and edit a linked Markdown column',
+      files: [{ path: 'main.md', content: 'rendered source' }, { path: 'notes.md', content: 'visible after render' }],
+    })
+    instance(wipeRoot, name, 'new render')
+    writeFileSync(join(wiped, 'source', 'main.md'), 'rendered source')
+    writeFileSync(join(wiped, 'source', 'notes.md'), 'visible after render')
+    const full = await publishBuildInstance(name, rebuilt, 4, wiped, [])
+    assert.equal(full.published, true)
+    const latest = await getRecord(roomName, live.id)
+    assert.notEqual(latest.props.url, deletedPage.props.url, 'the open linked column must follow a render-producing publication')
+    for (const shape of untouched) assert.deepEqual(await getRecord(roomName, shape.id), shape)
   } finally {
     closeAllRooms()
     await closeProjectStore()

@@ -6,7 +6,16 @@ import { appendToken } from '../authToken'
 import { documentDownloadTarget } from './document-download.mjs'
 import './document-download.css'
 
-export function DocumentDownloadButton({ url = '', source = '', project = '', outputFile = '', unavailable = '' }: { url?: string; source?: string; project?: string; outputFile?: string; unavailable?: string }) {
+type DownloadProps = {
+  url?: string
+  source?: string
+  project?: string
+  outputFile?: string
+  markdownColumn?: Record<string, unknown>
+  unavailable?: string
+}
+
+export function DocumentDownloadButton({ url = '', source = '', project = '', outputFile = '', markdownColumn, unavailable = '' }: DownloadProps) {
   const [busy, setBusy] = useState(false)
   const { addToast } = useToasts()
   if (!url && !project) return null
@@ -15,7 +24,7 @@ export function DocumentDownloadButton({ url = '', source = '', project = '', ou
     setBusy(true)
     try {
       if (unavailable) throw new Error(unavailable)
-      const target = await documentDownloadTarget({ url, source, project, outputFile }, window.location.href,
+      const target = await documentDownloadTarget({ url, source, project, outputFile, markdownColumn }, window.location.href,
         href => fetch(appendToken(String(href))))
       const response = await fetch(appendToken(target.href))
       if (!response.ok) {

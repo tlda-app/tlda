@@ -5,8 +5,13 @@ async function metadataError(response) {
   return new Error(detail || `The document source metadata could not be read (${response.status}).`)
 }
 
-/** Resolve the document's source identity; rendered filename suffixes are not source metadata. */
-export async function documentDownloadTarget({ url = '', source = '', project = '', outputFile = '' }, base, fetcher = fetch) {
+/**
+ * Resolve the exact source of the displayed page.
+ * @param {{url?: string, source?: string, project?: string, outputFile?: string, markdownColumn?: Record<string, unknown> | null}} input
+ * @param {string} base
+ * @param {typeof fetch} fetcher
+ */
+export async function documentDownloadTarget({ url = '', source = '', project = '', outputFile = '', markdownColumn = null }, base, fetcher = fetch) {
   const address = url ? new URL(url, base) : null
   if (address && address.origin !== new URL(base).origin) throw new Error('This document has no local source download.')
   if (address?.pathname === '/api/file' && address.searchParams.get('path')) {
@@ -22,7 +27,31 @@ export async function documentDownloadTarget({ url = '', source = '', project = 
     const file = decodeURIComponent(direct[2])
     return { href: address.href, filename: file.slice(file.lastIndexOf('/') + 1) }
   }
-  const { owner, file, version } = await documentSourceFile({ url, source, project, outputFile }, base, fetcher)
+  const place = address && parseDocPlace(address.pathname)
+  const column = markdownColumn?.temporaryMarkdownColumn === true ? markdownColumn : null
+  let linkedMarkdownOutput = ''
+  if (column && place && !place.version && decodeURIComponent(place.project) === column.materializedDoc) {
+    const output = decodeURIComponent(place.file)
+    if (output === column.materializedFile) {
+      // /parts returns the accepted branch path. The sender's path and the
+      // rendered filename can both differ from the file this column reads.
+      const accepted = column.materializedProjectPath || column.sharedDocPath
+      source = typeof accepted === 'string' ? accepted : ''
+      if (!source) linkedMarkdownOutput = output
+    } else {
+      // A shared upload first renders a manifest-owned UUID part outside
+      // source/. Existing columns already carry that part's exact route.
+      const part = /^parts\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.html$/i.exec(output)
+      if (part) {
+        const filename = String(column.sourceFileName || column.materializedSourcePath || '').split(/[/\\]/).pop()
+        return {
+          href: new URL(`/api/projects/${place.project}/parts/${part[1]}/markdown`, base).href,
+          filename: filename && /\.(md|markdown)$/i.test(filename) ? filename : `${part[1]}.md`,
+        }
+      }
+    }
+  }
+  const { owner, file, version } = await documentSourceFile({ url, source, project, outputFile, allowMainFile: !column, linkedMarkdownOutput }, base, fetcher)
   if (!file || file.startsWith('/') || file.split('/').some(part => !part || part === '..') || file.includes('\\')) throw new Error('This document has no identified source file to download.')
   const href = new URL(`/api/projects/${encodeURIComponent(owner)}/source/${encodeURIComponent(file)}`, base)
   href.searchParams.set('download', '1')
@@ -34,7 +63,7 @@ export async function documentDownloadTarget({ url = '', source = '', project = 
  * The project source file a rendered page was built from: its project, the
  * file ('' when nothing names one) and the past build it belongs to, if any.
  */
-export async function documentSourceFile({ url = '', source = '', project = '', outputFile = '' }, base, fetcher = fetch) {
+export async function documentSourceFile({ url = '', source = '', project = '', outputFile = '', allowMainFile = true, linkedMarkdownOutput = '' }, base, fetcher = fetch) {
   const address = url ? new URL(url, base) : null
   const place = address && parseDocPlace(address.pathname)
   const owner = place?.project || project
@@ -55,14 +84,16 @@ export async function documentSourceFile({ url = '', source = '', project = '', 
       }
     }
     if (!file && !place?.version && rendered) {
-      const filesResponse = await fetcher(`/api/projects/${encodeURIComponent(owner)}/files`)
+      const linked = info.format === 'markdown' && linkedMarkdownOutput
+      const query = linked ? `?markdownOutput=${encodeURIComponent(linked)}` : ''
+      const filesResponse = await fetcher(`/api/projects/${encodeURIComponent(owner)}/files${query}`)
       if (!filesResponse.ok) throw await metadataError(filesResponse)
       if (filesResponse.ok) {
         const listing = await filesResponse.json()
-        file = listing.documents?.find(document => document.outputFile === rendered)?.sourceFile || ''
+        file = listing.documents?.find(document => document.outputFile === (linked || rendered))?.sourceFile || ''
       }
     }
-    if (!file && !place?.version && (info.targets || []).length <= 1 && (info.format === 'pdf' || !rendered)) file = info.mainFile || ''
+    if (!file && allowMainFile && !place?.version && (info.targets || []).length <= 1 && (info.format === 'pdf' || !rendered)) file = info.mainFile || ''
   }
   return { owner, file, version: place?.version || null }
 }

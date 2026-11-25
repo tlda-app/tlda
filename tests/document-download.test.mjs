@@ -61,3 +61,25 @@ test('materialized named Markdown cards resolve the existing document column map
 test('source metadata failures preserve the server explanation', async () => {
   await assert.rejects(documentDownloadTarget({ url: '/docs/p/index.html' }, base, async () => Response.json({ error: 'Source owner is unavailable' }, { status: 503 })), /Source owner is unavailable/)
 })
+
+test('a materialized upload downloads its transient bytes and then the exact accepted filename', async () => {
+  const id = '0c7ee4c7-97b0-4650-a504-e57cb16f9bf5'
+  const markdownColumn = { temporaryMarkdownColumn: true, materializedDoc: 'p', materializedFile: 'copy.html', materializedSourcePath: '/sender/copy.md' }
+  const noLookup = () => assert.fail('a verified backing needs no document listing')
+  const transient = await documentDownloadTarget({ url: `/docs/p/parts/${id}.html?t=17`, markdownColumn }, base, noLookup)
+  assert.equal(transient.href, `${base}api/projects/p/parts/${id}/markdown`)
+  assert.equal(transient.filename, 'copy.md')
+  const live = await documentDownloadTarget({ url: '/docs/p/nested/exact.html', markdownColumn: {
+    ...markdownColumn, materializedFile: 'nested/exact.html', materializedProjectPath: 'nested/exact.markdown',
+  } }, base, noLookup)
+  assert.equal(live.href, `${base}api/projects/p/source/nested%2Fexact.markdown?download=1`)
+  assert.equal(live.filename, 'exact.markdown')
+})
+
+test('a Markdown column cannot borrow another owner, page, default PDF or live revision', async () => {
+  const markdownColumn = { temporaryMarkdownColumn: true, materializedDoc: 'p', materializedFile: 'notes.html', materializedProjectPath: 'notes.markdown' }
+  const lookup = async () => Response.json({ format: 'pdf', mainFile: 'other.pdf' })
+  for (const url of ['/docs/other/notes.html', '/docs/p/another.html', '/docs/p/history/shadow-1234567/quarto/notes.html']) {
+    await assert.rejects(documentDownloadTarget({ url, markdownColumn }, base, lookup), /no identified source/)
+  }
+})

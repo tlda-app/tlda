@@ -1635,6 +1635,28 @@ router.get('/:name/files', requireRead, async (req, res) => {
   const project = await readProject(req.params.name)
   if (!project) return res.status(404).json({ error: 'Project not found' })
   const files = await listSourceFiles(req.params.name)
+  const output = req.query.markdownOutput
+  if (project.format === 'markdown' && typeof output === 'string' && output.endsWith('.html') && !output.startsWith('history/')) {
+    // A linked document can be served lazily without being a document root.
+    // Only the served column identifies its source. Use the accepted tree to
+    // rule out two source paths sharing the same output or a parts-root alias.
+    const name = req.params.name
+    const git = await (await sourceLifecycleStore(name)).gitRepository()
+    const head = await git.head(name)
+    const manifest = head ? await git.readManifest(head) : []
+    const candidates = manifest.filter(({ path }) => /\.(md|markdown)$/i.test(path) && markdownColumnFileForSource(path) === output)
+    if (candidates.length) {
+      const documents = []
+      if (candidates.length === 1) {
+        const { liveMarkdownColumnForPage } = await import('../lib/historical-markdown.mjs')
+        const column = await liveMarkdownColumnForPage(name, project, output)
+        if (column?.sourceRoot === getSourceDir(name) && column.sourceFile === candidates[0].path) {
+          documents.push({ sourceFile: column.sourceFile, outputFile: column.file, title: column.title, format: column.format })
+        }
+      }
+      return res.json({ files, documents })
+    }
+  }
   const rootDocuments = await projectDocumentRoots(req.params.name)
   const documents = []
   for (const root of rootDocuments) {

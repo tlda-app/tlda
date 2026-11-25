@@ -54,15 +54,14 @@ import { normalizeIsoTimestamp } from './build-timings.mjs'
 import { changedTextRegions } from './changed-text-regions.mjs'
 import { emitSourceEditEvent } from './source-edit-event.mjs'
 
-// Lazy Markdown has no compiled build to advance the doc-version sentinel.
-// After its source publishes, reload only existing live columns for that diff.
+// Lazy Markdown columns follow published source even when the same revision
+// also renders a compiled document. Reload only the columns named by the diff.
 // The room write reaches connected viewers and survives a later reconnect.
-async function refreshSourceOnlyMarkdownColumns(name, git, previousHead, sourceRevision) {
+async function refreshPublishedMarkdownColumns(name, git, previousHead, sourceRevision) {
   const { changed, deleted } = await git.diffRevisions(previousHead, sourceRevision)
-  const files = new Set([...changed, ...deleted]
-    .filter(path => /\.(md|markdown)$/i.test(path))
-    .map(path => markdownColumnFileForSource(path)))
-  if (!files.size) return
+  const sources = new Set([...changed, ...deleted].filter(path => /\.(md|markdown)$/i.test(path)))
+  if (!sources.size) return
+  const files = new Set([...sources].map(path => markdownColumnFileForSource(path)))
   const room = await getOrCreateRoom(`doc-${name}`)
   const timestamp = Date.now()
   room.storage.transaction(txn => {
@@ -70,8 +69,9 @@ async function refreshSourceOnlyMarkdownColumns(name, git, previousHead, sourceR
       const shape = txn.get(id)
       if (shape.typeName !== 'shape' || shape.type !== 'html-page'
         || shape.meta?.temporaryMarkdownColumn !== true
-        || shape.meta.materializedDoc !== name
-        || !files.has(shape.meta.materializedFile)) continue
+        || shape.meta.materializedDoc !== name) continue
+      const source = shape.meta.materializedProjectPath || shape.meta.sharedDocPath
+      if (source ? !sources.has(source) : !files.has(shape.meta.materializedFile)) continue
       const url = shape.props.url
       // A historical URL can retain the same materialized-file metadata.
       // Only the live, project-relative route may follow the new source.
@@ -1417,14 +1417,12 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
           rendered ? 'built' : 'not_required',
           { ok: true, ...(publishedTimings ? { timings: publishedTimings } : {}) },
         )
-        if (!rendered) {
-          try {
-            await refreshSourceOnlyMarkdownColumns(name, git, expectedHead, sourceRevision)
-          } catch (error) {
-            // Source already published. A viewer notification failure cannot
-            // honestly turn that successful publication into a build failure.
-            console.error(`[publish:${name}] Source ${sourceRevision} published, but live Markdown refresh from ${expectedHead || 'initial source'} failed at ${new Date().toISOString()}: ${error.message}`)
-          }
+        try {
+          await refreshPublishedMarkdownColumns(name, git, expectedHead, sourceRevision)
+        } catch (error) {
+          // Source already published. A viewer notification failure cannot
+          // honestly turn that successful publication into a build failure.
+          console.error(`[publish:${name}] Source ${sourceRevision} published, but live Markdown refresh from ${expectedHead || 'initial source'} failed at ${new Date().toISOString()}: ${error.message}`)
         }
       }
       // Dropped only once nothing can roll the swap back; a crash before this

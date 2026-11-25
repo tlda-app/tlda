@@ -2306,7 +2306,12 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
             {shape.meta.markdownPartState === 'filing' ? 'Preview · Adding to project…' : 'Preview · Filing unconfirmed'}
           </span>
         )}
-        <DocumentDownloadButton url={urlWithParams || shape.props.url} source={shape.meta?.materializedDoc ? '' : shape.props.source} project={project?.projectName} />
+        <DocumentDownloadButton
+          url={urlWithParams || shape.props.url}
+          source={shape.meta?.materializedDoc ? '' : shape.props.source}
+          markdownColumn={shape.meta}
+          project={project?.projectName}
+        />
         {/* =====================================================================
             DO NOT CHANGE — SLIDE UNCLIPPING INVARIANT (Skip, 2026-11-05):
             "slide rects shouldn't clip / like if content overflows fking let it.
