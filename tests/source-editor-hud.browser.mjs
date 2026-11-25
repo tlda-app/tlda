@@ -129,6 +129,16 @@ function editorState(el) {
     selected: view.state.sliceDoc(from, to), mode: vim.insertMode ? 'insert' : vim.visualMode ? 'visual' : 'normal' }
 }
 
+// Keep both edges of the disposable HUD panel in the viewport.
+async function placePanelOnScreen(panel) {
+  await panel.evaluate(el => {
+    const editor = window.__tldraw_editor__
+    const c = editor.getCamera()
+    const r = el.getBoundingClientRect()
+    editor.setCamera({ ...c, x: c.x + ((innerWidth - r.width) / 2 - r.x) / c.z, y: c.y + (180 - r.y) / c.z })
+  })
+}
+
 for (const [width, touch] of [[1400, false], [768, true]]) {
   test(`Vim mode in Editor settings controls the editor and survives reopening at ${width}px`, async t => {
     const { daemon } = await retainedSource(t)
@@ -144,14 +154,7 @@ for (const [width, touch] of [[1400, false], [768, true]]) {
       const press = el => touch ? el.tap() : el.click()
       await field.waitFor()
       await page.waitForFunction(() => window.__tldaCameraRestoredAt)
-      // Keep both edges of the disposable HUD panel in the viewport.
-      const placePanel = () => panel.evaluate(el => {
-        const editor = window.__tldraw_editor__
-        const c = editor.getCamera()
-        const r = el.getBoundingClientRect()
-        editor.setCamera({ ...c, x: c.x + ((innerWidth - r.width) / 2 - r.x) / c.z, y: c.y + (180 - r.y) / c.z })
-      })
-      await placePanel()
+      await placePanelOnScreen(panel)
       if (!touch) await field.hover()
       await press(settings)
       assert.equal(await toggle.isChecked({ timeout: 3000 }), touch)
@@ -168,7 +171,7 @@ for (const [width, touch] of [[1400, false], [768, true]]) {
       await page.reload()
       await field.waitFor()
       await page.waitForFunction(() => window.__tldaCameraRestoredAt)
-      await placePanel()
+      await placePanelOnScreen(panel)
       if (!touch) await field.hover()
       await press(settings)
       assert.equal(await toggle.isChecked(), !touch)
@@ -265,6 +268,42 @@ test('retained TeX opens in the workspace HUD and Follow leaves Vim in control o
       const { backgroundColor, backdropFilter } = getComputedStyle(el)
       return [backgroundColor, backdropFilter]
     }), ['rgba(0, 0, 0, 0)', 'none'])
+  } finally {
+    await browser.close()
+    canvas.close()
+    daemon.closeAll()
+  }
+})
+
+test('tapping Follow in the tablet HUD preserves the active Vim pane and selection', async t => {
+  const { daemon } = await retainedSource(t)
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
+  const page = await browser.newPage({ viewport: { width: 768, height: 920 }, hasTouch: true })
+  const canvas = new TLSocketRoom({ schema: syncSchema })
+  try {
+    await mountApp(page, daemon, canvas)
+    const panel = page.locator('.fleet-hud-wrap .tl-shape .fleet-source-editor')
+    const field = panel.locator('.cm-content').first()
+    const follow = page.locator('[data-fleet-chrome-owner="shape:editor-control"]').getByRole('button', { name: 'Follow', exact: true })
+    await field.waitFor()
+    await page.waitForFunction(() => window.__tldaCameraRestoredAt)
+    await placePanelOnScreen(panel)
+    await field.locator('.cm-line').first().tap()
+    await page.keyboard.press('0')
+    await page.keyboard.press('v')
+    await page.keyboard.press('l')
+    const selection = await field.evaluate(editorState)
+    assert.equal(selection.mode, 'visual')
+    assert.equal(selection.selected.length, 2)
+    assert.equal(selection.focus, true)
+    assert.equal(await follow.getAttribute('aria-pressed'), 'false')
+    for (const pressed of [true, false]) {
+      await follow.tap()
+      await follow.and(page.locator(`[aria-pressed="${pressed}"]`)).waitFor({ timeout: 3000 })
+      assert.deepEqual(await field.evaluate(editorState), selection)
+    }
+    await page.keyboard.press('Escape')
+    assert.equal((await field.evaluate(editorState)).mode, 'normal')
   } finally {
     await browser.close()
     canvas.close()

@@ -3136,6 +3136,8 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
             // Toggling Follow mid-edit must leave the next key with the same Vim pane.
             if (cmViewRef.current?.hasFocus || secondaryCmViewRef.current?.hasFocus) event.preventDefault()
           }}
+          onTouchStart={stopEventPropagation}
+          onTouchEnd={stopEventPropagation}
           onClick={() => {
             followedSlideRef.current = null
             lastReaderKeyRef.current = null; lastReaderPartsRef.current = null
