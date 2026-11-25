@@ -117,6 +117,31 @@ test('isInboxNoticeText and isPaneBusyForInboxCoalesce classify inbox notices an
   assert.equal(isPaneBusyForInboxCoalesce('codex', CODEX_IDLE_PANE), false)
 })
 
+test('AGY compares source membership on this pane, including partial reads and mixed batches', async () => {
+  let now = 20_000
+  const gate = createTerminalNoticeGate({ stateDir: null, now: () => now })
+  const scope = { harness: 'agy', agentId: 'fleet:offline', session: 'pane-a', text: 'Check your inbox()' }
+  const offer = (eventIds, overrides = {}) => gate.evaluateNotice({
+    ...scope, eventIds, fromBroker: true, unread: 2, getPaneText: () => AGY_IDLE_PANE, ...overrides,
+  })
+  gate.noteNoticeSubmitted({ ...scope, eventIds: [901] })
+  assert.equal((await offer([899])).action, 'hold') // Lower ID, never submitted.
+  now += 5000
+  assert.equal((await offer([899])).action, 'deliver')
+  gate.noteNoticeSubmitted({ ...scope, eventIds: [899] })
+  now += 5000
+  assert.equal((await offer([901,899])).reason, 'events-already-submitted')
+  assert.equal((await offer([901,903])).action, 'deliver')
+  assert.equal((await offer([901], {session: 'pane-b'})).reason, 'fresh-notice')
+  gate.noteInboxRead({ ...scope, eventIds: [899], drainedAll: false })
+  assert.equal((await offer([899])).reason, 'events-already-acked')
+  assert.equal((await offer([901,899])).reason, 'events-already-submitted')
+  assert.equal((await offer([902], { getPaneText() { throw Error('offline') } })).action, 'hold')
+  assert.equal((await offer([902], { getPaneText: () => '' })).action, 'hold')
+  assert.equal((await offer([902], { getPaneText: () => AGY_BUSY_PANE, priority: 'urgent' })).action, 'coalesce')
+  assert.equal((await offer([902], { getPaneText: () => AGY_BUSY_PANE, unread: 0 })).action, 'coalesce')
+})
+
 test('busy-turn and compacting coalescing queues at most one Check your inbox() per inbox() cycle across agy and codex', async () => {
   let clock = 1_000_000
   const gate = createTerminalNoticeGate({ stateDir: null, now: () => clock, burstCoalesceMs: 2_500 })
@@ -139,7 +164,8 @@ test('busy-turn and compacting coalescing queues at most one Check your inbox() 
     assert.equal(first.action, 'deliver')
     gate.noteNoticeSubmitted({ ...scope, text: '📬 Check your inbox(). first', eventIds: [201] })
 
-    // Messages 2, 3, 4 arrive 5s, 20s, 45s later while still mid-turn or compacting -> all coalesced!
+    // Busy panes receive no additional input. AGY retains each distinct
+    // ordinary source on the broker until its current turn reads the inbox.
     for (const [id, offsetMs, pane] of [
       [202, 5_000, busyPane],
       [203, 20_000, compactPane],
@@ -154,7 +180,7 @@ test('busy-turn and compacting coalescing queues at most one Check your inbox() 
         fromBroker: true,
         getPaneText: async () => pane,
       })
-      assert.equal(next.action, 'coalesce', `${harness} msg ${id} should coalesce while busy/compacting`)
+      assert.equal(next.action, harness === 'agy' ? 'hold' : 'coalesce')
       assert.equal(next.reason, 'busy-pane-unconsumed-notice')
     }
 
@@ -196,7 +222,7 @@ test('busy-turn and compacting coalescing queues at most one Check your inbox() 
       fromBroker: true,
       getPaneText: async () => busyPane,
     })
-    assert.equal(secondAfterInbox.action, 'coalesce')
+    assert.equal(secondAfterInbox.action, harness === 'agy' ? 'hold' : 'coalesce')
   }
 })
 
@@ -381,7 +407,7 @@ setTimeout(() => process.exit(0), 60000)
         { event_type: 'notification', priority: id === 504 ? 'urgent' : 'normal', eventIds: [id], unread: id - 500, fromBroker: true },
         {},
       )
-      assert.equal(ok, true)
+      assert.equal(ok, id === 502 || id === 503 ? 'hold' : true)
     }
 
     assert.equal(submittedLines().length, 1, 'exactly 1 Check your inbox() submitted across 4 mid-turn arrivals')

@@ -134,7 +134,7 @@ import { normalizeThreadFilterExpression } from './lib/thread-filter-normalize.m
 import { regionTransferDiff, transferRegion } from './lib/region-transfer.mjs';
 import { brokerSocketUrl, createBrokerInbox } from './lib/broker-inbox.mjs';
 import { createChannelDiagnostics } from './lib/channel-diagnostics.mjs';
-import { createTerminalNoticeGate, isInboxNoticeText } from './lib/terminal-notice-gate.mjs';
+import { createTerminalNoticeGate, isInboxNoticeText, isOrdinaryAgyMail } from './lib/terminal-notice-gate.mjs';
 import { enqueueCodexInboxNotice, isOrdinaryCodexInboxNotice } from './lib/codex-inbox-queue.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -7702,6 +7702,7 @@ const _terminalNoticeGate = createTerminalNoticeGate();
 
 export function recordInboxNoticeRead({ eventIds = [], drainedAll = false } = {}) {
   return _terminalNoticeGate.noteInboxRead({
+    harness: process.env.FLEET_HARNESS,
     agentId: activeAgentId() || null,
     session: process.env.FLEET_TMUX_SESSION || null,
     eventIds,
@@ -7709,8 +7710,10 @@ export function recordInboxNoticeRead({ eventIds = [], drainedAll = false } = {}
   });
 }
 
-function recordTerminalNoticeSubmitted({ session = null, text = '', eventIds = [] } = {}) {
+function recordTerminalNoticeSubmitted({ session = null, text = '', eventIds = [], publication = null } = {}) {
   return _terminalNoticeGate.noteNoticeSubmitted({
+    harness: process.env.FLEET_HARNESS,
+    publication,
     agentId: activeAgentId() || null,
     session: session || process.env.FLEET_TMUX_SESSION || null,
     text,
@@ -7887,14 +7890,35 @@ async function deliverTerminalNotice(harness, content, hold, meta = {}) {
         unread: meta.unread,
         publishedAtMs: meta.publishedAtMs,
         fromBroker: !!meta.fromBroker,
+        priority: meta.priority,
+        publication: meta.publication,
         getPaneText: () => tmuxCapturePaneStyled(session),
         queryUnreadCount: meta.fromBroker ? queryCanonicalUnreadCount : null,
       });
+      if (gate.action === 'hold') return 'hold';
       if (gate.action === 'suppress' || gate.action === 'coalesce') {
         process.stderr.write(`[fleet-channel] ${harness} notice in ${session}: ${gate.action === 'suppress' ? 'suppressed' : 'coalesced'} (${gate.reason})\n`);
         return true;
       }
-      if (await waitingForTypist(harness, composerEmpty, hold, { observeAttached: value => { attached = value; } })) return 'hold';
+      const ordinaryAgy = isOrdinaryAgyMail({ ...meta, harness, text: line });
+      if (await waitingForTypist(harness, composerEmpty, hold, {
+        inspectDetached: ordinaryAgy, observeAttached: value => { attached = value; },
+      })) return 'hold';
+      // Count copies before the write so finishAttachedNotice can recognize
+      // a notice the harness takes between reads.
+      if (attached) {
+        try { write.copiesBefore = noticeCopies(await tmuxCapturePaneStyled(session), line); }
+        catch { return 'hold'; }
+      }
+      // inbox() may have consumed this source during the async pane checks.
+      if (ordinaryAgy && _terminalNoticeGate.readReason({ ...meta, session, agentId: activeAgentId() })) return true;
+      if (ordinaryAgy && hold.seq != null) {
+        // The durable can replace an ordinary offer while this write is parked.
+        // Identical preview text on a new sequence still belongs to the old write.
+        write.brokerSeq = hold.seq;
+        write.eventIds = meta.eventIds;
+        write.publication = meta.publication;
+      }
       // Every notice typed into a pane says so, with what it carried, in this
       // agent's message log: a notice shown twice then names both writes.
       logEvent({ type: 'notice-typed', harness, tmuxSession: session, attached, gate: gate.reason, eventIds: meta.eventIds ?? null, brokerSeq: hold.seq ?? null, text: line });
@@ -7902,16 +7926,9 @@ async function deliverTerminalNotice(harness, content, hold, meta = {}) {
         const submitted = await submitNotificationIntoAgyPane(content, write);
         if (submitted === true) {
           for (const key of Object.keys(write)) delete write[key];
-          recordTerminalNoticeSubmitted({ session, text: line, eventIds: meta.eventIds });
+          recordTerminalNoticeSubmitted({ session, text: line, eventIds: meta.eventIds, publication: meta.publication });
         }
         return submitted;
-      }
-      // The copies of this notice the pane shows before the write. One more
-      // afterwards, with the composer empty, is the notice taken between two
-      // of finishAttachedNotice's reads.
-      if (attached) {
-        try { write.copiesBefore = noticeCopies(await tmuxCapturePaneStyled(session), line); }
-        catch { return 'hold'; }
       }
       // A timeout can happen after tmux accepted input. Record the attempt
       // before the input-writing command, so a retry never appends a copy.
@@ -7919,7 +7936,7 @@ async function deliverTerminalNotice(harness, content, hold, meta = {}) {
       else tmuxPasteNotice(session, line, () => { write.text = line; });
     }
     let outcome;
-    if (attached) outcome = await finishAttachedNotice(harness, session, write);
+    if (attached || write.brokerSeq != null) outcome = await finishAttachedNotice(harness, session, write);
     else if (harness === 'codex') outcome = await submitCodexNotice(session, write);
     else {
       // An uncertain write may never have reached the composer. Detaching
@@ -7933,15 +7950,18 @@ async function deliverTerminalNotice(harness, content, hold, meta = {}) {
       else outcome = await tmuxSubmitTextVerifiedAgy(session, write.text, { alreadyTyped: true, write });
     }
     if (outcome === true || outcome === 'retry') {
-      const sameNotice = write.text === line;
+      const sameNotice = write.text === line && (write.brokerSeq == null || write.brokerSeq === hold.seq);
+      const typedIds = write.eventIds ?? (sameNotice ? meta.eventIds : []);
+      const typedSeq = write.brokerSeq ?? (sameNotice ? hold.seq : null) ?? null;
+      const publication = write.publication;
       const typed = write.text;
       const reachedComposer = !!write.seen;
       for (const key of Object.keys(write)) delete write[key];
       // A newer ordinary notice may have inherited the old write. Finish
       // that write, then offer the newer pointer normally on the next retry.
-      if (outcome === true && sameNotice) {
-        recordTerminalNoticeSubmitted({ session, text: line, eventIds: meta.eventIds });
-        return true;
+      if (outcome === true) {
+        if (sameNotice || typedIds?.length || publication) recordTerminalNoticeSubmitted({ session, text: typed, eventIds: typedIds, publication });
+        return sameNotice ? true : 'hold';
       }
       // Our notice was in the composer and left it without an Enter this
       // process can account for. The harness may already have taken it (agy
@@ -7949,9 +7969,9 @@ async function deliverTerminalNotice(harness, content, hold, meta = {}) {
       // on an Enter we cannot attribute), so it is recorded as submitted:
       // the next offer meets the gate's unconsumed-notice rule instead of
       // being typed again as a fresh notice before inbox() runs.
-      if (outcome === 'retry' && reachedComposer) {
-        logEvent({ type: 'notice-left-composer', harness, tmuxSession: session, eventIds: sameNotice ? (meta.eventIds ?? null) : null, brokerSeq: hold.seq ?? null, text: typed });
-        recordTerminalNoticeSubmitted({ session, text: typed, eventIds: sameNotice ? meta.eventIds : [] });
+      if (reachedComposer) {
+        logEvent({ type: 'notice-left-composer', harness, tmuxSession: session, eventIds: typedIds, brokerSeq: typedSeq, text: typed });
+        recordTerminalNoticeSubmitted({ session, text: typed, eventIds: typedIds, publication });
       }
       return 'hold';
     }
@@ -8205,6 +8225,7 @@ function agyComposerText(styledPane) {
 export async function waitingForTypist(harness, composerEmpty, { heldSinceMs = null } = {}, {
   sessionName = process.env.FLEET_TMUX_SESSION,
   clientCount = tmuxClientCount,
+  inspectDetached = false,
   capture = tmuxCapturePaneStyled,
   now = Date.now,
   log = line => process.stderr.write(line + '\n'),
@@ -8221,7 +8242,7 @@ export async function waitingForTypist(harness, composerEmpty, { heldSinceMs = n
     return true;
   }
   observeAttached(clients > 0);
-  if (clients === 0) {
+  if (clients === 0 && !inspectDetached) {
     if (held) say(`detached after ${held} held; delivering now`);
     return false;
   }
@@ -8237,10 +8258,11 @@ export async function waitingForTypist(harness, composerEmpty, { heldSinceMs = n
     return true;
   }
   if (empty) {
-    if (held) say(`held ${held} while attached until the composer emptied; delivering now`);
+    if (held) say(clients > 0 ? `held ${held} while attached until the composer emptied; delivering now`
+      : `held ${held}; detached composer empty, delivering now`);
     return false;
   }
-  if (heldSinceMs === null) say('attached and the composer is not empty; retaining notice until empty or detached');
+  if (heldSinceMs === null) say(inspectDetached ? 'composer is not empty; retaining notice until empty' : 'attached and the composer is not empty; retaining notice until empty or detached');
   return true;
 }
 
@@ -8255,10 +8277,14 @@ const TERMINAL_NOTICE_DELIVERIES = { agy: AGY_NOTIFY_DELIVERIES, codex: CODEX_NO
 
 // What the broker inbox hands each notification to.
 export function surfaceBrokerNotice(payload, hold = {}, info = null) {
+  const eventIds = payload.event_ids ?? payload.eventIds;
   return deliverChannelNotice(payload.text, {
     event_type: 'notification',
     priority: payload.priority,
-    eventIds: payload.event_ids ?? payload.eventIds,
+    eventIds,
+    // An ID-less envelope can still be identified on JetStream redelivery.
+    publication: !eventIds?.length && info?.stream && info.streamSequence > 0 && info.timestampNanos > 0
+      ? `${info.stream}/${info.streamSequence}/${info.timestampNanos}` : null,
     unread: payload.unread,
     msgId: payload.msgId,
     publishedAtMs: payload.publishedAtMs ?? (Number.isFinite(Number(info?.timestampNanos)) && Number(info.timestampNanos) > 0

@@ -290,7 +290,9 @@ for (const held of [true, false]) {
 // Each showing waits out agy's type and submit windows (about 50s).
 test('agy: a notice that never reached the composer is typed again on the next offer', { skip: skipWithoutTmux, timeout: 180_000 }, async t => {
   const session = `agy-once-deaf-${process.pid}`
-  execFileSync('tmux', ['new-session', '-d', '-s', session, 'sh', '-c', `printf '> '; stty raw -echo; sleep 90`])
+  // Render an editable, empty AGY composer, then consume input without ever
+  // showing it. A missing composer intentionally stays on broker HOLD.
+  execFileSync('tmux', ['new-session', '-d', '-s', session, 'sh', '-c', "stty raw -echo; printf '> \\r\\n────────────\\r\\n? for shortcuts'; exec cat >/dev/null"])
   t.after(() => { try { execFileSync('tmux', ['kill-session', '-t', session]) } catch {} })
   await sleep(300)
   harnessEnv(t, 'agy', session)

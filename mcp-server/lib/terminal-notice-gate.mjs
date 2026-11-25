@@ -48,6 +48,11 @@ export function isInboxNoticeText(text) {
   return typeof text === 'string' && INBOX_NOTICE_RE.test(text)
 }
 
+export function isOrdinaryAgyMail({ harness, fromBroker, priority, unread, text }) {
+  return harness === 'agy' && fromBroker && priority !== 'urgent'
+    && (unread == null || Number(unread) > 0) && isInboxNoticeText(text)
+}
+
 function lastLines(text, count) {
   return String(text || '').split('\n').slice(-count).join('\n')
 }
@@ -62,6 +67,23 @@ function normalizeEventIds(eventIds) {
     else if (typeof raw === 'string' && raw.trim()) out.push(raw.trim())
   }
   return [...new Set(out)]
+}
+
+function atOrBelowWatermark(id, watermark) {
+  const n = Number(id)
+  return Number.isInteger(n) && n > 0 && n <= watermark
+}
+
+function readSuppression(state, ids, publishedAtMs) {
+  if (ids.length) {
+    const acked = new Set(state.ackedEventIds)
+    if (ids.every(id => acked.has(id))) return 'events-already-acked'
+    if (ids.every(id => atOrBelowWatermark(id, state.watermarkEventId))) return 'below-inbox-watermark'
+    if (ids.every(id => acked.has(id) || atOrBelowWatermark(id, state.watermarkEventId))) return 'events-already-read'
+  } else if (Number.isFinite(publishedAtMs) && state.lastInboxReadAtMs > 0 && publishedAtMs <= state.lastInboxReadAtMs) {
+    return 'older-than-last-inbox-read'
+  }
+  return null
 }
 
 /**
@@ -128,6 +150,7 @@ function sanitizeGateEntry(raw, maxAckedEventIds) {
         readSeqAtSubmit: Number(raw.unconsumedNotice.readSeqAtSubmit),
         text: typeof raw.unconsumedNotice.text === 'string' ? raw.unconsumedNotice.text : '',
         eventIds: normalizeEventIds(raw.unconsumedNotice.eventIds),
+        publication: typeof raw.unconsumedNotice.publication === 'string' ? raw.unconsumedNotice.publication : null,
       }
     : null
   return {
@@ -238,7 +261,7 @@ export function createTerminalNoticeGate({
     }
   }
 
-  function noteInboxRead({ agentId = null, session = null, eventIds = [], drainedAll = false } = {}) {
+  function noteInboxRead({ agentId = null, session = null, harness = null, eventIds = [], drainedAll = false } = {}) {
     const { keys, state, currentMs } = loadState({ agentId, session })
     const ids = normalizeEventIds(eventIds)
     const ackedSet = new Set(state.ackedEventIds)
@@ -250,21 +273,35 @@ export function createTerminalNoticeGate({
         maxNumericId = n
       }
     }
+    const watermark = drainedAll ? maxNumericId : state.watermarkEventId
+    const previous = state.unconsumedNotice
+    // A partial (e.g. recent) inbox read establishes nothing about a source
+    // it didn't return. Retain its existing submission evidence on this pane.
+    const sameAgyPane = harness === 'agy' && previous?.session === session
+    const stillSubmitted = sameAgyPane
+      ? previous.eventIds.filter(id => !ackedSet.has(id) && !atOrBelowWatermark(id, watermark)) : []
+    const keepPublication = sameAgyPane && previous.publication && !drainedAll
     const next = {
       inboxReadSeq: state.inboxReadSeq + 1,
       lastInboxReadAtMs: currentMs,
-      watermarkEventId: drainedAll ? maxNumericId : state.watermarkEventId,
+      watermarkEventId: watermark,
       ackedEventIds: [...ackedSet].slice(-maxAckedEventIds),
-      unconsumedNotice: null,
+      unconsumedNotice: stillSubmitted.length || keepPublication
+        ? { ...previous, eventIds: stillSubmitted, readSeqAtSubmit: state.inboxReadSeq + 1 } : null,
       updatedAtMs: currentMs,
     }
     saveState(keys, next)
     return next
   }
 
-  function noteNoticeSubmitted({ agentId = null, session = null, text = '', eventIds = [] } = {}) {
+  function noteNoticeSubmitted({ agentId = null, session = null, harness = null, text = '', eventIds = [], publication = null } = {}) {
     if (!isInboxNoticeText(text)) return null
     const { keys, state, currentMs } = loadState({ agentId, session })
+    // Recovery may submit a second source before inbox() reads the first.
+    // Keep both identities for this pane's unconsumed notice cycle.
+    const previous = state.unconsumedNotice
+    const priorIds = harness === 'agy' && previous?.session === session ? previous.eventIds : []
+    const submittedIds = [...new Set([...(priorIds || []), ...normalizeEventIds(eventIds)])]
     const next = {
       ...state,
       unconsumedNotice: {
@@ -272,7 +309,8 @@ export function createTerminalNoticeGate({
         submittedAtMs: currentMs,
         readSeqAtSubmit: state.inboxReadSeq,
         text: String(text),
-        eventIds: normalizeEventIds(eventIds),
+        eventIds: submittedIds,
+        publication,
       },
       updatedAtMs: currentMs,
     }
@@ -289,6 +327,8 @@ export function createTerminalNoticeGate({
     unread = undefined,
     publishedAtMs = undefined,
     fromBroker = false,
+    priority = undefined,
+    publication = null,
     getPaneText = null,
     queryUnreadCount = null,
   } = {}) {
@@ -298,30 +338,11 @@ export function createTerminalNoticeGate({
 
     const { keys, state, currentMs } = loadState({ agentId, session })
     const ids = normalizeEventIds(eventIds)
-    const ackedSet = new Set(state.ackedEventIds)
-
-    // (b) Post-inbox() read / watermark suppression across all harnesses.
-    if (ids.length > 0 && ids.every(id => ackedSet.has(id))) {
-      return { action: 'suppress', reason: 'events-already-acked' }
-    }
-    if (
-      ids.length > 0
-      && state.watermarkEventId > 0
-      && ids.every(id => {
-        const n = Number(id)
-        return Number.isInteger(n) && n > 0 && n <= state.watermarkEventId
-      })
-    ) {
-      return { action: 'suppress', reason: 'below-inbox-watermark' }
-    }
-    if (
-      ids.length === 0
-      && Number.isFinite(publishedAtMs)
-      && state.lastInboxReadAtMs > 0
-      && publishedAtMs <= state.lastInboxReadAtMs
-    ) {
-      return { action: 'suppress', reason: 'older-than-last-inbox-read' }
-    }
+    const ordinaryAgy = isOrdinaryAgyMail({ harness, fromBroker, priority, unread, text })
+    // For an ordinary AGY offer without source IDs, a partial inbox read
+    // after publication cannot tell us what was consumed.
+    const alreadyRead = readSuppression(state, ids, ordinaryAgy ? undefined : publishedAtMs)
+    if (alreadyRead) return { action: 'suppress', reason: alreadyRead }
 
     const checkServerDrained = async () => {
       if (state.lastInboxReadAtMs <= 0) return false
@@ -330,7 +351,7 @@ export function createTerminalNoticeGate({
       try {
         const liveUnread = await queryUnreadCount()
         if (liveUnread === 0) {
-          if (state.unconsumedNotice) {
+          if (state.unconsumedNotice && loadState({ agentId, session }).state.inboxReadSeq === state.inboxReadSeq) {
             saveState(keys, { ...state, unconsumedNotice: null, updatedAtMs: currentMs })
           }
           return true
@@ -358,8 +379,20 @@ export function createTerminalNoticeGate({
       && unconsumed.session === currentSession
       && unconsumed.readSeqAtSubmit === state.inboxReadSeq
     ) {
+      if (ordinaryAgy && !ids.length && publication && publication === unconsumed.publication) {
+        return { action: 'suppress', reason: 'publication-already-submitted' }
+      }
+      if (ordinaryAgy && ids.length) {
+        const covered = new Set([...unconsumed.eventIds, ...state.ackedEventIds])
+        if (ids.every(id => covered.has(id) || atOrBelowWatermark(id, state.watermarkEventId))) {
+          return { action: 'suppress', reason: 'events-already-submitted' }
+        }
+      }
+      // These chat events still need a notice. The existing durable offers
+      // them again until inbox() reads them or the composer becomes ready.
+      const busyAction = ordinaryAgy ? 'hold' : 'coalesce'
       if (fromBroker && burstCoalesceMs > 0 && currentMs - unconsumed.submittedAtMs < burstCoalesceMs) {
-        return { action: 'coalesce', reason: 'burst-unconsumed-notice' }
+        return { action: busyAction, reason: 'burst-unconsumed-notice' }
       }
       if (typeof getPaneText === 'function') {
         let paneText = null
@@ -368,9 +401,14 @@ export function createTerminalNoticeGate({
         } catch {
           paneText = null
         }
-        if (paneText != null && isPaneBusyForInboxCoalesce(harness, paneText)) {
-          return { action: 'coalesce', reason: 'busy-pane-unconsumed-notice' }
+        if (isPaneBusyForInboxCoalesce(harness, paneText)) {
+          return { action: busyAction, reason: 'busy-pane-unconsumed-notice' }
         }
+        if (ordinaryAgy && !paneAllowsCompletedTurn('agy', paneText || '')) {
+          return { action: 'hold', reason: 'pane-not-ready' }
+        }
+      } else if (ordinaryAgy) {
+        return { action: 'hold', reason: 'pane-not-ready' }
       }
       return { action: 'deliver', reason: 'idle-recovery-after-unconsumed' }
     }
@@ -392,6 +430,9 @@ export function createTerminalNoticeGate({
 
   return {
     evaluateNotice,
+    readReason({ agentId, session, eventIds }) {
+      return readSuppression(loadState({ agentId, session }).state, normalizeEventIds(eventIds))
+    },
     noteInboxRead,
     noteNoticeSubmitted,
     loadState: scope => loadState(scope).state,
