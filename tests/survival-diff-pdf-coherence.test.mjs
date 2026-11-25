@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import express from 'express'
 
-import historyRoutes, { _latexdiffFullFiles, locateSemanticChanges, normalizeLatexdiffPair, runLatexdiffFiles } from '../server/routes/history.mjs'
+import historyRoutes, { _latexdiffFullFiles, compareRenderSources, locateSemanticChanges, normalizeLatexdiffPair, runLatexdiffFiles } from '../server/routes/history.mjs'
 import { PDF_EXPORT_RECIPE_VERSION, buildPdfExport, currentCtx, isStale, stripHyperrefNewlabels } from '../server/lib/ensure.mjs'
 import { extractSynctex } from '../server/lib/build-runner.mjs'
 import { clearSynctexCache, loadSynctex } from '../server/lib/synctex-query.mjs'
@@ -531,4 +531,22 @@ test('math-only edits map on both sides and identical unchanged formulas stay cl
   assert.deepEqual(await _latexdiffFullFiles(before, after, true), {
     addedSpans: [span], deletedSpans: [span],
   })
+})
+
+test('whole-document comparison reuses exact source bytes only within one render and retries failures', async () => {
+  const render = {}
+  let calls = 0
+  const compare = async () => {
+    calls++
+    return { addedSpans: [], deletedSpans: [] }
+  }
+  await Promise.all([1, 2].map(() => compareRenderSources(render, 'old', 'recent', compare)))
+  await compareRenderSources(render, 'old', 'recent', compare)
+  assert.equal(calls, 1)
+  await compareRenderSources(render, 'old', 'changed', compare)
+  await compareRenderSources({}, 'old', 'recent', compare)
+  assert.equal(calls, 3)
+  await assert.rejects(compareRenderSources(render, 'older', 'recent', async () => { throw new Error('failed') }))
+  await compareRenderSources(render, 'older', 'recent', compare)
+  assert.equal(calls, 4)
 })

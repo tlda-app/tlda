@@ -1010,6 +1010,32 @@ export async function _latexdiffFullFiles(historicalFull, currentFull, locate = 
   }
 }
 
+// Reuse only pure source-coordinate results within the lifetime of the loaded
+// render map. Every page still reads its own source and verifies its BBL pair.
+const comparisonsByRenderMap = new WeakMap()
+export async function compareRenderSources(renderMap, before, after, compare = _latexdiffFullFiles) {
+  if (!renderMap || before === after) return compare(before, after, true)
+  let entries = comparisonsByRenderMap.get(renderMap)
+  if (!entries) {
+    entries = new Map()
+    comparisonsByRenderMap.set(renderMap, entries)
+  }
+  const digest = text => createHash('sha256').update(text).digest('hex')
+  const key = digest(before) + digest(after)
+  if (entries.has(key)) return entries.get(key)
+  const pending = compare(before, after, true)
+  if (entries.size >= 32) entries.delete(entries.keys().next().value)
+  entries.set(key, pending)
+  try {
+    const result = await pending
+    if (result.addedSpans.length + result.deletedSpans.length > 10000 && entries.get(key) === pending) entries.delete(key)
+    return result
+  } catch (error) {
+    if (entries.get(key) === pending) entries.delete(key)
+    throw error
+  }
+}
+
 function _latexdiffErrorBody(e, file) {
   if (e.coverage) return [422, { error: 'Incomplete TeX diff coverage', detail: `${file}: ${e.message}`, coverage: e.coverage }]
   const status = e?.status || 500
@@ -1145,6 +1171,7 @@ router.post('/diff-region', requireRead, async (req, res) => {
 
   // 1. Reverse synctex: find source line range covering this y-region
   const synctex = await loadSynctex(name, texBase)
+  const comparisonMap = publish === false && typeof triggerId === 'string' && triggerId.startsWith('whole-doc:') ? synctex : null
   if (!synctex) return res.status(404).json({ error: `No synctex data for current version (target ${texBase})` })
 
   const margin = 8
@@ -1288,7 +1315,7 @@ router.post('/diff-region', requireRead, async (req, res) => {
     // 4. Run latexdiff on FULL files — avoids line-alignment issues from excerpts
     let addedSpans = [], deletedSpans = []
     try {
-      ;({ addedSpans, deletedSpans } = await _latexdiffFullFiles(historicalFull, currentFull, true))
+      ;({ addedSpans, deletedSpans } = await compareRenderSources(comparisonMap, historicalFull, currentFull))
     } catch (e) {
       const [status, body] = _latexdiffErrorBody(e, relHitFile)
       return res.status(status).json(body)
@@ -1415,7 +1442,7 @@ router.post('/diff-region', requireRead, async (req, res) => {
     let bblAddedSpans = [], bblDeletedSpans = []
     try {
       ;({ addedSpans: bblAddedSpans, deletedSpans: bblDeletedSpans } =
-        await _latexdiffFullFiles(historicalBblLines.join('\n'), currentBblLines.join('\n'), true))
+        await compareRenderSources(comparisonMap, historicalBblLines.join('\n'), currentBblLines.join('\n')))
     } catch (e) {
       const [status, body] = _latexdiffErrorBody(e, ownBblName)
       return res.status(status).json(body)
