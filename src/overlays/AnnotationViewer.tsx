@@ -13,7 +13,6 @@ import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { stopEventPropagation, useValue, type Editor, type TLShapeId } from 'tldraw'
 import { CanvasClipPanel, type ClipBounds } from '../CanvasClipPanel'
 import { isDocumentClipContentShape } from '../canvas-clip-shape-predicate'
-import { focusReadingCard } from '../shapes/InlineDocShape'
 import { SlideIframePreview } from './SlideIframePreview'
 import type {
   AnnotationViewerDeckPlace,
@@ -320,7 +319,7 @@ export function AnnotationViewer({
         const bounds = shape && mainEditor.getShapePageBounds(opened.shapeId)
         if (!shape || !bounds) throw new Error('The opened document has no visible canvas destination.')
         if (data.frame.reading) {
-          focusReadingCard(mainEditor, opened.shapeId)
+          mainEditor.select(opened.shapeId)
           dispatchManagedAnnotationViewerHide()
           setData(null)
           setState('hovering')

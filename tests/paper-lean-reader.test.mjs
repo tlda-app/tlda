@@ -54,7 +54,8 @@ test('open and return through the ordinary card, with independent versions and s
   const { Editor, useValue } = require('tldraw')
   const cardShape = id => result.cards.find(s => s.id === id)
   const boundsFor = editor.getShapePageBounds
-  editor.getShapePageBounds = id => {
+  editor.getShapePageBounds = shapeOrId => {
+    const id = shapeOrId?.id ?? shapeOrId
     const s = cardShape(id)
     return s ? { x: s.x, y: s.y, w: s.props.w, h: s.props.h, maxX: s.x+s.props.w } : boundsFor(id)
   }
@@ -91,7 +92,7 @@ test('open and return through the ordinary card, with independent versions and s
     '../stores/svgTextStore': store })
   const shared = load('../src/shapes/SharedFileBody.tsx', { tldraw, './LeanSourceBody': { LeanSourceBody } })
   const doc = load('../src/shapes/InlineDocShape.tsx', { ...common, './SharedFileBody': shared,
-    '../appCameraMoves': load('../src/appCameraMoves.ts', {}), '../../shared/doc-place.mjs': { parseDocPlace: () => null }, '../authToken': { appendToken: url => url },
+    '../../shared/doc-place.mjs': { parseDocPlace: () => null }, '../authToken': { appendToken: url => url },
     './DocumentDownloadButton': { DocumentDownloadButton: () => null } }, true)
   const wm = load('../src/wm/managed-surfaces.ts', { '../../packages/tldraw-wm/src/managed-surfaces.ts': load('../packages/tldraw-wm/src/managed-surfaces.ts', {}) })
   const surface = load('../src/wm/annotation-viewer-surface.ts', { './managed-surfaces.ts': wm }, true)
@@ -141,11 +142,16 @@ test('open and return through the ordinary card, with independent versions and s
   await show(svg(a), a)
   const press = (element, type) => element.dispatchEvent(new dom.window.MouseEvent(type, { bubbles: true, clientX: 10, clientY: 10 }))
   const paperIds = () => editor.getCurrentPageShapes().filter(s => s.type === 'svg-page').map(s => [s.id, s.props.compareRef, editor.getShapePageBounds(s.id)])
-  for (const [width, height, initialZoom] of [[1600,900,0.7],[1120,760,0.5],[1600,900,1],[1120,760,1]]) {
+  for (const [width, height, initialZoom] of [
+    [1024,768,'fit'], [1024,768,1], [1600,900,0.7], [1120,760,0.5], [1600,900,1], [1120,760,1],
+    [1120,760,'fit'], [1600,900,'fit'], [3440,1440,'fit'], [3440,1440,1], [3440,1440,1.5],
+  ]) {
     window.innerWidth = width; window.innerHeight = height
     for (const action of ['link','eye']) {
-      camera = { x: 47, y: -15, z: initialZoom }
-      const departure = { ...camera }
+      camera = { x: 47, y: -15, z: initialZoom === 'fit' ? 1 : initialZoom }
+      if (initialZoom === 'fit') editor.zoomToBounds({ x: 50, y: 90, w: 1282, h: 827 }, { immediate: true })
+      const { x: fromX, y: fromY, z: fromZ } = camera
+      const departure = { x: fromX, y: fromY, z: fromZ }
       const papers = paperIds()
       let shape
       if (action === 'link') shape = await openCard()
@@ -164,9 +170,19 @@ test('open and return through the ordinary card, with independent versions and s
         await renderCard(shape)
       }
       assert.deepEqual(selected, [shape.id])
-      assert.equal(camera.z, 1)
-      const x = (shape.x + camera.x)*camera.z, y = (shape.y + camera.y)*camera.z
-      assert.deepEqual([x,y,shape.props.w,shape.props.h], [(width-520)/2,(height-420)/2,520,420])
+      assert.equal(shape.x, editor.getShapePageBounds(sibling.id).maxX + 16)
+      assert.deepEqual([camera.x,camera.y,camera.z], [departure.x,departure.y,departure.z], 'opening preserves the reading view')
+      const visible = () => {
+        const x = (shape.x + camera.x)*camera.z, y = (shape.y + camera.y)*camera.z
+        return [Math.max(0,Math.min(width,x+shape.props.w*camera.z)-Math.max(0,x)),
+          Math.max(0,Math.min(height,y+shape.props.h*camera.z)-Math.max(0,y))]
+      }
+      const initial = visible()
+      // Exercise the ordinary canvas camera controls as a reader would when
+      // the side card is outside the view. This move belongs to the reader.
+      editor.zoomToBounds(editor.getShapePageBounds(shape.id), { targetZoom: 1, immediate: true })
+      assert.deepEqual(visible(), [520,420])
+      const readingCamera = { x: camera.x, y: camera.y, z: camera.z }
       assert.equal(document.querySelector('#card pre').textContent, author)
       assert.deepEqual(paperIds(), papers)
       const dismiss = initialZoom === 1 ? 'Escape' : 'Close'
@@ -174,11 +190,30 @@ test('open and return through the ordinary card, with independent versions and s
         if (dismiss === 'Close') press(document.querySelector('#card [title="Close"]'), 'pointerdown')
         else window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
       })
-      assert.deepEqual(camera, departure, 'the comparison camera returns immediately on dismiss')
+      assert.deepEqual([camera.x,camera.y,camera.z], Object.values(readingCamera), 'closing preserves the reader’s own pan/zoom')
       assert.equal(document.querySelector('.annotation-viewer-return-hud'), null)
       assert.equal(editor.getShape(shape.id), null)
       assert.deepEqual(paperIds(), papers)
-      t.diagnostic(width+'×'+height+' from '+initialZoom+'× via '+action+' → '+x+','+y+' 520×420 at 1×; '+dismiss+' → '+JSON.stringify(camera))
+      t.diagnostic(width+'×'+height+' '+initialZoom+' ('+fromZ.toFixed(3)+'×) '+action+': immediately visible '+initial.map(n=>n.toFixed(1)).join('×')
+        +'; reader fit '+visible().join('×')+'; '+dismiss+' at reader camera '+JSON.stringify(readingCamera))
+    }
+    if (initialZoom === 'fit' || width === 3440 && initialZoom === 1) {
+      // Dismiss directly from the comparison without a reader camera move.
+      // The Close control is on the right edge. Escape also works when that
+      // edge lies beyond the viewport.
+      if (initialZoom === 'fit') editor.zoomToBounds({ x: 50, y: 90, w: 1282, h: 827 }, { immediate: true })
+      else editor.setCamera({ x: 47, y: -15, z: initialZoom })
+      const before = { ...camera }, papers = paperIds()
+      const card = await openCard()
+      const rightEdgeVisible = (card.x + card.props.w + camera.x) * camera.z <= width
+      await act(async () => {
+        if (rightEdgeVisible) press(document.querySelector('#card [title="Close"]'), 'pointerdown')
+        else window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      })
+      assert.equal(editor.getShape(card.id), null)
+      assert.deepEqual({ ...camera }, before)
+      assert.deepEqual(paperIds(), papers)
+      t.diagnostic(width+'×'+height+' '+initialZoom+' immediate '+(rightEdgeVisible ? 'Close' : 'Escape')+' kept both paper versions and comparison camera')
     }
   }
   const pinned = await openCard()

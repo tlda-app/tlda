@@ -27,7 +27,6 @@ import { parseDocPlace } from '../../shared/doc-place.mjs'
 import { resolveSlideFrame } from '../slideFramePlace'
 import { log } from '../logger'
 import { SlideIframePreview } from '../overlays/SlideIframePreview'
-import { focusWithCameraReturn, returnFromCameraFocus } from '../appCameraMoves'
 import { pinnedSourceUrl, type PaperLink } from '../leanReading'
 import { SharedFileBody } from './SharedFileBody'
 import { documentSourceFile } from './document-download.mjs'
@@ -168,12 +167,6 @@ export function createReadingCard(editor: Editor, link: PaperLink, paperOffsetY:
   return createDocCard(editor, { x: right + 16, y: bounds.y + paperOffsetY }, { url: pinnedSourceUrl(link),
     title: [link.entry.path.split('/').at(-1), link.entry.part || link.entry.label, link.revision.slice(0, 7)].join(' · '),
     line: link.entry.startLine, reading: link })
-}
-
-export function focusReadingCard(editor: Editor, id: TLShapeId) {
-  const bounds = editor.getShapePageBounds(id)
-  if (bounds) focusWithCameraReturn(editor, id, () => editor.zoomToBounds(bounds, { targetZoom: 1, immediate: true }))
-  editor.select(id)
 }
 
 /**
@@ -560,7 +553,6 @@ function CloseDocCard({ shapeId, reading = false }: { shapeId: TLShapeId; readin
         document.querySelector('.annotation-viewer') || (event.target instanceof Element && event.target.closest('input, textarea, [contenteditable="true"], [role="dialog"]'))) return
       event.preventDefault()
       event.stopImmediatePropagation()
-      returnFromCameraFocus(editor, shapeId)
       editor.deleteShapes([shapeId])
     }
     window.addEventListener('keydown', escape, true)
@@ -569,7 +561,6 @@ function CloseDocCard({ shapeId, reading = false }: { shapeId: TLShapeId; readin
   return <div className="doc-card-ctl doc-card-close" title="Close"
     onPointerDown={event => {
       stopEventPropagation(event)
-      if (reading) returnFromCameraFocus(editor, shapeId)
       editor.deleteShapes([shapeId])
     }}>×</div>
 }

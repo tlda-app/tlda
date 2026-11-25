@@ -4,7 +4,7 @@ import { insertPreviewEyes, bindPreviewEyes } from '../previewEye'
 import { paperLink, pinnedSourceUrl, readingFraction, readingPage, type ReadingPage } from '../leanReading'
 import { dispatchManagedAnnotationViewerHide, dispatchManagedAnnotationViewerRequest } from '../wm/annotation-viewer-surface'
 import { getDeviceId, getHumanId, isDeviceReady } from '../fleet/fleet-data.mjs'
-import { createReadingCard, focusReadingCard } from './InlineDocShape'
+import { createReadingCard } from './InlineDocShape'
 
 export function LeanReadingLinks({ project, shapeId, svgText, columnVersion, width, height, editor, content }: {
   project: string; shapeId: TLShapeId; svgText: string; columnVersion?: string; width: number; height: number; editor: Editor
@@ -85,7 +85,7 @@ export function LeanReadingLinks({ project, shapeId, svgText, columnVersion, wid
           <a href={pinnedSourceUrl(link)} data-block={i} title={[entry.path, entry.part || entry.label, ...(sectionRoute ? [`Source line ${entry.passageLine} has no unique printed position`] : [])].join(' · ')} onClick={e => {
             e.preventDefault(); e.stopPropagation()
             editor.markHistoryStoppingPoint()
-            focusReadingCard(editor, createReadingCard(editor, link, y))
+            editor.select(createReadingCard(editor, link, y))
           }}>Lean{entry.status === 'differs' ? ' · quote differs' : ''}{sectionRoute ? ` · section (source line ${entry.passageLine})` : ''}</a>
         </span>
       })}

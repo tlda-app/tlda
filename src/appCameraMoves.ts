@@ -19,8 +19,7 @@ type CameraEditor = {
   store?: { listen: (fn: () => void, filter: { scope: 'session'; source: 'all' }) => () => void }
 }
 
-type CameraMark = { key: string; focus?: { id: string; from: Camera } }
-const appCameras = new WeakMap<object, CameraMark>()
+const appCameras = new WeakMap<object, string>()
 const watched = new WeakSet<object>()
 
 export function cameraKeyOf(camera: Camera) {
@@ -35,7 +34,7 @@ function expireOnOtherCameras(editor: CameraEditor) {
   watched.add(editor)
   editor.store.listen(() => {
     const marked = appCameras.get(editor)
-    if (marked !== undefined && marked.key !== cameraKeyOf(editor.getCamera())) appCameras.delete(editor)
+    if (marked !== undefined && marked !== cameraKeyOf(editor.getCamera())) appCameras.delete(editor)
   }, { scope: 'session', source: 'all' })
 }
 
@@ -44,9 +43,9 @@ export function setCameraForApp(editor: CameraEditor, camera: Camera) {
   expireOnOtherCameras(editor)
   // Marked before the call, for a listener that runs inside it; replaced by
   // the camera actually set, which the editor may have constrained.
-  appCameras.set(editor, { key: cameraKeyOf(camera) })
+  appCameras.set(editor, cameraKeyOf(camera))
   editor.setCamera(camera, { animation: { duration: 0 } })
-  appCameras.set(editor, { key: cameraKeyOf(editor.getCamera()) })
+  appCameras.set(editor, cameraKeyOf(editor.getCamera()))
 }
 
 /**
@@ -56,27 +55,11 @@ export function setCameraForApp(editor: CameraEditor, camera: Camera) {
 export function cameraIsAppMade(editor: object, camera: Camera) {
   const marked = appCameras.get(editor)
   if (marked === undefined) return false
-  if (marked.key !== cameraKeyOf(camera)) {
+  if (marked !== cameraKeyOf(camera)) {
     // Something else moved it; the app's change is over.
     const current = (editor as Partial<CameraEditor>).getCamera?.()
-    if (current && cameraKeyOf(current) !== marked.key) appCameras.delete(editor)
+    if (current && cameraKeyOf(current) !== marked) appCameras.delete(editor)
     return false
   }
-  return true
-}
-
-// Keep a transient reading-card focus in the editor's existing camera mark.
-// A different camera, another focused card, or the card's dismissal consumes it.
-export function focusWithCameraReturn(editor: CameraEditor, id: string, move: () => void) {
-  expireOnOtherCameras(editor)
-  const { x, y, z } = editor.getCamera()
-  move()
-  appCameras.set(editor, { key: cameraKeyOf(editor.getCamera()), focus: { id, from: { x, y, z } } })
-}
-
-export function returnFromCameraFocus(editor: CameraEditor, id: string) {
-  const focus = appCameras.get(editor)?.focus
-  if (focus?.id !== id || !cameraIsAppMade(editor, editor.getCamera())) return false
-  setCameraForApp(editor, focus.from)
   return true
 }

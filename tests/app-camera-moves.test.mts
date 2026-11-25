@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { cameraIsAppMade, setCameraForApp, focusWithCameraReturn, returnFromCameraFocus } from '../src/appCameraMoves'
+import { cameraIsAppMade, setCameraForApp } from '../src/appCameraMoves'
 
 type Camera = { x: number; y: number; z: number }
 
@@ -39,21 +39,4 @@ test('a camera that differs from the app\'s is the reader\'s before the store re
   assert.equal(cameraIsAppMade(editor, editor.getCamera()), false)
   editor.camera = { x: 0, y: -100, z: 1 }
   assert.equal(cameraIsAppMade(editor, editor.getCamera()), false, 'the mark expired when B was read')
-})
-
-test('only dismissal of the owning card restores a still-focused camera', () => {
-  const editor = fakeEditor()
-  const fit = { x: 37, y: -61, z: 0.72 }, focused = { x: -800, y: -210, z: 1 }
-  editor.setCamera(fit)
-  const open = () => focusWithCameraReturn(editor, 'card-a', () => editor.setCamera(focused))
-  open()
-  assert.equal(returnFromCameraFocus(editor, 'card-b'), false)
-  assert.deepEqual(editor.getCamera(), focused)
-  assert.equal(returnFromCameraFocus(editor, 'card-a'), true)
-  assert.deepEqual(editor.getCamera(), fit)
-  open()
-  editor.setCamera({ ...focused, x: -50 })
-  editor.setCamera(focused)
-  assert.equal(returnFromCameraFocus(editor, 'card-a'), false)
-  assert.deepEqual(editor.getCamera(), focused)
 })
