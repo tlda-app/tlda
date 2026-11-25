@@ -16,8 +16,9 @@
 // for the daemon as well as on the server.
 import path from 'path'
 import fs from 'fs'
+import { CLOSURE_CONFIG_NAME, readClosureConfig } from './closure-config.mjs'
 import { diskMemberPaths } from './markdown-deps.mjs'
-import { isIgnoredSourceDir } from './source-manifest.mjs'
+import { isGeneratedSourceHistoryPath, isIgnoredSourceDir, isOsMetadataPath } from './source-manifest.mjs'
 import { maskLeanNonCode, maskTexComments, parseSymbolicBlocks } from './symbolic-reading.mjs'
 
 // \input{a}  \include{a}  \subfile{a}  \includeonly is a build hint, not a ref.
@@ -54,8 +55,11 @@ function stripComments(content) {
   return String(content || '').replace(/(^|[^\\])%.*$/gm, '$1')
 }
 
+const noSiblingOutputs = new Set()
+
 function excludedReadingPath(file) {
-  return String(file).split('/').some(part => part === 'scratch' || part === 'old' || part.startsWith('.') || isIgnoredSourceDir(part))
+  return file.split('/').some(isIgnoredSourceDir) || isOsMetadataPath(file)
+    || isGeneratedSourceHistoryPath(file, noSiblingOutputs)
 }
 
 // The author folder may name the document or a defining included TeX file.
@@ -95,11 +99,13 @@ export function symbolicCompanionAssociations(sources, companions, { mainFile, d
 }
 
 function addSymbolicDependencies(root, sources, assets, exclude, mainFile, documentRoots) {
-  if (!fs.existsSync(path.join(root, 'checks'))) return
+  if (!fs.lstatSync(path.join(root, 'checks'), { throwIfNoEntry: false })?.isDirectory()) return
   let realRoot
   try { realRoot = fs.realpathSync.native(root) } catch { return }
+  if (!exclude && !diskMemberPaths(CLOSURE_CONFIG_NAME, realRoot)) return
+  const exclusions = exclude ?? readClosureConfig(realRoot).excludes
   const excluded = rel => excludedReadingPath(rel)
-    || exclude.some(prefix => rel === prefix || rel.startsWith(`${prefix.replace(/\/$/, '')}/`))
+    || exclusions.some(prefix => rel === prefix || rel.startsWith(`${prefix.replace(/\/$/, '')}/`))
   const confined = rel => diskMemberPaths(rel, realRoot, excluded)
   // Keep ordinary TeX membership unchanged. If an edge left the allowed
   // source tree, its descendants cannot establish a symbolic owner.
@@ -115,8 +121,9 @@ function addSymbolicDependencies(root, sources, assets, exclude, mainFile, docum
       const file = `${rel}/${entry.name}`
       if (excluded(file) || (rel === 'checks' && !stems.has(entry.name))) continue
       // No directory-link traversal: it can cycle or alias the same companion.
-      if (entry.isDirectory()) visit(file)
-      else if (entry.name.endsWith('.lean') && confined(file)) {
+      if (entry.isDirectory()) {
+        if (!isGeneratedSourceHistoryPath(file + '/', noSiblingOutputs)) visit(file)
+      } else if (entry.name.endsWith('.lean') && confined(file)) {
         try { companions.push({ file, content: fs.readFileSync(path.join(realRoot, file), 'utf8') }) } catch { /* Not a readable source. */ }
       }
     }
@@ -299,7 +306,7 @@ function scanTexSources(mainFile, root, allowed = null) {
   return { main, tex, assets, missing, sources }
 }
 
-export function scanTexDependencyClosure(mainFile, sourceDir, { exclude = [], documentRoots = [mainFile], companionRoot = mainFile } = {}) {
+export function scanTexDependencyClosure(mainFile, sourceDir, { exclude, documentRoots = [mainFile], companionRoot = mainFile } = {}) {
   const root = path.resolve(sourceDir)
   const { main, tex, assets, missing, sources } = scanTexSources(mainFile, root)
   // A nested projection walk may resolve ordinary TeX edges from this file.

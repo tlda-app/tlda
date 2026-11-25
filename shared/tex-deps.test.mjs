@@ -9,8 +9,8 @@ import { scanTexDependencyClosure, symbolicCompanionAssociations } from './tex-d
 test('Lean files associate backwards with all unique active labels, not their filename', () => {
   const sources = [
     { file: 'paper.tex', content: String.raw`\label{lemma:first} \label{eq:step} %\label{old:label}` },
-    { file: 'scratch/draft.tex', content: String.raw`\label{lemma:first}` },
-    { file: 'old/paper.tex', content: String.raw`\label{eq:step}` },
+    { file: '_site/draft.tex', content: String.raw`\label{lemma:first}` },
+    { file: 'node_modules/paper.tex', content: String.raw`\label{eq:step}` },
   ]
   const companions = [{ file: 'checks/paper/unrelated-name.lean', content: String.raw`
 import Mathlib
@@ -56,6 +56,27 @@ import Support.Facts
   ])
   assert.deepEqual(scanTexDependencyClosure('other.tex', dir).files, ['checks/other/reading.lean', 'other.tex'])
   assert.deepEqual(scanTexDependencyClosure('paper.tex', dir, { exclude: ['checks'] }).files, ['body.tex', 'paper.tex'])
+})
+
+test('legal owner and import names follow ordinary exclusions', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-lean-authored-dirs-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const put = (file, content) => {
+    mkdirSync(join(dir, file, '..'), { recursive: true })
+    writeFileSync(join(dir, file), content)
+  }
+  const inputs = ['old/one', 'scratch/two', '.notes/three', 'private/four', '.quarto/five']
+  put('paper.tex', inputs.map(name => '\\input{' + name + '}').join('\n'))
+  for (const input of inputs) {
+    const name = input.split('/')[1]
+    put(input + '.tex', '\\label{' + name + '}')
+    put('checks/' + name + '/.draft/reading.lean', 'public import old.Facts\nimport scratch.More private.Blocked _site.Build generated_cache.Build node_modules.Pkg\n-- ---- \\ref{' + name + '} ----\n')
+  }
+  for (const file of ['old/Facts', 'scratch/More', 'scratch/Unreached', 'private/Blocked', '_site/Build', 'generated_cache/Build', 'node_modules/Pkg']) put(file + '.lean', '')
+  put('.closure', 'private\n')
+  assert.deepEqual(scanTexDependencyClosure('paper.tex', dir).assets, [
+    'checks/one/.draft/reading.lean', 'checks/three/.draft/reading.lean', 'checks/two/.draft/reading.lean', 'old/Facts.lean', 'scratch/More.lean',
+  ])
 })
 
 test('companion and support symlinks cannot admit bytes outside the project', t => {

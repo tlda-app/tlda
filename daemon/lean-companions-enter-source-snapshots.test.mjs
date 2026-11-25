@@ -103,6 +103,8 @@ for (const renderedPrimary of [false, true]) test(`${renderedPrimary ? 'rendered
   put('right/part.tex', String.raw`\label{lemma:right}`)
   // Already tracked, so this tests immutable projection even when disk capture
   // would decline to stage it. A later sub-walk must not reinstate the reading.
+  put('.closure', 'checks/paper/private\n')
+  put('checks/paper/private/reading.lean', String.raw`-- ---- \ref{lemma:paper} ----`)
   put('checks/part/ambiguous.lean', String.raw`-- ---- \ref{lemma:left} ----`)
   put('body.tex', String.raw`\label{lemma:body}`)
   put('appendix.tex', String.raw`\label{lemma:appendix}`)
@@ -143,6 +145,7 @@ lemma reflexive (x : Nat) : x = x := rfl
     assert.equal(await git(remote, ['show', `${revision}:checks/paper/reading.lean`]), reading)
     const files = await git(remote, ['ls-tree', '-r', '--name-only', revision])
     assert.equal(files.includes('checks/part/ambiguous.lean'), revision === buildTree)
+    assert.equal(files.includes('checks/paper/private/reading.lean'), revision === buildTree)
     assert.match(files, /Support\/Facts\.lean/)
     assert.equal(await git(remote, ['show', `${revision}:Support/Facts.lean`]), 'module\npublic def localFact := 1\n')
     if (renderedPrimary) {
