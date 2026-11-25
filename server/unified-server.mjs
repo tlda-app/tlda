@@ -2985,6 +2985,7 @@ async function markAgentDeadAndRetire(agentId, reason = null) {
     await fleetStore.updateAgentMeta?.(agentId, { retiredNoticeOwner: { id: noticeOwner, reason: reason || null } })
   }
   await retireAgentOnOwningDaemon(agentId, reason)
+  await fleetBroker?.deleteAgentConsumers(agentId)
 }
 
 async function failServerMintShell(agentId, reason) {
@@ -13280,6 +13281,7 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
     try {
       const outcome = await admitNeverJoinedVerdict({
         store: fleetStore,
+        retireConsumers: agentId => fleetBroker?.deleteAgentConsumers(agentId),
         mailbox: mailboxLibrarian,
         chat: (...args) => fleetStore.chat(...args),
         completeMailbox: (entry, status, detail) => deliverSpawnMailboxCompletion(entry, status, detail),

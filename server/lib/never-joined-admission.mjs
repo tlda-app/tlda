@@ -54,7 +54,7 @@ export async function notifyOwningDaemonOfFailure(deps, agentId, reason) {
 }
 
 export async function admitNeverJoinedVerdict(deps, msg) {
-  const { store, mailbox, chat, completeMailbox, log } = deps
+  const { store, mailbox, chat, completeMailbox, retireConsumers, log } = deps
   // Logging must never break admission: a warn sink throwing would turn a
   // rejected verdict into a 500-class failure.
   const fail = (...args) => { try { log?.warn?.(...args) } catch { /* log sink is best-effort */ } }
@@ -97,6 +97,7 @@ export async function admitNeverJoinedVerdict(deps, msg) {
   }
   const done = (agent.metadata && typeof agent.metadata === 'object' ? agent.metadata.never_joined_verdicts : null) || {}
   if (done[verdict]?.mint_id === mintId) {
+    if (verdict === 'absent' && agent.dead) await retireConsumers?.(agent.id)
     return { agentId: agent.id, changed: false, duplicate: true }
   }
   const mark = () => store.updateAgentMeta?.(agent.id, {
@@ -105,6 +106,7 @@ export async function admitNeverJoinedVerdict(deps, msg) {
   const label = agent.friendly_name || agent.id
   const dead = !!agent.dead
   if (verdict === 'absent' && dead) {
+    await retireConsumers?.(agent.id)
     await mark()
     return { agentId: agent.id, changed: false }
   }
@@ -122,7 +124,7 @@ export async function admitNeverJoinedVerdict(deps, msg) {
     reason: msg.reason || (verdict === 'absent' ? 'never-joined' : 'leaked-alive'),
   }
   if (verdict === 'absent') {
-    await store.retirePendingShell?.(agent.id)
+    const retired = await store.retirePendingShell?.(agent.id)
     if (liveEntry && mailbox?.fail) {
       const settled = mailbox.fail(liveEntry.id, 'never-joined', { verdict, ...detail })
       if (settled) completeMailbox?.(settled, 'failed', { ...detail, mailbox_id: settled.id })
@@ -137,6 +139,7 @@ export async function admitNeverJoinedVerdict(deps, msg) {
     } else {
       fail(`never-joined absent for ${agent.id} recorded without notice: no owner resolvable`)
     }
+    if (retired) await retireConsumers?.(agent.id)
     return { agentId: agent.id, changed: true }
   }
   if (liveEntry && mailbox?.indeterminate) {

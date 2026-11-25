@@ -116,7 +116,7 @@ export async function createFleetBroker(config, { connectImpl = connect, log = c
   const rosterJsm = await jetstreamManager(nc, { timeout: ROSTER_CHANNEL_TIMEOUT_MS, checkAPI: false })
   for (const stream of notifyStreamConfigs(config)) await ensureStream(jsm, stream)
   const js = jetstream(nc)
-  const ensured = new Set()
+  const ensured = new Map()
   let connected = true
   let disconnectedAt = null
   const reconnectListeners = new Set()
@@ -141,9 +141,17 @@ export async function createFleetBroker(config, { connectImpl = connect, log = c
   log.log?.(`[broker] connected to ${config.url}; ${Object.values(NOTIFY_STREAM).join(', ')} max_bytes=${config.maxBytes} max_age=${config.maxAge} duplicate_window=${config.duplicateWindow} ack_wait=${config.ackWait}`)
 
   async function ensureConsumers(agentId) {
-    if (ensured.has(agentId)) return
-    for (const cls of NOTIFY_CLASSES) await jsm.consumers.add(NOTIFY_STREAM[cls], notifyConsumerConfig(agentId, cls, config.ackWait))
-    ensured.add(agentId)
+    let ready = ensured.get(agentId)
+    if (!ready) {
+      ready = (async () => {
+        for (const cls of NOTIFY_CLASSES) await jsm.consumers.add(NOTIFY_STREAM[cls], notifyConsumerConfig(agentId, cls, config.ackWait))
+      })()
+      ensured.set(agentId, ready)
+    }
+    try { await ready } catch (error) {
+      if (ensured.get(agentId) === ready) ensured.delete(agentId)
+      throw error
+    }
   }
 
   async function observeReader(agentId, manager) {
@@ -195,6 +203,25 @@ export async function createFleetBroker(config, { connectImpl = connect, log = c
     },
     /** A roster observation never creates a consumer or changes wake behavior. */
     rosterReaderHealth: agentId => observeReader(agentId, rosterJsm),
+    // Death ends delivery; hibernation leaves these durables waiting for the
+    // agent. Drop the ensure cache even on a partial failure so reanimation
+    // can recreate both consumers through the ordinary notification path.
+    async deleteAgentConsumers(agentId) {
+      // The creation's caller reports its failure. Here it only needs to
+      // finish before deletion, so a late add cannot recreate a dead durable.
+      await Promise.allSettled([ensured.get(agentId)])
+      ensured.delete(agentId)
+      await Promise.all(NOTIFY_CLASSES.map(async cls => {
+        const stream = NOTIFY_STREAM[cls]
+        const consumer = notifyDurable(agentId, cls)
+        try {
+          if (!await jsm.consumers.delete(stream, consumer)) throw new Error('broker did not confirm deletion')
+        } catch (error) {
+          if (error instanceof JetStreamApiError && error.status === 404) return
+          throw new Error(`broker could not delete ${stream}/${consumer} for retired ${agentId}: ${error.message}`, { cause: error })
+        }
+      }))
+    },
     async close() {
       await nc.close()
     },

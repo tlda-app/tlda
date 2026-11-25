@@ -22,7 +22,7 @@ function liveAgent(overrides = {}) {
 }
 
 function harness({ agent = liveAgent(), tasks = [{ id: 'task-1', delegated_by: 'fleet:owner' }], mailboxEntry = {}, route = null } = {}) {
-  const calls = { retired: [], chats: [], completions: [], meta: [] }
+  const calls = { retired: [], consumersDeleted: [], chats: [], completions: [], meta: [] }
   const agentRow = agent ? JSON.parse(JSON.stringify(agent)) : null
   const store = {
     getAgent: async id => (agentRow && id === agentRow.id ? agentRow : null),
@@ -52,6 +52,7 @@ function harness({ agent = liveAgent(), tasks = [{ id: 'task-1', delegated_by: '
   }
   const deps = {
     store,
+    retireConsumers: async id => { calls.consumersDeleted.push(id) },
     mailbox,
     chat: async (from, to, text, metadata) => { calls.chats.push({ from, to, text, metadata }) },
     completeMailbox: (e, status, detail) => { calls.completions.push({ entryId: e?.id || null, status, detail }) },
@@ -78,6 +79,7 @@ test('absent on a live owned row retires, records, and notifies', async () => {
   const outcome = await admitNeverJoinedVerdict(deps, verdict())
   assert.equal(outcome.changed, true)
   assert.deepEqual(calls.retired, ['fleet:test'])
+  assert.deepEqual(calls.consumersDeleted, ['fleet:test'])
   assert.equal(calls.completions.length, 1)
   assert.equal(calls.completions[0].status, 'failed')
   assert.equal(calls.chats.length, 1)
@@ -145,6 +147,7 @@ test('absent on a dead row marks without notice', async () => {
   assert.equal(outcome.changed, false)
   assert.deepEqual(calls.chats, [])
   assert.deepEqual(calls.retired, [])
+  assert.deepEqual(calls.consumersDeleted, ['fleet:test'])
   assert.equal(calls.meta.length, 1, 'the verdict marker is still written')
 })
 
@@ -153,11 +156,32 @@ test('leaked-alive records and notifies without retiring', async () => {
   const outcome = await admitNeverJoinedVerdict(deps, verdict({ verdict: 'leaked-alive', observed: { session: 'fleet-test', runtime: true, probed: true, checked_at: 't' } }))
   assert.equal(outcome.changed, true)
   assert.deepEqual(calls.retired, [])
+  assert.deepEqual(calls.consumersDeleted, [])
   assert.equal(calls.completions.length, 1)
   assert.equal(calls.completions[0].status, 'indeterminate')
   assert.equal(calls.chats.length, 1)
   assert.match(calls.chats[0].text, /alive but never joined/)
   assert.match(calls.chats[0].text, /fleet-test/)
+})
+
+test('a refused pending-shell retirement preserves its consumers', async () => {
+  const { deps, calls } = harness()
+  deps.store.retirePendingShell = async () => false
+  await admitNeverJoinedVerdict(deps, verdict())
+  assert.deepEqual(calls.consumersDeleted, [])
+})
+
+test('a consumer cleanup failure stays retryable on a now-dead shell', async () => {
+  const { deps, calls, agentRow } = harness()
+  deps.retireConsumers = async () => { throw new Error('broker disconnected') }
+  await assert.rejects(admitNeverJoinedVerdict(deps, verdict()), /broker disconnected/)
+  assert.equal(agentRow.dead, 1)
+  assert.equal(agentRow.metadata.never_joined_verdicts.absent.mint_id, 'mint-1')
+  assert.equal(calls.chats.length, 1, 'broker cleanup must not prevent the existing owner notice')
+  deps.retireConsumers = async id => { calls.consumersDeleted.push(id) }
+  await admitNeverJoinedVerdict(deps, verdict())
+  assert.deepEqual(calls.consumersDeleted, ['fleet:test'])
+  assert.equal(calls.chats.length, 1, 'retry cleanup without repeating the owner notice')
 })
 
 test('malformed verdicts are ignored', async () => {
