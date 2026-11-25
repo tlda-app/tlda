@@ -42,7 +42,10 @@ function makeRpc(sessionKind, paneOrSequence = '', extra = {}) {
     resolveMuseServeInterrupt: extra.resolveMuseServeInterrupt ?? (async () => null),
     resolveMuseServeState: extra.resolveMuseServeState ?? (() => null),
     execFileImpl: async (cmd, args) => {
-      if (args.includes('send-keys')) keys.push(args.at(-1))
+      if (args.includes('send-keys')) {
+        keys.push(args.at(-1))
+        return { stdout: '' }
+      }
       return { stdout: nextPane() }
     },
   })
@@ -51,11 +54,27 @@ function makeRpc(sessionKind, paneOrSequence = '', extra = {}) {
 
 test('an interrupt sends Escape to an agy agent, as to every other harness', async () => {
   for (const kind of ['agy', 'claude', 'codex', null]) {
-    const { rpc, keys } = makeRpc(kind)
+    const { rpc, keys } = makeRpc(kind, '>\n────────────────────\n? for shortcuts')
     const result = await rpc.handlers.interrupt({ agent: 'fleet:test' })
     assert.equal(result.stopped, true, String(kind))
     assert.deepEqual(keys, ['Escape'], String(kind))
   }
+})
+
+test('an agy hard interrupt does not cancel the following queued chat turn during observation', async () => {
+  // A capture identifies the pane, not the turn. A queued notice can already
+  // be running when the verification of the previous turn's Escape arrives.
+  const nextTurn = '⠹ Thinking\n────────────────────\n>\n────────────────────\nesc to cancel'
+  const idle = '>\n────────────────────\n? for shortcuts'
+  const { rpc, keys } = makeRpc('agy', [nextTurn, idle])
+  assert.deepEqual(await rpc.handlers.interrupt({ agent: 'fleet:test' }), { ok: true, stopped: true })
+  assert.deepEqual(keys, ['Escape'])
+})
+
+test('a blank agy capture cannot confirm the interrupt or authorize another Escape', async () => {
+  const { rpc, keys } = makeRpc('agy', '')
+  assert.deepEqual(await rpc.handlers.interrupt({ agent: 'fleet:test' }), { ok: true, stopped: false })
+  assert.deepEqual(keys, ['Escape'])
 })
 
 test('only the soft interrupt, which promotes a queued message, uses Alt+M for agy', () => {

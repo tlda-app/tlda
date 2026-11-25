@@ -467,9 +467,13 @@ export function createTerminalRpc({
       await new Promise(r => setTimeout(r, 1200))
       let pane = ''
       try { pane = await capturePaneTail(tmuxSession) } catch {
-        // Missing capture means no proof of ongoing work; keep trying interrupt key.
+        // Capture is best-effort.
       }
+      if (sessionKind === 'agy' && !pane.trim()) continue
       if (!paneIsWorking(pane, sessionKind)) { stopped = true; break }
+      // AGY can already be running a queued chat by the first capture. Escape
+      // targets whichever turn is running now. Observe without cancelling again.
+      if (sessionKind === 'agy') continue
       try { await tmux('send-keys', '-t', tmuxSession, interruptKey) } catch {
         // Repeated interrupt is best-effort; stopped=false reports remaining uncertainty.
       }
