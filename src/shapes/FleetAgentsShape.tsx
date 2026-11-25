@@ -24,7 +24,7 @@ import { sameListItemProps, sortableAgent } from './fleet-agent-list-item'
 // @ts-ignore — vanilla JS module
 import { daemonCapabilityFor } from '../fleet/daemon-capabilities.mjs'
 import { Virtuoso } from 'react-virtuoso'
-import { useFleetAgents, useFleetTasks, useFleetContext, useFleetProjectChoices, useFleetMintProjects, useFleetBookCollections, useFleetIdentity, resolveFleetAgentLabelIds, fleetEphemeral, fleetDurable, hibernateSession, spawnAgent, loadNextAgentsPage, loadAwakeFleetAgents } from '../fleet-data-adapter'
+import { useFleetAgents, useFleetAgentTotals, useFleetTasks, useFleetContext, useFleetProjectChoices, useFleetMintProjects, useFleetBookCollections, useFleetIdentity, resolveFleetAgentLabelIds, fleetEphemeral, fleetDurable, hibernateSession, spawnAgent, loadNextAgentsPage, loadAwakeFleetAgents } from '../fleet-data-adapter'
 import { useFleetChatAgents } from '../fleet-data-adapter'
 import { agentPanelSortDescription, clickColumn, fleetAgentProject, normalizeAgentsView, shouldPageMoreAgentRows, type AgentPanelSort, type AgentPanelView } from './fleet-agent-panel-order'
 import { bookPickerRows, currentProjectFirst } from '../../shared/project-picker.mjs'
@@ -639,6 +639,10 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   const docCtx = useContext(ProjectContext)
   const currentDoc = docCtx?.projectName || ''
   const agents = useFleetAgents(frameId)
+  const totals = useFleetAgentTotals(frameId)
+  const awakeCount = useMemo(() => frameId?.startsWith('shape:')
+    ? agents.filter(agent => fleetAgentCategory(agent) === 'awake').length
+    : totals.awake, [agents, frameId, totals.awake])
   const chatAgents = useFleetChatAgents(frameId)
   const tasks = useFleetTasks(frameId)
   const { startDrag } = usePillDrag()
@@ -1235,6 +1239,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
         </button>}
 
         <div className="fleet-agents-footer" onPointerDown={stopEventPropagation} onTouchStart={stopEventPropagation} onTouchEnd={stopEventPropagation}>
+          {!fieldOpen && <span className="fleet-agents-awake-count">{awakeCount} awake</span>}
           <span ref={fieldSelectorRef} className={'fleet-agents-spawn-btns' + (fieldOpen ? ' is-open' : '')} onPointerDown={stopEventPropagation}
             onBlur={e => {
               if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
@@ -1293,8 +1298,8 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                 ref={spawnInputRef}
                 className={'fleet-agents-spawn-search' + (spawnFocused && !filterOpen && spawnInvalid ? ' is-invalid' : '')}
                 value={fieldMode === 'filter' ? filterQuery : spawnDoc}
-                title={fieldMode === 'filter' ? 'Type to narrow filter values' : spawnFocused ? spawnTooltip : undefined}
-                aria-label={fieldMode === 'filter' ? `Find ${filterField} filter values` : 'Mint agent'}
+                title={filterOpen ? 'Type to narrow filter values' : spawnFocused ? spawnTooltip : undefined}
+                aria-label={!fieldOpen ? 'Mint or filter agents' : fieldMode === 'filter' ? `Find ${filterField} filter values` : 'Mint agent'}
                 aria-invalid={(spawnFocused && !filterOpen && spawnInvalid) || undefined}
                 aria-describedby={spawnFocused && !filterOpen && spawnInvalid ? 'fleet-agents-spawn-error' : undefined}
                 autoCapitalize="off"
@@ -1345,9 +1350,9 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                     }
                   }
                 }}
-                placeholder={fieldMode === 'filter' ? `find ${filterField}` : spawnFocused ? '' : 'mint a new agent'}
+                placeholder={!fieldOpen ? 'Mint or filter' : filterOpen ? `find ${filterField}` : ''}
               />
-              <PersistentCornerButtonSlider className="fleet-composer-gutter fleet-agents-field-actions" onSelect={openFieldSelector}>
+              {fieldOpen && <PersistentCornerButtonSlider className="fleet-composer-gutter fleet-agents-field-actions" onSelect={openFieldSelector}>
                 <button type="button" className="fleet-agents-field-button"
                   data-composer-rail-action="filter" data-composer-rail-label="Filter"
                   title="Filter agents" aria-label="Filter agents" aria-expanded={filterOpen}
@@ -1356,7 +1361,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                   data-composer-rail-action="mint" data-composer-rail-label="Mint"
                   title="Mint" aria-label="Mint" aria-expanded={spawnFocused && !filterOpen}
                   onClick={e => { if (e.detail === 0) openFieldSelector('mint') }}><MintGlyph /></button>
-              </PersistentCornerButtonSlider>
+              </PersistentCornerButtonSlider>}
               {spawnFocused && !filterOpen && <span className="fleet-agents-spawn-ghost"><span style={{ visibility: 'hidden' }}>{spawnDoc}</span>{getGhostCompletion(spawnDoc, projectList, catName, defaultMintProject, spawnModels, defaultSpawnModel, activeOptionSpecs)}</span>}
               {spawnFocused && !filterOpen && (spawnInvalid || spawnNotice) && (
                 <span id="fleet-agents-spawn-error" className={'fleet-agents-spawn-error' + (!spawnInvalid ? ' fleet-agents-spawn-notice' : '')} role={spawnInvalid ? 'alert' : 'status'}>

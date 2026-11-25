@@ -3192,6 +3192,17 @@ body.phone-mode .fleet-agents-shape .fleet-agents-body::-webkit-scrollbar-thumb 
   position: relative;
 }
 .fleet-agents-shape .fleet-agents-spawn-btns.is-open { z-index: 20; }
+.fleet-agents-shape .fleet-agents-awake-count {
+  margin-right: 6px;
+  white-space: nowrap;
+}
+.fleet-agents-shape .fleet-agents-spawn-btns:not(.is-open) {
+  flex: 1 1 8em;
+  min-width: min(8em, 100%);
+}
+.fleet-agents-shape .fleet-agents-spawn-btns:not(.is-open) .fleet-agents-spawn-search {
+  padding-left: 4px;
+}
 .fleet-agents-shape .fleet-agents-mint-picker {
   position: absolute;
   left: 0;
