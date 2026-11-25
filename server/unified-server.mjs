@@ -3042,6 +3042,7 @@ async function failServerMintShell(agentId, reason) {
 // `{ reply, finish }` on success. `finish` is the post-reply work (the wake);
 // the WS case runs it after replying, exactly as the inline body did.
 const mintRuleStore = {
+  resolveHumanByToken: token => fleetStore.resolveHumanByToken(token),
   getLatestContactsTo: id => fleetStore.getLatestContactsTo(id),
   getActiveTasksByAgent: id => fleetStore.getActiveTasksByAgent(id),
   getEventById: id => fleetStore.getEventById(id),
@@ -3095,7 +3096,7 @@ async function checkServerMintRule(senderAgent, recipientIds, text) {
     recipientIds,
     text,
     store: { ...mintRuleStore, getAgentsByIds: async ids => withRecordedMinters(await fleetStore.getAgentsByIds(ids)) },
-    ownerId: SERVER_OWNER_ID,
+    owner: SERVER_OWNER_NAME,
     isPaperProject: isPaperProjectName,
   })
 }

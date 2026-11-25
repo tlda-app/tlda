@@ -73,9 +73,10 @@ export function instructionLine(eventId) {
  * named instruction lets it through, and `{ ok: false, error }` otherwise.
  *
  * `store` needs getAgentsByIds, getLatestContactsTo, getActiveTasksByAgent and
- * getEventById; `isPaperProject(name)` says whether a project is LaTeX.
+ * getEventById and resolveHumanByToken; `isPaperProject(name)` says whether a
+ * project is LaTeX. `owner` is the configured human name or canonical fleet id.
  */
-export async function checkMintRule({ sender, recipientIds, text, store, isPaperProject, ownerId }) {
+export async function checkMintRule({ sender, recipientIds, text, store, isPaperProject, owner }) {
   if (!sender?.id || sender.human || isBot(sender)) return { ok: true }
   const projects = projectsOf(sender)
   let paper = false
@@ -83,6 +84,7 @@ export async function checkMintRule({ sender, recipientIds, text, store, isPaper
     if (await isPaperProject(project)) { paper = true; break }
   }
   if (!paper) return { ok: true }
+  const ownerId = (await store.resolveHumanByToken(owner))?.id
   const ids = [...new Set(recipientIds.filter(id => id && id !== ownerId && id !== sender.id))]
   if (!ids.length) return { ok: true }
   const recipients = await store.getAgentsByIds(ids)
@@ -104,7 +106,7 @@ export async function checkMintRule({ sender, recipientIds, text, store, isPaper
   const event = await store.getEventById(eventId)
   if (!event || event.type !== 'chat') return { ok: false, error: `⚠ Not sent: chat#${eventId} is not a chat message.` }
   const from = event.from_id || event.from
-  if (from !== ownerId) {
+  if (!ownerId || from !== ownerId) {
     const [author] = from ? await store.getAgentsByIds([from]) : []
     return { ok: false, error: `⚠ Not sent: chat#${eventId} is from ${nameOf(author) || from || 'nobody'}, not from Skip.` }
   }
