@@ -201,6 +201,16 @@ test('ordinary whole-document request uses the published source and each pane’
     })
     return [resp.status,await resp.json()]
   }
+  // An unloaded history target must not start the DVI/metadata recipes.
+  rmSync(join(oldDir,'notes.meta.json'))
+  const { readdirSync } = await import('node:fs')
+  const before = readdirSync(oldDir)
+  const [absentLayout,layoutProblem] = await post()
+  assert.equal(absentLayout,422)
+  assert.match(layoutProblem.error,/Missing or stale cached/)
+  assert.equal(layoutProblem.shapes,undefined)
+  assert.deepEqual(readdirSync(oldDir),before)
+  writeFileSync(join(oldDir,'notes.meta.json'),JSON.stringify({pages:1}))
   const [status,result]=await post()
   assert.equal(status,200,JSON.stringify(result))
   assert.deepEqual(result.shapes.map(s=>[s.meta.diffType,s.x,s.y]),[

@@ -197,6 +197,9 @@ const _inflight = new Map()
  * Returns the absolute path to the artifact.
  */
 export async function ensure(ctx, target) {
+  // A comparison may inspect an existing publication but must never start
+  // or join a rebuild. Validate its ordinary recipe and dependencies.
+  if (ctx.cachedOnly) return _ensureImpl(ctx, target)
   const key = `${ctx.name}:${ctx.version ?? 'current'}:${target}`
   if (_inflight.has(key)) return _inflight.get(key)
 
@@ -215,6 +218,7 @@ async function _ensureImpl(ctx, target) {
 
   if (!isStale(ctx, target, deps)) return artifactPath(ctx, target)
 
+  if (ctx.cachedOnly) throw new Error(`Missing or stale cached ${target} for ${ctx.name}@${ctx.version ?? 'current'}`)
   await recipe.build(ctx, target)
   return artifactPath(ctx, target)
 }

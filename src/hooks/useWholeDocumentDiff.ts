@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useValue, type Editor, type TLShapeId } from 'tldraw'
-import { subscribeSvgText } from '../stores/svgTextStore'
-import { verifyHistoryPage, type PageProof } from '../historyPageProof'
+import { watchDiffPages, type DiffPageResult, type PageProof } from '../historyPageProof'
 import { PDF_HEIGHT } from '../layoutConstants'
 import { diffHtmlPages } from '../htmlCompare'
 
@@ -24,6 +23,7 @@ export function useWholeDocumentDiff(
   const [visible, setVisible] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [pendingPages, setPendingPages] = useState<number[]>([])
   const shapeIdsRef = useRef<Set<TLShapeId>>(new Set())
 
   const clear = useCallback(() => {
@@ -45,25 +45,35 @@ export function useWholeDocumentDiff(
       clear()
       setLoading(false)
       setError(null)
+      setPendingPages([])
       return
     }
 
     let cancelled = false
+    const controller = new AbortController()
     const unsubscribe: (() => void)[] = []
     clear()
+    setPendingPages([])
     setLoading(true)
     setError(null)
     const triggerId = `whole-doc:${activeHash}`
 
     void (async () => {
       const collected: any[] = []
-      const checkedPages: Awaited<ReturnType<typeof verifyHistoryPage>>[] = []
+      const results: DiffPageResult[] = []
+      const editorNow = editorRef.current
       const currentOccurrence = { commitHash, sourceRevision, acceptSeq, buildReadyAt }
+      function checkOccurrence() {
+        const now = displayedPublication(editorRef.current)
+        if (editorNow !== editorRef.current || now?.commitHash !== commitHash || now?.sourceRevision !== sourceRevision ||
+            now?.acceptSeq !== acceptSeq || now?.buildReadyAt !== buildReadyAt) {
+          throw new Error('Displayed publication changed during comparison')
+        }
+      }
       try {
         // An HTML document: each current page against its old render beside
         // it, every word. The pages are already loaded; nothing goes to the
         // server. Waits (bounded) for the old renders to finish loading.
-        const editorNow = editorRef.current
         const htmlCurrent = editorNow
           ? (editorNow.getCurrentPageShapes() as any[]).filter(s => s.type === 'html-page' && !String(s.id).includes('col-') && s.props?.source)
           : []
@@ -86,8 +96,10 @@ export function useWholeDocumentDiff(
             }
           }
         } else for (let page = 1; page <= pageCount; page += 1) {
+          if (cancelled) return
+          checkOccurrence()
           const response = await fetch(`/api/projects/${projectName}/history/diff-region`, {
-            method: 'POST',
+            method: 'POST', signal: controller.signal,
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               hash7: activeHash.slice(0, 7),
@@ -113,40 +125,30 @@ export function useWholeDocumentDiff(
             throw new Error(`whole-document diff failed on page ${page}: malformed response (missing shapes)`)
           }
           if (!Array.isArray(body.pageProofs)) throw new Error('Missing TeX page verification in diff response')
-          for (const proof of body.pageProofs) {
-            if (!editorNow) throw new Error('Cannot verify the displayed TeX page')
-            checkedPages.push(await verifyHistoryPage(editorNow, proof, pages, activeHash))
+          if (body.shapes.length || body.pageProofs.length) {
+            results.push({ page, proofs: body.pageProofs, shapes: body.shapes as DiffPageResult['shapes'] })
           }
-          collected.push(...body.shapes)
         }
-        // The server wrote nothing for this run, so a cancelled run has
-        // nothing to clean up — and publishes nothing. Only a complete,
-        // successful, uncancelled run reaches the publish below.
         if (cancelled) return
-        const editor = editorRef.current
-        if (!editor) {
-          throw new Error('whole-document diff failed: editor unavailable at publish time')
+        if (!editorNow) throw new Error('Editor unavailable at publish time')
+        if (htmlCurrent.length) {
+          if (collected.length) editorNow.createShapes(collected)
+          shapeIdsRef.current = new Set(collected.map(s => s.id))
+          return
         }
-        if (!htmlCurrent.length) {
-          const now = displayedPublication(editor)
-          if (now?.commitHash !== commitHash || now?.sourceRevision !== sourceRevision ||
-              now?.acceptSeq !== acceptSeq || now?.buildReadyAt !== buildReadyAt) {
-            throw new Error('Displayed publication changed during comparison')
-          }
-        }
-        for (const page of checkedPages) page.check()
-        if (collected.length > 0) {
-          editor.createShapes(collected as Parameters<Editor['createShapes']>[0])
-        }
-        for (const page of checkedPages) {
-          unsubscribe.push(subscribeSvgText(page.shapeId, () => {
-            if (!cancelled) {
-              clear()
-              setError('Displayed SVG changed after comparison')
-            }
-          }))
-        }
-        shapeIdsRef.current = new Set(collected.map(s => (s as { id: TLShapeId }).id))
+        unsubscribe.push(watchDiffPages(editorNow, pages, activeHash, results, checkOccurrence, (shapes, pending) => {
+          const ids = new Set(shapes.map(s => s.id))
+          const remove = [...shapeIdsRef.current].filter(id => !ids.has(id))
+          const add = shapes.filter(s => !shapeIdsRef.current.has(s.id))
+          if (remove.length) editorNow.deleteShapes(remove)
+          if (add.length) editorNow.createShapes(add)
+          shapeIdsRef.current = ids
+          setPendingPages(pending)
+        }, error => {
+          clear()
+          setPendingPages([])
+          setError(error instanceof Error ? error.message : String(error))
+        }))
       } catch (error) {
         if (!cancelled) setError(error instanceof Error ? error.message : String(error))
       } finally {
@@ -156,11 +158,12 @@ export function useWholeDocumentDiff(
 
     return () => {
       cancelled = true
+      controller.abort()
       for (const stop of unsubscribe) stop()
       clear()
     }
   }, [visible, activeHash, commitHash, sourceRevision, acceptSeq, buildReadyAt, pages, pageCount, columnX, shadowYOffset, projectName, editorRef, clear])
 
   const toggle = useCallback(() => setVisible(value => !value), [])
-  return { wholeDocumentDiffVisible: visible, wholeDocumentDiffLoading: loading, wholeDocumentDiffError: error, toggleWholeDocumentDiff: toggle }
+  return { wholeDocumentDiffVisible: visible, wholeDocumentDiffLoading: loading, wholeDocumentDiffError: error, wholeDocumentDiffPending: pendingPages, toggleWholeDocumentDiff: toggle }
 }

@@ -71,6 +71,7 @@ interface Props {
   wholeDocumentDiffVisible?: boolean
   wholeDocumentDiffLoading?: boolean
   wholeDocumentDiffError?: string | null
+  wholeDocumentDiffPending?: number[]
   onToggleEditBridge?: () => void
   bridgeVisible?: boolean
   bridgeLoading?: boolean
@@ -93,7 +94,7 @@ interface Props {
 
 export function ShadowHistoryOverlay({
   timeBounds, activeVersion, loading, layoutError, onScrubTime, onStep, onClose, onRealign, onJumpOldest, changelog,
-  onToggleWholeDocumentDiff, wholeDocumentDiffVisible, wholeDocumentDiffLoading, wholeDocumentDiffError,
+  onToggleWholeDocumentDiff, wholeDocumentDiffVisible, wholeDocumentDiffLoading, wholeDocumentDiffError, wholeDocumentDiffPending,
   onToggleEditBridge, bridgeVisible, bridgeLoading, bridgeError, bridgeBuildCount,
   sourceRevisions, sourceRevisionsError, onSelectSourceRevision,
 }: Props) {
@@ -177,6 +178,12 @@ export function ShadowHistoryOverlay({
 
       {(wholeDocumentDiffError || layoutError) && (
         <div role="alert" className="shadow-history-error">{wholeDocumentDiffError || layoutError}</div>
+      )}
+      {!!wholeDocumentDiffPending?.length && !wholeDocumentDiffError && (
+        <div role="status" className="shadow-history-error">
+          Scroll to compare page {wholeDocumentDiffPending[0]} in both columns.
+          {' '}{wholeDocumentDiffPending.length} {wholeDocumentDiffPending.length === 1 ? 'page awaits' : 'pages await'} displayed renders.
+        </div>
       )}
       {/* Scrubber bar */}
       <div className="shadow-scrubber-bar">

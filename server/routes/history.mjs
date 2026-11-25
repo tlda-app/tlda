@@ -1009,15 +1009,16 @@ export function resolveCurrentSourcePath(hitFileAbsolute, srcDir, mainFile) {
  * measurement fails; returns zero when the root did not exist, and null
  * only when an existing target has no measured count.
  */
-async function _historicalTargetPages(name, hash7, texBase) {
+async function _historicalTargetPages(name, hash7, texBase, cachedOnly) {
   const shadowDir = join(projectDir(name), 'history', `shadow-${hash7}`)
   const sidecarPath = join(shadowDir, `${texBase}.meta.json`)
   let sidecar = await readJsonOr(sidecarPath, null)
   if (!sidecar || !Number.isInteger(sidecar.pages) || sidecar.pages < 1) {
     try {
-      await ensure(historicalCtx(name, hash7, texBase), `${texBase}.meta.json`)
+      await ensure({ ...historicalCtx(name, hash7, texBase), cachedOnly }, `${texBase}.meta.json`)
     } catch (e) {
       if (e.code === 'HISTORICAL_DOCUMENT_ABSENT') return 0
+      if (cachedOnly) throw e
       throw new Error(`Historical build failed for target ${texBase}: ${e.message}`)
     }
     sidecar = await readJsonOr(sidecarPath, null)
@@ -1135,11 +1136,11 @@ function _latexdiffErrorBody(e, file) {
  * reason inside). Never null: a missing file after a successful ensure is
  * a real error, not an absence.
  */
-async function _historicalBblLines(name, hash7, texBase) {
+async function _historicalBblLines(name, hash7, texBase, cachedOnly) {
   const bblName = `${texBase}.bbl`
   let bblPath
   try {
-    bblPath = await ensure(historicalCtx(name, hash7, texBase), bblName)
+    bblPath = await ensure({ ...historicalCtx(name, hash7, texBase), cachedOnly }, bblName)
   } catch (e) {
     throw new Error(`Historical bibliography unavailable for target ${texBase} at ${hash7}: ${e.message}`)
   }
@@ -1280,21 +1281,21 @@ router.post('/diff-region', requireRead, async (req, res) => {
     try {
       for (const t of liveTargets) {
         if (t.texBase === texBase) break
-        const histPages = await _historicalTargetPages(name, hash7, t.texBase)
+        const histPages = await _historicalTargetPages(name, hash7, t.texBase, wholePage)
         if (histPages == null) {
           return res.status(500).json({ error: `No measured historical page count for target ${t.texBase}` })
         }
         historicalOffset += histPages
       }
       // A later-added document has only additions and needs no deletion map.
-      const ownHistPages = await _historicalTargetPages(name, hash7, texBase)
+      const ownHistPages = await _historicalTargetPages(name, hash7, texBase, wholePage)
       if (ownHistPages == null) {
         return res.status(500).json({ error: `No measured historical page count for target ${texBase}` })
       }
       historicalTargetPages = ownHistPages
       historicalTargetAbsent = ownHistPages === 0
     } catch (e) {
-      return res.status(500).json({ error: e.message })
+      return res.status(wholePage ? 422 : 500).json({ error: e.message })
     }
   }
 
@@ -1405,7 +1406,7 @@ router.post('/diff-region', requireRead, async (req, res) => {
   }
   let historicalMap
   let publishedInput, publicationError
-  if (strictTex && pageRecords.length) try {
+  if (strictTex && (wholePage || pageRecords.length)) try {
     publishedInput = await publishedTexInput(name, req.body.currentOccurrence)
   } catch (e) {
     publicationError = e
@@ -1555,9 +1556,9 @@ router.post('/diff-region', requireRead, async (req, res) => {
     }
     let historicalBbl = { lines: [] }
     if (!historicalTargetAbsent) try {
-      historicalBbl = await _historicalBblLines(name, hash7, texBase)
+      historicalBbl = await _historicalBblLines(name, hash7, texBase, wholePage)
     } catch (e) {
-      return res.status(500).json({ error: e.message })
+      return res.status(wholePage ? 422 : 500).json({ error: e.message })
     }
     const historicalBblLines = historicalBbl.lines
     // Historical pair, loaded once and carried through emission like the
@@ -1565,7 +1566,7 @@ router.post('/diff-region', requireRead, async (req, res) => {
     // to compare), so both files are re-statted here in one sync block —
     // any rewrite between the reads and this check refuses rather than
     // mixing. Stat failure is an explicit I/O error, never stale-read.
-    const historicalMap = historicalTargetAbsent ? null : await loadSynctex(name, texBase, { version: hash7 })
+    const historicalMap = historicalTargetAbsent ? null : await loadSynctex(name, texBase, { version: hash7, cachedOnly: wholePage })
     if (!historicalTargetAbsent && !historicalMap) {
       return res.status(500).json({ error: `Historical synctex unavailable for target ${texBase} at ${hash7} after successful bibliography ensure` })
     }
@@ -1660,7 +1661,7 @@ router.post('/diff-region', requireRead, async (req, res) => {
       const seen = new Set()
       for (const info of side.changes) {
         let geometry
-        if (comparisonMap && !generated) {
+        if (comparisonMap && (!generated || wholePage)) {
           try {
             if (side.version && historicalMap === undefined) historicalMap = await loadSynctex(name, texBase, { version: hash7, cachedOnly: true })
             const map = side.version ? historicalMap : synctex
