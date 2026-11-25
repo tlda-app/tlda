@@ -104,7 +104,9 @@ test('ordinary whole-document request uses the published source and each pane’
     git('add',file); git('commit','-m','synthetic revision')
     return git('rev-parse','HEAD')
   }
-  const old = commit('before copper after\n')
+  const oldInput = commit('before copper after\n')
+  git('commit','--allow-empty','-m','selected occurrence','-m','Tlda-Build-Tree: '+oldInput)
+  const old = git('rev-parse','HEAD')
   const current = commit('before silver after\n')
   const occurrence = {sourceRevision:current,commitHash:current,acceptSeq:41,buildReadyAt:12345}
   await writeSentinel('doc-'+name,{...occurrence,timestamp:12345})
@@ -115,7 +117,7 @@ test('ordinary whole-document request uses the published source and each pane’
   mkdirSync(oldDir,{recursive:true})
   const map = (input,y) => gzipSync(`SyncTeX Version:1\nInput:1:${input}\nUnit:1\nMagnification:1000\n{1\nx1,1:0,${Math.round(y*72.27/72*65536)}\n}\n`)
   writeFileSync(join(out,'notes.synctex.gz'),map(join(src,file),18))
-  writeFileSync(join(oldDir,'notes.synctex.gz'),map('/tmp/tlda-shadow-'+name+'-'+old.slice(0,7)+'-123/'+file,27))
+  writeFileSync(join(oldDir,'notes.synctex.gz'),map('/tmp/tlda-shadow-'+name+'-'+old.slice(0,7)+'-1730000000000/'+file,27))
   writeFileSync(join(oldDir,'notes.meta.json'),JSON.stringify({pages:1}))
   const oldPage = svg([[2,27,'before'],[36,27,'copper'],[70,27,'after']])
   const newPage = svg([[40,18,'before'],[74,18,'silver'],[108,18,'after']])
@@ -145,6 +147,30 @@ test('ordinary whole-document request uses the published source and each pane’
   assert.deepEqual(result.pageProofs,[
     {pane:'current',page:1,sha256:digest(newPage)}, {pane:'historical',page:1,sha256:digest(oldPage)},
   ])
+  // The current producer names the extraction directory for the immutable
+  // render input. Its selected history revision can have a different SHA.
+  const { checkoutHistoricalRenderInput } = await import('../server/lib/shadow-repo.mjs')
+  const extracted = await checkoutHistoricalRenderInput(name,old)
+  const producer = realpathSync(extracted)
+  try { assert.equal(readFileSync(join(producer,file),'utf8'),'before copper after\n') }
+  finally { rmSync(extracted,{recursive:true,force:true}) }
+  const setHeader = path => writeFileSync(join(oldDir,'notes.synctex.gz'),map(path,27))
+  setHeader(join(producer,file))
+  const [modern,modernResult] = await post()
+  assert.equal(modern,200,JSON.stringify(modernResult))
+  assert.deepEqual(modernResult,result)
+  for (const wrong of [
+    join(producer.replace(oldInput.slice(0,7),current.slice(0,7)),file),
+    join(producer.replace(name,'other-project'),file),
+    join(root,producer.split('/').at(-1),file),
+    join(producer,'elsewhere',file),
+  ]) {
+    setHeader(wrong)
+    const [bad,body] = await post()
+    assert.equal(bad,422)
+    assert.equal(body.shapes,undefined)
+  }
+  setHeader(join(producer,file))
   // Reading the historical side of the very same SHA cannot replace the current SVG.
   const selfDir=join(dir,'history','shadow-'+current.slice(0,7))
   mkdirSync(selfDir,{recursive:true})

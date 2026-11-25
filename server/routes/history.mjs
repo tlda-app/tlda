@@ -8,7 +8,8 @@
 
 import { Router } from 'express'
 import { join, basename, dirname } from 'path'
-import { access, cp, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'fs/promises'
+import { access, cp, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'fs/promises'
+import { tmpdir } from 'os'
 import { openSync, closeSync, fstatSync, readFileSync, statSync } from 'fs'
 import { exec as execCb, execFile as execFileCb } from 'child_process'
 import { promisify } from 'util'
@@ -1053,7 +1054,6 @@ export function normalizeLatexdiffPair(historicalFull, currentFull) {
  * and the .bbl branch; errors propagate raw for the call site to format.
  */
 export async function _latexdiffFullFiles(historicalFull, currentFull, locate = false) {
-  const { tmpdir } = await import('os')
   const { oldText, newText } = normalizeLatexdiffPair(historicalFull, currentFull)
   if (historicalFull === currentFull) return locate ? { addedSpans: [], deletedSpans: [] } : { addTexts: [], delTexts: [] }
   const dir = await mkdtemp(join(tmpdir(), 'tlda-ldiff-'))
@@ -1177,21 +1177,27 @@ async function historicalPathAbsent(repoDir, hash7, relPath) {
   return out === ''
 }
 
-function recordedRelativePath(path, srcDir, name, version) {
+function recordedRelativePath(path, srcDir, name, historical) {
   if (!path) return null
-  // The historical compiler's checkout name carries both project and selection.
-  if (version) {
-    const prefix = '/tlda-shadow-' + name + '-' + version + '-'
+  if (historical) {
+    // extractHistoricalTree calls mkdtemp on the service's temp directory
+    // with the producing input, which need not equal the selected revision.
+    if (historical.extractPrefix && path.startsWith(historical.extractPrefix)) {
+      const rel = /^[a-zA-Z0-9]{6}\/(.+)$/.exec(path.slice(historical.extractPrefix.length))
+      if (rel) return rel[1]
+    }
+    // Previously published maps carry the selected revision and Date.now().
+    const prefix = '/tlda-shadow-' + name + '-' + historical.version + '-'
     const index = path.lastIndexOf(prefix)
-    if (index >= 0) return /^\d+\/(.+)$/.exec(path.slice(index + prefix.length))?.[1] ?? null
+    if (index >= 0) return /^\d{13}\/(.+)$/.exec(path.slice(index + prefix.length))?.[1] ?? null
   }
   if (path.includes('/tlda-build-instance-') && !path.includes('/' + name + '/source/')) return null
   return synctexInputToRel(path, srcDir)
 }
 
-function exactInputId(map, file, srcDir, name, version) {
+function exactInputId(map, file, srcDir, name, historical) {
   const ids = [...(map?.recordedInputMap ?? [])]
-    .filter(([, path]) => recordedRelativePath(path, srcDir, name, version) === file)
+    .filter(([, path]) => recordedRelativePath(path, srcDir, name, historical) === file)
   return ids.length === 1 ? ids[0][0] : null
 }
 
@@ -1385,6 +1391,11 @@ router.post('/diff-region', requireRead, async (req, res) => {
     ? (liveTargets.find(t => t.texBase === texBase)?.mainFile || project.mainFile)
     : (project.mainFile || 'main.tex')
   const strictTex = comparisonMap && Object.hasOwn(req.body, 'currentOccurrence')
+  const tempRoot = strictTex ? await realpath(tmpdir()).catch(() => null) : null
+  const historicalLocation = {
+    version: hash7,
+    extractPrefix: tempRoot && join(tempRoot, `tlda-shadow-${name}-${renderInput.input.slice(0,7)}-`),
+  }
   let historicalMap
   let publishedInput, publicationError
   if (strictTex && pageRecords.length) try {
@@ -1591,7 +1602,7 @@ router.post('/diff-region', requireRead, async (req, res) => {
     const historicalIds = new Set(historicalMap.records.filter(r => r.page === local).map(r => r.inputId))
     for (const id of historicalIds) {
       const path = historicalMap.recordedInputMap.get(id)
-      const rel = recordedRelativePath(path, srcDir, name, hash7)
+      const rel = recordedRelativePath(path, srcDir, name, historicalLocation)
       if (!path || (path.endsWith('.tex') && (!rel || !currentFiles.has(rel))) ||
           (path?.endsWith('.bbl') && (!ownBblRecords.length || basename(path) !== ownBblName))) {
         return res.status(422).json({ error: 'Incomplete TeX diff coverage', detail: `Unpaired historical input ${path ? basename(path) : id} on target ${texBase} page ${local}` })
@@ -1645,7 +1656,7 @@ router.post('/diff-region', requireRead, async (req, res) => {
           try {
             if (side.version && historicalMap === undefined) historicalMap = await loadSynctex(name, texBase, { version: hash7, cachedOnly: true })
             const map = side.version ? historicalMap : synctex
-            const inputId = exactInputId(map, relHitFile, srcDir, name, side.version)
+            const inputId = exactInputId(map, relHitFile, srcDir, name, side.version && historicalLocation)
             placement ??= await import('../lib/history-rendered-text.mjs')
             const records = placement.changedLineRecords(map, inputId, side.lines, info)
             checkedMaps.add(map)
