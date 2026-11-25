@@ -59,7 +59,7 @@ import { FleetAgentHoverHost, useFleetAgentHoverActions } from './FleetAgentHove
 import { getSpawnMailbox, ensureFleetAgentsHeld } from '../fleet/fleet-data.mjs'
 import { confirmedMintAgent, mintOutcome, type MintOutcome } from '../fleet/mint-outcome'
 import { AgentPanelFilterPicker, AgentFilterGlyph, MintGlyph, type AgentFilterField } from './AgentPanelFilterPicker'
-import { EMPTY_AGENT_PANEL_FILTER, agentPanelFilterSummary, type AgentPanelFilter } from './agent-panel-filter'
+import { EMPTY_AGENT_PANEL_FILTER, agentPanelFilterSummary, defaultAgentPanelFilter, isProjectOnlyFilter, type AgentPanelFilter } from './agent-panel-filter'
 import { useAgentPanelFilter } from './useAgentPanelFilter'
 import { useOutsidePointerDown, within } from '../outside-pointerdown'
 
@@ -727,7 +727,25 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   }, [frameId])
 
   const { id: userId } = useFleetIdentity()
-  const [panelFilter, setPanelFilter] = useState<AgentPanelFilter>({ ...EMPTY_AGENT_PANEL_FILTER })
+  const filterCustomizedRef = useRef(false)
+  const [defaultScope, setDefaultScope] = useState<'project' | 'all'>(() => getPref('fleet-agents-default-scope'))
+  const [panelFilter, setPanelFilter] = useState<AgentPanelFilter>(() => defaultAgentPanelFilter(currentDoc, getPref('fleet-agents-default-scope')))
+  const updatePanelFilter = useCallback((next: AgentPanelFilter | ((current: AgentPanelFilter) => AgentPanelFilter)) => {
+    filterCustomizedRef.current = true
+    setPanelFilter(next)
+  }, [])
+  useEffect(() => subscribePref(() => {
+    const scope = getPref('fleet-agents-default-scope')
+    setDefaultScope(scope)
+    if (!filterCustomizedRef.current) {
+      setPanelFilter(defaultAgentPanelFilter(currentDoc, scope))
+    }
+  }), [currentDoc])
+  useEffect(() => {
+    if (!filterCustomizedRef.current) {
+      setPanelFilter(defaultAgentPanelFilter(currentDoc, defaultScope))
+    }
+  }, [currentDoc, defaultScope])
   const [fieldMode, setFieldMode] = useState<'mint' | 'filter'>('mint')
   const [fieldOpen, setFieldOpen] = useState(false)
   const filterOpen = fieldOpen && fieldMode === 'filter'
@@ -736,6 +754,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   const [filterQuery, setFilterQuery] = useState('')
   const filteredRoster = useAgentPanelFilter(panelFilter, userId || '', false, filterOpen, !!frameId?.startsWith('shape:'))
   const filterSummary = agentPanelFilterSummary(panelFilter)
+  const scopedToCurrentProject = isProjectOnlyFilter(panelFilter, currentDoc)
   const listedAgents = useMemo(() => {
     if (filteredRoster.active) {
       const heldById = new Map(agents.map((agent: any) => [agent.id, agent]))
@@ -1140,7 +1159,18 @@ function FleetAgentsInner({ shape }: { shape: any }) {
         {/* Agent rows — scrollable flat list */}
         {rowItems.length === 0 ? (
           <div className="fleet-agents-body">
-            <div className="fleet-agents-empty">{filteredRoster.error || (filteredRoster.loading ? 'Searching agents…' : filteredRoster.hasMore ? 'More agents to search' : filteredRoster.active ? 'No agents match' : 'No agents')}</div>
+            <div className="fleet-agents-empty">
+              <span>{filteredRoster.error || (filteredRoster.loading ? 'Searching agents…' : filteredRoster.hasMore ? 'More agents to search' : scopedToCurrentProject ? `No agents in ${currentDoc}` : filteredRoster.active ? 'No agents match' : 'No agents')}</span>
+              {scopedToCurrentProject && !filteredRoster.loading && !filteredRoster.error && (
+                <button
+                  type="button"
+                  className="fleet-agents-scope-btn"
+                  style={{ marginLeft: 6 }}
+                  onPointerDown={stopEventPropagation}
+                  onClick={() => updatePanelFilter({ ...EMPTY_AGENT_PANEL_FILTER })}
+                >Show all</button>
+              )}
+            </div>
           </div>
         ) : (
           <Virtuoso
@@ -1212,7 +1242,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
             {filterOpen && <AgentPanelFilterPicker filter={panelFilter} field={filterField} query={filterQuery}
               options={filteredRoster.options} loading={filteredRoster.loading} error={filteredRoster.error}
               onField={field => { setFilterField(field); setFilterQuery(''); spawnInputRef.current?.focus() }}
-              onChange={setPanelFilter} onClose={closeFieldSelector} />}
+              onChange={updatePanelFilter} onClose={closeFieldSelector} />}
             {spawnFocused && !filterOpen && (
               <div className="fleet-agents-mint-picker" onPointerDown={stopEventPropagation}>
                 <div className="fleet-agents-mint-fields" aria-label="mint agent fields">
@@ -1274,7 +1304,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                       const pool = filterField === 'name' ? filteredRoster.options.names : filterField === 'model' ? filteredRoster.options.models : filteredRoster.options.projects
                       const value = pool.find(value => value.toLowerCase() === filterQuery.toLowerCase()) || pool.find(value => value.toLowerCase().includes(filterQuery.toLowerCase()))
                       if (value) {
-                        setPanelFilter(current => ({ ...current, [filterField]: value }))
+                        updatePanelFilter(current => ({ ...current, [filterField]: value }))
                         closeFieldSelector()
                       }
                     }
@@ -1326,10 +1356,27 @@ function FleetAgentsInner({ shape }: { shape: any }) {
               )}
             </span>
           </span>
-          {filteredRoster.active && <div className="fleet-agents-applied-filter" title={filterSummary}>
-            <span role={filteredRoster.error ? 'alert' : 'status'}>{filterSummary}{filteredRoster.error ? ` · ${filteredRoster.error}` : filteredRoster.loading ? ' · Loading…' : filteredRoster.hasMore ? ' · More agents to search' : ''}</span>
-            <button type="button" title="Clear agent filter" aria-label="Clear agent filter" onClick={() => setPanelFilter({ ...EMPTY_AGENT_PANEL_FILTER })}>×</button>
-          </div>}
+          {filteredRoster.active ? (
+            <div className="fleet-agents-applied-filter" title={filterSummary}>
+              <span role={filteredRoster.error ? 'alert' : 'status'}>
+                {scopedToCurrentProject ? `project: ${currentDoc}` : filterSummary}
+                {filteredRoster.error ? ` · ${filteredRoster.error}` : filteredRoster.loading ? ' · Loading…' : filteredRoster.hasMore ? ' · More agents to search' : ''}
+              </span>
+              <button
+                type="button"
+                title={scopedToCurrentProject ? 'Show agents from all projects' : 'Clear agent filter'}
+                aria-label={scopedToCurrentProject ? 'Show all projects' : 'Clear agent filter'}
+                onClick={() => updatePanelFilter({ ...EMPTY_AGENT_PANEL_FILTER })}
+              >{scopedToCurrentProject ? 'All' : '×'}</button>
+            </div>
+          ) : currentDoc ? (
+            <button
+              type="button"
+              className="fleet-agents-scope-btn"
+              title={`Filter to agents in ${currentDoc}`}
+              onClick={() => updatePanelFilter({ ...EMPTY_AGENT_PANEL_FILTER, project: currentDoc })}
+            >This project</button>
+          ) : null}
         </div>
         </div>
       </div>

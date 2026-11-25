@@ -38,7 +38,11 @@ function panelShapeId(panelKey: string) {
   return `shape:standalone-chat:${panelKey}`
 }
 
-function standaloneChatShape(id: string, filter: ChatFilter): IndexEditorShape {
+function standaloneChatShape(
+  id: string,
+  filter: ChatFilter,
+  trafficMode: 'normal' | 'quiet' | 'chat' = 'normal',
+): IndexEditorShape {
   return {
     id,
     type: 'fleet-chat',
@@ -46,17 +50,19 @@ function standaloneChatShape(id: string, filter: ChatFilter): IndexEditorShape {
     y: 0,
     // Size arrives from the container measurement below; ownership arrives with
     // identity. Both are written once they are known rather than guessed here.
-    props: { w: 0, h: 0, filter, trafficMode: 'normal', userId: '', deviceId: '' },
+    props: { w: 0, h: 0, filter, trafficMode, userId: '', deviceId: '' },
   }
 }
 
 export function StandaloneChatPanel({
   filter,
+  trafficMode = 'normal',
   onFilterCommit,
   className,
   panelKey = 'index',
 }: {
   filter: ChatFilter
+  trafficMode?: 'normal' | 'quiet' | 'chat'
   onFilterCommit?: (filter: ChatFilter) => void
   className?: string
   /** Distinguishes one panel's state from another's. See panelShapeId. */
@@ -71,7 +77,7 @@ export function StandaloneChatPanel({
   }, [onFilterCommit])
   // eslint-disable-next-line react-hooks/refs -- the editor callback reads the ref only on a later shape update
   const [editor] = useState(() => createIndexEditor(
-    [standaloneChatShape(panelShapeId(panelKey), filter)],
+    [standaloneChatShape(panelShapeId(panelKey), filter, trafficMode)],
     (_shape, update) => {
       if (!Object.prototype.hasOwnProperty.call(update.props ?? {}, 'filter')) return
       onFilterCommitRef.current?.(update.props?.filter as ChatFilter)
@@ -115,8 +121,12 @@ export function StandaloneChatPanel({
   // dependency it does not declare.
   const filterKey = JSON.stringify(filter)
   useEffect(() => {
-    editor.updateShape({ id: shapeId, props: { filter: JSON.parse(filterKey) } })
-  }, [editor, shapeId, filterKey])
+    if (JSON.stringify(editor.getShape(shapeId)?.props.filter) === filterKey) return
+    editor.updateShape({ id: shapeId, props: { filter: JSON.parse(filterKey), trafficMode } })
+  }, [editor, shapeId, filterKey, trafficMode])
+  useEffect(() => {
+    editor.updateShape({ id: shapeId, props: { trafficMode } })
+  }, [editor, shapeId, trafficMode])
 
   // Identity arrives after login and ownership checks in the chat read it off
   // the shape, so it is written when it lands rather than guessed at mount.

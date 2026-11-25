@@ -44,8 +44,8 @@ test('Agents footer wraps instead of overflowing its 20px row on a narrow rail',
   const scopeBtn = declsFor(root, '.fleet-agents-shape .fleet-agents-scope-btn')
   assert.ok(scopeBtn.some(d => !d.media && d.prop === 'white-space' && d.value === 'nowrap'))
 
-  const narrowSpawn = declsFor(root, '.fleet-agents-shape .fleet-agents-spawn-btns.is-open')
-    .filter(d => d.media === '@container (max-width: 299px)')
-  assert.ok(narrowSpawn.some(d => d.prop === 'flex-basis' && d.value === '100%'))
-  assert.ok(narrowSpawn.some(d => d.prop === 'position' && d.value === 'relative'))
+  const spawn = declsFor(root, '.fleet-agents-shape .fleet-agents-spawn-btns')
+    .filter(d => !d.media)
+  assert.ok(spawn.some(d => d.prop === 'flex' && d.value === '1 1 100%'), 'the spawn controls occupy their own row')
+  assert.ok(spawn.some(d => d.prop === 'position' && d.value === 'relative'), 'the row anchors the mint picker')
 })

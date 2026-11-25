@@ -28,6 +28,17 @@ const FAMILY_BODY_CLASS: Record<string, { dark: string | null; light: string | n
 
 const ALL_BODY_CLASSES = ['fog-dark-mode', 'fog-light-mode', 'warm-dark-mode', 'warm-light-mode', 'power-dark-mode', 'power-light-mode', 'lilac-dark-mode', 'lilac-light-mode', 'mono-dark-mode', 'mono-light-mode', 'blue-dark-mode', 'blue-light-mode']
 
+const _themeListeners = new Set<() => void>()
+
+export function subscribeFleetTheme(cb: () => void): () => void {
+  _themeListeners.add(cb)
+  return () => { _themeListeners.delete(cb) }
+}
+
+function notifyFleetTheme() {
+  _themeListeners.forEach(cb => cb())
+}
+
 function migrate() {
   if (localStorage.getItem(FAMILY_KEY) !== null) return
   const old = localStorage.getItem('tlda-theme')
@@ -51,6 +62,7 @@ export function getStoredFamily(): ThemeFamily {
 
 export function setStoredFamily(f: ThemeFamily) {
   localStorage.setItem(FAMILY_KEY, f ?? '')
+  notifyFleetTheme()
 }
 
 export function getStoredScheme(): ColorScheme {
@@ -62,6 +74,7 @@ export function getStoredScheme(): ColorScheme {
 
 export function setStoredScheme(s: ColorScheme) {
   localStorage.setItem(SCHEME_KEY, s)
+  notifyFleetTheme()
 }
 
 export function resolveIsDark(scheme: ColorScheme): boolean {
@@ -92,7 +105,11 @@ export function useFleetTheme() {
 
     const mq = window.matchMedia('(prefers-color-scheme: dark)')
     mq.addEventListener('change', applyStoredTheme)
-    return () => mq.removeEventListener('change', applyStoredTheme)
+    const unsub = subscribeFleetTheme(applyStoredTheme)
+    return () => {
+      mq.removeEventListener('change', applyStoredTheme)
+      unsub()
+    }
   }, [])
 
   return isDark

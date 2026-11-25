@@ -14,11 +14,23 @@ type BrowserEditor = {
 }
 
 const editors = new Set<BrowserEditor>()
+const launchers = new Map<string, (target: SourceJump) => void>()
 
 /** A mounted browser source editor offers itself as a Cmd-click target. */
 export function registerBrowserSourceEditor(entry: BrowserEditor) {
   editors.add(entry)
   return () => { editors.delete(entry) }
+}
+
+/**
+ * A mounted workspace canvas offers to place a new browser source editor on
+ * the HUD when Cmd-click wants the browser editor and none is open yet.
+ */
+export function registerSourceEditorLauncher(projectName: string, launch: (target: SourceJump) => void) {
+  launchers.set(projectName, launch)
+  return () => {
+    if (launchers.get(projectName) === launch) launchers.delete(projectName)
+  }
 }
 
 function browserEditorFor(projectName: string, requireOnScreen: boolean) {
@@ -27,21 +39,29 @@ function browserEditorFor(projectName: string, requireOnScreen: boolean) {
 }
 
 export async function openSource(projectName: string, file: string, line: number, column?: number, alternate = false) {
-  // With no browser editor open for the project, the local editor is the only one.
-  if (!browserEditorFor(projectName, false)) {
-    void openInEditor(projectName, file, line, column)
-    return
-  }
   // Loaded at click time: the page's click handler stays free of the
   // preference store's start-up (its logger and server sync).
   const { getPref } = await import('./preferences')
   const pref = getPref('source-click-target')
-  const browser = pref === 'local' ? alternate : !alternate
-  const target = browser ? browserEditorFor(projectName, pref === 'browser-visible') : null
-  if (target) {
-    target.jump({ file, line, column })
-    return
+  const wantsBrowser = pref === 'local' ? alternate : !alternate
+  if (wantsBrowser) {
+    const requireOnScreen = pref === 'browser-visible' && !alternate
+    const target = browserEditorFor(projectName, requireOnScreen)
+    if (target) {
+      target.jump({ file, line, column })
+      return
+    }
+    // When 'browser' is chosen (or alternate-clicked from 'local') and no
+    // browser editor is open yet, launch one for HUD placement instead of
+    // silently falling back to a local texsync daemon the user may not run.
+    if (!requireOnScreen) {
+      const launch = launchers.get(projectName)
+      if (launch) {
+        launch({ file, line, column })
+        return
+      }
+    }
   }
-  // No browser editor to take it (or the local one was asked for).
+  // Local editor requested, or 'browser-visible' with no visible browser editor.
   void openInEditor(projectName, file, line, column)
 }

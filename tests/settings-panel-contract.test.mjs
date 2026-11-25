@@ -12,11 +12,11 @@ test('Preferences renders inside the document panel scroll container', () => {
   assert.match(prefsTabSource, /className="doc-panel-content prefs-tab"/)
 })
 
-test('Radio has one discoverable persistent off control in Preferences', () => {
+test('Radio subtitles default off and have one persistent control in Preferences', () => {
+  assert.match(preferencesSource, /'radio-subtitles-enabled': false as boolean/)
   assert.match(prefsTabSource, /setPref\('radio-subtitles-enabled', e\.target\.checked\)/)
   assert.equal(prefsTabSource.match(/radio-subtitles-enabled/g)?.length, 2)
-  assert.match(prefsTabSource, /<CollapsiblePrefsSection[\s\S]*id="radio"[\s\S]*title="Radio"[\s\S]*<PrefSubsection title="Subtitles">[\s\S]*<input type="checkbox" checked=\{prefs\.radioSubtitlesEnabled\}/)
-  assert.match(prefsTabSource, /<span>Agent subtitles<\/span>/)
+  assert.match(prefsTabSource, /<PrefSubsection title="Subtitles & notifications">[\s\S]*<input type="checkbox" checked=\{prefs\.radioSubtitlesEnabled\}[\s\S]*<span>Agent subtitles<\/span>/)
 })
 
 test('the hover-region width is offered only while hover opens the panel', () => {

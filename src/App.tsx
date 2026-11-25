@@ -37,8 +37,6 @@ import { LOG_AGE_CURVE, SpaceTimeDots, type ChangelogCommit } from './overlays/S
 import { useFleetTheme } from './hooks/useFleetTheme'
 import { presentationLocationMatchesPage, presentationRoute } from './presentationRoute'
 // @ts-ignore — vanilla JS module
-import { buildFleetAgentFilter } from '../shared/filter-semantics.mjs'
-// @ts-ignore — vanilla JS module
 // @ts-ignore — vanilla JS module
 import {
   getFleetAgentDirectoryRows,
@@ -49,6 +47,11 @@ import { PrettyName } from './shapes/PrettyName'
 import { FleetAgentHoverHost, useFleetAgentHoverActions } from './shapes/FleetAgentHoverCard'
 // @ts-ignore — vanilla JS module
 import { StandaloneChatPanel } from './fleet/StandaloneChatPanel'
+import { PrefsTab } from './panels/PrefsTab'
+import { WorkspaceIdentitySettings } from './workspace/WorkspaceIdentitySettings'
+import { getPref, subscribePref } from './preferences'
+import { getReadabilityProfile } from './readabilityProfile'
+import { fleetChatTargetForMode, type FleetChatDefaultMode } from './shapes/fleet-agent-filter-choices'
 // @ts-ignore — vanilla JS module
 // @ts-ignore — vanilla JS module
 // @ts-ignore — vanilla JS module
@@ -965,9 +968,13 @@ function projectLabelMatches(row: FleetAgentDirectoryRowModel, project: string) 
   return row.labels.some(label => label === project || label === `project:${project}` || label.endsWith(`/${project}`))
 }
 
-function fleetChatFilterForAgent(row: FleetAgentDirectoryRowModel | null): FleetChatFilter | null {
+function fleetChatFilterForAgent(
+  row: FleetAgentDirectoryRowModel | null,
+  humanLabel: string,
+  mode: FleetChatDefaultMode,
+): FleetChatFilter | null {
   if (!row?.exactName) return null
-  return buildFleetAgentFilter(row.exactName) as FleetChatFilter
+  return fleetChatTargetForMode(humanLabel, row.exactName, mode).filter
 }
 
 // The index chat opens on a real conversation rather than on an empty panel, so
@@ -1080,6 +1087,7 @@ function DocumentPicker({
 }) {
   const identity = useFleetIdentity()
   const agents = useFleetAgents()
+  const fontSize = useSyncExternalStore(subscribePref, () => getReadabilityProfile().fontSize)
   const agentRows = useMemo(() => sortFleetAgentDirectoryRowsByRecency(getFleetAgentDirectoryRows(agents)), [agents])
   const [meta, setMeta] = useState<ProjectMeta>({})
   const projectChoices = useFleetProjectChoices()
@@ -1093,6 +1101,29 @@ function DocumentPicker({
     Object.entries(manifest).filter(([, config]) => config.starred).map(([key]) => key)
   ))
   const [search, setSearch] = useState('')
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsQuery, setSettingsQuery] = useState('')
+  const settingsDrawerRef = useRef<HTMLDivElement>(null)
+  const settingsButtonRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!settingsOpen) return
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null
+      if (!target) return
+      if (settingsDrawerRef.current?.contains(target)) return
+      if (settingsButtonRef.current?.contains(target)) return
+      setSettingsOpen(false)
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSettingsOpen(false)
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [settingsOpen])
   const [archived, setArchived] = useState<ArchivedProject[]>([])
   const [restoredKeys, setRestoredKeys] = useState<Set<string>>(new Set())
   const [restoredProjects, setRestoredProjects] = useState<Record<string, DocConfig>>({})
@@ -1436,9 +1467,11 @@ function DocumentPicker({
   // objects on every refresh — so depending on the object identity recomputes
   // the filter continuously, and tears down and re-establishes the index chat
   // subscription with it.
+  const chatDefaultMode = useSyncExternalStore(subscribePref, () => getPref('fleet-chat-default-mode'))
+  const humanChatLabel = identity.name || identity.id || ''
   const selectedAgentFilter = useMemo(
-    () => fleetChatFilterForAgent(selectedAgent),
-    [selectedAgent?.exactName],
+    () => fleetChatFilterForAgent(selectedAgent, humanChatLabel, chatDefaultMode),
+    [selectedAgent?.exactName, humanChatLabel, chatDefaultMode],
   )
   const [chromeChatOverride, setChromeChatOverride] = useState<{
     agentName: string | null
@@ -1468,8 +1501,12 @@ function DocumentPicker({
     [initialChatAgentId, agentRows],
   )
   const initialChatFilter = useMemo(
-    () => (initialChatAgentName ? buildFleetAgentFilter(initialChatAgentName) as FleetChatFilter : [] as FleetChatFilter),
-    [initialChatAgentName],
+    () => (initialChatAgentName ? fleetChatTargetForMode(humanChatLabel, initialChatAgentName, chatDefaultMode).filter : [] as FleetChatFilter),
+    [initialChatAgentName, humanChatLabel, chatDefaultMode],
+  )
+  const defaultIndexTrafficMode = useMemo(
+    () => fleetChatTargetForMode(humanChatLabel, 'probe', chatDefaultMode).trafficMode,
+    [humanChatLabel, chatDefaultMode],
   )
   const selectedAgentName = selectedAgent?.exactName ?? null
   const chromeChatFilter = chromeChatOverride?.agentName === selectedAgentName
@@ -1942,13 +1979,49 @@ function DocumentPicker({
   )
 
   return (
-    <div className={`PickerScreen${isDark ? ' tl-theme__dark' : ''}`}>
+    <div className={`PickerScreen${isDark ? ' tl-theme__dark' : ''}`} style={{ fontSize }}>
+      <button
+        ref={settingsButtonRef}
+        type="button"
+        className={`index-settings-btn${settingsOpen ? ' is-open' : ''}`}
+        aria-label="Settings"
+        aria-expanded={settingsOpen}
+        title="Settings"
+        onClick={() => setSettingsOpen(open => !open)}
+      >
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" aria-hidden="true">
+          <path d="M2.5 4.25H13.5M2.5 8H13.5M2.5 11.75H13.5" />
+          <circle cx="5.5" cy="4.25" r="1.4" fill="currentColor" stroke="none" />
+          <circle cx="10.5" cy="8" r="1.4" fill="currentColor" stroke="none" />
+          <circle cx="6.5" cy="11.75" r="1.4" fill="currentColor" stroke="none" />
+        </svg>
+      </button>
+      {settingsOpen && (
+        <aside ref={settingsDrawerRef} className="index-settings-drawer" aria-label="Settings">
+          <div className="index-settings-drawer-header">
+            <span className="index-settings-drawer-title">Settings</span>
+            <input
+              type="search"
+              className="index-settings-search"
+              placeholder="Filter settings…"
+              value={settingsQuery}
+              onChange={e => setSettingsQuery(e.target.value)}
+            />
+          </div>
+          <PrefsTab
+            query={settingsQuery}
+            identityContent={() => <WorkspaceIdentitySettings />}
+            showEmergencyDump={false}
+          />
+        </aside>
+      )}
       {/* The real chat, in an index editor. It brings its own header, filter
           pane, composer and voice control — the hand-rolled versions that used
           to be here are gone with it. See src/fleet/StandaloneChatPanel.tsx. */}
       <StandaloneChatPanel
         className="index-top-chat"
         filter={chromeChatFilter}
+        trafficMode={defaultIndexTrafficMode}
         // A filter the panel hands back that is the one we just handed IT is our
         // own write coming home, not something the user edited — the panel writes
         // `filter` into its shape on every change, and the shape's update calls

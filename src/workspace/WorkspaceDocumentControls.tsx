@@ -12,6 +12,10 @@ import { describeBuildCurrency, shortRevision, wheelSaveEntryText, wheelBuiltRow
 import { useProjectRecord } from '../pills/project-record'
 import { timeShort } from '../../shared/time-short.mjs'
 import type { DocumentControlState } from '../documentControls'
+import { registerSourceEditorLauncher } from '../sourceEditorJump'
+import { setPendingSourceEditorPlacement } from '../tools/FleetSourceEditorTool'
+import { isFleetHudHidden, writeFleetHudExpanded } from '../wm/fleet-hud-state'
+import { dispatchFleetHudToggle } from '../wm/editor-host-bridge'
 
 /**
  * VersionStamp — shows a small stack of recent build timestamps with
@@ -186,11 +190,27 @@ function AgentAttentionCanvas() {
   return <AgentAttentionOverlay editor={editor} />
 }
 
+function SourceEditorLauncher({ projectName }: { projectName: string }) {
+  const editor = useEditor()
+  useEffect(() => {
+    if (!projectName) return
+    return registerSourceEditorLauncher(projectName, target => {
+      if (isFleetHudHidden()) {
+        writeFleetHudExpanded(true)
+        dispatchFleetHudToggle({ expanded: true })
+      }
+      setPendingSourceEditorPlacement(target)
+      editor.setCurrentTool('fleet-source-editor')
+    })
+  }, [editor, projectName])
+  return null
+}
+
 export function WorkspaceDocumentControls({ document, panel }: { document: SvgDocument; panel: ReactNode }) {
   return <DocumentCanvasControls document={document} panel={panel}
     attention={<AgentAttentionCanvas />}
     version={<VersionStamp document={document} />}
-    fleetGuides={<><FleetToolGhost /><FleetNudgeGuides /></>}
+    fleetGuides={<><SourceEditorLauncher projectName={document.name} /><FleetToolGhost /><FleetNudgeGuides /></>}
   />
 }
 

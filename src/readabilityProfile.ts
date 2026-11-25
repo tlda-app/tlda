@@ -1,14 +1,21 @@
 import type { CSSProperties } from 'react'
-import { getPref } from './preferences'
+import { getPref, setPref } from './preferences'
 import { getDeviceId } from './fleet/fleet-data.mjs'
 import {
   DEFAULT_READABILITY_PROFILE,
   DEFAULT_READABILITY_PROFILES,
+  GLOBAL_READABILITY_PROFILE_KEY,
   type ReadabilityProfile,
   type ReadabilityProfiles,
 } from './readabilityDefaults'
 
-export { DEFAULT_READABILITY_PROFILE, DEFAULT_READABILITY_PROFILES, type ReadabilityProfile, type ReadabilityProfiles }
+export {
+  DEFAULT_READABILITY_PROFILE,
+  DEFAULT_READABILITY_PROFILES,
+  GLOBAL_READABILITY_PROFILE_KEY,
+  type ReadabilityProfile,
+  type ReadabilityProfiles,
+}
 
 function clamp(n: number, lo: number, hi: number) {
   return Math.max(lo, Math.min(hi, n))
@@ -18,7 +25,7 @@ function currentDeviceId() {
   return getDeviceId() || 'this-device'
 }
 
-function cleanProfile(value: Partial<ReadabilityProfile> | undefined): ReadabilityProfile {
+export function cleanReadabilityProfile(value: Partial<ReadabilityProfile> | undefined): ReadabilityProfile {
   const base = DEFAULT_READABILITY_PROFILE
   const stored = value as Partial<ReadabilityProfile> | undefined
   const p = { ...base, ...(stored ?? {}) }
@@ -38,11 +45,81 @@ function cleanProfile(value: Partial<ReadabilityProfile> | undefined): Readabili
       clamp(Number(p.columnMinAspect) || base.columnMinAspect, 0.1, 2),
     ),
     marginAspect: clamp(Number(p.marginAspect) || base.marginAspect, 0, 0.4),
-    agentsFrac: clamp(Number(p.agentsFrac) || base.agentsFrac, 0.25, 0.6),
     // Not `|| base`: 0 is a meaningful value here — it turns soft snap off.
     nudgeStrength: clamp(Number.isFinite(Number(p.nudgeStrength)) ? Number(p.nudgeStrength) : base.nudgeStrength, 0, 4),
     linkPreview: p.linkPreview === 'hover' || p.linkPreview === 'click' ? p.linkPreview : base.linkPreview,
   }
+}
+
+/**
+ * Resolve a profile by layering:
+ *   DEFAULT_READABILITY_PROFILE ← global (`default`) ← per-device override (`[deviceId]`).
+ * Passing `GLOBAL_READABILITY_PROFILE_KEY` resolves only the global base.
+ */
+export function resolveReadabilityProfile(
+  profiles: ReadabilityProfiles | undefined,
+  deviceId: string = currentDeviceId(),
+): ReadabilityProfile {
+  const globalProfile = profiles?.[GLOBAL_READABILITY_PROFILE_KEY] ?? {}
+  if (deviceId === GLOBAL_READABILITY_PROFILE_KEY) {
+    return cleanReadabilityProfile(globalProfile)
+  }
+  const deviceOverride = profiles?.[deviceId] ?? {}
+  return cleanReadabilityProfile({ ...globalProfile, ...deviceOverride })
+}
+
+/**
+ * Pure update for a global readability setting: writes into `default` and
+ * removes any shadowing override for that same key on `activeDeviceId` so the
+ * change takes effect immediately on the screen the user is looking at.
+ */
+export function applyGlobalReadabilitySetting<K extends keyof ReadabilityProfile>(
+  profiles: ReadabilityProfiles,
+  key: K,
+  value: ReadabilityProfile[K],
+  activeDeviceId?: string,
+): ReadabilityProfiles {
+  const next: ReadabilityProfiles = {
+    ...profiles,
+    [GLOBAL_READABILITY_PROFILE_KEY]: {
+      ...(profiles[GLOBAL_READABILITY_PROFILE_KEY] ?? {}),
+      [key]: value,
+    },
+  }
+  if (activeDeviceId && activeDeviceId !== GLOBAL_READABILITY_PROFILE_KEY && profiles[activeDeviceId]) {
+    const deviceNext = { ...profiles[activeDeviceId] }
+    delete deviceNext[key]
+    if (Object.keys(deviceNext).length > 0) next[activeDeviceId] = deviceNext
+    else delete next[activeDeviceId]
+  }
+  return next
+}
+
+/** Pure update for a sparse per-device override. */
+export function applyDeviceReadabilityOverride<K extends keyof ReadabilityProfile>(
+  profiles: ReadabilityProfiles,
+  deviceId: string,
+  key: K,
+  value: ReadabilityProfile[K],
+): ReadabilityProfiles {
+  return {
+    ...profiles,
+    [deviceId]: {
+      ...(profiles[deviceId] ?? {}),
+      [key]: value,
+    },
+  }
+}
+
+/** Pure reset: removes all per-device overrides so the device inherits global. */
+export function removeDeviceReadabilityOverrides(
+  profiles: ReadabilityProfiles,
+  deviceId: string,
+): ReadabilityProfiles {
+  if (!deviceId || deviceId === GLOBAL_READABILITY_PROFILE_KEY || !(deviceId in profiles)) return profiles
+  const next = { ...profiles }
+  delete next[deviceId]
+  return next
 }
 
 /**
@@ -65,7 +142,27 @@ export function getReadabilityProfiles(): ReadabilityProfiles {
 }
 
 export function getReadabilityProfile(deviceId: string = currentDeviceId()): ReadabilityProfile {
-  return cleanProfile(getReadabilityProfiles()[deviceId])
+  return resolveReadabilityProfile(getReadabilityProfiles(), deviceId)
+}
+
+export function setGlobalReadabilitySetting<K extends keyof ReadabilityProfile>(
+  key: K,
+  value: ReadabilityProfile[K],
+  activeDeviceId: string = currentDeviceId(),
+): void {
+  setPref('readability-profiles', applyGlobalReadabilitySetting(getReadabilityProfiles(), key, value, activeDeviceId))
+}
+
+export function setDeviceReadabilityOverride<K extends keyof ReadabilityProfile>(
+  deviceId: string,
+  key: K,
+  value: ReadabilityProfile[K],
+): void {
+  setPref('readability-profiles', applyDeviceReadabilityOverride(getReadabilityProfiles(), deviceId, key, value))
+}
+
+export function resetDeviceReadabilityOverrides(deviceId: string): void {
+  setPref('readability-profiles', removeDeviceReadabilityOverrides(getReadabilityProfiles(), deviceId))
 }
 
 export function readabilityStyleVars(deviceId?: string): CSSProperties {
@@ -94,6 +191,5 @@ export function getLayoutReadabilityTokens(
     columnMinW: Math.round(clamp(totalH * p.columnMinAspect, 1, w)),
     marginGap: Math.round(clamp(totalH * p.marginAspect, 0, Math.max(0, w * 0.25))),
     totalH,
-    agentsH: Math.round(h * p.agentsFrac),
   }
 }

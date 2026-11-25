@@ -19,7 +19,9 @@ import { isHumanId, renderMarkdownLine } from '../fleet/utils.mjs'
 // @ts-ignore — vanilla JS module
 import { myTldaUrl } from '../fleet/tldaUrl.mjs'
 // @ts-ignore — vanilla JS module
-import { getHumanId, getDeviceId, whenDeviceReady } from '../fleet/fleet-data.mjs'
+import { getHumanId, getHumanName, getDeviceId, whenDeviceReady } from '../fleet/fleet-data.mjs'
+import { getPref } from '../preferences'
+import { fleetChatTargetForMode } from './fleet-agent-filter-choices'
 import {
   createTemporaryMarkdownSurfaceRequest,
   temporaryMarkdownShapeMeta,
@@ -928,13 +930,18 @@ export async function openAgentChat(
   screenPoint: { x: number; y: number },
   frame: FleetInteractionFrame,
 ): Promise<string | null> {
-  const filter = fleetFilterForPillDrop('agent', agentName)
+  const { filter, trafficMode } = fleetChatTargetForMode(
+    getHumanName() || getHumanId(),
+    agentName,
+    getPref('fleet-chat-default-mode'),
+  )
+  const agentFilter = fleetFilterForPillDrop('agent', agentName)
   const indexChat = editor.getShape('shape:index-chat' as TLShapeId)
   if (indexChat && (indexChat.type as string) === 'fleet-chat') {
     return retargetOwnedFleetChat(editor, indexChat, filter)
   }
   const ownedChats = editor.getCurrentPageShapes().filter(s => (s.type as string) === 'fleet-chat' && isMyFleetShape(s))
-  const existing = chatWithFilter(ownedChats, filter)
+  const existing = chatWithFilter(ownedChats, filter) || chatWithFilter(ownedChats, agentFilter)
   if (existing) {
     if (!existing.isLocked) editor.select(existing.id)
     chatInsertBus.dispatchEvent(new CustomEvent('focus-input', { detail: { chatId: existing.id } }))
@@ -948,7 +955,7 @@ export async function openAgentChat(
     return retargetedId
   }
   editor.markHistoryStoppingPoint?.()
-  const id = await placeFleetShapeAtScreenPoint(editor, 'fleet-chat', screenPoint.x, screenPoint.y, CHAT_W, CHAT_H, { filter }, { frame })
+  const id = await placeFleetShapeAtScreenPoint(editor, 'fleet-chat', screenPoint.x, screenPoint.y, CHAT_W, CHAT_H, { filter, trafficMode }, { frame })
   if (id) completeFleetAgentChatDrop(getHumanId(), getDeviceId())
   return id
 }

@@ -22,7 +22,8 @@
  */
 import { BaseBoxShapeUtil, HTMLContainer, T, stopEventPropagation, useEditor } from 'tldraw'
 import { useCallback } from 'react'
-import { buildFleetAgentFilter } from '../../shared/filter-semantics.mjs'
+import { getPref } from '../preferences'
+import { fleetChatTargetForMode } from './fleet-agent-filter-choices'
 import { createFleetShape } from './fleet-utils'
 // @ts-ignore — vanilla JS module
 import { getHumanName, getHumanId } from '../fleet/fleet-data.mjs'
@@ -208,11 +209,15 @@ function EditCard({ shape }: { shape: any }) {
   // click away.
   const openDiscussion = useCallback(async (agentName: string | null) => {
     if (!agentName) return
-    const filter = buildFleetAgentFilter(agentName) as [string, string][][]
+    const { filter, trafficMode } = fleetChatTargetForMode(
+      getHumanName() || getHumanId(),
+      agentName,
+      getPref('fleet-chat-default-mode'),
+    )
     if (!filter.length) return
     const rec = editor.getShape(shape.id) as any
     if (!rec) return
-    const id = await createFleetShape(editor, 'fleet-chat', rec.x + rec.props.w + 16, rec.y, { filter })
+    const id = await createFleetShape(editor, 'fleet-chat', rec.x + rec.props.w + 16, rec.y, { filter, trafficMode })
     if (id) editor.bringToFront([id as any])
   }, [editor, shape.id])
 

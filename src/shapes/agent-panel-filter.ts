@@ -12,6 +12,29 @@ export const EMPTY_AGENT_PANEL_FILTER: AgentPanelFilter = {
   name: '', model: '', project: '', activeSince: '', activeUntil: '', activeWithinMs: 0, talkedToMe: false,
 }
 
+export type AgentPanelDefaultScope = 'project' | 'all'
+
+export function defaultAgentPanelFilter(
+  currentProject: string,
+  scope: AgentPanelDefaultScope = 'project',
+): AgentPanelFilter {
+  if (scope === 'project' && currentProject) {
+    return { ...EMPTY_AGENT_PANEL_FILTER, project: currentProject }
+  }
+  return { ...EMPTY_AGENT_PANEL_FILTER }
+}
+
+export function isProjectOnlyFilter(filter: AgentPanelFilter, project: string): boolean {
+  return !!project
+    && filter.project === project
+    && !filter.name
+    && !filter.model
+    && !filter.activeSince
+    && !filter.activeUntil
+    && !filter.activeWithinMs
+    && !filter.talkedToMe
+}
+
 export function hasAgentPanelFilter(filter: AgentPanelFilter): boolean {
   return Object.values(filter).some(Boolean)
 }

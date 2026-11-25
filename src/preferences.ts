@@ -54,8 +54,11 @@ const DEFAULTS = {
   // Holding the pen still for a second opens a circle of tools (eraser,
   // highlighter, Browse, pen). Default on; off removes the circle entirely.
   'pen-tool-wheel': true as boolean,
-  'radio-subtitles-enabled': true as boolean,
+  // Radio subtitle popup cards: opt-in by default (Skip, 2026-11-25).
+  'radio-subtitles-enabled': false as boolean,
   'radio-subtitle-dwell-sec': DEFAULT_RADIO_SUBTITLE_DWELL_SEC as number,
+  // Browser/OS web notifications: opt-in by default (Skip, 2026-11-25).
+  'web-notifications-enabled': false as boolean,
   // Voice→Deepgram conservation feel (sent to the bridge on connect). Idle cutoff
   // = ms of no speech before the upstream session is torn down (stays warm across
   // a thinking pause, closes an abandoned one). Pre-roll = ms of audio buffered
@@ -80,33 +83,27 @@ const DEFAULTS = {
   'voice-carry-backstop-ms': 800 as number,
   'voice-finalize-wait-ms': 1500 as number,
   'readability-profiles': DEFAULT_READABILITY_PROFILES as ReadabilityProfiles,
-  'fleet-font-size': 11 as number,
   'fleet-agents-view': { sort: 'active', asc: false } as import('./shapes/fleet-agent-panel-order').AgentPanelView,
+  // Default Agents panel scope when inside a project: filter to the current
+  // project by default so collaborators see who is working with them here;
+  // power users can switch to 'all' for the whole fleet.
+  'fleet-agents-default-scope': 'project' as 'project' | 'all',
+  // Default Traffic mode when opening or seeding a new chat panel.
+  // 'dm' shows DM messages + tools/terminal prose without cross-agent chatter.
+  'fleet-chat-default-mode': 'dm' as 'dm-chat' | 'dm-quiet' | 'dm' | 'agent',
   'fleet-maximized-size': null as { w: number; h: number } | null,
-  // Default fleet layout sizing (used by createFleetLayout). margin-gap is the
-  // distance from each document edge to the near edge of the fleet shapes in
-  // that margin; everything else stacks outward from there. Height is a fraction
-  // of the raw viewport; the rest are px (HUD renders at z=1, so page == screen
-  // px). These only shape how layouts are CREATED — never HUD position (anchor).
-  'layout-height-frac': 0.7 as number,
-  'layout-rail-width': 375 as number,
-  'layout-chat-width': 460 as number,
-  'layout-margin-gap': 40 as number,
   // The snap lines a layout made permanent, per project + person + device. Here
   // rather than in the room because a layout is one person's on one device, and
   // here rather than recomputed because a layout is placed once and does not
   // reflow — the lines have to describe the box it actually made. Written by
   // createFleetLayout, read by the panel nudge. See shapes/fleet-permanent-guide-store.ts.
   'layout-permanent-guides': {} as Record<string, FleetNudgeGridGuide[]>,
-  'fleet-chrome-opacity': 1.0 as number,
-  'fleet-content-opacity': 1.0 as number,
   // Per-tool fold heights for monitoring/tool-call content (lines). 0 = never fold.
   // Communication (messages, images) is never folded and has no pref here.
   'fold-bash-lines': 10 as number,
   'fold-write-lines': 10 as number,
   'fold-md-lines': 0 as number,
   'fold-diff-lines': 0 as number,
-  'fold-thread-lines': 16 as number,
   // The thread card's range view, in messages. Skip: "it can't be five
   // messages, it's gotta be like three, two", and on the unit: "not the message
   // scale, like, the thing scale" -- a row, whether it's a message or an
@@ -115,8 +112,6 @@ const DEFAULTS = {
   'thread-front-messages': 3 as number,
   'thread-tail-messages': 2 as number,
   'semantic-operation-page-size': 40 as number,
-  // Highlighter edge-zone (retired).
-  'hl-zone-enabled': false as boolean,
   // Document panel hover trigger width. This is the same value the old ToC
   // bottom thumb adjusted. Skip, 2026-08-18: "make th eTOC hover region as wide
   // as possile" / "shit as visible as possible" — so the default is the widest
@@ -136,8 +131,8 @@ const DEFAULTS = {
   'toc-button-mode': true as boolean,
   // Provenance/cascade surfacing mode. off = no surfacing (also hides the ribbon
   // hover tooltip). hover = ephemeral tooltip; panel = docked side panel; inline =
-  // click-to-pin card. Default hover preserves today's behavior; off/panel/inline opt in.
-  'provenance-display-mode': 'hover' as string,
+  // click-to-pin card. Default off for a quieter reading surface (Skip, 2026-11-25).
+  'provenance-display-mode': 'off' as string,
   // Todd's optional automatic turn-end introspection poke. Read live over
   // /api/fleet/prefs. Default off: the routine automatic watchdog is task-kick
   // for genuinely idle active tasks; this poke is available manually unless
@@ -161,13 +156,13 @@ const DEFAULTS = {
   // What sends the editor's text to the app for a build: a typing pause (and
   // leaving the editor), leaving the editor only, or Cmd-S / the status click.
   'source-save-trigger': 'pause' as 'pause' | 'leave' | 'manual',
-  // Where Cmd-click on a rendered passage opens its source. browser-visible
-  // uses the browser editor when one is on screen and the local editor
-  // otherwise; Cmd-Shift-click always picks the other one.
-  'source-click-target': 'browser-visible' as 'browser-visible' | 'browser' | 'local',
+  // Where Cmd-click on a rendered passage opens its source. Default 'browser'
+  // opens (or places) the in-browser source editor so collaborators don't need
+  // local texsync; Cmd-Shift-click always picks the other one.
+  'source-click-target': 'browser' as 'browser-visible' | 'browser' | 'local',
   // Preferences panel disclosure state. Kept server-backed so touch-only
   // devices don't need localStorage access to recover usable panel space.
-  'prefs-open-sections': ['account', 'appearance', 'voice', 'radio'] as string[],
+  'prefs-open-sections': ['appearance'] as string[],
 }
 
 export type PrefKey = keyof typeof DEFAULTS

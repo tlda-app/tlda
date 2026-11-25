@@ -83,6 +83,7 @@ import { hasSourceMapping } from '../shared/document-formats.mjs'
 import { fetchDocumentSvgPages } from './svgPageFetchPolicy'
 import { FleetSearchTool } from './tools/FleetSearchTool'
 import { FleetInboxTool } from './tools/FleetInboxTool'
+import { FleetSourceEditorTool } from './tools/FleetSourceEditorTool'
 import { ClusterTool } from './tools/ClusterTool'
 import { TerminalTool } from './tools/TerminalTool'
 import { PlaybackTool } from './tools/PlaybackTool'
@@ -282,7 +283,7 @@ export function createDocumentShapeUtils() {
 // which layer a mark lands on. A canvas that had not registered `math-note`
 // would be asked to enter a tool it has never heard of.
 export const DOCUMENT_TOOLS = [
-  BrowseTool, PenTool, SoftAxisHandTool, MathNoteTool, VoiceNoteTool, TextSelectTool, FleetChatTool, FleetAgentsTool, FleetSearchTool, FleetInboxTool, ClusterTool, PlaybackTool, TerminalTool, RibbonEraserTool, RibbonHighlightTool,
+  BrowseTool, PenTool, SoftAxisHandTool, MathNoteTool, VoiceNoteTool, TextSelectTool, FleetChatTool, FleetAgentsTool, FleetSearchTool, FleetInboxTool, FleetSourceEditorTool, ClusterTool, PlaybackTool, TerminalTool, RibbonEraserTool, RibbonHighlightTool,
 ]
 
 // The rendered document — what the pages and figures are made of. Everything

@@ -1,5 +1,5 @@
 import { useState, useCallback, useContext, useEffect, useRef, type ReactNode } from 'react'
-import { useEditor } from 'tldraw'
+import { EditorContext } from 'tldraw'
 import { ProjectContext } from '../PanelContext'
 import {
   MAX_RADIO_SUBTITLE_DWELL_SEC,
@@ -14,12 +14,10 @@ import { downloadEmergencyDump } from '../emergencyDump'
 import { NOTE_COLORS } from '../shapes/MathNoteShape'
 import { CurveEditor } from '../components/CurveEditor'
 import {
-  SchemeToggle,
-  ThemeFamilyToggle,
   VimModeToggle,
   ZoneWidthThumbControl,
 } from './TocTab'
-import { useFleetAgentsSelection, useFleetChatAgents } from '../fleet-data-adapter'
+import { useFleetAgentsSelection, useFleetChatAgents, useFleetIdentity } from '../fleet-data-adapter'
 // @ts-ignore — vanilla JS module
 import { getDeviceId, subscribe as subscribeFleet } from '../fleet/fleet-data.mjs'
 import { createVoiceBackendProbe, type VoiceBackendOption } from '../voiceBackendProbe'
@@ -27,33 +25,64 @@ import { agentDisplayLabel } from '../shapes/fleet-utils'
 // @ts-ignore - vanilla JS module
 import { runtimeStatusName } from '../../shared/fleet-runtime-status.mjs'
 import {
-  DEFAULT_READABILITY_PROFILE,
+  applyThemeClass,
+  getStoredFamily,
+  getStoredScheme,
+  setStoredFamily,
+  setStoredScheme,
+  subscribeFleetTheme,
+  type ColorScheme,
+  type ThemeFamily,
+} from '../hooks/useFleetTheme'
+import {
+  GLOBAL_READABILITY_PROFILE_KEY,
   getCurrentReadabilityDeviceId,
   getReadabilityProfiles,
+  resetDeviceReadabilityOverrides,
+  resolveReadabilityProfile,
+  setDeviceReadabilityOverride,
+  setGlobalReadabilitySetting,
   type ReadabilityProfile,
 } from '../readabilityProfile'
+import '../DocumentPanel.css'
 
 type DeviceRecord = { lastSeen: string }
 
 const COLOR_OPTIONS = Object.keys(NOTE_COLORS)
 
-// Sections are named after what a person is trying to change, not after the
-// store the value happens to live in. The per-device `readability-profiles`
-// blob was the old organising principle, which is how snap strength and fleet
-// layout geometry ended up filed under "Readability" — Skip: "that's a fucking
-// awful organization". Its fields are now spread across Appearance, Input and
-// Panels, and the one device picker at the top of the panel scopes all of them.
-type PrefsSectionId = 'account' | 'appearance' | 'reading' | 'input' | 'panels' | 'voice' | 'radio' | 'bots'
+const SCHEME_OPTIONS: ReadonlyArray<{ value: ColorScheme; label: string }> = [
+  { value: 'system', label: 'System' },
+  { value: 'light', label: 'Light' },
+  { value: 'dark', label: 'Dark' },
+]
+
+const THEME_FAMILY_OPTIONS: ReadonlyArray<{ value: string; family: ThemeFamily; label: string }> = [
+  // "One", not "Default" — Skip, 2026-08-12 17:29:07 EDT. Stored family stays null.
+  { value: '', family: null, label: 'One' },
+  { value: 'fog', family: 'fog', label: 'Fog' },
+  { value: 'lilac', family: 'lilac', label: 'Lilac' },
+  { value: 'warm', family: 'warm', label: 'Warm' },
+  { value: 'power', family: 'power', label: 'Power Company' },
+  { value: 'mono', family: 'mono', label: 'Mono' },
+  { value: 'blue', family: 'blue', label: 'Blue' },
+]
+
+const CHAT_MODE_OPTIONS: ReadonlyArray<{ value: 'dm' | 'dm-quiet' | 'dm-chat' | 'agent'; label: string }> = [
+  { value: 'dm', label: 'DM (with tools)' },
+  { value: 'dm-quiet', label: 'DM (tools hidden)' },
+  { value: 'dm-chat', label: 'Chat only' },
+  { value: 'agent', label: 'All activity' },
+]
+
+type PrefsSectionId = 'account' | 'appearance' | 'workspace' | 'voice' | 'advanced'
 const PREFS_SEARCH_TEXT: Record<PrefsSectionId, string> = {
-  account: 'account user identity devices switch device name',
-  appearance: 'appearance theme colour color scheme dark light system one fog lilac warm power mono blue text font size line height faint opacity chrome content',
-  reading: 'reading document toc button click hover region table of contents controls compact icons stingy doc viewer ribbon provenance note color voice notes',
-  input: 'input touch target pointer thumb highlighter edge zone response curve editor vim link previews eye hover click',
-  panels: 'panels fleet layout height rail column preferred minimum margin aspect snap strength nudge tool output fold bash write markdown diff thread card messages',
-  voice: 'voice backend toggle shortcut right shift f18 meter submit phrases ignored deepgram idle cutoff preroll endpointing browser editor dictation destination',
-  radio: 'radio agent subtitles card dwell',
-  bots: 'bots self check countdown',
+  account: 'account user identity switch classroom device transfer',
+  appearance: 'appearance theme colour color scheme dark light system one fog lilac warm power mono blue text font size',
+  workspace: 'workspace agents project all chat default dm quiet tools only link previews eye hover click document panel toc button table of contents',
+  voice: 'voice backend off browser deepgram toggle shortcut right shift f18 submit phrases dictation destination editor note color',
+  advanced: 'advanced devices rename per device override global line height faint opacity chrome content touch target editor vim follow build save cmd click local texsync layout height rail column preferred minimum margin aspect snap strength nudge tool output fold bash write markdown diff thread search cards messages compact toc hover region ribbon provenance pen tool circle wheel response curve radio subtitles dwell notifications browser bots self check countdown meter deepgram idle cutoff preroll resume rms offline buffer endpointing utterance',
 }
+
 type SpeechRecognitionWindow = Window & {
   SpeechRecognition?: unknown
   webkitSpeechRecognition?: unknown
@@ -77,10 +106,7 @@ function isRunningBot(agent: any): boolean {
 
 // The backend list is only known once the server has answered. Until then, and
 // when the request fails, the honest state is "not known yet" — NOT a short
-// hardcoded list. A guessed list is indistinguishable from the real answer, so
-// a backend that exists reads as a backend that does not exist: nothing to
-// click and nothing to read. That is the shape of the bug Skip hit with
-// Deepgram. `status` is what lets uncertainty say so instead of disappearing.
+// hardcoded list.
 function useVoiceBackends(isOpen: boolean): { backends: VoiceBackendOption[]; status: 'loading' | 'ready' | 'error' } {
   const [backends, setBackends] = useState<VoiceBackendOption[]>([])
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
@@ -100,8 +126,6 @@ function useVoiceBackends(isOpen: boolean): { backends: VoiceBackendOption[]; st
         hasAnswer = true
       },
       onError: () => {
-        // Discovery failure does not retract a previously confirmed option.
-        // The connection itself reports reachability when the user selects it.
         if (!hasAnswer) setStatus('error')
       },
     })
@@ -153,58 +177,15 @@ export function PrefSubsection({ title, children }: { title: string; children: R
 }
 
 function IdentitySectionBody({
-  knownDevices,
-  deviceNames,
   identityContent,
   accountAdditions,
 }: {
-  knownDevices: Record<string, DeviceRecord>
-  deviceNames: Record<string, string>
   identityContent: () => ReactNode
   accountAdditions?: ReactNode
 }) {
-  const deviceId = getDeviceId()
-  useEffect(() => {
-    if (!deviceId) return
-    const current = getPref('known-devices') as Record<string, DeviceRecord>
-    setPref('known-devices', { ...current, [deviceId]: { lastSeen: new Date().toISOString() } })
-  }, [deviceId])
-
-  const renameDevice = useCallback((id: string, deviceName: string) => {
-    const current = getPref('device-names') as Record<string, string>
-    const next = { ...current }
-    const clean = deviceName.trim()
-    if (clean) next[id] = clean
-    else delete next[id]
-    setPref('device-names', next)
-  }, [])
-
-  const devices = Object.entries(knownDevices)
-    .sort((a, b) => new Date(b[1]?.lastSeen || 0).getTime() - new Date(a[1]?.lastSeen || 0).getTime())
-
   return (
     <>
       {identityContent()}
-
-      <PrefSubsection title="Devices">
-        {devices.length === 0 && <div style={{ fontSize: 10, color: '#6b7280' }}>No devices seen yet.</div>}
-        {devices.map(([id, rec]) => (
-          <div className="prefs-device-row" key={id}>
-            <div className="prefs-device-meta">
-              <span className="prefs-device-id">{id}{id === deviceId ? ' (this device)' : ''}</span>
-              <span className="prefs-device-seen">{formatLastSeen(rec?.lastSeen)}</span>
-            </div>
-            <input
-              className="prefs-num prefs-device-name"
-              style={{ textAlign: 'left' }}
-              value={deviceNames[id] || ''}
-              placeholder="device name"
-              onChange={e => renameDevice(id, e.target.value)}
-            />
-          </div>
-        ))}
-      </PrefSubsection>
-
       {accountAdditions}
     </>
   )
@@ -267,31 +248,28 @@ function readAll() {
     penToolWheel: getPref('pen-tool-wheel'),
     radioSubtitlesEnabled: getPref('radio-subtitles-enabled'),
     radioSubtitleDwellSec: normalizeRadioSubtitleDwellSec(getPref('radio-subtitle-dwell-sec')),
+    webNotificationsEnabled: getPref('web-notifications-enabled'),
     voiceIdleCutoffMs: getPref('voice-idle-cutoff-ms'),
     voicePrerollMs: getPref('voice-preroll-ms'),
     voiceResumeRms: getPref('voice-resume-rms'),
     voiceEndpointing: getPref('voice-endpointing'),
     voiceUtteranceEndMs: getPref('voice-utterance-end-ms'),
-    readabilityDeviceId: getCurrentReadabilityDeviceId(),
     readabilityProfiles: getReadabilityProfiles(),
-    fontSize: getPref('fleet-font-size'),
-    heightFrac: getPref('layout-height-frac'),
-    railWidth: getPref('layout-rail-width'),
-    chatWidth: getPref('layout-chat-width'),
-    marginGap: getPref('layout-margin-gap'),
-    chromeOpacity: getPref('fleet-chrome-opacity'),
-    contentOpacity: getPref('fleet-content-opacity'),
+    agentsDefaultScope: getPref('fleet-agents-default-scope'),
+    chatDefaultMode: getPref('fleet-chat-default-mode'),
     foldBash: getPref('fold-bash-lines'),
-    foldThread: getPref('fold-thread-lines'),
-    threadFront: getPref('thread-front-messages'),
-    threadTail: getPref('thread-tail-messages'),
     foldWrite: getPref('fold-write-lines'),
     foldMd: getPref('fold-md-lines'),
     foldDiff: getPref('fold-diff-lines'),
+    threadFront: getPref('thread-front-messages'),
+    threadTail: getPref('thread-tail-messages'),
     semanticOperationPageSize: getPref('semantic-operation-page-size'),
     tocControlsCompact: getPref('toc-controls-compact'),
     tocButtonMode: getPref('toc-button-mode'),
     provenanceMode: getPref('provenance-display-mode'),
+    sourceEditorMotion: getPref('source-editor-motion'),
+    sourceSaveTrigger: getPref('source-save-trigger'),
+    sourceClickTarget: getPref('source-click-target'),
     selfCheckEnabled: getPref('todd-self-check-auto-enabled'),
     selfCheckCountdown: getPref('todd-self-check-countdown-sec'),
     botSelfCheckEnabled: getPref('bot-self-check-enabled'),
@@ -303,29 +281,21 @@ function readAll() {
 /**
  * The emergency exit for content that cannot sync.
  *
- * An unsynced edit lives in the tldraw store in memory and nowhere else, so when the
- * connection is down the only routes out were a screenshot or selecting the text by
- * hand. Skip spent fifteen minutes doing the second one. This reads the local store
- * and writes a file — no network in the path, which is the point.
- *
  * A plain button with a spoken label, so iPadOS Voice Control can trigger it by name.
- * Do not turn it into an icon.
- *
- * It lives in Settings and it is not a setting. Skip, 2026-08-12 22:46 EDT: "I think
- * it should be in the settings panel. I know it's, like, not a setting, but it's,
- * like, it doesn't go where it fucking goes." So it sits below the sections rather
- * than inside one, and outside the search filter — the moment you need it is the
- * moment nothing else is working, and a disclosure triangle is one thing too many.
+ * Sits below the sections and outside the search filter.
  */
 function EmergencyDumpButton() {
-  const editor = useEditor()
+  const editor = useContext(EditorContext)
   const doc = useContext(ProjectContext)
   const [saved, setSaved] = useState<string | null>(null)
 
   const dump = useCallback(() => {
+    if (!editor) return
     const name = downloadEmergencyDump(editor, doc?.projectName || 'document')
     setSaved(name)
   }, [editor, doc?.projectName])
+
+  if (!editor) return null
 
   return (
     <button className="toc-diff-hint" onClick={dump} title="Write every note and the whole canvas to a Markdown file, without the server">
@@ -334,37 +304,51 @@ function EmergencyDumpButton() {
   )
 }
 
-export function PrefsTab({ query = '', identityContent, accountAdditions }: { query?: string; identityContent: () => ReactNode; accountAdditions?: ReactNode }) {
+export function PrefsTab({
+  query = '',
+  identityContent,
+  accountAdditions,
+  showEmergencyDump = true,
+}: {
+  query?: string
+  identityContent: () => ReactNode
+  accountAdditions?: ReactNode
+  showEmergencyDump?: boolean
+}) {
+  const editor = useContext(EditorContext)
+  const identity = useFleetIdentity()
   const scrollRef = useRef<HTMLDivElement>(null)
   const [prefs, setPrefs] = useState(readAll)
+  const [scheme, setSchemeState] = useState<ColorScheme>(getStoredScheme)
+  const [family, setFamilyState] = useState<ThemeFamily>(getStoredFamily)
+  const [advancedScope, setAdvancedScope] = useState<string>(GLOBAL_READABILITY_PROFILE_KEY)
   // Only the running bots are shown, so only a change to one re-renders this.
   const runningBots = useFleetAgentsSelection(agents => agents.filter(isRunningBot), [])
   // Labels are told apart against every name; this updates when a name does.
   const agents = useFleetChatAgents()
-  const { backends: voiceBackends, status: voiceBackendsStatus } = useVoiceBackends(prefs.openSections.includes('voice'))
+  const { backends: voiceBackends, status: voiceBackendsStatus } = useVoiceBackends(
+    prefs.openSections.includes('voice') || prefs.openSections.includes('advanced'),
+  )
 
   useEffect(() => subscribePref(() => setPrefs(readAll())), [])
+  useEffect(() => subscribeFleetTheme(() => {
+    setSchemeState(getStoredScheme())
+    setFamilyState(getStoredFamily())
+  }), [])
+
+  // Record this device in known-devices whenever Settings opens.
+  const deviceId = getDeviceId()
+  useEffect(() => {
+    if (!deviceId) return
+    const current = getPref('known-devices') as Record<string, DeviceRecord>
+    setPref('known-devices', { ...current, [deviceId]: { lastSeen: new Date().toISOString() } })
+  }, [deviceId])
 
   useEffect(() => {
     const root = scrollRef.current
     if (!root) return
 
-    // The canvas takes wheel input before Settings ever sees it, so the panel
-    // would not scroll on a touchpad and the Radio control sat below the fold —
-    // Skip could not turn off a popup he had asked about four times in nine
-    // hours. Capture phase and preventDefault are what keep the gesture here.
-    //
-    // `.prefs-tab` is the only scroller. It is a `.doc-panel-content`, which
-    // carries `overflow-y: auto` (DocumentPanel.css:732), and no `prefs-*`
-    // selector anywhere declares overflow, max-height or height — so no
-    // subsection can be a scroll container and there is no inner scroller to
-    // offer the gesture to first.
-    //
-    // deltaMode is deliberately not converted. Chrome on a Mac trackpad reports
-    // pixels, which is the surface this is for; a mouse wheel reporting
-    // DOM_DELTA_LINE would scroll a few pixels per notch instead of a few lines.
-    // Written down rather than handled, because nobody has reported it and a
-    // speculative unit conversion is a second thing to get wrong.
+    // Keep trackpad wheel input inside Settings so the canvas behind it doesn't hijack scroll.
     const onWheel = (event: WheelEvent) => {
       event.preventDefault()
       event.stopPropagation()
@@ -373,6 +357,30 @@ export function PrefsTab({ query = '', identityContent, accountAdditions }: { qu
 
     root.addEventListener('wheel', onWheel, { capture: true, passive: false })
     return () => root.removeEventListener('wheel', onWheel, true)
+  }, [])
+
+  const selectScheme = useCallback((next: ColorScheme) => {
+    setStoredScheme(next)
+    setSchemeState(next)
+    applyThemeClass(getStoredFamily(), next)
+    editor?.user.updateUserPreferences({ colorScheme: next })
+  }, [editor])
+
+  const selectFamily = useCallback((rawValue: string) => {
+    const opt = THEME_FAMILY_OPTIONS.find(o => o.value === rawValue)
+    const next = opt ? opt.family : null
+    setStoredFamily(next)
+    setFamilyState(next)
+    applyThemeClass(next, getStoredScheme())
+  }, [])
+
+  const renameDevice = useCallback((id: string, deviceName: string) => {
+    const current = getPref('device-names') as Record<string, string>
+    const next = { ...current }
+    const clean = deviceName.trim()
+    if (clean) next[id] = clean
+    else delete next[id]
+    setPref('device-names', next)
   }, [])
 
   const handleVoiceColor = useCallback((e: React.ChangeEvent<HTMLSelectElement>) => {
@@ -387,18 +395,9 @@ export function PrefsTab({ query = '', identityContent, accountAdditions }: { qu
     setPref('prefs-open-sections', next)
   }, [prefs.openSections])
 
-  // Only demote the stored backend to Off once a real list says it is not
-  // there. While the list is unknown, showing "Off" would report a setting he
-  // did not make, and one touch of the select would then write that lie back.
   const selectedVoiceBackend = voiceBackendsStatus !== 'ready' || voiceBackends.some(b => b.value === prefs.voiceBackend)
     ? prefs.voiceBackend
     : ''
-  // Off and Browser need no server, so they are never gated on one. Skip:
-  // "browser + off should always be available… checking is like a state of a
-  // disabled option, not the whole feature — err, transiently disabled."
-  // A slow server used to put the whole picker into "checking…", which reads as
-  // voice being unavailable when two of its three backends were sitting right
-  // there working.
   const LOCAL_VOICE_BACKENDS = [
     { value: '', label: 'Off' },
     { value: 'chrome', label: 'Browser' },
@@ -406,43 +405,30 @@ export function PrefsTab({ query = '', identityContent, accountAdditions }: { qu
   const serverVoiceBackends = voiceBackendsStatus === 'ready'
     ? voiceBackends.filter(b => !LOCAL_VOICE_BACKENDS.some(l => l.value === b.value))
     : []
-  // Only the server-dependent backends carry the not-yet-known state, and they
-  // carry it as a disabled option rather than as the picker's whole identity.
   const pendingVoiceBackendLabel = voiceBackendsStatus === 'loading'
     ? 'Deepgram — checking…'
     : 'Deepgram — server unreachable'
+  const voiceEnabled = selectedVoiceBackend !== ''
+
   const currentDeviceId = getCurrentReadabilityDeviceId()
-  const knownReadabilityDevices = Object.entries(prefs.knownDevices as Record<string, DeviceRecord>)
+  const devices = Object.entries(prefs.knownDevices as Record<string, DeviceRecord>)
     .sort((a, b) => new Date(b[1]?.lastSeen || 0).getTime() - new Date(a[1]?.lastSeen || 0).getTime())
-    .map(([id]) => id)
-  const readabilityDeviceIds = Array.from(new Set([currentDeviceId, ...knownReadabilityDevices].filter(Boolean)))
-  const activeReadability = {
-    ...DEFAULT_READABILITY_PROFILE,
-    ...(prefs.readabilityProfiles[prefs.readabilityDeviceId] ?? {}),
-  } as ReadabilityProfile
-  const normalizedQuery = query.trim().toLowerCase()
-  const sectionVisible = (id: PrefsSectionId) =>
-    !normalizedQuery || PREFS_SEARCH_TEXT[id].includes(normalizedQuery)
-  // The device picker scopes the readability profile, whose fields now live in
-  // three sections. It is a scope selector rather than a setting, so it sits
-  // above the sections — and only when one of the sections it scopes is showing.
-  const perDeviceVisible = sectionVisible('appearance') || sectionVisible('input') || sectionVisible('panels')
+  const knownDeviceIds = devices.map(([id]) => id)
+  const readabilityDeviceIds = Array.from(new Set([currentDeviceId, ...knownDeviceIds].filter(Boolean)))
 
-  const setReadabilityDevice = useCallback((deviceId: string) => {
-    setPrefs(prev => ({ ...prev, readabilityDeviceId: deviceId }))
-  }, [])
+  const currentReadability = resolveReadabilityProfile(prefs.readabilityProfiles, currentDeviceId)
+  const scopedReadability = resolveReadabilityProfile(prefs.readabilityProfiles, advancedScope)
+  const isEditingDeviceOverride = advancedScope !== GLOBAL_READABILITY_PROFILE_KEY
+  const scopedDeviceHasOverrides = isEditingDeviceOverride
+    && Object.keys(prefs.readabilityProfiles[advancedScope] ?? {}).length > 0
 
-  const setReadability = useCallback(<K extends keyof ReadabilityProfile>(key: K, value: ReadabilityProfile[K]) => {
-    const profiles = getReadabilityProfiles()
-    const deviceId = prefs.readabilityDeviceId || getCurrentReadabilityDeviceId()
-    setPref('readability-profiles', {
-      ...profiles,
-      [deviceId]: {
-        ...profiles[deviceId],
-        [key]: value,
-      },
-    })
-  }, [prefs.readabilityDeviceId])
+  const setScopedReadability = useCallback(<K extends keyof ReadabilityProfile>(key: K, value: ReadabilityProfile[K]) => {
+    if (advancedScope === GLOBAL_READABILITY_PROFILE_KEY) {
+      setGlobalReadabilitySetting(key, value, currentDeviceId)
+    } else {
+      setDeviceReadabilityOverride(advancedScope, key, value)
+    }
+  }, [advancedScope, currentDeviceId])
 
   const setBotEnabled = useCallback((botId: string, enabled: boolean) => {
     setPref('bot-self-check-enabled', { ...(getPref('bot-self-check-enabled') as Record<string, boolean>), [botId]: enabled })
@@ -452,6 +438,26 @@ export function PrefsTab({ query = '', identityContent, accountAdditions }: { qu
     setPref('bot-self-check-countdown-sec', { ...(getPref('bot-self-check-countdown-sec') as Record<string, number>), [botId]: seconds })
   }, [])
 
+  const toggleWebNotifications = useCallback((enabled: boolean) => {
+    setPref('web-notifications-enabled', enabled)
+    if (enabled && typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      void Notification.requestPermission().catch(() => {})
+    }
+  }, [])
+
+  const normalizedQuery = query.trim().toLowerCase()
+  const searchTerms = normalizedQuery ? normalizedQuery.split(/\s+/) : []
+  const sectionVisible = (id: PrefsSectionId) =>
+    searchTerms.every(term => PREFS_SEARCH_TEXT[id].includes(term))
+  const sectionOpen = (id: PrefsSectionId) =>
+    Boolean(normalizedQuery) || prefs.openSections.includes(id)
+
+  const schemeLabel = SCHEME_OPTIONS.find(o => o.value === scheme)?.label || 'System'
+  const familyLabel = THEME_FAMILY_OPTIONS.find(o => o.family === family)?.label || 'One'
+  const chatModeLabel = CHAT_MODE_OPTIONS.find(o => o.value === prefs.chatDefaultMode)?.label || 'DM'
+  const voiceSummaryLabel = (voiceBackendsStatus === 'ready' ? voiceBackends : LOCAL_VOICE_BACKENDS)
+    .find(b => b.value === selectedVoiceBackend)?.label || 'Off'
+
   return (
     <div ref={scrollRef} className="doc-panel-content prefs-tab">
       {prefs.loadError && (
@@ -459,139 +465,139 @@ export function PrefsTab({ query = '', identityContent, accountAdditions }: { qu
           Preferences could not load; defaults are in use until preferences reconnect: {prefs.loadError}
         </div>
       )}
+
       {sectionVisible('account') && <CollapsiblePrefsSection
         id="account"
         title="Account"
-        summary="User and devices"
-        open={prefs.openSections.includes('account')}
+        summary={identity.name || 'User'}
+        open={sectionOpen('account')}
         onToggle={toggleSection}
       >
-        <IdentitySectionBody knownDevices={prefs.knownDevices} deviceNames={prefs.deviceNames} identityContent={identityContent} accountAdditions={accountAdditions} />
+        <IdentitySectionBody identityContent={identityContent} accountAdditions={accountAdditions} />
       </CollapsiblePrefsSection>}
-
-      {perDeviceVisible && (
-        <PrefSubsection title="Settings for">
-          <div className="prefs-segment-row">
-            {readabilityDeviceIds.map(deviceId => (
-              <button
-                key={deviceId}
-                type="button"
-                className={`prefs-segment${prefs.readabilityDeviceId === deviceId ? ' active' : ''}`}
-                onClick={() => setReadabilityDevice(deviceId)}
-              >
-                {prefs.deviceNames[deviceId] || (deviceId === currentDeviceId ? 'this device' : deviceId)}
-              </button>
-            ))}
-          </div>
-          <div style={{ fontSize: 10, color: '#6b7280', marginTop: 2 }}>
-            Text, touch and panel-layout settings below are stored per device.
-          </div>
-        </PrefSubsection>
-      )}
 
       {sectionVisible('appearance') && <CollapsiblePrefsSection
         id="appearance"
         title="Appearance"
-        summary={`${activeReadability.fontSize}px text`}
-        open={prefs.openSections.includes('appearance')}
+        summary={`${schemeLabel} · ${familyLabel} · ${currentReadability.fontSize}px`}
+        open={sectionOpen('appearance')}
         onToggle={toggleSection}
       >
+        <PrefSubsection title="Color scheme">
+          <div className="prefs-segment-row" role="group" aria-label="Color scheme">
+            {SCHEME_OPTIONS.map(opt => (
+              <button
+                key={opt.value}
+                type="button"
+                className={`prefs-segment${scheme === opt.value ? ' active' : ''}`}
+                aria-pressed={scheme === opt.value}
+                onClick={() => selectScheme(opt.value)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </PrefSubsection>
+
         <PrefSubsection title="Theme">
-          <SchemeToggle />
-          <ThemeFamilyToggle />
+          <select
+            aria-label="Theme"
+            className="prefs-select"
+            value={family ?? ''}
+            onChange={e => selectFamily(e.target.value)}
+          >
+            {THEME_FAMILY_OPTIONS.map(opt => (
+              <option key={opt.value || 'one'} value={opt.value}>{opt.label}</option>
+            ))}
+          </select>
         </PrefSubsection>
 
         <PrefSubsection title="Text">
           <div className="prefs-num-row">
             <span className="prefs-num-label">Font size</span>
-            <input type="number" min={8} max={24} step={1} value={activeReadability.fontSize} onChange={e => setReadability('fontSize', Number(e.target.value))} className="prefs-num" />
+            <input
+              type="number"
+              min={8}
+              max={24}
+              step={1}
+              value={currentReadability.fontSize}
+              onChange={e => setGlobalReadabilitySetting('fontSize', Number(e.target.value), currentDeviceId)}
+              className="prefs-num"
+            />
             <span className="prefs-num-unit">px</span>
-          </div>
-          <div className="prefs-num-row">
-            <span className="prefs-num-label">Line height</span>
-            <input type="number" min={1.15} max={1.8} step={0.05} value={activeReadability.lineHeight} onChange={e => setReadability('lineHeight', Number(e.target.value))} className="prefs-num" />
-            <span className="prefs-num-unit">x</span>
-          </div>
-        </PrefSubsection>
-
-        <PrefSubsection title="Panel tone">
-          <label className="prefs-toggle-row">
-            <input type="checkbox" checked={activeReadability.faint} onChange={e => setReadability('faint', e.target.checked)} />
-            <span>Faint</span>
-          </label>
-          <div className="prefs-num-row">
-            <span className="prefs-num-label">Chrome opacity</span>
-            <input type="number" min={0} max={150} step={5} value={Math.round(activeReadability.chromeOpacity * 100)} onChange={e => setReadability('chromeOpacity', Number(e.target.value) / 100)} className="prefs-num" />
-            <span className="prefs-num-unit">%</span>
-          </div>
-          <div className="prefs-num-row">
-            <span className="prefs-num-label">Content opacity</span>
-            <input type="number" min={0} max={100} step={5} value={Math.round(activeReadability.contentOpacity * 100)} onChange={e => setReadability('contentOpacity', Number(e.target.value) / 100)} className="prefs-num" />
-            <span className="prefs-num-unit">%</span>
           </div>
         </PrefSubsection>
       </CollapsiblePrefsSection>}
 
-      {sectionVisible('reading') && <CollapsiblePrefsSection
-        id="reading"
-        title="Reading"
-        summary="Document panel, sources, slides"
-        open={prefs.openSections.includes('reading')}
+      {sectionVisible('workspace') && <CollapsiblePrefsSection
+        id="workspace"
+        title="Workspace"
+        summary={`${prefs.agentsDefaultScope === 'project' ? 'Current project' : 'All projects'} · ${chatModeLabel}`}
+        open={sectionOpen('workspace')}
         onToggle={toggleSection}
       >
+        <PrefSubsection title="Agents panel default">
+          <div className="prefs-segment-row" role="group" aria-label="Agents panel default">
+            {([['project', 'Current project'], ['all', 'All projects']] as const).map(([scope, label]) => (
+              <button
+                key={scope}
+                type="button"
+                className={`prefs-segment${prefs.agentsDefaultScope === scope ? ' active' : ''}`}
+                aria-pressed={prefs.agentsDefaultScope === scope}
+                onClick={() => setPref('fleet-agents-default-scope', scope)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </PrefSubsection>
+
+        <PrefSubsection title="New chats default">
+          <select
+            aria-label="New chats default"
+            className="prefs-select"
+            value={prefs.chatDefaultMode}
+            onChange={e => setPref('fleet-chat-default-mode', e.target.value as 'dm' | 'dm-quiet' | 'dm-chat' | 'agent')}
+          >
+            {CHAT_MODE_OPTIONS.map(opt => (
+              <option key={opt.value} value={opt.value}>{opt.label}</option>
+            ))}
+          </select>
+        </PrefSubsection>
+
+        <PrefSubsection title="Link previews">
+          <div className="prefs-segment-row" role="group" aria-label="Link previews">
+            {([['click', 'Click the eye'], ['hover', 'Hover the eye']] as const).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                className={`prefs-segment${currentReadability.linkPreview === mode ? ' active' : ''}`}
+                aria-pressed={currentReadability.linkPreview === mode}
+                onClick={() => setGlobalReadabilitySetting('linkPreview', mode, currentDeviceId)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </PrefSubsection>
+
         <PrefSubsection title="Document panel">
           <label className="prefs-check">
             <input type="checkbox" checked={prefs.tocButtonMode} onChange={e => setPref('toc-button-mode', e.target.checked)} />
             <span>Open ToC with button</span>
           </label>
-          <label className="prefs-check">
-            <input type="checkbox" checked={prefs.tocControlsCompact} onChange={e => setPref('toc-controls-compact', e.target.checked)} />
-            <span>Compact ToC controls</span>
-          </label>
-          {/* The hover region is the hover entry path's width. With the button
-              opening the panel, the hover strip is inert (.doc-panel--button-mode)
-              and the slider would change nothing anyone can see. */}
-          {!prefs.tocButtonMode && <div className="prefs-zone-width-control">
-            <span className="prefs-num-label">ToC hover region</span>
-            <ZoneWidthThumbControl className="prefs-zone-width-slider" />
-          </div>}
-        </PrefSubsection>
-
-        <PrefSubsection title="Ribbon provenance">
-          <select className="prefs-select" value={prefs.provenanceMode} onChange={e => setPref('provenance-display-mode', e.target.value)}>
-            <option value="off">Off</option>
-            <option value="hover">Ribbon hover</option>
-            <option value="panel">Side panel</option>
-            <option value="inline">Inline pinned card</option>
-          </select>
-        </PrefSubsection>
-
-
-        <PrefSubsection title="Note color">
-          <div className="prefs-color-row">
-            <span className="prefs-color-label">Voice notes</span>
-            <select value={prefs.voiceColor} onChange={handleVoiceColor} className="prefs-select">
-              {COLOR_OPTIONS.map(c => <option key={c} value={c}>{c}</option>)}
-            </select>
-            <span className="prefs-color-swatch" style={{ background: NOTE_COLORS[prefs.voiceColor] }} />
-          </div>
         </PrefSubsection>
       </CollapsiblePrefsSection>}
 
       {sectionVisible('voice') && <CollapsiblePrefsSection
         id="voice"
         title="Voice"
-        summary={(voiceBackendsStatus === 'ready' ? voiceBackends : LOCAL_VOICE_BACKENDS)
-          .find(b => b.value === selectedVoiceBackend)?.label || 'Off'}
-        open={prefs.openSections.includes('voice')}
+        summary={voiceSummaryLabel}
+        open={sectionOpen('voice')}
         onToggle={toggleSection}
       >
         <PrefSubsection title="Backend">
           <select value={selectedVoiceBackend} onChange={e => setPref('voice-backend', e.target.value)} className="prefs-select">
-            {/* Off and Browser are always here — they run in the page. The
-                server-dependent ones appear once the list is known, and until
-                then say which kind of not-knowing this is, disabled, without
-                taking the working backends down with them. */}
             {LOCAL_VOICE_BACKENDS.map(backend => (
               <option key={backend.value || 'off'} value={backend.value}>{backend.label}</option>
             ))}
@@ -604,190 +610,202 @@ export function PrefsTab({ query = '', identityContent, accountAdditions }: { qu
           </select>
         </PrefSubsection>
 
-        <PrefSubsection title="Toggle shortcut">
-          <select
-            aria-label="Voice toggle shortcut"
-            value={prefs.voiceToggleKey}
-            onChange={e => setPref('voice-toggle-key', e.target.value)}
-            className="prefs-select"
-          >
-            <option value="ShiftRight">Right Shift</option>
-            <option value="F18">F18</option>
-          </select>
-        </PrefSubsection>
+        {voiceEnabled && (
+          <>
+            <PrefSubsection title="Toggle shortcut">
+              <select
+                aria-label="Voice toggle shortcut"
+                value={prefs.voiceToggleKey}
+                onChange={e => setPref('voice-toggle-key', e.target.value)}
+                className="prefs-select"
+              >
+                <option value="ShiftRight">Right Shift</option>
+                <option value="F18">F18</option>
+              </select>
+            </PrefSubsection>
 
-        <PrefSubsection title="Meter">
-          <select
-            value={prefs.voiceHudMeter}
-            onChange={e => setPref('voice-hud-meter', e.target.value)}
-            className="prefs-select"
-          >
-            <option value="background">Background</option>
-            <option value="edge">Edge</option>
-          </select>
-        </PrefSubsection>
-
-        <PrefSubsection title="Dictation destination">
-          <label><input type="checkbox" checked={prefs.sourceEditorVoiceTarget}
-            onChange={e => setPref('source-editor-voice-target', e.target.checked)} /> Browser editor accepts dictation</label>
-        </PrefSubsection>
-
-        <PrefSubsection title="Submit phrases">
-          <div className="prefs-num-row">
-            <span className="prefs-color-label">Submit</span>
-            <input className="prefs-num" style={{ width: 170, textAlign: 'left' }} value={prefs.voiceSubmitWords} onChange={e => setPref('voice-submit-words', e.target.value)} placeholder="send, send it" />
-          </div>
-        </PrefSubsection>
-
-        {selectedVoiceBackend === 'deepgram-sdk' && (
-          <PrefSubsection title="Deepgram tuning">
-            <div style={{ fontSize: 10, color: '#6b7280', marginBottom: 4 }}>
-              Applies on the next voice session.
-            </div>
-            {([
-              ['Idle cutoff', 'voice-idle-cutoff-ms', prefs.voiceIdleCutoffMs, 'ms'],
-              ['Pre-roll', 'voice-preroll-ms', prefs.voicePrerollMs, 'ms'],
-              ['Resume RMS', 'voice-resume-rms', prefs.voiceResumeRms, ''],
-              ['Offline buffer', 'voice-pcm-backlog-mb', prefs.voicePcmBacklogMb, 'MB'],
-              ['Endpointing', 'voice-endpointing', prefs.voiceEndpointing, 'ms'],
-              ['Utterance end', 'voice-utterance-end-ms', prefs.voiceUtteranceEndMs, 'ms'],
-            ] as const).map(([label, key, val, unit]) => (
-              <div className="prefs-num-row" key={key}>
-                <span className="prefs-num-label">{label}</span>
-                <input type="number" min={0} step={1} value={val} onChange={e => setPref(key, Number(e.target.value))} className="prefs-num" />
-                <span className="prefs-num-unit">{unit}</span>
+            <PrefSubsection title="Submit phrases">
+              <div className="prefs-num-row">
+                <span className="prefs-color-label">Submit</span>
+                <input className="prefs-num" style={{ width: 170, textAlign: 'left' }} value={prefs.voiceSubmitWords} onChange={e => setPref('voice-submit-words', e.target.value)} placeholder="send, send it" />
               </div>
-            ))}
-          </PrefSubsection>
+            </PrefSubsection>
+
+            <PrefSubsection title="Dictation destination">
+              <label className="prefs-check">
+                <input type="checkbox" checked={prefs.sourceEditorVoiceTarget} onChange={e => setPref('source-editor-voice-target', e.target.checked)} />
+                <span>Browser editor accepts dictation</span>
+              </label>
+            </PrefSubsection>
+
+            <PrefSubsection title="Voice note color">
+              <div className="prefs-color-row">
+                <span className="prefs-color-label">Notes</span>
+                <select value={prefs.voiceColor} onChange={handleVoiceColor} className="prefs-select">
+                  {COLOR_OPTIONS.map(c => <option key={c} value={c}>{c}</option>)}
+                </select>
+                <span className="prefs-color-swatch" style={{ background: NOTE_COLORS[prefs.voiceColor] }} />
+              </div>
+            </PrefSubsection>
+          </>
         )}
       </CollapsiblePrefsSection>}
 
-      {sectionVisible('radio') && <CollapsiblePrefsSection
-        id="radio"
-        title="Radio"
-        summary={prefs.radioSubtitlesEnabled ? 'Agent subtitles on' : 'Agent subtitles off'}
-        open={prefs.openSections.includes('radio')}
+      {sectionVisible('advanced') && <CollapsiblePrefsSection
+        id="advanced"
+        title="Advanced"
+        summary="Devices, layout, editor, folds, bots"
+        open={sectionOpen('advanced')}
         onToggle={toggleSection}
       >
-        <PrefSubsection title="Subtitles">
-          <label className="prefs-check">
-            <input type="checkbox" checked={prefs.radioSubtitlesEnabled} onChange={e => setPref('radio-subtitles-enabled', e.target.checked)} />
-            <span>Agent subtitles</span>
-          </label>
-          <div className="prefs-num-row">
-            <label className="prefs-num-label" htmlFor="radio-subtitle-dwell">Card dwell</label>
-            <input
-              id="radio-subtitle-dwell"
-              type="number"
-              min={MIN_RADIO_SUBTITLE_DWELL_SEC}
-              max={MAX_RADIO_SUBTITLE_DWELL_SEC}
-              step={1}
-              value={prefs.radioSubtitleDwellSec}
-              onChange={e => setPref('radio-subtitle-dwell-sec', normalizeRadioSubtitleDwellSec(e.target.value))}
-              className="prefs-num"
-            />
-            <span className="prefs-num-unit">sec</span>
-          </div>
-        </PrefSubsection>
-      </CollapsiblePrefsSection>}
-
-      {sectionVisible('input') && <CollapsiblePrefsSection
-        id="input"
-        title="Input"
-        summary={`${activeReadability.touchTarget}px target`}
-        open={prefs.openSections.includes('input')}
-        onToggle={toggleSection}
-      >
-        <PrefSubsection title="Touch">
-          <div className="prefs-num-row">
-            <span className="prefs-num-label">Touch target</span>
-            <input type="number" min={24} max={64} step={2} value={activeReadability.touchTarget} onChange={e => setReadability('touchTarget', Number(e.target.value))} className="prefs-num" />
-            <span className="prefs-num-unit">px</span>
-          </div>
-        </PrefSubsection>
-
-        <PrefSubsection title="Link previews">
+        <PrefSubsection title="Per-device overrides">
           <div className="prefs-segment-row">
-            {([['click', 'Click the eye'], ['hover', 'Hover the eye']] as const).map(([mode, label]) => (
+            <button
+              type="button"
+              className={`prefs-segment${advancedScope === GLOBAL_READABILITY_PROFILE_KEY ? ' active' : ''}`}
+              onClick={() => setAdvancedScope(GLOBAL_READABILITY_PROFILE_KEY)}
+            >
+              Global
+            </button>
+            {readabilityDeviceIds.map(id => (
               <button
-                key={mode}
+                key={id}
                 type="button"
-                className={`prefs-segment${activeReadability.linkPreview === mode ? ' active' : ''}`}
-                onClick={() => setReadability('linkPreview', mode)}
+                className={`prefs-segment${advancedScope === id ? ' active' : ''}`}
+                onClick={() => setAdvancedScope(id)}
               >
-                {label}
+                {prefs.deviceNames[id] || (id === currentDeviceId ? 'this device' : id)}
               </button>
             ))}
           </div>
-        </PrefSubsection>
-
-        <PrefSubsection title="Pen">
-          <label className="prefs-check">
-            <input type="checkbox" checked={prefs.penToolWheel} onChange={e => setPref('pen-tool-wheel', e.target.checked)} />
-            <span>Tool circle on pen hold</span>
-          </label>
-        </PrefSubsection>
-
-        <PrefSubsection title="Edge-zone response curve">
-          <div style={{ fontSize: 10, color: '#6b7280', marginBottom: 4 }}>
-            Drag handles to shape scroll/pan velocity near viewport edges.
+          <div className="prefs-hint">
+            {isEditingDeviceOverride
+              ? 'Changes below override Global on this device only.'
+              : 'Global applies to every device without its own override.'}
           </div>
-          <CurveEditor value={prefs.curve} onChange={h => setPref('response-curve', h)} />
+          {scopedDeviceHasOverrides && (
+            <button
+              type="button"
+              className="prefs-btn"
+              style={{ marginTop: 4 }}
+              onClick={() => resetDeviceReadabilityOverrides(advancedScope)}
+            >
+              Reset device to global
+            </button>
+          )}
         </PrefSubsection>
 
-        <PrefSubsection title="Editor input">
-          <VimModeToggle />
+        <PrefSubsection title="Typography & panel tone">
+          {isEditingDeviceOverride && (
+            <div className="prefs-num-row">
+              <span className="prefs-num-label">Font size</span>
+              <input type="number" min={8} max={24} step={1} value={scopedReadability.fontSize} onChange={e => setScopedReadability('fontSize', Number(e.target.value))} className="prefs-num" />
+              <span className="prefs-num-unit">px</span>
+            </div>
+          )}
+          <div className="prefs-num-row">
+            <span className="prefs-num-label">Line height</span>
+            <input type="number" min={1.15} max={1.8} step={0.05} value={scopedReadability.lineHeight} onChange={e => setScopedReadability('lineHeight', Number(e.target.value))} className="prefs-num" />
+            <span className="prefs-num-unit">x</span>
+          </div>
+          <div className="prefs-num-row">
+            <span className="prefs-num-label">Touch target</span>
+            <input type="number" min={24} max={64} step={2} value={scopedReadability.touchTarget} onChange={e => setScopedReadability('touchTarget', Number(e.target.value))} className="prefs-num" />
+            <span className="prefs-num-unit">px</span>
+          </div>
+          <label className="prefs-check">
+            <input type="checkbox" checked={scopedReadability.faint} onChange={e => setScopedReadability('faint', e.target.checked)} />
+            <span>Faint panels</span>
+          </label>
+          <div className="prefs-num-row">
+            <span className="prefs-num-label">Chrome opacity</span>
+            <input type="number" min={0} max={150} step={5} value={Math.round(scopedReadability.chromeOpacity * 100)} onChange={e => setScopedReadability('chromeOpacity', Number(e.target.value) / 100)} className="prefs-num" />
+            <span className="prefs-num-unit">%</span>
+          </div>
+          <div className="prefs-num-row">
+            <span className="prefs-num-label">Content opacity</span>
+            <input type="number" min={0} max={100} step={5} value={Math.round(scopedReadability.contentOpacity * 100)} onChange={e => setScopedReadability('contentOpacity', Number(e.target.value) / 100)} className="prefs-num" />
+            <span className="prefs-num-unit">%</span>
+          </div>
         </PrefSubsection>
-      </CollapsiblePrefsSection>}
 
-      {sectionVisible('panels') && <CollapsiblePrefsSection
-        id="panels"
-        title="Panels"
-        summary={`${Math.round(activeReadability.layoutHeightFrac * 100)}% height`}
-        open={prefs.openSections.includes('panels')}
-        onToggle={toggleSection}
-      >
-        <PrefSubsection title="Layout">
-          <div style={{ fontSize: 10, color: '#6b7280', marginBottom: 4 }}>
+        <PrefSubsection title="Panel layout & snap">
+          <div className="prefs-hint">
             Sizes a fleet layout when it is created. Panels already on the canvas keep their size.
           </div>
           <div className="prefs-num-row">
             <span className="prefs-num-label">Layout height</span>
-            <input type="number" min={10} max={100} step={5} value={Math.round(activeReadability.layoutHeightFrac * 100)} onChange={e => setReadability('layoutHeightFrac', Number(e.target.value) / 100)} className="prefs-num" />
+            <input type="number" min={10} max={100} step={5} value={Math.round(scopedReadability.layoutHeightFrac * 100)} onChange={e => setScopedReadability('layoutHeightFrac', Number(e.target.value) / 100)} className="prefs-num" />
             <span className="prefs-num-unit">% of view</span>
           </div>
           <div className="prefs-num-row">
             <span className="prefs-num-label">Rail aspect</span>
-            <input type="number" min={0.2} max={2} step={0.05} value={activeReadability.railAspect} onChange={e => setReadability('railAspect', Number(e.target.value))} className="prefs-num" />
+            <input type="number" min={0.2} max={2} step={0.05} value={scopedReadability.railAspect} onChange={e => setScopedReadability('railAspect', Number(e.target.value))} className="prefs-num" />
             <span className="prefs-num-unit">w/h</span>
           </div>
           <div className="prefs-num-row">
             <span className="prefs-num-label">Column preferred aspect</span>
-            <input type="number" min={0.2} max={2} step={0.05} value={activeReadability.columnAspect} onChange={e => setReadability('columnAspect', Number(e.target.value))} className="prefs-num" />
+            <input type="number" min={0.2} max={2} step={0.05} value={scopedReadability.columnAspect} onChange={e => setScopedReadability('columnAspect', Number(e.target.value))} className="prefs-num" />
             <span className="prefs-num-unit">w/h</span>
           </div>
           <div className="prefs-num-row">
             <span className="prefs-num-label">Column minimum aspect</span>
-            <input type="number" min={0.1} max={2} step={0.05} value={activeReadability.columnMinAspect} onChange={e => setReadability('columnMinAspect', Number(e.target.value))} className="prefs-num" />
+            <input type="number" min={0.1} max={2} step={0.05} value={scopedReadability.columnMinAspect} onChange={e => setScopedReadability('columnMinAspect', Number(e.target.value))} className="prefs-num" />
             <span className="prefs-num-unit">w/h</span>
           </div>
           <div className="prefs-num-row">
             <span className="prefs-num-label">Margin aspect</span>
-            <input type="number" min={0} max={0.4} step={0.01} value={activeReadability.marginAspect} onChange={e => setReadability('marginAspect', Number(e.target.value))} className="prefs-num" />
+            <input type="number" min={0} max={0.4} step={0.01} value={scopedReadability.marginAspect} onChange={e => setScopedReadability('marginAspect', Number(e.target.value))} className="prefs-num" />
             <span className="prefs-num-unit">gap/h</span>
           </div>
-        </PrefSubsection>
-
-        <PrefSubsection title="Snap">
           <div className="prefs-num-row">
             <span className="prefs-num-label">Snap strength</span>
-            <input type="number" min={0} max={4} step={0.5} value={activeReadability.nudgeStrength} onChange={e => setReadability('nudgeStrength', Number(e.target.value))} className="prefs-num" />
+            <input type="number" min={0} max={4} step={0.5} value={scopedReadability.nudgeStrength} onChange={e => setScopedReadability('nudgeStrength', Number(e.target.value))} className="prefs-num" />
             <span className="prefs-num-unit">em</span>
           </div>
         </PrefSubsection>
 
-        <PrefSubsection title="Full tool output">
-          <div style={{ fontSize: 10, color: '#6b7280', marginBottom: 4 }}>
+        <PrefSubsection title="Editor">
+          <VimModeToggle />
+          <div className="prefs-num-row">
+            <span className="prefs-num-label">Scroll follow</span>
+            <select
+              className="prefs-select"
+              value={prefs.sourceEditorMotion}
+              onChange={e => setPref('source-editor-motion', e.target.value as 'off' | 'follow')}
+            >
+              <option value="off">Off</option>
+              <option value="follow">Follow document</option>
+            </select>
+          </div>
+          <div className="prefs-num-row">
+            <span className="prefs-num-label">Send for build</span>
+            <select
+              className="prefs-select"
+              value={prefs.sourceSaveTrigger}
+              onChange={e => setPref('source-save-trigger', e.target.value as 'pause' | 'leave' | 'manual')}
+            >
+              <option value="pause">After typing pause</option>
+              <option value="leave">When leaving editor</option>
+              <option value="manual">Manual (Cmd-S)</option>
+            </select>
+          </div>
+          <div className="prefs-num-row">
+            <span className="prefs-num-label">Cmd-click opens</span>
+            <select
+              className="prefs-select"
+              value={prefs.sourceClickTarget}
+              onChange={e => setPref('source-click-target', e.target.value as 'browser' | 'browser-visible' | 'local')}
+            >
+              <option value="browser">Browser editor</option>
+              <option value="browser-visible">Browser when on screen</option>
+              <option value="local">Local editor (texsync)</option>
+            </select>
+          </div>
+        </PrefSubsection>
+
+        <PrefSubsection title="Tool output & cards">
+          <div className="prefs-hint">
             Collapse long tool output past N lines. Use 0 to show full output.
           </div>
           {([
@@ -795,7 +813,6 @@ export function PrefsTab({ query = '', identityContent, accountAdditions }: { qu
             ['File writes', 'fold-write-lines', prefs.foldWrite],
             ['Markdown writes', 'fold-md-lines', prefs.foldMd],
             ['Edit diffs', 'fold-diff-lines', prefs.foldDiff],
-            ['Threads', 'fold-thread-lines', prefs.foldThread],
           ] as const).map(([label, key, val]) => (
             <div className="prefs-num-row" key={key}>
               <span className="prefs-num-label">{label}</span>
@@ -803,9 +820,6 @@ export function PrefsTab({ query = '', identityContent, accountAdditions }: { qu
               <span className="prefs-num-unit">{val === 0 ? 'full' : 'lines'}</span>
             </div>
           ))}
-        </PrefSubsection>
-
-        <PrefSubsection title="Thread and search cards">
           <div className="prefs-num-row">
             <span className="prefs-num-label">Thread/search cards</span>
             <input type="number" min={5} step={5} value={prefs.semanticOperationPageSize} onChange={e => setPref('semantic-operation-page-size', Number(e.target.value))} className="prefs-num" />
@@ -822,42 +836,161 @@ export function PrefsTab({ query = '', identityContent, accountAdditions }: { qu
             <span className="prefs-num-unit">messages</span>
           </div>
         </PrefSubsection>
+
+        <PrefSubsection title="Document & reading">
+          <label className="prefs-check">
+            <input type="checkbox" checked={prefs.tocControlsCompact} onChange={e => setPref('toc-controls-compact', e.target.checked)} />
+            <span>Compact ToC controls</span>
+          </label>
+          {/* The hover region is the hover entry path's width. With the button
+              opening the panel, the hover strip is inert (.doc-panel--button-mode)
+              and the slider would change nothing anyone can see. */}
+          {!prefs.tocButtonMode && <div className="prefs-zone-width-control">
+            <span className="prefs-num-label">ToC hover region</span>
+            <ZoneWidthThumbControl className="prefs-zone-width-slider" />
+          </div>}
+          <div className="prefs-num-row" style={{ marginTop: 4 }}>
+            <span className="prefs-num-label">Ribbon provenance</span>
+            <select className="prefs-select" value={prefs.provenanceMode} onChange={e => setPref('provenance-display-mode', e.target.value)}>
+              <option value="off">Off</option>
+              <option value="hover">Ribbon hover</option>
+              <option value="panel">Side panel</option>
+              <option value="inline">Inline pinned card</option>
+            </select>
+          </div>
+        </PrefSubsection>
+
+        <PrefSubsection title="Pen">
+          <label className="prefs-check">
+            <input type="checkbox" checked={prefs.penToolWheel} onChange={e => setPref('pen-tool-wheel', e.target.checked)} />
+            <span>Tool circle on pen hold</span>
+          </label>
+        </PrefSubsection>
+
+        <PrefSubsection title="Edge-zone response curve">
+          <div className="prefs-hint">
+            Drag handles to shape scroll/pan velocity near viewport edges (pan mode).
+          </div>
+          <CurveEditor value={prefs.curve} onChange={h => setPref('response-curve', h)} />
+        </PrefSubsection>
+
+        <PrefSubsection title="Subtitles & notifications">
+          <label className="prefs-check">
+            <input type="checkbox" checked={prefs.radioSubtitlesEnabled} onChange={e => setPref('radio-subtitles-enabled', e.target.checked)} />
+            <span>Agent subtitles</span>
+          </label>
+          {prefs.radioSubtitlesEnabled && (
+            <div className="prefs-num-row">
+              <label className="prefs-num-label" htmlFor="radio-subtitle-dwell">Card dwell</label>
+              <input
+                id="radio-subtitle-dwell"
+                type="number"
+                min={MIN_RADIO_SUBTITLE_DWELL_SEC}
+                max={MAX_RADIO_SUBTITLE_DWELL_SEC}
+                step={1}
+                value={prefs.radioSubtitleDwellSec}
+                onChange={e => setPref('radio-subtitle-dwell-sec', normalizeRadioSubtitleDwellSec(e.target.value))}
+                className="prefs-num"
+              />
+              <span className="prefs-num-unit">sec</span>
+            </div>
+          )}
+          <label className="prefs-check" style={{ marginTop: 4 }}>
+            <input type="checkbox" checked={prefs.webNotificationsEnabled} onChange={e => toggleWebNotifications(e.target.checked)} />
+            <span>Browser notifications</span>
+          </label>
+        </PrefSubsection>
+
+        {voiceEnabled && (
+          <PrefSubsection title="Voice tuning">
+            <div className="prefs-num-row">
+              <span className="prefs-num-label">Meter</span>
+              <select
+                value={prefs.voiceHudMeter}
+                onChange={e => setPref('voice-hud-meter', e.target.value)}
+                className="prefs-select"
+              >
+                <option value="background">Background</option>
+                <option value="edge">Edge</option>
+              </select>
+            </div>
+            {selectedVoiceBackend === 'deepgram-sdk' && (
+              <>
+                <div className="prefs-hint" style={{ marginTop: 4 }}>
+                  Deepgram tuning applies on the next voice session.
+                </div>
+                {([
+                  ['Idle cutoff', 'voice-idle-cutoff-ms', prefs.voiceIdleCutoffMs, 'ms'],
+                  ['Pre-roll', 'voice-preroll-ms', prefs.voicePrerollMs, 'ms'],
+                  ['Resume RMS', 'voice-resume-rms', prefs.voiceResumeRms, ''],
+                  ['Offline buffer', 'voice-pcm-backlog-mb', prefs.voicePcmBacklogMb, 'MB'],
+                  ['Endpointing', 'voice-endpointing', prefs.voiceEndpointing, 'ms'],
+                  ['Utterance end', 'voice-utterance-end-ms', prefs.voiceUtteranceEndMs, 'ms'],
+                ] as const).map(([label, key, val, unit]) => (
+                  <div className="prefs-num-row" key={key}>
+                    <span className="prefs-num-label">{label}</span>
+                    <input type="number" min={0} step={1} value={val} onChange={e => setPref(key, Number(e.target.value))} className="prefs-num" />
+                    <span className="prefs-num-unit">{unit}</span>
+                  </div>
+                ))}
+              </>
+            )}
+          </PrefSubsection>
+        )}
+
+        <PrefSubsection title="Devices">
+          {devices.length === 0 && <div className="prefs-hint">No devices seen yet.</div>}
+          {devices.map(([id, rec]) => (
+            <div className="prefs-device-row" key={id}>
+              <div className="prefs-device-meta">
+                <span className="prefs-device-id">{id}{id === deviceId ? ' (this device)' : ''}</span>
+                <span className="prefs-device-seen">{formatLastSeen(rec?.lastSeen)}</span>
+              </div>
+              <input
+                className="prefs-num prefs-device-name"
+                style={{ textAlign: 'left' }}
+                value={prefs.deviceNames[id] || ''}
+                placeholder="device name"
+                onChange={e => renameDevice(id, e.target.value)}
+              />
+            </div>
+          ))}
+        </PrefSubsection>
+
+        {runningBots.length > 0 && (
+          <PrefSubsection title="Bots">
+            {runningBots.map(bot => {
+              const botId = bot.id as string
+              const enabled = prefs.botSelfCheckEnabled[botId] ?? prefs.selfCheckEnabled
+              const countdown = prefs.botSelfCheckCountdown[botId] ?? prefs.selfCheckCountdown
+              return (
+                <div key={botId} className="prefs-bot-block">
+                  <div className="prefs-bot-name">{agentDisplayLabel(bot, agents)}</div>
+                  <label className="prefs-check">
+                    <input type="checkbox" checked={enabled} onChange={e => setBotEnabled(botId, e.target.checked)} />
+                    <span>Turn-end self-check poke</span>
+                  </label>
+                  <div className="prefs-num-row">
+                    <span className="prefs-num-label">Countdown</span>
+                    <input type="number" min={5} max={300} step={5} value={countdown} onChange={e => setBotCountdown(botId, Number(e.target.value))} className="prefs-num" />
+                    <span className="prefs-num-unit">sec</span>
+                  </div>
+                </div>
+              )
+            })}
+          </PrefSubsection>
+        )}
       </CollapsiblePrefsSection>}
 
-      {sectionVisible('bots') && <CollapsiblePrefsSection
-        id="bots"
-        title="Bots"
-        summary={runningBots.length ? `${runningBots.length} running` : 'No running bots'}
-        open={prefs.openSections.includes('bots')}
-        onToggle={toggleSection}
-      >
-        {runningBots.length === 0 && <div style={{ fontSize: 10, color: '#6b7280' }}>No running bots.</div>}
-        {runningBots.map(bot => {
-          const botId = bot.id as string
-          const enabled = prefs.botSelfCheckEnabled[botId] ?? prefs.selfCheckEnabled
-          const countdown = prefs.botSelfCheckCountdown[botId] ?? prefs.selfCheckCountdown
-          return (
-            <PrefSubsection key={botId} title={agentDisplayLabel(bot, agents)}>
-              <label className="prefs-check">
-                <input type="checkbox" checked={enabled} onChange={e => setBotEnabled(botId, e.target.checked)} />
-                <span>Turn-end self-check poke</span>
-              </label>
-              <div className="prefs-num-row">
-                <span className="prefs-num-label">Countdown</span>
-                <input type="number" min={5} max={300} step={5} value={countdown} onChange={e => setBotCountdown(botId, Number(e.target.value))} className="prefs-num" />
-                <span className="prefs-num-unit">sec</span>
-              </div>
-            </PrefSubsection>
-          )
-        })}
-      </CollapsiblePrefsSection>}
       {normalizedQuery && (Object.keys(PREFS_SEARCH_TEXT) as PrefsSectionId[]).every(id => !sectionVisible(id)) && (
         <div className="panel-empty">No settings found</div>
       )}
 
-      <PrefSubsection title="If something is wrong">
-        <EmergencyDumpButton />
-      </PrefSubsection>
+      {showEmergencyDump && editor && (
+        <PrefSubsection title="If something is wrong">
+          <EmergencyDumpButton />
+        </PrefSubsection>
+      )}
     </div>
   )
 }

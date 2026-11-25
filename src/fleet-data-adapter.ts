@@ -56,7 +56,8 @@ import {
 } from './fleet/fleet-data.ts'
 import { resolveFleetFilter } from '../shared/filter-semantics.mjs'
 import { applyAppBadge, coalesceAsyncRefresh } from './appBadge'
-import { collectNewItems, requestPermissionOnNextGesture, shouldNotifyForItem, showWebNotification } from './webNotifications'
+import { collectNewItems, shouldNotifyForItem, showWebNotification } from './webNotifications'
+import { getPref } from './preferences'
 // @ts-ignore — vanilla JS module
 import { subscribeChat } from './fleet/chat-subscription.mjs'
 import {
@@ -1360,14 +1361,17 @@ export function installFleetWebNotifications(): void {
   if (typeof window === 'undefined' || webNotificationsInstalled) return
   webNotificationsInstalled = true
 
-  requestPermissionOnNextGesture()
+  // Opt-in only (Skip, 2026-11-25): never prompt for OS notification permission
+  // on first click, and stay silent unless web-notifications-enabled is true.
   const seen = new Set<string>()
   void ensureInit().then(() => {
     // Seed from current items so history never notifies — only arrivals do.
     for (const item of getItems()) seen.add(item.id)
     subscribe('items', null, (data: any) => {
       const items = data.items || getItems()
-      for (const item of collectNewItems(seen, items)) {
+      const fresh = collectNewItems(seen, items)
+      if (!getPref('web-notifications-enabled')) return
+      for (const item of fresh) {
         if (shouldNotifyForItem(item)) showWebNotification(item)
       }
     })

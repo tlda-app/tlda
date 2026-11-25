@@ -1,4 +1,6 @@
 import { labelsForAgent } from '../../shared/fleet-labels.mjs'
+import { fleetAgentProject } from '../../shared/fleet-agent-project.mjs'
+import { fleetChatTargetForMode, type FleetChatDefaultMode } from './fleet-agent-filter-choices.ts'
 
 export type FleetChatFilter = [string, string][][]
 
@@ -16,6 +18,15 @@ function eventOrder(event: any, index: number) {
 function agentForLabel(label: string | null, agents: any[]) {
   if (!label) return null
   return agents.find((agent: any) => labelsForAgent(agent).includes(label)) || null
+}
+
+function agentMatchesProject(agent: any, project: string): boolean {
+  if (!project || !agent) return false
+  if (fleetAgentProject(agent, [project]) === project) return true
+  const labels = labelsForAgent(agent)
+  return labels.some((label: string) =>
+    label === project || label === `project:${project}` || label.endsWith(`/${project}`),
+  )
 }
 
 function recentChatTargetAgents(
@@ -60,6 +71,9 @@ function recentChatTargetAgents(
 }
 
 function targetName(filter: FleetChatFilter) {
+  if (filter.length === 1 && filter[0]?.length === 1 && filter[0][0]?.[0] === 'dm') {
+    return filter[0][0][1] || null
+  }
   if (filter.length !== 2) return null
   const from = filter.find(group => group.length === 1 && group[0]?.[0] === 'from')?.[0]?.[1]
   const to = filter.find(group => group.length === 1 && group[0]?.[0] === 'to')?.[0]?.[1]
@@ -94,6 +108,8 @@ export function defaultFleetLayoutChatFilters({
   humanName,
   panelCount,
   existingFilters = [],
+  currentProject = '',
+  chatMode = 'agent',
 }: {
   agents: any[]
   events?: any[]
@@ -101,6 +117,8 @@ export function defaultFleetLayoutChatFilters({
   humanName?: string
   panelCount: number
   existingFilters?: FleetChatFilter[]
+  currentProject?: string
+  chatMode?: FleetChatDefaultMode
 }): FleetChatFilter[] {
   const nonHuman = agents.filter((a: any) => a.id !== humanId && !a.human && !a.dead)
   const sorted = [...nonHuman].sort((a: any, b: any) => {
@@ -115,13 +133,20 @@ export function defaultFleetLayoutChatFilters({
     seenNames.add(name)
     return true
   })
-  const recentChatAgents = recentChatTargetAgents(events, deduped, humanId, humanName, panelCount)
+  const recentChatAgents = recentChatTargetAgents(events, deduped, humanId, humanName, deduped.length)
   const recentIds = new Set(recentChatAgents.map((a: any) => a.id || a.friendly_name))
-  const topAgents = [
+  const orderedAgents = [
     ...recentChatAgents,
     ...deduped.filter((a: any) => !recentIds.has(a.id || a.friendly_name)),
   ]
+  const topAgents = currentProject
+    ? [
+        ...orderedAgents.filter((a: any) => agentMatchesProject(a, currentProject)),
+        ...orderedAgents.filter((a: any) => !agentMatchesProject(a, currentProject)),
+      ]
+    : orderedAgents
   const usedFilters = new Set<string>()
+  const usedNames = new Set<string>()
   const liveNames = new Set(deduped.map((agent: any) => agent.friendly_name).filter(Boolean))
   const outbound = lastOutboundOrder(events, deduped, humanId, humanName)
   const preserved = existingFilters
@@ -136,18 +161,23 @@ export function defaultFleetLayoutChatFilters({
     .slice(0, panelCount)
     .map(({ filter }) => filter)
 
-  for (const filter of preserved) usedFilters.add(JSON.stringify(filter))
+  for (const filter of preserved) {
+    usedFilters.add(JSON.stringify(filter))
+    const preservedName = targetName(filter)
+    if (preservedName) usedNames.add(preservedName)
+  }
   let nextAgent = 0
 
   return Array.from({ length: panelCount }, (_, index) => {
     if (preserved[index]) return preserved[index]
     while (nextAgent < topAgents.length) {
       const name = topAgents[nextAgent++]?.friendly_name as string | undefined
-      if (!name) continue
-      const filter: FleetChatFilter = [[['from', name]], [['to', name]]]
+      if (!name || usedNames.has(name)) continue
+      const { filter } = fleetChatTargetForMode(humanName || humanId, name, chatMode)
       const key = JSON.stringify(filter)
       if (usedFilters.has(key)) continue
       usedFilters.add(key)
+      usedNames.add(name)
       return filter
     }
     return []

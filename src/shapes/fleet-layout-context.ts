@@ -1,5 +1,7 @@
 import type { Editor } from 'tldraw'
+import { getPref } from '../preferences'
 import { getLayoutReadabilityTokens } from '../readabilityProfile'
+import { fleetChatTargetForMode } from './fleet-agent-filter-choices'
 import { isCanvasPageShape, isDocumentPageShape, spatialDeckStripInView } from './document-pages'
 import { CANONICAL_FLOW_LEAD, laneDy, layoutOffset } from './fleet-layout-geometry'
 import { crossAxis, documentFlowAxis, type Axis } from './document-flow-axis'
@@ -76,6 +78,9 @@ export function buildFleetLayoutPlanInput({
 }): FleetLayoutPlanInput {
   const variant = requestedVariant === 'writing' ? 'both-margins' : requestedVariant
   const panelCount = fleetLayoutPanelCount(variant)
+  const chatMode = getPref('fleet-chat-default-mode')
+  const currentProject = currentDocumentInfo?.name || ''
+  const defaultChatTrafficMode = fleetChatTargetForMode(myName || myId, 'probe', chatMode).trafficMode
   const [filter1 = [], filter2 = [], filter3 = [], filter4 = []] = defaultFleetLayoutChatFilters({
     agents,
     events,
@@ -83,6 +88,8 @@ export function buildFleetLayoutPlanInput({
     humanName: myName,
     panelCount,
     existingFilters: existingChatFilters,
+    currentProject,
+    chatMode,
   })
 
   const vp = viewport ?? currentVisibleViewportSize() ?? editor.getViewportScreenBounds()
@@ -236,6 +243,7 @@ export function buildFleetLayoutPlanInput({
     docviewH,
     viewport: vp,
     makeSlotId,
+    defaultChatTrafficMode,
     filters: [filter1, filter2, filter3, filter4],
   }
 }

@@ -72,7 +72,7 @@ export function IdentityPicker() {
         if (!cancelled) {
           setNotice(requestedName
             ? `Using identity "${targetName}".`
-            : `Using temporary identity "${targetName}". Switch identity in Settings > Preferences.`)
+            : `Using temporary identity "${targetName}". Switch identity in Settings.`)
           window.setTimeout(() => {
             if (!cancelled) setNotice(null)
           }, 9000)
@@ -80,8 +80,8 @@ export function IdentityPicker() {
       } catch (e) {
         if (!cancelled) {
           setNotice(requestedName
-            ? `Could not use requested identity: ${(e as Error).message}. Try Settings > Preferences.`
-            : `Could not assign temporary identity: ${(e as Error).message}. Try Settings > Preferences.`)
+            ? `Could not use requested identity: ${(e as Error).message}. Try Settings.`
+            : `Could not assign temporary identity: ${(e as Error).message}. Try Settings.`)
         }
       }
     }

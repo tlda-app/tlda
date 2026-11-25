@@ -1,3 +1,5 @@
+export const GLOBAL_READABILITY_PROFILE_KEY = 'default'
+
 export type ReadabilityProfile = {
   fontSize: number
   lineHeight: number
@@ -10,7 +12,6 @@ export type ReadabilityProfile = {
   columnAspect: number
   columnMinAspect: number
   marginAspect: number
-  agentsFrac: number
   /** Soft-snap pull between fleet panels, in em of the profile's font size. */
   nudgeStrength: number
   /** What opens a link's preview from the eye before it: clicking it, or resting on it. */
@@ -81,7 +82,6 @@ export const DEFAULT_READABILITY_PROFILE: ReadabilityProfile = {
   columnAspect: 0.80,
   columnMinAspect: 0.25,
   marginAspect: 0.06,
-  agentsFrac: 0.4,
   nudgeStrength: 1,
   // Skip, 2026-11-22: "replace all this hover shit with clicks ... or like an
   // option whether to hover or click the eye in settings." Click by default.

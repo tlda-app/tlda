@@ -80,6 +80,7 @@ export type FleetLayoutPlanInput = {
   docviewH: number
   viewport: { w: number; h: number }
   makeSlotId: (slot: string) => string
+  defaultChatTrafficMode?: 'normal' | 'quiet' | 'chat'
   filters: [
     FleetChatFilter,
     FleetChatFilter,
@@ -139,6 +140,7 @@ function planFleetLayoutInOwnerLane(input: FleetLayoutPlanInput): FleetLayoutPla
     rightChatH,
     docviewH,
     makeSlotId,
+    defaultChatTrafficMode = 'normal',
     filters: [filter1, filter2, filter3, filter4],
   } = input
 
@@ -151,7 +153,7 @@ function planFleetLayoutInOwnerLane(input: FleetLayoutPlanInput): FleetLayoutPla
           x: anchorX,
           y: anchorY,
           isLocked: false,
-          props: { w: size.w, h: size.h, filter: filter1 },
+          props: { w: size.w, h: size.h, filter: filter1, trafficMode: defaultChatTrafficMode },
         }, myId, myDevice),
       ],
       dispatchHudReset: false,
@@ -177,13 +179,13 @@ function planFleetLayoutInOwnerLane(input: FleetLayoutPlanInput): FleetLayoutPla
           id: makeSlotId('chat-0'),
           x: anchorX, y: anchorY,
           isLocked: false,
-          props: { w: columnW, h: totalH, filter: filter1 },
+          props: { w: columnW, h: totalH, filter: filter1, trafficMode: defaultChatTrafficMode },
         }, myId, myDevice),
         panelShape('fleet-chat', {
           id: makeSlotId('chat-1'),
           x: anchorX + columnW + gap, y: anchorY,
           isLocked: false,
-          props: { w: columnW, h: totalH, filter: filter2 },
+          props: { w: columnW, h: totalH, filter: filter2, trafficMode: defaultChatTrafficMode },
         }, myId, myDevice),
       ],
       dispatchHudReset: false,
@@ -224,7 +226,7 @@ function planFleetLayoutInOwnerLane(input: FleetLayoutPlanInput): FleetLayoutPla
         id: makeSlotId('chat-0'),
         x: anchorX + leftW + gap, y: anchorY,
         isLocked: false,
-        props: { w: chatWide, h: wideChatH, filter: filter1 },
+        props: { w: chatWide, h: wideChatH, filter: filter1, trafficMode: defaultChatTrafficMode },
       }, myId, myDevice),
       panelShape('fleet-source-editor', {
         id: makeSlotId('source-editor'),
@@ -242,25 +244,25 @@ function planFleetLayoutInOwnerLane(input: FleetLayoutPlanInput): FleetLayoutPla
         id: makeSlotId('chat-0'),
         x: anchorX + leftW + gap, y: anchorY,
         isLocked: false,
-        props: { w: gridChatW, h: gridChatH, filter: filter1 },
+        props: { w: gridChatW, h: gridChatH, filter: filter1, trafficMode: defaultChatTrafficMode },
       }, myId, myDevice),
       panelShape('fleet-chat', {
         id: makeSlotId('chat-1'),
         x: anchorX + leftW + gap + gridChatW + gap, y: anchorY,
         isLocked: false,
-        props: { w: innerColumnW, h: gridChatH, filter: filter2 },
+        props: { w: innerColumnW, h: gridChatH, filter: filter2, trafficMode: defaultChatTrafficMode },
       }, myId, myDevice),
       panelShape('fleet-chat', {
         id: makeSlotId('chat-2'),
         x: anchorX + leftW + gap, y: anchorY + gridChatH + gap,
         isLocked: false,
-        props: { w: gridChatW, h: gridChatH, filter: filter3 },
+        props: { w: gridChatW, h: gridChatH, filter: filter3, trafficMode: defaultChatTrafficMode },
       }, myId, myDevice),
       panelShape('fleet-chat', {
         id: makeSlotId('chat-3'),
         x: anchorX + leftW + gap + gridChatW + gap, y: anchorY + gridChatH + gap,
         isLocked: false,
-        props: { w: innerColumnW, h: gridChatH, filter: filter4 },
+        props: { w: innerColumnW, h: gridChatH, filter: filter4, trafficMode: defaultChatTrafficMode },
       }, myId, myDevice),
     )
   } else if (variant === '3-col') {
@@ -269,13 +271,13 @@ function planFleetLayoutInOwnerLane(input: FleetLayoutPlanInput): FleetLayoutPla
         id: makeSlotId('chat-0'),
         x: anchorX + leftW + gap, y: anchorY,
         isLocked: false,
-        props: { w: columnW, h: totalH, filter: filter1 },
+        props: { w: columnW, h: totalH, filter: filter1, trafficMode: defaultChatTrafficMode },
       }, myId, myDevice),
       panelShape('fleet-chat', {
         id: makeSlotId('chat-1'),
         x: anchorX + leftW + gap + columnW + gap, y: anchorY,
         isLocked: false,
-        props: { w: innerColumnW, h: rightChatH, filter: filter2 },
+        props: { w: innerColumnW, h: rightChatH, filter: filter2, trafficMode: defaultChatTrafficMode },
       }, myId, myDevice),
       panelShape('fleet-docview', {
         id: makeSlotId('docview'),
@@ -303,7 +305,7 @@ function planFleetLayoutInOwnerLane(input: FleetLayoutPlanInput): FleetLayoutPla
         id: makeSlotId('chat-0'),
         x: anchorX + leftW + gap, y: anchorY,
         isLocked: false,
-        props: { w: innerWide, h: rightChatH, filter: filter1 },
+        props: { w: innerWide, h: rightChatH, filter: filter1, trafficMode: defaultChatTrafficMode },
       }, myId, myDevice),
       panelShape('fleet-docview', {
         id: makeSlotId('docview'),

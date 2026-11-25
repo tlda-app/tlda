@@ -197,10 +197,124 @@ body.tlda-pan-mode iframe {
 }
 
 .PickerScreen {
+  position: relative;
   font-family: system-ui, -apple-system, sans-serif;
+  background: var(--tlda-canvas-background);
+  color: var(--text-bright);
   padding: 2rem;
   overflow-y: auto;
   height: 100%;
+}
+
+.index-settings-btn {
+  position: fixed;
+  top: 14px;
+  right: 16px;
+  z-index: 900;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.72);
+  color: rgba(15, 23, 42, 0.62);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  cursor: pointer;
+  transition: opacity 0.15s ease, color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.index-settings-btn:hover,
+.index-settings-btn.is-open {
+  color: rgba(15, 23, 42, 0.92);
+  background: rgba(255, 255, 255, 0.94);
+  border-color: rgba(15, 23, 42, 0.22);
+}
+
+.index-settings-drawer {
+  position: fixed;
+  top: 52px;
+  right: 16px;
+  bottom: 16px;
+  z-index: 900;
+  width: min(300px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  border-radius: 10px;
+  background: var(--tl-color-panel, rgba(255, 255, 255, 0.96));
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  overflow: hidden;
+}
+
+.index-settings-drawer-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px 8px;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+.index-settings-drawer-title {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: rgba(15, 23, 42, 0.55);
+  flex-shrink: 0;
+}
+
+.index-settings-search {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  padding: 3px 7px;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+}
+
+.index-settings-drawer .prefs-tab {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.tl-theme__dark .index-settings-btn {
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(24, 24, 32, 0.72);
+  color: rgba(255, 255, 255, 0.65);
+}
+
+.tl-theme__dark .index-settings-btn:hover,
+.tl-theme__dark .index-settings-btn.is-open {
+  color: rgba(255, 255, 255, 0.95);
+  background: rgba(28, 28, 38, 0.94);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.tl-theme__dark .index-settings-drawer {
+  border-color: rgba(255, 255, 255, 0.12);
+  background: var(--tl-color-panel, rgba(24, 24, 32, 0.96));
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+.tl-theme__dark .index-settings-drawer-header {
+  border-bottom-color: rgba(255, 255, 255, 0.08);
+}
+
+.tl-theme__dark .index-settings-drawer-title {
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.tl-theme__dark .index-settings-search {
+  border-color: rgba(255, 255, 255, 0.16);
 }
 
 /* Every standalone chat panel is a positioning context: tldraw's HTMLContainer
@@ -621,11 +735,6 @@ body.tlda-pan-mode iframe {
     margin-left: 8px;
     margin-right: 8px;
   }
-}
-
-.PickerScreen.tl-theme__dark {
-  background: var(--tl-color-background);
-  color: var(--tl-color-text-1);
 }
 
 .tl-theme__dark .project-index-axis {
