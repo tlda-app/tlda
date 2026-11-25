@@ -7,7 +7,9 @@ import test from 'node:test'
 import express from 'express'
 import { JSDOM } from 'jsdom'
 import { createLocalArtifacts } from '../../daemon/local-artifacts.mjs'
-import { resolveActivityFileLinks } from '../lib/daemon-activity-ingest.mjs'
+import { renderActivityGroup } from '../../src/fleet/activity-render.mjs'
+import { convertChatEvent } from '../../src/fleet/convert-chat-event.mjs'
+import { buildDaemonActivityRecord, resolveActivityFileLinks } from '../lib/daemon-activity-ingest.mjs'
 import { detectAttachments, missingLocalReferences } from '../../shared/message-processing.mjs'
 
 test('Lean citations use the original owner or the shared upload, each at the cited line', async t => {
@@ -47,15 +49,44 @@ test('Lean citations use the original owner or the shared upload, each at the ci
     },
   }))
 
-  const authored = `Read [declaration](${file}:23).`
+  const authored = `Read [Lean declaration](${file}:23).`
   assert.deepEqual(missingLocalReferences(authored, cwd, base), [])
   const result = await resolveActivityFileLinks({ tool: '_text', arg: authored, agent_id: sender }, handlers.rechat)
   assert.equal(result.arg, 'Read {{att:0}}.')
   const [att] = result.inlineAttachments
   assert.equal(att.path, file)
   assert.equal(att.line, 23)
-  assert.equal(att.label, 'declaration')
+  assert.equal(att.label, 'Lean declaration')
   assert.ok(att.url)
+  const record = { ...buildDaemonActivityRecord(result), id: 3 }
+  const dom = new JSDOM('', { url: base })
+  const priorWindow = globalThis.window
+  let anchor
+  try {
+    globalThis.window = dom.window
+    dom.window.document.body.innerHTML = renderActivityGroup([convertChatEvent(record)], {
+      agentLabel: id => id, getNickClass: () => '', getAgents: () => [], renderMarkdown: text => text,
+    })
+    anchor = dom.window.document.querySelector('.pretty-msg-body a')
+    assert.equal(anchor.textContent, 'Lean declaration')
+    assert.equal(anchor.hash, '#L23')
+    assert.equal(new URL(anchor.href).pathname, '/api/file')
+  } finally { globalThis.window = priorWindow }
+  const paste = { tool: '_text', agent_id: sender, arg: `Read *${file}:23*.` }
+  for (const arg of [paste.arg, '`' + authored + '`', '```\n' + authored + '\n```']) {
+    const msg = { ...paste, arg }
+    assert.equal(await resolveActivityFileLinks(msg, () => assert.fail('unexpected upload')), msg)
+  }
+  const missing = join(other, 'Missing.lean')
+  assert.deepEqual(missingLocalReferences(`[missing](${missing}:23)`, cwd), [{ path: missing }])
+  const deniedDir = join(dir, '.ssh')
+  await mkdir(deniedDir)
+  const deniedFile = join(deniedDir, 'fixture.lean')
+  await writeFile(deniedFile, 'harmless fixture')
+  const denied = await resolveActivityFileLinks({ ...paste, arg: `[protected](${deniedFile}:23)` }, handlers.rechat)
+  assert.equal(denied.inlineAttachments[0].broken, true)
+  assert.equal(denied.inlineAttachments[0].url, undefined)
+  await assert.rejects(resolveActivityFileLinks({ ...paste, agent_id: 'fleet:unbound', arg: authored }, handlers.rechat), /cwd unavailable/)
   await writeFile(file, source('-- subsequent version'))
   const readPage = async (url, line = 23) => {
     url.searchParams.set('render', 'lean')
@@ -65,6 +96,11 @@ test('Lean citations use the original owner or the shared upload, each at the ci
     return { res, doc }
   }
   const ownedUrl = (event, path) => new URL('/api/file-preview?' + new URLSearchParams({ event, path }), base)
+  const opened = await fetch(anchor.href)
+  const openedDoc = new JSDOM(await opened.text()).window.document
+  assert.equal(opened.status, 200)
+  assert.equal(openedDoc.querySelector(anchor.hash).textContent, '-- reviewed <fixture>')
+  dom.window.close()
   const snapshot = await readPage(new URL(att.url))
   assert.equal(snapshot.res.status, 200)
   assert.equal(snapshot.doc.querySelector('#L23').textContent, '-- reviewed <fixture>')
