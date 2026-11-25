@@ -59,7 +59,8 @@ async function setup(t, { storedName = 'depth-test', rows = [pendingDepth('retai
   for (const [name, replacement] of Object.entries({
     __depthReplayErrors: errors,
     localStorage, sessionStorage: { removeItem() {}, setItem() {} },
-    window: { location: { search: '' }, clearTimeout, setTimeout: timeouts }, location: { search: '' },
+    window: Object.assign(new EventTarget(), { location: { search: '' }, clearTimeout, setTimeout: timeouts }),
+    location: { search: '' },
     WebSocket: Socket, setInterval: intervals, setTimeout: timeouts,
   })) {
     originals.set(name, Object.getOwnPropertyDescriptor(globalThis, name))
