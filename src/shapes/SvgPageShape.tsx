@@ -28,6 +28,8 @@ import { handleSvgPageLinkClick, rewriteSvgPageLinks } from './svgPageLinks'
 import { openPaperDocumentLink } from './fleet-chat-markdown-open'
 import { showNavigateToast } from './HtmlPageShape'
 
+import { LeanReadingLinks } from './LeanReadingLinks'
+
 export class SvgPageShapeUtil extends BaseBoxShapeUtil<any> {
   static override type = 'svg-page' as const
   static override props = {
@@ -467,6 +469,10 @@ function SvgPageComponent({ shape }: { shape: any }) {
             }}
           />
         </div>
+        {projectName && isNearViewport && svgText?.includes('<metadata id="tlda-lean-reading">') && (
+          <LeanReadingLinks editor={editor} content={containerRef} project={projectName} shapeId={shape.id}
+            width={shape.props.w} height={shape.props.h} svgText={svgText} columnVersion={shape.props.compareRef || shape.props.compareHash7} />
+        )}
         {projectName && isNearViewport && (
           <LineNumberOverlay
             projectName={projectName}

@@ -38,6 +38,19 @@ if (!texPath || !outputPath) {
   process.exit(1)
 }
 
+// Optional historical readings request only their defining and quoted lines.
+const readingFiles = new Map()
+const readingInputs = new Map()
+const readingPoints = new Map()
+if (process.argv[4]) {
+  try {
+    for (const { file, path, lines } of JSON.parse(readFileSync(process.argv[4], 'utf8'))) {
+      const full = realResolve(path)
+      if (!readingFiles.has(full)) readingFiles.set(full, new Map())
+      for (const line of lines) readingFiles.get(full).set(line, JSON.stringify([file, line]))
+    }
+  } catch (error) { readingFiles.clear(); console.warn(`Lean reading positions unavailable: ${error.message}`) }
+}
 const dir = dirname(texPath)
 const base = basename(texPath, '.tex')
 const synctexGz = join(dir, base + '.synctex.gz')
@@ -103,6 +116,10 @@ for await (const line of rl) {
   if (line.startsWith('Input:')) {
     const match = line.match(/^Input:(\d+):(.+)$/)
     if (match) {
+      if (readingFiles.size) {
+        const wanted = readingFiles.get(realResolve(dir, match[2]))
+        if (wanted) readingInputs.set(Number(match[1]), wanted)
+      }
       const resolved = realResolve(match[2])
       inputMap.set(parseInt(match[1]), resolved)
       // Auto-discover source files the regex missed (e.g. paths relative to project root)
@@ -160,7 +177,8 @@ for await (const line of rl) {
   if (!filePath) continue
 
   // Only process our source files (skip system .sty/.cls files)
-  if (!sourceLines.has(filePath)) continue
+  const wantedLine = readingInputs.get(inputId)?.get(lineNum)
+  if (!sourceLines.has(filePath) && !wantedLine) continue
 
   // Parse coordinates
   const coords = line.slice(colonIdx + 1).split(',')
@@ -173,6 +191,12 @@ for await (const line of rl) {
   const x = parseFloat((rawX * scale).toFixed(1))
   const y = parseFloat((rawY * scale).toFixed(1))
 
+  if (wantedLine) {
+    if (!readingPoints.has(wantedLine)) readingPoints.set(wantedLine, new Map())
+    const pages = readingPoints.get(wantedLine)
+    if (!pages.has(currentPage)) pages.set(currentPage, { page: currentPage, y })
+  }
+  if (!sourceLines.has(filePath)) continue
   // Build lookup key
   const isMainFile = filePath === realResolve(texPath)
   const key = isMainFile ? `${lineNum}` : `${basename(filePath)}:${lineNum}`
@@ -252,6 +276,11 @@ for (const [key, data] of lineData) {
   lookup.lines[key] = { ...data, content }
 }
 
+if (process.argv[4]) {
+  try {
+    writeFileSync(process.argv[4], JSON.stringify(Object.fromEntries([...readingPoints].map(([key, pages]) => [key, [...pages.values()]]))))
+  } catch (error) { console.warn(`Lean reading positions unavailable: ${error.message}`) }
+}
 writeFileSync(outputPath, JSON.stringify(lookup, null, 2))
 console.log(`  ${mainCount} main file lines, ${inputCount} input file lines`)
 console.log(`  ${Object.keys(lookup.lines).length} total entries (excluding blanks/comments)`)

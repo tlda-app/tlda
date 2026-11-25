@@ -85,6 +85,7 @@ import { completedBuildEvent } from './build-completion.mjs'
 import { documentAxes, sourceFormat } from '../../shared/document-formats.mjs'
 import { orientationWarnings } from './orientation-warnings.mjs'
 import { sourceLabelTypes, labelIndexType } from '../../shared/tex-label-types.mjs'
+import { collectReadingBlocks, currentReadingIndex } from './lean-reading.mjs'
 import { parseAuxLabels } from '../../shared/tex-aux-labels.mjs'
 
 // --- Side-effect reporter ----------------------------------------------------
@@ -1304,7 +1305,10 @@ async function generateSourceMap(ctx) {
       })
     }
 
-    const sourceMap = { labels, pages: pageIndex }
+    let leanReading
+    try { leanReading = currentReadingIndex(ctx, labels, pageIndex, synctex.synctexPath) }
+    catch (error) { addLog(`Lean reading unavailable for ${texBase}: ${error.message}`) }
+    const sourceMap = { ...(leanReading && { leanReading }), labels, pages: pageIndex }
     const outPath = join(outDir, `${texBase}-source-map.json`)
     writeFileSync(outPath, JSON.stringify(sourceMap))
     const sizeKB = Math.round(statSync(outPath).size / 1024)
@@ -2368,7 +2372,7 @@ export function dviPaperSize(dviPath) {
   }
 }
 
-export async function runBuild(name, { sourceRevision = null, acceptSeq = null, view = null, timings = null } = {}) {
+export async function runBuild(name, { sourceRevision = null, readingInput = null, readAcceptedReadings, acceptSeq = null, view = null, timings = null } = {}) {
   // Serialize builds per project: wait for any in-flight build to finish before starting.
   while (_buildLocks.has(name)) {
     // Kill the running build so we don't wait for it to complete naturally.
@@ -2386,7 +2390,7 @@ export async function runBuild(name, { sourceRevision = null, acceptSeq = null, 
   const previousActiveBuild = activeBuilds.get(name)
 
   try {
-    return await _runBuildInner(name, { sourceRevision, acceptSeq, view, timings })
+    return await _runBuildInner(name, { sourceRevision, readingInput, readAcceptedReadings, acceptSeq, view, timings })
   } catch (e) {
     // _runBuildInner marks the project building before validating its inputs.
     // Its own catch starts later, after the active-build record is created, so
@@ -2407,7 +2411,7 @@ export async function runBuild(name, { sourceRevision = null, acceptSeq = null, 
   }
 }
 
-async function _runBuildInner(name, { sourceRevision = null, acceptSeq = null, view = null, timings = null } = {}) {
+async function _runBuildInner(name, { sourceRevision = null, readingInput = null, readAcceptedReadings, acceptSeq = null, view = null, timings = null } = {}) {
   // Increment version so any in-flight mirror callbacks from previous builds
   // can detect they've been superseded and skip.
 
@@ -2497,6 +2501,15 @@ async function _runBuildInner(name, { sourceRevision = null, acceptSeq = null, v
     const passCount = hasXrDeps ? 2 : 1
     if (passCount > 1) ctx.addLog(`xr cross-refs detected — running ${passCount} passes`)
 
+    // Capture associations from the instance's named input before any TeX
+    // pass can write files. Render-only calls have no source attribution.
+    const readingBlocks = new Map()
+    if (readingInput && sourceRevision && existsSync(join(srcDir, 'checks'))) {
+      for (const root of mainFiles) {
+        try { readingBlocks.set(root, await collectReadingBlocks(srcDir, root, mainFiles, readAcceptedReadings)) }
+        catch (error) { ctx.addLog(`Lean reading unavailable for ${root}: ${error.message}`) }
+      }
+    }
     for (let pass = 0; pass < passCount; pass++) {
     const isFinalPass = pass === passCount - 1
     for (const mf of orderedMainFiles) {
@@ -2515,6 +2528,7 @@ async function _runBuildInner(name, { sourceRevision = null, acceptSeq = null, v
         texPath: tPath,
         texDir: tDir,
         buildDir: tBuildDir,
+        readingBlocks: isFinalPass ? readingBlocks.get(mf) : null, readingInput, sourceRevision,
       }
 
       convertScratchMarkdown(tDir, tCtx.addLog)

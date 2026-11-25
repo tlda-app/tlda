@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react'
+import type { PaperLink } from '../leanReading'
+import { LeanSourceBody } from './LeanSourceBody'
 import { stopEventPropagation } from 'tldraw'
 
 /**
@@ -64,7 +66,8 @@ function TextFileBody({ url, height }: { url: string; height: number }) {
 }
 
 /** A card's view of a page or shared file, framed or drawn by its kind. */
-export function SharedFileBody({ url, src, width, height }: { url: string; src: string; width: number; height: number }) {
+export function SharedFileBody({ url, src, width, height, reading }: { url: string; src: string; width: number; height: number; reading?: PaperLink }) {
+  if (reading) return <LeanSourceBody key={JSON.stringify(reading)} link={reading} height={height} />
   const kind = sharedFileKind(url)
   if (kind === 'pdf') return <PdfFileBody key={`${src} ${width}`} url={src} width={width} height={height} />
   if (kind === 'text') return <TextFileBody key={src} url={src} height={height} />

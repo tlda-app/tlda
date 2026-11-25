@@ -1045,8 +1045,10 @@ export async function historicalRenderInput(name, ref) {
   }
 }
 
-export async function checkoutHistoricalRenderInput(name, ref) {
-  const { repoDir, input } = await historicalRenderInput(name, ref)
+export async function checkoutHistoricalRenderInput(name, ref, onInput) {
+  const selected = await historicalRenderInput(name, ref)
+  onInput?.(selected)
+  const { repoDir, input } = selected
   return extractHistoricalTree(name, repoDir, input)
 }
 

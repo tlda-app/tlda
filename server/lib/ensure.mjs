@@ -26,19 +26,22 @@
  * by runBuild on success. Compared against source.stamp.
  */
 
-import { exec as execCb } from 'child_process'
+import { exec as execCb, execFile } from 'child_process'
 import { promisify } from 'util'
 const _execRaw = promisify(execCb)
+const execFileAsync = promisify(execFile)
 const execAsync = (cmd, opts = {}) => _execRaw(cmd, { maxBuffer: 50 * 1024 * 1024, ...opts })
 
 import {
-  existsSync, statSync, mkdirSync, readFileSync, writeFileSync, readdirSync,
+  existsSync, statSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, readdirSync,
   copyFileSync, renameSync, rmSync,
 } from 'fs'
 import { join, dirname, resolve, basename } from 'path'
 import { fileURLToPath } from 'url'
 import { availableParallelism, tmpdir } from 'os'
 
+import { parseAuxLabels } from '../../shared/tex-aux-labels.mjs'
+import { acceptedReadingFiles, collectReadingBlocks, historicalReadingIndex, pageReading, stampReadingPage } from './lean-reading.mjs'
 import { projectDir, outputDir, sourceDir, readProject } from './project-store.mjs'
 
 const SCRIPTS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../../scripts')
@@ -334,7 +337,7 @@ const RECIPES = [
       if (!ctx.version) {
         throw new Error(`[ensure] ${target} is historical-only; live .bbl is published to the source mirror (rebuild required)`)
       }
-      const { checkoutHistoricalRenderInput, compileHistoricalDvi, historicalMainFile } = await import('./shadow-repo.mjs')
+      const { checkoutHistoricalRenderInput, compileHistoricalDvi, historicalMainFile, historicalRepoDir } = await import('./shadow-repo.mjs')
       const mainFile = await targetMainFile(ctx.name, texBase)
       const cachedDvi = readFileSync(artifactPath(ctx, `${texBase}.dvi`))
       const tmpSrc = await checkoutHistoricalRenderInput(ctx.name, ctx.version)
@@ -574,7 +577,7 @@ function dviPageCount(dviPath) {
  * save DVI + synctex.gz to ctx.outDir, extract lookup.json.
  */
 async function buildHistoricalDvi(ctx) {
-  const { checkoutHistoricalRenderInput, compileHistoricalDvi, historicalMainFile } = await import('./shadow-repo.mjs')
+  const { checkoutHistoricalRenderInput, compileHistoricalDvi, historicalMainFile, historicalRepoDir } = await import('./shadow-repo.mjs')
 
   const texBase = ctx.texBase
   const mainFile = await targetMainFile(ctx.name, texBase)
@@ -582,11 +585,34 @@ async function buildHistoricalDvi(ctx) {
   console.log(`[ensure] Compiling ${ctx.name}@${ctx.version}...`)
   mkdirSync(ctx.outDir, { recursive: true })
 
-  const tmpSrc = await checkoutHistoricalRenderInput(ctx.name, ctx.version)
+  let origin, readingDir
+  const tmpSrc = await checkoutHistoricalRenderInput(ctx.name, ctx.version, selected => { origin = selected })
   try {
     // The root as this revision names it: today's name when it is there, its
     // former name across a rename. See `historicalMainFile`.
     const historicalRoot = await historicalMainFile(ctx.name, ctx.version, mainFile, tmpSrc)
+    let blocks = [], requestPath
+    if (existsSync(join(tmpSrc, 'checks'))) {
+      try {
+        const roots = [historicalRoot]
+        for (const sibling of (await readProject(ctx.name)).targets || []) {
+          if (!sibling.mainFile || sibling.mainFile === mainFile) continue
+          try { roots.push(await historicalMainFile(ctx.name, ctx.version, sibling.mainFile, tmpSrc)) }
+          catch (error) { if (error.code !== 'HISTORICAL_DOCUMENT_ABSENT') throw error }
+        }
+        const revision = origin.sourceRevision || origin.revision
+        blocks = await collectReadingBlocks(tmpSrc, historicalRoot, roots, async paths =>
+          acceptedReadingFiles(await historicalRepoDir(ctx.name, revision), revision, paths))
+        if (blocks.length) {
+          readingDir = mkdtempSync(join(tmpdir(), 'tlda-reading-lines-'))
+          const file = join(readingDir, 'lines.json')
+          writeFileSync(file, JSON.stringify(blocks.map(b => ({
+            path: join(tmpSrc, b.file), file: b.file, lines: [b.definitionLine, b.passageLine].filter(Boolean),
+          }))))
+          requestPath = file
+        }
+      } catch (error) { console.warn(`[ensure] historical Lean reading unavailable: ${error.message}`) }
+    }
     // Directory-aware, loud-on-failure compile (shared with shadow-repo).
     const { dviPath, synctexPath, compileDir, logPath } = await compileHistoricalDvi({ srcDir: tmpSrc, mainFile: historicalRoot })
 
@@ -627,6 +653,7 @@ async function buildHistoricalDvi(ctx) {
     // SyncTeX alignment gone and nothing said about it.
     const srcTexFile = join(tmpSrc, historicalRoot)
     const lookupPath = artifactPath(ctx, `${texBase}-lookup.json`)
+    let leanReading
     if (synctexPath && existsSync(srcTexFile)) {
       // Loud. This used to warn and continue, which left a version that
       // compiled and rendered and had no line mapping -- the compare column
@@ -634,10 +661,9 @@ async function buildHistoricalDvi(ctx) {
       // lookup is not an optional extra of a historical build; it is the
       // half that makes the render navigable.
       try {
-        await execAsync(
-          `node "${join(SCRIPTS_DIR, 'extract-synctex-lookup.mjs')}" "${srcTexFile}" "${lookupPath}"`,
-          { timeout: 30000 },
-        )
+        const args = [join(SCRIPTS_DIR, 'extract-synctex-lookup.mjs'), srcTexFile, lookupPath]
+        if (requestPath) args.push(requestPath)
+        await execFileAsync(process.execPath, args, { timeout: 30000 })
         console.log(`[ensure] ${texBase}-lookup.json ready for ${ctx.name}@${ctx.version}`)
       } catch (e) {
         throw new Error(
@@ -649,6 +675,14 @@ async function buildHistoricalDvi(ctx) {
       }
     }
 
+    if (requestPath && synctexPath && existsSync(lookupPath)) {
+      try {
+        const aux = readFileSync(join(compileDir, basename(historicalRoot, '.tex') + '.aux'), 'utf8')
+        leanReading = historicalReadingIndex({
+          project: ctx.name, root: historicalRoot, target: texBase, revision: origin.revision, sourceRevision: origin.sourceRevision || origin.revision, input: origin.input,
+        }, blocks, parseAuxLabels(aux), JSON.parse(readFileSync(requestPath, 'utf8')), dviPath)
+      } catch (error) { console.warn(`[ensure] historical reading placement unavailable: ${error.message}`) }
+    }
     // The compile's own log, as it reported it. Rebuilt by hand from today's
     // texBase this named `main.log` while the compile had written
     // `bregman-lower-bound.log`, so the match below never ran, `pages` stayed
@@ -678,10 +712,11 @@ async function buildHistoricalDvi(ctx) {
     // no other target's build can overwrite it.
     writeFileSync(
       join(ctx.outDir, `${texBase}.meta.json`),
-      JSON.stringify({ texBase, pages, version: ctx.version, compiledAt: Date.now() }),
+      JSON.stringify({ ...(leanReading && { leanReading }), texBase, pages, version: ctx.version, compiledAt: Date.now() }),
     )
     console.log(`[ensure] DVI ready: ${ctx.name}@${ctx.version} (${pages ?? '?'} pages)`)
   } finally {
+    if (readingDir) rmSync(readingDir, { recursive: true, force: true })
     rmSync(tmpSrc, { recursive: true, force: true })
   }
 }
@@ -701,6 +736,9 @@ async function buildSvgPageNow(ctx, pageNum, target) {
   const dviFile = artifactPath(ctx, `${texBase}.dvi`)
   const svgFile = artifactPath(ctx, target)
   const tmpSvg = svgFile + '.tmp'
+  let reading
+  try { reading = await pageReading(ctx, texBase, pageNum) }
+  catch (error) { console.warn(`[ensure] page reading unavailable: ${error.message}`) }
 
   await execAsync(
     `dvisvgm --page=${pageNum} --font-format=woff2 --bbox=papersize --linkmark=none ` +
@@ -708,6 +746,8 @@ async function buildSvgPageNow(ctx, pageNum, target) {
     { cwd: ctx.outDir, timeout: 30000 },
   )
   if (!existsSync(tmpSvg)) throw new Error(`dvisvgm did not produce page-${pageNum} for ${ctx.name}/${texBase}`)
+  try { stampReadingPage(tmpSvg, reading) }
+  catch (error) { console.warn(`[ensure] page reading unavailable: ${error.message}`) }
   renameSync(tmpSvg, svgFile)
 
   if (ctx.srcDir) {

@@ -27,6 +27,7 @@ import { parseDocPlace } from '../../shared/doc-place.mjs'
 import { resolveSlideFrame } from '../slideFramePlace'
 import { log } from '../logger'
 import { SlideIframePreview } from '../overlays/SlideIframePreview'
+import type { PaperLink } from '../leanReading'
 import { SharedFileBody } from './SharedFileBody'
 import { documentSourceFile } from './document-download.mjs'
 import type { AnnotationViewerSlideFrame } from '../wm/annotation-viewer-surface'
@@ -135,7 +136,7 @@ const CARD_H = 420
 export function createDocCard(
   editor: Editor,
   pagePoint: { x: number; y: number },
-  card: { url: string; title: string; line?: number; file?: string },
+  card: { url: string; title: string; line?: number; file?: string; reading?: PaperLink },
 ) {
   const id = createShapeId()
   editor.createShape({
@@ -152,7 +153,7 @@ export function createDocCard(
       ...(card.line ? { line: card.line } : {}),
       ...(card.file ? { file: card.file } : {}),
     },
-    meta: { createdAt: Date.now() },
+    meta: { createdAt: Date.now(), ...(card.reading && { leanReading: card.reading }) },
   } as unknown as Parameters<Editor['createShape']>[0])
   return id
 }
@@ -591,7 +592,7 @@ function InlineDocFrame({ shape, deck = false, resolving = false }: { shape: any
         {target ? (
           frame ? <SlideIframePreview key={url} frame={frame} width={w} height={iframeH} /> : <div>Loading document place…</div>
         ) : srcUrl && !resolving ? (
-          <SharedFileBody url={url} src={srcUrl} width={w} height={iframeH} />
+          <SharedFileBody reading={shape.meta?.leanReading} url={url} src={srcUrl} width={w} height={iframeH} />
         ) : (
           <div style={{
             width: '100%',

@@ -19,6 +19,7 @@ import { missingDeclaredMainFile, missingMainFileMessage, shouldBuildOnPush } fr
 import { projectRevisionStatus as revisionStatusOf, resolveScopeHeads } from '../server/lib/source-lifecycle.mjs'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
+import { acceptedReadingFiles } from '../server/lib/lean-reading.mjs'
 import { materializeBuildInstance } from '../server/lib/build-instance.mjs'
 import { assembleBuildTimings, normalizeBuildTimings } from '../server/lib/build-timings.mjs'
 import { parseBuildTreeTrailer } from '../shared/build-tree-trailers.mjs'
@@ -674,6 +675,8 @@ process.on('message', async (msg) => {
         const docResult = await buildDocument(project, {
           name: msg.name,
           sourceRevision: msg.sourceRevision,
+          readingInput: msg.buildTree,
+          readAcceptedReadings: async paths => acceptedReadingFiles((await lifecycle.gitRepository()).gitDir, msg.sourceRevision, paths),
           acceptSeq: msg.acceptSeq,
           readBookRenderMetadata: paths => callParent('readLinkedBookRenderMetadata', [msg.name, msg.sourceRevision, paths]),
           changedFiles: relevance?.changedFiles,

@@ -98,7 +98,7 @@ export function symbolicCompanionAssociations(sources, companions, { mainFile, d
   return associations
 }
 
-function addSymbolicDependencies(root, sources, assets, exclude, mainFile, documentRoots) {
+function addSymbolicDependencies(root, sources, assets, exclude, mainFile, documentRoots, onCompanions) {
   if (!fs.lstatSync(path.join(root, 'checks'), { throwIfNoEntry: false })?.isDirectory()) return
   let realRoot
   try { realRoot = fs.realpathSync.native(root) } catch { return }
@@ -137,7 +137,9 @@ function addSymbolicDependencies(root, sources, assets, exclude, mainFile, docum
       if (stems.has(path.posix.parse(file).name) && confined(file)) siblingSources.add(file)
     }
   }
-  const pending = symbolicCompanionAssociations(reached, companions, { mainFile, documentRoots, siblingSources }).map(item => item.path)
+  const associations = symbolicCompanionAssociations(reached, companions, { mainFile, documentRoots, siblingSources })
+  if (associations.length) onCompanions?.({ sources: reached, companions, associations })
+  const pending = associations.map(item => item.path)
   const seen = new Set()
   while (pending.length) {
     const file = pending.shift()
@@ -306,12 +308,12 @@ function scanTexSources(mainFile, root, allowed = null) {
   return { main, tex, assets, missing, sources }
 }
 
-export function scanTexDependencyClosure(mainFile, sourceDir, { exclude, documentRoots = [mainFile], companionRoot = mainFile } = {}) {
+export function scanTexDependencyClosure(mainFile, sourceDir, { exclude, documentRoots = [mainFile], companionRoot = mainFile, onCompanions } = {}) {
   const root = path.resolve(sourceDir)
   const { main, tex, assets, missing, sources } = scanTexSources(mainFile, root)
   // A nested projection walk may resolve ordinary TeX edges from this file.
   // Only the full target walk can tell whether a companion's owner is unique.
-  if (companionRoot === mainFile) addSymbolicDependencies(root, sources, assets, exclude, main, documentRoots)
+  if (companionRoot === mainFile) addSymbolicDependencies(root, sources, assets, exclude, main, documentRoots, onCompanions)
 
   return {
     mainFile: main,
