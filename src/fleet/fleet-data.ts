@@ -6,7 +6,8 @@ import { isRuntimeAwake } from '../../shared/fleet-runtime-status.mjs'
 import { setLiveStoreObserver } from '../../shared/live-store.ts'
 import { noteBufferDrop, noteDisposedViewTouched, noteViewRef, startFreezeCensus, filterNameIds, noteBufferMatch, isRenderableInPanel } from './chat-freeze-probe.mjs'
 import { noteClientVerdict } from './filter-equivalence.mjs'
-import { hasChatSubscription } from './chat-subscription.mjs'
+import { chatHistoryCursor, hasChatSubscription, requestEarlierChatHistory } from './chat-subscription.mjs'
+import { compareChatMessagesChronologically } from './chat-ordering.mjs'
 import { getLastEventId } from './fleet-data.mjs'
 
 startFreezeCensus(getLastEventId)
@@ -383,8 +384,9 @@ function fanoutEventToBuffers(event: FleetEvent): void {
 function trimEventBuffer(buffer: EventBuffer): void {
   const overflow = buffer.store.size - buffer.maxEvents
   if (overflow <= 0) return
+  // Dropping a prefix in the paging order keeps every evicted row refillable.
   const oldest = [...buffer.store.all()]
-    .sort(compareFleetEvents)
+    .sort(buffer.serverFed ? compareChatMessagesChronologically : compareFleetEvents)
     .slice(0, overflow)
   buffer.store.bulk((store) => {
     for (const event of oldest) store.remove(event.id)
@@ -400,7 +402,7 @@ export function setFleetEventBufferPinned(bufferKey: string | null | undefined, 
 }
 
 /**
- * The timestamp of the oldest row this buffer holds — where its scrollback ends.
+ * The timestamp and database ID of the oldest row this buffer holds — where its scrollback ends.
  *
  * This is the paging boundary, and it is READ rather than stored. A live-tail
  * trim moves it forward in time, and a stored copy did not move with it: the
@@ -413,16 +415,25 @@ export function setFleetEventBufferPinned(bufferKey: string | null | undefined, 
  * below the boundary, and a page that returns only those makes no progress —
  * the boundary would not move and the next request would repeat it.
  */
-export function oldestBufferedEventTimestamp(bufferKey: string | null | undefined): string | null {
+export function oldestBufferedEventCursor(bufferKey: string | null | undefined): string | null {
   if (!bufferKey) return null
   const buffer = eventBuffers.get(bufferKey)
   if (!buffer) return null
   let oldest: FleetEvent | null = null
   for (const event of buffer.store.all()) {
-    if (!oldest || compareFleetEvents(event, oldest) < 0) oldest = event
+    if (!oldest || compareChatMessagesChronologically(event, oldest) < 0) oldest = event
   }
   const timestamp = oldest?.timestamp
-  return typeof timestamp === 'string' && timestamp ? timestamp : null
+  return typeof timestamp === 'string' ? chatHistoryCursor(timestamp, oldest?._dbId) : null
+}
+
+export function requestEarlierBufferedChatHistory(bufferKey: string | null, window: number): boolean {
+  if (!bufferKey) return false
+  const buffer = eventBuffers.get(bufferKey)
+  // A jump to the tail trims before the viewport has moved. The old visible
+  // top can still trigger prefetch, but this buffer cannot keep the reply.
+  if (buffer?.pinned && buffer.store.size >= buffer.maxEvents) return false
+  return requestEarlierChatHistory(bufferKey, oldestBufferedEventCursor(bufferKey), window)
 }
 
 export function clearFleetEventBuffer(bufferKey: string | null | undefined): void {

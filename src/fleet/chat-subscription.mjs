@@ -20,13 +20,23 @@ import { noteServerDelivery } from './filter-equivalence.mjs'
 
 const NS = 'chat-subscription'
 
-/** @type {Map<string, {filter: unknown, window: number, onEvents: (events: readonly object[], meta: {subId: string, reason: string, browserReceivedAtMs?: number, hasMore?: boolean, nextCursor?: string|null, truncated?: boolean, error?: string|null}) => void, humanId: string|null, humanName: string|null, correlationKey: string|null, filterKey: string, exhaustedBefore: string|null, continuation: {anchor: string|null, cursor: string}|null}>} */
+/** @type {Map<string, {filter: unknown, window: number, onEvents: (events: readonly object[], meta: {subId: string, reason: string, browserReceivedAtMs?: number, hasMore?: boolean, nextCursor?: string|null, truncated?: boolean, error?: string|null}) => void, humanId: string|null, humanName: string|null, correlationKey: string|null, filterKey: string, supportsHistoryIds: boolean, exhaustedBefore: string|null, continuation: {anchor: string|null, cursor: string}|null}>} */
 const _subs = new Map()
 let _nextSubId = 1
 
 /** Wire the transport that carries subscribe/unsubscribe. Set once at init. */
 let _send = null
 export function setChatSubscriptionTransport(send) { _send = send }
+
+// A primitive boundary lets React re-arm on the next ID within the same
+// timestamp. Fixed-width decimal IDs sort in SQLite's numeric ID order.
+export function chatHistoryCursor(timestamp, id) {
+  if (!timestamp) return null
+  const number = Number(id)
+  return Number.isSafeInteger(number) && number > 0
+    ? timestamp + '#' + String(number).padStart(16, '0')
+    : timestamp
+}
 
 /**
  * Send one subscription message and record what ACTUALLY happened to it.
@@ -112,6 +122,7 @@ export function subscribeChat(filter, window, onEvents, { humanId = null, humanN
   _subs.set(subId, {
     filter, window, onEvents, humanId, humanName, correlationKey,
     filterKey: JSON.stringify(filter ?? null),
+    supportsHistoryIds: false,
     exhaustedBefore: null,
     continuation: null,
   })
@@ -199,14 +210,18 @@ export function dispatchFilterEvents(data) {
     log.metric(NS, 'history query failed for a subscription', { subId: data.subId, error: data.error, filterKey: sub.filterKey })
   }
   const events = Array.isArray(data.events) ? data.events : []
+  if (!data.error) sub.supportsHistoryIds = Object.hasOwn(data, 'requestBeforeId')
   // Only a page we asked for by boundary says anything about what lies below
   // one. A reconnect or identity refresh replays the NEWEST page, which reaches
   // the deep end of history only in a conversation short enough to fit in one
   // page — so letting it answer would report "nothing older" for every busy
   // chat and dead-end scrolling up on the spot.
   if (!data.error && data.requestBefore != null && data.hasMore === false && !data.truncated) {
-    const boundary = events.reduce((oldest, event) =>
-      event.timestamp && event.timestamp < oldest ? event.timestamp : oldest, data.requestBefore)
+    const asked = chatHistoryCursor(data.requestBefore, data.requestBeforeId)
+    const boundary = events.reduce((oldest, event) => {
+      const row = chatHistoryCursor(event.timestamp, sub.supportsHistoryIds ? event.id : null)
+      return row && row < oldest ? row : oldest
+    }, asked)
     if (!sub.exhaustedBefore || boundary < sub.exhaustedBefore) sub.exhaustedBefore = boundary
   }
   if (!data.error) noteHistoryContinuation(sub, data)
@@ -228,18 +243,18 @@ export function dispatchFilterEvents(data) {
  * filter, boundary, subId and event intake remain the same paging contract.
  *
  * `before` is the boundary the CALLER derived from what it is holding — the
- * timestamp of its oldest row. It is a parameter rather than state here because
+ * timestamp and database ID of its oldest row. It is a parameter rather than state here because
  * the buffer is the only thing that knows where the scrollback ends, and it
  * knows it without being told.
  *
- * The server's `timestamp <` is strict, so a page asked for this way is always
+ * The server's (timestamp, id) boundary is strict, so a page asked for this way is always
  * strictly older than everything on screen: it cannot return a row the panel
  * already holds, and it cannot fail to make progress.
  *
  * Pagination stays on the subscription wire: same filter, same subId, same
  * server predicate, same event intake. There is no direct history query.
  * @param {string} correlationKey
- * @param {string|null|undefined} before
+ * @param {string|null|undefined} bufferBoundary
  * @param {number|null} [window]
  */
 export function requestEarlierChatHistory(correlationKey, bufferBoundary, window = null) {
@@ -247,11 +262,12 @@ export function requestEarlierChatHistory(correlationKey, bufferBoundary, window
   const found = [..._subs.entries()].find(([, sub]) => sub.correlationKey === correlationKey)
   if (!found) return false
   const [subId, sub] = found
-  const before = continuationBoundary(sub, bufferBoundary)
-  if (!before) return false
+  const boundary = continuationBoundary(sub, bufferBoundary)
+  if (!boundary) return false
   // Only stop at the end the server actually established. A newer buffer
   // boundary may have been made by a live-tail trim and must be refilled.
-  if (sub.exhaustedBefore && before <= sub.exhaustedBefore) return false
+  if (sub.exhaustedBefore && boundary <= sub.exhaustedBefore) return false
+  const [before, id] = boundary.split('#')
   // The boolean says the request was ISSUED, which is all its one caller uses it
   // for. Whether it was answered arrives later, on the record above.
   void sendSubscription(
@@ -263,6 +279,7 @@ export function requestEarlierChatHistory(correlationKey, bufferBoundary, window
       humanName: sub.humanName,
       window: Math.max(1, Number(window) || sub.window),
       before,
+      ...(id ? { beforeId: Number(id) } : {}),
     },
     { subId, filterKey: sub.filterKey, site: 'older-history' },
   )
@@ -289,14 +306,14 @@ export function requestEarlierChatHistory(correlationKey, bufferBoundary, window
  * abandoned, so the cursor can never skip rows the panel does not hold.
  */
 function noteHistoryContinuation(sub, data) {
-  const asked = data.requestBefore ?? null
+  const asked = chatHistoryCursor(data.requestBefore, data.requestBeforeId)
   const prior = sub.continuation
   const delivered = Array.isArray(data.events) && data.events.length > 0
   // Only a page that delivered NOTHING continues by cursor. A page with rows
   // moved the buffer, and the buffer is the boundary from then on.
   if (!delivered && data.hasMore && data.nextCursor) {
     const anchor = prior && asked != null && asked === prior.cursor ? prior.anchor : asked
-    sub.continuation = { anchor, cursor: data.nextCursor }
+    sub.continuation = { anchor, cursor: chatHistoryCursor(data.nextCursor, data.nextCursorId) }
   } else if (delivered || asked != null) {
     sub.continuation = null
   }
@@ -305,7 +322,8 @@ function noteHistoryContinuation(sub, data) {
 }
 
 function continuationBoundary(sub, bufferBoundary) {
-  const held = bufferBoundary || null
+  // Older servers return timestamp-only pages and exhaustion boundaries.
+  const held = (sub.supportsHistoryIds ? bufferBoundary : bufferBoundary?.split('#')[0]) || null
   const c = sub?.continuation
   if (c && c.anchor === held && (!held || c.cursor < held)) return c.cursor
   return held

@@ -12161,15 +12161,15 @@ async function dispatchFleetWsMessage(ws, msg) {
         // rather than lost, and the client dedupes by id. The reverse order
         // would open a window where an event is in neither stream.
         filterSubscriptions.history(filter || null, {
-          humanId, humanName, limit: window, before: msg.before || null,
+          humanId, humanName, limit: window, before: msg.before || null, beforeId: msg.beforeId,
           // history() walks newest-first and cuts at `limit`, so it asks for
           // newest-first — from SQL, not by reversing an array afterwards.
           // Blocks carry their own exact agent list per time range, so the
           // query is that disjunction. `agentIds` remains for the callers that
           // still hand a flat set.
-          queryPage: ({ before, blocks, agentIds, limit }) =>
+          queryPage: ({ before, beforeId, blocks, agentIds, limit }) =>
             blocks?.length
-              ? fleetStore.queryChatHistoryBlocks({ blocks, before, limit, order: 'desc', continuation: true })
+              ? fleetStore.queryChatHistoryBlocks({ blocks, before, beforeId, limit, order: 'desc', continuation: true })
               : fleetStore.queryChatHistory({ before, agents: agentIds || [], limit, order: 'desc' }),
         }).then(async page => {
           if (ws.readyState !== 1) return
@@ -12199,8 +12199,8 @@ async function dispatchFleetWsMessage(ws, msg) {
           await stampNames(events)
           sendFleetPush(ws, { event: 'filter-events', data: {
             subId, events, reason: 'history',
-            requestBefore: msg.before || null,
-            hasMore: page.hasMore, nextCursor: page.nextCursor, truncated: page.truncated,
+            requestBefore: msg.before || null, requestBeforeId: msg.beforeId ?? null,
+            nextCursorId: page.nextCursorId, hasMore: page.hasMore, nextCursor: page.nextCursor, truncated: page.truncated,
           } })
         }).catch(e => {
           // A panel that silently gets no history is the failure being removed,

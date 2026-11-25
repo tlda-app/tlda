@@ -4614,12 +4614,13 @@ export class FleetStore {
    * comes from accepted human connection-count edges or AI liveness
    * transitions.
    */
-  filterMembershipSpans(labels, { from = null, to = null } = {}) {
+  filterMembershipSpans(labels, { from = null, to = null, includeTo = false } = {}) {
     const wanted = [...new Set((labels || []).filter(Boolean).map(String))];
     if (!wanted.length) return [];
     const out = [];
+    const upperOp = includeTo ? '<=' : '<';
     const overlap = (fromTs, toTs) =>
-      (!to || fromTs < to) && (!from || !toTs || toTs > from);
+      (!to || fromTs < to || (includeTo && fromTs === to)) && (!from || !toTs || toTs > from);
 
     for (let i = 0; i < wanted.length; i += 400) {
       const chunk = wanted.slice(i, i + 400);
@@ -4629,7 +4630,7 @@ export class FleetStore {
         SELECT fleet_id, friendly_name AS label, from_ts, to_ts
         FROM name_history
         WHERE friendly_name IN (${holes})
-          AND (? IS NULL OR from_ts < ?)
+          AND (? IS NULL OR from_ts ${upperOp} ?)
           AND (? IS NULL OR to_ts IS NULL OR to_ts > ?)
       `).all(...chunk, to, to, from, from);
       out.push(...names);
@@ -4638,7 +4639,7 @@ export class FleetStore {
         SELECT h.fleet_id, j.value AS label, h.from_ts, h.to_ts
         FROM label_history h, json_each(h.labels) j
         WHERE j.value IN (${holes})
-          AND (? IS NULL OR h.from_ts < ?)
+          AND (? IS NULL OR h.from_ts ${upperOp} ?)
           AND (? IS NULL OR h.to_ts IS NULL OR h.to_ts > ?)
       `).all(...chunk, to, to, from, from);
       out.push(...explicit);
@@ -4647,7 +4648,7 @@ export class FleetStore {
         SELECT fleet_id, status AS label, from_ts, to_ts
         FROM runtime_status_history
         WHERE status IN (${holes})
-          AND (? IS NULL OR from_ts < ?)
+          AND (? IS NULL OR from_ts ${upperOp} ?)
           AND (? IS NULL OR to_ts IS NULL OR to_ts > ?)
       `).all(...chunk, to, to, from, from);
       out.push(...runtime);
@@ -7419,7 +7420,7 @@ export class FleetStore {
    * Each disjunct is bounded and limited on its own so SQLite can walk each
    * agent's `(id, timestamp)` index instead of materialising the range.
    */
-  queryChatHistoryBlocks({ blocks, before = null, limit = 50, order = 'asc', continuation = false } = {}) {
+  queryChatHistoryBlocks({ blocks, before = null, beforeId = null, limit = 50, order = 'asc', continuation = false } = {}) {
     // RECIPIENT ARM AND EVENT TYPES. `recipients` holds every addressed event,
     // chat or not, and its index has no type. The recipient arm therefore takes
     // its top `limit` rows of ANY type and the type is tested on the merged page,
@@ -7438,10 +7439,10 @@ export class FleetStore {
     // own upper bound: the blocks come from label history and do not move
     // between reads, so without this a second read re-queries the same ranges
     // and hands back rows it already returned.
+    const hasRowCursor = before && Number.isSafeInteger(beforeId) && beforeId > 0;
     const usable = (blocks || [])
       .filter(b => Array.isArray(b?.agentIds) && b.agentIds.length)
-      .filter(b => !before || !b.from || b.from < before)
-      .map(b => (before && (!b.to || b.to > before) ? { ...b, to: before } : b));
+      .filter(b => !before || !b.from || b.from < before || (hasRowCursor && b.from === before));
     if (!usable.length) return [];
     const typePh = CHAT_HISTORY_EVENT_TYPES.map(() => '?').join(',');
     // The branches select only what the page is CHOSEN by. `_EVT` carries the
@@ -7474,9 +7475,17 @@ export class FleetStore {
       const allIds = [...new Set(block.agentIds)];
       if (!allIds.length) continue;
       if (allIds.length > maxBlockIds) anyBlockSplit = true;
-      const range = `${block.to ? ' AND timestamp < ?' : ''}${block.from ? ' AND timestamp >= ?' : ''}`;
+      // A membership end is exclusive even when it coincides with the cursor.
+      const cursorCutsBlock = before && (!block.to || before < block.to);
+      const upper = cursorCutsBlock ? before : block.to;
+      const useRowId = cursorCutsBlock && hasRowCursor;
+      const range = idColumn => {
+        const end = useRowId ? ` AND (timestamp, ${idColumn}) < (?, ?)` : upper ? ' AND timestamp < ?' : '';
+        return end + (block.from ? ' AND timestamp >= ?' : '');
+      };
       const rangeParams = [];
-      if (block.to) rangeParams.push(block.to);
+      if (upper) rangeParams.push(upper);
+      if (useRowId) rangeParams.push(beforeId);
       if (block.from) rangeParams.push(block.from);
 
       for (let offset = 0; offset < allIds.length; offset += maxBlockIds) {
@@ -7491,8 +7500,8 @@ export class FleetStore {
         // instead and merge, exactly as the agent branch of queryChatHistory does
         // and for the same reason.
         const arm0Sql = `SELECT ${E} FROM events INDEXED BY idx_events_from
-           WHERE type IN (${typePh}) AND from_id IN (${ph})${range}
-           ORDER BY timestamp DESC LIMIT ?`;
+           WHERE type IN (${typePh}) AND from_id IN (${ph})${range('id')}
+           ORDER BY timestamp DESC, id DESC LIMIT ?`;
 
         // The recipient branch JOINS the indexed lookup instead of testing
         // membership against it, and the difference is the whole cost of this
@@ -7521,18 +7530,18 @@ export class FleetStore {
         // exactly what failed here. It changes no rows — only which side drives.
         const arm1Sql = `SELECT events.id, events.timestamp FROM (
             SELECT event_id FROM recipients INDEXED BY idx_recipients_agent_ts
-             WHERE agent_id IN (${ph})${block.to ? ' AND timestamp < ?' : ''}${block.from ? ' AND timestamp >= ?' : ''}
-             ORDER BY timestamp DESC LIMIT ?
+             WHERE agent_id IN (${ph})${range('event_id')}
+             ORDER BY timestamp DESC, event_id DESC LIMIT ?
           ) r
           CROSS JOIN events ON events.id = r.event_id
-           WHERE 1${range}
-           ORDER BY timestamp DESC LIMIT ?`;
+           WHERE 1${range('id')}
+           ORDER BY timestamp DESC, id DESC LIMIT ?`;
 
         // `agent_id` is the actor on an activity-shaped row, which is neither
         // sender nor recipient and has its own index.
         const arm2Sql = `SELECT ${E} FROM events INDEXED BY idx_events_agent
-           WHERE type IN (${typePh}) AND agent_id IN (${ph})${range}
-           ORDER BY timestamp DESC LIMIT ?`;
+           WHERE type IN (${typePh}) AND agent_id IN (${ph})${range('id')}
+           ORDER BY timestamp DESC, id DESC LIMIT ?`;
 
         const subParams = [
           ...CHAT_HISTORY_EVENT_TYPES, ...ids, ...rangeParams, limit,

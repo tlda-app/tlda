@@ -13,7 +13,7 @@ registerHooks({ load(url, context, next) {
   if (url.endsWith('/src/appShellFreshness.ts')) return module('export const checkAppShellFreshness = async () => {}')
   if (url.endsWith('/src/chrome/conditions.ts')) return module('export const clearChromeCondition = () => {}, setChromeCondition = () => {}')
   if (url.endsWith('/src/fleet/fleet-data.ts')) return module(`export const ${[
-    'oldestBufferedEventTimestamp', 'noteRenameFilterRewrite', 'removeFleetEvent', 'removeFleetAgents',
+    'oldestBufferedEventCursor', 'requestEarlierBufferedChatHistory', 'noteRenameFilterRewrite', 'removeFleetEvent', 'removeFleetAgents',
     'replaceFleetAgents', 'replaceFleetEvents', 'setFleetEventBufferPinned', 'upsertFleetAgents',
     'upsertFleetEvent', 'upsertFleetEvents', 'upsertFleetEventsForBuffer', 'upsertLocalEventIntoBuffer',
     'applyFilterEvents', 'patchFleetEventInStores',

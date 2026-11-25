@@ -29,6 +29,8 @@ const {
   applyFilterEvents,
   getFilteredFleetEvents,
   replaceFleetEvents,
+  requestEarlierBufferedChatHistory,
+  setFleetEventBufferPinned,
 } = await import('../src/fleet/fleet-data.ts')
 globalThis.setInterval = realSetInterval
 
@@ -74,4 +76,27 @@ test('non-server-fed buffers still reconcile on replace', () => {
   replaceFleetEvents([{ _dbId: 999, type: 'chat', from: 'x', text: 'global stranger' }])
   const after = getFilteredFleetEvents(filter, { matchesFilter: () => true, bufferKey })
   assert.ok(after.some((e) => e._dbId === 999), 'client-matched buffer re-seeds from global')
+})
+
+test('a full pinned chat waits for departure, then refills at its oldest retained numeric ID', async t => {
+  const { subscribeChat, setChatSubscriptionTransport, dispatchFilterEvents } = await import('../src/fleet/chat-subscription.mjs')
+  const bufferKey = 'chat:tied-tail-trim'
+  const timestamp = '2026-01-02T12:34:56.000Z'
+  const sent = []
+  setChatSubscriptionTransport((op, payload) => sent.push(payload))
+  const dispose = subscribeChat(filter, 100, () => {}, { correlationKey: bufferKey })
+  t.after(() => { dispose(); setChatSubscriptionTransport(null) })
+  dispatchFilterEvents({ subId: sent[0].subId, events: [], hasMore: true, requestBeforeId: null })
+  getFilteredFleetEvents(filter, { matchesFilter: () => true, bufferKey })
+  setFleetEventBufferPinned(bufferKey, false)
+  applyFilterEvents(bufferKey, Array.from({ length: 502 }, (_, i) => ({
+    _dbId: i + 8, type: 'chat', timestamp, text: String(i),
+  })))
+  setFleetEventBufferPinned(bufferKey, true)
+  assert.equal(requestEarlierBufferedChatHistory(bufferKey, 100), false)
+  assert.equal(sent.length, 1)
+  setFleetEventBufferPinned(bufferKey, false)
+  assert.equal(requestEarlierBufferedChatHistory(bufferKey, 100), true)
+  assert.equal(sent[1].before, timestamp)
+  assert.equal(sent[1].beforeId, 10)
 })

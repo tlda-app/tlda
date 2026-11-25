@@ -69,9 +69,9 @@ function walker(store) {
 }
 
 // The server's queryPage, verbatim in shape (unified-server.mjs subscribe-filter).
-const queryPage = store => ({ before, blocks, agentIds, limit }) =>
+const queryPage = store => ({ before, beforeId, blocks, agentIds, limit }) =>
   blocks?.length
-    ? store.queryChatHistoryBlocks({ blocks, before, limit, order: 'desc', continuation: true })
+    ? store.queryChatHistoryBlocks({ blocks, before, beforeId, limit, order: 'desc', continuation: true })
     : store.queryChatHistory({ before, agents: agentIds || [], limit, order: 'desc' })
 
 test('a DM buried behind 15,000 newer events pages back to message #1', async () => {
@@ -168,4 +168,53 @@ test('a recipient read padded with non-chat rows is not the end of history', () 
     store.close()
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('history crosses tied rows, including skipped reads and a name change at the cursor', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-tied-history-'))
+  const store = new FleetStore(join(dir, 'fleet.db'), { taskDoc: false })
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }) })
+  const start = '2026-01-01T00:00:00.000Z'
+  const boundary = '2026-01-02T00:00:00.000Z'
+  const former = 'fleet:former'
+  for (const id of [former, TARGET]) store.upsertAgent({ id, friendly_name: id, registered_at: start })
+  const name = store.db.prepare('INSERT INTO name_history (fleet_id, friendly_name, from_ts, to_ts) VALUES (?, ?, ?, ?)')
+  name.run(former, 'reviewer', start, boundary)
+  name.run(TARGET, 'reviewer', boundary, null)
+  const event = store.db.prepare('INSERT INTO events (type, timestamp, from_id, text) VALUES (?, ?, ?, ?)')
+  const recipient = store.db.prepare('INSERT INTO recipients (event_id, agent_id, timestamp) VALUES (?, ?, ?)')
+  const expected = [Number(event.run('chat', start, former, 'old owner').lastInsertRowid)]
+  for (let i = 0; i < 23; i++) {
+    expected.push(Number(event.run('chat', boundary, TARGET, 'current owner').lastInsertRowid))
+    event.run('chat', boundary, former, 'outside membership')
+    const noise = event.run('task_update', boundary, VIEWER, 'skip').lastInsertRowid
+    recipient.run(noise, TARGET, boundary)
+  }
+  // Enough addressed noise to fill more than one bounded read without a match.
+  for (let i = 0; i < 9; i++) {
+    const id = event.run('task_update', boundary, VIEWER, 'skip').lastInsertRowid
+    recipient.run(id, TARGET, boundary)
+  }
+  const subs = walker(store)
+  const filter = [[['from', 'reviewer']]]
+  const options = { limit: 4, maxPasses: 1, queryPage: queryPage(store) }
+  const held = []
+  let before = null
+  let beforeId = null
+  let emptyPages = 0
+  for (let i = 0; i < 40; i++) {
+    const page = await subs.history(filter, { ...options, before, beforeId })
+    held.push(...page.events.map(row => row.id))
+    if (!page.hasMore) break
+    if (!page.events.length) emptyPages++
+    const oldest = page.events.at(-1)
+    before = oldest?.timestamp ?? page.nextCursor
+    const nextId = oldest?.id ?? page.nextCursorId
+    assert.ok(beforeId == null || nextId < beforeId, 'strict progress within the tied timestamp')
+    beforeId = nextId
+  }
+  assert.ok(emptyPages >= 2)
+  assert.deepEqual(held, [...expected].reverse())
+  const legacyPage = await subs.history(filter, { ...options, before: boundary })
+  assert.deepEqual(legacyPage.events.map(row => row.id), expected.slice(0, 1))
 })

@@ -62,15 +62,19 @@ function termKey(term) {
  * A block can legitimately come back with no agents: nobody held the filter's
  * labels then. That is exact, not a failure — nothing in that range can match.
  */
-export function membershipBlocks(spans, labels, { before = null, humanId = null } = {}) {
+export function membershipBlocks(spans, labels, { before = null, includeBefore = false, humanId = null } = {}) {
   const labelSet = new Set(labels || [])
-  const relevant = (spans || []).filter(span => labelSet.has(span?.label) && span?.fleet_id)
+  // A row cursor may split a single instant. Include membership changes at
+  // that instant, then let the store cut its newest block at the event ID.
+  const inRange = ts => !before || ts < before || (includeBefore && ts === before)
+  const relevant = (spans || []).filter(span =>
+    labelSet.has(span?.label) && span?.fleet_id && (!span.from_ts || inRange(span.from_ts)))
   const points = new Set()
   for (const span of relevant) {
-    if (span.from_ts && (!before || span.from_ts < before)) points.add(span.from_ts)
-    if (span.to_ts && (!before || span.to_ts < before)) points.add(span.to_ts)
+    if (span.from_ts && inRange(span.from_ts)) points.add(span.from_ts)
+    if (span.to_ts && inRange(span.to_ts)) points.add(span.to_ts)
   }
-  const edges = [before ?? null, ...[...points].sort().reverse()]
+  const edges = [includeBefore ? null : before, ...[...points].sort().reverse()]
   // A fleet id named directly by the filter belongs to every block: it is not
   // label membership and does not change at a boundary.
   //
@@ -394,7 +398,7 @@ export function createFilterSubscriptions({ getAgentsByIds, loadMembershipSpans 
    * only to compensate for asking the database the wrong question.
    */
   async function history(filter, {
-    humanId = null, humanName = null, before = null, limit = 50,
+    humanId = null, humanName = null, before = null, beforeId = null, limit = 50,
     queryPage, maxPasses = 25,
   } = {}) {
     if (typeof queryPage !== 'function') throw new Error('history requires queryPage()')
@@ -404,9 +408,11 @@ export function createFilterSubscriptions({ getAgentsByIds, loadMembershipSpans 
 
     // Every span that could touch this filter at or before the cursor. Their
     // endpoints are the label-change events, and so the block boundaries.
-    const spans = await loadMembershipSpans(labels, { from: null, to: before })
+    let cursorId = before && Number.isSafeInteger(beforeId) && beforeId > 0 ? beforeId : null
+    const includeBefore = cursorId !== null
+    const spans = await loadMembershipSpans(labels, { from: null, to: before, includeTo: includeBefore })
     temporal.extend(spans, null, before)
-    const blocks = membershipBlocks(spans, labels, { before, humanId })
+    const blocks = membershipBlocks(spans, labels, { before, includeBefore, humanId })
 
     const kept = []
     let cursor = before
@@ -422,7 +428,7 @@ export function createFilterSubscriptions({ getAgentsByIds, loadMembershipSpans 
     // for what is still needed, from where it got to, and never guesses a size.
     while (kept.length < limit && !exhausted && reads < maxPasses) {
       reads++
-      const rows = (await queryPage({ before: cursor, blocks, limit })) || []
+      const rows = (await queryPage({ before: cursor, beforeId: cursorId, blocks, limit })) || []
       if (rows.length === 0) { exhausted = true; break }
       const participantIds = [...new Set(rows.filter(row => !row?._skipped).flatMap(row => [
         row?.from, row?.from_id, ...(row?.recipients || []), row?.agent, row?.agent_id,
@@ -432,6 +438,7 @@ export function createFilterSubscriptions({ getAgentsByIds, loadMembershipSpans 
       for (const row of rows) {
         examined++
         cursor = row.timestamp ?? cursor
+        cursorId = Number.isSafeInteger(row.id) ? row.id : null
         // A row the store read but that is not chat history: it holds the
         // read's place in time, so the cursor moves past it, and nothing else.
         if (row._skipped) continue
@@ -454,6 +461,7 @@ export function createFilterSubscriptions({ getAgentsByIds, loadMembershipSpans 
       events: kept,
       hasMore: !exhausted,
       nextCursor: exhausted ? null : cursor,
+      nextCursorId: exhausted ? null : cursorId,
       blocks: blocks.length,
       reads,
       truncated,

@@ -50,13 +50,13 @@ import { highlightSyntax, langFromFilePath, renderMarkdown as renderMarkdownUtil
 // @ts-ignore — vanilla JS module
 import { initVoice, setVoiceTarget, resetTranscript, restartRecording, toggleRecording, sendCurrentText, submitWhenVoiceFinal, isRecording, onRecordingChange, dumpVoiceTarget } from '../voice.mjs'
 // @ts-ignore — vanilla JS module
-import { getAgents, getHumanId, getHumanName, getDeviceId, getLastViewingContext, isDeviceReady, updateEventById, sendViewingContext, setViewingEnrichFn, setFleetEventsLiveTailPinned, clearFleetEventsLiveTailPinned, oldestBufferedEventTimestamp, recordBrowserActivityRendered, fleetDurable, fleetEphemeral, sendKey, getLastEventId, convertChatEvent, noteRenameFilterRewrite } from '../fleet/fleet-data.mjs'
+import { getAgents, getHumanId, getHumanName, getDeviceId, getLastViewingContext, isDeviceReady, updateEventById, sendViewingContext, setViewingEnrichFn, setFleetEventsLiveTailPinned, clearFleetEventsLiveTailPinned, oldestBufferedEventCursor, requestEarlierBufferedChatHistory, recordBrowserActivityRendered, fleetDurable, fleetEphemeral, sendKey, getLastEventId, convertChatEvent, noteRenameFilterRewrite } from '../fleet/fleet-data.mjs'
 // Deliberately NOT calling forgetPanel() on unmount: a panel's tail state
 // surviving a remount is informative — the viewport-driven unmount at the bottom
 // of this file tears down every subscription, and a remount whose tail goes
 // BACKWARDS is exactly what that would look like.
 import { noteFollowTransition, notePanelPaint, notePanelTail } from '../fleet/chat-freeze-probe.mjs'
-import { chatHistoryBoundary, chatHistoryContinuationVersion, requestEarlierChatHistory, subscribeChat, subscribeChatHistoryContinuation } from '../fleet/chat-subscription.mjs'
+import { chatHistoryBoundary, chatHistoryContinuationVersion, subscribeChat, subscribeChatHistoryContinuation } from '../fleet/chat-subscription.mjs'
 // @ts-ignore — vanilla JS module
 import { installChatImageRetry } from '../fleet/chat-image-retry.mjs'
 // @ts-ignore — vanilla JS module
@@ -4344,7 +4344,7 @@ function FleetChatInner({ shape }: { shape: any }) {
   // server's cursor stands in until the buffer moves (chatHistoryBoundary).
   const historyContinuationVersion = useSyncExternalStore(subscribeChatHistoryContinuation, chatHistoryContinuationVersion)
   const historyBoundary = useMemo(
-    () => chatHistoryBoundary(chatEventBufferKey, oldestBufferedEventTimestamp(chatEventBufferKey)),
+    () => chatHistoryBoundary(chatEventBufferKey, oldestBufferedEventCursor(chatEventBufferKey)),
     [liveEvents, chatEventBufferKey, historyContinuationVersion],
   )
   // A sender or recipient the tab does not hold would show as a bare ID; fetch it.
@@ -8981,14 +8981,7 @@ function FleetChatInner({ shape }: { shape: any }) {
                 setScroller={setAnchoredChatScroller}
                 initialHistoryWindow={CHAT_FIRST_PAGE}
                 historyBoundary={historyBoundary}
-                onStartReached={(window) => {
-                  if (!chatEventBufferKey) return false
-                  return requestEarlierChatHistory(
-                    chatEventBufferKey,
-                    oldestBufferedEventTimestamp(chatEventBufferKey),
-                    window,
-                  )
-                }}
+                onStartReached={(window) => requestEarlierBufferedChatHistory(chatEventBufferKey, window)}
                 onAtBottomChange={setAtBottom}
                 onTailModeChange={(followingTail, detail) => {
                   userScrolledUpRef.current = !followingTail

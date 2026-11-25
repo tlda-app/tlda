@@ -10,6 +10,7 @@ import test from 'node:test'
 
 import {
   chatHistoryBoundary,
+  chatHistoryCursor,
   dispatchFilterEvents,
   requestEarlierChatHistory,
   setChatSubscriptionTransport,
@@ -110,5 +111,39 @@ test('refill replies and failed or newest-page reads preserve the known history 
   h.page({ requestBefore: null, hasMore: false })
   assert.equal(requestEarlierChatHistory('chat:refill-end', oldest), false)
   assert.equal(requestEarlierChatHistory('chat:refill-end', trimmed), true)
+  h.dispose()
+})
+
+test('same-timestamp continuation and exhaustion move by numeric event ID', () => {
+  const key = 'chat:tied-pages'
+  const h = harness(key)
+  const timestamp = '2026-05-01T00:00:00.000Z'
+  const held = chatHistoryCursor(timestamp, 110)
+  h.page({ requestBefore: null, requestBeforeId: null, hasMore: true })
+  assert.equal(requestEarlierChatHistory(key, held), true)
+  assert.equal(h.sent.at(-1).payload.beforeId, 110)
+  h.page({ requestBefore: timestamp, requestBeforeId: 110, hasMore: true,
+    nextCursor: timestamp, nextCursorId: 99, truncated: true })
+  assert.equal(chatHistoryBoundary(key, held), chatHistoryCursor(timestamp, 99))
+  assert.equal(requestEarlierChatHistory(key, held), true)
+  assert.equal(h.sent.at(-1).payload.beforeId, 99)
+  h.page({ requestBefore: timestamp, requestBeforeId: 99, hasMore: false,
+    events: [{ timestamp, id: 8 }, { timestamp, id: 10 }] })
+  assert.equal(requestEarlierChatHistory(key, chatHistoryCursor(timestamp, 8)), false)
+  assert.equal(requestEarlierChatHistory(key, chatHistoryCursor(timestamp, 10)), true)
+  assert.equal(h.sent.at(-1).payload.beforeId, 10)
+  h.dispose()
+})
+
+test('a timestamp-only server can continue and exhaust a buffer of database rows', () => {
+  const key = 'chat:legacy-page'
+  const h = harness(key)
+  const timestamp = '2026-05-01T00:00:00.000Z'
+  const held = chatHistoryCursor(timestamp, 25)
+  h.page({ requestBefore: timestamp, hasMore: true, nextCursor: '2026-04-01T00:00:00.000Z' })
+  assert.equal(requestEarlierChatHistory(key, held), true)
+  assert.equal(h.lastBefore(), '2026-04-01T00:00:00.000Z')
+  h.page({ requestBefore: timestamp, hasMore: false })
+  assert.equal(requestEarlierChatHistory(key, held), false)
   h.dispose()
 })

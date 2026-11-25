@@ -68,6 +68,7 @@ test('block history keeps sender, recipient and actor reads on ordered agent ind
         store.queryChatHistoryBlocks({
           blocks: [{ agentIds, from, to: null }],
           before: from ? '2026-08-01T00:00:00.000Z' : null,
+          beforeId: from ? 250 : null,
           limit: 100,
           order: 'desc',
         });
@@ -286,5 +287,33 @@ test('queryChatHistory handles >20,000 agents without exceeding SQLite variable 
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('each block arm paginates equal timestamps by numeric event ID', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-tied-blocks-'));
+  const store = new FleetStore(join(dir, 'fleet.db'), { taskDoc: false });
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  const timestamp = '2026-01-01T00:00:00.000Z';
+  const add = store.db.prepare('INSERT INTO events (type, timestamp, from_id, agent_id) VALUES (?, ?, ?, ?)');
+  const address = store.db.prepare('INSERT INTO recipients (event_id, agent_id, timestamp) VALUES (?, ?, ?)');
+  for (let i = 0; i < 15; i++) {
+    const id = add.run('chat', timestamp, 'fleet:sender', 'fleet:actor').lastInsertRowid;
+    address.run(id, 'fleet:recipient', timestamp);
+  }
+  const expected = store.db.prepare("SELECT id FROM events WHERE from_id = 'fleet:sender' ORDER BY id DESC").all().map(row => row.id);
+  for (const agent of ['fleet:sender', 'fleet:actor', 'fleet:recipient']) {
+    const ids = [];
+    let last;
+    for (let i = 0; i < 5; i++) {
+      const page = store.queryChatHistoryBlocks({
+        blocks: [{ agentIds: [agent] }], limit: 4, order: 'desc', continuation: true,
+        before: last?.timestamp, beforeId: last?.id,
+      });
+      ids.push(...page.map(row => row.id));
+      if (page.length < 4) break;
+      last = page.at(-1);
+    }
+    assert.deepEqual(ids, expected, agent);
   }
 });
