@@ -6,6 +6,9 @@ from urllib.parse import urlsplit
 
 APP = Path(__file__).resolve().parents[1]
 COURSE_LIB = Path(sys.argv[1]).resolve() / "bin"
+sys.path.insert(0, str(APP / "test/fixtures"))
+from reviewed_writer_checks import race_writers, lost_claim_reply, lost_finish_reply
+
 with tempfile.TemporaryDirectory(prefix="oneshot-entry-") as tmp:
     root = Path(tmp)
     course = root / "course"
@@ -342,6 +345,48 @@ with tempfile.TemporaryDirectory(prefix="oneshot-entry-") as tmp:
             and observation["reconciliation"]["previousState"] == "running"
         )
         assert remote_before == git(bare, "rev-parse", "main")
+        page = page.replace(b"Synthetic final readback", b"Two concurrent publishers")
+        starting_head = git(bare, "rev-parse", "main")
+        commits = site / ".git/review-commit-hook-observed"
+        put(commit_hook, "#!/bin/sh\necho commit >> .git/review-commit-hook-observed\n")
+        count_before = len(commits.read_text().splitlines())
+        # The hook runs from the bare repository; keep its counter local.
+        pushes = bare / "push-count"
+        put(bare / "hooks/post-receive", "#!/bin/sh\necho push >> push-count\n")
+        (bare / "hooks/post-receive").chmod(0o755)
+        raced = race_writers(cmd, agent, root, operator, events, "pushed")
+        assert git(bare, "rev-parse", "main^") == starting_head
+        assert git(bare, "rev-parse", "main") == raced["result"]["observedHead"]
+        assert git(bare, "rev-parse", "main^{tree}") == raced["manifest"]["tree"]
+        assert pushes.read_text().splitlines() == ["push"]
+        assert len(commits.read_text().splitlines()) == count_before + 1
+
+        page = page.replace(b"Two concurrent publishers", b"Lost claim")
+
+        def destination_state():
+            return (
+                git(site, "rev-parse", "HEAD"),
+                git(bare, "rev-parse", "main"),
+                git(site, "status", "--porcelain"),
+                commits.read_bytes(),
+                pushes.read_bytes(),
+            )
+
+        def readback(event_id):
+            return [*cmd, "--reconcile-review", str(event_id)]
+
+        lost_claim_reply(
+            cmd, readback, agent, root, operator, events, destination_state
+        )
+        lost_finish_reply(
+            cmd, readback, agent, root, operator, events, destination_state, "pushed"
+        )
+        assert pushes.read_text().splitlines() == ["push", "push"]
+        assert len(commits.read_text().splitlines()) == count_before + 2
+        print(
+            "PASS: two publisher processes, one approval/claim/commit/file-remote push; "
+            "concurrent stale amendment persisted; reopened card consumed; lost claim reply caused zero writes; lost finish reply reopened Pushed without replay."
+        )
         print(
             "PASS: lost finish, read-only partial and pushed reconciliation, decline, source/ref drift, exact pending history and final tree, new and pending-only local bare pushes, partial outcome, direct command."
         )
