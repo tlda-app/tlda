@@ -44,12 +44,14 @@ test('secret deny regex matches nested secret paths and rejects neighbours', () 
   assert.ok(!keyRe.test('/a/b/key.keyx'), 'neighbour must not match')
 })
 
-test('default fence does not deny all PEM files but preserves the SSH-specific deny', () => {
+test('default fence denies secrets by location, not by file extension', () => {
   const { filesystem } = fenceSettings({ workspace: here, write_roots: ['/'], git: 'read' })
   for (const kind of ['denyRead', 'denyWrite']) {
-    assert.ok(!filesystem[kind].includes('**/*.pem'), `${kind} must not blanket-deny PEM files`)
-    assert.ok(filesystem[kind].includes('~/.ssh/*.pem'), `${kind} must retain the SSH-specific deny`)
-    assert.ok(filesystem[kind].includes('**/*.key'), `${kind} must retain other secret patterns`)
+    for (const ext of ['pem', 'key', 'p12', 'pfx']) {
+      assert.ok(!filesystem[kind].includes(`**/*.${ext}`), `${kind} must not blanket-deny .${ext} files`)
+      assert.ok(filesystem[kind].includes(`~/.ssh/*.${ext}`), `${kind} must retain the SSH-specific .${ext} deny`)
+    }
+    assert.ok(filesystem[kind].includes('**/.env'), `${kind} must retain the .env deny`)
   }
 })
 

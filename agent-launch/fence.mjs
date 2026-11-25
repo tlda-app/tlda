@@ -137,10 +137,9 @@ const FENCE_SECRET_PATTERNS = [
   '**/.env.production',
   '**/.env.staging',
   '**/.env.test',
-  '**/*.key', '**/*.p12', '**/*.pfx',
 ]
 // Name-only secret patterns do not apply under the temp roots: agents create,
-// read and delete `.env` and `*.key` there freely (tests write disposable
+// read and delete `.env` there freely (tests write disposable
 // `.env` files). Located secrets
 // and the credentials tree are outside temp and stay denied everywhere.
 function isNameOnlyPattern(pattern) {

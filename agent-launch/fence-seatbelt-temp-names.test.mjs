@@ -38,7 +38,7 @@ test('fenceSettings exempts temp from name-only secret patterns, including confi
   const settings = fenceSettings(policy({ deny_read_roots: ['**/*.pem', '**/*.secret', '~/.ssh/id_*'] }))
   const { roots, patterns } = settings.filesystem.nameExempt
   assert.ok(roots.includes('/tmp/**') && roots.includes('/private/var/folders/*/*/T/**'), `temp roots missing: ${roots}`)
-  for (const p of ['**/.env', '**/*.pem', '**/*.key', '**/*.secret']) assert.ok(patterns.includes(p), `${p} not exempt under temp`)
+  for (const p of ['**/.env', '**/*.pem', '**/*.secret']) assert.ok(patterns.includes(p), `${p} not exempt under temp`)
   assert.ok(!patterns.includes('~/.ssh/id_*'), 'a located secret must not be exempt')
   assert.ok(!patterns.some((p) => p.includes('.git')), 'the git read-only deny is not a secret pattern')
 })
