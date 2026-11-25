@@ -1,4 +1,5 @@
 import type React from 'react'
+import { memo } from 'react'
 import { stopEventPropagation } from 'tldraw'
 import type { Editor } from 'tldraw'
 import { createDocCardBeside, docPlaceCard } from './InlineDocShape'
@@ -12,6 +13,12 @@ import { fleetSearchResultParticipantLabel } from '../../shared/filter-semantics
 import { canonicalSearchReference } from '../../shared/canonical-references.mjs'
 
 const SEARCH_GROUP_INITIAL_LIMIT = 6
+
+// Preserve the result's DOM (including selection and opened folds) when a
+// parent update produces the same HTML. A fresh innerHTML prop rewrites it.
+const SearchResultBody = memo(function SearchResultBody({ html }: { html: string }) {
+  return <div dangerouslySetInnerHTML={{ __html: html }} />
+})
 
 // A bare onPointerUp fires on ANY release over the element — including a
 // release that ends a press begun elsewhere (pointer drift, a dwell cycle, a
@@ -239,7 +246,7 @@ export function FleetSearchResultsView({
           openDocument()
         }}
       >
-        <div dangerouslySetInnerHTML={{ __html: lineHtml }} />
+        <SearchResultBody html={lineHtml} />
         {r.type !== 'document_content' && (
           <span
             className="search-result-open"
