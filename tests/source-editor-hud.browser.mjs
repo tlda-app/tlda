@@ -1,0 +1,206 @@
+// Build the app, then run: node --import tsx --test tests/source-editor-hud.browser.mjs
+// Set CHROMIUM_PATH when using a system Chromium instead of Playwright's browser.
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { EventEmitter } from 'node:events'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve, sep } from 'node:path'
+import test from 'node:test'
+import { chromium } from 'playwright'
+import { TLSocketRoom } from '@tldraw/sync-core'
+import { createSourceRoomDaemon } from '../server/lib/source-room-daemon.mjs'
+import { syncSchema } from '../server/lib/sync-rooms.mjs'
+
+const site = 'http://editor.test'
+const project = 'source-editor-control'
+const file = 'article.tex'
+const source = '\\section{Café}\nA controlled source line.\nA second line.\n'
+
+async function retainedSource(t) {
+  const root = await mkdtemp(join(tmpdir(), 'editor-hud-'))
+  const roomDir = join(root, '.source-room')
+  const working = join(roomDir, 'working')
+  await mkdir(working, { recursive: true })
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const git = (...args) => execFileSync('git', args, { cwd: working, encoding: 'utf8' }).trim()
+  git('init', '-q', '-b', 'tlda/' + project)
+  await writeFile(join(working, file), source)
+  git('add', file)
+  git('-c', 'user.name=Control', '-c', 'user.email=control@example.test', 'commit', '-qm', 'Test source')
+  const revision = git('rev-parse', 'HEAD')
+  await mkdir(join(roomDir, 'state'))
+  await writeFile(join(roomDir, 'state', file + '.json'), JSON.stringify({
+    heldRevision: 'sha256:' + '1'.repeat(64), working: source,
+  }))
+  const daemon = createSourceRoomDaemon({
+    projectDir: () => root, readProject: async () => ({ name: project, mainFile: file }),
+    sourceLifecycleStore: async () => ({ gitRepository: async () => ({
+      head: async () => revision,
+      readManifest: async rev => [{ path: file, mode: '100644', sha256: git('rev-parse', rev + ':' + file) }],
+      readBlobBytes: async oid => execFileSync('git', ['cat-file', 'blob', oid], { cwd: working }),
+    }) }),
+    readClientSourceManifest: async () => [file],
+    gitSyncManagerForProject: () => ({
+      bindSource() {}, async sync() {}, async standOnWorkBranch() { return { ok: true } }, async headChanged() {},
+    }),
+    serializedPublication: (_project, fn) => fn(),
+  })
+  return { daemon, working, revision }
+}
+
+async function mountApp(page, daemon, canvas) {
+  const dist = resolve('dist')
+  const endpoint = { http: site, ws: 'ws://editor.test' }
+  const config = { name: 'control', store: endpoint, database: endpoint, licenseKey: '', pages: 'store', basePath: '/' }
+  const entry = { name: project, pages: 1, format: 'svg', buildStatus: 'success', mainFile: file, targets: [{ texBase: 'article', pages: 1 }] }
+  const manifest = { source: { format: 'latex', renderer: 'latex', root: file }, document: { format: 'pdf' },
+    view: { kind: 'svg-pages', capabilities: { presentation: false, sourceMapping: true, searchableText: true } },
+    pages: [{ file: 'article-page-1.svg', width: 620, height: 860 }] }
+  const index = (await readFile(join(dist, 'index.html'), 'utf8')).replace(/window\.__TLDA_CONFIG__=\{[^\n]*?<\/script>/,
+    'window.__TLDA_CONFIG__=' + JSON.stringify(config) + '</script>')
+  const sessionId = 'editor-control'
+  await page.routeWebSocket('**/*', socket => {
+    const path = new URL(socket.url()).pathname
+    if (path === '/sync/doc-' + project) {
+      canvas.handleSocketConnect({ sessionId, socket: { readyState: 1, send: data => socket.send(data), close: () => socket.close() } })
+      socket.onMessage(data => canvas.handleSocketMessage(sessionId, String(data)))
+      socket.onClose(() => canvas.handleSocketClose(sessionId))
+    } else if (path === '/source-sync/' + project + '/' + file) {
+      const ws = new EventEmitter()
+      Object.assign(ws, { readyState: 1, send: data => socket.send(data), close: () => socket.close() })
+      socket.onClose(() => ws.emit('close'))
+      socket.onMessage(data => ws.emit('message', data))
+      void daemon.handleSocket(project, file, ws).catch(error => {
+        ws.send(JSON.stringify({ type: 'error', message: error.message }))
+        ws.close()
+      })
+    } else if (path === '/ws/fleet') {
+      socket.onMessage(raw => {
+        const { id, type } = JSON.parse(raw)
+        const actor = { id: 'fleet:control', name: 'control' }
+        const result = type === 'login' ? actor : type === 'register' ? { agent: actor } : type === 'prefs-get-all' ? { prefs: {} } : {}
+        if (id) socket.send(JSON.stringify({ id, result }))
+      })
+    } else socket.close()
+  })
+  await page.route('**/*', async route => {
+    const url = new URL(route.request().url())
+    if (url.origin !== site) return route.abort()
+    const path = url.pathname.replace('/docs/' + project + '/', '/')
+    if (path === '/') return route.fulfill({ contentType: 'text/html', body: index })
+    if (path === '/manifest.json') return route.fulfill({ json: { documents: { [project]: entry } } })
+    if (path === '/page-info.json' || path === '/document-manifest.json') return route.fulfill({ json: manifest })
+    if (path === '/lookup.json') return route.fulfill({ json: { meta: { texFile: file, totalLines: 3 },
+      lines: { '1': { page: 1, x: 18, y: 62, content: 'Café' }, '3': { page: 1, x: 18, y: 280, content: 'A second line.' } } } })
+    if (path === '/article-page-1.svg') return route.fulfill({ contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 620 860"><text x="18" y="62">Café</text></svg>' })
+    if (path === '/api/projects/' + project) return route.fulfill({ json: entry })
+    if (path === '/api/projects/' + project + '/files') return route.fulfill({ json: { files: [file] } })
+    const asset = resolve(dist, '.' + path)
+    if (asset.startsWith(dist + sep) && (path.startsWith('/assets/') || path === '/tlda-mark.svg')) {
+      return route.fulfill({ path: asset })
+    }
+    return route.fulfill({ status: 404 })
+  })
+  await page.addInitScript(() => {
+    localStorage.setItem('tlda-device-id', 'device-control')
+    localStorage.setItem('tlda-vim-mode', 'true')
+    localStorage.setItem('fleet-hud-expanded', '1')
+  })
+  await page.goto(site + '/?project=' + project + '&pw=1&name=control')
+  await page.waitForFunction(() => !!window.__tldraw_editor__)
+  // Restore a placed panel as in an ordinary saved canvas; all subsequent
+  // pointer and keyboard interactions use its real HUD and CodeMirror.
+  await page.evaluate(file => {
+    const editor = window.__tldraw_editor__
+    const { x, y } = editor.screenToPage({ x: 720, y: 130 })
+    editor.createShape({ id: 'shape:editor-control', type: 'fleet-source-editor', x, y,
+      props: { userId: 'fleet:control', deviceId: 'device-control', w: 650, h: 370, file, line: 1 } })
+  }, file)
+}
+
+function editorState(el) {
+  const view = el.cmTile.root.view
+  const vim = view.cm.state.vim
+  const { from, to } = view.state.selection.main
+  return { focus: document.activeElement === el, text: view.state.doc.toString(), from, to,
+    selected: view.state.sliceDoc(from, to), mode: vim.insertMode ? 'insert' : vim.visualMode ? 'visual' : 'normal' }
+}
+
+test('retained TeX opens in the workspace HUD and Follow leaves Vim in control of the caret', async t => {
+  const { daemon, working, revision } = await retainedSource(t)
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
+  const page = await browser.newPage({ viewport: { width: 1400, height: 980 } })
+  const canvas = new TLSocketRoom({ schema: syncSchema })
+  try {
+    await mountApp(page, daemon, canvas)
+    const panel = page.locator('.fleet-hud-wrap .tl-shape .fleet-source-editor')
+    const field = panel.locator('.cm-content').first()
+    const alert = panel.getByRole('alert')
+    await field.or(alert).first().waitFor()
+    assert.deepEqual(await alert.allTextContents(), [])
+    assert.equal((await field.evaluate(editorState)).text, source)
+    assert.equal((await daemon.getRoom(project, file)).workingRevision, revision)
+    const follow = page.locator('[data-fleet-chrome-owner="shape:editor-control"]').getByRole('button', { name: 'Follow', exact: true })
+    assert.equal(await follow.getAttribute('aria-pressed'), 'false')
+    await field.locator('.cm-line').first().click()
+    await page.keyboard.press('i')
+    assert.equal((await field.evaluate(editorState)).mode, 'insert')
+    const caret = (await field.evaluate(editorState)).from
+    await follow.click()
+    assert.equal(await follow.getAttribute('aria-pressed'), 'true')
+    const afterClick = await field.evaluate(editorState)
+    assert.equal(afterClick.focus, true, 'pointer toggle retains the active CodeMirror pane')
+    assert.equal(afterClick.from, caret)
+    await page.keyboard.press('Escape')
+    let state = await field.evaluate(editorState)
+    assert.equal(state.mode, 'normal')
+    assert.equal(state.focus, true)
+
+    await page.keyboard.press('0')
+    for (const key of ['v', 'l', 'l']) await page.keyboard.press(key)
+    state = await field.evaluate(editorState)
+    assert.equal(state.mode, 'visual')
+    assert.equal(state.selected.length, 3)
+    await follow.click()
+    assert.equal(await follow.getAttribute('aria-pressed'), 'false')
+    assert.deepEqual(await field.evaluate(editorState), state)
+    await page.keyboard.press('Escape')
+    state = await field.evaluate(editorState)
+    assert.equal(state.mode, 'normal')
+    assert.equal(state.focus, true)
+    assert.equal(state.selected, '')
+    assert.equal(state.text, source)
+    assert.equal(await readFile(join(working, file), 'utf8'), source)
+
+    await follow.focus()
+    await page.keyboard.press('Space')
+    assert.equal(await follow.getAttribute('aria-pressed'), 'true')
+    await page.keyboard.press('Enter')
+    assert.equal(await follow.getAttribute('aria-pressed'), 'false')
+    await page.keyboard.press('Escape')
+    assert.equal(await page.evaluate(() => document.activeElement.classList.contains('tl-container')), true)
+
+    // The same wheel input only centers the paper on its SyncTeX line with Follow on.
+    const cameraY = () => page.evaluate(() => window.__tldraw_editor__.getCamera().y)
+    const originalY = await cameraY()
+    const line = field.locator('.cm-line').first()
+    await line.hover()
+    await panel.evaluate(el => {
+      el.addEventListener('wheel', () => { window.editorWheelReceived = true }, { once: true, capture: true })
+    })
+    await page.mouse.wheel(0, 80)
+    await page.waitForFunction(() => window.editorWheelReceived)
+    assert.equal(await cameraY(), originalY)
+    await follow.click()
+    await line.hover()
+    await page.mouse.wheel(0, 80)
+    await page.waitForFunction(y => window.__tldraw_editor__.getCamera().y !== y, originalY)
+
+  } finally {
+    await browser.close()
+    canvas.close()
+    daemon.closeAll()
+  }
+})

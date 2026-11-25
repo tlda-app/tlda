@@ -3131,7 +3131,11 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
           className={`fleet-layout-btn${following ? ' active' : ''}`}
           aria-label="Follow"
           aria-pressed={following}
-          onPointerDown={stopEventPropagation}
+          onPointerDown={event => {
+            stopEventPropagation(event)
+            // Toggling Follow mid-edit must leave the next key with the same Vim pane.
+            if (cmViewRef.current?.hasFocus || secondaryCmViewRef.current?.hasFocus) event.preventDefault()
+          }}
           onClick={() => {
             followedSlideRef.current = null
             lastReaderKeyRef.current = null; lastReaderPartsRef.current = null

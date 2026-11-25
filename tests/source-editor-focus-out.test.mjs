@@ -19,6 +19,8 @@ function editor(connected = true, trigger = 'pause') {
   const timers = new Map(), sent = [], statuses = []
   let id = 0
   const internal = {}
+  const statusRef = { current: 'ready' }
+  const statusTextRef = { current: '' }
   const bindings = {
     window: { setTimeout: fn => { timers.set(++id, fn); return id }, clearTimeout: key => timers.delete(key) },
     HELD_WRITE: -1,
@@ -27,7 +29,9 @@ function editor(connected = true, trigger = 'pause') {
     sourceRoomSocketRef: { current: { readyState: connected ? 1 : 3, flushOwed: false, send: data => { if (connected) sent.push(JSON.parse(data)); return connected } } },
     sourceRoomDisconnectReasonRef: { current: 'fixture socket closed' },
     sourceRoomReconnectRef: { current: 'Next attempt at 4:01:14 PM.' },
-    setStatus: value => statuses.push(value), setStatusText: value => statuses.push(value),
+    statusRef, statusTextRef,
+    setStatus: value => { statusRef.current = value; statuses.push(value) },
+    setStatusText: value => { statusTextRef.current = value; statuses.push(value) },
     setSourceConnectionNotice: value => statuses.push(value),
     saveSeqRef: { current: 0 }, writeTimerRef: { current: null },
     fullSourceRef: { current: 'typed text' }, idleWriteMs: () => 10000,
