@@ -272,7 +272,7 @@ import {
   sourceLineToEditorCanvas,
 } from '../synctexAnchor'
 import { createSourceCameraTrackScheduler, editorWheelLineDelta, htmlShapeForSourceFile, shouldReuseTrackedSourceAnchor, shouldScrollEditorForAnchor } from '../sourceCursorTracking'
-import { getVimMode, subscribeVimMode } from '../vimMode'
+import { getVimMode, setVimMode, subscribeVimMode } from '../vimMode'
 import { registerBrowserSourceEditor, type SourceJump } from '../sourceEditorJump'
 import { deckFragmentsKey, hideSlide, hideSlideUnlessIntoViewer, showAnySlidePreview, showSlide, slideForSourceLine } from '../sourceSlideHover'
 import { cameraIsAppMade, cameraKeyOf } from '../appCameraMoves'
@@ -3149,12 +3149,21 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
           aria-label="Editor settings"
           aria-pressed={settingsOpen}
           onPointerDown={stopEventPropagation}
+          onTouchStart={stopEventPropagation}
+          onTouchEnd={stopEventPropagation}
           onClick={() => setSettingsOpen(open => !open)}
           title={settingsOpen ? 'Back to the editor' : 'Editor settings'}
         >{settingsOpen ? '▢' : '⊛'}</button>
       </FleetPanelButtonGroup>
       {settingsOpen && (
-        <div className="fleet-source-editor-settings" onPointerDown={stopEventPropagation}>
+        <div className="fleet-source-editor-settings" onPointerDown={stopEventPropagation} onTouchStart={stopEventPropagation} onTouchEnd={stopEventPropagation}>
+          <fieldset>
+            <legend>Keyboard</legend>
+            <label>
+              <input type="checkbox" checked={useVim} onChange={event => setVimMode(event.currentTarget.checked)} />
+              Vim mode
+            </label>
+          </fieldset>
           {SETTINGS.map(group => (
             <fieldset key={group.pref}>
               <legend>{group.title}</legend>

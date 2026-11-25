@@ -49,8 +49,8 @@ async function retainedSource(t) {
   return { daemon, working, revision }
 }
 
-async function mountApp(page, daemon, canvas) {
-  const dist = resolve('dist')
+async function mountApp(page, daemon, canvas, initialVim = true) {
+  const dist = resolve(process.env.TLDA_TEST_DIST || 'dist')
   const endpoint = { http: site, ws: 'ws://editor.test' }
   const config = { name: 'control', store: endpoint, database: endpoint, licenseKey: '', pages: 'store', basePath: '/' }
   const entry = { name: project, pages: 1, format: 'svg', buildStatus: 'success', mainFile: file, targets: [{ texBase: 'article', pages: 1 }] }
@@ -103,11 +103,11 @@ async function mountApp(page, daemon, canvas) {
     }
     return route.fulfill({ status: 404 })
   })
-  await page.addInitScript(() => {
+  await page.addInitScript(initialVim => {
     localStorage.setItem('tlda-device-id', 'device-control')
-    localStorage.setItem('tlda-vim-mode', 'true')
+    if (initialVim && localStorage.getItem('tlda-vim-mode') === null) localStorage.setItem('tlda-vim-mode', 'true')
     localStorage.setItem('fleet-hud-expanded', '1')
-  })
+  }, initialVim)
   await page.goto(site + '/?project=' + project + '&pw=1&name=control')
   await page.waitForFunction(() => !!window.__tldraw_editor__)
   // Restore a placed panel as in an ordinary saved canvas; all subsequent
@@ -116,6 +116,7 @@ async function mountApp(page, daemon, canvas) {
     const editor = window.__tldraw_editor__
     const { x, y } = editor.screenToPage({ x: 720, y: 130 })
     editor.createShape({ id: 'shape:editor-control', type: 'fleet-source-editor', x, y,
+      meta: navigator.maxTouchPoints ? { fleetLayout: 'both-margins' } : {},
       props: { userId: 'fleet:control', deviceId: 'device-control', w: 650, h: 370, file, line: 1 } })
   }, file)
 }
@@ -126,6 +127,57 @@ function editorState(el) {
   const { from, to } = view.state.selection.main
   return { focus: document.activeElement === el, text: view.state.doc.toString(), from, to,
     selected: view.state.sliceDoc(from, to), mode: vim.insertMode ? 'insert' : vim.visualMode ? 'visual' : 'normal' }
+}
+
+for (const [width, touch] of [[1400, false], [768, true]]) {
+  test(`Vim mode in Editor settings controls the editor and survives reopening at ${width}px`, async t => {
+    const { daemon } = await retainedSource(t)
+    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
+    const page = await browser.newPage({ viewport: { width, height: 920 }, hasTouch: touch })
+    const canvas = new TLSocketRoom({ schema: syncSchema })
+    try {
+      await mountApp(page, daemon, canvas, touch)
+      const panel = page.locator('.fleet-hud-wrap .tl-shape .fleet-source-editor')
+      const settings = page.locator('[data-fleet-chrome-owner="shape:editor-control"]').getByRole('button', { name: 'Editor settings' })
+      const toggle = panel.getByRole('checkbox', { name: 'Vim mode' })
+      const field = panel.locator('.cm-content').first()
+      const press = el => touch ? el.tap() : el.click()
+      await field.waitFor()
+      await page.waitForFunction(() => window.__tldaCameraRestoredAt)
+      // Keep both edges of the disposable HUD panel in the viewport.
+      const placePanel = () => panel.evaluate(el => {
+        const editor = window.__tldraw_editor__
+        const c = editor.getCamera()
+        const r = el.getBoundingClientRect()
+        editor.setCamera({ ...c, x: c.x + ((innerWidth - r.width) / 2 - r.x) / c.z, y: c.y + (180 - r.y) / c.z })
+      })
+      await placePanel()
+      if (!touch) await field.hover()
+      await press(settings)
+      assert.equal(await toggle.isChecked({ timeout: 3000 }), touch)
+      await press(toggle)
+      assert.equal(await page.evaluate(() => localStorage.getItem('tlda-vim-mode')), String(!touch))
+      if (!touch) await toggle.hover()
+      await press(settings)
+      await field.waitFor()
+      await page.waitForFunction(enabled => {
+        const view = document.querySelector('.fleet-source-editor .cm-content')?.cmTile.root.view
+        return view && Boolean(view.cm?.state.vim) === enabled
+      }, !touch)
+      assert.equal(await field.evaluate(el => el.cmTile.root.view.state.doc.toString()), source)
+      await page.reload()
+      await field.waitFor()
+      await page.waitForFunction(() => window.__tldaCameraRestoredAt)
+      await placePanel()
+      if (!touch) await field.hover()
+      await press(settings)
+      assert.equal(await toggle.isChecked(), !touch)
+    } finally {
+      await browser.close()
+      canvas.close()
+      daemon.closeAll()
+    }
+  })
 }
 
 test('retained TeX opens in the workspace HUD and Follow leaves Vim in control of the caret', async t => {
