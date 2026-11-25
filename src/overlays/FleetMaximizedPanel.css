@@ -2,9 +2,8 @@
   position: fixed;
   inset: 0;
   z-index: var(--tlda-z-modal);
-  background: var(--color-background, #fafafa);
+  background: var(--tlda-canvas-background);
 }
-html[data-theme="dark"] .fleet-maximized-panel { background: #141420; }
 body.fleet-panel-maximized .fleet-hud-wrap { visibility: hidden; }
 body.fleet-panel-maximized .fleet-maximized-panel .fleet-shape,
 body.fleet-panel-maximized .fleet-maximized-panel .tl-canvas-overlays { visibility: visible; }
