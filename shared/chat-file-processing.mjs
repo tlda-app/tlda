@@ -26,7 +26,6 @@ export function assertChatAttachmentPathAllowed(filePath) {
       || /(?:^|\/)(?:\.ssh|\.aws|\.gnupg|\.azure)(?:\/|$)/.test(normalized)
       || /(?:^|\/)\.config\/gcloud(?:\/|$)/.test(normalized)
       || /^id_(?:rsa|ed25519|ecdsa|dsa)(?:_sk)?$/.test(name)
-      || /(?:\.key|\.p12|\.pfx|(?:^|-)key\.pem)$/.test(name)
   }
   const refuse = () => { throw new Error('Protected credential or secret path: file not read or uploaded') }
   if (protectedPath(filePath)) refuse()
