@@ -3829,7 +3829,14 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
       return {
         content: [{
           type: 'text',
-          text: `${formatSpawnModelSummary(catalog, { showOptions: true })}${catalog?.defaultAlias ? `\nDefault: ${catalog.defaultAlias}` : ''}\nPermission profiles: ${profiles.length ? profiles.join(', ') : '(none configured)'}\n${formatSpawnMachinesSummary(machines)}\nMint targets your own machine by default; an operator sets spawn_machine_id per minter.`,
+          text: [
+            formatSpawnModelSummary(catalog, { showOptions: true, markdown: true }),
+            '',
+            ...(catalog?.defaultAlias ? [`Default: ${catalog.defaultAlias}`] : []),
+            `Permission profiles: ${profiles.length ? profiles.join(', ') : '(none configured)'}`,
+            formatSpawnMachinesSummary(machines),
+            'Mint targets your own machine by default; an operator sets spawn_machine_id per minter.',
+          ].join('\n'),
         }],
       };
     }

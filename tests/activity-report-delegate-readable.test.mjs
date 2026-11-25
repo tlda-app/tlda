@@ -11,6 +11,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { JSDOM } from 'jsdom'
+import { marked } from 'marked'
 
 import { renderActivityGroup, taskCallActLine } from '../src/fleet/activity-render.mjs'
 
@@ -123,7 +124,7 @@ const HELP = [
   'Mint targets your own machine by default; an operator sets spawn_machine_id per minter.',
 ].join('\n')
 
-test('delegate(help: true) draws every choice in full, and its first line once', () => {
+test('saved delegate help shows one model per row with no duplicate heading or digest', () => {
   for (const call of [
     { _toolName: 'mcp__tlda__delegate', _toolInput: { help: true } },
     { _toolName: 'call_mcp_tool', _toolInput: { ServerName: 'tlda', ToolName: 'delegate', Arguments: { help: true } } },
@@ -131,19 +132,38 @@ test('delegate(help: true) draws every choice in full, and its first line once',
     // A fold height below the help's line count proves the block is not folded
     // rather than merely short enough to escape the fold.
     const html = renderActivityGroup([{ from: 'fleet:scribe', _toolStatus: 'completed', ...call,
-      _toolResult: { line: HELP.split('\n')[0] }, _prettyResult: HELP }], { ...CTX, foldHeights: { toolMarkdown: 4 } })
+      _toolResult: { line: HELP.split('\n')[0] }, _prettyResult: HELP }], {
+      ...CTX, renderMarkdown: value => marked.parse(value, { breaks: true }), foldHeights: { toolMarkdown: 4 },
+    })
     const doc = new JSDOM(html).window.document
     const block = doc.querySelector('.tool-pretty-markdown')
     assert.ok(block, call._toolName)
-    assert.equal(block.querySelector('.code-block-lang').textContent, 'delegation choices')
+    assert.equal(block.querySelector('.code-block-lang'), null)
     assert.equal(block.querySelector('.fold-body').classList.contains('code-collapsed'), false, 'not folded')
     assert.equal(block.querySelector('.code-block-toggle'), null, 'no show-all control')
-    for (const line of ['muse [effort low|medium|high|max, default max]', 'Machines: mini, air', 'Mint targets your own machine']) {
+    assert.deepEqual([...block.querySelectorAll('strong')].map(el => el.textContent), [
+      'agy', 'opus-agy', 'claude', 'fable', 'opus', 'sonnet', 'codex', 'astra', 'luna',
+      'deepseek', 'deepseek', 'gemini', 'argon', 'hydrogen', 'goose', 'glm', 'muse', 'muse',
+    ])
+    for (const line of ['muse · effort low|medium|high|max · default max', 'Machines: mini, air', 'Mint targets your own machine']) {
       assert.ok(block.textContent.includes(line), `${call._toolName}: ${line}`)
     }
     assert.equal(doc.querySelectorAll('.tool-detail').length, 0, 'the first line is not repeated as a digest')
-    assert.equal(doc.body.textContent.split('opus-agy -> claude-opus-5-5').length - 1, 1)
+    assert.equal(doc.body.textContent.split('opus-agy → claude-opus-5-5').length - 1, 1)
   }
+})
+
+test('delegate help keeps pending, failed and empty results legible', () => {
+  const call = { from: 'fleet:scribe', _toolName: 'tlda/delegate', _toolInput: { help: true } }
+  assert.equal(render([{ ...call, _toolStatus: 'started' }]).querySelector('.tool-pretty-result'), null)
+
+  const failed = render([{ ...call, _toolStatus: 'error', _toolResult: { error: 'Cannot delegate: not logged in.' } }])
+  assert.equal(failed.querySelector('.tool-error').textContent, '✗ Cannot delegate: not logged in.')
+
+  const emptyResult = `No spawn models found.\n${HELP.split('\n').slice(-3).join('\n')}`
+  const empty = render([{ ...call, _toolStatus: 'completed', _prettyResult: emptyResult }])
+  assert.equal(empty.querySelector('.fold-body').textContent, emptyResult)
+  assert.equal(empty.querySelector('.code-block-lang'), null)
 })
 
 test('a help row whose result did not cross keeps its one-line digest', () => {

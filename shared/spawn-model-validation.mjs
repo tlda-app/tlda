@@ -46,7 +46,26 @@ function formatModelOptions(options) {
     .join('; ')
 }
 
-export function formatSpawnModelSummary(catalog, { verifiedOnly = false, kind = null, showOptions = false } = {}) {
+function markdownLabel(text) {
+  // Escaping both brackets would make the chat Markdown pre-pass read a
+  // model ID such as deepseek-flash[1m] as display math.
+  return text.replace(/[\\`*_{}\]<>~&]/g, '\\$&')
+}
+
+function markdownOptions(text) {
+  return text ? ` · ${markdownLabel(text).replaceAll(', default ', ' · default ')}` : ''
+}
+
+function markdownModelRow(alias, id, suffix = '', options = '') {
+  const model = id && id !== alias ? ` → ${markdownLabel(id)}` : ''
+  return `**${markdownLabel(alias)}**${model}${suffix}${markdownOptions(options)}`
+}
+
+function markdownModelGroup(group, options, rows) {
+  return [`**${markdownLabel(group)}**${markdownOptions(options)}`, ...rows].join('\n')
+}
+
+export function formatSpawnModelSummary(catalog, { verifiedOnly = false, kind = null, showOptions = false, markdown = false } = {}) {
   const grouped = groupSpawnModels(catalog, { verifiedOnly, kind })
   if (grouped.size === 0) return 'No spawn models found.'
   const lines = []
@@ -57,12 +76,43 @@ export function formatSpawnModelSummary(catalog, { verifiedOnly = false, kind = 
     const shared = optionText.every(text => text === optionText[0]) ? optionText[0] : null
     const aliases = entries.map((m, i) => {
       const suffix = m.verified ? '' : ' (unverified)'
-      const own = shared === null && optionText[i] ? ` [${optionText[i]}]` : ''
+      const options = shared === null ? optionText[i] : ''
+      if (markdown) return markdownModelRow(m.alias, m.id, suffix, options)
+      const own = options ? ` [${options}]` : ''
       return m.alias === m.id ? `${m.alias}${suffix}${own}` : `${m.alias} -> ${m.id}${suffix}${own}`
     })
-    lines.push(`${groupKind}${shared ? ` [${shared}]` : ''}: ${aliases.join(', ')}`)
+    lines.push(markdown
+      ? markdownModelGroup(groupKind, shared, aliases)
+      : `${groupKind}${shared ? ` [${shared}]` : ''}: ${aliases.join(', ')}`)
   }
-  return lines.join('\n')
+  return lines.join(markdown ? '\n\n' : '\n')
+}
+
+// Saved activity retains the original help text, without the catalog it was
+// made from. Recognize that complete result and preserve every stored choice.
+export function delegateHelpMarkdown(text) {
+  const result = text.trim()
+  const match = /^([\s\S]+?)\n+((?:Default: [^\n]+\n)?Permission profiles: [^\n]+\nMachines: [^\n]+\nMint targets [^\n]+)$/.exec(result)
+  if (!match) return null
+  const [, models, footer] = match
+  if (models.startsWith('**') || models === 'No spawn models found.') return result
+
+  const groups = []
+  for (const line of models.split('\n')) {
+    const group = /^([^:[\]\n]+?)(?: \[([^\]\n]+)\])?: (.+)$/.exec(line)
+    if (!group) return null
+    const [, name, options, aliases] = group
+    const rows = []
+    // An option's default is comma-separated too. Only split between entries.
+    for (const entry of aliases.split(/, (?![^[\]]*\])/)) {
+      const model = /^(\S+?)(?: -> (\S+))?( \(unverified\))?(?: \[(.+)\])?$/.exec(entry)
+      if (!model) return null
+      const [, alias, id, suffix, ownOptions] = model
+      rows.push(markdownModelRow(alias, id, suffix, ownOptions))
+    }
+    groups.push(markdownModelGroup(name, options, rows))
+  }
+  return [...groups, footer].join('\n\n')
 }
 
 export function findSpawnModel(catalog, model) {

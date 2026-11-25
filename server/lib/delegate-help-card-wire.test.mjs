@@ -16,6 +16,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { JSDOM } from 'jsdom'
+import { marked } from 'marked'
 
 import { createActivityExtractor, parseSessionRecord } from '../../agent-runtime/jsonl-event-extract.mjs'
 import { parseCodexRecord } from '../../agent-runtime/codex-activity.mjs'
@@ -24,6 +25,7 @@ import { gooseMessageEvents } from '../../agent-runtime/goose-activity.mjs'
 import { extractActivityEvents as daemonExtractActivityEvents } from '../../daemon/activity-events.mjs'
 import { activityEventMessage } from '../../agent-runtime/activity-send.mjs'
 import { formatSpawnModelSummary } from '../../shared/spawn-model-validation.mjs'
+import { normalizeChatDisplayMathDelimiters } from '../../shared/chat-math-normalize.mjs'
 import { buildDaemonActivityRecord } from './daemon-activity-ingest.mjs'
 import { convertChatEvent } from '../../src/fleet/convert-chat-event.mjs'
 import { renderActivityGroup } from '../../src/fleet/activity-render.mjs'
@@ -50,7 +52,7 @@ const CATALOG = {
 // `if (args.help)`), from the same model formatter. The machines line is the
 // one the testing server answered on 2026-11-15 (fleet-tools.mjs needs a daemon
 // config to import, so its machines formatter is not called here).
-const HELP = `${formatSpawnModelSummary(CATALOG, { showOptions: true })}\nDefault: ${CATALOG.defaultAlias}` +
+const HELP = `${formatSpawnModelSummary(CATALOG, { showOptions: true, markdown: true })}\n\nDefault: ${CATALOG.defaultAlias}` +
   `\nPermission profiles: app-dev, writer\nMachines: mini:testing` +
   '\nMint targets your own machine by default; an operator sets spawn_machine_id per minter.'
 const TS = '2026-11-15T01:00:00.000Z'
@@ -60,7 +62,7 @@ const RENDER_CTX = {
   getNickClass: () => '',
   getAgents: () => [],
   getTasks: () => [],
-  renderMarkdown: html => html,
+  renderMarkdown: html => marked.parse(normalizeChatDisplayMathDelimiters(html), { breaks: true }),
   langFromFilePath: () => '',
   highlightSyntax: code => code,
   preambleMacros: {},
@@ -181,13 +183,25 @@ for (const [name, produce] of Object.entries(PRODUCERS)) {
     const document = new JSDOM(renderActivityGroup([item], RENDER_CTX)).window.document
     const block = document.querySelector('.tool-pretty-markdown')
     assert.ok(block, 'drawn as a pretty markdown block, not the one-line fallback')
-    assert.equal(block.querySelector('.code-block-lang')?.textContent, 'delegation choices')
+    const groups = [...block.querySelectorAll('p')].slice(0, -1)
+    assert.deepEqual(groups.map(p => p.firstElementChild?.textContent), HARNESSES)
+    const rows = group => [...group.childNodes].map(node => node.nodeName === 'BR' ? '\n' : node.textContent).join('').split('\n')
+    assert.deepEqual(rows(groups[1]), [
+      'claude · effort low|medium|high · default medium',
+      'opus → claude-opus-5-5',
+      'sonnet → claude-sonnet-5-5',
+    ])
+    assert.deepEqual(rows(groups[2]), [
+      'codex',
+      'astra → gpt-6-astra · effort low|medium|high|max · default medium',
+      'luna → gpt-6-luna · effort low|medium|high|max · default max',
+    ])
+    assert.equal(block.querySelector('.code-block-lang'), null)
     assert.equal(block.querySelector('.fold-body')?.classList.contains('code-collapsed'), false, 'not folded')
     assert.equal(block.querySelector('.code-block-toggle'), null, 'no show-all control')
-    for (const harness of HARNESSES) {
-      const line = block.textContent.split('\n').map(l => l.trim()).find(l => l.startsWith(`${harness} `) || l.startsWith(`${harness}:`))
-      assert.match(line || '', /\[effort [a-z|]+, default [a-z]+\]/, `${harness} with its effort choices and default`)
-    }
+    assert.ok(block.textContent.includes('deepseek → deepseek-flash[1m]'))
+    assert.ok(block.textContent.includes('Default: muse'))
+    assert.ok(block.textContent.includes('Permission profiles: app-dev, writer'))
     assert.ok(block.textContent.includes('Machines: mini:testing'))
     assert.ok(block.textContent.includes('Mint targets your own machine'))
     assert.equal(document.querySelectorAll('.tool-detail').length, 0, 'the first line is not repeated as a digest')

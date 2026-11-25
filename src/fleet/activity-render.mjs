@@ -21,6 +21,7 @@ import katex from 'katex'
 import { agentNameHtml, attachmentTokenHtml, resolveInlineAttachments } from './chat-render.mjs'
 import { normalizePrettyResult } from '../../shared/activity-pretty-result.mjs'
 import { isDelegationHelpCall } from '../../shared/activity-tool-classification.mjs'
+import { delegateHelpMarkdown } from '../../shared/spawn-model-validation.mjs'
 import { normalizeChatDisplayMathDelimiters } from '../../shared/chat-math-normalize.mjs'
 import { formatShellCommand } from './format-shell-command.mjs'
 import { isFullyMarked } from '../../shared/terminal-system-markers.mjs'
@@ -200,7 +201,7 @@ function renderSemanticOperationResult(toolName, text, ctx, input, ts, arg = '',
   </div>`
 }
 
-function renderPrettyResult(toolName, text, ctx, input, ts, arg = '', attachments) {
+function renderPrettyResult(toolName, text, ctx, input, ts, arg = '', attachments, failed = false) {
   text = normalizePrettyResult(text)
   const tool = normalizedToolName(toolName)
   if (tool.includes('screenshot')) {
@@ -215,10 +216,10 @@ function renderPrettyResult(toolName, text, ctx, input, ts, arg = '', attachment
   if (MARKDOWN_PRETTY_TOOLS.has(tool)) {
     return renderMarkdownPrettyResult(toolName, text, ctx)
   }
-  // The choices are the whole answer and run to about a dozen lines, so they
-  // are drawn in full rather than folded behind "show all".
+  // The choices are the whole answer and stay visible in full.
   if (isDelegationHelpCall(toolName, input)) {
-    return renderMarkdownBlock('delegation choices', text, ctx, { fold: false })
+    const choices = failed ? null : delegateHelpMarkdown(text)
+    return renderMarkdownBlock(choices ? '' : 'delegation choices', choices ?? text, ctx, { fold: false })
   }
   if (input?._unknownCodexToolKind) {
     recordUnknownCodexToolKind(input._unknownCodexToolKind)
@@ -285,8 +286,9 @@ function renderMarkdownBlock(label, text, ctx, { fold = true } = {}) {
     ? `<span class="code-block-toggle" onclick="(function(e){var w=e.closest('.code-block-wrap'),p=w.querySelector('.fold-body');if(p.classList.contains('code-collapsed')){p.classList.remove('code-collapsed');p.style.maxHeight='';e.textContent='collapse'}else{p.classList.add('code-collapsed');p.style.maxHeight='${(h * 1.4).toFixed(1)}em';e.textContent='${lines.length} lines — show all'}})(this)">${lines.length} lines — show all</span>`
     : ''
   const md = ctx.renderMarkdown ? ctx.renderMarkdown(esc(text)) : esc(text)
+  const header = label || toggleHtml ? `<div class="code-block-header"><span class="code-block-lang">${esc(label)}</span>${toggleHtml}</div>` : ''
   return `<div class="tool-pretty-result tool-pretty-markdown code-block-wrap${shouldFold ? ' fold-collapsible' : ''}">${shouldFold ? foldCollapseShell('code') : ''}
-    <div class="code-block-header"><span class="code-block-lang">${esc(label)}</span>${toggleHtml}</div>
+    ${header}
     <div class="pretty-msg-body fold-body${foldCls}"${foldStyle}>${md}</div>
   </div>`
 }
@@ -1630,7 +1632,7 @@ export function renderActivityGroup(group, ctx) {
       const prettyHtml = semanticKind
         ? renderSemanticOperationResult(t._toolName, '', ctx, t._toolInput, t.timestamp, t._toolArg, t.from)
         : (t._prettyResult && !isPropose && !regionTransferInput)
-          ? renderPrettyResult(t._toolName, t._prettyResult, ctx, t._toolInput, t.timestamp, t._toolArg, t._inlineAttachments)
+          ? renderPrettyResult(t._toolName, t._prettyResult, ctx, t._toolInput, t.timestamp, t._toolArg, t._inlineAttachments, failed)
           : ''
       const resultHtml = renderResultDigest(t._toolResult, ctx, failed, prettyHtml && isDelegationHelpCall(t._toolName, t._toolInput) ? t._prettyResult : '')
       return `<div class="tool-line${hasDiff}${failed ? ' tool-failed' : ''}${isArgShortened ? ' tool-line-expandable fold-collapsible' : ''}"${cmdAttr}${t._toolCallId ? ` data-tool-id="${esc(String(t._toolCallId))}"` : ''} data-line="${num}" data-tool-name="${esc(t._toolName || '')}" data-tool-arg="${esc(t._toolArg || '')}"${expandLineAttrs}>`
