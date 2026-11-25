@@ -7,7 +7,7 @@ import { promisify } from 'node:util'
 import { scanTexDependencyClosure } from '../shared/tex-deps.mjs'
 import { buildTreeMessageBody, parseBuildTreeTrailer } from '../shared/build-tree-trailers.mjs'
 import { diskMemberPaths, scanMarkdownDependencyClosure } from '../shared/markdown-deps.mjs'
-import { documentRootsIn } from '../shared/document-roots.mjs'
+import { documentRootsIn, latexDocumentRootPaths } from '../shared/document-roots.mjs'
 import { redactProcessError, redactUrlCredentials } from '../shared/redact-url-credentials.mjs'
 import { isGeneratedSourceHistoryPath, isQuartoRenderOutput, isSourceFilePath } from '../shared/source-manifest.mjs'
 import { computeDocClosure, scanQuartoConfigInputs } from '../shared/qmd-doc-closure.mjs'
@@ -138,6 +138,7 @@ export function createGitProjectSync({
   remote = 'tlda',
   branch = 'main',
   documentRoots = [],
+  mainFile = null,
   log = console,
   onSubmitted = null,
   onMirrorArrived = () => {},
@@ -193,11 +194,20 @@ export function createGitProjectSync({
   // is otherwise indistinguishable from progress there).
   let settleCycle = 0
   let configuredRoots = []
-  function setDocumentRoots(values = []) {
-    configuredRoots = [...new Set(values
+  let renderedMainFile = mainFile
+  function setDocumentRoots(values = [], { mainFile = renderedMainFile } = {}) {
+    renderedMainFile = mainFile
+    const declared = values
       .map(value => typeof value?.path === 'string' && value.path ? value.path : value)
       .map(value => String(value || '').replace(/\\/g, '/').replace(/^\/+/, ''))
-      .filter(Boolean))]
+      .filter(Boolean)
+    // The rendered TeX primary remains a document when declarations contain
+    // only its lazily served Markdown siblings. Use the build's existing root
+    // selection rule, without replacing those siblings or inferring disk roots.
+    const rendered = /\.tex$/i.test(mainFile || '')
+      ? latexDocumentRootPaths(declared.filter(file => /\.tex$/i.test(file)), { mainFile })
+      : []
+    configuredRoots = [...new Set([...declared, ...rendered])]
   }
   setDocumentRoots(documentRoots)
 
@@ -871,7 +881,7 @@ export function createGitProjectSync({
           if (scanned.has(document)) continue
           scanned.add(document)
           const closure = /\.tex$/i.test(document)
-            ? scanTexDependencyClosure(document, extracted)
+            ? scanTexDependencyClosure(document, extracted, { documentRoots: configuredRoots, companionRoot: /\.tex$/i.test(candidate) ? candidate : document })
             : scanMarkdownDependencyClosure(document, extracted)
           for (const file of closure.files) {
             files.add(file)
@@ -1154,7 +1164,7 @@ export function createGitProjectSync({
         for (const root of generatedRoots) {
           if (/\.pdf$/i.test(root)) continue
           const closure = /\.tex$/i.test(root)
-            ? scanTexDependencyClosure(root, extracted)
+            ? scanTexDependencyClosure(root, extracted, { documentRoots: configuredRoots })
             : scanMarkdownDependencyClosure(root, extracted)
           for (const file of closure.files) documentRoots.add(file)
         }
@@ -2787,12 +2797,24 @@ export function createGitProjectSync({
     // auto-capture cannot introduce a room's shared/bin/extension override.
     const captureFiles = new Set()
     const watchFiles = new Set()
-    const roots = configuredRoots.filter(file => /\.(?:md|markdown|qmd)$/i.test(file))
+    const roots = configuredRoots.filter(file => /\.(?:tex|md|markdown|qmd)$/i.test(file))
     if (!roots.length) return { captureFiles: [], watchFiles: [] }
     const closureConfig = readClosureConfig(sourceDir)
     const config = findQuartoProjectConfigSync(sourceDir, { eligible: isAnyProjectConfig, fallback: true })
     const manifestItems = config ? bookRootsFrom(config.parsed) : []
     for (const root of roots) {
+      if (/\.tex$/i.test(root)) {
+        const closure = scanTexDependencyClosure(root, sourceDir, { exclude: closureConfig.excludes, documentRoots: configuredRoots })
+        const realRoot = fs.realpathSync.native(sourceDir)
+        const excluded = rel => closureConfig.excludes.some(prefix => rel === prefix || rel.startsWith(`${prefix}/`))
+        for (const file of closure.files) {
+          for (const member of diskMemberPaths(file, realRoot, excluded) || []) {
+            if (!isBookLevelPath(member)) captureFiles.add(member)
+            watchFiles.add(member)
+          }
+        }
+        continue
+      }
       const closure = scanMarkdownDependencyClosure(root, sourceDir, {
         diskCapture: true,
         exclude: [...closureConfig.excludes, ...manifestItems.filter(item => item !== root)],
@@ -2823,6 +2845,18 @@ export function createGitProjectSync({
 
   async function watchedMembers() {
     return [...new Set([...(await members()), ...diskSourceMembers().watchFiles])]
+  }
+
+  async function discoverSourceMembers(changed) {
+    const candidates = diskSourceMembers().captureFiles.filter(file => file.endsWith('.lean')
+      && changed.some(raw => {
+        const rel = String(raw).replace(/\\/g, '/')
+        return file === rel || (rel === 'checks' || rel.startsWith('checks/')) && file.startsWith(`${rel}/`)
+      }))
+    if (!candidates.length) return []
+    // The same ordinary Git ignore boundary used by settled capture. A new
+    // backward reference is discoverable without admitting ignored scratch work.
+    return (await git(['--literal-pathspecs', 'ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', ...candidates])).stdout.split('\0').filter(Boolean)
   }
 
   /**
@@ -2881,6 +2915,7 @@ export function createGitProjectSync({
     syncState: () => serialized(syncState),
     members: () => serialized(members),
     watchedMembers: () => serialized(watchedMembers),
+    discoverSourceMembers: changed => serialized(() => discoverSourceMembers(changed)),
     dirtyTrackedMembers: () => serialized(dirtyTrackedMembers),
     setDocumentRoots,
     fetchHead,

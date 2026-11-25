@@ -16,6 +16,9 @@
 // for the daemon as well as on the server.
 import path from 'path'
 import fs from 'fs'
+import { diskMemberPaths } from './markdown-deps.mjs'
+import { isIgnoredSourceDir } from './source-manifest.mjs'
+import { maskLeanNonCode, maskTexComments, parseSymbolicBlocks } from './symbolic-reading.mjs'
 
 // \input{a}  \include{a}  \subfile{a}  \includeonly is a build hint, not a ref.
 const TEX_INPUT_RE = /\\(?:input|include|subfile|subfileinclude)\s*\{([^}]+)\}/g
@@ -50,6 +53,91 @@ function isExternal(ref) {
 function stripComments(content) {
   return String(content || '').replace(/(^|[^\\])%.*$/gm, '$1')
 }
+
+function excludedReadingPath(file) {
+  return String(file).split('/').some(part => part === 'scratch' || part === 'old' || part.startsWith('.') || isIgnoredSourceDir(part))
+}
+
+// checks/<paper-stem>/ selects the owner; a companion's own filename need not
+// match any label. Its blocks point backwards into that owner's reached TeX.
+// Both the dependency walk and immutable reader use these same associations.
+export function symbolicCompanionAssociations(sources, companions, { mainFile, documentRoots = [mainFile] } = {}) {
+  if (typeof mainFile !== 'string' || !mainFile.endsWith('.tex')) return []
+  const stem = path.posix.basename(mainFile, '.tex')
+  const owners = [...new Set([...documentRoots, mainFile])].filter(file =>
+    typeof file === 'string' && file.endsWith('.tex') && path.posix.basename(file, '.tex') === stem)
+  // checks/<paper-stem> owns a reading; labels select blocks within that owner.
+  // Two declared roots with the same stem cannot be distinguished by this convention.
+  if (owners.length !== 1) return []
+  const prefix = `checks/${stem}/`
+  const definitions = new Map()
+  for (const { file, content } of sources) {
+    if (!/\.tex$/i.test(file) || excludedReadingPath(file)) continue
+    for (const match of maskTexComments(content).matchAll(/\\label\s*\{([^{}]+)\}/g)) {
+      const label = match[1].trim()
+      const found = definitions.get(label) || []
+      found.push(file)
+      definitions.set(label, found)
+    }
+  }
+  const associations = []
+  for (const companion of companions) {
+    if (!companion.file.startsWith(prefix) || !companion.file.endsWith('.lean') || excludedReadingPath(companion.file)) continue
+    for (const label of new Set(parseSymbolicBlocks(companion.content).map(block => block.label))) {
+      const files = definitions.get(label)
+      if (files?.length === 1) associations.push({ file: files[0], label, path: companion.file })
+    }
+  }
+  return associations
+}
+
+function addSymbolicDependencies(root, sources, assets, exclude, mainFile, documentRoots) {
+  let realRoot
+  try { realRoot = fs.realpathSync.native(root) } catch { return }
+  const excluded = rel => excludedReadingPath(rel)
+    || exclude.some(prefix => rel === prefix || rel.startsWith(`${prefix.replace(/\/$/, '')}/`))
+  const confined = rel => diskMemberPaths(rel, realRoot, excluded)
+  const companions = []
+  const visit = rel => {
+    if (!confined(rel)) return
+    let entries
+    try { entries = fs.readdirSync(path.join(realRoot, rel), { withFileTypes: true }) } catch { return }
+    for (const entry of entries) {
+      const file = `${rel}/${entry.name}`
+      if (excluded(file)) continue
+      // No directory-link traversal: it can cycle or alias the same companion.
+      if (entry.isDirectory()) visit(file)
+      else if (entry.name.endsWith('.lean') && confined(file)) {
+        try { companions.push({ file, content: fs.readFileSync(path.join(realRoot, file), 'utf8') }) } catch { /* Not a readable source. */ }
+      }
+    }
+  }
+  visit('checks')
+  const reached = sources.filter(source => confined(source.file))
+  const pending = symbolicCompanionAssociations(reached, companions, { mainFile, documentRoots }).map(item => item.path)
+  const seen = new Set()
+  while (pending.length) {
+    const file = pending.shift()
+    if (seen.has(file)) continue
+    seen.add(file)
+    const members = confined(file)
+    if (!members) continue
+    let content
+    try {
+      if (!fs.statSync(path.join(realRoot, file)).isFile()) continue
+      content = fs.readFileSync(path.join(realRoot, file), 'utf8')
+    } catch { continue }
+    for (const member of members) assets.add(member)
+    // Lean's literal module name identifies one local source file. Do not
+    // search installed packages, .lake, or sweep a module's sibling directory.
+    for (const match of maskLeanNonCode(content).matchAll(/^[ \t]*(?:public[ \t]+)?import[ \t]+([^\n]+)/gm)) {
+      for (const module of match[1].trim().split(/\s+/)) {
+        if (/^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/.test(module)) pending.push(`${module.replace(/\./g, '/')}.lean`)
+      }
+    }
+  }
+}
+
 
 function projectRelativeRef(raw) {
   const ref = String(raw || '').trim().replace(/^["']|["']$/g, '')
@@ -145,12 +233,13 @@ export function scanTexDeps(content) {
 // resolve to nothing so the caller can report them rather than silently
 // dropping them — a reference to a file that is not there is a real defect in
 // the document, and the source validator already has a channel for it.
-export function scanTexDependencyClosure(mainFile, sourceDir) {
+export function scanTexDependencyClosure(mainFile, sourceDir, { exclude = [], documentRoots = [mainFile], companionRoot = mainFile } = {}) {
   const root = path.resolve(sourceDir)
   const main = String(mainFile || '').replace(/\\/g, '/').replace(/^\/+/, '')
   const tex = new Set()
   const assets = new Set()
   const missing = []
+  const sources = []
   const queue = [main]
   // The directory LaTeX would compile from: the main file's own. The resolver
   // used to try only the including file's directory and the project root, which
@@ -174,6 +263,7 @@ export function scanTexDependencyClosure(mainFile, sourceDir) {
       continue
     }
     tex.add(rel)
+    sources.push({ file: rel, content })
     const baseDir = path.dirname(abs)
     for (const dep of scanTexDeps(content)) {
       const targetRel = resolveWithExtensions([mainDir, baseDir, root], root, dep.ref, dep.implicit)
@@ -190,6 +280,8 @@ export function scanTexDependencyClosure(mainFile, sourceDir) {
       }
     }
   }
+
+  addSymbolicDependencies(root, sources, assets, exclude, companionRoot, documentRoots)
 
   return {
     mainFile: main,

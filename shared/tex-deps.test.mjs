@@ -1,10 +1,76 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { scanTexDependencyClosure } from './tex-deps.mjs'
+import { scanTexDependencyClosure, symbolicCompanionAssociations } from './tex-deps.mjs'
+
+test('Lean files associate backwards with all unique active labels, not their filename', () => {
+  const sources = [
+    { file: 'paper.tex', content: String.raw`\label{lemma:first} \label{eq:step} %\label{old:label}` },
+    { file: 'scratch/draft.tex', content: String.raw`\label{lemma:first}` },
+    { file: 'old/paper.tex', content: String.raw`\label{eq:step}` },
+  ]
+  const companions = [{ file: 'checks/paper/unrelated-name.lean', content: String.raw`
+import Mathlib
+-- ---- \ref{lemma:first} (i) ----
+-- > x = x
+-- ---- \ref{eq:step} ----
+-- > y = y
+-- ---- \ref{old:label} ----
+/- -- ---- \ref{not:active} ---- -/
+` }]
+  assert.deepEqual(symbolicCompanionAssociations(sources, companions, { mainFile: 'paper.tex' }), [
+    { file: 'paper.tex', label: 'lemma:first', path: companions[0].file },
+    { file: 'paper.tex', label: 'eq:step', path: companions[0].file },
+  ])
+  assert.deepEqual(symbolicCompanionAssociations([...sources, { file: 'second.tex', content: String.raw`\label{lemma:first} \label{eq:step}` }], companions, { mainFile: 'paper.tex' }), [])
+})
+
+test('Lean admission is confined to reached labels and local imports, not other checks or Python', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-lean-deps-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const put = (file, text) => {
+    mkdirSync(join(dir, file, '..'), { recursive: true })
+    writeFileSync(join(dir, file), text)
+  }
+  put('paper.tex', String.raw`\input{body} % \label{commented}`)
+  put('body.tex', String.raw`\label{lemma:bound}`)
+  put('other.tex', String.raw`\label{lemma:other}`)
+  put('checks/paper/reading.lean', String.raw`import Mathlib
+import Support.Facts
+-- ---- \ref{lemma:bound} (i) ----
+-- > x = x
+`)
+  put('Support/Facts.lean', 'import Support.Base\n')
+  put('Support/Base.lean', 'def exactFact := 1\n')
+  put('Support/Unused.lean', 'def unrelated := 2\n')
+  put('checks/other/reading.lean', String.raw`-- ---- \ref{lemma:other} ----`)
+  put('checks/paper/commented.lean', String.raw`-- ---- \ref{commented} ----`)
+  put('checks/old/reading.lean', String.raw`-- ---- \ref{lemma:bound} ----`)
+  put('checks/paper/old.py', 'raise RuntimeError("must not execute or admit")\n')
+  put('checks/verify_quotes.py', 'raise RuntimeError("not a Lean dependency")\n')
+  assert.deepEqual(scanTexDependencyClosure('paper.tex', dir).files, [
+    'Support/Base.lean', 'Support/Facts.lean', 'body.tex', 'checks/paper/reading.lean', 'paper.tex',
+  ])
+  assert.deepEqual(scanTexDependencyClosure('other.tex', dir).files, ['checks/other/reading.lean', 'other.tex'])
+  assert.deepEqual(scanTexDependencyClosure('paper.tex', dir, { exclude: ['checks'] }).files, ['body.tex', 'paper.tex'])
+})
+
+test('companion and support symlinks cannot admit bytes outside the project', t => {
+  const parent = mkdtempSync(join(tmpdir(), 'tlda-lean-confined-'))
+  t.after(() => rmSync(parent, { recursive: true, force: true }))
+  const dir = join(parent, 'project')
+  mkdirSync(join(dir, 'checks/paper'), { recursive: true })
+  writeFileSync(join(dir, 'paper.tex'), String.raw`\label{lemma:bound}`)
+  writeFileSync(join(parent, 'outside.lean'), String.raw`-- ---- \ref{lemma:bound} ----`)
+  symlinkSync(join(parent, 'outside.lean'), join(dir, 'checks/paper/outside.lean'))
+  writeFileSync(join(dir, 'checks/paper/inside.lean'), String.raw`import Outside
+-- ---- \ref{lemma:bound} ----`)
+  symlinkSync(join(parent, 'outside.lean'), join(dir, 'Outside.lean'))
+  assert.deepEqual(scanTexDependencyClosure('paper.tex', dir).files, ['checks/paper/inside.lean', 'paper.tex'])
+})
 
 test('local document class and bibliography style belong to the TeX dependency closure', t => {
   const dir = mkdtempSync(join(tmpdir(), 'tlda-tex-deps-'))
@@ -117,4 +183,43 @@ test('an SVG-authored figure excludes its generated PDF and bounding-box compani
     'figures/errors-combined-error.svg',
     'main.tex',
   ])
+})
+
+test('independent root owners cannot borrow companions through equal labels', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-lean-owners-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  for (const owner of ['alpha', 'beta']) {
+    mkdirSync(join(dir, 'checks', owner), { recursive: true })
+    writeFileSync(join(dir, `${owner}.tex`), String.raw`\label{lemma:same} \label{eq:cross}`)
+    writeFileSync(join(dir, 'checks', owner, 'different-name.lean'), String.raw`-- ---- \ref{lemma:same} ----
+-- ---- \ref{eq:cross} ----`)
+  }
+  for (const owner of ['alpha', 'beta']) {
+    assert.deepEqual(scanTexDependencyClosure(`${owner}.tex`, dir).files,
+      [`${owner}.tex`, `checks/${owner}/different-name.lean`])
+  }
+  mkdirSync(join(dir, 'nested'))
+  writeFileSync(join(dir, 'nested/alpha.tex'), String.raw`\label{lemma:same}`)
+  assert.deepEqual(scanTexDependencyClosure('alpha.tex', dir,
+    { documentRoots: ['alpha.tex', 'nested/alpha.tex'] }).files, ['alpha.tex'], 'colliding owner stems remain unadmitted')
+})
+
+test('public import follows the same confined local source closure as import', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-lean-public-import-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  mkdirSync(join(dir, 'checks/paper'), { recursive: true })
+  mkdirSync(join(dir, 'Support'))
+  writeFileSync(join(dir, 'paper.tex'), String.raw`\label{lemma:bound}`)
+  writeFileSync(join(dir, 'checks/paper/reading.lean'), String.raw`module
+public import Support.Facts
+-- public import Support.Unused
+/- public import Support.Unused -/
+-- ---- \ref{lemma:bound} ----`)
+  writeFileSync(join(dir, 'Support/Facts.lean'), 'module\npublic import Support.Base\n')
+  writeFileSync(join(dir, 'Support/Base.lean'), 'module\npublic def fact := 1\n')
+  writeFileSync(join(dir, 'Support/Unused.lean'), 'module\npublic def unused := 2\n')
+  assert.deepEqual(scanTexDependencyClosure('paper.tex', dir).files,
+    ['Support/Base.lean', 'Support/Facts.lean', 'checks/paper/reading.lean', 'paper.tex'])
+  assert.deepEqual(scanTexDependencyClosure('paper.tex', dir, { exclude: ['Support'] }).files,
+    ['checks/paper/reading.lean', 'paper.tex'])
 })

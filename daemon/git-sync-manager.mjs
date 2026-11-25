@@ -20,7 +20,24 @@ import { installSandboxPush } from './sandbox-push.mjs'
 const defaultExecFile = promisify(execFileCb)
 const watchSourceTree = (root, onChange) => fs.watch(root, { recursive: true, persistent: true }, onChange)
 
-export function createRuntimeSourceWatcher({ sourceDir, watchedMembers, membersReady = () => true, note, watch = watchSourceTree }) {
+export function createRuntimeSourceWatcher({ sourceDir, watchedMembers, membersReady = () => true, note, watch = watchSourceTree, discoverMembers = null, onDiscoveryError = () => {} }) {
+  const pending = new Set()
+  let discovering = false
+  const discover = () => {
+    if (discovering || !pending.size) return
+    discovering = true
+    setImmediate(async () => {
+      const changed = [...pending]
+      pending.clear()
+      try {
+        for (const file of await discoverMembers(changed)) {
+          watchedMembers.add(file)
+          note(file)
+        }
+      } catch (error) { onDiscoveryError(error) }
+      finally { discovering = false; discover() }
+    })
+  }
   return watch(sourceDir, (_eventType, filename) => {
     if (filename == null) {
       note(watchedMembers.values().next().value || path.join(sourceDir, '__tlda_ambiguous_source_event__'))
@@ -32,6 +49,17 @@ export function createRuntimeSourceWatcher({ sourceDir, watchedMembers, membersR
     // writes must never feed the edit cluster back into itself.
     const relative = path.relative(sourceDir, file).split(path.sep)
     if (watchedMembers.has(file) || (!membersReady() && !relative.includes('.git'))) note(file)
+    else if (discoverMembers && !relative.includes('..') && !relative.includes('.git')) {
+      // The recursive parent subscription also reports a newly created checks
+      // directory. Its files can already exist before the OS installs the child
+      // watch, so resolve that bounded subtree as well as individual Lean saves.
+      const lean = file.endsWith('.lean')
+      let checksDirectory = false
+      if (relative[0] === 'checks') {
+        try { checksDirectory = fs.statSync(file).isDirectory() } catch { /* Removed. */ }
+      }
+      if (lean || checksDirectory) { pending.add(file); discover() }
+    }
   })
 }
 
@@ -604,6 +632,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       bindingId: item.bindingId,
       remote: projectRemoteUrl(item.project),
       documentRoots: item.documentRoots || [],
+      mainFile: item.mainFile || null,
       preserveAcceptedBuildTree,
       log,
       // sourceDir rides along because the members in `event` are project-relative
@@ -890,6 +919,11 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         watchedMembers,
         membersReady: () => watchedMembers.size > 0,
         note: file => cluster.note(file),
+        discoverMembers: async files => {
+          const found = await sync.discoverSourceMembers(files.map(file => path.relative(item.sourceDir, file)))
+          return runtimeIsActive(runtime) ? found.map(file => path.join(item.sourceDir, file)) : []
+        },
+        onDiscoveryError: error => log.warn(`${item.project}: source membership discovery failed: ${error.message}`),
         watch,
       })
       watcher.on('error', error => log.warn(`${item.project}: source watcher failed: ${error.message}`))
@@ -989,7 +1023,15 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     if (item.sourceOwner) {
       return Promise.reject(new Error(`projection ${item.project} has no runtime; source owner ${item.sourceOwner} is the sole watcher`))
     }
-    if (runtimes.has(item.project)) return Promise.resolve(runtimes.get(item.project))
+    if (runtimes.has(item.project)) {
+      const runtime = runtimes.get(item.project)
+      if (Object.hasOwn(item, 'mainFile') && (item.mainFile ?? null) !== (runtime.item.mainFile ?? null)) {
+        runtime.item.mainFile = item.mainFile
+        runtime.sync.setDocumentRoots(item.documentRoots || [], { mainFile: item.mainFile })
+        return runtime.refreshWatchedMembers().then(() => runtime)
+      }
+      return Promise.resolve(runtime)
+    }
     let reservation = starts.get(item.project)
     if (!reservation) {
       reservation = {}
@@ -1084,7 +1126,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       runtime.cancelBranchRefusal()
       Object.assign(runtime.item, value)
       runtime.item[bindingGeneration] = generation
-      runtime.sync.setDocumentRoots(value.documentRoots || [])
+      runtime.sync.setDocumentRoots(value.documentRoots || [], { mainFile: runtime.item.mainFile })
     }
     // A binding change resets the recovery-probe backoff timing, so the next
     // sweep re-probes promptly instead of waiting out a window computed for
@@ -1282,7 +1324,8 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
           current = { ...item, documentRoots: project.documentRoots }
         }
         try {
-          prepared.push(await start({ ...current, mainFile: project?.mainFile || current.mainFile || null }, { prepareOnly: true, deferRemotePoll: !prepareOnly }))
+          const mainFile = project && Object.hasOwn(project, 'mainFile') ? project.mainFile : current.mainFile || null
+          prepared.push(await start({ ...current, mainFile }, { prepareOnly: true, deferRemotePoll: !prepareOnly }))
         } catch (error) {
           if (error.code === 'ERR_SOURCE_START_CANCELLED') continue
           await reportSourceStartupWarning(item, `watcher initialization failed: ${error.message}`)
@@ -1424,6 +1467,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         bindingId: item.bindingId,
         remote: projectRemoteUrl(item.project),
         documentRoots: item.documentRoots || [],
+        mainFile: item.mainFile || null,
         log,
         onSubmitted: event => onProposalSubmitted({ project: item.project, sourceDir: item.sourceDir, ...event }),
         // A projection revision is derived from its owner's; the act is
