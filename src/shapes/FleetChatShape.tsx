@@ -2311,12 +2311,14 @@ function ThreadChatOperationView({
   currentProject,
   host,
   restoreExpansions,
+  expandedRows,
   forgetExpansion,
 }: {
   descriptor: any
   renderCtx: any
   currentProject?: string
   host: HTMLElement
+  expandedRows: Set<string>
   restoreExpansions: (root: HTMLElement) => void
   forgetExpansion: (moreRows: HTMLElement, index: number) => void
 }) {
@@ -2381,9 +2383,9 @@ function ThreadChatOperationView({
   useLayoutEffect(() => {
     const root = viewRef.current
     if (!root || !html) return
-    const roots = mountFoldCollapses(root)
+    const roots = mountFoldCollapses(root, expandedRows)
     return () => { for (const r of roots) r.unmount() }
-  }, [html])
+  }, [html, expandedRows])
 
   // Two controls, which is what "1 expand and one collapsed" meant: the gap
   // marker in the middle expands, and this floats at the left edge to collapse.
@@ -2450,6 +2452,16 @@ function LcCollapseButton({ host, onCollapse }: {
   return <button ref={ref} type="button" className="semantic-operation-collapse" onPointerUp={onCollapse}>Collapse</button>
 }
 
+function setReasoningExpanded(fold: HTMLElement, open: boolean) {
+  fold.classList.toggle('activity-reasoning-folded', !open)
+  const short = fold.querySelector<HTMLElement>(':scope > .reasoning-short')
+  const full = fold.querySelector<HTMLElement>(':scope > .reasoning-full')
+  const expand = fold.querySelector<HTMLElement>(':scope > .reasoning-expand')
+  if (short) short.style.display = open ? 'none' : ''
+  if (full) full.style.display = open ? '' : 'none'
+  if (expand) expand.style.display = open ? 'none' : ''
+}
+
 // Closes one fold the way its own expand control left it open. Each fold kept
 // its own expand; this is the other half, run by the floating control.
 function closeFold(fold: HTMLElement, kind: string) {
@@ -2460,13 +2472,7 @@ function closeFold(fold: HTMLElement, kind: string) {
     const toggle = fold.querySelector(':scope > .code-block-header .code-block-toggle') as HTMLElement | null
     if (!body && toggle) toggle.click()
   } else if (kind === 'reasoning') {
-    fold.classList.add('activity-reasoning-folded')
-    const short = fold.querySelector(':scope > .reasoning-short') as HTMLElement | null
-    const full = fold.querySelector(':scope > .reasoning-full') as HTMLElement | null
-    const expand = fold.querySelector(':scope > .reasoning-expand') as HTMLElement | null
-    if (short) short.style.display = ''
-    if (full) full.style.display = 'none'
-    if (expand) expand.style.display = ''
+    setReasoningExpanded(fold, false)
   } else if (kind === 'tool-line') {
     if (!fold.classList.contains('tool-line-expanded')) return
     fold.classList.remove('tool-line-expanded')
@@ -2480,12 +2486,23 @@ function closeFold(fold: HTMLElement, kind: string) {
 // Mounts the floating collapse into every fold shell under `root`. The row
 // mounts the folds it draws; a thread card mounts the folds inside the rows it
 // reads, which arrive after the row's own pass.
-function mountFoldCollapses(root: HTMLElement) {
+function mountFoldCollapses(root: HTMLElement, expandedRows: Set<string>) {
   const roots: any[] = []
   root.querySelectorAll<HTMLElement>('.fold-collapse-shell').forEach(shell => {
     const fold = shell.parentElement
     if (!fold || shell.dataset.foldMounted) return
     shell.dataset.foldMounted = '1'
+    const opener = fold.querySelector<HTMLElement>(':scope > .reasoning-expand')
+    const reasoningKey = JSON.stringify([
+      fold.closest<HTMLElement>('[data-item-key]')?.dataset.itemKey,
+      fold.closest<HTMLElement>('[data-semantic-key]')?.dataset.semanticKey,
+      'reasoning', fold.dataset.foldId,
+    ])
+    const remember = () => expandedRows.add(reasoningKey)
+    if (opener) {
+      if (expandedRows.has(reasoningKey)) setReasoningExpanded(fold, true)
+      opener.addEventListener('click', remember)
+    }
     const reactRoot = createRoot(shell)
     reactRoot.render(
       <LcCollapseButton
@@ -2494,12 +2511,17 @@ function mountFoldCollapses(root: HTMLElement) {
           stopEventPropagation(event)
           const scroller = fold.closest('.fleet-chat-log') as HTMLElement | null
           const controlY = collapseControlY(shell.querySelector('.semantic-operation-collapse') as HTMLElement | null)
+          if (opener) expandedRows.delete(reasoningKey)
           closeFold(fold, shell.dataset.foldKind || '')
           landCollapsedRemnant(scroller, fold, controlY)
         }}
       />,
     )
-    roots.push({ unmount: () => { delete shell.dataset.foldMounted; reactRoot.unmount() } })
+    roots.push({ unmount: () => {
+      opener?.removeEventListener('click', remember)
+      delete shell.dataset.foldMounted
+      reactRoot.unmount()
+    } })
   })
   return roots
 }
@@ -3950,6 +3972,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
               renderCtx={semanticRenderCtx}
               currentProject={currentProject}
               host={body}
+              expandedRows={expanded}
               restoreExpansions={restorePrettyExpansions}
               forgetExpansion={(moreRows, index) => {
                 expanded.delete(prettyFoldKey(itemKey, moreRows, index))
@@ -3996,7 +4019,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
       )
       lcRoots.push(root)
     })
-    const foldRoots = mountFoldCollapses(el)
+    const foldRoots = mountFoldCollapses(el, expanded)
     // Restore delegation-body expand state (each card keyed by index within the row)
     el.querySelectorAll('.lc-more').forEach((more, i) => {
       if (expanded.has(`${itemKey}:lc:${i}`)) {

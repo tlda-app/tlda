@@ -1481,7 +1481,9 @@ export function renderActivityGroup(group, ctx) {
       }
       const previewText = allLines.length > 3 ? allLines.slice(0, 3).join('\n') : `${fullText.slice(0, 240)}…`
       const previewBody = ctx.renderMarkdown ? ctx.renderMarkdown(esc(previewText)) : esc(previewText)
-      return `<div class="activity-reasoning-block activity-reasoning-folded fold-collapsible" style="--fold-lines:3">`
+      const first = seg.items[0]
+      const foldId = first._dbId ?? first._tempId ?? first.timestamp ?? segIndex
+      return `<div class="activity-reasoning-block activity-reasoning-folded fold-collapsible" data-fold-id="${esc(String(foldId))}" style="--fold-lines:3">`
         + foldCollapseShell('reasoning')
         + `<div class="reasoning-body reasoning-short">${previewBody}</div>`
         + `<div class="reasoning-body reasoning-full" style="display:none">${body}</div>`

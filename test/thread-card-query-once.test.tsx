@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
@@ -36,7 +37,7 @@ registerHooks({
   },
 })
 
-const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/' })
+const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/', runScripts: 'dangerously' })
 Reflect.set(dom.window, '__TLDA_CONFIG__', {
   name: 'test',
   database: { http: 'http://localhost', ws: 'ws://localhost' },
@@ -129,11 +130,10 @@ function rowHtml(after: number, input: Record<string, unknown> = { agent: 'skip'
   return `<div class="chat-activity-inline-wrap">${renderActivityGroup(group, renderCtx())}</div>`
 }
 
-function mountRow() {
+function mountRow(expandedRowsRef = { current: new Set<string>() }) {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
-  const expandedRowsRef = { current: new Set<string>() }
   const postProcess = (html: string) => html
   const render = (html: string, ctx = renderCtx()) => act(async () => {
     root.render(
@@ -241,5 +241,32 @@ test('a thread card searches again when its arguments change, once per change', 
 
   assert.equal(calls.length, 2, `searches issued: ${calls.length}`)
   assert.notEqual(calls[0][2].since, calls[1][2].since)
+  await row.unmount()
+})
+
+test('an open recorded reasoning block survives updated activity and virtual row remount until closed', async () => {
+  const stored = JSON.parse(readFileSync(new URL('../tests/fixtures/fold-collapse-recorded-events.json', import.meta.url), 'utf8'))
+  const event = stored.events.find((e: any) => e.id === 10669115)
+  const thinking = { _dbId: event.id, from: event.agent, timestamp: event.ts, _toolName: event.tool, _toolArg: event.arg }
+  const render = (more: string) => renderActivityGroup([{ ...thinking, _toolArg: thinking._toolArg + more }], renderCtx())
+  const remembered = { current: new Set<string>() }
+  let row = mountRow(remembered)
+  const full = () => row.container.querySelector<HTMLElement>('.reasoning-full')!
+  await row.render(render(''))
+  assert.equal(full().style.display, 'none')
+  row.container.querySelector<HTMLElement>('.reasoning-expand')!.click()
+  assert.equal(full().style.display, '')
+  await row.render(render(' continued'))
+  assert.equal(full().style.display, '')
+  assert.match(full().textContent!, /continued/)
+  await row.unmount()
+  row = mountRow(remembered)
+  await row.render(render(' continued again'))
+  assert.equal(full().style.display, '')
+  await act(async () => {
+    row.container.querySelector('.semantic-operation-collapse')!.dispatchEvent(new dom.window.Event('pointerup', { bubbles: true }))
+  })
+  await row.render(render(' done'))
+  assert.equal(full().style.display, 'none')
   await row.unmount()
 })

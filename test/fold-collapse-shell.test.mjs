@@ -76,9 +76,9 @@ test('a long bash command (activity#10680918) folds with the floating collapse',
 
 test('the fold control is the thread card\'s control, mounted for every fold', () => {
   const source = readFileSync(new URL('../src/shapes/FleetChatShape.tsx', import.meta.url), 'utf8')
-  assert.match(source, /function mountFoldCollapses\(root: HTMLElement\)/)
+  assert.match(source, /function mountFoldCollapses\(root: HTMLElement, expandedRows: Set<string>\)/)
   assert.match(source, /<LcCollapseButton\s+host=\{fold\}/)
-  assert.match(source, /const foldRoots = mountFoldCollapses\(el\)/)
-  assert.match(source, /const roots = mountFoldCollapses\(root\)/)
+  assert.match(source, /const foldRoots = mountFoldCollapses\(el, expanded\)/)
+  assert.match(source, /const roots = mountFoldCollapses\(root, expandedRows\)/)
   assert.match(source, /build-result-card \$\{statusCls\}\$\{openCls\}\$\{hasDetails \? ' fold-collapsible' : ''\}/)
 })
