@@ -507,7 +507,8 @@ function viewUploadCache(recordPath, artifactId) {
       };
       let found = null;
       try {
-        const { files = [] } = await serverFetch(`/api/projects/${encodeURIComponent(doc)}/files`);
+        const pinnedFile = pinned && Boolean(args.file);
+        const { files = [] } = pinnedFile ? {} : await serverFetch(`/api/projects/${encodeURIComponent(doc)}/files`);
         // Every root's rendered files: the source maps' page index carries
         // each target's .tex files with their project-relative paths, which
         // the bare file listing does not include for TeX projects.
@@ -518,7 +519,7 @@ function viewUploadCache(recordPath, artifactId) {
         const candidates = [...new Set(selectedFiles)].filter(candidate => typeof candidate === 'string' &&
           candidate.endsWith('.tex') && !path.win32.isAbsolute(candidate) && !candidate.startsWith('/') && !candidate.includes('\\') &&
           !candidate.includes('\0') && !candidate.split('/').includes('..') &&
-          inventory.includes(candidate));
+          (pinnedFile || inventory.includes(candidate)));
         const labels = [...new Set([...(pinned ? [q] : []), ...matches.map(item => item.entry.label), e.label])];
         const patterns = labels.map(label => {
           const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -546,13 +547,20 @@ function viewUploadCache(recordPath, artifactId) {
           const candidates = [];
           for (const item of matches) {
             const declarations = (hits.get(item.entry.label) || []).filter(hit => filesOf(item).includes(hit.file));
-            if (declarations.length !== 1 || !verifies(item, declarations[0])) continue;
-            const { file, line } = declarations[0];
-            const { root, sourceRevision, input, acceptSeq } = item.map.publication;
-            candidates.push({ target: item.texBase, root, file, line, label: item.entry.label,
-              number: item.entry.number, localPage: item.entry.page, producer: { sourceRevision, input, acceptSeq } });
+            for (const hit of declarations) {
+              // A file selector must resolve a single declaration within its file.
+              if (declarations.some(other => other !== hit && other.file === hit.file)) continue;
+              const choice = { target: item.texBase, root: rootOf(item.texBase), file: hit.file, line: hit.line,
+                label: hit.label, sourceRevision: hit.sourceRevision, compiledPageStatus: 'unavailable' };
+              if (declarations.length === 1 && verifies(item, hit)) {
+                const { sourceRevision, input, acceptSeq } = item.map.publication;
+                Object.assign(choice, { compiledPageStatus: 'verified', number: item.entry.number,
+                  localPage: item.entry.page, producer: { sourceRevision, input, acceptSeq } });
+              }
+              candidates.push(choice);
+            }
           }
-          return { isError: true, content: [{ type: 'text', text: `ref: ambiguous compiled label "${q}". Verified choices: ${JSON.stringify(candidates)}` }],
+          return { isError: true, content: [{ type: 'text', text: `ref: ambiguous compiled label "${q}". Source choices: ${JSON.stringify(candidates)}` }],
             structuredContent: { candidates } };
         }
         const declarations = labels.map(label => hits.get(label)).find(Boolean) || [];
