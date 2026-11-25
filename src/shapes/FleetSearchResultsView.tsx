@@ -1,5 +1,5 @@
 import type React from 'react'
-import { memo, useLayoutEffect, useRef } from 'react'
+import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { stopEventPropagation } from 'tldraw'
 import type { Editor } from 'tldraw'
 import { createDocCardBeside, docPlaceCard } from './InlineDocShape'
@@ -16,7 +16,7 @@ const SEARCH_GROUP_INITIAL_LIMIT = 6
 
 // Preserve the result's DOM (including selection and opened folds) when a
 // parent update produces the same HTML. A fresh innerHTML prop rewrites it.
-type MountResultFolds = (root: HTMLElement) => () => void
+type MountResultFolds = (root: HTMLElement, portals: React.ReactPortal[]) => () => void
 
 const SearchResultBody = memo(function SearchResultBody({ html, resultKey, mount }: {
   html: string
@@ -24,10 +24,23 @@ const SearchResultBody = memo(function SearchResultBody({ html, resultKey, mount
   mount: MountResultFolds
 }) {
   const ref = useRef<HTMLDivElement>(null)
+  const contents = useMemo(() => ({ __html: html }), [html])
+  const [controls, setControls] = useState<React.ReactPortal[] | null>(null)
   useLayoutEffect(() => {
-    if (ref.current) return mount(ref.current)
+    if (!ref.current) return
+    // The result owns the buttons in its rendered HTML shells. React removes
+    // the portals with this result, including during a parent-row replacement.
+    const portals: React.ReactPortal[] = []
+    const cleanup = mount(ref.current, portals)
+    setControls(portals.length ? portals : null)
+    return cleanup
   }, [html, resultKey, mount])
-  return <div ref={ref} data-search-result-key={resultKey} dangerouslySetInnerHTML={{ __html: html }} />
+  return (
+    <>
+      <div ref={ref} data-search-result-key={resultKey} dangerouslySetInnerHTML={contents} />
+      {controls}
+    </>
+  )
 })
 
 // A bare onPointerUp fires on ANY release over the element — including a

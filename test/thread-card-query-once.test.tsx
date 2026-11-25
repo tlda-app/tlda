@@ -521,7 +521,13 @@ test('semantic continuation appends older results without moving or reopening a 
   }
 })
 
-test('standalone search restores a delegate fold on result replacement and remembers its explicit close', async () => {
+test('standalone search restores a delegate fold on result replacement and remembers its explicit close', async t => {
+  const nestedRootWarnings: string[] = []
+  const logError = console.error
+  t.mock.method(console, 'error', (...args: unknown[]) => {
+    if (String(args[0]).startsWith('Attempted to synchronously unmount a root')) nestedRootWarnings.push(String(args[0]))
+    else logError(...args)
+  })
   const { FleetSearchShapeUtil } = await import('../src/shapes/FleetSearchShape')
   const { EditorProvider, TldrawUiToastsProvider } = await import('tldraw')
   const editor = {
@@ -568,6 +574,19 @@ test('standalone search restores a delegate fold on result replacement and remem
     original.querySelector<HTMLElement>('.lc-expand-btn')!.click()
     assert.equal(original.querySelector<HTMLElement>('.lc-more')!.style.display, '')
     assert.match(original.querySelector('.lc-more')!.textContent!, /Review the draft/)
+    const originalButton = original.querySelector('.semantic-operation-collapse')
+    const originalTitle = original.querySelector('.lc-title')!
+    const range = document.createRange()
+    range.selectNodeContents(originalTitle)
+    const selection = window.getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(range)
+    const selected = selection.toString()
+    assert.ok(selected)
+    await submit()
+    assert.equal(card(2), original)
+    assert.equal(card(2).querySelector('.semantic-operation-collapse'), originalButton)
+    assert.equal(selection.toString(), selected)
     detail = 'Updated result'
     await submit()
     assert.notEqual(card(2), original)
@@ -579,9 +598,10 @@ test('standalone search restores a delegate fold on result replacement and remem
     detail = 'Third result'
     await submit()
     assert.equal(card(2).querySelector<HTMLElement>('.lc-more')!.style.display, 'none')
-    assert.equal(calls.length, 3)
+    assert.equal(calls.length, 4)
   } finally {
     await act(async () => root.unmount())
     container.remove()
   }
+  assert.deepEqual(nestedRootWarnings, [])
 })

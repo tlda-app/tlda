@@ -2496,7 +2496,7 @@ function closeFold(fold: HTMLElement, kind: string) {
 // Mounts the floating collapse into every fold shell under `root`. The row
 // mounts the folds it draws; a thread card mounts the folds inside the rows it
 // reads, which arrive after the row's own pass.
-function mountFoldCollapses(root: HTMLElement, expandedRows: Set<string>) {
+function mountFoldCollapses(root: HTMLElement, expandedRows: Set<string>, resultPortals?: React.ReactPortal[]) {
   const roots: Array<{ unmount: () => void }> = []
   const item = root.closest<HTMLElement>('[data-item-key]')?.dataset.itemKey
   const scope = root.closest<HTMLElement>('[data-semantic-key]')?.dataset.semanticKey
@@ -2581,8 +2581,7 @@ function mountFoldCollapses(root: HTMLElement, expandedRows: Set<string>) {
       clicked = () => remember(fold.classList.toggle('build-result-expanded'))
     }
     control?.addEventListener('click', clicked)
-    const reactRoot = createRoot(shell)
-    reactRoot.render(
+    const button = (
       <LcCollapseButton
         host={fold}
         onCollapse={(event: any) => {
@@ -2593,20 +2592,26 @@ function mountFoldCollapses(root: HTMLElement, expandedRows: Set<string>) {
           closeFold(fold, kind)
           landCollapsedRemnant(scroller, fold, controlY)
         }}
-      />,
+      />
     )
+    let reactRoot: ReturnType<typeof createRoot> | undefined
+    if (resultPortals) resultPortals.push(createPortal(button, shell, key))
+    else {
+      reactRoot = createRoot(shell)
+      reactRoot.render(button)
+    }
     roots.push({ unmount: () => {
       control?.removeEventListener('click', clicked)
       delete shell.dataset.foldMounted
-      reactRoot.unmount()
+      reactRoot?.unmount()
     } })
   })
   return roots
 }
 
 export function useMountResultFolds(expandedRows: Set<string>) {
-  return useCallback((root: HTMLElement) => {
-    const mounts = mountFoldCollapses(root, expandedRows)
+  return useCallback((root: HTMLElement, portals: React.ReactPortal[]) => {
+    const mounts = mountFoldCollapses(root, expandedRows, portals)
     return () => { for (const mount of mounts) mount.unmount() }
   }, [expandedRows])
 }
