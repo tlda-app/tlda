@@ -150,8 +150,8 @@ export function semanticOperationDescriptor(toolName, input, arg, ts, caller = '
   }
 }
 
-function semanticOperationKey(item) {
-  return semanticOperationDescriptor(item?._toolName, item?._toolInput, item?._toolArg, item?.timestamp, item?.from)?.semanticKey || ''
+function toolFailed(item) {
+  return Boolean(item._toolResult?.error) || item._toolStatus === 'error'
 }
 
 function mergeSemanticInspected(host, item) {
@@ -1278,7 +1278,13 @@ export function renderCodeCard(toolName, input, ctx) {
 
 export function dedupTools(toolItems) {
   const editedFiles = new Set()
+  const failedThreadCalls = new Set()
   for (const t of toolItems) {
+    // Keep a failed read's start with its result, even if an identical
+    // successful read arrived between those two records.
+    if (t._toolCallId && toolFailed(t) && semanticOperationKind(t._toolName) === 'thread') {
+      failedThreadCalls.add(t._toolCallId)
+    }
     if ((t._toolName || '').toLowerCase() === 'edit' && t._toolArg) editedFiles.add(t._toolArg)
   }
 
@@ -1286,7 +1292,10 @@ export function dedupTools(toolItems) {
   for (let i = 0; i < toolItems.length; i++) {
     const t = toolItems[i]
     const key = t._viewMailboxId ? `view:${t._viewMailboxId}` : (t._toolName || '') + ':' + (t._toolArg || '')
-    const semanticKey = semanticOperationKey(t)
+    const operation = semanticOperationDescriptor(t._toolName, t._toolInput, t._toolArg, t.timestamp, t.from)
+    const isThread = operation?.kind === 'thread'
+    const failedThread = isThread && (toolFailed(t) || failedThreadCalls.has(t._toolCallId))
+    const semanticKey = failedThread ? '' : operation?.semanticKey || ''
     const prev = result.length ? result[result.length - 1] : null
     const name = (t._toolName || '').toLowerCase()
     if (name === 'read' && editedFiles.has(t._toolArg)) continue
@@ -1332,7 +1341,7 @@ export function dedupTools(toolItems) {
       })
       continue
     }
-    if (t._prettyResult) {
+    if (t._prettyResult && !failedThread) {
       const host = result.find(r => (semanticKey ? r._semanticKey === semanticKey : r._key === key) && !r._prettyResult)
       if (host) { mergePrettyResultOntoHost(host, t); host._count++; if (semanticKey) mergeSemanticInspected(host, t); continue }
     }
@@ -1349,15 +1358,21 @@ export function dedupTools(toolItems) {
     // it into the row for that call rather than drawing the call twice.
     const sameCall = t._toolCallId ? result.find(r => r._toolCallId === t._toolCallId) : null
     if (sameCall) {
-      if (t._toolStatus === 'completed' && sameCall._toolStatus !== 'completed') {
+      if (failedThread && toolFailed(t)) {
+        sameCall._toolStatus = 'error'
+        if (t._toolDuration != null) sameCall._toolDuration = t._toolDuration
+      } else if (t._toolStatus === 'completed' && sameCall._toolStatus !== 'completed' && !failedThread) {
         sameCall._toolStatus = 'completed'
         if (t._toolDuration != null) sameCall._toolDuration = t._toolDuration
       }
       mergePrettyResultOntoHost(sameCall, t)
-      if (t._toolResult) sameCall._toolResult = t._toolResult
+      const keepRecordedError = failedThread && sameCall._toolResult?.error && !t._toolResult?.error
+      if (t._toolResult && !keepRecordedError) sameCall._toolResult = t._toolResult
       continue
     }
-    if (prev && prev._key === key) {
+    // Different thread inputs often have the same empty argument summary.
+    // Only the descriptor or the actual call ID above can join these reads.
+    if (!isThread && prev && prev._key === key) {
       // One call, not two. Every tool call is recorded when it starts and again
       // when its result lands, with the same name and the same arguments, so
       // counting both is how `x2` came to mean one Bash command. The completion
@@ -1622,7 +1637,7 @@ export function renderActivityGroup(group, ctx) {
         : ''
       const durationStr = formatActivityDuration(t._toolDuration ?? t.duration)
       const durationHtml = durationStr ? `<span class="tool-duration">${esc(durationStr)}</span>` : ''
-      const failed = Boolean(t._toolResult?.error) || t._toolStatus === 'error'
+      const failed = toolFailed(t)
       // For a propose_edit the diff card already shows the change; its result text
       // ("**Proposal proposal-N**…") is only consumed to extract the id above, so
       // don't also render it as a raw result block under the card.
