@@ -27,7 +27,7 @@ import { parseDocPlace } from '../../shared/doc-place.mjs'
 import { resolveSlideFrame } from '../slideFramePlace'
 import { log } from '../logger'
 import { SlideIframePreview } from '../overlays/SlideIframePreview'
-import type { PaperLink } from '../leanReading'
+import { pinnedSourceUrl, type PaperLink } from '../leanReading'
 import { SharedFileBody } from './SharedFileBody'
 import { documentSourceFile } from './document-download.mjs'
 import type { AnnotationViewerSlideFrame } from '../wm/annotation-viewer-surface'
@@ -156,6 +156,23 @@ export function createDocCard(
     meta: { createdAt: Date.now(), ...(card.reading && { leanReading: card.reading }) },
   } as unknown as Parameters<Editor['createShape']>[0])
   return id
+}
+
+/** Both paper activations create the ordinary dismissible, version-pinned card. */
+export function createReadingCard(editor: Editor, link: PaperLink, paperOffsetY: number) {
+  const bounds = editor.getShapePageBounds(link.shapeId as TLShapeId)
+  if (!bounds) throw new Error('The originating paper page is unavailable.')
+  const right = editor.getCurrentPageShapes().filter(s => String(s.type) === 'svg-page')
+    .reduce((max, s) => Math.max(max, editor.getShapePageBounds(s)?.maxX ?? max), bounds.maxX)
+  return createDocCard(editor, { x: right + 16, y: bounds.y + paperOffsetY }, { url: pinnedSourceUrl(link),
+    title: [link.entry.path.split('/').at(-1), link.entry.part || link.entry.label, link.revision.slice(0, 7)].join(' · '),
+    line: link.entry.startLine, reading: link })
+}
+
+export function focusReadingCard(editor: Editor, id: TLShapeId) {
+  const bounds = editor.getShapePageBounds(id)
+  if (bounds) editor.zoomToBounds(bounds, { targetZoom: 1, immediate: true })
+  editor.select(id)
 }
 
 /**
@@ -488,13 +505,7 @@ function DocCard({ shape }: { shape: any }) {
         >
           {locked ? '🔒' : '🔓'}
         </div>
-        {!locked && (
-          <div
-            className="doc-card-ctl doc-card-close"
-            title="Close"
-            onPointerDown={(e) => { stopEventPropagation(e); editor.deleteShapes([shape.id]) }}
-          >×</div>
-        )}
+        {!locked && <CloseDocCard shapeId={shape.id} />}
         <div
           ref={contentRef}
           className="doc-card-content"
@@ -539,6 +550,12 @@ function cardSlidePlace(url: string, deck: boolean, line?: number, file?: string
   return line ? { kind: 'line', line, ...(file ? { file } : {}) } : { kind: 'slide', slideId: '' }
 }
 
+function CloseDocCard({ shapeId }: { shapeId: TLShapeId }) {
+  const editor = useEditor()
+  return <div className="doc-card-ctl doc-card-close" title="Close"
+    onPointerDown={event => { stopEventPropagation(event); editor.deleteShapes([shapeId]) }}>×</div>
+}
+
 function InlineDocFrame({ shape, deck = false, resolving = false }: { shape: any; deck?: boolean; resolving?: boolean }) {
   const { w, h, url, title, line, file } = shape.props
   const [frame, setFrame] = useState<AnnotationViewerSlideFrame | null>(null)
@@ -567,12 +584,13 @@ function InlineDocFrame({ shape, deck = false, resolving = false }: { shape: any
   return (
     <HTMLContainer>
       <div
-        className="document-download-host"
+        className={shape.meta?.leanReading ? 'document-download-host doc-card' : 'document-download-host'}
         style={{ width: w, height: h, position: 'relative', overflow: 'hidden' }}
         onPointerDown={stopEventPropagation}
         onPointerMove={stopEventPropagation}
         onPointerUp={stopEventPropagation}
       >
+        {shape.meta?.leanReading && <CloseDocCard shapeId={shape.id} />}
         <DocumentDownloadButton url={url} />
         {hasTitle && (
           <div style={{

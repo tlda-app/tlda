@@ -1,3 +1,4 @@
+import type { PaperLink } from '../leanReading'
 import {
 	clampChipAnchoredPlacement,
 	dismissManagedSurface,
@@ -26,6 +27,7 @@ export type AnnotationViewerSurfaceKind = Extract<TldaManagedSurfaceKind, typeof
  */
 export interface AnnotationViewerSlideFrame {
 	srcDoc?: string
+	reading?: { link: PaperLink; paperOffsetY: number }
 	/** A shared Markdown preview opens through the chip's live-file path. */
 	markdownSource?: {
 		path: string

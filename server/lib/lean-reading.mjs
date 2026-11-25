@@ -53,7 +53,7 @@ export function readingBlocksFor({ sources, companions, associations }) {
       const match = matchReadingQuotes(scope.text, definition.ranges, block.quotes)
       blocks.push({ path: companion.file, sha256, label: block.label, part: block.part,
         startLine: block.startLine, endLine: block.endLine, file, paperSha256, definitionLine: definition.line,
-        passageLine: match.status === 'matched' ? match.quotes[0]?.sourceLine : undefined,
+        passageLine: match.quotes[0]?.sourceLine,
         status: match.status === 'differs' && !match.quotes.some(q => q.sourceLine) ? 'unplaced' : match.status })
     }
   }

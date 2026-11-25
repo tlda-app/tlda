@@ -14,12 +14,31 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import { frameSrc, initialSrc, placeElement, placeStep, showLinePlace, slidePlaceLabel } from '../slideFramePlace'
+import { readCompanion, type PaperLink } from '../leanReading'
+import { requestReading } from '../leanReadingRequest'
 import type { AnnotationViewerSlideFrame } from '../wm/annotation-viewer-surface'
 import { applyIframeDarkMode } from '../iframeTheme'
 
 type RevealInFrame = { getIndices?: (slide?: Element) => { h: number; v?: number } }
 
-export function SlideIframePreview({ frame, width, height }: { frame: AnnotationViewerSlideFrame; width: number; height: number }) {
+function ReadingPreview({ link }: { link: PaperLink }) {
+  const [text, setText] = useState('Opening file…')
+  useEffect(() => {
+    const abort = new AbortController()
+    void readCompanion(link, requestReading, abort.signal).then(result => {
+      if (!abort.signal.aborted) setText(result.block.text)
+    }, error => { if (!abort.signal.aborted) setText(error.message) })
+    return () => abort.abort()
+  }, [link])
+  return <pre style={{ margin: 0, padding: 8, height: '100%', boxSizing: 'border-box', overflow: 'auto', whiteSpace: 'pre-wrap' }}>{text}</pre>
+}
+
+type PreviewProps = { frame: AnnotationViewerSlideFrame; width: number; height: number }
+export function SlideIframePreview(props: PreviewProps) {
+  const reading = props.frame.reading
+  return reading ? <ReadingPreview key={props.frame.href + ':' + reading.link.entry.startLine} link={reading.link} /> : <DocumentFrame {...props} />
+}
+function DocumentFrame({ frame, width, height }: PreviewProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const staticMarkdown = frame.mode === 'section' && !!frame.srcDoc && !!frame.markdownSource

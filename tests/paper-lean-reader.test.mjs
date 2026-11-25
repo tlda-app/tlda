@@ -27,16 +27,16 @@ const path = 'checks/main/reading.lean'
 const svg = (revision, paper = tex) => {
   const matched = paper === tex
   const entry = { file: 'main.tex', path, sha256: sha(author), paperSha256: sha(paper), label: 'eq:step', part: '(sum)',
-    status: matched ? 'matched' : 'differs', startLine: 2, endLine: 6, anchor: 'equation.1', paperLine: matched ? 3 : 2, y: matched ? 38 : 17 }
+    status: matched ? 'matched' : 'differs', startLine: 2, endLine: 6, anchor: 'equation.1', paperLine: 3, passageLine: 3, y: 38 }
   const page = { project: 'example', root: 'main.tex', target: 'main', page: 4, revision, sourceRevision: revision, input: sha(revision).slice(0,40), dvi: sha('DVI-' + revision), entries: [entry] }
   return '<svg viewBox="-72 -72 612 792"><metadata id="tlda-lean-reading">' + JSON.stringify(page) + '</metadata><text>paper</text></svg>'
 }
 
 test('open and return through the ordinary card, with independent versions and stale or missing passage', async t => {
-  const dom = new JSDOM('<!doctype html><div id="paper"></div><div id="overlay"></div><div id="card"></div>', { url: 'http://localhost/' })
+  const dom = new JSDOM('<!doctype html><div id="paper"></div><div id="overlay"></div><div id="card"></div><div id="viewer"></div>', { url: 'http://localhost/' })
   t.after(() => dom.window.close())
   Object.assign(globalThis, { window: dom.window, document: dom.window.document, Element: dom.window.Element,
-    DOMParser: dom.window.DOMParser, HTMLElement: dom.window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true,
+    CustomEvent: dom.window.CustomEvent, DOMParser: dom.window.DOMParser, HTMLElement: dom.window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true,
     requestAnimationFrame: callback => setTimeout(callback, 0), cancelAnimationFrame: clearTimeout })
   Object.defineProperty(document, 'fonts', { value: { ready: Promise.resolve() } })
   const reading = load('../src/leanReading.ts', { '../shared/symbolic-reading.mjs': parser })
@@ -45,15 +45,38 @@ test('open and return through the ordinary card, with independent versions and s
   const result = { cards: [], centres: [], previews: [], reads: [] }
   const original = { type: 'svg-page', id: 'shape:paper', props: { compareRef: a } }
   const selection = require('@tldraw/state').atom('original page', original)
+  const sibling = { type: 'svg-page', id: 'shape:sibling', props: { compareRef: b } }
   const editor = { createShape: s => result.cards.push(s), getShape: id => id === original.id ? selection.get() : null,
-    getCurrentPageShapes: () => [original], getShapePageBounds: () => ({ x: 50, y: 90, maxX: 662, w: 612, h: 792 }),
+    getCurrentPageShapes: () => [selection.get(), sibling], getShapePageBounds: id => id === sibling.id ? { x: 720, y: 125, w: 612, h: 792, maxX: 1332 } : ({ x: 50, y: 90, maxX: 662, w: 612, h: 792 }),
     centerOnPoint: point => result.centres.push(point) }
   // tldraw's test mode disables the cross-window preferences channel.
   process.env.NODE_ENV = 'test'
-  const { useValue } = require('tldraw')
-  const tldraw = { BaseBoxShapeUtil: class {}, T: { optional: v => v }, createShapeId: () => 'shape:card',
+  const { Editor, useValue } = require('tldraw')
+  const cardShape = id => result.cards.find(s => s.id === id)
+  const boundsFor = editor.getShapePageBounds
+  editor.getShapePageBounds = id => {
+    const s = cardShape(id)
+    return s ? { x: s.x, y: s.y, w: s.props.w, h: s.props.h, maxX: s.x+s.props.w } : boundsFor(id)
+  }
+  const shapeFor = editor.getShape
+  editor.getShape = id => cardShape(id) ?? shapeFor(id)
+  let selected = [], camera = { x: 0, y: 0, z: 1 }, count = 0
+  Object.assign(editor, {
+    markHistoryStoppingPoint() {}, select(id) { selected = [id] },
+    getSelectedShapeIds: () => selected, getCurrentPageId: () => 'page:workspace',
+    getCamera: () => camera, setCamera: c => { camera = c },
+    getViewportScreenBounds: () => ({ width: window.innerWidth, height: window.innerHeight }),
+    getBaseZoom: () => 1, options: { zoomToFitPadding: 32 }, zoomToBounds: Editor.prototype.zoomToBounds,
+    _cameraOptions: { __unsafe__getWithoutCapture: () => ({ isLocked: false, zoomSteps: [0.1,1,8] }) },
+    deleteShapes(ids) { result.cards = result.cards.filter(s => !ids.includes(s.id)) },
+  })
+  document.elementsFromPoint = () => []
+  const tldraw = { BaseBoxShapeUtil: class {}, T: { optional: v => v }, HTMLContainer: 'div', createShapeId: () => 'shape:card' + ++count,
     useEditor: () => editor, useValue, stopEventPropagation: e => e.stopPropagation() }
   const changed = tex.replace('x+3', 'x+4')
+  let digestWork
+  const originalDigest = crypto.subtle.digest.bind(crypto.subtle)
+  t.mock.method(crypto.subtle, 'digest', (...args) => digestWork = originalDigest(...args))
   let sources = new Map()
   let corrupt = false
   const requestReading = async url => {
@@ -67,12 +90,30 @@ test('open and return through the ordinary card, with independent versions and s
   const { LeanSourceBody } = load('../src/shapes/LeanSourceBody.tsx', { ...common, '../readingQuoteMath': load('../src/readingQuoteMath.ts', {}),
     '../stores/svgTextStore': store })
   const shared = load('../src/shapes/SharedFileBody.tsx', { tldraw, './LeanSourceBody': { LeanSourceBody } })
-  const doc = load('../src/shapes/InlineDocShape.tsx', { tldraw, './SharedFileBody': shared }, true)
+  const doc = load('../src/shapes/InlineDocShape.tsx', { ...common, './SharedFileBody': shared,
+    '../../shared/doc-place.mjs': { parseDocPlace: () => null }, '../authToken': { appendToken: url => url },
+    './DocumentDownloadButton': { DocumentDownloadButton: () => null } }, true)
+  const wm = load('../src/wm/managed-surfaces.ts', { '../../packages/tldraw-wm/src/managed-surfaces.ts': load('../packages/tldraw-wm/src/managed-surfaces.ts', {}) })
+  const surface = load('../src/wm/annotation-viewer-surface.ts', { './managed-surfaces.ts': wm }, true)
+  const frames = load('../src/overlays/SlideIframePreview.tsx', common, true)
+  const { AnnotationViewer } = load('../src/overlays/AnnotationViewer.tsx', { ...common, './SlideIframePreview': frames,
+    '../wm/managed-surfaces': wm, '../wm/annotation-viewer-surface': surface, '../shapes/InlineDocShape': doc,
+    '../shapes/fleet-chat-markdown-open': load('../src/shapes/fleet-chat-markdown-open.ts', { './InlineDocShape': doc }, true),
+    '../readabilityProfile': { getReadabilityProfile: () => ({}) }, '../preferences': { subscribePref: () => () => {} },
+    '../shapes/document-pages': { sendCanvasPageShapesToBack() {} }, '../wm/fleet-hud-state': { suppressFleetHudCameraTracking() {} },
+    '../spatialDocumentWorld': { spatialWorldDocuments: () => [], currentSpatialDocument: () => null },
+    '../placeStack': { recordPlaceDeparture() {} }, './annotation-viewer-event-ownership': { annotationViewerCanvasOwnsEvent: () => false } }, true)
   const { LeanReadingLinks } = load('../src/shapes/LeanReadingLinks.tsx', { ...common, './InlineDocShape': doc, '../previewEye': eyes,
-    '../wm/annotation-viewer-surface': { dispatchManagedAnnotationViewerRequest: p => result.previews.push(p), dispatchManagedAnnotationViewerHide() {} },
-    '../fleet/fleet-data.mjs': { isDeviceReady: () => false } })
+    '../wm/annotation-viewer-surface': surface,
+    '../fleet/fleet-data.mjs': { isDeviceReady: () => true, getHumanId: () => 'fixture-reader', getDeviceId: () => 'fixture-device' } })
   const paperEl = document.querySelector('#paper'), content = { current: paperEl }
   const overlay = createRoot(document.querySelector('#overlay')), card = createRoot(document.querySelector('#card'))
+  const viewer = createRoot(document.querySelector('#viewer'))
+  await act(async () => viewer.render(React.createElement(AnnotationViewer, { mainEditor: editor })))
+  const renderCard = async shape => {
+    await act(async () => card.render(new doc.InlineDocShapeUtil().component(shape)))
+    await act(settle)
+  }
   const settle = () => new Promise(resolve => setTimeout(resolve, 15))
   async function show(bytes, version) {
     paperEl.innerHTML = bytes
@@ -93,14 +134,46 @@ test('open and return through the ordinary card, with independent versions and s
     assert.equal(shape.type, 'inline-doc')
     assert.ok(shape.meta.leanReading, 'the ordinary text card retains its producing input and paper anchor')
     assert.ok(shape.x > editor.getShapePageBounds().maxX)
-    await act(async () => card.render(React.createElement(shared.SharedFileBody, { ...shape.props, src: shape.props.url, reading: shape.meta.leanReading, height: 400 })))
-    await act(settle)
+    await renderCard(shape)
     return shape
   }
-  t.after(async () => { await act(async () => { overlay.unmount(); card.unmount() }) })
+  t.after(async () => { await act(async () => { overlay.unmount(); card.unmount(); viewer.unmount() }) })
   await show(svg(a), a)
-  await click('#overlay .tlda-preview-eye')
-  assert.match(result.previews.at(-1).frame.srcDoc, /lemma keep/)
+  const press = (element, type) => element.dispatchEvent(new dom.window.MouseEvent(type, { bubbles: true, clientX: 10, clientY: 10 }))
+  const paperIds = () => editor.getCurrentPageShapes().filter(s => s.type === 'svg-page').map(s => [s.id, s.props.compareRef, editor.getShapePageBounds(s.id)])
+  for (const [width, height, initialZoom] of [[1600,900,0.7],[1120,760,0.5],[1600,900,1],[1120,760,1]]) {
+    window.innerWidth = width; window.innerHeight = height
+    for (const action of ['link','eye']) {
+      camera = { x: 0, y: 0, z: initialZoom }
+      const papers = paperIds()
+      let shape
+      if (action === 'link') shape = await openCard()
+      else {
+        // Immediate resolved source. Observe the actual managed viewer pre
+        // without a delay, iframe load event, or injected document content.
+        await act(async () => { document.querySelector('#overlay .tlda-preview-eye').click() })
+        const preview = document.querySelector('.annotation-viewer-canvas pre')
+        assert.ok(preview.textContent, 'loading and verified states both paint text')
+        await act(async () => { await digestWork })
+        assert.match(preview.textContent, /lemma keep/)
+        await act(async () => { press(preview, 'pointerdown'); press(preview, 'pointerup') })
+        await click('button[aria-label="Open document"]')
+        assert.equal(document.querySelector('.annotation-viewer-open-status'), null)
+        shape = result.cards.at(-1)
+        await renderCard(shape)
+      }
+      assert.deepEqual(selected, [shape.id])
+      assert.equal(camera.z, 1)
+      const x = (shape.x + camera.x)*camera.z, y = (shape.y + camera.y)*camera.z
+      assert.deepEqual([x,y,shape.props.w,shape.props.h], [(width-520)/2,(height-420)/2,520,420])
+      assert.equal(document.querySelector('#card pre').textContent, author)
+      assert.deepEqual(paperIds(), papers)
+      await act(async () => { press(document.querySelector('#card [title="Close"]'), 'pointerdown') })
+      assert.equal(editor.getShape(shape.id), null)
+      assert.deepEqual(paperIds(), papers)
+      t.diagnostic(width+'×'+height+' from '+initialZoom+'× via '+action+' → '+x+','+y+' 520×420 at 1×')
+    }
+  }
   const pinned = await openCard()
   assert.equal(pinned.meta.leanReading.entry.paperLine, 3)
   assert.match(document.querySelector('#card').textContent, /Quoted text matches/)
@@ -189,7 +262,9 @@ test('open and return through the ordinary card, with independent versions and s
   assert.match(document.querySelector('#overlay a').textContent, /quote differs/)
   const next = await openCard()
   assert.equal(next.meta.leanReading.revision, b)
-  assert.equal(next.meta.leanReading.entry.paperLine, 2)
+  assert.equal(next.meta.leanReading.entry.paperLine, 3)
+  await click('#card button')
+  assert.deepEqual(result.centres.at(-1), { x: 356, y: 200 }, 'differing quote at its unique coordinate')
   assert.deepEqual([...document.querySelectorAll('#card [style*="background-color"]')].map(el => el.textContent), ['4','3'])
   corrupt = true
   const origin = pinned.meta.leanReading
@@ -246,7 +321,8 @@ test('open and return through the ordinary card, with independent versions and s
     assert.equal(chip.textContent, i === 2 ? 'Lean · section (source line 5)' : 'Lean')
     assert.ok(chip.previousElementSibling.classList.contains('tlda-preview-eye'))
     await act(async () => { chip.previousElementSibling.click(); await settle() })
-    assert.match(result.previews.at(-1).frame.srcDoc, new RegExp('lemma ' + name))
+    await act(async () => { await digestWork })
+    assert.match(document.querySelector('.annotation-viewer-canvas pre').textContent, new RegExp('lemma ' + name))
     const shape = await openCard(selector)
     assert.equal(shape.meta.leanReading.entry.startLine, [1,4,8][i])
     assert.equal(document.querySelector('#card pre').textContent, grouped)

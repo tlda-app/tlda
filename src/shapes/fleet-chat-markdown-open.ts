@@ -10,7 +10,7 @@ import { appendToken } from '../authToken'
 import { INDEX_EDITOR_PAGE_ID } from '../fleet/index-editor'
 import { sourceChipFallbackTitle } from '../../shared/markdown-title.mjs'
 import { parseDocPlace } from '../../shared/doc-place.mjs'
-import { createDocCard, createDocCardBeside, docPlaceCard } from './InlineDocShape'
+import { createReadingCard, createDocCard, createDocCardBeside, docPlaceCard } from './InlineDocShape'
 import { documentSourceFile } from './document-download.mjs'
 import { createMiniChat } from './MiniChatShape'
 import { parseCanonicalEventReference } from '../../shared/canonical-references.mjs'
@@ -284,6 +284,10 @@ export async function openChatDocument(editor: Editor, clientPoint: { x: number;
 /** Go uses the same document/card and live Markdown actions as primary clicks. */
 export async function openAnnotationFrame(editor: Editor, point: { x: number; y: number }, frame: AnnotationViewerSlideFrame, title: string, beforeCreate?: () => void): Promise<OpenedDocument> {
   let opened: OpenedDocument | null
+  if (frame.reading) {
+    beforeCreate?.()
+    return { shapeId: createReadingCard(editor, frame.reading.link, frame.reading.paperOffsetY) }
+  }
   if (frame.markdownSource) {
     const source = frame.markdownSource
     opened = await openLiveMarkdownDocument({

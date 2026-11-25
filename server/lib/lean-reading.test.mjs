@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { acceptedReadingFiles, readingBlocksFor, collectReadingBlocks, currentReadingIndex, pageReading, stampReadingPage } from './lean-reading.mjs'
+import { acceptedReadingFiles, readingIndex, readingBlocksFor, collectReadingBlocks, currentReadingIndex, pageReading, stampReadingPage } from './lean-reading.mjs'
 import { closeProjectStore, createProject, initProjectStore, projectDir, updateProject } from './project-store.mjs'
 import { ensure, historicalCtx } from './ensure.mjs'
 import history from '../routes/history.mjs'
@@ -193,4 +193,19 @@ test('shared headers yield independent quote/proof positions and keep single-pro
   assert.deepEqual(blocks.map(b => b.passageLine), [3,2,5,6,7,9,undefined,undefined,undefined])
   assert.deepEqual(blocks.map(b => b.status), [...Array(6).fill('matched'), ...Array(3).fill('unplaced')])
   assert.deepEqual(blocks.slice(0,5).map(b => b.part), ['(bounds)','(bounds)','(item)','(item)','(item)'])
+})
+
+test('a uniquely located changed exponent keeps its source coordinate and differs status', () => {
+  const source = ['\\section{Bounds}\\label{sec:bound}', 'Take the positive root of $a x^3 + c$.'].join('\n')
+  const content = '-- ---- \\ref{sec:bound} ----\n-- > Take the positive root of $a x^2 + c$.\nlemma control : True := by trivial'
+  const blocks = readingBlocksFor({ sources: [{ file: 'main.tex', content: source }], companions: [{ file, content }],
+    associations: [{ label: 'sec:bound', file: 'main.tex', path: file }] })
+  const index = hits => readingIndex({ revision: 'a'.repeat(40), input: 'b'.repeat(40) }, blocks,
+    [{ label: 'sec:bound', anchor: 'section.1', page: 41, yTop: 70 }], () => hits, null, { dvi: 'c'.repeat(64) }).pages
+  const [placed] = index([{page: 42,y: 287.2}])[42]
+  assert.deepEqual([placed.status,placed.passageLine,placed.paperLine,placed.y], ['differs',2,2,287.2])
+  for (const hits of [[], [{page: 42, y: 12}, {page: 43, y: 20}]]) {
+    const [fallback] = index(hits)[41]
+    assert.deepEqual([fallback.status,fallback.passageLine,fallback.paperLine,fallback.y], ['differs',2,1,70])
+  }
 })

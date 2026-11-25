@@ -13,6 +13,7 @@ import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { stopEventPropagation, useValue, type Editor, type TLShapeId } from 'tldraw'
 import { CanvasClipPanel, type ClipBounds } from '../CanvasClipPanel'
 import { isDocumentClipContentShape } from '../canvas-clip-shape-predicate'
+import { focusReadingCard } from '../shapes/InlineDocShape'
 import { SlideIframePreview } from './SlideIframePreview'
 import type {
   AnnotationViewerDeckPlace,
@@ -337,10 +338,13 @@ export function AnnotationViewer({
         // Markdown's existing panel placement uses the HUD when present.
         // Moving the document camera cannot focus a HUD panel. Cards and
         // panels without the HUD are ordinary canvas destinations.
-        if ((shape.type as string) !== 'fleet-docview' || !getHudEditor()) {
-          mainEditor.centerOnPoint(bounds.center, { animation: { duration: 300 } })
+        if (data.frame.reading) focusReadingCard(mainEditor, opened.shapeId)
+        else {
+          if ((shape.type as string) !== 'fleet-docview' || !getHudEditor()) {
+            mainEditor.centerOnPoint(bounds.center, { animation: { duration: 300 } })
+          }
+          mainEditor.select(opened.shapeId)
         }
-        mainEditor.select(opened.shapeId)
         forwardViewStackRef.current = []
         syncNavDepth()
         setState('navigated')

@@ -75,9 +75,9 @@ export function LeanSourceBody({ link, height }: { link: PaperLink; height: numb
     {problem && <div role="status">{problem}</div>}
     {!source && !problem && <div role="status">Opening file…</div>}
     {source && <div>No compilation recorded</div>}
-    {quote?.status === 'matched' && <div>Quoted text matches{link.entry.passageLine && link.entry.passageLine !== link.entry.paperLine
-      ? ` source line ${link.entry.passageLine}. Its rendered position is unavailable. Back to paper opens the heading on page ${link.page}.`
-      : ''}</div>}
+    {quote?.status === 'matched' && <div>Quoted text matches</div>}
+    {link.entry.passageLine !== undefined && link.entry.passageLine !== link.entry.paperLine &&
+      <div>The rendered position of source line {link.entry.passageLine} is unavailable. Back to paper opens the heading on page {link.page}.</div>}
     {quote && quote.status !== 'matched' && <div style={{ maxHeight: '40%', overflow: 'auto' }}>
       <div>{quote.status === 'commentary' ? 'Author commentary' : quote.quotes.some(q => q.paperText) ? 'Quote differs' : 'Quote could not be placed'}</div>
       {quote.reason}
