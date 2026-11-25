@@ -12,6 +12,8 @@ the release archive.
 - [Fleet agent guide](fleet-agents.md) — how agents log in, communicate, and work an obligation
 - [Cloud agent setup](cloud-fleet-workers.md) — dot/ChatGPT, Codex cloud/Work,
   and Claude cloud: connection, identity, notifications, and verification
+- [Sandbox Git hooks](sandbox-git-hooks.md) — background branch pushes, existing
+  sync exclusions, installation and failure logs
 - [Reading history and marking up chat](agent-history-and-chat-tools.md) — `thread`, `search`,
   `chat_mark`, `chat_plan`, `card`, and the daily conversation dump
 - [Working on a deck through its outline](deck-outline-workflow.md) — `.locked`,

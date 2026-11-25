@@ -15,6 +15,7 @@ import { createStagedIndexWatcher } from './staged-index-watcher.mjs'
 import { credentialFreeGitUrl, gitHttpInvocation, sourceOperationGitOptions } from '../shared/git-http-credentials.mjs'
 import { coalesceInflight } from '../shared/inflight-coalesce.mjs'
 import { parseActorTrailers } from '../shared/revision-actor-trailers.mjs'
+import { installSandboxPush } from './sandbox-push.mjs'
 
 const defaultExecFile = promisify(execFileCb)
 const watchSourceTree = (root, onChange) => fs.watch(root, { recursive: true, persistent: true }, onChange)
@@ -515,6 +516,9 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         lockDescription = `path and age unavailable: ${probeError.message}`
       }
       await reportSourceStartupWarning(item, `Git configuration failed: ${error.message}; config lock ${lockDescription}; continuing watcher startup`)
+    }
+    try { await installSandboxPush(item.sourceDir) } catch (error) {
+      await reportSourceStartupWarning(item, `Sandbox branch push hook installation failed: ${error.message}; continuing watcher startup`)
     }
   }
 
