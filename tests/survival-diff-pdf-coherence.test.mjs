@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import express from 'express'
 
-import historyRoutes, { _latexdiffFullFiles, normalizeLatexdiffPair, runLatexdiffFiles } from '../server/routes/history.mjs'
+import historyRoutes, { _latexdiffFullFiles, locateSemanticChanges, normalizeLatexdiffPair, runLatexdiffFiles } from '../server/routes/history.mjs'
 import { PDF_EXPORT_RECIPE_VERSION, buildPdfExport, currentCtx, isStale, stripHyperrefNewlabels } from '../server/lib/ensure.mjs'
 import { extractSynctex } from '../server/lib/build-runner.mjs'
 import { clearSynctexCache, loadSynctex } from '../server/lib/synctex-query.mjs'
@@ -221,7 +221,14 @@ test('loadSynctex and diff-region read coherent synctex + bbl from outputDir whe
 
   mkdirSync(bin, { recursive: true })
   const latexdiffBin = join(bin, 'latexdiff')
-  writeFileSync(latexdiffBin, '#!/bin/sh\nprintf "\\\\DIFdel{Old}\\\\DIFadd{New}\\n"\n')
+  const semanticStub = [
+    '#!/usr/bin/env node',
+    'const fs = require("node:fs")',
+    'const input = fs.readFileSync(process.argv.at(-1), "utf8")',
+    'const added = input.includes("Updated main text") ? "Updated" : "New"',
+    'console.log("\\DIFdel{Old}\\DIFadd{" + added + "}")',
+  ].join('\n')
+  writeFileSync(latexdiffBin, semanticStub)
   chmodSync(latexdiffBin, 0o755)
   process.env.PATH = `${bin}:${oldPath}`
 
@@ -255,6 +262,19 @@ test('loadSynctex and diff-region read coherent synctex + bbl from outputDir whe
   })
   const textAfterOutputWrite = await resAfterOutputWrite.text()
   assert.equal(resAfterOutputWrite.status, 200, `outputDir fallback must not return permanent 409 stale-read after on-demand write: ${textAfterOutputWrite}`)
+
+  writeFileSync(latexdiffBin, '#!/bin/sh\necho \'\\DIFdel{absent old}\\DIFadd{absent new}\'\n')
+  const incomplete = await fetch(`http://127.0.0.1:${port}/api/projects/coherence-fixture/history/diff-region`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ hash7, page: 1, pdfYMin: 80, pdfYMax: 220, publish: false }),
+  })
+  assert.equal(incomplete.status, 422)
+  const failure = await incomplete.json()
+  assert.match(failure.detail, /arXiv_v2.tex.*additions 0\/1, deletions 0\/1/)
+  assert.equal(failure.coverage.deletions.unmatched[0].index, 0)
+  assert.equal(failure.shapes, undefined)
+  writeFileSync(latexdiffBin, semanticStub)
 
   // Compare the same source and bibliography through the region request itself.
   writeFileSync(join(srcDir, 'arXiv_v2.tex'), histTex)
@@ -482,4 +502,33 @@ test('loadSynctex and diff-region read coherent synctex + bbl from outputDir whe
 test('identical TeX produces zero changes without launching latexdiff', async () => {
   const tex = '\\documentclass{article}\n\\begin{document}\nIdentical text.\n\\end{document}'
   assert.deepEqual(await _latexdiffFullFiles(tex, tex), { addTexts: [], delTexts: [] })
+})
+
+test('ordered repeated multiline additions and deletions map to distinct original columns', () => {
+  for (const token of ['added', 'deleted']) {
+    const line = token + ' phrase'
+    const source = [line, line, ' second', line, '\tsecond'].join('\n')
+    const ranges = new Map([1, 2, 3, 4].map(i => [i, [[0, 4]]]))
+    const phrase = line + ' second'
+    const result = locateSemanticChanges([phrase, phrase], source, ranges)
+    assert.equal(result.mapped, 2)
+    assert.deepEqual(result.spans.map(span => [span.lineNum, span.colStart, span.colEnd]),
+      [[2, 0, line.length], [3, 0, 7], [4, 0, line.length], [5, 0, 7]])
+    assert.equal(locateSemanticChanges([phrase], source, ranges).unmatched.length, 1)
+  }
+})
+
+test('math-only edits map on both sides and identical unchanged formulas stay clear', async t => {
+  try { execFileSync('latexdiff', ['--version'], { stdio: 'ignore' }) }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error
+    t.skip('requires latexdiff')
+    return
+  }
+  const before = 'Unchanged $x^2$ and $x^3$.\nHere $x^2$ ends.'
+  const after = 'Unchanged $x^2$ and $x^3$.\nHere $x^3$ ends.'
+  const span = { lineNum: 2, colStart: 5, colEnd: 10 }
+  assert.deepEqual(await _latexdiffFullFiles(before, after, true), {
+    addedSpans: [span], deletedSpans: [span],
+  })
 })

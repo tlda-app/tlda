@@ -211,20 +211,52 @@ function changedTokenRanges(patch, oldText, newText) {
   return sides.map(side => side.changed)
 }
 
-function locateChangedText(lines, ranges, text) {
-  const words = text.trim().split(/\s+/)
-  // Match at original columns even when the source contains tabs or indentation.
-  const pattern = words.map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+')
-  for (const [index, tokens] of ranges) {
-    for (const match of lines[index].matchAll(new RegExp(pattern, 'g'))) {
+// A repeated phrase is identifiable when its changed source occurrences and
+// semantic occurrences agree in count and order. Otherwise report ambiguity.
+export function locateSemanticChanges(texts, source, ranges) {
+  const lines = source.split('\n')
+  const starts = [0]
+  for (const line of lines) starts.push(starts.at(-1) + line.length + 1)
+  const groups = new Map()
+  for (const text of texts) {
+    const key = text.trim().replace(/\s+/g, ' ')
+    if (!groups.has(key)) groups.set(key, { count: 0, hits: [], used: 0 })
+    groups.get(key).count++
+  }
+  for (const [key, group] of groups) {
+    const pattern = key.split(' ').map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+')
+    let index = 0
+    for (const match of source.matchAll(new RegExp(pattern, 'g'))) {
       const start = match.index
       const end = start + match[0].length
-      if (tokens.some(([a, b]) => a < end && start < b)) {
-        return { lineNum: index + 1, colStart: start, colEnd: end }
+      if ((/\w/.test(key[0]) && /\w/.test(source[start - 1] ?? '')) ||
+          (/\w/.test(key.at(-1)) && /\w/.test(source[end] ?? ''))) continue
+      while (starts[index + 1] <= start) index++
+      let changed = false
+      const spans = []
+      for (let i = index; i < lines.length && starts[i] < end; i++) {
+        const colStart = Math.max(0, start - starts[i])
+        const colEnd = Math.min(lines[i].length, end - starts[i])
+        if (colStart >= colEnd) continue
+        spans.push({ lineNum: i + 1, colStart, colEnd })
+        if (ranges.get(i)?.some(([a, b]) => a < colEnd && colStart < b)) changed = true
       }
+      if (changed) group.hits.push({ start, end, spans })
     }
   }
-  return null
+  const spans = [], unmatched = []
+  let lastEnd = 0
+  for (const [index, text] of texts.entries()) {
+    const group = groups.get(text.trim().replace(/\s+/g, ' '))
+    const hit = group.hits[group.used++]
+    if (group.count !== group.hits.length || !hit || hit.start < lastEnd) {
+      unmatched.push({ index, reason: group.hits.length ? 'ambiguous occurrence or order' : 'no exact changed occurrence' })
+      continue
+    }
+    spans.push(...hit.spans)
+    lastEnd = hit.end
+  }
+  return { spans, total: texts.length, mapped: texts.length - unmatched.length, unmatched }
 }
 
 /**
@@ -963,20 +995,23 @@ export async function _latexdiffFullFiles(historicalFull, currentFull, locate = 
       patch = error.stdout
     }
     const [removed, added] = changedTokenRanges(patch, oldText, newText)
-    const locateAll = (texts, source, ranges) => {
-      const lines = source.split('\n')
-      return texts.flatMap(text => {
-        const span = locateChangedText(lines, ranges, text)
-        return span ? [span] : []
-      })
+    const additions = locateSemanticChanges(parsed.addTexts, newText, added)
+    const deletions = locateSemanticChanges(parsed.delTexts, oldText, removed)
+    if (additions.unmatched.length || deletions.unmatched.length) {
+      const { spans: addedSpans, ...addedCoverage } = additions
+      const { spans: deletedSpans, ...deletedCoverage } = deletions
+      const error = new Error(`Exact source mapping incomplete: additions ${additions.mapped}/${additions.total}, deletions ${deletions.mapped}/${deletions.total}`)
+      error.coverage = { additions: addedCoverage, deletions: deletedCoverage }
+      throw error
     }
-    return { addedSpans: locateAll(parsed.addTexts, newText, added), deletedSpans: locateAll(parsed.delTexts, oldText, removed) }
+    return { addedSpans: additions.spans, deletedSpans: deletions.spans }
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
 }
 
-function _latexdiffErrorBody(e) {
+function _latexdiffErrorBody(e, file) {
+  if (e.coverage) return [422, { error: 'Incomplete TeX diff coverage', detail: `${file}: ${e.message}`, coverage: e.coverage }]
   const status = e?.status || 500
   const detail = e?.stderr ? String(e.stderr).trim() : String(e?.message || e)
   return [status, {
@@ -1255,7 +1290,7 @@ router.post('/diff-region', requireRead, async (req, res) => {
     try {
       ;({ addedSpans, deletedSpans } = await _latexdiffFullFiles(historicalFull, currentFull, true))
     } catch (e) {
-      const [status, body] = _latexdiffErrorBody(e)
+      const [status, body] = _latexdiffErrorBody(e, relHitFile)
       return res.status(status).json(body)
     }
     fileDiffs.push({ relHitFile, currentLines, historicalLines, addedSpans, deletedSpans })
@@ -1382,7 +1417,7 @@ router.post('/diff-region', requireRead, async (req, res) => {
       ;({ addedSpans: bblAddedSpans, deletedSpans: bblDeletedSpans } =
         await _latexdiffFullFiles(historicalBblLines.join('\n'), currentBblLines.join('\n'), true))
     } catch (e) {
-      const [status, body] = _latexdiffErrorBody(e)
+      const [status, body] = _latexdiffErrorBody(e, ownBblName)
       return res.status(status).json(body)
     }
     fileDiffs.push({ relHitFile: ownBblName, currentLines: currentBblLines, historicalLines: historicalBblLines, addedSpans: bblAddedSpans, deletedSpans: bblDeletedSpans, generated: true })
