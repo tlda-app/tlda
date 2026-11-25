@@ -127,6 +127,12 @@ async function workingRevisionValue(room, revision) {
   return { present: true, text }
 }
 
+// Before source revisions were Git commits, rooms retained the fingerprint
+// of an entire source snapshot. It does not name a Git tree or a file blob.
+function isSourceFingerprint(revision) {
+  return typeof revision === 'string' && /^sha256:[0-9a-f]{64}$/.test(revision)
+}
+
 async function isWorkingAncestor(room, ancestor, descendant) {
   try {
     await execFileAsync('git', ['merge-base', '--is-ancestor', ancestor, descendant], { cwd: join(room.paths.root, 'working') })
@@ -373,6 +379,13 @@ export function createSourceRoomDaemon({
     const snapshot = readJson(paths.snapshot)
     const state = snapshot || readJson(paths.state) || {}
     const hasRecord = Boolean(snapshot || existsSync(paths.yjs) || existsSync(paths.state))
+    const workingRevision = Object.hasOwn(state, 'workingRevision') ? state.workingRevision : state.heldRevision
+    const fingerprint = isSourceFingerprint(workingRevision)
+    // A previous open may have persisted this exact failed lookup as an
+    // integrity hold. Recheck the bytes; keep every other recorded hold.
+    const staleLookup = fingerprint && state.writeError?.trimEnd() ===
+      `Command failed: git ls-tree -z ${workingRevision} -- ${filePath}\nfatal: Not a valid object name ${workingRevision}`
+    const writeError = staleLookup ? null : state.writeError || null
     const ydoc = new Y.Doc()
     const ytext = ydoc.getText('source')
     try {
@@ -383,8 +396,8 @@ export function createSourceRoomDaemon({
       return {
         project, filePath, paths, ydoc, ytext, clients: new Set(), hasRecord,
         heldRevision: state.heldRevision || null,
-        baseVerified: Object.hasOwn(state, 'workingRevision'),
-        workingRevision: Object.hasOwn(state, 'workingRevision') ? state.workingRevision : (state.heldRevision || null),
+        baseVerified: !fingerprint && Object.hasOwn(state, 'workingRevision'),
+        workingRevision: workingRevision || null,
         sourceManifest: Array.isArray(state.sourceManifest) ? state.sourceManifest : null,
         submission: state.submission || null, queued: state.submission?.state === 'dirty',
         // Older snapshots retain the last queued submission's exact identity.
@@ -395,8 +408,8 @@ export function createSourceRoomDaemon({
             ? [{ revision: state.submission.submittedRevision, contentHash: state.submission.contentHash }]
             : [],
         blocked: Boolean(state.blocked), workingPresent: state.workingPresent !== false,
-        writeError: state.writeError || null,
-        writeErrorKind: state.writeError ? (state.writeErrorKind || roomErrorKind(state.writeError)) : null,
+        writeError,
+        writeErrorKind: writeError ? (state.writeErrorKind || roomErrorKind(writeError)) : null,
         guardedPending: false, guardError: null, timer: null, baseHash: null,
         awaitedRevision: state.awaitedRevision || null, keptOverRequest: false,
       }
@@ -418,8 +431,12 @@ export function createSourceRoomDaemon({
         ? await workingGuard(room) : { revision: null, present: false }
       const beforeValue = before.revision ? await workingRevisionValue(room, before.revision) : { present: false, text: '' }
       if (room.hasRecord && !room.baseVerified) {
-        const retainedBase = await workingRevisionValue(room, room.workingRevision)
-        if (sameValue(roomValue(room), retainedBase)) setWorkingBase(room, room.workingRevision, retainedBase)
+        if (isSourceFingerprint(room.workingRevision)) {
+          if (before.revision && sameValue(roomValue(room), beforeValue)) setWorkingBase(room, before.revision, beforeValue)
+        } else {
+          const retainedBase = await workingRevisionValue(room, room.workingRevision)
+          if (sameValue(roomValue(room), retainedBase)) setWorkingBase(room, room.workingRevision, retainedBase)
+        }
       }
       if (room.hasRecord) {
         if (!sameValue(disk, roomValue(room)) &&
@@ -562,7 +579,8 @@ export function createSourceRoomDaemon({
       // that continued while it built. Another write can restore the same
       // bytes, including a whole-file request carried by this same daemon.
       const authored = room.publishedSubmissions.some(item => item.revision === revision)
-      const base = authored ? incoming : await workingRevisionValue(room, room.workingRevision)
+      const unprovenFingerprint = isSourceFingerprint(room.workingRevision)
+      const base = authored || unprovenFingerprint ? incoming : await workingRevisionValue(room, room.workingRevision)
       const guard = await workingGuard(room)
       // A guarded commit is a pending proposal until the accepted history
       // contains it. The checkout keeps standing on it after its proposal is
@@ -590,6 +608,13 @@ export function createSourceRoomDaemon({
         room.writeError = null
         room.writeErrorKind = null
         room.blocked = hasConflictMarkers(current.text)
+      }
+      if (unprovenFingerprint) {
+        // Neither the original checkout nor its settled Git tree matched the
+        // retained bytes. Offer differing text through ordinary held-edit
+        // resolution against the accepted revision, without merging or sending.
+        setWorkingBase(room, revision, incoming)
+        if (!sameValue(current, incoming)) room.blocked = true
       }
       // A commit for another file can change this checkout's guarded HEAD.
       // It does not choose a side for an already-held, marker-free draft.

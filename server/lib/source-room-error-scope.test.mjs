@@ -1,10 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createSourceRoomDaemon } from './source-room-daemon.mjs'
+import * as Y from 'yjs'
 
 function setup(t) {
   const root = mkdtempSync(join(tmpdir(), 'source-room-error-scope-'))
@@ -14,7 +16,8 @@ function setup(t) {
   git('init', '-q', '-b', 'tlda/paper')
   git('config', 'user.name', 'test')
   git('config', 'user.email', 'test@example.test')
-  const content = { 'good.md': 'good source\n', 'bad.md': 'bad source\n', 'next.md': 'next source\n' }
+  const content = { 'good.md': 'good source\n', 'bad.md': 'bad source\n', 'next.md': 'next source\n',
+    'article.tex': '\\section{Café}\nSome source.\n' }
   for (const [file, text] of Object.entries(content)) writeFileSync(join(working, file), text)
   git('add', '.')
   git('commit', '-qm', 'source base')
@@ -71,6 +74,59 @@ function setup(t) {
       writeFileSync(path, JSON.stringify(state))
     },
   }
+}
+
+for (const retained of ['clean', 'previous lookup failure', 'other integrity hold', 'draft', 'divergent disk', 'missing Git commit']) {
+  test(`opening a retained TeX room with a ${retained} base`, async t => {
+    const ctx = setup(t)
+    const file = 'article.tex'
+    const path = join(ctx.working, file)
+    const accepted = readFileSync(path, 'utf8')
+    const text = retained === 'draft' ? accepted + 'Unsubmitted α.\n' : accepted
+    const fingerprint = 'sha256:' + '1'.repeat(64)
+    const heldRevision = retained === 'missing Git commit' ? '2'.repeat(40) : fingerprint
+    const state = { heldRevision, working: text, ...(retained === 'draft' ? { workingRevision: fingerprint } : {}) }
+    if (retained === 'previous lookup failure' || retained === 'other integrity hold') {
+      state.blocked = true
+      state.writeErrorKind = 'integrity'
+      state.writeError = retained === 'previous lookup failure'
+        ? `Command failed: git ls-tree -z ${fingerprint} -- ${file}\nfatal: Not a valid object name ${fingerprint}\n`
+        : 'Retained file could not be saved'
+    }
+    const stateDir = join(ctx.working, '..', 'state')
+    mkdirSync(stateDir, { recursive: true })
+    writeFileSync(join(stateDir, file + '.json'), JSON.stringify(state))
+    const disk = retained === 'divergent disk' ? 'Independent disk edits.\n' : text
+    writeFileSync(path, disk)
+
+    const ws = new EventEmitter()
+    const frames = []
+    ws.readyState = 1
+    ws.send = frame => frames.push(JSON.parse(frame))
+    ws.close = () => ws.emit('close')
+    const open = () => ctx.daemon.handleSocket('paper', file, ws)
+    if (retained === 'missing Git commit') await assert.rejects(open, /not a tree object|not a valid object name/i)
+    else if (retained === 'other integrity hold') await assert.rejects(open, /Retained file could not be saved/)
+    else if (retained === 'divergent disk') await assert.rejects(open, /no verified common base/)
+    else {
+      await open()
+      const [sync] = frames
+      assert.equal(sync.type, 'sync')
+      assert.equal(sync.sourceRevision, ctx.revision)
+      assert.equal(sync.blocked, retained === 'draft')
+      const doc = new Y.Doc()
+      Y.applyUpdate(doc, Buffer.from(sync.update, 'base64'))
+      assert.equal(doc.getText('source').toString(), text)
+      doc.destroy()
+      ctx.restart()
+      const reopened = await ctx.daemon.getRoom('paper', file)
+      assert.equal(reopened.ytext.toString(), text)
+      assert.equal(reopened.blocked, retained === 'draft')
+      assert.equal(reopened.workingRevision, ctx.revision)
+    }
+    assert.equal(readFileSync(path, 'utf8'), disk)
+    assert.deepEqual(ctx.queued, [])
+  })
 }
 
 test('opening an unverified include reports that file without blocking another editor save', async t => {
