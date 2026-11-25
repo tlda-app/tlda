@@ -91,6 +91,7 @@ test('class-publish-served end-to-end: auxiliary .md roots, --stage-only on dirt
     + '<section id="spare" class="slide level2 library"><h2>Library bank</h2></section>'
     + '</div></div></body></html>'
 
+  let onInventory = () => {}
   const server = createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1')
     if (url.pathname === '/api/projects/ordinary-sampling-ii-nov17') {
@@ -99,6 +100,7 @@ test('class-publish-served end-to-end: auxiliary .md roots, --stage-only on dirt
       return
     }
     if (url.pathname === '/api/projects/ordinary-sampling-ii-nov17/published-tree') {
+      onInventory()
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({
         files: [{
@@ -194,6 +196,41 @@ test('class-publish-served end-to-end: auxiliary .md roots, --stage-only on dirt
   const stagedRedirect = readFileSync(join(reviewDir, 'app/book/decks/ordinary-sampling-ii-nov17.html'), 'utf8')
   assert.match(stagedRedirect, /location=static%2Fbook%2Fdecks%2Fordinary-sampling-ii-nov17\.html&amp;course=qtm285/)
 
+  const receipt = stdout => JSON.parse(stdout.match(/^Staged publication review: (.+)$/m)[1])
+  const reviewed = receipt(staged.stdout)
+  const baseHead = git(bare, 'rev-parse', 'refs/heads/main')
+  assert.deepEqual(reviewed.destination, { checkout: site, remote: 'live', url: bare, ref: 'refs/heads/main', remoteHead: baseHead, checkoutHead: baseHead })
+  assert.deepEqual(reviewed.inputFiles, [{ path: 'decks/ordinary-sampling-ii-nov17.html', sha256: sha256(deckHtml) }])
+  assert.equal(git(reviewDir, 'show', reviewed.tree + ':app/book/decks/ordinary-sampling-ii-nov17.html'), stagedRedirect.trim())
+  assert.equal(git(reviewDir, 'show', reviewed.tree + ':static/book/decks/ordinary-sampling-ii-nov17.html'), stagedDeck.trim())
+  assert.ok(reviewed.changes.some(change => change.path === 'manifest.json'))
+  assert.equal(git(site, 'rev-parse', 'HEAD'), baseHead)
+
+  // The input can change while the reader metadata and public pages are
+  // being prepared, after the original fetch/recheck already succeeded.
+  let reads = 0
+  onInventory = () => { if (++reads === 3) deckHtml += '\n' }
+  const stale = await runServed('--stage-only')
+  assert.notEqual(stale.status, 0)
+  assert.match(stale.stderr, /served inputs changed during staging/)
+  assert.doesNotMatch(stale.stdout, /^Staged publication review:/m)
+  onInventory = () => {}
+  const newInput = await runServed('--stage-only')
+  assert.equal(newInput.status, 0, newInput.stderr)
+  assert.notDeepEqual(receipt(newInput.stdout).inputFiles, reviewed.inputFiles)
+
+  reads = 0
+  onInventory = () => {
+    if (++reads === 3) git(site, 'config', 'branch.main.merge', 'refs/heads/other')
+  }
+  const changedRef = await runServed('--stage-only')
+  assert.notEqual(changedRef.status, 0)
+  assert.match(changedRef.stderr, /destination ref changed during staging/)
+  assert.doesNotMatch(changedRef.stdout, /^Staged publication review:/m)
+  assert.equal(git(bare, 'rev-parse', 'refs/heads/main'), baseHead)
+  git(site, 'config', 'branch.main.merge', 'refs/heads/main')
+  onInventory = () => {}
+
   // 2. Simulate transient push failure: commit locally (`Post served ...`), pre-receive hook fails push
   const hook = join(bare, 'hooks/pre-receive')
   writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 })
@@ -203,6 +240,16 @@ test('class-publish-served end-to-end: auxiliary .md roots, --stage-only on dirt
   const remoteBefore = git(bare, 'rev-parse', 'refs/heads/main')
   assert.notEqual(localCommit, remoteBefore, 'commit landed locally before push failed')
   assert.equal(isPendingPublicationAhead(site, remoteBefore, localCommit), true)
+
+  // With no new local changes, this pending commit would still affect the
+  // remote. A diff against the review checkout's HEAD alone misses all of it.
+  const pending = await runServed('--stage-only')
+  assert.equal(pending.status, 0, pending.stderr)
+  const pendingReview = receipt(pending.stdout)
+  assert.equal(pendingReview.destination.remoteHead, remoteBefore)
+  assert.equal(pendingReview.destination.checkoutHead, localCommit)
+  assert.ok(pendingReview.changes.some(change => change.path === 'static/book/decks/ordinary-sampling-ii-nov17.html'))
+  assert.equal(git(bare, 'rev-parse', 'refs/heads/main'), remoteBefore)
 
   // 3. Remove hook and retry: unpushed commit fast-forwards cleanly without wedging
   rmSync(hook)

@@ -3,7 +3,7 @@
 // Schedule readiness controls links; selecting an item here is the posting action.
 import { execFileSync } from 'node:child_process'
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { CONFIG_DIR, getActiveEnvName, getReadToken, getServerUrl } from '../shared/config.mjs'
 import { daemonStateSuffix } from '../shared/daemon-socket-path.mjs'
@@ -28,6 +28,29 @@ export function resolveQmdProjectRoots(bindings, project) {
 const git = (root, ...args) => execFileSync('git', ['-C', root, ...args], {
   encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
 }).trim()
+
+// A stage-only checkout may include pending local commits. Show the whole
+// change from the observed remote ref, including those commits and the reader
+// files the publisher generated after fetching the served inventory.
+function stagedPublicationReview(target, remoteHead) {
+  const tree = git(target, 'write-tree')
+  const output = execFileSync('git', ['-C', target, 'diff-tree', '--no-commit-id',
+    '--name-status', '--no-renames', '--ignore-submodules=none', '-r', '-z', remoteHead, tree], { maxBuffer: 64 * 1024 * 1024 })
+  const fields = new TextDecoder('utf-8', { fatal: true }).decode(output).split('\0')
+  fields.pop() // final NUL, including the empty diff
+  const changes = []
+  for (let i = 0; i < fields.length; i += 2) changes.push({ status: fields[i], path: fields[i + 1] })
+  return { tree, changes }
+}
+
+function canDisplayPushAddress(address) {
+  if (isAbsolute(address) || /^git@[\w.-]+:[\w./-]+$/.test(address)) return true
+  if (!URL.canParse(address)) return false
+  const url = new URL(address)
+  if (!['https:', 'http:', 'file:', 'ssh:'].includes(url.protocol)) return false
+  return !url.search && !url.hash && !url.password
+    && (!url.username || (url.protocol === 'ssh:' && url.username === 'git'))
+}
 
 export async function runServedPublish(argv) {
   // Each phase's wall time goes to stderr, so a real post reports where its
@@ -210,6 +233,31 @@ export async function runServedPublish(argv) {
       if (changed.some(file => !allowed.has(file)) || git(target, 'diff', '--name-only')) {
         throw new Error('Publication checkout changed outside the selected item and reader metadata; nothing committed or pushed')
       }
+      if (stageOnly) {
+        const latestInventory = await read(inventoryPath)
+        if (latestInventory.sourceRevision !== inventory.sourceRevision || fingerprint(latestInventory) !== fingerprint(inventory)) {
+          throw new Error('The served inputs changed during staging. Review the current build again.')
+        }
+        const { remoteHead } = verifyDestination()
+        const branchName = before.branch.slice('refs/heads/'.length)
+        const configuredRef = git(destination, 'config', '--get-all', `branch.${branchName}.merge`)
+        if (remoteHead !== initialDestination.remoteHead || configuredRef !== ref || git(target, 'rev-parse', 'HEAD') !== before.head) {
+          throw new Error('The destination ref changed during staging. Review the current destination again.')
+        }
+        // A review is routinely shared. Only record an address that can be
+        // displayed intact without disclosing embedded transport credentials.
+        if (canDisplayPushAddress(url)) {
+          console.log('Staged publication review: ' + JSON.stringify({
+            project, sourceEnvironment: environment, reportedSourceRevision: inventory.sourceRevision ?? null,
+            inputFiles: inventory.files.map(({ path, sha256 }) => ({ path, sha256 })),
+            homeworkInputs: (inventory.homeworkInputs || []).map(({ root, sourceRevision, buildId }) => ({ root, sourceRevision, buildId })),
+            destination: { checkout: destination, remote, url, ref, remoteHead, checkoutHead: before.head },
+            ...stagedPublicationReview(target, remoteHead),
+          }))
+        } else {
+          console.log('Publication review unavailable: the configured push address cannot be displayed safely.')
+        }
+      }
       if (!changed.length) {
         if (!stageOnly) {
           const { remoteHead, pendingAhead } = verifyDestination({ allowStaged: true })
@@ -220,7 +268,7 @@ export async function runServedPublish(argv) {
             console.log('The served build is already posted; no changes')
           }
         } else {
-          console.log('The served build is already posted; no changes')
+          console.log('No new changes staged against the local checkout')
         }
       } else if (stageOnly) {
         console.log(`Staged ${changed.length} files; nothing committed or pushed`)
