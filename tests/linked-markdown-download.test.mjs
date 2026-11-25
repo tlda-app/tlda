@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -19,7 +20,7 @@ test('Download resolves a linked Markdown column only to its unique served proje
     createProject({ name: 'notes', format: 'markdown', mainFile: 'index.md' })
     const files = [
       { path: 'index.md', content: '[Note](included.markdown)\n\n[Other](same.markdown)\n' },
-      { path: 'included.markdown', content: '# Note\r\n\r\nπ.  \r\n' },
+      { path: 'included.markdown', content: '\uFEFF# Note\r\n\r\nπ.  \r\nfin' },
       { path: 'same.md', content: 'Short extension' },
       { path: 'same.markdown', content: 'Long extension' },
     ]
@@ -28,6 +29,9 @@ test('Download resolves a linked Markdown column only to its unique served proje
     await git.advanceHead('notes', revision, null)
     for (const file of files) await writeFile(join(projects, 'notes', 'source', file.path), file.content)
 
+    process.env.TLDA_TOKEN_READ = 'synthetic-download-reader'
+    const { initAuth } = await import('../server/lib/auth.mjs')
+    initAuth({ tokenGating: true, tokensFromEnvironmentOnly: true })
     const app = express()
     app.use('/api/projects', (await import('../server/routes/projects.mjs')).default)
     server = await new Promise(resolve => {
@@ -37,21 +41,27 @@ test('Download resolves a linked Markdown column only to its unique served proje
     const requests = []
     const read = path => {
       requests.push(path)
-      return fetch(new URL(path, base))
+      return fetch(new URL(path, base), { headers: { Authorization: 'Bearer synthetic-download-reader' } })
     }
-    const resolveColumn = file => documentDownloadTarget({
+    const sha256 = createHash('sha256').update(files[1].content).digest('hex')
+    const resolveColumn = (file, sourceFile, recorded) => documentDownloadTarget({
       url: `/docs/notes/${file}`,
-      markdownColumn: { temporaryMarkdownColumn: true, materializedDoc: 'notes', materializedFile: file },
+      displayed: sourceFile && { url: base + '/docs/notes/' + file, file: sourceFile, sha256 },
+      markdownColumn: { temporaryMarkdownColumn: true, materializedDoc: 'notes', materializedFile: file, materializedProjectPath: recorded },
     }, base, read)
 
     const listing = await (await read('/api/projects/notes/files')).json()
     assert.ok(!listing.documents.some(doc => doc.sourceFile === 'included.markdown'))
-    const target = await resolveColumn('included.html')
+    const target = await resolveColumn('included.html', 'included.markdown', 'included.markdown')
     assert.equal(target.filename, 'included.markdown')
-    assert.deepEqual(Buffer.from(await (await fetch(target.href)).arrayBuffer()), Buffer.from(files[1].content))
+    assert.equal(target.sha256, sha256)
+    assert.equal((await fetch(target.href)).status, 401)
+    assert.equal((await fetch(base + '/api/projects/notes/files?markdownOutput=included.html')).status, 401)
+    assert.deepEqual(Buffer.from(await (await read(target.href)).arrayBuffer()), Buffer.from(files[1].content))
     for (const output of ['same.html', 'absent.html']) {
-      await assert.rejects(resolveColumn(output), /no identified source/)
+      await assert.rejects(resolveColumn(output, output.replace('.html', '.md')), /no unique current source/)
     }
+    await assert.rejects(resolveColumn('same.html', 'same.md', 'same.markdown'), /no longer matches/)
     requests.length = 0
     await assert.rejects(resolveColumn(`history/shadow-${revision}/quarto/included.html`), /no identified source/)
     assert.ok(requests.every(path => !path.includes('/files')), 'a historical page never asks for a live mapping')

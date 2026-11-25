@@ -65,21 +65,42 @@ test('source metadata failures preserve the server explanation', async () => {
 test('a materialized upload downloads its transient bytes and then the exact accepted filename', async () => {
   const id = '0c7ee4c7-97b0-4650-a504-e57cb16f9bf5'
   const markdownColumn = { temporaryMarkdownColumn: true, materializedDoc: 'p', materializedFile: 'copy.html', materializedSourcePath: '/sender/copy.md' }
-  const noLookup = () => assert.fail('a verified backing needs no document listing')
-  const transient = await documentDownloadTarget({ url: `/docs/p/parts/${id}.html?t=17`, markdownColumn }, base, noLookup)
+  const url = `/docs/p/parts/${id}.html?t=17`
+  const sha256 = '1'.repeat(64)
+  const transient = await documentDownloadTarget({ url, markdownColumn, displayed: {
+    url: new URL(url, base).href, file: `parts/${id}.md`, partId: id, sha256,
+  } }, base, async path => {
+    assert.equal(path, `/api/projects/p/files?markdownOutput=parts%2F${id}.html`)
+    return Response.json({ documents: [{ outputFile: `parts/${id}.html`, sourceFile: `parts/${id}.md`, partId: id }] })
+  })
   assert.equal(transient.href, `${base}api/projects/p/parts/${id}/markdown`)
   assert.equal(transient.filename, 'copy.md')
-  const live = await documentDownloadTarget({ url: '/docs/p/nested/exact.html', markdownColumn: {
+  const live = await documentDownloadTarget({ url: '/docs/p/nested/exact.html', displayed: {
+    url: new URL('/docs/p/nested/exact.html', base).href, file: 'nested/exact.markdown', sha256,
+  }, markdownColumn: {
     ...markdownColumn, materializedFile: 'nested/exact.html', materializedProjectPath: 'nested/exact.markdown',
-  } }, base, noLookup)
+  } }, base, async path => {
+    assert.equal(path, '/api/projects/p/files?markdownOutput=nested%2Fexact.html')
+    return Response.json({ documents: [{ outputFile: 'nested/exact.html', sourceFile: 'nested/exact.markdown' }] })
+  })
   assert.equal(live.href, `${base}api/projects/p/source/nested%2Fexact.markdown?download=1`)
   assert.equal(live.filename, 'exact.markdown')
+  assert.equal(live.sha256, sha256)
 })
 
 test('a Markdown column cannot borrow another owner, page, default PDF or live revision', async () => {
   const markdownColumn = { temporaryMarkdownColumn: true, materializedDoc: 'p', materializedFile: 'notes.html', materializedProjectPath: 'notes.markdown' }
   const lookup = async () => Response.json({ format: 'pdf', mainFile: 'other.pdf' })
   for (const url of ['/docs/other/notes.html', '/docs/p/another.html', '/docs/p/history/shadow-1234567/quarto/notes.html']) {
-    await assert.rejects(documentDownloadTarget({ url, markdownColumn }, base, lookup), /no identified source/)
+    await assert.rejects(documentDownloadTarget({ url, markdownColumn }, base, lookup), /no identified source|no source fingerprint/)
   }
+})
+
+test('a linked Unicode filename keeps its accepted spelling when the reader records an encoded URL', async () => {
+  const url = '/docs/p/%CE%BB.html'
+  const target = await documentDownloadTarget({ url, displayed: { url: new URL(url, base).href, file: 'λ.md', sha256: 'a'.repeat(64) },
+    markdownColumn: { temporaryMarkdownColumn: true, materializedDoc: 'p', materializedFile: '%CE%BB.html', sharedDocPath: 'λ.md' },
+  }, base, async () => Response.json({ documents: [{ sourceFile: 'λ.md', outputFile: 'λ.html' }] }))
+  assert.equal(target.filename, 'λ.md')
+  assert.equal(new URL(target.href).pathname, '/api/projects/p/source/%CE%BB.md')
 })

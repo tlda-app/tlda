@@ -2310,6 +2310,7 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
           url={urlWithParams || shape.props.url}
           source={shape.meta?.materializedDoc ? '' : shape.props.source}
           markdownColumn={shape.meta}
+          visibleFrame={() => iframeRef.current}
           project={project?.projectName}
         />
         {/* =====================================================================

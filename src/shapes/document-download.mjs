@@ -5,13 +5,23 @@ async function metadataError(response) {
   return new Error(detail || `The document source metadata could not be read (${response.status}).`)
 }
 
+export function displayedMarkdownSource(doc) {
+  const tag = doc?.head?.querySelector('meta[name="tlda-markdown-source"]')
+  if (!tag) return null
+  const { file, partId, sha256 } = JSON.parse(decodeURIComponent(tag.content))
+  if (typeof file !== 'string' || !/\.(md|markdown)$/i.test(file) || !/^[\da-f]{64}$/.test(sha256)) {
+    throw new Error('The displayed Markdown did not identify its source bytes.')
+  }
+  return { url: doc.URL, file, partId, sha256 }
+}
+
 /**
  * Resolve the exact source of the displayed page.
- * @param {{url?: string, source?: string, project?: string, outputFile?: string, markdownColumn?: Record<string, unknown> | null}} input
+ * @param {{url?: string, source?: string, project?: string, outputFile?: string, markdownColumn?: Record<string, unknown> | null, displayed?: ReturnType<typeof displayedMarkdownSource>}} input
  * @param {string} base
  * @param {typeof fetch} fetcher
  */
-export async function documentDownloadTarget({ url = '', source = '', project = '', outputFile = '', markdownColumn = null }, base, fetcher = fetch) {
+export async function documentDownloadTarget({ url = '', source = '', project = '', outputFile = '', markdownColumn = null, displayed }, base, fetcher = fetch) {
   const address = url ? new URL(url, base) : null
   if (address && address.origin !== new URL(base).origin) throw new Error('This document has no local source download.')
   if (address?.pathname === '/api/file' && address.searchParams.get('path')) {
@@ -29,34 +39,49 @@ export async function documentDownloadTarget({ url = '', source = '', project = 
   }
   const place = address && parseDocPlace(address.pathname)
   const column = markdownColumn?.temporaryMarkdownColumn === true ? markdownColumn : null
-  let linkedMarkdownOutput = ''
-  if (column && place && !place.version && decodeURIComponent(place.project) === column.materializedDoc) {
-    const output = decodeURIComponent(place.file)
-    if (output === column.materializedFile) {
-      // /parts returns the accepted branch path. The sender's path and the
-      // rendered filename can both differ from the file this column reads.
-      const accepted = column.materializedProjectPath || column.sharedDocPath
-      source = typeof accepted === 'string' ? accepted : ''
-      if (!source) linkedMarkdownOutput = output
-    } else {
-      // A shared upload first renders a manifest-owned UUID part outside
-      // source/. Existing columns already carry that part's exact route.
-      const part = /^parts\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.html$/i.exec(output)
-      if (part) {
-        const filename = String(column.sourceFileName || column.materializedSourcePath || '').split(/[/\\]/).pop()
-        return {
-          href: new URL(`/api/projects/${place.project}/parts/${part[1]}/markdown`, base).href,
-          filename: filename && /\.(md|markdown)$/i.test(filename) ? filename : `${part[1]}.md`,
-        }
-      }
-    }
+  if (column && !place?.version && !displayed) {
+    throw new Error('The displayed Markdown has no source fingerprint. Reload the page before downloading it.')
   }
-  const { owner, file, version } = await documentSourceFile({ url, source, project, outputFile, allowMainFile: !column, linkedMarkdownOutput }, base, fetcher)
+  if (displayed) {
+    const frame = new URL(displayed.url)
+    if (!place || !address || frame.origin !== address.origin || frame.pathname !== address.pathname
+      || place.version || (column && decodeURIComponent(place.project) !== column.materializedDoc)) {
+      throw new Error('The displayed Markdown and the requested page have different addresses.')
+    }
+    const output = decodeURIComponent(place.file)
+    const recorded = column?.materializedProjectPath || column?.sharedDocPath
+    const recordedOutput = column?.materializedFile
+    if (!displayed.partId && ((recorded && recorded !== displayed.file)
+      || (recordedOutput && recordedOutput !== output && recordedOutput !== place.file))) {
+      throw new Error('The filed Markdown source no longer matches the displayed page.')
+    }
+    const listing = await fetcher(`/api/projects/${place.project}/files?markdownOutput=${encodeURIComponent(output)}`)
+    if (!listing.ok) throw await metadataError(listing)
+    const matches = (await listing.json()).documents?.filter(doc => doc.outputFile === output)
+    if (matches?.length !== 1 || matches[0].sourceFile !== displayed.file || matches[0].partId !== displayed.partId) {
+      throw new Error('The displayed Markdown page has no unique current source file to download.')
+    }
+    if (displayed.partId) {
+      if (!/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(displayed.partId)
+        || output !== displayed.file.replace(/\.(md|markdown)$/i, '.html')) {
+        throw new Error('The displayed Markdown part does not match this page.')
+      }
+      const name = column?.sourceFileName || column?.materializedSourcePath || displayed.file
+      const filename = String(name).split(/[/\\]/).pop()
+      return { href: new URL(`/api/projects/${place.project}/parts/${displayed.partId}/markdown`, base).href,
+        filename: filename && /\.(md|markdown)$/i.test(filename) ? filename : displayed.file.slice(displayed.file.lastIndexOf('/') + 1), sha256: displayed.sha256 }
+    }
+    source = displayed.file
+  }
+  const { owner, file, version } = await documentSourceFile({ url, source, project, outputFile, allowMainFile: !column }, base, fetcher)
+  if (!displayed && !version && (column || displayed === null) && /\.(md|markdown)$/i.test(file)) {
+    throw new Error('The displayed Markdown has no source fingerprint. Reload the page before downloading it.')
+  }
   if (!file || file.startsWith('/') || file.split('/').some(part => !part || part === '..') || file.includes('\\')) throw new Error('This document has no identified source file to download.')
   const href = new URL(`/api/projects/${encodeURIComponent(owner)}/source/${encodeURIComponent(file)}`, base)
   href.searchParams.set('download', '1')
   if (version) href.searchParams.set('revision', version)
-  return { href: href.href, filename: file.slice(file.lastIndexOf('/') + 1) }
+  return { href: href.href, filename: file.slice(file.lastIndexOf('/') + 1), ...(displayed && { sha256: displayed.sha256 }) }
 }
 
 /**

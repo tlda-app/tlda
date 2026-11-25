@@ -482,7 +482,10 @@ function DocCard({ shape }: { shape: any }) {
   return (
     <HTMLContainer style={{ pointerEvents: 'all' }}>
       <div className="doc-card document-download-host" title={title} style={{ width: w, height: h, padding: RIM, boxSizing: 'border-box', position: 'relative' }}>
-        <DocumentDownloadButton url={url} />
+        <DocumentDownloadButton url={url} visibleFrame={() => {
+          const frames = Array.from(contentRef.current?.querySelectorAll('iframe') ?? []).filter(frame => frame.style.visibility !== 'hidden')
+          return frames.length === 1 ? frames[0] : null
+        }} />
         {/* Shown on hover only: fold to a dot (top left, as a sticky note does), lock, and close. */}
         <div
           className="doc-card-ctl doc-card-fold"
@@ -567,6 +570,7 @@ function CloseDocCard({ shapeId, reading = false }: { shapeId: TLShapeId; readin
 
 function InlineDocFrame({ shape, deck = false, resolving = false }: { shape: any; deck?: boolean; resolving?: boolean }) {
   const { w, h, url, title, line, file } = shape.props
+  const hostRef = useRef<HTMLDivElement>(null)
   const [frame, setFrame] = useState<AnnotationViewerSlideFrame | null>(null)
   const place = useMemo(() => parseDocPlace(url), [url])
   const target = useMemo(() => cardSlidePlace(url, deck, line, file), [url, deck, line, file])
@@ -594,13 +598,14 @@ function InlineDocFrame({ shape, deck = false, resolving = false }: { shape: any
     <HTMLContainer>
       <div
         className={shape.meta?.leanReading ? 'document-download-host doc-card' : 'document-download-host'}
+        ref={hostRef}
         style={{ width: w, height: h, position: 'relative', overflow: 'hidden' }}
         onPointerDown={stopEventPropagation}
         onPointerMove={stopEventPropagation}
         onPointerUp={stopEventPropagation}
       >
         {shape.meta?.leanReading && <CloseDocCard shapeId={shape.id} reading />}
-        <DocumentDownloadButton url={url} />
+        <DocumentDownloadButton url={url} visibleFrame={() => hostRef.current?.querySelector('iframe') ?? null} />
         {hasTitle && (
           <div style={{
             height: titleBarHeight,

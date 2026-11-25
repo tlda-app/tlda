@@ -1636,26 +1636,32 @@ router.get('/:name/files', requireRead, async (req, res) => {
   if (!project) return res.status(404).json({ error: 'Project not found' })
   const files = await listSourceFiles(req.params.name)
   const output = req.query.markdownOutput
-  if (project.format === 'markdown' && typeof output === 'string' && output.endsWith('.html') && !output.startsWith('history/')) {
+  if (typeof output === 'string' && output.endsWith('.html')) {
     // A linked document can be served lazily without being a document root.
     // Only the served column identifies its source. Use the accepted tree to
     // rule out two source paths sharing the same output or a parts-root alias.
     const name = req.params.name
-    const git = await (await sourceLifecycleStore(name)).gitRepository()
-    const head = await git.head(name)
-    const manifest = head ? await git.readManifest(head) : []
-    const candidates = manifest.filter(({ path }) => /\.(md|markdown)$/i.test(path) && markdownColumnFileForSource(path) === output)
-    if (candidates.length) {
-      const documents = []
-      if (candidates.length === 1) {
-        const { liveMarkdownColumnForPage } = await import('../lib/historical-markdown.mjs')
-        const column = await liveMarkdownColumnForPage(name, project, output)
-        if (column?.sourceRoot === getSourceDir(name) && column.sourceFile === candidates[0].path) {
-          documents.push({ sourceFile: column.sourceFile, outputFile: column.file, title: column.title, format: column.format })
-        }
-      }
+    const documents = []
+    if (output.startsWith('/') || output.includes('\\') || output.startsWith('history/') || output.split('/').some(part => !part || part === '..' || part === '.')) {
       return res.json({ files, documents })
     }
+    const { liveMarkdownColumnForPage } = await import('../lib/historical-markdown.mjs')
+    const column = await liveMarkdownColumnForPage(name, project, output)
+    if (!column) return res.json({ files, documents })
+    const git = await (await sourceLifecycleStore(name)).gitRepository()
+    const head = await git.head(name)
+    const accepted = head ? (await git.readManifest(head)).map(entry => entry.path) : files
+    const partId = column.metadata?.partId
+    const parts = await readProjectPartsManifest(name)
+    const otherPart = parts.parts.some(part => part.id !== partId
+      && markdownColumnFileForSource(part.path || part.storage?.path) === output)
+    const otherSource = [...files, ...accepted].some(path => (partId || path !== column.sourceFile)
+      && /\.(md|markdown)$/i.test(path) && markdownColumnFileForSource(path) === output)
+    if (!otherSource && !otherPart && (partId || accepted.includes(column.sourceFile))) {
+      documents.push({ sourceFile: column.sourceFile, outputFile: column.file, title: column.title, format: column.format,
+        ...(partId && { partId }) })
+    }
+    return res.json({ files, documents })
   }
   const rootDocuments = await projectDocumentRoots(req.params.name)
   const documents = []

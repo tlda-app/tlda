@@ -13,6 +13,7 @@ import MarkdownIt from 'markdown-it'
 import markdownItAnchor from 'markdown-it-anchor'
 import markdownItFootnote from 'markdown-it-footnote'
 import katex from 'katex'
+import { createHash } from 'node:crypto'
 import { normalizeChatDisplayMathDelimiters } from '../../shared/chat-math-normalize.mjs'
 import { readFileSync, writeFileSync, mkdirSync, cpSync, existsSync, readdirSync } from 'fs'
 import { join, basename, dirname, posix } from 'path'
@@ -863,7 +864,7 @@ export function markdownTocForSource(source, page) {
   return toc
 }
 
-export function renderMarkdownColumnHtml({ source, title, isTaskDoc, agentNames = [], projectName = null, sourceFile = null, sourceRoot = null, mainFile = null, macros = {} }) {
+export function renderMarkdownColumnHtml({ sourceBytes, source = sourceBytes?.toString('utf8'), title, isTaskDoc, agentNames = [], projectName = null, sourceFile = null, sourceRoot = null, mainFile = null, macros = {}, partId }) {
   // The document's own includes resolve against the directory its file lives
   // in. Without the root (unit tests pass bare strings) only the given source
   // is scanned, exactly as before.
@@ -900,10 +901,12 @@ export function renderMarkdownColumnHtml({ source, title, isTaskDoc, agentNames 
   let content = md.renderer.render(tokens, md.options, env)
   content = rewriteMarkdownHrefTargets(linkifyMarkdownDocRefs(content), { projectName, sourceFile, mainFile })
   const taskDocAssets = taskDocRenderLayerAssets(isTaskDoc, agentNames)
+  const fingerprint = sourceBytes && { file: sourceFile, partId, sha256: createHash('sha256').update(sourceBytes).digest('hex') }
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  ${fingerprint ? `<meta name="tlda-markdown-source" content="${encodeURIComponent(JSON.stringify(fingerprint))}">` : ''}
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${title.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</title>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.css">

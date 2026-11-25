@@ -7083,7 +7083,8 @@ app.use('/docs', async (req, res, next) => {
           // Read against the root the column was listed from. A part lives under
           // the parts root and a project document under `source/`; hardcoding
           // `source/` here read the wrong directory for a part.
-          const source = await fs.promises.readFile(join(column.sourceRoot, column.sourceFile), 'utf8')
+          const sourceBytes = await fs.promises.readFile(join(column.sourceRoot, column.sourceFile))
+          const source = sourceBytes.toString('utf8')
           markdownTiming.mark()
           let macros = {}
           const texBase = /\.tex$/i.test(project.mainFile || '')
@@ -7120,7 +7121,8 @@ app.use('/docs', async (req, res, next) => {
           const agentNames = isTaskDoc ? await fleetStore.getAgentDisplayNames() : []
           markdownTiming.mark()
           const html = renderMarkdownColumnHtml({
-            source,
+            source, sourceBytes,
+            partId: column.metadata?.partId,
             title: column.title,
             isTaskDoc,
             agentNames,
