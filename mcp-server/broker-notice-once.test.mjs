@@ -99,9 +99,9 @@ function fakeBroker({ ackWaitMs = 30_000 } = {}) {
 }
 
 // The inbox as ensureBrokerInbox makes it, on the stand-in.
-async function startInbox(t, broker, { maxFailedDeliveries = Infinity } = {}) {
+async function startInbox(t, broker, { maxFailedDeliveries = Infinity, surface = surfaceBrokerNotice } = {}) {
   const inbox = createBrokerInbox({
-    url: 'ws://broker.invalid', agentId: AGENT, surface: surfaceBrokerNotice, loadClient: broker.client,
+    url: 'ws://broker.invalid', agentId: AGENT, surface, loadClient: broker.client,
     heard: () => true, log: () => {}, redeliverAfterFailureMs: 500, maxFailedDeliveries,
   })
   t.after(() => inbox.stop())
@@ -160,6 +160,7 @@ process.stdin.on('data', d => {
   draw()
   if (takesOwn && buf) { clearTimeout(own); own = setTimeout(submit, 300) }
 })
+process.stdout.on('resize', draw)
 setInterval(draw, 500)
 draw()
 setTimeout(() => process.exit(0), 120000)
@@ -362,6 +363,7 @@ process.stdin.on('data', d => {
   draw()
   if (mode === 'takes-own' && buf) { clearTimeout(own); own = setTimeout(submit, 300) }
 })
+process.stdout.on('resize', draw)
 draw()
 setTimeout(() => process.exit(0), 120000)
 `
@@ -439,3 +441,32 @@ test('codex: an urgent notice that never reached the composer is typed again on 
   const typed = readFileSync(inputLog, 'utf8').split(text).length - 1
   assert.equal(typed, 2, 'typed again after the first never appeared')
 })
+
+for (const harness of ['agy', 'codex']) {
+  test(`${harness}: widening an attached pane with a wrapped chat notice submits the original once`, { skip: skipWithoutTmux, timeout: 30_000 }, async t => {
+    const session = `reflow-${harness}-${process.pid}`
+    if (harness === 'agy') startAgyPane(t, session)
+    else startCodexPane(t, session)
+    await attach(t, session)
+    harnessEnv(t, harness, session)
+    const resize = cols => execFileSync('tmux', ['resize-window', '-t', session, '-x', String(cols), '-y', '30'])
+    resize(54)
+    const broker = fakeBroker()
+    let hold
+    await startInbox(t, broker, { surface(payload, state, info) {
+      hold = state
+      return surfaceBrokerNotice(payload, state, info)
+    } })
+    // Ordinary Codex reminders go to the native queue. Urgent ones and AGY
+    // chat reminders use the terminal notice handler exercised here.
+    const text = '📬 Check your inbox(). You have a message from Renée: compare the α and β estimates.'
+    const record = broker.publish({ text: text.replace('Renée: compare', 'Renée:\ncompare'), eventIds: [812], cls: harness === 'codex' ? 'ctl' : 'msg' })
+    const expected = text.replace('Renée: compare', 'Renée: · compare')
+    assert.ok(await until(() => hold?.write.rendered?.includes('\n')), 'the actual notice wrapped in the composer before Enter')
+    assert.ok(!hold.write.entered, 'the resize precedes the guarded Enter')
+    resize(160)
+    assert.ok(await until(() => record.acked), `widened composer was held; transcript submissions: ${received(session).length}, original still on pane: ${capture(session).includes(expected)}`)
+    assert.deepEqual(received(session), [expected])
+    assert.equal(record.deliveryCount, 1)
+  })
+}

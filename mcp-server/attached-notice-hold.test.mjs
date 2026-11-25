@@ -132,3 +132,39 @@ test('detaching during a hold delivers at once and says how long it was held', a
   assert.equal(await waitingForTypist('agy', agyComposerEmpty, { heldSinceMs: 1_000_000 - 4_000 }, opts), false)
   assert.match(lines[0], /agy notice in fleet-probe: detached after 4\.0s held; delivering now/)
 })
+
+for (const harness of ['agy', 'codex']) {
+  test(`${harness} finishes an owned wrapped notice when it reflows to the exact original line`, async () => {
+    const text = '📬 Check your inbox(). A message from Renée: compare α and β.'
+    const wrapped = text.replace('from Renée', 'from\n  Renée')
+    const frame = body => harness === 'agy'
+      ? `> ${body}\n──────────────`
+      : `› ${body}\n\n  GPT-6-Astra high · /example/work`
+    const captures = [wrapped, text, '']
+    let enters = 0
+    const state = { text }
+    const result = await finishAttachedNotice(harness, 'probe', state, {
+      capture: () => frame(captures.shift()),
+      sendEnter: () => { enters++ },
+    })
+    assert.equal(result, true)
+    assert.equal(enters, 1)
+  })
+
+  test(`${harness} holds a changed draft after a wrapped notice`, async () => {
+    const text = '📬 Check your inbox(). A message from Renée: compare α and β.'
+    const rendered = text.replace('from Renée', 'from\n  Renée')
+    for (const changed of [text + ' edit', text.replace('α and', 'α  and'), text.replace('α and', 'α\n  and')]) {
+      const state = { text, seen: true, rendered }
+      const frame = harness === 'agy' ? `> ${changed}\n──────────────` : `› ${changed}\n\n  GPT-6-Astra high · /example/work`
+      assert.equal(await finishAttachedNotice(harness, 'probe', state, {
+        capture: () => frame, sendEnter: () => assert.fail('edited draft was submitted'),
+      }), 'hold')
+    }
+    const dialog = harness === 'agy' ? `> ${text}\n──────────────` : `› ${text}\n\n  GPT-6-Astra high · /example/work`
+    assert.equal(await finishAttachedNotice(harness, 'probe', { text, seen: true, rendered }, {
+      capture: () => `${dialog}\nEnter to confirm · Esc to cancel`,
+      sendEnter: () => assert.fail('dialog was confirmed'),
+    }), 'hold')
+  })
+}

@@ -7997,7 +7997,15 @@ export async function finishAttachedNotice(harness, session, state, {
     return new RegExp(`^${pattern}$`).test(line)
       || (harness === 'agy' && new RegExp(`^\\[Pasted text #\\d+ ${[...line].length} chars\\]$`).test(text));
   };
-  const matches = text => text !== null && (state.rendered === undefined ? exactNotice(text) : text === state.rendered);
+  const matches = text => {
+    if (text === null) return false;
+    if (state.rendered === undefined) return exactNotice(text);
+    if (text === state.rendered) return true;
+    // A wider pane can now show the entire owned notice on one row.
+    // Require every original character. A different wrap, edited draft, or
+    // replacement paste placeholder still holds for the person at the pane.
+    return state.rendered.includes('\n') && text === line;
+  };
   const observe = text => {
     if (text !== null && (noticeText(text).includes(noticeText(line)) || exactNotice(text))) state.seen = true;
     if (matches(text)) { state.seen = true; state.rendered ??= text; return true; }
