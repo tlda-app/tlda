@@ -1702,6 +1702,7 @@ router.post('/diff-region', requireRead, async (req, res) => {
           const globalSpan = { ...span, page: side.globalPage(span.page) }
           if (wantRecords) {
             const shape = _buildHighlightShape(globalSpan, side.color, side.offsetX, side.offsetY, triggerId)
+            if (strictTex && wholePage) shape.meta.diffPage = globalSpan.page
             shapes.push(shape)
             shapeIds.push(shape.id)
           } else {

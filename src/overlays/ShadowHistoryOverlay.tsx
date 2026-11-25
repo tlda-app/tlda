@@ -16,6 +16,7 @@
  */
 
 import { useCallback, useRef, useState } from 'react'
+import type { DiffPagePrompt } from '../historyPageProof'
 import type { ShadowVersion, ShadowTimeBounds } from '../historyStore'
 import { SpaceTimeDots, type ChangelogCommit } from './SpaceTimeDots'
 import { timeShort } from '../../shared/time-short.mjs'
@@ -71,7 +72,7 @@ interface Props {
   wholeDocumentDiffVisible?: boolean
   wholeDocumentDiffLoading?: boolean
   wholeDocumentDiffError?: string | null
-  wholeDocumentDiffPending?: number[]
+  wholeDocumentDiffPending?: DiffPagePrompt | null
   onToggleEditBridge?: () => void
   bridgeVisible?: boolean
   bridgeLoading?: boolean
@@ -179,10 +180,12 @@ export function ShadowHistoryOverlay({
       {(wholeDocumentDiffError || layoutError) && (
         <div role="alert" className="shadow-history-error">{wholeDocumentDiffError || layoutError}</div>
       )}
-      {!!wholeDocumentDiffPending?.length && !wholeDocumentDiffError && (
+      {wholeDocumentDiffPending && !wholeDocumentDiffError && (
         <div role="status" className="shadow-history-error">
-          Scroll to compare page {wholeDocumentDiffPending[0]} in both columns.
-          {' '}{wholeDocumentDiffPending.length} {wholeDocumentDiffPending.length === 1 ? 'page awaits' : 'pages await'} displayed renders.
+          Scroll to page {wholeDocumentDiffPending.page} in the {wholeDocumentDiffPending.pane} column
+          {wholeDocumentDiffPending.action === 'verify'
+            ? ' to check the comparison. You can visit the two columns separately.'
+            : ' to see the verified change.'}
         </div>
       )}
       {/* Scrubber bar */}

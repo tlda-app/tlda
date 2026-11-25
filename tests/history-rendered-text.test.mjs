@@ -250,6 +250,21 @@ test('ordinary whole-document request uses the published source and each pane’
       {pane:'historical',page:2,sha256:digest(svg([[10,0,'copper'],[44,0,'after']]))},
     ])
   }
+  // A preceding target has 48 more pages in this publication. The result
+  // names each mark's own global display page, including a two-page witness.
+  const preceding = {texBase:'preface',mainFile:'preface.tex',pages:71}
+  const chapter = {texBase:'notes',mainFile:file,pages:2}
+  await store.updateProject(name,{targets:[preceding,chapter]})
+  writeFileSync(join(oldDir,'preface.meta.json'),JSON.stringify({pages:23}))
+  const [shiftedStatus,shifted] = await post(old,occurrence,old,73)
+  assert.equal(shiftedStatus,200,JSON.stringify(shifted))
+  assert.deepEqual(shifted.pageProofs.map(p=>[p.pane,p.page]),[
+    ['current',72],['current',73],['historical',24],['historical',25],
+  ])
+  assert.deepEqual(shifted.shapes.map(s=>[s.meta.diffType,s.meta.diffPage]),[
+    ['addition',73],['deletion',25],
+  ])
+  await store.updateProject(name,{targets:[chapter]})
   rmSync(join(out,'notes-page-2.svg'))
   const [missingNeighbor,missingDetail]=await post()
   assert.equal(missingNeighbor,422)

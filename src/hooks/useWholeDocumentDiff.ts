@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useValue, type Editor, type TLShapeId } from 'tldraw'
-import { watchDiffPages, type DiffPageResult, type PageProof } from '../historyPageProof'
+import { watchDiffPages, type DiffPagePrompt, type DiffPageResult, type PageProof } from '../historyPageProof'
 import { PDF_HEIGHT } from '../layoutConstants'
 import { diffHtmlPages } from '../htmlCompare'
 
@@ -23,7 +23,7 @@ export function useWholeDocumentDiff(
   const [visible, setVisible] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [pendingPages, setPendingPages] = useState<number[]>([])
+  const [pagePrompt, setPagePrompt] = useState<DiffPagePrompt | null>(null)
   const shapeIdsRef = useRef<Set<TLShapeId>>(new Set())
 
   const clear = useCallback(() => {
@@ -45,7 +45,7 @@ export function useWholeDocumentDiff(
       clear()
       setLoading(false)
       setError(null)
-      setPendingPages([])
+      setPagePrompt(null)
       return
     }
 
@@ -53,7 +53,7 @@ export function useWholeDocumentDiff(
     const controller = new AbortController()
     const unsubscribe: (() => void)[] = []
     clear()
-    setPendingPages([])
+    setPagePrompt(null)
     setLoading(true)
     setError(null)
     const triggerId = `whole-doc:${activeHash}`
@@ -143,10 +143,10 @@ export function useWholeDocumentDiff(
           if (remove.length) editorNow.deleteShapes(remove)
           if (add.length) editorNow.createShapes(add)
           shapeIdsRef.current = ids
-          setPendingPages(pending)
+          setPagePrompt(pending)
         }, error => {
           clear()
-          setPendingPages([])
+          setPagePrompt(null)
           setError(error instanceof Error ? error.message : String(error))
         }))
       } catch (error) {
@@ -165,5 +165,5 @@ export function useWholeDocumentDiff(
   }, [visible, activeHash, commitHash, sourceRevision, acceptSeq, buildReadyAt, pages, pageCount, columnX, shadowYOffset, projectName, editorRef, clear])
 
   const toggle = useCallback(() => setVisible(value => !value), [])
-  return { wholeDocumentDiffVisible: visible, wholeDocumentDiffLoading: loading, wholeDocumentDiffError: error, wholeDocumentDiffPending: pendingPages, toggleWholeDocumentDiff: toggle }
+  return { wholeDocumentDiffVisible: visible, wholeDocumentDiffLoading: loading, wholeDocumentDiffError: error, wholeDocumentDiffPending: pagePrompt, toggleWholeDocumentDiff: toggle }
 }

@@ -124,7 +124,7 @@ test('Show diff refuses a stale pane digest before creating a collected highligh
   let request: Record<string, unknown> | undefined
   const ui = await setup(async (_url, init) => {
     request = JSON.parse(String(init?.body))
-    return Response.json({ shapes: [{ id: 'shape:must-not-appear' }],
+    return Response.json({ shapes: [{ id: 'shape:must-not-appear', meta: { diffType: 'addition', diffPage: 1 } }],
       pageProofs: [{ pane: 'current', page: 1, sha256: 'f'.repeat(64) }] })
   })
   try {
