@@ -301,9 +301,16 @@ export function renderMarkdown(html, extraMacros) {
     const highlighted = (!shouldFold && lang) ? highlightSyntax(code, lang) : esc(code)
     const langLabel = (lang || langHint)
 
+    const toggle = shouldFold
+      ? `<button type="button" class="code-block-toggle" aria-expanded="false" onclick="`
+        + `var p=this.closest('.code-block-wrap').querySelector(':scope > pre'),c=p.querySelector('code'),closed=p.classList.toggle('code-collapsed');`
+        + `this.setAttribute('aria-expanded',String(!closed));this.textContent=closed?'${lineCount} lines — show all':'collapse';`
+        + `if(!closed&&c.dataset.lang&&!c.dataset.highlighted){c.innerHTML=window._highlightSyntax(c.textContent,c.dataset.lang);c.dataset.highlighted='1'}">`
+        + `${lineCount} lines — show all</button>`
+      : ''
     const header = `<div class="code-block-header"><span class="drag-handle" title="Drag"></span>`
       + (langLabel ? `<span class="code-block-lang">${esc(langLabel)}</span>` : '')
-      + (shouldFold ? `<span class="code-block-toggle" onclick="(function(e){var w=e.closest('.code-block-wrap'),p=w.querySelector('pre'),c=p.querySelector('code'),t=e;if(p.classList.contains('code-collapsed')){p.classList.remove('code-collapsed');t.textContent='collapse';if(c.dataset.lang&&!c.dataset.highlighted){c.innerHTML=window._highlightSyntax(c.textContent,c.dataset.lang);c.dataset.highlighted='1'}}else{p.classList.add('code-collapsed');t.textContent='${lineCount} lines — show all'}})(this)">${lineCount} lines — show all</span>` : '')
+      + toggle
       + `<span class="code-block-copy" title="Copy">⎘</span>`
       + `</div>`
 

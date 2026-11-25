@@ -2469,7 +2469,8 @@ function LcCollapseButton({ host, onCollapse }: {
   onCollapse: (event: any) => void
 }) {
   const ref = useFloatingCollapse(host)
-  return <button ref={ref} type="button" className="semantic-operation-collapse" onPointerUp={onCollapse}>Collapse</button>
+  return <button ref={ref} type="button" className="semantic-operation-collapse" onPointerUp={onCollapse}
+    onClick={event => { if (event.detail === 0) onCollapse(event) }}>Collapse</button>
 }
 
 function setReasoningExpanded(fold: HTMLElement, open: boolean) {
@@ -2512,15 +2513,21 @@ function closeFold(fold: HTMLElement, kind: string) {
 // reads, which arrive after the row's own pass.
 function mountFoldCollapses(root: HTMLElement, expandedRows: Set<string>, resultPortals?: React.ReactPortal[]) {
   const roots: Array<{ unmount: () => void }> = []
+  const semanticBody = root.closest('.semantic-operation-body')
   const item = root.closest<HTMLElement>('[data-item-key]')?.dataset.itemKey
   const scope = root.closest<HTMLElement>('[data-semantic-key]')?.dataset.semanticKey
   const result = root.dataset.searchResultKey
-  // Code fences in regular Markdown use the same header toggle but have no
-  // floating shell. Thread contents arrive later and call this same mount.
+  // Markdown is also rendered outside chat. Attach its floating control only
+  // in the chat and search surfaces that own the scroll position.
   root.querySelectorAll<HTMLElement>('.code-block-wrap').forEach((wrap, index) => {
+    if (wrap.closest('.semantic-operation-body') !== semanticBody) return
     const toggle = wrap.querySelector<HTMLElement>(':scope > .code-block-header .code-block-toggle')
     const body = wrap.querySelector<HTMLElement>(':scope > .fold-body, :scope > pre')
     if (!toggle || !body) return
+    if (!wrap.querySelector(':scope > .fold-collapse-shell')) {
+      wrap.classList.add('fold-collapsible')
+      wrap.insertAdjacentHTML('afterbegin', foldCollapseShell('code'))
+    }
     // A tool's result cards follow its line. Earlier streamed tools can move
     // the card within the group, so count only its own sibling result cards.
     let tool: Element | null = null
@@ -2538,6 +2545,7 @@ function mountFoldCollapses(root: HTMLElement, expandedRows: Set<string>, result
       body.classList.remove('code-collapsed')
       body.style.maxHeight = ''
       toggle.textContent = 'collapse'
+      if (toggle.hasAttribute('aria-expanded')) toggle.setAttribute('aria-expanded', 'true')
     }
     const remember = () => {
       if (body.classList.contains('code-collapsed')) expandedRows.delete(key)
@@ -2548,7 +2556,7 @@ function mountFoldCollapses(root: HTMLElement, expandedRows: Set<string>, result
   })
   root.querySelectorAll<HTMLElement>('.fold-collapse-shell, .lc-collapse-shell').forEach((shell, index) => {
     const fold = shell.parentElement
-    if (!fold || shell.dataset.foldMounted) return
+    if (!fold || shell.dataset.foldMounted || fold.closest('.semantic-operation-body') !== semanticBody) return
     shell.dataset.foldMounted = '1'
     const kind = shell.dataset.foldKind || 'delegate'
     const source = fold.dataset.foldId || (kind === 'delegate' ? fold.closest<HTMLElement>('[data-msg-id]')?.dataset.msgId : '')
@@ -2564,10 +2572,14 @@ function mountFoldCollapses(root: HTMLElement, expandedRows: Set<string>, result
       }
     }
     let control: HTMLElement | null = null
-    let clicked = () => remember(true)
+    let clicked: (event: MouseEvent) => void = () => remember(true)
     if (kind === 'reasoning') {
       control = fold.querySelector(':scope > .reasoning-expand')
       if (expandedRows.has(key)) setReasoningExpanded(fold, true)
+      clicked = event => {
+        remember(true)
+        if (event.detail === 0) shell.querySelector<HTMLElement>('button')?.focus({ preventScroll: true })
+      }
     } else if (kind === 'tool-line') {
       control = fold
       if (expandedRows.has(key)) {
@@ -2605,6 +2617,12 @@ function mountFoldCollapses(root: HTMLElement, expandedRows: Set<string>, result
           if (control) remember(false)
           closeFold(fold, kind)
           landCollapsedRemnant(scroller, fold, controlY)
+          if (event.type === 'click') {
+            const opener = kind === 'code'
+              ? fold.querySelector<HTMLElement>(':scope > .code-block-header .code-block-toggle')
+              : control
+            opener?.focus({ preventScroll: true })
+          }
         }}
       />
     )
@@ -2687,6 +2705,7 @@ function TaskCallView({ descriptor, renderCtx, host, expandedRows, foldKey }: {
     expandedRows.delete(foldKey + ':details')
     flushSync(() => { setExpanded(false); setDetails(false) })
     landCollapsedRemnant(scroller, host, y)
+    if (event.type === 'click') host.querySelector<HTMLElement>('[data-task-call-open]')?.focus({ preventScroll: true })
   }
   // The shell and its gutter stay mounted, as the delegate card's do, so opening
   // never re-wraps the card; only the control comes and goes.
@@ -2697,15 +2716,18 @@ function TaskCallView({ descriptor, renderCtx, host, expandedRows, foldKey }: {
       if (!button) return
       stopEventPropagation(event)
       expandedRows.add(foldKey + ':' + button.dataset.taskCallOpen)
-      if (button.dataset.taskCallOpen === 'message') setExpanded(true)
-      else setDetails(true)
+      const reveal = button.dataset.taskCallOpen === 'message' ? setExpanded : setDetails
+      if (event.detail === 0) {
+        flushSync(() => reveal(true))
+        host.querySelector<HTMLElement>(':scope > .semantic-operation-expanded-shell > button')?.focus({ preventScroll: true })
+      } else reveal(true)
     }} data-semantic-key={foldKey} {...rendered} />
   </div>
 }
 
 // A search card's first page, kept for the page's life the way THREAD_HTML_CACHE
-// keeps a thread card. Chat rows remount their cards whenever the row or its
-// render context changes, and each mount used to search again: one burst sent
+// keeps a thread card. A virtualized chat row can remount its cards,
+// and each mount used to search again: one burst sent
 // 48 requests for 6 distinct searches to the shared search workers. A card is
 // the record of a search, so a remount shows the page it already loaded;
 // "show more" still asks the server. The pending request is what is kept, so
@@ -3951,6 +3973,11 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   // crossing into a scrolling chat moves nothing.
   const leadSpace = Math.max(0, viewportHeight - geometry.total)
 
+  function noteRowAction(target: EventTarget | null) {
+    const key = (target as Element | null)?.closest('[data-chat-item-key]')?.getAttribute('data-chat-item-key')
+    rowActedRef.current = key ? { key, at: Date.now() } : null
+  }
+
   return (
     <div
       ref={setScrollerRef}
@@ -3959,10 +3986,13 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       onWheel={(event) => {
         lastWheelRef.current = { at: Date.now(), deltaY: event.deltaY, deltaMode: event.deltaMode }
       }}
-      onPointerDownCapture={(event) => {
-        const row = (event.target as Element | null)?.closest?.('[data-chat-item-key]')
-        const key = row?.getAttribute('data-chat-item-key')
-        rowActedRef.current = key ? { key, at: Date.now() } : null
+      onPointerDownCapture={event => noteRowAction(event.target)}
+      onClickCapture={event => {
+        // The remnant landing already positions this row. Keyboard activation
+        // needs the same exemption from row-height compensation as a press.
+        if (event.detail === 0 && (event.target as Element).closest('.semantic-operation-collapse, .code-block-toggle, .reasoning-expand')) {
+          noteRowAction(event.target)
+        }
       }}
       onScroll={onScroll}
     >
@@ -4025,6 +4055,16 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   }), [html, postProcess, itemKey])
   const divRef = useRef<HTMLDivElement>(null)
   const reportedActivityIdsRef = useRef<Set<string>>(new Set())
+  // Replacing a row's HTML must not briefly empty an unchanged nested card.
+  // The list measures that transient height and moves the reader mid-fold.
+  type CardMount = { body: HTMLElement; root: ReturnType<typeof createRoot>; descriptor: any }
+  const cardMounts = useRef<Map<string, CardMount[]>>(new Map())
+  useLayoutEffect(() => () => {
+    for (const mounts of cardMounts.current.values()) {
+      for (const mount of mounts) mount.root.unmount()
+    }
+    cardMounts.current.clear()
+  }, [itemKey, currentProject, hostShapeId])
 
   useEffect(() => {
     recordChatRenderProbe('row-mount', itemKey, { htmlLength: html.length })
@@ -4085,11 +4125,22 @@ export const ChatMessageRow = memo(function ChatMessageRow({
     // those keys was the search card's expand button, and it is gone along with
     // the clipped preview it toggled. (`semantic-chat-operation-open`, the other
     // half of this restore, has not been emitted by anything since f7c2ec866.)
-    const semanticRoots: any[] = []
-    el.querySelectorAll<HTMLElement>('.semantic-operation-body').forEach(body => {
-      const descriptor = decodeSemanticOperation(body)
+    const previousCards = cardMounts.current
+    const nextCards = new Map<string, CardMount[]>()
+    el.querySelectorAll<HTMLElement>('.semantic-operation-body').forEach(slot => {
+      if (slot.parentElement?.closest('.semantic-operation-body') !== el.closest('.semantic-operation-body')) return
+      const identity = slot.dataset.semanticOperation
+      if (!identity) return
+      // Identical operations in separate slots still own separate React roots.
+      const retained = previousCards.get(identity)?.shift()
+      const descriptor = retained?.descriptor ?? decodeSemanticOperation(slot)
       if (!descriptor) return
-      const root = createRoot(body)
+      const body = retained?.body ?? slot
+      if (body !== slot) slot.replaceWith(body)
+      const root = retained?.root ?? createRoot(body)
+      const mounts = nextCards.get(identity) ?? []
+      mounts.push({ body, root, descriptor })
+      nextCards.set(identity, mounts)
       // createRoot mounts a React tree with no ancestors of its own, so it does
       // not inherit context from the surrounding app -- EditorContext included.
       // SemanticChatOperationView calls useEditor()/usePillDrag() (which itself
@@ -4130,15 +4181,17 @@ export const ChatMessageRow = memo(function ChatMessageRow({
             />
           </EditorContext.Provider>,
       )
-      semanticRoots.push(root)
     })
+    for (const mounts of previousCards.values()) {
+      for (const mount of mounts) mount.root.unmount()
+    }
+    cardMounts.current = nextCards
     const foldRoots = mountFoldCollapses(el, expanded)
     if (probe.isEnabled('chat')) {
       const dt = performance.now() - t0
       if (dt > 1) probe.record('chat', 'chat-row-layout-restore', dt, { itemKey })
     }
     return () => {
-      for (const root of semanticRoots) root.unmount()
       for (const root of foldRoots) root.unmount()
     }
   }, [processed, itemKey, expandedRowsRef, semanticRenderCtx, currentProject, hostShapeId, semanticOperationPageSize, editor])

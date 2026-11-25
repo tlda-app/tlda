@@ -1681,6 +1681,14 @@ html.mousemove .fleet-chat-shape .lifecycle-card:hover > .drag-handle {
   user-select: none;
 }
 .fleet-chat-shape .code-block-lang { font-weight: 500; color: var(--cyan); }
+.fleet-chat-shape button.code-block-toggle,
+.fleet-chat-shape button.reasoning-expand {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+}
 .fleet-chat-shape .code-block-toggle { font-size: calc(var(--fleet-base-font, 11px) * 0.909091); color: var(--text-dim); }
 .fleet-chat-shape .code-block-copy {
   margin-left: auto;
@@ -2192,6 +2200,9 @@ html.mousemove .fleet-chat-shape .lifecycle-card:hover > .drag-handle {
   padding: 1px 0;
 }
 .fleet-chat-shape .chat-activity-card .activity-reasoning-block .reasoning-expand {
+  display: block;
+  width: 100%;
+  text-align: inherit;
   color: var(--text-dim, #666);
   opacity: var(--ui-tone-active);
   cursor: pointer;

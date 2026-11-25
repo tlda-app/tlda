@@ -631,10 +631,10 @@ export function renderTaskCallCard(call, ctx, { expanded = false, details = fals
     + `<div class="task-call-title"><em>${esc(title)}</em></div>`
     + `<div class="tool-detail task-call-owner">${owner}</div>`
     + `<div class="pretty-msg-body fold-body${folded ? ' code-collapsed' : ''}"${folded ? ' style="max-height:16.8em"' : ''}>${body}</div>`
-    + (folded ? '<span class="code-block-toggle" data-task-call-open="message">show all</span>' : '')
+    + (folded ? '<button type="button" class="code-block-toggle" data-task-call-open="message">show all</button>' : '')
     + (failed || uncertain ? `<div class="tool-detail">${esc(call.error || call.result)}</div>` : '')
     + (error ? `<div class="tool-detail">${esc(error)}</div>` : '')
-    + (details ? `<pre class="tool-detail">${esc(detail)}</pre>` : '<span class="code-block-toggle" data-task-call-open="details">Details</span>')
+    + (details ? `<pre class="tool-detail">${esc(detail)}</pre>` : '<button type="button" class="code-block-toggle" data-task-call-open="details">Details</button>')
     + '</div>'
 }
 
@@ -1487,7 +1487,7 @@ export function renderActivityGroup(group, ctx) {
         + foldCollapseShell('reasoning')
         + `<div class="reasoning-body reasoning-short">${previewBody}</div>`
         + `<div class="reasoning-body reasoning-full" style="display:none">${body}</div>`
-        + `<div class="pretty-msg-expand reasoning-expand" onclick="var p=this.parentElement;p.classList.remove('activity-reasoning-folded');p.querySelector('.reasoning-short').style.display='none';p.querySelector('.reasoning-full').style.display='';this.style.display='none'">▸ show all (${allLines.length} lines)</div>`
+        + `<button type="button" class="pretty-msg-expand reasoning-expand" onclick="var p=this.parentElement;p.classList.remove('activity-reasoning-folded');p.querySelector('.reasoning-short').style.display='none';p.querySelector('.reasoning-full').style.display='';this.style.display='none'">▸ show all (${allLines.length} lines)</button>`
         + `</div>`
     }
     if (seg.type === 'text') {
