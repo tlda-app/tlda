@@ -8,7 +8,7 @@
 
 import { Router } from 'express'
 import { join, basename, dirname } from 'path'
-import { access, cp, readFile, readdir, rm, writeFile } from 'fs/promises'
+import { access, cp, mkdtemp, readFile, readdir, rm, writeFile } from 'fs/promises'
 import { openSync, closeSync, fstatSync, readFileSync, statSync } from 'fs'
 import { exec as execCb, execFile as execFileCb } from 'child_process'
 import { promisify } from 'util'
@@ -173,28 +173,54 @@ export async function runLatexdiffFiles(oldPath, newPath, opts = {}) {
   }
 }
 
-/**
- * Search excerptLines for a changed text span. Returns the first matching line's
- * { lineNum, colStart, colEnd }, or null if not found.
- */
-function _findInExcerpt(excerptLines, firstLineNum, searchText) {
-  // Normalize whitespace for matching
-  const needle = searchText.replace(/\s+/g, ' ').trim()
-  if (needle.length < 2) return null
-  for (let k = 0; k < excerptLines.length; k++) {
-    const hay = excerptLines[k].replace(/\s+/g, ' ')
-    const idx = hay.indexOf(needle)
-    if (idx >= 0) {
-      return { lineNum: firstLineNum + k, colStart: idx, colEnd: idx + needle.length }
+// Keep git's source coordinates alongside latexdiff's semantic classification.
+// In porcelain output, a context run advances both cursors. Newlines in a
+// changed block need not occur on both sides, so resolve tokens independently
+// from each hunk's old/new line starts.
+function changedTokenRanges(patch, oldText, newText) {
+  const sides = [oldText, newText].map(text => ({
+    lines: text.split('\n'), line: 0, col: 0, changed: new Map(),
+  }))
+  let inHunk = false
+  for (const row of patch.split('\n')) {
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(row)
+    if (hunk) {
+      sides.forEach((side, i) => { side.line = Math.max(0, Number(hunk[i + 1]) - 1); side.col = 0 })
+      inHunk = true
+      continue
+    }
+    if (!inHunk || ![' ', '+', '-'].includes(row[0])) continue
+    for (const [i, side] of sides.entries()) {
+      if (row[0] === (i === 0 ? '+' : '-')) continue
+      for (const match of row.slice(1).matchAll(/\S+/g)) {
+        while (side.line < side.lines.length && !side.lines[side.line].slice(side.col).trim()) {
+          side.line++
+          side.col = 0
+        }
+        const line = side.lines[side.line] ?? ''
+        const start = side.col + (line.slice(side.col).match(/^\s*/)?.[0].length ?? 0)
+        if (!line.startsWith(match[0], start)) throw new Error('Cannot locate changed token in TeX source')
+        side.col = start + match[0].length
+        if (row[0] !== ' ') {
+          if (!side.changed.has(side.line)) side.changed.set(side.line, [])
+          side.changed.get(side.line).push([start, side.col])
+        }
+      }
     }
   }
-  // Fallback: try first significant word of the needle (handles multi-line or split content)
-  const firstWord = needle.split(/\s+/).find(w => w.replace(/[\\{}$]/g, '').length > 3)
-  if (firstWord) {
-    for (let k = 0; k < excerptLines.length; k++) {
-      const idx = excerptLines[k].indexOf(firstWord)
-      if (idx >= 0) {
-        return { lineNum: firstLineNum + k, colStart: idx, colEnd: idx + firstWord.length }
+  return sides.map(side => side.changed)
+}
+
+function locateChangedText(lines, ranges, text) {
+  const words = text.trim().split(/\s+/)
+  // Match at original columns even when the source contains tabs or indentation.
+  const pattern = words.map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+')
+  for (const [index, tokens] of ranges) {
+    for (const match of lines[index].matchAll(new RegExp(pattern, 'g'))) {
+      const start = match.index
+      const end = start + match[0].length
+      if (tokens.some(([a, b]) => a < end && start < b)) {
+        return { lineNum: index + 1, colStart: start, colEnd: end }
       }
     }
   }
@@ -916,20 +942,37 @@ export function normalizeLatexdiffPair(historicalFull, currentFull) {
  * latexdiff on a full old/new file pair. Shared by the .tex per-file loop
  * and the .bbl branch; errors propagate raw for the call site to format.
  */
-export async function _latexdiffFullFiles(historicalFull, currentFull) {
+export async function _latexdiffFullFiles(historicalFull, currentFull, locate = false) {
   const { tmpdir } = await import('os')
   const { oldText, newText } = normalizeLatexdiffPair(historicalFull, currentFull)
-  const ts = Date.now()
-  const tmpOld = join(tmpdir(), `tlda-ldiff-old-${ts}.tex`)
-  const tmpNew = join(tmpdir(), `tlda-ldiff-new-${ts}.tex`)
+  if (historicalFull === currentFull) return locate ? { addedSpans: [], deletedSpans: [] } : { addTexts: [], delTexts: [] }
+  const dir = await mkdtemp(join(tmpdir(), 'tlda-ldiff-'))
+  const tmpOld = join(dir, 'old.tex')
+  const tmpNew = join(dir, 'new.tex')
   try {
     await writeFile(tmpOld, oldText)
     await writeFile(tmpNew, newText)
     const ldOut = await runLatexdiffFiles(tmpOld, tmpNew)
-    return _parseDiffOutput(ldOut)
+    const parsed = _parseDiffOutput(ldOut)
+    if (!locate) return parsed
+    let patch = ''
+    try {
+      await execFileAsync('git', ['diff', '--no-index', '--no-ext-diff', '--no-color', '-U0', '--word-diff=porcelain', '--word-diff-regex=[^[:space:]]+', '--', tmpOld, tmpNew], { maxBuffer: 20 * 1024 * 1024 })
+    } catch (error) {
+      if (error.code !== 1 || typeof error.stdout !== 'string') throw error
+      patch = error.stdout
+    }
+    const [removed, added] = changedTokenRanges(patch, oldText, newText)
+    const locateAll = (texts, source, ranges) => {
+      const lines = source.split('\n')
+      return texts.flatMap(text => {
+        const span = locateChangedText(lines, ranges, text)
+        return span ? [span] : []
+      })
+    }
+    return { addedSpans: locateAll(parsed.addTexts, newText, added), deletedSpans: locateAll(parsed.delTexts, oldText, removed) }
   } finally {
-    await rm(tmpOld, { force: true })
-    await rm(tmpNew, { force: true })
+    await rm(dir, { recursive: true, force: true })
   }
 }
 
@@ -1208,14 +1251,14 @@ router.post('/diff-region', requireRead, async (req, res) => {
     const historicalFull = historicalLines.join('\n')
 
     // 4. Run latexdiff on FULL files — avoids line-alignment issues from excerpts
-    let addTexts = [], delTexts = []
+    let addedSpans = [], deletedSpans = []
     try {
-      ;({ addTexts, delTexts } = await _latexdiffFullFiles(historicalFull, currentFull))
+      ;({ addedSpans, deletedSpans } = await _latexdiffFullFiles(historicalFull, currentFull, true))
     } catch (e) {
       const [status, body] = _latexdiffErrorBody(e)
       return res.status(status).json(body)
     }
-    fileDiffs.push({ relHitFile, currentLines, historicalLines, addTexts, delTexts })
+    fileDiffs.push({ relHitFile, currentLines, historicalLines, addedSpans, deletedSpans })
   }
 
   // Generated-input branch: regions whose records come from the target's
@@ -1334,15 +1377,15 @@ router.post('/diff-region', requireRead, async (req, res) => {
     }
     bblCheckedCurrent = synctex
     bblCheckedHistorical = historicalMap
-    let bblAddTexts = [], bblDelTexts = []
+    let bblAddedSpans = [], bblDeletedSpans = []
     try {
-      ;({ addTexts: bblAddTexts, delTexts: bblDelTexts } =
-        await _latexdiffFullFiles(historicalBblLines.join('\n'), currentBblLines.join('\n')))
+      ;({ addedSpans: bblAddedSpans, deletedSpans: bblDeletedSpans } =
+        await _latexdiffFullFiles(historicalBblLines.join('\n'), currentBblLines.join('\n'), true))
     } catch (e) {
       const [status, body] = _latexdiffErrorBody(e)
       return res.status(status).json(body)
     }
-    fileDiffs.push({ relHitFile: ownBblName, currentLines: currentBblLines, historicalLines: historicalBblLines, addTexts: bblAddTexts, delTexts: bblDelTexts, generated: true })
+    fileDiffs.push({ relHitFile: ownBblName, currentLines: currentBblLines, historicalLines: historicalBblLines, addedSpans: bblAddedSpans, deletedSpans: bblDeletedSpans, generated: true })
   }
 
   // 5. Resolve exact source spans through the shared current/historical SyncTeX algorithm.
@@ -1358,58 +1401,30 @@ router.post('/diff-region', requireRead, async (req, res) => {
   const shapes = []
   const yMargin = 20  // allow some slack around the highlighted region
 
-  for (const { relHitFile, currentLines, historicalLines, addTexts, delTexts, generated } of fileDiffs) {
-    // Seen-sets are per file: line numbers collide across \input files.
-    const seenNewLines = new Set(), seenOldLines = new Set()
-
-    for (const text of addTexts) {
-      const info = _findInExcerpt(currentLines, 1, text)
-      if (!info) continue
-      if (seenNewLines.has(info.lineNum)) continue
-      const geometry = await sourceTextSpanToPdfSpans(name, relHitFile, currentLines, {
-        startLine: info.lineNum, startCol: info.colStart,
-        endLine: info.lineNum, endCol: info.colEnd,
-      }, { texBase, includeTargetInput: generated === true, synctexData: generated === true ? bblCheckedCurrent : undefined })
-      if (!geometry) continue
-      const spans = geometry.pdfSpans.filter(span =>
-        span.page === local && span.y >= pdfYMin - yMargin && span.y <= pdfYMax + yMargin)
-      if (spans.length === 0) continue
-      seenNewLines.add(info.lineNum)
-      for (const span of spans) {
-        const globalSpan = { ...span, page: currentGlobal(span.page) }
-        if (wantRecords) {
-          const shape = _buildHighlightShape(globalSpan, 'light-green', 0, 0, triggerId)
-          shapes.push(shape)
-          shapeIds.push(shape.id)
-        } else {
-          const id = await _createHighlightShape(name, globalSpan, 'light-green', 0, 0, triggerId)
-          if (id) shapeIds.push(id)
-        }
-      }
-    }
-
-    for (const text of delTexts) {
-      const info = _findInExcerpt(historicalLines, 1, text)
-      if (!info) continue
-      if (seenOldLines.has(info.lineNum)) continue
-      const geometry = await sourceTextSpanToPdfSpans(name, relHitFile, historicalLines, {
-        startLine: info.lineNum, startCol: info.colStart,
-        endLine: info.lineNum, endCol: info.colEnd,
-      }, { texBase, version: hash7, includeTargetInput: generated === true, synctexData: generated === true ? bblCheckedHistorical : undefined })
-      if (!geometry) continue
-      const spans = geometry.pdfSpans.filter(span =>
-        span.page === local && span.y >= pdfYMin - yMargin && span.y <= pdfYMax + yMargin)
-      if (spans.length === 0) continue
-      seenOldLines.add(info.lineNum)
-      for (const span of spans) {
-        const globalSpan = { ...span, page: historicalGlobal(span.page) }
-        if (wantRecords) {
-          const shape = _buildHighlightShape(globalSpan, 'light-red', columnX, shadowYOffset, triggerId)
-          shapes.push(shape)
-          shapeIds.push(shape.id)
-        } else {
-          const id = await _createHighlightShape(name, globalSpan, 'light-red', columnX, shadowYOffset, triggerId)
-          if (id) shapeIds.push(id)
+  for (const { relHitFile, currentLines, historicalLines, addedSpans, deletedSpans, generated } of fileDiffs) {
+    for (const side of [
+      { changes: addedSpans, lines: currentLines, color: 'light-green', offsetX: 0, offsetY: 0, globalPage: currentGlobal, map: bblCheckedCurrent },
+      { changes: deletedSpans, lines: historicalLines, color: 'light-red', offsetX: columnX, offsetY: shadowYOffset, globalPage: historicalGlobal, map: bblCheckedHistorical, version: hash7 },
+    ]) {
+      const seen = new Set()
+      for (const info of side.changes) {
+        const geometry = await sourceTextSpanToPdfSpans(name, relHitFile, side.lines, {
+          startLine: info.lineNum, startCol: info.colStart, endLine: info.lineNum, endCol: info.colEnd,
+        }, { texBase, version: side.version, includeTargetInput: generated === true, synctexData: generated ? side.map : undefined })
+        for (const span of geometry?.pdfSpans ?? []) {
+          if (span.page !== local || span.y < pdfYMin - yMargin || span.y > pdfYMax + yMargin) continue
+          const key = JSON.stringify([span.xStart, span.xEnd, span.y])
+          if (seen.has(key)) continue
+          seen.add(key)
+          const globalSpan = { ...span, page: side.globalPage(span.page) }
+          if (wantRecords) {
+            const shape = _buildHighlightShape(globalSpan, side.color, side.offsetX, side.offsetY, triggerId)
+            shapes.push(shape)
+            shapeIds.push(shape.id)
+          } else {
+            const id = await _createHighlightShape(name, globalSpan, side.color, side.offsetX, side.offsetY, triggerId)
+            if (id) shapeIds.push(id)
+          }
         }
       }
     }

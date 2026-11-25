@@ -256,6 +256,19 @@ test('loadSynctex and diff-region read coherent synctex + bbl from outputDir whe
   const textAfterOutputWrite = await resAfterOutputWrite.text()
   assert.equal(resAfterOutputWrite.status, 200, `outputDir fallback must not return permanent 409 stale-read after on-demand write: ${textAfterOutputWrite}`)
 
+  // Compare the same source and bibliography through the region request itself.
+  writeFileSync(join(srcDir, 'arXiv_v2.tex'), histTex)
+  writeFileSync(join(outDir, 'arXiv_v2.bbl'), histBbl)
+  const identicalRegion = await fetch(`http://127.0.0.1:${port}/api/projects/coherence-fixture/history/diff-region`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ hash7, page: 1, pdfYMin: 80, pdfYMax: 220, publish: false }),
+  })
+  assert.equal(identicalRegion.status, 200)
+  assert.deepEqual(await identicalRegion.json(), { shapeIds: [], shapes: [] })
+  writeFileSync(join(srcDir, 'arXiv_v2.tex'), currentTex)
+  writeFileSync(join(outDir, 'arXiv_v2.bbl'), currentBbl)
+
   // Verify extractSynctex publishes and removes output/<texBase>.bbl alongside output/<texBase>.synctex.gz
   const extractRoot = mkdtempSync(join(root, 'extract-synctex-'))
   const exSrc = join(extractRoot, 'source')
@@ -464,4 +477,9 @@ test('loadSynctex and diff-region read coherent synctex + bbl from outputDir whe
   assert.equal(deckPub.published, true)
   assert.equal(existsSync(join(deckSrcDir, 'slides.synctex.gz')), false, 'HTML deck source-only publish must not run LaTeX map carry')
   assert.equal(readFileSync(join(deckSrcDir, 'slides.qmd'), 'utf8'), '# Slides v2\n')
+})
+
+test('identical TeX produces zero changes without launching latexdiff', async () => {
+  const tex = '\\documentclass{article}\n\\begin{document}\nIdentical text.\n\\end{document}'
+  assert.deepEqual(await _latexdiffFullFiles(tex, tex), { addTexts: [], delTexts: [] })
 })

@@ -39,6 +39,7 @@ export interface PageColumnOptions {
   totalPages: number
   prefetch?: number
   opacity?: number
+  onDragPosition?: (x: number, y: number) => void
   yOffset?: number
   /**
    * An HTML document's pages, current shapes first: the column then holds each
@@ -382,6 +383,7 @@ class PageColumn {
               }
             }
           }
+          this.options.onDragPosition?.(this.columnX, this.yOffset)
         }, 0)
       }
     })
@@ -497,6 +499,7 @@ class PageColumn {
             const h = this.editor.getShape(this.handleId)
             if (h) {
               const x = this.handleXFromMargin()
+              this.handlePos = { x, y: h.y }
               this.editor.updateShape({ id: this.handleId, type: h.type, x, meta: { ...h.meta, ...this.handleMeta({ x, y: h.y, w: 1, h: HANDLE_HEIGHT }) } })
             }
           }
@@ -776,6 +779,9 @@ export function usePageColumn(
   // Propagate yOffset changes to an existing column without destroying it.
   // The optionsKey doesn't include yOffset, so this handles SyncTeX alignment updates.
   const col = columnRef.current
+  if (col && options && col.options.onDragPosition !== options.onDragPosition) {
+    col.options = { ...col.options, onDragPosition: options.onDragPosition }
+  }
   if (col && options && options.columnX !== col.options.columnX) {
     const newX = options.columnX
     col.options = { ...col.options, columnX: newX }

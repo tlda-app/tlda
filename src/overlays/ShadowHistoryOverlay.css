@@ -359,3 +359,13 @@
   opacity: 0.45;
   cursor: default;
 }
+
+.shadow-history-error {
+  max-width: min(65ch, 90vw);
+  margin: 0 auto 4px;
+  padding: 4px 8px;
+  background: var(--color-panel);
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+  user-select: text;
+}

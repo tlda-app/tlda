@@ -175,6 +175,9 @@ export function ShadowHistoryOverlay({
         <SpaceTimeDots changelog={changelog} onSelect={handleDotClick} />
       )}
 
+      {(wholeDocumentDiffError || layoutError) && (
+        <div role="alert" className="shadow-history-error">{wholeDocumentDiffError || layoutError}</div>
+      )}
       {/* Scrubber bar */}
       <div className="shadow-scrubber-bar">
         {/* An overnight run is as many steps as the agent made builds, so the

@@ -605,7 +605,7 @@ function targetFileIdForSynctex(data, file) {
  * placement. It maps source columns through the same Synctex record ordering.
  */
 export async function sourceTextSpanToPdfSpans(projectName, file, sourceLines, span, opts = {}) {
-  const project = await readProject(projectName)
+  const project = opts.texBase ? null : await readProject(projectName)
   const texBase = opts.texBase || (project?.mainFile || 'main.tex').replace(/\.tex$/i, '').split('/').pop()
   // A caller holding a checked map (the diff route's .bbl branch, which
   // pair-validated it against the compared bytes) passes it in so emission
@@ -633,8 +633,6 @@ export async function sourceTextSpanToPdfSpans(projectName, file, sourceLines, s
 
   if (recordsByLine.size === 0) return null
 
-  const firstLineRecs = recordsByLine.values().next().value
-  const page = firstLineRecs[0].page
   const pdfSpans = []
   let left = Infinity
   let right = -Infinity
@@ -644,7 +642,7 @@ export async function sourceTextSpanToPdfSpans(projectName, file, sourceLines, s
   for (let line = span.startLine; line <= span.endLine; line++) {
     const lineRecs = recordsByLine.get(line)
     if (!lineRecs || lineRecs.length === 0) continue
-    const allInOrder = [...lineRecs].sort((a, b) => a.y !== b.y ? a.y - b.y : a.x - b.x)
+    const allInOrder = [...lineRecs].sort((a, b) => a.page - b.page || a.y - b.y || a.x - b.x)
     const n = allInOrder.length
     if (n === 0) continue
 
@@ -662,10 +660,14 @@ export async function sourceTextSpanToPdfSpans(projectName, file, sourceLines, s
     const startRecIdx = Math.max(0, Math.round((strippedPre / strippedLen) * (n - 1)))
     const endRecIdx = Math.min(n - 1, Math.round(((strippedPre + strippedMatch) / strippedLen) * (n - 1)))
     const selected = allInOrder.slice(startRecIdx, endRecIdx + 1)
-    const yValues = new Set(selected.map(r => Math.round(r.y)))
-    for (const yKey of yValues) {
-      const recsOnLine = selected.filter(r => Math.round(r.y) === yKey)
-      if (recsOnLine.length === 0) continue
+    const rows = new Map()
+    for (const record of selected) {
+      const key = `${record.page}:${Math.round(record.y)}`
+      if (!rows.has(key)) rows.set(key, [])
+      rows.get(key).push(record)
+    }
+    for (const recsOnLine of rows.values()) {
+      const page = recsOnLine[0].page
       const xStart = Math.min(...recsOnLine.map(r => r.x))
       const xEnd = Math.max(...recsOnLine.map(r => r.x))
       const y = recsOnLine[0].y
@@ -678,7 +680,7 @@ export async function sourceTextSpanToPdfSpans(projectName, file, sourceLines, s
   }
 
   if (pdfSpans.length === 0) return null
-  return { page, pdfSpans, bounds: { left, right, top, bottom } }
+  return { page: pdfSpans[0].page, pdfSpans, bounds: { left, right, top, bottom } }
 }
 
 /**

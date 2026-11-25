@@ -87,7 +87,11 @@ export function useWholeDocumentDiff(
               publish: false,
             }),
           })
-          if (!response.ok) throw new Error(`whole-document diff failed on page ${page}: ${response.status}`)
+          if (!response.ok) {
+            const problem = await response.json().catch(() => null)
+            const reason = [problem?.error, problem?.detail].filter(Boolean).join(' — ')
+            throw new Error(`Page ${page} (HTTP ${response.status})${reason ? ': ' + reason : ''}`)
+          }
           const body = await response.json() as { shapes?: unknown }
           // A missing shapes array is a malformed reply, never an empty page.
           if (!Array.isArray(body.shapes)) {

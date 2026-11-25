@@ -140,3 +140,19 @@ test('diff-region crosses the server boundary with shared current and historical
   assert.equal(deletion.x, (historicalSpan.xStart + 72) * SCALE + 800)
   assert.equal(deletion.y, (historicalSpan.y + 72) * SCALE + 40 - 3)
 })
+
+test('a paragraph spanning a page break retains the page of every selected baseline', async () => {
+  const geometry = await sourceTextSpanToPdfSpans('paper', 'intro.tex', ['one two three four'], {
+    startLine: 1, startCol: 0, endLine: 1, endCol: 18,
+  }, {
+    texBase: 'main',
+    synctexData: {
+      inputMap: new Map([[1, '/source/intro.tex']]),
+      records: [
+        { inputId: 1, line: 1, page: 2, x: 101, y: 80 },
+        { inputId: 1, line: 1, page: 3, x: 59, y: 80 },
+      ],
+    },
+  })
+  assert.deepEqual(geometry.pdfSpans.map(s => [s.page, s.xStart, s.xEnd]), [[2, 101, 101], [3, 59, 59]])
+})

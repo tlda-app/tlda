@@ -157,6 +157,12 @@ export function useShadowOverlay(
   const shadowLayoutError = layoutForRender?.error ?? null
   // Y offset for the shadow column — aligned to viewport center on scrub
   const [alignedYOffset, setShadowYOffset] = useState(0)
+  const [placement, setPlacement] = useState<{ project: string; x: number; y: number | null } | null>(null)
+  const manual = visible && placement?.project === projectName ? placement : null
+  useEffect(() => { if (!visible) setPlacement(null) }, [visible])
+  const rememberPlacement = useCallback((x: number, y: number) => {
+    setPlacement({ project: projectName, x: x - columnXOffset, y })
+  }, [projectName, columnXOffset])
   const [deckColumnX, setDeckColumnX] = useState<number | null>(null)
   const [alignmentError, setAlignmentError] = useState<string | null>(null)
   const isDeck = isDeckDocument(document.pages)
@@ -171,7 +177,7 @@ export function useShadowOverlay(
   // The bridge's room for cards, on top of the ordinary gap below a live deck.
   const deckBridgeExtraY = isDeck && deckBridgeGapY > DECK_COMPARE_GAP ? deckBridgeGapY - DECK_COMPARE_GAP : 0
   const deckYOffset = (liveDeckHeight ?? document.pages[0]?.bounds.height ?? 0) + DECK_COMPARE_GAP
-  const shadowYOffset = (isDeck ? deckYOffset : alignedYOffset) + deckBridgeExtraY
+  const shadowYOffset = (isDeck ? deckYOffset : manual?.y ?? alignedYOffset) + deckBridgeExtraY
   // Incrementing this re-runs the alignment effect without changing activeVersion
   const [alignCounter, setAlignCounter] = useState(0)
   // Changelog dots are absent until event history is available through the
@@ -259,8 +265,8 @@ export function useShadowOverlay(
 
   const columnX = useMemo(
     // A deck keeps its slide-by-slide x alignment while the bridge is open.
-    () => isDeck ? (deckColumnX ?? document.pages[0].bounds.x) : compareColumnX(document.pages) + columnXOffset,
-    [document.pages, columnXOffset, isDeck, deckColumnX],
+    () => isDeck ? (deckColumnX ?? document.pages[0].bounds.x) : (manual?.x ?? compareColumnX(document.pages)) + columnXOffset,
+    [document.pages, columnXOffset, isDeck, deckColumnX, manual?.x],
   )
 
   // Fetch historical layout when committed version changes. Late responses
@@ -490,12 +496,13 @@ export function useShadowOverlay(
 	      owner: { userId, deviceId },
 	      columnX,
       totalPages: shadowTotalPages,
+      onDragPosition: !isDeck && !htmlPages ? rememberPlacement : undefined,
       prefetch: 1,
       opacity: 0.9,
       yOffset: shadowYOffset,
       ...(htmlPages ? { htmlPages } : {}),
     }
-  }, [committedVersion?.hash, visible, projectName, columnX, shadowTotalPages, shadowTargets, shadowYOffset, identityEpoch, htmlPages])
+  }, [committedVersion?.hash, visible, projectName, columnX, shadowTotalPages, shadowTargets, shadowYOffset, identityEpoch, htmlPages, isDeck, rememberPlacement])
 
   usePageColumn(editorRef.current, columnOptions)
 
@@ -600,6 +607,7 @@ export function useShadowOverlay(
 
   // Re-run SyncTeX alignment on the current version without changing it.
   const realignShadow = useCallback(() => {
+    setPlacement(prev => prev && { ...prev, y: null })
     setAlignCounter(c => c + 1)
   }, [])
 
