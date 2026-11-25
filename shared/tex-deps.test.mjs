@@ -223,3 +223,46 @@ public import Support.Facts
   assert.deepEqual(scanTexDependencyClosure('paper.tex', dir, { exclude: ['Support'] }).files,
     ['checks/paper/reading.lean', 'paper.tex'])
 })
+
+test('a uniquely reached defining TeX stem owns a reading with multiple labels', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-included-owner-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const put = (file, content) => {
+    mkdirSync(join(dir, file, '..'), { recursive: true })
+    writeFileSync(join(dir, file), content)
+  }
+  put('supplementary_appendix.tex', String.raw`\input{appendix_e} \label{eq:overview}`)
+  put('appendix_e.tex', String.raw`\label{lemma:fixture} \label{eq:second}`)
+  put('independent.tex', String.raw`\label{lemma:fixture}`)
+  const reading = String.raw`-- ---- \ref{lemma:fixture} (a) ----
+-- ---- \ref{eq:second} (b) ----`
+  put('checks/appendix_e/different-name.lean', reading)
+  const companion = { file: 'checks/appendix_e/multiple.lean', content: reading + String.raw`
+-- ---- \ref{eq:overview} (c) ----` }
+  assert.deepEqual(symbolicCompanionAssociations([
+    { file: 'supplementary_appendix.tex', content: String.raw`\label{eq:overview}` },
+    { file: 'appendix_e.tex', content: String.raw`\label{lemma:fixture} \label{eq:second}` },
+  ], [companion], { mainFile: 'supplementary_appendix.tex' }), [
+    { file: 'appendix_e.tex', label: 'lemma:fixture', path: companion.file },
+    { file: 'appendix_e.tex', label: 'eq:second', path: companion.file },
+    { file: 'supplementary_appendix.tex', label: 'eq:overview', path: companion.file },
+  ])
+  put('checks/appendix_e/wrong.lean', String.raw`-- ---- \ref{eq:overview} ----`)
+  put('checks/supplementary_appendix/root-owner.lean', reading)
+  const mainFile = 'supplementary_appendix.tex'
+  const documentRoots = [mainFile, 'independent.tex']
+  assert.deepEqual(scanTexDependencyClosure(mainFile, dir, { documentRoots }).assets,
+    ['checks/appendix_e/different-name.lean', 'checks/supplementary_appendix/root-owner.lean'])
+  assert.deepEqual(scanTexDependencyClosure('independent.tex', dir, { documentRoots }).assets, [])
+  put('nested/appendix_e.tex', String.raw`\label{lemma:elsewhere}`)
+  put(mainFile, String.raw`\input{appendix_e} \input{nested/appendix_e} \label{eq:overview}`)
+  assert.deepEqual(scanTexDependencyClosure(mainFile, dir, { documentRoots }).assets,
+    ['checks/supplementary_appendix/root-owner.lean'], 'two reached source paths claim the same folder')
+  put(mainFile, String.raw`\input{appendix_e} \label{eq:overview}`)
+  put('independent.tex', String.raw`\input{nested/appendix_e}`)
+  put('nested/appendix_e.tex', String.raw`\label{lemma:fixture}`)
+  for (const document of documentRoots) {
+    assert.ok(!scanTexDependencyClosure(document, dir, { documentRoots }).assets.includes('checks/appendix_e/different-name.lean'),
+      'an ambiguous folder cannot be shared by distinct definitions in independent documents')
+  }
+})

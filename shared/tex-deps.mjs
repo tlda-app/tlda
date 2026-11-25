@@ -58,45 +58,54 @@ function excludedReadingPath(file) {
   return String(file).split('/').some(part => part === 'scratch' || part === 'old' || part.startsWith('.') || isIgnoredSourceDir(part))
 }
 
-// checks/<paper-stem>/ selects the owner; a companion's own filename need not
-// match any label. Its blocks point backwards into that owner's reached TeX.
-// Both the dependency walk and immutable reader use these same associations.
-export function symbolicCompanionAssociations(sources, companions, { mainFile, documentRoots = [mainFile] } = {}) {
-  if (typeof mainFile !== 'string' || !mainFile.endsWith('.tex')) return []
-  const stem = path.posix.basename(mainFile, '.tex')
-  const owners = [...new Set([...documentRoots, mainFile])].filter(file =>
-    typeof file === 'string' && file.endsWith('.tex') && path.posix.basename(file, '.tex') === stem)
-  // checks/<paper-stem> owns a reading; labels select blocks within that owner.
-  // Two declared roots with the same stem cannot be distinguished by this convention.
-  if (owners.length !== 1) return []
-  const prefix = `checks/${stem}/`
-  const definitions = new Map()
-  for (const { file, content } of sources) {
+// The author folder may name the document or a defining included TeX file.
+// Only this document supplies labels. Other reached source paths can make a
+// folder ambiguous, but their definitions cannot make a reading match.
+export function symbolicCompanionAssociations(sources, companions, { mainFile, documentRoots = [], siblingSources = [] } = {}) {
+  const reached = sources.filter(({ file }) => /\.tex$/i.test(file) && !excludedReadingPath(file))
+  if (!reached.some(({ file }) => file === mainFile)) return []
+  const owners = new Map()
+  for (const file of new Set([...reached.map(source => source.file), ...documentRoots, ...siblingSources])) {
     if (!/\.tex$/i.test(file) || excludedReadingPath(file)) continue
+    const stem = path.posix.parse(file).name
+    owners.set(stem, owners.has(stem) ? null : file)
+  }
+  const definitions = new Map()
+  for (const { file, content } of reached) {
     for (const match of maskTexComments(content).matchAll(/\\label\s*\{([^{}]+)\}/g)) {
       const label = match[1].trim()
-      const found = definitions.get(label) || []
-      found.push(file)
-      definitions.set(label, found)
+      definitions.set(label, definitions.has(label) ? null : file)
     }
   }
   const associations = []
   for (const companion of companions) {
-    if (!companion.file.startsWith(prefix) || !companion.file.endsWith('.lean') || excludedReadingPath(companion.file)) continue
-    for (const label of new Set(parseSymbolicBlocks(companion.content).map(block => block.label))) {
-      const files = definitions.get(label)
-      if (files?.length === 1) associations.push({ file: files[0], label, path: companion.file })
-    }
+    const [checks, stem] = companion.file.split('/')
+    if (checks !== 'checks' || !companion.file.endsWith('.lean') || excludedReadingPath(companion.file)) continue
+    const owner = owners.get(stem)
+    if (!owner) continue
+    const labels = new Set(parseSymbolicBlocks(companion.content).map(block => block.label))
+    // A document-level folder may cite any reached definition. An included
+    // file's folder needs a defining reference there to establish ownership;
+    // the same authored file can then cite other unique labels in the paper.
+    const matches = [...labels].filter(label => definitions.get(label))
+    if (owner !== mainFile && !matches.some(label => definitions.get(label) === owner)) continue
+    for (const label of matches) associations.push({ file: definitions.get(label), label, path: companion.file })
   }
   return associations
 }
 
 function addSymbolicDependencies(root, sources, assets, exclude, mainFile, documentRoots) {
+  if (!fs.existsSync(path.join(root, 'checks'))) return
   let realRoot
   try { realRoot = fs.realpathSync.native(root) } catch { return }
   const excluded = rel => excludedReadingPath(rel)
     || exclude.some(prefix => rel === prefix || rel.startsWith(`${prefix.replace(/\/$/, '')}/`))
   const confined = rel => diskMemberPaths(rel, realRoot, excluded)
+  // Keep ordinary TeX membership unchanged. If an edge left the allowed
+  // source tree, its descendants cannot establish a symbolic owner.
+  const reached = sources.every(source => confined(source.file))
+    ? sources : scanTexSources(mainFile, realRoot, confined).sources
+  const stems = new Set(reached.filter(source => /\.tex$/i.test(source.file)).map(source => path.posix.parse(source.file).name))
   const companions = []
   const visit = rel => {
     if (!confined(rel)) return
@@ -104,7 +113,7 @@ function addSymbolicDependencies(root, sources, assets, exclude, mainFile, docum
     try { entries = fs.readdirSync(path.join(realRoot, rel), { withFileTypes: true }) } catch { return }
     for (const entry of entries) {
       const file = `${rel}/${entry.name}`
-      if (excluded(file)) continue
+      if (excluded(file) || (rel === 'checks' && !stems.has(entry.name))) continue
       // No directory-link traversal: it can cycle or alias the same companion.
       if (entry.isDirectory()) visit(file)
       else if (entry.name.endsWith('.lean') && confined(file)) {
@@ -113,8 +122,15 @@ function addSymbolicDependencies(root, sources, assets, exclude, mainFile, docum
     }
   }
   visit('checks')
-  const reached = sources.filter(source => confined(source.file))
-  const pending = symbolicCompanionAssociations(reached, companions, { mainFile, documentRoots }).map(item => item.path)
+  if (!companions.length) return
+  const siblingSources = new Set()
+  for (const sibling of documentRoots) {
+    if (sibling === mainFile || !/\.tex$/i.test(sibling) || !confined(sibling)) continue
+    for (const file of scanTexSources(sibling, realRoot, confined).tex) {
+      if (stems.has(path.posix.parse(file).name) && confined(file)) siblingSources.add(file)
+    }
+  }
+  const pending = symbolicCompanionAssociations(reached, companions, { mainFile, documentRoots, siblingSources }).map(item => item.path)
   const seen = new Set()
   while (pending.length) {
     const file = pending.shift()
@@ -233,8 +249,7 @@ export function scanTexDeps(content) {
 // resolve to nothing so the caller can report them rather than silently
 // dropping them — a reference to a file that is not there is a real defect in
 // the document, and the source validator already has a channel for it.
-export function scanTexDependencyClosure(mainFile, sourceDir, { exclude = [], documentRoots = [mainFile], companionRoot = mainFile } = {}) {
-  const root = path.resolve(sourceDir)
+function scanTexSources(mainFile, root, allowed = null) {
   const main = String(mainFile || '').replace(/\\/g, '/').replace(/^\/+/, '')
   const tex = new Set()
   const assets = new Set()
@@ -253,7 +268,7 @@ export function scanTexDependencyClosure(mainFile, sourceDir, { exclude = [], do
     if (!current || tex.has(current)) continue
     const abs = path.resolve(root, current)
     const rel = path.relative(root, abs).replace(/\\/g, '/')
-    if (!rel || rel.startsWith('../') || path.isAbsolute(rel)) continue
+    if (!rel || rel.startsWith('../') || path.isAbsolute(rel) || (allowed && !allowed(rel))) continue
     let content
     try {
       if (!fs.statSync(abs).isFile()) throw new Error('not a file')
@@ -281,7 +296,15 @@ export function scanTexDependencyClosure(mainFile, sourceDir, { exclude = [], do
     }
   }
 
-  addSymbolicDependencies(root, sources, assets, exclude, companionRoot, documentRoots)
+  return { main, tex, assets, missing, sources }
+}
+
+export function scanTexDependencyClosure(mainFile, sourceDir, { exclude = [], documentRoots = [mainFile], companionRoot = mainFile } = {}) {
+  const root = path.resolve(sourceDir)
+  const { main, tex, assets, missing, sources } = scanTexSources(mainFile, root)
+  // A nested projection walk may resolve ordinary TeX edges from this file.
+  // Only the full target walk can tell whether a companion's owner is unique.
+  if (companionRoot === mainFile) addSymbolicDependencies(root, sources, assets, exclude, main, documentRoots)
 
   return {
     mainFile: main,

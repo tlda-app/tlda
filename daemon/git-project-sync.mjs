@@ -204,7 +204,7 @@ export function createGitProjectSync({
     // The rendered TeX primary remains a document when declarations contain
     // only its lazily served Markdown siblings. Use the build's existing root
     // selection rule, without replacing those siblings or inferring disk roots.
-    const rendered = /\.tex$/i.test(mainFile || '')
+    const rendered = declared.length > 0 && /\.tex$/i.test(mainFile || '')
       ? latexDocumentRootPaths(declared.filter(file => /\.tex$/i.test(file)), { mainFile })
       : []
     configuredRoots = [...new Set([...declared, ...rendered])]
@@ -881,7 +881,10 @@ export function createGitProjectSync({
           if (scanned.has(document)) continue
           scanned.add(document)
           const closure = /\.tex$/i.test(document)
-            ? scanTexDependencyClosure(document, extracted, { documentRoots: configuredRoots, companionRoot: /\.tex$/i.test(candidate) ? candidate : document })
+            ? scanTexDependencyClosure(document, extracted, {
+                documentRoots: candidates,
+                companionRoot: /\.tex$/i.test(candidate) ? candidate : document,
+              })
             : scanMarkdownDependencyClosure(document, extracted)
           for (const file of closure.files) {
             files.add(file)
@@ -1291,7 +1294,7 @@ export function createGitProjectSync({
     if (conflicts.length) return { ok: false, status: 'conflicted', conflicted: conflicts }
     // A merge the PERSON started is theirs to finish, and MERGE_HEAD is theirs too.
     if (await rev('MERGE_HEAD')) return { ok: false, status: 'merge-in-progress' }
-    const diskMembers = diskSourceMembers().captureFiles
+    const diskMembers = (await diskSourceMembers()).captureFiles
     const untracked = diskMembers.length
       ? new Set((await git(['ls-files', '--others', '--exclude-standard', '-z'])).stdout.split('\0').filter(Boolean))
       : new Set()
@@ -2667,7 +2670,7 @@ export function createGitProjectSync({
     if (!inputs) return unproposed
     const [headTree, builtTree] = (await git(['rev-parse', 'HEAD^{tree}', `${inputs}^{tree}`])).stdout.trim().split('\n')
     if (headTree !== builtTree) return unproposed
-    const captured = diskSourceMembers().captureFiles
+    const captured = (await diskSourceMembers()).captureFiles
     if (captured.length && (await git(['--literal-pathspecs', 'ls-files', '--others', '--exclude-standard', '-z', '--', ...captured])).stdout) return unproposed
     return { onWorkBranch: true, unproposed: false, lastProposal }
   }
@@ -2790,24 +2793,35 @@ export function createGitProjectSync({
     return (await git(['ls-tree', '-r', '--name-only', revision])).stdout.split('\n').filter(Boolean)
   }
 
-  function diskSourceMembers() {
+  async function diskSourceMembers() {
     // Reuse the membership walk, not a second file registry. A missing include
     // is watched so creating it after the root save can settle on its own.
     // Book-level content remains pinned to the immutable base in the filter;
     // auto-capture cannot introduce a room's shared/bin/extension override.
     const captureFiles = new Set()
     const watchFiles = new Set()
-    const roots = configuredRoots.filter(file => /\.(?:tex|md|markdown|qmd)$/i.test(file))
+    let roots = configuredRoots.filter(file => /\.(?:tex|md|markdown|qmd)$/i.test(file))
+    // Undeclared documents keep their ordinary branch-derived membership.
+    // A new checks directory needs the same graph to find its TeX owners
+    // before Git knows the companion. Only its Lean inputs extend capture.
+    if (!configuredRoots.length && fs.existsSync(path.join(sourceDir, 'checks'))) {
+      const tracked = (await git(['ls-files', '--cached', '-z'])).stdout.split('\0').filter(Boolean)
+      const realRoot = fs.realpathSync.native(sourceDir)
+      const discovered = await documentRootsIn(tracked, file => diskMemberPaths(file, realRoot)
+        ? fs.promises.readFile(path.join(realRoot, file), 'utf8') : null)
+      roots = discovered.map(root => root.path).filter(file => /\.tex$/i.test(file))
+    }
     if (!roots.length) return { captureFiles: [], watchFiles: [] }
     const closureConfig = readClosureConfig(sourceDir)
     const config = findQuartoProjectConfigSync(sourceDir, { eligible: isAnyProjectConfig, fallback: true })
     const manifestItems = config ? bookRootsFrom(config.parsed) : []
     for (const root of roots) {
       if (/\.tex$/i.test(root)) {
-        const closure = scanTexDependencyClosure(root, sourceDir, { exclude: closureConfig.excludes, documentRoots: configuredRoots })
+        const closure = scanTexDependencyClosure(root, sourceDir, { exclude: closureConfig.excludes, documentRoots: roots })
         const realRoot = fs.realpathSync.native(sourceDir)
         const excluded = rel => closureConfig.excludes.some(prefix => rel === prefix || rel.startsWith(`${prefix}/`))
         for (const file of closure.files) {
+          if (!configuredRoots.length && !file.endsWith('.lean')) continue
           for (const member of diskMemberPaths(file, realRoot, excluded) || []) {
             if (!isBookLevelPath(member)) captureFiles.add(member)
             watchFiles.add(member)
@@ -2844,11 +2858,11 @@ export function createGitProjectSync({
   }
 
   async function watchedMembers() {
-    return [...new Set([...(await members()), ...diskSourceMembers().watchFiles])]
+    return [...new Set([...(await members()), ...(await diskSourceMembers()).watchFiles])]
   }
 
   async function discoverSourceMembers(changed) {
-    const candidates = diskSourceMembers().captureFiles.filter(file => file.endsWith('.lean')
+    const candidates = (await diskSourceMembers()).captureFiles.filter(file => file.endsWith('.lean')
       && changed.some(raw => {
         const rel = String(raw).replace(/\\/g, '/')
         return file === rel || (rel === 'checks' || rel.startsWith('checks/')) && file.startsWith(`${rel}/`)
@@ -2888,7 +2902,7 @@ export function createGitProjectSync({
       if (xy === '??') untracked.add(file)
       else changed.push(file)
     }
-    const additions = untracked.size ? diskSourceMembers().captureFiles.filter(file => untracked.has(file)) : []
+    const additions = untracked.size ? (await diskSourceMembers()).captureFiles.filter(file => untracked.has(file)) : []
     if (!changed.length) return additions
     const tracked = new Set(await members())
     return [...new Set([...changed.filter(file => tracked.has(file)), ...additions])]

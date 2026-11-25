@@ -13,7 +13,12 @@ import { parseBuildTreeTrailer } from '../shared/build-tree-trailers.mjs'
 const execFile = promisify(execFileCb)
 const git = async (cwd, args) => (await execFile('git', args, { cwd, encoding: 'utf8', timeout: 30000 })).stdout
 
-test('the initialized recursive watcher captures a first Lean reading and later local import without another save', async t => {
+const watcherCases = [
+  { owner: 'supplementary_appendix', declared: true, title: 'document-level author folder' },
+  { owner: 'appendix_e', declared: true, title: 'included source with declared Markdown siblings' },
+  { owner: 'appendix_e', declared: false, title: 'included source with graph-derived xr siblings' },
+]
+for (const { owner, declared, title } of watcherCases) test(`the initialized watcher captures the first reading and later import for a ${title}`, async t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-first-lean-watch-'))
   const checkout = join(root, 'checkout'), remote = join(root, 'server.git')
   await git(root, ['init', '--bare', remote])
@@ -24,17 +29,22 @@ test('the initialized recursive watcher captures a first Lean reading and later 
     mkdirSync(dirname(join(checkout, file)), { recursive: true })
     writeFileSync(join(checkout, file), content)
   }
-  put('paper.tex', String.raw`\input{body} \label{lemma:paper}`)
-  put('body.tex', String.raw`\label{lemma:body}`)
+  put('paper.tex', String.raw`\externaldocument{supplementary_appendix}`)
+  put('supplementary_appendix.tex', String.raw`\externaldocument{paper} \input{appendix_e}`)
+  put('appendix_e.tex', String.raw`\label{lemma:fixture}`)
   put('notes.md', '# Notes\n')
   put('review.md', '# Review\n')
-  put('.gitignore', 'checks/paper/ignored.lean\n')
+  put('.gitignore', `checks/${owner}/ignored.lean\n`)
   await git(checkout, ['add', '.'])
   await git(checkout, ['commit', '-qm', 'paper without checks directory'])
   await git(checkout, ['checkout', '-b', 'tlda/paper'])
   const sync = createGitProjectSync({ sourceDir: checkout, project: 'paper', daemonId: 'test', bindingId: 'paper', remote,
-    documentRoots: ['notes.md', 'review.md'], mainFile: 'paper.tex', log: { info() {}, warn() {} } })
+    documentRoots: declared ? ['notes.md', 'review.md'] : [],
+    mainFile: declared ? 'supplementary_appendix.tex' : 'paper.tex', log: { info() {}, warn() {} } })
+  assert.equal((await sync.editClusterSettled()).status, 'SubmittedToBuildQueue')
   const watchedMembers = new Set((await sync.watchedMembers()).map(file => join(checkout, file)))
+  assert.ok(watchedMembers.has(join(checkout, 'appendix_e.tex')))
+  assert.equal(watchedMembers.has(join(checkout, 'paper.tex')), !declared)
   let resolveSave, rejectSave, timer
   const nextSave = () => new Promise((resolve, reject) => {
     resolveSave = resolve; rejectSave = reject
@@ -52,16 +62,21 @@ test('the initialized recursive watcher captures a first Lean reading and later 
   })
   t.after(async () => { clearTimeout(timer); cluster.close(); watcher.close(); rmSync(root, { recursive: true, force: true }) })
   const firstSave = nextSave()
-  put('checks/paper/reading.lean', String.raw`import Mathlib
-import Support.Late
--- ---- \ref{lemma:paper} ----
+  put(`checks/${owner}/reading.lean`, String.raw`module
+import Mathlib
+public import Support.Late
+-- ---- \ref{lemma:fixture} ----
 -- > x = x
 `)
-  put('checks/paper/ignored.lean', String.raw`-- ---- \ref{lemma:paper} ----`)
-  put('checks/paper/unrelated.lean', String.raw`-- ---- \ref{missing:label} ----`)
+  put(`checks/${owner}/ignored.lean`, String.raw`-- ---- \ref{lemma:fixture} ----`)
+  put(`checks/${owner}/unrelated.lean`, String.raw`-- ---- \ref{missing:label} ----`)
   const first = await firstSave
   assert.equal(first.status, 'SubmittedToBuildQueue')
-  assert.match(await git(remote, ['show', `${first.revision}:checks/paper/reading.lean`]), /lemma:paper/)
+  const firstTree = parseBuildTreeTrailer(await git(remote, ['show', '-s', '--format=%B', first.revision]))
+  for (const revision of [firstTree, first.revision]) {
+    assert.equal(await git(remote, ['show', `${revision}:checks/${owner}/reading.lean`]),
+      readFileSync(join(checkout, 'checks', owner, 'reading.lean'), 'utf8'))
+  }
   assert.ok(!noted.some(file => /ignored\.lean|unrelated\.lean/.test(file)))
   const secondSave = nextSave()
   put('Support/Late.lean', 'def lateFact := 1\n')
@@ -83,7 +98,12 @@ for (const renderedPrimary of [false, true]) test(`${renderedPrimary ? 'rendered
     mkdirSync(dirname(join(checkout, file)), { recursive: true })
     writeFileSync(join(checkout, file), content)
   }
-  put('paper.tex', String.raw`\input{body} \label{lemma:paper}`)
+  put('paper.tex', String.raw`\input{body} \input{left/part} \input{right/part} \label{lemma:paper}`)
+  put('left/part.tex', String.raw`\label{lemma:left}`)
+  put('right/part.tex', String.raw`\label{lemma:right}`)
+  // Already tracked, so this tests immutable projection even when disk capture
+  // would decline to stage it. A later sub-walk must not reinstate the reading.
+  put('checks/part/ambiguous.lean', String.raw`-- ---- \ref{lemma:left} ----`)
   put('body.tex', String.raw`\label{lemma:body}`)
   put('appendix.tex', String.raw`\label{lemma:appendix}`)
   put('unused.tex', String.raw`\label{lemma:unused}`)
@@ -108,7 +128,7 @@ lemma reflexive (x : Nat) : x = x := rfl
   put('checks/unused/reading.lean', String.raw`-- ---- \ref{lemma:unused} ----`)
   put('checks/old/reading.lean', String.raw`-- ---- \ref{lemma:paper} ----`)
   put('checks/paper/unrelated.lean', 'import Mathlib\n')
-  put('checks/body/wrong-owner.lean', String.raw`-- ---- \ref{lemma:body} ----`)
+  put('checks/body/wrong-owner.lean', String.raw`-- ---- \ref{lemma:paper} ----`)
   const documentRoots = renderedPrimary ? ['notes.md', 'review.md'] : ['paper.tex', 'appendix.tex']
   const sync = createGitProjectSync({ sourceDir: checkout, project: 'paper', daemonId: 'test', bindingId: 'paper', remote,
     documentRoots, mainFile: renderedPrimary ? 'paper.tex' : null })
@@ -122,6 +142,7 @@ lemma reflexive (x : Nat) : x = x := rfl
   for (const revision of [buildTree, first.revision]) {
     assert.equal(await git(remote, ['show', `${revision}:checks/paper/reading.lean`]), reading)
     const files = await git(remote, ['ls-tree', '-r', '--name-only', revision])
+    assert.equal(files.includes('checks/part/ambiguous.lean'), revision === buildTree)
     assert.match(files, /Support\/Facts\.lean/)
     assert.equal(await git(remote, ['show', `${revision}:Support/Facts.lean`]), 'module\npublic def localFact := 1\n')
     if (renderedPrimary) {
@@ -143,4 +164,30 @@ lemma reflexive (x : Nat) : x = x := rfl
   assert.match(await git(remote, ['show', `${second.revision}:checks/paper/reading.lean`]), /reflexive_updated/)
   assert.equal(await git(remote, ['show', `${first.revision}:Support/Facts.lean`]), 'module\npublic def localFact := 1\n')
   assert.equal(await git(remote, ['show', `${second.revision}:Support/Facts.lean`]), 'module\npublic def localFact := 2\n')
+})
+
+test('empty declarations keep two standalone xr documents in the no-Lean snapshot and watcher', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-graph-xr-watch-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const checkout = join(root, 'checkout'), remote = join(root, 'server.git')
+  await git(root, ['init', '--bare', remote])
+  await git(root, ['init', '-b', 'main', checkout])
+  await git(checkout, ['config', 'user.name', 'Source graph test'])
+  await git(checkout, ['config', 'user.email', 'graph@example.test'])
+  for (const [file, sibling] of [['main', 'second'], ['second', 'main']]) {
+    writeFileSync(join(checkout, file + '.tex'), `\\documentclass{article}\n\\externaldocument{${sibling}}\n`)
+  }
+  await git(checkout, ['add', '.'])
+  await git(checkout, ['commit', '-qm', 'two standalone documents without any Lean'])
+  await git(checkout, ['checkout', '-b', 'tlda/paper'])
+  const sync = createGitProjectSync({ sourceDir: checkout, project: 'paper', daemonId: 'test', bindingId: 'paper',
+    remote, documentRoots: [], mainFile: 'main.tex' })
+  const first = await sync.editClusterSettled()
+  assert.equal(first.status, 'SubmittedToBuildQueue')
+  assert.deepEqual((await git(remote, ['ls-tree', '-r', '--name-only', first.revision])).trim().split('\n'), ['main.tex', 'second.tex'])
+  const watched = await sync.watchedMembers()
+  for (const file of ['main.tex', 'second.tex']) {
+    assert.ok(watched.includes(file))
+    assert.equal(await git(remote, ['show', `${first.revision}:${file}`]), readFileSync(join(checkout, file), 'utf8'))
+  }
 })
