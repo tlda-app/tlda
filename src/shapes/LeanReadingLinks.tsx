@@ -86,9 +86,10 @@ export function LeanReadingLinks({ project, shapeId, svgText, columnVersion, wid
       onPointerDown={e => e.stopPropagation()} onPointerUp={e => e.stopPropagation()}>
       {row.blocks.map(i => {
         const entry = page.entries[i]
+        const sectionRoute = entry.passageLine !== undefined && entry.passageLine !== entry.paperLine
         const link = paperLink(page, entry, shapeId)
         return <span key={entry.path + ':' + entry.startLine}>
-          <a href={pinnedSourceUrl(link)} data-block={i} title={entry.path + ' · ' + (entry.part || entry.label)} onClick={e => {
+          <a href={pinnedSourceUrl(link)} data-block={i} title={[entry.path, entry.part || entry.label, ...(sectionRoute ? [`Source line ${entry.passageLine} has no unique printed position`] : [])].join(' · ')} onClick={e => {
             e.preventDefault(); e.stopPropagation()
             const bounds = editor.getShapePageBounds(shapeId)
             if (!bounds) return
@@ -97,7 +98,7 @@ export function LeanReadingLinks({ project, shapeId, svgText, columnVersion, wid
             createDocCard(editor, { x: right + 16, y: bounds.y + y }, { url: pinnedSourceUrl(link),
               title: [entry.path.split('/').at(-1), entry.part || entry.label, page.revision.slice(0, 7)].join(' · '),
               line: entry.startLine, reading: link })
-          }}>Lean{entry.status === 'differs' ? ' · quote differs' : ''}</a>
+          }}>Lean{sectionRoute ? ` · section (source line ${entry.passageLine})` : entry.status === 'differs' ? ' · quote differs' : ''}</a>
         </span>
       })}
     </span>)}

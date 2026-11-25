@@ -240,6 +240,7 @@ test('open and return through the ordinary card, with independent versions and s
     const selector = '#overlay a[data-block="' + i + '"]'
     const chip = document.querySelector(selector)
     assert.equal(chip.parentElement.parentElement.style.top, y + 'px')
+    assert.equal(chip.textContent, i === 2 ? 'Lean · section (source line 5)' : 'Lean')
     assert.ok(chip.previousElementSibling.classList.contains('tlda-preview-eye'))
     await act(async () => { chip.previousElementSibling.click(); await settle() })
     assert.match(result.previews.at(-1).frame.srcDoc, new RegExp('lemma ' + name))
