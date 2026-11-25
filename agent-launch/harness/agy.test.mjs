@@ -522,13 +522,13 @@ test('availability reports the agy binary and auth from `agy models`', async () 
   assert.equal(result.harnesses.agy.models[0].id, AGY_MODEL)
 })
 
-test('standby kickoff and buildCmd inject Step-0 agent tag and lane AGENTS.md contract when configured', () => {
+test('standby kickoff and buildCmd keep the agent tag without requesting guidance already loaded natively', () => {
   const laneDir = '/opt/example/.tlda/configs/class/agy'
   assert.equal(agyAgentKickoffTag('fleet:abc123'), '[tlda-agent:fleet:abc123]')
   assert.equal(agyAgentKickoffTag(''), '')
   const prompt = standbyKickoffPrompt('writer-1', { agentTag: 'fleet:abc123', agentConfigDir: laneDir })
   assert.ok(prompt.includes('[tlda-agent:fleet:abc123]'))
-  assert.ok(prompt.includes(`After login(), read ${path.join(laneDir, 'AGENTS.md')} before acting.`))
+  assert.doesNotMatch(prompt, /read .*AGENTS\.md/)
   assert.ok(prompt.endsWith(kickoffPrompt('writer-1')))
 
   const evidence = extractAgyOwnerEvidenceFromText(prompt)
@@ -536,14 +536,20 @@ test('standby kickoff and buildCmd inject Step-0 agent tag and lane AGENTS.md co
   const namedEvidence = extractAgyOwnerEvidenceFromText(standbyKickoffPrompt('writer-1', { agentTag: 'writer-1' }))
   assert.ok(namedEvidence.names.has('writer-1'))
 
-  const cmd = buildCmd({
-    model: AGY_MODEL,
-    cwd: tmpdir(),
-    fleetId: 'fleet:abc123',
-    name: 'writer-1',
-    env: { TLDA_AGENT_CONFIG_DIR: laneDir },
-  })
-  assert.ok(cmd.includes('[tlda-agent:fleet:abc123]'))
-  assert.ok(cmd.includes(`TLDA_AGENT_CONFIG_DIR='${laneDir}'`))
-  assert.ok(cmd.includes(`After login(), read ${path.join(laneDir, 'AGENTS.md')} before acting.`))
+  for (const model of ['gemini-4-hydrogen', 'claude-opus-5-5']) {
+    for (const resume of [null, 'existing-conversation']) {
+      const cmd = buildCmd({
+        model,
+        effort: 'low',
+        resumeId: resume,
+        cwd: tmpdir(),
+        fleetId: 'fleet:abc123',
+        name: 'writer-1',
+        env: { TLDA_AGENT_CONFIG_DIR: laneDir },
+      })
+      assert.ok(cmd.includes('[tlda-agent:fleet:abc123]'))
+      assert.ok(cmd.includes(`TLDA_AGENT_CONFIG_DIR='${laneDir}'`))
+      assert.doesNotMatch(cmd, /read .*AGENTS\.md/)
+    }
+  }
 })

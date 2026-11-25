@@ -73,7 +73,9 @@ export function resumeId(handle) {
 // Shared fleet kickoff contract. The text lives in one place (codex) so the
 // contract cannot drift between adapters.
 export function kickoffPrompt(name) {
-  return codexKickoffPrompt(name)
+  // Agy loads both workspace and global rules before the first model turn,
+  // for Gemini and Opus alike. Asking for a file read repeats that guidance.
+  return codexKickoffPrompt(name, { readProjectGuidance: false })
 }
 
 // The standby rendezvous. agy's MCP tools arrive ~15s after startup while
@@ -97,15 +99,9 @@ function resolveAgyConfigDir(agentConfigDir) {
   return fs.statSync(agySubdir, { throwIfNoEntry: false })?.isDirectory() ? agySubdir : clean
 }
 
-export function standbyKickoffPrompt(name, { agentTag = null, agentConfigDir = null } = {}) {
-  const effectiveConfigDir = resolveAgyConfigDir(agentConfigDir)
+export function standbyKickoffPrompt(name, { agentTag = null } = {}) {
   const marker = agyAgentKickoffTag(agentTag)
-  const lane = effectiveConfigDir ? resolveLaneArtifacts(effectiveConfigDir) : null
-  const agentsMd = lane?.agentsMdPath || (effectiveConfigDir ? path.join(effectiveConfigDir, 'AGENTS.md') : null)
-  const laneContract = agentsMd
-    ? `After login(), read ${agentsMd} before acting. `
-    : ''
-  return `${AGY_STANDBY_PREFIX}${marker ? `${marker} ` : ''}${laneContract}${kickoffPrompt(name)}`
+  return `${AGY_STANDBY_PREFIX}${marker ? `${marker} ` : ''}${kickoffPrompt(name)}`
 }
 // Short follow-up the rendezvous injects once the tools are up. Short on
 // purpose: agy's composer digests ~20 chars/sec and Enter never submits a
@@ -211,6 +207,24 @@ function materializeBundleFile(targetPath, sourcePath) {
   fs.chmodSync(targetPath, stat.mode & 0o777)
 }
 
+function materializeAgyGuidance(targetPath, sourcePath, home) {
+  removeBundleEntry(targetPath)
+  if (!sourcePath) return
+  let guidance = fs.readFileSync(sourcePath, 'utf8')
+  // The generated lane contract extends the base contract already loaded by
+  // Agy's global rule discovery. Carry only its additional text in the bundle;
+  // leave a different or missing global contract and all source files intact.
+  for (const relative of ['AGENTS.md', 'GEMINI.md', 'config/AGENTS.md', 'config/GEMINI.md']) {
+    const globalPath = path.join(home, '.gemini', relative)
+    if (!fs.statSync(globalPath, { throwIfNoEntry: false })?.isFile()) continue
+    const globalGuidance = fs.readFileSync(globalPath, 'utf8')
+    if (globalGuidance && guidance.startsWith(globalGuidance)) {
+      guidance = guidance.slice(globalGuidance.length)
+    }
+  }
+  if (guidance) fs.writeFileSync(targetPath, guidance, { mode: fs.statSync(sourcePath).mode & 0o777 })
+}
+
 function copyDereferencedTree(sourceDir, targetDir, visited = new Set()) {
   const realSource = fs.realpathSync(sourceDir)
   if (visited.has(realSource)) return
@@ -258,7 +272,7 @@ function readExistingTrustedWorkspaces(home = os.homedir()) {
  *     `PostToolUse` / `PostInvocation` hooks via `lane-hook-bridge.mjs`
  *   - `.agents/skills`: dereferenced real copy of lane `skills/` (including
  *     companion resource files; Agy skips symlinked skill directories/files)
- *   - `AGENTS.md`: real copy of lane `AGENTS.md`
+ *   - `AGENTS.md`: lane guidance beyond the contract Agy loads globally
  *   - `qualifications.json`: real copy of lane `qualifications.json`
  */
 export function prepareAgyFleetBundle({
@@ -281,7 +295,7 @@ export function prepareAgyFleetBundle({
 
   const effectiveConfigDir = resolveAgyConfigDir(agentConfigDir)
   const lane = resolveLaneArtifacts(effectiveConfigDir)
-  materializeBundleFile(path.join(bundleDir, 'AGENTS.md'), lane.agentsMdPath)
+  materializeAgyGuidance(path.join(bundleDir, 'AGENTS.md'), lane.agentsMdPath, home)
   materializeBundleDirectory(path.join(agentsDir, 'skills'), lane.skillsDir)
   materializeBundleFile(path.join(bundleDir, 'qualifications.json'), lane.qualificationsPath)
 
@@ -415,7 +429,7 @@ export function buildCmd({
   // conversation (measured: --conversation + --prompt-interactive combine),
   // which is what drives the resumed agent to log back in.
   const agentTag = fleetId || localAgentId || name || null
-  if (includePrompt) parts.push('--prompt-interactive', sq(standbyKickoffPrompt(name, { agentTag, agentConfigDir })))
+  if (includePrompt) parts.push('--prompt-interactive', sq(standbyKickoffPrompt(name, { agentTag })))
   appendLaunchFlags(parts, harnessOptions)
   return parts.join(' ')
 }

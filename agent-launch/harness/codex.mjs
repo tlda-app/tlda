@@ -401,6 +401,9 @@ export function resumeId(handle) {
   return match ? match[1] : id
 }
 
-export function kickoffPrompt(name) {
-  return `${loginPrompt()} Then, before task work, read the project guidance in AGENTS.md if it exists. Do not read CLAUDE.md; in this repo it is a template source for AGENTS.md, not agent-facing guidance. Follow the guidance you find. If a tool blocks on required skill(s), read each required SKILL.md path named in the block in full with your native file-reading tool (or call dismiss with a specific reason when a skill genuinely does not apply), then retry the blocked tool.`
+export function kickoffPrompt(name, { readProjectGuidance = true } = {}) {
+  const projectGuidance = readProjectGuidance
+    ? ' Then, before task work, read the project guidance in AGENTS.md if it exists. Do not read CLAUDE.md; in this repo it is a template source for AGENTS.md, not agent-facing guidance. Follow the guidance you find.'
+    : ''
+  return `${loginPrompt()}${projectGuidance} If a tool blocks on required skill(s), read each required SKILL.md path named in the block in full with your native file-reading tool (or call dismiss with a specific reason when a skill genuinely does not apply), then retry the blocked tool.`
 }
