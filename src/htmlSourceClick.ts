@@ -1,15 +1,36 @@
 import { openSource } from './sourceEditorJump'
 import { showSourceJumpNotice } from './texsync'
+import { parseDocPlace } from '../shared/doc-place.mjs'
+
+/** A filed column or an inline document card showing this project's current page. */
+export function filedSourcePath(
+  shape: { props: { url?: string; source?: string }; meta: Record<string, unknown> },
+  project: string, displayed: URL, inlineCard: boolean,
+) {
+  const { source, url } = shape.props
+  if (!source || !url || !/\.(md|markdown|lean)$/i.test(source) || shape.meta.markdownPartState) return null
+  if (!inlineCard && (shape.meta.materializedDoc !== project || shape.meta.materializedProjectPath !== source)) return null
+  try {
+    const address = new URL(url, window.location.href)
+    if (address.origin !== window.location.origin || displayed.origin !== address.origin || displayed.pathname !== address.pathname) return null
+    const page = parseDocPlace(address.pathname)
+    if (!page || page.version || decodeURIComponent(page.project) !== project) return null
+    // Direct inline cards carry the filed source name without column metadata.
+    // A .lean suffix stays in the rendered name; a Markdown suffix is replaced.
+    const output = shape.meta.materializedFile || source.replace(/\.(md|markdown)$/i, '') + '.html'
+    if (decodeURIComponent(page.file) !== output) return null
+    return source
+  } catch { return null }
+}
 
 /** The existing Cmd-click convention, on the rendered HTML block itself.
  * Cmd-Shift-click opens the other editor (browser or local). */
-export function attachHtmlSourceClick(doc: Document, projectName: string, sourceFile: string, noticeDoc?: Document) {
-  const click = (event: MouseEvent) => {
+export function htmlSourceClick(doc: Document, projectName: string, sourceFile: string, noticeDoc?: Document) {
+  return (event: MouseEvent, target = event.target as Element | null) => {
     if (event.button !== 0 || !(event.metaKey || event.ctrlKey) || event.altKey) return
     const win = doc.defaultView || (typeof window !== 'undefined' ? window : null)
     const selection = win?.getSelection?.()
     if (selection && !selection.isCollapsed && String(selection).trim().length > 0) return
-    const target = event.target as Element | null
     if (
       !target?.closest ||
       target.closest('a[href],button,input,textarea,select,[contenteditable="true"],.doc-link,[role="button"],[role="tab"],[role="link"]')
@@ -46,6 +67,10 @@ export function attachHtmlSourceClick(doc: Document, projectName: string, source
     const column = Number(block.getAttribute('data-source-column') || block.getAttribute('data-column'))
     void openSource(projectName, file, line, column > 0 ? column : undefined, event.shiftKey)
   }
+}
+
+export function attachHtmlSourceClick(doc: Document, projectName: string, sourceFile: string, noticeDoc?: Document) {
+  const click = htmlSourceClick(doc, projectName, sourceFile, noticeDoc)
   doc.addEventListener('click', click, true)
   return () => doc.removeEventListener('click', click, true)
 }

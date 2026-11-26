@@ -43,7 +43,7 @@ export function scrollMarkdownFence(fence, deltaX, deltaMode) {
   return true
 }
 
-function targetInFrame(frame, point) {
+export function targetInFrame(frame, point) {
   if (!frame) return null
   const rect = frame.getBoundingClientRect()
   if (!rect.width || !rect.height || point.clientX < rect.left || point.clientX >= rect.right

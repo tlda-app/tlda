@@ -2,6 +2,36 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { JSDOM } from 'jsdom'
 
+test('a filed card opens only its displayed current local document', async () => {
+  const dom = new JSDOM('', { url: 'https://example.test/' })
+  Object.assign(dom.window, {
+    __TLDA_CONFIG__: { store: { http: 'https://store.invalid' }, database: { http: 'https://database.invalid' } },
+  })
+  const previous = globalThis.window
+  globalThis.window = dom.window as unknown as Window & typeof globalThis
+  try {
+    const { filedSourcePath } = await import('../src/htmlSourceClick')
+    for (const [source, output] of [['note.md', 'note.html'], ['proof.lean', 'proof.lean.html']]) {
+      const props = { url: `/docs/paper/${output}`, source }
+      const meta = { materializedDoc: 'paper', materializedFile: output, materializedProjectPath: source }
+      const shown = new URL(props.url, dom.window.location.href)
+      assert.equal(filedSourcePath({ props, meta }, 'paper', shown, false), source)
+      assert.equal(filedSourcePath({ props, meta: {} }, 'paper', shown, true), source)
+      assert.equal(filedSourcePath({ props: { ...props, source: 'different.md' }, meta: {} }, 'paper', shown, true), null)
+      assert.equal(filedSourcePath({ props, meta: {} }, 'paper', shown, false), null)
+      assert.equal(filedSourcePath({ props, meta: { ...meta, markdownPartState: 'filing' } }, 'paper', shown, false), null)
+      assert.equal(filedSourcePath({ props, meta }, 'other-project', shown, true), null)
+      assert.equal(filedSourcePath({ props, meta }, 'paper', new URL('/docs/paper/other.html', shown), true), null)
+      for (const url of [`/docs/paper/history/shadow-1234567/quarto/${output}`, `https://example.org${props.url}`]) {
+        assert.equal(filedSourcePath({ props: { ...props, url }, meta }, 'paper', new URL(url, shown), true), null)
+      }
+    }
+  } finally {
+    globalThis.window = previous
+    dom.window.close()
+  }
+})
+
 test('Cmd-click opens the clicked Quarto include through its current linked checkout and shows a calm status pill without window.alert on unmarked passages', async () => {
   const dom = new JSDOM(
     '<div class="scroll-page"><h2 data-source-line="10">First</h2></div>' +

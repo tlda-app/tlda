@@ -10,8 +10,10 @@
  *
  * This replaces the old copy-store approach (separate editor + bidirectional sync).
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { beginMarkdownFenceDrag, markdownFenceWheelX, scrollMarkdownFenceInFrame } from '../shared/markdown-fence-wheel.mjs'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { beginMarkdownFenceDrag, markdownFenceWheelX, scrollMarkdownFenceInFrame, targetInFrame } from '../shared/markdown-fence-wheel.mjs'
+import { ProjectContext } from './PanelContext'
+import { filedSourcePath, htmlSourceClick } from './htmlSourceClick'
 import { TldrawViewport, Vec, stopEventPropagation, useValue } from 'tldraw'
 import type { Editor, TLShape, TLViewportId } from 'tldraw'
 import {
@@ -431,6 +433,57 @@ export function CanvasClipPanel({
   // this viewport is under the reader's finger or wheel.
   const markdownShapeId = requestedShapeIds?.length === 1 ? requestedShapeIds[0] : null
   const isMarkdownClip = !!markdownShapeId && !!mainEditor.getShape(markdownShapeId as TLShape['id'])?.meta?.temporaryMarkdownColumn
+  const projectName = useContext(ProjectContext)?.projectName
+  const hasCover = !!bounds && panInteractionEnabled && !fullViewport
+  useEffect(() => {
+    const panel = panelRef.current
+    if (!hasCover || !panel || !projectName || !markdownShapeId || interactionMode !== 'pinned') return
+    const cover = panel.querySelector('.clip-panel-wheel-capture')
+    if (!cover) return
+    // An enclosing viewer can stop pointer events in capture. Observe the press
+    // without taking it from the pan handler. Open only on a completed click.
+    let press: PointerEvent | null = null
+    const cancel = () => {
+      press = null
+      document.removeEventListener('pointermove', move, true)
+      document.removeEventListener('pointercancel', cancel, true)
+    }
+    const move = (e: PointerEvent) => {
+      if (press && e.pointerId === press.pointerId && (!e.buttons ||
+        (e.clientX - press.clientX) ** 2 + (e.clientY - press.clientY) ** 2 > mainEditor.options.dragDistanceSquared)) cancel()
+    }
+    const down = (e: PointerEvent) => {
+      if (press) cancel()
+      if (e.target !== cover || e.pointerType !== 'mouse' || e.button !== 0 || !(e.ctrlKey || e.metaKey) || e.altKey ||
+        mainEditor.getCurrentToolId() !== 'select' || document.body.classList.contains('tlda-pan-mode')) return
+      press = e
+      document.addEventListener('pointermove', move, true)
+      document.addEventListener('pointercancel', cancel, true)
+    }
+    const click = (e: MouseEvent) => {
+      if (!press) return
+      const moved = (e.clientX - press.clientX) ** 2 + (e.clientY - press.clientY) ** 2 > mainEditor.options.dragDistanceSquared
+      cancel()
+      if (moved || (e.target !== cover && e.target !== panel) || !(e.metaKey || e.ctrlKey) || e.altKey ||
+        document.elementFromPoint(e.clientX, e.clientY) !== cover) return
+      const shape = mainEditor.getShape(markdownShapeId as TLShape['id'])
+      if (!shape || String(shape.type) !== 'html-page') return
+      const frame = Array.from(panel.querySelectorAll('iframe')).find(f => f.style.visibility !== 'hidden'
+        && f.closest('[data-shape-id]')?.getAttribute('data-shape-id') === markdownShapeId)
+      const doc = frame?.contentDocument
+      if (!doc) return
+      const source = filedSourcePath({ props: shape.props as { url?: string; source?: string }, meta: shape.meta },
+        projectName, new URL(doc.URL), !!panel.closest('.doc-card-content'))
+      if (source) htmlSourceClick(doc, projectName, source, document)(e, targetInFrame(frame, e))
+    }
+    document.addEventListener('pointerdown', down, true)
+    panel.addEventListener('click', click, true)
+    return () => {
+      document.removeEventListener('pointerdown', down, true)
+      cancel()
+      panel.removeEventListener('click', click, true)
+    }
+  }, [hasCover, mainEditor, markdownShapeId, projectName, interactionMode])
   const dragFence = useRef<ReturnType<typeof beginMarkdownFenceDrag>>(null)
   const markdownFrame = useCallback(() => {
     if (!isMarkdownClip || !markdownShapeId) return null
