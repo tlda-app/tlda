@@ -24,9 +24,29 @@ import { renderPublishedShell } from '../../server/lib/publish-copy.mjs'
 const COMMIT = /^[0-9a-f]{40}$/
 const DIGEST = /^[0-9a-f]{64}$/
 const READING = /<metadata id="tlda-lean-reading">([^<]*)<\/metadata>/
-// The record fields the file reader's loaders use. Anything else the server
-// says about the project stays out of the published manifest.
-const RECORD_FIELDS = ['name', 'title', 'mainFile', 'format', 'pages', 'targets', 'sourceFormat', 'renderer', 'documentFormat', 'sourceRevision']
+// The published manifest is built field by field, nested records included, so
+// nothing else the server says about the project can ride along.
+function publishedRecord(record, revision) {
+  const text = (value, name) => {
+    if (typeof value !== 'string' || !value) throw new Error(`Paper snapshot: the project record has no ${name}; nothing staged`)
+    return value
+  }
+  const count = (value, name) => {
+    if (!Number.isSafeInteger(value) || value < 1) throw new Error(`Paper snapshot: the project record's ${name} is ${JSON.stringify(value)}; nothing staged`)
+    return value
+  }
+  return {
+    name: text(record.name, 'name'),
+    title: text(record.title || record.name, 'title'),
+    format: text(record.format, 'format'),
+    sourceFormat: text(record.sourceFormat, 'source format'),
+    renderer: text(record.renderer, 'renderer'),
+    documentFormat: text(record.documentFormat, 'document format'),
+    pages: count(record.pages, 'page count'),
+    targets: record.targets.map(target => ({ texBase: text(target.texBase, 'target name'), pages: count(target.pages, 'target page count') })),
+    sourceRevision: revision,
+  }
+}
 export const PAPER_SNAPSHOT_FILE = 'paper-snapshot.json'
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
@@ -81,8 +101,8 @@ export async function stagePaperSnapshot({ serverUrl, project, revision, basePat
   }
   put('document-manifest.json', documentManifestBytes)
 
-  // Every cited Lean file, with the identity each page records for it.
-  const cited = new Map()
+  // Every citation, with the producing input and digest its page records.
+  const citations = []
   for (const [index, page] of documentManifest.pages.entries()) {
     const svg = await get(docs(page.file), `page ${index + 1} (${page.file})`)
     const reading = pageReading(svg.toString('utf8'))
@@ -94,16 +114,25 @@ export async function stagePaperSnapshot({ serverUrl, project, revision, basePat
         if (!safePath(entry.path) || !/^checks\/.+\.lean$/.test(entry.path) || !DIGEST.test(entry.sha256 || '')) {
           throw new Error(`Paper snapshot: page ${page.file} cites an invalid Lean file record ${JSON.stringify(entry.path)}; nothing staged`)
         }
-        const seen = cited.get(entry.path)
-        if (seen && seen.sha256 !== entry.sha256) throw new Error(`Paper snapshot: pages disagree about ${entry.path} (${seen.sha256} and ${entry.sha256}); nothing staged`)
-        cited.set(entry.path, { sha256: entry.sha256, input: reading.input })
+        if (!COMMIT.test(reading.input || '')) throw new Error(`Paper snapshot: page ${page.file} records no producing input for ${entry.path}; nothing staged`)
+        citations.push({ page: page.file, label: entry.label, path: entry.path, sha256: entry.sha256, input: reading.input })
       }
     }
     put(page.file, svg)
   }
 
-  // The source a citation opens is the file at that same revision, checked
-  // against the digest the rendered page recorded for it.
+  // The source a citation opens is the file at that same revision. Every
+  // citation is checked against what produced it: one published file per
+  // path, so citations of one path must agree on input and digest, and a
+  // disagreement refuses rather than keeping whichever came last.
+  const cited = new Map()
+  for (const citation of citations) {
+    const seen = cited.get(citation.path)
+    if (seen && (seen.input !== citation.input || seen.sha256 !== citation.sha256)) {
+      throw new Error(`Paper snapshot: ${citation.path} is cited as input ${seen.input} SHA-256 ${seen.sha256} (${seen.page} ${seen.label}) and as input ${citation.input} SHA-256 ${citation.sha256} (${citation.page} ${citation.label}); nothing staged`)
+    }
+    if (!seen) cited.set(citation.path, citation)
+  }
   for (const [path, { sha256: expected, input }] of cited) {
     const query = new URLSearchParams({ version: revision, file: path })
     const pinned = JSON.parse((await get(`/api/projects/${encodeURIComponent(project)}/history/shadow/source?${query}`, `the Lean source ${path}`)).toString('utf8'))
@@ -121,8 +150,7 @@ export async function stagePaperSnapshot({ serverUrl, project, revision, basePat
   const after = await record()
   if (after.sourceRevision !== revision) throw new Error(`Paper snapshot: ${project} moved from ${revision} to ${after.sourceRevision} while staging; nothing staged`)
 
-  const entry = Object.fromEntries(RECORD_FIELDS.filter(field => before[field] !== undefined).map(field => [field, before[field]]))
-  put('manifest.json', Buffer.from(`${JSON.stringify({ documents: { [project]: entry } }, null, 2)}\n`))
+  put('manifest.json', Buffer.from(`${JSON.stringify({ documents: { [project]: publishedRecord(before, revision) } }, null, 2)}\n`))
   put('page-info.json', Buffer.from(`${JSON.stringify(documentManifest.pages.map(({ file, width, height }) => ({ file, width, height })), null, 2)}\n`))
 
   const staging = into || await mkdtemp(join(tmpdir(), `tlda-paper-${project}-`))
@@ -139,7 +167,7 @@ export async function stagePaperSnapshot({ serverUrl, project, revision, basePat
     const snapshot = { version: 1, kind: 'tlda-paper-snapshot', project, revision, target, files: inventory,
       rootSha256: sha256(JSON.stringify(inventory)) }
     await writeFile(join(staging, PAPER_SNAPSHOT_FILE), `${JSON.stringify(snapshot, null, 2)}\n`)
-    return { staging, snapshot, cited: [...cited.keys()] }
+    return { staging, snapshot, cited: citations }
   } catch (error) {
     if (!into) await rm(staging, { recursive: true, force: true })
     throw error
@@ -151,10 +179,16 @@ export async function stagePaperSnapshot({ serverUrl, project, revision, basePat
 async function stageReaderShell({ staging, distDir, basePath, project, revision }) {
   const shellSource = join(distDir, 'classroom.html')
   if (!existsSync(shellSource)) throw new Error(`Paper snapshot: ${distDir} holds no classroom.html; run the client build first`)
-  await cp(join(distDir, 'assets'), join(staging, 'assets'), {
-    recursive: true,
-    filter: source => !/\.map(?:\.(?:gz|br))?$/.test(source) && basename(source) !== '.DS_Store',
-  })
+  // Only the files the reader shell reaches: its own tags, then every built
+  // file named inside a file already reached. The writing app's bundle and
+  // anything else in the build stay out. Classroom's in-page PDF renderer
+  // (pdf.js, its worker, fonts and wasm) is reachable from the shared bundle
+  // but a paper never runs it: the paper's PDF is a download link.
+  const pdfRenderer = path => path.startsWith('assets/pdfjs/') || /^assets\/(?:pdfPages|pdf\.worker\.min)-[^/]+$/.test(path)
+  for (const path of (await readerClosure(distDir, shellSource)).filter(path => !pdfRenderer(path))) {
+    await mkdir(dirname(join(staging, path)), { recursive: true })
+    await cp(join(distDir, path), join(staging, path))
+  }
   const config = {
     name: `paper:${project}@${revision.slice(0, 12)}`,
     database: { http: '', ws: '' },
@@ -166,6 +200,29 @@ async function stageReaderShell({ staging, distDir, basePath, project, revision 
     basePath,
   }
   await writeFile(join(staging, 'app.html'), renderPublishedShell(await readFile(shellSource, 'utf8'), config))
+}
+
+async function readerClosure(distDir, shellSource) {
+  const built = []
+  async function walk(dir) {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name)
+      if (entry.isDirectory()) await walk(path)
+      else if (entry.isFile() && !/\.(?:map|gz|br|html)$/.test(entry.name) && entry.name !== '.DS_Store') built.push(relative(distDir, path).split(sep).join('/'))
+    }
+  }
+  await walk(distDir)
+  const reached = new Set()
+  const pending = [await readFile(shellSource, 'utf8')]
+  while (pending.length) {
+    const text = pending.pop()
+    for (const path of built) {
+      if (reached.has(path) || !text.includes(basename(path))) continue
+      reached.add(path)
+      if (/\.(?:js|mjs|css)$/.test(path)) pending.push(await readFile(join(distDir, path), 'utf8'))
+    }
+  }
+  return [...reached].sort()
 }
 
 async function snapshotInventory(root) {

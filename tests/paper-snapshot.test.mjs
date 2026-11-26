@@ -10,17 +10,20 @@ const sha = text => createHash('sha256').update(text).digest('hex')
 const revision = 'b'.repeat(40), input = 'c'.repeat(40)
 const lean = '-- ---- \\ref{lem:x} (statement) ----\n-- > A sentence.\ntheorem t : True := trivial\n'
 
-function server({ lean: served = lean, revisions = [revision, revision], extra = {} } = {}) {
+function server({ lean: served = lean, revisions = [revision, revision], extra = {}, secondInput = input } = {}) {
   const entry = { path: 'checks/main/reading.lean', sha256: sha(lean), label: 'lem:x', part: '(statement)', startLine: 1, endLine: 3,
     file: 'main.tex', paperSha256: 'd'.repeat(64), paperLine: 2, y: 10, anchor: 'lemma.1', status: 'matched' }
-  const reading = { project: 'paper', root: 'main.tex', target: 'main', page: 1, revision, sourceRevision: revision, input, dvi: 'e'.repeat(64), entries: [entry] }
-  const svg = `<svg viewBox="0 0 612 792"><metadata id="tlda-lean-reading">${JSON.stringify(reading).replaceAll('&', '&amp;').replaceAll('<', '&lt;')}</metadata><text>page</text></svg>`
-  const records = revisions.map(sourceRevision => ({ name: 'paper', title: 'Paper', mainFile: 'main.tex', format: 'svg', pages: 1,
-    targets: [{ texBase: 'main', mainFile: 'main.tex', pages: 1 }], sourceFormat: 'tex', renderer: 'latex', documentFormat: 'paged',
+  const svgFor = (page, pageInput) => {
+    const reading = { project: 'paper', root: 'main.tex', target: 'main', page, revision, sourceRevision: revision, input: pageInput, dvi: 'e'.repeat(64), entries: [{ ...entry, label: `lem:${page}` }] }
+    return `<svg viewBox="0 0 612 792"><metadata id="tlda-lean-reading">${JSON.stringify(reading).replaceAll('&', '&amp;').replaceAll('<', '&lt;')}</metadata><text>page</text></svg>`
+  }
+  const records = revisions.map(sourceRevision => ({ name: 'paper', title: 'Paper', mainFile: 'main.tex', format: 'svg', pages: 2,
+    targets: [{ texBase: 'main', mainFile: 'main.tex', pages: 2, internal: { builder: 'private' } }], sourceFormat: 'tex', renderer: 'latex', documentFormat: 'paged',
     buildStatus: 'success', sourceRevision, builtSaves: [{ private: 'not published' }], directory: '/private/path' }))
   const routes = {
-    '/docs/paper/document-manifest.json': JSON.stringify({ version: 1, kind: 'tlda-document', pages: [{ file: 'main-page-1.svg', width: 612, height: 792 }], view: { kind: 'svg-pages' } }),
-    '/docs/paper/main-page-1.svg': svg,
+    '/docs/paper/document-manifest.json': JSON.stringify({ version: 1, kind: 'tlda-document', pages: [{ file: 'main-page-1.svg', width: 612, height: 792 }, { file: 'main-page-2.svg', width: 612, height: 792 }], view: { kind: 'svg-pages' } }),
+    '/docs/paper/main-page-1.svg': svgFor(1, input),
+    '/docs/paper/main-page-2.svg': svgFor(2, secondInput),
     '/docs/paper/main.pdf': '%PDF-1.5 fixture',
     [`/api/projects/paper/history/shadow/source?version=${revision}&file=checks%2Fmain%2Freading.lean`]: JSON.stringify({ project: 'paper', version: revision, sourceRevision: revision, input, file: 'checks/main/reading.lean', content: served }),
     ...extra,
@@ -39,10 +42,13 @@ function server({ lean: served = lean, revisions = [revision, revision], extra =
 function dist() {
   const dir = mkdtempSync(join(tmpdir(), 'paper-dist-'))
   mkdirSync(join(dir, 'assets'))
-  writeFileSync(join(dir, 'classroom.html'), '<html><head><script type="module" src="/assets/classroom.js"></script></head><body></body></html>')
-  writeFileSync(join(dir, 'index.html'), 'the writing app shell')
-  writeFileSync(join(dir, 'assets', 'classroom.js'), 'reader')
-  writeFileSync(join(dir, 'assets', 'classroom.js.map'), 'map')
+  writeFileSync(join(dir, 'classroom.html'), '<html><head><script type="module" src="/assets/classroom-a1.js"></script></head><body></body></html>')
+  writeFileSync(join(dir, 'index.html'), '<script type="module" src="/assets/app-b2.js"></script>')
+  writeFileSync(join(dir, 'assets', 'classroom-a1.js'), 'import "./shared-c3.js"; reader')
+  writeFileSync(join(dir, 'assets', 'shared-c3.js'), 'url("font-d4.woff2")')
+  writeFileSync(join(dir, 'assets', 'font-d4.woff2'), 'font')
+  writeFileSync(join(dir, 'assets', 'app-b2.js'), 'the writing app')
+  writeFileSync(join(dir, 'assets', 'classroom-a1.js.map'), 'map')
   return dir
 }
 
@@ -58,19 +64,20 @@ test('stages exactly the pages, PDF, cited Lean source, manifests and reader she
   const { fetchImpl, requested } = server()
   const { staging, snapshot } = await stagePaperSnapshot({ serverUrl: 'http://server', project: 'paper', revision, basePath: '/papers/paper/x/', distDir, fetchImpl })
   t.after(() => { rmSync(staging, { recursive: true, force: true }); rmSync(distDir, { recursive: true, force: true }) })
-  assert.deepEqual(files(staging), ['app.html', 'assets/classroom.js', 'document-manifest.json', 'main-page-1.svg', 'main.pdf', 'manifest.json',
-    'page-info.json', PAPER_SNAPSHOT_FILE, 'source/checks/main/reading.lean'])
+  assert.deepEqual(files(staging), ['app.html', 'assets/classroom-a1.js', 'assets/font-d4.woff2', 'assets/shared-c3.js', 'document-manifest.json',
+    'main-page-1.svg', 'main-page-2.svg', 'main.pdf', 'manifest.json', 'page-info.json', PAPER_SNAPSHOT_FILE, 'source/checks/main/reading.lean'])
   assert.equal(readFileSync(join(staging, 'source/checks/main/reading.lean'), 'utf8'), lean)
   const manifest = JSON.parse(readFileSync(join(staging, 'manifest.json'), 'utf8'))
-  assert.deepEqual(Object.keys(manifest.documents.paper).sort(), ['documentFormat', 'format', 'mainFile', 'name', 'pages', 'renderer', 'sourceFormat', 'sourceRevision', 'targets', 'title'])
-  assert.equal(JSON.stringify(manifest).includes('/private/path'), false, 'private record fields stay out')
+  assert.deepEqual(manifest.documents.paper, { name: 'paper', title: 'Paper', format: 'svg', sourceFormat: 'tex', renderer: 'latex', documentFormat: 'paged',
+    pages: 2, targets: [{ texBase: 'main', pages: 2 }], sourceRevision: revision }, 'only explicitly published fields, nested ones included')
   const shell = readFileSync(join(staging, 'app.html'), 'utf8')
   assert.match(shell, /"publication":"paper"/)
   assert.match(shell, /"pages":"files"/)
-  assert.match(shell, /src="\/papers\/paper\/x\/assets\/classroom\.js"/)
+  assert.match(shell, /src="\/papers\/paper\/x\/assets\/classroom-a1\.js"/)
   assert.equal(snapshot.files.find(file => file.path === 'main.pdf').sha256, sha('%PDF-1.5 fixture'))
   assert.equal(snapshot.rootSha256, sha(JSON.stringify(snapshot.files)))
-  assert.deepEqual(requested.filter(path => !path.startsWith('/docs/') && path !== '/api/projects/paper'), [requested.find(path => path.includes('/history/shadow/source'))], 'only the cited source is read from history')
+  assert.equal(requested.filter(path => path.includes('/history/shadow/source')).length, 1, 'one published file for the path both pages cite, read once')
+  assert.deepEqual(requested.filter(path => !path.startsWith('/docs/') && path !== '/api/projects/paper' && !path.includes('/history/shadow/source')), [])
 })
 
 test('refuses a revision the server is not serving, a moved revision and a Lean file that differs from the citation', async () => {
@@ -79,6 +86,8 @@ test('refuses a revision the server is not serving, a moved revision and a Lean 
     await assert.rejects(stagePaperSnapshot({ serverUrl: 'http://server', project: 'paper', revision: 'a'.repeat(40), basePath: '/p/', distDir, fetchImpl: server().fetchImpl }), /serves revision b{40}.*not the requested a{40}/)
     await assert.rejects(stagePaperSnapshot({ serverUrl: 'http://server', project: 'paper', revision, basePath: '/p/', distDir, fetchImpl: server({ revisions: [revision, 'f'.repeat(40)] }).fetchImpl }), /moved from b{40} to f{40} while staging/)
     await assert.rejects(stagePaperSnapshot({ serverUrl: 'http://server', project: 'paper', revision, basePath: '/p/', distDir, fetchImpl: server({ lean: lean + '-- changed\n' }).fetchImpl }), /has SHA-256 .* but the paper cites/)
+    await assert.rejects(stagePaperSnapshot({ serverUrl: 'http://server', project: 'paper', revision, basePath: '/p/', distDir, fetchImpl: server({ secondInput: '9'.repeat(40) }).fetchImpl }),
+      /checks\/main\/reading\.lean is cited as input c{40} .*main-page-1\.svg lem:1.* and as input 9{40} .*main-page-2\.svg lem:2/, 'two producers of one path refuse; neither is kept')
   } finally { rmSync(distDir, { recursive: true, force: true }) }
 })
 

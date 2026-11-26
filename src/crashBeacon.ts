@@ -33,6 +33,15 @@ export function setCrashSessionId(id: string) {
   sessionId = id
 }
 
+// A published paper is read by signed-out visitors from static files. It has
+// no log sink, and its visitors' faults are not ours to collect, so nothing is
+// sent from it.
+export function clientLogSinkEnabled(): boolean {
+  const config = typeof window === 'undefined' ? undefined
+    : (window as Window & { __TLDA_CONFIG__?: { publication?: string } }).__TLDA_CONFIG__
+  return config?.publication !== 'paper'
+}
+
 // Read lazily so the first-import crash handler still has no dependencies and
 // survives a failure while the rest of the application graph is loading.
 export function clientLogUrl(): string {
@@ -65,6 +74,7 @@ type CrashReport = {
 }
 
 function beacon(report: CrashReport) {
+  if (!clientLogSinkEnabled()) return
   const payload = {
     ts: new Date().toISOString(),
     level: 'error',

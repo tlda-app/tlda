@@ -50,7 +50,7 @@
  * ---------------------------------------------------------------------------
  */
 
-import { clientLogUrl, setCrashSessionId } from './crashBeacon.ts'
+import { clientLogSinkEnabled, clientLogUrl, setCrashSessionId } from './crashBeacon.ts'
 
 type Level = 'debug' | 'info' | 'warn' | 'error' | 'off'
 
@@ -139,7 +139,7 @@ function scheduleFlush(delayMs: number) {
 }
 
 function enqueue(entry: LogEntry) {
-  if (typeof window === 'undefined') return
+  if (typeof window === 'undefined' || !clientLogSinkEnabled()) return
   _queue.push(entry)
   if (isPerfEntry(entry)) perfDelivery.queued += 1
   trimQueue()

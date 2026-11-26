@@ -15,7 +15,7 @@ const rounds = Number(roundsArg || 5)
 const snapshot = new URL(snapshotPath, origin)
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
 const widths = { desktop: { viewport: { width: 1440, height: 900 } }, mobile: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 } }
-const results = { checks: [], timings: {} }
+const results = { checks: [], timings: {}, failedResponses: [] }
 const check = (name, condition, detail = '') => { results.checks.push({ name, ok: !!condition, detail }); assert.ok(condition, `${name} ${detail}`) }
 
 const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {})
@@ -28,6 +28,7 @@ async function visitor(kind, cpu = 1) {
   const requests = []
   // data: and blob: URLs are in-page memory, not network requests.
   page.on('request', request => { if (!/^(?:data|blob):/.test(request.url())) requests.push(request.url()) })
+  page.on('response', response => { if (response.status() >= 400) results.failedResponses.push(`${response.status()} ${response.url()}`) })
   return { context, page, requests }
 }
 
@@ -67,6 +68,13 @@ const citation = page => page.locator('.paper-lean-citation[data-label="lem:refl
   check('PDF fallback is the snapshot PDF', pdf.status() === 200 && pdf.headers()['content-type'] === 'application/pdf'
     && sha(await pdf.body()) === listed.files.find(file => file.path === 'main.pdf').sha256)
   check('PDF link present in the reader', await page.getByRole('link', { name: 'PDF' }).count() === 1)
+  // The deliberate allowlist: every staged file is one of these kinds.
+  const allowed = path => /^(?:app\.html|document-manifest\.json|manifest\.json|page-info\.json|main-page-\d+\.svg|main\.pdf)$/.test(path)
+    || /^source\/checks\/[^]+\.lean$/.test(path) || /^assets\/[^/]+$/.test(path)
+  const unexpected = listed.files.map(file => file.path).filter(path => !allowed(path))
+  check('every staged file is on the allowlist', unexpected.length === 0, unexpected.join(' '))
+  results.inventory = { files: listed.files.length, assets: listed.files.filter(file => file.path.startsWith('assets/')).length,
+    assetBytes: listed.files.filter(file => file.path.startsWith('assets/')).reduce((sum, file) => sum + file.size, 0) }
   await context.close()
 }
 
@@ -130,4 +138,7 @@ for (const kind of ['desktop', 'mobile']) {
   }
 }
 await browser.close()
+// The private-path probes use page.request, not the page, so any failure here
+// is something the reader itself asked for and did not get.
+check('the reader never requested a file the snapshot lacks', results.failedResponses.length === 0, results.failedResponses.join(' '))
 console.log(JSON.stringify(results, null, 2))
