@@ -73,26 +73,32 @@ export function PaperReader() {
 
 // Each page's body is an inert document in its own frame, loaded after the
 // shape is placed. Watching starts before any page is installed, so every
-// frame's load is seen; the paper is shown once the frames on screen have
-// loaded and painted, not when the pages were merely placed.
-function watchPageFrames(root: HTMLElement) {
-  const pending = new Set<HTMLIFrameElement>()
-  let loaded = 0
+// frame's load is seen; the paper is shown once the pages in view have
+// loaded and painted, not when the pages were merely placed. tldraw draws
+// only what is in view: with no page in view (a kept view on a card), there
+// is no page frame to wait for.
+function watchPageFrames(root: HTMLElement, editor: Editor) {
   let wake = () => {}
+  const watched = new WeakSet<HTMLIFrameElement>()
   const watch = (frame: HTMLIFrameElement) => {
-    if (pending.has(frame) || frame.dataset.paperLoaded) return
-    pending.add(frame)
-    frame.addEventListener('load', () => { pending.delete(frame); frame.dataset.paperLoaded = 'true'; loaded++; wake() }, { once: true })
+    if (watched.has(frame)) return
+    watched.add(frame)
+    frame.addEventListener('load', () => { frame.dataset.paperLoaded = 'true'; wake() }, { once: true })
   }
   const frames = () => root.querySelectorAll<HTMLIFrameElement>('[data-shape-id^="shape:paper-page-"] iframe')
   const observer = new MutationObserver(() => { frames().forEach(watch); wake() })
   observer.observe(root, { childList: true, subtree: true })
   const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
+  const inView = () => {
+    const culled = editor.getCulledShapes()
+    return [...editor.getCurrentPageShapeIds()].filter(id => String(id).startsWith('shape:paper-page-') && !culled.has(id))
+  }
+  const waiting = () => inView().some(id => !root.querySelector<HTMLIFrameElement>(`[data-shape-id="${id}"]:not(.tl-shape-background) iframe`)?.dataset.paperLoaded)
   return {
     async shown(signal: AbortSignal) {
       await frame(); await frame()
       frames().forEach(watch)
-      while ([...frames()].some(element => !element.dataset.paperLoaded) || !loaded) {
+      while (waiting()) {
         signal.throwIfAborted()
         await new Promise<void>(resolve => { wake = resolve; signal.addEventListener('abort', () => resolve(), { once: true }) })
       }
@@ -114,7 +120,7 @@ function PaperPages({ paper, recenter }: { paper: Paper; recenter: boolean }) {
   useEffect(() => {
     if (!editor || !section.current) return
     const abort = new AbortController()
-    const frames = watchPageFrames(section.current)
+    const frames = watchPageFrames(section.current, editor)
     const kept = readKept(paper)
     setShown(false)
     void (async () => {
@@ -217,7 +223,8 @@ async function openCard(editor: Editor, paper: Paper, pages: LoadedPage[], card:
       throw new Error(`The paper cites lines ${entry.startLine}–${entry.endLine} of ${entry.path}, which has ${lastLine} lines; the citation is not shown as exact.`)
     const lean = leanPage({ text, path: entry.path, start: entry.startLine, end: entry.endLine, name: paper.names[entry.label] || null,
       part: entry.part, status: entry.status, revision: paper.revision })
-    const right = Math.max(...pages.map(candidate => candidate.x + candidate.w)) + 24
+    // Clear of the citation links, which sit just past the page edge.
+    const right = Math.max(...pages.map(candidate => candidate.x + candidate.w)) + 96
     signal?.throwIfAborted()
     installPage(editor, () => editor.createShape({ id, type: 'html-snapshot', x: right, y: citedY - lean.citedTop, meta: { card: placed },
       props: { w: lean.cssW, h: lean.cssH, cssW: lean.cssW, cssH: lean.cssH, html: lean.html, label: `${paper.names[entry.label] || entry.path} · Lean` } } as unknown as TLShapePartial))
@@ -249,14 +256,15 @@ function LeanCitations({ editor, paper, pages, refused, onOpen }: { editor: Edit
 }
 
 // A link sits just past its page's right edge. Where that edge is at or past
-// the screen's (a phone reading the page at full width), the link stays
-// inside the screen over the page's margin rather than off it.
+// the screen's right edge (a phone reading the page at full width), the link
+// stays inside the screen over the page's margin rather than off it. A page
+// panned off to the left takes its links with it.
 function CitationLink({ left, top, viewportWidth, entry, name, refusal, onOpen }: { left: number; top: number; viewportWidth: number; entry: ReadingEntry; name: string | null; refusal: string | null; onOpen: () => void }) {
   const [width, setWidth] = useState(0)
   const measure = useCallback((button: HTMLButtonElement | null) => { if (button) setWidth(button.offsetWidth) }, [])
   const warning = refusal || leanQuoteWarning(entry.status)
   return <button type="button" ref={measure} className="paper-lean-citation" disabled={!!refusal}
-    style={{ left: Math.max(4, Math.min(left, viewportWidth - width - 4)), top }} data-label={entry.label}
+    style={{ left: left > viewportWidth - width - 4 ? Math.max(4, viewportWidth - width - 4) : left, top }} data-label={entry.label}
     title={[name, `${entry.path}, lines ${entry.startLine}–${entry.endLine}`, warning].filter(Boolean).join(' · ')} onClick={onOpen}>
     {name ? `Lean · ${name}` : 'Lean'}{warning && <span className="paper-lean-warning" role="note" aria-label={warning}> &#9888;</span>}
   </button>

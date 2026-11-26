@@ -165,6 +165,18 @@ const cardFor = async (page, label) => {
   return card
 }
 const cardShows = card => !!card && card.ink > 0.0005
+// Closing a card leaves the camera where it is, as closing any shape does;
+// after a recentred card the reader pans back to the paper.
+async function panToPaper(page, kind) {
+  await page.mouse.move(widths[kind].viewport.width / 2, widths[kind].viewport.height / 2)
+  for (let step = 0; step < 40; step++) {
+    const seen = await visiblePages(page)
+    if (shows(seen, 1) && seen[1].box.x > -8) return seen
+    await page.mouse.wheel(-200, 0)
+    await page.waitForTimeout(100)
+  }
+  return visiblePages(page)
+}
 async function openCard(page, label) {
   await page.locator(`.paper-lean-citation[data-label="${label}"]`).click()
   for (let attempt = 0; attempt < 100; attempt++) {
@@ -181,7 +193,7 @@ async function closeCard(page, label) {
 }
 const unescape = text => text.replaceAll('&quot;', '"').replaceAll('&gt;', '>').replaceAll('&lt;', '<').replaceAll('&amp;', '&')
 const cardRows = srcdoc => [...srcdoc.matchAll(/<div class="l( c)?"(?: id="cited")?><span class="n">(\d+)<\/span>(.*?)<\/div>/g)]
-  .map(match => ({ cited: !!match[1], line: Number(match[2]), text: unescape(match[3]).replace(/^ $/, '') }))
+  .map(match => ({ cited: !!match[1], line: Number(match[2]), html: match[3], text: unescape(match[3].replace(/<[^>]+>/g, '')).replace(/^ $/, '') }))
 
 // Slice 2: a citation opens the exact Lean declaration from the same snapshot
 // as a card on the canvas beside the paper. The card stays, like any shape,
@@ -209,6 +221,12 @@ for (const kind of ['desktop', 'mobile']) {
   check(`${kind}: the card is the snapshot's file, every line`, rows.map(row => row.text).join('\n') === served.replace(/\n$/, ''), JSON.stringify(rows))
   check(`${kind}: the card marks exactly the cited lines`, JSON.stringify(rows.filter(row => row.cited).map(row => row.line)) === '[2,3,4,5]'
     && rows.filter(row => row.cited).some(row => row.text === 'theorem refl_nat (n : Nat) : n = n := rfl'))
+  const byLine = Object.fromEntries(rows.map(row => [row.line, row.html]))
+  // Coloured by the official Lean 4 grammar: comments in the comment colour,
+  // \`theorem\` as a keyword, the declared name as a name.
+  check(`${kind}: the card colours Lean by its grammar`, /^<span style="color:#8A8F98;font-style:italic">/i.test(byLine[2]) && /^<span style="color:#8A8F98;font-style:italic">/i.test(byLine[3])
+    && /^<span style="color:#C0607A">theorem<\/span>/i.test(byLine[4]) && /<span style="color:#6AA0E0">refl_nat<\/span>/i.test(byLine[4]),
+    JSON.stringify([byLine[2], byLine[3], byLine[4]]))
   check(`${kind}: no verification claim is shown`, !/verified|compiles|proof checked/i.test(card.srcdoc) && await page.getByText(/verified|compiles|proof checked/i).count() === 0)
   check(`${kind}: a matched quotation carries no warning`, !card.srcdoc.includes('&#9888;'))
   const kept = await citation(page).boundingBox()
@@ -225,7 +243,7 @@ for (const kind of ['desktop', 'mobile']) {
   await page.waitForFunction(() => document.documentElement.dataset.paperReady === 'true')
   await page.waitForTimeout(300)
   check(`${kind}: a closed card stays closed after reload`, !(await cardFor(page, 'lem:refl')))
-  const returned = await visiblePages(page)
+  const returned = await panToPaper(page, kind)
   check(`${kind}: the paper body is visible after reload`, shows(returned, 1), JSON.stringify(returned))
   // Page navigation: the reader reaches the second page and it shows.
   const second = await scrollUntilShown(page, kind, 2)
