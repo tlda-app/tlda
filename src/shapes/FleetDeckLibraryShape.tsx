@@ -38,6 +38,8 @@ import {
 import { useProjectPreambleMacros } from '../fleet/useProjectPreambleMacros'
 import { fetchShadowVersions, fetchSourceRevisions, type ShadowVersion } from '../historyStore'
 import { htmlSourceLineAnchorAtCanvasPoint } from '../htmlSourceAnchors'
+import { slideIframe } from '../deckNavHandshake'
+import { currentSpeakerNoteLine } from '../deckLibrarySpeakerNote'
 import { getActiveMacros } from '../katexMacros'
 import { ProjectContext } from '../PanelContext'
 import { subscribePref } from '../preferences'
@@ -574,6 +576,46 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
     }
   }, [visibleSlides, activeStreamKey])
 
+  const deckPage = doc?.pages?.find(page =>
+    page.source?.file === sourceSnapshot.file && page.src?.includes('_tldaDeck=1'),
+  )
+  const builtRevision = !pictureLoading && pictureDeck?.sourceRevision
+  const noteShapeId = !isExternalOrHistorical && builtRevision && builtRevision === sourceSnapshot.revision
+    ? deckPage?.shapeId : undefined
+  const readCurrentNote = useCallback((): string | null => {
+    if (!noteShapeId || !deckPage?.src) return null
+    const frame = slideIframe(noteShapeId)
+    // The canvas can hold a cross-origin or reloading frame. Only its own
+    // loaded, same-document source markers identify a Library card.
+    const win = frame?.contentDocument?.defaultView as (Window & {
+      Reveal?: { getCurrentSlide(): Element | null }
+    }) | null
+    if (!win || win.location.pathname !== new URL(deckPage.src, window.location.href).pathname) return null
+    const slide = win.Reveal?.getCurrentSlide()
+    if (!slide?.id) return null
+    const entry = visibleSlides.find(entry => entry.slide.id === slide.id)
+    if (!entry) return null
+    const line = currentSpeakerNoteLine(slide, sourceSnapshot.file)
+    if (!line) return null
+    return entry.copyData.notes.find(note =>
+      note.kind === 'note' && note.sourceLine <= line && line <= note.endLine,
+    )?.id || null
+  }, [noteShapeId, deckPage?.src, visibleSlides, sourceSnapshot.file])
+
+  const [currentNote, setCurrentNote] = useState<string | null>(null)
+  useEffect(() => {
+    setCurrentNote(readCurrentNote())
+    if (!noteShapeId) return
+    const onReport = (event: MessageEvent) => {
+      if (event.data?.type === 'tlda-fragment-state' && event.data.shapeId === noteShapeId &&
+          event.source && event.source === slideIframe(noteShapeId)?.contentWindow) {
+        setCurrentNote(readCurrentNote())
+      }
+    }
+    window.addEventListener('message', onReport)
+    return () => window.removeEventListener('message', onReport)
+  }, [readCurrentNote, noteShapeId])
+
   const handleStreamScroll = () => {
     const container = streamLeftRef.current
     if (!container) return
@@ -606,7 +648,11 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
     const bar = streamLeftRef.current?.querySelector<HTMLElement>(
       `[data-stream-slide-key="${CSS.escape(key)}"]`,
     )
+    const noteId = readCurrentNote()
+    setCurrentNote(noteId)
+    const card = noteId && bar?.parentElement?.querySelector<HTMLElement>(`[data-note-id="${CSS.escape(noteId)}"]`)
     bar?.scrollIntoView({ block: 'start' })
+    if (card) card.scrollIntoView({ block: 'nearest' })
   }
 
   const activeStreamSlideEntry = useMemo(
@@ -814,6 +860,8 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
                         notesToDisplay.map(note => (
                           <div
                             key={note.id}
+                            data-note-id={note.id}
+                            aria-current={noteShapeId && currentNote === note.id ? true : undefined}
                             className={`fleet-deck-library-note-card${note.kind === 'discussion' ? ' is-discussion' : ''}`}
                           >
                             {(note.version || note.source || note.kind === 'discussion') && (
@@ -915,6 +963,8 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
                         displayNotes.map(note => (
                           <div
                             key={note.id}
+                            data-note-id={note.id}
+                            aria-current={noteShapeId && currentNote === note.id ? true : undefined}
                             className={`fleet-deck-library-note-card${note.kind === 'discussion' ? ' is-discussion' : ''}`}
                           >
                             {(note.version || note.source || note.kind === 'discussion') && (

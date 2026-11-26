@@ -385,6 +385,11 @@
   background: var(--glass-3);
 }
 
+.fleet-deck-library-note-card[aria-current="true"] {
+  border-left-color: var(--blue);
+  background: var(--glass-3);
+}
+
 .fleet-deck-library-note-card:hover > .fleet-deck-copy-btn {
   opacity: 0.95;
 }
