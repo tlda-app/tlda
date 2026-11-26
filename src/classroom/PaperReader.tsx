@@ -233,7 +233,7 @@ async function openCard(editor: Editor, paper: Paper, pages: LoadedPage[], card:
       throw new Error(`The paper cites lines ${entry.startLine}–${entry.endLine} of ${entry.path}, which has ${lastLine} lines; the citation is not shown as exact.`)
     const lean = leanPage({ text, path: entry.path, start: entry.startLine, end: entry.endLine, name: paper.references[entry.label]?.name || null,
       part: entry.part, status: entry.status, revision: paper.revision,
-      names: Object.fromEntries(Object.entries(paper.references).map(([label, reference]) => [label, reference.name])) })
+      names: Object.fromEntries(Object.entries(paper.references).map(([label, reference]) => [label, reference.name])), measure: textWidth })
     // Clear of the citation links, which sit just past the page edge, and of
     // any card already open there: a second card for one passage goes beside it.
     let right = Math.max(...pages.map(candidate => candidate.x + candidate.w)) + 96

@@ -48,7 +48,8 @@ for (const kind of ['desktop', 'mobile']) {
   const keptCards = () => page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('tlda-paper:')).flatMap(key => JSON.parse(localStorage.getItem(key)).cards || []))
   await open(page, kind, 'checks/main/alpha.lean')
   check(`${kind}: opening one again opens the same card`, (await keptCards()).length === 2, JSON.stringify(await keptCards()))
-  const alpha = { id: `shape:paper-lean-${['main-page-1.svg', 'checks/main/alpha.lean', 2, 5, 'lem:x'].join('|')}` }
+  const alphaKey = (await keptCards()).find(card => card.path === 'checks/main/alpha.lean')
+  const alpha = { id: `shape:paper-lean-${[alphaKey.page, alphaKey.path, alphaKey.line, alphaKey.endLine, alphaKey.label].join('|')}` }
   // Two references on one line: each link covers its own reference. Bring the
   // whole card into view first, as a reader would.
   const revealCard = async id => {
@@ -69,6 +70,52 @@ for (const kind of ['desktop', 'mobile']) {
   check(`${kind}: two references on one line are two links`, sameLine.length === 2 && new Set(sameLine.map(link => link.label)).size === 2, JSON.stringify(links))
   const [left, right] = [...sameLine].sort((p, q) => p.box.x - q.box.x)
   check(`${kind}: their targets do not overlap`, left.box.x + left.box.width <= right.box.x + 0.5, JSON.stringify({ left, right }))
+  // Long lines wrap inside the card: no row runs past its text width, and
+  // the last token of each long line shows ink on screen.
+  {
+    await revealCard(alpha.id)
+    const srcdoc = await page.evaluate(id => [...document.querySelectorAll('.tl-shape:not(.tl-shape-background)[data-shape-id^="shape:paper-lean-"]')]
+      .find(element => decodeURIComponent(element.dataset.shapeId) === id)?.querySelector('iframe')?.getAttribute('srcdoc') || '', alpha.id)
+    const rows = [...srcdoc.matchAll(/<div class="l[^"]*"[^>]*><span class="n[^"]*"[^>]*>([^<]*)<\/span>(.*?)<\/div>/g)]
+      .map(match => ({ number: match[1], text: match[2].replace(/<[^>]+>/g, '').replaceAll('&quot;', '"').replaceAll('&gt;', '>').replaceAll('&lt;', '<').replaceAll('&amp;', '&') }))
+    const widths = await page.evaluate(texts => { const context = document.createElement('canvas').getContext('2d'); context.font = '12px ui-monospace,SFMono-Regular,Menlo,monospace'; return texts.map(text => context.measureText(text).width) }, rows.map(row => row.text))
+    const textWidth = 560 - 58 - 10
+    check(`${kind}: no row of the card runs past its text width`, widths.every(width => width <= textWidth), JSON.stringify(widths.map(Math.round)))
+    // Rejoined, the rows are the file's lines; the long ones took continuation rows.
+    const joined = []
+    for (const row of rows) { if (/^\d+$/.test(row.number)) joined.push(row.text); else joined[joined.length - 1] += row.text }
+    const served = await (await page.request.get(new URL('source/checks/main/alpha.lean', new URL(snapshotPath, origin)).href)).text()
+    check(`${kind}: rejoined rows are the snapshot's file`, joined.join('\n') === served.replace(/\n$/, ''), JSON.stringify(joined.slice(5)))
+    check(`${kind}: the long lines wrapped`, rows.length > joined.length, `${rows.length} rows for ${joined.length} lines`)
+    // The last token of the long theorem: ink on screen where its row ends.
+    const card = await page.evaluate(id => { const r = [...document.querySelectorAll('.tl-shape:not(.tl-shape-background)[data-shape-id^="shape:paper-lean-"]')]
+      .find(element => decodeURIComponent(element.dataset.shapeId) === id).getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width } }, alpha.id)
+    const zoom = card.w / 560
+    const lastRow = rows.length - 1
+    const tail = rows[lastRow].text.trimEnd()
+    const tailStart = widths[lastRow] - (await page.evaluate(text => { const context = document.createElement('canvas').getContext('2d'); context.font = '12px ui-monospace,SFMono-Regular,Menlo,monospace'; return context.measureText(text).width }, tail.split(' ').at(-1)))
+    const clip = { x: card.x + (58 + tailStart) * zoom, y: card.y + (64 + 10 + lastRow * 18) * zoom, width: Math.max(4, (widths[lastRow] - tailStart) * zoom), height: 18 * zoom }
+    const view = widths && widths.length && page.viewportSize()
+    const onScreen = clip.x >= 0 && clip.y >= 0 && clip.x + clip.width <= view.width && clip.y + clip.height <= view.height
+    const ink = onScreen ? await page.evaluate(async base64 => {
+      const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${base64}`)).blob())
+      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height); const context = canvas.getContext('2d'); context.drawImage(bitmap, 0, 0)
+      // Ink is any pixel that stands out from the row's own background (its
+      // most common colour): grey italic comments count, as a reader sees them.
+      const { data } = context.getImageData(0, 0, bitmap.width, bitmap.height)
+      const counts = new Map()
+      for (let i = 0; i < data.length; i += 4) { const key = `${data[i] >> 3},${data[i + 1] >> 3},${data[i + 2] >> 3}`; counts.set(key, (counts.get(key) || 0) + 1) }
+      const [r0, g0, b0] = [...counts.entries()].sort((p, q) => q[1] - p[1])[0][0].split(',').map(v => Number(v) * 8 + 4)
+      let ink = 0
+      for (let i = 0; i < data.length; i += 4) if (Math.abs(data[i] - r0) + Math.abs(data[i + 1] - g0) + Math.abs(data[i + 2] - b0) > 60) ink++
+      return ink / (data.length / 4)
+    }, (await page.screenshot({ clip })).toString('base64')) : 0
+    check(`${kind}: the long theorem's last token "${tail.split(' ').at(-1)}" shows on screen`, onScreen && ink > 0.01, JSON.stringify({ clip, ink }))
+    // The reference at the end of the long comment sits on a continuation row and is its own link.
+    const continued = await page.evaluate(id => [...document.querySelectorAll('.paper-lean-reference')]
+      .filter(button => decodeURIComponent(button.dataset.card) === id && button.dataset.label === 'eq:one').map(button => button.getBoundingClientRect().y), alpha.id)
+    check(`${kind}: the reference on a continuation row has its own link`, continued.length === 2 && Math.abs(continued[0] - continued[1]) > 1.5 * 18 * zoom, JSON.stringify({ continued, zoom }))
+  }
   // Each reference goes to its own label: lem:x centres the lemma; eq:one,
   // 6 cm further down the page, leaves the lemma well above the centre.
   const landed = {}
