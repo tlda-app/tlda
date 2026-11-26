@@ -155,9 +155,25 @@ for (const kind of ['desktop', 'mobile']) {
         .findIndex(button => decodeURIComponent(button.dataset.card) === id && button.dataset.label === label && (first ? button.dataset.piece === '0' : button.dataset.piece !== '0')),
         { id: alpha.id, label: LONG, first: how === 'keyboard' })
       const handle = page.locator('.paper-lean-reference').nth(index)
-      if (how === 'pointer') await handle.click()
-      else { await handle.focus(); await page.keyboard.press('Enter') }
-      await page.waitForTimeout(400)
+      // Where focus is: never on a piece hidden from assistive technology.
+      const focused = () => page.evaluate(() => { const element = document.activeElement
+        return { tag: element?.tagName, hidden: element?.getAttribute('aria-hidden'), name: element?.getAttribute('aria-label'), piece: element?.dataset?.piece ?? null } })
+      if (how === 'pointer') {
+        const box = await handle.boundingBox()
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+        await page.mouse.down()
+        const during = await focused()
+        await page.mouse.up()
+        await page.waitForTimeout(400)
+        const after = await focused()
+        check(`${kind}: pointer: pressing a continuation piece does not focus it`, during.hidden !== 'true' && (during.piece === null || during.piece === '0'), JSON.stringify(during))
+        check(`${kind}: pointer: after activation focus is on the named piece, never a hidden one`, after.hidden !== 'true' && (after.piece === '0' ? !!after.name : after.tag === 'BODY'), JSON.stringify(after))
+      } else {
+        await handle.focus(); await page.keyboard.press('Enter')
+        await page.waitForTimeout(400)
+        const after = await focused()
+        check(`${kind}: keyboard: focus stays on the named piece`, after.piece === '0' && !!after.name && after.hidden !== 'true', JSON.stringify(after))
+      }
       const top = await pageTop()
       check(`${kind}: ${how}: the oversized reference goes to its label's page`, top !== undefined && top > 0 && top < 140, JSON.stringify({ how, top }))
     }

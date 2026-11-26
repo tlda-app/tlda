@@ -16,6 +16,8 @@ export interface LeanReference {
   /** A reference longer than a row wraps; each visible piece is linked, and
    * piece 0 is its one keyboard and screen-reader destination. */
   piece?: number
+  /** Which reference on the card this is: its pieces share it. */
+  occurrence: number
 }
 export interface LeanPage { html: string; cssW: number; cssH: number; citedTop: number; warning: string | null; references: LeanReference[] }
 /** The card's code font and where a line's text starts: for placing a link over one reference. */
@@ -68,6 +70,7 @@ export function leanPage({ text, path, start, end, name, part, status, revision,
   // rows unless it is longer than a whole row.
   const rows: { line: number; first: boolean; segments: Segment[] }[] = []
   const references: LeanReference[] = []
+  let occurrences = 0
   const firstRow: number[] = []
   lines.forEach((_line, index) => {
     firstRow[index] = rows.length
@@ -80,7 +83,7 @@ export function leanPage({ text, path, start, end, name, part, status, revision,
         if (width <= TEXT_WIDTH) {
           // A reference that fits a row stays whole, moving to the next row if need be.
           if (used > 0 && used + width > TEXT_WIDTH) next()
-          references.push({ line: index + 1, label: segment.reference.label, top: 0, before: rowText(), text: segment.text, row: rows.length } as LeanReference & { row: number })
+          references.push({ line: index + 1, label: segment.reference.label, top: 0, before: rowText(), text: segment.text, occurrence: occurrences++, row: rows.length } as LeanReference & { row: number })
           row.segments.push(segment)
           used += width
           continue
@@ -88,9 +91,10 @@ export function leanPage({ text, path, start, end, name, part, status, revision,
         // Longer than a row: it wraps by character like any text, and each
         // row's piece is linked to the same label.
         let part = '', pieces = 0
+        const occurrence = occurrences++
         const place = () => {
           if (!part) return
-          references.push({ line: index + 1, label: segment.reference!.label, top: 0, before: rowText(), text: part, piece: pieces++, row: rows.length } as LeanReference & { row: number })
+          references.push({ line: index + 1, label: segment.reference!.label, top: 0, before: rowText(), text: part, piece: pieces++, occurrence, row: rows.length } as LeanReference & { row: number })
           row.segments.push({ ...segment, text: part })
           part = ''
         }

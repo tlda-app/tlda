@@ -350,18 +350,32 @@ function CardControls({ editor, paper, pages }: { editor: Editor; paper: Paper; 
         // font, from the text before it on the line; clipped to the screen.
         const start = at.x + (LEAN_TEXT_LEFT + textWidth(reference.before)) * zoom
         const end = Math.min(start + textWidth(reference.text) * zoom, right.x)
-        const left = Math.max(0, start), width = Math.min(screenWidth, end) - left
-        if (width <= 0) return null
+        // Off screen it keeps its natural place: the reader cannot scroll
+        // (overflow: clip), and a focused link must not vanish under focus.
+        const visible = Math.min(screenWidth, end) - Math.max(0, start)
+        const left = visible > 0 ? Math.max(0, start) : start
+        const width = visible > 0 ? visible : textWidth(reference.text) * zoom
         const name = paper.references[reference.label]?.name || `\\ref{${reference.label}}`
         // A wrapped reference's later pieces are pointer targets only: its
         // first piece is the one keyboard stop and the one name read aloud.
         const continuation = (reference.piece ?? 0) > 0
         return <button key={`${reference.line}:${reference.top}:${reference.before.length}:${reference.label}`} type="button" className="paper-lean-reference" disabled={!target}
-          data-card={card.id} data-label={reference.label} data-piece={reference.piece ?? 0}
-          {...(continuation ? { tabIndex: -1, 'aria-hidden': true } : { 'aria-label': `Go to ${name} in the paper` })}
+          data-card={card.id} data-label={reference.label} data-piece={reference.piece ?? 0} data-occurrence={reference.occurrence}
+          {...(continuation ? {
+            tabIndex: -1, 'aria-hidden': true,
+            // A hidden piece never takes focus: pressing it keeps focus where it
+            // was, and activating it moves focus to the reference's named piece.
+            onPointerDown: (event: React.PointerEvent) => event.preventDefault(),
+            onMouseDown: (event: React.MouseEvent) => event.preventDefault(),
+          } : { 'aria-label': `Go to ${name} in the paper` })}
           title={target ? `Go to ${name} in the paper` : `${name} is not in this paper`}
           style={{ left, top: at.y + reference.top * zoom, width, height: LEAN_LINE * zoom }}
-          onClick={() => {
+          onClick={event => {
+            if (continuation) {
+              const named = [...document.querySelectorAll<HTMLButtonElement>('.paper-lean-reference')].find(button =>
+                button.dataset.card === card.id && button.dataset.occurrence === String(reference.occurrence) && button.dataset.piece === '0')
+              if (named) named.focus({ preventScroll: true }); else (event.currentTarget as HTMLButtonElement).blur()
+            }
             if (!target) return
             // A page's top goes to the top of the view; a passage to its middle.
             centreOn(editor, { x: target.x, y: target.pageTop ? target.y + editor.getViewportScreenBounds().h / editor.getZoomLevel() / 2 - 16 : target.y })

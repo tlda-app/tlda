@@ -273,7 +273,9 @@ for (const kind of ['desktop', 'mobile']) {
   check(`${kind}: the card's own reference takes the reader to its passage`, atOwn && atOwn.y > height * 0.3 && atOwn.y < height * 0.7, JSON.stringify(atOwn))
   // On a phone the centred page fills the screen; the reader pans right to the card.
   await page.mouse.move(widths[kind].viewport.width / 2, height / 2)
-  for (let step = 0; step < 30 && !(await toEquation.count() && (await toEquation.boundingBox()).width > 40); step++) {
+  const onScreen = async locator => { const box = await locator.count() ? await locator.boundingBox() : null
+    return !!box && box.width > 10 && box.x >= 0 && box.x + box.width <= widths[kind].viewport.width && box.y >= 0 && box.y + box.height <= height }
+  for (let step = 0; step < 30 && !(await onScreen(toEquation)); step++) {
     await page.mouse.wheel(150, 0)
     await page.waitForTimeout(80)
   }
