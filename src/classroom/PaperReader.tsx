@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AssetRecordType, Tldraw, createShapeId, useValue, type Editor, type TLCamera } from 'tldraw'
 import { LICENSE_KEY } from '../activeConfig'
 import { INLINE_ASSETS } from '../inlineAssets'
-import { FILES_BASE, fetchManifest } from '../pageSource'
+import { fetchText, fileUrl, openPaper, type Paper, type PaperPage } from './paperSource'
 import { PAGE_GAP } from '../layoutConstants'
 import { readingFraction, readingPage, type ReadingEntry, type ReadingPage } from '../leanReading'
 import { CLASSROOM_SHAPE_UTILS } from './classroomShapeUtils'
@@ -13,31 +13,11 @@ import { renderLeanSource } from './paperLeanSource'
 // signed-out visitor. It makes no Classroom, course, sync or workspace request;
 // everything it shows comes from the snapshot's own files.
 
-interface PaperPage { file: string; width: number; height: number }
 interface LoadedPage extends PaperPage { x: number; y: number; w: number; h: number; svg: string; reading: ReadingPage | null }
-interface Paper { project: string; title: string; target: string; revision: string; pages: PaperPage[] }
 interface HistoryState { paperCamera?: TLCamera; fromPaper?: boolean }
 
 const params = () => new URLSearchParams(window.location.search)
-const fileUrl = (path: string) => `${FILES_BASE}${path.split('/').map(encodeURIComponent).join('/')}`
 const readerComponents = { PageMenu: null, MainMenu: null, SharePanel: null, CursorChatBubble: null, Toolbar: null, StylePanel: null, NavigationPanel: null, HelpMenu: null, ActionsMenu: null, QuickActions: null }
-
-async function fetchText(path: string, signal?: AbortSignal) {
-  const response = await fetch(fileUrl(path), { signal, redirect: 'error' })
-  if (!response.ok) throw new Error(`The published file ${path} returned HTTP ${response.status}.`)
-  return response.text()
-}
-
-export async function openPaper(): Promise<Paper> {
-  const documents = await fetchManifest()
-  const names = Object.keys(documents)
-  if (names.length !== 1) throw new Error('This published paper does not name one document.')
-  const record = documents[names[0]] as { title?: string; targets?: { texBase?: string }[]; sourceRevision?: string }
-  const manifest = JSON.parse(await fetchText('document-manifest.json'))
-  if (manifest?.view?.kind !== 'svg-pages' || !Array.isArray(manifest.pages)) throw new Error('This publication is not a paged paper.')
-  return { project: names[0], title: record.title || names[0], target: record.targets?.[0]?.texBase || 'main',
-    revision: record.sourceRevision || '', pages: manifest.pages.map(({ file, width, height }: PaperPage) => ({ file, width, height })) }
-}
 
 function svgDataUrl(svg: string) {
   const bytes = new TextEncoder().encode(svg)

@@ -26,7 +26,8 @@ async function visitor(kind, cpu = 1) {
   page.setDefaultTimeout(30000)
   if (cpu > 1) { const cdp = await context.newCDPSession(page); await cdp.send('Emulation.setCPUThrottlingRate', { rate: cpu }) }
   const requests = []
-  page.on('request', request => requests.push(request.url()))
+  // data: and blob: URLs are in-page memory, not network requests.
+  page.on('request', request => { if (!/^(?:data|blob):/.test(request.url())) requests.push(request.url()) })
   return { context, page, requests }
 }
 
@@ -49,7 +50,7 @@ const citation = page => page.locator('.paper-lean-citation[data-label="lem:refl
   check('no cookies or storage credential set by opening', (await context.cookies()).length === 0)
   // tldraw's own fonts, icons and translations load from its public CDN, as
   // they do in the existing Classroom reader. Reported, not part of the paper.
-  const foreign = requests.filter(url => { const u = new URL(url); return u.protocol !== 'data:' && u.origin !== origin })
+  const foreign = requests.filter(url => new URL(url).origin !== origin)
   const cdn = foreign.filter(url => new URL(url).origin === 'https://cdn.tldraw.com')
   results.thirdParty = [...new Set(cdn.map(url => new URL(url).origin))]
   check('every other request stays on the site origin', foreign.length === cdn.length, foreign.filter(url => !cdn.includes(url)).join(' '))
