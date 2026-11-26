@@ -116,6 +116,52 @@ for (const kind of ['desktop', 'mobile']) {
       .filter(button => decodeURIComponent(button.dataset.card) === id && button.dataset.label === 'eq:one').map(button => button.getBoundingClientRect().y), alpha.id)
     check(`${kind}: the reference on a continuation row has its own link`, continued.length === 2 && Math.abs(continued[0] - continued[1]) > 1.5 * 18 * zoom, JSON.stringify({ continued, zoom }))
   }
+  // A reference longer than a whole row (an unmapped 80-character label, 86
+  // characters as written) wraps by character. Every piece is linked to the
+  // same label; the first is its one keyboard stop and screen-reader name.
+  {
+    const LONG = 'eq:a-deliberately-long-label-with-no-cleveref-name-that-runs-past-any-card-row-x'
+    await revealCard(alpha.id)
+    const pieces = await page.evaluate(({ id, label }) => [...document.querySelectorAll('.paper-lean-reference')]
+      .filter(button => decodeURIComponent(button.dataset.card) === id && button.dataset.label === label)
+      .map(button => ({ piece: Number(button.dataset.piece), tab: button.tabIndex, hidden: button.getAttribute('aria-hidden'), name: button.getAttribute('aria-label'),
+        box: (({ x, y, width, height }) => ({ x, y, width, height }))(button.getBoundingClientRect()) })), { id: alpha.id, label: LONG })
+    check(`${kind}: the oversized reference wraps into linked pieces`, pieces.length >= 2 && new Set(pieces.map(piece => Math.round(piece.box.y))).size === pieces.length, JSON.stringify(pieces))
+    check(`${kind}: only its first piece is a keyboard stop and a named destination`, pieces.filter(piece => piece.tab >= 0 && !piece.hidden && piece.name).length === 1
+      && pieces.find(piece => piece.piece === 0)?.tab >= 0 && pieces.filter(piece => piece.piece > 0).every(piece => piece.tab === -1 && piece.hidden === 'true'), JSON.stringify(pieces))
+    // Its trailing characters show ink: the last piece's final two characters.
+    const lastPiece = pieces.sort((p, q) => p.box.y - q.box.y).at(-1)
+    const clip = { x: lastPiece.box.x + lastPiece.box.width - Math.min(lastPiece.box.width, lastPiece.box.height * 1.2), y: lastPiece.box.y, width: Math.min(lastPiece.box.width, lastPiece.box.height * 1.2), height: lastPiece.box.height }
+    const view = page.viewportSize()
+    const inside = clip.x >= 0 && clip.x + clip.width <= view.width && clip.y >= 0 && clip.y + clip.height <= view.height
+    const trailingInk = inside ? await page.evaluate(async base64 => {
+      const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${base64}`)).blob())
+      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height); const context = canvas.getContext('2d'); context.drawImage(bitmap, 0, 0)
+      const { data } = context.getImageData(0, 0, bitmap.width, bitmap.height)
+      const counts = new Map()
+      for (let i = 0; i < data.length; i += 4) { const key = `${data[i] >> 3},${data[i + 1] >> 3},${data[i + 2] >> 3}`; counts.set(key, (counts.get(key) || 0) + 1) }
+      const [r0, g0, b0] = [...counts.entries()].sort((p, q) => q[1] - p[1])[0][0].split(',').map(v => Number(v) * 8 + 4)
+      let ink = 0
+      for (let i = 0; i < data.length; i += 4) if (Math.abs(data[i] - r0) + Math.abs(data[i + 1] - g0) + Math.abs(data[i + 2] - b0) > 60) ink++
+      return ink / (data.length / 4)
+    }, (await page.screenshot({ clip })).toString('base64')) : 0
+    check(`${kind}: the oversized reference's last characters show on screen`, inside && trailingInk > 0.01, JSON.stringify({ clip, trailingInk }))
+    // Pointer on a later piece and keyboard on the first both reach the
+    // label's page: it is uncited, so its page's top comes to the top of view.
+    const pageTop = () => page.evaluate(() => document.querySelector('[data-shape-id="shape:paper-page-0"]:not(.tl-shape-background)')?.getBoundingClientRect().y)
+    for (const how of ['pointer', 'keyboard']) {
+      await revealCard(alpha.id)
+      const index = await page.evaluate(({ id, label, first }) => [...document.querySelectorAll('.paper-lean-reference')]
+        .findIndex(button => decodeURIComponent(button.dataset.card) === id && button.dataset.label === label && (first ? button.dataset.piece === '0' : button.dataset.piece !== '0')),
+        { id: alpha.id, label: LONG, first: how === 'keyboard' })
+      const handle = page.locator('.paper-lean-reference').nth(index)
+      if (how === 'pointer') await handle.click()
+      else { await handle.focus(); await page.keyboard.press('Enter') }
+      await page.waitForTimeout(400)
+      const top = await pageTop()
+      check(`${kind}: ${how}: the oversized reference goes to its label's page`, top !== undefined && top > 0 && top < 140, JSON.stringify({ how, top }))
+    }
+  }
   // Each reference goes to its own label: lem:x centres the lemma; eq:one,
   // 6 cm further down the page, leaves the lemma well above the centre.
   const landed = {}

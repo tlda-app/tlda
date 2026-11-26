@@ -353,8 +353,13 @@ function CardControls({ editor, paper, pages }: { editor: Editor; paper: Paper; 
         const left = Math.max(0, start), width = Math.min(screenWidth, end) - left
         if (width <= 0) return null
         const name = paper.references[reference.label]?.name || `\\ref{${reference.label}}`
-        return <button key={`${reference.line}:${reference.before.length}:${reference.label}`} type="button" className="paper-lean-reference" disabled={!target}
-          data-card={card.id} data-label={reference.label} aria-label={`Go to ${name} in the paper`} title={target ? `Go to ${name} in the paper` : `${name} is not in this paper`}
+        // A wrapped reference's later pieces are pointer targets only: its
+        // first piece is the one keyboard stop and the one name read aloud.
+        const continuation = (reference.piece ?? 0) > 0
+        return <button key={`${reference.line}:${reference.top}:${reference.before.length}:${reference.label}`} type="button" className="paper-lean-reference" disabled={!target}
+          data-card={card.id} data-label={reference.label} data-piece={reference.piece ?? 0}
+          {...(continuation ? { tabIndex: -1, 'aria-hidden': true } : { 'aria-label': `Go to ${name} in the paper` })}
+          title={target ? `Go to ${name} in the paper` : `${name} is not in this paper`}
           style={{ left, top: at.y + reference.top * zoom, width, height: LEAN_LINE * zoom }}
           onClick={() => {
             if (!target) return

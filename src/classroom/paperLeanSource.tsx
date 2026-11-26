@@ -11,7 +11,12 @@ const HEADER = 64, PAD = 10, WIDTH = 560
 
 const escape = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 
-export interface LeanReference { line: number; label: string; top: number; before: string; text: string }
+export interface LeanReference {
+  line: number; label: string; top: number; before: string; text: string
+  /** A reference longer than a row wraps; each visible piece is linked, and
+   * piece 0 is its one keyboard and screen-reader destination. */
+  piece?: number
+}
 export interface LeanPage { html: string; cssW: number; cssH: number; citedTop: number; warning: string | null; references: LeanReference[] }
 /** The card's code font and where a line's text starts: for placing a link over one reference. */
 export const LEAN_FONT = '12px ui-monospace,SFMono-Regular,Menlo,monospace'
@@ -72,10 +77,30 @@ export function leanPage({ text, path, start, end, name, part, status, revision,
     for (const segment of segmentsOf(index)) {
       if (segment.reference) {
         const width = widthOfText(segment.text)
-        if (used > 0 && used + width > TEXT_WIDTH && width <= TEXT_WIDTH) next()
-        references.push({ line: index + 1, label: segment.reference.label, top: 0, before: rowText(), text: segment.text, row: rows.length } as LeanReference & { row: number })
-        row.segments.push(segment)
-        used += width
+        if (width <= TEXT_WIDTH) {
+          // A reference that fits a row stays whole, moving to the next row if need be.
+          if (used > 0 && used + width > TEXT_WIDTH) next()
+          references.push({ line: index + 1, label: segment.reference.label, top: 0, before: rowText(), text: segment.text, row: rows.length } as LeanReference & { row: number })
+          row.segments.push(segment)
+          used += width
+          continue
+        }
+        // Longer than a row: it wraps by character like any text, and each
+        // row's piece is linked to the same label.
+        let part = '', pieces = 0
+        const place = () => {
+          if (!part) return
+          references.push({ line: index + 1, label: segment.reference!.label, top: 0, before: rowText(), text: part, piece: pieces++, row: rows.length } as LeanReference & { row: number })
+          row.segments.push({ ...segment, text: part })
+          part = ''
+        }
+        for (const char of Array.from(segment.text)) {
+          const charW = charWidth(char)
+          if (used + charW > TEXT_WIDTH && (used > 0 || part)) { place(); next() }
+          part += char
+          used += charW
+        }
+        place()
         continue
       }
       let piece = ''
