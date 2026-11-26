@@ -30,3 +30,11 @@ test('prints what \\Cref prints, and nothing for a type cleveref would not name'
   assert.equal(crefDisplay({ type: 'claim', number: '1' }), null)
   assert.equal(crefDisplay({ number: '3' }), null, 'no cleveref record, no name')
 })
+
+test('a commented-out name is not a name; an escaped percent does not start a comment', () => {
+  const names = sourceCrefNames([String.raw`% \Crefname{equation}{Identity}{Identities}
+Half, 50\% of it, \crefname{claim}{assertion}{assertions} % \Crefname{claim}{Nope}{Nopes}
+  %\crefname{lemma}{hilfssatz}{hilfssätze}`])
+  assert.deepEqual(Object.fromEntries(names), { claim: 'Assertion' })
+  assert.equal(crefDisplay({ type: 'equation', name: names.get('equation'), number: '1' }), 'Equation (1)')
+})

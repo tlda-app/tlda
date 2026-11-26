@@ -1,3 +1,4 @@
+import { maskTexComments } from './symbolic-reading.mjs'
 // Hyperref's fourth newlabel field is the compiled destination. The source
 // label prefix and printed number need not identify that destination uniquely.
 export function parseAuxLabels(text) {
@@ -46,12 +47,13 @@ export function parseAuxCrefTypes(text) {
 }
 
 // The names a paper gives cleveref: \Crefname{type}{singular}{plural}, or
-// \crefname, whose singular cleveref capitalises for \Cref.
+// \crefname, whose singular cleveref capitalises for \Cref. Commented-out
+// lines are not read (an escaped \% is not a comment): TeX never sees them.
 export function sourceCrefNames(texts) {
   const names = new Map()
   const lower = new Map()
   for (const text of texts) {
-    for (const match of String(text || '').matchAll(/\\(Crefname|crefname)\s*\{([^{}]+)\}\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g)) {
+    for (const match of maskTexComments(String(text || '')).matchAll(/\\(Crefname|crefname)\s*\{([^{}]+)\}\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g)) {
       const [, command, type, singular] = match
       if (command === 'Crefname') names.set(type.trim(), singular.trim())
       else lower.set(type.trim(), singular.trim())
