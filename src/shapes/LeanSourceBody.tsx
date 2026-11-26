@@ -4,7 +4,7 @@ import { getSvgText, subscribeSvgText } from '../stores/svgTextStore'
 import { readCompanion, readQuote, readingFraction, readingPage, returnEntry, type PaperLink } from '../leanReading'
 import { requestReading } from '../leanReadingRequest'
 import { renderReadingPassage } from '../readingQuoteMath'
-import { leanPage } from '../classroom/paperLeanSource'
+import { LEAN_HEADER, leanPage } from '../classroom/paperLeanSource'
 import { textWidth } from '../classroom/paperLeanCitation'
 import { fetchCrefNames } from '../docInfoCache'
 
@@ -97,8 +97,10 @@ export function LeanSourceBody({ link, height }: { link: PaperLink; height: numb
   // lines marked, references in the paper's names.
   const lean = useMemo(() => source && leanPage({ text: source.text, path: link.entry.path, start: source.block.startLine, end: source.block.endLine,
     name: names?.[link.entry.label] || null, part: link.entry.part, status: link.entry.status, revision: link.revision, names: names || {}, measure: textWidth }), [source, names, link])
+  // Opened at the cited lines, with the card's heading in view above them
+  // where the file allows.
   useEffect(() => {
-    if (scroller.current && lean) scroller.current.scrollTop = lean.citedTop
+    if (scroller.current && lean) scroller.current.scrollTop = Math.max(0, lean.citedTop - LEAN_HEADER)
   }, [lean])
   return <div style={{ height, overflow: 'hidden', display: 'flex', flexDirection: 'column', background: '#fff', color: '#222', pointerEvents: 'all' }}
     onPointerDown={stopEventPropagation} onWheel={stopEventPropagation}>
