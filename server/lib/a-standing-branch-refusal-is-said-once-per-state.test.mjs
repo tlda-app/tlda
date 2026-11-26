@@ -13,6 +13,7 @@ import { join } from 'node:path'
 
 import { FleetStore } from './fleet-store.mjs'
 import { createSyncWarningNotices } from './sync-warning-notices.mjs'
+import { dispatchSyncWarning } from './test-support/dispatch-sync-warning.mjs'
 
 const reason = head => `bregman is not syncing because this checkout is on ${head} rather than its work branch tlda/bregman. Run \`git checkout tlda/bregman\` to sync.`
 
@@ -68,6 +69,56 @@ test('an unchanged branch refusal is not said again after a daemon restart or a 
       clock.at += 60 * 60 * 1000
       await refused('refs/heads/main')
       assert.equal(said(store).length, 1, 'a restarted server does not say it again')
+    } finally { store.close() }
+  })
+})
+
+test('the refusal build card follows the standing warning through replay, restart, changes and recovery', async () => {
+  await withStore(async dbPath => {
+    const clock = { at: Date.now() }
+    let store = new FleetStore(dbPath, { taskDoc: false })
+    for (const id of ['fleet:oncall', 'fleet:writer', 'fleet:editor']) store.upsertAgent({ id, friendly_name: id.slice(6) })
+    let { notices } = server(store, clock)
+    const events = []
+    const dispatch = msg => dispatchSyncWarning({ project: 'paper', ...msg }, notices,
+      (type, payload) => events.push({ type, ...payload }))
+    const refused = (message, actor = 'fleet:writer', warning = 'sync-refused:not-on-work-branch') =>
+      dispatch({ type: 'daemon-warning', warning, severity: 'critical', message, actor })
+    const cardReasons = () => events.filter(event => event.type === 'build-card').map(event => {
+      assert.equal(event.name, 'paper')
+      assert.equal(event.syncRefused, true)
+      return event.buildFailed
+    })
+    const main = 'checkout is on main', draft = 'checkout is on draft', changed = 'checkout head is detached'
+    const failure = message => `nothing was built, because the save did not reach the project: ${message}`
+    try {
+      await refused(main)
+      assert.deepEqual(cardReasons(), [failure(main)])
+      clock.at += 60 * 60 * 1000
+      await refused(main) // a restarted daemon reports the still-parked checkout
+      store.close()
+      store = new FleetStore(dbPath, { taskDoc: false })
+      ;({ notices } = server(store, clock))
+      await refused(main)
+      assert.deepEqual(cardReasons(), [failure(main)], 'both restart replays leave the original card alone')
+      assert.equal(events.filter(e => e.type === 'sync-changed').length, 3, 'every refusal still invalidates sync state')
+
+      await refused(draft)
+      await refused(draft, 'fleet:editor')
+      await refused(changed, 'fleet:editor')
+      await dispatch({ type: 'daemon-sync-ok' })
+      await refused(changed, 'fleet:editor')
+      assert.deepEqual(cardReasons(), [main, draft, draft, changed, changed].map(failure))
+      const warningsFor = id => store.db.prepare(`SELECT e.text FROM events e JOIN recipients r ON e.id=r.event_id
+        WHERE r.agent_id=? AND json_extract(e.metadata, '$.type')='daemon_warning' ORDER BY e.id`).all(id).map(row => row.text)
+      const text = message => `⚠️ daemon sync error on **paper**: ${message}`
+      assert.deepEqual(warningsFor('fleet:writer'), [main, draft].map(text))
+      assert.deepEqual(warningsFor('fleet:editor'), [draft, changed, changed].map(text))
+      assert.ok(warningsFor('fleet:oncall').includes(text(changed)), 'the ordinary fallback is still told')
+
+      await refused('other refusal', 'fleet:writer', 'sync-refused:WrongHead')
+      await refused('other refusal', 'fleet:writer', 'sync-refused:WrongHead')
+      assert.deepEqual(cardReasons().slice(5), Array(2).fill(failure('other refusal')), 'non-standing refusal cards are still per occurrence')
     } finally { store.close() }
   })
 })

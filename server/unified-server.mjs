@@ -13475,19 +13475,20 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
 
     // A refused save is not stored as a mark: readers compute whether saves
     // reached the project (lib/source-sync-state.mjs) and are told to ask again.
-    if (project && (severity || 'warning') === 'critical') {
-      // A refused save builds nothing, so no build card would ever say so.
-      // This one says why, where build results already appear.
-      if (String(msg.warning || '').startsWith('sync-refused:')) {
-        emitGlobalEvent('sync-changed', { name: project })
-        emitGlobalEvent('build-card', { name: project, hash: null, summary: null, syncRefused: true, buildFailed: `nothing was built, because the save did not reach the project: ${message}` })
-      }
-    }
+    const refused = project && severity === 'critical' && String(msg.warning || '').startsWith('sync-refused:')
+    if (refused) emitGlobalEvent('sync-changed', { name: project })
 
     // A checkout parked off its work branch is a standing condition, said
     // once per state (the daemon's own signature: status, head, reason, actor).
     const standing = msg.warning === 'sync-refused:not-on-work-branch' ? `${baseText}\n${actor || ''}` : null
-    await publishSyncWarningEvent({ project, baseText, metadataType: 'daemon_warning', severity: severity || 'warning', actor: actor || null, standing, ...daemonWarningSlot(msg.warning, msg.message) })
+    await publishSyncWarningEvent({
+      project, baseText, metadataType: 'daemon_warning', severity: severity || 'warning',
+      actor: actor || null, standing, ...daemonWarningSlot(msg.warning, msg.message),
+    }, () => {
+      // A refused save builds nothing. Report it where build results appear
+      // once the same standing check as its warning has admitted this notice.
+      if (refused) emitGlobalEvent('build-card', { name: project, hash: null, summary: null, syncRefused: true, buildFailed: `nothing was built, because the save did not reach the project: ${message}` })
+    })
     return
   }
 

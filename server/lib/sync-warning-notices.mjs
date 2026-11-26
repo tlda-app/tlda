@@ -67,12 +67,15 @@ export function createSyncWarningNotices({ fleetStore, sendDaemonEphemeral, daem
   // newest stored chat that said it is the record, so neither a daemon
   // restart nor a server restart says it again. A recovery (`clearStanding`)
   // or a different condition is a new state.
-  async function publish({ project, baseText, metadataType, severity, keySuffix = '', actor = null, standing = null, condition = null }) {
+  async function publish({ project, baseText, metadataType, severity, keySuffix = '', actor = null, standing = null, condition = null }, onReport) {
     if (standing && project) {
       const told = await fleetStore?.getLatestStandingSyncWarning?.(project)
       if (told?.metadata?.standing === standing && !told.metadata.standingCleared) return
     }
     if (standing && project) noStanding.delete(project)
+    // Refusal cards share the standing decision. The chat's five-minute
+    // repeat counter below applies only to chat.
+    onReport?.()
     const metadata = { type: metadataType, docName: project, severity, ...(standing ? { standing } : {}) }
     const key = `${project || ''}${keySuffix}`
     // The match identity: the stable condition when the caller names one

@@ -1,24 +1,13 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import vm from 'node:vm'
-
-// Exercise the actual warning dispatch with only its event and notice sinks
-// replaced. In particular, an exclusion must not enter the refusal-card path.
-const source = readFileSync(new URL('../server/unified-server.mjs', import.meta.url), 'utf8')
-const start = source.indexOf("  if (type === 'daemon-warning') {")
-const end = source.indexOf("\n  if (type === 'daemon-sync-ok') {", start)
-assert.ok(start >= 0 && end > start)
+import { dispatchSyncWarning } from '../server/lib/test-support/dispatch-sync-warning.mjs'
 
 async function dispatch(msg) {
   const notices = []
   const events = []
-  const context = vm.createContext({
-    type: 'daemon-warning', msg,
-    publishSyncWarningEvent: async notice => notices.push(notice),
-    emitGlobalEvent: (...event) => events.push(event),
-  })
-  await vm.runInContext(`(async () => { ${source.slice(start, end)} })()`, context)
+  await dispatchSyncWarning({ type: 'daemon-warning', ...msg }, {
+    publish: (notice, onReport) => { notices.push(notice); onReport?.() },
+  }, (...event) => events.push(event))
   return { notices, events }
 }
 
@@ -63,14 +52,8 @@ test('a branch refusal is published as a standing condition keyed by its text an
 })
 
 test('daemon-sync-ok clears the standing condition it told', async () => {
-  const okStart = source.indexOf("  if (type === 'daemon-sync-ok') {")
-  const okEnd = source.indexOf('\n  }\n', okStart) + 4
   const cleared = []
-  const context = vm.createContext({
-    type: 'daemon-sync-ok', msg: { project: 'paper' },
-    syncWarningNotices: { slots: new Map(), clearStanding: async project => cleared.push(project) },
-    emitGlobalEvent: () => {},
-  })
-  await vm.runInContext(`(async () => { ${source.slice(okStart, okEnd)} })()`, context)
+  await dispatchSyncWarning({ type: 'daemon-sync-ok', project: 'paper' },
+    { slots: new Map(), clearStanding: async project => cleared.push(project) }, () => {})
   assert.deepEqual(cleared, ['paper'])
 })
