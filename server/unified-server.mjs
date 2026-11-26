@@ -10695,6 +10695,45 @@ async function dispatchFleetWsMessage(ws, msg) {
       const machine = resolveMachine(ws?._fwdFor || ws?._remoteAddr)
       if (machine) outContext = { ...(context || {}), machine }
     }
+    return deliverResolvedChat({
+      from, rawTo, recipients, filterAst, text, metadata, traceId,
+      processedAttachments, inline_attachments, outContext, preambleRef, chatReminder, source,
+      completionOwner: hostedCompletionOwner(ws._hostedDocumentCompletionOwner, { from, to: rawTo, metadata }),
+      tempId: msg._tempId, onStored: reply,
+    })
+    }
+    if (msg._tempId) {
+      const existing = _chatTempInflight.get(msg._tempId)
+      if (existing) {
+        if (existing.requestHash && msg.metadata?.client_request_hash && existing.requestHash !== msg.metadata.client_request_hash) {
+          error(Object.assign(new Error('request_id was already used with different arguments'), { code: 'request-id-conflict' }))
+          return
+        }
+        return existing.promise.then(async result => {
+          if (ws._authorizeFleetRecipients) await ws._authorizeFleetRecipients(result.recipients || [])
+          if (msg.metadata?.client_request_key) await fleetStore.updateEventMetadata(result.event_ids[0], { client_request_key: msg.metadata.client_request_key, client_request_hash: msg.metadata.client_request_hash })
+          return finishChat(result)
+        }, error)
+      }
+      const promise = runChatInsert()
+      const pending = { promise, requestHash: msg.metadata?.client_request_hash }
+      _chatTempInflight.set(msg._tempId, pending)
+      promise.catch(() => {}).finally(() => {
+        if (_chatTempInflight.get(msg._tempId) === pending) _chatTempInflight.delete(msg._tempId)
+      })
+      return promise.then(finishChat, error)
+    }
+    return runChatInsert().then(finishChat, error)
+  }
+
+  // The report already has its canonical sender and delegator. Share chat's
+  // insert, delivery policy, receipt and dispatch without resolving the delegator ID
+  // as a recipient filter or creating a second addressed event.
+  async function deliverResolvedChat({
+    from, rawTo, recipients, filterAst, text, metadata, traceId,
+    processedAttachments, inline_attachments, outContext, preambleRef, chatReminder, source,
+    completionOwner, tempId, onStored, directOnly = false,
+  }) {
     const ts = new Date().toISOString()
     const eventIds = []
     const insertedEvents = []
@@ -10717,7 +10756,6 @@ async function dispatchFleetWsMessage(ws, msg) {
     const subscriptionDeliveriesAll = []
     // Resolve subscriptions per recipient — tap labels are matched against this `to`.
     const deliveryResolveStartedAtMs = performance.now()
-    const completionOwner = hostedCompletionOwner(ws._hostedDocumentCompletionOwner, { from, to: rawTo, metadata })
     const eventSubscriptionMatches = await fleetStore.resolveSubscriptionDeliveries?.(from, recipients.length === 1 ? recipients[0] : recipients, 'chat', filterAst, { selfCompletionOwner: completionOwner }) || []
     controlPlaneTraces.append({
       trace_id: traceId,
@@ -10732,7 +10770,7 @@ async function dispatchFleetWsMessage(ws, msg) {
     })
     for (let recipientIndex = 0; recipientIndex < recipients.length; recipientIndex++) {
       const to = recipients[recipientIndex]
-      const subscriptionMatches = eventSubscriptionMatches.filter(match => match.direct ? match.recipient === to : recipientIndex === 0)
+      const subscriptionMatches = eventSubscriptionMatches.filter(match => match.direct ? match.recipient === to : !directOnly && recipientIndex === 0)
       const recipientAgent = await fleetStore.getAgent?.(to)
       const nativeParentId = recipientAgent?.parent_agent_id || null
       const hasOpenDirectChannel = hasOpenFleetSocketForAgent(to)
@@ -10860,7 +10898,7 @@ async function dispatchFleetWsMessage(ws, msg) {
       recipient_delivery: perRecipient.map(r => r.entry),
       ...(processedAttachments ? { attachments: processedAttachments } : {}),
       ...(inline_attachments ? { inline_attachments } : {}),
-      ...(msg._tempId ? { client_temp_id: msg._tempId } : {}),
+      ...(tempId ? { client_temp_id: tempId } : {}),
       ...(watchRecipients.size ? { wiretap_cc: [...watchRecipients] } : {}),
       ...(subscriptionDeliveriesAll.length ? { subscription_deliveries: subscriptionDeliveriesAll } : {}),
       ...(outContext ? { context: outContext } : {}),
@@ -10938,7 +10976,7 @@ async function dispatchFleetWsMessage(ws, msg) {
     // Echo _tempId on the broadcast so a client whose WS reply was lost during
     // a hiccup can still bind this echo to its orphaned optimistic entry
     // (the reply, not the DB row, is what normally carries _tempId).
-    insertedEvents.push({ id: eventId, type: 'chat', timestamp: ts, from_id: from, recipients, text, metadata: Object.keys(combinedMetadata).length ? combinedMetadata : null, materializableAttachments, materializationRecipients: refRecipients, ...(msg._tempId ? { _tempId: msg._tempId } : {}) })
+    insertedEvents.push({ id: eventId, type: 'chat', timestamp: ts, from_id: from, recipients, text, metadata: Object.keys(combinedMetadata).length ? combinedMetadata : null, materializableAttachments, materializationRecipients: refRecipients, ...(tempId ? { _tempId: tempId } : {}) })
     for (const r of perRecipient) {
       if (!r.deliveryDecision) continue
       if (r.deliveryDecision.delivery === 'notified') {
@@ -11017,10 +11055,10 @@ async function dispatchFleetWsMessage(ws, msg) {
       }), { broadcast: false })
     }
     // Cache _tempId for idempotent retries
-    if (msg._tempId) _chatTempIds.set(msg._tempId, { eventIds, recipients, receipts, ts: Date.now() })
+    if (tempId) _chatTempIds.set(tempId, { eventIds, recipients, receipts, ts: Date.now() })
     // Reply FIRST so the client can reconcile optimistic events before broadcasts arrive.
-    const result = { ok: true, event_ids: eventIds, recipients, receipts, _tempId: msg._tempId || null, trace_id: traceId }
-    reply(result)
+    const result = { ok: true, event_ids: eventIds, recipients, receipts, _tempId: tempId || null, trace_id: traceId }
+    onStored?.(result)
     for (const ev of insertedEvents) {
       const { materializableAttachments: _materializableAttachments, materializationRecipients, ...broadcastEv } = ev
       broadcastEvent('fleet-event', broadcastEv)
@@ -11073,7 +11111,7 @@ async function dispatchFleetWsMessage(ws, msg) {
     // Plan mode approval routing: if Skip sends an affirmative/negative and
     // there's a pending plan approval for the targeted agent (or any agent),
     // route the keystroke to the agent's tmux pane.
-    if (from === SERVER_OWNER_ID && pendingPlanApprovals.size > 0) {
+    if (type === 'chat' && from === SERVER_OWNER_ID && pendingPlanApprovals.size > 0) {
       const key = matchApprovalResponse(text)
       if (key) {
         let approval = null
@@ -11095,29 +11133,6 @@ async function dispatchFleetWsMessage(ws, msg) {
       }
     }
     return result
-    }
-    if (msg._tempId) {
-      const existing = _chatTempInflight.get(msg._tempId)
-      if (existing) {
-        if (existing.requestHash && msg.metadata?.client_request_hash && existing.requestHash !== msg.metadata.client_request_hash) {
-          error(Object.assign(new Error('request_id was already used with different arguments'), { code: 'request-id-conflict' }))
-          return
-        }
-        return existing.promise.then(async result => {
-          if (ws._authorizeFleetRecipients) await ws._authorizeFleetRecipients(result.recipients || [])
-          if (msg.metadata?.client_request_key) await fleetStore.updateEventMetadata(result.event_ids[0], { client_request_key: msg.metadata.client_request_key, client_request_hash: msg.metadata.client_request_hash })
-          return finishChat(result)
-        }, error)
-      }
-      const promise = runChatInsert()
-      const pending = { promise, requestHash: msg.metadata?.client_request_hash }
-      _chatTempInflight.set(msg._tempId, pending)
-      promise.catch(() => {}).finally(() => {
-        if (_chatTempInflight.get(msg._tempId) === pending) _chatTempInflight.delete(msg._tempId)
-      })
-      return promise.then(finishChat, error)
-    }
-    return runChatInsert().then(finishChat, error)
   }
 
   if (type === 'heartbeat') {
@@ -11244,31 +11259,7 @@ async function dispatchFleetWsMessage(ws, msg) {
       })
     }
 
-    if (!chatEventId && task.delegated_by) {
-      const sender = await fleetStore.getAgent?.(agent)
-      const senderName = sender?.friendly_name || agent
-      const insertedChat = await fleetStore.chat?.(
-        agent,
-        task.delegated_by,
-        `**${senderName} report: ${task.description}**\n\n${summary}`,
-        {
-          trace_id: traceId,
-          client_operation_id: operation_id,
-          type: 'report',
-          report_event_id: reportEventId,
-          priority: 'normal',
-        },
-      )
-      chatEventId = insertedChat?.id || null
-      controlPlaneTraces.append({
-        trace_id: traceId,
-        component: 'fleet-store',
-        operation: 'report.chat.insert',
-        status: 'stored',
-        detail: { event_id: chatEventId, from: agent, to: task.delegated_by },
-      })
-    }
-
+    // A delegator can act as soon as its notice arrives. Persist completion first.
     if (close && !closeEventId) {
       const closeReason = reason || 'done'
       const { eventId } = await completeTaskLifecycle({
@@ -11292,6 +11283,37 @@ async function dispatchFleetWsMessage(ws, msg) {
         operation: 'report.close.insert',
         status: 'stored',
         detail: { event_id: closeEventId, task_id: task.id, reason: closeReason },
+      })
+    }
+
+    if (!chatEventId && task.delegated_by) {
+      const sender = await fleetStore.getAgent?.(agent)
+      const senderName = sender?.friendly_name || agent
+      const text = `**${senderName} report: ${task.description}**\n\n${summary}`
+      const metadata = {
+        trace_id: traceId,
+        client_operation_id: operation_id,
+        type: 'report',
+        report_event_id: reportEventId,
+        priority: 'normal',
+      }
+      if (close) {
+        const delegator = task.delegated_by
+        const result = await deliverResolvedChat({
+          from: agent, rawTo: delegator, recipients: [delegator], filterAst: { t: 'lit', v: delegator },
+          text, metadata, traceId, directOnly: true,
+        })
+        chatEventId = result.event_ids[0]
+      } else {
+        const insertedChat = await fleetStore.chat?.(agent, task.delegated_by, text, metadata)
+        chatEventId = insertedChat?.id || null
+      }
+      controlPlaneTraces.append({
+        trace_id: traceId,
+        component: 'fleet-store',
+        operation: 'report.chat.insert',
+        status: 'stored',
+        detail: { event_id: chatEventId, from: agent, to: task.delegated_by },
       })
     }
 

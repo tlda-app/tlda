@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import WebSocket from 'ws'
+import Database from 'better-sqlite3'
 import { connect } from '@nats-io/transport-node'
 import { jetstream, jetstreamManager } from '@nats-io/jetstream'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -107,6 +108,15 @@ test('chat and roster expose broker channel health without changing awake or res
   for (const name of ['sender', 'recipient']) {
     await store.upsertAgent({ id: `fleet:${name}`, friendly_name: name, labels: [], registered_at: now, last_seen: now })
   }
+  for (const [id, delegator] of [['awake-report', 'fleet:recipient'], ['sleep-report', 'fleet:recipient'],
+    ['progress-report', 'fleet:recipient'], ['unassigned-report', null]]) {
+    await store.upsertTask({ id, agent: 'fleet:sender', description: id,
+      delegated_by: delegator, delegated_at: now, status: 'working' })
+  }
+  // An observer has a matching tap, but the task only designates its delegator.
+  await store.upsertAgent({ id: 'fleet:observer', friendly_name: 'observer', labels: ['fleet:recipient'],
+    registered_at: now, last_seen: now })
+  await store.ensureSubscription({ owner: 'fleet:observer', query: 'from:sender', notificationPolicy: 'immediate' })
   store.setAgentDaemonRoute('fleet:recipient', 'channel-health:test')
   await store.ensureSubscription({ owner: 'fleet:recipient', query: 'to:me', notificationPolicy: 'immediate' })
   await store.close()
@@ -184,6 +194,34 @@ test('chat and roster expose broker channel health without changing awake or res
     }
     assert.match(await sendThroughMcp('awake receipt proof'), /not delivered: recipient's MCP is not connected; the notification is held on the broker/)
 
+    const report = async (taskId, close = true) => {
+      const summary = 'Fixture report for ' + taskId
+      const args = { task_id: taskId, summary, close }
+      const send = () => mcp.callTool({ name: 'report', arguments: args })
+      const responses = taskId === 'awake-report' ? await Promise.all([send(), send()]) : [await send()]
+      for (const res of responses) assert.ok(!res.isError, JSON.stringify(res))
+      const db = new Database(dbPath, { readonly: true })
+      try {
+        const reportRow = db.prepare("SELECT metadata FROM events WHERE type = 'report' AND task_id = ?").get(taskId)
+        const op = JSON.parse(reportRow.metadata).client_operation_id
+        const events = () => db.prepare("SELECT id, type, metadata FROM events WHERE json_extract(metadata, '$.client_operation_id') = ? ORDER BY id").all(op)
+        const before = events()
+        const chat = before.find(row => row.type === 'chat')
+        const delivered = chat ? JSON.parse(chat.metadata) : null
+        const result = await request(ws, 'retry-' + taskId, 'report-close',
+          { task_id: taskId, agent: 'fleet:sender', summary, close, operation_id: op })
+        assert.deepEqual(events(), before, 'retry adds no report, chat or completion')
+        assert.equal(result.chat_event_id, chat?.id ?? null)
+        assert.equal(db.prepare('SELECT status FROM tasks WHERE id = ?').get(taskId).status, close ? 'done' : 'working')
+        assert.deepEqual(before.map(row => row.type).sort(), ['report', ...(close ? ['task_done'] : []), ...(chat ? ['chat'] : [])].sort())
+        const url = `https://127.0.0.1:${port}/api/diagnostics/control-plane-traces?trace_id=${encodeURIComponent(result.trace_id)}`
+        const rows = (await getJson(url)).trace.events
+        const published = rows.filter(row => row.operation === 'notify.publish').map(row => row.status)
+        const unread = chat && db.prepare('SELECT read FROM recipients WHERE event_id = ? AND agent_id = ?').get(chat.id, 'fleet:recipient')
+        t.diagnostic(`${taskId}: rows=${before.map(e => e.type)}, unread=${unread?.read === 0}, broker publications=${published.length}`)
+        return { delivered, result, published }
+      } finally { db.close() }
+    }
     // Same absent reader, but a daemon-reported absent process. The sender
     // must see a pending wake, and must not wait for the wake RPC to finish.
     holdWake = true
@@ -203,6 +241,17 @@ test('chat and roster expose broker channel health without changing awake or res
     assert.equal(pendingEntry.wake_request.daemon_connected, true)
     assert.ok(Number.isFinite(Date.parse(pendingEntry.wake_request.requested_at)))
     assert.ok(pending.includes(pendingEntry.wake_request.requested_at))
+    await t.test('a hibernating delegator receives the ordinary pending notice for its completed task', async () => {
+      const { delivered, published } = await report('sleep-report')
+      assert.deepEqual(delivered.addressed_to, ['fleet:recipient'])
+      const [entry] = delivered.recipient_delivery ?? []
+      assert.equal(entry?.recipient, 'fleet:recipient', 'a report-close chat has a directed delivery receipt')
+      assert.equal(entry.delivery, 'accepted')
+      assert.equal(entry.channel_health.symptom, 'no-channel')
+      assert.match(entry.reason, /hibernating.*Delivery is pending/)
+      assert.equal(entry.wake_request.daemon_key, 'channel-health:test')
+      assert.deepEqual(published, ['published'])
+    })
     holdWake = false
     releaseWake({ ok: true, acted: true, action: 'wake', already_alive: false })
     daemon.socket.send({ type: 'process-liveness', agent_id: 'fleet:recipient', alive: true })
@@ -211,7 +260,13 @@ test('chat and roster expose broker channel health without changing awake or res
     // observation clears the symptom without a chat or process lifecycle edit.
     const consumer = await jetstream(nc).consumers.get(NOTIFY_STREAM.msg, notifyDurable('fleet:recipient', 'msg'))
     messages = await consumer.consume({ max_messages: 4 })
-    void (async () => { for await (const message of messages) message.ack() })()
+    const observedNotices = []
+    void (async () => {
+      for await (const message of messages) {
+        observedNotices.push(message.json())
+        message.ack()
+      }
+    })()
     const recoveryDeadline = Date.now() + 15_000
     do {
       row = await roster()
@@ -224,6 +279,31 @@ test('chat and roster expose broker channel health without changing awake or res
     const healthy = await request(ws, 3, 'chat', { from: 'fleet:sender', to: 'recipient', message: 'connected channel proof', _tempId: 'channel-health-present' })
     assert.equal(healthy.receipts[0].delivery, 'notified')
     assert.match(formatRecipientStatusSummary(healthy.recipients, [], healthy.receipts), /Notify queued/)
+    await t.test('the awake delegator reads one notice for the existing report chat', async () => {
+      const { delivered, result, published } = await report('awake-report')
+      assert.deepEqual(delivered.addressed_to, ['fleet:recipient'])
+      assert.deepEqual(delivered.recipient_delivery?.map(entry => [entry.recipient, entry.delivery]),
+        [['fleet:recipient', 'notified']])
+      assert.equal(delivered.wiretap_cc, undefined)
+      const until = Date.now() + 5000
+      while (!observedNotices.some(n => n.trace_id === result.trace_id) && Date.now() < until) await sleep(25)
+      const observed = observedNotices.filter(n => n.trace_id === result.trace_id)
+      assert.deepEqual(observed.map(n => [n.recipient, n.event_ids]), [['fleet:recipient', [result.chat_event_id]]])
+      assert.deepEqual(published, ['published'])
+      assert.ok(result.close_event_id < result.chat_event_id, 'task completion is durable before the notice')
+      const inbox = await request(ws, 'report-inbox', 'my-task', { agent: 'fleet:recipient', peek: true })
+      assert.ok(inbox.messages.some(m => m.id === result.chat_event_id), 'notice acknowledgement leaves the report unread')
+    })
+    await t.test('progress reports and tasks without delegators send no close notice', async () => {
+      const progress = await report('progress-report', false)
+      assert.deepEqual(progress.delivered.addressed_to, ['fleet:recipient'])
+      assert.equal(progress.delivered.recipient_delivery, undefined)
+      assert.equal(progress.result.close_event_id, null)
+      const { result, published } = await report('unassigned-report')
+      assert.equal(result.chat_event_id, null)
+      assert.deepEqual(progress.published, [])
+      assert.deepEqual(published, [])
+    })
     const truth = await getJson(`https://127.0.0.1:${port}/api/fleet-roster-truth?filter=recipient`)
     assert.equal(truth.agents[0].channel_health.symptom, null)
     assert.equal(truth.agents[0].status, 'awake')
