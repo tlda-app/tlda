@@ -218,3 +218,75 @@ test('history crosses tied rows, including skipped reads and a name change at th
   const legacyPage = await subs.history(filter, { ...options, before: boundary })
   assert.deepEqual(legacyPage.events.map(row => row.id), expected.slice(0, 1))
 })
+
+test('multi-recipient scrollback returns each eligible event once across ties and batch boundaries', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-recipient-pages-'))
+  const store = new FleetStore(join(dir, 'fleet.db'), { taskDoc: false })
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }) })
+  const first = '2026-01-01T00:00:00.000Z'
+  const tie = '2026-01-02T00:00:00.000Z'
+  const members = [VIEWER, TARGET]
+  const insert = store.db.prepare('INSERT INTO events (timestamp, from_id, type) VALUES (?, ?, ?)')
+  const receive = store.db.prepare('INSERT INTO recipients (event_id, agent_id, timestamp) VALUES (?, ?, ?)')
+  const expected = []
+  store.db.transaction(() => {
+    for (let i = 0; i < 2048; i++) {
+      const ts = i < 256 ? first : tie
+      const id = Number(insert.run(ts, i < 256 ? VIEWER : 'fleet:external', 'chat').lastInsertRowid)
+      expected.push(id)
+      receive.run(id, VIEWER, ts)
+      if (i % 4 === 0) receive.run(id, TARGET, ts)
+      if (i % 13 === 0) receive.run(id, 'fleet:third', ts)
+      insert.run(ts, 'fleet:outside', 'chat')
+    }
+  })()
+  expected.reverse()
+  const limit = 50
+
+  await t.test('panel subscription history', async () => {
+    const subs = walker(store)
+    const filter = members.map(id => [['to', id]])
+    const seen = []
+    let before = null
+    let beforeId = null
+    do {
+      const page = await subs.history(filter, { limit, before, beforeId, queryPage: queryPage(store) })
+      assert.deepEqual(page.events.map(r => r.id), expected.slice(seen.length, seen.length + limit))
+      seen.push(...page.events.map(r => r.id))
+      if (!page.hasMore) break
+      before = page.nextCursor
+      beforeId = page.nextCursorId
+      assert.equal(beforeId, seen.at(-1))
+    } while (seen.length <= expected.length)
+    assert.deepEqual(seen, expected)
+  })
+
+  // 51 disjoint intervals force multiple SQL batches. The newest interval
+  // also crosses the 500-member cutoff, with a real recipient in each chunk.
+  const edges = Array.from({ length: 50 }, (_, i) => new Date(Date.parse(first) + (i + 1) * 1000).toISOString())
+  const splitMembers = [...members, ...Array.from({ length: 498 }, (_, i) => 'fleet:filler-' + i), 'fleet:third']
+  const intervals = [null, ...edges].map((from, i) => ({
+    from, to: edges[i] ?? null, agentIds: i === edges.length ? splitMembers : members,
+  }))
+  for (const [label, blocks] of [['one block', [{ agentIds: members }]], ['split batches', intervals]]) {
+    for (const order of ['asc', 'desc']) {
+      await t.test(label + ' ' + order, () => {
+        let cursor = null
+        const seen = []
+        for (let offset = 0; offset <= expected.length; offset += limit) {
+          const rows = store.queryChatHistoryBlocks({
+            blocks, order, limit, before: cursor?.timestamp, beforeId: cursor?.id, continuation: true,
+          })
+          const newestFirst = order === 'asc' ? rows.reverse() : rows
+          assert.deepEqual(newestFirst.map(r => r.id), expected.slice(offset, offset + limit))
+          seen.push(...newestFirst.map(r => r.id))
+          cursor = newestFirst.at(-1)
+        }
+        assert.deepEqual(seen, expected)
+        assert.deepEqual(store.queryChatHistoryBlocks({
+          blocks, order, limit, before: cursor.timestamp, beforeId: cursor.id,
+        }), [])
+      })
+    }
+  }
+})

@@ -91,10 +91,9 @@ function oracleQueryChatHistoryBlocks(store, { blocks, before = null, limit = 50
   const typePh = CHAT_HISTORY_EVENT_TYPES.map(() => '?').join(',');
   const outer = order === 'desc' ? 'DESC' : 'ASC';
   const compareDesc = (a, b) => (a.timestamp !== b.timestamp ? (a.timestamp > b.timestamp ? -1 : 1) : b.id - a.id);
-  const compareOuter = outer === 'DESC' ? compareDesc : (a, b) => -compareDesc(a, b);
 
-  // Evaluate each block's 3 arms unsplit using json_each(?) so a single block
-  // with 15,000+ agentIds uses 1 bind parameter per arm instead of 15,000.
+  // Independent event-first oracle on this small fixture. An event matching
+  // several members or arms contributes only once, before the newest-page cut.
   const candidates = new Map();
   for (const block of usable) {
     const idsJson = JSON.stringify([...new Set(block.agentIds)]);
@@ -103,35 +102,18 @@ function oracleQueryChatHistoryBlocks(store, { blocks, before = null, limit = 50
     if (block.to) rangeParams.push(block.to);
     if (block.from) rangeParams.push(block.from);
 
-    const arm0 = store.db.prepare(
-      `SELECT id, timestamp FROM events
-        WHERE type IN (${typePh}) AND from_id IN (SELECT value FROM json_each(?))${range}
-        ORDER BY timestamp DESC, id DESC LIMIT ?`
-    ).all(...CHAT_HISTORY_EVENT_TYPES, idsJson, ...rangeParams, limit);
-
-    const arm1 = store.db.prepare(
-      `SELECT events.id, events.timestamp FROM (
-         SELECT event_id FROM recipients
-          WHERE agent_id IN (SELECT value FROM json_each(?))${range}
-          ORDER BY timestamp DESC, event_id DESC LIMIT ?
-       ) r
-       CROSS JOIN events ON events.id = r.event_id
-        WHERE 1${range}
-        ORDER BY events.timestamp DESC, events.id DESC LIMIT ?`
-    ).all(idsJson, ...rangeParams, limit, ...rangeParams, limit);
-
-    const arm2 = store.db.prepare(
-      `SELECT id, timestamp FROM events
-        WHERE type IN (${typePh}) AND agent_id IN (SELECT value FROM json_each(?))${range}
-        ORDER BY timestamp DESC, id DESC LIMIT ?`
-    ).all(...CHAT_HISTORY_EVENT_TYPES, idsJson, ...rangeParams, limit);
-
-    for (const row of [...arm0, ...arm1, ...arm2]) {
+    const rows = store.db.prepare(
+      `WITH members(id) AS (SELECT value FROM json_each(?))
+       SELECT e.id, e.timestamp FROM events e WHERE 1${range} AND (
+         (e.type IN (${typePh}) AND (e.from_id IN members OR e.agent_id IN members))
+         OR EXISTS (SELECT 1 FROM recipients r WHERE r.event_id = e.id AND r.agent_id IN members))`
+    ).all(idsJson, ...rangeParams, ...CHAT_HISTORY_EVENT_TYPES);
+    for (const row of rows) {
       candidates.set(row.id, row);
     }
   }
 
-  const picked = [...candidates.values()].sort(compareOuter).slice(0, limit);
+  const picked = [...candidates.values()].sort(compareDesc).slice(0, limit);
   if (!picked.length) return [];
   const pickPh = picked.map(() => '?').join(',');
   const rows = store.db.prepare(

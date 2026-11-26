@@ -7423,7 +7423,7 @@ export class FleetStore {
   queryChatHistoryBlocks({ blocks, before = null, beforeId = null, limit = 50, order = 'asc', continuation = false } = {}) {
     // RECIPIENT ARM AND EVENT TYPES. `recipients` holds every addressed event,
     // chat or not, and its index has no type. The recipient arm therefore takes
-    // its top `limit` rows of ANY type and the type is tested on the merged page,
+    // its top `limit` distinct events of ANY type and the type is tested on the merged page,
     // not inside the arm. Testing it inside the arm — after the arm's own LIMIT —
     // was a hole: a run of non-chat rows (task updates, receipts) filled the arm,
     // the arm returned fewer chat rows than it had, the sender arm's older rows
@@ -7465,16 +7465,13 @@ export class FleetStore {
     const maxBatchParams = 8000;
     const maxBatchParts = 150;
     const batches = [];
-    let currentBatch = { parts: [], taggedParts: [], params: [] };
-    let anyBlockSplit = false;
+    let currentBatch = { parts: [], params: [] };
     // Pin the ordered agent indexes. On the live store SQLite instead chose
     // idx_events_type_id for both event branches and idx_recipients_agent for
     // recipients, sorting whole histories and blocking roster reads for minutes.
-    for (let blockIdx = 0; blockIdx < usable.length; blockIdx += 1) {
-      const block = usable[blockIdx];
+    for (const block of usable) {
       const allIds = [...new Set(block.agentIds)];
       if (!allIds.length) continue;
-      if (allIds.length > maxBlockIds) anyBlockSplit = true;
       // A membership end is exclusive even when it coincides with the cursor.
       const cursorCutsBlock = before && (!block.to || before < block.to);
       const upper = cursorCutsBlock ? before : block.to;
@@ -7528,8 +7525,12 @@ export class FleetStore {
         // CROSS JOIN rather than JOIN: in SQLite that is the documented way to
         // FIX the loop order rather than suggest it, and being suggested is
         // exactly what failed here. It changes no rows — only which side drives.
+        // An event can match several recipients in the chunk. Count it once
+        // before LIMIT, or an older sender row can move the cursor past it.
+        // The (event_id, agent_id) primary key already does this for one agent.
+        const recipientId = ids.length === 1 ? 'event_id' : 'DISTINCT event_id';
         const arm1Sql = `SELECT events.id, events.timestamp FROM (
-            SELECT event_id FROM recipients INDEXED BY idx_recipients_agent_ts
+            SELECT ${recipientId} FROM recipients INDEXED BY idx_recipients_agent_ts
              WHERE agent_id IN (${ph})${range('event_id')}
              ORDER BY timestamp DESC, event_id DESC LIMIT ?
           ) r
@@ -7555,18 +7556,13 @@ export class FleetStore {
             currentBatch.params.length + subParams.length + 1 > maxBatchParams)
         ) {
           batches.push(currentBatch);
-          currentBatch = { parts: [], taggedParts: [], params: [] };
+          currentBatch = { parts: [], params: [] };
         }
 
         currentBatch.parts.push(
           `SELECT * FROM (\n          ${arm0Sql})`,
           `SELECT * FROM (\n          ${arm1Sql})`,
           `SELECT * FROM (\n          ${arm2Sql})`,
-        );
-        currentBatch.taggedParts.push(
-          `SELECT ${blockIdx} AS b, 0 AS a, id, timestamp FROM (\n          ${arm0Sql})`,
-          `SELECT ${blockIdx} AS b, 1 AS a, id, timestamp FROM (\n          ${arm1Sql})`,
-          `SELECT ${blockIdx} AS b, 2 AS a, id, timestamp FROM (\n          ${arm2Sql})`,
         );
         currentBatch.params.push(...subParams);
       }
@@ -7583,15 +7579,13 @@ export class FleetStore {
       }
       return out;
     };
-    if (batches.length === 1 && !anyBlockSplit) {
+    if (batches.length === 1) {
       const [batch] = batches;
-      // Same page, same order, same rows — verified against the previous form on
-      // four real labels, byte-identical id sequences on every one. The only
-      // difference is that the full row is fetched after the cut instead of before.
+      // Pick the newest distinct events first, then hydrate in the requested order.
       const rows = this.db.prepare(
         `SELECT ${this._EVTE} FROM events e
-          JOIN (SELECT id FROM (SELECT * FROM (${batch.parts.join(' UNION ')})
-                 ORDER BY timestamp ${outer}, id ${outer} LIMIT ?)) pick
+          JOIN (SELECT id FROM (${batch.parts.join(' UNION ')})
+                 ORDER BY timestamp DESC, id DESC LIMIT ?) pick
             ON pick.id = e.id
           ORDER BY e.timestamp ${outer}, e.id ${outer}`
       ).all(...batch.params, limit);
@@ -7605,46 +7599,18 @@ export class FleetStore {
       if (a.timestamp !== b.timestamp) return a.timestamp > b.timestamp ? -1 : 1;
       return b.id - a.id;
     };
-    const compareOuter = outer === 'DESC'
-      ? compareDesc
-      : (a, b) => -compareDesc(a, b);
-
     const byId = new Map();
-    if (!anyBlockSplit || outer === 'DESC') {
-      for (const batch of batches) {
-        const batchRows = this.db.prepare(
-          `SELECT id, timestamp FROM (SELECT * FROM (${batch.parts.join(' UNION ')})
-            ORDER BY timestamp ${outer}, id ${outer} LIMIT ?)`
-        ).all(...batch.params, limit);
-        for (const row of batchRows) {
-          byId.set(row.id, row);
-        }
-      }
-    } else {
-      const byBlockArm = new Map();
-      for (const batch of batches) {
-        const batchRows = this.db.prepare(
-          `SELECT b, a, id, timestamp FROM (${batch.taggedParts.join(' UNION ')})`
-        ).all(...batch.params);
-        for (const row of batchRows) {
-          const key = `${row.b}:${row.a}`;
-          let armMap = byBlockArm.get(key);
-          if (!armMap) {
-            armMap = new Map();
-            byBlockArm.set(key, armMap);
-          }
-          armMap.set(row.id, { id: row.id, timestamp: row.timestamp });
-        }
-      }
-      for (const armMap of byBlockArm.values()) {
-        const topArmRows = [...armMap.values()].sort(compareDesc).slice(0, limit);
-        for (const row of topArmRows) {
-          byId.set(row.id, row);
-        }
-      }
+    // A global top-K event must be in the distinct top K of a batch that
+    // contains it. Presentation order applies only after the global cut.
+    for (const batch of batches) {
+      const batchRows = this.db.prepare(
+        `SELECT id, timestamp FROM (${batch.parts.join(' UNION ')})
+          ORDER BY timestamp DESC, id DESC LIMIT ?`
+      ).all(...batch.params, limit);
+      for (const row of batchRows) byId.set(row.id, row);
     }
 
-    const picked = [...byId.values()].sort(compareOuter).slice(0, limit);
+    const picked = [...byId.values()].sort(compareDesc).slice(0, limit);
     if (!picked.length) return [];
     const pickPh = picked.map(() => '?').join(',');
     const rows = this.db.prepare(
