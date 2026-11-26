@@ -6,7 +6,7 @@ import { fetchText, fileUrl, openPaper, type Paper, type PaperPage } from './pap
 import { PAGE_GAP } from '../layoutConstants'
 import { readingFraction, readingPage, type ReadingEntry, type ReadingPage } from '../leanReading'
 import { CLASSROOM_SHAPE_UTILS } from './classroomShapeUtils'
-import { LEAN_LINE, leanPage, leanQuoteWarning } from './paperLeanSource'
+import { LEAN_FONT, LEAN_LINE, LEAN_TEXT_LEFT, leanPage, leanQuoteWarning, type LeanReference } from './paperLeanSource'
 
 // A published paper: one immutable snapshot of one paged document, read by a
 // signed-out visitor. It makes no Classroom, course, sync or workspace request;
@@ -234,10 +234,20 @@ async function openCard(editor: Editor, paper: Paper, pages: LoadedPage[], card:
     const lean = leanPage({ text, path: entry.path, start: entry.startLine, end: entry.endLine, name: paper.references[entry.label]?.name || null,
       part: entry.part, status: entry.status, revision: paper.revision,
       names: Object.fromEntries(Object.entries(paper.references).map(([label, reference]) => [label, reference.name])) })
-    // Clear of the citation links, which sit just past the page edge.
-    const right = Math.max(...pages.map(candidate => candidate.x + candidate.w)) + 96
+    // Clear of the citation links, which sit just past the page edge, and of
+    // any card already open there: a second card for one passage goes beside it.
+    let right = Math.max(...pages.map(candidate => candidate.x + candidate.w)) + 96
+    const top = citedY - lean.citedTop
+    const open = editor.getCurrentPageShapes().filter(shape => String(shape.id).startsWith('shape:paper-lean-'))
+      .map(shape => editor.getShapePageBounds(shape.id)).filter((bounds): bounds is NonNullable<typeof bounds> => !!bounds)
+    for (let moved = true; moved;) {
+      moved = false
+      for (const bounds of open) {
+        if (right < bounds.maxX + 24 && right + lean.cssW + 24 > bounds.x && top < bounds.maxY && top + lean.cssH > bounds.y) { right = bounds.maxX + 24; moved = true }
+      }
+    }
     signal?.throwIfAborted()
-    installPage(editor, () => editor.createShape({ id, type: 'html-snapshot', x: right, y: citedY - lean.citedTop, meta: { card: placed, references: lean.references },
+    installPage(editor, () => editor.createShape({ id, type: 'html-snapshot', x: right, y: top, meta: { card: placed, references: lean.references },
       props: { w: lean.cssW, h: lean.cssH, cssW: lean.cssW, cssH: lean.cssH, html: lean.html, label: `${paper.references[entry.label]?.name || entry.path} · Lean` } } as unknown as TLShapePartial))
   }
   const shape = editor.getShapePageBounds(id)
@@ -295,6 +305,15 @@ function CitationLink({ entry, name, refusal, onOpen }: { entry: ReadingEntry; n
   </button>
 }
 
+let measuring: CanvasRenderingContext2D | null = null
+// Width of text in the card's code font, in the card's own pixels.
+function textWidth(text: string) {
+  measuring ??= document.createElement('canvas').getContext('2d')
+  if (!measuring) return 0
+  measuring.font = LEAN_FONT
+  return measuring.measureText(text).width
+}
+
 // Where a label is in the paper: the cited passage itself where a page
 // cites it, otherwise the top of the page it is on.
 function labelPoint(paper: Paper, pages: LoadedPage[], label: string) {
@@ -313,7 +332,7 @@ function labelPoint(paper: Paper, pages: LoadedPage[], label: string) {
 // top right, and over each line that refers to a label, a link to it.
 function CardControls({ editor, paper, pages }: { editor: Editor; paper: Paper; pages: LoadedPage[] }) {
   const cards = useValue('paper lean cards', () => editor.getCurrentPageShapes().filter(shape => String(shape.id).startsWith('shape:paper-lean-'))
-    .map(shape => ({ id: shape.id, bounds: editor.getShapePageBounds(shape.id), references: ((shape.meta as { references?: { line: number; label: string; top: number }[] }).references || []) })), [editor])
+    .map(shape => ({ id: shape.id, bounds: editor.getShapePageBounds(shape.id), references: ((shape.meta as { references?: LeanReference[] }).references || []) })), [editor])
   const zoom = useValue('paper zoom', () => editor.getZoomLevel(), [editor])
   const screenWidth = useValue('paper screen width', () => editor.getViewportScreenBounds().w, [editor])
   useValue('paper camera', () => editor.getCamera(), [editor])
@@ -327,11 +346,14 @@ function CardControls({ editor, paper, pages }: { editor: Editor; paper: Paper; 
         onClick={() => window.dispatchEvent(new CustomEvent(CARD_CLOSE, { detail: card.id }))}>×</button>
       {card.references.map(reference => {
         const target = labelPoint(paper, pages, reference.label)
-        // The line's link covers the part of the line on screen.
-        const left = Math.max(0, at.x), width = Math.min(screenWidth, right.x) - left
+        // The link covers its own reference: measured in the card's code
+        // font, from the text before it on the line; clipped to the screen.
+        const start = at.x + (LEAN_TEXT_LEFT + textWidth(reference.before)) * zoom
+        const end = Math.min(start + textWidth(reference.text) * zoom, right.x)
+        const left = Math.max(0, start), width = Math.min(screenWidth, end) - left
         if (width <= 0) return null
         const name = paper.references[reference.label]?.name || `\\ref{${reference.label}}`
-        return <button key={`${reference.line}:${reference.label}`} type="button" className="paper-lean-reference" disabled={!target}
+        return <button key={`${reference.line}:${reference.before.length}:${reference.label}`} type="button" className="paper-lean-reference" disabled={!target}
           data-card={card.id} data-label={reference.label} aria-label={`Go to ${name} in the paper`} title={target ? `Go to ${name} in the paper` : `${name} is not in this paper`}
           style={{ left, top: at.y + reference.top * zoom, width, height: LEAN_LINE * zoom }}
           onClick={() => {

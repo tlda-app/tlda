@@ -11,7 +11,11 @@ const HEADER = 64, PAD = 10, WIDTH = 560
 
 const escape = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 
-export interface LeanPage { html: string; cssW: number; cssH: number; citedTop: number; warning: string | null; references: { line: number; label: string; top: number }[] }
+export interface LeanReference { line: number; label: string; top: number; before: string; text: string }
+export interface LeanPage { html: string; cssW: number; cssH: number; citedTop: number; warning: string | null; references: LeanReference[] }
+/** The card's code font and where a line's text starts: for placing a link over one reference. */
+export const LEAN_FONT = '12px ui-monospace,SFMono-Regular,Menlo,monospace'
+export const LEAN_TEXT_LEFT = 10 + 4 * 12
 
 const REFERENCE = /\\(?:[cC]ref|ref|eqref|autoref)\{([^{}]+)\}/g
 
@@ -30,14 +34,20 @@ export function leanPage({ text, path, start, end, name, part, status, revision,
   // A TeX reference reads as the paper prints it, and is a link: the reader
   // lays a control over its line that takes the camera to the label.
   const references: LeanPage['references'] = []
+  // The text each line shows so far, so a reference knows what precedes it.
+  const shown: string[] = []
   const withReferences = (content: string, index: number) => {
     let out = '', at = 0
     for (const match of content.matchAll(REFERENCE)) {
+      const text = names[match[1]] || match[0]
+      shown[index] = (shown[index] || '') + content.slice(at, match.index)
       out += escape(content.slice(at, match.index))
-      out += `<span class="r">${escape(names[match[1]] || match[0])}</span>`
-      references.push({ line: index + 1, label: match[1], top: HEADER + PAD + index * LEAN_LINE })
+      out += `<span class="r">${escape(text)}</span>`
+      references.push({ line: index + 1, label: match[1], top: HEADER + PAD + index * LEAN_LINE, before: shown[index], text })
+      shown[index] += text
       at = match.index + match[0].length
     }
+    shown[index] = (shown[index] || '') + content.slice(at)
     return out + escape(content.slice(at))
   }
   const paint = (index: number) => (coloured[index] || []).map(token => {
@@ -61,7 +71,7 @@ pre{margin:0;padding:${PAD}px 0;font:12px/${LEAN_LINE}px ui-monospace,SFMono-Reg
 .l{height:${LEAN_LINE}px;padding:0 ${PAD}px;white-space:pre;overflow:hidden}
 .c{background:rgba(255,200,0,.14)}
 .r{color:#5fa8a0;text-decoration:underline;text-decoration-style:dotted;font-style:normal}
-.n{display:inline-block;width:3em;opacity:.4;text-align:right;margin-right:1em}
+.n{display:inline-block;width:3em;opacity:.4;text-align:right;margin-right:1em;font:inherit;font-style:normal}
 </style></head><body><header><b>${escape(heading || path)}</b><span>${name ? `${escape(path)}, lines` : 'Lines'} ${start}–${end} · source as published at ${escape(revision.slice(0, 12))}</span>${
     warning ? ` <span class="w" role="note">&#9888; ${escape(warning)}</span>` : ''}</header><pre>${rows}</pre></body></html>`
   return { html, cssW: WIDTH, cssH, citedTop: HEADER + PAD + (start - 1) * LEAN_LINE, warning, references }
