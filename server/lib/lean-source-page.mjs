@@ -49,11 +49,12 @@ function escapeAttribute(text) {
 // A Lean file filed as a project document is served at `/docs` like a
 // Markdown document: rendered from the current source on each request,
 // coloured by the official Lean grammar. Each line carries `id="L<n>"`, the
-// fragment a cited Lean line already uses.
+// fragment a cited Lean line already uses, and `data-source-line`, which the
+// rendered-page Cmd-click reads to open the source editor at that line.
 export function renderLeanDocumentHtml({ source, title }) {
   const lines = leanTokens(source)
   if (source.endsWith('\n') || !source) lines.pop()
-  const body = lines.map((tokens, index) => `<span class="line" id="L${index + 1}">${tokens.map(token => {
+  const body = lines.map((tokens, index) => `<span class="line" id="L${index + 1}" data-source-line="${index + 1}">${tokens.map(token => {
     const italic = token.fontStyle & 1 ? ';font-style:italic' : ''
     return `<span style="color:${escapeAttribute(String(token.color || ''))}${italic}">${escapeText(token.content)}</span>`
   }).join('')}</span>`).join('\n')

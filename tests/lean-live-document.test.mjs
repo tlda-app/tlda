@@ -138,8 +138,8 @@ test('a shared Lean upload gets a transient Lean part served as a Lean column', 
 test('the Lean page is the official grammar\'s colours, escaped, one anchored span per line', () => {
   const html = renderLeanDocumentHtml({ source: LEAN, title: 'two.lean' })
   assert.match(html, /<title>two\.lean<\/title>/)
-  assert.match(html, /<span class="line" id="L1"><span style="color:#8A8F98;font-style:italic">-- a note &amp; &lt;tag&gt;<\/span><\/span>/)
-  assert.match(html, /<span class="line" id="L2"><span style="color:#C0607A">theorem<\/span>/)
+  assert.match(html, /<span class="line" id="L1" data-source-line="1"><span style="color:#8A8F98;font-style:italic">-- a note &amp; &lt;tag&gt;<\/span><\/span>/)
+  assert.match(html, /<span class="line" id="L2" data-source-line="2"><span style="color:#C0607A">theorem<\/span>/)
   assert.match(html, /id="L3"/)
   assert.doesNotMatch(html, /id="L4"/)
 })
