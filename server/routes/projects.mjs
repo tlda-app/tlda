@@ -72,7 +72,7 @@ import { measureProjectInfoSync, measureProjectInfoWait } from '../lib/http-proj
 import { NO_SOURCE_LOOKUP_MESSAGE, projectHasSourceLookup } from '../../shared/source-lookup.mjs'
 import { resolveSpawnMachine } from '../lib/spawn-routing.mjs'
 import { basenameOf, pageOffsetFor, projectTargets, resolveLineAcrossRoots } from '../../shared/root-lookup.mjs'
-import { markdownColumnFileForSource, markdownProjectRootColumn, listProjectPartColumns, pageInfoFromDocumentColumns, listLazyMarkdownColumns, markdownDocumentColumnForOutputFile } from '../lib/document-columns.mjs'
+import { markdownColumnFileForSource, markdownProjectRootColumn, listProjectPartColumns, pageInfoFromDocumentColumns, listLazyMarkdownColumns, markdownDocumentColumnForOutputFile, declaredLeanColumns } from '../lib/document-columns.mjs'
 import { extractQuartoProjectMacros } from '../lib/quarto-macros.mjs'
 import { createRecordingRouter, recordingDecidesByRoom as decidesByRoom } from './recordings.mjs'
 export { sendRecordingAudio } from './recordings.mjs'
@@ -836,7 +836,7 @@ async function addClickedAttachment(req, name, body) {
   const upload = resolve(uploadPath)
   if (!upload.startsWith(`${RESOLVED_UPLOAD_DIR}${sep}`)) throw new Error(`${name}: clicked file is outside the upload directory`)
   const projectPath = basename(upload)
-  if (projectPath.startsWith('.') || !/\.(md|markdown)$/i.test(projectPath)) throw new Error(`${name}: clicked attachment is not a Markdown document`)
+  if (projectPath.startsWith('.') || !/\.(md|markdown|lean)$/i.test(projectPath)) throw new Error(`${name}: clicked attachment is not a Markdown or Lean document`)
   return fileClickedDocument(req, name, projectPath, () => readFile(upload, 'utf8'))
 }
 
@@ -1024,7 +1024,8 @@ router.post('/:name/parts', requireOperatorWrite, async (req, res) => {
       // Checkout adoption declares its document through the owning daemon.
       // Filed uploads need the same membership before the viewer resolves them,
       // including re-clicks of files accepted before they were declared.
-      await addProjectDocumentRoot(name, projectPath)
+      // A Lean file is declared as one: its type implies no document format.
+      await addProjectDocumentRoot(name, projectPath, /\.lean$/i.test(projectPath) ? 'lean' : null)
     }
     const outputFile = markdownColumnFileForSource(projectPath)
     const servedColumn = await waitForServedDocument(name, projectPath, outputFile, local?.revision || filed?.revision)
@@ -1070,6 +1071,7 @@ router.post('/:name/parts/transient', requireOperatorWrite, async (req, res) => 
     const name = req.params.name
     if (!await readProject(name)) return res.status(404).json({ ok: false, error: `No project "${name}"` })
     let key, readMarkdown
+    let extension = '.md'
     if (req.body?.sourceProject) {
       key = `project:${req.body.sourceProject}:${req.body.sourcePath}`
       readMarkdown = async () => (await sharedProjectMarkdown(name, req.body)).content
@@ -1080,9 +1082,10 @@ router.post('/:name/parts/transient', requireOperatorWrite, async (req, res) => 
       const parsed = new URL(String(req.body?.sourceUrl || ''), 'https://tlda.invalid')
       const uploadPath = parsed.pathname === '/api/file' && parsed.searchParams.get('path')
       const upload = uploadPath ? resolve(uploadPath) : ''
-      if (!upload.startsWith(`${RESOLVED_UPLOAD_DIR}${sep}`) || !/\.(md|markdown)$/i.test(upload)) {
-        return res.status(400).json({ ok: false, error: `${name}: a transient part needs a shared Markdown upload or project document` })
+      if (!upload.startsWith(`${RESOLVED_UPLOAD_DIR}${sep}`) || !/\.(md|markdown|lean)$/i.test(upload)) {
+        return res.status(400).json({ ok: false, error: `${name}: a transient part needs a shared Markdown or Lean upload or project document` })
       }
+      if (/\.lean$/i.test(upload)) extension = '.lean'
       key = `upload:${basename(upload)}`
       readMarkdown = () => readFile(upload, 'utf8')
     }
@@ -1124,7 +1127,7 @@ router.post('/:name/parts/transient', requireOperatorWrite, async (req, res) => 
       manifest = { ...manifest, parts: manifest.parts.filter(part => !stale.includes(part)) }
     }
     const id = randomUUID()
-    const path = `parts/${id}.md`
+    const path = `parts/${id}${extension}`
     await mkdir(join(root, 'parts'), { recursive: true })
     await writeFile(join(root, path), markdown)
     const title = typeof req.body?.title === 'string' && req.body.title ? req.body.title : basename(path)
@@ -1161,6 +1164,7 @@ router.get('/:name/parts', requireRead, async (req, res) => {
     const column = await markdownProjectRootColumn(req.params.name, root.path)
     if (column) columns.push(column)
   }
+  columns.push(...await declaredLeanColumns(req.params.name, { project }))
   res.json(pageInfoFromDocumentColumns(req.params.name, columns))
 })
 

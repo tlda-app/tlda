@@ -166,14 +166,22 @@ function evictSharedDocuments(now: number) {
   while (sharedDocumentSources.size > SHARED_PREOPEN_LIMIT) sharedDocumentSources.delete(sharedDocumentSources.keys().next().value!)
 }
 
-/** The stored upload name of a chip's `/api/file` attachment URL, when it is Markdown. */
+/**
+ * The stored upload name of a chip's `/api/file` attachment URL, when it is a
+ * document an upload files as a live project document: Markdown or Lean.
+ */
 export function uploadedMarkdownName(sourceUrl: string | undefined): string | null {
   if (!sourceUrl) return null
   let address: URL
   try { address = new URL(sourceUrl, window.location.href) } catch { return null }
   if (address.origin !== window.location.origin || address.pathname !== '/api/file') return null
   const name = (address.searchParams.get('path') || '').split('/').pop() || ''
-  return !name.startsWith('.') && /\.(md|markdown)$/i.test(name) ? name : null
+  return !name.startsWith('.') && /\.(md|markdown|lean)$/i.test(name) ? name : null
+}
+
+/** The page a filed document is served at: the server's markdownColumnFileForSource. */
+function servedPageName(path: string) {
+  return path.replace(/\.lean$/i, '.lean.html').replace(/\.(md|markdown)$/i, '.html')
 }
 
 /** Live messages from someone else: their links pre-open once rendered. */
@@ -583,7 +591,7 @@ async function openLiveMarkdownDocument(options: LiveMarkdownViewerOptions, befo
       beforeCreate?.()
       const column = await createTemporaryMarkdownColumn(mainEditor, clientPointToPage(mainEditor, clientPoint), title, '', {
         ...meta, markdownPartState: 'filing',
-        materializedFile: previewName ? previewName.replace(/\.(md|markdown)$/i, '.html') : null,
+        materializedFile: previewName ? servedPageName(previewName) : null,
         sourceFileName: sourcePath?.split('/').pop() || previewName,
       }, `/docs/${projectName}/${transient.outputFile}?t=${Date.now()}`)
       followCommit(mainEditor, String(column.shapeId), projectName, transient.partId, committing, error => {
@@ -668,6 +676,9 @@ export function openMarkdownChipFromTarget(options: OpenMarkdownChipOptions): bo
   const chipPath = mdChip.dataset.path || markdownChipSource(mdChip)?.path || ''
   const upload = uploadedMarkdownName(chipUrl)
   if (!upload && (!chipPath || !/\.(?:md|markdown)(?:$|[?#])/i.test(chipUrl || chipPath))) return false
+  // With no open project there is nowhere to file a Lean upload; it opens as
+  // its read-only Lean page card (chatFileCard) instead.
+  if (upload && /\.lean$/i.test(upload) && !openProjectName()) return false
 
   stopPropagation()
   const openKey = chipOpenKey(chipUrl, chipPath)

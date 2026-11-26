@@ -247,7 +247,8 @@ export async function updateProject(name, updates, condition = null) {
 
 // Clicked checkout documents and filed uploads add one member to the current
 // declaration. Neither caller may replace it with a list read before the click.
-export async function addProjectDocumentRoot(name, path) {
+// `format` states a format the path's type does not imply (a filed Lean file).
+export async function addProjectDocumentRoot(name, path, format = null) {
   const normalized = typeof path === 'string' ? path.replace(/\\/g, '/').replace(/^\.\//, '') : ''
   if (!normalized || normalized.startsWith('/') || normalized.split('/').some(part => !part || part === '.' || part === '..')) {
     throw Object.assign(new Error(`${name}: invalid project document path ${JSON.stringify(path)}`), { status: 400 })
@@ -258,7 +259,7 @@ export async function addProjectDocumentRoot(name, path) {
     const roots = documentRootsToDeclare({ existing: project.documentRoots, projectExists: true })
     let documentRoots
     try {
-      documentRoots = normalizeDocumentRoots([...roots, normalized])
+      documentRoots = normalizeDocumentRoots([...roots, format ? { path: normalized, format } : normalized])
     } catch (error) {
       throw Object.assign(error, { status: 400 })
     }

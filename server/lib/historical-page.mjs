@@ -65,6 +65,8 @@ export async function historicalDocumentForPage(name, hash7, page, project = nul
   const record = project || await readProject(name)
   if (!record) return null
   const column = await liveMarkdownColumnForPage(name, record, page)
+  // A filed Lean document has no historical renderer yet; it is not Markdown.
+  if (column?.format === 'lean') return null
   if (column) {
     // The live route serves this alias from this source file, so history must
     // too. Absent from the version means absent, not "find something close".
@@ -86,6 +88,7 @@ export async function historicalDocumentForRoot(name, hash7, root, project = nul
   const record = project || await readProject(name)
   if (!record) throw new Error(`${name} is not a project, so version ${hash7} of ${root} cannot be rendered`)
   const column = await liveMarkdownColumnForRoot(name, record, root)
+  if (column?.format === 'lean') throw new Error(`${root} is a Lean document; version ${hash7} has no historical page renderer`)
   if (column) return { root, page: column.file || historicalQuartoPagePath(root), renderer: 'markdown', column }
 
   // ONE OUTPUT NAME, ONE DOCUMENT. Marking a cache entry with its root stops

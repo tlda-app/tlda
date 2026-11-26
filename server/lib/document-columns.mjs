@@ -50,7 +50,49 @@ export function markdownColumnFileForSource(path, { defaultColumn = false } = {}
   return String(path || '')
     .replace(/\\/g, '/')
     .replace(/^\/+/, '')
+    // A filed Lean document keeps its extension in its page name, so
+    // `proof.lean` and `proof.md` beside it are two pages, not one.
+    .replace(/\.lean$/i, '.lean.html')
     .replace(/\.(md|markdown)$/i, '.html')
+}
+
+// A Lean file filed as a document (declared with format `lean`, never inferred
+// from its extension) is served lazily beside the Markdown columns, rendered by
+// the Lean leaf renderer instead of markdown-it.
+async function addLeanColumn(columns, { sourceFile, srcDir, title = null, partId = null }) {
+  try {
+    await readSourceScanText(join(srcDir, sourceFile))
+  } catch (error) {
+    if (error?.code === 'ENOENT') return
+    throw error
+  }
+  const outputFile = markdownColumnFileForSource(sourceFile)
+  columns.push({
+    id: partId || sourceFile,
+    format: 'lean',
+    sourceFile,
+    sourceRoot: srcDir,
+    outputFile,
+    file: outputFile,
+    width: DEFAULT_COLUMN_WIDTH,
+    height: DEFAULT_COLUMN_HEIGHT,
+    title: title || posix.basename(sourceFile),
+    metadata: partId ? { partId } : {},
+  })
+}
+
+export async function declaredLeanColumns(name, { project, srcDir = getSourceDir(name), outputFile = null }) {
+  const columns = []
+  // Only an explicit `lean` declaration names one. Reading the declaration
+  // directly keeps another root's legacy format from failing every page.
+  for (const root of Array.isArray(project.documentRoots) ? project.documentRoots : []) {
+    if (root?.format !== 'lean' || typeof root.path !== 'string') continue
+    const path = root.path.replace(/\\/g, '/').replace(/^\.?\//, '')
+    if (!path || path.startsWith('/') || path.split('/').includes('..')) continue
+    if (outputFile !== null && markdownColumnFileForSource(path) !== outputFile) continue
+    await addLeanColumn(columns, { sourceFile: path, srcDir })
+  }
+  return columns
 }
 
 // Any project — regardless of its own top-level format — can have markdown
@@ -103,8 +145,9 @@ export async function listLazyMarkdownColumns(name, { project = null, srcDir = g
   // A shared document's transient part is served at its own address only; it
   // is never listed as one of the project's documents.
   const transient = outputFile === null ? [] : selected(await listProjectPartColumns(name, { srcDir, transient: 'only' }))
-  if (project.format === 'markdown') return [...selected(await listDocumentColumns(name, { project, srcDir })), ...transient]
-  const parts = [...selected(await listProjectPartColumns(name, { srcDir })), ...transient]
+  const lean = await declaredLeanColumns(name, { project, srcDir, outputFile })
+  if (project.format === 'markdown') return [...selected(await listDocumentColumns(name, { project, srcDir })), ...transient, ...lean]
+  const parts = [...selected(await listProjectPartColumns(name, { srcDir })), ...transient, ...lean]
   // A built QMD/TeX page usually has no Markdown counterpart. Do not scan
   // every document's include graph just to establish that absence: a deck
   // request otherwise reads the whole course before serving its built HTML.
@@ -153,6 +196,10 @@ export async function listProjectPartColumns(name, { srcDir: _srcDir = getSource
   for (const part of manifest.parts || []) {
     if ((part.metadata?.transient === true) !== (transient === 'only')) continue
     const sourceFile = String(part.path || part.storage?.path || '').replace(/\\/g, '/')
+    if (/\.lean$/i.test(sourceFile)) {
+      await addLeanColumn(columns, { sourceFile, srcDir: manifestRoot, title: part.title, partId: part.id })
+      continue
+    }
     if (!sourceFile || !/\.(md|markdown)$/i.test(sourceFile)) continue
     await addMarkdownColumn(columns, {
       sourceFile,

@@ -7091,6 +7091,15 @@ app.use('/docs', async (req, res, next) => {
           const sourceBytes = await fs.promises.readFile(join(column.sourceRoot, column.sourceFile))
           const source = sourceBytes.toString('utf8')
           markdownTiming.mark()
+          if (column.format === 'lean') {
+            // A filed Lean document: the same live page, coloured Lean rather
+            // than Markdown. The bridge and title are the Markdown page's.
+            const { renderLeanDocumentHtml } = await import('./lib/lean-source-page.mjs')
+            const html = injectBridge(renderLeanDocumentHtml({ source, title: column.title }), `/docs/${name}/`)
+            res.set('Cache-Control', 'no-cache')
+            markdownTiming.finish()
+            return res.type('html').send(injectChapterTitle(html, column.title, null, null))
+          }
           let macros = {}
           const texBase = /\.tex$/i.test(project.mainFile || '')
             ? basename(project.mainFile, '.tex')

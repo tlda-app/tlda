@@ -1,4 +1,5 @@
 import { leanSourceLocation } from '../../shared/lean-line-reference.mjs'
+import { leanTokens } from '../../shared/lean-highlight.mjs'
 
 function escapeText(text) {
   return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
@@ -39,4 +40,38 @@ export async function sendLeanSourcePage(res, file, { line, endLine }, read) {
   return res.set(headers).type('html').send(`<!doctype html><meta charset="utf-8"><title>${title}</title>
 <style>body{font:1rem/1.5 monospace}mark{scroll-margin-block:25vh}</style>
 <header>${title}</header><pre>${escapeText(before)}${ref.line > 1 ? '\n' : ''}<mark id="L${ref.line}">${escapeText(cited)}</mark>${last < lines.length ? '\n' : ''}${escapeText(after)}${finalNewline ? '\n' : ''}</pre>`)
+}
+
+function escapeAttribute(text) {
+  return escapeText(text).replaceAll('"', '&quot;')
+}
+
+// A Lean file filed as a project document is served at `/docs` like a
+// Markdown document: rendered from the current source on each request,
+// coloured by the official Lean grammar. Each line carries `id="L<n>"`, the
+// fragment a cited Lean line already uses.
+export function renderLeanDocumentHtml({ source, title }) {
+  const lines = leanTokens(source)
+  if (source.endsWith('\n') || !source) lines.pop()
+  const body = lines.map((tokens, index) => `<span class="line" id="L${index + 1}">${tokens.map(token => {
+    const italic = token.fontStyle & 1 ? ';font-style:italic' : ''
+    return `<span style="color:${escapeAttribute(String(token.color || ''))}${italic}">${escapeText(token.content)}</span>`
+  }).join('')}</span>`).join('\n')
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${escapeText(String(title))}</title>
+  <style>
+    html, body { background: transparent; }
+    body { color: #222222; margin: 0; padding: 48px 40px 80px; }
+    pre { margin: 0; font: 0.8rem/1.55 'SF Mono', 'Fira Mono', monospace; white-space: pre; overflow-x: auto; }
+    .line:target { background: rgba(255, 213, 79, 0.35); }
+  </style>
+</head>
+<body data-tlda-lean>
+<pre><code class="language-lean">${body}${source.endsWith('\n') ? '\n' : ''}</code></pre>
+</body>
+</html>`
 }

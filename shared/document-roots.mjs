@@ -2,7 +2,11 @@ import path from 'node:path'
 import { scanMarkdownDeps } from './markdown-deps.mjs'
 import { scanTexDeps } from './tex-deps.mjs'
 
-const DOCUMENT_FORMATS = new Set(['svg', 'png', 'html', 'diff', 'slides', 'markdown', 'qmd', 'pdf'])
+// `lean` is a declared format only: a Lean file a person files as a document
+// (an upload with no live source gets one) is declared with it. It is not in
+// DOCUMENT_EXTENSION_FORMATS below, so a `.lean` file is never inferred to be
+// a document -- the Lean companions beside a paper stay source, not documents.
+const DOCUMENT_FORMATS = new Set(['svg', 'png', 'html', 'diff', 'slides', 'markdown', 'qmd', 'pdf', 'lean'])
 
 export function normalizeDocumentRoots(documentRoots, { mainFile = null, mainFormat = null, existing = [] } = {}) {
   const roots = Array.isArray(documentRoots) ? documentRoots : []
