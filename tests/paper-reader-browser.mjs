@@ -341,6 +341,27 @@ for (const kind of ['desktop', 'mobile']) {
   await context.close()
 }
 
+// Slow-paint control: every page frame's content arrives 1.5 s late. The
+// paper must not claim to be ready before its first page shows; a reader that
+// marks itself ready when pages are merely placed fails here every time.
+{
+  const { context, page } = await visitor('desktop')
+  await context.addInitScript(() => {
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'srcdoc')
+    Object.defineProperty(HTMLIFrameElement.prototype, 'srcdoc', { configurable: true, get: descriptor.get,
+      set(value) { setTimeout(() => descriptor.set.call(this, value), 1500) } })
+    const setAttribute = Element.prototype.setAttribute
+    Element.prototype.setAttribute = function (name, value) {
+      if (this instanceof HTMLIFrameElement && name.toLowerCase() === 'srcdoc') { setTimeout(() => setAttribute.call(this, name, value), 1500); return }
+      return setAttribute.call(this, name, value)
+    }
+  })
+  await openFromWebsite(page)
+  const first = await visiblePages(page)
+  check('slow-paint control: the first sample after ready shows the first page', shows(first, 1), JSON.stringify(first))
+  await context.close()
+}
+
 // Slice 3: cold opens and repeated proof jumps at both widths, with the
 // browser's CPU throttled to stand in for a loaded or slower device. A cold
 // open lasts until the first page's body shows ink; a jump until the card
