@@ -1,0 +1,88 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, relative } from 'node:path'
+import test from 'node:test'
+import { PAPER_SNAPSHOT_FILE, pageReading, stagePaperSnapshot } from '../cli/lib/publish-paper-snapshot.mjs'
+
+const sha = text => createHash('sha256').update(text).digest('hex')
+const revision = 'b'.repeat(40), input = 'c'.repeat(40)
+const lean = '-- ---- \\ref{lem:x} (statement) ----\n-- > A sentence.\ntheorem t : True := trivial\n'
+
+function server({ lean: served = lean, revisions = [revision, revision], extra = {} } = {}) {
+  const entry = { path: 'checks/main/reading.lean', sha256: sha(lean), label: 'lem:x', part: '(statement)', startLine: 1, endLine: 3,
+    file: 'main.tex', paperSha256: 'd'.repeat(64), paperLine: 2, y: 10, anchor: 'lemma.1', status: 'matched' }
+  const reading = { project: 'paper', root: 'main.tex', target: 'main', page: 1, revision, sourceRevision: revision, input, dvi: 'e'.repeat(64), entries: [entry] }
+  const svg = `<svg viewBox="0 0 612 792"><metadata id="tlda-lean-reading">${JSON.stringify(reading).replaceAll('&', '&amp;').replaceAll('<', '&lt;')}</metadata><text>page</text></svg>`
+  const records = revisions.map(sourceRevision => ({ name: 'paper', title: 'Paper', mainFile: 'main.tex', format: 'svg', pages: 1,
+    targets: [{ texBase: 'main', mainFile: 'main.tex', pages: 1 }], sourceFormat: 'tex', renderer: 'latex', documentFormat: 'paged',
+    buildStatus: 'success', sourceRevision, builtSaves: [{ private: 'not published' }], directory: '/private/path' }))
+  const routes = {
+    '/docs/paper/document-manifest.json': JSON.stringify({ version: 1, kind: 'tlda-document', pages: [{ file: 'main-page-1.svg', width: 612, height: 792 }], view: { kind: 'svg-pages' } }),
+    '/docs/paper/main-page-1.svg': svg,
+    '/docs/paper/main.pdf': '%PDF-1.5 fixture',
+    [`/api/projects/paper/history/shadow/source?version=${revision}&file=checks%2Fmain%2Freading.lean`]: JSON.stringify({ project: 'paper', version: revision, sourceRevision: revision, input, file: 'checks/main/reading.lean', content: served }),
+    ...extra,
+  }
+  const requested = []
+  let reads = 0
+  const fetchImpl = async url => {
+    const path = url.replace('http://server', '')
+    requested.push(path)
+    if (path === '/api/projects/paper') return new Response(JSON.stringify(records[Math.min(reads++, records.length - 1)]))
+    return path in routes ? new Response(routes[path]) : new Response('missing', { status: 404 })
+  }
+  return { fetchImpl, requested }
+}
+
+function dist() {
+  const dir = mkdtempSync(join(tmpdir(), 'paper-dist-'))
+  mkdirSync(join(dir, 'assets'))
+  writeFileSync(join(dir, 'classroom.html'), '<html><head><script type="module" src="/assets/classroom.js"></script></head><body></body></html>')
+  writeFileSync(join(dir, 'index.html'), 'the writing app shell')
+  writeFileSync(join(dir, 'assets', 'classroom.js'), 'reader')
+  writeFileSync(join(dir, 'assets', 'classroom.js.map'), 'map')
+  return dir
+}
+
+const files = root => {
+  const out = []
+  const walk = dir => { for (const entry of readdirSync(dir, { withFileTypes: true })) { const path = join(dir, entry.name); if (entry.isDirectory()) walk(path); else out.push(relative(root, path)) } }
+  walk(root)
+  return out.sort()
+}
+
+test('stages exactly the pages, PDF, cited Lean source, manifests and reader shell', async t => {
+  const distDir = dist()
+  const { fetchImpl, requested } = server()
+  const { staging, snapshot } = await stagePaperSnapshot({ serverUrl: 'http://server', project: 'paper', revision, basePath: '/papers/paper/x/', distDir, fetchImpl })
+  t.after(() => { rmSync(staging, { recursive: true, force: true }); rmSync(distDir, { recursive: true, force: true }) })
+  assert.deepEqual(files(staging), ['app.html', 'assets/classroom.js', 'document-manifest.json', 'main-page-1.svg', 'main.pdf', 'manifest.json',
+    'page-info.json', PAPER_SNAPSHOT_FILE, 'source/checks/main/reading.lean'])
+  assert.equal(readFileSync(join(staging, 'source/checks/main/reading.lean'), 'utf8'), lean)
+  const manifest = JSON.parse(readFileSync(join(staging, 'manifest.json'), 'utf8'))
+  assert.deepEqual(Object.keys(manifest.documents.paper).sort(), ['documentFormat', 'format', 'mainFile', 'name', 'pages', 'renderer', 'sourceFormat', 'sourceRevision', 'targets', 'title'])
+  assert.equal(JSON.stringify(manifest).includes('/private/path'), false, 'private record fields stay out')
+  const shell = readFileSync(join(staging, 'app.html'), 'utf8')
+  assert.match(shell, /"publication":"paper"/)
+  assert.match(shell, /"pages":"files"/)
+  assert.match(shell, /src="\/papers\/paper\/x\/assets\/classroom\.js"/)
+  assert.equal(snapshot.files.find(file => file.path === 'main.pdf').sha256, sha('%PDF-1.5 fixture'))
+  assert.equal(snapshot.rootSha256, sha(JSON.stringify(snapshot.files)))
+  assert.deepEqual(requested.filter(path => !path.startsWith('/docs/') && path !== '/api/projects/paper'), [requested.find(path => path.includes('/history/shadow/source'))], 'only the cited source is read from history')
+})
+
+test('refuses a revision the server is not serving, a moved revision and a Lean file that differs from the citation', async () => {
+  const distDir = dist()
+  try {
+    await assert.rejects(stagePaperSnapshot({ serverUrl: 'http://server', project: 'paper', revision: 'a'.repeat(40), basePath: '/p/', distDir, fetchImpl: server().fetchImpl }), /serves revision b{40}.*not the requested a{40}/)
+    await assert.rejects(stagePaperSnapshot({ serverUrl: 'http://server', project: 'paper', revision, basePath: '/p/', distDir, fetchImpl: server({ revisions: [revision, 'f'.repeat(40)] }).fetchImpl }), /moved from b{40} to f{40} while staging/)
+    await assert.rejects(stagePaperSnapshot({ serverUrl: 'http://server', project: 'paper', revision, basePath: '/p/', distDir, fetchImpl: server({ lean: lean + '-- changed\n' }).fetchImpl }), /has SHA-256 .* but the paper cites/)
+  } finally { rmSync(distDir, { recursive: true, force: true }) }
+})
+
+test('reads the reading record a rendered page carries', () => {
+  assert.equal(pageReading('<svg></svg>'), null)
+  assert.deepEqual(pageReading('<svg><metadata id="tlda-lean-reading">{"a":"x &lt; y &amp; z"}</metadata></svg>'), { a: 'x < y & z' })
+})

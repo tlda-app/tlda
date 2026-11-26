@@ -21,6 +21,7 @@ export interface ActiveConfig {
   basePath: string // normalized path where this destination serves its copy
   publicationUrl?: string // exact declared base selected by a portable publication shell
   classroomCourseUrl?: string // published course destination when the backend omits public content
+  publication?: 'paper' // a published paper snapshot, read signed-out from its own files
 }
 
 const injected = (typeof window !== 'undefined'
