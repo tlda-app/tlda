@@ -221,22 +221,23 @@ async function stageReaderShell({ staging, distDir, basePath, project, revision 
 
 const REFERENCE = /(?:["'`(]|\bsrc=|\bhref=)\s*["']?((?:\.{1,2}\/|\/)?(?:[\w.-]+\/)*[\w.-]+\.(?:js|mjs|css|woff2?|ttf|otf|wasm|png|svg|json))(?=["'`)?#])/g
 
-// A reference resolved to one exact path in the build: root-relative ("/x",
-// or "assets/x" as Vite's preload list writes it) or relative to the file
-// that names it ("./x", "../x", or a bare name, as new URL(name,
-// import.meta.url) writes it). Never a match on a file name alone.
+// A reference resolved to the one exact path in the build it means:
+// root-relative ("/x", or "assets/x" as Vite's preload list writes it,
+// relative to the build root) or relative to the file that names it ("./x",
+// "../x", or a bare name, as new URL(name, import.meta.url) writes it).
+// Never a match on a file name alone, and never a second guess: an
+// "assets/" reference the build root does not hold refuses the snapshot.
 function resolveReference(reference, from, built) {
   const fromDir = from.includes('/') ? from.slice(0, from.lastIndexOf('/') + 1) : ''
-  const candidates = reference.startsWith('/') ? [reference.slice(1)]
-    : reference.startsWith('./') || reference.startsWith('../') ? [fromDir + reference]
-      : reference.startsWith('assets/') ? [reference, fromDir + reference] : [fromDir + reference]
-  return candidates.map(path => {
-    const parts = []
-    for (const part of path.split('/')) {
-      if (part === '..') { if (!parts.length) return null; parts.pop() } else if (part && part !== '.') parts.push(part)
-    }
-    return parts.join('/')
-  }).filter(path => path && built.has(path))
+  const rootRelative = reference.startsWith('/') || reference.startsWith('assets/')
+  const parts = []
+  for (const part of (rootRelative ? reference.replace(/^\//, '') : fromDir + reference).split('/')) {
+    if (part === '..') { if (!parts.length) return null; parts.pop() } else if (part && part !== '.') parts.push(part)
+  }
+  const path = parts.join('/')
+  if (built.has(path)) return path
+  if (reference.startsWith('assets/')) throw new Error(`Paper snapshot: ${from} preloads ${reference}, which the build root does not hold; nothing staged`)
+  return null
 }
 
 async function readerClosure(distDir, shellSource, excluded) {
@@ -254,11 +255,10 @@ async function readerClosure(distDir, shellSource, excluded) {
   while (pending.length) {
     const { from, text } = pending.pop()
     for (const match of text.matchAll(REFERENCE)) {
-      for (const path of resolveReference(match[1], from, built)) {
-        if (reached.has(path) || excluded(path)) continue
-        reached.add(path)
-        if (/\.(?:js|mjs|css)$/.test(path)) pending.push({ from: path, text: await readFile(join(distDir, path), 'utf8') })
-      }
+      const path = resolveReference(match[1], from, built)
+      if (!path || reached.has(path) || excluded(path)) continue
+      reached.add(path)
+      if (/\.(?:js|mjs|css)$/.test(path)) pending.push({ from: path, text: await readFile(join(distDir, path), 'utf8') })
     }
   }
   return [...reached].sort()

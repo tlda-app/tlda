@@ -47,7 +47,9 @@ function dist() {
   mkdirSync(join(dir, 'assets'))
   writeFileSync(join(dir, 'classroom.html'), '<html><head><script type="module" src="/assets/classroom-a1.js"></script></head><body></body></html>')
   writeFileSync(join(dir, 'index.html'), '<script type="module" src="/assets/app-b2.js"></script>')
-  writeFileSync(join(dir, 'assets', 'classroom-a1.js'), 'import "./shared-c3.js"; reader')
+  // Vite's preload list names its chunks from the build root.
+  writeFileSync(join(dir, 'assets', 'classroom-a1.js'), 'import "./shared-c3.js"; const deps = ["assets/lazy-e5.js"]; reader')
+  writeFileSync(join(dir, 'assets', 'lazy-e5.js'), 'the preloaded chunk')
   writeFileSync(join(dir, 'assets', 'shared-c3.js'), 'url("font-d4.woff2")')
   writeFileSync(join(dir, 'assets', 'font-d4.woff2'), 'font')
   writeFileSync(join(dir, 'assets', 'app-b2.js'), 'the writing app')
@@ -55,6 +57,9 @@ function dist() {
   // Built files that share a name with reached ones but sit elsewhere.
   mkdirSync(join(dir, 'assets', 'old'))
   writeFileSync(join(dir, 'assets', 'old', 'shared-c3.js'), 'an unrelated build file')
+  // The same reference read against the naming file's directory: other bytes.
+  mkdirSync(join(dir, 'assets', 'assets'))
+  writeFileSync(join(dir, 'assets', 'assets', 'lazy-e5.js'), 'unrelated bytes at the directory-relative path')
   mkdirSync(join(dir, 'legacy'))
   writeFileSync(join(dir, 'legacy', 'font-d4.woff2'), 'an unrelated font')
   return dir
@@ -72,9 +77,10 @@ test('stages exactly the pages, PDF, cited Lean source, manifests and reader she
   const { fetchImpl, requested } = server()
   const { staging, snapshot } = await stagePaperSnapshot({ serverUrl: 'http://server', project: 'paper', revision, basePath: '/papers/paper/x/', distDir, fetchImpl })
   t.after(() => { rmSync(staging, { recursive: true, force: true }); rmSync(distDir, { recursive: true, force: true }) })
-  assert.deepEqual(files(staging), ['app.html', 'assets/classroom-a1.js', 'assets/font-d4.woff2', 'assets/shared-c3.js', 'document-manifest.json',
+  assert.deepEqual(files(staging), ['app.html', 'assets/classroom-a1.js', 'assets/font-d4.woff2', 'assets/lazy-e5.js', 'assets/shared-c3.js', 'document-manifest.json',
     'main-page-1.svg', 'main-page-2.svg', 'main.pdf', 'manifest.json', 'page-info.json', PAPER_SNAPSHOT_FILE, 'source/checks/main/reading.lean'])
   assert.equal(readFileSync(join(staging, 'source/checks/main/reading.lean'), 'utf8'), lean)
+  assert.equal(readFileSync(join(staging, 'assets/lazy-e5.js'), 'utf8'), 'the preloaded chunk', 'the build-root chunk, not the directory-relative one')
   const manifest = JSON.parse(readFileSync(join(staging, 'manifest.json'), 'utf8'))
   assert.deepEqual(JSON.parse(readFileSync(join(staging, 'document-manifest.json'), 'utf8')), { version: 1, kind: 'tlda-document',
     pages: [{ file: 'main-page-1.svg', width: 612, height: 792 }, { file: 'main-page-2.svg', width: 612, height: 792 }], view: { kind: 'svg-pages' } }, 'only the page list and view kind')
@@ -98,6 +104,15 @@ test('refuses a revision the server is not serving, a moved revision and a Lean 
     await assert.rejects(stagePaperSnapshot({ serverUrl: 'http://server', project: 'paper', revision, basePath: '/p/', distDir, fetchImpl: server({ lean: lean + '-- changed\n' }).fetchImpl }), /has SHA-256 .* but the paper cites/)
     await assert.rejects(stagePaperSnapshot({ serverUrl: 'http://server', project: 'paper', revision, basePath: '/p/', distDir, fetchImpl: server({ secondInput: '9'.repeat(40) }).fetchImpl }),
       /checks\/main\/reading\.lean is cited as input c{40} .*main-page-1\.svg lem:1.* and as input 9{40} .*main-page-2\.svg lem:2/, 'two producers of one path refuse; neither is kept')
+  } finally { rmSync(distDir, { recursive: true, force: true }) }
+})
+
+test('refuses a preload the build root does not hold, even when the directory-relative path exists', async () => {
+  const distDir = dist()
+  try {
+    rmSync(join(distDir, 'assets', 'lazy-e5.js'))
+    await assert.rejects(stagePaperSnapshot({ serverUrl: 'http://server', project: 'paper', revision, basePath: '/p/', distDir, fetchImpl: server().fetchImpl }),
+      /assets\/classroom-a1\.js preloads assets\/lazy-e5\.js, which the build root does not hold/)
   } finally { rmSync(distDir, { recursive: true, force: true }) }
 })
 
