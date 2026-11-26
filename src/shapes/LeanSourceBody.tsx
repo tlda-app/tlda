@@ -5,7 +5,7 @@ import { readCompanion, readQuote, readingFraction, readingPage, returnEntry, ty
 import { requestReading } from '../leanReadingRequest'
 import { renderReadingPassage } from '../readingQuoteMath'
 import { LEAN_HEADER, LEAN_LINE, leanPage } from '../classroom/paperLeanSource'
-import { textWidth } from '../classroom/paperLeanCitation'
+import { textWidth } from '../classroom/paperLeanCard'
 import { fetchCrefNames } from '../docInfoCache'
 
 function PaperReturn({ link, timestamp }: { link: PaperLink; timestamp?: number }) {
@@ -64,15 +64,14 @@ function useCrefNames(link: PaperLink) {
     return String(shape?.type) === 'svg-page' && !p?.compareRef && !p?.compareHash7
   }, [editor, shapeId])
   const same = current && !!returnEntry(link, readingPage(link.project, svg))
-  const [names, setNames] = useState<Record<string, string> | null>(null)
+  const [named, setNamed] = useState<{ link: PaperLink; names: Record<string, string> } | null>(null)
   useEffect(() => {
-    setNames(null)
     if (!same) return
     let active = true
-    void fetchCrefNames(link.project, link.target).then(found => { if (active) setNames(found) })
+    void fetchCrefNames(link.project, link.target).then(names => { if (active) setNamed({ link, names }) })
     return () => { active = false }
-  }, [same, link.project, link.target])
-  return names
+  }, [same, link])
+  return same && named?.link === link ? named.names : null
 }
 
 /** A section of the ordinary text card, opened at its exact author line. */

@@ -7,7 +7,8 @@ import { PAGE_GAP } from '../layoutConstants'
 import { readingFraction, readingPage, type ReadingEntry, type ReadingPage } from '../leanReading'
 import { CLASSROOM_SHAPE_UTILS } from './classroomShapeUtils'
 import { LEAN_LINE, LEAN_TEXT_LEFT, leanPage, type LeanReference } from './paperLeanSource'
-import { CitationGroup, CitationLink, besideOpenCards, cardId, textWidth, type CardKey } from './paperLeanCitation'
+import { CitationGroup, CitationLink } from './paperLeanCitation'
+import { besideOpenCards, cardId, textWidth, type CardKey } from './paperLeanCard'
 
 // A published paper: one immutable snapshot of one paged document, read by a
 // signed-out visitor. It makes no Classroom, course, sync or workspace request;

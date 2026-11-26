@@ -17,14 +17,14 @@ export function LeanReadingLinks({ project, shapeId, svgText, columnVersion, wid
   const [layout, setLayout] = useState<{ page: ReadingPage; points: ({ x: number; y: number } | null)[] } | null>(null)
   // What \Cref prints for each label, from the current build's theorem map. A
   // comparison column shows another build, whose names that map does not give.
-  const [names, setNames] = useState<Record<string, string>>({})
+  const [named, setNamed] = useState<{ page: ReadingPage; names: Record<string, string> } | null>(null)
   useEffect(() => {
-    setNames({})
     if (!page || columnVersion) return
     let active = true
-    void fetchCrefNames(page.project, page.target).then(found => { if (active) setNames(found) })
+    void fetchCrefNames(page.project, page.target).then(names => { if (active) setNamed({ page, names }) })
     return () => { active = false }
   }, [page, columnVersion])
+  const names = named && named.page === page && !columnVersion ? named.names : {}
   useEffect(() => {
     if (!page) return
     // The parent injects the SVG after commit. Measure only this linked page,

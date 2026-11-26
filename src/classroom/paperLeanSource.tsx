@@ -7,9 +7,10 @@
 import { leanTokens } from '../../shared/lean-highlight.mjs'
 
 export const LEAN_LINE = 18
-const HEADER = 64, PAD = 10, WIDTH = 560
 /** A card's own width, and the height above its first line, in its pixels. */
-export const LEAN_WIDTH = WIDTH, LEAN_HEADER = HEADER + PAD
+export const LEAN_WIDTH = 560
+export const LEAN_HEADER = 74
+const HEADER = 64, PAD = 10, WIDTH = LEAN_WIDTH
 
 const escape = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 

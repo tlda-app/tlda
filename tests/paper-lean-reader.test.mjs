@@ -89,11 +89,12 @@ test('open and return through the ordinary card, with independent versions and s
   }
   // The shared leaf the published reader uses, and the current build's \Cref names.
   const leanSource = load('../src/classroom/paperLeanSource.tsx', { '../leanHighlight': load('../src/leanHighlight.ts', {}) })
-  const citation = load('../src/classroom/paperLeanCitation.tsx', { tldraw, './paperLeanSource': leanSource, './paperLean.css': {} })
+  const leanCard = load('../src/classroom/paperLeanCard.ts', { tldraw, './paperLeanSource': leanSource })
+  const citation = load('../src/classroom/paperLeanCitation.tsx', { './paperLeanSource': leanSource, './paperLean.css': {} })
   const crefNames = { 'eq:step': 'Equation (1)' }
   const docInfo = { fetchCrefNames: async () => crefNames }
   const common = { tldraw, '../leanReading': reading, '../leanReadingRequest': { requestReading },
-    '../classroom/paperLeanSource': leanSource, '../classroom/paperLeanCitation': citation, '../docInfoCache': docInfo }
+    '../classroom/paperLeanSource': leanSource, '../classroom/paperLeanCitation': citation, '../classroom/paperLeanCard': leanCard, '../docInfoCache': docInfo }
   const { LeanSourceBody } = load('../src/shapes/LeanSourceBody.tsx', { ...common, '../readingQuoteMath': load('../src/readingQuoteMath.ts', {}),
     '../stores/svgTextStore': store })
   const shared = load('../src/shapes/SharedFileBody.tsx', { tldraw, './LeanSourceBody': { LeanSourceBody } })
