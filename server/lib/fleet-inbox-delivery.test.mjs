@@ -137,7 +137,7 @@ test('chat and roster expose broker channel health without changing awake or res
       reply: msg => msg.op === 'notification-symptom' && holdWake ? wakeFinished : { ok: true },
     })
     daemon.socket.send({ type: 'process-liveness', agent_id: 'fleet:recipient', alive: true })
-    const roster = async () => (await getJson(`https://127.0.0.1:${port}/api/fleet-table?filter=recipient`)).agents[0]
+    const roster = async () => (await getJson(`https://127.0.0.1:${port}/api/fleet-table?filter=recipient`)).agents.find(agent => agent.id === 'fleet:recipient')
     let row
     const deadline = Date.now() + 15_000
     do {
@@ -270,7 +270,7 @@ test('chat and roster expose broker channel health without changing awake or res
     const recoveryDeadline = Date.now() + 15_000
     do {
       row = await roster()
-      if (row.channel_health.symptom === null) break
+      if (row.channel_health?.symptom === null) break
       await sleep(50)
     } while (Date.now() < recoveryDeadline)
     assert.equal(row.channel_health.symptom, null)
@@ -305,8 +305,9 @@ test('chat and roster expose broker channel health without changing awake or res
       assert.deepEqual(published, [])
     })
     const truth = await getJson(`https://127.0.0.1:${port}/api/fleet-roster-truth?filter=recipient`)
-    assert.equal(truth.agents[0].channel_health.symptom, null)
-    assert.equal(truth.agents[0].status, 'awake')
+    const recipientTruth = truth.agents.find(agent => agent.id === 'fleet:recipient')
+    assert.equal(recipientTruth.channel_health.symptom, null)
+    assert.equal(recipientTruth.status, 'awake')
     const reported = daemon.rpcs.find(rpc => rpc.op === 'notification-symptom')
     assert.equal(reported?.params.symptom, 'no-channel')
     assert.equal(reported.params.observed_at, receipt.channel_health.observed_at)
