@@ -7,9 +7,13 @@ import { diskMemberPaths } from '../../shared/markdown-deps.mjs'
 import { localLeanImports, symbolicCompanionAssociations, symbolicPaperSources } from '../../shared/tex-deps.mjs'
 import { texRenderRoots } from './build-runner.mjs'
 import { readingBlocksFor, readingIndex } from './lean-reading.mjs'
+import { leanCheckRecordPath } from '../../shared/lean-check-record.mjs'
 import { shouldBuildOnPush } from './build-decision.mjs'
 
-export const candidateReadingChange = file => file === '.closure' || file.endsWith('.lean')
+// A companion's check record is part of its reading: a new record changes the
+// status the page shows, though no Lean or TeX byte changed.
+const isCheckRecord = file => file.endsWith('.lean-check.json')
+export const candidateReadingChange = file => file === '.closure' || file.endsWith('.lean') || isCheckRecord(file)
 
 function regularFiles(entries) {
   return new Map(entries.filter(e => /^100(644|755)$/.test(e.mode)).map(e => [e.path, e.sha256]))
@@ -18,7 +22,7 @@ function regularFiles(entries) {
 async function admittedLean(git, revision, input, frozen) {
   if (!revision) return new Map()
   const accepted = revision === input ? frozen : await git.readManifest(revision)
-  const regular = regularFiles(accepted.filter(e => e.path.endsWith('.lean')))
+  const regular = regularFiles(accepted.filter(e => e.path.endsWith('.lean') || isCheckRecord(e.path)))
   return new Map(frozen.filter(e => regular.get(e.path) === e.sha256 && /^100(644|755)$/.test(e.mode))
     .map(e => [e.path, e.sha256]))
 }
@@ -67,7 +71,7 @@ function snapshotPaper(files, text) {
 // already staged the new build tree. Old or deleted blobs are fetched in
 // batches only when reached. Nothing here checks out either revision.
 async function membership(project, git, version, files, admitted, staged, source, contents, associations) {
-  const candidates = [...admitted.keys()].filter(path => path.startsWith('checks/'))
+  const candidates = [...admitted.keys()].filter(path => path.startsWith('checks/') && path.endsWith('.lean'))
   if (!candidates.length) return new Map()
   const needed = new Map()
   const text = entry => {
@@ -98,7 +102,14 @@ async function membership(project, git, version, files, admitted, staged, source
         if (!companions.length) continue
         const owners = symbolicCompanionAssociations(reached, companions,
           { mainFile: root, documentRoots: roots, siblingSources: siblingFiles() })
-        if (owners.length) associations?.set(root, { sources: reached, companions, associations: owners })
+        const records = new Map()
+        for (const path of new Set(owners.map(owner => owner.path))) {
+          const recordPath = leanCheckRecordPath(path), blob = admitted.get(recordPath)
+          if (!blob || !tree.file(recordPath, excluded)) continue
+          members.set(root + '\0' + recordPath, blob)
+          records.set(path, text({ path: recordPath, sha256: blob }))
+        }
+        if (owners.length) associations?.set(root, { sources: reached, companions, associations: owners, records })
         const pending = owners.map(owner => owner.path)
         while (pending.length) {
           const path = pending.pop(), key = root + '\0' + path, blob = admitted.get(path)

@@ -1,0 +1,92 @@
+// A Lean check record is evidence, never authority: what one real Lean run
+// reported about the endpoints of a companion file's reading blocks. It is
+// written beside the companion as `<companion>.lean-check.json` by the
+// `scripts/lean-check.mjs` producer, and read by the paper's Lean reading
+// metadata to show each attached claim's status.
+//
+// {
+//   "version": 1, "toolchain": "leanprover/lean4:v4.x.y", "file": "<companion path>",
+//   "sha256": "<sha256 of the companion bytes checked>", "revision": "<source revision, if known>",
+//   "checkedAt": "<ISO time>", "ok": true, "error": "<first Lean error, with position>"?,
+//   "endpoints": [ { "label": "<tex label>", "name": "<fully qualified decl>",
+//     "statement": "<Lean's pretty-printed type>", "axioms": ["..."], "sorry": false,
+//     "error": "<first Lean error in this endpoint, with position>"? } ]
+// }
+
+// The axioms every classical Lean proof may use. Anything else an endpoint
+// depends on is a named external input, shown as assumed.
+export const STANDARD_AXIOMS = new Set(['propext', 'Classical.choice', 'Quot.sound'])
+const SORRY = 'sorryAx'
+
+const isString = value => typeof value === 'string'
+
+/** The record, or `{ error }` naming what is wrong with it. */
+export function parseLeanCheckRecord(text) {
+  let record
+  try { record = JSON.parse(text) } catch (error) { return { error: `not JSON: ${error.message}` } }
+  if (!record || typeof record !== 'object' || Array.isArray(record)) return { error: 'not an object' }
+  if (record.version !== 1) return { error: `unsupported version ${JSON.stringify(record.version)}` }
+  if (!isString(record.toolchain) || !record.toolchain) return { error: 'missing toolchain' }
+  if (!isString(record.file) || !record.file) return { error: 'missing file' }
+  if (!isString(record.sha256) || !/^[a-f0-9]{64}$/.test(record.sha256)) return { error: 'missing or malformed sha256' }
+  if (typeof record.ok !== 'boolean') return { error: 'missing ok' }
+  if (!Array.isArray(record.endpoints)) return { error: 'missing endpoints' }
+  for (const [index, endpoint] of record.endpoints.entries()) {
+    if (!endpoint || typeof endpoint !== 'object') return { error: `endpoint ${index} is not an object` }
+    if (!isString(endpoint.label) || !endpoint.label) return { error: `endpoint ${index} has no label` }
+    if (!isString(endpoint.name) || !endpoint.name) return { error: `endpoint ${index} has no name` }
+    if (endpoint.axioms !== undefined && !(Array.isArray(endpoint.axioms) && endpoint.axioms.every(isString))) {
+      return { error: `endpoint ${index} has malformed axioms` }
+    }
+  }
+  return { record }
+}
+
+/**
+ * The status of one reading block's endpoint.
+ *
+ * - not-checked: no record, or no endpoint for the label.
+ * - stale: the record checked other bytes than the companion holds now.
+ * - check-failed: the run failed for this endpoint (it did not elaborate, or
+ *   the run as a whole failed); never shown as partial.
+ * - partial: it elaborated with an admitted gap (`sorryAx`), or the block
+ *   covers only a named part of the claim (its header's `part` text).
+ * - checked: otherwise; nonstandard axioms are listed in `assumes`.
+ *
+ * Every status carries the declaration name where one exists, and the checked
+ * revision and toolchain where a record exists.
+ */
+export function leanCheckStatus({ record = null, label, part = '', currentSha256, currentRevision = null, declaration = null }) {
+  const endpoint = record?.endpoints.find(item => item.label === label) || null
+  const base = {
+    label,
+    name: endpoint?.name || declaration || null,
+    toolchain: record?.toolchain || null,
+    checkedRevision: record?.revision || null,
+    checkedSha256: record?.sha256 || null,
+    checkedAt: record?.checkedAt || null,
+    currentSha256,
+    currentRevision,
+    statement: endpoint?.statement || null,
+    assumes: [],
+    error: null,
+    part: null,
+    admitted: false,
+  }
+  if (!endpoint) return { ...base, status: 'not-checked' }
+  if (record.sha256 !== currentSha256) return { ...base, status: 'stale' }
+  const error = endpoint.error || (record.ok ? null : record.error || 'the Lean run failed')
+  if (error || !endpoint.statement) return { ...base, status: 'check-failed', error: error || `${endpoint.name} did not elaborate` }
+  const axioms = endpoint.axioms || []
+  const assumes = axioms.filter(name => name !== SORRY && !STANDARD_AXIOMS.has(name))
+  const admitted = endpoint.sorry === true || axioms.includes(SORRY)
+  if (admitted || part) {
+    return { ...base, status: 'partial', assumes, part: part || null, admitted }
+  }
+  return { ...base, status: 'checked', assumes }
+}
+
+/** The record's sibling path for a companion file. */
+export function leanCheckRecordPath(companionPath) {
+  return `${companionPath}.lean-check.json`
+}

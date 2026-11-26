@@ -8,6 +8,7 @@ import { open } from 'node:fs/promises'
 import { join } from 'node:path'
 import { scanTexDependencyClosure } from '../../shared/tex-deps.mjs'
 import { parseSymbolicBlocks, readingsInHeader, texReadingScopes, matchReadingQuotes } from '../../shared/symbolic-reading.mjs'
+import { leanCheckRecordPath, leanCheckStatus, parseLeanCheckRecord } from '../../shared/lean-check-record.mjs'
 
 const commit = /^[a-f0-9]{40}$/
 const digest = bytes => createHash('sha256').update(bytes).digest('hex')
@@ -33,13 +34,19 @@ export async function acceptedReadingFiles(repoDir, revision, paths, input = rev
   return new Set([...accepted].filter(([path, blob]) => frozen.get(path) === blob).map(([path]) => path))
 }
 
-export function readingBlocksFor({ sources, companions, associations }) {
+// `records` maps a companion path to the text of its Lean check record
+// (`<companion>.lean-check.json`), when the accepted tree holds one. Each block
+// carries the status of its endpoint under `check`; a malformed record checks
+// nothing and is reported as the block's error.
+export function readingBlocksFor({ sources, companions, associations, records = new Map() }) {
   const blocks = []
   const scopes = new Map()
   for (const companion of companions) {
     const owned = associations.filter(a => a.path === companion.file)
     if (!owned.length) continue
     const sha256 = digest(companion.content)
+    const recordText = records.get(companion.file)
+    const parsed = recordText === undefined ? null : parseLeanCheckRecord(recordText)
     for (const block of parseSymbolicBlocks(companion.content).flatMap(readingsInHeader)) {
       const file = owned.find(a => a.label === block.label)?.file
       if (!file) continue
@@ -51,23 +58,30 @@ export function readingBlocksFor({ sources, companions, associations }) {
       const definition = scope.labels.find(l => l.label === block.label)
       if (!definition) continue
       const match = matchReadingQuotes(scope.text, definition.ranges, block.quotes)
+      const check = parsed?.error
+        ? { ...leanCheckStatus({ label: block.label, part: block.part, currentSha256: sha256 }), error: `${leanCheckRecordPath(companion.file)}: ${parsed.error}` }
+        : leanCheckStatus({ record: parsed?.record, label: block.label, part: block.part, currentSha256: sha256 })
       blocks.push({ path: companion.file, sha256, label: block.label, part: block.part,
         startLine: block.startLine, endLine: block.endLine, file, paperSha256, definitionLine: definition.line,
         passageLine: match.quotes[0]?.sourceLine,
-        status: match.status === 'differs' && !match.quotes.some(q => q.sourceLine) ? 'unplaced' : match.status })
+        status: match.status === 'differs' && !match.quotes.some(q => q.sourceLine) ? 'unplaced' : match.status,
+        check })
     }
   }
   return blocks
 }
 
 export async function collectReadingBlocks(source, root, documentRoots, readAccepted) {
-  let blocks = []
-  if (!readAccepted || !existsSync(join(source, 'checks'))) return blocks
-  scanTexDependencyClosure(root, source, { documentRoots, onCompanions: association => { blocks = readingBlocksFor(association) } })
-  if (!blocks.length) return []
-  const paths = [...new Set(blocks.map(block => block.path))]
-  const admitted = await readAccepted(paths)
-  return blocks.filter(block => admitted.has(block.path))
+  let association = null
+  if (!readAccepted || !existsSync(join(source, 'checks'))) return []
+  scanTexDependencyClosure(root, source, { documentRoots, onCompanions: found => { association = found } })
+  if (!association || !readingBlocksFor(association).length) return []
+  const paths = [...new Set(association.companions.map(companion => companion.file))]
+  // A check record is read only from the accepted tree, like its companion.
+  const admitted = await readAccepted([...paths, ...paths.map(leanCheckRecordPath)])
+  const records = new Map(paths.filter(path => admitted.has(leanCheckRecordPath(path)) && existsSync(join(source, leanCheckRecordPath(path))))
+    .map(path => [path, readFileSync(join(source, leanCheckRecordPath(path)), 'utf8')]))
+  return readingBlocksFor({ ...association, records }).filter(block => admitted.has(block.path))
 }
 
 export function readingIndex(identity, blocks, labels, positions, dviPath, { dvi, keepEmpty = false } = {}) {
