@@ -4,7 +4,7 @@
 // the paper's quotation diverging. It is
 // the source as published; nothing here claims it compiles.
 
-import { leanTokens } from '../leanHighlight'
+import { leanTokens } from '../../shared/lean-highlight.mjs'
 
 export const LEAN_LINE = 18
 const HEADER = 64, PAD = 10, WIDTH = 560

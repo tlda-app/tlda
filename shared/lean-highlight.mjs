@@ -27,7 +27,11 @@ const theme = {
 
 let highlighter = null
 
-/** Lines of coloured tokens for Lean source. */
+/**
+ * Lines of coloured tokens for Lean source.
+ * @param {string} code
+ * @returns {import('@shikijs/core').ThemedToken[][]}
+ */
 export function leanTokens(code) {
   highlighter ??= createHighlighterCoreSync({ themes: [theme], langs: [leanCommentMarkdown, ...lean], engine: createJavaScriptRegexEngine() })
   return highlighter.codeToTokens(code, { lang: 'lean', theme: 'tlda-source' }).tokens
