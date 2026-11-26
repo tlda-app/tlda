@@ -177,14 +177,21 @@ export async function stagePaperSnapshot({ serverUrl, project, revision, basePat
   const pdf = `${target}.pdf`
   put(pdf, await get(docs(pdf), 'the PDF'))
 
-  const after = await record()
-  if (after.sourceRevision !== revision) throw new Error(`Paper snapshot: ${project} moved from ${revision} to ${after.sourceRevision} while staging; nothing staged`)
-
-  put('manifest.json', Buffer.from(`${JSON.stringify({ documents: { [project]: publishedRecord(before, revision) } }, null, 2)}\n`))
   // Every label a cited passage or a published Lean file refers to: the page
   // it is on, and what \Cref prints for it where the paper's cleveref names
   // it, from the build's theorem map. Nothing else the map holds.
   const theoremMap = JSON.parse((await get(docs(`${target}-theorem-map.json`), 'the theorem map')).toString('utf8'))
+
+  // Last, after every read from the project: the same successful build of the
+  // same revision is still the one served. Anything read above could
+  // otherwise belong to a later build.
+  const after = await record()
+  if (after.sourceRevision !== revision) throw new Error(`Paper snapshot: ${project} moved from ${revision} to ${after.sourceRevision} while staging; nothing staged`)
+  if (after.buildStatus !== 'success' || after.lastBuild !== before.lastBuild) {
+    throw new Error(`Paper snapshot: ${project} was rebuilt while staging (build ${before.lastBuild} → ${after.lastBuild}, status ${after.buildStatus}); nothing staged`)
+  }
+
+  put('manifest.json', Buffer.from(`${JSON.stringify({ documents: { [project]: publishedRecord(before, revision) } }, null, 2)}\n`))
   const referred = new Set(citations.map(citation => citation.label))
   for (const [path, bytes] of files) {
     if (!path.startsWith('source/')) continue

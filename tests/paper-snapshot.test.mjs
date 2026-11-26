@@ -10,7 +10,7 @@ const sha = text => createHash('sha256').update(text).digest('hex')
 const revision = 'b'.repeat(40), input = 'c'.repeat(40)
 const lean = '-- ---- \\ref{lem:x} (statement) ----\n-- > A sentence, as in \\Cref{sec:only}.\ntheorem t : True := trivial\n'
 
-function server({ lean: served = lean, revisions = [revision, revision], extra = {}, secondInput = input, endLine = 3 } = {}) {
+function server({ lean: served = lean, revisions = [revision, revision], extra = {}, secondInput = input, endLine = 3, buildDuring = null } = {}) {
   const entry = { path: 'checks/main/reading.lean', sha256: sha(lean), label: 'lem:x', part: '(statement)', startLine: 1, endLine,
     file: 'main.tex', paperSha256: 'd'.repeat(64), paperLine: 2, y: 10, anchor: 'lemma.1', status: 'matched' }
   const svgFor = (page, pageInput) => {
@@ -19,7 +19,7 @@ function server({ lean: served = lean, revisions = [revision, revision], extra =
   }
   const records = revisions.map(sourceRevision => ({ name: 'paper', title: 'Paper', mainFile: 'main.tex', format: 'svg', pages: 2,
     targets: [{ texBase: 'main', mainFile: 'main.tex', pages: 2, internal: { builder: 'private' } }], sourceFormat: 'tex', renderer: 'latex', documentFormat: 'paged',
-    buildStatus: 'success', sourceRevision, builtSaves: [{ private: 'not published' }], directory: '/private/path' }))
+    buildStatus: 'success', sourceRevision, lastBuild: '2026-11-26T10:00:00.000Z', builtSaves: [{ private: 'not published' }], directory: '/private/path' }))
   const routes = {
     // Fields a build records beyond the reader's page list, nested ones included.
     '/docs/paper/document-manifest.json': JSON.stringify({ version: 1, kind: 'tlda-document', source: { format: 'tex', root: 'main.tex' }, sourceMapping: 'synctex', internal: '/private/build',
@@ -41,10 +41,14 @@ function server({ lean: served = lean, revisions = [revision, revision], extra =
   }
   const requested = []
   let reads = 0
+  let landed = null
   const fetchImpl = async url => {
     const path = url.replace('http://server', '')
     requested.push(path)
-    if (path === '/api/projects/paper') return new Response(JSON.stringify(records[Math.min(reads++, records.length - 1)]))
+    if (path === '/api/projects/paper') return new Response(JSON.stringify(landed || records[Math.min(reads++, records.length - 1)]))
+    // A build lands while this file is read: every later read of the project
+    // record sees it.
+    if (buildDuring && path === buildDuring.path) landed = buildDuring.record
     return path in routes ? new Response(routes[path]) : new Response('missing', { status: 404 })
   }
   return { fetchImpl, requested }
@@ -141,4 +145,26 @@ test('refuses a preload the build root does not hold, even when the directory-re
 test('reads the reading record a rendered page carries', () => {
   assert.equal(pageReading('<svg></svg>'), null)
   assert.deepEqual(pageReading('<svg><metadata id="tlda-lean-reading">{"a":"x &lt; y &amp; z"}</metadata></svg>'), { a: 'x < y & z' })
+})
+
+test('a build that lands while staging reads the theorem map refuses, and prior output is kept', async () => {
+  const distDir = dist()
+  const parent = mkdtempSync(join(tmpdir(), 'paper-into-'))
+  try {
+    const later = { name: 'paper', title: 'Paper', mainFile: 'main.tex', format: 'svg', pages: 2, targets: [{ texBase: 'main', pages: 2 }], sourceFormat: 'tex',
+      renderer: 'latex', documentFormat: 'paged', buildStatus: 'success', lastBuild: '2026-11-26T10:05:00.000Z' }
+    // Another revision, and the same revision rebuilt: both refuse.
+    for (const record of [{ ...later, sourceRevision: 'f'.repeat(40) }, { ...later, sourceRevision: revision }]) {
+      await assert.rejects(stagePaperSnapshot({ serverUrl: 'http://server', project: 'paper', revision, basePath: '/p/', distDir, into: join(parent, 'fresh'),
+        fetchImpl: server({ buildDuring: { path: '/docs/paper/main-theorem-map.json', record } }).fetchImpl }), /moved from b{40} to f{40}|was rebuilt while staging/)
+    }
+    assert.deepEqual(readdirSync(parent), [], 'nothing staged')
+    // A destination that already holds a snapshot is left exactly as it was.
+    const prior = join(parent, 'prior')
+    mkdirSync(prior)
+    writeFileSync(join(prior, 'paper-snapshot.json'), 'earlier snapshot')
+    await assert.rejects(stagePaperSnapshot({ serverUrl: 'http://server', project: 'paper', revision, basePath: '/p/', distDir, into: prior, fetchImpl: server().fetchImpl }), /is not empty/)
+    assert.deepEqual(readdirSync(prior), ['paper-snapshot.json'])
+    assert.equal(readFileSync(join(prior, 'paper-snapshot.json'), 'utf8'), 'earlier snapshot')
+  } finally { rmSync(parent, { recursive: true, force: true }); rmSync(distDir, { recursive: true, force: true }) }
 })
