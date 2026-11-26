@@ -7420,7 +7420,7 @@ export class FleetStore {
    * Each disjunct is bounded and limited on its own so SQLite can walk each
    * agent's `(id, timestamp)` index instead of materialising the range.
    */
-  queryChatHistoryBlocks({ blocks, before = null, beforeId = null, limit = 50, order = 'asc', continuation = false } = {}) {
+  queryChatHistoryBlocks({ blocks, before = null, beforeId = null, limit = 50, order = 'asc', continuation = false } = {}, counts) {
     // RECIPIENT ARM AND EVENT TYPES. `recipients` holds every addressed event,
     // chat or not, and its index has no type. The recipient arm therefore takes
     // its top `limit` distinct events of ANY type and the type is tested on the merged page,
@@ -7443,6 +7443,14 @@ export class FleetStore {
     const usable = (blocks || [])
       .filter(b => Array.isArray(b?.agentIds) && b.agentIds.length)
       .filter(b => !before || !b.from || b.from < before || (hasRowCursor && b.from === before));
+    // The worker keeps one numeric sample with its existing queue timing.
+    // Measure the effective blocks/chunks while compiling them; never copy ids.
+    if (counts) Object.assign(counts, {
+      hasBefore: before ? 1 : 0, hasRowCursor: hasRowCursor ? 1 : 0,
+      blocks: usable.length, singletonBlocks: 0, splitBlocks: 0,
+      totalMembers: 0, minMembers: 0, maxMembers: 0, chunks: 0, batches: 0,
+      ...(Number.isSafeInteger(limit) && limit >= 0 ? { pageLimit: limit } : {}),
+    });
     if (!usable.length) return [];
     const typePh = CHAT_HISTORY_EVENT_TYPES.map(() => '?').join(',');
     // The branches select only what the page is CHOSEN by. `_EVT` carries the
@@ -7485,7 +7493,16 @@ export class FleetStore {
       if (useRowId) rangeParams.push(beforeId);
       if (block.from) rangeParams.push(block.from);
 
+      if (counts) {
+        const n = allIds.length;
+        if (n === 1) counts.singletonBlocks++;
+        if (n > maxBlockIds) counts.splitBlocks++;
+        counts.totalMembers += n;
+        counts.minMembers = counts.minMembers ? Math.min(counts.minMembers, n) : n;
+        counts.maxMembers = Math.max(counts.maxMembers, n);
+      }
       for (let offset = 0; offset < allIds.length; offset += maxBlockIds) {
+        if (counts) counts.chunks++;
         const ids = allIds.slice(offset, offset + maxBlockIds);
         const ph = ids.map(() => '?').join(',');
 
@@ -7568,6 +7585,7 @@ export class FleetStore {
       }
     }
     if (currentBatch.parts.length > 0) batches.push(currentBatch);
+    if (counts) counts.batches = batches.length;
     if (!batches.length) return [];
 
     const outer = order === 'desc' ? 'DESC' : 'ASC';

@@ -102,7 +102,7 @@ export class FleetStoreClient {
       const healthTiming = waiter.method === 'updateAgentActivityHealth' && msg.result?.health_write_timing
       const receivedAt = healthTiming ? performance.now() : null
       this._pending.delete(msg.id)
-      this._recordSettled(waiter, msg.runMs)
+      this._recordSettled(waiter, msg.runMs, msg.startedAt, msg.historyCounts)
       if (msg.error) {
         const err = new Error(msg.error.message)
         if (msg.error.status) err.status = msg.error.status
@@ -220,7 +220,7 @@ export class FleetStoreClient {
   // here that can name a blocker. Wait is a property of the queue: when one call
   // holds the worker, every call behind it reports that call's duration as its
   // own wait, so the ranking by wait lists the victims and never the cause.
-  _recordSettled(waiter, runMs) {
+  _recordSettled(waiter, runMs, startedAt, historyCounts) {
     if (!waiter?.method) return
     const waited = performance.now() - waiter.queuedAt
     const q = this._queueStats
@@ -238,7 +238,17 @@ export class FleetStoreClient {
     if (typeof runMs !== 'number' || !Number.isFinite(runMs)) return
     stats.runSamples = (stats.runSamples || 0) + 1
     stats.runTotalMs += runMs
-    if (runMs > stats.runMaxMs) stats.runMaxMs = runMs
+    if (runMs > stats.runMaxMs) {
+      stats.runMaxMs = runMs
+      if (waiter.method === 'queryChatHistoryBlocks' && historyCounts && Number.isFinite(startedAt)) {
+        // Worker threads share the process's monotonic clock. This interval
+        // includes dispatch to the worker and ends before method execution.
+        stats.slowestHistory = {
+          ...historyCounts, startedAtUnixMs: Math.floor(performance.timeOrigin + startedAt),
+          queueToStartMs: startedAt - waiter.queuedAt, runMs,
+        }
+      }
+    }
     q.runSamples = (q.runSamples || 0) + 1
     q.runTotalMs = (q.runTotalMs || 0) + runMs
     if (runMs > (q.runMaxMs || 0)) {
@@ -283,6 +293,7 @@ export class FleetStoreClient {
         runMeanMs: stats.runSamples ? stats.runTotalMs / stats.runSamples : 0,
         runMaxMs: stats.runMaxMs,
         runSamples: stats.runSamples || 0,
+        ...(stats.slowestHistory && { slowestHistory: { ...stats.slowestHistory } }),
       }
     }
     return {

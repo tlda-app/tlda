@@ -54,6 +54,7 @@ parentPort.on('message', async (msg) => {
   // This is the only place the distinction exists. A timer out here spans the
   // await, so it is the execution time of that method alone.
   const startedAt = performance.now()
+  const historyCounts = method === 'queryChatHistoryBlocks' ? {} : null
   try {
     const fn = store[method]
     if (typeof fn !== 'function') {
@@ -61,8 +62,12 @@ parentPort.on('message', async (msg) => {
     }
     // await covers both: the ten methods that are already async, and the rest,
     // which return plain values that await passes through unchanged.
-    const result = await fn.apply(store, args)
-    parentPort.postMessage({ kind: 'result', id, result, runMs: performance.now() - startedAt })
+    const result = historyCounts
+      ? await fn.call(store, args[0], historyCounts)
+      : await fn.apply(store, args)
+    if (historyCounts) historyCounts.rowsReturned = result.length
+    parentPort.postMessage({ kind: 'result', id, result, runMs: performance.now() - startedAt,
+      ...(historyCounts && { historyCounts, startedAt }) })
   } catch (e) {
     // The message must carry a real reason. A rejected call that arrives as
     // `undefined` is indistinguishable from a call that returned nothing, and
@@ -75,6 +80,7 @@ parentPort.on('message', async (msg) => {
       // A call that threw still occupied the worker, and a slow failure is
       // exactly the shape that would otherwise be invisible here.
       runMs: performance.now() - startedAt,
+      ...(historyCounts && { historyCounts, startedAt }),
     })
   }
 })
