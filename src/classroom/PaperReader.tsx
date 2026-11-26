@@ -189,10 +189,15 @@ function PaperPages({ paper, recenter }: { paper: Paper; recenter: boolean }) {
     void (entry.check?.name ? openInterface(editor, paper, pages, { ...card, view: 'interface' }, { recenter }) : openCard(editor, paper, pages, card, { recenter }))
       .then(() => keep(editor, paper)).catch(failure => setRefused(current => ({ ...current, [key]: (failure as Error).message })))
   }, [editor, paper, pages, recenter])
+  // Source takes the interface's place: one step deeper, where the reader is
+  // already looking, still able to go back to the paper.
   const openSource = useCallback((card: CardKey) => {
     if (!editor) return
-    const { view: _view, ...source } = card
-    void openCard(editor, paper, pages, source, { recenter }).then(() => keep(editor, paper))
+    const source: CardKey = { page: card.page, path: card.path, line: card.line, endLine: card.endLine, label: card.label }
+    const from = editor.getShape(cardId(card))
+    const returnCamera = (from?.meta as { returnCamera?: TLCamera } | undefined)?.returnCamera
+    if (from) installPage(editor, () => editor.deleteShape(from.id))
+    void openCard(editor, paper, pages, source, { recenter, returnCamera }).then(() => keep(editor, paper))
       .catch(failure => setRefused(current => ({ ...current, [`${source.page}#${source.path}:${source.line}`]: (failure as Error).message })))
   }, [editor, paper, pages, recenter])
   // An author mapping's passage in another project opens beside the claim's
@@ -268,7 +273,7 @@ async function openInterface(editor: Editor, paper: Paper, pages: LoadedPage[], 
   if (recenter && shape) centreOn(editor, { x: shape.x + Math.min(shape.w, editor.getViewportScreenBounds().w / editor.getZoomLevel()) / 2, y: citedY })
 }
 
-async function openCard(editor: Editor, paper: Paper, pages: LoadedPage[], card: CardKey, { recenter, signal }: { recenter: boolean; signal?: AbortSignal }) {
+async function openCard(editor: Editor, paper: Paper, pages: LoadedPage[], card: CardKey, { recenter, signal, returnCamera }: { recenter: boolean; signal?: AbortSignal; returnCamera?: TLCamera }) {
   const { page, entry } = citedEntry(pages, card)
   const placed: CardKey = { page: page.file, path: entry.path, line: entry.startLine, endLine: entry.endLine, label: entry.label }
   const id = cardId(placed)
@@ -294,7 +299,7 @@ async function openCard(editor: Editor, paper: Paper, pages: LoadedPage[], card:
       .map(shape => editor.getShapePageBounds(shape.id)).filter((bounds): bounds is NonNullable<typeof bounds> => !!bounds)
     const right = besideOpenCards(besidePaper(editor, paper, pages), top, { w: lean.cssW, h: lean.cssH }, open)
     signal?.throwIfAborted()
-    installPage(editor, () => editor.createShape({ id, type: 'html-snapshot', x: right, y: top, meta: { card: placed, references: lean.references },
+    installPage(editor, () => editor.createShape({ id, type: 'html-snapshot', x: right, y: top, meta: { card: placed, references: lean.references, ...(returnCamera ? { returnCamera } : {}) },
       props: { w: lean.cssW, h: lean.cssH, cssW: lean.cssW, cssH: lean.cssH, html: lean.html, label: `${paper.references[entry.label]?.name || entry.path} · Lean` } } as unknown as TLShapePartial))
   }
   const shape = editor.getShapePageBounds(id)

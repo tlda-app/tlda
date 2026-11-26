@@ -26,9 +26,21 @@ async function reach(page, kind, locator) {
     await page.waitForTimeout(80)
   }
 }
+// A claim whose Lean block names one endpoint opens its Lean interface first;
+// its source is one step deeper, in the interface's place. These checks are
+// about the source card: go through the interface to it.
+async function throughInterface(page, label, path = null) {
+  await page.waitForTimeout(400)
+  const id = await page.evaluate(([label, path]) => [...document.querySelectorAll('.paper-lean-card-actions')].map(actions => actions.dataset.card)
+    .find(id => { const key = decodeURIComponent(id); return key.endsWith(`|${label}|interface`) && (!path || key.includes(`|${path}|`)) }), [label, path])
+  if (!id) return
+  await page.locator(`.paper-lean-card-actions[data-card="${id}"] button`, { hasText: 'Source' }).dispatchEvent('click')
+  await page.waitForFunction(([label, path]) => [...document.querySelectorAll('.paper-lean-close')].some(close => { const key = decodeURIComponent(close.dataset.card); return key.endsWith(`|${label}`) && (!path || key.includes(`|${path}|`)) }), [label, path])
+}
 async function open(page, kind, path) {
   await reach(page, kind, lozenge(page, path))
   await lozenge(page, path).click()
+  await throughInterface(page, 'lem:x', path)
   // The kept card list says what is open, whether or not a card is in view.
   await page.waitForFunction(path => Object.keys(localStorage).filter(key => key.startsWith('tlda-paper:'))
     .some(key => (JSON.parse(localStorage.getItem(key)).cards || []).some(card => card.path === path)), path)

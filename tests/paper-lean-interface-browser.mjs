@@ -110,7 +110,9 @@ for (const [state, claims] of Object.entries(expected)) {
     for (let i = 0; i < 4; i++) await page.mouse.wheel(0, 300)
     await page.waitForTimeout(300)
     const away = await citation.boundingBox()
-    const actions = page.locator(`.paper-lean-card-actions[data-card="${cardId}"] button`, { hasText: 'Back to paper' })
+    check(`${tag}: Source takes the interface's place`, !(await page.locator(`.paper-lean-close[data-card="${cardId}"]`).count()))
+    // The source card keeps the way back.
+    const actions = page.locator(`.paper-lean-card-actions[data-card="${sourceId}"] button`, { hasText: 'Back to paper' })
     await actions.dispatchEvent('click')
     await page.waitForTimeout(400)
     const back = await citation.boundingBox()
@@ -126,7 +128,7 @@ for (const [state, claims] of Object.entries(expected)) {
     await page.waitForFunction(() => document.documentElement.dataset.paperReady === 'true')
     await page.waitForTimeout(400)
     const reloaded = await citation.boundingBox()
-    await page.locator(`.paper-lean-card-actions[data-card="${cardId}"] button`, { hasText: 'Back to paper' }).dispatchEvent('click')
+    await page.locator(`.paper-lean-card-actions[data-card="${sourceId}"] button`, { hasText: 'Back to paper' }).dispatchEvent('click')
     await page.waitForTimeout(400)
     const backAfterReload = await citation.boundingBox()
     check(`${tag}: after a reload, Back to paper restores the reading position`, kept && reloaded && Math.abs(reloaded.y - kept.y) < 2 && Math.abs(kept.y - before.y) > 50

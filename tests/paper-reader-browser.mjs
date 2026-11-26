@@ -177,8 +177,20 @@ async function panToPaper(page, kind) {
   }
   return visiblePages(page)
 }
+// A claim whose Lean block names one endpoint opens its Lean interface first;
+// its source is one step deeper, in the interface's place. These checks are
+// about the source card: go through the interface to it.
+async function throughInterface(page, label, path = null) {
+  await page.waitForTimeout(400)
+  const id = await page.evaluate(([label, path]) => [...document.querySelectorAll('.paper-lean-card-actions')].map(actions => actions.dataset.card)
+    .find(id => { const key = decodeURIComponent(id); return key.endsWith(`|${label}|interface`) && (!path || key.includes(`|${path}|`)) }), [label, path])
+  if (!id) return
+  await page.locator(`.paper-lean-card-actions[data-card="${id}"] button`, { hasText: 'Source' }).dispatchEvent('click')
+  await page.waitForFunction(([label, path]) => [...document.querySelectorAll('.paper-lean-close')].some(close => { const key = decodeURIComponent(close.dataset.card); return key.endsWith(`|${label}`) && (!path || key.includes(`|${path}|`)) }), [label, path])
+}
 async function openCard(page, label) {
   await page.locator(`.paper-lean-citation[data-label="${label}"]`).click()
+  await throughInterface(page, label)
   for (let attempt = 0; attempt < 100; attempt++) {
     const card = await cardFor(page, label)
     if (cardShows(card)) return card
