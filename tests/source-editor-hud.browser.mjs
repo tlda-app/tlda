@@ -16,8 +16,9 @@ const site = 'http://editor.test'
 const project = 'source-editor-control'
 const file = 'article.tex'
 const source = '\\section{Café}\nA controlled source line.\nA second line.\n'
+const texFixture = { file, source }
 
-async function retainedSource(t) {
+async function retainedSource(t, { file, source } = texFixture) {
   const root = await mkdtemp(join(tmpdir(), 'editor-hud-'))
   const roomDir = join(root, '.source-room')
   const working = join(roomDir, 'working')
@@ -49,12 +50,13 @@ async function retainedSource(t) {
   return { daemon, working, revision }
 }
 
-async function mountApp(page, daemon, canvas, initialVim = true, { remotes } = {}) {
+async function mountApp(page, daemon, canvas, initialVim = true, { file = texFixture.file, remotes } = {}) {
   const dist = resolve(process.env.TLDA_TEST_DIST || 'dist')
   const endpoint = { http: site, ws: 'ws://editor.test' }
   const config = { name: 'control', store: endpoint, database: endpoint, licenseKey: '', pages: 'store', basePath: '/' }
-  const entry = { name: project, pages: 1, format: 'svg', buildStatus: 'success', mainFile: file, targets: [{ texBase: 'article', pages: 1 }] }
-  const manifest = { source: { format: 'latex', renderer: 'latex', root: file }, document: { format: 'pdf' },
+  const isDeck = file.endsWith('.qmd')
+  const entry = { name: project, pages: 1, format: 'svg', buildStatus: 'success', mainFile: file, targets: [{ texBase: isDeck ? 'deck' : 'article', pages: 1 }] }
+  const manifest = { source: { format: isDeck ? 'qmd' : 'latex', renderer: isDeck ? 'quarto' : 'latex', root: file }, document: { format: 'pdf' },
     view: { kind: 'svg-pages', capabilities: { presentation: false, sourceMapping: true, searchableText: true } },
     pages: [{ file: 'article-page-1.svg', width: 620, height: 860 }] }
   const index = (await readFile(join(dist, 'index.html'), 'utf8')).replace(/window\.__TLDA_CONFIG__=\{[^\n]*?<\/script>/,
@@ -183,6 +185,74 @@ for (const [width, touch] of [[1400, false], [768, true]]) {
     }
   })
 }
+
+test('deck face tabs retain a visible caret while folded and preview rows open at their start', async t => {
+  const deck = { file: 'deck.qmd', source: [
+    '---', 'title: "Staged deck"', 'format: revealjs', '---', '', '# Section', '',
+    '## Control slide {#control}', '', '- First point', '', '## Another slide {#another}', '', '- Final point', '',
+  ].join('\n') }
+  const { daemon } = await retainedSource(t, deck)
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
+  const page = await browser.newPage({ viewport: { width: 1400, height: 980 } })
+  const canvas = new TLSocketRoom({ schema: syncSchema })
+  try {
+    await mountApp(page, daemon, canvas, false, deck)
+    const panel = page.locator('.fleet-hud-wrap .tl-shape .fleet-source-editor')
+    const field = panel.locator('.cm-content').first()
+    await field.waitFor()
+    await page.waitForFunction(() => window.__tldaCameraRestoredAt)
+    await placePanelOnScreen(panel)
+    const tabs = panel.getByRole('tablist', { name: 'Editor face' })
+    const raw = tabs.getByRole('tab', { name: 'Raw' })
+    const outline = tabs.getByRole('tab', { name: 'Outline' })
+    const setCaret = async (text, column) => {
+      await field.locator('.cm-line').filter({ hasText: text }).click()
+      await page.keyboard.press('Home')
+      for (let i = 0; i < column; i++) await page.keyboard.press('ArrowRight')
+    }
+    const expectCaret = async (line, column) => {
+      // The face button takes focus until the switch positions and refocuses CodeMirror.
+      await page.waitForFunction(() => document.activeElement?.classList.contains('cm-content'))
+      const actual = await field.evaluate(el => {
+        const { doc, selection } = el.cmTile.root.view.state
+        const head = selection.main.head
+        const row = doc.lineAt(head)
+        return { line: row.number, column: head - row.from, source: doc.toString() }
+      })
+      assert.deepEqual(actual, { line, column, source: deck.source })
+    }
+    const preview = async () => {
+      await tabs.getByTitle('More reading options').click()
+      await tabs.getByRole('button', { name: 'Read-only preview' }).click()
+    }
+
+    await setCaret('Control slide', 6)
+    await expectCaret(8, 6)
+    await outline.click()
+    await expectCaret(8, 6)
+    await raw.click()
+    await expectCaret(8, 6)
+
+    await setCaret('First point', 4)
+    await expectCaret(10, 4)
+    await outline.click()
+    await expectCaret(8, 0)
+    await preview()
+    await panel.locator('.fleet-outline-preview').getByText('Another slide', { exact: true }).click()
+    await expectCaret(12, 0)
+
+    await raw.click()
+    await setCaret('Another slide', 6)
+    await expectCaret(12, 6)
+    await preview()
+    await panel.locator('.fleet-outline-preview').press('Escape')
+    await expectCaret(12, 0)
+  } finally {
+    await browser.close()
+    canvas.close()
+    daemon.closeAll()
+  }
+})
 
 test('retained TeX opens in the workspace HUD and Follow leaves Vim in control of the caret', async t => {
   const { daemon, working, revision } = await retainedSource(t)

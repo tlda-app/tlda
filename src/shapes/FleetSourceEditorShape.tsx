@@ -2514,6 +2514,15 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
       return
     }
 
+    const positionCaret = (v: EditorView, targetLine: number) => {
+      const row = v.state.doc.line(Math.max(1, Math.min(targetLine, v.state.doc.lines)))
+      const head = v.state.selection.main.head
+      // A preview jump or a folded-away line opens at the target row's start.
+      const keepHead = qmdFace !== 'preview' && opts?.line === undefined && head >= row.from && head <= row.to
+      const anchor = keepHead ? head : row.from
+      v.dispatch({ selection: { anchor }, effects: EditorView.scrollIntoView(anchor, { y: 'center' }) })
+    }
+
     if (nextFace === 'outline') {
       const targetDepth = opts?.outlineDepth ?? outlineDepth
       if (opts?.outlineDepth) setOutlineDepth(targetDepth)
@@ -2523,12 +2532,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
         const v = cmViewRef.current
         if (!v) return
         const anchorLine = anchorLineForOutlineDepth(v.state, currentLine, targetDepth)
-        const safeLine = Math.max(1, Math.min(anchorLine, v.state.doc.lines))
-        const docLine = v.state.doc.line(safeLine)
-        v.dispatch({
-          selection: { anchor: docLine.from },
-          effects: EditorView.scrollIntoView(docLine.from, { y: 'center' }),
-        })
+        positionCaret(v, anchorLine)
         foldToDepth(v, targetDepth, { separateNotes: true, showNotes: previewNotes })
         v.focus()
       })
@@ -2541,12 +2545,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
       const v = cmViewRef.current
       if (!v) return
       unfoldOutlineToRaw(v)
-      const safeLine = Math.max(1, Math.min(currentLine, v.state.doc.lines))
-      const docLine = v.state.doc.line(safeLine)
-      v.dispatch({
-        selection: { anchor: docLine.from },
-        effects: EditorView.scrollIntoView(docLine.from, { y: 'center' }),
-      })
+      positionCaret(v, currentLine)
       v.focus()
     })
   }
