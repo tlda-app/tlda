@@ -170,4 +170,20 @@ test('ordinary accepted worker publishes and versions only admitted reading chan
   await push({ expected: true, full: true })
   files[path] = author.replace('by trivial', 'by exact True.intro')
   await push({ expected: true })
+  // A companion's Lean check record alone is a reading change: the page's
+  // status follows it with no TeX run. A record beside a companion that owns
+  // no reading is not.
+  const recordPath = path + '.lean-check.json'
+  const record = sha256 => JSON.stringify({ version: 1, toolchain: 'leanprover/lean4:v4.36.0', file: path, sha256,
+    checkedAt: '2026-11-26T00:00:00.000Z', ok: true, endpoints: [{ label: 'eq:step', name: 'keep', statement: 'True', axioms: [], sorry: false }] })
+  const check = async () => (await pageReading({ name, outDir: output }, 'main', 1))?.metadata.entries[0].check
+  assert.equal((await check()).status, 'not-checked')
+  files[recordPath] = record(digest(files[path]))
+  await push({ expected: true })
+  assert.equal((await check()).status, 'checked')
+  files[recordPath] = record(digest('other companion bytes'))
+  await push({ expected: true })
+  assert.equal((await check()).status, 'stale')
+  files['checks/main/unrelated.lean.lean-check.json'] = record(digest(files['checks/main/unrelated.lean']))
+  await push({ expected: false })
 })

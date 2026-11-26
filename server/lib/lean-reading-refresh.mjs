@@ -107,7 +107,8 @@ async function membership(project, git, version, files, admitted, staged, source
           const recordPath = leanCheckRecordPath(path), blob = admitted.get(recordPath)
           if (!blob || !tree.file(recordPath, excluded)) continue
           members.set(root + '\0' + recordPath, blob)
-          records.set(path, text({ path: recordPath, sha256: blob }))
+          // Only the new reading reads a record's text; membership compares blobs.
+          if (associations) records.set(path, text({ path: recordPath, sha256: blob }))
         }
         if (owners.length) associations?.set(root, { sources: reached, companions, associations: owners, records })
         const pending = owners.map(owner => owner.path)
