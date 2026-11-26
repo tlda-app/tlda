@@ -79,19 +79,18 @@ block came from.
 
 ### The outline is a face of the source editor
 
-Open a deck in the Writing or two-margin layout. A `.qmd` file in the source
-editor has three faces across its top:
+Open a deck in the Writing or two-margin layout. Use the **Raw** tab to edit
+the `.qmd` as text, or **Outline** to fold that text by depth. Choose **1** for
+sections, **2** for slide titles, **3** for top-level bullets, or **4** for
+sub-bullets. For a read-only outline with typeset math, open **⋯** (More reading
+options) and choose **Read-only preview**.
 
-| Face | What it is |
-|---|---|
-| **Raw** | The file as text. |
-| **Outline** | The same live text, folded to its structure. Depth **1** shows sections, **2** slide titles, **3** top-level bullets. |
-| **Preview** | A read-only rendering of the outline, with math typeset, at depth 1 to 4. |
+Raw and Outline share one buffer. To hold a build while others see your edits,
+open **Editor settings** and choose **Only when I say** under **Send for a
+build**. Click **send** on the status line when you are ready.
 
-Raw and Outline are one buffer: an edit in either is the same edit, synced live
-to everyone with the file open and to the deck's next build. Moving a folded
-slide in Outline moves its whole block. Speaker notes fold separately at slide
-depth. The editor keeps your place when you switch faces.
+Moving a folded slide in Outline moves its whole block. Speaker notes fold
+separately at slide depth.
 
 The gutter beside a `#` or `##` heading toggles `.locked`; an edit inside a
 locked block is refused.
