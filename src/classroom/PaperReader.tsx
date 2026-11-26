@@ -183,11 +183,13 @@ function PaperPages({ paper, recenter }: { paper: Paper; recenter: boolean }) {
     void openCard(editor, paper, pages, { page: page.file, path: entry.path, line: entry.startLine, endLine: entry.endLine, label: entry.label }, { recenter })
       .then(() => keep(editor, paper)).catch(failure => setRefused(current => ({ ...current, [key]: (failure as Error).message })))
   }, [editor, paper, pages, recenter])
-  return <section ref={section} className="classroom-reader" aria-label={paper.title}>
+  // The paper itself is a focus destination: after a reference jump to a
+  // place no citation marks, focus lands on the paper, not on a stale control.
+  return <section ref={section} className="classroom-reader" aria-label={paper.title} tabIndex={-1}>
     <Tldraw shapeUtils={CLASSROOM_SHAPE_UTILS} licenseKey={LICENSE_KEY} assets={INLINE_ASSETS} components={readerComponents} forceMobile
       onMount={mounted => { mounted.updateInstanceState({ isReadonly: true }); setEditor(mounted); return () => setEditor(null) }} />
     {editor && <LeanCitations editor={editor} paper={paper} pages={pages} refused={refused} onOpen={open} />}
-    {editor && <CardControls editor={editor} paper={paper} pages={pages} />}
+    {editor && <CardControls editor={editor} paper={paper} pages={pages} paperRegion={section} />}
     {!shown && !error && <div className="classroom-media-progress" role="status">{progress}</div>}
     {error && <div className="classroom-message" role="alert">{error}</div>}
   </section>
@@ -276,11 +278,13 @@ function LeanCitations({ editor, paper, pages, refused, onOpen }: { editor: Edit
     }
     return [...byPlace.entries()]
   }, [points])
-  const viewportWidth = editor.getViewportScreenBounds().w
+  const { w: viewportWidth, h: viewportHeight } = editor.getViewportScreenBounds()
   return <div className="paper-lean-citations" aria-label="Lean citations">{groups.map(([place, group]) => {
     const at = editor.pageToViewport({ x: group[0].x, y: group[0].y })
+    // Off screen, a citation leaves the tab order: Tab never lands on something unseen.
+    const inView = at.y - 10 >= 0 && at.y + 10 <= viewportHeight && at.x + 4 < viewportWidth
     return <CitationGroup key={place} left={at.x + 4} top={at.y - 10} viewportWidth={viewportWidth}>{group.map(point =>
-      <CitationLink key={point.key} entry={point.entry} name={paper.references[point.entry.label]?.name || null}
+      <CitationLink key={point.key} entry={point.entry} name={paper.references[point.entry.label]?.name || null} tabbable={inView}
         refusal={refused[`${point.page.file}#${point.entry.path}:${point.entry.startLine}`] || null}
         onOpen={() => onOpen(point.page, point.entry)} />)}</CitationGroup>
   })}</div>
@@ -297,9 +301,9 @@ function CitationGroup({ left, top, viewportWidth, children }: { left: number; t
     style={{ left: left > viewportWidth - width - 4 ? Math.max(4, viewportWidth - width - 4) : left, top }}>{children}</div>
 }
 
-function CitationLink({ entry, name, refusal, onOpen }: { entry: ReadingEntry; name: string | null; refusal: string | null; onOpen: () => void }) {
+function CitationLink({ entry, name, refusal, tabbable, onOpen }: { entry: ReadingEntry; name: string | null; refusal: string | null; tabbable: boolean; onOpen: () => void }) {
   const warning = refusal || leanQuoteWarning(entry.status)
-  return <button type="button" className="paper-lean-citation" disabled={!!refusal} data-label={entry.label} data-path={entry.path}
+  return <button type="button" className="paper-lean-citation" disabled={!!refusal} data-label={entry.label} data-path={entry.path} tabIndex={tabbable ? 0 : -1}
     title={[name, `${entry.path}, lines ${entry.startLine}–${entry.endLine}`, warning].filter(Boolean).join(' · ')} onClick={onOpen}>
     {name ? `Lean · ${name}` : 'Lean'}{warning && <span className="paper-lean-warning" role="note" aria-label={warning}> &#9888;</span>}
   </button>
@@ -330,19 +334,31 @@ function labelPoint(paper: Paper, pages: LoadedPage[], label: string) {
 
 // Each open card's controls, following the camera: its close control at the
 // top right, and over each line that refers to a label, a link to it.
-function CardControls({ editor, paper, pages }: { editor: Editor; paper: Paper; pages: LoadedPage[] }) {
+function CardControls({ editor, paper, pages, paperRegion }: { editor: Editor; paper: Paper; pages: LoadedPage[]; paperRegion: React.RefObject<HTMLElement | null> }) {
   const cards = useValue('paper lean cards', () => editor.getCurrentPageShapes().filter(shape => String(shape.id).startsWith('shape:paper-lean-'))
     .map(shape => ({ id: shape.id, bounds: editor.getShapePageBounds(shape.id), references: ((shape.meta as { references?: LeanReference[] }).references || []) })), [editor])
   const zoom = useValue('paper zoom', () => editor.getZoomLevel(), [editor])
   const screenWidth = useValue('paper screen width', () => editor.getViewportScreenBounds().w, [editor])
+  const screenHeight = useValue('paper screen height', () => editor.getViewportScreenBounds().h, [editor])
   useValue('paper camera', () => editor.getCamera(), [editor])
+  // Only what is on screen is in the tab order.
+  const inView = (x: number, y: number, w: number, h: number) => x + w > 0 && x < screenWidth && y >= 0 && y + h <= screenHeight
+  // After a jump, focus goes where the reader now is: the label's own
+  // citation if one is on screen, otherwise the paper.
+  const focusDestination = (label: string) => requestAnimationFrame(() => requestAnimationFrame(() => {
+    const citation = [...document.querySelectorAll<HTMLButtonElement>('.paper-lean-citation')].find(button => {
+      const box = button.getBoundingClientRect()
+      return button.dataset.label === label && box.bottom > 0 && box.top < window.innerHeight && box.right > 0 && box.left < window.innerWidth
+    })
+    ;(citation || paperRegion.current)?.focus({ preventScroll: true })
+  }))
   return <div className="paper-lean-citations">{cards.map(card => {
     if (!card.bounds) return null
     const at = editor.pageToViewport({ x: card.bounds.x, y: card.bounds.y })
     const right = editor.pageToViewport({ x: card.bounds.maxX, y: card.bounds.y })
     return <div key={card.id}>
       <button type="button" className="paper-lean-close" aria-label="Close Lean file" title="Close"
-        data-card={card.id} style={{ left: right.x - 30, top: at.y + 4 }}
+        data-card={card.id} style={{ left: right.x - 30, top: at.y + 4 }} tabIndex={inView(right.x - 30, at.y + 4, 26, 26) ? 0 : -1}
         onClick={() => window.dispatchEvent(new CustomEvent(CARD_CLOSE, { detail: card.id }))}>×</button>
       {card.references.map(reference => {
         const target = labelPoint(paper, pages, reference.label)
@@ -364,21 +380,17 @@ function CardControls({ editor, paper, pages }: { editor: Editor; paper: Paper; 
           {...(continuation ? {
             tabIndex: -1, 'aria-hidden': true,
             // A hidden piece never takes focus: pressing it keeps focus where it
-            // was, and activating it moves focus to the reference's named piece.
+            // was; activating it moves focus to the destination, as the named piece does.
             onPointerDown: (event: React.PointerEvent) => event.preventDefault(),
             onMouseDown: (event: React.MouseEvent) => event.preventDefault(),
-          } : { 'aria-label': `Go to ${name} in the paper` })}
+          } : { 'aria-label': `Go to ${name} in the paper`, tabIndex: inView(left, at.y + reference.top * zoom, width, LEAN_LINE * zoom) ? 0 : -1 })}
           title={target ? `Go to ${name} in the paper` : `${name} is not in this paper`}
           style={{ left, top: at.y + reference.top * zoom, width, height: LEAN_LINE * zoom }}
-          onClick={event => {
-            if (continuation) {
-              const named = [...document.querySelectorAll<HTMLButtonElement>('.paper-lean-reference')].find(button =>
-                button.dataset.card === card.id && button.dataset.occurrence === String(reference.occurrence) && button.dataset.piece === '0')
-              if (named) named.focus({ preventScroll: true }); else (event.currentTarget as HTMLButtonElement).blur()
-            }
+          onClick={() => {
             if (!target) return
             // A page's top goes to the top of the view; a passage to its middle.
             centreOn(editor, { x: target.x, y: target.pageTop ? target.y + editor.getViewportScreenBounds().h / editor.getZoomLevel() / 2 - 16 : target.y })
+            focusDestination(reference.label)
           }} />
       })}
     </div>

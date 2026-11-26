@@ -157,7 +157,11 @@ for (const kind of ['desktop', 'mobile']) {
       const handle = page.locator('.paper-lean-reference').nth(index)
       // Where focus is: never on a piece hidden from assistive technology.
       const focused = () => page.evaluate(() => { const element = document.activeElement
-        return { tag: element?.tagName, hidden: element?.getAttribute('aria-hidden'), name: element?.getAttribute('aria-label'), piece: element?.dataset?.piece ?? null } })
+        const box = element?.getBoundingClientRect()
+        return { tag: element?.tagName, cls: element?.className || '', hidden: element?.getAttribute('aria-hidden'), name: element?.getAttribute('aria-label'), piece: element?.dataset?.piece ?? null,
+          label: element?.dataset?.label ?? null, visible: !!box && box.width > 0 && box.right > 0 && box.bottom > 0 && box.left < window.innerWidth && box.top < window.innerHeight } })
+      // The destination: this label is uncited, so focus lands on the paper region.
+      const atDestination = state => state.tag === 'SECTION' && !!state.name && state.visible && state.hidden !== 'true'
       if (how === 'pointer') {
         const box = await handle.boundingBox()
         await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
@@ -167,12 +171,21 @@ for (const kind of ['desktop', 'mobile']) {
         await page.waitForTimeout(400)
         const after = await focused()
         check(`${kind}: pointer: pressing a continuation piece does not focus it`, during.hidden !== 'true' && (during.piece === null || during.piece === '0'), JSON.stringify(during))
-        check(`${kind}: pointer: after activation focus is on the named piece, never a hidden one`, after.hidden !== 'true' && (after.piece === '0' ? !!after.name : after.tag === 'BODY'), JSON.stringify(after))
+        check(`${kind}: pointer: after activation focus is on the destination, visible and named`, atDestination(after), JSON.stringify(after))
       } else {
         await handle.focus(); await page.keyboard.press('Enter')
         await page.waitForTimeout(400)
         const after = await focused()
-        check(`${kind}: keyboard: focus stays on the named piece`, after.piece === '0' && !!after.name && after.hidden !== 'true', JSON.stringify(after))
+        check(`${kind}: keyboard: focus moves to the destination, visible and named`, atDestination(after), JSON.stringify(after))
+        // From there, Tab and Shift+Tab only ever land on something visible
+        // and not hidden: never on an off-screen close control or reference.
+        const landings = []
+        for (const key of ['Tab', 'Tab', 'Tab', 'Tab', 'Tab', 'Tab', 'Shift+Tab', 'Shift+Tab', 'Shift+Tab', 'Shift+Tab', 'Shift+Tab', 'Shift+Tab', 'Shift+Tab', 'Shift+Tab']) {
+          await page.keyboard.press(key)
+          landings.push({ key, ...(await focused()) })
+        }
+        const stray = landings.filter(state => state.tag !== 'BODY' && (!state.visible || state.hidden === 'true'))
+        check(`${kind}: keyboard: Tab and Shift+Tab never land on an invisible or hidden control`, stray.length === 0, JSON.stringify(stray.length ? stray : landings.map(state => state.cls.split(' ')[0] || state.tag)))
       }
       const top = await pageTop()
       check(`${kind}: ${how}: the oversized reference goes to its label's page`, top !== undefined && top > 0 && top < 140, JSON.stringify({ how, top }))
