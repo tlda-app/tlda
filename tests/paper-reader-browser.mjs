@@ -138,7 +138,7 @@ async function scrollUntilShown(page, kind, number) {
     && sha(await pdf.body()) === listed.files.find(file => file.path === 'main.pdf').sha256)
   check('PDF link present in the reader', await page.getByRole('link', { name: 'PDF' }).count() === 1)
   // The deliberate allowlist: every staged file is one of these kinds.
-  const allowed = path => /^(?:app\.html|citation-names\.json|document-manifest\.json|manifest\.json|page-info\.json|main-page-\d+\.svg|main\.pdf)$/.test(path)
+  const allowed = path => /^(?:app\.html|references\.json|document-manifest\.json|manifest\.json|page-info\.json|main-page-\d+\.svg|main\.pdf)$/.test(path)
     || /^source\/checks\/[^]+\.lean$/.test(path) || /^assets\/[^/]+$/.test(path)
   const unexpected = listed.files.map(file => file.path).filter(path => !allowed(path))
   check('every staged file is on the allowlist', unexpected.length === 0, unexpected.join(' '))
@@ -188,7 +188,18 @@ async function openCard(page, label) {
 }
 async function closeCard(page, label) {
   const card = await cardFor(page, label)
-  await page.locator(`.paper-lean-close[data-card="${card.id}"]`).click()
+  const close = page.locator(`.paper-lean-close[data-card="${card.id}"]`)
+  // The reader cannot be scrolled; a close control past the edge is reached
+  // by panning, as a reader would.
+  const { width, height } = page.viewportSize()
+  await page.mouse.move(width / 2, height / 2)
+  for (let step = 0; step < 40; step++) {
+    const box = await close.boundingBox()
+    if (box && box.x >= 0 && box.x + box.width <= width && box.y >= 60 && box.y + box.height <= height) break
+    await page.mouse.wheel(box && (box.x + box.width > width || box.x < 0) ? (box.x < 0 ? -200 : 200) : 0, box && (box.y < 60 || box.y > height) ? (box.y < 60 ? -200 : 200) : 0)
+    await page.waitForTimeout(80)
+  }
+  await close.click()
   await page.waitForFunction(id => !document.querySelector(`[data-shape-id="${id}"]`), card.id)
 }
 const unescape = text => text.replaceAll('&quot;', '"').replaceAll('&gt;', '>').replaceAll('&lt;', '<').replaceAll('&amp;', '&')
@@ -227,6 +238,10 @@ for (const kind of ['desktop', 'mobile']) {
   check(`${kind}: the card colours Lean by its grammar`, /^<span style="color:#8A8F98;font-style:italic">/i.test(byLine[2]) && /^<span style="color:#8A8F98;font-style:italic">/i.test(byLine[3])
     && /^<span style="color:#C0607A">theorem<\/span>/i.test(byLine[4]) && /<span style="color:#6AA0E0">refl_nat<\/span>/i.test(byLine[4]),
     JSON.stringify([byLine[2], byLine[3], byLine[4]]))
+  // References read as the paper prints them (this paper has no cleveref,
+  // so as written) and are links to the label in the paper.
+  check(`${kind}: the card's references read as the paper writes them`, /<span class="r">\\ref\{lem:refl\}<\/span>/.test(byLine[2]) && /<span class="r">\\ref\{eq:addzero\}<\/span>/.test(byLine[6]),
+    JSON.stringify([byLine[2], byLine[6]]))
   check(`${kind}: no verification claim is shown`, !/verified|compiles|proof checked/i.test(card.srcdoc) && await page.getByText(/verified|compiles|proof checked/i).count() === 0)
   check(`${kind}: a matched quotation carries no warning`, !card.srcdoc.includes('&#9888;'))
   const kept = await citation(page).boundingBox()
@@ -245,6 +260,27 @@ for (const kind of ['desktop', 'mobile']) {
   check(`${kind}: a closed card stays closed after reload`, !(await cardFor(page, 'lem:refl')))
   const returned = await panToPaper(page, kind)
   check(`${kind}: the paper body is visible after reload`, shows(returned, 1), JSON.stringify(returned))
+  // A reference in a card is a link to its label in the paper: the card's own
+  // passage, then the equation on the next page.
+  const linked = await openCard(page, 'lem:refl')
+  const height = widths[kind].viewport.height
+  const ownReference = page.locator(`.paper-lean-reference[data-card="${linked.id}"][data-label="lem:refl"]`)
+  const toEquation = page.locator(`.paper-lean-reference[data-card="${linked.id}"][data-label="eq:addzero"]`)
+  check(`${kind}: each reference in the card is a link`, await ownReference.count() === 1 && await toEquation.count() === 1)
+  await ownReference.click()
+  await page.waitForTimeout(400)
+  const atOwn = await citation(page).boundingBox()
+  check(`${kind}: the card's own reference takes the reader to its passage`, atOwn && atOwn.y > height * 0.3 && atOwn.y < height * 0.7, JSON.stringify(atOwn))
+  // On a phone the centred page fills the screen; the reader pans right to the card.
+  await page.mouse.move(widths[kind].viewport.width / 2, height / 2)
+  for (let step = 0; step < 30 && !(await toEquation.count() && (await toEquation.boundingBox()).width > 40); step++) {
+    await page.mouse.wheel(150, 0)
+    await page.waitForTimeout(80)
+  }
+  await toEquation.click()
+  await page.waitForTimeout(400)
+  const landed = await page.locator('.paper-lean-citation[data-label="eq:addzero"]').boundingBox()
+  check(`${kind}: a reference link takes the reader to that passage`, landed && landed.y > height * 0.3 && landed.y < height * 0.7, JSON.stringify(landed))
   // Page navigation: the reader reaches the second page and it shows.
   const second = await scrollUntilShown(page, kind, 2)
   check(`${kind}: scrolling reaches a visible second page`, shows(second, 2), JSON.stringify(second))
@@ -252,7 +288,7 @@ for (const kind of ['desktop', 'mobile']) {
   check(`${kind}: the second page's citation is wholly on screen and tappable`, isReachable(secondCitation), JSON.stringify(secondCitation))
   check(`${kind}: the build's finding on that quotation marks its citation quietly`, await page.locator('.paper-lean-citation[data-label="eq:addzero"] .paper-lean-warning').count() === 1)
   // Read-only: the visitor's ordinary editing gestures change nothing.
-  // Every shape on the canvas is listed, background layers aside: only the paper's pages.
+  // Every shape drawn, background layers aside: only the paper's pages and its Lean cards.
   const shapeIds = () => page.evaluate(() => [...document.querySelectorAll('.tl-shape:not(.tl-shape-background)')].map(shape => shape.dataset.shapeId).sort())
   const shapesBefore = await shapeIds()
   const box = second[2].box
@@ -278,7 +314,8 @@ for (const kind of ['desktop', 'mobile']) {
     && Math.abs((afterGestures[2].box.y - afterGestures[1].box.y) - (second[2].box.y - second[1].box.y)) < 1
     && Math.abs((afterGestures[2].box.x - afterGestures[1].box.x) - (second[2].box.x - second[1].box.x)) < 1
   check(`${kind}: delete, select-all, draw, shape and text gestures change nothing`,
-    JSON.stringify(shapesBefore) === JSON.stringify(['shape:paper-page-0', 'shape:paper-page-1']) && JSON.stringify(shapesAfter) === JSON.stringify(shapesBefore) && sameLayout && shows(afterGestures, 2),
+    ['shape:paper-page-0', 'shape:paper-page-1'].every(id => shapesBefore.includes(id)) && shapesBefore.every(id => id.startsWith('shape:paper-'))
+      && JSON.stringify(shapesAfter) === JSON.stringify(shapesBefore) && sameLayout && shows(afterGestures, 2),
     JSON.stringify({ shapesBefore, shapesAfter, second, afterGestures }))
   const secondCard = await openCard(page, 'eq:addzero')
   const secondRows = cardRows(secondCard?.srcdoc || '')

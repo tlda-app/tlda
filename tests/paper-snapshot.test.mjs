@@ -8,7 +8,7 @@ import { PAPER_SNAPSHOT_FILE, pageReading, stagePaperSnapshot } from '../cli/lib
 
 const sha = text => createHash('sha256').update(text).digest('hex')
 const revision = 'b'.repeat(40), input = 'c'.repeat(40)
-const lean = '-- ---- \\ref{lem:x} (statement) ----\n-- > A sentence.\ntheorem t : True := trivial\n'
+const lean = '-- ---- \\ref{lem:x} (statement) ----\n-- > A sentence, as in \\Cref{sec:only}.\ntheorem t : True := trivial\n'
 
 function server({ lean: served = lean, revisions = [revision, revision], extra = {}, secondInput = input, endLine = 3 } = {}) {
   const entry = { path: 'checks/main/reading.lean', sha256: sha(lean), label: 'lem:x', part: '(statement)', startLine: 1, endLine,
@@ -33,6 +33,7 @@ function server({ lean: served = lean, revisions = [revision, revision], extra =
     '/docs/paper/main-theorem-map.json': JSON.stringify({
       'lem:1': { label: 'lem:1', type: 'lem', number: '1', page: 1, cref: 'lemma', file: 'main.tex', line: 9 },
       'lem:2': { label: 'lem:2', type: 'lem', number: '2', page: 2, file: 'main.tex', line: 12 },
+      'sec:only': { label: 'sec:only', type: 'sec', number: '2', page: 2, cref: 'section', file: 'main.tex', line: 4 },
       'thm:private': { label: 'thm:private', type: 'thm', number: '3', page: 2, cref: 'theorem', crefName: 'Secret', file: 'main.tex', line: 20 },
     }),
     [`/api/projects/paper/history/shadow/source?version=${revision}&file=checks%2Fmain%2Freading.lean`]: JSON.stringify({ project: 'paper', version: revision, sourceRevision: revision, input, file: 'checks/main/reading.lean', content: served }),
@@ -86,10 +87,11 @@ test('stages exactly the pages, PDF, cited Lean source, manifests and reader she
   const { staging, snapshot } = await stagePaperSnapshot({ serverUrl: 'http://server', project: 'paper', revision, basePath: '/papers/paper/x/', distDir, fetchImpl, into: join(parent, 'snapshot') })
   t.after(() => { rmSync(parent, { recursive: true, force: true }); rmSync(distDir, { recursive: true, force: true }) })
   assert.deepEqual(readdirSync(parent), ['snapshot'], 'the complete snapshot lands at --into')
-  assert.deepEqual(files(staging), ['app.html', 'assets/classroom-a1.js', 'assets/font-d4.woff2', 'assets/lazy-e5.js', 'assets/shared-c3.js', 'citation-names.json', 'document-manifest.json',
-    'main-page-1.svg', 'main-page-2.svg', 'main.pdf', 'manifest.json', 'page-info.json', PAPER_SNAPSHOT_FILE, 'source/checks/main/reading.lean'])
-  assert.deepEqual(JSON.parse(readFileSync(join(staging, 'citation-names.json'), 'utf8')), { 'lem:1': 'Lemma 1' },
-    'what \\Cref prints for cited labels with a cleveref record; nothing for the others or for uncited labels')
+  assert.deepEqual(files(staging), ['app.html', 'assets/classroom-a1.js', 'assets/font-d4.woff2', 'assets/lazy-e5.js', 'assets/shared-c3.js', 'document-manifest.json',
+    'main-page-1.svg', 'main-page-2.svg', 'main.pdf', 'manifest.json', 'page-info.json', PAPER_SNAPSHOT_FILE, 'references.json', 'source/checks/main/reading.lean'])
+  assert.deepEqual(JSON.parse(readFileSync(join(staging, 'references.json'), 'utf8')), {
+    'lem:1': { page: 1, name: 'Lemma 1' }, 'lem:2': { page: 2 }, 'sec:only': { page: 2, name: 'Section 2' },
+  }, 'cited labels and labels the Lean refers to: their page, and what \\Cref prints where cleveref names them; nothing for uncited, unreferred labels')
   assert.equal(readFileSync(join(staging, 'source/checks/main/reading.lean'), 'utf8'), lean)
   assert.equal(readFileSync(join(staging, 'assets/lazy-e5.js'), 'utf8'), 'the preloaded chunk', 'the build-root chunk, not the directory-relative one')
   const manifest = JSON.parse(readFileSync(join(staging, 'manifest.json'), 'utf8'))

@@ -2,7 +2,8 @@ import { FILES_BASE, fetchManifest } from '../pageSource'
 
 // A published paper's own files, read relative to its snapshot.
 export interface PaperPage { file: string; width: number; height: number }
-export interface Paper { project: string; title: string; target: string; revision: string; pages: PaperPage[]; names: Record<string, string> }
+export interface PaperReference { page: number; name?: string }
+export interface Paper { project: string; title: string; target: string; revision: string; pages: PaperPage[]; references: Record<string, PaperReference> }
 
 export const fileUrl = (path: string) => `${FILES_BASE}${path.split('/').map(encodeURIComponent).join('/')}`
 
@@ -19,9 +20,10 @@ export async function openPaper(): Promise<Paper> {
   const record = documents[names[0]] as { title?: string; targets?: { texBase?: string }[]; sourceRevision?: string }
   const manifest = JSON.parse(await fetchText('document-manifest.json'))
   if (manifest?.view?.kind !== 'svg-pages' || !Array.isArray(manifest.pages)) throw new Error('This publication is not a paged paper.')
-  // What \Cref prints for each cited label, where the paper names it.
-  const cited = JSON.parse(await fetchText('citation-names.json')) as Record<string, unknown>
+  // Each label the paper's Lean refers to: its page, and what \Cref prints.
+  const listed = JSON.parse(await fetchText('references.json')) as Record<string, { page?: unknown; name?: unknown }>
   return { project: names[0], title: record.title || names[0], target: record.targets?.[0]?.texBase || 'main',
     revision: record.sourceRevision || '', pages: manifest.pages.map(({ file, width, height }: PaperPage) => ({ file, width, height })),
-    names: Object.fromEntries(Object.entries(cited).filter((pair): pair is [string, string] => typeof pair[1] === 'string')) }
+    references: Object.fromEntries(Object.entries(listed).filter(([, value]) => Number.isSafeInteger(value?.page))
+      .map(([label, value]) => [label, { page: value.page as number, ...(typeof value.name === 'string' ? { name: value.name } : {}) }])) }
 }

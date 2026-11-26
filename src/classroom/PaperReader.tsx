@@ -6,7 +6,7 @@ import { fetchText, fileUrl, openPaper, type Paper, type PaperPage } from './pap
 import { PAGE_GAP } from '../layoutConstants'
 import { readingFraction, readingPage, type ReadingEntry, type ReadingPage } from '../leanReading'
 import { CLASSROOM_SHAPE_UTILS } from './classroomShapeUtils'
-import { leanPage, leanQuoteWarning } from './paperLeanSource'
+import { LEAN_LINE, leanPage, leanQuoteWarning } from './paperLeanSource'
 
 // A published paper: one immutable snapshot of one paged document, read by a
 // signed-out visitor. It makes no Classroom, course, sync or workspace request;
@@ -187,13 +187,20 @@ function PaperPages({ paper, recenter }: { paper: Paper; recenter: boolean }) {
     <Tldraw shapeUtils={CLASSROOM_SHAPE_UTILS} licenseKey={LICENSE_KEY} assets={INLINE_ASSETS} components={readerComponents} forceMobile
       onMount={mounted => { mounted.updateInstanceState({ isReadonly: true }); setEditor(mounted); return () => setEditor(null) }} />
     {editor && <LeanCitations editor={editor} paper={paper} pages={pages} refused={refused} onOpen={open} />}
-    {editor && <CardCloseButtons editor={editor} />}
+    {editor && <CardControls editor={editor} paper={paper} pages={pages} />}
     {!shown && !error && <div className="classroom-media-progress" role="status">{progress}</div>}
     {error && <div className="classroom-message" role="alert">{error}</div>}
   </section>
 }
 
 const CARD_CLOSE = 'paper-lean-card-close'
+// Centre the view on a canvas point at the current zoom, from the screen's own
+// size: tldraw's page-space viewport size can lag the container it measures.
+function centreOn(editor: Editor, point: { x: number; y: number }) {
+  const zoom = editor.getZoomLevel()
+  const screen = editor.getViewportScreenBounds()
+  editor.setCamera({ x: screen.w / zoom / 2 - point.x, y: screen.h / zoom / 2 - point.y, z: zoom })
+}
 const cardId = (card: CardKey) => createShapeId(`paper-lean-${card.page}-${card.line}-${encodeURIComponent(card.label)}`)
 function keep(editor: Editor, paper: Paper) {
   const cards = editor.getCurrentPageShapes().filter(shape => String(shape.id).startsWith('shape:paper-lean-'))
@@ -221,16 +228,17 @@ async function openCard(editor: Editor, paper: Paper, pages: LoadedPage[], card:
     const lastLine = text.endsWith('\n') ? text.split('\n').length - 1 : text.split('\n').length
     if (entry.startLine < 1 || entry.startLine > entry.endLine || entry.endLine > lastLine)
       throw new Error(`The paper cites lines ${entry.startLine}–${entry.endLine} of ${entry.path}, which has ${lastLine} lines; the citation is not shown as exact.`)
-    const lean = leanPage({ text, path: entry.path, start: entry.startLine, end: entry.endLine, name: paper.names[entry.label] || null,
-      part: entry.part, status: entry.status, revision: paper.revision })
+    const lean = leanPage({ text, path: entry.path, start: entry.startLine, end: entry.endLine, name: paper.references[entry.label]?.name || null,
+      part: entry.part, status: entry.status, revision: paper.revision,
+      names: Object.fromEntries(Object.entries(paper.references).map(([label, reference]) => [label, reference.name])) })
     // Clear of the citation links, which sit just past the page edge.
     const right = Math.max(...pages.map(candidate => candidate.x + candidate.w)) + 96
     signal?.throwIfAborted()
-    installPage(editor, () => editor.createShape({ id, type: 'html-snapshot', x: right, y: citedY - lean.citedTop, meta: { card: placed },
-      props: { w: lean.cssW, h: lean.cssH, cssW: lean.cssW, cssH: lean.cssH, html: lean.html, label: `${paper.names[entry.label] || entry.path} · Lean` } } as unknown as TLShapePartial))
+    installPage(editor, () => editor.createShape({ id, type: 'html-snapshot', x: right, y: citedY - lean.citedTop, meta: { card: placed, references: lean.references },
+      props: { w: lean.cssW, h: lean.cssH, cssW: lean.cssW, cssH: lean.cssH, html: lean.html, label: `${paper.references[entry.label]?.name || entry.path} · Lean` } } as unknown as TLShapePartial))
   }
   const shape = editor.getShapePageBounds(id)
-  if (recenter && shape) editor.centerOnPoint({ x: shape.x + Math.min(shape.w, editor.getViewportPageBounds().w) / 2, y: citedY })
+  if (recenter && shape) centreOn(editor, { x: shape.x + Math.min(shape.w, editor.getViewportScreenBounds().w / editor.getZoomLevel()) / 2, y: citedY })
 }
 
 // One link per cited passage, at the passage's place on its page. Positions
@@ -250,7 +258,7 @@ function LeanCitations({ editor, paper, pages, refused, onOpen }: { editor: Edit
   return <div className="paper-lean-citations" aria-label="Lean citations">{points.map(point => {
     const at = editor.pageToViewport({ x: point.x, y: point.y })
     return <CitationLink key={point.key} left={at.x + 4} top={at.y - 10} viewportWidth={viewportWidth} entry={point.entry}
-      name={paper.names[point.entry.label] || null} refusal={refused[`${point.page.file}#${point.entry.path}:${point.entry.startLine}`] || null}
+      name={paper.references[point.entry.label]?.name || null} refusal={refused[`${point.page.file}#${point.entry.path}:${point.entry.startLine}`] || null}
       onOpen={() => onOpen(point.page, point.entry)} />
   })}</div>
 }
@@ -270,16 +278,51 @@ function CitationLink({ left, top, viewportWidth, entry, name, refusal, onOpen }
   </button>
 }
 
-// Each open card's close control, at its top right, following the camera.
-function CardCloseButtons({ editor }: { editor: Editor }) {
+// Where a label is in the paper: the cited passage itself where a page
+// cites it, otherwise the top of the page it is on.
+function labelPoint(paper: Paper, pages: LoadedPage[], label: string) {
+  for (const page of pages) {
+    const entry = page.reading?.entries.find(candidate => candidate.label === label)
+    if (!entry) continue
+    const fraction = readingFraction(new DOMParser().parseFromString(page.svg, 'image/svg+xml').documentElement as unknown as SVGSVGElement, entry)
+    if (fraction !== null) return { x: page.x + page.w / 2, y: page.y + fraction * page.h, pageTop: false }
+  }
+  const number = paper.references[label]?.page
+  const page = number ? pages[number - 1] : undefined
+  return page ? { x: page.x + page.w / 2, y: page.y, pageTop: true } : null
+}
+
+// Each open card's controls, following the camera: its close control at the
+// top right, and over each line that refers to a label, a link to it.
+function CardControls({ editor, paper, pages }: { editor: Editor; paper: Paper; pages: LoadedPage[] }) {
   const cards = useValue('paper lean cards', () => editor.getCurrentPageShapes().filter(shape => String(shape.id).startsWith('shape:paper-lean-'))
-    .map(shape => ({ id: shape.id, bounds: editor.getShapePageBounds(shape.id) })), [editor])
+    .map(shape => ({ id: shape.id, bounds: editor.getShapePageBounds(shape.id), references: ((shape.meta as { references?: { line: number; label: string; top: number }[] }).references || []) })), [editor])
+  const zoom = useValue('paper zoom', () => editor.getZoomLevel(), [editor])
+  const screenWidth = useValue('paper screen width', () => editor.getViewportScreenBounds().w, [editor])
   useValue('paper camera', () => editor.getCamera(), [editor])
   return <div className="paper-lean-citations">{cards.map(card => {
     if (!card.bounds) return null
-    const at = editor.pageToViewport({ x: card.bounds.maxX, y: card.bounds.y })
-    return <button key={card.id} type="button" className="paper-lean-close" aria-label="Close Lean file" title="Close"
-      data-card={card.id} style={{ left: at.x - 30, top: at.y + 4 }}
-      onClick={() => window.dispatchEvent(new CustomEvent(CARD_CLOSE, { detail: card.id }))}>×</button>
+    const at = editor.pageToViewport({ x: card.bounds.x, y: card.bounds.y })
+    const right = editor.pageToViewport({ x: card.bounds.maxX, y: card.bounds.y })
+    return <div key={card.id}>
+      <button type="button" className="paper-lean-close" aria-label="Close Lean file" title="Close"
+        data-card={card.id} style={{ left: right.x - 30, top: at.y + 4 }}
+        onClick={() => window.dispatchEvent(new CustomEvent(CARD_CLOSE, { detail: card.id }))}>×</button>
+      {card.references.map(reference => {
+        const target = labelPoint(paper, pages, reference.label)
+        // The line's link covers the part of the line on screen.
+        const left = Math.max(0, at.x), width = Math.min(screenWidth, right.x) - left
+        if (width <= 0) return null
+        const name = paper.references[reference.label]?.name || `\\ref{${reference.label}}`
+        return <button key={`${reference.line}:${reference.label}`} type="button" className="paper-lean-reference" disabled={!target}
+          data-card={card.id} data-label={reference.label} aria-label={`Go to ${name} in the paper`} title={target ? `Go to ${name} in the paper` : `${name} is not in this paper`}
+          style={{ left, top: at.y + reference.top * zoom, width, height: LEAN_LINE * zoom }}
+          onClick={() => {
+            if (!target) return
+            // A page's top goes to the top of the view; a passage to its middle.
+            centreOn(editor, { x: target.x, y: target.pageTop ? target.y + editor.getViewportScreenBounds().h / editor.getZoomLevel() / 2 - 16 : target.y })
+          }} />
+      })}
+    </div>
   })}</div>
 }

@@ -69,7 +69,9 @@ function publishedDocumentManifest(manifest, project) {
     view: { kind: 'svg-pages' },
   }
 }
-export const CITATION_NAMES_FILE = 'citation-names.json'
+export const REFERENCES_FILE = 'references.json'
+// A TeX reference written in a Lean file, as the reading headers write them.
+export const LEAN_REFERENCE = /\\(?:[cC]ref|ref|eqref|autoref)\{([^{}]+)\}/g
 export const PAPER_SNAPSHOT_FILE = 'paper-snapshot.json'
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
@@ -179,17 +181,23 @@ export async function stagePaperSnapshot({ serverUrl, project, revision, basePat
   if (after.sourceRevision !== revision) throw new Error(`Paper snapshot: ${project} moved from ${revision} to ${after.sourceRevision} while staging; nothing staged`)
 
   put('manifest.json', Buffer.from(`${JSON.stringify({ documents: { [project]: publishedRecord(before, revision) } }, null, 2)}\n`))
-  // What \Cref prints for each cited label, from the build's theorem map:
-  // only labels the paper's cleveref records name, and nothing else the map
-  // holds. A paper without cleveref publishes an empty list.
+  // Every label a cited passage or a published Lean file refers to: the page
+  // it is on, and what \Cref prints for it where the paper's cleveref names
+  // it, from the build's theorem map. Nothing else the map holds.
   const theoremMap = JSON.parse((await get(docs(`${target}-theorem-map.json`), 'the theorem map')).toString('utf8'))
-  const names = {}
-  for (const label of [...new Set(citations.map(citation => citation.label))].sort()) {
-    const record = theoremMap?.[label]
-    const name = record && crefDisplay({ type: record.cref, name: record.crefName, number: record.number })
-    if (name) names[label] = name
+  const referred = new Set(citations.map(citation => citation.label))
+  for (const [path, bytes] of files) {
+    if (!path.startsWith('source/')) continue
+    for (const match of bytes.toString('utf8').matchAll(LEAN_REFERENCE)) referred.add(match[1])
   }
-  put(CITATION_NAMES_FILE, Buffer.from(`${JSON.stringify(names, null, 2)}\n`))
+  const references = {}
+  for (const label of [...referred].sort()) {
+    const record = theoremMap?.[label]
+    if (!record || !Number.isSafeInteger(record.page)) continue
+    const name = crefDisplay({ type: record.cref, name: record.crefName, number: record.number })
+    references[label] = { page: record.page, ...(name ? { name } : {}) }
+  }
+  put(REFERENCES_FILE, Buffer.from(`${JSON.stringify(references, null, 2)}\n`))
   put('page-info.json', Buffer.from(`${JSON.stringify(documentManifest.pages.map(({ file, width, height }) => ({ file, width, height })), null, 2)}\n`))
 
   // Everything is written to a fresh directory and moved to --into only once
