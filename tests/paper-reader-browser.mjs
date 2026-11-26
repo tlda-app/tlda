@@ -15,7 +15,7 @@ const rounds = Number(roundsArg || 5)
 const snapshot = new URL(snapshotPath, origin)
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
 const widths = { desktop: { viewport: { width: 1440, height: 900 } }, mobile: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 } }
-const results = { checks: [], timings: {}, failedResponses: [] }
+const results = { checks: [], timings: {}, failedResponses: [], failedRequests: [] }
 const check = (name, condition, detail = '') => { results.checks.push({ name, ok: !!condition, detail }); assert.ok(condition, `${name} ${detail}`) }
 
 const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {})
@@ -29,6 +29,8 @@ async function visitor(kind, cpu = 1) {
   // data: and blob: URLs are in-page memory, not network requests.
   page.on('request', request => { if (!/^(?:data|blob):/.test(request.url())) requests.push(request.url()) })
   page.on('response', response => { if (response.status() >= 400) results.failedResponses.push(`${response.status()} ${response.url()}`) })
+  // A request that never got a response (refused, reset, TLS, blocked) has no status to report.
+  page.on('requestfailed', request => { if (!/^(?:data|blob):/.test(request.url())) results.failedRequests.push(`${request.failure()?.errorText} ${request.url()}`) })
   return { context, page, requests }
 }
 
@@ -141,4 +143,12 @@ await browser.close()
 // The private-path probes use page.request, not the page, so any failure here
 // is something the reader itself asked for and did not get.
 check('the reader never requested a file the snapshot lacks', results.failedResponses.length === 0, results.failedResponses.join(' '))
+// Transport failures on the site itself fail the run. Failures reaching
+// tldraw's CDN are reported apart: from this test host they measure the
+// host's network path, not a visitor's device, so they are no acceptance
+// either way.
+const siteFailures = results.failedRequests.filter(line => line.split(' ').at(-1).startsWith(origin))
+check('every request the reader made to the site completed', siteFailures.length === 0, siteFailures.join(' '))
+const cdnFailures = results.failedRequests.filter(line => !line.split(' ').at(-1).startsWith(origin))
+results.cdnTransport = { failed: cdnFailures.length, errors: [...new Set(cdnFailures.map(line => line.split(' ')[0]))], examples: cdnFailures.slice(0, 3) }
 console.log(JSON.stringify(results, null, 2))

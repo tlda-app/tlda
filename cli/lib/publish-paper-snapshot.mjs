@@ -18,7 +18,7 @@ import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join, relative, sep } from 'node:path'
+import { dirname, join, relative, sep } from 'node:path'
 import { renderPublishedShell } from '../../server/lib/publish-copy.mjs'
 
 const COMMIT = /^[0-9a-f]{40}$/
@@ -45,6 +45,27 @@ function publishedRecord(record, revision) {
     pages: count(record.pages, 'page count'),
     targets: record.targets.map(target => ({ texBase: text(target.texBase, 'target name'), pages: count(target.pages, 'target page count') })),
     sourceRevision: revision,
+  }
+}
+// The separate page list, likewise built field by field: pages and the view
+// kind the reader needs. Source mapping, renderer details and anything else
+// the build records stay out.
+function publishedDocumentManifest(manifest, project) {
+  if (manifest?.view?.kind !== 'svg-pages' || !Array.isArray(manifest.pages) || !manifest.pages.length) {
+    throw new Error(`Paper snapshot: ${project}'s document manifest describes ${manifest?.view?.kind || 'no'} view with ${manifest?.pages?.length ?? 0} pages, not SVG pages; nothing staged`)
+  }
+  const size = (value, name) => {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) throw new Error(`Paper snapshot: ${project}'s document manifest gives ${name} as ${JSON.stringify(value)}; nothing staged`)
+    return value
+  }
+  return {
+    version: 1,
+    kind: 'tlda-document',
+    pages: manifest.pages.map((page, index) => {
+      if (!safePath(page?.file) || !/\.svg$/.test(page.file) || page.file.includes('/')) throw new Error(`Paper snapshot: ${project}'s document manifest names page ${index + 1} as ${JSON.stringify(page?.file)}; nothing staged`)
+      return { file: page.file, width: size(page.width, `page ${index + 1} width`), height: size(page.height, `page ${index + 1} height`) }
+    }),
+    view: { kind: 'svg-pages' },
   }
 }
 export const PAPER_SNAPSHOT_FILE = 'paper-snapshot.json'
@@ -94,12 +115,8 @@ export async function stagePaperSnapshot({ serverUrl, project, revision, basePat
     files.set(path, bytes)
   }
 
-  const documentManifestBytes = await get(docs('document-manifest.json'), 'the document manifest')
-  const documentManifest = JSON.parse(documentManifestBytes.toString('utf8'))
-  if (documentManifest?.view?.kind !== 'svg-pages' || !Array.isArray(documentManifest.pages) || !documentManifest.pages.length) {
-    throw new Error(`Paper snapshot: ${project}'s document manifest describes ${documentManifest?.view?.kind || 'no'} view with ${documentManifest?.pages?.length ?? 0} pages, not SVG pages; nothing staged`)
-  }
-  put('document-manifest.json', documentManifestBytes)
+  const documentManifest = publishedDocumentManifest(JSON.parse((await get(docs('document-manifest.json'), 'the document manifest')).toString('utf8')), project)
+  put('document-manifest.json', Buffer.from(`${JSON.stringify(documentManifest, null, 2)}\n`))
 
   // Every citation, with the producing input and digest its page records.
   const citations = []
@@ -180,12 +197,12 @@ async function stageReaderShell({ staging, distDir, basePath, project, revision 
   const shellSource = join(distDir, 'classroom.html')
   if (!existsSync(shellSource)) throw new Error(`Paper snapshot: ${distDir} holds no classroom.html; run the client build first`)
   // Only the files the reader shell reaches: its own tags, then every built
-  // file named inside a file already reached. The writing app's bundle and
-  // anything else in the build stay out. Classroom's in-page PDF renderer
-  // (pdf.js, its worker, fonts and wasm) is reachable from the shared bundle
-  // but a paper never runs it: the paper's PDF is a download link.
+  // file a reached file names by path. The writing app's bundle and anything
+  // else in the build stay out. Classroom's in-page PDF renderer (pdf.js, its
+  // worker, fonts and wasm) is reachable from the shared bundle but a paper
+  // never runs it: the paper's PDF is a download link. It is not followed.
   const pdfRenderer = path => path.startsWith('assets/pdfjs/') || /^assets\/(?:pdfPages|pdf\.worker\.min)-[^/]+$/.test(path)
-  for (const path of (await readerClosure(distDir, shellSource)).filter(path => !pdfRenderer(path))) {
+  for (const path of await readerClosure(distDir, shellSource, pdfRenderer)) {
     await mkdir(dirname(join(staging, path)), { recursive: true })
     await cp(join(distDir, path), join(staging, path))
   }
@@ -202,24 +219,46 @@ async function stageReaderShell({ staging, distDir, basePath, project, revision 
   await writeFile(join(staging, 'app.html'), renderPublishedShell(await readFile(shellSource, 'utf8'), config))
 }
 
-async function readerClosure(distDir, shellSource) {
-  const built = []
+const REFERENCE = /(?:["'`(]|\bsrc=|\bhref=)\s*["']?((?:\.{1,2}\/|\/)?(?:[\w.-]+\/)*[\w.-]+\.(?:js|mjs|css|woff2?|ttf|otf|wasm|png|svg|json))(?=["'`)?#])/g
+
+// A reference resolved to one exact path in the build: root-relative ("/x",
+// or "assets/x" as Vite's preload list writes it) or relative to the file
+// that names it ("./x", "../x", or a bare name, as new URL(name,
+// import.meta.url) writes it). Never a match on a file name alone.
+function resolveReference(reference, from, built) {
+  const fromDir = from.includes('/') ? from.slice(0, from.lastIndexOf('/') + 1) : ''
+  const candidates = reference.startsWith('/') ? [reference.slice(1)]
+    : reference.startsWith('./') || reference.startsWith('../') ? [fromDir + reference]
+      : reference.startsWith('assets/') ? [reference, fromDir + reference] : [fromDir + reference]
+  return candidates.map(path => {
+    const parts = []
+    for (const part of path.split('/')) {
+      if (part === '..') { if (!parts.length) return null; parts.pop() } else if (part && part !== '.') parts.push(part)
+    }
+    return parts.join('/')
+  }).filter(path => path && built.has(path))
+}
+
+async function readerClosure(distDir, shellSource, excluded) {
+  const built = new Set()
   async function walk(dir) {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       const path = join(dir, entry.name)
       if (entry.isDirectory()) await walk(path)
-      else if (entry.isFile() && !/\.(?:map|gz|br|html)$/.test(entry.name) && entry.name !== '.DS_Store') built.push(relative(distDir, path).split(sep).join('/'))
+      else if (entry.isFile() && !/\.(?:map|gz|br|html)$/.test(entry.name) && entry.name !== '.DS_Store') built.add(relative(distDir, path).split(sep).join('/'))
     }
   }
   await walk(distDir)
   const reached = new Set()
-  const pending = [await readFile(shellSource, 'utf8')]
+  const pending = [{ from: relative(distDir, shellSource).split(sep).join('/'), text: await readFile(shellSource, 'utf8') }]
   while (pending.length) {
-    const text = pending.pop()
-    for (const path of built) {
-      if (reached.has(path) || !text.includes(basename(path))) continue
-      reached.add(path)
-      if (/\.(?:js|mjs|css)$/.test(path)) pending.push(await readFile(join(distDir, path), 'utf8'))
+    const { from, text } = pending.pop()
+    for (const match of text.matchAll(REFERENCE)) {
+      for (const path of resolveReference(match[1], from, built)) {
+        if (reached.has(path) || excluded(path)) continue
+        reached.add(path)
+        if (/\.(?:js|mjs|css)$/.test(path)) pending.push({ from: path, text: await readFile(join(distDir, path), 'utf8') })
+      }
     }
   }
   return [...reached].sort()

@@ -21,7 +21,10 @@ function server({ lean: served = lean, revisions = [revision, revision], extra =
     targets: [{ texBase: 'main', mainFile: 'main.tex', pages: 2, internal: { builder: 'private' } }], sourceFormat: 'tex', renderer: 'latex', documentFormat: 'paged',
     buildStatus: 'success', sourceRevision, builtSaves: [{ private: 'not published' }], directory: '/private/path' }))
   const routes = {
-    '/docs/paper/document-manifest.json': JSON.stringify({ version: 1, kind: 'tlda-document', pages: [{ file: 'main-page-1.svg', width: 612, height: 792 }, { file: 'main-page-2.svg', width: 612, height: 792 }], view: { kind: 'svg-pages' } }),
+    // Fields a build records beyond the reader's page list, nested ones included.
+    '/docs/paper/document-manifest.json': JSON.stringify({ version: 1, kind: 'tlda-document', source: { format: 'tex', root: 'main.tex' }, sourceMapping: 'synctex', internal: '/private/build',
+      pages: [{ file: 'main-page-1.svg', width: 612, height: 792, text: 'private extraction' }, { file: 'main-page-2.svg', width: 612, height: 792 }],
+      view: { kind: 'svg-pages', capabilities: { sourceMapping: true } } }),
     '/docs/paper/main-page-1.svg': svgFor(1, input),
     '/docs/paper/main-page-2.svg': svgFor(2, secondInput),
     '/docs/paper/main.pdf': '%PDF-1.5 fixture',
@@ -49,6 +52,11 @@ function dist() {
   writeFileSync(join(dir, 'assets', 'font-d4.woff2'), 'font')
   writeFileSync(join(dir, 'assets', 'app-b2.js'), 'the writing app')
   writeFileSync(join(dir, 'assets', 'classroom-a1.js.map'), 'map')
+  // Built files that share a name with reached ones but sit elsewhere.
+  mkdirSync(join(dir, 'assets', 'old'))
+  writeFileSync(join(dir, 'assets', 'old', 'shared-c3.js'), 'an unrelated build file')
+  mkdirSync(join(dir, 'legacy'))
+  writeFileSync(join(dir, 'legacy', 'font-d4.woff2'), 'an unrelated font')
   return dir
 }
 
@@ -68,6 +76,8 @@ test('stages exactly the pages, PDF, cited Lean source, manifests and reader she
     'main-page-1.svg', 'main-page-2.svg', 'main.pdf', 'manifest.json', 'page-info.json', PAPER_SNAPSHOT_FILE, 'source/checks/main/reading.lean'])
   assert.equal(readFileSync(join(staging, 'source/checks/main/reading.lean'), 'utf8'), lean)
   const manifest = JSON.parse(readFileSync(join(staging, 'manifest.json'), 'utf8'))
+  assert.deepEqual(JSON.parse(readFileSync(join(staging, 'document-manifest.json'), 'utf8')), { version: 1, kind: 'tlda-document',
+    pages: [{ file: 'main-page-1.svg', width: 612, height: 792 }, { file: 'main-page-2.svg', width: 612, height: 792 }], view: { kind: 'svg-pages' } }, 'only the page list and view kind')
   assert.deepEqual(manifest.documents.paper, { name: 'paper', title: 'Paper', format: 'svg', sourceFormat: 'tex', renderer: 'latex', documentFormat: 'paged',
     pages: 2, targets: [{ texBase: 'main', pages: 2 }], sourceRevision: revision }, 'only explicitly published fields, nested ones included')
   const shell = readFileSync(join(staging, 'app.html'), 'utf8')
