@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AssetRecordType, Tldraw, createShapeId, react, useValue, type Editor, type TLCamera, type TLShapeId, type TLShapePartial } from 'tldraw'
 import { LICENSE_KEY } from '../activeConfig'
 import { INLINE_ASSETS } from '../inlineAssets'
@@ -35,7 +35,7 @@ function svgDataUrl(svg: string) {
 // camera and the open cards, for this snapshot only. Storage can be absent
 // or refuse; the paper then opens at its start with no cards.
 interface Kept { camera?: TLCamera; cards?: CardKey[] }
-interface CardKey { page: string; path: string; line: number; label: string }
+interface CardKey { page: string; path: string; line: number; endLine?: number; label: string }
 const keptKey = (paper: Paper) => `tlda-paper:${paper.project}@${paper.revision}`
 function readKept(paper: Paper): Kept {
   try { return JSON.parse(localStorage.getItem(keptKey(paper)) || '{}') as Kept } catch { return {} }
@@ -180,7 +180,7 @@ function PaperPages({ paper, recenter }: { paper: Paper; recenter: boolean }) {
   const open = useCallback((page: LoadedPage, entry: ReadingEntry) => {
     if (!editor) return
     const key = `${page.file}#${entry.path}:${entry.startLine}`
-    void openCard(editor, paper, pages, { page: page.file, path: entry.path, line: entry.startLine, label: entry.label }, { recenter })
+    void openCard(editor, paper, pages, { page: page.file, path: entry.path, line: entry.startLine, endLine: entry.endLine, label: entry.label }, { recenter })
       .then(() => keep(editor, paper)).catch(failure => setRefused(current => ({ ...current, [key]: (failure as Error).message })))
   }, [editor, paper, pages, recenter])
   return <section ref={section} className="classroom-reader" aria-label={paper.title}>
@@ -201,7 +201,9 @@ function centreOn(editor: Editor, point: { x: number; y: number }) {
   const screen = editor.getViewportScreenBounds()
   editor.setCamera({ x: screen.w / zoom / 2 - point.x, y: screen.h / zoom / 2 - point.y, z: zoom })
 }
-const cardId = (card: CardKey) => createShapeId(`paper-lean-${card.page}-${card.line}-${encodeURIComponent(card.label)}`)
+// A card is one citation: its page, the snapshot-relative Lean file, the cited
+// range and the label. Two files citing one label at one line are two cards.
+const cardId = (card: CardKey) => createShapeId(`paper-lean-${encodeURIComponent([card.page, card.path, card.line, card.endLine ?? '', card.label].join('|'))}`)
 function keep(editor: Editor, paper: Paper) {
   const cards = editor.getCurrentPageShapes().filter(shape => String(shape.id).startsWith('shape:paper-lean-'))
     .map(shape => (shape.meta as { card?: CardKey }).card).filter((card): card is CardKey => !!card)
@@ -214,9 +216,10 @@ function keep(editor: Editor, paper: Paper) {
 // it; otherwise nothing is placed and the reason is shown.
 async function openCard(editor: Editor, paper: Paper, pages: LoadedPage[], card: CardKey, { recenter, signal }: { recenter: boolean; signal?: AbortSignal }) {
   const page = pages.find(candidate => candidate.file === card.page) || pages.find(candidate => candidate.reading?.entries.some(entry => entry.path === card.path && entry.startLine === card.line))
-  const entry = page?.reading?.entries.find(candidate => candidate.path === card.path && candidate.startLine === card.line && (!card.label || candidate.label === card.label))
+  const entry = page?.reading?.entries.find(candidate => candidate.path === card.path && candidate.startLine === card.line
+    && (card.endLine === undefined || candidate.endLine === card.endLine) && (!card.label || candidate.label === card.label))
   if (!page || !entry) throw new Error(`This paper does not cite ${card.path} at line ${card.line}.`)
-  const placed: CardKey = { page: page.file, path: entry.path, line: entry.startLine, label: entry.label }
+  const placed: CardKey = { page: page.file, path: entry.path, line: entry.startLine, endLine: entry.endLine, label: entry.label }
   const id = cardId(placed)
   const fraction = readingFraction(new DOMParser().parseFromString(page.svg, 'image/svg+xml').documentElement as unknown as SVGSVGElement, entry)
   const citedY = page.y + (fraction ?? 0) * page.h
@@ -254,12 +257,22 @@ function LeanCitations({ editor, paper, pages, refused, onOpen }: { editor: Edit
       return fraction === null ? [] : [{ page, entry, key: `${page.file}#${index}`, x: page.x + page.w, y: page.y + fraction * page.h }]
     })
   }), [pages])
+  // Citations of one passage share its place: they sit side by side.
+  const groups = useMemo(() => {
+    const byPlace = new Map<string, typeof points>()
+    for (const point of points) {
+      const place = `${point.page.file}:${Math.round(point.y)}`
+      byPlace.set(place, [...(byPlace.get(place) || []), point])
+    }
+    return [...byPlace.entries()]
+  }, [points])
   const viewportWidth = editor.getViewportScreenBounds().w
-  return <div className="paper-lean-citations" aria-label="Lean citations">{points.map(point => {
-    const at = editor.pageToViewport({ x: point.x, y: point.y })
-    return <CitationLink key={point.key} left={at.x + 4} top={at.y - 10} viewportWidth={viewportWidth} entry={point.entry}
-      name={paper.references[point.entry.label]?.name || null} refusal={refused[`${point.page.file}#${point.entry.path}:${point.entry.startLine}`] || null}
-      onOpen={() => onOpen(point.page, point.entry)} />
+  return <div className="paper-lean-citations" aria-label="Lean citations">{groups.map(([place, group]) => {
+    const at = editor.pageToViewport({ x: group[0].x, y: group[0].y })
+    return <CitationGroup key={place} left={at.x + 4} top={at.y - 10} viewportWidth={viewportWidth}>{group.map(point =>
+      <CitationLink key={point.key} entry={point.entry} name={paper.references[point.entry.label]?.name || null}
+        refusal={refused[`${point.page.file}#${point.entry.path}:${point.entry.startLine}`] || null}
+        onOpen={() => onOpen(point.page, point.entry)} />)}</CitationGroup>
   })}</div>
 }
 
@@ -267,12 +280,16 @@ function LeanCitations({ editor, paper, pages, refused, onOpen }: { editor: Edit
 // the screen's right edge (a phone reading the page at full width), the link
 // stays inside the screen over the page's margin rather than off it. A page
 // panned off to the left takes its links with it.
-function CitationLink({ left, top, viewportWidth, entry, name, refusal, onOpen }: { left: number; top: number; viewportWidth: number; entry: ReadingEntry; name: string | null; refusal: string | null; onOpen: () => void }) {
+function CitationGroup({ left, top, viewportWidth, children }: { left: number; top: number; viewportWidth: number; children: ReactNode }) {
   const [width, setWidth] = useState(0)
-  const measure = useCallback((button: HTMLButtonElement | null) => { if (button) setWidth(button.offsetWidth) }, [])
+  const measure = useCallback((group: HTMLDivElement | null) => { if (group) setWidth(group.offsetWidth) }, [])
+  return <div ref={measure} className="paper-lean-citation-group"
+    style={{ left: left > viewportWidth - width - 4 ? Math.max(4, viewportWidth - width - 4) : left, top }}>{children}</div>
+}
+
+function CitationLink({ entry, name, refusal, onOpen }: { entry: ReadingEntry; name: string | null; refusal: string | null; onOpen: () => void }) {
   const warning = refusal || leanQuoteWarning(entry.status)
-  return <button type="button" ref={measure} className="paper-lean-citation" disabled={!!refusal}
-    style={{ left: left > viewportWidth - width - 4 ? Math.max(4, viewportWidth - width - 4) : left, top }} data-label={entry.label}
+  return <button type="button" className="paper-lean-citation" disabled={!!refusal} data-label={entry.label} data-path={entry.path}
     title={[name, `${entry.path}, lines ${entry.startLine}–${entry.endLine}`, warning].filter(Boolean).join(' · ')} onClick={onOpen}>
     {name ? `Lean · ${name}` : 'Lean'}{warning && <span className="paper-lean-warning" role="note" aria-label={warning}> &#9888;</span>}
   </button>

@@ -38,7 +38,8 @@ html,body,#root{margin:0;width:100%;height:100%;font-family:system-ui,sans-serif
    that runs past the edge scrolled the whole reader off the camera. */
 .paper-reader .classroom-reader{overflow:clip}
 .paper-lean-citations{position:absolute;inset:0;overflow:clip;pointer-events:none;z-index:400}
-.paper-lean-citation{position:absolute;pointer-events:auto;border:0;background:transparent;cursor:pointer;font-family:inherit;font-size:12px;line-height:20px;padding:0 4px;color:var(--tl-color-text,#222);opacity:.7;white-space:nowrap}
+.paper-lean-citation-group{position:absolute;display:flex;gap:4px;pointer-events:none}
+.paper-lean-citation{position:relative;pointer-events:auto;border:0;background:transparent;cursor:pointer;font-family:inherit;font-size:12px;line-height:20px;padding:0 4px;color:var(--tl-color-text,#222);opacity:.7;white-space:nowrap}
 .paper-lean-close{position:absolute;pointer-events:auto;width:26px;height:26px;border:0;background:transparent;color:var(--tl-color-text,#222);opacity:.55;font-size:16px;line-height:26px;cursor:pointer}
 .paper-recenter{display:inline-flex;gap:4px;align-items:center;font-size:12px;margin-left:auto}
 /* The app's quiet warning mark (BuildWarningPill): present, not loud. */

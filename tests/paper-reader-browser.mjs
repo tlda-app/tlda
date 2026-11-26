@@ -152,7 +152,7 @@ async function scrollUntilShown(page, kind, number) {
 const cardFor = async (page, label) => {
   const card = await page.evaluate(label => {
     const shape = [...document.querySelectorAll('.tl-shape:not(.tl-shape-background)[data-shape-id^="shape:paper-lean-"]')]
-      .find(element => decodeURIComponent(element.dataset.shapeId).endsWith('-' + label))
+      .find(element => decodeURIComponent(element.dataset.shapeId).endsWith('|' + label))
     if (!shape) return null
     const box = shape.getBoundingClientRect()
     return { id: shape.dataset.shapeId, srcdoc: shape.querySelector('iframe')?.getAttribute('srcdoc') || '', box: { x: box.x, y: box.y, w: box.width, h: box.height },
