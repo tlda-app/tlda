@@ -112,6 +112,10 @@ export function chatFileCard(target: HTMLElement) {
   if (address.origin !== window.location.origin) return null
   const name = address.pathname === '/api/file' ? address.searchParams.get('path') || '' : address.pathname
   if (/\.(?:md|markdown)$/i.test(name)) return null
+  // A shared Lean file is source text: the card shows it through the same
+  // Lean page a cited Lean line opens, rather than as bytes the browser
+  // would only download.
+  if (/\.lean$/i.test(name) && address.pathname === '/api/file') address.searchParams.set('render', 'lean')
   const title = element.querySelector('.md-file-chip')?.textContent?.trim() || element.textContent?.trim() || name.split('/').pop() || 'file'
   return { element, card: { url: `${address.pathname}${address.search}`, title } }
 }

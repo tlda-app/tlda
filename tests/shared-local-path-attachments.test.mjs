@@ -34,6 +34,17 @@ test('bare local path still becomes an attachment when not preserved', () => {
   assert.equal(result.inlineAttachments[0].path, file)
 })
 
+test('a bare local Lean path becomes an attachment like other source files', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-lean-path-'))
+  const file = path.join(dir, 'reading.lean')
+  fs.writeFileSync(file, 'theorem t : True := trivial\n')
+
+  const result = detectAttachments(`Read ${file} before acting.`, dir, 'https://fleet.example')
+
+  assert.equal(result.resolvedMessage, 'Read {{att:0}} before acting.')
+  assert.equal(result.inlineAttachments[0].path, file)
+})
+
 test('explicit markdown file links remain attachments even when bare paths are preserved', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-explicit-link-'))
   const file = path.join(dir, 'AGENTS.md')
