@@ -1122,7 +1122,14 @@ export function createSourceRoomDaemon({
   }
 
   async function flushCurrentRoom(room) {
-    if (room.writeError || room.blocked || room.submission?.state === 'submitting') return
+    // A held room publishes nothing. An editor that asked is still answered:
+    // it showed "Syncing..." when it sent the flush and nothing else replaces
+    // that, so a silent return left a held editor saying it was syncing.
+    if (room.writeError || room.blocked) {
+      if (room.flushWanted) announcePending(room, `the live editor retains unpublished changes to ${room.filePath}`)
+      return
+    }
+    if (room.submission?.state === 'submitting') return
     // This run answers the request; one arriving while a submission is in
     // flight stays wanted, and is answered when that submission returns.
     const wanted = room.flushWanted
@@ -1145,7 +1152,10 @@ export function createSourceRoomDaemon({
     }
     const reconciled = await reconcileRoomToRevision(room, lifecycle, accepted)
     const stageReconcile = Date.now()
-    if (!reconciled.ok || room.guardedPending || room.blocked || room.writeError) return
+    if (!reconciled.ok || room.guardedPending || room.blocked || room.writeError) {
+      if (wanted) announcePending(room, reconciled.error || `the live editor retains unpublished changes to ${room.filePath}`)
+      return
+    }
     // Undo can restore the accepted text while HEAD still holds a failed edit.
     // Settle that revert through Git so it builds and replaces the failed state.
     if (!reconciled.pending && !reconciled.workingPending) {
