@@ -364,6 +364,87 @@ test('a timed-out request is logged durably, and its recycle logs nothing more',
   }
 })
 
+test('filtered history timeouts log bounded request shape and separate queue wait from execution', { timeout: 5000 }, async t => {
+  const log = withRecycleLog()
+  const warnings = []
+  t.mock.method(console, 'warn', (...args) => warnings.push(args.join(' ')))
+  process.env.TLDA_SEARCH_QUERY_TIMEOUT_MS = '2000'
+  process.env.TLDA_SEARCH_REQUEST_TIMEOUT_MS = '2000'
+  const client = new StubClient('/nonexistent.db', { workers: 1 })
+  const data = 'private-fixture-canary'
+  const block = agentIds => ({ agentIds, from: data, to: data })
+  const opts = { before: data, _requestContext: { caller: data, payload: { text: data } } }
+  try {
+    await client.ready()
+    const busy = client.searchAll('hold')
+    const child = client._workers[0].child
+    // The first 256 blocks contain 501 + 255 supplied membership slots.
+    // Neither member values nor blocks beyond the diagnostic budget are needed.
+    const blocks = Array.from({ length: 257 }, () => block([data]))
+    blocks[0] = block(Array(501).fill(data))
+    Object.defineProperty(blocks[0].agentIds, 0, { get() { throw new Error('read a member value') } })
+    Object.defineProperty(blocks, 256, { get() { throw new Error('read past diagnostic budget') } })
+    process.env.TLDA_SEARCH_REQUEST_TIMEOUT_MS = '50'
+    const queued = client.queryChatHistoryBlocks({ ...opts, beforeId: -1, limit: 89, blocks })
+    process.env.TLDA_SEARCH_REQUEST_TIMEOUT_MS = '2000'
+    const slow = client.queryChatHistoryBlocks({ ...opts, beforeId: 1234567, limit: 43, blocks: [block([data, data]), block([])] })
+    const survivor = client.searchAll('next')
+    const errors = []
+    const rejected = (promise, pattern) => assert.rejects(promise, error => {
+      assert.match(error.message, pattern)
+      errors.push(error.message)
+      return true
+    })
+    const neverStarted = rejected(queued, /never started/)
+    const timedOut = rejected(slow, /was killed and restarted/)
+    await neverStarted
+    process.env.TLDA_SEARCH_QUERY_TIMEOUT_MS = '100'
+    child.emit('message', { id: child.sent[0].id, result: [] })
+    await busy
+    await timedOut
+    const resumed = await waitFor(() => sentTo(client, 'next'), 'survivor on replacement child')
+    resumed.child.emit('message', { id: resumed.message.id, result: [] })
+    await survivor
+    const entries = await readRecycleLines(log.logPath, { expect: 2 })
+    const q = entries.find(row => row.kind === 'queue-timeout')
+    const r = entries.find(row => row.kind === 'request-timeout')
+    assert.deepEqual(q.history, { limitBucket: 100, hasBefore: 1, hasRowCursor: 0, blockCount: 257, countedBlocks: 256, countedMembers: 756, maxCountedMembers: 501 })
+    assert.deepEqual(r.history, { limitBucket: 50, hasBefore: 1, hasRowCursor: 1, blockCount: 2, countedBlocks: 2, countedMembers: 2, maxCountedMembers: 2 })
+    assert.equal(q.context, null)
+    assert.equal(r.context, null)
+    assert.equal(q.worker, null)
+    assert.equal(q.queuedCount, 2)
+    assert.equal(q.runMs, null)
+    assert.ok(q.queuedMs >= 40)
+    assert.equal(r.worker, 0)
+    assert.equal(r.queuedCount, 1)
+    assert.ok(r.queuedMs >= 40)
+    assert.ok(r.runMs >= 90)
+    assert.ok(!JSON.stringify(entries).includes(data))
+    assert.ok(!errors.join('\n').includes(data))
+    assert.ok(errors.every(message => message.includes('no request context') && !message.includes('countedMembers')))
+    assert.ok(!warnings.join('\n').includes(data))
+    assert.equal(client._pending.size, 0)
+  } finally {
+    await client.close()
+    log.restore()
+  }
+})
+
+test('a successful filtered history request does not inspect blocks for diagnostics', async () => {
+  const client = new StubClient('/nonexistent.db', { workers: 1 })
+  try {
+    await client.ready()
+    const opts = { get blocks() { assert.fail('successful request inspected the diagnostic shape') } }
+    const read = client.queryChatHistoryBlocks(opts)
+    const child = client._workers[0].child
+    const [message] = child.sent
+    assert.equal(message.args[0], opts)
+    child.emit('message', { id: message.id, result: ['response'] })
+    assert.deepEqual(await read, ['response'])
+  } finally { await client.close() }
+})
+
 test('a worker exit nobody ordered is logged with the cancelled requests', { timeout: 8000 }, async () => {
   // Same hole, other direction: an unordered death rejected its waiters with
   // "exited (code)" and left no durable trace of what was lost with it.

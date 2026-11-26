@@ -33,6 +33,39 @@ function requestContext(args) {
   return null
 }
 
+// Only the two timeout handlers inspect history arguments. A read killed
+// inside SQLite cannot return worker counters; these are supplied list
+// lengths, before cursor pruning and deduplication. Never read member values.
+function timeoutDetails(waiter) {
+  if (waiter.method !== 'queryChatHistoryBlocks') return { context: waiter.context || null }
+  const runMs = waiter.startedAt === undefined ? null : Math.round(performance.now() - waiter.startedAt)
+  const { blocks, before, beforeId, limit = 50 } = waiter.args[0] || {}
+  const blockCount = Array.isArray(blocks) ? blocks.length : 0
+  const countedBlocks = Math.min(blockCount, 256)
+  let countedMembers = 0
+  let maxCountedMembers = 0
+  for (let i = 0; i < countedBlocks; i++) {
+    const members = blocks[i]?.agentIds
+    const count = Array.isArray(members) ? members.length : 0
+    countedMembers += count
+    maxCountedMembers = Math.max(maxCountedMembers, count)
+  }
+  // Inclusive bucket ceilings; 501 means above the subscription window cap.
+  let limitBucket = null
+  if (Number.isSafeInteger(limit) && limit >= 0) {
+    limitBucket = [0, 10, 50, 100, 500].find(ceiling => limit <= ceiling) ?? 501
+  }
+  return {
+    context: null,
+    runMs,
+    history: {
+      limitBucket, hasBefore: before ? 1 : 0,
+      hasRowCursor: before && Number.isSafeInteger(beforeId) && beforeId > 0 ? 1 : 0,
+      blockCount, countedBlocks, countedMembers, maxCountedMembers,
+    },
+  }
+}
+
 /**
  * Lower a search child's priority, best-effort.
  *
@@ -394,19 +427,20 @@ export class FleetSearchClient {
       waiter.timer = setTimeout(() => {
         // Logged durably before the deletes: what timed out, on which worker,
         // how long it had waited, and how many requests were still queued.
+        const details = timeoutDetails(waiter)
         logSearchRecycle({
           kind: 'request-timeout',
           worker: worker.index,
           method: waiter.method,
           timeoutMs,
           queuedMs: Math.round(queuedMs),
-          context: waiter.context || null,
+          ...details,
           queuedCount: this._queue.length,
         })
         this._pending.delete(waiter.id)
         worker.inflight.delete(waiter.id)
-        console.warn(`[fleet-search-request] TIMEOUT after ${timeoutMs}ms running ${waiter.method} on worker ${worker.index} ${JSON.stringify(waiter.context || {})}`)
-        waiter.reject(searchTimeoutError({ method: waiter.method, timeoutMs, worker: worker.index, queuedMs, context: waiter.context }))
+        console.warn(`[fleet-search-request] TIMEOUT after ${timeoutMs}ms running ${waiter.method} on worker ${worker.index} ${JSON.stringify(details.history ?? details.context ?? {})}`)
+        waiter.reject(searchTimeoutError({ method: waiter.method, timeoutMs, worker: worker.index, queuedMs, context: details.context }))
         // `better-sqlite3` is synchronous, so the child's event loop is inside
         // the query and cannot read an IPC cancel or run a signal handler.
         // Killing the process is the only thing that reaches it. The `exit`
@@ -432,19 +466,21 @@ export class FleetSearchClient {
         if (at < 0) return
         this._queue.splice(at, 1)
         this._pending.delete(id)
+        const queuedMs = Math.round(performance.now() - waiter.queuedAt)
         const workers = this._describeWorkers()
+        const details = timeoutDetails(waiter)
         logSearchRecycle({
           kind: 'queue-timeout',
           worker: null,
           method,
           timeoutMs: waitMs,
-          queuedMs: Math.round(performance.now() - waiter.queuedAt),
-          context: waiter.context || null,
+          queuedMs,
+          ...details,
           queuedCount: this._queue.length,
           workers,
         })
-        console.warn(`[fleet-search-request] QUEUE TIMEOUT after ${waitMs}ms ${method} ${JSON.stringify(waiter.context || {})}`)
-        reject(queueTimeoutError({ method, timeoutMs: waitMs, context: waiter.context, workers }))
+        console.warn(`[fleet-search-request] QUEUE TIMEOUT after ${waitMs}ms ${method} ${JSON.stringify(details.history ?? details.context ?? {})}`)
+        reject(queueTimeoutError({ method, timeoutMs: waitMs, context: details.context, workers }))
       }, waitMs)
       // Never hold the process open on account of an in-flight search.
       waiter.timer.unref?.()
