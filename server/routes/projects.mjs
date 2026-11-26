@@ -934,12 +934,35 @@ async function fileClickedDocument(req, name, projectPath, readContent) {
   const daemon = req.app?.locals?.sourceRoomDaemon
   if (!daemon?.submitFiles) throw new Error(`${name}: source-room submission is unavailable`)
   const content = await readContent()
-  const submitted = await daemon.submitFiles(name, {
-    files: [{ path: projectPath, content, encoding: 'utf8' }],
-    expectedRevision,
-  })
-  if (!submitted?.body?.ok || !submitted.body.revision) {
-    throw Object.assign(new Error(submitted?.body?.error || `${name}: attachment submission returned no revision`), { status: submitted?.status || 500 })
+  // A Lean file is declared before it is submitted. `lean` is never inferred
+  // from the extension, so the source room publishes a .lean only as a
+  // declared root: declared afterwards, the filing revision would leave out
+  // the very file it files. A submission that does not land takes the
+  // declaration back with it.
+  const lean = /\.lean$/i.test(projectPath)
+  const rootsBefore = lean ? (await readProject(name))?.documentRoots : undefined
+  const declared = lean ? (await addProjectDocumentRoot(name, projectPath, 'lean')).documentRoots : undefined
+  let submitted, failure
+  try {
+    submitted = await daemon.submitFiles(name, {
+      files: [{ path: projectPath, content, encoding: 'utf8' }],
+      expectedRevision,
+    })
+    if (!submitted?.body?.ok || !submitted.body.revision) {
+      failure = Object.assign(new Error(submitted?.body?.error || `${name}: attachment submission returned no revision`), { status: submitted?.status || 500 })
+    }
+  } catch (error) {
+    failure = error
+  }
+  if (failure) {
+    if (lean && !isDeepStrictEqual(declared, rootsBefore)) {
+      try {
+        await updateProject(name, { documentRoots: rootsBefore }, { expected: { documentRoots: declared } })
+      } catch (rollback) {
+        failure.message += `; the ${projectPath} declaration made for this filing was not taken back: ${rollback.message}`
+      }
+    }
+    throw failure
   }
   return { projectPath, added: true, revision: submitted.body.revision }
 }
