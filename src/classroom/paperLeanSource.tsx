@@ -5,6 +5,7 @@
 // the source as published; nothing here claims it compiles.
 
 import { leanTokens } from '../../shared/lean-highlight.mjs'
+import type { LeanCheck } from '../leanReading'
 
 export const LEAN_LINE = 18
 /** A card's own width, and the height above its first line, in its pixels. */
@@ -34,8 +35,10 @@ const TEXT_WIDTH = WIDTH - (10 + 4 * 12) - PAD - 4
 
 interface Segment { text: string; style: string; reference?: { label: string } }
 
-export function leanPage({ text, path, start, end, name, part, status, revision, names, measure }: {
+export function leanPage({ text, path, start, end, name, part, status, revision, names, measure, evidence = null }: {
   text: string; path: string; start: number; end: number; name: string | null; part: string; status: string; revision: string
+  /** The Lean check this card's claim has, one line, where there is one. */
+  evidence?: string | null
   /** What \Cref prints for a label the file refers to, where known. */
   names: Record<string, string | undefined>
   /** Width of text in the card's code font; the browser's own measurement. */
@@ -125,8 +128,10 @@ export function leanPage({ text, path, start, end, name, part, status, revision,
     }
     rows.push(row)
   })
+  // An evidence line sits between the heading and the file.
+  const top = HEADER + (evidence ? LEAN_LINE : 0)
   for (const reference of references as (LeanReference & { row: number })[]) {
-    reference.top = HEADER + PAD + reference.row * LEAN_LINE
+    reference.top = top + PAD + reference.row * LEAN_LINE
     delete (reference as Partial<{ row: number }>).row
   }
 
@@ -139,7 +144,7 @@ export function leanPage({ text, path, start, end, name, part, status, revision,
     const number = row.first ? `<span class="n">${row.line}</span>` : '<span class="n k" aria-hidden="true">&#8618;</span>'
     return `<div class="l${cited ? ' c' : ''}${row.first ? '' : ' w2'}"${row.first && row.line === start ? ' id="cited"' : ''}>${number}${content || ' '}</div>`
   }).join('')
-  const cssH = HEADER + rows.length * LEAN_LINE + PAD * 2
+  const cssH = top + rows.length * LEAN_LINE + PAD * 2
   const html = `<!doctype html><html><head><meta charset="utf-8"><style>
 html,body{margin:0;background:transparent;color:#222;font:13px/1.35 system-ui,sans-serif}
 header{height:${HEADER - 12}px;padding:6px ${PAD}px;overflow:hidden}
@@ -152,13 +157,81 @@ pre{margin:0;padding:${PAD}px 0;font:12px/${LEAN_LINE}px ui-monospace,SFMono-Reg
 .r{color:#5fa8a0;text-decoration:underline;text-decoration-style:dotted;font-style:normal}
 .n{display:inline-block;width:3em;opacity:.4;text-align:right;margin-right:1em;font:inherit;font-style:normal}
 .k{opacity:.3}
+.e{height:${LEAN_LINE}px;padding:0 ${PAD}px;opacity:.6;font-size:11px;line-height:${LEAN_LINE}px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 </style></head><body><header><b>${escape(heading || path)}</b><span>${name ? `${escape(path)}, lines` : 'Lines'} ${start}–${end} · source as published at ${escape(revision.slice(0, 12))}</span>${
-    warning ? ` <span class="w" role="note">&#9888; ${escape(warning)}</span>` : ''}</header><pre>${body}</pre></body></html>`
-  return { html, cssW: WIDTH, cssH, citedTop: HEADER + PAD + firstRow[start - 1] * LEAN_LINE, warning, references }
+    warning ? ` <span class="w" role="note">&#9888; ${escape(warning)}</span>` : ''}</header>${
+    evidence ? `<div class="e">${escape(evidence)}</div>` : ''}<pre>${body}</pre></body></html>`
+  return { html, cssW: WIDTH, cssH, citedTop: top + PAD + firstRow[start - 1] * LEAN_LINE, warning, references }
 }
 
 /** The build's finding on a citation's quotation, in a reader's words, or null. */
 export function leanQuoteWarning(status: string) {
   return status === 'differs' ? 'The quotation differs from the paper.'
     : status === 'unplaced' ? 'The quotation could not be found in the paper.' : null
+}
+
+/** What the reader is told about a claim's Lean check: its status in words, and whether it is a warning. */
+export function leanCheckSummary(check: LeanCheck): { text: string; warning: boolean } {
+  const short = (revision: string | null) => revision ? revision.slice(0, 12) : 'unknown'
+  switch (check.status) {
+    case 'checked': return { text: `Checked${check.assumes.length ? ` · assumes ${check.assumes.join(', ')}` : ''}`, warning: false }
+    case 'partial': return { text: `Partial: ${[check.admitted ? 'the proof admits a gap (sorry)' : '', check.part ? `covers only ${check.part}` : ''].filter(Boolean).join('; ')}${check.assumes.length ? ` · assumes ${check.assumes.join(', ')}` : ''}`, warning: true }
+    case 'check-failed': return { text: `Check failed: ${check.error || 'the Lean run failed'}`, warning: true }
+    case 'stale': return { text: `Stale: checked at revision ${short(check.checkedRevision)}; the Lean file has changed since`, warning: true }
+    default: return { text: check.error ? `Not checked: ${check.error}` : 'Not checked', warning: true }
+  }
+}
+
+/** The check's evidence in one line: what was run, on which bytes, when. */
+export function leanCheckEvidence(check: LeanCheck) {
+  if (!check.toolchain) return 'No Lean check record for this claim.'
+  return [`Checked with ${check.toolchain}`, check.checkedRevision && `revision ${check.checkedRevision.slice(0, 12)}`,
+    check.checkedSha256 && `sha256 ${check.checkedSha256.slice(0, 12)}`, check.checkedAt && `at ${check.checkedAt}`].filter(Boolean).join(' · ')
+}
+
+/**
+ * A claim's Lean interface as one small page for the canvas: the claim as the
+ * paper names it, the status of its Lean endpoint, the declaration, the
+ * statement Lean checked, the named external inputs it assumes, and which
+ * revision and toolchain the check ran on. Status is this endpoint's only;
+ * nothing here speaks for the paper or the whole claim beyond it.
+ */
+export function leanInterfacePage({ check, name, label, revision, measure }: {
+  check: LeanCheck; name: string | null; label: string
+  /** The paper's current source revision. */
+  revision: string
+  measure?: (text: string) => number
+}) {
+  const summary = leanCheckSummary(check)
+  const widthOf = measure || ((value: string) => Array.from(value).length * 7.2)
+  // Rows the statement takes in the code font at the card's width.
+  const statementRows = (check.statement || '').split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(widthOf(line) / (WIDTH - PAD * 2 - 4))), 0)
+  const short = (value: string | null) => value ? value.slice(0, 12) : null
+  const rows: [string, string][] = [
+    ['Declaration', check.name ? `<code>${escape(check.name)}</code>` : 'The block names no single declaration.'],
+    ['Statement', check.statement ? `<pre>${escape(check.statement)}</pre>` : check.status === 'check-failed' ? 'Lean did not elaborate it.' : 'Not available: Lean has not checked it.'],
+    ['Assumes', check.assumes.length ? check.assumes.map(name => `<code>${escape(name)}</code>`).join(', ') + ' <span class="q">named external inputs</span>' : check.statement ? 'No named external inputs.' : '—'],
+    ['Checked', check.toolchain ? `revision ${escape(short(check.checkedRevision) || 'not recorded')} · ${escape(check.toolchain)}` : 'No check record.'],
+  ]
+  if (check.status === 'stale') rows.push(['Current', `revision ${escape(short(revision) || 'unknown')}`])
+  const wrapped = (text: string) => Math.max(1, Math.ceil(text.length * 6.6 / (WIDTH - PAD * 2)))
+  const cssH = HEADER + LEAN_LINE * (wrapped(summary.text) + rows.length + statementRows + 1) + PAD * 2
+  const html = `<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;background:transparent;color:#222;font:13px/${LEAN_LINE}px system-ui,sans-serif}
+header{height:${HEADER - 12}px;padding:6px ${PAD}px;overflow:hidden}
+header b{display:block;font-weight:inherit;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.35}
+header span{opacity:.6;font-size:12px}
+.s{margin:0 ${PAD}px ${LEAN_LINE / 2}px}
+.w{opacity:.55;font-size:11px}
+dl{margin:0 ${PAD}px;display:grid;grid-template-columns:6.5em 1fr;row-gap:2px}
+dt{opacity:.55;font-size:12px}
+dd{margin:0;min-width:0}
+code,pre{font:12px/${LEAN_LINE}px ui-monospace,SFMono-Regular,Menlo,monospace}
+pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.q{opacity:.55;font-size:11px}
+</style></head><body><header><b>${escape(name || label)}</b><span>Lean interface for this claim</span></header>${
+    summary.warning ? `<p class="s w" role="note" data-status="${check.status}">&#9888; ${escape(summary.text)}</p>`
+      : `<p class="s" data-status="${check.status}">${escape(summary.text)}</p>`}<dl>${
+    rows.map(([term, value]) => `<dt>${term}</dt><dd>${value}</dd>`).join('')}</dl></body></html>`
+  return { html, cssW: WIDTH, cssH, summary }
 }

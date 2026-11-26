@@ -88,7 +88,7 @@ test('open and return through the ordinary card, with independent versions and s
     return { ok: true, json: async () => ({ project: 'example', input: sha(version).slice(0, 40), sourceRevision: version, version, file, timestamp: version === a ? 1000 : 2000, content: corrupt ? content + 'wrong' : content }) }
   }
   // The shared leaf the published reader uses, and the current build's \Cref names.
-  const leanSource = load('../src/classroom/paperLeanSource.tsx', { '../leanHighlight': load('../src/leanHighlight.ts', {}) })
+  const leanSource = load('../src/classroom/paperLeanSource.tsx', { '../../shared/lean-highlight.mjs': require('../shared/lean-highlight.mjs') })
   const leanCard = load('../src/classroom/paperLeanCard.ts', { tldraw, './paperLeanSource': leanSource })
   const citation = load('../src/classroom/paperLeanCitation.tsx', { './paperLeanSource': leanSource, './paperLean.css': {} })
   const crefNames = { 'eq:step': 'Equation (1)' }

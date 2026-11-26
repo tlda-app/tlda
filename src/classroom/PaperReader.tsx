@@ -6,7 +6,7 @@ import { citedRangeFault, fetchText, fileUrl, openPaper, type Paper, type PaperP
 import { PAGE_GAP } from '../layoutConstants'
 import { readingFraction, readingPage, type ReadingEntry, type ReadingPage } from '../leanReading'
 import { CLASSROOM_SHAPE_UTILS } from './classroomShapeUtils'
-import { LEAN_LINE, LEAN_TEXT_LEFT, leanPage, type LeanReference } from './paperLeanSource'
+import { LEAN_LINE, LEAN_TEXT_LEFT, leanCheckEvidence, leanInterfacePage, leanPage, type LeanReference } from './paperLeanSource'
 import { CitationGroup, CitationLink } from './paperLeanCitation'
 import { besideOpenCards, cardId, textWidth, type CardKey } from './paperLeanCard'
 
@@ -152,7 +152,7 @@ function PaperPages({ paper, recenter }: { paper: Paper; recenter: boolean }) {
       setPages(loaded)
       if (kept.camera) editor.setCamera(kept.camera)
       // The cards this browser had open.
-      for (const card of kept.cards || []) await openCard(editor, paper, loaded, card, { recenter: false, signal: abort.signal }).catch(() => {})
+      for (const card of kept.cards || []) await (card.view === 'interface' ? openInterface : openCard)(editor, paper, loaded, card, { recenter: false, signal: abort.signal }).catch(() => {})
       keep(editor, paper)
       await frames.shown(abort.signal)
       setShown(true)
@@ -181,8 +181,17 @@ function PaperPages({ paper, recenter }: { paper: Paper; recenter: boolean }) {
   const open = useCallback((page: LoadedPage, entry: ReadingEntry) => {
     if (!editor) return
     const key = `${page.file}#${entry.path}:${entry.startLine}`
-    void openCard(editor, paper, pages, { page: page.file, path: entry.path, line: entry.startLine, endLine: entry.endLine, label: entry.label }, { recenter })
+    // A claim whose block declares one Lean endpoint opens its interface;
+    // its source is one step further. Any other block opens its source.
+    const card: CardKey = { page: page.file, path: entry.path, line: entry.startLine, endLine: entry.endLine, label: entry.label }
+    void (entry.check?.name ? openInterface(editor, paper, pages, { ...card, view: 'interface' }, { recenter }) : openCard(editor, paper, pages, card, { recenter }))
       .then(() => keep(editor, paper)).catch(failure => setRefused(current => ({ ...current, [key]: (failure as Error).message })))
+  }, [editor, paper, pages, recenter])
+  const openSource = useCallback((card: CardKey) => {
+    if (!editor) return
+    const { view: _view, ...source } = card
+    void openCard(editor, paper, pages, source, { recenter }).then(() => keep(editor, paper))
+      .catch(failure => setRefused(current => ({ ...current, [`${source.page}#${source.path}:${source.line}`]: (failure as Error).message })))
   }, [editor, paper, pages, recenter])
   // The paper itself is a focus destination: after a reference jump to a
   // place no citation marks, focus lands on the paper, not on a stale control.
@@ -190,7 +199,7 @@ function PaperPages({ paper, recenter }: { paper: Paper; recenter: boolean }) {
     <Tldraw shapeUtils={CLASSROOM_SHAPE_UTILS} licenseKey={LICENSE_KEY} assets={INLINE_ASSETS} components={readerComponents} forceMobile
       onMount={mounted => { mounted.updateInstanceState({ isReadonly: true }); setEditor(mounted); return () => setEditor(null) }} />
     {editor && <LeanCitations editor={editor} paper={paper} pages={pages} refused={refused} onOpen={open} />}
-    {editor && <CardControls editor={editor} paper={paper} pages={pages} paperRegion={section} />}
+    {editor && <CardControls editor={editor} paper={paper} pages={pages} paperRegion={section} onSource={openSource} />}
     {!shown && !error && <div className="classroom-media-progress" role="status">{progress}</div>}
     {error && <div className="classroom-message" role="alert">{error}</div>}
   </section>
@@ -214,11 +223,40 @@ function keep(editor: Editor, paper: Paper) {
 // paper and level with the passage. The file is the snapshot's own copy,
 // checked against the SHA-256 the page cites, and its cited range must lie in
 // it; otherwise nothing is placed and the reason is shown.
-async function openCard(editor: Editor, paper: Paper, pages: LoadedPage[], card: CardKey, { recenter, signal }: { recenter: boolean; signal?: AbortSignal }) {
+function citedEntry(pages: LoadedPage[], card: CardKey) {
   const page = pages.find(candidate => candidate.file === card.page) || pages.find(candidate => candidate.reading?.entries.some(entry => entry.path === card.path && entry.startLine === card.line))
   const entry = page?.reading?.entries.find(candidate => candidate.path === card.path && candidate.startLine === card.line
     && (card.endLine === undefined || candidate.endLine === card.endLine) && (!card.label || candidate.label === card.label))
   if (!page || !entry) throw new Error(`This paper does not cite ${card.path} at line ${card.line}.`)
+  return { page, entry }
+}
+
+// A claim's Lean interface, just right of the paper and level with the claim:
+// its statement and status. It remembers where the reader was when it opened,
+// so Back to paper returns there.
+async function openInterface(editor: Editor, paper: Paper, pages: LoadedPage[], card: CardKey, { recenter }: { recenter: boolean; signal?: AbortSignal }) {
+  const { page, entry } = citedEntry(pages, card)
+  const check = entry.check
+  if (!check?.name) throw new Error(`${paper.references[entry.label]?.name || entry.label} has no Lean endpoint.`)
+  const placed: CardKey = { page: page.file, path: entry.path, line: entry.startLine, endLine: entry.endLine, label: entry.label, view: 'interface' }
+  const id = cardId(placed)
+  const fraction = readingFraction(new DOMParser().parseFromString(page.svg, 'image/svg+xml').documentElement as unknown as SVGSVGElement, entry)
+  const citedY = page.y + (fraction ?? 0) * page.h
+  if (!editor.getShape(id)) {
+    const view = leanInterfacePage({ check, name: paper.references[entry.label]?.name || null, label: entry.label, revision: paper.revision, measure: textWidth })
+    const top = citedY - 26
+    const open = editor.getCurrentPageShapes().filter(shape => String(shape.id).startsWith('shape:paper-lean-'))
+      .map(shape => editor.getShapePageBounds(shape.id)).filter((bounds): bounds is NonNullable<typeof bounds> => !!bounds)
+    const right = besideOpenCards(Math.max(...pages.map(candidate => candidate.x + candidate.w)) + 96, top, { w: view.cssW, h: view.cssH }, open)
+    installPage(editor, () => editor.createShape({ id, type: 'html-snapshot', x: right, y: top, meta: { card: placed, references: [], returnCamera: editor.getCamera(), check: check.status },
+      props: { w: view.cssW, h: view.cssH, cssW: view.cssW, cssH: view.cssH, html: view.html, label: `${paper.references[entry.label]?.name || entry.label} · Lean interface` } } as unknown as TLShapePartial))
+  }
+  const shape = editor.getShapePageBounds(id)
+  if (recenter && shape) centreOn(editor, { x: shape.x + Math.min(shape.w, editor.getViewportScreenBounds().w / editor.getZoomLevel()) / 2, y: citedY })
+}
+
+async function openCard(editor: Editor, paper: Paper, pages: LoadedPage[], card: CardKey, { recenter, signal }: { recenter: boolean; signal?: AbortSignal }) {
+  const { page, entry } = citedEntry(pages, card)
   const placed: CardKey = { page: page.file, path: entry.path, line: entry.startLine, endLine: entry.endLine, label: entry.label }
   const id = cardId(placed)
   const fraction = readingFraction(new DOMParser().parseFromString(page.svg, 'image/svg+xml').documentElement as unknown as SVGSVGElement, entry)
@@ -232,6 +270,9 @@ async function openCard(editor: Editor, paper: Paper, pages: LoadedPage[], card:
     if (fault) throw new Error(fault)
     const lean = leanPage({ text, path: entry.path, start: entry.startLine, end: entry.endLine, name: paper.references[entry.label]?.name || null,
       part: entry.part, status: entry.status, revision: paper.revision,
+      // A claim with a Lean endpoint: the check's evidence, one line. A stale
+      // check ran on other bytes than the published file shown here.
+      evidence: entry.check?.name ? leanCheckEvidence(entry.check) + (entry.check.status === 'stale' ? ' · the file shown is the current one, not the one checked' : '') : null,
       names: Object.fromEntries(Object.entries(paper.references).map(([label, reference]) => [label, reference.name])), measure: textWidth })
     // Clear of the citation links, which sit just past the page edge, and of
     // any card already open there: a second card for one passage goes beside it.
@@ -297,9 +338,12 @@ function labelPoint(paper: Paper, pages: LoadedPage[], label: string) {
 
 // Each open card's controls, following the camera: its close control at the
 // top right, and over each line that refers to a label, a link to it.
-function CardControls({ editor, paper, pages, paperRegion }: { editor: Editor; paper: Paper; pages: LoadedPage[]; paperRegion: React.RefObject<HTMLElement | null> }) {
+function CardControls({ editor, paper, pages, paperRegion, onSource }: { editor: Editor; paper: Paper; pages: LoadedPage[]; paperRegion: React.RefObject<HTMLElement | null>; onSource: (card: CardKey) => void }) {
   const cards = useValue('paper lean cards', () => editor.getCurrentPageShapes().filter(shape => String(shape.id).startsWith('shape:paper-lean-'))
-    .map(shape => ({ id: shape.id, bounds: editor.getShapePageBounds(shape.id), references: ((shape.meta as { references?: LeanReference[] }).references || []) })), [editor])
+    .map(shape => {
+      const meta = shape.meta as { references?: LeanReference[]; card?: CardKey; returnCamera?: TLCamera }
+      return { id: shape.id, bounds: editor.getShapePageBounds(shape.id), references: meta.references || [], card: meta.card, returnCamera: meta.returnCamera }
+    }), [editor])
   const zoom = useValue('paper zoom', () => editor.getZoomLevel(), [editor])
   const screenWidth = useValue('paper screen width', () => editor.getViewportScreenBounds().w, [editor])
   const screenHeight = useValue('paper screen height', () => editor.getViewportScreenBounds().h, [editor])
@@ -323,6 +367,22 @@ function CardControls({ editor, paper, pages, paperRegion }: { editor: Editor; p
       <button type="button" className="paper-lean-close" aria-label="Close Lean file" title="Close"
         data-card={card.id} style={{ left: right.x - 30, top: at.y + 4 }} tabIndex={inView(right.x - 30, at.y + 4, 26, 26) ? 0 : -1}
         onClick={() => window.dispatchEvent(new CustomEvent(CARD_CLOSE, { detail: card.id }))}>×</button>
+      {card.card?.view === 'interface' && (() => {
+        const claim = card.card
+        const tabbable = inView(right.x - 220, at.y + 4, 186, 26)
+        // Left of the close control: the claim's source, one step deeper,
+        // and the way back to where the reader was reading.
+        return <div className="paper-lean-card-actions" data-card={card.id} style={{ right: screenWidth - (right.x - 34), top: at.y + 4 }}>
+          <button type="button" className="paper-lean-action" tabIndex={tabbable ? 0 : -1} title="Open the Lean source and the check's evidence"
+            onClick={() => onSource(claim)}>Source</button>
+          <button type="button" className="paper-lean-action" tabIndex={tabbable ? 0 : -1} disabled={!card.returnCamera} title="Return to where you were reading"
+            onClick={() => {
+              if (!card.returnCamera) return
+              editor.setCamera(card.returnCamera)
+              focusDestination(claim.label)
+            }}>Back to paper</button>
+        </div>
+      })()}
       {card.references.map(reference => {
         const target = labelPoint(paper, pages, reference.label)
         // The link covers its own reference: measured in the card's code

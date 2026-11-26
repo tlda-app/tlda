@@ -4,6 +4,15 @@ export interface ReadingEntry {
   path: string; sha256: string; file: string; paperSha256: string; label: string; part: string
   startLine: number; endLine: number; passageLine?: number; paperLine: number; y: number | null; anchor: string
   status: 'matched' | 'differs' | 'unplaced' | 'commentary'
+  /** The claim's Lean endpoint status, from the companion's check record. */
+  check?: LeanCheck
+}
+/** shared/lean-check-record.mjs leanCheckStatus: evidence of one Lean run, never authority. */
+export interface LeanCheck {
+  status: 'not-checked' | 'stale' | 'check-failed' | 'partial' | 'checked'
+  label: string; name: string | null; statement: string | null; assumes: string[]; admitted: boolean; part: string | null; error: string | null
+  toolchain: string | null; checkedRevision: string | null; checkedSha256: string | null; checkedAt: string | null
+  currentSha256: string; currentRevision: string | null
 }
 export interface ReadingPage {
   project: string; root: string; target: string; page: number; revision: string; sourceRevision: string; input: string; dvi: string; entries: ReadingEntry[]

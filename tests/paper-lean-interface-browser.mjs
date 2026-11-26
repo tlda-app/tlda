@@ -1,0 +1,118 @@
+#!/usr/bin/env node
+// Signed-out check of a claim's Lean interface in a staged paper: the claim's
+// lozenge opens its Lean statement and status beside the paper; its source and
+// the check's evidence are one step deeper; Back to paper returns to where the
+// reader was. Run against the synthetic Lean interface paper
+// (tests/fixtures/lean-interface-paper), staged once per companion state.
+// node tests/paper-lean-interface-browser.mjs <site origin> <JSON {state: snapshot path}>
+// States: unchecked, partial, checked, failed, stale.
+import assert from 'node:assert/strict'
+import { chromium } from 'playwright'
+
+const [origin, pathsJson] = process.argv.slice(2)
+const paths = JSON.parse(pathsJson)
+const results = []
+const check = (name, condition, detail = '') => {
+  results.push({ name, ok: !!condition, detail })
+  if (!condition) { console.log(JSON.stringify(results, null, 2)); assert.fail(`${name} ${detail}`) }
+}
+const STANDARD_TOOLCHAIN = 'leanprover/lean4:v4.36.0'
+// What each state's two claims must show. `text` is matched in the status line.
+const expected = {
+  unchecked: { 'thm:exact': { status: 'not-checked', text: /^⚠ Not checked$/ }, 'thm:partial': { status: 'not-checked', text: /^⚠ Not checked$/ } },
+  partial: { 'thm:exact': { status: 'checked', text: /^Checked · assumes Claims\.borrowed_lemma$/ }, 'thm:partial': { status: 'partial', text: /^⚠ Partial: the proof admits a gap \(sorry\)$/ } },
+  checked: { 'thm:exact': { status: 'checked', text: /^Checked · assumes Claims\.borrowed_lemma$/ }, 'thm:partial': { status: 'checked', text: /^Checked$/ } },
+  failed: { 'thm:exact': { status: 'check-failed', text: /^⚠ Check failed: checks\/main\/claims\.lean:9:39: error: type mismatch$/ }, 'thm:partial': { status: 'check-failed', text: /^⚠ Check failed: / } },
+  stale: { 'thm:exact': { status: 'stale', text: /^⚠ Stale: checked at revision [0-9a-f]{12}; the Lean file has changed since$/ }, 'thm:partial': { status: 'stale', text: /^⚠ Stale: / } },
+}
+const declarations = { 'thm:exact': 'Claims.exact', 'thm:partial': 'Claims.partial_claim' }
+const names = { 'thm:exact': 'Theorem 1', 'thm:partial': 'Theorem 2' }
+
+const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {})
+for (const [state, claims] of Object.entries(expected)) {
+  if (!paths[state]) continue
+  const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })).newPage()
+  await page.goto(new URL('app.html', new URL(paths[state], origin)).href)
+  await page.waitForFunction(() => document.documentElement.dataset.paperReady === 'true')
+  const revision = await page.evaluate(() => fetch('manifest.json').then(r => r.json()).then(m => Object.values(m.documents)[0].sourceRevision))
+  // Status is per attached endpoint only: nothing outside a card speaks for the paper.
+  const outside = await page.evaluate(() => document.body.innerText)
+  check(`${state}: no paper-level status`, !/verified|checked|partial|stale/i.test(outside), outside.slice(0, 200))
+  for (const [label, want] of Object.entries(claims)) {
+    const citation = page.locator(`.paper-lean-citation[data-label="${label}"]`)
+    const before = await citation.boundingBox()
+    await citation.click()
+    const card = page.locator(`[data-shape-id^="shape:paper-lean-"][data-shape-id$="interface"]:not(.tl-shape-background)`)
+      .filter({ has: page.locator(`iframe[title="${names[label]} · Lean interface"]`) })
+    await card.locator('iframe').waitFor({ state: 'attached', timeout: 15000 })
+    const cardId = await card.getAttribute('data-shape-id')
+    const html = await card.locator('iframe').getAttribute('srcdoc')
+    const view = await page.evaluate(source => {
+      const doc = new DOMParser().parseFromString(source, 'text/html')
+      const rows = Object.fromEntries([...doc.querySelectorAll('dt')].map(dt => [dt.textContent, dt.nextElementSibling.textContent]))
+      const line = doc.querySelector('[data-status]')
+      return { heading: doc.querySelector('header b').textContent, status: line.dataset.status, text: line.textContent, quiet: line.classList.contains('w'), rows }
+    }, html)
+    const tag = `${state} ${label}`
+    check(`${tag}: the interface is headed by the claim's \\Cref name`, view.heading === names[label], view.heading)
+    check(`${tag}: status ${want.status}`, view.status === want.status, view.status)
+    check(`${tag}: status line reads as expected`, want.text.test(view.text), view.text)
+    check(`${tag}: ${want.status === 'checked' ? 'checked is not a warning' : 'a non-checked status is the quiet warning'}`, view.quiet === (want.status !== 'checked'))
+    check(`${tag}: check failed is never shown as partial`, want.status !== 'check-failed' || !/partial/i.test(view.text))
+    check(`${tag}: names its declaration`, view.rows.Declaration === declarations[label], view.rows.Declaration)
+    const recorded = state !== 'unchecked'
+    check(`${tag}: shows the checked revision and toolchain`, recorded ? view.rows.Checked.includes(STANDARD_TOOLCHAIN) && /^revision [0-9a-f]{12} · /.test(view.rows.Checked) : view.rows.Checked === 'No check record.', view.rows.Checked)
+    check(`${tag}: ${state === 'stale' ? 'shows' : 'has no'} the current revision`, state === 'stale' ? view.rows.Current === `revision ${revision.slice(0, 12)}` : view.rows.Current === undefined, String(view.rows.Current))
+    if (want.status === 'checked' || want.status === 'partial' || want.status === 'stale') check(`${tag}: shows the statement Lean checked`, /^∀ \(n : Nat\), n (\+ 0 =|≤) n/.test(view.rows.Statement), view.rows.Statement)
+    if (label === 'thm:exact' && ['checked', 'partial'].includes(state)) check(`${tag}: the named external input is shown as assumed`, view.rows.Assumes.startsWith('Claims.borrowed_lemma'), view.rows.Assumes)
+
+    // The reader pans to the card, as a reader does, and goes one step
+    // deeper: the source and the check's evidence.
+    const sourceButton = page.locator(`.paper-lean-card-actions[data-card="${cardId}"] button`, { hasText: 'Source' })
+    await page.mouse.move(700, 450)
+    for (let i = 0; i < 40; i++) {
+      const box = await sourceButton.boundingBox()
+      if (box && box.x >= 0 && box.x + box.width <= 1440 && box.y >= 0 && box.y + box.height <= 900) break
+      await page.mouse.wheel(box && box.x + box.width > 1440 ? Math.min(400, box.x + box.width - 1300) : -200, 0)
+      await page.waitForTimeout(80)
+    }
+    await sourceButton.click()
+    // The source card opens beside the interface; the reader pans to it.
+    await page.waitForFunction(() => [...document.querySelectorAll('.paper-lean-close')].some(close => !close.dataset.card.endsWith('interface')), null, { timeout: 15000 })
+    const sourceId = await page.evaluate(() => [...document.querySelectorAll('.paper-lean-close')].map(close => close.dataset.card).find(id => !id.endsWith('interface')))
+    // Its close control follows the card even while the card is off screen.
+    // The wheel pans the canvas, not the button it was just pressed on.
+    await page.mouse.move(700, 600)
+    for (let i = 0; i < 40 && !(await page.locator(`[data-shape-id="${sourceId}"]:not(.tl-shape-background) iframe`).count()); i++) {
+      const close = await page.locator(`.paper-lean-close[data-card="${sourceId}"]`).boundingBox()
+      await page.mouse.wheel(Math.max(-400, Math.min(400, close.x - 1100)), Math.max(-400, Math.min(400, close.y - 200)))
+      await page.waitForTimeout(80)
+    }
+    const source = await page.locator(`[data-shape-id="${sourceId}"]:not(.tl-shape-background) iframe`).getAttribute('srcdoc')
+    const evidence = source.match(/<div class="e">([^<]*)<\/div>/)?.[1] || ''
+    check(`${tag}: Source opens the Lean file`, source.includes(declarations[label].split('.').at(-1)), '')
+    check(`${tag}: the source card carries the check's evidence`, recorded ? /^Checked with leanprover\/lean4:v4\.36\.0 · revision [0-9a-f]{12} · sha256 [0-9a-f]{12} · at \d{4}-/.test(evidence) : evidence === 'No Lean check record for this claim.', evidence)
+    if (state === 'stale') check(`${tag}: a stale check's source says it is the current file`, evidence.endsWith('the file shown is the current one, not the one checked'), evidence)
+
+    // Back to paper: away from the claim, then back to where the reader was.
+    await page.mouse.move(700, 450)
+    for (let i = 0; i < 4; i++) await page.mouse.wheel(0, 300)
+    await page.waitForTimeout(300)
+    const away = await citation.boundingBox()
+    const actions = page.locator(`.paper-lean-card-actions[data-card="${cardId}"] button`, { hasText: 'Back to paper' })
+    await actions.dispatchEvent('click')
+    await page.waitForTimeout(400)
+    const back = await citation.boundingBox()
+    check(`${tag}: Back to paper restores the reading position`, before && back && Math.abs(back.x - before.x) < 2 && Math.abs(back.y - before.y) < 2 && (!away || Math.abs(away.x - before.x) > 50 || Math.abs(away.y - before.y) > 50),
+      JSON.stringify({ before, away, back }))
+    // Close both cards for the next claim.
+    for (let i = 0; i < 4 && await page.locator('.paper-lean-close').count(); i++) {
+      await page.locator('.paper-lean-close').first().dispatchEvent('click')
+      await page.waitForTimeout(150)
+    }
+  }
+  await page.context().close()
+}
+await browser.close()
+console.log(JSON.stringify(results, null, 2))
+console.log(`${results.filter(r => r.ok).length}/${results.length} passed`)
