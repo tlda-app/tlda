@@ -526,6 +526,37 @@ test('checkout, dry-run, apply roundtrip (preserving R chunks + notes + refreshi
   }
 })
 
+test('moving a locked slide keeps its source and a subsequent edit is refused', async t => {
+  const project = 'staged-deck'
+  const file = 'deck.qmd'
+  const receiver = await startMockTldaServer({ [project]: { mainFile: file, files: { [file]: SAMPLE_DECK_QMD } } })
+  t.after(() => receiver.close())
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'locked-deck-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const out = path.join(dir, 'deck.outline.md')
+  const args = ['--server', receiver.baseUrl, '--token', 'rw-test']
+  const cli = (...words) => runNodeCliAsync([TLDA_CLI_PATH, 'deck-outline', ...words])
+  const state = receiver.projects.get(project)
+  const moved = await cli('move', project, '#slide-locked', 'before', '#slide-coins', ...args)
+  assert.equal(moved.status, 0, moved.stderr)
+  assert.equal(state.commits.length, 1)
+  const committed = state.files.get(file)
+  const block = SAMPLE_DECK_QMD.slice(SAMPLE_DECK_QMD.indexOf('## Locked theorem'), SAMPLE_DECK_QMD.indexOf('## Extra example'))
+  const expected = SAMPLE_DECK_QMD.replace(block, '').replace('## Coin flips', block + '## Coin flips')
+  assert.equal(committed, expected)
+
+  const checkout = await cli('checkout', project, '--out', out, '--depth', '3', ...args)
+  assert.equal(checkout.status, 0, checkout.stderr)
+  const edited = fs.readFileSync(out, 'utf8').replace('Law of total probability', 'Changed theorem')
+  assert.match(edited, /Changed theorem/)
+  fs.writeFileSync(out, edited)
+  const refused = await cli('apply', out, '--token', 'rw-test')
+  assert.notEqual(refused.status, 0)
+  assert.match(refused.stderr, /locked/i)
+  assert.equal(state.commits.length, 1)
+  assert.equal(state.files.get(file), expected)
+})
+
 test('parseDeckOutlineArgs reads move operands and flags', () => {
   const opts = parseDeckOutlineArgs(['move', 'my-deck', '"Two Calls"', 'after', '#ordinary', '--dry-run', '--by', 'agent'])
   assert.equal(opts.subcommand, 'move')

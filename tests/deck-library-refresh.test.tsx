@@ -14,10 +14,17 @@ const substitutes: Record<string, string> = {
   '/src/sourceSlideHover.ts': 'export const showAnySlidePreview = async () => { globalThis.libraryOpenOrder.push("preview"); return true }',
   '/src/shapes/fleet-maximize.ts': 'export const restoreFleetPanel = () => globalThis.libraryOpenOrder.push("restore")',
   '/src/linearizeDeckExport.ts': `export const WALK_VERSION = 19; export const viewerGround = () => undefined;
-    export const collectDeckLinear = async (_url, opts) => { if (globalThis.holdPicture) await globalThis.holdPicture(); return { frames: opts.captureSlideMap.map(slide => ({
-      slideId: slide.id, pngBase64: btoa('picture-' + (++globalThis.pictureSequence) + slide.id),
-      clip: { width: opts.captureSlidePngs.pixelWidth, height: 300 }, sourceBoxes: []
-    })) } }`,
+    export const collectDeckLinear = async (_url, opts) => {
+      if (globalThis.holdPicture) await globalThis.holdPicture()
+      const frames = []
+      for (const slide of opts.captureSlideMap) {
+        const frame = { slideId: slide.id, pngBase64: btoa('picture-' + (++globalThis.pictureSequence) + slide.id),
+          clip: { width: opts.captureSlidePngs.pixelWidth, height: 300 }, sourceBoxes: [] }
+        frames.push(frame)
+        await opts.onFrame(frame)
+      }
+      return { frames }
+    }`,
   '/src/wm/editor-host-bridge.ts': 'export const getMainEditor = () => globalThis.libraryEditor',
   '/src/historyStore.ts': 'export const fetchShadowVersions = async () => []; export const fetchSourceRevisions = async () => []',
   '/src/fleet/useProjectPreambleMacros.ts': 'const macros = {}; export const useProjectPreambleMacros = () => macros',
