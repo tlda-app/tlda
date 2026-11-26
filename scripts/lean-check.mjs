@@ -91,6 +91,23 @@ const firstLine = text => String(text || '').split('\n')[0].trim()
 const where = (file, message) => `${file}:${message.pos?.line}:${message.pos?.column}: error: ${firstLine(message.data)}`
 
 /**
+ * The axioms of `name` from its `#print axioms` reply, or `{ error }`. Only
+ * Lean's two replies count (src/Lean/Elab/Print.lean, lean4 v4.36.0):
+ * "'<name>' does not depend on any axioms" and
+ * "'<name>' depends on axioms: [a, b]". Anything else -- no reply, a reply
+ * about another name, an unrecognised text -- is an error, never zero axioms.
+ */
+export function axiomsFrom(name, message) {
+  const text = String(message?.data ?? '').trim()
+  if (!message || message.severity !== 'information') return { error: `${name}: no #print axioms reply` }
+  const quoted = `'${name}'`
+  if (text === `${quoted} does not depend on any axioms`) return { axioms: [] }
+  const listed = text.startsWith(`${quoted} depends on axioms: [`) && /\[([^\]]*)\]$/.exec(text)
+  if (listed) return { axioms: listed[1].split(',').map(axiom => axiom.trim()).filter(Boolean) }
+  return { error: `${name}: unrecognised #print axioms reply: ${firstLine(text)}` }
+}
+
+/**
  * The record from Lean's `--json` messages for the companion plus its probe.
  * The companion's own errors fail the run; one inside a block fails that
  * endpoint; a probe that errors means the endpoint did not elaborate.
@@ -110,10 +127,11 @@ export function checkRecord({ content, file, endpoints, messages, toolchain, rev
       const reply = kind => messages.find(m => m.pos?.line === at(kind) && m.severity !== 'error')
       const failed = errors.find(m => m.pos?.line === at('statement') || m.pos?.line === at('axioms'))
       const statement = reply('statement')?.data
-      const axiomsText = reply('axioms')?.data || ''
-      const listed = /depends on axioms:\s*\[([^\]]*)\]/s.exec(axiomsText)
-      const axioms = listed ? listed[1].split(',').map(name => name.trim()).filter(Boolean) : []
-      const error = own ? where(file, own) : failed ? `${endpoint.name} did not elaborate: ${firstLine(failed.data)}` : null
+      const axiomsReply = axiomsFrom(endpoint.name, reply('axioms'))
+      const axioms = axiomsReply.axioms || []
+      const error = own ? where(file, own)
+        : failed ? `${endpoint.name} did not elaborate: ${firstLine(failed.data)}`
+          : axiomsReply.error || null
       return {
         label: endpoint.label, name: endpoint.name,
         ...(statement && !error ? { statement: statement.replace(/^\s*\S+\s*:\s*/s, '').trim() } : {}),

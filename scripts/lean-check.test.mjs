@@ -91,3 +91,37 @@ test('the toolchain is named from lean --version', () => {
   assert.equal(toolchainName('Lean (version 4.36.0, x86_64-unknown-linux-gnu, commit abc, Release)'), 'leanprover/lean4:v4.36.0')
   assert.throws(() => toolchainName('nothing'), /no version/)
 })
+
+// #print axioms replies, in the two forms Lean prints (src/Lean/Elab/Print.lean
+// at lean4 v4.36.0). A missing or unrecognised reply is never zero axioms.
+function exactOnly(axiomsMessage) {
+  const content = 'axiom borrowed_lemma (n : Nat) : n + 0 = n\n-- ---- \\ref{thm:exact} ----\ntheorem exact (n : Nat) : n + 0 = n := borrowed_lemma n\n'
+  const endpoints = companionEndpoints(content)
+  const [statement, axioms] = probeLines(endpoints, 3)
+  const messages = [info(statement.line, 'exact : ∀ (n : Nat), n + 0 = n'), ...(axiomsMessage ? [axiomsMessage(axioms.line)] : [])]
+  const result = checkRecord({ content, file: 'claims.lean', endpoints, messages, toolchain: 'leanprover/lean4:v4.36.0', checkedAt: 'T' })
+  return { result, status: leanCheckStatus({ record: result, label: 'thm:exact', currentSha256: result.sha256 }) }
+}
+
+test('a zero-axiom reply is checked with nothing assumed', () => {
+  const { status } = exactOnly(line => info(line, "'exact' does not depend on any axioms"))
+  assert.equal(status.status, 'checked')
+  assert.deepEqual(status.assumes, [])
+})
+
+test('a reply listing borrowed_lemma is checked, assuming borrowed_lemma', () => {
+  const { status } = exactOnly(line => info(line, "'exact' depends on axioms: [borrowed_lemma, propext]"))
+  assert.equal(status.status, 'checked')
+  assert.deepEqual(status.assumes, ['borrowed_lemma'])
+})
+
+test('a missing, unmatched or unrecognised axioms reply is check failed with the reason', () => {
+  const missing = exactOnly(null)
+  assert.equal(missing.status.status, 'check-failed')
+  assert.match(missing.status.error, /exact: no #print axioms reply/)
+  const other = exactOnly(line => info(line, "'other' does not depend on any axioms"))
+  assert.equal(other.status.status, 'check-failed')
+  assert.match(other.status.error, /unrecognised #print axioms reply/)
+  const garbled = exactOnly(line => info(line, "'exact' depends on axioms"))
+  assert.equal(garbled.status.status, 'check-failed')
+})
