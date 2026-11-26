@@ -16,9 +16,9 @@
 
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { cp, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join, relative, sep } from 'node:path'
+import { basename, dirname, join, relative, sep } from 'node:path'
 import { renderPublishedShell } from '../../server/lib/publish-copy.mjs'
 
 const COMMIT = /^[0-9a-f]{40}$/
@@ -170,10 +170,16 @@ export async function stagePaperSnapshot({ serverUrl, project, revision, basePat
   put('manifest.json', Buffer.from(`${JSON.stringify({ documents: { [project]: publishedRecord(before, revision) } }, null, 2)}\n`))
   put('page-info.json', Buffer.from(`${JSON.stringify(documentManifest.pages.map(({ file, width, height }) => ({ file, width, height })), null, 2)}\n`))
 
-  const staging = into || await mkdtemp(join(tmpdir(), `tlda-paper-${project}-`))
+  // Everything is written to a fresh directory and moved to --into only once
+  // the snapshot is complete, so a failure leaves --into as it was: absent or
+  // empty, never holding part of a snapshot.
+  if (into) {
+    const existing = await readdir(into).catch(error => { if (error.code === 'ENOENT') return []; throw error })
+    if (existing.length) throw new Error(`Paper snapshot: ${into} is not empty; staging needs a clean directory`)
+    await mkdir(dirname(into), { recursive: true })
+  }
+  const staging = await mkdtemp(into ? join(dirname(into), `.${basename(into)}.staging-`) : join(tmpdir(), `tlda-paper-${project}-`))
   try {
-    await mkdir(staging, { recursive: true })
-    if ((await readdir(staging)).length) throw new Error(`Paper snapshot: ${staging} is not empty; staging needs a clean directory`)
     for (const [path, bytes] of files) {
       const destination = join(staging, ...path.split('/'))
       await mkdir(dirname(destination), { recursive: true })
@@ -184,9 +190,12 @@ export async function stagePaperSnapshot({ serverUrl, project, revision, basePat
     const snapshot = { version: 1, kind: 'tlda-paper-snapshot', project, revision, target, files: inventory,
       rootSha256: sha256(JSON.stringify(inventory)) }
     await writeFile(join(staging, PAPER_SNAPSHOT_FILE), `${JSON.stringify(snapshot, null, 2)}\n`)
-    return { staging, snapshot, cited: citations }
+    if (!into) return { staging, snapshot, cited: citations }
+    await rmdir(into).catch(error => { if (error.code !== 'ENOENT') throw error })
+    await rename(staging, into)
+    return { staging: into, snapshot, cited: citations }
   } catch (error) {
-    if (!into) await rm(staging, { recursive: true, force: true })
+    await rm(staging, { recursive: true, force: true })
     throw error
   }
 }

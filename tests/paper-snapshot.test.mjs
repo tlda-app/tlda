@@ -75,8 +75,10 @@ const files = root => {
 test('stages exactly the pages, PDF, cited Lean source, manifests and reader shell', async t => {
   const distDir = dist()
   const { fetchImpl, requested } = server()
-  const { staging, snapshot } = await stagePaperSnapshot({ serverUrl: 'http://server', project: 'paper', revision, basePath: '/papers/paper/x/', distDir, fetchImpl })
-  t.after(() => { rmSync(staging, { recursive: true, force: true }); rmSync(distDir, { recursive: true, force: true }) })
+  const parent = mkdtempSync(join(tmpdir(), 'paper-into-'))
+  const { staging, snapshot } = await stagePaperSnapshot({ serverUrl: 'http://server', project: 'paper', revision, basePath: '/papers/paper/x/', distDir, fetchImpl, into: join(parent, 'snapshot') })
+  t.after(() => { rmSync(parent, { recursive: true, force: true }); rmSync(distDir, { recursive: true, force: true }) })
+  assert.deepEqual(readdirSync(parent), ['snapshot'], 'the complete snapshot lands at --into')
   assert.deepEqual(files(staging), ['app.html', 'assets/classroom-a1.js', 'assets/font-d4.woff2', 'assets/lazy-e5.js', 'assets/shared-c3.js', 'document-manifest.json',
     'main-page-1.svg', 'main-page-2.svg', 'main.pdf', 'manifest.json', 'page-info.json', PAPER_SNAPSHOT_FILE, 'source/checks/main/reading.lean'])
   assert.equal(readFileSync(join(staging, 'source/checks/main/reading.lean'), 'utf8'), lean)
@@ -111,8 +113,15 @@ test('refuses a preload the build root does not hold, even when the directory-re
   const distDir = dist()
   try {
     rmSync(join(distDir, 'assets', 'lazy-e5.js'))
-    await assert.rejects(stagePaperSnapshot({ serverUrl: 'http://server', project: 'paper', revision, basePath: '/p/', distDir, fetchImpl: server().fetchImpl }),
-      /assets\/classroom-a1\.js preloads assets\/lazy-e5\.js, which the build root does not hold/)
+    // Pages, PDF and source are written before the shell step refuses; an
+    // explicit destination must still hold nothing afterwards.
+    const parent = mkdtempSync(join(tmpdir(), 'paper-into-'))
+    const into = join(parent, 'snapshot')
+    try {
+      await assert.rejects(stagePaperSnapshot({ serverUrl: 'http://server', project: 'paper', revision, basePath: '/p/', distDir, into, fetchImpl: server().fetchImpl }),
+        /assets\/classroom-a1\.js preloads assets\/lazy-e5\.js, which the build root does not hold/)
+      assert.deepEqual(readdirSync(parent), [], 'no partial snapshot and no staging directory left behind')
+    } finally { rmSync(parent, { recursive: true, force: true }) }
   } finally { rmSync(distDir, { recursive: true, force: true }) }
 })
 

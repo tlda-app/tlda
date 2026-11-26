@@ -20,7 +20,7 @@ const check = (name, condition, detail = '') => { results.checks.push({ name, ok
 
 const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {})
 
-async function visitor(kind, cpu = 1) {
+async function visitor(kind, cpu = 1, { negative = false } = {}) {
   const context = await browser.newContext({ ...widths[kind], serviceWorkers: 'block' })
   const page = await context.newPage()
   page.setDefaultTimeout(30000)
@@ -28,9 +28,12 @@ async function visitor(kind, cpu = 1) {
   const requests = []
   // data: and blob: URLs are in-page memory, not network requests.
   page.on('request', request => { if (!/^(?:data|blob):/.test(request.url())) requests.push(request.url()) })
-  page.on('response', response => { if (response.status() >= 400) results.failedResponses.push(`${response.status()} ${response.url()}`) })
-  // A request that never got a response (refused, reset, TLS, blocked) has no status to report.
-  page.on('requestfailed', request => { if (!/^(?:data|blob):/.test(request.url())) results.failedRequests.push(`${request.failure()?.errorText} ${request.url()}`) })
+  // A negative control breaks a request on purpose; its failures are its subject, not a finding.
+  if (!negative) {
+    page.on('response', response => { if (response.status() >= 400) results.failedResponses.push(`${response.status()} ${response.url()}`) })
+    // A request that never got a response (refused, reset, TLS, blocked) has no status to report.
+    page.on('requestfailed', request => { if (!/^(?:data|blob):/.test(request.url())) results.failedRequests.push(`${request.failure()?.errorText} ${request.url()}`) })
+  }
   return { context, page, requests }
 }
 
@@ -43,6 +46,59 @@ async function openFromWebsite(page) {
 }
 
 const citation = page => page.locator('.paper-lean-citation[data-label="lem:refl"]')
+
+// What the visitor actually sees of each paper page: the page's body must
+// have rendered, and a real screenshot of the part of it inside the viewport,
+// below the header, must show ink. Metadata, citations and ready flags are
+// not evidence of a visible page.
+let decoder
+async function inkFraction(png) {
+  decoder ??= await (await browser.newContext()).newPage()
+  return decoder.evaluate(async base64 => {
+    const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${base64}`)).blob())
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
+    const context = canvas.getContext('2d')
+    context.drawImage(bitmap, 0, 0)
+    const { data } = context.getImageData(0, 0, bitmap.width, bitmap.height)
+    let ink = 0
+    for (let i = 0; i < data.length; i += 4) if (data[i] + data[i + 1] + data[i + 2] < 450) ink++
+    return ink / (data.length / 4)
+  }, png.toString('base64'))
+}
+async function visiblePages(page) {
+  const { pages, top, width, height } = await page.evaluate(() => ({
+    pages: [...document.querySelectorAll('.tl-shape:not(.tl-shape-background)[data-shape-id^="shape:paper-page-"]')].map(shape => {
+      // A page has rendered when its body is the page document, not a
+      // loading or error state.
+      const body = shape.querySelector('iframe')
+      const box = shape.getBoundingClientRect()
+      return { page: Number(shape.dataset.shapeId.split('-').at(-1)) + 1, decoded: !!body && !shape.querySelector('[role="alert"], [role="status"]'), x: box.x, y: box.y, w: box.width, h: box.height }
+    }),
+    top: document.querySelector('.classroom-toolbar')?.getBoundingClientRect().bottom || 0,
+    width: window.innerWidth, height: window.innerHeight,
+  }))
+  const seen = {}
+  for (const shape of pages) {
+    const x = Math.max(0, shape.x), y = Math.max(top, shape.y)
+    const w = Math.min(width, shape.x + shape.w) - x, h = Math.min(height, shape.y + shape.h) - y
+    const ink = shape.decoded && w >= 40 && h >= 40 ? await inkFraction(await page.screenshot({ clip: { x, y, width: w, height: h } })) : 0
+    seen[shape.page] = { decoded: shape.decoded, onScreen: w >= 40 && h >= 40, ink, box: { x: shape.x, y: shape.y, w: shape.w, h: shape.h } }
+  }
+  return seen
+}
+// The canvas and page ground are light; a page with no glyphs measures 0.
+// Small phone-zoom text is grey, so mid-grey counts as ink.
+const shows = (seen, number) => !!seen[number]?.decoded && seen[number].onScreen && seen[number].ink > 0.0005
+async function scrollUntilShown(page, kind, number) {
+  await page.mouse.move(widths[kind].viewport.width / 2, widths[kind].viewport.height / 2)
+  for (let step = 0; step < 60; step++) {
+    const seen = await visiblePages(page)
+    if (shows(seen, number) && seen[number].box.y < widths[kind].viewport.height / 2) return seen
+    await page.mouse.wheel(0, 250)
+    await page.waitForTimeout(120)
+  }
+  return visiblePages(page)
+}
 
 // Slice 1: the website link opens the read-only paper, signed out, with nothing private.
 {
@@ -85,6 +141,8 @@ const citation = page => page.locator('.paper-lean-citation[data-label="lem:refl
 for (const kind of ['desktop', 'mobile']) {
   const { context, page } = await visitor(kind)
   await openFromWebsite(page)
+  const opening = await visiblePages(page)
+  check(`${kind}: the first page's body is decoded and visible`, shows(opening, 1), JSON.stringify(opening))
   // Move off the opening position so restoring it is a real observation.
   const opened = await citation(page).boundingBox()
   await page.mouse.move(widths[kind].viewport.width / 2, widths[kind].viewport.height / 2)
@@ -111,6 +169,56 @@ for (const kind of ['desktop', 'mobile']) {
   await page.waitForTimeout(300)
   const after = await citation(page).boundingBox()
   check(`${kind}: Back restores the paper position`, before && after && Math.abs(before.x - after.x) < 2 && Math.abs(before.y - after.y) < 2, JSON.stringify({ before, after }))
+  const returned = await visiblePages(page)
+  check(`${kind}: after Back the paper body is visible again`, shows(returned, 1), JSON.stringify(returned))
+  // Page navigation: the reader reaches the second page and it shows.
+  const second = await scrollUntilShown(page, kind, 2)
+  check(`${kind}: scrolling reaches a visible second page`, shows(second, 2), JSON.stringify(second))
+  // Read-only: the visitor's ordinary editing gestures change nothing.
+  // Every shape on the canvas is listed, background layers aside: only the paper's pages.
+  const shapeIds = () => page.evaluate(() => [...document.querySelectorAll('.tl-shape:not(.tl-shape-background)')].map(shape => shape.dataset.shapeId).sort())
+  const shapesBefore = await shapeIds()
+  const box = second[2].box
+  const centre = { x: box.x + box.w / 2, y: Math.max(box.y + 60, 120) }
+  await page.mouse.click(centre.x, centre.y)
+  for (const key of ['Backspace', 'Delete']) await page.keyboard.press(key)
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.press('Delete')
+  for (const tool of ['d', 'r', 't']) {
+    await page.keyboard.press(tool)
+    await page.mouse.move(centre.x - 60, centre.y)
+    await page.mouse.down()
+    await page.mouse.move(centre.x + 60, centre.y + 40, { steps: 6 })
+    await page.mouse.up()
+    await page.keyboard.press('Escape')
+  }
+  await page.waitForTimeout(300)
+  const afterGestures = await visiblePages(page)
+  const shapesAfter = await shapeIds()
+  // Panning is allowed; the pages themselves must not move, resize or go.
+  const sameLayout = !!(afterGestures[1] && afterGestures[2])
+    && Math.abs(afterGestures[2].box.w - box.w) < 1 && Math.abs(afterGestures[2].box.h - box.h) < 1
+    && Math.abs((afterGestures[2].box.y - afterGestures[1].box.y) - (second[2].box.y - second[1].box.y)) < 1
+    && Math.abs((afterGestures[2].box.x - afterGestures[1].box.x) - (second[2].box.x - second[1].box.x)) < 1
+  check(`${kind}: delete, select-all, draw, shape and text gestures change nothing`,
+    JSON.stringify(shapesBefore) === JSON.stringify(['shape:paper-page-0', 'shape:paper-page-1']) && JSON.stringify(shapesAfter) === JSON.stringify(shapesBefore) && sameLayout && shows(afterGestures, 2),
+    JSON.stringify({ shapesBefore, shapesAfter, second, afterGestures }))
+  await context.close()
+}
+
+// Negative control: with one page file missing, the same visibility check
+// must report that page absent and the reader must say so.
+{
+  const { context, page } = await visitor('desktop', 1, { negative: true })
+  await context.route(/\/main-page-2\.svg$/, route => route.fulfill({ status: 404, body: 'missing' }))
+  await page.goto(new URL('/', origin).href)
+  await page.getByRole('link', { name: /Short Note on Reflexivity/ }).click()
+  const alert = page.getByRole('alert').filter({ hasText: 'main-page-2.svg' })
+  await alert.waitFor()
+  const seen = await visiblePages(page)
+  check('missing-page control: the reader reports the missing page', await alert.count() === 1, await alert.first().textContent())
+  check('missing-page control: the visibility check finds no second page', !shows(seen, 2), JSON.stringify(seen))
+  check('missing-page control: the reader does not claim the paper is ready', await page.evaluate(() => document.documentElement.dataset.paperReady) !== 'true')
   await context.close()
 }
 

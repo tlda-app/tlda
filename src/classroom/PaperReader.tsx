@@ -1,6 +1,6 @@
 /* eslint-disable react-hooks/set-state-in-effect -- Each effect loads one published file named by the URL; its state resets are bounded by that input. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AssetRecordType, Tldraw, createShapeId, useValue, type Editor, type TLCamera } from 'tldraw'
+import { AssetRecordType, Tldraw, createShapeId, useValue, type Editor, type TLCamera, type TLShapePartial } from 'tldraw'
 import { LICENSE_KEY } from '../activeConfig'
 import { INLINE_ASSETS } from '../inlineAssets'
 import { fetchText, fileUrl, openPaper, type Paper, type PaperPage } from './paperSource'
@@ -18,6 +18,14 @@ interface HistoryState { paperCamera?: TLCamera; fromPaper?: boolean }
 
 const params = () => new URLSearchParams(window.location.search)
 const readerComponents = { PageMenu: null, MainMenu: null, SharePanel: null, CursorChatBubble: null, Toolbar: null, StylePanel: null, NavigationPanel: null, HelpMenu: null, ActionsMenu: null, QuickActions: null }
+
+// The reader is read-only from mount, and tldraw refuses every write while it
+// is. A page is installed in one synchronous step that lifts that flag, writes
+// the page and restores it; no visitor input can run in between.
+function installPage(editor: Editor, write: () => void) {
+  editor.updateInstanceState({ isReadonly: false })
+  try { editor.run(write, { ignoreShapeLock: true, history: 'ignore' }) } finally { editor.updateInstanceState({ isReadonly: true }) }
+}
 
 function svgDataUrl(svg: string) {
   const bytes = new TextEncoder().encode(svg)
@@ -78,7 +86,6 @@ function PaperPages({ paper, onLean }: { paper: Paper; onLean: (page: LoadedPage
     if (!editor) return
     const abort = new AbortController()
     void (async () => {
-      editor.updateInstanceState({ isReadonly: true })
       const width = Math.max(...paper.pages.map(page => page.width))
       let top = 16
       const loaded: LoadedPage[] = []
@@ -87,11 +94,17 @@ function PaperPages({ paper, onLean }: { paper: Paper; onLean: (page: LoadedPage
         abort.signal.throwIfAborted()
         const w = page.width, h = page.height
         const assetId = AssetRecordType.createId(`paper-page-${index}`)
-        editor.store.put([{ id: assetId, typeName: 'asset', type: 'image', meta: {}, props: {
-          name: page.file, src: svgDataUrl(svg), w, h, mimeType: 'image/svg+xml', isAnimated: false,
-        } }])
         const id = createShapeId(`paper-page-${index}`)
-        if (!editor.getShape(id)) editor.run(() => editor.createShape({ id, type: 'image', x: 16, y: top, isLocked: true, props: { assetId, w, h } }), { ignoreShapeLock: true })
+        const y = top
+        installPage(editor, () => {
+          editor.store.put([{ id: assetId, typeName: 'asset', type: 'image', meta: {}, props: {
+            name: page.file, src: svgDataUrl(svg), w, h, mimeType: 'image/svg+xml', isAnimated: false,
+          } }])
+          // Classroom's existing read-only SVG page, which reads its bytes
+          // from the asset carrying this shape's id.
+          if (!editor.getShape(id)) editor.createShape({ id, type: 'svg-page', x: 16, y, isLocked: true, props: { w, h, pageIndex: index } } as unknown as TLShapePartial)
+        })
+        if (!editor.getShape(id)) throw new Error(`Page ${index + 1} (${page.file}) could not be placed on the reader.`)
         loaded.push({ ...page, x: 16, y: top, w, h, svg, reading: readingPage(paper.project, svg) })
         if (index === 0) {
           const restore = (history.state as HistoryState | null)?.paperCamera
@@ -110,7 +123,7 @@ function PaperPages({ paper, onLean }: { paper: Paper; onLean: (page: LoadedPage
   }, [editor, paper])
   return <section className="classroom-reader" aria-label={paper.title}>
     <Tldraw shapeUtils={CLASSROOM_SHAPE_UTILS} licenseKey={LICENSE_KEY} assets={INLINE_ASSETS} components={readerComponents} forceMobile
-      onMount={mounted => { setEditor(mounted); return () => setEditor(null) }} />
+      onMount={mounted => { mounted.updateInstanceState({ isReadonly: true }); setEditor(mounted); return () => setEditor(null) }} />
     {editor && <LeanCitations editor={editor} pages={pages} onLean={onLean} />}
     {!pages.length && !error && <div className="classroom-media-progress" role="status">{progress}</div>}
     {error && <div className="classroom-message" role="alert">{error}</div>}
