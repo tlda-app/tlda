@@ -72,7 +72,7 @@ test('open and return through the ordinary card, with independent versions and s
     deleteShapes(ids) { result.cards = result.cards.filter(s => !ids.includes(s.id)) },
   })
   document.elementsFromPoint = () => []
-  const tldraw = { BaseBoxShapeUtil: class {}, T: { optional: v => v }, HTMLContainer: 'div', createShapeId: () => 'shape:card' + ++count,
+  const tldraw = { BaseBoxShapeUtil: class {}, T: { optional: v => v }, HTMLContainer: 'div', createShapeId: id => 'shape:' + (id ?? 'card' + ++count),
     useEditor: () => editor, useValue, stopEventPropagation: e => e.stopPropagation() }
   const changed = tex.replace('x+3', 'x+4')
   let digestWork
@@ -87,7 +87,13 @@ test('open and return through the ordinary card, with independent versions and s
     const content = sources.get(file) ?? (file === path ? author : version === a ? tex : changed)
     return { ok: true, json: async () => ({ project: 'example', input: sha(version).slice(0, 40), sourceRevision: version, version, file, timestamp: version === a ? 1000 : 2000, content: corrupt ? content + 'wrong' : content }) }
   }
-  const common = { tldraw, '../leanReading': reading, '../leanReadingRequest': { requestReading } }
+  // The shared leaf the published reader uses, and the current build's \Cref names.
+  const leanSource = load('../src/classroom/paperLeanSource.tsx', { '../leanHighlight': load('../src/leanHighlight.ts', {}) })
+  const citation = load('../src/classroom/paperLeanCitation.tsx', { tldraw, './paperLeanSource': leanSource, './paperLean.css': {} })
+  const crefNames = { 'eq:step': 'Equation (1)' }
+  const docInfo = { fetchCrefNames: async () => crefNames }
+  const common = { tldraw, '../leanReading': reading, '../leanReadingRequest': { requestReading },
+    '../classroom/paperLeanSource': leanSource, '../classroom/paperLeanCitation': citation, '../docInfoCache': docInfo }
   const { LeanSourceBody } = load('../src/shapes/LeanSourceBody.tsx', { ...common, '../readingQuoteMath': load('../src/readingQuoteMath.ts', {}),
     '../stores/svgTextStore': store })
   const shared = load('../src/shapes/SharedFileBody.tsx', { tldraw, './LeanSourceBody': { LeanSourceBody } })
@@ -116,6 +122,10 @@ test('open and return through the ordinary card, with independent versions and s
     await act(settle)
   }
   const settle = () => new Promise(resolve => setTimeout(resolve, 15))
+  // The card's file, as the shared leaf lays it out: each line's text after its number.
+  const cardRows = () => new dom.window.DOMParser().parseFromString(document.querySelector('#card iframe').getAttribute('srcdoc'), 'text/html').querySelectorAll('pre .l')
+  const cardFile = () => [...cardRows()].map(row => row.textContent.slice(row.querySelector('.n').textContent.length).replace(/^ $/, ''))
+  const citedLines = () => [...cardRows()].filter(row => row.classList.contains('c')).map(row => Number(row.querySelector('.n').textContent))
   async function show(bytes, version) {
     paperEl.innerHTML = bytes
     paperEl.firstChild.getBoundingClientRect = () => ({ top: 0, left: 0, width: 612, height: 792 })
@@ -129,7 +139,7 @@ test('open and return through the ordinary card, with independent versions and s
   async function click(selector) {
     await act(async () => { document.querySelector(selector).click(); await settle() })
   }
-  async function openCard(selector = '#overlay a') {
+  async function openCard(selector = '#overlay .paper-lean-citation') {
     await click(selector)
     const shape = result.cards.at(-1)
     assert.equal(shape.type, 'inline-doc')
@@ -139,7 +149,12 @@ test('open and return through the ordinary card, with independent versions and s
     return shape
   }
   t.after(async () => { await act(async () => { overlay.unmount(); card.unmount(); viewer.unmount() }) })
+  // The current build's page names its citation as \Cref prints it; a
+  // comparison column, whose build that map does not describe, does not.
+  await show(svg(a))
+  assert.equal(document.querySelector('#overlay .paper-lean-citation').textContent, 'Lean · Equation (1)')
   await show(svg(a), a)
+  assert.equal(document.querySelector('#overlay .paper-lean-citation').textContent, 'Lean')
   const press = (element, type) => element.dispatchEvent(new dom.window.MouseEvent(type, { bubbles: true, clientX: 10, clientY: 10 }))
   const paperIds = () => editor.getCurrentPageShapes().filter(s => s.type === 'svg-page').map(s => [s.id, s.props.compareRef, editor.getShapePageBounds(s.id)])
   for (const [width, height, initialZoom] of [
@@ -181,9 +196,9 @@ test('open and return through the ordinary card, with independent versions and s
       // Exercise the ordinary canvas camera controls as a reader would when
       // the side card is outside the view. This move belongs to the reader.
       editor.zoomToBounds(editor.getShapePageBounds(shape.id), { targetZoom: 1, immediate: true })
-      assert.deepEqual(visible(), [520,420])
+      assert.deepEqual(visible(), [576,420])
       const readingCamera = { x: camera.x, y: camera.y, z: camera.z }
-      assert.equal(document.querySelector('#card pre').textContent, author)
+      assert.deepEqual(cardFile(), author.split('\n').slice(0, -1))
       assert.deepEqual(paperIds(), papers)
       const dismiss = initialZoom === 1 ? 'Escape' : 'Close'
       await act(async () => {
@@ -219,12 +234,18 @@ test('open and return through the ordinary card, with independent versions and s
   const pinned = await openCard()
   assert.equal(pinned.meta.leanReading.entry.paperLine, 3)
   assert.match(document.querySelector('#card').textContent, /Quoted text matches/)
-  assert.equal(document.querySelector('#card pre').textContent, author)
+  assert.deepEqual(cardFile(), author.split('\n').slice(0, -1))
+  assert.deepEqual(citedLines(), [2, 3, 4, 5])
+  // One citation, one card: opening it again returns the card already open.
+  const cards = result.cards.length
+  await click('#overlay .paper-lean-citation')
+  assert.equal(result.cards.length, cards)
+  assert.deepEqual(selected, [pinned.id])
   await click('#card button')
   assert.deepEqual(result.centres, [{ x: 356, y: 200 }], 'exact quote baseline in the original column')
   const reads = result.reads.length
   await show(svg(a), b)
-  assert.equal(document.querySelector('#overlay a'), null, 'old SVG cannot supply a link to the newly selected version')
+  assert.equal(document.querySelector('#overlay .paper-lean-citation'), null, 'old SVG cannot supply a link to the newly selected version')
   const restored = { ...original, id: 'shape:restored', props: { compareRef: a } }
   const getShape = editor.getShape
   editor.getShape = id => id === restored.id ? restored : getShape(id)
@@ -297,11 +318,11 @@ test('open and return through the ordinary card, with independent versions and s
   await act(async () => window.__shadowScrubVersion(null))
   await act(async () => history.unmount())
   await show('<svg/>', b)
-  assert.equal(document.querySelector('#overlay a'), null)
-  assert.equal(document.querySelector('#card pre').textContent, author)
+  assert.equal(document.querySelector('#overlay .paper-lean-citation'), null)
+  assert.deepEqual(cardFile(), author.split('\n').slice(0, -1))
   assert.equal(result.reads.length, reads)
   await show(svg(b, changed), b)
-  assert.match(document.querySelector('#overlay a').textContent, /quote differs/)
+  assert.equal(document.querySelector('#overlay .paper-lean-warning').getAttribute('aria-label'), 'The quotation differs from the paper.')
   const next = await openCard()
   assert.equal(next.meta.leanReading.revision, b)
   assert.equal(next.meta.leanReading.entry.paperLine, 3)
@@ -354,21 +375,23 @@ test('open and return through the ordinary card, with independent versions and s
   const page = { ...identity, page: 1, dvi: index.dvi, entries: index.pages[1] }
   const markup = page => '<svg viewBox="0 0 612 792"><metadata id="tlda-lean-reading">' + JSON.stringify(page) + '</metadata></svg>'
   await show(markup(page), a)
-  assert.equal(document.querySelectorAll('#overlay a').length, 3)
+  assert.equal(document.querySelectorAll('#overlay .paper-lean-citation').length, 3)
   const expected = [['third', 40], ['first', 20], ['fourth', 10]]
   for (const [i, [name, y]] of expected.entries()) {
-    const selector = '#overlay a[data-block="' + i + '"]'
+    const selector = '#overlay .paper-lean-citation[data-block="' + i + '"]'
     const chip = document.querySelector(selector)
-    assert.equal(chip.parentElement.parentElement.style.top, y + 'px')
-    assert.equal(chip.textContent, i === 2 ? 'Lean · section (source line 5)' : 'Lean')
+    // Centred on the passage's line, as the reader's 20px lozenge is.
+    assert.equal(chip.parentElement.style.top, (y - 10) + 'px')
+    assert.equal(chip.textContent, 'Lean')
     assert.ok(chip.previousElementSibling.classList.contains('tlda-preview-eye'))
     await act(async () => { chip.previousElementSibling.click(); await settle() })
     await act(async () => { await digestWork })
     assert.match(document.querySelector('.annotation-viewer-canvas pre').textContent, new RegExp('lemma ' + name))
     const shape = await openCard(selector)
     assert.equal(shape.meta.leanReading.entry.startLine, [1,4,8][i])
-    assert.equal(document.querySelector('#card pre').textContent, grouped)
-    assert.equal(document.querySelector('#card pre span').textContent.match(/lemma /g).length, 1)
+    assert.deepEqual(cardFile(), grouped.split('\n'))
+    const cited = citedLines().map(line => grouped.split('\n')[line - 1]).join('\n')
+    assert.equal(cited.match(/lemma /g).length, 1)
     assert.match(document.querySelector('#card').textContent, /Quoted text matches/)
     if (i === 2) assert.match(document.querySelector('#card').textContent, /source line 5.*heading on page 1/)
     await click('#card button')
@@ -377,7 +400,7 @@ test('open and return through the ordinary card, with independent versions and s
   const legacy = { ...page, entries: [{ ...page.entries[0], endLine: grouped.split('\n').length }] }
   await show(markup(legacy), a)
   await openCard()
-  assert.equal(document.querySelector('#card pre span').textContent, grouped, 'published header-wide ranges remain readable')
+  assert.deepEqual(citedLines(), grouped.split('\n').map((_, index) => index + 1), 'published header-wide ranges remain readable')
 
 })
 

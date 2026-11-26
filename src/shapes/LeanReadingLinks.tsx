@@ -5,6 +5,8 @@ import { paperLink, pinnedSourceUrl, readingFraction, readingPage, type ReadingP
 import { dispatchManagedAnnotationViewerHide, dispatchManagedAnnotationViewerRequest } from '../wm/annotation-viewer-surface'
 import { getDeviceId, getHumanId, isDeviceReady } from '../fleet/fleet-data.mjs'
 import { createReadingCard } from './InlineDocShape'
+import { CitationGroup, CitationLink } from '../classroom/paperLeanCitation'
+import { fetchCrefNames } from '../docInfoCache'
 
 export function LeanReadingLinks({ project, shapeId, svgText, columnVersion, width, height, editor, content }: {
   project: string; shapeId: TLShapeId; svgText: string; columnVersion?: string; width: number; height: number; editor: Editor
@@ -13,6 +15,16 @@ export function LeanReadingLinks({ project, shapeId, svgText, columnVersion, wid
   const page = useMemo(() => readingPage(project, svgText, columnVersion), [project, svgText, columnVersion])
   const overlay = useRef<HTMLDivElement>(null)
   const [layout, setLayout] = useState<{ page: ReadingPage; points: ({ x: number; y: number } | null)[] } | null>(null)
+  // What \Cref prints for each label, from the current build's theorem map. A
+  // comparison column shows another build, whose names that map does not give.
+  const [names, setNames] = useState<Record<string, string>>({})
+  useEffect(() => {
+    setNames({})
+    if (!page || columnVersion) return
+    let active = true
+    void fetchCrefNames(page.project, page.target).then(found => { if (active) setNames(found) })
+    return () => { active = false }
+  }, [page, columnVersion])
   useEffect(() => {
     if (!page) return
     // The parent injects the SVG after commit. Measure only this linked page,
@@ -39,10 +51,10 @@ export function LeanReadingLinks({ project, shapeId, svgText, columnVersion, wid
   useEffect(() => {
     const root = overlay.current
     if (!root || !page || layout?.page !== page) return
-    insertPreviewEyes(root, 'a[data-block]')
+    insertPreviewEyes(root, '[data-block]')
     let showing = false
     const close = () => { if (showing) { showing = false; dispatchManagedAnnotationViewerHide() } }
-    const unbind = bindPreviewEyes(root, 'a[data-block]', {
+    const unbind = bindPreviewEyes(root, '[data-block]', {
       open(a, eye) {
         close()
         const entry = page.entries[Number(a.dataset.block)]
@@ -75,20 +87,16 @@ export function LeanReadingLinks({ project, shapeId, svgText, columnVersion, wid
     rows.set(point.y, row)
   })
   return <div ref={overlay} style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
-    {[...rows].map(([y, row]) => <span key={y} style={{ position: 'absolute', left: row.x, top: y, transform: 'translateY(-80%)', fontSize: 11, whiteSpace: 'nowrap', pointerEvents: 'all' }}
-      onPointerDown={e => e.stopPropagation()} onPointerUp={e => e.stopPropagation()}>
-      {row.blocks.map(i => {
+    {[...rows].map(([y, row]) => <div key={y} onPointerDown={e => e.stopPropagation()} onPointerUp={e => e.stopPropagation()}>
+      <CitationGroup left={row.x} top={y - 10} viewportWidth={Infinity}>{row.blocks.map(i => {
         const entry = page.entries[i]
-        const sectionRoute = entry.passageLine !== undefined && entry.passageLine !== entry.paperLine
         const link = paperLink(page, entry, shapeId)
-        return <span key={entry.path + ':' + entry.startLine}>
-          <a href={pinnedSourceUrl(link)} data-block={i} title={[entry.path, entry.part || entry.label, ...(sectionRoute ? [`Source line ${entry.passageLine} has no unique printed position`] : [])].join(' · ')} onClick={e => {
-            e.preventDefault(); e.stopPropagation()
+        return <CitationLink key={entry.path + ':' + entry.startLine} entry={entry} name={names[entry.label] || null} refusal={null} tabbable block={i}
+          onOpen={() => {
             editor.markHistoryStoppingPoint()
             editor.select(createReadingCard(editor, link, y))
-          }}>Lean{entry.status === 'differs' ? ' · quote differs' : ''}{sectionRoute ? ` · section (source line ${entry.passageLine})` : ''}</a>
-        </span>
-      })}
-    </span>)}
+          }} />
+      })}</CitationGroup>
+    </div>)}
   </div>
 }

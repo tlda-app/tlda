@@ -14,13 +14,16 @@
 import { onReloadSignal } from './useYjsSync'
 import { STORE_HTTP } from './activeConfig'
 import { optionalJson } from './optionalJson'
+import { crefDisplay } from '../shared/cref-display.mjs'
 
 const _proofInfoCache = new Map<string, Promise<any>>()
 const _theoremMapCache = new Map<string, Promise<any>>()
+const _crefNamesCache = new Map<string, Promise<Record<string, string>>>()
 
 onReloadSignal(() => {
   _proofInfoCache.clear()
   _theoremMapCache.clear()
+  _crefNamesCache.clear()
 })
 
 function assetBase(): string {
@@ -51,4 +54,26 @@ export function fetchTheoremMap(projectName: string): Promise<any> {
     )
   }
   return _theoremMapCache.get(projectName)!
+}
+
+/**
+ * What \Cref prints for each label of one target's current build, from that
+ * build's theorem map: the names a paper's Lean citations go by. Empty when
+ * the build wrote no map.
+ */
+export function fetchCrefNames(projectName: string, target: string): Promise<Record<string, string>> {
+  const key = `${projectName}\n${target}`
+  if (!_crefNamesCache.has(key)) {
+    _crefNamesCache.set(
+      key,
+      fetch(`${assetBase()}docs/${encodeURIComponent(projectName)}/${encodeURIComponent(target)}-theorem-map.json`)
+        .then(response => optionalJson<Record<string, { cref?: string; crefName?: string; number?: string }>>(response))
+        .then(map => Object.fromEntries(Object.entries(map || {}).flatMap(([label, record]) => {
+          const name = crefDisplay({ type: record?.cref, name: record?.crefName, number: record?.number })
+          return name ? [[label, name]] : []
+        })))
+        .catch(() => ({})),
+    )
+  }
+  return _crefNamesCache.get(key)!
 }

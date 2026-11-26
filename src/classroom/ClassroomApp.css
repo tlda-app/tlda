@@ -38,17 +38,11 @@ html,body,#root{margin:0;width:100%;height:100%;font-family:system-ui,sans-serif
    that runs past the edge scrolled the whole reader off the camera. */
 .paper-reader .classroom-reader{overflow:clip}
 .paper-lean-citations{position:absolute;inset:0;overflow:clip;pointer-events:none;z-index:400}
-.paper-lean-citation-group{position:absolute;display:flex;gap:4px;pointer-events:none}
-.paper-lean-citation{position:relative;pointer-events:auto;border:0;background:transparent;cursor:pointer;font-family:inherit;font-size:12px;line-height:20px;padding:0 4px;color:var(--tl-color-text,#222);opacity:.7;white-space:nowrap}
 .paper-lean-close{position:absolute;pointer-events:auto;width:26px;height:26px;border:0;background:transparent;color:var(--tl-color-text,#222);opacity:.55;font-size:16px;line-height:26px;cursor:pointer}
 .paper-recenter{display:inline-flex;gap:4px;align-items:center;font-size:12px;margin-left:auto}
-/* The app's quiet warning mark (BuildWarningPill): present, not loud. */
-.paper-lean-warning{opacity:.45}
-.paper-lean-citation:hover .paper-lean-warning{opacity:.8}
-.paper-lean-citation:disabled{cursor:default;opacity:.6}
-.paper-lean-citation:hover,.paper-lean-close:hover{opacity:1}
+.paper-lean-close:hover{opacity:1}
 .paper-lean-reference{position:absolute;pointer-events:auto;border:0;background:transparent;cursor:pointer;padding:0}
 .paper-lean-reference:disabled{cursor:default}
-.paper-lean-reference:focus-visible,.paper-lean-citation:focus-visible,.paper-lean-close:focus-visible{outline:2px solid #5fa8a0;outline-offset:1px;opacity:1}
+.paper-lean-reference:focus-visible,.paper-lean-close:focus-visible{outline:2px solid #5fa8a0;outline-offset:1px;opacity:1}
 .paper-reader .classroom-reader:focus{outline:none}
 .paper-reader .classroom-reader:focus-visible{outline:2px solid #5fa8a0;outline-offset:-2px}

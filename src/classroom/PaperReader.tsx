@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AssetRecordType, Tldraw, createShapeId, react, useValue, type Editor, type TLCamera, type TLShapeId, type TLShapePartial } from 'tldraw'
 import { LICENSE_KEY } from '../activeConfig'
 import { INLINE_ASSETS } from '../inlineAssets'
@@ -6,7 +6,8 @@ import { citedRangeFault, fetchText, fileUrl, openPaper, type Paper, type PaperP
 import { PAGE_GAP } from '../layoutConstants'
 import { readingFraction, readingPage, type ReadingEntry, type ReadingPage } from '../leanReading'
 import { CLASSROOM_SHAPE_UTILS } from './classroomShapeUtils'
-import { LEAN_FONT, LEAN_LINE, LEAN_TEXT_LEFT, leanPage, leanQuoteWarning, type LeanReference } from './paperLeanSource'
+import { LEAN_LINE, LEAN_TEXT_LEFT, leanPage, type LeanReference } from './paperLeanSource'
+import { CitationGroup, CitationLink, besideOpenCards, cardId, textWidth, type CardKey } from './paperLeanCitation'
 
 // A published paper: one immutable snapshot of one paged document, read by a
 // signed-out visitor. It makes no Classroom, course, sync or workspace request;
@@ -35,7 +36,6 @@ function svgDataUrl(svg: string) {
 // camera and the open cards, for this snapshot only. Storage can be absent
 // or refuse; the paper then opens at its start with no cards.
 interface Kept { camera?: TLCamera; cards?: CardKey[] }
-interface CardKey { page: string; path: string; line: number; endLine?: number; label: string }
 const keptKey = (paper: Paper) => `tlda-paper:${paper.project}@${paper.revision}`
 function readKept(paper: Paper): Kept {
   try { return JSON.parse(localStorage.getItem(keptKey(paper)) || '{}') as Kept } catch { return {} }
@@ -203,9 +203,6 @@ function centreOn(editor: Editor, point: { x: number; y: number }) {
   const screen = editor.getViewportScreenBounds()
   editor.setCamera({ x: screen.w / zoom / 2 - point.x, y: screen.h / zoom / 2 - point.y, z: zoom })
 }
-// A card is one citation: its page, the snapshot-relative Lean file, the cited
-// range and the label. Two files citing one label at one line are two cards.
-const cardId = (card: CardKey) => createShapeId(`paper-lean-${encodeURIComponent([card.page, card.path, card.line, card.endLine ?? '', card.label].join('|'))}`)
 function keep(editor: Editor, paper: Paper) {
   const cards = editor.getCurrentPageShapes().filter(shape => String(shape.id).startsWith('shape:paper-lean-'))
     .map(shape => (shape.meta as { card?: CardKey }).card).filter((card): card is CardKey => !!card)
@@ -237,16 +234,10 @@ async function openCard(editor: Editor, paper: Paper, pages: LoadedPage[], card:
       names: Object.fromEntries(Object.entries(paper.references).map(([label, reference]) => [label, reference.name])), measure: textWidth })
     // Clear of the citation links, which sit just past the page edge, and of
     // any card already open there: a second card for one passage goes beside it.
-    let right = Math.max(...pages.map(candidate => candidate.x + candidate.w)) + 96
     const top = citedY - lean.citedTop
     const open = editor.getCurrentPageShapes().filter(shape => String(shape.id).startsWith('shape:paper-lean-'))
       .map(shape => editor.getShapePageBounds(shape.id)).filter((bounds): bounds is NonNullable<typeof bounds> => !!bounds)
-    for (let moved = true; moved;) {
-      moved = false
-      for (const bounds of open) {
-        if (right < bounds.maxX + 24 && right + lean.cssW + 24 > bounds.x && top < bounds.maxY && top + lean.cssH > bounds.y) { right = bounds.maxX + 24; moved = true }
-      }
-    }
+    const right = besideOpenCards(Math.max(...pages.map(candidate => candidate.x + candidate.w)) + 96, top, { w: lean.cssW, h: lean.cssH }, open)
     signal?.throwIfAborted()
     installPage(editor, () => editor.createShape({ id, type: 'html-snapshot', x: right, y: top, meta: { card: placed, references: lean.references },
       props: { w: lean.cssW, h: lean.cssH, cssW: lean.cssW, cssH: lean.cssH, html: lean.html, label: `${paper.references[entry.label]?.name || entry.path} · Lean` } } as unknown as TLShapePartial))
@@ -287,34 +278,6 @@ function LeanCitations({ editor, paper, pages, refused, onOpen }: { editor: Edit
         refusal={refused[`${point.page.file}#${point.entry.path}:${point.entry.startLine}`] || null}
         onOpen={() => onOpen(point.page, point.entry)} />)}</CitationGroup>
   })}</div>
-}
-
-// A link sits just past its page's right edge. Where that edge is at or past
-// the screen's right edge (a phone reading the page at full width), the link
-// stays inside the screen over the page's margin rather than off it. A page
-// panned off to the left takes its links with it.
-function CitationGroup({ left, top, viewportWidth, children }: { left: number; top: number; viewportWidth: number; children: ReactNode }) {
-  const [width, setWidth] = useState(0)
-  const measure = useCallback((group: HTMLDivElement | null) => { if (group) setWidth(group.offsetWidth) }, [])
-  return <div ref={measure} className="paper-lean-citation-group"
-    style={{ left: left > viewportWidth - width - 4 ? Math.max(4, viewportWidth - width - 4) : left, top }}>{children}</div>
-}
-
-function CitationLink({ entry, name, refusal, tabbable, onOpen }: { entry: ReadingEntry; name: string | null; refusal: string | null; tabbable: boolean; onOpen: () => void }) {
-  const warning = refusal || leanQuoteWarning(entry.status)
-  return <button type="button" className="paper-lean-citation" disabled={!!refusal} data-label={entry.label} data-path={entry.path} tabIndex={tabbable ? 0 : -1}
-    title={[name, `${entry.path}, lines ${entry.startLine}–${entry.endLine}`, warning].filter(Boolean).join(' · ')} onClick={onOpen}>
-    {name ? `Lean · ${name}` : 'Lean'}{warning && <span className="paper-lean-warning" role="note" aria-label={warning}> &#9888;</span>}
-  </button>
-}
-
-let measuring: CanvasRenderingContext2D | null = null
-// Width of text in the card's code font, in the card's own pixels.
-function textWidth(text: string) {
-  measuring ??= document.createElement('canvas').getContext('2d')
-  if (!measuring) return 0
-  measuring.font = LEAN_FONT
-  return measuring.measureText(text).width
 }
 
 // Where a label is in the paper: the cited passage itself where a page

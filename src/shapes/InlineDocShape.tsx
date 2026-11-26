@@ -28,6 +28,8 @@ import { resolveSlideFrame } from '../slideFramePlace'
 import { log } from '../logger'
 import { SlideIframePreview } from '../overlays/SlideIframePreview'
 import { pinnedSourceUrl, type PaperLink } from '../leanReading'
+import { besideOpenCards, cardId } from '../classroom/paperLeanCitation'
+import { LEAN_WIDTH } from '../classroom/paperLeanSource'
 import { SharedFileBody } from './SharedFileBody'
 import { documentSourceFile } from './document-download.mjs'
 import type { AnnotationViewerSlideFrame } from '../wm/annotation-viewer-surface'
@@ -137,8 +139,9 @@ export function createDocCard(
   editor: Editor,
   pagePoint: { x: number; y: number },
   card: { url: string; title: string; line?: number; file?: string; reading?: PaperLink },
+  shape: { id?: TLShapeId; w?: number } = {},
 ) {
-  const id = createShapeId()
+  const id = shape.id ?? createShapeId()
   editor.createShape({
     id,
     type: 'inline-doc',
@@ -146,7 +149,7 @@ export function createDocCard(
     y: pagePoint.y,
     opacity: 1,
     props: {
-      w: CARD_W,
+      w: shape.w ?? CARD_W,
       h: CARD_H,
       url: card.url,
       title: card.title,
@@ -158,15 +161,26 @@ export function createDocCard(
   return id
 }
 
-/** Both paper activations create the ordinary dismissible, version-pinned card. */
+/**
+ * Both paper activations create the ordinary dismissible, version-pinned card.
+ * A citation has one card, as in the published reader: opening it again
+ * returns the card already open.
+ */
 export function createReadingCard(editor: Editor, link: PaperLink, paperOffsetY: number) {
   const bounds = editor.getShapePageBounds(link.shapeId as TLShapeId)
   if (!bounds) throw new Error('The originating paper page is unavailable.')
+  const id = cardId({ page: `${link.shapeId}@${link.revision}`, path: link.entry.path, line: link.entry.startLine, endLine: link.entry.endLine, label: link.entry.label })
+  if (editor.getShape(id)) return id
   const right = editor.getCurrentPageShapes().filter(s => String(s.type) === 'svg-page')
     .reduce((max, s) => Math.max(max, editor.getShapePageBounds(s)?.maxX ?? max), bounds.maxX)
-  return createDocCard(editor, { x: right + 16, y: bounds.y + paperOffsetY }, { url: pinnedSourceUrl(link),
+  // The cited file at its own width, beside a scrollbar.
+  const size = { w: LEAN_WIDTH + 16, h: CARD_H }
+  const top = bounds.y + paperOffsetY
+  const open = editor.getCurrentPageShapes().filter(s => String(s.type) === 'inline-doc' && (s.meta as { leanReading?: unknown })?.leanReading)
+    .map(s => editor.getShapePageBounds(s.id)).filter((b): b is NonNullable<typeof b> => !!b)
+  return createDocCard(editor, { x: besideOpenCards(right + 16, top, size, open), y: top }, { url: pinnedSourceUrl(link),
     title: [link.entry.path.split('/').at(-1), link.entry.part || link.entry.label, link.revision.slice(0, 7)].join(' · '),
-    line: link.entry.startLine, reading: link })
+    line: link.entry.startLine, reading: link }, { id, w: size.w })
 }
 
 /**

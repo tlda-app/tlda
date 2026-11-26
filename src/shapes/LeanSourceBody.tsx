@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { stopEventPropagation, useEditor, useValue, type TLShapeId } from 'tldraw'
 import { getSvgText, subscribeSvgText } from '../stores/svgTextStore'
 import { readCompanion, readQuote, readingFraction, readingPage, returnEntry, type PaperLink } from '../leanReading'
 import { requestReading } from '../leanReadingRequest'
 import { renderReadingPassage } from '../readingQuoteMath'
+import { leanPage } from '../classroom/paperLeanSource'
+import { textWidth } from '../classroom/paperLeanCitation'
+import { fetchCrefNames } from '../docInfoCache'
 
 function PaperReturn({ link, timestamp }: { link: PaperLink; timestamp?: number }) {
   const editor = useEditor()
@@ -47,13 +50,38 @@ function PaperReturn({ link, timestamp }: { link: PaperLink; timestamp?: number 
     }}>Back to paper</button>{problem && <span role="status">{problem}</span>}</>
 }
 
+// What \Cref prints for the labels a card names. Only the current build's
+// theorem map gives names, so they are used only while the paper page this
+// card came from shows the current build at the card's own revision.
+function useCrefNames(link: PaperLink) {
+  const editor = useEditor()
+  const shapeId = link.shapeId as TLShapeId
+  const subscribe = useCallback((notify: () => void) => subscribeSvgText(shapeId, notify), [shapeId])
+  const svg = useSyncExternalStore(subscribe, () => getSvgText(shapeId))
+  const current = useValue('Lean card paper page is current', () => {
+    const shape = editor.getShape(shapeId)
+    const p = shape?.props as { compareRef?: string; compareHash7?: string } | undefined
+    return String(shape?.type) === 'svg-page' && !p?.compareRef && !p?.compareHash7
+  }, [editor, shapeId])
+  const same = current && !!returnEntry(link, readingPage(link.project, svg))
+  const [names, setNames] = useState<Record<string, string> | null>(null)
+  useEffect(() => {
+    setNames(null)
+    if (!same) return
+    let active = true
+    void fetchCrefNames(link.project, link.target).then(found => { if (active) setNames(found) })
+    return () => { active = false }
+  }, [same, link.project, link.target])
+  return names
+}
+
 /** A section of the ordinary text card, opened at its exact author line. */
 export function LeanSourceBody({ link, height }: { link: PaperLink; height: number }) {
   const [source, setSource] = useState<Awaited<ReturnType<typeof readCompanion>>>()
   const [quote, setQuote] = useState<Awaited<ReturnType<typeof readQuote>>>()
   const [problem, setProblem] = useState('')
   const scroller = useRef<HTMLDivElement>(null)
-  const anchor = useRef<HTMLSpanElement>(null)
+  const names = useCrefNames(link)
   useEffect(() => {
     const abort = new AbortController()
     void (async () => {
@@ -65,10 +93,13 @@ export function LeanSourceBody({ link, height }: { link: PaperLink; height: numb
     })().catch(error => { if (!abort.signal.aborted) setProblem(error.message) })
     return () => abort.abort()
   }, [link])
+  // The cited file as the published reader shows it: coloured, the cited
+  // lines marked, references in the paper's names.
+  const lean = useMemo(() => source && leanPage({ text: source.text, path: link.entry.path, start: source.block.startLine, end: source.block.endLine,
+    name: names?.[link.entry.label] || null, part: link.entry.part, status: link.entry.status, revision: link.revision, names: names || {}, measure: textWidth }), [source, names, link])
   useEffect(() => {
-    if (scroller.current && anchor.current) scroller.current.scrollTop = anchor.current.offsetTop
-  }, [source])
-  const lines = source?.text.split('\n')
+    if (scroller.current && lean) scroller.current.scrollTop = lean.citedTop
+  }, [lean])
   return <div style={{ height, overflow: 'hidden', display: 'flex', flexDirection: 'column', background: '#fff', color: '#222', pointerEvents: 'all' }}
     onPointerDown={stopEventPropagation} onWheel={stopEventPropagation}>
     <div><PaperReturn link={link} timestamp={source?.timestamp} /></div>
@@ -86,10 +117,10 @@ export function LeanSourceBody({ link, height }: { link: PaperLink; height: numb
         <div>File quotes</div><div dangerouslySetInnerHTML={{ __html: renderReadingPassage(q.quote, q.quoteChanges) }} />
       </div>)}
     </div>}
-    {source && lines && <div ref={scroller} style={{ position: 'relative', overflow: 'auto', flex: 1 }}>
-      <pre style={{ margin: 0, padding: 8, whiteSpace: 'pre-wrap', fontSize: 12 }}>
-        {lines.slice(0, source.block.startLine - 1).map(line => line + '\n').join('')}<span ref={anchor}>{source.block.text}</span>{lines.length > source.block.endLine ? '\n' + lines.slice(source.block.endLine).join('\n') : ''}
-      </pre>
+    {lean && <div ref={scroller} style={{ position: 'relative', overflow: 'auto', flex: 1 }}>
+      {/* Inert, as the reader's card is: a copy to read, not a page to run. */}
+      <iframe title={`${link.entry.path} · Lean`} srcDoc={lean.html} sandbox=""
+        style={{ display: 'block', width: lean.cssW, height: lean.cssH, border: 0, background: 'transparent', pointerEvents: 'none' }} />
     </div>}
   </div>
 }
