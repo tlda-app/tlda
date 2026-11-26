@@ -20,6 +20,7 @@ import { CLOSURE_CONFIG_NAME, readClosureConfig } from './closure-config.mjs'
 import { diskMemberPaths } from './markdown-deps.mjs'
 import { isGeneratedSourceHistoryPath, isIgnoredSourceDir, isOsMetadataPath } from './source-manifest.mjs'
 import { maskLeanNonCode, maskTexComments, parseSymbolicBlocks } from './symbolic-reading.mjs'
+import { leanCheckRecordPath } from './lean-check-record.mjs'
 
 // \input{a}  \include{a}  \subfile{a}  \includeonly is a build hint, not a ref.
 const TEX_INPUT_RE = /\\(?:input|include|subfile|subfileinclude)\s*\{([^}]+)\}/g
@@ -167,6 +168,12 @@ function addSymbolicDependencies(root, sources, assets, exclude, mainFile, docum
   const associations = symbolicCompanionAssociations(reached, companions, { mainFile, documentRoots, siblingSources: siblingFiles() })
   if (associations.length) onCompanions?.({ sources: reached, companions, associations })
   const pending = associations.map(item => item.path)
+  // A companion's Lean check record is part of its reading: the status the
+  // paper shows comes from it.
+  for (const companion of new Set(pending)) {
+    const record = leanCheckRecordPath(companion), members = confined(record)
+    if (members && fs.statSync(path.join(realRoot, record), { throwIfNoEntry: false })?.isFile()) for (const member of members) assets.add(member)
+  }
   const seen = new Set()
   while (pending.length) {
     const file = pending.shift()

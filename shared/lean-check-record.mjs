@@ -18,6 +18,8 @@
 export const STANDARD_AXIOMS = new Set(['propext', 'Classical.choice', 'Quot.sound'])
 const SORRY = 'sorryAx'
 
+import { maskLeanNonCode } from './symbolic-reading.mjs'
+
 const isString = value => typeof value === 'string'
 
 /** The record, or `{ error }` naming what is wrong with it. */
@@ -89,4 +91,26 @@ export function leanCheckStatus({ record = null, label, part = '', currentSha256
 /** The record's sibling path for a companion file. */
 export function leanCheckRecordPath(companionPath) {
   return `${companionPath}.lean-check.json`
+}
+
+// A declaration that names something: `example` names nothing.
+const NAMED = /^(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable|unsafe|partial|nonrec)\s+)*(?:theorem|lemma|def|abbrev|instance|opaque|axiom)\s+([^\s:({\[]+)/u
+
+/**
+ * The one named declaration a reading block makes, with the namespaces open
+ * where it stands; null when the block declares none or several. Read from
+ * the companion's text, so a claim nobody has checked still names its endpoint.
+ */
+export function leanBlockDeclaration(content, { startLine, endLine }) {
+  const lines = maskLeanNonCode(content).split('\n')
+  const open = []
+  for (const line of lines.slice(0, startLine - 1)) {
+    const opened = /^\s*namespace\s+(\S+)/.exec(line)
+    if (opened) { open.push(opened[1]); continue }
+    const ended = /^\s*end\s+(\S+)/.exec(line)
+    if (ended && open.at(-1) === ended[1]) open.pop()
+  }
+  const names = lines.slice(startLine - 1, endLine).filter(line => !/^\s/.test(line)).map(line => NAMED.exec(line)?.[1]).filter(Boolean)
+  if (names.length !== 1) return null
+  return names[0].startsWith('_root_.') ? names[0].slice('_root_.'.length) : [...open, names[0]].join('.')
 }

@@ -58,6 +58,23 @@ import Support.Facts
   assert.deepEqual(scanTexDependencyClosure('paper.tex', dir, { exclude: ['checks'] }).files, ['body.tex', 'paper.tex'])
 })
 
+test('an associated companion brings its Lean check record; an unassociated one does not', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-lean-record-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const put = (file, text) => {
+    mkdirSync(join(dir, file, '..'), { recursive: true })
+    writeFileSync(join(dir, file), text)
+  }
+  put('paper.tex', String.raw`\label{thm:a}`)
+  put('checks/paper/claims.lean', String.raw`-- ---- \ref{thm:a} ----`)
+  put('checks/paper/claims.lean.lean-check.json', '{}\n')
+  put('checks/paper/other.lean', String.raw`-- ---- \ref{thm:elsewhere} ----`)
+  put('checks/paper/other.lean.lean-check.json', '{}\n')
+  assert.deepEqual(scanTexDependencyClosure('paper.tex', dir).files, [
+    'checks/paper/claims.lean', 'checks/paper/claims.lean.lean-check.json', 'paper.tex',
+  ])
+})
+
 test('legal owner and import names follow ordinary exclusions', t => {
   const dir = mkdtempSync(join(tmpdir(), 'tlda-lean-authored-dirs-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))

@@ -8,7 +8,7 @@ import { open } from 'node:fs/promises'
 import { join } from 'node:path'
 import { scanTexDependencyClosure } from '../../shared/tex-deps.mjs'
 import { parseSymbolicBlocks, readingsInHeader, texReadingScopes, matchReadingQuotes } from '../../shared/symbolic-reading.mjs'
-import { leanCheckRecordPath, leanCheckStatus, parseLeanCheckRecord } from '../../shared/lean-check-record.mjs'
+import { leanBlockDeclaration, leanCheckRecordPath, leanCheckStatus, parseLeanCheckRecord } from '../../shared/lean-check-record.mjs'
 
 const commit = /^[a-f0-9]{40}$/
 const digest = bytes => createHash('sha256').update(bytes).digest('hex')
@@ -58,9 +58,10 @@ export function readingBlocksFor({ sources, companions, associations, records = 
       const definition = scope.labels.find(l => l.label === block.label)
       if (!definition) continue
       const match = matchReadingQuotes(scope.text, definition.ranges, block.quotes)
+      const declaration = leanBlockDeclaration(companion.content, block)
       const check = parsed?.error
-        ? { ...leanCheckStatus({ label: block.label, part: block.part, currentSha256: sha256 }), error: `${leanCheckRecordPath(companion.file)}: ${parsed.error}` }
-        : leanCheckStatus({ record: parsed?.record, label: block.label, part: block.part, currentSha256: sha256 })
+        ? { ...leanCheckStatus({ label: block.label, part: block.part, currentSha256: sha256, declaration }), error: `${leanCheckRecordPath(companion.file)}: ${parsed.error}` }
+        : leanCheckStatus({ record: parsed?.record, label: block.label, part: block.part, currentSha256: sha256, declaration })
       blocks.push({ path: companion.file, sha256, label: block.label, part: block.part,
         startLine: block.startLine, endLine: block.endLine, file, paperSha256, definitionLine: definition.line,
         passageLine: match.quotes[0]?.sourceLine,
