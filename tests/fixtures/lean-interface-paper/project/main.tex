@@ -1,0 +1,19 @@
+\documentclass{article}
+\usepackage{amsmath,amsthm}
+\usepackage{hyperref}
+\usepackage{cleveref}
+\newtheorem{theorem}{Theorem}
+\title{A Synthetic Note on Adding Zero}
+\author{Sample Author}
+\begin{document}
+\maketitle
+\section{Claims}
+\begin{theorem}\label{thm:exact}
+Adding zero to any natural number leaves it unchanged.
+\end{theorem}
+\begin{theorem}\label{thm:partial}
+Every natural number is at most its successor.
+\end{theorem}
+\Cref{thm:exact} rests on a lemma borrowed from elsewhere; \Cref{thm:partial} is
+stated here and its check has a gap.
+\end{document}
