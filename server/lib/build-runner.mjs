@@ -75,7 +75,7 @@ import { appendBuildEntry } from './changelog.mjs'
 import { emitBuildComplete as emitBuildCompleteWebhook } from './webhooks.mjs'
 import { clearSynctexCache } from './synctex-query.mjs'
 import { generateWordSynctexSourceTree } from './word-synctex.mjs'
-import { bibliographyRunReason } from './build-bibliography-decision.mjs'
+import { bibliographyInputs, bibliographyInputsChanged, bibliographyRunReason } from './build-bibliography-decision.mjs'
 import { projectRevisionStatus } from './source-lifecycle.mjs'
 import { latexDocumentRootPaths } from '../../shared/document-roots.mjs'
 import { isCacheFailure } from '../../shared/cache-failure.mjs'
@@ -949,12 +949,22 @@ export async function compileLaTeX(ctx) {
   const logPath = join(buildDir, `${texBase}.log`)
   let bibliographyTool = null
   let citationRecoveryAttempted = false
+  // The bibliography inputs this pass names, against the ones recorded with the
+  // cached .bbl (seeded from build-cache with it). Written once the .bbl is current.
+  const bibInputsPath = join(buildDir, `${texBase}.bib-inputs.json`)
+  const readText = path => existsSync(path) ? readFileSync(path, 'utf8') : ''
+  const currentBibInputs = bibliographyInputs({ auxText: readText(join(buildDir, `${texBase}.aux`)), bcfText: readText(bcfPath), searchDirs: [texDir, srcDir] })
+  let recordedBibInputs = null
+  try { recordedBibInputs = existsSync(bibInputsPath) ? JSON.parse(readFileSync(bibInputsPath, 'utf8')) : null } catch { recordedBibInputs = null }
+  let bibliographyCurrent = true
   if (existsSync(logPath)) {
     const logText = readFileSync(logPath, 'utf8')
     const bibliographyReason = bibliographyRunReason({
       hasBbl: existsSync(bblPath),
       logText,
+      inputsChanged: bibliographyInputsChanged(recordedBibInputs, currentBibInputs),
     })
+    if (bibliographyReason) addLog(`Bibliography: ${bibliographyReason}`)
     if (bibliographyReason) {
       const useBiblatex = existsSync(bcfPath)
       const bibCmd = useBiblatex
@@ -1013,8 +1023,15 @@ export async function compileLaTeX(ctx) {
       // Report the tool actually invoked, including the no-.bcf BibTeX path.
       if (bibFailed) {
         addLog(`⚠ Citations may show as raw keys — ${bibTool} could not process the bibliography`)
+        bibliographyCurrent = false
       }
     }
+  }
+
+  // Record the inputs the .bbl now reflects; a failed run records nothing, so
+  // the next build tries again.
+  if (bibliographyCurrent && Object.keys(currentBibInputs.files).length) {
+    writeFileSync(bibInputsPath, `${JSON.stringify(currentBibInputs)}\n`)
   }
 
   // Check if a second pass is needed (unresolved references)
@@ -1627,7 +1644,7 @@ async function generateTheoremMap(ctx) {
 function saveBuildCache(ctx) {
   const { buildDir, projDir, addLog } = ctx
   const cacheDir = join(projDir, 'build-cache')
-  const CACHE_EXTS = /\.(aux|bbl|toc|out|synctex\.gz|fmt)$/
+  const CACHE_EXTS = /\.(aux|bbl|bib-inputs\.json|toc|out|synctex\.gz|fmt)$/
   try {
     mkdirSync(cacheDir, { recursive: true })
     for (const f of readdirSync(buildDir)) {
