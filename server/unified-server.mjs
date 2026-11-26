@@ -12169,8 +12169,8 @@ async function dispatchFleetWsMessage(ws, msg) {
           // still hand a flat set.
           queryPage: ({ before, beforeId, blocks, agentIds, limit }) =>
             blocks?.length
-              ? fleetStore.queryChatHistoryBlocks({ blocks, before, beforeId, limit, order: 'desc', continuation: true })
-              : fleetStore.queryChatHistory({ before, agents: agentIds || [], limit, order: 'desc' }),
+              ? fleetSearchStore.queryChatHistoryBlocks({ blocks, before, beforeId, limit, order: 'desc', continuation: true })
+              : fleetSearchStore.queryChatHistory({ before, agents: agentIds || [], limit, order: 'desc' }),
         }).then(async page => {
           if (ws.readyState !== 1) return
           // Chronological for the panel, which renders oldest at the top. This

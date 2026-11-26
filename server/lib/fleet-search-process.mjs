@@ -21,6 +21,8 @@ const METHODS = new Set([
   'getFleetEventsPage',
   'getSearchStats',
   'indexDocVersion',
+  'queryChatHistory',
+  'queryChatHistoryBlocks',
   'resolveAgentQuery',
   'resolveAgentSelector',
   'resolveAgentSpans',
@@ -49,7 +51,12 @@ process.on('message', async message => {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.TLDA_SEARCH_TEST_BLOCK_MS))
     }
     store._activeSearchContext = args.find(arg => arg?._requestContext)?._requestContext || null
-    const result = Object.hasOwn(DOC_HISTORY_METHODS, method)
+    // A history page can use several SQL statements. Hold one read snapshot
+    // across them while the main store continues accepting writes through WAL.
+    const history = method === 'queryChatHistory' || method === 'queryChatHistoryBlocks'
+    const result = history
+      ? store.db.transaction(() => store[method](...args))()
+      : Object.hasOwn(DOC_HISTORY_METHODS, method)
       ? await DOC_HISTORY_METHODS[method](...args)
       : await store[method](...args)
     store._activeSearchContext = null

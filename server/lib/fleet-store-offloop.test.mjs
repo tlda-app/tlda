@@ -99,31 +99,45 @@ test('getAllAgents applies the same runtime projection as getAgent', async () =>
   }
 })
 
-test('a blocked search process does not delay a store write', async () => {
+for (const [method, args] of [
+  ['searchAll', ['', { historyOnly: true, limit: 1 }]],
+  ['queryChatHistory', [{ agents: ['fleet:test'], limit: 2, order: 'desc' }]],
+  ['queryChatHistoryBlocks', [{ blocks: [{ agentIds: ['fleet:test'] }], limit: 2, order: 'desc', continuation: true }]],
+]) test(`a blocked ${method} read does not delay a store write`, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tlda-search-process-isolation-'))
   const dbPath = join(dir, 'fleet.db')
   const store = new FleetStore(dbPath, { taskDoc: false })
   await store.upsertAgent({ id: 'fleet:test', friendly_name: 'test', dead: false, human: false })
+  for (let i = 0; i < 3; i++) {
+    await store.insertEventRecord({
+      type: 'chat', from: 'fleet:test', to: ['fleet:test', 'fleet:other'],
+      text: `history-${i}`, timestamp: '2026-01-01T00:00:00.000Z',
+    }, { notify: false })
+  }
+  const expected = method === 'searchAll' ? null : store[method](...args)
   store.close()
 
   process.env.TLDA_SEARCH_TEST_BLOCK_MS = '300'
-  const search = new FleetSearchClient(dbPath)
+  process.env.TLDA_SEARCH_TEST_BLOCK_METHODS = method
+  const search = new FleetSearchClient(dbPath, { workers: 1 })
   const writer = new FleetStoreClient(dbPath, { taskDoc: false })
   try {
     await Promise.all([search.ready(), writer.ready()])
     const searchStarted = performance.now()
-    const pendingSearch = search.searchAll('', { historyOnly: true, limit: 1 })
+    const pendingSearch = search[method](...args)
     await new Promise(resolve => setTimeout(resolve, 30))
     const writeStarted = performance.now()
     await writer.upsertAgent({ id: 'fleet:writer', friendly_name: 'writer', dead: false, human: false })
     const writeMs = performance.now() - writeStarted
-    await pendingSearch
+    const actual = await pendingSearch
     const searchMs = performance.now() - searchStarted
 
     assert.ok(searchMs >= 300, `search test block did not engage: ${searchMs.toFixed(1)}ms`)
     assert.ok(writeMs < 200, `store write waited ${writeMs.toFixed(1)}ms behind isolated search`)
+    if (expected) assert.deepEqual(actual, expected, 'the read-only process retains exact tied-event page results and recipients')
   } finally {
     delete process.env.TLDA_SEARCH_TEST_BLOCK_MS
+    delete process.env.TLDA_SEARCH_TEST_BLOCK_METHODS
     await Promise.all([search.close(), writer.close()])
     rmSync(dir, { recursive: true, force: true })
   }

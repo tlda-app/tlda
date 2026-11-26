@@ -15,6 +15,8 @@ const METHODS = [
   'getFleetEventsPage',
   'getSearchStats',
   'indexDocVersion',
+  'queryChatHistory',
+  'queryChatHistoryBlocks',
   'resolveAgentQuery',
   'resolveAgentSelector',
   'resolveAgentSpans',
