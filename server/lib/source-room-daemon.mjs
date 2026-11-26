@@ -85,6 +85,17 @@ async function revisionValue(repository, revision, filePath) {
   return { present: true, text }
 }
 
+// The project's declared `lean` roots: filed Lean documents. `lean` is a
+// declared-only format (shared/document-roots.mjs), so a room's branch-derived
+// roots never include one, and a companion `.lean` that nobody declared stays
+// out. Only a root the room's tree holds as a regular file is published
+// (git-project-sync's declared-only roots).
+function declaredLeanRoots(projectRecord) {
+  return (projectRecord?.documentRoots || [])
+    .filter(root => root?.format === 'lean' && typeof root.path === 'string' && root.path)
+    .map(root => root.path)
+}
+
 async function workingGuard(room) {
   let revision
   try {
@@ -471,8 +482,11 @@ export function createSourceRoomDaemon({
     //
     // No declared selection, explicitly: `bindSource` merges over the prior
     // binding, so an omitted `documentRoots` would retain a stale persisted
-    // list. The branch decides a room's roots.
-    gitSync.bindSource(project, join(paths.root, 'working'), { mainFile: projectRecord?.mainFile || null, documentRoots: [] })
+    // list. The branch decides a room's roots, except a declared Lean document,
+    // which no branch inference can find (declaredLeanRoots).
+    gitSync.bindSource(project, join(paths.root, 'working'), {
+      mainFile: projectRecord?.mainFile || null, documentRoots: [], declaredOnlyRoots: declaredLeanRoots(projectRecord),
+    })
       sharedGitInFlight = true
       // Hydrate and reconcile retained room text before it can publish. Startup
       // recovery/settle would otherwise submit the old checkout first.
@@ -1568,6 +1582,7 @@ export function createSourceRoomDaemon({
       gitSync.bindSource(project, root, {
         mainFile: projectRecord.mainFile || null,
         documentRoots: [], // explicit empty clears any selection a previous caller persisted
+        declaredOnlyRoots: declaredLeanRoots(projectRecord),
       })
       // Prepare-only startup for this explicit operation: the runtime exists
       // but neither recover() nor the startup settle runs, so a cold room

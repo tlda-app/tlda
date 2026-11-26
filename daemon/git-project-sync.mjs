@@ -139,6 +139,7 @@ export function createGitProjectSync({
   remote = 'tlda',
   branch = 'main',
   documentRoots = [],
+  declaredOnlyRoots = [],
   mainFile = null,
   log = console,
   onSubmitted = null,
@@ -211,6 +212,19 @@ export function createGitProjectSync({
     configuredRoots = [...new Set([...declared, ...rendered])]
   }
   setDocumentRoots(documentRoots)
+  // Roots the project declares with a format no extension infers (a filed
+  // Lean document). Inference never yields them, so a binding that infers its
+  // roots from the branch -- a source room -- would leave them out of every
+  // revision. They join the inferred roots, and only there: a binding with
+  // configured roots already names what it publishes.
+  let addedRoots = []
+  function setDeclaredOnlyRoots(values = []) {
+    addedRoots = [...new Set(values
+      .map(value => typeof value?.path === 'string' ? value.path : value)
+      .map(value => String(value || '').replace(/\\/g, '/').replace(/^\/+/, ''))
+      .filter(Boolean))]
+  }
+  setDeclaredOnlyRoots(declaredOnlyRoots)
 
   // The manager's internal target may carry credentials. Both child-process
   // seams strip URL userinfo and pass the header in this invocation's env.
@@ -585,11 +599,16 @@ export function createGitProjectSync({
       // Refusing the whole settle over it stopped every later save of the
       // project from reaching the server.
       const absentRoots = configuredRoots.filter(root => !treeEntries.has(root))
-      const computedRoots = configuredRoots.length
+      const inferredRoots = configuredRoots.length
         ? configuredRoots.filter(root => treeEntries.has(root))
         : (await documentRootsIn(paths, async file => {
             try { return await fs.promises.readFile(path.join(extracted, file), 'utf8') } catch { return null }
           })).map(root => root.path)
+      // A declared-only root counts when this tree holds it as a regular file.
+      const regularFile = entry => entry?.type === 'blob' && (entry.mode === '100644' || entry.mode === '100755')
+      const computedRoots = configuredRoots.length
+        ? inferredRoots
+        : [...inferredRoots, ...addedRoots.filter(root => regularFile(treeEntries.get(root)) && !inferredRoots.includes(root))]
       if (absentRoots.length) log.warn?.(`${project}: configured document roots not in the settled tree, left out of this revision: ${absentRoots.join(', ')}`)
       if (!computedRoots.length) {
         throw new Error(absentRoots.length
@@ -2948,6 +2967,7 @@ export function createGitProjectSync({
     discoverSourceMembers: changed => serialized(() => discoverSourceMembers(changed)),
     dirtyTrackedMembers: () => serialized(dirtyTrackedMembers),
     setDocumentRoots,
+    setDeclaredOnlyRoots,
     fetchHead,
     pushRevision,
     projectRevision: (revision, options) => serialized(() => filteredProjectCommit(revision, options)),

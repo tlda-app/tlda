@@ -640,6 +640,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       bindingId: item.bindingId,
       remote: projectRemoteUrl(item.project),
       documentRoots: item.documentRoots || [],
+      declaredOnlyRoots: item.declaredOnlyRoots || [],
       mainFile: item.mainFile || null,
       preserveAcceptedBuildTree,
       log,
@@ -1137,6 +1138,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       Object.assign(runtime.item, value)
       runtime.item[bindingGeneration] = generation
       runtime.sync.setDocumentRoots(value.documentRoots || [], { mainFile: runtime.item.mainFile })
+      runtime.sync.setDeclaredOnlyRoots?.(value.declaredOnlyRoots || [])
     }
     // A binding change resets the recovery-probe backoff timing, so the next
     // sweep re-probes promptly instead of waiting out a window computed for
