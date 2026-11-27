@@ -174,7 +174,9 @@ export function leanQuoteWarning(status: string) {
 export function leanCheckSummary(check: LeanCheck): { text: string; warning: boolean } {
   const short = (revision: string | null) => revision ? revision.slice(0, 12) : 'unknown'
   switch (check.status) {
-    case 'checked': return { text: `Checked${check.assumes.length ? ` · assumes ${check.assumes.join(', ')}` : ''}`, warning: false }
+    // The badge names the revision its evidence is for: a card pinned to that
+    // revision keeps it, and it never reads as a claim about a later one.
+    case 'checked': return { text: `Checked${check.checkedRevision ? ` at ${short(check.checkedRevision)}` : ''}${check.assumes.length ? ` · assumes ${check.assumes.join(', ')}` : ''}`, warning: false }
     case 'partial': return { text: `Partial: ${[check.admitted ? 'the proof admits a gap (sorry)' : '', check.part ? `covers only ${check.part}` : ''].filter(Boolean).join('; ')}${check.assumes.length ? ` · assumes ${check.assumes.join(', ')}` : ''}`, warning: true }
     case 'check-failed': return { text: `Check failed: ${check.error || 'the Lean run failed'}`, warning: true }
     case 'stale': return { text: `Stale: checked at revision ${short(check.checkedRevision)}; the Lean file has changed since`, warning: true }
@@ -246,4 +248,39 @@ pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
       : `<p class="s" data-status="${check.status}">${escape(summary.text)}</p>`}<dl>${
     rows.map(([term, value]) => `<dt>${term}</dt><dd>${value}</dd>`).join('')}</dl></body></html>`
   return { html, cssW: WIDTH, cssH, summary }
+}
+
+/** Another project's passage a published paper carries for an author mapping: upstream.json's row. */
+export interface UpstreamPassage { project: string; label: string; revision: string; number: string | null; page: number; file: string; sha256: string; yTop: number | null; yBottom: number | null }
+
+const PASSAGE_VIEW = 240
+/**
+ * The cited passage in another project, as one small page for the canvas: that
+ * project's page at the revision it had when this paper was published, scrolled
+ * to the label. The author mapped this claim onto it; nothing checked it, and
+ * the card says so. The page is the snapshot's own copy, never the project's
+ * current state.
+ */
+export function upstreamPassagePage({ passage, svg }: { passage: UpstreamPassage; svg: string }) {
+  const viewBox = /viewBox="\s*[-\d.]+\s+[-\d.]+\s+([\d.]+)\s+([\d.]+)\s*"/.exec(svg)
+  const pageW = viewBox ? Number(viewBox[1]) : 612, pageH = viewBox ? Number(viewBox[2]) : 792
+  const scale = (WIDTH - PAD * 2) / pageW
+  const middle = passage.yTop === null ? 0 : ((passage.yTop + (passage.yBottom ?? passage.yTop)) / 2) * scale
+  const top = Math.max(0, Math.min(pageH * scale - PASSAGE_VIEW, middle - PASSAGE_VIEW / 3))
+  const bytes = new TextEncoder().encode(svg)
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  const title = `${passage.project} · ${passage.number ? `#${passage.number}` : passage.label}`
+  const line = `current revision ${passage.revision.slice(0, 12)} when published · author mapping, not checked`
+  const cssH = HEADER + PASSAGE_VIEW + PAD
+  const html = `<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;background:transparent;color:#222;font:13px/${LEAN_LINE}px system-ui,sans-serif}
+header{height:${HEADER - 12}px;padding:6px ${PAD}px;overflow:hidden}
+header b{display:block;font-weight:inherit;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.35}
+header span{opacity:.6;font-size:12px}
+.v{position:relative;height:${PASSAGE_VIEW}px;margin:0 ${PAD}px;overflow:hidden;background:#fff}
+.v img{position:absolute;left:0;top:${-top}px;width:${WIDTH - PAD * 2}px}
+</style></head><body><header><b>${escape(title)}</b><span data-upstream-revision="${escape(passage.revision)}">${escape(line)}</span></header>
+<div class="v"><img alt="${escape(`${title}, page ${passage.page}`)}" src="data:image/svg+xml;base64,${btoa(binary)}"></div></body></html>`
+  return { html, cssW: WIDTH, cssH, title, line }
 }

@@ -6,7 +6,7 @@ import { citedRangeFault, fetchText, fileUrl, openPaper, type Paper, type PaperP
 import { PAGE_GAP } from '../layoutConstants'
 import { readingFraction, readingPage, type ReadingEntry, type ReadingPage } from '../leanReading'
 import { CLASSROOM_SHAPE_UTILS } from './classroomShapeUtils'
-import { LEAN_LINE, LEAN_TEXT_LEFT, leanCheckEvidence, leanInterfacePage, leanPage, type LeanReference } from './paperLeanSource'
+import { LEAN_LINE, LEAN_TEXT_LEFT, leanCheckEvidence, leanInterfacePage, leanPage, upstreamPassagePage, type LeanReference, type UpstreamPassage } from './paperLeanSource'
 import { CitationGroup, CitationLink } from './paperLeanCitation'
 import { besideOpenCards, cardId, textWidth, type CardKey } from './paperLeanCard'
 
@@ -152,7 +152,7 @@ function PaperPages({ paper, recenter }: { paper: Paper; recenter: boolean }) {
       setPages(loaded)
       if (kept.camera) editor.setCamera(kept.camera)
       // The cards this browser had open.
-      for (const card of kept.cards || []) await (card.view === 'interface' ? openInterface : openCard)(editor, paper, loaded, card, { recenter: false, signal: abort.signal }).catch(() => {})
+      for (const card of kept.cards || []) await (card.view === 'interface' ? openInterface : card.view === 'upstream' ? openUpstream : openCard)(editor, paper, loaded, card, { recenter: false, signal: abort.signal }).catch(() => {})
       keep(editor, paper)
       await frames.shown(abort.signal)
       setShown(true)
@@ -193,13 +193,21 @@ function PaperPages({ paper, recenter }: { paper: Paper; recenter: boolean }) {
     void openCard(editor, paper, pages, source, { recenter }).then(() => keep(editor, paper))
       .catch(failure => setRefused(current => ({ ...current, [`${source.page}#${source.path}:${source.line}`]: (failure as Error).message })))
   }, [editor, paper, pages, recenter])
+  // An author mapping's passage in another project opens beside the claim's
+  // interface. Back from it returns to the interface; Back from there, to the paper.
+  const openPassage = useCallback((claim: CardKey, passage: UpstreamPassage) => {
+    if (!editor) return
+    const card: CardKey = { page: claim.page, path: claim.path, line: claim.line, endLine: claim.endLine, label: claim.label, view: 'upstream', upstream: `${passage.project}:${passage.label}` }
+    void openUpstream(editor, paper, pages, card, { recenter, returnCamera: editor.getCamera() }).then(() => keep(editor, paper))
+      .catch(failure => setRefused(current => ({ ...current, [`${card.page}#${card.path}:${card.line}`]: (failure as Error).message })))
+  }, [editor, paper, pages, recenter])
   // The paper itself is a focus destination: after a reference jump to a
   // place no citation marks, focus lands on the paper, not on a stale control.
   return <section ref={section} className="classroom-reader" aria-label={paper.title} tabIndex={-1}>
     <Tldraw shapeUtils={CLASSROOM_SHAPE_UTILS} licenseKey={LICENSE_KEY} assets={INLINE_ASSETS} components={readerComponents} forceMobile
       onMount={mounted => { mounted.updateInstanceState({ isReadonly: true }); setEditor(mounted); return () => setEditor(null) }} />
     {editor && <LeanCitations editor={editor} paper={paper} pages={pages} refused={refused} onOpen={open} />}
-    {editor && <CardControls editor={editor} paper={paper} pages={pages} paperRegion={section} onSource={openSource} />}
+    {editor && <CardControls editor={editor} paper={paper} pages={pages} paperRegion={section} onSource={openSource} onPassage={openPassage} />}
     {!shown && !error && <div className="classroom-media-progress" role="status">{progress}</div>}
     {error && <div className="classroom-message" role="alert">{error}</div>}
   </section>
@@ -288,6 +296,39 @@ async function openCard(editor: Editor, paper: Paper, pages: LoadedPage[], card:
   if (recenter && shape) centreOn(editor, { x: shape.x + Math.min(shape.w, editor.getViewportScreenBounds().w / editor.getZoomLevel()) / 2, y: citedY })
 }
 
+// The other projects' passages this snapshot carries for a claim's author
+// mappings: only those its check names, in the check's order.
+function claimPassages(paper: Paper, pages: LoadedPage[], card: CardKey) {
+  let entry: ReadingEntry | undefined
+  try { entry = citedEntry(pages, card).entry } catch { return [] }
+  return (entry.check?.mappings || []).flatMap(mapping => paper.upstream.filter(passage => passage.project === mapping.project && passage.label === mapping.label))
+}
+
+// An author mapping's passage in another project: the snapshot's own copy of
+// that project's page, checked against the SHA-256 the snapshot recorded.
+async function openUpstream(editor: Editor, paper: Paper, pages: LoadedPage[], card: CardKey, { recenter, signal, returnCamera }: { recenter: boolean; signal?: AbortSignal; returnCamera?: TLCamera }) {
+  const passage = claimPassages(paper, pages, card).find(candidate => `${candidate.project}:${candidate.label}` === card.upstream)
+  if (!passage) throw new Error(`This paper carries no passage for ${card.upstream}.`)
+  const id = cardId(card)
+  if (!editor.getShape(id)) {
+    const svg = await fetchText(passage.file, signal)
+    const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(svg)))
+    const actual = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+    if (actual !== passage.sha256) throw new Error(`The published ${passage.file} has SHA-256 ${actual}, but the paper recorded ${passage.sha256}; it is not shown.`)
+    const view = upstreamPassagePage({ passage, svg })
+    const interfaceCard = editor.getShapePageBounds(cardId({ ...card, view: 'interface', upstream: undefined }))
+    const top = interfaceCard ? interfaceCard.y : 16
+    const open = editor.getCurrentPageShapes().filter(shape => String(shape.id).startsWith('shape:paper-lean-'))
+      .map(shape => editor.getShapePageBounds(shape.id)).filter((bounds): bounds is NonNullable<typeof bounds> => !!bounds)
+    const right = besideOpenCards(interfaceCard ? interfaceCard.maxX + 24 : Math.max(...pages.map(candidate => candidate.x + candidate.w)) + 96, top, { w: view.cssW, h: view.cssH }, open)
+    signal?.throwIfAborted()
+    installPage(editor, () => editor.createShape({ id, type: 'html-snapshot', x: right, y: top, meta: { card, references: [], ...(returnCamera ? { returnCamera } : {}) },
+      props: { w: view.cssW, h: view.cssH, cssW: view.cssW, cssH: view.cssH, html: view.html, label: `${view.title} · ${view.line}` } } as unknown as TLShapePartial))
+  }
+  const shape = editor.getShapePageBounds(id)
+  if (recenter && shape) centreOn(editor, { x: shape.x + Math.min(shape.w, editor.getViewportScreenBounds().w / editor.getZoomLevel()) / 2, y: shape.y + shape.h / 2 })
+}
+
 // One link per cited passage, at the passage's place on its page. Positions
 // follow the camera, so they stay on the passage while the reader pans.
 function LeanCitations({ editor, paper, pages, refused, onOpen }: { editor: Editor; paper: Paper; pages: LoadedPage[]; refused: Record<string, string>; onOpen: (page: LoadedPage, entry: ReadingEntry) => void }) {
@@ -338,7 +379,7 @@ function labelPoint(paper: Paper, pages: LoadedPage[], label: string) {
 
 // Each open card's controls, following the camera: its close control at the
 // top right, and over each line that refers to a label, a link to it.
-function CardControls({ editor, paper, pages, paperRegion, onSource }: { editor: Editor; paper: Paper; pages: LoadedPage[]; paperRegion: React.RefObject<HTMLElement | null>; onSource: (card: CardKey) => void }) {
+function CardControls({ editor, paper, pages, paperRegion, onSource, onPassage }: { editor: Editor; paper: Paper; pages: LoadedPage[]; paperRegion: React.RefObject<HTMLElement | null>; onSource: (card: CardKey) => void; onPassage: (card: CardKey, passage: UpstreamPassage) => void }) {
   const cards = useValue('paper lean cards', () => editor.getCurrentPageShapes().filter(shape => String(shape.id).startsWith('shape:paper-lean-'))
     .map(shape => {
       const meta = shape.meta as { references?: LeanReference[]; card?: CardKey; returnCamera?: TLCamera }
@@ -367,20 +408,26 @@ function CardControls({ editor, paper, pages, paperRegion, onSource }: { editor:
       <button type="button" className="paper-lean-close" aria-label="Close Lean file" title="Close"
         data-card={card.id} style={{ left: right.x - 30, top: at.y + 4 }} tabIndex={inView(right.x - 30, at.y + 4, 26, 26) ? 0 : -1}
         onClick={() => window.dispatchEvent(new CustomEvent(CARD_CLOSE, { detail: card.id }))}>×</button>
-      {card.card?.view === 'interface' && (() => {
-        const claim = card.card
+      {card.card && (card.card.view === 'interface' || card.returnCamera) && (() => {
+        const claim = card.card!
         const tabbable = inView(right.x - 220, at.y + 4, 186, 26)
         // Left of the close control: the claim's source, one step deeper,
         // and the way back to where the reader was reading.
         return <div className="paper-lean-card-actions" data-card={card.id} style={{ right: screenWidth - (right.x - 34), top: at.y + 4 }}>
-          <button type="button" className="paper-lean-action" tabIndex={tabbable ? 0 : -1} title="Open the Lean source and the check's evidence"
-            onClick={() => onSource(claim)}>Source</button>
-          <button type="button" className="paper-lean-action" tabIndex={tabbable ? 0 : -1} disabled={!card.returnCamera} title="Return to where you were reading"
+          {claim.view === 'interface' && <button type="button" className="paper-lean-action" tabIndex={tabbable ? 0 : -1} title="Open the Lean source and the check's evidence"
+            onClick={() => onSource(claim)}>Source</button>}
+          {claim.view === 'interface' && claimPassages(paper, pages, claim).map(passage =>
+            <button key={`${passage.project}:${passage.label}`} type="button" className="paper-lean-action" tabIndex={tabbable ? 0 : -1}
+              data-upstream={`${passage.project}:${passage.label}`}
+              title={`The passage the author mapped this claim onto, in ${passage.project} at its revision when published; not checked`}
+              onClick={() => onPassage(claim, passage)}>{passage.project}:{passage.label}</button>)}
+          <button type="button" className="paper-lean-action" tabIndex={tabbable ? 0 : -1} disabled={!card.returnCamera}
+            title={claim.view === 'upstream' ? 'Return to the claim\'s Lean interface' : 'Return to where you were reading'}
             onClick={() => {
               if (!card.returnCamera) return
               editor.setCamera(card.returnCamera)
               focusDestination(claim.label)
-            }}>Back to paper</button>
+            }}>{claim.view === 'upstream' ? 'Back to interface' : 'Back to paper'}</button>
         </div>
       })()}
       {card.references.map(reference => {

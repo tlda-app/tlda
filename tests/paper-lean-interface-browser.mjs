@@ -20,8 +20,8 @@ const STANDARD_TOOLCHAIN = 'leanprover/lean4:v4.36.0'
 // What each state's two claims must show. `text` is matched in the status line.
 const expected = {
   unchecked: { 'thm:exact': { status: 'not-checked', text: /^⚠ Not checked$/ }, 'thm:partial': { status: 'not-checked', text: /^⚠ Not checked$/ } },
-  partial: { 'thm:exact': { status: 'checked', text: /^Checked · assumes Claims\.borrowed_lemma$/ }, 'thm:partial': { status: 'partial', text: /^⚠ Partial: the proof admits a gap \(sorry\)$/ } },
-  checked: { 'thm:exact': { status: 'checked', text: /^Checked · assumes Claims\.borrowed_lemma$/ }, 'thm:partial': { status: 'checked', text: /^Checked$/ } },
+  partial: { 'thm:exact': { status: 'checked', text: /^Checked at [0-9a-f]{12} · assumes Claims\.borrowed_lemma$/ }, 'thm:partial': { status: 'partial', text: /^⚠ Partial: the proof admits a gap \(sorry\)$/ } },
+  checked: { 'thm:exact': { status: 'checked', text: /^Checked at [0-9a-f]{12} · assumes Claims\.borrowed_lemma$/ }, 'thm:partial': { status: 'checked', text: /^Checked at [0-9a-f]{12}$/ } },
   failed: { 'thm:exact': { status: 'check-failed', text: /^⚠ Check failed: checks\/main\/claims\.lean:12:39: error: type mismatch$/ }, 'thm:partial': { status: 'check-failed', text: /^⚠ Check failed: / } },
   stale: { 'thm:exact': { status: 'stale', text: /^⚠ Stale: checked at revision [0-9a-f]{12}; the Lean file has changed since$/ }, 'thm:partial': { status: 'stale', text: /^⚠ Stale: / } },
 }

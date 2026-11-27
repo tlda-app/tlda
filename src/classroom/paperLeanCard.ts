@@ -8,8 +8,10 @@ import { LEAN_FONT } from './paperLeanSource'
 // range and the label. Two files citing one label at one line are two cards.
 // A claim with a Lean endpoint also has its interface card: the same citation,
 // shown as its Lean statement and status rather than as the source.
-export interface CardKey { page: string; path: string; line: number; endLine?: number; label: string; view?: 'interface' }
-export const cardId = (card: CardKey) => createShapeId(`paper-lean-${encodeURIComponent([card.page, card.path, card.line, card.endLine ?? '', card.label, ...(card.view ? [card.view] : [])].join('|'))}`)
+// A claim's author mapping opens the other project's passage the snapshot
+// carries for it: `upstream` names it as project:label.
+export interface CardKey { page: string; path: string; line: number; endLine?: number; label: string; view?: 'interface' | 'upstream'; upstream?: string }
+export const cardId = (card: CardKey) => createShapeId(`paper-lean-${encodeURIComponent([card.page, card.path, card.line, card.endLine ?? '', card.label, ...(card.view ? [card.view] : []), ...(card.upstream ? [card.upstream] : [])].join('|'))}`)
 
 // A card opens beside the paper, clear of any card already open there: a
 // second card for one passage goes beside it, not over it.
