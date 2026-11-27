@@ -13,6 +13,8 @@ import {
 } from 'tldraw'
 import { normalizeSourceManifest, referencedRootsFromPaths } from '../../shared/source-manifest.mjs'
 import { resolveBrowserEditorActor } from '../../shared/browser-editor-actor.mjs'
+import { selectionOutlineSpan, outlineSpanLines, type OutlineSelectionSpan } from './source-editor-extract-outline'
+import { extractToOutline } from '../highlighterSnap'
 import { remoteEditsStayOutOfHistory, undoPreservingRedoSelection as undo, viewSelectionGuard, vimEscapeBeforeCompletion, vimUndoRedoKeepingMode } from './source-editor-history'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
 import { ChangeSet, Compartment, EditorState, Prec, RangeSetBuilder, StateEffect, StateField, Text, type Extension, type RangeValue } from '@codemirror/state'
@@ -975,6 +977,9 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
   const containerRef = useRef<HTMLDivElement>(null)
   const cmHostRef = useRef<HTMLDivElement>(null)
   const cmViewRef = useRef<EditorView | null>(null)
+  // The editor selection "Extract to outline" would take (TeX sources only).
+  const [outlineSelection, setOutlineSelection] = useState<OutlineSelectionSpan | null>(null)
+  const [outlineExtractError, setOutlineExtractError] = useState('')
   const readingCompartment = useRef(new Compartment())
   const readingExtensionRef = useRef<Extension>([])
   const incomingEditabilityRef = useRef(new Compartment())
@@ -2287,6 +2292,13 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
             EditorView.lineWrapping,
             sourceEditorTheme,
             foldStillness(cancelFollowForFold),
+            // The selection "Extract to outline" would take.
+            EditorView.updateListener.of((update) => {
+              if (update.selectionSet || update.docChanged) {
+                setOutlineSelection(selectionOutlineSpan(update.state, fileRef.current))
+                setOutlineExtractError('')
+              }
+            }),
 	            EditorView.updateListener.of((update) => {
 	              if ((update.viewportChanged || update.selectionSet || update.docChanged) && motionRef.current !== 'follow') {
 	                noteEditorLines(update.view)
@@ -3297,6 +3309,19 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
             {deckAnchor.line < editorLines.first ? '↑' : '↓'} {rejoinTitle}
           </button>
           <button type="button" onClick={() => showLineInDocument(editorLines.cursor)} title="Move the document to the editor's cursor" aria-label="Move the document to the editor's cursor">⇱</button>
+        </div>
+      )}
+      {outlineSelection && doc?.projectName && (
+        <div className="fleet-source-editor-extract" onPointerDown={stopEventPropagation}>
+          <button type="button" title="Extract the selected passage to an outline you can open at a chosen depth"
+            onClick={() => {
+              const bounds = editor.getShapePageBounds(shape.id)
+              if (!bounds) return
+              const status = document.createElement('span')
+              void extractToOutline(editor, doc.projectName, fileRef.current, outlineSpanLines(outlineSelection), bounds, status)
+                .then(id => { if (!id) setOutlineExtractError(status.textContent || 'Extract to outline failed') })
+            }}>Extract to outline</button>
+          {outlineExtractError && <span role="alert">{outlineExtractError}</span>}
         </div>
       )}
       <div className="fleet-source-editor-body">
