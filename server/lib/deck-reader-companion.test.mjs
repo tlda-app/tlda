@@ -72,7 +72,7 @@ function fixture(t) {
     git('archive', '--format=tar', `--output=${archive}`, sourceRevision)
     execFileSync('tar', ['-xf', archive, '-C', projectDir])
     try {
-      return await buildQuartoProject(name, () => {}, { projectDir, outputDir, storeRoot,
+      return await buildQuartoProject(name, options.log || (() => {}), { projectDir, outputDir, storeRoot,
         sourceRevision, ordinaryRoots: [root], project: { name, mainFile: root, format: 'qmd' }, ...options })
     } finally { rmSync(projectDir, { recursive: true, force: true }) }
   }
@@ -170,6 +170,23 @@ test('opt-in refuses multiple declared roots before rendering', fixtureOptions, 
   const revision = f.commit('VERSION_ONE')
   await assert.rejects(f.build(revision, { ordinaryRoots: [f.root, f.root] }), /exactly one declared deck root/)
   assert.equal(existsSync(join(f.base, 'commands.jsonl')), false)
+})
+
+test('an unrelated dangling link does not stop the deck or its reader; it is named once in the log', fixtureOptions, async t => {
+  const f = fixture(t)
+  // The course case: a link to a stylesheet that is gone, which the deck never uses.
+  mkdirSync(join(f.repo, 'exams'), { recursive: true })
+  symlinkSync('../homework/homework.css', join(f.repo, 'exams/homework.css'))
+  const revision = f.commit('VERSION_DANGLING')
+  const lines = []
+  const result = await f.build(revision, { log: line => lines.push(String(line)) })
+  assert.equal(result.ok, true, result.error)
+  const companion = readReaderCompanion(f.outputDir)
+  assert.equal(companion.sourceRevision, revision)
+  assert.equal(companion.buildId, result.manifest.pages[0].build.buildId, 'the deck and its reader are one build')
+  assert.match(readFileSync(join(f.outputDir, companion.file), 'utf8'), /VERSION_DANGLING/)
+  assert.deepEqual(lines.filter(line => line.includes('does not exist')),
+    ['[qmd] decks/deck.qmd: WARN: reader input link target does not exist: exams/homework.css -> homework/homework.css; not copied for the reader render'])
 })
 
 test('escaping source link fails before rendering and preserves the previous pair', fixtureOptions, async t => {

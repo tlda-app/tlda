@@ -10,7 +10,10 @@ const OMIT = new Set(['.git', '.hg', '.svn', '.github', '.gitmodules', '.gitconf
   '.Renviron', '.Rhistory', '.RData', '.quarto', '.worktrees', 'node_modules',
   '_projects', '_book', '_reader', '_site', '_freeze', 'output', 'build-cache', '.biber-par-cache'])
 
-export function copyReaderInputs(sourceDir, destination) {
+// A link whose target does not exist is skipped with one warning naming it
+// (`warn`); a deck that needs it fails in its own render. Every other refusal
+// stands: a link out of the tree, into excluded input, or round a cycle.
+export function copyReaderInputs(sourceDir, destination, { warn = () => {} } = {}) {
   const base = realpathSync(sourceDir)
   const outputDirs = new Set()
   const relativePath = path => relative(base, path)
@@ -37,6 +40,9 @@ export function copyReaderInputs(sourceDir, destination) {
     try { stat = lstatSync(path) }
     catch (error) {
       if (error.code === 'ELOOP') throw new Error(`reader input link cycle: ${rel}`, { cause: error })
+      if (error.code === 'ENOENT' && links.length) {
+        throw Object.assign(new Error(`reader input link target does not exist: ${relativePath(links[0])} -> ${rel}`, { cause: error }), { dangling: true })
+      }
       throw new Error(`reader input cannot be resolved: ${rel}: ${error.message}`, { cause: error })
     }
     if (stat.isSymbolicLink()) {
@@ -76,7 +82,14 @@ export function copyReaderInputs(sourceDir, destination) {
   }
 
   const copy = (from, into, ancestors = []) => {
-    const { real, stat } = checked(from)
+    let resolved
+    try { resolved = checked(from) }
+    catch (error) {
+      if (!error.dangling) throw error
+      warn(`${error.message}; not copied for the reader render`)
+      return
+    }
+    const { real, stat } = resolved
     if (stat.isDirectory()) {
       if (ancestors.includes(real)) throw new Error(`reader input directory cycle: ${relativePath(from)}`)
       mkdirSync(into, { recursive: true })

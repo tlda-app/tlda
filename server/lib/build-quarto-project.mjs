@@ -555,7 +555,7 @@ export async function buildQuartoProject(name, log = console.log, {
         // Snapshot the approved build inputs before the primary render can
         // create or move any format-specific outputs. Shared generated inputs
         // have already been produced above; caches and output trees are omitted.
-        copyReaderInputs(projectDir, readerSource)
+        copyReaderInputs(projectDir, readerSource, { warn: message => log(`[qmd] ${root}: WARN: ${message}`) })
       }
       // Authoring renders only the master. Classroom delivery generates the
       // student page and archive from this build's recorded source revision.

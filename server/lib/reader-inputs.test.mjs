@@ -135,3 +135,36 @@ test('an escaping project-config link refuses before YAML content is read', t =>
   f.link('_quarto.yml', '../outside.yml')
   assert.throws(() => copyReaderInputs(f.source, f.dest), /link escapes build source/)
 })
+
+test('a link to a file that does not exist is skipped with one warning naming it, and the rest is copied', t => {
+  const f = fixture(t)
+  f.put('decks/deck.qmd', 'deck')
+  f.put('homework/other.css', 'css')
+  // The course case: exams/homework.css -> ../homework/homework.css, which is gone.
+  f.link('exams/homework.css', '../homework/homework.css')
+  f.link('exams/chain.css', 'homework.css')
+  const warnings = []
+  copyReaderInputs(f.source, f.dest, { warn: message => warnings.push(message) })
+  assert.equal(readFileSync(join(f.dest, 'decks/deck.qmd'), 'utf8'), 'deck')
+  assert.equal(readFileSync(join(f.dest, 'homework/other.css'), 'utf8'), 'css')
+  assert.equal(existsSync(join(f.dest, 'exams/homework.css')), false)
+  assert.equal(existsSync(join(f.dest, 'exams/chain.css')), false)
+  assert.deepEqual(warnings.sort(), [
+    'reader input link target does not exist: exams/chain.css -> homework/homework.css; not copied for the reader render',
+    'reader input link target does not exist: exams/homework.css -> homework/homework.css; not copied for the reader render',
+  ])
+})
+
+test('a dangling link that escapes the tree, or names excluded input, is still refused', async t => {
+  await t.test('escape', t => {
+    const f = fixture(t)
+    f.put('decks/deck.qmd')
+    f.link('exams/away.css', '../../elsewhere/missing.css')
+    assert.throws(() => copyReaderInputs(f.source, f.dest, { warn: () => assert.fail('an escape is not a warning') }), /link escapes build source/)
+  })
+  await t.test('excluded', t => {
+    const f = fixture(t)
+    f.link('innocent', '.env.missing')
+    assert.throws(() => copyReaderInputs(f.source, f.dest, { warn: () => assert.fail('excluded input is not a warning') }), /link targets excluded input/)
+  })
+})
