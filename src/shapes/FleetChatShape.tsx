@@ -70,7 +70,7 @@ import {
   FLEET_TEAM_TO_ROLE,
   classifyFleetComposerTrafficMode,
   fleetSearchResultAgentChatFilter,
-  fleetFilterSendTargets,
+  resolveChatSendTargets,
   filterForFleetComposerTrafficMode,
   matchesFleetFilter,
   nextFleetComposerTrafficMode,
@@ -98,6 +98,18 @@ import { FleetUsageLimitNotice } from './FleetUsageLimitNotice'
 import { usageLimitedTarget } from '../fleet/usage-limited-target'
 import { dropPillOnTarget, commitRegisteredChatFilterDrop, chatInsertBus, filterDropPreview, chipContentStore, openAgentChat } from './FleetPillShape'
 import { fleetFilterForPillDrop } from './fleet-pill-drop-filter'
+import {
+  addedPreviewTerms,
+  buildFilterPreview,
+  FLEET_DROP_ENTER_PAD,
+  groupPreviewForDrop,
+  groupZoneNames,
+  hitTestFleetDropZone,
+  resolveDropCommit,
+  seePreviewForRole,
+  sendZoneNames,
+  type FleetFilterDropRole,
+} from './fleet-filter-drop-preview'
 import { agentDisplayLabel, agentExactName, consumePendingVoiceClaim, createFleetShape, isFleetShapeForOwnerKey, nudgeFleetPanelResize, nudgeFleetPanelTranslate } from './fleet-utils'
 import { usePillDrag, type FleetPillDropData } from './FleetAgentsShape'
 import { useHeldOrder } from './held-order'
@@ -4553,12 +4565,18 @@ function FleetChatInner({ shape, maximize }: FleetChatMountedProps) {
   const agentById = useMemo(() => new Map(agents.map((agent: any) => [agent.id, agent])), [agents])
   const viewer = railIdentity.id ? agentById.get(railIdentity.id) : null
   const viewerIsHuman = !viewer || !!viewer.human
-  // Derive send targets: unique agents in "to" clauses only. Declared here, above
-  // the render memos, because the chat line renderer needs the panel's default
-  // target set to decide whether a message's recipients are worth printing.
+  // Effective send targets: an explicitly configured list wins verbatim;
+  // legacy shapes without one keep derived routing from the read filter.
+  // Declared here, above the render memos, because the chat line renderer
+  // needs the panel's default target set to decide whether a message's
+  // recipients are worth printing.
+  const explicitSendTargetsKey = JSON.stringify((shape.meta as any)?.sendTargets ?? null)
   const sendTargets = useMemo(() => {
-    return fleetFilterSendTargets(filter, { agents })
-  }, [filterKey, agents])
+    return resolveChatSendTargets((shape.meta as any)?.sendTargets, filter, { agents })
+    // Keyed memo: content keys keep the list identity stable across renders
+    // (raw filter/list identities would churn it); the keys cover every read.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filterKey, agents, explicitSendTargetsKey])
   // Keep sendTargets accessible from native event listeners without re-registering
   const sendTargetsRef = useRef<string[]>([])
   sendTargetsRef.current = sendTargets
@@ -4593,7 +4611,8 @@ function FleetChatInner({ shape, maximize }: FleetChatMountedProps) {
   const contextPercent = useFleetContext(dnfFilter, frameId)
   const suggestionsAll = useSuggestions()
 
-  // When an agent renames itself, auto-update any filter terms that used the old name.
+  // When an agent renames itself, auto-update any filter terms or explicit
+  // send-list entries that used the old name.
   useEffect(() => {
     const prev = prevAgentNamesRef.current
     const curr: Record<string, string> = {}
@@ -4601,32 +4620,34 @@ function FleetChatInner({ shape, maximize }: FleetChatMountedProps) {
       if (a.id && a.friendly_name) curr[a.id] = a.friendly_name
     }
     const currentFilter = filterRef.current
-    let newFilter = currentFilter
-    let changed = false
-    for (const [id, oldName] of Object.entries(prev)) {
-      const newName = curr[id]
-      if (!newName || oldName === newName) continue
-      const hasOldName = newFilter.some(clause => clause.some(([, label]) => label === oldName))
-      if (!hasOldName) continue
-      newFilter = newFilter.map(clause =>
-        clause.map(([role, label]) => [role, label === oldName ? newName : label] as [string, string])
-      )
-      changed = true
-    }
+    const currentTargets = (shape.meta as any)?.sendTargets as string[] | undefined
+    const rewritten = rewriteRenamedFilterAndTargets(currentFilter, currentTargets, prev, curr)
     prevAgentNamesRef.current = curr
-    if (changed) {
-      // Rename-only: same conversation, new labels. Record the rewrite so
-      // the filter-change treatment below stands down (no jump) and the
-      // event buffer keeps its rows (no wipe-and-refill). The server
-      // subscription still updates to the new text — that is what keeps
-      // future traffic matching, the May feature itself.
-      const fromKey = JSON.stringify(currentFilter)
-      const toKey = JSON.stringify(newFilter)
-      renameRewriteKeyRef.current = toKey
-      noteRenameFilterRewrite(`chat:${shape.id}`, fromKey, toKey)
-      editor.updateShape({ id: shape.id, type: shape.type, props: { filter: newFilter } })
+    if (rewritten.changed) {
+      const props: Record<string, unknown> = {}
+      const meta: Record<string, any> = {}
+      if (rewritten.filter !== currentFilter) {
+        // Rename-only: same conversation, new labels. Record the rewrite so
+        // the filter-change treatment below stands down (no jump) and the
+        // event buffer keeps its rows (no wipe-and-refill). The server
+        // subscription still updates to the new text — that is what keeps
+        // future traffic matching, the May feature itself.
+        const fromKey = JSON.stringify(currentFilter)
+        const toKey = JSON.stringify(rewritten.filter)
+        renameRewriteKeyRef.current = toKey
+        noteRenameFilterRewrite(`chat:${shape.id}`, fromKey, toKey)
+        props.filter = rewritten.filter
+      }
+      if (rewritten.sendTargets !== currentTargets) meta.sendTargets = rewritten.sendTargets
+      editor.updateShape({
+        id: shape.id,
+        type: shape.type,
+        ...(Object.keys(props).length ? { props } : null),
+        ...(Object.keys(meta).length ? { meta } : null),
+      })
     }
-  }, [agents])
+    // Full deps: extra fires on shape edits are no-ops (the name diff decides).
+  }, [agents, editor, shape.id, shape.type, (shape.meta as any)?.sendTargets])
 
   // Terminal card — hover to show, click to pin. Replaces the old auto-open set.
   const termCardHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -7607,7 +7628,7 @@ function FleetChatInner({ shape, maximize }: FleetChatMountedProps) {
       // This registration has already resolved the destination. In particular,
       // an inbox chat belongs to its own editor, not the drag source's editor.
       drop: (payload, point) => commitRegisteredChatFilterDrop(
-        editor, shape.id, payload.data.pillType, element.getBoundingClientRect(), point,
+        editor, shape.id, payload.data.pillType, point,
       ),
     }, { notifyLeaveOnUnregister: false })
   }, [isMiniChat, editor, shape.id])
@@ -9054,6 +9075,20 @@ function FleetChatInner({ shape, maximize }: FleetChatMountedProps) {
         setVoiceTarget(ta, composerVoiceTargetSnapshotRef.current?.() ?? undefined)
       }
     }
+    // SEND drops address without touching the read filter: same post-drop UX
+    // (close the overlay, voice follows the new addressing) under its own
+    // honest event name.
+    const sendTargetsHandler = (e: Event) => {
+      const { chatId } = (e as CustomEvent).detail
+      if (chatId !== shape.id) return
+      pendingFilterVoiceClaimRef.current = true
+      setFilterOpen(false)
+      setFilterOpenByPill(false)
+      const ta = inputRef.current as HTMLTextAreaElement | null
+      if (ta) {
+        setVoiceTarget(ta, composerVoiceTargetSnapshotRef.current?.() ?? undefined)
+      }
+    }
     // An existing chat chosen as the place to talk to someone takes the input.
     const focusHandler = (e: Event) => {
       if ((e as CustomEvent).detail?.chatId !== shape.id) return
@@ -9064,10 +9099,12 @@ function FleetChatInner({ shape, maximize }: FleetChatMountedProps) {
     }
     chatInsertBus.addEventListener('insert', handler)
     chatInsertBus.addEventListener('filter-applied', filterHandler)
+    chatInsertBus.addEventListener('send-targets-applied', sendTargetsHandler)
     chatInsertBus.addEventListener('focus-input', focusHandler)
     return () => {
       chatInsertBus.removeEventListener('insert', handler)
       chatInsertBus.removeEventListener('filter-applied', filterHandler)
+      chatInsertBus.removeEventListener('send-targets-applied', sendTargetsHandler)
       chatInsertBus.removeEventListener('focus-input', focusHandler)
     }
   }, [shape.id])
@@ -9189,6 +9226,7 @@ function FleetChatInner({ shape, maximize }: FleetChatMountedProps) {
             <div className="fleet-filter-mode-overlay" style={{ flexDirection: 'column' }}>
               <FleetChatFilterMode
                 filter={filter}
+                sendTargets={sendTargets}
                 shapeId={shape.id}
                 editor={editor}
                 externalPillOver={pillOver}
@@ -10013,6 +10051,37 @@ function SendHint({
   )
 }
 
+/**
+ * Rename-only rewrite: same conversation, new labels. Rewrites filter terms
+ * and explicit send-list entries that used an old friendly name. Returns the
+ * inputs by reference when nothing changed, so callers can skip the write.
+ */
+function rewriteRenamedFilterAndTargets(
+  filter: [string, string][][],
+  sendTargets: string[] | null | undefined,
+  prevNames: Record<string, string>,
+  currNames: Record<string, string>,
+): { filter: [string, string][][]; sendTargets: string[] | null | undefined; changed: boolean } {
+  let newFilter = filter
+  let newTargets = sendTargets
+  let changed = false
+  for (const [id, oldName] of Object.entries(prevNames)) {
+    const newName = currNames[id]
+    if (!newName || oldName === newName) continue
+    if (newFilter.some(clause => clause.some(([, label]) => label === oldName))) {
+      newFilter = newFilter.map(clause =>
+        clause.map(([role, label]) => [role, label === oldName ? newName : label] as [string, string])
+      )
+      changed = true
+    }
+    if (Array.isArray(newTargets) && newTargets.includes(oldName)) {
+      newTargets = newTargets.map(label => label === oldName ? newName : label)
+      changed = true
+    }
+  }
+  return { filter: newFilter, sendTargets: newTargets, changed }
+}
+
 function updateFleetChatShapeProps(editor: any, shapeId: any, props: Record<string, unknown>) {
   const shape = editor.getShape(shapeId)
   const wasLocked = !!shape?.isLocked
@@ -10077,52 +10146,9 @@ function FleetUnreadAgentRail({
 }
 
 /** Filter mode — uses native click listeners to bypass tldraw event interception */
-/** Simplify a DNF expression: dedup within groups, dedup identical groups, absorption */
-function simplifyDnf(dnf: [string, string][][]): [string, string][][] {
-  // Dedup within each AND group
-  let groups = dnf.map(g => {
-    const seen = new Set<string>()
-    return g.filter(([r, l]) => {
-      const key = `${r}\0${l}`
-      if (seen.has(key)) return false
-      seen.add(key); return true
-    })
-  })
-  // Dedup identical OR groups
-  const seenGroups = new Set<string>()
-  groups = groups.filter(g => {
-    const key = g.map(([r, l]) => `${r}\0${l}`).sort().join('\n')
-    if (seenGroups.has(key)) return false
-    seenGroups.add(key); return true
-  })
-  // Absorption: if group A ⊆ group B, drop B (A is less restrictive)
-  return groups.filter((g, i) =>
-    !groups.some((other, j) => i !== j && other.length < g.length &&
-      other.every(([r, l]) => g.some(([gr, gl]) => gr === r && gl === l)))
-  )
-}
-
-/** Build preview DNF: add a new term at andGroupIdx (AND) or as new OR clause (andGroupIdx < 0) */
-function buildFilterPreview(
-  filter: [string, string][][],
-  role: string,
-  value: string,
-  andGroupIdx: number,
-): [string, string][][] {
-  const newTerm: [string, string] = [role, value]
-  if (filter.length === 0) return [[newTerm]]
-  // Already exists in the target group?
-  if (andGroupIdx >= 0 && filter[andGroupIdx]) {
-    if (filter[andGroupIdx].some(([r, l]) => r === role && l === value)) return filter
-    const result = filter.map((cl, i) => i === andGroupIdx ? [...cl, newTerm] : cl)
-    return simplifyDnf(result)
-  }
-  // New OR clause
-  return simplifyDnf([...filter, [newTerm]])
-}
-
 export function FleetChatFilterMode({
   filter,
+  sendTargets,
   shapeId,
   editor,
   externalPillOver,
@@ -10130,6 +10156,7 @@ export function FleetChatFilterMode({
   onClose,
 }: {
   filter: [string, string][][]
+  sendTargets: string[]
   shapeId: any
   editor: any
   externalPillOver?: { role: string; value: string; displayName: string; pillType?: string; clientPoint?: { x: number; y: number } } | null
@@ -10210,7 +10237,10 @@ export function FleetChatFilterMode({
   // Instead, poll the pill's screen position each frame and check against clause box rects.
   const toPaneRef = useRef<HTMLDivElement>(null)
   const fromPaneRef = useRef<HTMLDivElement>(null)
-  const replaceZoneRef = useRef<HTMLDivElement>(null)
+  const sendZoneRef = useRef<HTMLDivElement>(null)
+  const groupZoneRef = useRef<HTMLDivElement>(null)
+  // The DM zone publishes the legacy 'replace' role: renamed zone, unchanged commit.
+  const dmZoneRef = useRef<HTMLDivElement>(null)
 
   // AND-group hover detection with hysteresis to prevent oscillation.
   // Once hovering a group, stick to it until the pill clearly leaves (EXIT_PAD away).
@@ -10225,8 +10255,26 @@ export function FleetChatFilterMode({
     const screenPt = pillOver.clientPoint
     if (!screenPt) { lastGroupRef.current = null; return null }
 
-    const ENTER_PAD = 8
     const EXIT_PAD = 30
+
+    // Box-direct check first: a point strictly inside a clause box always
+    // wins, even when sticky on a neighbor. Stacked boxes sit closer than
+    // EXIT_PAD, so without this the sticky halo makes adjacent clauses
+    // untargetable. Only the hovered pane renders boxes, so this is
+    // unambiguous; boundary points fall through to the sticky check below.
+    for (const [pane, paneRef] of [['to', toPaneRef], ['from', fromPaneRef]] as const) {
+      const paneEl = paneRef.current
+      if (!paneEl) continue
+      const boxes = paneEl.querySelectorAll('.fleet-filter-and-group')
+      for (let i = 0; i < boxes.length; i++) {
+        const r = boxes[i].getBoundingClientRect()
+        if (screenPt.x > r.x && screenPt.x < r.x + r.width &&
+            screenPt.y > r.y && screenPt.y < r.y + r.height) {
+          lastGroupRef.current = { pane, idx: i, rect: DOMRect.fromRect(r) }
+          return { pane, idx: i }
+        }
+      }
+    }
 
     // If we have a sticky group, check if pill is still near it
     const last = lastGroupRef.current
@@ -10234,44 +10282,49 @@ export function FleetChatFilterMode({
       const r = last.rect
       if (screenPt.x >= r.x - EXIT_PAD && screenPt.x <= r.x + r.width + EXIT_PAD &&
           screenPt.y >= r.y - EXIT_PAD && screenPt.y <= r.y + r.height + EXIT_PAD) {
-        return { pane: last.pane as 'to' | 'from', idx: last.idx }
+        return { pane: last.pane as FleetFilterDropRole, idx: last.idx }
       }
       lastGroupRef.current = null
     }
 
-    // Check replace zone first (left third)
-    const replaceEl = replaceZoneRef.current
-    if (replaceEl) {
-      const r = replaceEl.getBoundingClientRect()
-      if (screenPt.x >= r.x - ENTER_PAD && screenPt.x <= r.x + r.width + ENTER_PAD &&
-          screenPt.y >= r.y - ENTER_PAD && screenPt.y <= r.y + r.height + ENTER_PAD) {
-        lastGroupRef.current = { pane: 'replace', idx: -1, rect: DOMRect.fromRect(r) }
-        return { pane: 'replace' as any, idx: -1 }
+    // R6 zone hit test over live DOM rects.
+    const rectOf = (ref: { current: { getBoundingClientRect: () => DOMRect } | null }) => {
+      const el = ref.current
+      if (!el) return null
+      const r = el.getBoundingClientRect()
+      return { x: r.x, y: r.y, w: r.width, h: r.height }
+    }
+    const pane = hitTestFleetDropZone(
+      {
+        group: rectOf(groupZoneRef),
+        replace: rectOf(dmZoneRef),
+        send: rectOf(sendZoneRef),
+        to: rectOf(toPaneRef),
+        from: rectOf(fromPaneRef),
+      },
+      screenPt,
+    )
+    if (!pane) return null
+    if (pane === 'replace') {
+      const el = dmZoneRef.current
+      if (el) lastGroupRef.current = { pane, idx: -1, rect: DOMRect.fromRect(el.getBoundingClientRect()) }
+      return { pane, idx: -1 }
+    }
+    if (pane !== 'to' && pane !== 'from') return { pane, idx: -1 }
+    // Inside the to/from pane — check clause boxes. Panes stay quiet at rest;
+    // the hovered pane exposes its existing clauses as AND targets, so a drop
+    // on a clause AND-appends (idx >= 0) while whitespace OR-appends (-1).
+    const paneEl = pane === 'to' ? toPaneRef.current : fromPaneRef.current
+    const clauseEls = paneEl?.querySelectorAll('.fleet-filter-and-group') ?? []
+    for (let i = 0; i < clauseEls.length; i++) {
+      const r = clauseEls[i].getBoundingClientRect()
+      if (screenPt.x >= r.x - FLEET_DROP_ENTER_PAD && screenPt.x <= r.x + r.width + FLEET_DROP_ENTER_PAD &&
+          screenPt.y >= r.y - FLEET_DROP_ENTER_PAD && screenPt.y <= r.y + r.height + FLEET_DROP_ENTER_PAD) {
+        lastGroupRef.current = { pane, idx: i, rect: DOMRect.fromRect(r) }
+        return { pane, idx: i }
       }
     }
-
-    // Check each pane
-    for (const [pane, ref] of [['to', toPaneRef], ['from', fromPaneRef]] as const) {
-      const paneEl = ref.current
-      if (!paneEl) continue
-      const paneRect = paneEl.getBoundingClientRect()
-      if (screenPt.x < paneRect.x || screenPt.x > paneRect.x + paneRect.width ||
-          screenPt.y < paneRect.y || screenPt.y > paneRect.y + paneRect.height) continue
-      // Inside this pane — check clause boxes
-      const clauseEls = paneEl.querySelectorAll('.fleet-filter-and-group')
-      let foundIdx = -1
-      for (let i = 0; i < clauseEls.length; i++) {
-        const r = clauseEls[i].getBoundingClientRect()
-        if (screenPt.x >= r.x - ENTER_PAD && screenPt.x <= r.x + r.width + ENTER_PAD &&
-            screenPt.y >= r.y - ENTER_PAD && screenPt.y <= r.y + r.height + ENTER_PAD) {
-          foundIdx = i
-          lastGroupRef.current = { pane, idx: i, rect: DOMRect.fromRect(r) }
-          break
-        }
-      }
-      return { pane, idx: foundIdx }
-    }
-    return null
+    return { pane, idx: -1 }
   }, [pillOver])
 
   // Compute preview DNF for each pane based on hovered AND group
@@ -10290,45 +10343,101 @@ export function FleetChatFilterMode({
     return buildFilterPreview(filter, role, pillOver.value, fromGroupIdx)
   }, [pillOver, filter, fromGroupIdx])
 
-  // Highlight index: if hovering a group, that group; if new OR clause, the last group
-  const toHighlightIdx = toGroupIdx >= 0 ? toGroupIdx : (toPreview && toPreview.length > filter.length ? toPreview.length - 1 : -1)
-  const fromHighlightIdx = fromGroupIdx >= 0 ? fromGroupIdx : (fromPreview && fromPreview.length > filter.length ? fromPreview.length - 1 : -1)
+  const replacePreview = useMemo(() => {
+    if (!pillOver) return null
+    return fleetFilterForPillDrop(pillOver.pillType, pillOver.value)
+  }, [pillOver])
 
-  // Publish preview state so dropPillOnTarget can apply the right filter on release.
-  // useLayoutEffect (not useEffect) — runs before the browser paint so filterDropPreview
-  // is always current when pointerup fires. useEffect runs after paint, creating a window
-  // where the preview is visible but activePaneRole is still null/stale.
+  // The SEND display and the SEND commit share one memo, so the previewed
+  // list is always exactly what a drop would write.
+  const sendTargetsPreview = useMemo(() => {
+    if (!pillOver) return null
+    return sendZoneNames(sendTargets, pillOver.value)
+  }, [pillOver, sendTargets])
+
+  const groupPreview = useMemo(() => {
+    if (!pillOver) return null
+    return groupPreviewForDrop(filter, pillOver.pillType, pillOver.value)
+  }, [pillOver, filter])
+
+  const activePaneRole: FleetFilterDropRole | null = hoveredGroup?.pane ?? null
+
+  const dropPreviews = useMemo(() => ({
+    toPreview, fromPreview, replacePreview, sendTargetsPreview, groupPreview, activePaneRole,
+  }), [toPreview, fromPreview, replacePreview, sendTargetsPreview, groupPreview, activePaneRole])
+
+  // SEE: the read expression a drop in the hovered zone would leave behind,
+  // with exactly the added terms dashed. SEND drops leave it unchanged.
+  const seeFilter = useMemo(
+    () => seePreviewForRole(dropPreviews, activePaneRole, filter),
+    [dropPreviews, activePaneRole, filter],
+  )
+  const seeAdded = useMemo(() => addedPreviewTerms(filter, seeFilter), [filter, seeFilter])
+
+  const sendNames = useMemo(
+    () => sendTargetsPreview ?? sendTargets,
+    [sendTargetsPreview, sendTargets],
+  )
+  const sendCandidateIsNew = !!pillOver?.value && !sendTargets.includes(pillOver.value)
+  const groupNames = useMemo(
+    () => (pillOver ? groupZoneNames(filter, pillOver.value) : []),
+    [pillOver, filter],
+  )
+
+  // Publish preview state so the release paths can commit the right result.
+  // useLayoutEffect (not useEffect) — runs before the browser paint so the
+  // published previews and zone rects are current when pointerup fires.
+  // Release resolves the role from the release point against the published
+  // rects rather than trusting activePaneRole, so hover-settle timing (null
+  // or stale on a fast release) can never commit the wrong zone.
   useLayoutEffect(() => {
     if (pillOver) {
-      const replacePreview: [string, string][][] | null = fleetFilterForPillDrop(pillOver.pillType, pillOver.value)
-      const activePaneRole = (hoveredGroup?.pane as 'to' | 'from' | 'replace' | null) ?? null
-      const activePreview = activePaneRole === 'replace'
-        ? replacePreview
-        : activePaneRole === 'to'
-          ? toPreview
-          : activePaneRole === 'from'
-            ? fromPreview
-            : null
-      const intentKey = activePaneRole && activePreview
-        ? `${shapeId}:${activePaneRole}:${pillOver.value}:${hashUiIntentState(activePreview)}`
+      const activeCommit = resolveDropCommit(dropPreviews, activePaneRole)
+      const activeValue = !activeCommit ? null
+        : activeCommit.kind === 'sendTargets' ? activeCommit.targets : activeCommit.preview
+      const intentKey = activePaneRole && activeValue
+        ? `${shapeId}:${activePaneRole}:${pillOver.value}:${hashUiIntentState(activeValue)}`
         : null
       filterDropPreview.shapeId = shapeId
       filterDropPreview.toPreview = toPreview
       filterDropPreview.fromPreview = fromPreview
       filterDropPreview.replacePreview = replacePreview
+      filterDropPreview.sendTargetsPreview = sendTargetsPreview
+      filterDropPreview.groupPreview = groupPreview
       filterDropPreview.activePaneRole = activePaneRole
-      if (intentKey && activePreview && filterDropPreview.intentKey !== intentKey) {
+      // Live zone rects (client frame) for release-point resolution: a fast
+      // release re-resolves the role from these instead of trusting hover.
+      const zoneRectOf = (ref: { current: { getBoundingClientRect: () => DOMRect } | null }) => {
+        const el = ref.current
+        if (!el) return null
+        const r = el.getBoundingClientRect()
+        return { x: r.x, y: r.y, w: r.width, h: r.height }
+      }
+      filterDropPreview.zoneRects = {
+        group: zoneRectOf(groupZoneRef),
+        replace: zoneRectOf(dmZoneRef),
+        send: zoneRectOf(sendZoneRef),
+        to: zoneRectOf(toPaneRef),
+        from: zoneRectOf(fromPaneRef),
+      }
+      if (intentKey && activeCommit && filterDropPreview.intentKey !== intentKey) {
         const tx = beginUiIntent('fleet-chat-filter-drop', {
           surface: 'fleet-chat-filter-overlay',
           input: { kind: 'pill' },
         })
         tx.validTarget({
           target: { shapeId, type: 'fleet-chat' },
-          preview: {
-            role: activePaneRole,
-            filterHash: hashUiIntentState(activePreview),
-            clauseCount: activePreview.length,
-          },
+          preview: activeCommit.kind === 'sendTargets'
+            ? {
+              role: activePaneRole,
+              sendTargetsHash: hashUiIntentState(activeCommit.targets),
+              targetCount: activeCommit.targets.length,
+            }
+            : {
+              role: activePaneRole,
+              filterHash: hashUiIntentState(activeCommit.preview),
+              clauseCount: activeCommit.preview.length,
+            },
         })
         filterDropPreview.intent = tx
         filterDropPreview.intentKey = intentKey
@@ -10344,7 +10453,10 @@ export function FleetChatFilterMode({
       filterDropPreview.toPreview = null
       filterDropPreview.fromPreview = null
       filterDropPreview.replacePreview = null
+      filterDropPreview.sendTargetsPreview = null
+      filterDropPreview.groupPreview = null
       filterDropPreview.activePaneRole = null
+      filterDropPreview.zoneRects = null
       filterDropPreview.intent = null
       filterDropPreview.intentKey = null
     }
@@ -10357,15 +10469,18 @@ export function FleetChatFilterMode({
         filterDropPreview.toPreview = null
         filterDropPreview.fromPreview = null
         filterDropPreview.replacePreview = null
+        filterDropPreview.sendTargetsPreview = null
+        filterDropPreview.groupPreview = null
         filterDropPreview.activePaneRole = null
+        filterDropPreview.zoneRects = null
         filterDropPreview.intent = null
         filterDropPreview.intentKey = null
       }
     }
-  }, [pillOver, toPreview, fromPreview, hoveredGroup, shapeId])
+  }, [pillOver, dropPreviews, toPreview, fromPreview, replacePreview, sendTargetsPreview, groupPreview, activePaneRole, shapeId])
 
   // Render a single chip (role:label) — matches dashboard's chipHtml
-  function renderChip(role: string, label: string, opts?: { ghost?: boolean; x?: { ci: number; ti: number } }) {
+  function renderChip(role: string, label: string, opts?: { ghost?: boolean; dashed?: boolean; x?: { ci: number; ti: number } }) {
     const isTeam = role === FLEET_TEAM_FROM_ROLE || role === FLEET_TEAM_TO_ROLE
     const visibleRole = role === FLEET_TEAM_FROM_ROLE
       ? 'from'
@@ -10376,8 +10491,9 @@ export function FleetChatFilterMode({
     const visibleLabel = teamParent ? agentDisplayLabel(teamParent) : label
     // The value is always the exact friendly_name (an opaque atom); PrettyName is
     // display-only. A plain non-agent label renders verbatim.
+    const ghosted = opts?.ghost || opts?.dashed
     return (
-      <span className={`fleet-filter-chip fleet-filter-chip-${role}${opts?.ghost ? ' fleet-filter-chip-ghost' : ''}`}>
+      <span className={`fleet-filter-chip fleet-filter-chip-${role}${ghosted ? ' fleet-filter-chip-ghost' : ''}`}>
         <span className="fleet-filter-chip-role">{visibleRole}:</span>
         <span className="fleet-filter-chip-label">
           <PrettyName prettyName={visibleLabel} />
@@ -10394,7 +10510,7 @@ export function FleetChatFilterMode({
   function renderAndGroup(
     clause: [string, string][],
     ci: number,
-    opts?: { highlight?: boolean; ghostRole?: string; ghostValue?: string; showX?: boolean },
+    opts?: { highlight?: boolean; ghostRole?: string; ghostValue?: string; showX?: boolean; dashedKeys?: Set<string> },
   ) {
     const cls = opts?.highlight
       ? 'fleet-filter-and-group fleet-filter-and-group-highlight'
@@ -10403,13 +10519,25 @@ export function FleetChatFilterMode({
       <div className={cls} data-group-idx={ci}>
         {clause.map(([role, label], ti) => (
           <div key={ti}>
-            {renderChip(role, label, opts?.showX ? { x: { ci, ti } } : undefined)}
+            {renderChip(role, label, {
+              ...(opts?.showX ? { x: { ci, ti } } : {}),
+              dashed: opts?.dashedKeys?.has(`${role}\0${label}`),
+            })}
           </div>
         ))}
         {opts?.ghostRole && opts?.ghostValue && (
           <div>{renderChip(opts.ghostRole, opts.ghostValue, { ghost: true })}</div>
         )}
       </div>
+    )
+  }
+
+  // Render a plain-name pill for the SEND/GROUP/DM zones (names, never terms).
+  function renderNamePill(name: string, opts?: { dashed?: boolean }) {
+    return (
+      <span className={`fleet-filter-name-pill${opts?.dashed ? ' is-dashed' : ''}`}>
+        <PrettyName prettyName={name} />
+      </span>
     )
   }
 
@@ -10421,6 +10549,7 @@ export function FleetChatFilterMode({
       highlightIdx?: number
       ghostRole?: string
       ghostValue?: string
+      dashedKeys?: Set<string>
     },
   ) {
     const groups = dnf.map((clause, ci) => {
@@ -10433,6 +10562,7 @@ export function FleetChatFilterMode({
             ghostRole: isHighlighted ? opts?.ghostRole : undefined,
             ghostValue: isHighlighted ? opts?.ghostValue : undefined,
             showX: opts?.showX,
+            dashedKeys: opts?.dashedKeys,
           })}
         </div>
       )
@@ -10464,42 +10594,67 @@ export function FleetChatFilterMode({
       onPointerDown={stopEventPropagation}
     >
       {pillOver ? (
-        /* Drop preview: left third = only/to+from, right side stacks to/from */
+        /* R6 drop overlay: GROUP/DM left column; SEND + TO/FROM right column
+           with one centered SEE preview straddling the TO/FROM divider. */
         <div className="fleet-filter-drop-panes">
           <div
-            ref={replaceZoneRef}
-            className={`fleet-filter-replace-zone${hoveredGroup?.pane === 'replace' ? ' fleet-filter-replace-zone-active' : ''}`}
+            ref={groupZoneRef}
+            className={`fleet-filter-group-zone${hoveredGroup?.pane === 'group' ? ' fleet-filter-pane-active' : ''}`}
           >
-            <span className="fleet-filter-replace-label">only</span>
-            {renderChip(pillOver.pillType === 'team' ? FLEET_TEAM_TO_ROLE : 'to', pillOver.value)}
-            <span className="fleet-filter-replace-sep">+</span>
-            {renderChip(pillOver.pillType === 'team' ? FLEET_TEAM_FROM_ROLE : 'from', pillOver.value)}
+            <span className="fleet-filter-pane-label">Group</span>
+            <div className="fleet-filter-zone-names">
+              {groupNames.map((name, i) => (
+                <span key={`${name}-${i}`} className="fleet-filter-name-row">
+                  {i > 0 && <span className="fleet-filter-plus-sep">+</span>}
+                  {renderNamePill(name)}
+                </span>
+              ))}
+            </div>
+          </div>
+          <div
+            ref={dmZoneRef}
+            className={`fleet-filter-dm-zone${hoveredGroup?.pane === 'replace' ? ' fleet-filter-pane-active' : ''}`}
+          >
+            <span className="fleet-filter-pane-label">DM</span>
+            <div className="fleet-filter-zone-names">
+              {renderNamePill(pillOver.value)}
+            </div>
+          </div>
+          <div
+            ref={sendZoneRef}
+            className={`fleet-filter-send-zone${hoveredGroup?.pane === 'send' ? ' fleet-filter-pane-active' : ''}`}
+          >
+            <span className="fleet-filter-pane-label">Send</span>
+            <div className="fleet-filter-zone-names">
+              {sendNames.map((name, i) => (
+                <span key={`${name}-${i}`} className="fleet-filter-name-row">
+                  {i > 0 && <span className="fleet-filter-or-sep">or</span>}
+                  {renderNamePill(name, { dashed: sendCandidateIsNew && name === pillOver.value })}
+                </span>
+              ))}
+            </div>
           </div>
           <div
             ref={toPaneRef}
             className={`fleet-filter-drop-pane fleet-filter-pane-to${hoveredGroup?.pane === 'to' ? ' fleet-filter-pane-active' : ''}`}
           >
             <span className="fleet-filter-pane-label">to</span>
-            {toPreview ? renderDnfExpression(toPreview, {
-              highlightIdx: toHighlightIdx,
-            }) : (
-              <div className="fleet-filter-and-group fleet-filter-and-group-highlight">
-                {renderChip(pillOver.pillType === 'team' ? FLEET_TEAM_TO_ROLE : 'to', pillOver.value, { ghost: true })}
-              </div>
-            )}
+            {pillOver && hoveredGroup?.pane === 'to' && filter.length > 0 &&
+              renderDnfExpression(filter, { highlightIdx: toGroupIdx })}
+          </div>
+          <div className="fleet-filter-see-divider">
+            <div className="fleet-filter-see-strip">
+              <span className="fleet-filter-see-label">See</span>
+              {renderDnfExpression(seeFilter, { dashedKeys: seeAdded })}
+            </div>
           </div>
           <div
             ref={fromPaneRef}
             className={`fleet-filter-drop-pane fleet-filter-pane-from${hoveredGroup?.pane === 'from' ? ' fleet-filter-pane-active' : ''}`}
           >
             <span className="fleet-filter-pane-label">from</span>
-            {fromPreview ? renderDnfExpression(fromPreview, {
-              highlightIdx: fromHighlightIdx,
-            }) : (
-              <div className="fleet-filter-and-group fleet-filter-and-group-highlight">
-                {renderChip(pillOver.pillType === 'team' ? FLEET_TEAM_FROM_ROLE : 'from', pillOver.value, { ghost: true })}
-              </div>
-            )}
+            {pillOver && hoveredGroup?.pane === 'from' && filter.length > 0 &&
+              renderDnfExpression(filter, { highlightIdx: fromGroupIdx })}
           </div>
         </div>
       ) : (

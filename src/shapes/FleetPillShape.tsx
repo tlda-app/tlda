@@ -54,10 +54,11 @@ import { createMiniChat } from './MiniChatShape'
 import { type UiIntentTransaction } from '../uiIntentTelemetry'
 import {
   applyFilterPreviewWithIntent,
+  applySendTargetsPreviewWithIntent,
   type FleetChatShapeRecord,
   type FleetFilterIntentEditor,
 } from './fleet-filter-intent-telemetry'
-import { filterPreviewForDropRole, inferFleetFilterDropRole } from './fleet-filter-drop-preview'
+import { dropZoneRectsToPage, resolveDropCommit, resolveReleaseRole, type FleetDropZoneRects, type FleetFilterDropRole } from './fleet-filter-drop-preview'
 import { chatWithFilter, fleetFilterForPillDrop } from './fleet-pill-drop-filter'
 import { noteSourceAnchorMeta } from '../noteSourceAnchor'
 import { editorOwningFleetShape } from './fleet-pill-drop-target'
@@ -135,7 +136,10 @@ export const filterDropPreview = {
   toPreview: null as [string, string][][] | null,
   fromPreview: null as [string, string][][] | null,
   replacePreview: null as [string, string][][] | null,
-  activePaneRole: null as 'to' | 'from' | 'replace' | null,
+  sendTargetsPreview: null as string[] | null,
+  groupPreview: null as [string, string][][] | null,
+  activePaneRole: null as FleetFilterDropRole | null,
+  zoneRects: null as FleetDropZoneRects | null,
   intent: null as UiIntentTransaction | null,
   intentKey: null as string | null,
 }
@@ -517,22 +521,29 @@ export async function createTemporaryMarkdownColumn(
 /** Commit a filter drop to the chat already resolved by its DOM registration. */
 export function commitRegisteredChatFilterDrop(
   editor: Editor, chatId: TLShapeId, pillType: string,
-  bounds: Pick<DOMRect, 'x' | 'y' | 'width' | 'height'>, clientPoint: { x: number; y: number },
+  clientPoint: { x: number; y: number },
 ) {
   // The registered DOM target owns this editor, including standalone inbox
   // chats. A claimed drop must never be reinterpreted as an empty-canvas drop.
   if (filterDropPreview.shapeId !== chatId) return
   const chat = editor.getShape(chatId) as unknown as FleetChatShapeRecord | undefined
-  const role = filterDropPreview.activePaneRole || inferFleetFilterDropRole(
-    { x: bounds.x, y: bounds.y, w: bounds.width, h: bounds.height }, clientPoint,
-  )
-  const preview = filterPreviewForDropRole(filterDropPreview, role)
-  if (!chat || chat.type !== 'fleet-chat' || !preview) return
+  // Release point wins over hover state: the published zone rects resolve the
+  // role in the release frame, so a fast release without hover-settle (or with
+  // a stale hovered role) can never commit the wrong zone.
+  const role = resolveReleaseRole(filterDropPreview.zoneRects, clientPoint)
+  const commit = resolveDropCommit(filterDropPreview, role)
+  if (!chat || chat.type !== 'fleet-chat' || !commit) return
   editor.markHistoryStoppingPoint?.()
   const intent = filterDropPreview.intent
   intent?.drop({ target: { shapeId: chatId, type: 'fleet-chat' }, surface: 'fleet-chat-filter-overlay' })
-  applyFilterPreviewWithIntent(editor as unknown as FleetFilterIntentEditor, chat, preview, intent)
-  chatInsertBus.dispatchEvent(new CustomEvent('filter-applied', { detail: { chatId } }))
+  if (commit.kind === 'sendTargets') {
+    applySendTargetsPreviewWithIntent(editor as unknown as FleetFilterIntentEditor, chat, commit.targets, intent)
+    chatInsertBus.dispatchEvent(new CustomEvent('send-targets-applied', { detail: { chatId } }))
+  } else {
+    applyFilterPreviewWithIntent(editor as unknown as FleetFilterIntentEditor, chat, commit.preview, intent,
+      undefined, commit.clearSendTargets ? { clearSendTargets: true } : undefined)
+    chatInsertBus.dispatchEvent(new CustomEvent('filter-applied', { detail: { chatId } }))
+  }
   if (pillType === 'agent') completeFleetAgentChatDrop(getHumanId(), getDeviceId())
 }
 
@@ -597,17 +608,27 @@ export async function dropPillOnTarget(
   if (!content && filterDropPreview.shapeId) {
     const previewEditor = editorOwningFleetShape(editor, createEditor, filterDropPreview.shapeId)
     const targetChat = previewEditor.getShape(filterDropPreview.shapeId as TLShapeId) as unknown as FleetChatShapeRecord | undefined
-    const role = filterDropPreview.activePaneRole ||
-      inferFleetFilterDropRole(previewEditor === editor ? previewEditor.getShapePageBounds(filterDropPreview.shapeId as TLShapeId) : null, pagePoint)
-    const preview = filterPreviewForDropRole(filterDropPreview, role)
-    if (targetChat && targetChat.type === 'fleet-chat' && preview) {
+    // Release point wins (see commitRegisteredChatFilterDrop). The published
+    // rects are client-frame; convert with the same editor that owns the
+    // release point. Cross-editor releases keep the legacy refusal (null).
+    const role = previewEditor === editor
+      ? resolveReleaseRole(dropZoneRectsToPage((x, y) => previewEditor.screenToPage({ x, y }), filterDropPreview.zoneRects), pagePoint)
+      : null
+    const commit = resolveDropCommit(filterDropPreview, role)
+    if (targetChat && targetChat.type === 'fleet-chat' && commit) {
       const intent = filterDropPreview.intent
       intent?.drop({
         target: { shapeId: targetChat.id, type: 'fleet-chat' },
         surface: 'fleet-chat-filter-overlay',
       })
-      applyFilterPreviewWithIntent(previewEditor as unknown as FleetFilterIntentEditor, targetChat, preview, intent)
-      chatInsertBus.dispatchEvent(new CustomEvent('filter-applied', { detail: { chatId: targetChat.id } }))
+      if (commit.kind === 'sendTargets') {
+        applySendTargetsPreviewWithIntent(previewEditor as unknown as FleetFilterIntentEditor, targetChat, commit.targets, intent)
+        chatInsertBus.dispatchEvent(new CustomEvent('send-targets-applied', { detail: { chatId: targetChat.id } }))
+      } else {
+        applyFilterPreviewWithIntent(previewEditor as unknown as FleetFilterIntentEditor, targetChat, commit.preview, intent,
+          undefined, commit.clearSendTargets ? { clearSendTargets: true } : undefined)
+        chatInsertBus.dispatchEvent(new CustomEvent('filter-applied', { detail: { chatId: targetChat.id } }))
+      }
       completeAgentDropGuide()
       return
     }
@@ -676,34 +697,40 @@ export async function dropPillOnTarget(
     }
 
     // Agent/label pill → modify filter
-    // If the filter overlay is open and has a preview, use its computed filter
+    // If the filter overlay is open and has a preview, use its computed filter.
+    // Release point wins (see commitRegisteredChatFilterDrop): convert the
+    // published client-frame rects with the hit editor's own camera.
     if (filterDropPreview.shapeId === hitShape.id) {
-      const role = filterDropPreview.activePaneRole ||
-        inferFleetFilterDropRole(hitEditor.getShapePageBounds(hitShape.id), targetPagePoint)
-      const preview = filterPreviewForDropRole(filterDropPreview, role)
-      if (preview) {
+      const role = resolveReleaseRole(dropZoneRectsToPage((x, y) => hitEditor.screenToPage({ x, y }), filterDropPreview.zoneRects), targetPagePoint)
+      const commit = resolveDropCommit(filterDropPreview, role)
+      if (commit) {
         const intent = filterDropPreview.intent
         intent?.drop({
           target: { shapeId: hitShape.id, type: 'fleet-chat' },
           surface: 'fleet-chat-filter-overlay',
         })
-        applyFilterPreviewWithIntent(hitEditor as unknown as FleetFilterIntentEditor, hitShape as FleetChatShapeRecord, preview, intent)
-
-        chatInsertBus.dispatchEvent(new CustomEvent('filter-applied', {
-          detail: { chatId: hitShape.id },
-        }))
+        if (commit.kind === 'sendTargets') {
+          applySendTargetsPreviewWithIntent(hitEditor as unknown as FleetFilterIntentEditor, hitShape as FleetChatShapeRecord, commit.targets, intent)
+          chatInsertBus.dispatchEvent(new CustomEvent('send-targets-applied', {
+            detail: { chatId: hitShape.id },
+          }))
+        } else {
+          applyFilterPreviewWithIntent(hitEditor as unknown as FleetFilterIntentEditor, hitShape as FleetChatShapeRecord, commit.preview, intent,
+            undefined, commit.clearSendTargets ? { clearSendTargets: true } : undefined)
+          chatInsertBus.dispatchEvent(new CustomEvent('filter-applied', {
+            detail: { chatId: hitShape.id },
+          }))
+        }
         completeAgentDropGuide()
         return
       }
     }
 
-    // No pane resolved → do NOTHING. There is deliberately no position-based
-    // fallback: a pill dropped over a chat does exactly one thing — apply the
-    // pane the three-pane overlay resolved (to / from / replace) — or nothing.
-    // The overlay covers the whole chat and its panes tile it, so hoveredGroup
-    // always resolves to a pane while dragging; this branch is unreachable in
-    // practice. It must never silently AND terms into the last clause — that
-    // divergent second path was the unsatisfiable-filter ("mixed state") bug.
+    // No pane resolved → do NOTHING. A pill dropped over a chat does exactly
+    // one thing — apply the zone the release point hit-tests (or nothing when
+    // the point is outside every zone). It must never silently AND terms into
+    // the last clause — that divergent second path was the unsatisfiable-filter
+    // ("mixed state") bug.
   } else {
     const pill: unknown = editor.getShape(pillId)
     const pillType = isFleetPillRecord(pill) ? pill.props.pillType : undefined

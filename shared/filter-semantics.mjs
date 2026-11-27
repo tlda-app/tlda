@@ -30,6 +30,20 @@ export function fleetFilterSendTargets(filter, { agents = [] } = {}) {
   return targets
 }
 
+/**
+ * The composer's actual send list: an explicitly configured list wins
+ * verbatim (returned as a copy, so callers cannot mutate the shape prop);
+ * an absent/null list keeps legacy derived routing from the read filter.
+ *
+ * @param {string[] | null | undefined} explicitSendTargets
+ * @param {any} filter
+ * @param {{ agents?: any[] }} [options]
+ */
+export function resolveChatSendTargets(explicitSendTargets, filter, { agents = [] } = {}) {
+  if (Array.isArray(explicitSendTargets)) return [...explicitSendTargets]
+  return fleetFilterSendTargets(filter, { agents })
+}
+
 export function filterLabelsForAgent(agent, agents = []) {
   const labels = new Set(labelsForAgent(agent))
   if (!agent?.parent_agent_id) return [...labels]

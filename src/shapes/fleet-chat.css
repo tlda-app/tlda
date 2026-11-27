@@ -472,7 +472,9 @@ body.phone-mode .fleet-chat-shape:has(.fleet-filter-mode) .fleet-btn-group .flee
   flex: 1;
   display: grid;
   grid-template-columns: minmax(86px, 33%) 1fr;
-  grid-template-rows: 1fr 1fr;
+  /* Send, To and From take equal thirds; the See row between To and From is
+     the divider itself. */
+  grid-template-rows: 1fr 1fr auto 1fr;
   gap: 0;
   position: relative;
 }
@@ -524,13 +526,12 @@ body.phone-mode .fleet-chat-shape:has(.fleet-filter-mode) .fleet-btn-group .flee
 .fleet-chat-shape .fleet-filter-pane-to,
 .fleet-inbox-shape .fleet-filter-pane-to {
   grid-column: 2;
-  grid-row: 1;
-  border-bottom: 1px solid rgba(128, 128, 128, 0.1);
+  grid-row: 2;
 }
 .fleet-chat-shape .fleet-filter-pane-from,
 .fleet-inbox-shape .fleet-filter-pane-from {
   grid-column: 2;
-  grid-row: 2;
+  grid-row: 4;
 }
 .fleet-chat-shape .fleet-filter-pane-active.fleet-filter-pane-to,
 .fleet-inbox-shape .fleet-filter-pane-active.fleet-filter-pane-to {
@@ -547,6 +548,140 @@ body.phone-mode .fleet-chat-shape:has(.fleet-filter-mode) .fleet-btn-group .flee
   letter-spacing: 0.5px;
   opacity: var(--ui-tone-rest);
   margin-bottom: 6px;
+}
+/* --- R6 drop overlay: GROUP/DM left column, SEND + SEE strip right column --- */
+.fleet-chat-shape .fleet-filter-group-zone,
+.fleet-inbox-shape .fleet-filter-group-zone {
+  grid-column: 1;
+  grid-row: 1 / span 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  padding: 6px;
+  border-right: 1px solid rgba(128, 128, 128, 0.12);
+  border-bottom: 1px solid rgba(128, 128, 128, 0.1);
+  background: rgba(128, 128, 128, 0.03);
+  transition: background 0.15s;
+}
+.fleet-chat-shape .fleet-filter-dm-zone,
+.fleet-inbox-shape .fleet-filter-dm-zone {
+  grid-column: 1;
+  grid-row: 3 / span 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  padding: 6px;
+  border-right: 1px solid rgba(128, 128, 128, 0.12);
+  background: rgba(128, 128, 128, 0.03);
+  transition: background 0.15s;
+}
+.fleet-chat-shape .fleet-filter-send-zone,
+.fleet-inbox-shape .fleet-filter-send-zone {
+  grid-column: 2;
+  grid-row: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  min-height: 64px;
+  padding: 6px 10px;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.1);
+  transition: background 0.15s;
+}
+/* Active tint for the R6 zones; the to/from qualified rules still win there. */
+.fleet-chat-shape .fleet-filter-pane-active,
+.fleet-inbox-shape .fleet-filter-pane-active {
+  background: rgba(180, 140, 220, 0.12);
+}
+.fleet-chat-shape .fleet-filter-zone-names,
+.fleet-inbox-shape .fleet-filter-zone-names {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+}
+.fleet-chat-shape .fleet-filter-name-row,
+.fleet-inbox-shape .fleet-filter-name-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.fleet-chat-shape .fleet-filter-name-pill,
+.fleet-inbox-shape .fleet-filter-name-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 8px;
+  border: 1px solid rgba(122, 184, 160, 0.45);
+  background: rgba(122, 184, 160, 0.08);
+  font-size: calc(var(--fleet-base-font, 11px) * 0.909091);
+  line-height: 14px;
+}
+.fleet-chat-shape .fleet-filter-name-pill.is-dashed,
+.fleet-inbox-shape .fleet-filter-name-pill.is-dashed {
+  border-style: dashed;
+}
+.fleet-chat-shape .fleet-filter-plus-sep,
+.fleet-inbox-shape .fleet-filter-plus-sep {
+  font-size: calc(var(--fleet-base-font, 11px) * 0.636364);
+  opacity: var(--ui-tone-dormant);
+}
+.fleet-chat-shape .fleet-filter-see-divider,
+.fleet-inbox-shape .fleet-filter-see-divider {
+  grid-column: 2;
+  grid-row: 3;
+  display: flex;
+  justify-content: center;
+  min-width: 0;
+}
+.fleet-chat-shape .fleet-filter-see-strip,
+.fleet-inbox-shape .fleet-filter-see-strip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0 10px;
+  z-index: 1;
+}
+/* Skip: the See preview needs no box and no line; its row is the divider.
+   Its terms are quiet text; an added term keeps its dashed mark as an underline. */
+.fleet-chat-shape .fleet-filter-see-strip :is(.fleet-filter-and-group, .fleet-filter-name-pill, .fleet-filter-chip),
+.fleet-inbox-shape .fleet-filter-see-strip :is(.fleet-filter-and-group, .fleet-filter-name-pill, .fleet-filter-chip) {
+  background: none;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+}
+.fleet-chat-shape .fleet-filter-see-strip :is(.fleet-filter-name-pill.is-dashed, .fleet-filter-chip-ghost),
+.fleet-inbox-shape .fleet-filter-see-strip :is(.fleet-filter-name-pill.is-dashed, .fleet-filter-chip-ghost) {
+  text-decoration: underline dashed;
+  text-underline-offset: 2px;
+}
+.fleet-chat-shape .fleet-filter-see-strip .fleet-filter-group-container,
+.fleet-inbox-shape .fleet-filter-see-strip .fleet-filter-group-container {
+  flex-wrap: nowrap;
+}
+.fleet-chat-shape .fleet-filter-see-label,
+.fleet-inbox-shape .fleet-filter-see-label {
+  font-size: calc(var(--fleet-base-font, 11px) * 0.636364);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  opacity: var(--ui-tone-rest);
+  line-height: 1;
 }
 .fleet-chat-shape .fleet-filter-empty,
 .fleet-inbox-shape .fleet-filter-empty {
