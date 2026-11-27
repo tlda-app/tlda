@@ -48,9 +48,16 @@ test('a relink rewrites the stored main file, format and roots; a plain create o
     assert.equal((await post(relinkBody)).status, 409)
     assert.equal((await read()).mainFile, 'scratchpad/topics-doc.md')
 
-    // With `relink`, the stored record follows the document just linked, and a
-    // fresh read returns it.
-    const relinked = await post({ ...relinkBody, relink: true })
+    // A relink that drops a root without the caller's base is refused, and
+    // nothing changes: the caller has to say which declaration it replaces.
+    const unbased = await post({ ...relinkBody, relink: true })
+    assert.equal(unbased.status, 409)
+    assert.match((await unbased.json()).error, /relink refused; it would remove document roots \["scratchpad\/topics-doc\.md"\]/)
+    assert.equal((await read()).mainFile, 'scratchpad/topics-doc.md')
+
+    // With `relink` and the declaration it replaces, the stored record follows
+    // the document just linked, and a fresh read returns it.
+    const relinked = await post({ ...relinkBody, relink: true, expectedDocumentRoots: (await read()).documentRoots })
     assert.equal(relinked.status, 200)
     const relinkedBody = await relinked.json()
     assert.equal(relinkedBody.relinked, true)
