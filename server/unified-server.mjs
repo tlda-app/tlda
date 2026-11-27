@@ -116,6 +116,7 @@ import { initProjectStore, listProjects, readProject, updateProject, getProjects
 import { createFormerNameRoutes } from './lib/former-name-routes.mjs'
 import { createProjectRenameOperation } from './lib/project-rename-operation.mjs'
 import { configuredArtifactStoreRoot } from './lib/build-artifacts.mjs'
+import { escapeSourcePartText, sourcePartHeader } from './lib/source-part-window.mjs'
 import { projectRevisionStatus } from './lib/source-lifecycle.mjs'
 import { createSourceGitStore } from './lib/source-git-store.mjs'
 import { sendDaemonHelloProjectHeads } from './lib/daemon-hello-project-heads.mjs'
@@ -6413,18 +6414,9 @@ async function serveSourcePart(req, res, name, column) {
     const { renderMarkdownColumnHtml } = await import('./lib/build-markdown.mjs')
     html = renderMarkdownColumnHtml({ source: text, title: column.title, projectName: source, sourceFile: path, mainFile: null })
   }
-  html = html.replace(/<body\b[^>]*>/, tag => tag + sourcePartHeader(column, head, page))
+  const workspace = Boolean(resolveIdentity(extractToken(req)))
+  html = html.replace(/<body\b[^>]*>/, tag => tag + sourcePartHeader(column, head, page, { workspace }))
   return res.type('html').send(injectBridge(html, `/docs/${name}/`))
-}
-
-const escapeSourcePartText = text => String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
-
-function sourcePartHeader(column, head, page) {
-  const { project: source, path } = column.storage
-  const original = `/docs/${encodeURIComponent(source)}/app/${page.split('/').map(encodeURIComponent).join('/')}`
-  return `<div class="tlda-source-window" data-tlda-source-project="${escapeSourcePartText(source)}" data-tlda-source-path="${escapeSourcePartText(path)}" data-tlda-source-revision="${escapeSourcePartText(head)}" style="font:12px/1.4 -apple-system,sans-serif;color:#666;border-bottom:1px solid #ddd;padding:0 0 8px;margin:0 0 16px;display:flex;gap:12px;align-items:baseline">`
-    + `<span>Live from <b>${escapeSourcePartText(source)}</b> · ${escapeSourcePartText(path)} · ${escapeSourcePartText(head.slice(0, 9))} · read-only</span>`
-    + `<a class="tlda-open-original" href="${escapeSourcePartText(original)}" target="_top">Open original</a></div>`
 }
 
 function sourcePartNotice(column, reason) {
