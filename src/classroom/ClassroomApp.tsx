@@ -243,6 +243,11 @@ function SyncedLayer({ roomId, documentEditor, target, onEditor, visible = true 
     shapeVisibility={annotationVisibility} visible={visible} isWriteTarget={target} onEditorMount={editor => { setEditor(editor); onEditor?.(editor) }} />
 }
 
+// Below the Class layer / Mine control: it sits 8px from the reader's top and
+// measures 43px tall in Chromium at desktop and phone widths, so its bottom
+// edge is at 51px; 5px more keeps the page's first line clear of it.
+const STUDENT_LAYER_CONTROL_CLEARANCE_PX = 56
+
 export function ClassroomDocument({ page, beside = null, identity, assignment, submission, status, onStudent, onPage, onOpenSolution }: {
   page: ClassroomPage; beside?: ClassroomPage | null; identity: ClassroomIdentity | null; assignment?: Assignment; submission: Submission | null; status: CourseStatus | null;
   onStudent: (studentId: string) => void; onPage: (page: ClassroomPage) => void; onOpenSolution: () => Promise<void>;
@@ -369,7 +374,13 @@ export function ClassroomDocument({ page, beside = null, identity, assignment, s
         if (!media && !documentEditor.getShape(shapeId)) {
           documentEditor.createShape({ id: shapeId, type: 'html-page', x: 16, y: 16, isLocked: true,
             props: { w: page.width || 800, h: page.height || 1100, url: appendToken(documentUrl(page)) } } as unknown as TLShapePartial)
-          documentEditor.setCamera({ x: 0, y: 0, z: Math.max(0.1, Math.min(1, (documentEditor.getViewportScreenBounds().w - 220) / (page.width || 800))) })
+          const zoom = Math.max(0.1, Math.min(1, (documentEditor.getViewportScreenBounds().w - 220) / (page.width || 800)))
+          // A student's page opens below the Class layer / Mine control, which
+          // sits over the reader's top-left corner; at the old origin it covered
+          // the start of the page heading. The offset is in screen pixels, so it
+          // holds at every zoom. The page and its marks keep their coordinates.
+          const clearance = identity?.role === 'student' ? STUDENT_LAYER_CONTROL_CLEARANCE_PX : 0
+          documentEditor.setCamera({ x: 0, y: clearance / zoom, z: zoom })
         } else if (!media) documentEditor.updateShape({ id: shapeId, type: 'html-page', props: { url: appendToken(documentUrl(page)) } } as unknown as TLShapePartial)
         return () => setEditor(null)
       }} />
