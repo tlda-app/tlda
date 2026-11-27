@@ -4277,7 +4277,7 @@ async function agentRouteOrError(agent) {
   if (agent.dead) return { error: 'agent is dead' }
   const route = await fleetStore?.getAgentDaemonRoute?.(agent.id)
   if (!route) return { error: 'agent has no daemon route', noDaemon: true }
-  if (daemonless(route.daemon_key)) return { error: `${route.daemon_key} runs no daemon, so nothing there holds this agent's process`, noDaemon: true }
+  if (daemonless(route.daemon_key)) return { error: `${route.daemon_key} runs no daemon, so nothing there holds this agent's process`, noDaemon: true, daemonless: route.daemon_key }
   return { seat: route }
 }
 
@@ -4459,6 +4459,30 @@ async function materializeRecipientAttachment({ eventId, eventTimestamp, recipie
     return { attachment, record }
   }
   const current = await agentRouteOrError(recipient, { requireTerminal: false })
+  // A cloud machine's route has no daemon to write the file, but its session
+  // runs the ordinary MCP server, which fetches and verifies the bytes itself
+  // when it reads its inbox (readerFetchAttachment). The server did not
+  // deliver, so the state says skipped, with the reason; it is not a failure.
+  if (current.daemonless) {
+    await patchRecipientAttachmentState(eventId, recipientId, attachment.id, {
+      kind: 'attachment',
+      state: 'skipped',
+      status: 'skipped',
+      title: attachment.name || null,
+      contentType: attachment.mimeType || null,
+      hash: attachment.sha256 || null,
+      sourceAgent: sourceAgent || 'unknown',
+      provenance: {
+        eventId,
+        attachmentId: String(attachment.id),
+        url: attachment.url || null,
+      },
+      reason: `${current.daemonless} runs no daemon; the recipient's own session fetches and verifies the file when it reads its inbox`,
+      reader_fetch: true,
+      updated_at: new Date().toISOString(),
+    })
+    return null
+  }
   if (current.error) {
     return fail(`${current.error} (op=materialize-attachment)`)
   }

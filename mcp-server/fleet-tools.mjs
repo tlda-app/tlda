@@ -90,6 +90,7 @@ import {
   formatRecipientAttachmentRef,
   hasPendingAttachmentPlaceholders,
   pendingAttachmentPlaceholder,
+  readerFetchAttachment,
   recipientAttachmentRef,
 } from '../shared/inbox-reference-materialization.mjs';
 import {
@@ -2981,12 +2982,29 @@ export async function resolveInboxMessage(message, resolvers) {
   for (const id of imageRefSub.referencedIds) describedImageIds.add(id);
   const imageRefResolvedText = imageRefSub.text;
   let renderedPendingPlaceholder = false;
+  // A reader with no daemon fetches its own file attachments here, where a
+  // local reader's daemon would already have written them (see
+  // readerFetchAttachment). Only refs the server recorded for this reader.
+  const readerFetched = new Map();
+  for (const [idx, att] of inlineAtts.entries()) {
+    if (!att || isImageAttachment(att) || (att.local && att.path)) continue;
+    const fetched = await readerFetchAttachment(att, recipientAttachmentRef(message.metadata, readerId, idx), {
+      serverUrl: activeFleetServerUrl(),
+      fetcher: fleetFetch,
+      eventId: message.id,
+      eventTimestamp: message.timestamp,
+      sourceAgent: message.from,
+    });
+    if (fetched) readerFetched.set(String(idx), fetched);
+  }
   const attachmentResolvedText = imageRefResolvedText.replace(/\{\{att:(\d+)\}\}/g, (token, idx) => {
     const att = message.metadata?.inline_attachments?.[+idx];
     // Image attachments render as their describe line (identity + delivery
     // outcome); the pixels ride alongside as image blocks below.
     if (att && isImageAttachment(att)) return imageDescribeFor(att.id ?? +idx) || token;
     if (att?.local && att.path) return att.path;
+    const fetched = readerFetched.get(String(idx));
+    if (fetched) return fetched.localPath || `${att?.name || `attachment ${idx}`} (not delivered: ${fetched.error})`;
     const ref = recipientAttachmentRef(message.metadata, readerId, idx);
     if (ref?.state === 'pending') {
       renderedPendingPlaceholder = true;

@@ -832,3 +832,122 @@ test('lifecycle wake of a Claude cloud agent queues a turn into its session inst
     throw error
   } finally { await d.cleanup() }
 })
+
+test('a file chatted to a daemonless cloud agent is read by its own session, verified, and refused to anyone else', { timeout: 120000 }, async () => {
+  const d = await deployment()
+  const { spawn } = await import('node:child_process')
+  const { createHash } = await import('node:crypto')
+  const { existsSync: exists, readdirSync, unlinkSync } = await import('node:fs')
+  const { cloudSessionFleetId } = await import('../../shared/cloud-session-identity.mjs')
+  const MACHINE = 'claude-cloud-wire', RECIPIENT = 'session_attachrecipient', OTHER = 'session_attachother'
+  const recipient = cloudSessionFleetId(RECIPIENT), other = cloudSessionFleetId(OTHER), local = 'fleet:local-attach'
+  const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
+  const children = []
+  // The real launcher and ordinary MCP server, as a cloud session runs them.
+  const join_ = session => {
+    const child = spawn(process.execPath, [join(repo, 'scripts/claude-cloud-worker/join.mjs')], { cwd: repo, stdio: ['pipe', 'pipe', 'pipe'],
+      env: { PATH: process.env.PATH, HOME: join(d.state, 'home-' + session), CLAUDE_CODE_REMOTE: 'true', CLAUDE_CODE_REMOTE_SESSION_ID: session, TLDA_FLEET_SERVER: d.base, TLDA_CLOUD_MACHINE: MACHINE } })
+    child.stderrText = ''; child.stderr.on('data', chunk => { child.stderrText += chunk })
+    let buffer = '', serial = 0
+    const waiting = new Map()
+    child.stdout.on('data', chunk => {
+      buffer += chunk
+      for (let i; (i = buffer.indexOf('\n')) >= 0;) {
+        const line = buffer.slice(0, i); buffer = buffer.slice(i + 1)
+        let message; try { message = JSON.parse(line) } catch { continue }
+        waiting.get(message.id)?.(message); waiting.delete(message.id)
+      }
+    })
+    child.request = (method, params) => new Promise(done => { const id = ++serial; waiting.set(id, done); child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n') })
+    child.tool = async (name, args) => { const reply = await child.request('tools/call', { name, arguments: args }); return { text: reply.result.content.filter(c => c.type === 'text').map(c => c.text).join('\n'), isError: !!reply.result.isError } }
+    children.push(child)
+    return child
+  }
+  const until = async (what, check) => {
+    for (let i = 0; i < 200; i++) { const value = await check(); if (value) return value; await sleep(100) }
+    assert.fail(`${what} never happened`)
+  }
+  const upload = async (name, bytes) => {
+    const response = await fetch(d.base + '/api/upload', { method: 'POST', body: bytes, signal: AbortSignal.timeout(5000),
+      headers: { authorization: 'Bearer ' + d.env.TLDA_TOKEN_RW, 'content-type': 'application/octet-stream', 'x-filename': encodeURIComponent(name) } })
+    assert.equal(response.status, 200)
+    const value = await response.json()
+    return { value, attachment: { type: 'file', name, url: d.base + value.url, sha256: sha256(bytes), size: bytes.length, mimeType: 'application/octet-stream' } }
+  }
+  const refOf = (eventId, agentId, attachmentId = 0) => d.seed(async store => (await store.getEventById(eventId))?.metadata?.recipient_refs?.[agentId]?.attachments?.[String(attachmentId)] || null)
+  const refsRoot = session => join(d.state, 'home-' + session, '.config', 'tlda', 'inbox-refs')
+  const filesUnder = dir => exists(dir) ? readdirSync(dir, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile() && !entry.name.startsWith('.')).map(entry => entry.name) : []
+  try {
+    d.configure(undefined, { tokenGating: false, cloudMachines: { [MACHINE]: { provider: 'claude', accountContext: d.account } } })
+    await d.seed(async store => {
+      await store.upsertAgent({ id: 'fleet:test-sender', friendly_name: 'test-sender', human: true })
+      // A local agent whose daemon is down: a real outage, not a cloud route.
+      await store.upsertAgent({ id: local, friendly_name: 'local-attach', human: false, dead: false })
+      await store.setAgentDaemonRoute(local, 'attach-wire:cloud-wire')
+    })
+    const rpc = await d.start()
+    const reader = join_(RECIPIENT), outsider = join_(OTHER)
+    for (const [child, id] of [[reader, recipient], [outsider, other]]) {
+      await child.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'wire', version: '0' } })
+      await until(`${id} joining on the cloud route`, async () => (await d.seed(store => store.getAgentDaemonRoute(id)))?.daemon_key === `${MACHINE}:cloud`)
+    }
+
+    // Disposable bytes only: one good file, one deleted after upload (expired),
+    // one replaced on disk after its hash was taken (stale), one off-server URL.
+    const dummy = randomBytes(4096)
+    const good = await upload('dummy-attachment.bin', dummy)
+    const expired = await upload('expired-attachment.bin', randomBytes(64))
+    unlinkSync(expired.value.path)
+    const stale = await upload('stale-attachment.bin', randomBytes(64))
+    writeFileSync(stale.value.path, randomBytes(64))
+    const foreign = { ...good.attachment, name: 'foreign-attachment.bin', url: 'http://127.0.0.2:9/api/file?path=x' }
+
+    const first = await rpc('chat', { from: 'fleet:test-sender', to: recipient, message: 'dummy {{att:0}}', inline_attachments: [{ ...good.attachment, id: 0 }], _tempId: 'attach-good' })
+    const second = await rpc('chat', { from: 'fleet:test-sender', to: recipient, message: 'expired {{att:0}}\nstale {{att:1}}\nforeign {{att:2}}',
+      inline_attachments: [{ ...expired.attachment, id: 0 }, { ...stale.attachment, id: 1 }, { ...foreign, id: 2 }], _tempId: 'attach-bad' })
+    const toLocal = await rpc('chat', { from: 'fleet:test-sender', to: local, message: 'local {{att:0}}', inline_attachments: [{ ...good.attachment, id: 0 }], _tempId: 'attach-local' })
+
+    // Delivery state is honest: the server did not deliver; it says why, and it is no failure.
+    const ref = await until('the cloud recipient ref settling', async () => { const value = await refOf(first.event_ids[0], recipient); return value?.state !== 'pending' && value })
+    assert.equal(ref.state, 'skipped', JSON.stringify(ref))
+    assert.equal(ref.reader_fetch, true)
+    assert.match(ref.reason, /claude-cloud-wire:cloud runs no daemon; the recipient's own session fetches/)
+    for (const id of [0, 1, 2]) await until(`bad attachment ${id} settling`, async () => (await refOf(second.event_ids[0], recipient, id))?.state === 'skipped')
+
+    // The recipient reads it through its ordinary inbox(): a local path whose bytes match.
+    const inbox = await reader.tool('inbox', {})
+    assert.equal(inbox.isError, false, inbox.text)
+    const path = inbox.text.match(/"?(\/[^\s"]*inbox-refs\/[^\s"]*dummy-attachment\.bin)/)?.[1]
+    assert.ok(path, `inbox shows no materialized path:\n${inbox.text}`)
+    assert.ok(path.startsWith(refsRoot(RECIPIENT)), path)
+    const received = readFileSync(path)
+    assert.equal(received.length, dummy.length)
+    assert.equal(sha256(received), good.attachment.sha256)
+    assert.ok(received.equals(dummy))
+    assert.match(inbox.text, /expired-attachment\.bin \(not delivered: fetch from the fleet server failed: HTTP 404/)
+    assert.match(inbox.text, /stale-attachment\.bin \(not delivered: attachment sha256 mismatch\)/)
+    assert.match(inbox.text, /foreign-attachment\.bin \(not delivered: the attachment is not a fleet-server upload; not fetched\)/)
+    assert.doesNotMatch(inbox.text, /127\.0\.0\.2/, 'a refused URL is not echoed')
+    assert.deepEqual(filesUnder(refsRoot(RECIPIENT)).sort(), ['dummy-attachment.bin'], 'only verified bytes land')
+    const notices = await d.seed(async store => (await store.getInboxDeliveriesLimited(recipient, 100)).filter(row => row.from === 'tlda-materializer'))
+    assert.deepEqual(notices, [], 'a reader fetch is not a materialization failure')
+
+    // Not a recipient: no mail, no ref, no bytes.
+    const outsiderInbox = await outsider.tool('inbox', {})
+    assert.doesNotMatch(outsiderInbox.text, /dummy-attachment|expired-attachment/)
+    assert.equal(await refOf(first.event_ids[0], other), null)
+    assert.deepEqual(filesUnder(refsRoot(OTHER)), [])
+
+    // A local recipient whose daemon is down stays on the daemon path.
+    await sleep(500)
+    const localRef = await refOf(toLocal.event_ids[0], local)
+    assert.notEqual(localRef?.state, 'skipped', JSON.stringify(localRef))
+    assert.equal(localRef?.reader_fetch, undefined)
+  } catch (error) {
+    error.message += '\nLauncher stderr:\n' + children.map(child => child.stderrText).join('\n---\n') + '\nDisposable unified-server log:\n' + d.log()
+    throw error
+  } finally {
+    for (const child of children) child.kill('SIGTERM')
+    await d.cleanup()
+  }
+})

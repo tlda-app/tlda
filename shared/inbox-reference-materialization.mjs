@@ -164,6 +164,45 @@ export function formatRecipientAttachmentRef(ref) {
   return ''
 }
 
+// A recipient with no daemon (a cloud machine's route) is recorded `skipped`
+// with `reader_fetch: true` by the server: nothing on its machine can receive a
+// materialization RPC, so its own MCP process fetches the bytes when it reads
+// its inbox. Only the reader's own ref authorizes the fetch -- the server wrote
+// it only for an event recipient -- and only from the fleet server's upload
+// route, through the same read path the daemon uses. The bytes are verified
+// against the sender's sha256 and size and land where a daemon would put them.
+// Returns null when this ref is not a reader fetch; otherwise the written
+// result or `{ error }`.
+export async function readerFetchAttachment(att, ref, { serverUrl, fetcher = globalThis.fetch, eventId, eventTimestamp, sourceAgent, root } = {}) {
+  if (ref?.state !== 'skipped' || ref.reader_fetch !== true) return null
+  if (!/^[a-f0-9]{64}$/.test(att?.sha256 || '')) return { error: 'the attachment carries no sha256 to verify its bytes against; not fetched' }
+  let target, origin
+  try {
+    origin = new URL(serverUrl).origin
+    target = new URL(att.url, serverUrl)
+  } catch {
+    return { error: 'the attachment has no fetchable fleet-server URL; not fetched' }
+  }
+  if (target.origin !== origin || target.pathname !== '/api/file') return { error: 'the attachment is not a fleet-server upload; not fetched' }
+  if (Number(att.size) > MATERIALIZATION_MAX_BYTES) return { error: `attachment exceeds max size (${att.size} > ${MATERIALIZATION_MAX_BYTES})` }
+  let res
+  try {
+    res = await fetcher(target.toString())
+  } catch (error) {
+    return { error: `fetch from the fleet server failed: ${error.name}: ${error.message}` }
+  }
+  if (!res.ok) {
+    await res.body?.cancel?.().catch(() => {})
+    return { error: `fetch from the fleet server failed: HTTP ${res.status}${res.status === 404 ? ' (the upload is no longer on the server)' : ''}` }
+  }
+  try {
+    const bytes = Buffer.from(await res.arrayBuffer())
+    return await materializeAttachmentBytes({ bytes, eventId, eventTimestamp, attachmentId: att.id, sourceAgent, name: att.name, expectedSha256: att.sha256, expectedSize: att.size, root })
+  } catch (error) {
+    return { error: error.message }
+  }
+}
+
 export async function materializeAttachmentBytes({ bytes, eventId, eventTimestamp, attachmentId, sourceAgent, name, expectedSha256, expectedSize, maxBytes = MATERIALIZATION_MAX_BYTES, root }) {
   const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes)
   if (buf.length > maxBytes) throw new Error(`attachment exceeds max size (${buf.length} > ${maxBytes})`)
