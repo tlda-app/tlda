@@ -16,7 +16,6 @@ import { closeProjectStore, initProjectStore } from '../lib/project-store.mjs'
 test('a relink rewrites the stored main file, format and roots; a plain create of a taken name is refused', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-project-relink-route-'))
   const app = express()
-  app.locals.fleetStore = { resolveHumanByToken: actor => actor === 'fleet:human' ? { human: true } : null }
   app.use(express.json())
   app.use((req, _res, next) => { req.authLevel = 'rw'; next() })
   app.use('/api/projects', projectRoutes)
@@ -26,7 +25,7 @@ test('a relink rewrites the stored main file, format and roots; a plain create o
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
     const base = `http://127.0.0.1:${server.address().port}/api/projects`
     const post = body => fetch(base, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ actor: 'fleet:human', ...body }),
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
     })
     const read = async () => (await fetch(`${base}/topics`)).json()
 

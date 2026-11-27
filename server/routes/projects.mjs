@@ -93,7 +93,6 @@ import { formatForDocumentPath, normalizeDocumentRoots } from '../../shared/docu
 import { createProjectPartRecord } from '../../shared/project-parts.mjs'
 import { CopyLiveRoomError, copyLiveRoomSnapshot } from '../lib/copy-live-room.mjs'
 import { CopySubmissionTreeError, copySubmissionTree } from '../lib/copy-submission-tree.mjs'
-import { skipApproval } from '../lib/agent-slide-preservation.mjs'
 
 const router = Router()
 const execFileAsync = promisify(execFile)
@@ -594,24 +593,7 @@ router.post('/', requireOperatorWrite, async (req, res) => {
       emitGlobalEvent('project-changed', { name })
       return res.status(200).json({ ...project, relinked: true, removedRoots })
     }
-    const fleetStore = req.app.locals.fleetStore
     const devbotProbe = isDevbotHealthProbe(req.body)
-    const enforceCreationGate = Boolean(fleetStore) && (
-      Boolean(req.body.actor || req.body.approval_id)
-      || typeof fleetStore.liveHumans !== 'function'
-      || (await fleetStore.liveHumans()).length > 0
-    )
-    // The ordinary fleet caller attribution is separate from the shared
-    // operator bearer. Missing attribution is never evidence of a human in a
-    // populated fleet store; isolated route/server tests with no seeded humans
-    // and dev-bot's ephemeral archived render/materialization probes stay
-    // runnable without weakening live project creation gating.
-    if (enforceCreationGate && !devbotProbe) {
-      const human = await fleetStore.resolveHumanByToken(req.body.actor)
-      if (!human && !await skipApproval(fleetStore, req.body.approval_id)) {
-        return res.status(403).json({ error: 'Project creation requires an identified human caller or approval_id naming Skip\'s explicit request (a chat message from fleet:skip). For short-lived drafts, reports, and discussion notes, use chat or a Markdown (.md) file in an existing project (AGENTS.md §4). With explicit approval, run tlda project link <project> <file> --approval-id <Skip-message-id>.' })
-      }
-    }
     const created = createProject({ name, title, mainFile, format, documentRoots })
     const project = devbotProbe ? await updateProject(created.name, { archived: true }) : created
     await (await sourceLifecycleStore(project.name)).gitRepository()
