@@ -13,6 +13,10 @@ HOOK="$HOME/.claude/hooks/tlda-tailnet.sh"
 SETTINGS="$HOME/.claude/settings.json"
 PROXY=http://localhost:1055
 
+# The document toolchain (TeX, Quarto, R, elan), so a worker can build and
+# render projects as the server image does. See toolchain.sh.
+bash "$REPO/scripts/claude-cloud-worker/toolchain.sh"
+
 # join.mjs and the MCP server it starts import the repo's npm dependencies.
 # Lifecycle scripts are skipped because the root prepare script builds the web
 # client, which the MCP server does not use and which aborts in the cloud

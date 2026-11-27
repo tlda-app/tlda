@@ -302,7 +302,9 @@ free disk per session):
   ([environment caching](https://code.claude.com/docs/en/cloud-environments#environment-caching)).
   The repository is cloned fresh for every session, so the SessionStart hook
   runs the repository's copy; a change to `setup.sh` itself needs the
-  environment's setup script edited in claude.ai to take effect.
+  environment's setup script edited in claude.ai to take effect. The same holds
+  for `toolchain.sh`: a new package or a new Quarto pin reaches sessions only
+  after the environment's setup script is touched or the cache expires.
 
 ## Configuration
 
@@ -430,6 +432,26 @@ connection. These pieces give a session the tlda tools over the tailnet:
   user scope, pointed at the tailnet proxy rather than the sandbox's egress
   proxy. It writes no secret; the bridge inherits the binding from the
   environment's secrets. Nothing is added to the repository's own settings.
+- `scripts/claude-cloud-worker/toolchain.sh`, run by `setup.sh` before its npm
+  step, installs the document toolchain so a worker builds what the server
+  image builds. The lists follow `Dockerfile.live`, with the Ubuntu 24.04
+  package names the cloud containers use:
+  - **TeX** for pdfLaTeX: the image's TeX Live collections without XeTeX, plus
+    `texlive-publishers` for journal classes, with `latexmk`, `dvisvgm`,
+    `latexdiff`, `biber`, `lmodern`, Ghostscript and poppler-utils;
+  - **Quarto** at the version `Dockerfile.live` pins in `ARG QUARTO_VERSION`,
+    read from that file so the pin has one home;
+  - **R** from CRAN's Ubuntu repository (the series course `renv.lock` files
+    record), its compiled-package system libraries, and the image's classroom
+    packages as Posit Package Manager binaries for noble, with the same site
+    profile the image writes for renv;
+  - **elan** with no default toolchain, its proxies linked into
+    `/usr/local/bin`; each Lean project fetches the version its
+    `lean-toolchain` names.
+
+  Each step reports what it installed and skips what is present, so a rerun
+  changes nothing; a failed download stops it, naming the URL and curl's exit
+  code. `--dry-run` prints the commands instead of running them.
 - `scripts/claude-cloud-worker/turn-hook.mjs`, registered by setup at user scope
   for `UserPromptSubmit` and `Stop`. Each hook makes one authenticated
   `report_turn` call through the tailnet proxy. Missing worker secrets are a
