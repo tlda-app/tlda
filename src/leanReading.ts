@@ -13,6 +13,8 @@ export interface LeanCheck {
   label: string; name: string | null; statement: string | null; assumes: string[]; admitted: boolean; part: string | null; error: string | null
   toolchain: string | null; checkedRevision: string | null; checkedSha256: string | null; checkedAt: string | null
   currentSha256: string; currentRevision: string | null
+  /** The author's `-- uses:` mappings: statements, not evidence; no checked revision. */
+  mappings?: Array<{ project: string; label: string; declaration: string | null }>
 }
 export interface ReadingPage {
   project: string; root: string; target: string; page: number; revision: string; sourceRevision: string; input: string; dvi: string; entries: ReadingEntry[]

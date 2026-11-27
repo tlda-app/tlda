@@ -214,6 +214,12 @@ export function leanInterfacePage({ check, name, label, revision, measure }: {
     ['Checked', check.toolchain ? `revision ${escape(short(check.checkedRevision) || 'not recorded')} · ${escape(check.toolchain)}` : 'No check record.'],
   ]
   if (check.status === 'stale') rows.push(['Current', `revision ${escape(short(revision) || 'unknown')}`])
+  // The author's mappings onto other projects' claims: statements, not
+  // evidence, and never given a revision they were checked at.
+  for (const mapping of check.mappings || []) {
+    rows.push(['Uses', `<code>${escape(mapping.project)}:${escape(mapping.label)}</code>${mapping.declaration ? ` via <code>${escape(mapping.declaration)}</code>` : ''}`
+      + ' <span class="q" data-mapping="author">author mapping — no Lean evidence · no checked revision</span>'])
+  }
   const wrapped = (text: string) => Math.max(1, Math.ceil(text.length * 6.6 / (WIDTH - PAD * 2)))
   const cssH = HEADER + LEAN_LINE * (wrapped(summary.text) + rows.length + statementRows + 1) + PAD * 2
   const html = `<!doctype html><html><head><meta charset="utf-8"><style>

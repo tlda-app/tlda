@@ -7,6 +7,7 @@ import test from 'node:test'
 import { parseSymbolicBlocks } from '../shared/symbolic-reading.mjs'
 import { leanCheckStatus, parseLeanCheckRecord } from '../shared/lean-check-record.mjs'
 import { checkRecord, companionEndpoints } from '../scripts/lean-check.mjs'
+import { leanInterfacePage } from '../src/classroom/paperLeanSource.tsx'
 
 const companion = [
   'namespace Downstream',
@@ -54,4 +55,12 @@ test('the status carries the mapping whatever the evidence says, and the mapping
   assert.equal(withUses.status, 'checked')
   assert.deepEqual({ ...withUses, mappings: [] }, without, 'only the mapping differs')
   assert.deepEqual(withUses.assumes, ['Downstream.upstream_base'])
+})
+
+test('the interface shows the mapping as the author\'s, with no checked revision', () => {
+  const check = leanCheckStatus({ label: 'thm:uses', currentSha256: 'a'.repeat(64), declaration: 'Downstream.uses', uses: [mapping] })
+  const { html } = leanInterfacePage({ check, name: 'Theorem 1', label: 'thm:uses', revision: 'b'.repeat(40) })
+  const doc = html.replace(/\s+/g, ' ')
+  assert.match(doc, /<dt>Uses<\/dt><dd><code>xp-upstream:thm:base<\/code> via <code>Upstream\.base<\/code> <span class="q" data-mapping="author">author mapping — no Lean evidence · no checked revision<\/span><\/dd>/)
+  assert.doesNotMatch(doc, /<dt>Uses<\/dt><dd>[^<]*revision [0-9a-f]{12}/, 'no revision is ever given to a mapping')
 })
