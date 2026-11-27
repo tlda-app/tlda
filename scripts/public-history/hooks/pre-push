@@ -22,7 +22,9 @@ status=0
 while read -r local_ref local_sha remote_ref remote_sha; do
   [ "$local_sha" = "$ZERO" ] && continue
   if [ "$remote_sha" = "$ZERO" ]; then range="$local_sha --not --remotes=$1"; else range="$remote_sha..$local_sha"; fi
-  if ! report=$(python3 -I "$SCAN" "$(git rev-parse --git-dir)" --range "$range" --old-ids "$OLD" ${REVIEWED:+--reviewed "$REVIEWED"} --fail-on-flags 2>&1); then
+  # Old ids inside file contents are listed but do not block (#10848872); a
+  # pre-filter commit does.
+  if ! report=$(python3 -I "$SCAN" "$(git rev-parse --git-dir)" --range "$range" --old-ids "$OLD" ${REVIEWED:+--reviewed "$REVIEWED"} --fail-on-flags --no-fail old-id 2>&1); then
     echo "public-history guard: refused $local_ref -> $1 $remote_ref ($local_sha):" >&2
     echo "$report" >&2
     status=1

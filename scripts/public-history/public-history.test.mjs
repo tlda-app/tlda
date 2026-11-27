@@ -11,7 +11,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const FILTER = join(here, 'filter-once.sh'), SCAN = join(here, 'scan.py'), FF = join(here, 'ff-report.sh'), HOOKS = join(here, 'hooks')
+const FILTER = join(here, 'filter-once.sh'), SCAN = join(here, 'scan.py'), TRANSLATE = join(here, 'translate-ids.py'), FF = join(here, 'ff-report.sh'), HOOKS = join(here, 'hooks')
 const hasFilterRepo = spawnSync('sh', ['-c', 'command -v git-filter-repo'], { encoding: 'utf8' }).status === 0
 const env = { ...process.env, GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' }
 const run = (cmd, args, opts = {}) => spawnSync(cmd, args, { encoding: 'utf8', env, ...opts })
@@ -23,6 +23,8 @@ const RUDE = `// ${NAME}: "this is ${'fu' + 'cking'} broken"\n`
 const PLAIN = `// ${NAME} said use the queue here\n`
 const TOKEN = 'ghp' + '_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'
 const OLD_GUIDANCE = 'PLANTED-' + 'OLD-GUIDANCE'
+const WORD_USE = `// ${NAME} the ${'da' + 'mn'} empty rows\n`
+const HOME_PATH = '/ho' + 'me/fixture/work/'
 
 function commit(repo, files, message) {
   for (const [path, content] of Object.entries(files)) {
@@ -40,7 +42,7 @@ mkdirSync(src)
 git(src, 'init', '-q', '-b', 'main')
 const c1 = commit(src, { 'AGENTS.md': `v1\n${OLD_GUIDANCE}\n`, 'README.md': '# fixture\n', 'src/a.js': 'export const a = 1\n', 'scratch/notes.md': 'working notes\n' }, 'start')
 const c2 = commit(src, { 'TODO.md': 'todo\n', 'skip-pa-handoff.md': 'handoff\n', 'CLAUDE.md': 'claude v1\n', 'mcp-server/fleet-data/uploads/CLAUDE-1.md': 'claude v1\n' }, 'notes and guidance')
-const c3 = commit(src, { 'src/b.js': RUDE, 'src/c.js': PLAIN, 'config/app.yaml': `token: ${TOKEN}\n` }, `follow-up to ${c1.slice(0, 9)}`)
+const c3 = commit(src, { 'src/b.js': RUDE, 'src/c.js': PLAIN, 'src/e.js': WORD_USE, 'config/app.yaml': `token: ${TOKEN}\n` }, `follow-up to ${c1.slice(0, 9)}`)
 const c4 = commit(src, { 'AGENTS.md': 'v2\n', 'CLAUDE.md': 'claude v2\n' }, 'guidance v2')
 const agentsBlob = git(src, 'rev-parse', `${c4}:AGENTS.md`), claudeBlob = git(src, 'rev-parse', `${c4}:CLAUDE.md`)
 
@@ -54,7 +56,7 @@ test('filter-once, ff-report, scan and the guard on a synthetic history', { skip
   git(join(work1, 'stage.git'), 'push', '-q', pub, 'main')
 
   // Later work, then the next filter of the same history.
-  const c5 = commit(src, { 'src/d.js': `// see ${c3.slice(0, 10)}\n` }, `builds on ${c3.slice(0, 9)}`)
+  const c5 = commit(src, { 'src/d.js': `// see ${c3.slice(0, 10)}\nconst root = '${HOME_PATH}'\n` }, `builds on ${c3.slice(0, 9)}`)
   const work2 = join(root, 'w2'), stage = join(work2, 'stage.git')
   const f2 = run('sh', [FILTER, src, c5, work2, agentsBlob, claudeBlob])
   assert.equal(f2.status, 0, f2.stderr)
@@ -103,14 +105,35 @@ test('filter-once, ff-report, scan and the guard on a synthetic history', { skip
     const rows = out.stdout.trim().split('\n').slice(1).map(line => line.split('\t'))
     const byClass = cls => rows.filter(r => r[0] === cls).map(r => r[2])
     assert.deepEqual(byClass('quote'), ['src/b.js', 'src/c.js'])
-    assert.deepEqual(byClass('rude-quote'), ['src/b.js'])
+    assert.deepEqual(byClass('rude-quote'), ['src/b.js', 'src/e.js'])
+    assert.deepEqual(rows.filter(r => r[0] === 'rude-quote').map(r => r[6] || ''), ['', 'skip-as-word'], 'the verb use is marked for bulk review')
     assert.deepEqual(byClass('credential'), ['config/app.yaml'])
+    assert.deepEqual(byClass('personal-path'), ['src/d.js'])
     assert.deepEqual(byClass('old-id'), ['src/d.js'], 'the message ids were rewritten; the id inside a file was not')
-    for (const text of [TOKEN, 'broken', 'queue', c3.slice(0, 10)]) assert.ok(!out.stdout.includes(text), `the report carries ${text}`)
+    for (const text of [TOKEN, 'broken', 'queue', 'empty rows', HOME_PATH, c3.slice(0, 10)]) assert.ok(!out.stdout.includes(text), `the report carries ${text}`)
     const reviewed = join(root, 'all-reviewed.tsv')
     writeFileSync(reviewed, rows.map(r => `${r[4]}\truled on\n`).join(''))
     const quiet = run('python3', ['-I', SCAN, stage, '--history', 'main', '--old-ids', join(work2, 'old-commit-ids.txt'), '--reviewed', reviewed, '--fail-on-flags'])
     assert.equal(quiet.status, 0, quiet.stdout)
+  })
+
+  await t.test('the grouping report: one ruling covers a file or a commit, and exactly its members', () => {
+    const image = old => readFileSync(join(stage, 'filter-repo', 'commit-map'), 'utf8').split('\n').find(line => line.startsWith(old))?.split(' ')[1]
+    const args = ['-I', SCAN, stage, '--history', 'main', '--old-ids', join(work2, 'old-commit-ids.txt')]
+    const grouped = run('python3', [...args, '--group'])
+    assert.equal(grouped.status, 0, grouped.stderr)
+    const heads = grouped.stdout.split('\n').filter(line => /^g[0-9a-f]{15}\t/.test(line)).map(line => line.split('\t'))
+    const head = (kind, key) => heads.find(h => h[1] === kind && h[2] === key)
+    assert.equal(head('file', 'src/b.js')[3], '2')
+    assert.equal(head('file', 'src/e.js')[5], 'skip-as-word:1')
+    assert.equal(head('commit', image(c3))[3], '5', 'quotes in b and c, rude quotes in b and e, the credential')
+    for (const text of [TOKEN, 'broken', 'queue', 'empty rows', HOME_PATH]) assert.ok(!grouped.stdout.includes(text), `the grouped report carries ${text}`)
+    const reviewed = join(root, 'group-reviewed.tsv')
+    writeFileSync(reviewed, `${head('file', 'src/b.js')[0]}\truled on as a file\n`)
+    const after = run('python3', [...args, '--reviewed', reviewed])
+    const paths = after.stdout.trim().split('\n').slice(1).map(line => line.split('\t')[2])
+    assert.ok(!paths.includes('src/b.js'), 'the file ruling covers its flags')
+    assert.ok(paths.includes('src/c.js') && paths.includes('src/e.js'), 'and nothing else')
   })
 
   await t.test('the guard refuses an unreviewed flag, then accepts once it is reviewed', () => {
@@ -119,10 +142,11 @@ test('filter-once, ff-report, scan and the guard on a synthetic history', { skip
     const refused = run('git', ['push', pub, 'main'], { cwd: stage })
     assert.notEqual(refused.status, 0)
     assert.match(refused.stderr, /public-history guard: refused refs\/heads\/main/)
-    assert.match(refused.stderr, /old-id\thistory\tsrc\/d\.js\t1\t/)
-    const fp = refused.stderr.match(/old-id\thistory\tsrc\/d\.js\t1\t([0-9a-f]{16})/)[1]
+    assert.match(refused.stderr, /personal-path\thistory\tsrc\/d\.js\t2\t/)
+    const fp = refused.stderr.match(/personal-path\thistory\tsrc\/d\.js\t2\t([0-9a-f]{16})/)[1]
     const reviewed = join(root, 'reviewed.tsv')
-    writeFileSync(reviewed, `${fp}\tthe reference is to a published commit; ruled fine\n`)
+    // The old id on line 1 is left unreviewed: ids inside files do not block (#10848872).
+    writeFileSync(reviewed, `${fp}\truled on\n`)
     git(stage, 'config', 'publichistory.reviewed', reviewed)
     const accepted = run('git', ['push', pub, 'main'], { cwd: stage })
     assert.equal(accepted.status, 0, accepted.stderr)
@@ -139,7 +163,35 @@ test('filter-once, ff-report, scan and the guard on a synthetic history', { skip
     git(clone, 'config', 'publichistory.oldIds', join(work2, 'old-commit-ids.txt'))
     const refused = run('git', ['push', pub, 'main:refs/heads/unfiltered'], { cwd: clone })
     assert.notEqual(refused.status, 0)
-    assert.match(refused.stderr, new RegExp(`old-id\\tcommit\\t${c5}\\t0\\t`))
+    assert.match(refused.stderr, new RegExp(`old-commit\\tcommit\\t${c5}\\t0\\t`))
     assert.equal(run('git', ['rev-parse', '--verify', '-q', 'refs/heads/unfiltered'], { cwd: pub }).status, 1, 'nothing was pushed')
+  })
+
+  await t.test('translate-ids rewrites old ids in the current files, reports what it cannot map, and leaves other hex alone', () => {
+    git(src, 'checkout', '-q', '-b', 'side')
+    const side = commit(src, { 'side.md': 'never merged\n' }, 'side work')
+    git(src, 'checkout', '-q', 'main')
+    const c6 = commit(src, { 'docs/ids.md': `full ${c3}\nshort ${c2.slice(0, 8)}\nside ${side.slice(0, 9)}\ncolour ffffffff\n` }, 'notes with ids')
+    const work4 = join(root, 'w4'), st = join(work4, 'stage.git')
+    assert.equal(run('sh', [FILTER, src, c6, work4, agentsBlob, claudeBlob]).status, 0)
+    const map = new Map(readFileSync(join(st, 'filter-repo', 'commit-map'), 'utf8').trim().split('\n').slice(1).map(line => line.split(' ')))
+    const oldIdFlags = () => run('python3', ['-I', SCAN, st, '--tree', 'main', '--old-ids', join(work4, 'old-commit-ids.txt')]).stdout.split('\n').filter(line => line.startsWith('old-id\t')).length
+    assert.equal(oldIdFlags(), 3, 'before: docs/ids.md and src/d.js carry old ids')
+    const tipBefore = git(st, 'rev-parse', 'main')
+    const dry = run('python3', ['-I', TRANSLATE, st, join(st, 'filter-repo', 'commit-map'), join(work4, 'source-commit-ids.txt'), '--dry-run'])
+    assert.equal(dry.status, 0, dry.stderr)
+    assert.equal(git(st, 'rev-parse', 'main'), tipBefore, 'a dry run commits nothing')
+    const done = run('python3', ['-I', TRANSLATE, st, join(st, 'filter-repo', 'commit-map'), join(work4, 'source-commit-ids.txt')])
+    assert.equal(done.status, 0, done.stderr)
+    assert.equal(git(st, 'rev-parse', 'main^'), tipBefore, 'one ordinary commit on top')
+    const rows = done.stdout.trim().split('\n').slice(1).map(line => line.split('\t'))
+    assert.deepEqual(rows.filter(r => r[1] === 'docs/ids.md').map(r => [r[0], r[2], r[3], r[4]]), [
+      ['rewrite', '1', c3, map.get(c3)],
+      ['rewrite', '2', c2.slice(0, 8), map.get(c2).slice(0, 8)],
+      ['unmapped', '3', side.slice(0, 9), '-'],
+    ])
+    assert.equal(git(st, 'show', 'main:docs/ids.md'), `full ${map.get(c3)}\nshort ${map.get(c2).slice(0, 8)}\nside ${side.slice(0, 9)}\ncolour ffffffff`)
+    assert.equal(git(st, 'diff', '--name-only', 'main^', 'main'), 'docs/ids.md\nsrc/d.js')
+    assert.equal(oldIdFlags(), 0, 'after: no old id is left in the current files')
   })
 })

@@ -21,7 +21,8 @@
 #   - nothing else changes and no commit is pruned (#4154798);
 #   - abbreviated commit ids in messages are rewritten (git-filter-repo default).
 # Writes WORKDIR/old-commit-ids.txt (the pre-filter ids, for the pre-push guard)
-# beside git-filter-repo's commit-map. Both are private artifacts.
+# and WORKDIR/source-commit-ids.txt (every commit in SOURCE, for translate-ids.py)
+# beside git-filter-repo's commit-map. All are private artifacts.
 set -eu
 [ $# -eq 5 ] || { echo "usage: filter-once.sh SOURCE PIN WORKDIR AGENTS_BLOB CLAUDE_BLOB" >&2; exit 2; }
 SOURCE=$1 PIN=$2 WORK=$3 AGENTS_BLOB=$4 CLAUDE_BLOB=$5
@@ -34,6 +35,8 @@ PIN=$(git rev-parse --verify "$PIN^{commit}")
 for blob in "$AGENTS_BLOB" "$CLAUDE_BLOB"; do
   [ "$(git cat-file -t "$blob" 2>/dev/null)" = blob ] || { echo "guidance blob $blob is not a blob in $SOURCE" >&2; exit 2; }
 done
+# Every commit the source holds, so ids of commits left out can be reported, not guessed.
+git rev-list --all > "$WORK/source-commit-ids.txt"
 # Only the pinned history goes in; every other ref is removed before filtering.
 git for-each-ref --format='%(refname)' | while read -r ref; do git update-ref -d "$ref"; done
 git update-ref refs/heads/main "$PIN"
