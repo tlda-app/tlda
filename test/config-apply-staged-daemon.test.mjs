@@ -178,6 +178,9 @@ test('failed fake supervisor verification returns failure and restores the omitt
   const { steps, write, observe } = await preparedFiles(f)
   const original = observe()
   const previous = { label, loaded: true }, next = { label, previous }
+  const source = join(f.dir, 'source.md'), outbox = join(f.dir, 'outbox')
+  writeFileSync(source, 'original draft')
+  writeFileSync(outbox, 'queued input')
   let running = previous
   await assert.rejects(transitionLaunchdJob(next, 'update', {
     install: async job => {
@@ -187,13 +190,20 @@ test('failed fake supervisor verification returns failure and restores the omitt
     bootstrap: async job => { running = job },
     verify: async job => {
       assert.equal(running, job)
-      if (job === next) throw new Error('fixture: missing welcome')
+      if (job === next) {
+        // Independent work arrives while the supervisor is awaiting readiness.
+        writeFileSync(source, 'continued draft')
+        writeFileSync(outbox, 'additional queued input')
+        throw new Error('fixture: missing welcome')
+      }
       assert.deepEqual(observe(), original)
     },
     beforeRollback: async () => { for (const row of steps({ rollbackAfter: 2 })) write(row) },
   }), /fixture: missing welcome/)
   assert.deepEqual(observe(), original)
   assert.equal(running, previous)
+  assert.equal(readFileSync(source, 'utf8'), 'continued draft')
+  assert.equal(readFileSync(outbox, 'utf8'), 'additional queued input')
 })
 
 test('reject changed bytes or permissions in either file before producing any forward or rollback step', async t => {
@@ -319,4 +329,71 @@ test('CLI detects owner edit between snapshot and output and leaves the new byte
   assert.equal(readFileSync(f.plist, 'utf8'), before + '<!-- owner edit -->')
   assert.equal(readFileSync(f.daemon, 'utf8'), declaration(undefined))
   assert.deepEqual(readdirSync(f.config), ['daemon.yaml'])
+})
+
+const authorityOnly = ['--only', 'air-daemon-authority']
+
+test('ordinary apply refuses Air enrollment before any staged read, log, or job change', t => {
+  const f = fixture(t)
+  const before = inventory(f.dir)
+  const result = f.run(authorityOnly)
+  assert.notEqual(result.status, 0)
+  assert.match(result.output, /requires the deployment-owned attended installer/)
+  assert.deepEqual(inventory(f.dir), before)
+})
+
+test('Air authority dry run requires the testing role and an unprivileged native owner', t => {
+  const f = fixture(t)
+  const before = inventory(f.dir)
+  const wrong = f.run([...authorityOnly, '--dry-run', '--env', 'sibling'])
+  assert.notEqual(wrong.status, 0)
+  assert.match(wrong.output, /only the Air testing daemon/)
+  const role = f.run([...authorityOnly, '--dry-run', '--env', 'testing'])
+  assert.notEqual(role.status, 0)
+  assert.match(role.output, /Darwin owner|fixed owner configuration/)
+  assert.deepEqual(inventory(f.dir), before)
+})
+
+test('Air authority cannot be supplied a source, path, override or second role', t => {
+  const f = fixture(t)
+  const before = inventory(f.dir)
+  for (const args of [
+    [...authorityOnly, '--from', f.staged], [...authorityOnly, '--role-root', f.dir],
+    [...authorityOnly, '--teaching-override'], [...authorityOnly, '--only', label],
+    ['--only', 'imac-role', ...authorityOnly], ['--only=air-daemon-authority'],
+  ]) {
+    const result = f.run([...args, '--dry-run'])
+    assert.notEqual(result.status, 0)
+    assert.match(result.output, /accepts only --only air-daemon-authority/)
+    assert.deepEqual(inventory(f.dir), before)
+  }
+})
+
+test('ordinary CLI evaluates only the inspected inputs in an isolated owner-observation fixture', t => {
+  const module = new URL('./fixtures/air-authority/observer.mjs', import.meta.url).href
+  const preload = 'data:text/javascript,' + encodeURIComponent('import {installFixture} from ' + JSON.stringify(module) + ';installFixture()')
+  const f = fixture(t)
+  for (const [observations, status, reason, opened] of [
+    [{}, 0, /fixture: ordinary-v2 receipt/, true],
+    [{ machineId: 'air' }, 0, /fixture: ordinary-v2 receipt/, true],
+    [{ identity: 'mini' }, 1, /installed air machine declaration/, false],
+    [{ machineId: 'imac' }, 1, /installed air machine declaration/, false],
+    [{ daemon: false }, 1, /testing daemon/, false],
+    [{ euid: 0 }, 1, /unprivileged Darwin owner/, false],
+    [{ manager: 'Background' }, 1, /configuration is not applied/, false],
+    [{ partial: true }, 1, /installation incomplete/, false],
+    [{ malformed: true }, 1, /Incomplete installed authority inspection/, false],
+    [{ version: 1 }, 1, /protocol version 2/, true],
+    [{ protected: true }, 1, /protected teaching window/, true],
+    [{ drift: true }, 1, /changed during inspection/, true],
+  ]) {
+    writeFileSync(join(f.dir, 'observations.json'), JSON.stringify(observations))
+    const before = inventory(f.dir)
+    const result = f.run([...authorityOnly, '--dry-run'], ['--import', preload])
+    assert.equal(result.status, status, result.output)
+    assert.match(result.output, reason)
+    assert.equal(result.output.includes('fixture: opened pinned evaluator'), opened, result.output)
+    assert.equal(result.output.includes('Read-only inspection of com.tlda.fleet-daemon.testing'), status === 0)
+    assert.deepEqual(inventory(f.dir), before)
+  }
 })

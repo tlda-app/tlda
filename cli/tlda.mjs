@@ -297,6 +297,8 @@ COMMAND_HELP.classroom += '\n\n  Add an assignment to an existing course:\n    t
 COMMAND_HELP.classroom += '\n\n  Return to marking:\n    tlda classroom login --course <id> [--assignment <id>] [--login <instructor university login>] [--instructor-token-out <new-private-path>]\n    Omit --assignment only when the course has one assignment with a solution book destination.\n    Explicit --instructor-token-out rotates the selected instructor credential into a new 0600 file for setup --instructor-token-file; an existing path is refused before recovery.'
 COMMAND_HELP.config += '\n\n  On an installed iMac role, --only imac-role --from <reviewed-server.yaml>\n  applies a supported server configuration change. --role-root <absolute role root>\n  selects that installed role; omitted keeps ~/apps/tlda. The CLI must run from\n  the selected role checkout on main. --dry-run shows the plan. Applying restarts\n  only the loops owned by its existing IMAC_ROLE_LISTENERS declaration.'
 COMMAND_HELP.config += '\n  Enabling an absent Classroom publication input requires\n  --publication-baseline <absolute existing local manifest>\n  --expect-publication-baseline <reviewed SHA-256>. Review the actual publication\n  against retained room history before choosing the baseline. The hash pins\n  reviewed bytes, not provenance or permission to reassign history. Withdrawal\n  remains supported; every subsequent enable needs the same explicit review.'
+COMMAND_HELP.config += '\n\n  --only air-daemon-authority --dry-run inspects the fixed Air testing authority\n  from the owner session. The attended deployment installer is not connected.'
+
 COMMAND_HELP.config += '\n\n  --only fly-readers --from <deployment-owned server.yaml>\n  --expect-server <installed SHA-256> --expect-daemon <installed SHA-256>\n  applies only classroomReaderUrls through the configured guarded Fly receiver.\n  Both installed hashes are required. --dry-run reads and validates without cutover.'
 COMMAND_HELP.config += '\n  --authorize-cloud-account <new-machine> explicitly authorizes a new Claude\n  account directory through the provider browser login before role changes.\n  Existing native logins are reused; prior credentials or account profiles are not replaced.'
 COMMAND_HELP.link += '\n\n  New projects require --approval-id <Skip-message-id> for an agent, or\n  --actor <human-name-or-id> for a human caller. Agent environments supply\n  their own identity and cannot replace it with --actor. Existing-project\n  relinks need no creation approval. Use a Markdown file in an existing\n  project for drafts, reports, and discussion notes.'
@@ -2891,6 +2893,18 @@ async function previewStagedDaemon(file, only) {
 async function cmdConfigApply() {
   const dryRun = hasFlag('dry-run')
   const only = getFlag('only')
+  if (getFlagAll('only').includes('air-daemon-authority') || args.includes('--only=air-daemon-authority')) {
+    const flags = args.slice(2).filter(value => value !== '--dry-run')
+    if (flags.length !== 2 || flags[0] !== '--only' || flags[1] !== 'air-daemon-authority'
+        || args.length !== (dryRun ? 5 : 4)) {
+      throw new Error('Air authority accepts only --only air-daemon-authority and optional --dry-run')
+    }
+    // No privileged or mutating operation is wired to this selector.
+    if (!dryRun) throw new Error('Air authority installation requires the deployment-owned attended installer, which is not connected')
+    const { inspectAirDaemonAuthority } = await import('./lib/air-daemon-authority.mjs')
+    console.log(await inspectAirDaemonAuthority(getActiveEnvName()))
+    return
+  }
   // A Fly reader apply checks the guard after resolving its actual deployment.
   if (!dryRun && only !== 'fly-readers') await requireTeachingOperation('config-apply', cliTeachingOverride())
   if (only !== 'imac-role' && only !== 'fly-readers') {
