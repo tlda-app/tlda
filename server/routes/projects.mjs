@@ -2447,6 +2447,47 @@ function openedSpan(model, open) {
   return { start: span.start, end: span.end, region, label: row.label ? { key: row.label.key, text: region.slice(row.label.start, row.label.end) } : null, attach: row.attach }
 }
 
+// After an opened-token apply or its undo, the stored model still describes
+// the revision before the edit: its offsets, and the revision the next edit is
+// pinned to. Re-derive it from the file as submitted, over the same region
+// shifted by the edit's change in length, so the next edit opens offsets that
+// are true at the head it is pinned to. Refreshing only the pin would apply the
+// old offsets to the new text. Only a model that was at the edit's base
+// revision is re-derived; any other is left for the region check to refuse.
+async function rederiveOutlineModel(name, slug, base, submitted, edit) {
+  if (!slug) return { rederived: false, reason: 'the edit names no outline' }
+  const model = await readOutlineModel(name, slug)
+  if (model.revision !== base) return { rederived: false, reason: `the outline is at ${model.revision}, not the edit's base ${base}` }
+  const start = model.regionStart
+  const end = start + outlineRegionLeaves(model).region.length + (edit.text.length - edit.original.length)
+  const region = edit.text.slice(start, end)
+  const next = buildModel(region, structuralLeaves(region))
+  assertRoundTrip(next, region)
+  const lineCol = (offset) => {
+    const before = edit.text.slice(0, offset)
+    return { line: before.split('\n').length, col: offset - (before.lastIndexOf('\n') + 1) }
+  }
+  const s = lineCol(start), e = lineCol(end)
+  Object.assign(next, {
+    regionFile: model.regionFile,
+    span: { startLine: s.line, startCol: s.col, endLine: e.line, endCol: e.col },
+    regionStart: start,
+    regionEnd: end,
+    revision: submitted,
+  })
+  await writeOutlineModel(name, slug, next)
+  return { rederived: true, revision: submitted }
+}
+
+async function rederiveAfterSubmit(name, slug, base, submitted, edit) {
+  if (submitted.status >= 300 || !submitted.body?.ok || !submitted.body?.revision) return { rederived: false, reason: 'nothing was written' }
+  try {
+    return await rederiveOutlineModel(name, slug, base, submitted.body.revision, edit)
+  } catch (error) {
+    return { rederived: false, reason: String(error?.message || error) }
+  }
+}
+
 async function submitOpenedFile(req, name, path, content, expectedRevision) {
   const daemon = req.app?.locals?.sourceRoomDaemon
   if (!daemon?.submitFiles) throw Object.assign(new Error('source-room Git submission is not configured'), { status: 503 })
@@ -2466,7 +2507,8 @@ router.post('/:name/outline-apply', requireOperatorWrite, async (req, res) => {
       }
       const edit = openedEdit(current, { start: u.start, end: u.end }, u.text)
       const submitted = await submitOpenedFile(req, name, u.file, edit.text, u.expectedRevision)
-      return res.status(submitted.status).json({ ...submitted.body, undone: { file: u.file, start: u.start, end: edit.newSpan.end } })
+      const outline = await rederiveAfterSubmit(name, u.slug, u.expectedRevision, submitted, { original: current, text: edit.text })
+      return res.status(submitted.status).json({ ...submitted.body, undone: { file: u.file, start: u.start, end: edit.newSpan.end }, outline })
     }
     const model = await readOutlineModel(name, body.slug)
     if (body.editedMd !== undefined) {
@@ -2485,7 +2527,7 @@ router.post('/:name/outline-apply', requireOperatorWrite, async (req, res) => {
     const current = await readAcceptedText(name, revision, model.regionFile)
     const regionEnd = model.regionStart + span.region.length
     if (current.slice(model.regionStart, regionEnd) !== span.region) {
-      return res.status(409).json({ error: `${model.regionFile}: the outlined region is not at offsets ${model.regionStart}-${regionEnd} in the accepted source at ${revision}; reopen the span` })
+      return res.status(409).json({ error: `${model.regionFile}: the outlined region is not at offsets ${model.regionStart}-${regionEnd} in the accepted source at ${revision}${model.revision && model.revision !== revision ? ` (the outline is at ${model.revision})` : ''}; reopen the span`, written: false })
     }
     const fileSpan = { start: model.regionStart + span.start, end: model.regionStart + span.end }
     if (body.open.part === 'attach') {
@@ -2503,9 +2545,10 @@ router.post('/:name/outline-apply', requireOperatorWrite, async (req, res) => {
     if (body.mode !== 'apply') return res.json({ ...answer, mode: 'preview', written: false })
     const submitted = await submitOpenedFile(req, name, model.regionFile, edit.text, revision)
     if (submitted.status >= 300 || !submitted.body?.ok) return res.status(submitted.status).json({ ...submitted.body, ...answer, written: false })
+    const outline = await rederiveAfterSubmit(name, body.slug, revision, submitted, { original: current, text: edit.text })
     res.status(submitted.status).json({
-      ...submitted.body, ...answer, mode: 'apply', written: true,
-      undo: { file: model.regionFile, start: edit.newSpan.start, end: edit.newSpan.end, expect: edit.after, text: edit.before, expectedRevision: submitted.body.revision },
+      ...submitted.body, ...answer, mode: 'apply', written: true, outline,
+      undo: { slug: body.slug, file: model.regionFile, start: edit.newSpan.start, end: edit.newSpan.end, expect: edit.after, text: edit.before, expectedRevision: submitted.body.revision },
     })
   } catch (error) {
     res.status(error.status || 500).json({ error: error.message })

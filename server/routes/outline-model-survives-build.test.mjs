@@ -19,7 +19,7 @@ const tools = (() => {
   try { execFileSync('latex', ['--version'], { stdio: 'ignore' }); execFileSync('dvisvgm', ['--version'], { stdio: 'ignore' }); return null } catch { return 'latex and dvisvgm are needed to build the synthetic paper' }
 })()
 
-test('the outline model survives the build its apply starts: the next preview finds it', { skip: tools || false, timeout: 300_000 }, async t => {
+test('the outline model survives the build its apply starts: the next preview reads a model at the new head', { skip: tools || false, timeout: 300_000 }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'outline-model-build-'))
   const server = await startServer({ port: await unusedPort(), projectsDir: join(root, 'projects'), fleetDb: join(root, 'fleet.db') })
   t.after(async () => { await stopServer(server); rmSync(root, { recursive: true, force: true }) })
@@ -57,6 +57,9 @@ test('the outline model survives the build its apply starts: the next preview fi
 
   const after = await json(await fetch(`${api}/outline-model?slug=${slug}`))
   assert.equal(after.status, 200, `the model is still there after the build: ${JSON.stringify(after.body)}`)
+  assert.equal(after.body.revision, head, 'the model was re-derived at the head the apply wrote')
   const preview = await json(await post(`${api}/outline-apply`, { slug, open: sentence, text: 'We bound the bias.', mode: 'preview', expectedRevision: after.body.revision }))
-  assert.notEqual(preview.status, 404, `the next preview finds its model: ${JSON.stringify(preview.body)}`)
+  assert.equal(preview.status, 200, `the next preview is answered: ${JSON.stringify(preview.body)}`)
+  assert.equal(preview.body.before, 'We bound the bias first.')
+  assert.equal(preview.body.written, false)
 })

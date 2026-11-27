@@ -261,3 +261,82 @@ test('a person inserts a label at an unlabelled row through ＋label: preview, a
   await settle(() => /undone/.test(document.querySelector('.ol-opened-applied')?.textContent || ''), 'the undo')
   assert.equal(await accepted(), TEX, 'undo restores the exact bytes')
 })
+
+// After an apply, the next edit in the same outline is pinned to the head the
+// apply wrote and opens offsets that are true there. The outline used to keep
+// the revision it was opened at, so every edit after the first, even after an
+// undo, was refused as a stale base.
+async function openTerm(press: (el: Element) => Promise<void>, settle: (pred: () => boolean, what: string) => Promise<void>) {
+  if (!document.querySelector('.ol-depth-glance')) {
+    await press(document.querySelector('.ol-tab-depth')!)
+    await settle(() => Boolean(document.querySelector('.ol-depth-glance')), 'the depth view')
+  }
+  if (document.querySelectorAll('.ol-depth-link').length !== 5) {
+    await press(document.querySelector('.ol-depth-row .ol-depth-caret')!)
+    await settle(() => document.querySelectorAll('.ol-depth-link').length === 5, 'the five links')
+  }
+  if (document.querySelectorAll('.ol-depth-summand').length !== 3) {
+    await press(document.querySelectorAll('.ol-depth-link .ol-depth-caret')[2])
+    await settle(() => document.querySelectorAll('.ol-depth-summand').length === 3, 'link 3\'s three terms')
+  }
+  await press(document.querySelectorAll('.ol-open-summand')[1])
+}
+
+async function applyOpened(press: (el: Element) => Promise<void>, settle: (pred: () => boolean, what: string) => Promise<void>) {
+  await press(document.querySelector('.ol-preview')!)
+  await settle(() => Boolean(document.querySelector('.ol-opened-diff') || document.querySelector('.ol-opened-error')), 'the preview')
+  assert.equal(document.querySelector('.ol-opened-error')?.textContent ?? null, null, 'the preview is answered')
+  await press(document.querySelector('.ol-apply')!)
+  await settle(() => Boolean(document.querySelector('.ol-opened-applied') || document.querySelector('.ol-opened-error')), 'the apply')
+  assert.equal(document.querySelector('.ol-opened-error')?.textContent ?? null, null, 'the apply is accepted')
+}
+
+const closeOpened = (press: (el: Element) => Promise<void>) => press(document.querySelector('.ol-opened [title="Close"]')!)
+
+test('the same outline takes a second edit after apply and undo: apply → undo → apply is accepted', async (t) => {
+  const { accepted, settle, press, textarea, type } = await mount(t, CHOSEN_DEPTH_PAPER, PASSAGE_SPAN)
+  const src = CHOSEN_DEPTH_PAPER['main.tex']
+  const term = "\\tfrac{h^2}{2} f''(x)\\int u^2K(u)\\,du"
+  const edited = "\\tfrac{h^2}{2}\\mu_2(K) f''(x)"
+  await settle(() => document.querySelectorAll('.ol-eq-row').length === 1, 'the outline view')
+
+  await openTerm(press, settle)
+  await type(edited)
+  await applyOpened(press, settle)
+  await press(document.querySelector('.ol-undo')!)
+  await settle(() => /undone/.test(document.querySelector('.ol-opened-applied')?.textContent || ''), 'the undo')
+  assert.equal(await accepted(), src)
+  await closeOpened(press)
+
+  await openTerm(press, settle)
+  assert.equal(textarea().value, term, 'the reopened term is read at the new head')
+  await type(edited)
+  await applyOpened(press, settle)
+  const at = src.indexOf(term)
+  assert.equal(await accepted(), src.slice(0, at) + edited + src.slice(at + term.length))
+})
+
+test('the same outline takes the next edit after an apply: a sentence, then a term past it, both accepted and both kept', async (t) => {
+  const { accepted, settle, press, textarea, type } = await mount(t, CHOSEN_DEPTH_PAPER, PASSAGE_SPAN)
+  const src = CHOSEN_DEPTH_PAPER['main.tex']
+  const term = "\\tfrac{h^2}{2} f''(x)\\int u^2K(u)\\,du"
+  const edited = "\\tfrac{h^2}{2}\\mu_2(K) f''(x)"
+  const sentence = 'We bound the bias of the local estimator before turning to its variance.'
+  await settle(() => document.querySelectorAll('.ol-eq-row').length === 1, 'the outline view')
+  await press(document.querySelector('.ol-tab-depth')!)
+  await settle(() => document.querySelectorAll('.ol-depth-paragraph').length === 2, 'the paragraphs')
+  await press(document.querySelector('.ol-depth-paragraph .ol-depth-caret')!)
+  await settle(() => document.querySelectorAll('.ol-depth-sentence').length === 2, 'paragraph 1\'s two sentences')
+  await press(document.querySelectorAll('.ol-open-sentence')[0])
+  assert.equal(textarea().value, sentence)
+  // Shorter than the sentence it replaces: everything after it moves.
+  await type('We bound the bias first.')
+  await applyOpened(press, settle)
+  await closeOpened(press)
+
+  await openTerm(press, settle)
+  assert.equal(textarea().value, term, 'the term is read at offsets true at the new head, past the shortened sentence')
+  await type(edited)
+  await applyOpened(press, settle)
+  assert.equal(await accepted(), src.replace(sentence, 'We bound the bias first.').replace(term, edited))
+})

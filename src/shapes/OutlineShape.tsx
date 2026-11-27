@@ -78,15 +78,19 @@ export function OutlineComponent({ shape }: { shape: any }) {
   const [depth, setDepth] = useState<DepthModel | null>(null)
   const [opened, setOpened] = useState<Opened | null>(null)
 
-  const load = useCallback(() => {
-    setStatus('loading')
+  // `keepOpened` is the refresh after an opened-token apply or undo: the server
+  // has re-derived the model at the new head, so the next opened token must be
+  // read from it (its offsets and the revision it pins), while the panel that
+  // just applied stays up to offer its undo.
+  const load = useCallback((keepOpened = false) => {
+    if (!keepOpened) setStatus('loading')
     fetch(`/api/projects/${encodeURIComponent(doc)}/outline-model?slug=${encodeURIComponent(slug)}`)
       .then(async (r) => {
         if (!r.ok) throw new Error(`outline-model ${r.status}`)
         const j = await r.json()
         setRows(parseOutlineMd(j.markdown || ''))
         setDepth({ revision: j.revision || null, displays: Array.isArray(j.displays) ? j.displays : [], prose: Array.isArray(j.prose) ? j.prose : [] })
-        setOpened(null)
+        if (!keepOpened) setOpened(null)
         setStatus('ready')
         setDirty(false)
         setApply(null)
@@ -294,7 +298,7 @@ export function OutlineComponent({ shape }: { shape: any }) {
         </div>
 
         {opened && status === 'ready' && (
-          <OpenedPanel doc={doc} slug={slug} opened={opened} setOpened={setOpened} />
+          <OpenedPanel doc={doc} slug={slug} opened={opened} setOpened={setOpened} onWritten={() => load(true)} />
         )}
 
         {/* footer / apply */}
@@ -471,7 +475,7 @@ function DepthView({ depth, rows, onOpen }: { depth: DepthModel | null; rows: Ro
   )
 }
 
-function OpenedPanel({ doc, slug, opened, setOpened }: { doc: string; slug: string; opened: Opened; setOpened: (o: Opened | null) => void }) {
+function OpenedPanel({ doc, slug, opened, setOpened, onWritten }: { doc: string; slug: string; opened: Opened; setOpened: (o: Opened | null) => void; onWritten: () => void }) {
   const post = async (body: any) => {
     const r = await fetch(`/api/projects/${encodeURIComponent(doc)}/outline-apply`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
@@ -486,10 +490,13 @@ function OpenedPanel({ doc, slug, opened, setOpened }: { doc: string; slug: stri
       ? { undo: opened.applied.undo, mode: 'apply' }
       : { slug, open: opened.open, text: opened.text, mode: what, expectedRevision: opened.revision }
     post(body)
-      .then((j) => setOpened({
-        ...opened, busy: false, error: undefined,
-        ...(what === 'preview' ? { preview: j } : what === 'apply' ? { applied: j, preview: j } : { undone: j }),
-      }))
+      .then((j) => {
+        setOpened({
+          ...opened, busy: false, error: undefined,
+          ...(what === 'preview' ? { preview: j } : what === 'apply' ? { applied: j, preview: j } : { undone: j }),
+        })
+        if (what !== 'preview') onWritten()
+      })
       .catch((e) => setOpened({ ...opened, busy: false, error: String(e?.message || e) }))
   }
   const dim = 'rgba(127,127,127,0.6)'
