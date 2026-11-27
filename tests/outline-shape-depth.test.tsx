@@ -234,3 +234,30 @@ test('the depth view: a paragraph expands to sentences and a sentence to clauses
   await settle(() => /undone/.test(document.querySelector('.ol-opened-applied')?.textContent || ''), 'the undo')
   assert.equal(await accepted(), src)
 })
+
+test('a person inserts a label at an unlabelled row through ＋label: preview, apply only that insertion, undo; a used key is refused', async (t) => {
+  const { accepted, settle, press, textarea, type } = await mount(t, { 'main.tex': TEX }, { file: 'main.tex', startLine: 4, startCol: 0, endLine: 10, endCol: 22 })
+  await settle(() => document.querySelectorAll('.ol-eq-row').length === 2, 'the display\'s two rows')
+  assert.equal(document.querySelectorAll('.ol-add-label').length, 1, 'only the unlabelled row offers ＋label')
+
+  await press(document.querySelector('.ol-add-label')!)
+  assert.equal(textarea().value, '\\label{}', 'the opened text is a label to fill in')
+  assert.match(document.querySelector('.ol-opened')!.textContent!, /new label for row 2/)
+
+  await type('\\label{eq:first}')
+  await press(document.querySelector('.ol-preview')!)
+  await settle(() => Boolean(document.querySelector('.ol-opened-error')), 'the refusal')
+  assert.match(document.querySelector('.ol-opened-error')!.textContent!, /eq:first\} is already used at main\.tex:7/)
+  assert.equal(await accepted(), TEX, 'a refused key writes nothing')
+
+  await type('\\label{eq:second}')
+  await press(document.querySelector('.ol-preview')!)
+  await settle(() => Boolean(document.querySelector('.ol-opened-diff')), 'the preview')
+  assert.equal(await accepted(), TEX, 'preview writes nothing')
+  await press(document.querySelector('.ol-apply')!)
+  await settle(() => Boolean(document.querySelector('.ol-opened-applied')), 'the apply')
+  assert.equal(await accepted(), TEX.replace('&\\le g(x) % loose', '&\\le g(x)\\label{eq:second} % loose'), 'only the label was inserted')
+  await press(document.querySelector('.ol-undo')!)
+  await settle(() => /undone/.test(document.querySelector('.ol-opened-applied')?.textContent || ''), 'the undo')
+  assert.equal(await accepted(), TEX, 'undo restores the exact bytes')
+})

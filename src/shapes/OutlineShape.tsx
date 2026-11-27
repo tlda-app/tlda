@@ -328,7 +328,7 @@ type Sentence = { index: number; start: number; end: number; text: string; claus
 type Paragraph = { index: number; start: number; end: number; text: string; sentences: Sentence[] }
 type DepthModel = { revision: string | null; displays: Display[]; prose: Paragraph[] }
 type OpenSpec =
-  | { leaf: string; row?: number; part?: 'row' | 'rhs' | 'lhs' | 'link' | 'summand'; link?: number; summand?: number }
+  | { leaf: string; row?: number; part?: 'row' | 'rhs' | 'lhs' | 'link' | 'summand' | 'attach'; link?: number; summand?: number }
   | { paragraph: number; sentence?: number }
 type Opened = {
   open: OpenSpec; what: string; original: string; text: string; revision: string | null
@@ -338,6 +338,10 @@ type Opened = {
 function openToken(open: OpenSpec, text: string, depth: DepthModel | null, what?: string): Opened {
   const display = 'leaf' in open && open.row !== undefined ? depth?.displays.find((d) => d.leaf === open.leaf) : null
   const row = 'leaf' in open ? display?.rows[open.row ?? -1] : undefined
+  if ('leaf' in open && open.part === 'attach') {
+    // A zero-width span at the row's attach point: the edit inserts a label.
+    return { open, what: what ?? `new label for row ${(open.row ?? 0) + 1}`, original: '', text: '\\label{}', revision: depth?.revision || null, label: 'inserted where a label attaches, after the row' }
+  }
   const label = row ? (row.label ? `\\label{${row.label.key}}` : 'no label — a label can attach after this row') : null
   const named = what ?? ('paragraph' in open ? (open.sentence === undefined ? `paragraph ${open.paragraph + 1}` : `sentence ${open.sentence + 1} of paragraph ${open.paragraph + 1}`)
     : open.row === undefined ? 'clause' : open.part === 'rhs' ? `right-hand side of row ${open.row + 1}` : `equality, row ${open.row + 1}`)
@@ -356,10 +360,12 @@ function DisplayParts({ display, level, onOpen }: { display?: Display; level: nu
           <span style={{ flex: 1, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
             {row.lhs?.text}{row.relation ? ` ${row.relation.text} ` : ''}<span style={{ background: 'rgba(124,58,237,0.08)' }}>{row.rhs?.text}</span>
           </span>
-          <span className="ol-label" style={{ color: row.label ? '#4a7' : dim, fontSize: 10 }}
-            title={row.label ? 'This row’s label' : 'This row has no label; one can attach at the end of the row'}>
-            {row.label ? `\\label{${row.label.key}}` : '＋label'}
-          </span>
+          {row.label || !Number.isInteger(row.attach)
+            ? <span className="ol-label" style={{ color: row.label ? '#4a7' : dim, fontSize: 10 }} title={row.label ? 'This row’s label' : undefined}>
+              {row.label ? `\\label{${row.label.key}}` : ''}
+            </span>
+            : <span className="ol-label ol-add-label" style={{ cursor: 'pointer', color: dim, fontSize: 10 }} title={"Insert a \\label at the end of this row"}
+              onPointerDown={(e) => { stopEventPropagation(e); onOpen({ leaf: display.leaf, row: row.index, part: 'attach' }, '') }}>＋label</span>}
           {row.row && <span className="ol-open-eq" style={{ cursor: 'pointer', color: dim, fontSize: 10 }}
             onPointerDown={(e) => { stopEventPropagation(e); onOpen({ leaf: display.leaf, row: row.index, part: 'row' }, (row.content ?? row.row)!.text) }}>open equality</span>}
           {row.rhs && <span className="ol-open-rhs" style={{ cursor: 'pointer', color: dim, fontSize: 10 }}
@@ -426,7 +432,10 @@ function DepthView({ depth, rows, onOpen }: { depth: DepthModel | null; rows: Ro
       const rel = (k: number) => links[k]?.relationBefore ?? ''
       const glance = links.length > 2 ? `${links[0].text} ${rel(1)} ⋯ ${rel(links.length - 1)} ${links[links.length - 1].text}`
         : links.length === 2 ? `${links[0].text} ${rel(1)} ${links[1].text}` : (row.content ?? row.row)?.text ?? ''
-      const labelBadge = <span className="ol-label" style={{ color: row.label ? '#4a7' : dim, fontSize: 10 }}>{row.label ? `\\label{${row.label.key}}` : ''}</span>
+      const labelBadge = row.label || !Number.isInteger(row.attach)
+        ? <span className="ol-label" style={{ color: row.label ? '#4a7' : dim, fontSize: 10 }}>{row.label ? `\\label{${row.label.key}}` : ''}</span>
+        : <span className="ol-label ol-add-label" style={{ cursor: 'pointer', color: dim, fontSize: 10 }} title={"Insert a \\label at the end of this row"}
+          onPointerDown={(e) => { stopEventPropagation(e); onOpen({ leaf: d.leaf, row: row.index, part: 'attach' }, '', `new label for row ${row.index + 1}`) }}>＋label</span>
       const linkName = (k: number) => (k === 0 ? 'left side' : `link ${k + 1}`)
       items.push({ at: (d.start ?? row.row?.start ?? 0) + row.index / 1000, node: (
         <div key={rk} style={mono}>
