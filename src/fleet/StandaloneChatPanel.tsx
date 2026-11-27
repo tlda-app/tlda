@@ -165,6 +165,19 @@ export function StandaloneChatPanel({
     return () => observer.disconnect()
   }, [editor, shapeId])
 
+  // Maximize and Restore change the element's size in the same commit. The
+  // observer above would report it only after layout, and for that one pass
+  // the chat would draw at its old size without the maximized header, a
+  // height it never really has. The log clamps its position to that height's
+  // tail, and Restore loses the row it was returning to. So the new size is
+  // written here, before anything observes the old one.
+  const maximized = maximize?.maximized
+  useLayoutEffect(() => {
+    const element = containerRef.current
+    if (!element) return
+    editor.updateShape({ id: shapeId, props: { w: element.clientWidth, h: element.clientHeight } })
+  }, [editor, shapeId, maximized])
+
   // Picking an agent on the index sets the chat's filter — the same value the
   // filter pane writes, through the same path, so choosing an agent and editing
   // the filter by hand cannot end up as two sources of truth.

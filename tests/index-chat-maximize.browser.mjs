@@ -288,11 +288,10 @@ const settle = (page, label, predicate, arg) => page.waitForFunction(predicate, 
 const overlaps = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
 const inside = (inner, outer) => inner.left >= outer.left && inner.right <= outer.right && inner.top >= outer.top && inner.bottom <= outer.bottom
 
-const RESTORE_ROW_375 = 'known, predates this case: on a 375x667 phone Restore lands on another row (also on 85b592e47)'
-for (const [device, viewport, insets, scrollTodo] of [
-  ['a 390x844 phone (emulated, notch and home indicator)', { width: 390, height: 844 }, { top: 47, bottom: 34, left: 0, right: 0 }, false],
-  ['a 375x667 phone (emulated, status bar only)', { width: 375, height: 667 }, { top: 20, bottom: 0, left: 0, right: 0 }, RESTORE_ROW_375],
-  ['desktop (control)', { width: 1280, height: 800 }, null, false],
+for (const [device, viewport, insets] of [
+  ['a 390x844 phone (emulated, notch and home indicator)', { width: 390, height: 844 }, { top: 47, bottom: 34, left: 0, right: 0 }],
+  ['a 375x667 phone (emulated, status bar only)', { width: 375, height: 667 }, { top: 20, bottom: 0, left: 0, right: 0 }],
+  ['desktop (control)', { width: 1280, height: 800 }, null],
 ]) {
   test('Maximize with the voice HUD showing on ' + device, async t => {
     const mobile = !!insets
@@ -389,17 +388,14 @@ for (const [device, viewport, insets, scrollTodo] of [
     assert.equal(await composer.inputValue(), mobile ? 'phone draft typed' : 'phone draft')
     assert.deepEqual(await chat.boundingBox(), ordinary, 'the ordinary chat is where it was')
     // The row Maximize started from is back at its offset, within subpixel
-    // rounding. On the 375x667 phone it is not, on 85b592e47 as well as here:
-    // Restore lands on another row. That predates this case and is tracked
-    // separately, so its check is a todo there.
-    await t.test('Restore returns the log to the row Maximize started from', { todo: scrollTodo }, async () => {
-      const offset = await page.evaluate(key => {
-        const log = document.querySelector('.index-top-chat .fleet-chat-log')
-        const row = log.querySelector(`[data-chat-item-key="${key}"]`)
-        return row && log.getBoundingClientRect().top + log.clientTop - row.getBoundingClientRect().top
-      }, row.key)
-      assert.ok(offset !== null && Math.abs(offset - row.offset) <= 1.5, `row ${row.key} at ${offset}, was ${row.offset}`)
-    })
+    // rounding. On the 375x667 phone the rows wrap at the ordinary width and
+    // not at the maximized one, which is what Restore has to get right.
+    const offset = await page.evaluate(key => {
+      const log = document.querySelector('.index-top-chat .fleet-chat-log')
+      const row = log.querySelector(`[data-chat-item-key="${key}"]`)
+      return row && log.getBoundingClientRect().top + log.clientTop - row.getBoundingClientRect().top
+    }, row.key)
+    assert.ok(offset !== null && Math.abs(offset - row.offset) <= 1.5, `Restore returns row ${row.key} to offset ${row.offset}; it is at ${offset}`)
     assert.deepEqual((await page.evaluate(boxes)).hud, before.hud, 'the ordinary chat\'s HUD is back where it was')
     assert.equal(await page.evaluate(() => document.documentElement.style.getPropertyValue('--index-chat-hud-top')), '')
     assert.deepEqual(sends, [])

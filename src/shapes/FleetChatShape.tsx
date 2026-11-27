@@ -3304,14 +3304,15 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
 
   // Remember a logical row and offset across the temporary index view. Sensor
   // scrollTop alone is meaningless here: the list recentres the sensor.
-  const beforeMaximize = useRef<{ resetKey: string; anchor: ReturnType<typeof anchorChatScrollPosition> } | null>(null)
+  const beforeMaximize = useRef<{ resetKey: string; anchor: ReturnType<typeof anchorChatScrollPosition>; anchorHeight?: number } | null>(null)
   useLayoutEffect(() => {
     if (!indexMaximized && !beforeMaximize.current) return
     const heightOf = (k: string) => heightByKeyRef.current.get(k) ?? ANCHORED_ESTIMATED_ROW_HEIGHT
     if (indexMaximized) {
       if (!beforeMaximize.current) {
         const following = tailModeRef.current && !pendingDepartureRef.current
-        beforeMaximize.current = { resetKey, anchor: following ? null : anchorChatScrollPosition(itemKeys, heightOf, modelTopRef.current) }
+        const anchor = following ? null : anchorChatScrollPosition(itemKeys, heightOf, modelTopRef.current)
+        beforeMaximize.current = { resetKey, anchor, anchorHeight: anchor ? heightByKeyRef.current.get(anchor.anchorKey) : undefined }
       }
       return
     }
@@ -3321,6 +3322,14 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     if (!saved.anchor) {
       scrollToTail()
       return
+    }
+    // The offset was taken inside the anchor row at the width the panel
+    // returns to. While maximized the row was measured at another width, and
+    // measured back at this one it would count as growth above the reader
+    // and push the reader down. Its height at this width is the one it had.
+    if (saved.anchorHeight !== undefined && heightByKeyRef.current.get(saved.anchor.anchorKey) !== saved.anchorHeight) {
+      heightByKeyRef.current.set(saved.anchor.anchorKey, saved.anchorHeight)
+      setHeightVersion(version => version + 1)
     }
     const start = chatScrollStartOf(itemKeys, heightOf, saved.anchor.anchorKey)
     if (start === null) return
