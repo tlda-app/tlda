@@ -111,7 +111,12 @@ test('a rename runs all four phases: the server moves, the daemon follows, clien
 test('phase 0 refuses, changing nothing: offline daemon, daemon without the RPC, queued build, primary book', async t => {
   const offline = await world(t, { daemon: 'offline' })
   let before = offline.snapshot()
-  await assert.rejects(offline.operation({ from: 'deck-a', to: 'deck-b' }), /deck-a → deck-b refused, nothing changed: the checkout b1 is linked on mini:testing, which is not connected/)
+  await assert.rejects(offline.operation({ from: 'deck-a', to: 'deck-b' }), error => {
+    assert.match(error.message, /deck-a → deck-b refused, nothing changed: the checkout b1 is linked on mini:testing, which is not connected/)
+    assert.equal(error.resumable, false, 'nothing changed; a re-run is not what finishes it')
+    return true
+  })
+  await assert.rejects(offline.operation({ from: 'deck-a', to: 'Deck B' }), error => error.resumable === false && /is not a project name/.test(error.message))
   assert.deepEqual(offline.snapshot(), before)
   assert.deepEqual(offline.events, [])
   await closeProjectStore()
@@ -142,6 +147,7 @@ test('a stop between phase 1 and phase 2 leaves the daemon not followed; the sam
   await assert.rejects(w.operation({ from: 'deck-a', to: 'deck-b' }), error => {
     assert.match(error.message, /deck-a → deck-b: the server has renamed deck-a to deck-b, but the daemon mini:testing has not followed for checkout b1 at \/work\/deck-a: connection lost\. The same rename, run again, finishes it\./)
     assert.equal(error.phase, 'phase-2')
+    assert.equal(error.resumable, true, 'the same request finishes it')
     return true
   })
   assert.deepEqual(await resolveProjectName('deck-a'), { current: 'deck-b', former: true }, 'old-name requests resolve to the new name meanwhile (S2)')

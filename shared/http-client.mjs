@@ -65,6 +65,7 @@ export async function tldaFetch(path, options = {}) {
     const msg = typeof data === 'object' ? data?.error || text : text
     const err = new Error(msg || `HTTP ${res.status}`)
     err.status = res.status
+    err.body = data
     throw err
   }
 

@@ -149,7 +149,7 @@ const PROJECT_COMMANDS = [
   ['status', 'Build status'],
   ['errors', 'LaTeX errors/warnings'],
   ['list', 'List projects'],
-  ['rename', 'Rename a project display title or linked directory'],
+  ['rename', 'Rename a project, its display title, or its linked directory'],
   ['share', 'Print a shareable read-only URL'],
   ['delete', 'Delete a project'],
   ['scratch', 'Publish a scratch .md'],
@@ -279,7 +279,7 @@ const COMMAND_HELP = {
   'clear-cache': 'tlda project clear-cache <name> [--dry-run]\n\n  Delete the compiler caches carried into the project\'s builds (knitr chunk\n  caches, _freeze, .quarto state). The next build starts cold. Output and\n  source are never touched.\n  With --dry-run, lists what would be deleted without deleting.',
   build:   'tlda build [name]\n\n  Submit the bound checkout and trigger its build.\n\ntlda build cancel <project>\n\n  Cancel the project\'s pending and running builds. Reports each submission,\n  revision and queue state. Running builds settle when the worker exits.\n\ntlda build <name> --accepted-revision <full SHA>\n\n  Retry the exact server-held accepted revision only when its recorded build failed or was killed.\n  Waits for this replacement attempt and returns its terminal outcome without submitting local edits.',
   delete:  'tlda project delete <name>\n\n  Delete a project and all its data.',
-  rename:  'tlda project rename [project] [--title "Title"] [--dir <name-or-path>]\n\n  Update a project\'s display title, its linked checkout directory, or both.\n  Pass a single directory name to rename in place, or a path to move it.',
+  rename:  'tlda project rename [project] [--title "Title"] [--dir <name-or-path>]\n  tlda project rename <project> --name <new-name>\n\n  Update a project\'s display title, its linked checkout directory, or both.\n  Pass a single directory name to rename in place, or a path to move it.\n\n  --name renames the project itself: on the server, and in every linked\n  checkout (refs, branch, binding; a course item\'s directory and file). The\n  old name stays reserved and its links lead to the new one. A rename that\n  stops partway is finished by running the same command again.',
   server:  'tlda server [start|restart|stop|status|log|install|uninstall]\n\n  launchd supervises an installed server. Start and stop refuse rather than overriding that supervision; restart terminates the process and KeepAlive returns it. Config apply reconciles the service declaration.',
   bot:     'tlda bot [list|start|restart|stop|status|log|uninstall] [name]\n\n  One launchd bot manager keeps every declared bot running. Start and stop refuse; restart terminates the selected bot process and the manager returns it. Config apply reconciles the declaration.',
   env:     'tlda env\n\n  Show the configured environments and mark the active one.\n  Use --env <name> with any tlda command to select an environment for that run only.',
@@ -5189,9 +5189,29 @@ async function cmdMoveProject() {
 async function cmdRenameProject() {
   const name = getPositional(0) || await inferProjectName()
   const dirFlag = getFlag('dir')
+  const nameFlag = getFlag('name')
   const titleFlag = getFlag('title') ?? getPositional(1)
+  if (nameFlag != null) {
+    // The project's name itself: the server, its rows and every linked
+    // checkout move to it, in phases (server/lib/project-rename-operation.mjs).
+    const to = String(nameFlag).trim()
+    if (!name || !to || titleFlag != null || dirFlag != null) {
+      console.error('Usage: tlda project rename <project> --name <new-name>   (--name runs on its own)')
+      process.exit(1)
+    }
+    const { renameFailureLines, renameReportLines } = await import('./lib/project-rename.mjs')
+    try {
+      const report = await api('POST', `/api/projects/${encodeURIComponent(name)}/rename`, { newName: to }, { timeoutMs: 10 * 60 * 1000 })
+      for (const line of renameReportLines(report)) console.log(`  ${line}`)
+      console.log(green(`Renamed project "${name}" to "${to}". Links to ${name} lead to ${to}; the name ${name} stays reserved for it.`))
+    } catch (error) {
+      for (const line of renameFailureLines(error, name, to)) console.error(line)
+      process.exit(1)
+    }
+    return
+  }
   if (!name || (!titleFlag && !dirFlag)) {
-    console.error('Usage: tlda project rename <project> [--title "Title"] [--dir <name-or-path>]')
+    console.error('Usage: tlda project rename <project> [--title "Title"] [--dir <name-or-path>] | --name <new-name>')
     process.exit(1)
   }
   if (titleFlag != null) {

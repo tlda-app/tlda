@@ -54,12 +54,23 @@ export function createProjectRenameOperation(deps) {
   const { projectsDir, storeRoot = projectsDir, bindingsFor, daemonVersion, sendDaemon, readRegistry, writeRegistry,
     primaryBook, activeBuilds, withLocks, databases, renameFleet, renameProjectFiles, renameSourceRoom, listProjects, emit, afterStep = () => {} } = deps
 
+  // An error says whether running the same rename again finishes it: true
+  // once the server has moved (anything after phase 0, or a re-run that found
+  // it moved); false for a refusal that changed nothing.
   return async function renameProject({ from, to }) {
+    let resumable = false
+    try { return await run({ from, to }, moved => { resumable = moved }) } catch (error) {
+      throw Object.assign(error, { resumable: error.phase === 'phase-2' || resumable })
+    }
+  }
+
+  async function run({ from, to }, noteMoved) {
     const report = { from, to, phases: [] }
     const done = (phase, detail) => { report.phases.push({ phase, ...detail }); afterStep(phase) }
 
     // ---- phase 0 --------------------------------------------------------
     const begun = serverRenameState({ projectsDir, from, to })
+    noteMoved(begun.state === 'moved')
     const bindings = [...bindingsFor(from), ...bindingsFor(to)]
       .filter((binding, index, all) => all.findIndex(other => other.bindingId === binding.bindingId) === index)
     const checkouts = []
@@ -84,6 +95,8 @@ export function createProjectRenameOperation(deps) {
     done('phase-0', { state: begun.state, checkouts: checkouts.map(({ daemonKey, bindingId, sourceDir }) => ({ daemonKey, bindingId, sourceDir })) })
 
     // ---- phase 1 --------------------------------------------------------
+    // From here on, a stop leaves a rename that the same request finishes.
+    noteMoved(true)
     await withLocks(from, to, async () => {
       const server = await renameServerProject({ projectsDir, storeRoot, from, to })
       const dir = join(projectsDir, to)

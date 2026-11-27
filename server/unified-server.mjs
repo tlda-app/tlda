@@ -6205,7 +6205,7 @@ app.post('/api/projects/:name/rename', requireOperatorWrite, express.json(), asy
   try {
     res.json({ ok: true, ...await renameProjectOperation({ from, to }) })
   } catch (error) {
-    res.status(409).json({ ok: false, error: error.message, ...(error.phase ? { phase: error.phase, report: error.report } : {}) })
+    res.status(409).json({ ok: false, error: error.message, resumable: error.resumable === true, ...(error.phase ? { phase: error.phase, report: error.report } : {}) })
   }
 })
 
