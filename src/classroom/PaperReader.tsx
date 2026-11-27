@@ -413,11 +413,16 @@ function CardControls({ editor, paper, pages, paperRegion, onSource, onPassage }
         const tabbable = inView(right.x - 220, at.y + 4, 186, 26)
         // Left of the close control: the claim's source, one step deeper,
         // and the way back to where the reader was reading.
-        // The author's mapped passages take a row of their own below, so a
-        // long project:label never pushes Source off a narrow screen.
+        // The author's mapped passages take a row of their own just above the
+        // card, growing upward, so a long project:label never pushes Source
+        // off a narrow screen and never covers the card's own text. The row
+        // wraps within the screen: its right edge on screen, its width no
+        // more than the room to the screen's left edge.
         const passages = claim.view === 'interface' ? claimPassages(paper, pages, claim) : []
-        const passagesTabbable = inView(right.x - 220, at.y + 32, 186, 26)
-        return <>{passages.length > 0 && <div className="paper-lean-card-actions" data-card={card.id} style={{ right: screenWidth - (right.x - 34), top: at.y + 32 }}>
+        const passagesTabbable = inView(right.x - 220, at.y - 30, 186, 26)
+        const passagesRight = Math.min(screenWidth, right.x - 34)
+        return <>{passages.length > 0 && <div className="paper-lean-card-actions paper-lean-passages" data-card={card.id}
+          style={{ right: screenWidth - passagesRight, bottom: screenHeight - (at.y - 4), maxWidth: Math.max(0, passagesRight) }}>
           {passages.map(passage =>
             <button key={`${passage.project}:${passage.label}`} type="button" className="paper-lean-action" tabIndex={passagesTabbable ? 0 : -1}
               data-upstream={`${passage.project}:${passage.label}`}

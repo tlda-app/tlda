@@ -16,3 +16,5 @@
 .paper-lean-action:hover{opacity:1}
 .paper-lean-action:disabled{cursor:default;opacity:.4}
 .paper-lean-action:focus-visible{outline:2px solid #5fa8a0;outline-offset:1px;opacity:1}
+.paper-lean-passages{flex-wrap:wrap;justify-content:flex-end}
+.paper-lean-passages .paper-lean-action{white-space:normal;overflow-wrap:anywhere;text-align:right;max-width:100%;line-height:18px;padding:4px 6px}
