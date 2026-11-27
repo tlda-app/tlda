@@ -121,7 +121,7 @@ test('a push to a former name is refused on the Git transport, and the daemon re
   let reached = 0
   const app = express()
   app.use(createGitHttpHandler({
-    resolveIdentity: token => (token === 'secret' ? { name: 'daemon' } : null),
+    resolveIdentity: token => (token === 'fake' ? { name: 'daemon' } : null),
     repositoryForProject: async () => { reached++; throw new Error('no repository') },
     admitProposal: async () => { throw new Error('not reached') },
     renamedProject: s.renamedProject,
@@ -132,7 +132,7 @@ test('a push to a former name is refused on the Git transport, and the daemon re
   const git = args => execFile('git', ['-C', checkout, ...args], { encoding: 'utf8' })
   await git(['init', '-q', '-b', 'main'])
   await git(['-c', 'user.name=f', '-c', 'user.email=f@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'x'])
-  const remote = `http://daemon-a:secret@${base.slice('http://'.length)}/git/deck-a`
+  const remote = `http://daemon-a:fake@${base.slice('http://'.length)}/git/deck-a`
   const pushed = await git(['push', remote, 'HEAD:refs/heads/x']).then(() => null, error => error)
   assert.ok(pushed, 'the push fails')
   assert.match(pushed.stderr, /remote error: RenamedTo deck-b: project deck-a was renamed to deck-b/)
@@ -142,7 +142,7 @@ test('a push to a former name is refused on the Git transport, and the daemon re
   assert.equal(reached, 0, 'no repository was opened under the former name')
   // A fetch reaches the repository lookup directly (a push first meets the
   // source-operation guard).
-  const unknown = await git(['fetch', `http://daemon-a:secret@${base.slice('http://'.length)}/git/never-a-project`]).then(() => null, error => error)
+  const unknown = await git(['fetch', `http://daemon-a:fake@${base.slice('http://'.length)}/git/never-a-project`]).then(() => null, error => error)
   assert.equal(renamedToIn(unknown?.stderr), null, 'positive control: an unknown name is not refused as renamed')
   assert.equal(reached, 1, 'an unknown name reaches the repository lookup, as before')
 })

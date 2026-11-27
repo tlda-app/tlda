@@ -48,7 +48,7 @@ syncBuiltinESMExports()
 globalThis.fetch = async url => {
   const route = new URL(url).pathname
   if (route === '/app/installations') return { ok: true, json: async () => [{ id: 1, account: { login: 'tlda-sandbox' } }] }
-  if (route === '/app/installations/1/access_tokens') return { ok: true, json: async () => ({ token: 'test-installation-token', permissions: { contents: 'write' } }) }
+  if (route === '/app/installations/1/access_tokens') return { ok: true, json: async () => ({ token: 'fake-token', permissions: { contents: 'write' } }) }
   throw new Error('Unexpected external request: ' + url)
 }
 `
