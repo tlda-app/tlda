@@ -13,6 +13,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import projectRoutes from './projects.mjs'
 import { closeProjectStore, initProjectStore, sourceLifecycleStore, sourceDir } from '../lib/project-store.mjs'
+import { STRUCTURED_PAPER, BOUND_SPAN } from '../lib/outline/structured-paper.fixture.mjs'
+import { dirname } from 'node:path'
 
 // The revision store commits; give the test its own identity rather than the host's.
 for (const [k, v] of Object.entries({ GIT_AUTHOR_NAME: 'outline-test', GIT_AUTHOR_EMAIL: 'outline-test@example.invalid', GIT_COMMITTER_NAME: 'outline-test', GIT_COMMITTER_EMAIL: 'outline-test@example.invalid' })) process.env[k] ??= v
@@ -32,7 +34,7 @@ const TEX = [
   '',
 ].join('\n')
 
-async function withApp(fn) {
+async function withApp(fn, files = { 'main.tex': TEX }) {
   const root = mkdtempSync(join(tmpdir(), 'tlda-outline-routes-'))
   const submitted = []
   const app = express()
@@ -45,7 +47,11 @@ async function withApp(fn) {
       if (payload.expectedRevision !== head) {
         return { status: 409, body: { ok: false, status: 'stale-base', error: `stale base: caller pinned ${payload.expectedRevision}, accepted head is ${head}` } }
       }
-      const next = await git.acceptRevision({ project, parent: head, files: payload.files.map(f => ({ path: f.path, content: f.content })) })
+      // The real room submits its whole working tree; files the request does
+      // not name are carried over unchanged.
+      const carried = new Map((await git.readRevisionFiles(head, (await git.readManifest(head)).map(e => e.path))))
+      for (const f of payload.files) carried.set(f.path, Buffer.from(f.content))
+      const next = await git.acceptRevision({ project, parent: head, files: [...carried].map(([path, content]) => ({ path, content })) })
       await git.advanceHead(project, next, head)
       return { status: 202, body: { ok: true, status: 'submitted', revision: next } }
     },
@@ -59,16 +65,18 @@ async function withApp(fn) {
     const created = await fetch(base, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'paper', mainFile: 'main.tex', format: 'svg' }) })
     assert.equal(created.status, 201)
     const git = await (await sourceLifecycleStore('paper')).gitRepository()
-    const first = await git.acceptRevision({ project: 'paper', files: [{ path: 'main.tex', content: TEX }] })
+    const first = await git.acceptRevision({ project: 'paper', files: Object.entries(files).map(([path, content]) => ({ path, content })) })
     await git.advanceHead('paper', first, null)
-    mkdirSync(sourceDir('paper'), { recursive: true })
-    writeFileSync(join(sourceDir('paper'), 'main.tex'), TEX)
+    for (const [path, content] of Object.entries(files)) {
+      mkdirSync(dirname(join(sourceDir('paper'), path)), { recursive: true })
+      writeFileSync(join(sourceDir('paper'), path), content)
+    }
     const call = async (method, path, body) => {
       const r = await fetch(`${base}/paper${path}`, { method, headers: { 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) })
       return { status: r.status, body: await r.json() }
     }
     const head = () => git.head('paper')
-    const accepted = async () => (await git.readRevisionFiles(await head(), ['main.tex'])).get('main.tex').toString('utf8')
+    const accepted = async (path = 'main.tex') => (await git.readRevisionFiles(await head(), [path])).get(path)?.toString('utf8')
     await fn({ call, head, accepted, submitted, first })
   } finally {
     if (server.listening) await new Promise(resolve => server.close(resolve))
@@ -158,4 +166,34 @@ test('the move-only outline still answers its check and never writes', async () 
     assert.equal(verdict.body.written, false)
     assert.equal(submitted.length, 0)
   })
+})
+
+test('a structured paper: the opened right-hand side in an \\input sub-file changes only its bytes; the main file and the other section stay byte-identical', async () => {
+  await withApp(async ({ call, accepted, first }) => {
+    const q = `?startLine=${BOUND_SPAN.startLine}&startCol=${BOUND_SPAN.startCol}&endLine=${BOUND_SPAN.endLine}&endCol=${BOUND_SPAN.endCol}&file=${encodeURIComponent(BOUND_SPAN.file)}`
+    const opened = await call('GET', `/outline${q}`)
+    assert.equal(opened.status, 200, JSON.stringify(opened.body))
+    assert.ok(opened.body.slug, JSON.stringify(opened.body))
+    const model = await call('GET', `/outline-model?slug=${opened.body.slug}`)
+    assert.equal(model.body.file, BOUND_SPAN.file)
+    const rows = model.body.displays[0].rows
+    assert.deepEqual(rows.map(r => r.relation.text), ['=', '\\le', '='], 'the align chain splits into its three rows')
+    assert.deepEqual(rows.map(r => r.label?.key ?? null), ['eq:err', 'eq:mid', null])
+    assert.equal(rows[0].rhs.text, '\\phi(y) - f(0)')
+    assert.ok(Number.isInteger(rows[2].attach), 'the unlabelled row shows where a label can attach')
+
+    const bound = STRUCTURED_PAPER['sections/bound.tex']
+    const applied = await call('POST', '/outline-apply', { slug: opened.body.slug, open: { leaf: model.body.displays[0].leaf, row: 1, part: 'rhs' }, text: 'y\\, f\'(y)', mode: 'apply', expectedRevision: first })
+    assert.equal(applied.status, 202, JSON.stringify(applied.body))
+    const old = "\\tfrac{1}{2}\\, y\\, f'(y)"
+    const at = bound.indexOf(old)
+    assert.equal(await accepted(BOUND_SPAN.file), bound.slice(0, at) + "y\\, f'(y)" + bound.slice(at + old.length))
+    assert.equal(await accepted('main.tex'), STRUCTURED_PAPER['main.tex'], 'the main file is untouched')
+    assert.equal(await accepted('sections/setup.tex'), STRUCTURED_PAPER['sections/setup.tex'], 'the other section, which holds the \\eqref target, is untouched')
+    assert.ok((await accepted(BOUND_SPAN.file)).startsWith('% edits: refused\n'), 'the edits-refused header is kept')
+
+    const undone = await call('POST', '/outline-apply', { undo: applied.body.undo, mode: 'apply' })
+    assert.equal(undone.status, 202)
+    for (const [path, content] of Object.entries(STRUCTURED_PAPER)) assert.equal(await accepted(path), content, `${path} is back to its exact bytes`)
+  }, STRUCTURED_PAPER)
 })
