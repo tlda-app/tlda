@@ -1445,10 +1445,17 @@ export function createSourceRoomDaemon({
   }
 
   function announcePending(room, reason) {
+    // 'queued' tells the editor a build is queued ("Synced; build queued"), so
+    // it is said only with that proof: a submission the server queued. A
+    // guarded write still awaiting acceptance, or a submission not yet queued,
+    // is 'waiting', the status the room already uses for an outstanding write.
+    const status = room.writeError || room.guardError ? 'error'
+      : room.blocked ? 'conflict'
+        : room.submission?.state === 'queued' ? 'queued' : 'waiting'
     broadcast(room, {
-      type: 'status', status: room.writeError || room.guardError ? 'error' : room.blocked ? 'conflict' : 'queued',
+      type: 'status', status,
       file: room.filePath, sourceRevision: room.heldRevision,
-      error: room.writeError || room.guardError || reason, building: !room.blocked,
+      error: room.writeError || room.guardError || reason, building: status === 'queued',
     })
   }
 

@@ -170,9 +170,15 @@ test('a flush whose reconcile fails is answered with the failure', async t => {
 test('a flush on a room standing on a pending guarded write is answered with that pending state', async t => {
   const h = await harness(t, { guardedWorkingText: OURS })
   assert.equal(h.text.toString(), OURS, 'the room opened on the guarded write')
+  // A connecting editor is told the write is waiting, not that a build is queued.
+  assert.equal(h.statuses.at(-1)?.status, 'waiting', `on connect the room said ${JSON.stringify(h.statuses)}`)
+  assert.equal(h.statuses.at(-1)?.building, false)
   const answer = await h.flush()
-  // The same message the room sends a connecting editor in this state.
-  assert.deepEqual(answer.map(m => m.status), ['queued'], `room said ${JSON.stringify(answer)}`)
+  // The same message the room sends a connecting editor in this state: the
+  // guarded write is not accepted and nothing was submitted, so nothing is
+  // queued -- 'queued' would read "Synced; build queued" in the editor.
+  assert.deepEqual(answer.map(m => [m.status, m.building]), [['waiting', false]], `room said ${JSON.stringify(answer)}`)
+  assert.match(answer[0].error, /unpublished changes/)
   assert.deepEqual(h.state.submitted, [])
   assert.equal(h.text.toString(), OURS)
 })

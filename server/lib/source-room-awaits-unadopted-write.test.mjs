@@ -213,9 +213,11 @@ test('a save made while a peer write is pending waits for it, and the conflict t
   const ctx = await setup(t)
   const peerRevision = await collide(ctx)
   assert.equal(ctx.proposals.length, 1, 'the editor\'s save is not submitted while the peer write is unaccepted')
-  const waiting = ctx.frames.filter(frame => frame.status === 'waiting')
-  assert.equal(waiting.length, 1)
-  assert.match(waiting[0].error, new RegExp(peerRevision.slice(0, 12)))
+  // The editor is told it waits on the peer write, once, naming it; and no
+  // frame claims a queued build while nothing of the editor's is submitted.
+  const waiting = ctx.frames.filter(frame => frame.status === 'waiting' && new RegExp(peerRevision.slice(0, 12)).test(frame.error))
+  assert.equal(waiting.length, 1, JSON.stringify(ctx.frames))
+  assert.ok(!ctx.frames.some(frame => frame.status === 'queued' || frame.building === true), JSON.stringify(ctx.frames))
 
   ctx.acceptProposals = true
   await ctx.accept(peerRevision)
