@@ -7,6 +7,8 @@ import { scanMarkdownDependencyClosureAsync } from '../../shared/markdown-deps.m
 import { titleFromMarkdown } from '../../shared/markdown-title.mjs'
 import { readSourceScanText } from './source-scan-text.mjs'
 import { normalizeDocumentRoots } from '../../shared/document-roots.mjs'
+import { isSourcePart } from '../../shared/project-parts.mjs'
+import { sourcePartOutputFile } from './source-parts-index.mjs'
 
 export { titleFromMarkdown }
 
@@ -124,7 +126,7 @@ export async function listMarkdownProjectDocuments(name, { project = null, srcDi
     })
   }
   for (const part of await listProjectPartColumns(name, { srcDir })) {
-    if (!documents.some(existing => existing.sourceFile === part.sourceFile)) documents.push(part)
+    if (!part.sourceFile || !documents.some(existing => existing.sourceFile === part.sourceFile)) documents.push(part)
   }
   return documents
 }
@@ -195,6 +197,10 @@ export async function listProjectPartColumns(name, { srcDir: _srcDir = getSource
   const manifest = await readProjectPartsManifestAsync(manifestRoot)
   for (const part of manifest.parts || []) {
     if ((part.metadata?.transient === true) !== (transient === 'only')) continue
+    if (isSourcePart(part)) {
+      columns.push(sourcePartColumn(part))
+      continue
+    }
     const sourceFile = String(part.path || part.storage?.path || '').replace(/\\/g, '/')
     if (/\.lean$/i.test(sourceFile)) {
       await addLeanColumn(columns, { sourceFile, srcDir: manifestRoot, title: part.title, partId: part.id })
@@ -211,6 +217,20 @@ export async function listProjectPartColumns(name, { srcDir: _srcDir = getSource
     })
   }
   return columns
+}
+
+// A source Part's column: a window onto another project's accepted source.
+// It has no source file or root here; the /docs route reads the source
+// project's head for `storage` on every request, after that project's checks.
+function sourcePartColumn(part) {
+  const outputFile = sourcePartOutputFile(part.id)
+  const format = /\.lean$/i.test(part.storage.path) ? 'lean' : 'markdown'
+  return {
+    id: part.id, format, sourceFile: null, sourceRoot: null, outputFile, file: outputFile,
+    width: DEFAULT_COLUMN_WIDTH, height: DEFAULT_COLUMN_HEIGHT, title: part.title || posix.basename(part.storage.path),
+    storage: { type: 'source', project: part.storage.project, path: part.storage.path },
+    metadata: { partId: part.id, kind: 'source' },
+  }
 }
 
 // Placement is explicit. This helper describes separate project documents; it
@@ -241,7 +261,7 @@ async function listMarkdownDocumentColumns(name, { project, srcDir }) {
   // document's pages, and the docs route answers it from the project source.
 
   for (const column of await listProjectPartColumns(name, { srcDir })) {
-    if (columns.some(existing => existing.sourceFile === column.sourceFile)) continue
+    if (column.sourceFile && columns.some(existing => existing.sourceFile === column.sourceFile)) continue
     columns.push(column)
   }
 

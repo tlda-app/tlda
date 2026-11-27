@@ -1,14 +1,13 @@
 import type { Editor, TLShapeId } from 'tldraw'
 import { log } from '../logger'
 import { appendToken } from '../authToken'
-import { openProjectName } from '../openProjectName'
 import { htmlIframeElements, whenHtmlIframeLoaded } from '../htmlIframeRegistry'
 
 /**
  * The transient part of a shared document: written into the open project's
- * parts (outside source, no commit, no build) when the document is shared,
- * shown at once when it is clicked, and deleted once the click path's commit of
- * the same document is served. See POST /api/projects/:name/parts/transient.
+ * parts (outside source, no commit, no build) when the document is clicked --
+ * never on a passive view -- shown at once, and deleted once the click path's
+ * commit of the same document is served. See POST /api/projects/:name/parts/transient.
  */
 
 // `clicked` marks a click or Go: a use, which keeps the part recent in the
@@ -27,18 +26,6 @@ export async function writeTransientPart(projectName: string, body: TransientSou
     throw new Error(result?.error || `transient part: HTTP ${response.status}`)
   }
   return { partId: String(result.partId), outputFile: String(result.outputFile) }
-}
-
-/**
- * On arrival, a shared document becomes a transient part of the open project.
- * Nothing opens. A failure here is only logged: no one has clicked, and the
- * click writes (or finds) the same part again and reports its own failure.
- */
-export function writeSharedTransientPart(body: TransientSource) {
-  const project = openProjectName()
-  if (!project) return
-  void writeTransientPart(project, body)
-    .catch(error => log.error('chat-document', `shared document was not prepared in ${project}`, { ...body, error: String(error) }))
 }
 
 function deleteTransientPart(projectName: string, partId: string) {

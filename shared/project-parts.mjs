@@ -45,7 +45,9 @@ export function createProjectPartRecord({
   metadata = {},
 }) {
   if (!id) throw new Error('Project part record requires id')
-  const projectPath = path || storage?.path || null
+  // A source Part's path names a file in ANOTHER project; it is never a path
+  // under this project's parts root.
+  const projectPath = isSourcePart({ storage }) ? null : path || storage?.path || null
   return {
     id,
     kind: kind || 'text',
@@ -55,6 +57,14 @@ export function createProjectPartRecord({
     ...(authority ? { authority } : {}),
     ...(metadata && Object.keys(metadata).length ? { metadata } : {}),
   }
+}
+
+/**
+ * A source Part: a read-only live window onto `{project, path}` in another
+ * project's accepted source. Nothing of it is stored in this project.
+ */
+export function isSourcePart(part) {
+  return part?.storage?.type === 'source'
 }
 
 export function createProjectPartsManifest(parts = [], { externalAuthorities = [] } = {}) {

@@ -90,7 +90,8 @@ import { readShadowChangelog, readShadowIndexInfo } from '../lib/shadow-changelo
 import { clearSourceSyncConflicts, clearSourceSyncRefusal, recordSourceSyncConflicts, recordSourceSyncRefusal, sourceConflictOwner } from '../lib/source-sync-conflicts.mjs'
 import { classroomPrincipal, requireClassroomDocumentAccess, requireClassroomDocumentReader } from './classroom.mjs'
 import { formatForDocumentPath, normalizeDocumentRoots } from '../../shared/document-roots.mjs'
-import { createProjectPartRecord } from '../../shared/project-parts.mjs'
+import { createProjectPartRecord, isSourcePart } from '../../shared/project-parts.mjs'
+import { sourcePartOutputFile, sourcePartsIndex } from '../lib/source-parts-index.mjs'
 import { CopyLiveRoomError, copyLiveRoomSnapshot } from '../lib/copy-live-room.mjs'
 import { CopySubmissionTreeError, copySubmissionTree } from '../lib/copy-submission-tree.mjs'
 
@@ -885,29 +886,40 @@ async function addClickedMessageDocument(req, name, body) {
   return fileClickedDocument(req, name, relative, async () => read.text)
 }
 
-// Another project's Markdown document, shared by link, is added to the open
-// project the same way as an upload: a copy of its accepted bytes at that
-// project's head, filed under `<source project>/<path>`.
-async function addClickedProjectDocument(req, name, body) {
+// Another project's document, embedded here, is a SOURCE PART: one record in
+// this project's parts manifest naming `{project, path}` in the other
+// project's accepted source. Nothing is copied and no document root is added;
+// the window renders the source's accepted head on every request (the /docs
+// route) and opens the original in its own project. One Part per source: a
+// repeat embed, including a simultaneous one, returns the same Part.
+// A file of this same project is not a Part: it is already its own document.
+const SOURCE_PART_PATH = /\.(md|markdown|lean)$/i
+async function sourcePartFor(name, body) {
   const sourceProject = String(body?.sourceProject || '')
   if (!sourceProject || sourceProject === name) return null
-  const shared = await sharedProjectMarkdown(name, body)
-  return fileClickedDocument(req, name, shared.path, async () => shared.content)
-}
-
-// The accepted bytes of a shared project's Markdown document at its head.
-async function sharedProjectMarkdown(name, body) {
-  const sourceProject = String(body?.sourceProject || '')
   const path = String(body?.sourcePath || '').replace(/\\/g, '/').replace(/^(\.\/)+/, '')
-  if (!path || path.startsWith('/') || path.split('/').some(part => !part || part === '..' || part.startsWith('.')) || !/\.(md|markdown)$/i.test(path)) {
-    throw Object.assign(new Error(`${name}: ${JSON.stringify(body?.sourcePath ?? null)} is not a Markdown path in ${sourceProject}`), { status: 400 })
+  if (!path || path.startsWith('/') || path.split('/').some(part => !part || part === '..' || part.startsWith('.')) || !SOURCE_PART_PATH.test(path)) {
+    throw Object.assign(new Error(`${name}: ${JSON.stringify(body?.sourcePath ?? null)} is not a Markdown or Lean path in ${sourceProject}`), { status: 400 })
   }
-  if (!await readProject(sourceProject)) throw Object.assign(new Error(`${name}: shared project "${sourceProject}" does not exist`), { status: 404 })
+  if (!await readProject(sourceProject)) throw Object.assign(new Error(`${name}: source project "${sourceProject}" does not exist`), { status: 404 })
   const sourceGit = await (await sourceLifecycleStore(sourceProject)).gitRepository()
   const head = await sourceGit.head(sourceProject)
-  const bytes = head ? (await sourceGit.readRevisionFiles(head, [path])).get(path) : null
-  if (!bytes) throw Object.assign(new Error(`${name}: ${path} is not in ${sourceProject}'s accepted source${head ? ` at ${head}` : ''}`), { status: 404 })
-  return { path: `${sourceProject}/${path}`, content: bytes.toString('utf8') }
+  const entry = head && (await sourceGit.readManifest(head)).find(item => item.path === path)
+  if (!entry) throw Object.assign(new Error(`${name}: ${path} is not in ${sourceProject}'s accepted source${head ? ` at ${head}` : ''}`), { status: 404 })
+  const part = await serializeProjectStoreOperation(name, async () => {
+    const manifest = await readProjectPartsManifest(name)
+    const held = manifest.parts.find(item => isSourcePart(item) && item.storage.project === sourceProject && item.storage.path === path)
+    if (held) return { part: held, created: false }
+    const created = createProjectPartRecord({
+      id: randomUUID(), kind: 'source', title: basename(path),
+      storage: { type: 'source', project: sourceProject, path },
+      metadata: { revisionAtEmbed: head, embeddedAt: new Date().toISOString() },
+    })
+    await writeProjectPartsManifest(name, { ...manifest, parts: [...manifest.parts, created] })
+    sourcePartsIndex.add(name, created)
+    return { part: created, created: true }
+  })
+  return { ...part, sourceProject, path, head }
 }
 
 // The click path's filing: a path the accepted tree already holds opens as it
@@ -1010,11 +1022,19 @@ router.post('/:name/parts', requireOperatorWrite, async (req, res) => {
   try {
     const name = req.params.name
     if (!await readProject(name)) return res.status(404).json({ ok: false, error: `No project "${name}"` })
-    const shared = await addClickedProjectDocument(req, name, req.body)
+    const source = await sourcePartFor(name, req.body)
+    if (source) {
+      if (source.created) emitGlobalEvent('project-changed', { name })
+      return res.json({
+        ok: true, kind: 'source-part', live: true, readOnly: true, partId: source.part.id, title: source.part.title,
+        sourceProject: source.sourceProject, sourcePath: source.path, revision: source.head, created: source.created,
+        outputFile: sourcePartOutputFile(source.part.id),
+      })
+    }
     // Once the checkout identifies the file, a failed submission is an error;
     // falling back to the upload would silently replace the reader's source.
-    const local = shared ? null : await submitClickedProjectFile(req, name, req.body?.sourcePath)
-    const filed = shared || (local
+    const local = await submitClickedProjectFile(req, name, req.body?.sourcePath)
+    const filed = (local
       ? null
       : req.body?.sourceUrl
         ? await addClickedAttachment(req, name, req.body)
@@ -1073,8 +1093,8 @@ router.post('/:name/parts/transient', requireOperatorWrite, async (req, res) => 
     let key, readMarkdown
     let extension = '.md'
     if (req.body?.sourceProject) {
-      key = `project:${req.body.sourceProject}:${req.body.sourcePath}`
-      readMarkdown = async () => (await sharedProjectMarkdown(name, req.body)).content
+      // Another project's document is a source Part, never a copy here.
+      return res.status(400).json({ ok: false, error: `${name}: a document of ${req.body.sourceProject} opens as a source Part (POST /parts), not a transient copy` })
     } else if (Number.isSafeInteger(Number(req.body?.event)) && Number(req.body.event) > 0 && req.body?.sourcePath) {
       key = `message:${Number(req.body.event)}:${req.body.sourcePath}`
       readMarkdown = async () => (await readMessageDocument(req, req.body)).text
@@ -1238,7 +1258,8 @@ router.delete('/:name/parts', requireOperatorWrite, async (req, res) => {
 
   for (const id of ids) {
     const part = byId.get(id)
-    const targetPath = String(part.path || part.storage?.path || '')
+    // A source Part holds no file here: its path is the other project's.
+    const targetPath = isSourcePart(part) ? '' : String(part.path || part.storage?.path || '')
     if (targetPath && !targetPath.startsWith('/') && !targetPath.split('/').includes('..')) {
       const localPath = join(root, targetPath)
       if (await pathExists(localPath)) await rm(localPath)
@@ -1249,6 +1270,7 @@ router.delete('/:name/parts', requireOperatorWrite, async (req, res) => {
     ...manifest,
     parts: manifest.parts.filter(part => !deleted.has(part.id)),
   })
+  for (const id of ids) sourcePartsIndex.remove(req.params.name, id)
   res.json({ ok: true, deleted: ids })
 })
 
@@ -1259,7 +1281,7 @@ router.delete('/:name/parts/:id', requireOperatorWrite, async (req, res) => {
   const manifest = await readProjectPartsManifest(req.params.name)
   const part = manifest.parts.find(p => p.id === req.params.id)
   if (!part) return res.status(404).json({ error: 'Part not found' })
-  const targetPath = String(part.path || part.storage?.path || '')
+  const targetPath = isSourcePart(part) ? '' : String(part.path || part.storage?.path || '')
   if (targetPath && !targetPath.startsWith('/') && !targetPath.split('/').includes('..')) {
     const localPath = join(root, targetPath)
     if (await pathExists(localPath)) await rm(localPath)
@@ -1268,6 +1290,7 @@ router.delete('/:name/parts/:id', requireOperatorWrite, async (req, res) => {
     ...manifest,
     parts: manifest.parts.filter(p => p.id !== req.params.id),
   })
+  sourcePartsIndex.remove(req.params.name, req.params.id)
   res.json({ ok: true, deleted: req.params.id })
 })
 
@@ -1282,6 +1305,9 @@ router.get('/:name/parts/:partId/markdown', requireRead, async (req, res) => {
     const manifest = await readProjectPartsManifest(req.params.name)
     const part = manifest.parts.find(p => p.id === req.params.partId)
     if (!part) return res.status(404).json({ ok: false, error: 'Part not found' })
+    if (isSourcePart(part)) {
+      return res.status(409).json({ ok: false, error: `Part ${part.id} is a live window onto ${part.storage.project}; it stores no Markdown here` })
+    }
     const targetPath = String(part.path || part.storage?.path || '')
     if (!targetPath || targetPath.startsWith('/') || targetPath.split('/').includes('..')) {
       return res.status(400).json({ ok: false, error: 'Project part has invalid path' })
@@ -1639,7 +1665,7 @@ router.get('/:name/files', requireRead, async (req, res) => {
     const accepted = head ? (await git.readManifest(head)).map(entry => entry.path) : files
     const partId = column.metadata?.partId
     const parts = await readProjectPartsManifest(name)
-    const otherPart = parts.parts.some(part => part.id !== partId
+    const otherPart = parts.parts.some(part => part.id !== partId && !isSourcePart(part)
       && markdownColumnFileForSource(part.path || part.storage?.path) === output)
     const otherSource = [...files, ...accepted].some(path => (partId || path !== column.sourceFile)
       && /\.(md|markdown)$/i.test(path) && markdownColumnFileForSource(path) === output)

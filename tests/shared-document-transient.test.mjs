@@ -152,24 +152,24 @@ test('Parts lists a servable legacy Markdown root tagged svg once, without listi
   assert.deepEqual((await readProject(name)).documentRoots, roots)
 })
 
-test('another project\'s Markdown document is committed through the same click path, as a copy at its head', async () => {
+test('another project\'s Markdown document opens as a source Part: no copy, no root, no transient copy', async () => {
+  // Intended change (live embeds slice 2): this click used to commit a copy of
+  // the shared document's head bytes under `<project>/<path>` and declare it.
+  // It now records one source Part naming {project, path}; nothing is copied.
   const NOTES = 'lecture-notes'
   createProject({ name: NOTES, mainFile: 'index.md', format: 'markdown' })
   const { app: instance, submissions } = app()
   await instance.locals.sourceRoomDaemon.submitFiles(NOTES, { files: [{ path: 'notes/week-1.md', content: '# Week 1\n', encoding: 'utf8' }], expectedRevision: null })
   submissions.length = 0
+  const roots = (await readProject(PAPER)).documentRoots
   const res = await call(instance, 'POST', `/${PAPER}/parts`, { sourceProject: NOTES, sourcePath: 'notes/week-1.md' })
   assert.equal(res.status, 200, JSON.stringify(res.body))
-  assert.equal(submissions.length, 1)
-  assert.equal(submissions[0].name, PAPER)
-  assert.deepEqual(submissions[0].files, [{ path: `${NOTES}/notes/week-1.md`, content: '# Week 1\n' }])
-  assert.equal(res.body.outputFile, `${NOTES}/notes/week-1.html`)
-  assert.ok((await readProject(PAPER)).documentRoots.some(r => r.path === `${NOTES}/notes/week-1.md`))
-  // Its transient part comes from the same head bytes, with nothing committed.
+  assert.equal(res.body.kind, 'source-part')
+  assert.equal(submissions.length, 0, 'nothing is committed into the destination')
+  assert.equal(res.body.outputFile, `sources/${res.body.partId}.html`)
+  assert.deepEqual((await readProject(PAPER)).documentRoots, roots)
   const transient = await call(instance, 'POST', `/${PAPER}/parts/transient`, { sourceProject: NOTES, sourcePath: 'notes/week-1.md' })
-  assert.equal(transient.status, 200, JSON.stringify(transient.body))
-  assert.equal(readFileSync(join(projectPartsRoot(PAPER), 'parts', `${transient.body.partId}.md`), 'utf8'), '# Week 1\n')
-  assert.equal(submissions.length, 1)
+  assert.equal(transient.status, 400, JSON.stringify(transient.body))
   // Counterfactual: a path escaping the shared project is refused.
   const escaped = await call(instance, 'POST', `/${PAPER}/parts`, { sourceProject: NOTES, sourcePath: '../paper-copy/main.md' })
   assert.equal(escaped.status, 400, JSON.stringify(escaped.body))

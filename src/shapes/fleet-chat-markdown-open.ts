@@ -25,7 +25,7 @@ import { resolveSourcePlace } from '../sourceMap'
 import { updateReferenceDocviews } from '../docviewReference'
 import { pdfToEditorCanvas, SYNCTEX_VIEWBOX_OFFSET } from '../synctexAnchor'
 import { PDF_HEIGHT } from '../layoutConstants'
-import { followCommit, writeSharedTransientPart, writeTransientPart } from './shared-transient-part'
+import { followCommit, writeTransientPart } from './shared-transient-part'
 import { MARKDOWN_CHIP_SELECTOR, markdownChipSource, loadMarkdownChipPreview } from './markdown-chip-hover.mjs'
 
 export type OpenedDocument = { shapeId: TLShapeId; focusError?: string }
@@ -204,22 +204,11 @@ export function preopenSharedChatDocuments(root: ParentNode, now = Date.now()) {
       const link = chatPlaceLink(element)
       if (!link || resolveSourcePlace(link.placeHref)) return
       sharedDocumentSources.delete(link.placeHref)
+      // A prefetch only: a passive view of a message reads and writes nothing
+      // to any project. A click resolves the document (a source Part for
+      // another project's file) and may then use what this read.
       const read = documentSourceFile({ url: link.placeHref }, window.location.href).catch(error => ({ error }))
       sharedDocumentSources.set(link.placeHref, { expires: now + SHARED_PREOPEN_TTL_MS, read })
-      void read.then(source => {
-        if ('error' in source || source.version || !/\.(md|markdown)$/i.test(source.file)) return
-        if (source.owner !== openProjectName()) writeSharedTransientPart({ sourceProject: source.owner, sourcePath: source.file })
-      })
-    })
-    line.querySelectorAll<HTMLElement>('.md-file-card[data-url], .ref-chip-doc[data-url]').forEach(chip => {
-      const url = chip.dataset.url || ''
-      if (uploadedMarkdownName(url)) writeSharedTransientPart({ sourceUrl: url })
-    })
-    line.querySelectorAll<HTMLElement>('.md-file-card[data-path]:not([data-url]), .ref-chip-doc[data-path]:not([data-url])').forEach(chip => {
-      const path = chip.dataset.path || ''
-      if (!/\.(md|markdown)$/i.test(path)) return
-      const title = chip.querySelector('.md-file-chip')?.textContent?.trim() || chip.textContent?.trim() || undefined
-      writeSharedTransientPart({ sourcePath: path, event: id, title })
     })
   })
   evictSharedDocuments(now)
@@ -243,36 +232,30 @@ function markdownPanelPoint(editor: Editor, point: { x: number; y: number }, pla
 }
 
 /** Rendered links arrive in screen coordinates; their destination owns the frame. */
-export async function openChatDocument(editor: Editor, clientPoint: { x: number; y: number }, href: string, title: string, prefetched?: Promise<DocumentSourceRead>, placement: 'click' | 'drop' = 'drop', beforeCreate?: () => void, showError?: (message: string) => void): Promise<OpenedDocument | null> {
+export async function openChatDocument(editor: Editor, clientPoint: { x: number; y: number }, href: string, title: string, prefetched?: Promise<DocumentSourceRead>, placement: 'click' | 'drop' = 'drop', beforeCreate?: () => void, _showError?: (message: string) => void): Promise<OpenedDocument | null> {
   const card = docPlaceCard(href, title)
   if (!card) throw new Error(`No rendered document place in ${href}.`)
   const source = await (prefetched || documentSourceFile({ url: href }, window.location.href))
   if ('error' in source) throw source.error
   const { owner, file } = source
   const openProject = openProjectName()
-  if (/\.(md|markdown)$/i.test(file) && openProject && owner !== openProject && !source.version) {
-    // Another project's Markdown document is added to the open project like
-    // every shared file: shown at once as a transient part, committed behind.
+  if (/\.(md|markdown|lean)$/i.test(file) && openProject && owner !== openProject && !source.version) {
+    // Another project's document opens as a source Part of the open project:
+    // a read-only live window onto `owner`'s accepted source, with no copy
+    // here. The Part is a manifest record, so it answers at once; a repeat
+    // open returns the same Part and the same canvas node.
     const address = new URL(href, window.location.href)
     const parsed = parseDocPlace(`${address.pathname}${address.hash}`)
-    if (!parsed) throw new Error(`No rendered Markdown place in ${href}.`)
-    const committing = resolveLiveMarkdown(openProject, file, title, undefined, owner)
-    const transient = await writeTransientPart(openProject, { sourceProject: owner, sourcePath: file, title, clicked: true })
+    if (!parsed) throw new Error(`No rendered document place in ${href}.`)
+    const resolved = await resolveLiveMarkdown(openProject, file, title, undefined, owner)
+    if (!resolved.ok) throw new Error(resolved.error)
     beforeCreate?.()
-    const opened = await createMarkdownDocviewFromContent(editor, markdownPanelPoint(editor, clientPoint, placement), title, '', {
+    return createMarkdownDocviewFromContent(editor, markdownPanelPoint(editor, clientPoint, placement), resolved.title || title, '', {
       materializedDoc: openProject,
-      markdownPartState: 'filing',
-      materializedFile: `${owner}/${file}`.replace(/\.(md|markdown)$/i, '.html'),
+      materializedFile: resolved.outputFile,
       sourceFileName: file.split('/').pop() || file,
-    }, `/docs/${openProject}/${transient.outputFile}?t=${Date.now()}`, parsed.place)
-    const columnId = opened && (editor.getShape(opened.shapeId)?.props as { targetShapeId?: string } | undefined)?.targetShapeId
-    if (columnId) {
-      followCommit(editor, columnId, openProject, transient.partId, committing, error => {
-        log.error('chat-document', `Could not add ${file} from ${owner} to ${openProject}: ${error}`)
-        showError?.(CHIP_OPEN_FAILED)
-      })
-    }
-    return opened
+      spatialWorldIdentity: JSON.stringify(['source', owner, file]),
+    }, `/docs/${openProject}/${resolved.outputFile}?t=${Date.now()}`, parsed.place)
   }
   if (!/\.(md|markdown)$/i.test(file)) {
     // A card loads this same address. When the server answers it with an

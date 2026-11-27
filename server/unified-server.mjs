@@ -122,6 +122,7 @@ import { courseLocationWarnings } from './lib/course-location-warning.mjs'
 import { courseLockRows } from './lib/course-lock-rows.mjs'
 import { clearSourceSyncConflicts, clearSourceSyncRefusal, describeStuckEntry, recordSourceSyncConflicts, recordSourceSyncRefusal, sourceConflictOwner, staleSourceSyncEntries } from './lib/source-sync-conflicts.mjs'
 import { createSourceRoomDaemon, sourceRoomDaemonKey } from './lib/source-room-daemon.mjs'
+import { sourcePartsIndex } from './lib/source-parts-index.mjs'
 import { checkAgentDeckEdits } from './lib/agent-slide-preservation.mjs'
 import { requireTeachingOperation } from '../shared/teaching-guard.mjs'
 import { createGitSyncManager } from '../daemon/git-sync-manager.mjs'
@@ -494,6 +495,11 @@ const classroomStore = new ClassroomStore()
 
 // Initialize stores
 await traceStartupPhase('init-project-store', () => initProjectStore(PROJECTS_DIR))
+// The source-Part reverse index is the inverse of every parts manifest.
+for (const { name } of await listProjects()) {
+  try { sourcePartsIndex.load(name, (await readProjectPartsManifest(name)).parts) }
+  catch (error) { console.error(`[source-parts] ${name}: parts manifest unreadable; its source windows will not live-update: ${error.message}`) }
+}
 initSyncRooms(PROJECTS_DIR, {
   onSignalFailure: reportSyncSignalFailure,
   onShapeChanged: emitShapeChangedDebounced,
@@ -678,6 +684,19 @@ async function stampNames(rows) {
   return rows
 }
 
+// A source project's new head reaches the open source-Part windows onto its
+// changed paths through the destinations' existing narrow reload signal
+// (`signal:project-parts-changed`, which reloads only the listed windows).
+async function notifySourcePartWindows(project, revision) {
+  if (!sourcePartsIndex.pathsOf(project).length) return
+  const git = await (await sourceLifecycleStore(project)).gitRepository()
+  const blobs = new Map((await git.readManifest(revision)).map(entry => [entry.path, entry.sha256]))
+  const timestamp = Date.now()
+  for (const window of sourcePartsIndex.changed(project, blobs)) {
+    broadcastSignal(`doc-${window.destination}`, 'signal:project-parts-changed', { files: [window.outputFile], timestamp })
+  }
+}
+
 // Fleet state: in-memory
 const wsFleetClients = new Set()            // active /ws/fleet connections
 const FLEET_FRAME_ACCESS_EPOCH = Symbol('fleet-frame-access-epoch')
@@ -694,6 +713,8 @@ setBuildHeadNotifier(async (project, revision, acceptSeq = null) => {
   // keep the successfully built revision off the separate preview frontend.
   void previewDelivery.deliver(project, revision, acceptSeq)
   await sourceRoomDaemon.headChanged(project, revision)
+  await notifySourcePartWindows(project, revision).catch(error =>
+    console.error(`[source-parts] ${project}@${revision}: open windows were not told of this revision: ${error.message}`))
   const message = JSON.stringify({ type: 'head-changed', project, revision })
   for (const ws of daemonConnections.values()) {
     if (ws.readyState !== 1) continue
@@ -6279,6 +6300,64 @@ async function solutionsVariantPathFor(req, servedFilePath, outputRoot) {
   return await docPathExists(solutionsPath) ? solutionsPath : null
 }
 
+/**
+ * A source Part's window: another project's document, served inside this
+ * project at `sources/<partId>.html`. Every request asks the SOURCE project's
+ * own /docs gates (the classroom reader, document access and solution gates,
+ * for the page the source serves that path as), then reads the source's
+ * accepted head. A refusal answers as those gates answer; a missing project or
+ * path answers with its reason. Neither carries any content, and nothing is
+ * cached here or in the browser.
+ */
+async function serveSourcePart(req, res, name, column) {
+  const { project: source, path } = column.storage
+  const page = path.replace(/\.lean$/i, '.lean.html').replace(/\.(md|markdown)$/i, '.html')
+  res.set('Cache-Control', 'no-store')
+  const refuse = (status, reason) => res.status(status).type('html').send(sourcePartNotice(column, reason))
+  if (!await readProject(source)) return refuse(404, `The source project “${source}” no longer exists.`)
+  const solutionPages = await classroomSolutionOutputPages(req, source, page)
+  const reader = await new Promise(resolve => {
+    requireClassroomDocumentReader(req, res, error => resolve(error || null), source, { solutionPages })
+    if (res.headersSent) resolve('sent')
+  })
+  if (reader) return reader === 'sent' ? undefined : refuse(403, `Reading ${source} is not permitted: ${reader.message || reader}`)
+  const gated = await runDocsAccessCheck(req, res, source)
+  if (gated) return gated === 'sent' ? undefined : refuse(403, `Reading ${source} is not permitted: ${gated.message || gated}`)
+  if (await runSolutionPageAccessCheck(req, res, source, page)) return undefined
+  const git = await (await sourceLifecycleStore(source)).gitRepository()
+  const head = await git.head(source)
+  const bytes = head ? (await git.readRevisionFiles(head, [path])).get(path) : null
+  if (!bytes) return refuse(404, `${path} is no longer in ${source}${head ? ` at ${head.slice(0, 9)}` : ''}.`)
+  const text = bytes.toString('utf8')
+  let html
+  if (column.format === 'lean') {
+    const { renderLeanDocumentHtml } = await import('./lib/lean-source-page.mjs')
+    html = renderLeanDocumentHtml({ source: text, title: column.title })
+  } else {
+    const { renderMarkdownColumnHtml } = await import('./lib/build-markdown.mjs')
+    html = renderMarkdownColumnHtml({ source: text, title: column.title, projectName: source, sourceFile: path, mainFile: null })
+  }
+  html = html.replace(/<body\b[^>]*>/, tag => tag + sourcePartHeader(column, head, page))
+  return res.type('html').send(injectBridge(html, `/docs/${name}/`))
+}
+
+const escapeSourcePartText = text => String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
+
+function sourcePartHeader(column, head, page) {
+  const { project: source, path } = column.storage
+  const original = `/docs/${encodeURIComponent(source)}/app/${page.split('/').map(encodeURIComponent).join('/')}`
+  return `<div class="tlda-source-window" data-tlda-source-project="${escapeSourcePartText(source)}" data-tlda-source-path="${escapeSourcePartText(path)}" data-tlda-source-revision="${escapeSourcePartText(head)}" style="font:12px/1.4 -apple-system,sans-serif;color:#666;border-bottom:1px solid #ddd;padding:0 0 8px;margin:0 0 16px;display:flex;gap:12px;align-items:baseline">`
+    + `<span>Live from <b>${escapeSourcePartText(source)}</b> · ${escapeSourcePartText(path)} · ${escapeSourcePartText(head.slice(0, 9))} · read-only</span>`
+    + `<a class="tlda-open-original" href="${escapeSourcePartText(original)}" target="_top">Open original</a></div>`
+}
+
+function sourcePartNotice(column, reason) {
+  const { project: source, path } = column.storage
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>${escapeSourcePartText(column.title)}</title></head>`
+    + `<body style="font:14px/1.5 -apple-system,sans-serif;color:#555;padding:48px 40px"><div class="tlda-source-window-unavailable" data-tlda-source-project="${escapeSourcePartText(source)}" data-tlda-source-path="${escapeSourcePartText(path)}">`
+    + `<p><b>${escapeSourcePartText(path)}</b> from ${escapeSourcePartText(source)} is unavailable.</p><p>${escapeSourcePartText(reason)}</p></div></body></html>`
+}
+
 async function runDocsAccessCheck(req, res, name) {
   req.params = { ...(req.params || {}), name }
   return await new Promise(resolve => {
@@ -7084,6 +7163,10 @@ app.use('/docs', async (req, res, next) => {
         // project lookup and renderer imports are marked inside the lookup
         const column = await lazyMarkdownColumnForPage(name, project, filePath, markdownTiming.mark)
         markdownTiming.mark() // column lookup, including linked-file fallback
+        if (column?.storage?.type === 'source') {
+          markdownTiming.finish()
+          return serveSourcePart(req, res, name, column)
+        }
         if (column) {
           // Read against the root the column was listed from. A part lives under
           // the parts root and a project document under `source/`; hardcoding
