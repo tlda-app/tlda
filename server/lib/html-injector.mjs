@@ -5166,6 +5166,30 @@ html, body { overflow-y: auto !important; }
 </style>
 `
 
+// A published deck opened on its own is presented on a phone or tablet as well
+// as with keys, so swiping turns its slides there (Skip, chat#10867300). Inside
+// tlda the same deck keeps touch off, because a swipe on the canvas pans: the
+// bridge turns it off wherever it runs, and the deck's own format also says off.
+// The surface is told apart the way the publication gate tells it, by
+// `_tldaShape`, and in the opposite sense: this runs only where the bridge
+// does not, so one deck source gives swipe on the static page and off in tlda.
+// Reveal queues calls made before it initialises, so `on('ready')` is safe here.
+const STANDALONE_DECK_TOUCH_SCRIPT = `
+<script id="tlda-standalone-deck-touch">
+(function() {
+  if (new URLSearchParams(window.location.search).has('_tldaShape')) return;
+  function enable() { Reveal.configure({ touch: true }); }
+  function bind() {
+    if (typeof Reveal === 'undefined' || !Reveal.configure) return false;
+    if (Reveal.isReady && Reveal.isReady()) enable();
+    else if (Reveal.on) Reveal.on('ready', enable);
+    return true;
+  }
+  if (!bind()) window.addEventListener('DOMContentLoaded', function() { if (!bind()) window.addEventListener('load', bind); });
+})();
+</script>
+`
+
 // Injected into <head> before reveal.js loads — clears any stored slide position
 // so each iframe starts fresh and navigates to its own _tldaSlide index.
 const SLIDES_HEAD_SCRIPT = `
@@ -5320,7 +5344,7 @@ export function injectPublicationBridge(html) {
     ? unstretchSlideFigures(foldHiddenOnlySlides(source, { includeLibrary: false }))
     : source
   const head = publicationScript(FAULT_BEACON_SCRIPT, true)
-    + (slides ? SLIDES_STANDALONE_LAYOUT_STYLE + SLIDE_FIGURE_OWN_SIZE_STYLE + SLIDE_ASIDE_FLOW_STYLE + SLIDE_STEP_CUE_STYLE + publicationScript(SLIDES_HEAD_SCRIPT, true) : '')
+    + (slides ? SLIDES_STANDALONE_LAYOUT_STYLE + SLIDE_FIGURE_OWN_SIZE_STYLE + SLIDE_ASIDE_FLOW_STYLE + SLIDE_STEP_CUE_STYLE + STANDALONE_DECK_TOUCH_SCRIPT + publicationScript(SLIDES_HEAD_SCRIPT, true) : '')
   const hasCanvasMarks = /\bcanvas-marks\b/.test(normalized)
   const body = publicationScript(slides ? SLIDES_BRIDGE_SCRIPT : BRIDGE_SCRIPT, true) + (hasCanvasMarks ? CANVAS_MARKS_STANDALONE_FALLBACK_SCRIPT : '')
   const headBlock = `<!--tlda-publication-head-->${head}<!--/tlda-publication-head-->`
