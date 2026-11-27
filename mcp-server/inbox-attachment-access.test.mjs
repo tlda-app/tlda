@@ -37,7 +37,7 @@ const UPLOAD = '/srv/tlda/uploads/1795000000000-dummy.bin'
 const URL_ = `${SERVER}/api/file?path=${encodeURIComponent(UPLOAD)}`
 const fetched = []
 let respond = () => new Response(bytes)
-globalThis.fetch = async (url, options = {}) => { fetched.push({ url: String(url), redirect: options.redirect }); return respond() }
+globalThis.fetch = async (url, options = {}) => { fetched.push({ url: String(url), redirect: options.redirect, signal: options.signal }); return respond() }
 
 const { resolveInboxMessage } = await import('./fleet-tools.mjs')
 const { FleetStore } = await import('../server/lib/fleet-store.mjs')
@@ -156,4 +156,27 @@ test('an announced size that disagrees with the sender is refused before the bod
     assert.equal(bodyRead, false)
     assert.equal(refsFiles().some(e => e.name === 'oversize.bin'), false)
   } finally { respond = () => new Response(bytes) }
+})
+
+test('a body with no announced length is abandoned as soon as it passes the recorded size', async () => {
+  fetched.length = 0
+  let pulled = 0
+  respond = () => new Response(new ReadableStream({ pull(c) { pulled++; if (pulled > 1000) return c.close(); c.enqueue(new Uint8Array(bytes.length)) } }, { highWaterMark: 0 }))
+  try {
+    const resolved = await resolveInboxMessage(await event(readerFetchRef, 9109, { att: { name: 'unannounced.bin' } }), resolvers)
+    assert.match(JSON.stringify(resolved), /unannounced\.bin \(not delivered: attachment exceeds its recorded size during download/)
+    assert.ok(pulled <= 3, `kept reading after the limit: ${pulled} chunks pulled`)
+    assert.equal(refsFiles().some(e => e.name === 'unannounced.bin'), false)
+  } finally { respond = () => new Response(bytes) }
+})
+
+test('the reader fetch carries its own size-scaled deadline, not the 10 s request timeout', async () => {
+  const { readerFetchTimeoutMs } = await import('../shared/inbox-reference-materialization.mjs')
+  fetched.length = 0
+  await resolveInboxMessage(await event(readerFetchRef, 9110, { att: { name: 'deadline.bin' } }), resolvers)
+  assert.equal(fetched.length, 1)
+  assert.ok(fetched[0].signal instanceof AbortSignal, 'no deadline was passed, so fleetFetch would impose 10 s on the whole body')
+  assert.equal(readerFetchTimeoutMs(0), 30_000)
+  assert.equal(readerFetchTimeoutMs(25 * 1024 * 1024), 130_000)
+  assert.equal(readerFetchTimeoutMs(1e12), 300_000)
 })

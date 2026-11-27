@@ -208,9 +208,13 @@ export async function readerFetchAttachment(att, ref, { serverUrl, fetcher = glo
       }
     } catch {}
   }
+  // One deadline for the request and the body, scaled to the file: the
+  // caller's ordinary 10 s request timeout would cut off a large body.
+  const limit = att.size != null ? Number(att.size) : MATERIALIZATION_MAX_BYTES
+  const signal = AbortSignal.timeout(readerFetchTimeoutMs(limit))
   let res
   try {
-    res = await fetcher(target.toString(), { redirect: 'error' })
+    res = await fetcher(target.toString(), { redirect: 'error', signal })
   } catch (error) {
     // The cause code only: undici's message can carry the URL.
     return { error: `fetch from the fleet server failed: ${error.cause?.code || error.name}` }
@@ -224,12 +228,34 @@ export async function readerFetchAttachment(att, ref, { serverUrl, fetcher = glo
     await res.body?.cancel?.().catch(() => {})
     return { error: `attachment size mismatch before download (sender said ${att.size ?? 'nothing'} bytes, server announced ${announced})` }
   }
+  // Streamed, and abandoned as soon as it passes the size the sender recorded
+  // (or the cap), whether or not the server announced a length.
+  const chunks = []
+  let received = 0
   try {
-    const bytes = Buffer.from(await res.arrayBuffer())
+    for await (const chunk of res.body || []) {
+      received += chunk.length
+      if (received > limit) {
+        await res.body.cancel?.().catch(() => {})
+        return { error: `attachment exceeds its recorded size during download (more than ${limit} bytes received)` }
+      }
+      chunks.push(Buffer.from(chunk))
+    }
+  } catch (error) {
+    return { error: `download from the fleet server failed: ${error.cause?.code || error.name}` }
+  }
+  try {
+    const bytes = Buffer.concat(chunks)
     return await materializeAttachmentBytes({ bytes, eventId, eventTimestamp, attachmentId: att.id, sourceAgent, name: att.name, expectedSha256: att.sha256, expectedSize: att.size, root })
   } catch (error) {
     return { error: error.message }
   }
+}
+
+// A deadline for one reader fetch: 30 s, plus a second for every 256 KiB, at
+// most 5 minutes (the daemon's own materialization deadline).
+export function readerFetchTimeoutMs(bytes) {
+  return Math.min(300_000, 30_000 + Math.ceil(Math.max(0, Number(bytes) || 0) / (256 * 1024)) * 1000)
 }
 
 export async function materializeAttachmentBytes({ bytes, eventId, eventTimestamp, attachmentId, sourceAgent, name, expectedSha256, expectedSize, maxBytes = MATERIALIZATION_MAX_BYTES, root }) {
