@@ -297,7 +297,7 @@ COMMAND_HELP.classroom += '\n\n  Add an assignment to an existing course:\n    t
 COMMAND_HELP.classroom += '\n\n  Return to marking:\n    tlda classroom login --course <id> [--assignment <id>] [--login <instructor university login>] [--instructor-token-out <new-private-path>]\n    Omit --assignment only when the course has one assignment with a solution book destination.\n    Explicit --instructor-token-out rotates the selected instructor credential into a new 0600 file for setup --instructor-token-file; an existing path is refused before recovery.'
 COMMAND_HELP.config += '\n\n  On an installed iMac role, --only imac-role --from <reviewed-server.yaml>\n  applies a supported server configuration change. --role-root <absolute role root>\n  selects that installed role; omitted keeps ~/apps/tlda. The CLI must run from\n  the selected role checkout on main. --dry-run shows the plan. Applying restarts\n  only the loops owned by its existing IMAC_ROLE_LISTENERS declaration.'
 COMMAND_HELP.config += '\n  Enabling an absent Classroom publication input requires\n  --publication-baseline <absolute existing local manifest>\n  --expect-publication-baseline <reviewed SHA-256>. Review the actual publication\n  against retained room history before choosing the baseline. The hash pins\n  reviewed bytes, not provenance or permission to reassign history. Withdrawal\n  remains supported; every subsequent enable needs the same explicit review.'
-COMMAND_HELP.config += '\n\n  --only air-daemon-authority --dry-run inspects the fixed Air testing authority\n  from the owner session. The attended deployment installer is not connected.'
+COMMAND_HELP.config += '\n\n  --only air-daemon-authority prepares (--dry-run) or installs the fixed Air teaching authority.\n  Air testing daemon activation with --from also requires both exact installed hashes.'
 
 COMMAND_HELP.config += '\n\n  --only fly-readers --from <deployment-owned server.yaml>\n  --expect-server <installed SHA-256> --expect-daemon <installed SHA-256>\n  applies only classroomReaderUrls through the configured guarded Fly receiver.\n  Both installed hashes are required. --dry-run reads and validates without cutover.'
 COMMAND_HELP.config += '\n  --authorize-cloud-account <new-machine> explicitly authorizes a new Claude\n  account directory through the provider browser login before role changes.\n  Existing native logins are reused; prior credentials or account profiles are not replaced.'
@@ -2698,7 +2698,7 @@ function writeLaunchdJob(job) {
   }
 }
 
-async function applyLaunchdOperation(job, operation) {
+function launchdApplySupervisor() {
   const logOffsets = new Map()
   const bootoutIfLoaded = async targetJob => {
     const target = daemonLaunchdTarget(targetJob.label)
@@ -2732,15 +2732,21 @@ async function applyLaunchdOperation(job, operation) {
       log: message => console.error(message),
     })
   }
+  return {
+    bootout: bootoutIfLoaded,
+    bootstrap: bootstrapAndKickstart,
+    verify: targetJob => verifyAppliedLaunchdJob(targetJob, logOffsets.get(targetJob.label)),
+  }
+}
+
+async function applyLaunchdOperation(job, operation) {
   try {
     return await transitionLaunchdJob(job, operation, {
       install: async targetJob => writeLaunchdJob(targetJob),
       remove: async targetJob => {
         if (existsSync(targetJob.plist)) unlinkSync(targetJob.plist)
       },
-      bootout: bootoutIfLoaded,
-      bootstrap: bootstrapAndKickstart,
-      verify: targetJob => verifyAppliedLaunchdJob(targetJob, logOffsets.get(targetJob.label)),
+      ...launchdApplySupervisor(),
       beforeRollback: previous => restoreDaemonRuntimeDeclaration(job, previous),
     })
   } catch (e) {
@@ -2851,7 +2857,7 @@ function verifyDeclaredLaunchdJobsRunning(jobs) {
   return notRunning
 }
 
-async function previewStagedDaemon(file, only) {
+async function applyStagedDaemon(file, only, admitAir) {
   const { planStagedDaemon, readStagedDaemonFile, stagedDaemonFileSteps } = await import('./lib/config-apply-staged-daemon.mjs')
   if (!file) throw new Error('--from requires a staged daemon.yaml path')
   const envName = getActiveEnvName()
@@ -2875,10 +2881,66 @@ async function previewStagedDaemon(file, only) {
       const names = fleetDaemonEnvironmentNames(config.environments.values).filter(name => labelFor(name) === label)
       if (names.length !== 1) throw new Error('Ambiguous daemon label in the current declaration: ' + label)
       const { missing } = resolveLaunchdEnv(declaredLaunchdEnvNames(config), { env: process.env })
+      if (admitAir && missing.length) throw new Error(formatMissingLaunchdEnvWarning(missing))
       for (const name of missing) console.error(red(formatMissingLaunchdEnvWarning([name])))
       return daemonJobForEnvName(envName, config, runtimeRoot).content
     },
   })
+  if (admitAir) {
+    if (daemonLaunchdDomain() !== 'gui/501') throw new Error('Air apply requires the owner gui/501 launchd domain')
+    const { validateAirStagedPlan, transitionStagedAirDaemon } = await import('./lib/air-staged-daemon.mjs')
+    validateAirStagedPlan(plan, getFlag('expect-daemon'), getFlag('expect-plist'))
+    const plist = plan.files[1]
+    const previous = { label, plist: plist.path, content: plist.before.bytes.toString('utf8') }
+    const next = { ...previous, content: plist.after.bytes.toString('utf8') }
+    if (!statSync(join(plan.plannedRoot, 'bin/fleet-daemon.mjs')).isFile()) throw new Error('Missing staged Air daemon entry')
+    execFileSync('/usr/bin/plutil', ['-lint', '-'], {input: plist.after.bytes, stdio: ['pipe', 'pipe', 'pipe']})
+    const ops = launchdApplySupervisor()
+    const previousSupervised = () => {
+      const printed = readLoadedLaunchdJob(label)
+      const state = parseLaunchdJobState(printed)
+      return state.running && pidIsAlive(state.pid) && launchdDefinitionMatches(previous.content, printed) === true
+    }
+    const startUnloaded = async job => {
+      try {
+        await runLaunchctl(['print', daemonLaunchdTarget(label)])
+        throw new Error('Air service already loaded during staged transition')
+      } catch (error) {
+        if (!/No such process|Could not find service/i.test(error.message)) throw error
+      }
+      await ops.bootstrap(job)
+    }
+    await transitionStagedAirDaemon(plan, {
+      admit: admitAir,
+      checkPrevious() {
+        if (!previousSupervised()) throw new Error('Previous supervised Air job does not match its installed plist')
+      },
+      stop: () => ops.bootout(previous),
+      startCurrent: () => startUnloaded(next),
+      verifyCurrent: () => ops.verify(next),
+      async stopCurrent() {
+        // Distinguish an absent job from a failed supervisor observation.
+        try {
+          const printed = await runLaunchctl(['print', daemonLaunchdTarget(label)])
+          if (launchdDefinitionMatches(next.content, printed) !== true) throw new Error('Loaded job changed during activation')
+        } catch (error) {
+          if (/No such process|Could not find service/i.test(error.message)) return
+          throw error
+        }
+        await ops.bootout(next)
+      },
+      startPrevious: () => startUnloaded(previous),
+      async verifyPrevious() {
+        const deadline = Date.now() + DEFAULT_SUPERVISED_START_TIMEOUT_MS
+        do {
+          if (previousSupervised()) return
+          await new Promise(resolve => setTimeout(resolve, 500))
+        } while (Date.now() < deadline)
+        throw new Error('Previous supervised job did not restart with its prior definition')
+      },
+    })
+    return
+  }
   const forward = stagedDaemonFileSteps(plan.files, plan.files.map(row => readStagedDaemonFile(row.path)))
   const rollback = stagedDaemonFileSteps(plan.files, plan.files.map(row => row.after), { rollbackAfter: forward.length })
   console.log('Dry run for ' + label + ' (file plan only). Staged activation requires reviewed deployment provisioning.')
@@ -2898,6 +2960,19 @@ async function cmdConfigApply() {
     console.log(await applyAirDaemonAuthority(args.slice(2)))
     return
   }
+  if (!dryRun && only === 'com.tlda.fleet-daemon.testing' && hasFlag('from') && getMachineId() === 'air') {
+    const fields = ['--only', '--from', '--expect-daemon', '--expect-plist']
+    const options = args.slice(2)
+    if (options.length !== 8 || fields.some(field => options.filter(arg => arg === field).length !== 1)
+        || options.some((arg, i) => i % 2 === 0 ? !fields.includes(arg) : !arg || arg.startsWith('--'))
+        || !['expect-daemon', 'expect-plist'].every(key => /^[0-9a-f]{64}$/.test(getFlag(key)))) {
+      throw new Error('Air staged apply requires only its exact label, --from and both SHA-256 preimages')
+    }
+    const { inspectAirDaemonAuthority } = await import('./lib/air-daemon-authority.mjs')
+    const admit = () => inspectAirDaemonAuthority(getActiveEnvName())
+    console.log(await admit())
+    return applyStagedDaemon(getFlag('from'), only, admit)
+  }
   // A Fly reader apply checks the guard after resolving its actual deployment.
   if (!dryRun && only !== 'fly-readers') await requireTeachingOperation('config-apply', cliTeachingOverride())
   if (only !== 'imac-role' && only !== 'fly-readers') {
@@ -2907,7 +2982,7 @@ async function cmdConfigApply() {
       if (['--from', '--only', '--expect-daemon', '--expect-plist'].some(flag => args.filter(value => value === flag).length > 1)) {
         throw new Error('Specify a single staged file and daemon label, with each expected hash at most once')
       }
-      return previewStagedDaemon(getFlag('from'), only)
+      return applyStagedDaemon(getFlag('from'), only)
     }
   }
   const applyLog = beginConfigApplyLog(CONFIG_DIR)

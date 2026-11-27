@@ -338,7 +338,7 @@ test('ordinary apply refuses Air enrollment before any staged read, log, or job 
   const before = inventory(f.dir)
   const result = f.run(authorityOnly)
   assert.notEqual(result.status, 0)
-  assert.match(result.output, /requires the deployment-owned attended installer/)
+  assert.match(result.output, /unprivileged Darwin owner/)
   assert.deepEqual(inventory(f.dir), before)
 })
 
@@ -372,61 +372,150 @@ test('Air authority cannot be supplied a source, path, override or second role',
 const observerModule = new URL('./fixtures/air-authority/observer.mjs', import.meta.url).href
 const observerPreload = 'data:text/javascript,' + encodeURIComponent('import {installFixture} from ' + JSON.stringify(observerModule) + ';installFixture()')
 
-test('ordinary CLI evaluates only the inspected inputs in an isolated owner-observation fixture', t => {
+function airFixture(t, oldRoot = '/Users/skip/work/code/tlda') {
   const f = fixture(t)
-  for (const [observations, status, reason, opened] of [
-    [{}, 0, /fixture: ordinary-v2 receipt/, true],
-    [{ machineId: 'air' }, 0, /fixture: ordinary-v2 receipt/, true],
-    [{ identity: 'mini' }, 1, /installed air machine declaration/, false],
-    [{ machineId: 'imac' }, 1, /installed air machine declaration/, false],
-    [{ daemon: false }, 1, /testing daemon/, false],
-    [{ euid: 0 }, 1, /unprivileged Darwin owner/, false],
-    [{ manager: 'Background' }, 1, /configuration is not applied/, false],
-    [{ partial: true }, 1, /installation incomplete/, false],
-    [{ malformed: true }, 1, /Incomplete installed authority inspection/, false],
-    [{ version: 1 }, 1, /protocol version 2/, true],
-    [{ protected: true }, 1, /protected teaching window/, true],
-    [{ drift: true }, 1, /changed during inspection/, true],
+  const runtime = '/Users/skip/work/deploy/testing-current'
+  const stored = root => 'machineId: air\r\n' + declaration(root)
+  writeFileSync(f.daemon, stored(oldRoot))
+  writeFileSync(f.staged, stored(runtime))
+  mkdirSync(join(f.dir, 'runtime/bin'), {recursive:true})
+  writeFileSync(join(f.dir, 'runtime/bin/fleet-daemon.mjs'), '// inert')
+  writeFileSync(f.plist, '<plist><dict><key>Label</key><string>'+label+'</string><key>ProgramArguments</key><array><string>/fixture/old</string></array>'+
+    '<key>WorkingDirectory</key><string>/Users/skip/work/code/tlda</string><key>EnvironmentVariables</key><dict><key>TLDA_ENV</key><string>testing</string></dict></dict></plist>')
+  const state = input => writeFileSync(join(f.dir, 'observations.json'), JSON.stringify(input))
+  const stageArgs = () => ['--only', label, '--from', f.staged, '--expect-daemon', digest(readFileSync(f.daemon)), '--expect-plist', digest(readFileSync(f.plist))]
+  const run = (args, writable = false) => f.run(args, [...(writable ? [] : ['--permission', '--allow-fs-read=*']), '--import', observerPreload])
+  return {...f, state, stageArgs, run}
+}
+
+test('ordinary authority selector binds zero-arg prepare and apply, then inspects installed state', t => {
+  const f = airFixture(t)
+  for (const [input, preview, status, reason, called] of [
+    [{}, false, 0, /authority installed and inspected; daemon unchanged/, 'apply only'],
+    [{}, true, 0, /read-only authority plan/i, 'prepare only'],
+    [{protected:true}, true, 1, /Teaching admission refused: fixture: protected teaching window/, 'prepare only'],
+    [{identity:'mini'}, false, 1, /installed air machine declaration/, ''],
+    [{machineId:null}, false, 1, /installed air machine declaration/, ''],
+    [{machineId:'imac'}, false, 1, /installed air machine declaration/, ''],
+    [{daemon:false}, false, 1, /testing daemon/, ''],
+    [{euid:0}, false, 1, /unprivileged Darwin owner/, ''],
+    [{manager:'Background'}, false, 1, /configuration is not applied/, ''],
+    [{untrusted:true}, false, 1, /installer digest mismatch/, ''],
+    [{installerError:true}, false, 1, /installer refused/, 'apply only'],
+    [{noFiles:true}, false, 1, /Incomplete deployment authority receipt/, 'apply only'],
+    [{partial:true}, false, 1, /installation incomplete/, 'apply only'],
+    [{malformed:true}, false, 1, /Incomplete installed authority inspection/, 'apply only'],
+    [{version:1}, false, 1, /protocol version 2/, 'apply only'],
+    [{drift:true}, false, 1, /changed during inspection/, 'apply only'],
+    [{wrongBytes:true}, false, 1, /Installed state differs/, 'apply only'],
+    [{already:true}, false, 0, /authority already installed and inspected; unchanged/, 'apply only'],
   ]) {
-    writeFileSync(join(f.dir, 'observations.json'), JSON.stringify(observations))
+    f.state(input)
     const before = inventory(f.dir)
-    const result = f.run([...authorityOnly, '--dry-run'], ['--import', observerPreload])
+    const result = f.run([...authorityOnly, ...(preview ? ['--dry-run'] : [])])
     assert.equal(result.status, status, result.output)
     assert.match(result.output, reason)
-    assert.equal(result.output.includes('fixture: opened pinned evaluator'), opened, result.output)
-    assert.equal(result.output.includes('Read-only inspection of com.tlda.fleet-daemon.testing'), status === 0)
+    if (called) assert.ok(result.output.includes('fixture: '+called), result.output)
+    assert.equal(result.output.includes('fixture: apply only'), called === 'apply only')
+    assert.equal(result.output.includes('fixture: prepare only'), called === 'prepare only')
+    assert.doesNotMatch(result.output, /fixture: supervisor|ERR_ACCESS_DENIED/)
+    if (status === 0 && !preview) assert.match(result.output,/evaluated installed v2 authority/)
     assert.deepEqual(inventory(f.dir), before)
   }
 })
 
-test('a successful inspection and a caller-supplied copy cannot authorize an installation', t => {
-  const f = fixture(t)
-  writeFileSync(join(f.dir, 'observations.json'), '{}')
-  // The worker may read its fixture and modules, but Node denies all child
-  // processes and file writes. The macOS observation calls are inert stubs.
-  const options = ['--permission', '--allow-fs-read=*', '--import', observerPreload]
+test('ordinary staged apply uses installed authority on first migration and rerun; no second restart', t => {
+  const f = airFixture(t)
+  f.state({needsInstall:true})
   const before = inventory(f.dir)
-  const preview = f.run([...authorityOnly, '--dry-run'], options)
-  assert.equal(preview.status, 0, preview.output)
-  assert.match(preview.output, /fixture: ordinary-v2 receipt/)
-  assert.match(preview.output, /Installation and daemon readiness require separate evidence/)
+  const missing = f.run(f.stageArgs())
+  assert.equal(missing.status, 1, missing.output)
+  assert.match(missing.output, /installation incomplete/)
   assert.deepEqual(inventory(f.dir), before)
+  const prepared = f.run([...authorityOnly, '--dry-run'])
+  assert.equal(prepared.status, 0, prepared.output)
+  assert.deepEqual(inventory(f.dir), before)
+  const install = f.run(authorityOnly, true)
+  assert.equal(install.status, 0, install.output)
+  assert.match(install.output, /authority installed and inspected; daemon unchanged/)
+  assert.doesNotMatch(install.output, /fixture: supervisor/)
+  const one = f.run(f.stageArgs(), true)
+  assert.equal(one.status, 0, one.output)
+  assert.match(one.output, /Verified com.tlda.fleet-daemon.testing: pid 7002.*daemon welcome, 3 projects/)
+  assert.ok(one.output.indexOf('evaluated installed v2 authority') < one.output.indexOf('supervisor bootout'))
+  assert.doesNotMatch(one.output, /apply only|prepare only/)
+  assert.deepEqual(readFileSync(f.daemon), readFileSync(f.staged))
+  // Second subprocess observes the same already-supervised PID and its log.
+  f.state({existingPid:7002, needsInstall:true})
+  const two = f.run(f.stageArgs(), true)
+  assert.equal(two.status, 0, two.output)
+  assert.match(two.output,/evaluated installed v2 authority/)
+  assert.doesNotMatch(two.output,/fixture: supervisor|apply only|prepare only/)
+})
 
-  const saved = join(f.dir, 'operator-preview.txt')
-  writeFileSync(saved, preview.output)
-  const withPreview = inventory(f.dir)
-  for (const [extra, why] of [
-    [[], /requires the deployment-owned attended installer/],
-    [['--from', saved], /accepts only --only air-daemon-authority/],
-    [['--role-root', f.dir], /accepts only --only air-daemon-authority/],
-    [['--only', label], /accepts only --only air-daemon-authority/],
+for (const [name, state, reason] of [
+  ['restored previous HTTP 410 process', {noWelcome:true}, /previous files and supervision restored. Air enrollment failed/],
+  ['previous process fails to start', {noWelcome:true,oldFails:true}, /previous files restored, previous supervision unverified: fixture: previous bootstrap refused/],
+  ['concurrent owner edit', {concurrent:true}, /restoration incomplete or unverified: Concurrent change/],
+]) {
+  test('ordinary staged rollback with '+name, t => {
+    const f = airFixture(t, null)
+    f.state(state)
+    const sources = ['source.tex','outbox'].map(name => join(f.dir,name))
+    for (const path of sources) writeFileSync(path,'untouched')
+    const original = [f.daemon,f.plist].map(path=>[readFileSync(path),lstatSync(path).mode])
+    const result = f.run(f.stageArgs(), true)
+    assert.notEqual(result.status, 0, result.output)
+    assert.match(result.output,reason)
+    if (state.noWelcome) assert.match(result.output,/has no daemon welcome/)
+    if (state.concurrent) {
+      assert.match(readFileSync(f.daemon,'utf8'),/# owner edit/)
+      assert.deepEqual(readFileSync(join(f.daemon+'.air-apply-pending','swap')),original[0][0])
+    } else {
+      assert.deepEqual([f.daemon,f.plist].map(path=>[readFileSync(path),lstatSync(path).mode]), original)
+    }
+    for (const path of sources) assert.equal(readFileSync(path,'utf8'),'untouched')
+  })
+}
+
+test('changing preimages, authority or role refuses before the first supervisor effect', t => {
+  const f = airFixture(t)
+  for (const [input, edit, why] of [
+    [{protected:true}, a=>a, /protected teaching window/],
+    [{partial:true}, a=>a, /installation incomplete/],
+    [{}, a=>[...a,'--role-root','/fixture'], /requires only/],
+    [{}, a=>a.slice(0,-2), /requires only/],
+    [{}, a=>[...a.slice(0,-1),'0'.repeat(64)], /both installed hashes/],
+    [{machineId:'mini'}, a=>a, /installed air machine declaration/],
+    [{manager:'Background'}, a=>a, /configuration is not applied/],
   ]) {
-    const result = f.run([...authorityOnly, ...extra], options)
-    assert.equal(result.status, 1, result.output)
-    assert.match(result.output, why)
-    assert.doesNotMatch(result.output, /fixture:|Read-only inspection|ERR_ACCESS_DENIED/)
-    assert.deepEqual(inventory(f.dir), withPreview)
+    f.state(input)
+    const before = inventory(f.dir)
+    const result = f.run(edit(f.stageArgs()))
+    assert.notEqual(result.status,0,result.output)
+    assert.match(result.output,why)
+    assert.doesNotMatch(result.output,/fixture: supervisor|apply only|prepare only|ERR_ACCESS_DENIED/)
+    assert.deepEqual(inventory(f.dir),before)
   }
+})
+
+test('pinned module loads verified bytes, refusing a changed file, symlink, linked ancestor or non-file', async t => {
+  const {importPinnedModule} = await import('../cli/lib/pinned-module.mjs')
+  const f = fixture(t)
+  const path = join(f.dir, 'program.mjs'), linked = join(f.dir,'link'), linkedDir = join(f.dir,'linked-dir')
+  const source = 'export const origin=import.meta.url; export const result=()=>1'
+  writeFileSync(path,source)
+  const loaded = await importPinnedModule(path,digest(source))
+  assert.match(loaded.origin,/^data:text\/javascript;base64,/)
+  assert.equal(Buffer.from(loaded.origin.split(',')[1],'base64').toString(),source)
+  writeFileSync(path,'throw Error("unverified source was executed")')
+  assert.equal(loaded.result(),1)
+  await assert.rejects(importPinnedModule(path,digest(source)),/SHA-256 mismatch/)
+  symlinkSync(path,linked)
+  symlinkSync(f.dir,linkedDir)
+  await assert.rejects(importPinnedModule(linked,digest(source)),/non-symlink/)
+  await assert.rejects(importPinnedModule(join(linkedDir,'program.mjs'),digest(source)),/non-symlink/)
+  await assert.rejects(importPinnedModule(f.dir,digest(source)),/regular file/)
 })
 
 for (const [outcome, expectedFailure] of [
