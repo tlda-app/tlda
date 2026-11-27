@@ -48,7 +48,7 @@ async function fixture(t) {
   let beforeCommand = null
   const manager = createGitSyncManager({ bindingsFile: path.join(root, 'bindings.json'), daemonId: 'test:test', server: 'http://unused.example.test',
     remoteUrlFor: () => remote, automaticEdits: false, watch: () => ({ close() {} }),
-    execFile: async (file, args, options) => { await beforeCommand?.(file, args, options); return execFile(file, args, { ...options, env }) },
+    execFile: async (file, args, options) => { await beforeCommand?.(file, args, options); return execFile(file, args, { ...options, env: { ...env, ...options?.env } }) },
     log: quiet })
   t.after(async () => { await manager.closeAll(); fs.rmSync(root, { recursive: true, force: true }) })
   const items = {}
@@ -101,7 +101,8 @@ test('a course item is renamed with its directory, registered, and watched again
   assert.deepEqual(registered.source_bindings.map(item => [item.project, item.sourceDir]).sort(),
     [['beta-item', world.items['beta-item']], ['gamma-item', moved]], 'the server is told the new binding')
   assert.equal(courseItemLinkRefusal({ project: 'gamma-item', sourceDir: moved }), null, 'the item sits where a course item named gamma-item belongs')
-  assert.equal(git(moved, 'status', '--porcelain'), '', 'the working tree is untouched')
+  assert.equal(git(moved, 'ls-files', '*.qmd'), 'gamma-item.qmd', 'a course item\'s file carries its new name (D5)')
+  assert.equal(git(moved, 'status', '--porcelain'), '', 'the working tree is clean')
 })
 
 test('a guard that does not match the binding refuses, changing nothing', async t => {

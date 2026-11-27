@@ -1188,7 +1188,7 @@ async function rpcRenameProjectName({ project, newName, expectedSourceDir, bindi
   if (!binding || binding.bindingId !== bindingId || (binding.sourceDir !== expectedSourceDir && binding.sourceDir !== movedDir)) {
     throw new Error(`${project} → ${newName} refused, nothing changed: expected binding ${bindingId} at ${expectedSourceDir}; this machine has ${binding ? `${binding.project} → ${binding.sourceDir} (binding ${binding.bindingId})` : `no binding for ${project} or ${newName}`}`)
   }
-  const result = await sourceSync.renameProjectName(project, newName)
+  const result = await sourceSync.renameProjectName(project, newName, { bookItem: courseItem })
   let directory = null
   if (courseItem && sourceSync.getSourceDir(newName) === expectedSourceDir) {
     const onMoved = prepareProjectAgentDirectoryMove({

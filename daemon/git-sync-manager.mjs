@@ -17,6 +17,7 @@ import { coalesceInflight } from '../shared/inflight-coalesce.mjs'
 import { parseActorTrailers } from '../shared/revision-actor-trailers.mjs'
 import { installSandboxPush, launchSandboxRename } from './sandbox-push.mjs'
 import { renameLocalProjectName } from './project-name-rename.mjs'
+import { applyBookItemRename, planBookItemRename } from './book-item-rename.mjs'
 
 const defaultExecFile = promisify(execFileCb)
 const watchSourceTree = (root, onChange) => fs.watch(root, { recursive: true, persistent: true }, onChange)
@@ -1297,7 +1298,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
   // stopped, and started again under the new name afterwards, whether or not
   // the rename finished. Re-running after a stop finishes the rename, so
   // either name finds the binding.
-  async function renameProjectName(project, newName, { afterStep } = {}) {
+  async function renameProjectName(project, newName, { afterStep, bookItem = false } = {}) {
     const item = record(project) || record(newName)
     if (!item) throw new Error(`${project}: no linked checkout on this machine under "${project}" or "${newName}"`)
     if (item.sourceOwner) throw new Error(`${project}: its checkout belongs to ${item.sourceOwner}; it is renamed with that project`)
@@ -1335,6 +1336,10 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         if (runtime.remoteTimer) clearInterval(runtime.remoteTimer)
       }
       const serverOverride = item.server || null
+      const itemGit = async (args, { env } = {}) => (await rawExecFile('git', args, { cwd: item.sourceDir, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, ...(env ? { env } : {}) })).stdout
+      // A book item's file rename is planned first, so its refusals come
+      // before the name rename changes anything.
+      const bookPlan = bookItem ? await planBookItemRename({ sourceDir: item.sourceDir, from: project, to: newName, git: itemGit }) : null
       const result = await renameLocalProjectName({
         sourceDir: item.sourceDir, from: project, to: newName,
         git: async args => (await rawExecFile('git', args, { cwd: item.sourceDir, encoding: 'utf8' })).stdout,
@@ -1342,6 +1347,22 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         remoteUrl: projectRemoteUrl(newName, serverOverride), oldRemoteUrl: projectRemoteUrl(project, serverOverride),
         credentialFree: credentialFreeGitUrl, afterStep,
       })
+      // A book item's name is its file's stem: the file and the book's
+      // references to it move in one commit on the work branch, and the
+      // binding's document root follows the file. The runtime started below
+      // settles that commit as it settles any other.
+      if (bookPlan) {
+        result.bookItem = await applyBookItemRename(bookPlan, { git: itemGit, afterStep })
+        const moved = result.bookItem.file
+        const from = path.posix.join(path.posix.dirname(moved), `${project}.qmd`)
+        const all = load()
+        const binding = all[newName]
+        const roots = binding?.documentRoots
+        if (Array.isArray(roots) && roots.some(root => (typeof root === 'string' ? root : root?.path) === from)) {
+          save({ ...all, [newName]: { ...binding, documentRoots: roots.map(root => typeof root === 'string'
+            ? (root === from ? moved : root) : (root?.path === from ? { ...root, path: moved } : root)) } })
+        }
+      }
       // A sandbox remote gets the new branch and loses the old one, in the
       // background; the rename does not wait on it or fail with it.
       let sandbox
