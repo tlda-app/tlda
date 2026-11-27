@@ -718,7 +718,9 @@ router.get('/shadow/:hash7/meta', requireRead, async (req, res) => {
       if (!sidecar || !Number.isInteger(sidecar.pages) || sidecar.pages < 1) {
         return res.status(500).json({ error: `No measured historical page count for target ${t.texBase}` })
       }
-      targets.push({ texBase: t.texBase, pages: sidecar.pages })
+      // Labels as this revision compiled them; null for a version whose
+      // sidecar predates their recording (not today's labels in their place).
+      targets.push({ texBase: t.texBase, pages: sidecar.pages, labels: Array.isArray(sidecar.labels) ? sidecar.labels : null })
     }
     if (targets.length === 0) {
       let selected

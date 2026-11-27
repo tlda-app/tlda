@@ -679,9 +679,37 @@ async function buildHistoricalDvi(ctx) {
       }
     }
 
+    // The labels this revision compiled, placed the way the live build's
+    // source map places them: the aux's \newlabel entries, with the label's
+    // region from compute-proof-pairing over this revision's own lookup. A
+    // reader asking for a label at this revision reads it here, never from
+    // the current build's map.
+    let labels = null
+    const historicalAux = join(compileDir, basename(historicalRoot, '.tex') + '.aux')
+    if (existsSync(historicalAux)) {
+      const auxText = readFileSync(historicalAux, 'utf8')
+      let regions = {}
+      if (existsSync(lookupPath) && existsSync(srcTexFile)) {
+        const pairingDir = mkdtempSync(join(tmpdir(), 'tlda-historical-pairing-'))
+        try {
+          const proofPath = join(pairingDir, 'proof-info.json')
+          await execFileAsync(process.execPath, [join(SCRIPTS_DIR, 'compute-proof-pairing.mjs'), srcTexFile, lookupPath, proofPath, historicalAux], { timeout: 120000 })
+          regions = JSON.parse(readFileSync(proofPath, 'utf8')).labelRegions || {}
+        } catch (error) {
+          console.warn(`[ensure] ${ctx.name}@${ctx.version} ${texBase}: label regions unavailable, labels carry pages only: ${String(error?.stderr || error?.message || error).trim().split('\n')[0]}`)
+        } finally {
+          rmSync(pairingDir, { recursive: true, force: true })
+        }
+      }
+      labels = parseAuxLabels(auxText).map(label => {
+        const region = regions[label.label]
+        return { ...label, ...(region?.page === label.page ? { yTop: region.yTop, yBottom: region.yBottom } : {}) }
+      })
+    }
+
     if (requestPath && synctexPath && existsSync(lookupPath)) {
       try {
-        const aux = readFileSync(join(compileDir, basename(historicalRoot, '.tex') + '.aux'), 'utf8')
+        const aux = readFileSync(historicalAux, 'utf8')
         leanReading = historicalReadingIndex({
           project: ctx.name, root: historicalRoot, target: texBase, revision: origin.revision, sourceRevision: origin.sourceRevision || origin.revision, input: origin.input,
         }, blocks, parseAuxLabels(aux), JSON.parse(readFileSync(requestPath, 'utf8')), dviPath)
@@ -716,7 +744,7 @@ async function buildHistoricalDvi(ctx) {
     // no other target's build can overwrite it.
     writeFileSync(
       join(ctx.outDir, `${texBase}.meta.json`),
-      JSON.stringify({ ...(leanReading && { leanReading }), texBase, pages, version: ctx.version, compiledAt: Date.now() }),
+      JSON.stringify({ ...(leanReading && { leanReading }), ...(labels && { labels }), texBase, pages, version: ctx.version, compiledAt: Date.now() }),
     )
     console.log(`[ensure] DVI ready: ${ctx.name}@${ctx.version} (${pages ?? '?'} pages)`)
   } finally {
