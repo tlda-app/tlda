@@ -44,3 +44,22 @@ test('rows with no session stay in the buffer and out of sessions', () => {
   assert.deepEqual(snapshot.sessions, {})
   assert.equal(snapshot.browser[0].transitions, null)
 })
+
+test('the projection holds any sender to the vocabulary and the 64-entry bound', () => {
+  // A sender that is not the browser's ring: 5,000 entries, free-text reasons
+  // and count keys, and an unknown type.
+  const recent = Array.from({ length: 5000 }, (_, i) => ({ agoMs: 5000 - i, type: i % 2 ? 'bridge' : 'transcript',
+    reason: i % 3 ? 'server said: upstream 1011 for MacBook Pro Microphone' : 'open' }))
+  const snapshot = buildVoicePipelineSnapshot({ now: 0, livePerfSamples: [sample('tab-a', 't', { transitions: {
+    total: 5000,
+    counts: { 'bridge:server said: upstream 1011': 7, 'bridge:open': 2, 'free text key: hello world': 3, 'transcript:hello': 1, 'track:mute': 'x' },
+    recent,
+  } })] })
+  const ring = snapshot.sessions['tab-a'].transitions
+  assert.ok(ring.recent.length <= 64, `kept ${ring.recent.length} entries`)
+  assert.deepEqual(ring.counts, { 'bridge:other': 7, 'bridge:open': 2 })
+  assert.ok(ring.recent.every(entry => entry.type === 'bridge' && ['open', 'other'].includes(entry.reason)), JSON.stringify(ring.recent.slice(0, 3)))
+  assert.equal(ring.recent.at(-1).agoMs, 1, 'the last entries are the ones kept')
+  const text = JSON.stringify(snapshot)
+  for (const leak of ['MacBook', '1011', 'hello', 'free text']) assert.ok(!text.includes(leak), `${leak} must not pass through`)
+})

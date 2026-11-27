@@ -22,12 +22,17 @@ const _bridgeTransitions = createSocketTransitionTracker('voice-bridge')
 // Dropout instrumentation: timing and counts only, for this tab, sent with the
 // voice runtime summary (live-perf). No audio, transcript text or device label.
 const _voiceTransitions = createVoiceTransitionRing()
-const _voiceFrames = {
+const newVoiceFrames = () => ({
   sent: 0, lastSentAt: 0,                       // PCM frames sent straight to the bridge (backlog replays are flushedAudioFrames)
   bridgeAudioReports: 0, bridgeLastAudioAt: 0,  // bridge_telemetry reporting newer browser audio received; no per-frame ack exists
-  bridgeReconnects: null,
+  bridgeReconnects: null,                       // the bridge's reconnectCount: consecutive failed upstream connects
   results: 0,                                   // transcript results (Chrome onresult, Whisper transcript, Deepgram result)
-}
+})
+let _voiceFrames = newVoiceFrames()
+// A bridge report counts as newer received audio only when the audio it reports
+// is this much later than the last counted: delivery jitter moves
+// receivedAt - lastBrowserAudioAgoMs by tens of milliseconds with no new audio.
+const BRIDGE_AUDIO_ADVANCE_MS = 250
 let _lastNonZeroMicFrameAt = 0                  // last worklet frame with any non-zero sample; zero-PCM frames never move it
 function setRecordingFlag(value) {
   if (_recording !== value) _voiceTransitions.record('recording', value ? 'on' : 'off')
@@ -42,20 +47,21 @@ function markVoiceResult() {
   _voiceFrames.results += 1
 }
 // The bridge reports how long ago it last received browser audio. A report of
-// newer audio than the last one counts as the bridge confirming receipt; a
-// rise in its reconnect count is an upstream reconnect.
+// audio at least BRIDGE_AUDIO_ADVANCE_MS newer than the last counted one counts
+// as the bridge confirming receipt. Its reconnectCount is consecutive failed
+// upstream connects (reset to 0 on success), so a rise is a failed attempt.
 function noteBridgeTelemetry(bridge) {
   const ago = bridge?.lastBrowserAudioAgoMs
   if (Number.isFinite(ago)) {
     const at = bridge.receivedAt - ago
-    if (at > _voiceFrames.bridgeLastAudioAt) {
+    if (at - _voiceFrames.bridgeLastAudioAt > BRIDGE_AUDIO_ADVANCE_MS) {
       _voiceFrames.bridgeLastAudioAt = at
       _voiceFrames.bridgeAudioReports += 1
     }
   }
   const reconnects = bridge?.reconnectCount
   if (Number.isFinite(reconnects)) {
-    if (_voiceFrames.bridgeReconnects !== null && reconnects > _voiceFrames.bridgeReconnects) _voiceTransitions.record('bridge', 'upstream-reconnect')
+    if (_voiceFrames.bridgeReconnects !== null && reconnects > _voiceFrames.bridgeReconnects) _voiceTransitions.record('bridge', 'upstream-connect-failed')
     _voiceFrames.bridgeReconnects = reconnects
   }
 }
@@ -4282,11 +4288,9 @@ async function startDeepgramMic() {
     }
     micStartPhase('track-ended-handler-attached')
     // Route and device changes, counted whether or not a specific input was
-    // chosen: is this track still on the input it started on?
-    const startInput = track.getSettings?.().deviceId ?? null
-    _countDeviceChange = () => {
-      _voiceTransitions.record('device', (track.getSettings?.().deviceId ?? null) === startInput ? 'input-same' : 'input-changed')
-    }
+    // chosen. Only the event: a track's deviceId names its source for the
+    // track's life, so it cannot say whether the OS rerouted.
+    _countDeviceChange = () => { _voiceTransitions.record('device', 'change') }
     navigator.mediaDevices?.addEventListener?.('devicechange', _countDeviceChange)
   }
 
@@ -5245,6 +5249,8 @@ export const __test = {
   reconcileUpstream() { reconcileUpstream() },
   upstreamPaused() { return _dgUpstreamPaused },
   resetForVoiceTest() {
+    _voiceFrames = newVoiceFrames()
+    _voiceTransitions.reset()
     stopDeepgramBacklogDrain()
     stopDeepgramMic()
     stopVoiceLivenessWatchdog()

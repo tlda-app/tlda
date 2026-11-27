@@ -11,28 +11,29 @@
 // text, no server-supplied reason. A reason outside a type's vocabulary is
 // counted as 'other'.
 
-export const VOICE_TRANSITION_REASONS = {
-  track: ['mute', 'unmute', 'ended'],
-  device: ['input-same', 'input-changed'],
-  bridge: ['open', 'close', 'handshake-timeout', 'superseded', 'replaced', 'upstream-reconnect'],
-  recording: ['on', 'off'],
-  composer: ['attached', 'detached'],
-}
+import { VOICE_TRANSITION_RING_CAPACITY, voiceTransitionKind } from '../shared/voice-transition-vocabulary.mjs'
 
-export function createVoiceTransitionRing({ capacity = 64, now = () => Date.now() } = {}) {
+export { VOICE_TRANSITION_REASONS } from '../shared/voice-transition-vocabulary.mjs'
+
+export function createVoiceTransitionRing({ capacity = VOICE_TRANSITION_RING_CAPACITY, now = () => Date.now() } = {}) {
   const entries = []
   const counts = {}
   let total = 0
   return {
     record(type, reason) {
-      const allowed = VOICE_TRANSITION_REASONS[type]
-      if (!allowed) return
-      const kind = allowed.includes(reason) ? reason : 'other'
+      const known = voiceTransitionKind(type, reason)
+      if (!known) return
+      const kind = known[1]
       entries.push({ at: now(), type, reason: kind })
       if (entries.length > capacity) entries.shift()
       const key = `${type}:${kind}`
       counts[key] = (counts[key] || 0) + 1
       total += 1
+    },
+    reset() {
+      entries.length = 0
+      for (const key of Object.keys(counts)) delete counts[key]
+      total = 0
     },
     snapshot(at = now()) {
       return {

@@ -1,3 +1,5 @@
+import { VOICE_TRANSITION_RING_CAPACITY, voiceTransitionKind } from '../../../shared/voice-transition-vocabulary.mjs'
+
 export function buildVoicePipelineSnapshot({ livePerfSamples = [], now = Date.now() } = {}) {
   const browser = livePerfSamples.slice(-100).map(sample => ({
     timestamp: sample.ts || null,
@@ -71,7 +73,8 @@ export function buildVoicePipelineSnapshot({ livePerfSamples = [], now = Date.no
     },
     latest_browser: latestBrowser,
     // One entry per tab, its latest row: counters of different tabs are not
-    // comparable, and a merged latest value would mix them.
+    // comparable, and a merged latest value would mix them. Only tabs with a
+    // row among the last 100 samples appear.
     sessions: latestBySession(browser),
     latest_counters: {
       bufferedAmount: latestNumber('bufferedAmount'),
@@ -91,16 +94,27 @@ export function buildVoicePipelineSnapshot({ livePerfSamples = [], now = Date.no
   }
 }
 
-// The transition ring as sent: counts and recent {agoMs, type, reason} only.
+// The transition ring as sent, held to the same vocabulary and bound as the
+// browser's ring: any sender's free text becomes 'other', an unknown type is
+// dropped, and only the last VOICE_TRANSITION_RING_CAPACITY entries are kept.
 function transitionsOf(value) {
   if (!value || typeof value !== 'object') return null
-  return {
-    total: Number.isFinite(value.total) ? value.total : null,
-    counts: value.counts && typeof value.counts === 'object' ? { ...value.counts } : {},
-    recent: Array.isArray(value.recent)
-      ? value.recent.map(entry => ({ agoMs: entry?.agoMs ?? null, type: entry?.type ?? null, reason: entry?.reason ?? null }))
-      : [],
+  const counts = {}
+  for (const [key, count] of Object.entries(value.counts && typeof value.counts === 'object' ? value.counts : {})) {
+    if (!Number.isFinite(count)) continue
+    const split = key.indexOf(':')
+    const known = split > 0 ? voiceTransitionKind(key.slice(0, split), key.slice(split + 1)) : null
+    if (!known) continue
+    const kept = known.join(':')
+    counts[kept] = (counts[kept] || 0) + count
   }
+  const recent = []
+  for (const entry of Array.isArray(value.recent) ? value.recent.slice(-VOICE_TRANSITION_RING_CAPACITY) : []) {
+    const known = voiceTransitionKind(entry?.type, entry?.reason)
+    if (!known) continue
+    recent.push({ agoMs: Number.isFinite(entry.agoMs) ? entry.agoMs : null, type: known[0], reason: known[1] })
+  }
+  return { total: Number.isFinite(value.total) ? value.total : null, counts, recent }
 }
 
 function latestBySession(rows) {

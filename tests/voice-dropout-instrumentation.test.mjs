@@ -168,37 +168,35 @@ test('the last non-zero mic frame is tracked apart from zero-PCM frames, and fra
 })
 
 test('track mute, unmute and end, and device changes, are counted in the transition ring', async () => {
-  let deviceId = 'input-a'
-  const track = makeMockTrack({ getSettings: () => ({ sampleRate: 16000, channelCount: 1, deviceId }) })
+  const track = makeMockTrack()
   await startMic(track)
   const before = counts()
   track.onmute()
   track.onunmute()
   for (const listener of deviceListeners) listener()
-  deviceId = 'input-b'
   for (const listener of deviceListeners) listener()
   track.onended()
-  assert.deepEqual(delta(before, counts()), {
-    'track:mute': 1, 'track:unmute': 1, 'device:input-same': 1, 'device:input-changed': 1, 'track:ended': 1,
-  })
+  assert.deepEqual(delta(before, counts()), { 'track:mute': 1, 'track:unmute': 1, 'device:change': 2, 'track:ended': 1 })
   const recent = getVoiceRuntimeSummary(Date.now()).transitions.recent.slice(-5)
   assert.deepEqual(recent.map(entry => `${entry.type}:${entry.reason}`),
-    ['track:mute', 'track:unmute', 'device:input-same', 'device:input-changed', 'track:ended'])
+    ['track:mute', 'track:unmute', 'device:change', 'device:change', 'track:ended'])
   assert.equal(deviceListeners.size, 0, 'stopping the mic removes the device listener')
   __test.resetForVoiceTest()
 })
 
-test('bridge reports of newer received audio and upstream reconnects are counted', async () => {
+test('bridge reports of newer received audio and failed upstream connects are counted; jitter is not new audio', async () => {
   await startMic(makeMockTrack())
   const before = getVoiceRuntimeSummary(Date.now())
-  const reconnectsBefore = before.transitions.counts['bridge:upstream-reconnect'] || 0
-  __test.deepgramMessage({ type: 'bridge_telemetry', bridge: { lastBrowserAudioAgoMs: 5, reconnectCount: 2 } })
+  const failuresBefore = before.transitions.counts['bridge:upstream-connect-failed'] || 0
+  __test.deepgramMessage({ type: 'bridge_telemetry', bridge: { lastBrowserAudioAgoMs: 2000, reconnectCount: 2 } })
   __test.deepgramMessage({ type: 'bridge_telemetry', bridge: { lastBrowserAudioAgoMs: 100000, reconnectCount: 2 } })
+  // Delivery jitter with no new audio: the same last audio, reported up to 40 ms sooner.
+  for (const ago of [1990, 1975, 1960]) __test.deepgramMessage({ type: 'bridge_telemetry', bridge: { lastBrowserAudioAgoMs: ago, reconnectCount: 2 } })
   __test.deepgramMessage({ type: 'bridge_telemetry', bridge: { lastBrowserAudioAgoMs: 1, reconnectCount: 3 } })
   const after = getVoiceRuntimeSummary(Date.now())
-  assert.equal(after.frames.bridgeAudioReports - before.frames.bridgeAudioReports, 2, 'an older report is not newer audio')
+  assert.equal(after.frames.bridgeAudioReports - before.frames.bridgeAudioReports, 2, 'an older report and jitter are not newer audio')
   assert.ok(after.frames.bridgeLastAudioAgoMs >= 0 && after.frames.bridgeLastAudioAgoMs < 1000)
-  assert.equal((after.transitions.counts['bridge:upstream-reconnect'] || 0) - reconnectsBefore, 1)
+  assert.equal((after.transitions.counts['bridge:upstream-connect-failed'] || 0) - failuresBefore, 1)
   __test.resetForVoiceTest()
 })
 
@@ -220,4 +218,14 @@ test('recording on and off and the composer target are counted; nothing carries 
   const summary = getVoiceRuntimeSummary(Date.now())
   assert.ok(!JSON.stringify({ frames: summary.frames, transitions: summary.transitions }).includes('Microphone'))
   __test.resetForVoiceTest()
+})
+
+test('resetForVoiceTest clears the frame counters and the transition ring', async () => {
+  await startMic(makeMockTrack())
+  __test.workletMessage({ pcm: new Int16Array([0, 200, -200, 0]).buffer })
+  __test.resetForVoiceTest()
+  const summary = getVoiceRuntimeSummary(Date.now())
+  assert.equal(summary.frames.sent, 0)
+  assert.equal(summary.frames.results, 0)
+  assert.deepEqual(summary.transitions, { capacity: 64, total: 0, counts: {}, recent: [] })
 })
