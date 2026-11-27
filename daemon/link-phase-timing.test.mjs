@@ -74,7 +74,7 @@ test('ordinary link component distinguishes both pushes, adoption retries and re
   const link = new Function('sourceSync', 'shadowMirror', 'seedAndConfirmHistory', 'historySeedPushSpecs', 'machineRpc', 'log', `
     const assertLinkNamesThisDaemonsServer = () => {}
     const courseItemLinkRefusal = () => null
-    const requireTeachingOperation = async () => {}
+    const daemonQuietWindowPrecheck = async () => {}
     const applyProjectWorldOwnership = () => {}
     let serverProjects = []
     ${functionSource('sendMsgWithReply')}

@@ -38,6 +38,7 @@ import { projectAgentActivityPage } from '../lib/activity-dashboard-projection.m
 import { parsePermissionMode, permissionModeKeypresses } from '../../agent-runtime/status-classifier.mjs'
 import { requireRead, requireOperatorWrite } from '../lib/auth.mjs'
 import { classroomPrincipal } from './classroom.mjs'
+import { quietWindowState } from '../../shared/teaching-guard.mjs'
 
 // The app's own checkout: the history a bare app commit hash resolves in.
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -1616,6 +1617,9 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
       // Live spawn targets for `delegate help` and failure messages: the
       // connected daemon keys, e.g. ["air:testing", "mini:testing"].
       machines: [...(daemonConnections?.keys?.() || [])].sort(),
+      // The quiet window the time is inside now (server.yaml quietWindows), or
+      // null. Clients read it before their first write.
+      quietWindow: quietWindowState(),
     })
   })
 

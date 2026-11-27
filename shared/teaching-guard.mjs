@@ -72,6 +72,53 @@ export async function requireSourceOperation(operation, teaching = {}, target = 
   return requireTeachingOperation(operation || 'unknown', { override: teaching.override === true, target })
 }
 
+/**
+ * The quiet-window state the server reports in /api/health: `{ active }`,
+ * the window the time is inside or null, or `{ error }` when the setting does
+ * not load.
+ */
+export function quietWindowState(now = new Date()) {
+  try { return { active: activeTeachingWindow(configuredTeachingWindows(), now) } }
+  catch (error) { return { error: error.message } }
+}
+
+/**
+ * A client's check before its first write: read the server's quiet-window
+ * state and refuse, before anything is changed, while the server is inside a
+ * window, unless overridden. When the state cannot be read -- the request
+ * fails, or an older server does not report it -- the client proceeds, and the
+ * server still enforces the window on the operation itself.
+ */
+export async function requireServerQuietWindowClear(operation, { override = false, target = '', readState, log = message => console.warn(message) }) {
+  if (override === true) return 'override'
+  let state
+  try { state = await readState() } catch (error) {
+    log(`quiet-window state could not be read from the server (${error.message}); proceeding, and the server enforces any quiet window on ${operation} itself`)
+    return 'unread'
+  }
+  if (!state || typeof state !== 'object') {
+    log(`the server does not report its quiet-window state; proceeding, and the server enforces any quiet window on ${operation} itself`)
+    return 'unreported'
+  }
+  if (state.error) {
+    throw Object.assign(new Error(`${operation}${target ? ` of ${target}` : ''} was refused before anything was changed: the server's quietWindows setting does not load (${state.error}).`), { code: 'ERR_TEACHING_WINDOW', status: 423 })
+  }
+  if (state.active) {
+    throw Object.assign(new Error(`${operation}${target ? ` of ${target}` : ''} was refused before anything was changed: the server is inside the quiet window ${describe(state.active)}. To run it anyway, pass --quiet-window-override.`), { code: 'ERR_TEACHING_WINDOW', status: 423 })
+  }
+  return 'clear'
+}
+
+/**
+ * A quiet-window refusal from a later step, with what this command had
+ * already changed named in front of it. Any other error is returned as it is.
+ */
+export function namingEarlierChanges(error, changes) {
+  const refusal = error?.code === 'ERR_TEACHING_WINDOW' || error?.status === 423 || /quiet window/.test(error?.message || '')
+  if (!refusal || !changes.length) return error
+  return Object.assign(new Error(`Already changed before this refusal: ${changes.join('; ')}. ${error.message}`), { code: error.code, status: error.status, cause: error })
+}
+
 // Run as a command: `node shared/teaching-guard.mjs <operation> [--quiet-window-override]`.
 // An older caller's `--teaching-override` is the same flag, and its
 // `--teaching-message-id <id>` is accepted and ignored.

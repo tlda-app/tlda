@@ -138,10 +138,22 @@ refused. A source push whose operation is missing or unknown is treated as an
 explicit operation, not as an edit: outside a window it is admitted, inside one
 it is refused unless overridden.
 
+`/api/health` reports `quietWindow`: `{ active }`, the window the time is
+inside or null, or `{ error }` when the setting does not load. Before its first
+write, a client reads it and refuses while the server is inside a window, so a
+refused command changes nothing: the CLI's link, create, add, push, scratch,
+move, book link-manifest, build and classroom setup, and the daemon's link,
+rebuild and publish. When the state cannot be read (the request fails, or an
+older server does not report it), the client proceeds and the server enforces
+the window on the operation itself; a refusal that arrives after the CLI has
+already written names those writes. The pre-check adds no refusal on the
+server: project creation and document roots stay unguarded there.
+
 The override is a plain flag, logged with the operation:
-`--quiet-window-override` for the CLI and the guard command, and
-`X-Tlda-Quiet-Window-Override: true` over HTTP, which daemon Git pushes carry
-the same way. From an older sender, `X-Tlda-Teaching-Override: true` and
+`--quiet-window-override` for the CLI and the guard command,
+`quietWindowOverride` for the MCP `build` and `rebuild_accepted_revision` tools,
+and `X-Tlda-Quiet-Window-Override: true` over HTTP, which daemon Git pushes
+carry the same way. From an older sender, `X-Tlda-Teaching-Override: true` and
 `--teaching-override` count as the override, and an
 `X-Tlda-Teaching-Message-Id` header or `--teaching-message-id` argument is
 accepted and ignored.

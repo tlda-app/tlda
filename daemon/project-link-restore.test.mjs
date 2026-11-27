@@ -91,7 +91,7 @@ test('real link CLI restores a local clone without a source transaction; ordinar
     return result
   }
   const link = new Function('sourceSync', 'daemonApi', 'validateProjectLinkRestore', 'sendMsgWithReply', 'log', `
-    const requireTeachingOperation = async () => {};
+    const daemonQuietWindowPrecheck = async () => {};
     const assertLinkNamesThisDaemonsServer = () => {};
     const courseItemLinkRefusal = () => null;
     const applyProjectWorldOwnership = () => {};

@@ -100,7 +100,7 @@ import { mergeAbort, mergeContinue, mergeReplay, mergeStatus } from '../server/l
 import { resolveMainDaemonScript } from '../shared/daemon-identity.mjs'
 import { callLocalDaemonRpc } from '../shared/local-daemon-rpc.mjs'
 import { rebuildAcceptedRevisionAndWait } from '../shared/accepted-revision-rebuild.mjs'
-import { requireTeachingOperation } from '../shared/teaching-guard.mjs'
+import { namingEarlierChanges, requireServerQuietWindowClear, requireTeachingOperation } from '../shared/teaching-guard.mjs'
 import { bookSourceBindings, resolveBookProject, bookMainDirectory } from './lib/book-path.mjs'
 
 // --- Argument parsing ---
@@ -315,7 +315,7 @@ const VALUE_FLAGS = new Set([
   'source', 'handout', 'solutions', 'solutions-version', 'handout-filter', 'solution-filter',
   'homework-root', 'homework', 'project-prefix', 'quarto-bin',
   'handout-generator', 'support-file', 'extension', 'work-dir',
-  'to', 'subdir', 'url', 'accepted-revision', 'tree', 'teaching-message-id',
+  'to', 'subdir', 'url', 'accepted-revision', 'tree',
   'evidence-dir',
   // The preview destination's. A flag that is not here returns `true` rather
   // than its value, silently -- `--to-preview tlda-pic` gave `previewApp ===
@@ -522,13 +522,25 @@ export async function finishCliOperation(label, operation, {
 
 // --- HTTP helpers ---
 
+// The server writes this command has made so far. A quiet-window refusal that
+// arrives after some of them names them (namingEarlierChanges), so a refused
+// command never reads as having changed nothing when it had.
+const cliWrites = []
+
 async function api(method, path, body = null, { timeoutMs = 30000, token = getToken(), headers = {} } = {}) {
-  return tldaFetch(path, {
-    method, body, timeoutMs, headers: { ...cliTeachingHeaders(), ...headers },
-    server: getServer(),
-    environmentName: getActiveEnvName(),
-    token,
-  })
+  let result
+  try {
+    result = await tldaFetch(path, {
+      method, body, timeoutMs, headers: { ...cliTeachingHeaders(), ...headers },
+      server: getServer(),
+      environmentName: getActiveEnvName(),
+      token,
+    })
+  } catch (error) {
+    throw namingEarlierChanges(error, cliWrites)
+  }
+  if (method !== 'GET' && method !== 'HEAD') cliWrites.push(`${method} ${path}`)
+  return result
 }
 
 async function apiAt(server, method, path, body = null, { timeoutMs = 30000, token = null } = {}) {
@@ -1198,7 +1210,7 @@ async function cmdBookEdit() {
  * attaches to that branch rather than refusing, which is the same rule one level down.
  */
 async function cmdBookLinkManifest() {
-  await requireTeachingOperation('base-propagation', cliTeachingOverride())
+  await cliQuietWindowPrecheck('base-propagation')
   const dirArg = getPositional(1) || '.'
   let dir
   try {
@@ -1314,7 +1326,7 @@ function runGitForBookLink(cwd, args) {
 }
 
 async function cmdScratch() {
-  await requireTeachingOperation('relink', cliTeachingOverride())
+  await cliQuietWindowPrecheck('relink')
   const filePath = getPositional(0)
   if (!filePath) {
     console.error('Usage: tlda project scratch <file.md> [--title "Title"]')
@@ -1372,7 +1384,7 @@ async function cmdScratch() {
 }
 
 async function cmdCreate() {
-  await requireTeachingOperation('relink', cliTeachingOverride())
+  await cliQuietWindowPrecheck('relink')
   const name = getPositional(0)
   const rootArgs = getPositionals().slice(1)
   const restore = hasFlag('restore')
@@ -1795,7 +1807,7 @@ async function cmdCreate() {
 }
 
 async function cmdPush() {
-  await requireTeachingOperation('relink', cliTeachingOverride())
+  await cliQuietWindowPrecheck('relink')
   const name = getPositional(0) || await inferProjectName()
   if (!name) exitNotLinkedHere('tlda project push <name>')
 
@@ -1901,7 +1913,7 @@ async function cmdUnlink() {
  * whose tree already equals the branch's submits nothing.
  */
 async function cmdProjectAdd() {
-  await requireTeachingOperation('relink', cliTeachingOverride())
+  await cliQuietWindowPrecheck('relink')
   const files = getPositionals()
   if (!files.length) {
     console.error('Usage: tlda project add <file> [file ...] [--project <name>] [--from <branch>]')
@@ -4235,7 +4247,7 @@ async function cmdBuild() {
     }
     return
   }
-  await requireTeachingOperation('rebuild', cliTeachingOverride())
+  await cliQuietWindowPrecheck('rebuild')
   const name = getPositional(0) || await inferProjectName()
   if (!name) exitNotLinkedHere('tlda build <name>')
   if (hasFlag('accepted-revision')) {
@@ -4557,7 +4569,7 @@ async function cmdClassroomSetup() {
     console.log(COMMAND_HELP.classroom)
     return
   }
-  await requireTeachingOperation('relink', cliTeachingOverride())
+  await cliQuietWindowPrecheck('relink')
   const courseId = requiredClassroomSetupFlag('course')
   const courseTitle = requiredClassroomSetupFlag('course-title')
   const instructorTokenFile = getFlag('instructor-token-file')
@@ -5098,7 +5110,7 @@ async function fetchAgentsByExactCwd(cwd, { apiImpl = api } = {}) {
 }
 
 async function cmdMoveProject() {
-  if (!hasFlag('dry-run')) await requireTeachingOperation('relink', cliTeachingOverride())
+  if (!hasFlag('dry-run')) await cliQuietWindowPrecheck('relink')
   const name = getPositional(0) || await inferProjectName()
   const targetConfig = getPositional(1)
   if (!name || !targetConfig) {
@@ -5932,17 +5944,31 @@ export async function messageLocalAgent(name, text, {
 
 async function callLocalDaemonLifecycle(op, params = {}, { socketPath = FLEET_DAEMON_SOCKET, timeoutMs = null, onEvent = null } = {}) {
   const guarded = ['project-source-link', 'project-rebuild', 'project-publish-revision'].includes(op)
-  return callLocalDaemonRpc(op, guarded ? { ...params, teaching: cliTeachingOverride() } : params, { socketPath, timeoutMs, onEvent })
+  try {
+    return await callLocalDaemonRpc(op, guarded ? { ...params, teaching: cliTeachingOverride() } : params, { socketPath, timeoutMs, onEvent })
+  } catch (error) {
+    throw namingEarlierChanges(error, cliWrites)
+  }
 }
 
 function cliTeachingOverride() {
-  for (const flag of ['teaching-override', 'teaching-message-id']) if (args.filter(value => value === `--${flag}`).length > 1) throw new Error(`duplicate --${flag}`)
-  return { override: hasFlag('teaching-override'), ...(hasFlag('teaching-message-id') ? { messageId: getFlag('teaching-message-id') } : {}) }
+  if (args.filter(value => value === '--quiet-window-override').length > 1) throw new Error('duplicate --quiet-window-override')
+  return { override: hasFlag('quiet-window-override') }
 }
 
 function cliTeachingHeaders() {
-  const teaching = cliTeachingOverride()
-  return { ...(teaching.override ? { 'X-Tlda-Teaching-Override': 'true' } : {}), ...(teaching.messageId !== undefined ? { 'X-Tlda-Teaching-Message-Id': teaching.messageId } : {}) }
+  return cliTeachingOverride().override ? { 'X-Tlda-Quiet-Window-Override': 'true' } : {}
+}
+
+// Before a command's first write: refuse while the server is inside a quiet
+// window, unless --quiet-window-override is given. The server enforces the
+// window on the operation itself too; this keeps a refused command from
+// changing anything first.
+async function cliQuietWindowPrecheck(operation) {
+  return requireServerQuietWindowClear(operation, {
+    override: cliTeachingOverride().override,
+    readState: async () => (await api('GET', '/api/health', null, { timeoutMs: 10000 }))?.quietWindow,
+  })
 }
 
 function printMintLifecycleEvent(event, data = {}) {

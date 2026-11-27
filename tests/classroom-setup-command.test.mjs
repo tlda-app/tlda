@@ -28,7 +28,7 @@ function runCli(args, { cwd = process.cwd(), env = {} } = {}) {
   })
 }
 
-function classroomServer({ withInstructorToken = true, existingRole = 'instructor', existingCourse = 'qtm285' } = {}) {
+function classroomServer({ withInstructorToken = true, existingRole = 'instructor', existingCourse = 'qtm285', quietWindow = null } = {}) {
   const requests = []
   const projects = new Map()
   const server = createServer((req, res) => {
@@ -45,7 +45,10 @@ function classroomServer({ withInstructorToken = true, existingRole = 'instructo
         classroomToken: req.headers['x-tlda-student-token'] || null,
       })
       res.setHeader('content-type', 'application/json')
-      if (req.url?.includes('/source-room/files')) {
+      if (req.method === 'GET' && req.url === '/api/health') {
+        // What a current server reports; setup reads it before its first write.
+        res.end(JSON.stringify({ ok: true, quietWindow: { active: quietWindow } }))
+      } else if (req.url?.includes('/source-room/files')) {
         res.statusCode = 500
         res.end(JSON.stringify({ error: 'source-room snapshot path must not be used by classroom setup' }))
       } else if (req.method === 'POST' && req.url === '/api/projects') {
@@ -200,6 +203,7 @@ test('classroom setup posts course, assignment, and frozen handout through exist
     assert.doesNotMatch(result.stdout, /Registration:.*project=hw1-source/)
     assert.doesNotMatch(result.stdout, /name=/)
     assert.deepEqual(fixture.requests.map(req => `${req.method} ${req.url}`), [
+      'GET /api/health',
       'POST /api/projects',
       'GET /api/projects/hw1-source',
       'POST /api/projects',
@@ -211,9 +215,9 @@ test('classroom setup posts course, assignment, and frozen handout through exist
       'PUT /api/classroom/assignments/hw1/template',
       'POST /api/classroom/courses/qtm285/instructor-handoff',
     ])
-    assert.deepEqual(fixture.requests[0].body, { name: 'hw1-source', title: 'Homework 1 source', mainFile: 'homework/hw1.qmd', format: 'qmd' })
-    assert.deepEqual(fixture.requests[2].body, { name: 'hw1-handout', title: 'Homework 1 handout', mainFile: 'hw1-handout.html', format: 'html' })
-    assert.deepEqual(fixture.requests[4].body, { name: 'hw1-solutions', title: 'Homework 1 solutions', mainFile: 'hw1-solution.html', format: 'html' })
+    assert.deepEqual(fixture.requests[1].body, { name: 'hw1-source', title: 'Homework 1 source', mainFile: 'homework/hw1.qmd', format: 'qmd' })
+    assert.deepEqual(fixture.requests[3].body, { name: 'hw1-handout', title: 'Homework 1 handout', mainFile: 'hw1-handout.html', format: 'html' })
+    assert.deepEqual(fixture.requests[5].body, { name: 'hw1-solutions', title: 'Homework 1 solutions', mainFile: 'hw1-solution.html', format: 'html' })
     assert.equal(daemon.calls[0].params.preflightOnly, true)
     const links = daemon.calls.filter(call => !call.params.preflightOnly)
     assert.equal(links.length, 3)
@@ -246,7 +250,7 @@ test('classroom setup posts course, assignment, and frozen handout through exist
     assert.doesNotMatch(handoutHtml, /callout-solution/)
     assert.doesNotMatch(handoutHtml, /Fifty-five/)
     assert.match(handoutHtml, /ans-sum/)
-    assert.deepEqual(fixture.requests[6].body, {
+    assert.deepEqual(fixture.requests[7].body, {
       id: 'qtm285',
       title: 'QTM 285',
       preferredName: 'Professor Example',
@@ -256,20 +260,20 @@ test('classroom setup posts course, assignment, and frozen handout through exist
     // The real CLI/setup path: the assignment and the template freeze both
     // carry the minted per-person token from the course response through the
     // actual helper — never the bearer. Requests 7 and 8 ARE the proof.
-    assert.equal(fixture.requests[7].classroomToken, 'minted-instructor-token')
     assert.equal(fixture.requests[8].classroomToken, 'minted-instructor-token')
+    assert.equal(fixture.requests[9].classroomToken, 'minted-instructor-token')
     // The token stays in memory for this run: nothing prints it.
     assert.doesNotMatch(result.stdout, /minted-instructor-token/)
     assert.doesNotMatch(result.stdout, /First instructor token/)
     // The handoff is the same run's last spend of the minted token: it carries
     // the classroom header and names this assignment, and what setup prints is
     // the opaque code URL — never the token.
-    assert.equal(fixture.requests[9].classroomToken, 'minted-instructor-token')
-    assert.deepEqual(fixture.requests[9].body, { assignment: 'hw1' })
+    assert.equal(fixture.requests[10].classroomToken, 'minted-instructor-token')
+    assert.deepEqual(fixture.requests[10].body, { assignment: 'hw1' })
     assert.match(result.stdout, /Instructor login: .*handoff=opaque-code/m)
     assert.match(result.stdout, /^  Marking: +https:\/\/class\.example\/docs\/hw1-solutions\/app\/hw1-solution\.html\?course=qtm285$/m)
     assert.doesNotMatch(result.stdout, /workspace=classroom-problems/)
-    assert.deepEqual(fixture.requests[7].body, {
+    assert.deepEqual(fixture.requests[8].body, {
       id: 'hw1',
       title: 'Homework 1',
       dueAt: '2026-09-01T20:00:00Z',
@@ -288,7 +292,7 @@ test('classroom setup posts course, assignment, and frozen handout through exist
     // The freeze names a file as well as a project: the template is read as
     // source text, so it must be the generated handout QMD -- the master carries
     // no answer blocks, which left missingAnswers unable to fire at all.
-    assert.deepEqual(fixture.requests[8].body, {
+    assert.deepEqual(fixture.requests[9].body, {
       templateDocKey: 'hw1-source', templateFile: 'homework/handouts/hw1/hw1.qmd', templateSourceFile: 'homework/hw1.qmd',
     })
   } finally {
@@ -339,7 +343,7 @@ test('classroom setup stops on a course-only re-run instead of bearer-401ing the
     assert.match(result.stderr, /unsupported/)
     // The stop lands before any instructor-gated call: the log holds the
     // course POST and nothing after it.
-    assert.deepEqual(fixture.requests.map(req => `${req.method} ${req.url}`).slice(6), [
+    assert.deepEqual(fixture.requests.map(req => `${req.method} ${req.url}`).slice(7), [
       'POST /api/classroom/courses',
     ])
   } finally {
@@ -393,7 +397,8 @@ test('setup adds to an existing course using its instructor token file without b
       'POST /api/classroom/courses/qtm285/instructor-handoff',
     ])
     assert.ok(classroom.every(req => req.classroomToken === 'existing-instructor-token'))
-    assert.equal(fixture.requests[0].url, '/api/classroom/me?course=qtm285', 'identity is checked before project mutations')
+    assert.equal(fixture.requests[0].url, '/api/health', 'the quiet-window state is read first')
+    assert.equal(fixture.requests[1].url, '/api/classroom/me?course=qtm285', 'identity is checked before project mutations')
     assert.equal(daemon.calls.filter(call => !call.params.preflightOnly).length, 3)
   } finally {
     await daemon.close()
@@ -424,7 +429,7 @@ for (const [label, token, existingRole, existingCourse] of [
       ])
       assert.notEqual(result.code, 0)
       assert.equal(fs.existsSync(join(root, 'render-must-not-exist')), false)
-      assert.ok(fixture.requests.every(req => req.method === 'GET' && req.url === '/api/classroom/me?course=qtm285'))
+      assert.ok(fixture.requests.every(req => req.method === 'GET' && ['/api/health', '/api/classroom/me?course=qtm285'].includes(req.url)))
       if (token) assert.equal((result.stdout + result.stderr).includes(token), false)
     } finally {
       await fixture.close()
@@ -432,3 +437,27 @@ for (const [label, token, existingRole, existingCourse] of [
     }
   })
 }
+
+test('inside a quiet window setup refuses before rendering, classroom records or project writes', async () => {
+  const window = { days: ['Tue'], start: '10:00', end: '11:15', timeZone: 'America/New_York' }
+  const fixture = await classroomServer({ withInstructorToken: false, quietWindow: window })
+  const root = fs.mkdtempSync(join(os.tmpdir(), 'tlda-quiet-window-setup-'))
+  const tokenFile = join(root, 'instructor.token')
+  fs.writeFileSync(tokenFile, 'existing-instructor-token', { mode: 0o600 })
+  try {
+    const result = await runCli([
+      'classroom', 'setup', '--server', fixture.url, '--token', 'rw-token',
+      '--instructor-token-file', tokenFile, '--course', 'qtm285', '--course-title', 'Course',
+      '--assignment', 'hw1', '--assignment-title', 'HW', '--due', '2026-11-05T23:59:00-05:00',
+      '--homework-root', COURSE, '--homework', 'homework/hw1.qmd', '--handout-generator', 'bin/make-handout.py',
+      '--work-dir', join(root, 'render-must-not-exist'),
+    ])
+    assert.notEqual(result.code, 0)
+    assert.match(result.stderr, /relink was refused before anything was changed: the server is inside the quiet window Tue 10:00-11:15 \(America\/New_York\)/)
+    assert.equal(fs.existsSync(join(root, 'render-must-not-exist')), false)
+    assert.deepEqual(fixture.requests.map(req => `${req.method} ${req.url}`), ['GET /api/health'], 'only the quiet-window state was read')
+  } finally {
+    await fixture.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})

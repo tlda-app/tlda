@@ -107,7 +107,7 @@ import { createGitProjectSync } from '../daemon/git-project-sync.mjs'
 import { createDaemonGitExecutor } from '../daemon/git-executor.mjs'
 import { rebuildLinkedProject } from '../daemon/project-rebuild.mjs'
 import { validateProjectLinkRestore } from '../daemon/project-link-restore.mjs'
-import { requireTeachingOperation } from '../shared/teaching-guard.mjs'
+import { requireServerQuietWindowClear } from '../shared/teaching-guard.mjs'
 import { resolveMintCwd } from '../daemon/mint-cwd.mjs'
 import { prepareProjectAgentDirectoryMove } from '../daemon/project-agent-directory-move.mjs'
 import { createJsonlIngestor } from '../daemon/jsonl-ingestor.mjs'
@@ -907,8 +907,19 @@ function assertLinkNamesThisDaemonsServer(project, named) {
     + `To link to ${named}, run under a daemon that serves it (set TLDA_ENV and TLDA_CONFIG_DIR for that environment).`)
 }
 
+// Before an RPC's first write: refuse while this daemon's server is inside a
+// quiet window, unless the caller passed the override. The server enforces the
+// window on the push itself; this keeps a refused RPC from changing anything.
+function daemonQuietWindowPrecheck(operation, project, teaching = {}) {
+  return requireServerQuietWindowClear(operation, {
+    override: teaching.override === true, target: project,
+    readState: async () => (await daemonApi('GET', '/api/health'))?.quietWindow,
+    log: message => log.warn(message),
+  })
+}
+
 async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null, kind = null, remote = null, branch = null, mirrorMode = null, sourceOwner = null, seedBranch = null, seedRevision = 'HEAD', documentRoots = null, forceRebuild = false, acceptContainedServerHistory = false, continueServerSourceHead = false, preflightOnly = false, restore = false, server = null, token = null, teaching = {} }) {
-  if (!preflightOnly && (restore || projectMetadata?.name === project)) await requireTeachingOperation('relink', { ...teaching, target: project })
+  if (!preflightOnly && (restore || projectMetadata?.name === project)) await daemonQuietWindowPrecheck('relink', project, teaching)
   if (!project || !sourceDir) throw new Error('project and sourceDir are required')
   assertLinkNamesThisDaemonsServer(project, server)
   sourceSync.assertCanBindSource(project, sourceDir, { sourceOwner, documentRoots })
@@ -1208,7 +1219,7 @@ async function rpcRenameProjectName({ project, newName, expectedSourceDir, bindi
 }
 
 async function rpcRebuildProject({ project, teaching = {} }) {
-  await requireTeachingOperation('rebuild', { ...teaching, target: project })
+  await daemonQuietWindowPrecheck('rebuild', project, teaching)
   return rebuildLinkedProject(sourceSync, project, teaching)
 }
 
@@ -1217,7 +1228,7 @@ async function rpcRebuildProject({ project, teaching = {} }) {
 // is editing; this one reads the commit from the object database and leaves the
 // tree, the branch and the binding alone.
 async function rpcPublishProjectRevision({ project, revision, teaching = {} }) {
-  await requireTeachingOperation('base-propagation', { ...teaching, target: project })
+  await daemonQuietWindowPrecheck('base-propagation', project, teaching)
   if (!project) throw new Error('project is required')
   if (!revision) throw new Error('revision is required')
   return sourceSync.publishRevision(project, revision, teaching)
