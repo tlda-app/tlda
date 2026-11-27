@@ -21,6 +21,7 @@ const { initProjectStore, closeProjectStore, createProject, readProject, sourceL
 await initProjectStore(projectsDir)
 const { default: projectsRouter } = await import('../server/routes/projects.mjs')
 const { listLazyMarkdownColumns } = await import('../server/lib/document-columns.mjs')
+const { documentRootsIn } = await import('../shared/document-roots.mjs')
 const { renderLeanDocumentHtml } = await import('../server/lib/lean-source-page.mjs')
 
 const PROJECT = 'lean-live-probe'
@@ -49,9 +50,15 @@ function stubApp() {
       const parent = await git.head(name)
       const previous = parent ? await git.readManifest(parent) : []
       const replaced = new Set(body.files.map(file => file.path))
+      // As the real acceptance does: the accepted revision is the closure of
+      // the roots computed from the submitted tree (documentRootsIn, by file
+      // type), so a file outside it is not accepted although it lands on disk.
+      const all = [...previous.filter(file => !replaced.has(file.path)).map(file => ({ path: file.path, sha: file.sha256 })), ...body.files]
+      const contents = new Map(body.files.map(file => [file.path, file.content]))
+      const roots = new Set((await documentRootsIn(all.map(file => file.path), async file => contents.get(file) ?? null)).map(root => root.path))
       const revision = await git.acceptRevision({
         project: name, parent, message: 'test lean filing',
-        files: [...previous.filter(file => !replaced.has(file.path)).map(file => ({ path: file.path, sha: file.sha256 })), ...body.files],
+        files: all.filter(file => roots.has(file.path)),
       })
       await git.advanceHead(name, revision, parent)
       for (const file of body.files) {
@@ -80,7 +87,10 @@ async function request(app, method, path, body) {
   }
 }
 
-test('a Lean upload click files it once as a declared lean document served at its own page', async () => {
+// TODO until the acceptance closure honours a declared Lean root (claude-o3vc5xvt):
+// with the real closure rule, the filed Lean file is not in the accepted
+// revision, and a re-click submits the upload again over later edits.
+test('a Lean upload click files it once as a declared lean document served at its own page', { todo: 'accepted revision drops a declared Lean root (acceptance closure fix pending)' }, async () => {
   const { app, calls } = stubApp()
   const upload = writeUpload('1795000000001-two.lean', LEAN)
   const res = await request(app, 'POST', '/parts', { sourcePath: 'two.lean', title: 'two.lean', sourceUrl: upload.url })
@@ -91,6 +101,9 @@ test('a Lean upload click files it once as a declared lean document served at it
   const submitted = calls.filter(([op]) => op === 'submitFiles')
   assert.equal(submitted.length, 1)
   assert.equal(submitted[0][2].files[0].content, LEAN)
+  const accepted = await (await sourceLifecycleStore(PROJECT)).gitRepository()
+  assert.ok((await accepted.readManifest(await accepted.head(PROJECT))).some(entry => entry.path === '1795000000001-two.lean'),
+    'the filed Lean file is in the accepted revision')
   const project = await readProject(PROJECT)
   assert.deepEqual(project.documentRoots.find(r => r.path === '1795000000001-two.lean'), { path: '1795000000001-two.lean', format: 'lean' })
   const [column] = await listLazyMarkdownColumns(PROJECT, { outputFile: '1795000000001-two.lean.html' })
