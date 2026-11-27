@@ -130,3 +130,42 @@ Tests:
 - `tests/outline-shape-depth.test.tsx` and `tests/source-editor-extract-outline.test.tsx` cover the two entry points.
 
 `server/lib/outline/chosen-depth-paper.fixture.mjs` is a synthetic paper with two prose paragraphs and a five-link chain whose `\label` leads the equation body. `server/lib/outline/structured-paper.fixture.mjs` is a multi-file synthetic paper. Its files carry a `% edits: refused` header, the marker an agent-side prose-edit guard reads. tlda itself does not read that marker.
+
+### Checking an apply on the built page
+
+`scripts/chosen-depth-built-page.mjs` checks one opened-token edit on the page a reader sees, against a running server:
+1. It extracts the span and waits for the build of the outline's revision.
+2. It previews the edit, and reads the page that the build's source map (`<texBase>-source-map.json`) puts the opened span's first line on. That page is the served dvisvgm SVG, `<texBase>-page-<n>.svg`.
+3. It applies the edit, waits for the server's build of the new revision, and reads that page again.
+4. It undoes the edit, waits for that build, and reads the page a third time.
+
+It compares the pages' glyph text: letters and digits only, under NFKC normalization, lowercased.
+- **Holds when:**
+  - the first page shows the opened text;
+  - the second page differs from it, and its changed part shows the new text;
+  - the third page is identical to the first.
+- **Exit codes:** 0 when the verdict holds; 1 when it does not, with the failures and the compared page texts in the JSON report; 2 when a step stopped the run, for example a build that ended in `error` or did not settle in time. The report names the step.
+
+**What it needs:**
+- a server whose LaTeX build works: TeX Live with `latex` and `dvisvgm`;
+- spaCy with `en_core_web_sm` for the outline's prose levels;
+- a TeX project created by a person, holding test content such as `CHOSEN_DEPTH_PAPER` from `server/lib/outline/chosen-depth-paper.fixture.mjs`.
+
+**On that synthetic paper** (in a project named, for example, `synthetic-depth-paper`):
+
+```sh
+# one term of the chain's third link
+node scripts/chosen-depth-built-page.mjs --server http://localhost:5176 --token "$TLDA_TOKEN" \
+  --project synthetic-depth-paper --file main.tex --span 6:0-11:14 \
+  --open '{"row":0,"part":"summand","link":2,"summand":1}' --text "\\tfrac{h^2}{2}\\mu_2(K) f''(x)"
+# the first sentence of the first paragraph
+node scripts/chosen-depth-built-page.mjs --server http://localhost:5176 --token "$TLDA_TOKEN" \
+  --project synthetic-depth-paper --file main.tex --span 6:0-11:14 \
+  --open '{"paragraph":0,"sentence":0}' --text 'We bound the bias first.'
+```
+
+`scripts/chosen-depth-built-page.test.mjs` covers:
+- the page reading;
+- the source-map lookup;
+- the verdict, on pages built from the synthetic paper with `latex` and `dvisvgm` using the server's flags; this test is skipped where those tools are missing;
+- the run's flow, against a recorded server.

@@ -17,6 +17,7 @@ export const CHOSEN_DEPTH_PAPER = {
   'main.tex': [
     '\\documentclass{article}',
     '\\usepackage{amsmath}',
+    '\\usepackage{amssymb}', // for \mathbb, so the paper compiles
     '\\begin{document}',
     '\\section{Bias}',
     PASSAGE_PARAGRAPH_1,
@@ -33,4 +34,4 @@ export const CHOSEN_DEPTH_PAPER = {
 
 // The span "Extract to outline" sends for the passage: the first paragraph's
 // first word through \end{equation} (1-indexed lines, 0-indexed columns).
-export const PASSAGE_SPAN = { file: 'main.tex', startLine: 5, startCol: 0, endLine: 10, endCol: '\\end{equation}'.length }
+export const PASSAGE_SPAN = { file: 'main.tex', startLine: 6, startCol: 0, endLine: 11, endCol: '\\end{equation}'.length }
