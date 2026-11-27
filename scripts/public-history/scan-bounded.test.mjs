@@ -33,16 +33,28 @@ function commit(repo, files, message) {
   return git(repo, 'rev-parse', 'HEAD')
 }
 
+// getrusage's ru_maxrss is KiB on Linux and bytes on Darwin.
+export function maxrssKiB(raw, platform) {
+  return platform === 'darwin' ? raw / 1024 : raw
+}
+
 // Peak resident memory (KiB) of the scanner process, and its output.
 function measured(scanner, args) {
   const probe = `import resource, subprocess, sys
 p = subprocess.run(sys.argv[1:], capture_output=True, text=True)
 sys.stdout.write(p.stdout); sys.stderr.write(p.stderr)
-print(f'peak-kib\\t{resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss}', file=sys.stderr)
+print(f'peak-maxrss\\t{sys.platform}\\t{resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss}', file=sys.stderr)
 sys.exit(p.returncode)`
   const out = spawnSync('python3', ['-I', '-c', probe, 'python3', '-I', scanner, ...args], { encoding: 'utf8', env, maxBuffer: 1 << 26 })
-  return { ...out, peakKiB: Number(/peak-kib\t(\d+)/.exec(out.stderr)?.[1]) }
+  const [, platform, raw] = /peak-maxrss\t(\S+)\t(\d+)/.exec(out.stderr) || []
+  return { ...out, peakKiB: maxrssKiB(Number(raw), platform) }
 }
+
+test('ru_maxrss is read as KiB on Linux and as bytes on Darwin', () => {
+  assert.equal(maxrssKiB(22232, 'linux'), 22232)
+  assert.equal(maxrssKiB(22232 * 1024, 'darwin'), 22232, 'a Darwin peak of 22,232 KiB is reported as 22,765,568 bytes')
+  assert.ok(maxrssKiB(139208 * 1024, 'darwin') > 60 * 1024, 'the earlier scanner\'s Darwin peak still exceeds the history')
+})
 
 test('the scanner holds one bounded blob, not the whole history', () => {
   const repo = mkdtempSync(join(tmpdir(), 'scan-bounded-'))
