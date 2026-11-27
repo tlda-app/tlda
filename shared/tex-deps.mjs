@@ -36,6 +36,11 @@ const TEX_CLASS_RE = /\\documentclass\s*(?:\[[^\]]*\])?\s*\{([^}]+)\}/g
 const TEX_BIB_STYLE_RE = /\\bibliographystyle\s*\{([^}]+)\}/g
 // \inputscratch{path}{label}{caption} — tlda's own scratch inclusion.
 const TEX_SCRATCH_RE = /\\inputscratch\s*\{([^}]+)\}/g
+// The import package: \import{dir}{file} and \inputfrom/\includefrom resolve from
+// the compilation directory; the sub- forms resolve from the including file's.
+const TEX_IMPORT_RE = /\\(sub)?(?:import|inputfrom|includefrom)(?![A-Za-z])\*?\s*\{([^}]*)\}\s*\{([^}]+)\}/g
+// \graphicspath{{a/}{b/}}: directories LaTeX also searches for graphics.
+const TEX_GRAPHICSPATH_RE = /\\graphicspath\s*\{((?:\s*\{[^{}]*\}\s*)+)\}/g
 
 // Extensions TeX resolves implicitly, in the order it tries them.
 const IMPLICIT_TEX = ['.tex']
@@ -247,6 +252,12 @@ export function scanTexDeps(content) {
   collect(TEX_INPUT_RE, IMPLICIT_TEX, true)
   collect(TEX_BARE_INPUT_RE, IMPLICIT_TEX, true)
   collect(TEX_SCRATCH_RE, IMPLICIT_TEX, true)
+  for (const match of source.matchAll(TEX_IMPORT_RE)) {
+    const ref = projectRelativeRef(path.posix.join(String(match[2]).trim() || '.', String(match[3]).trim()))
+    if (!ref || seen.has(`${ref}\u0000${IMPLICIT_TEX[0]}`)) continue
+    seen.add(`${ref}\u0000${IMPLICIT_TEX[0]}`)
+    deps.push({ ref, implicit: IMPLICIT_TEX, followable: true, required: true, ...(match[1] ? { fromIncludingFile: true } : {}) })
+  }
   // `required` defaults to `followable`, so graphics and bibliographies are NOT
   // required, and `scanTexDependencyClosure` only records a `missing` entry for
   // a required reference. That is deliberate — a \usepackage naming a TeX
@@ -272,6 +283,18 @@ export function scanTexDeps(content) {
   return deps
 }
 
+// The directories one file's \graphicspath declarations name, as written.
+export function scanGraphicsPaths(content) {
+  const dirs = []
+  for (const match of stripComments(content).matchAll(TEX_GRAPHICSPATH_RE)) {
+    for (const inner of match[1].matchAll(/\{([^{}]*)\}/g)) {
+      const dir = projectRelativeRef(inner[1])
+      if (dir) dirs.push(dir)
+    }
+  }
+  return dirs
+}
+
 // The transitive closure of a LaTeX root. `missing` records references that
 // resolve to nothing so the caller can report them rather than silently
 // dropping them — a reference to a file that is not there is a real defect in
@@ -289,6 +312,11 @@ function scanTexSources(mainFile, root, allowed = null, tree) {
   // root — so a figure referenced from a subfile of a document rooted one level
   // down resolved to nothing and was silently dropped from the revision.
   const mainDir = path.dirname(path.resolve(root, main))
+  // \graphicspath is document-wide and may be declared after a figure's first
+  // use (in an \input'd preamble, say), so graphics the walk cannot resolve are
+  // held and tried against the declared directories once every file is read.
+  const graphicsDirs = []
+  const unresolvedGraphics = []
 
   while (queue.length > 0) {
     const current = queue.shift()
@@ -310,10 +338,13 @@ function scanTexSources(mainFile, root, allowed = null, tree) {
     tex.add(rel)
     sources.push({ file: rel, content })
     const baseDir = path.dirname(abs)
+    for (const dir of scanGraphicsPaths(content)) graphicsDirs.push(path.resolve(mainDir, dir))
     for (const dep of scanTexDeps(content)) {
       if (tree && !dep.followable) continue
-      const targetRel = resolveWithExtensions([mainDir, baseDir, root], root, dep.ref, dep.implicit, tree)
+      const searchDirs = dep.fromIncludingFile ? [baseDir, mainDir, root] : [mainDir, baseDir, root]
+      const targetRel = resolveWithExtensions(searchDirs, root, dep.ref, dep.implicit, tree)
       if (!targetRel) {
+        if (dep.implicit === IMPLICIT_GRAPHICS) unresolvedGraphics.push(dep)
         // A \usepackage naming a real LaTeX distribution package is not a
         // missing project file, so only followable refs are reported absent.
         if (dep.required) missing.push({ from: rel, ref: dep.ref, path: dep.ref })
@@ -324,6 +355,12 @@ function scanTexSources(mainFile, root, allowed = null, tree) {
       } else {
         assets.add(targetRel)
       }
+    }
+  }
+  if (graphicsDirs.length) {
+    for (const dep of unresolvedGraphics) {
+      const targetRel = resolveWithExtensions(graphicsDirs, root, dep.ref, dep.implicit, tree)
+      if (targetRel) assets.add(targetRel)
     }
   }
 

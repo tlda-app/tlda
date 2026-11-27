@@ -287,3 +287,76 @@ test('a uniquely reached defining TeX stem owns a reading with multiple labels',
       'an ambiguous folder cannot be shared by distinct definitions in independent documents')
   }
 })
+
+// Overleaf templates commonly keep figures in a folder named by \graphicspath
+// and reference them by bare name. The closure followed only the directories
+// LaTeX tries before the graphics path, so those figures never reached the
+// project. `cover` is referenced with its folder and is the control: it
+// resolved before and must still resolve.
+test('figures found only through \\graphicspath belong to the closure', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-tex-deps-graphicspath-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  mkdirSync(join(dir, 'figures'), { recursive: true })
+  mkdirSync(join(dir, 'img/plots'), { recursive: true })
+  // The declaration sits in an \input'd preamble that is scanned after the
+  // first use, so the walk cannot resolve figures as it meets them.
+  writeFileSync(join(dir, 'paper.tex'), String.raw`\input{preamble}
+\includegraphics{figures/cover}
+\includegraphics{plot}
+\includegraphics[width=2in]{scatter.png}
+% \graphicspath{{commented/}}`)
+  writeFileSync(join(dir, 'preamble.tex'), String.raw`\graphicspath{ {figures/} {img/plots/} }`)
+  writeFileSync(join(dir, 'figures/cover.pdf'), 'cover')
+  writeFileSync(join(dir, 'figures/plot.pdf'), 'plot')
+  writeFileSync(join(dir, 'img/plots/scatter.png'), 'scatter')
+  mkdirSync(join(dir, 'commented'), { recursive: true })
+  writeFileSync(join(dir, 'commented/unused.png'), 'unused')
+
+  assert.deepEqual(scanTexDependencyClosure('paper.tex', dir).files, [
+    'figures/cover.pdf',
+    'figures/plot.pdf',
+    'img/plots/scatter.png',
+    'paper.tex',
+    'preamble.tex',
+  ])
+})
+
+// The import package: \import{dir}{file} resolves from the compilation
+// directory, \subimport{dir}{file} from the including file's, and inside an
+// imported file references are relative to that file. The from-variants
+// (\inputfrom, \includefrom, \subinputfrom, \subincludefrom) take the same
+// arguments.
+test('\\import, \\subimport and the import package variants are followed', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-tex-deps-import-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  mkdirSync(join(dir, 'chapters/one/figs'), { recursive: true })
+  mkdirSync(join(dir, 'chapters/two'), { recursive: true })
+  mkdirSync(join(dir, 'appendix'), { recursive: true })
+  writeFileSync(join(dir, 'paper.tex'), String.raw`\import{chapters/one/}{intro}
+\inputfrom{appendix}{proofs.tex}`)
+  writeFileSync(join(dir, 'chapters/one/intro.tex'), String.raw`\includegraphics{figs/diagram.png}
+\subimport{../two/}{methods}
+\subimport{parts/}{extra}`)
+  // The decoy: the same relative path from the compilation directory. A
+  // \subimport resolves from the including file, so this is not a member.
+  mkdirSync(join(dir, 'parts'), { recursive: true })
+  mkdirSync(join(dir, 'chapters/one/parts'), { recursive: true })
+  writeFileSync(join(dir, 'parts/extra.tex'), 'decoy')
+  writeFileSync(join(dir, 'chapters/one/parts/extra.tex'), 'extra')
+  writeFileSync(join(dir, 'chapters/one/figs/diagram.png'), 'diagram')
+  writeFileSync(join(dir, 'chapters/two/methods.tex'), String.raw`\subincludefrom{./}{details}`)
+  writeFileSync(join(dir, 'chapters/two/details.tex'), 'details')
+  writeFileSync(join(dir, 'appendix/proofs.tex'), 'proofs')
+
+  const closure = scanTexDependencyClosure('paper.tex', dir)
+  assert.deepEqual(closure.files, [
+    'appendix/proofs.tex',
+    'chapters/one/figs/diagram.png',
+    'chapters/one/intro.tex',
+    'chapters/one/parts/extra.tex',
+    'chapters/two/details.tex',
+    'chapters/two/methods.tex',
+    'paper.tex',
+  ])
+  assert.deepEqual(closure.missing, [])
+})
