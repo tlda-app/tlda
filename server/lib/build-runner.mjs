@@ -677,7 +677,10 @@ export function killAllBuilds() {
 // Rules live in the general begindocument hook, not package/graphicx/after:
 // TL2021-era kernels predate file hooks, so the package hook never fires
 // there. The \ifcsname guard keeps graphics-less documents compiling.
-const PRETEX = '\\PassOptionsToPackage{draft}{graphics}\\PassOptionsToPackage{draft}{graphicx}\\PassOptionsToPackage{hypertex,hidelinks}{hyperref}\\AddToHook{begindocument/before}{\\RequirePackage{hyperref}}\\AddToHook{begindocument}{\\ifcsname DeclareGraphicsRule\\endcsname\\DeclareGraphicsRule{.pdf}{eps}{.bb}{}\\DeclareGraphicsRule{.png}{eps}{.bb}{}\\DeclareGraphicsRule{.jpg}{eps}{.bb}{}\\DeclareGraphicsRule{.jpeg}{eps}{.bb}{}\\fi}'
+// A graphics rule does not add its extension to dvips' filename search.
+// Append the generated PDF stub after the existing extensions, preserving
+// their priority for an extensionless figure that also has an EPS version.
+const PRETEX = '\\PassOptionsToPackage{draft}{graphics}\\PassOptionsToPackage{draft}{graphicx}\\PassOptionsToPackage{hypertex,hidelinks}{hyperref}\\AddToHook{begindocument/before}{\\RequirePackage{hyperref}}\\AddToHook{begindocument}{\\ifcsname DeclareGraphicsRule\\endcsname\\DeclareGraphicsRule{.pdf}{eps}{.bb}{}\\DeclareGraphicsExtensions{\\csname Gin@extensions\\endcsname,.pdf}\\DeclareGraphicsRule{.png}{eps}{.bb}{}\\DeclareGraphicsRule{.jpg}{eps}{.bb}{}\\DeclareGraphicsRule{.jpeg}{eps}{.bb}{}\\fi}'
 
 /**
  * Extract preamble from a .tex file (everything before \begin{document}).
