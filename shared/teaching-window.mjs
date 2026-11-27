@@ -1,8 +1,8 @@
-// Teaching windows: the times when source, build and configuration operations
-// are refused unless overridden. They are the `teachingWindows` setting in
+// Quiet windows: the times when source, build and configuration operations
+// are refused unless overridden. They are the `quietWindows` setting in
 // server.yaml:
 //
-//   teachingWindows:
+//   quietWindows:
 //     timeZone: America/New_York
 //     windows:
 //       - { days: [Tue, Thu], start: "10:00", end: "11:15" }
@@ -24,20 +24,20 @@ function isRecord(value) { return !!value && typeof value === 'object' && !Array
 
 /** Throws a message naming the bad field; returns the setting unchanged. */
 export function validateTeachingWindows(value, label = 'server config') {
-  if (!isRecord(value)) throw new Error(`${label}: "teachingWindows" must be an object with timeZone and windows`)
+  if (!isRecord(value)) throw new Error(`${label}: "quietWindows" must be an object with timeZone and windows`)
   const extra = Object.keys(value).filter(key => !['timeZone', 'windows'].includes(key))
-  if (extra.length) throw new Error(`${label}: teachingWindows supports only timeZone and windows; unknown key(s): ${extra.join(', ')}`)
-  if (!Array.isArray(value.windows)) throw new Error(`${label}: teachingWindows.windows must be a list (empty for none)`)
+  if (extra.length) throw new Error(`${label}: quietWindows supports only timeZone and windows; unknown key(s): ${extra.join(', ')}`)
+  if (!Array.isArray(value.windows)) throw new Error(`${label}: quietWindows.windows must be a list (empty for none)`)
   if (value.windows.length || value.timeZone !== undefined) {
     if (typeof value.timeZone !== 'string' || !value.timeZone.trim()) {
-      throw new Error(`${label}: teachingWindows.timeZone must be an IANA zone name, e.g. America/New_York`)
+      throw new Error(`${label}: quietWindows.timeZone must be an IANA zone name, e.g. America/New_York`)
     }
     try { new Intl.DateTimeFormat('en-US', { timeZone: value.timeZone }) } catch {
-      throw new Error(`${label}: teachingWindows.timeZone is not a zone this system knows: ${value.timeZone}`)
+      throw new Error(`${label}: quietWindows.timeZone is not a zone this system knows: ${value.timeZone}`)
     }
   }
   value.windows.forEach((window, index) => {
-    const at = `${label}: teachingWindows.windows[${index}]`
+    const at = `${label}: quietWindows.windows[${index}]`
     if (!isRecord(window)) throw new Error(`${at} must be { days, start, end }`)
     const unknown = Object.keys(window).filter(key => !['days', 'start', 'end'].includes(key))
     if (unknown.length) throw new Error(`${at} supports only days, start and end; unknown key(s): ${unknown.join(', ')}`)

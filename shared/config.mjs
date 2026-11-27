@@ -407,12 +407,12 @@ const STARTER_SERVER_YAML = `# tlda server settings. The file itself is required
 # DISPLAY ONLY — stored timestamps stay UTC. Absent = this machine's own zone.
 # timezone: America/New_York
 
-# Teaching windows: while the time is inside one, source, build and
+# Quiet windows: while the time is inside one, source, build and
 # configuration operations (link, build, push, rebuild, config apply) are
-# refused unless the operator passes the teaching override. Absent, or no
+# refused unless the operator passes the quiet-window override. Absent, or no
 # windows, refuses nothing. Times are 24-hour, in timeZone; a window crossing
 # midnight is written as two windows.
-# teachingWindows:
+# quietWindows:
 #   timeZone: America/New_York
 #   windows:
 #     - { days: [Tue, Thu], start: "10:00", end: "11:15" }

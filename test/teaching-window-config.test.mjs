@@ -1,4 +1,4 @@
-// Teaching windows are an ordinary server.yaml setting. No setting refuses
+// Quiet windows are an ordinary server.yaml setting. No setting refuses
 // nothing, on any machine; inside a configured window an operation is refused
 // unless overridden; outside it is allowed. Run on a machine with no managed
 // runtime and no role checkout, which is the case the old guard refused at all
@@ -24,7 +24,7 @@ const SETTING = { timeZone: 'America/New_York', windows: [{ days: ['Tue', 'Thu']
 // Tuesday 2026-12-01 in New York is UTC-5.
 const at = (hhmm, day = '01') => new Date(`2026-12-${day}T${hhmm}:00-05:00`)
 // Every day, all day bar the last minute: the window the route tests run inside.
-const ALL_DAY = 'teachingWindows:\n  timeZone: UTC\n  windows:\n    - { days: [Sun, Mon, Tue, Wed, Thu, Fri, Sat], start: "00:00", end: "23:59" }\n'
+const ALL_DAY = 'quietWindows:\n  timeZone: UTC\n  windows:\n    - { days: [Sun, Mon, Tue, Wed, Thu, Fri, Sat], start: "00:00", end: "23:59" }\n'
 const quiet = async fn => { const warn = console.warn; console.warn = () => {}; try { return await fn() } finally { console.warn = warn } }
 
 test('a window holds from its start up to its end, on its days, in its own time zone', () => {
@@ -38,22 +38,22 @@ test('a window holds from its start up to its end, on its days, in its own time 
 })
 
 test('no setting refuses nothing, at every hour of a week, with or without a server.yaml', async () => {
-  for (const text of [null, 'tokenGating: false\n', 'teachingWindows:\n  windows: []\n']) {
+  for (const text of [null, 'tokenGating: false\n', 'quietWindows:\n  windows: []\n']) {
     setServerYaml(text)
     for (let hour = 0; hour < 7 * 24; hour++) {
       const now = new Date(Date.UTC(2026, 10, 29, hour, 30))
       for (const operation of ['relink', 'rebuild', 'base-propagation', 'config-apply']) {
-        assert.match(await quiet(() => requireTeachingOperation(operation, { now })), /^allowed: not inside a teaching window$/)
+        assert.match(await quiet(() => requireTeachingOperation(operation, { now })), /^allowed: not inside a quiet window$/)
       }
     }
   }
 })
 
 test('a configured window refuses inside it, naming the window, and allows outside it', async () => {
-  setServerYaml(`teachingWindows:\n  timeZone: America/New_York\n  windows:\n    - { days: [Tue, Thu], start: "10:00", end: "11:15" }\n`)
+  setServerYaml(`quietWindows:\n  timeZone: America/New_York\n  windows:\n    - { days: [Tue, Thu], start: "10:00", end: "11:15" }\n`)
   await assert.rejects(quiet(() => requireTeachingOperation('rebuild', { now: at('10:30'), target: 'deck' })), error =>
     error.status === 423 && error.code === 'ERR_TEACHING_WINDOW'
-    && error.message.startsWith('rebuild of deck was refused: it is inside the teaching window Tue, Thu 10:00-11:15 (America/New_York)')
+    && error.message.startsWith('rebuild of deck was refused: it is inside the quiet window Tue, Thu 10:00-11:15 (America/New_York)')
     && error.message.includes(serverYaml) && /Nothing was changed/.test(error.message))
   assert.match(await quiet(() => requireTeachingOperation('rebuild', { now: at('11:15') })), /^allowed/)
   assert.match(await quiet(() => requireTeachingOperation('rebuild', { now: at('10:30', '02') })), /^allowed/)
@@ -62,13 +62,13 @@ test('a configured window refuses inside it, naming the window, and allows outsi
 test('the override admits an operation inside a window; a message ID from an older sender is ignored', async () => {
   setServerYaml(ALL_DAY)
   const now = new Date(Date.UTC(2026, 11, 1, 12))
-  assert.match(await quiet(() => requireTeachingOperation('relink', { now, override: true })), /^allowed by the teaching override, inside the teaching window/)
-  assert.match(await quiet(() => requireTeachingOperation('relink', { now, override: true, messageId: 'not-a-number' })), /^allowed by the teaching override/)
+  assert.match(await quiet(() => requireTeachingOperation('relink', { now, override: true })), /^allowed by the quiet-window override, inside the quiet window/)
+  assert.match(await quiet(() => requireTeachingOperation('relink', { now, override: true, messageId: 'not-a-number' })), /^allowed by the quiet-window override/)
   await assert.rejects(quiet(() => requireTeachingOperation('relink', { now, messageId: '12345' })), /was refused/, 'a message ID alone is no override')
 })
 
 test('a server.yaml that does not load refuses rather than reading as no windows', async () => {
-  setServerYaml('teachingWindows:\n  timeZone: Nowhere/Never\n  windows: []\n')
+  setServerYaml('quietWindows:\n  timeZone: Nowhere/Never\n  windows: []\n')
   await assert.rejects(quiet(() => requireTeachingOperation('rebuild')), error => error.status === 423 && /server\.yaml is malformed/.test(error.message))
 })
 
@@ -77,7 +77,7 @@ test('edits are never refused; every other source push, including an unlabelled 
   assert.equal(await quiet(() => requireSourceOperation('edit')), undefined)
   for (const operation of [undefined, '', 'unknown', 'rebuild']) {
     await assert.rejects(quiet(() => requireSourceOperation(operation)), /was refused/)
-    assert.match(await quiet(() => requireSourceOperation(operation, { override: true })), /^allowed by the teaching override/)
+    assert.match(await quiet(() => requireSourceOperation(operation, { override: true })), /^allowed by the quiet-window override/)
   }
   setServerYaml(null)
   for (const operation of [undefined, 'unknown', 'relink']) assert.match(await quiet(() => requireSourceOperation(operation)), /^allowed/)
@@ -106,7 +106,9 @@ test('a guarded route on the running router: refused inside a window, allowed wi
   assert.ok(activeTeachingWindow({ timeZone: 'UTC', windows: [{ days: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], start: '00:00', end: '23:59' }] }), 'the test runs inside its window')
   const refused = await post()
   assert.equal(refused.status, 423)
-  assert.match(refused.body.error, /^rebuild of no-such-project was refused: it is inside the teaching window/)
-  assert.equal((await post({ 'x-tlda-teaching-override': 'true' })).status, 404, 'the override admits it')
+  assert.match(refused.body.error, /^rebuild of no-such-project was refused: it is inside the quiet window/)
+  assert.equal((await post({ 'x-tlda-quiet-window-override': 'true' })).status, 404, 'the override admits it')
+  assert.equal((await post({ 'x-tlda-teaching-override': 'true' })).status, 404, 'an older sender\'s override header still counts')
   assert.equal((await post({ 'x-tlda-teaching-override': 'true', 'x-tlda-teaching-message-id': '42' })).status, 404, 'an older sender\'s message-ID header is accepted')
+  assert.equal((await post({ 'x-tlda-quiet-window-override': 'yes' })).status, 400, 'an override header must say true')
 })

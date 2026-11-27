@@ -34,7 +34,7 @@ test('the real receiver stdin invocation can import its reader precondition help
   assert.equal(result.stdout.trim(), 'Receiver precondition loaded')
 })
 
-for (const symlink of [false, true]) test(`the direct teaching command reads teachingWindows from server.yaml${symlink ? ' through a symlink' : ''}`, t => {
+for (const symlink of [false, true]) test(`the direct teaching command reads quietWindows from server.yaml${symlink ? ' through a symlink' : ''}`, t => {
   const scratch = mkdtempSync(join(tmpdir(), 'teaching-entrypoint-'))
   t.after(() => rmSync(scratch, { recursive: true, force: true }))
   const entry = symlink ? join(scratch, 'teaching-command.mjs') : guard
@@ -45,16 +45,18 @@ for (const symlink of [false, true]) test(`the direct teaching command reads tea
   // No server.yaml, no managed runtime, no role checkout: nothing to refuse.
   let result = run()
   assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stderr, /teaching guard operation=config-apply .*allowed: not inside a teaching window/)
+  assert.match(result.stderr, /quiet-window guard operation=config-apply .*allowed: not inside a quiet window/)
   // Every day, all day bar the last minute.
-  writeFileSync(join(scratch, 'server.yaml'), 'teachingWindows:\n  timeZone: UTC\n  windows:\n    - { days: [Sun, Mon, Tue, Wed, Thu, Fri, Sat], start: "00:00", end: "23:59" }\n')
+  writeFileSync(join(scratch, 'server.yaml'), 'quietWindows:\n  timeZone: UTC\n  windows:\n    - { days: [Sun, Mon, Tue, Wed, Thu, Fri, Sat], start: "00:00", end: "23:59" }\n')
   result = run()
   assert.equal(result.status, 1, result.stderr)
-  assert.match(result.stderr, /config-apply was refused: it is inside the teaching window/)
+  assert.match(result.stderr, /config-apply was refused: it is inside the quiet window/)
+  result = run('--quiet-window-override')
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stderr, /allowed by the quiet-window override/)
+  // An older caller's flag is the same override, and its message ID is accepted.
   result = run('--teaching-override')
   assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stderr, /allowed by the teaching override/)
-  // An older caller's message ID is accepted alongside the flag.
   result = run('--teaching-override', '--teaching-message-id', '42')
   assert.equal(result.status, 0, result.stderr)
 })

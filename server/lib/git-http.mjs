@@ -3,7 +3,7 @@ import { performance } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
 import { createGunzip, createInflate } from 'node:zlib'
 import { installProposalHooks, listProposalRefs } from './git-proposals.mjs'
-import { requireSourceOperation, teachingOverrideFromRequest } from '../../shared/teaching-guard.mjs'
+import { quietWindowOverrideHeader, requireSourceOperation, teachingOverrideFromRequest } from '../../shared/teaching-guard.mjs'
 import { renamedToMessage } from '../../shared/project-renamed.mjs'
 
 // git compresses the upload-pack request body and says so, but not the
@@ -93,7 +93,7 @@ function runService({ service, gitDir, project, req = null, daemonId = null, adv
         TLDA_GIT_PROPOSAL_HOOK: hookScript,
         TLDA_NODE: process.execPath,
         TLDA_GIT_SOURCE_OPERATION: req?.headers?.['x-tlda-source-operation'] || '',
-        TLDA_GIT_TEACHING_OVERRIDE: req?.headers?.['x-tlda-teaching-override'] || '',
+        TLDA_GIT_TEACHING_OVERRIDE: quietWindowOverrideHeader(req?.headers) || '',
       },
       stdio: ['pipe', 'pipe', 'pipe'],
     })

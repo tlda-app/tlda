@@ -112,22 +112,22 @@ partial state. Recovery and rollback keep their existing semantics.
 ### Explicit source and configuration operations
 
 Explicit rebuild, relink, base-propagation and config-apply operations are
-refused during teaching windows, which are an ordinary `server.yaml` setting.
-This is separate from the deploy refusal above, which keeps its own schedule.
+refused during quiet windows, which are an ordinary `server.yaml` setting. This
+is separate from the deploy refusal above, which keeps its own schedule.
 
 ```yaml
-teachingWindows:
+quietWindows:
   timeZone: America/New_York
   windows:
     - { days: [Tue, Thu], start: "10:00", end: "11:15" }
 ```
 
-No `teachingWindows`, or no windows, refuses nothing, on any machine. An
-operation is refused only while the time is inside a window, from `start` up to
-but not including `end`, in `timeZone`. A window crossing midnight is written as
-two windows. A `server.yaml` that does not load refuses rather than reading as no
+No `quietWindows`, or no windows, refuses nothing, on any machine. An operation
+is refused only while the time is inside a window, from `start` up to but not
+including `end`, in `timeZone`. A window crossing midnight is written as two
+windows. A `server.yaml` that does not load refuses rather than reading as no
 windows. The refusal is HTTP 423 `ERR_TEACHING_WINDOW`; it names the operation,
-the window and the file it came from, and that nothing was changed.
+the quiet window and the file it came from, and that nothing was changed.
 
 Each check reads `server.yaml` on the machine that makes it, when it is made.
 The server checks the HTTP rebuild and source-owner routes, the link history
@@ -138,11 +138,13 @@ refused. A source push whose operation is missing or unknown is treated as an
 explicit operation, not as an edit: outside a window it is admitted, inside one
 it is refused unless overridden.
 
-The override is a plain flag, logged with the operation: `--teaching-override`
-for the CLI and the teaching command, and `X-Tlda-Teaching-Override: true` over
-HTTP, which daemon Git pushes carry the same way. An
-`X-Tlda-Teaching-Message-Id` header or `--teaching-message-id` argument from an
-older sender is accepted and ignored.
+The override is a plain flag, logged with the operation:
+`--quiet-window-override` for the CLI and the guard command, and
+`X-Tlda-Quiet-Window-Override: true` over HTTP, which daemon Git pushes carry
+the same way. From an older sender, `X-Tlda-Teaching-Override: true` and
+`--teaching-override` count as the override, and an
+`X-Tlda-Teaching-Message-Id` header or `--teaching-message-id` argument is
+accepted and ignored.
 
 ## What the hook does, in order
 

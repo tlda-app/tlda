@@ -214,7 +214,7 @@ export const SERVER_CONFIG_TOP_LEVEL_KEYS = Object.freeze([
   // When source, build and configuration operations are refused unless
   // overridden: `{ timeZone, windows: [{ days, start, end }] }`, validated by
   // shared/teaching-window.mjs. Absent, or no windows, refuses nothing.
-  'teachingWindows',
+  'quietWindows',
 ])
 
 export const PROJECT_DAEMON_OVERRIDE_TOP_LEVEL_KEYS = Object.freeze([
@@ -389,7 +389,7 @@ export function validateServerConfigTopLevel(root, label = 'server config') {
     throw new Error(`${label}: "primaryBook" must be a nonempty string naming a project`)
   }
   if (config.timezone !== undefined) validateTimeZone(config.timezone, label)
-  if (config.teachingWindows !== undefined) validateTeachingWindows(config.teachingWindows, label)
+  if (config.quietWindows !== undefined) validateTeachingWindows(config.quietWindows, label)
   if (config.telemetryUrl !== undefined) validateTelemetryUrl(config.telemetryUrl, label)
   if (config.deepgramBridgeUrl !== undefined) validateWebSocketUrl(config.deepgramBridgeUrl, 'deepgramBridgeUrl', label)
   if (config.deepgramDirectUrl !== undefined) validateWebSocketUrl(config.deepgramDirectUrl, 'deepgramDirectUrl', label)
