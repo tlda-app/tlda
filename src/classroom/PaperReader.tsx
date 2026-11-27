@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { AssetRecordType, Tldraw, createShapeId, react, useValue, type Editor, type TLCamera, type TLShapeId, type TLShapePartial } from 'tldraw'
 import { LICENSE_KEY } from '../activeConfig'
 import { INLINE_ASSETS } from '../inlineAssets'
-import { fetchText, fileUrl, openPaper, type Paper, type PaperPage } from './paperSource'
+import { citedRangeFault, fetchText, fileUrl, openPaper, type Paper, type PaperPage } from './paperSource'
 import { PAGE_GAP } from '../layoutConstants'
 import { readingFraction, readingPage, type ReadingEntry, type ReadingPage } from '../leanReading'
 import { CLASSROOM_SHAPE_UTILS } from './classroomShapeUtils'
@@ -230,9 +230,8 @@ async function openCard(editor: Editor, paper: Paper, pages: LoadedPage[], card:
     const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))
     const actual = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
     if (actual !== entry.sha256) throw new Error(`The published ${entry.path} has SHA-256 ${actual}, but the paper cites ${entry.sha256}; it is not shown.`)
-    const lastLine = text.endsWith('\n') ? text.split('\n').length - 1 : text.split('\n').length
-    if (entry.startLine < 1 || entry.startLine > entry.endLine || entry.endLine > lastLine)
-      throw new Error(`The paper cites lines ${entry.startLine}–${entry.endLine} of ${entry.path}, which has ${lastLine} lines; the citation is not shown as exact.`)
+    const fault = citedRangeFault(entry, text)
+    if (fault) throw new Error(fault)
     const lean = leanPage({ text, path: entry.path, start: entry.startLine, end: entry.endLine, name: paper.references[entry.label]?.name || null,
       part: entry.part, status: entry.status, revision: paper.revision,
       names: Object.fromEntries(Object.entries(paper.references).map(([label, reference]) => [label, reference.name])), measure: textWidth })

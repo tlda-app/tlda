@@ -5,6 +5,18 @@ export interface PaperPage { file: string; width: number; height: number }
 export interface PaperReference { page: number; name?: string }
 export interface Paper { project: string; title: string; target: string; revision: string; pages: PaperPage[]; references: Record<string, PaperReference> }
 
+/**
+ * Why a cited range cannot be shown as exact against the cited file's text, or
+ * null when it can. A final newline ends the last line rather than starting
+ * another, so a three-line file ending in a newline has lines 1-3.
+ */
+export function citedRangeFault(entry: { path: string; startLine: number; endLine: number }, text: string): string | null {
+  const lastLine = text.endsWith('\n') ? text.split('\n').length - 1 : text.split('\n').length
+  if (entry.startLine < 1 || entry.startLine > entry.endLine || entry.endLine > lastLine)
+    return `The paper cites lines ${entry.startLine}–${entry.endLine} of ${entry.path}, which has ${lastLine} lines; the citation is not shown as exact.`
+  return null
+}
+
 export const fileUrl = (path: string) => `${FILES_BASE}${path.split('/').map(encodeURIComponent).join('/')}`
 
 export async function fetchText(path: string, signal?: AbortSignal) {
