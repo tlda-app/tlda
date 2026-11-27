@@ -10,9 +10,10 @@ const sha = text => createHash('sha256').update(text).digest('hex')
 const revision = 'b'.repeat(40), input = 'c'.repeat(40)
 const lean = '-- ---- \\ref{lem:x} (statement) ----\n-- > A sentence, as in \\Cref{sec:only}.\ntheorem t : True := trivial\n'
 
-function server({ lean: served = lean, revisions = [revision, revision], extra = {}, secondInput = input, endLine = 3, buildDuring = null } = {}) {
+function server({ lean: served = lean, revisions = [revision, revision], extra = {}, secondInput = input, endLine = 3, buildDuring = null, mappings = null } = {}) {
   const entry = { path: 'checks/main/reading.lean', sha256: sha(lean), label: 'lem:x', part: '(statement)', startLine: 1, endLine,
-    file: 'main.tex', paperSha256: 'd'.repeat(64), paperLine: 2, y: 10, anchor: 'lemma.1', status: 'matched' }
+    file: 'main.tex', paperSha256: 'd'.repeat(64), paperLine: 2, y: 10, anchor: 'lemma.1', status: 'matched',
+    ...(mappings ? { check: { status: 'checked', name: 't', mappings } } : {}) }
   const svgFor = (page, pageInput) => {
     const reading = { project: 'paper', root: 'main.tex', target: 'main', page, revision, sourceRevision: revision, input: pageInput, dvi: 'e'.repeat(64), entries: [{ ...entry, label: `lem:${page}` }] }
     return `<svg viewBox="0 0 612 792"><metadata id="tlda-lean-reading">${JSON.stringify(reading).replaceAll('&', '&amp;').replaceAll('<', '&lt;')}</metadata><text>page</text></svg>`
@@ -92,7 +93,8 @@ test('stages exactly the pages, PDF, cited Lean source, manifests and reader she
   t.after(() => { rmSync(parent, { recursive: true, force: true }); rmSync(distDir, { recursive: true, force: true }) })
   assert.deepEqual(readdirSync(parent), ['snapshot'], 'the complete snapshot lands at --into')
   assert.deepEqual(files(staging), ['app.html', 'assets/classroom-a1.js', 'assets/font-d4.woff2', 'assets/lazy-e5.js', 'assets/shared-c3.js', 'document-manifest.json',
-    'main-page-1.svg', 'main-page-2.svg', 'main.pdf', 'manifest.json', 'page-info.json', PAPER_SNAPSHOT_FILE, 'references.json', 'source/checks/main/reading.lean'])
+    'main-page-1.svg', 'main-page-2.svg', 'main.pdf', 'manifest.json', 'page-info.json', PAPER_SNAPSHOT_FILE, 'references.json', 'source/checks/main/reading.lean', 'upstream.json'])
+  assert.deepEqual(JSON.parse(readFileSync(join(staging, 'upstream.json'), 'utf8')), [], 'no other project is staged unless named')
   assert.deepEqual(JSON.parse(readFileSync(join(staging, 'references.json'), 'utf8')), {
     'lem:1': { page: 1, name: 'Lemma 1' }, 'lem:2': { page: 2 }, 'sec:only': { page: 2, name: 'Section 2' },
   }, 'cited labels and labels the Lean refers to: their page, and what \\Cref prints where cleveref names them; nothing for uncited, unreferred labels')
@@ -167,4 +169,74 @@ test('a build that lands while staging reads the theorem map refuses, and prior 
     assert.deepEqual(readdirSync(prior), ['paper-snapshot.json'])
     assert.equal(readFileSync(join(prior, 'paper-snapshot.json'), 'utf8'), 'earlier snapshot')
   } finally { rmSync(parent, { recursive: true, force: true }); rmSync(distDir, { recursive: true, force: true }) }
+})
+
+// Read-in-place: another project's page a cited claim's author mapping names.
+const UP = '7'.repeat(40), UP_NEXT = '8'.repeat(40)
+const upstreamRoutes = ({ head = () => new Response(JSON.stringify({ revision: UP })), labels = [{ label: 'thm:base', number: '2', page: 2, yTop: 74.9, yBottom: 104.9 }] } = {}) => ({
+  '/api/projects/up-proj/source-head': head,
+  [`/api/projects/up-proj/history/shadow/${UP.slice(0, 7)}/meta`]: JSON.stringify({ targets: [{ texBase: 'main', labels }] }),
+  [`/docs/up-proj/history/shadow-${UP.slice(0, 7)}/main-page-2.svg`]: '<svg viewBox="0 0 612 792"><metadata id="tlda-lean-reading">{"private":"upstream build detail"}</metadata><text>upstream page two</text></svg>',
+})
+const MAPPINGS = [{ project: 'up-proj', label: 'thm:base', declaration: 'Up.base' }, { project: 'other-proj', label: 'thm:x', declaration: null }]
+
+async function stageWith(t, { includeUpstream, routes }) {
+  const distDir = dist()
+  const parent = mkdtempSync(join(tmpdir(), 'paper-upstream-'))
+  t.after(() => { rmSync(parent, { recursive: true, force: true }); rmSync(distDir, { recursive: true, force: true }) })
+  const base = server({ mappings: MAPPINGS })
+  const requested = []
+  const fetchImpl = async (url, init) => {
+    const path = url.replace('http://server', '')
+    if (path in routes) { requested.push(path); const route = routes[path]; return typeof route === 'function' ? route() : new Response(route) }
+    if (/\/(?:up-proj|other-proj)\b/.test(path)) { requested.push(path); return new Response('missing', { status: 404 }) }
+    return base.fetchImpl(url, init)
+  }
+  const result = await stagePaperSnapshot({ serverUrl: 'http://server', project: 'paper', revision, basePath: '/papers/paper/x/', distDir, fetchImpl, into: join(parent, 'snapshot'), includeUpstream })
+  const everything = files(result.staging).map(path => readFileSync(join(result.staging, path), 'utf8')).join('\n')
+  return { ...result, requested, everything }
+}
+
+test('a named upstream stages only the one page its mapping cites, pinned at its revision, and the receipt names it', async t => {
+  const { staging, upstream, upstreamSkipped, requested, snapshot } = await stageWith(t, { includeUpstream: ['up-proj'], routes: upstreamRoutes() })
+  const file = `upstream/up-proj@${UP.slice(0, 7)}/main-page-2.svg`
+  assert.deepEqual(files(staging).filter(path => path.startsWith('upstream')), ['upstream.json', file])
+  const svg = readFileSync(join(staging, file), 'utf8')
+  assert.equal(svg, '<svg viewBox="0 0 612 792"><text>upstream page two</text></svg>', 'the page as drawn, without the build metadata')
+  const row = { project: 'up-proj', label: 'thm:base', revision: UP, number: '2', page: 2, file, sha256: sha(svg), yTop: 74.9, yBottom: 104.9 }
+  assert.deepEqual(JSON.parse(readFileSync(join(staging, 'upstream.json'), 'utf8')), [row])
+  assert.deepEqual(upstream, [row], 'the receipt names the page and its revision')
+  assert.ok(snapshot.files.some(entry => entry.path === file && entry.sha256 === sha(svg)), 'in the snapshot digest')
+  assert.deepEqual(upstreamSkipped, [{ project: 'other-proj', label: 'thm:x', reason: 'not included (--include-upstream)' }])
+  assert.ok(!requested.some(path => path.includes('other-proj')), 'a project not named is not read at all')
+})
+
+test('without --include-upstream nothing of another project is read or staged', async t => {
+  const { staging, requested, everything } = await stageWith(t, { includeUpstream: [], routes: upstreamRoutes() })
+  assert.deepEqual(requested, [])
+  assert.deepEqual(JSON.parse(readFileSync(join(staging, 'upstream.json'), 'utf8')), [])
+  assert.ok(!files(staging).some(path => path.startsWith('upstream/')))
+  assert.ok(!everything.includes(UP.slice(0, 7)))
+})
+
+for (const [what, routes, reason] of [
+  ['a refused read', upstreamRoutes({ head: () => new Response('{"error":"Unauthorized"}', { status: 401 }) }), 'source-head answered HTTP 401'],
+  ['a forbidden read', upstreamRoutes({ head: () => new Response('{"error":"Forbidden"}', { status: 403 }) }), 'source-head answered HTTP 403'],
+  ['a label defined twice', upstreamRoutes({ labels: [{ label: 'thm:base', page: 1 }, { label: 'thm:base', page: 2 }] }), 'the label is defined 2 times at the head'],
+  ['a label not at the head', upstreamRoutes({ labels: [{ label: 'thm:other', page: 1 }] }), 'the label is not at the head'],
+]) {
+  test(`${what} stages nothing for the mapping: no row, no file, no revision`, async t => {
+    const { staging, upstream, upstreamSkipped, everything } = await stageWith(t, { includeUpstream: ['up-proj'], routes })
+    assert.deepEqual(upstream, [])
+    assert.deepEqual(JSON.parse(readFileSync(join(staging, 'upstream.json'), 'utf8')), [])
+    assert.ok(!files(staging).some(path => path.startsWith('upstream/')))
+    assert.ok(!everything.includes(UP.slice(0, 7)) && !everything.includes('upstream page two'))
+    assert.deepEqual(upstreamSkipped.find(entry => entry.project === 'up-proj'), { project: 'up-proj', label: 'thm:base', reason })
+  })
+}
+
+test('--include-upstream refuses the paper itself or an invalid name', async t => {
+  for (const name of ['paper', '../x', 'Up']) {
+    await assert.rejects(stageWith(t, { includeUpstream: [name], routes: upstreamRoutes() }), /is not another project's name; nothing staged/)
+  }
 })

@@ -73,6 +73,7 @@ export const REFERENCES_FILE = 'references.json'
 // A TeX reference written in a Lean file, as the reading headers write them.
 export const LEAN_REFERENCE = /\\(?:[cC]ref|ref|eqref|autoref)\{([^{}]+)\}/g
 export const PAPER_SNAPSHOT_FILE = 'paper-snapshot.json'
+export const UPSTREAM_FILE = 'upstream.json'
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
 const safePath = path => typeof path === 'string' && !!path && !/[\\\0]/.test(path) && !path.startsWith('/')
@@ -89,7 +90,7 @@ export function pageReading(svg) {
   return JSON.parse(unescapeXml(match[1]))
 }
 
-export async function stagePaperSnapshot({ serverUrl, project, revision, basePath, distDir, headers = {}, fetchImpl = fetch, into = null }) {
+export async function stagePaperSnapshot({ serverUrl, project, revision, basePath, distDir, headers = {}, fetchImpl = fetch, into = null, includeUpstream = [] }) {
   if (!/^[a-z0-9][a-z0-9-]*$/.test(project || '')) throw new Error(`Paper snapshot: invalid project name ${JSON.stringify(project)}; nothing staged`)
   if (!COMMIT.test(revision || '')) throw new Error(`Paper snapshot: the revision must be a full 40-character commit, got ${JSON.stringify(revision)}; nothing staged`)
   if (typeof basePath !== 'string' || !basePath.startsWith('/') || !basePath.endsWith('/')) throw new Error(`Paper snapshot: basePath must be an absolute path ending in /, got ${JSON.stringify(basePath)}; nothing staged`)
@@ -136,7 +137,8 @@ export async function stagePaperSnapshot({ serverUrl, project, revision, basePat
           throw new Error(`Paper snapshot: page ${page.file} cites an invalid Lean file record ${JSON.stringify(entry.path)}; nothing staged`)
         }
         if (!COMMIT.test(reading.input || '')) throw new Error(`Paper snapshot: page ${page.file} records no producing input for ${entry.path}; nothing staged`)
-        citations.push({ page: page.file, label: entry.label, path: entry.path, sha256: entry.sha256, input: reading.input, startLine: entry.startLine, endLine: entry.endLine })
+        citations.push({ page: page.file, label: entry.label, path: entry.path, sha256: entry.sha256, input: reading.input, startLine: entry.startLine, endLine: entry.endLine,
+          mappings: Array.isArray(entry.check?.mappings) ? entry.check.mappings : [] })
       }
     }
     put(page.file, svg)
@@ -174,6 +176,8 @@ export async function stagePaperSnapshot({ serverUrl, project, revision, basePat
     put(`source/${path}`, bytes)
   }
 
+  const upstream = await stageUpstreamPages({ citations, includeUpstream, project, at, headers, fetchImpl, put })
+
   const pdf = `${target}.pdf`
   put(pdf, await get(docs(pdf), 'the PDF'))
 
@@ -205,6 +209,7 @@ export async function stagePaperSnapshot({ serverUrl, project, revision, basePat
     references[label] = { page: record.page, ...(name ? { name } : {}) }
   }
   put(REFERENCES_FILE, Buffer.from(`${JSON.stringify(references, null, 2)}\n`))
+  put(UPSTREAM_FILE, Buffer.from(`${JSON.stringify(upstream.rows, null, 2)}\n`))
   put('page-info.json', Buffer.from(`${JSON.stringify(documentManifest.pages.map(({ file, width, height }) => ({ file, width, height })), null, 2)}\n`))
 
   // Everything is written to a fresh directory and moved to --into only once
@@ -227,14 +232,70 @@ export async function stagePaperSnapshot({ serverUrl, project, revision, basePat
     const snapshot = { version: 1, kind: 'tlda-paper-snapshot', project, revision, target, files: inventory,
       rootSha256: sha256(JSON.stringify(inventory)) }
     await writeFile(join(staging, PAPER_SNAPSHOT_FILE), `${JSON.stringify(snapshot, null, 2)}\n`)
-    if (!into) return { staging, snapshot, cited: citations }
+    const cited = citations.map(({ mappings, ...citation }) => citation)
+    if (!into) return { staging, snapshot, cited, upstream: upstream.rows, upstreamSkipped: upstream.skipped }
     await rmdir(into).catch(error => { if (error.code !== 'ENOENT') throw error })
     await rename(staging, into)
-    return { staging: into, snapshot, cited: citations }
+    return { staging: into, snapshot, cited, upstream: upstream.rows, upstreamSkipped: upstream.skipped }
   } catch (error) {
     await rm(staging, { recursive: true, force: true })
     throw error
   }
+}
+
+// The other projects' passages a cited claim's author mappings name, for
+// read-in-place. Only projects the stager names in includeUpstream, and of
+// those only the one page holding each mapped label, at the upstream's head
+// when staged: the one revision a mapping can name, pinned by its history
+// path so a later head cannot change it. Read with the stager's own
+// credential through the existing source-head and history routes. A mapping that is not
+// included, refused, or not found at exactly one place stages nothing at all
+// (no row, no file, no revision) and is reported only to the stager.
+async function stageUpstreamPages({ citations, includeUpstream, project, at, headers, fetchImpl, put }) {
+  const included = new Set(includeUpstream)
+  for (const name of included) {
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(name) || name === project) throw new Error(`Paper snapshot: --include-upstream ${JSON.stringify(name)} is not another project's name; nothing staged`)
+  }
+  const mapped = new Map()
+  for (const citation of citations) {
+    for (const mapping of citation.mappings) {
+      if (typeof mapping?.project !== 'string' || typeof mapping?.label !== 'string' || !mapping.label) continue
+      mapped.set(`${mapping.project}:${mapping.label}`, { project: mapping.project, label: mapping.label })
+    }
+  }
+  const rows = [], skipped = []
+  const read = async path => {
+    const response = await fetchImpl(at(path), { headers, redirect: 'error', cache: 'no-store' })
+    return { status: response.status, ok: response.ok, bytes: response.ok ? Buffer.from(await response.arrayBuffer()) : null }
+  }
+  for (const { project: up, label } of [...mapped.values()].sort((a, b) => `${a.project}:${a.label}`.localeCompare(`${b.project}:${b.label}`))) {
+    const skip = reason => { skipped.push({ project: up, label, reason }) }
+    if (!included.has(up)) { skip('not included (--include-upstream)'); continue }
+    const base = `/api/projects/${encodeURIComponent(up)}`
+    const head = await read(`${base}/source-head`)
+    if (!head.ok) { skip(`source-head answered HTTP ${head.status}`); continue }
+    const revision = JSON.parse(head.bytes.toString('utf8'))?.revision
+    if (!COMMIT.test(revision || '')) { skip('no accepted source'); continue }
+    const rev7 = revision.slice(0, 7)
+    const meta = await read(`${base}/history/shadow/${rev7}/meta`)
+    if (!meta.ok) { skip(`the head's labels answered HTTP ${meta.status}`); continue }
+    const targets = JSON.parse(meta.bytes.toString('utf8'))?.targets || []
+    const hits = targets.flatMap(target => (Array.isArray(target.labels) ? target.labels : []).filter(entry => entry.label === label).map(entry => ({ texBase: target.texBase, ...entry })))
+    if (hits.length !== 1) { skip(hits.length ? `the label is defined ${hits.length} times at the head` : 'the label is not at the head'); continue }
+    const [hit] = hits
+    const name = `${hit.texBase}-page-${hit.page}.svg`
+    if (!safePath(name) || name.includes('/') || !Number.isSafeInteger(hit.page) || hit.page < 1) { skip('the head names an unusable page'); continue }
+    const page = await read(`/docs/${encodeURIComponent(up)}/history/shadow-${rev7}/${encodeURIComponent(name)}`)
+    if (!page.ok) { skip(`the page answered HTTP ${page.status}`); continue }
+    // The page as drawn, without the build's metadata about its sources.
+    const svg = Buffer.from(page.bytes.toString('utf8').replace(/<metadata\b[^>]*>[\s\S]*?<\/metadata>/g, ''))
+    const file = `upstream/${up}@${rev7}/${name}`
+    put(file, svg)
+    const number = typeof hit.number === 'string' ? hit.number : null
+    const y = value => Number.isFinite(value) ? value : null
+    rows.push({ project: up, label, revision, number, page: hit.page, file, sha256: sha256(svg), yTop: y(hit.yTop), yBottom: y(hit.yBottom) })
+  }
+  return { rows, skipped }
 }
 
 // The standalone Classroom reader, as the existing course copy carries it:
