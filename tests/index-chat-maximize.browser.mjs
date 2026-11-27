@@ -345,6 +345,8 @@ for (const [device, viewport, insets] of [
       }
     } else {
       assert.deepEqual(at.hud, before.hud, 'desktop keeps the HUD where it was')
+      assert.equal(await page.evaluate(() => document.querySelector('.index-top-chat').style.getPropertyValue('--index-chat-below')), '',
+        'desktop Maximize sets nothing the phone layout reads')
     }
 
     if (mobile) {
@@ -402,3 +404,49 @@ for (const [device, viewport, insets] of [
     assert.deepEqual(errors, [])
   })
 }
+
+// A tablet whose keyboard is up when Maximize is tapped is still a tablet: its
+// visual viewport is then far under 600px high, but it keeps the ordinary
+// Maximize, filling the visual viewport with the HUD where it was, and keeps it
+// once the keyboard closes. Emulation, as above: a 1024x768 touch viewport with
+// iPad-like insets, and the keyboard as a shrunken visual viewport.
+test('Maximize on a tablet with its keyboard open keeps the tablet layout (emulated)', async t => {
+  const viewport = { width: 1024, height: 768 }
+  const { page, chat, errors } = await openIndex(t, viewport, true, false, { voice: true })
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 24, bottom: 20, left: 0, right: 0 } })
+  const composer = chat.locator('.fleet-chat-input-area textarea')
+  await composer.tap()
+  await chat.locator('.fleet-composer-mic-toggle').tap()
+  await page.locator('#voice-hud').waitFor()
+  const hud = (await page.evaluate(boxes)).hud
+  const keyboard = { height: 420, top: 0 }
+  await page.evaluate(keyboard => {
+    Object.defineProperty(visualViewport, 'height', { value: keyboard.height, configurable: true })
+    Object.defineProperty(visualViewport, 'offsetTop', { value: keyboard.top, configurable: true })
+    visualViewport.dispatchEvent(new Event('resize'))
+  }, keyboard)
+  await chat.getByRole('button', { name: 'Maximize', exact: true }).tap()
+  const restore = chat.getByRole('button', { name: 'Restore', exact: true })
+  await restore.waitFor()
+  const fills = ({ top, bottom }) => {
+    const box = document.querySelector('.index-top-chat .fleet-chat-shape').getBoundingClientRect()
+    return box.top === top && box.bottom === bottom && box.left === 0 && box.right === innerWidth
+  }
+  await settle(page, 'keyboard open: the tablet chat fills the visual viewport 0..420', fills, { top: 0, bottom: keyboard.height })
+  assert.equal(await page.locator('.index-chat-phone').count(), 0, 'a tablet is not laid out as a phone')
+  assert.equal(await page.evaluate(() => document.querySelector('.index-top-chat').style.getPropertyValue('--index-chat-below')), '',
+    'tablet Maximize sets nothing the phone layout reads')
+  assert.deepEqual((await page.evaluate(boxes)).hud, hud, 'the tablet HUD stays where it was')
+  await page.evaluate(() => {
+    delete visualViewport.height
+    delete visualViewport.offsetTop
+    visualViewport.dispatchEvent(new Event('resize'))
+  })
+  await settle(page, 'keyboard closed: the tablet chat fills the viewport 0..768', fills, { top: 0, bottom: viewport.height })
+  assert.equal(await page.locator('.index-chat-phone').count(), 0)
+  assert.deepEqual((await page.evaluate(boxes)).hud, hud)
+  await restore.tap()
+  await chat.getByRole('button', { name: 'Maximize', exact: true }).waitFor()
+  assert.deepEqual(errors, [])
+})

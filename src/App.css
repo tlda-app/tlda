@@ -380,7 +380,7 @@ body.tlda-pan-mode iframe {
 body:has(.index-chat-maximized.index-chat-phone) #voice-hud {
   top: var(--index-chat-hud-top, calc(env(safe-area-inset-top) + 52px)) !important;
   bottom: auto !important;
-  max-height: calc(100dvh - var(--index-chat-hud-top, 52px) - 12px) !important;
+  max-height: calc(100dvh - var(--index-chat-hud-top, calc(env(safe-area-inset-top) + 52px)) - 12px) !important;
 }
 
 .index-chat-top-edge { flex: none; }

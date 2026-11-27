@@ -25,7 +25,7 @@ import { FleetChatMounted } from '../shapes/FleetChatShape'
 import type { PanelMaximizeControl } from '../shapes/FleetPanelChrome'
 import { asEditorContextValue, createIndexEditor, type IndexEditorShape } from './index-editor'
 import { useFleetIdentity } from '../fleet-data-adapter'
-import { isPhoneViewport } from '../phoneViewport'
+import { isPhoneScreen } from '../phoneViewport'
 // @ts-ignore — vanilla JS module
 import { getDeviceId } from './fleet-data.mjs'
 
@@ -70,7 +70,9 @@ export function IndexChatPanel(props: Pick<StandaloneChatProps, 'filter' | 'traf
   const [maximized, setMaximized] = useState(false)
   // On a phone the maximized chat keeps clear of the notch and home indicator,
   // and the voice HUD moves from over the composer to just below the header.
-  const phone = maximized && isPhoneViewport()
+  // A phone by its screen, which the keyboard and rotation do not change, so
+  // a tablet whose keyboard is up when Maximize is tapped is still a tablet.
+  const phone = maximized && isPhoneScreen()
   const slot = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     if (!maximized) return
@@ -83,10 +85,12 @@ export function IndexChatPanel(props: Pick<StandaloneChatProps, 'filter' | 'traf
       style.setProperty('--index-chat-top', viewport.offsetTop + 'px')
       style.setProperty('--index-chat-width', viewport.width + 'px')
       style.setProperty('--index-chat-height', viewport.height + 'px')
-      // Below the visual viewport sits the keyboard when it is open, which
-      // already covers the home indicator's inset.
-      style.setProperty('--index-chat-below', Math.max(0, window.innerHeight - viewport.offsetTop - viewport.height) + 'px')
       if (!phone) return
+      // Below the visual viewport sits the keyboard when it is open, which
+      // already covers the home indicator's inset. Where the keyboard resizes
+      // the layout viewport instead (Android, interactive-widget=
+      // resizes-content), this reads 0 and the inset is still kept.
+      style.setProperty('--index-chat-below', Math.max(0, window.innerHeight - viewport.offsetTop - viewport.height) + 'px')
       const log = slot.current!.querySelector('.fleet-chat-log')
       if (log) root.setProperty('--index-chat-hud-top', Math.round(log.getBoundingClientRect().top) + 6 + 'px')
     }

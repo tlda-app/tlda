@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { isPhoneViewport } from '../src/phoneViewport.ts'
+import { isPhoneScreen, isPhoneViewport } from '../src/phoneViewport.ts'
 
 function makeEnv({
   innerWidth,
@@ -103,4 +103,30 @@ test('DocumentPanel.css anchors .doc-panel at the top right without a 104px offs
   assert.doesNotMatch(body, /104px/)
   assert.match(body, /\btop:\s*var\(--doc-panel-top\);/)
   assert.match(body, /\bright:\s*0;/)
+})
+
+// isPhoneScreen decides by the screen, which an on-screen keyboard does not
+// shrink. The same tablet with its keyboard up is a phone to isPhoneViewport.
+const touchScreen = (width, height, touch = 5) => ({
+  win: { screen: { width, height }, matchMedia: query => ({ matches: touch > 0 && query.includes('coarse') }) },
+  nav: { maxTouchPoints: touch },
+})
+
+test('isPhoneScreen: a 1024x768 tablet is not a phone, keyboard up or not', () => {
+  const { win, nav } = touchScreen(1024, 768)
+  assert.equal(isPhoneScreen(win, nav), false)
+  const keyboardUp = makeEnv({ innerWidth: 1024, innerHeight: 768, vvHeight: 420, maxTouchPoints: 5, pointerCoarse: true })
+  assert.equal(isPhoneViewport(keyboardUp.win, keyboardUp.nav), true, 'the visual viewport reads the keyboard as a phone')
+})
+
+test('isPhoneScreen: a 390x844 phone is a phone in either orientation', () => {
+  for (const [w, h] of [[390, 844], [844, 390]]) {
+    const { win, nav } = touchScreen(w, h)
+    assert.equal(isPhoneScreen(win, nav), true)
+  }
+})
+
+test('isPhoneScreen: a small screen without touch or a coarse pointer is not a phone', () => {
+  const { win, nav } = touchScreen(500, 800, 0)
+  assert.equal(isPhoneScreen(win, nav), false)
 })
