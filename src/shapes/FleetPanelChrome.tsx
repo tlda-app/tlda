@@ -5,20 +5,24 @@ import { useValue } from 'tldraw'
 import { maximizeFleetPanel, maximizedFleetPanel, restoreFleetPanel, lockMaximizedFleetSize } from './fleet-maximize'
 import { selectFleetShapeForLayout } from './fleet-utils'
 
+export type PanelMaximizeControl = { maximized: boolean; toggle: () => void }
+
 type FleetPanelButtonGroupProps = {
   editor: Editor
   shape: TLShape
   children?: ReactNode
   className?: string
   basePosition?: 'first' | 'last'
+  maximize?: PanelMaximizeControl
 }
 
 function stopPanelEvent(e: { stopPropagation: () => void }) {
   e.stopPropagation()
 }
 
-function FleetPanelBaseButtons({ editor, shape }: { editor: Editor; shape: TLShape }) {
-  const maximized = useValue('panel maximized', () => maximizedFleetPanel.get()?.id === shape.id, [shape.id])
+function FleetPanelBaseButtons({ editor, shape, maximize }: Pick<FleetPanelButtonGroupProps, 'editor' | 'shape' | 'maximize'>) {
+  const canvasMaximized = useValue('panel maximized', () => maximizedFleetPanel.get()?.id === shape.id, [shape.id])
+  const maximized = maximize?.maximized ?? canvasMaximized
   return (
     <>
       <button
@@ -33,10 +37,16 @@ function FleetPanelBaseButtons({ editor, shape }: { editor: Editor; shape: TLSha
       </button>
       <button className="fleet-maximize-btn" title={maximized ? 'Restore' : 'Maximize'}
         aria-label={maximized ? 'Restore' : 'Maximize'}
-        onPointerUp={e => { stopPanelEvent(e); if (maximized) restoreFleetPanel(); else maximizeFleetPanel(editor, shape) }}>
+        onClick={maximize?.toggle}
+        onPointerUp={e => {
+          stopPanelEvent(e)
+          if (maximize) return
+          if (canvasMaximized) restoreFleetPanel()
+          else maximizeFleetPanel(editor, shape)
+        }}>
         {maximized ? '↙' : '↗'}
       </button>
-      {maximized && <button className="fleet-lock-size-btn" title="Lock size for all maximized shapes"
+      {canvasMaximized && <button className="fleet-lock-size-btn" title="Lock size for all maximized shapes"
         aria-label="Lock size for all maximized shapes"
         onPointerUp={e => { stopPanelEvent(e); lockMaximizedFleetSize() }}>▣</button>}
       <button
@@ -254,9 +264,10 @@ export function FleetPanelButtonGroup({
   children,
   className = '',
   basePosition = 'first',
+  maximize,
 }: FleetPanelButtonGroupProps) {
   const { host, anchorRef, stripRef, contextRef } = useHudPanelChrome(editor)
-  const base = <FleetPanelBaseButtons editor={editor} shape={shape} />
+  const base = <FleetPanelBaseButtons editor={editor} shape={shape} maximize={maximize} />
   const groupClass = `fleet-btn-group${className ? ` ${className}` : ''}`
   const buttons = (
     <div

@@ -234,9 +234,8 @@ html.mousemove .fleet-shape:not(.fleet-chat-shape):not(.fleet-search-shape):hove
    whole group everywhere. The ONLY real option in this context is the chat's
    filter, so the chat keeps just that button, enlarged to a real thumb target.
 
-   Standalone chats also keep only the filter: their container owns their size
-   and there is no canvas layout operation. Their desktop filter uses the normal
-   compact button; only phone-width standalone surfaces need the thumb target.
+   Standalone chats keep the filter; the index also owns a maximize control.
+   Desktop uses the normal compact buttons and phone widths use thumb targets.
    The index does not render DocumentPanel, so it never sets body.phone-mode. */
 body.phone-mode .fleet-btn-group {
   display: none;
@@ -253,6 +252,11 @@ body.phone-mode .fleet-chat-shape .fleet-btn-group > :not(.fleet-filter-btn),
 .standalone-chat-panel .fleet-chat-shape .fleet-btn-group > :not(.fleet-filter-btn) {
   display: none;
 }
+.index-top-chat .standalone-chat-panel .fleet-chat-shape .fleet-btn-group > .fleet-maximize-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
 body.phone-mode .fleet-chat-shape .fleet-btn-group .fleet-filter-btn {
   width: 40px;
   height: 40px;
@@ -262,7 +266,8 @@ body.phone-mode .fleet-chat-shape .fleet-btn-group .fleet-filter-btn svg {
   height: 20px;
 }
 @media (max-width: 520px) {
-  .standalone-chat-panel .fleet-chat-shape .fleet-btn-group .fleet-filter-btn {
+  .standalone-chat-panel .fleet-chat-shape .fleet-btn-group .fleet-filter-btn,
+  .index-top-chat .fleet-chat-shape .fleet-btn-group .fleet-maximize-btn {
     width: 40px;
     height: 40px;
   }

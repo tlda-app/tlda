@@ -100,7 +100,7 @@ import { dropPillOnTarget, commitRegisteredChatFilterDrop, chatInsertBus, filter
 import { fleetFilterForPillDrop } from './fleet-pill-drop-filter'
 import { agentDisplayLabel, agentExactName, consumePendingVoiceClaim, createFleetShape, isFleetShapeForOwnerKey, nudgeFleetPanelResize, nudgeFleetPanelTranslate } from './fleet-utils'
 import { usePillDrag, type FleetPillDropData } from './FleetAgentsShape'
-import { FleetPanelButtonGroup } from './FleetPanelChrome'
+import { FleetPanelButtonGroup, type PanelMaximizeControl } from './FleetPanelChrome'
 import { ChatToFile } from './ChatToFile'
 import { ChatComposer, type VoiceTargetHandle } from './ChatComposer'
 import { ComposerField } from './ComposerField'
@@ -629,6 +629,33 @@ type TerminalHoverPaneProps = {
   onDismiss: () => void
   onMouseEnter: () => void
   onMouseLeave: () => void
+}
+
+// Only this top edge claims a downward drag. Touches on the transcript keep
+// their native scrolling and the terminal button remains keyboard accessible.
+function IndexTerminalPull({ open }: { open: () => void }) {
+  const start = useRef<{ id: number; x: number; y: number } | null>(null)
+  return <button type="button" className="index-terminal-pull" aria-label="Show terminal"
+    title="Pull down to show terminal"
+    onPointerDown={event => {
+      if (!event.isPrimary || event.button !== 0) {
+        start.current = null
+        return
+      }
+      start.current = { id: event.pointerId, x: event.clientX, y: event.clientY }
+      event.currentTarget.setPointerCapture(event.pointerId)
+    }}
+    onLostPointerCapture={() => { start.current = null }}
+    onPointerUp={event => {
+      const from = start.current
+      start.current = null
+      if (!from || event.pointerId !== from.id) return
+      const dx = Math.abs(event.clientX - from.x)
+      const dy = event.clientY - from.y
+      if ((dx < 10 && Math.abs(dy) < 10) || (dy >= 36 && dy > dx)) open()
+    }}
+    onClick={event => { if (event.detail === 0) open() }}
+  />
 }
 
 // The pane appears once xterm has loaded; until then there is nothing to show.
@@ -2912,6 +2939,7 @@ function SemanticChatOperationView({
 
 type AnchoredChatListProps<T extends AnchoredChatItem> = {
   items: T[]
+  indexMaximized?: boolean
   className?: string
   style?: React.CSSProperties
   resetKey: string
@@ -2942,6 +2970,7 @@ function browserLocalStorage(): Storage | null {
 
 export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatListProps<AnchoredChatItem>>(function AnchoredChatList({
   items,
+  indexMaximized = false,
   className,
   style,
   resetKey,
@@ -3272,6 +3301,33 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     setTailMode(false, () => scrollSnapshot(top, modelTopRef.current))
     return true
   }, [itemKeys, scrollSnapshot, setModelTop, setTailMode])
+
+  // Remember a logical row and offset across the temporary index view. Sensor
+  // scrollTop alone is meaningless here: the list recentres the sensor.
+  const beforeMaximize = useRef<{ resetKey: string; anchor: ReturnType<typeof anchorChatScrollPosition> } | null>(null)
+  useLayoutEffect(() => {
+    if (!indexMaximized && !beforeMaximize.current) return
+    const heightOf = (k: string) => heightByKeyRef.current.get(k) ?? ANCHORED_ESTIMATED_ROW_HEIGHT
+    if (indexMaximized) {
+      if (!beforeMaximize.current) {
+        const following = tailModeRef.current && !pendingDepartureRef.current
+        beforeMaximize.current = { resetKey, anchor: following ? null : anchorChatScrollPosition(itemKeys, heightOf, modelTopRef.current) }
+      }
+      return
+    }
+    const saved = beforeMaximize.current
+    beforeMaximize.current = null
+    if (!saved || saved.resetKey !== resetKey) return
+    if (!saved.anchor) {
+      scrollToTail()
+      return
+    }
+    const start = chatScrollStartOf(itemKeys, heightOf, saved.anchor.anchorKey)
+    if (start === null) return
+    const top = start + saved.anchor.anchorOffset
+    setModelTop(top, { clampToTail: false })
+    setTailMode(false, () => scrollSnapshot(top, modelTopRef.current))
+  }, [indexMaximized, itemKeys, resetKey, scrollSnapshot, scrollToTail, setModelTop, setTailMode])
 
   useImperativeHandle(ref, () => ({ scrollToTail, isAtTail, scrollToKey }), [isAtTail, scrollToTail, scrollToKey])
 
@@ -4236,7 +4292,9 @@ function showYankToast(toasts: Pick<ReturnType<typeof useToasts>, 'addToast' | '
   })
 }
 
-function FleetChatInner({ shape }: { shape: any }) {
+type FleetChatMountedProps = { shape: any; maximize?: PanelMaximizeControl }
+
+function FleetChatInner({ shape, maximize }: FleetChatMountedProps) {
   const toasts = useToasts()
   const { addToast } = toasts
   // The chat log's listeners are registered once; they read the current one.
@@ -5514,6 +5572,7 @@ function FleetChatInner({ shape }: { shape: any }) {
   }, [doc, refResolver, labelRegions, editor, handleRefChipClick, openMarkdownChipFromTarget, openAgentChatFromTarget, openRecordFromTarget, addToast])
 
   const inputAreaRef = useRef<HTMLDivElement>(null)
+  const terminalTopRef = useRef<HTMLDivElement>(null)
   const dragClearTimerRef = useRef<number | null>(null)
   const [dragLozenges, setDragLozenges] = useState<Array<'image' | 'file'> | null>(null)
   const [composerUploads, setComposerUploads] = useState<Array<{ id: number; label: string; error?: string }>>([])
@@ -8915,7 +8974,15 @@ function FleetChatInner({ shape }: { shape: any }) {
           position: 'relative',
         }}
       >
-        <FleetPanelButtonGroup editor={editor} shape={shape}>
+        {maximize?.maximized && <div ref={terminalTopRef} className="index-chat-top-edge">
+          {terminalComposerControls.length === 1 && terminalComposerControls[0].agent && !terminalComposerControls[0].unavailableReason && (
+            <IndexTerminalPull open={() => {
+              const target = terminalComposerControls[0]
+              if (!termHoverPinned || termHoverAgentId !== target.id) activateComposerRailAction(`terminal-${target.id}`, null)
+            }} />
+          )}
+        </div>}
+        <FleetPanelButtonGroup editor={editor} shape={shape} maximize={maximize}>
           {shape.type === MINI_CHAT_TYPE && (
             <button
               className="fleet-home-btn"
@@ -8974,6 +9041,7 @@ function FleetChatInner({ shape }: { shape: any }) {
               <AnchoredChatList
                 ref={anchoredListRef}
                 items={allItems}
+                indexMaximized={maximize?.maximized}
                 resetKey={filterKey}
                 persistKey={shape.id}
                 homeKey={shape.type === MINI_CHAT_TYPE && shape.meta?.homeMessage ? String(shape.meta.homeMessage) : null}
@@ -9068,7 +9136,7 @@ function FleetChatInner({ shape }: { shape: any }) {
               agentName={agentNames[activeTerminalHoverId] || activeTerminalHoverId.replace('fleet:', '')}
               pinned={termHoverPinned}
               terminalInputAllowed={effectiveTerminalInputAllowed(selectedTerminalHoverAgent)}
-              anchorRef={inputAreaRef}
+              anchorRef={maximize?.maximized ? terminalTopRef : inputAreaRef}
               onDismiss={() => dismissTerminalNotification(activeTerminalHoverId)}
               onMouseEnter={() => {
                 if (termHideTimerRef.current) {
@@ -9563,14 +9631,14 @@ function useUnreadRailSubscription(shape: any) {
  * `EditorContext` — including the index editor, which has no canvas behind it —
  * can render this directly. See src/fleet/index-editor.ts.
  */
-export function FleetChatMounted({ shape }: { shape: any }) {
+export function FleetChatMounted({ shape, maximize }: FleetChatMountedProps) {
   useChatFilterSubscription(shape)
   useUnreadRailSubscription(shape)
   // Chat panels must not mount/unmount while the user pans horizontally. The
   // visible symptom is a flash even when the chat is idle, and the remount also
   // rebuilds the message/rendering hooks. Keep the chat mounted; the inner
   // render cache and live-store views handle event-side cost.
-  return <FleetChatInner shape={shape} />
+  return <FleetChatInner shape={shape} maximize={maximize} />
 }
 
 export const FleetChatComponent = memo(function FleetChatComponent({ shape }: { shape: any }) {

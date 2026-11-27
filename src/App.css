@@ -347,6 +347,53 @@ body.tlda-pan-mode iframe {
   margin: 0 auto 18px;
 }
 
+.index-top-chat > .standalone-chat-panel {
+  flex: 1;
+  min-height: 0;
+}
+
+.PickerScreen:has(> .index-chat-maximized) {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+.PickerScreen:has(> .index-chat-maximized) > :not(.index-top-chat) {
+  visibility: hidden;
+}
+
+.index-chat-maximized > .standalone-chat-panel {
+  position: fixed;
+  left: var(--index-chat-left, 0);
+  top: var(--index-chat-top, 0);
+  width: var(--index-chat-width, 100%);
+  height: var(--index-chat-height, 100dvh);
+  overflow: hidden;
+  background: var(--tlda-canvas-background);
+  z-index: 1;
+}
+
+.index-chat-top-edge { flex: none; }
+.index-terminal-pull {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+  touch-action: pinch-zoom;
+}
+.index-terminal-pull::before {
+  content: '';
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: currentColor;
+  opacity: 0.5;
+}
+
 .project-index-search-row .picker-search {
   width: 100%;
 }
@@ -688,6 +735,7 @@ body.tlda-pan-mode iframe {
     height: 80dvh;
     margin-bottom: 14px;
   }
+  .index-terminal-pull { height: 44px; }
 
   .project-index-axis,
   .project-index-row {

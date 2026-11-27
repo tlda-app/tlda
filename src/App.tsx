@@ -46,7 +46,7 @@ import {
 import { PrettyName } from './shapes/PrettyName'
 import { FleetAgentHoverHost, useFleetAgentHoverActions } from './shapes/FleetAgentHoverCard'
 // @ts-ignore — vanilla JS module
-import { StandaloneChatPanel } from './fleet/StandaloneChatPanel'
+import { IndexChatPanel } from './fleet/StandaloneChatPanel'
 import { PrefsTab } from './panels/PrefsTab'
 import { WorkspaceIdentitySettings } from './workspace/WorkspaceIdentitySettings'
 import { getPref, subscribePref } from './preferences'
@@ -2018,8 +2018,7 @@ function DocumentPicker({
       {/* The real chat, in an index editor. It brings its own header, filter
           pane, composer and voice control — the hand-rolled versions that used
           to be here are gone with it. See src/fleet/StandaloneChatPanel.tsx. */}
-      <StandaloneChatPanel
-        className="index-top-chat"
+      <IndexChatPanel
         filter={chromeChatFilter}
         trafficMode={defaultIndexTrafficMode}
         // A filter the panel hands back that is the one we just handed IT is our
@@ -2035,7 +2034,6 @@ function DocumentPicker({
             ? current
             : { agentName: selectedAgentName, filter }
         ))}
-        panelKey="index"
       />
 
       <div className="project-index-search-row">

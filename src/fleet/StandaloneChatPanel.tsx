@@ -22,6 +22,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { EditorContext, TldrawUiToastsProvider, useValue } from 'tldraw'
 import { FleetChatMounted } from '../shapes/FleetChatShape'
+import type { PanelMaximizeControl } from '../shapes/FleetPanelChrome'
 import { asEditorContextValue, createIndexEditor, type IndexEditorShape } from './index-editor'
 import { useFleetIdentity } from '../fleet-data-adapter'
 // @ts-ignore — vanilla JS module
@@ -54,20 +55,59 @@ function standaloneChatShape(
   }
 }
 
-export function StandaloneChatPanel({
-  filter,
-  trafficMode = 'normal',
-  onFilterCommit,
-  className,
-  panelKey = 'index',
-}: {
+type StandaloneChatProps = {
   filter: ChatFilter
   trafficMode?: 'normal' | 'quiet' | 'chat'
   onFilterCommit?: (filter: ChatFilter) => void
   className?: string
   /** Distinguishes one panel's state from another's. See panelShapeId. */
   panelKey?: string
-}) {
+  maximize?: PanelMaximizeControl
+}
+
+export function IndexChatPanel(props: Pick<StandaloneChatProps, 'filter' | 'trafficMode' | 'onFilterCommit'>) {
+  const [maximized, setMaximized] = useState(false)
+  const slot = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (!maximized) return
+    const viewport = window.visualViewport
+    const style = slot.current!.style
+    const measure = () => {
+      if (!viewport) return
+      style.setProperty('--index-chat-left', viewport.offsetLeft + 'px')
+      style.setProperty('--index-chat-top', viewport.offsetTop + 'px')
+      style.setProperty('--index-chat-width', viewport.width + 'px')
+      style.setProperty('--index-chat-height', viewport.height + 'px')
+    }
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) setMaximized(false)
+    }
+    measure()
+    viewport?.addEventListener('resize', measure)
+    viewport?.addEventListener('scroll', measure)
+    window.addEventListener('keydown', escape)
+    return () => {
+      viewport?.removeEventListener('resize', measure)
+      viewport?.removeEventListener('scroll', measure)
+      window.removeEventListener('keydown', escape)
+    }
+  }, [maximized])
+
+  // The slot stays in the index layout so expanding its child never changes
+  // the page's scroll range. The editor and its chat stay mounted in place.
+  return <div ref={slot} className={`index-top-chat${maximized ? ' index-chat-maximized' : ''}`}>
+    <StandaloneChatPanel {...props} panelKey="index" maximize={{ maximized, toggle: () => setMaximized(value => !value) }} />
+  </div>
+}
+
+export function StandaloneChatPanel({
+  filter,
+  trafficMode = 'normal',
+  onFilterCommit,
+  className,
+  panelKey = 'index',
+  maximize,
+}: StandaloneChatProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const identity = useFleetIdentity()
   const shapeId = useMemo(() => panelShapeId(panelKey), [panelKey])
@@ -146,7 +186,7 @@ export function StandaloneChatPanel({
       {shape && (
         <EditorContext.Provider value={contextValue}>
           <TldrawUiToastsProvider>
-            <FleetChatMounted shape={shape} />
+            <FleetChatMounted shape={shape} maximize={maximize} />
           </TldrawUiToastsProvider>
         </EditorContext.Provider>
       )}
