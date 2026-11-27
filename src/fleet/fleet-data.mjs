@@ -1546,6 +1546,8 @@ export function connect() {
         }
       } else if (eventType === 'projects-updated') {
         notify('projects', data)
+      } else if (eventType === 'project-renamed') {
+        notify('project-renamed', data)
       } else if (eventType === 'agent-context') {
         if (data.agent) notify('context', data)
       } else if (eventType === 'agent-status') {

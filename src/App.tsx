@@ -21,7 +21,8 @@ import { getHeldFleetAgents, searchFleet, sendMessage, useFleetAgents, useFleetI
 import { projectPickerRows, duplicateProjectTitles } from '../shared/project-picker.mjs'
 import { subscribeChat } from './fleet/chat-subscription.mjs'
 import { convertChatEvent } from './fleet/convert-chat-event.mjs'
-import { sendViewingContext } from './fleet/fleet-data.mjs'
+import { sendViewingContext, subscribe as subscribeFleet } from './fleet/fleet-data.mjs'
+import { currentProjectName, urlWithRenamedProject } from './projectRename'
 import { GradebookWorkspace } from './classroom/GradebookWorkspace'
 import { ClassroomRegistration } from './classroom/ClassroomRegistration'
 import { ClassroomDeviceTransferRedeem } from './classroom/ClassroomDeviceTransfer'
@@ -298,11 +299,32 @@ function DocumentApp() {
   // HtmlPageShape still owns same-document column navigation and restores
   // page/camera in place from its own history states; that is untouched.
 
+  // A tab open on a project that is renamed moves to the new name: its URL
+  // and its document, which the server now serves only under that name.
+  useEffect(() => subscribeFleet('project-renamed', null, (event: { from?: string; to?: string }) => {
+    if (!event?.from || !event?.to) return
+    const next = urlWithRenamedProject(window.location.href, event.from, event.to)
+    if (next) window.location.replace(next)
+  }), [])
+
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
     const projectName = params.get('project') || presentationRoute(window.location.pathname, window.location.search)?.project
 
-    if (projectName) {
+    if (projectName && params.get('project')) {
+      // A ?project= naming a renamed project's former name: the record the
+      // server returns for it carries the current name.
+      setState({ phase: 'loading', message: 'Loading document...', roomId: `doc-${projectName}` })
+      void currentProjectName(projectName, ASSET_BASE).then(current => {
+        if (current !== projectName) {
+          const next = urlWithRenamedProject(window.location.href, projectName, current)
+          if (next) window.history.replaceState(window.history.state, '', next)
+        }
+        const roomId = `doc-${current}`
+        setState({ phase: 'loading', message: 'Loading document...', roomId })
+        loadDocument(current, roomId, undefined, true)
+      })
+    } else if (projectName) {
       const roomId = `doc-${projectName}`
       setState({ phase: 'loading', message: 'Loading document...', roomId })
       loadDocument(projectName, roomId, undefined, true)
