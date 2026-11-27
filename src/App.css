@@ -364,6 +364,25 @@ body.tlda-pan-mode iframe {
   z-index: 1;
 }
 
+/* Phone: the page covers the notch and home indicator (viewport-fit=cover), so
+   the maximized chat insets itself by the safe area. The bottom inset is what
+   the keyboard, when open, does not already cover. */
+.index-chat-maximized.index-chat-phone > .standalone-chat-panel {
+  left: calc(var(--index-chat-left, 0px) + env(safe-area-inset-left));
+  top: calc(var(--index-chat-top, 0px) + env(safe-area-inset-top));
+  width: calc(var(--index-chat-width, 100vw) - env(safe-area-inset-left) - env(safe-area-inset-right));
+  height: calc(var(--index-chat-height, 100dvh) - env(safe-area-inset-top)
+    - max(0px, env(safe-area-inset-bottom) - var(--index-chat-below, 0px)));
+}
+
+/* The voice HUD's ordinary place is over the composer; in phone Maximize it
+   sits just under the chat's header instead, below the terminal pull. */
+body:has(.index-chat-maximized.index-chat-phone) #voice-hud {
+  top: var(--index-chat-hud-top, calc(env(safe-area-inset-top) + 52px)) !important;
+  bottom: auto !important;
+  max-height: calc(100dvh - var(--index-chat-hud-top, 52px) - 12px) !important;
+}
+
 .index-chat-top-edge { flex: none; }
 .index-terminal-pull {
   display: grid;

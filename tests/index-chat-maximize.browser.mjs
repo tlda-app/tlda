@@ -5,11 +5,15 @@ import { resolve, sep } from 'node:path'
 import test from 'node:test'
 import { chromium } from 'playwright'
 
-async function openIndex(t, viewport, mobile, dead = false) {
-  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
+async function openIndex(t, viewport, mobile, dead = false, { voice = false } = {}) {
+  // With voice, dictation runs on the browser backend over a fake microphone,
+  // so the app's own voice HUD shows as it does while someone dictates.
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH,
+    args: voice ? ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] : [] })
   t.after(() => browser.close())
   const page = await browser.newPage({ viewport, isMobile: mobile, hasTouch: mobile, serviceWorkers: 'block' })
   page.setDefaultTimeout(8000)
+  if (voice) await page.addInitScript(() => { window.SpeechRecognition = class { start() {} stop() {} abort() {} } })
   await page.addInitScript(() => {
     localStorage.setItem('tlda-theme-family', 'lilac')
     localStorage.setItem('tlda-color-scheme', 'dark')
@@ -33,7 +37,7 @@ async function openIndex(t, viewport, mobile, dead = false) {
     timestamp: new Date(Date.UTC(2026, 0, 1, 12, i)).toISOString(),
   }))
   const replies = {
-    register: { agent: human }, login: human, 'prefs-get-all': {},
+    register: { agent: human }, login: human, 'prefs-get-all': voice ? { 'voice-backend': 'chrome' } : {},
     'fleet-search': { results: [{ ...events[0], source: 'fleet' }] },
     'agents-page': { agents, totals: { awake: 2, hibernating: 0, total: 2 } },
   }
@@ -251,3 +255,154 @@ test('Restore resumes following the tail when the index started there', async t 
   await chat.getByRole('button', { name: 'Maximize', exact: true }).waitFor()
   await page.waitForFunction(isTailVisible)
 })
+
+// Phone Maximize keeps the chat inside the safe area and moves the voice HUD
+// off the composer to just under the chat's header. This is EMULATION: the
+// phone is Chromium with a phone-sized viewport, touch, and the safe-area insets
+// set through CDP; the keyboard is a shrunken, moved visual viewport. It is not
+// acceptance on a physical phone. Desktop is the control: no insets, and the
+// HUD stays where it was.
+const boxes = () => {
+  const rect = selector => {
+    const el = document.querySelector(selector)
+    if (!el) return null
+    const box = el.getBoundingClientRect()
+    return { left: box.left, top: box.top, right: box.right, bottom: box.bottom }
+  }
+  return {
+    chat: rect('.index-top-chat .fleet-chat-shape'),
+    pull: rect('.index-top-chat .index-chat-top-edge'),
+    buttons: rect('.index-top-chat .fleet-btn-group'),
+    restore: rect('.index-top-chat .fleet-maximize-btn'),
+    composer: rect('.index-top-chat .fleet-chat-input-area'),
+    field: rect('.index-top-chat .fleet-chat-input-area textarea'),
+    log: rect('.index-top-chat .fleet-chat-log'),
+    hud: rect('#voice-hud'),
+    viewport: { height: visualViewport.height, top: visualViewport.offsetTop, inner: innerHeight, width: innerWidth },
+  }
+}
+// A wait on the chat's geometry that, if it times out, says where things were.
+const settle = (page, label, predicate, arg) => page.waitForFunction(predicate, arg).catch(async error => {
+  throw new Error(`${label}; measured ${JSON.stringify(await page.evaluate(boxes))} (${error.message.split('\n')[0]})`)
+})
+const overlaps = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+const inside = (inner, outer) => inner.left >= outer.left && inner.right <= outer.right && inner.top >= outer.top && inner.bottom <= outer.bottom
+
+const RESTORE_ROW_375 = 'known, predates this case: on a 375x667 phone Restore lands on another row (also on 85b592e47)'
+for (const [device, viewport, insets, scrollTodo] of [
+  ['a 390x844 phone (emulated, notch and home indicator)', { width: 390, height: 844 }, { top: 47, bottom: 34, left: 0, right: 0 }, false],
+  ['a 375x667 phone (emulated, status bar only)', { width: 375, height: 667 }, { top: 20, bottom: 0, left: 0, right: 0 }, RESTORE_ROW_375],
+  ['desktop (control)', { width: 1280, height: 800 }, null, false],
+]) {
+  test('Maximize with the voice HUD showing on ' + device, async t => {
+    const mobile = !!insets
+    const { page, chat, sends, errors } = await openIndex(t, viewport, mobile, false, { voice: true })
+    const cdp = await page.context().newCDPSession(page)
+    if (insets) await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets })
+    const tap = locator => mobile ? locator.tap() : locator.click()
+    const composer = chat.locator('.fleet-chat-input-area textarea')
+    const log = chat.locator('.fleet-chat-log')
+    await composer.fill('phone draft')
+    await log.getByText('Index chat message 120', { exact: false }).first().waitFor()
+    if (mobile) await dragTouch(page, log, 0, 185)
+    else { await log.hover(); await page.mouse.wheel(0, -380) }
+    await page.waitForFunction(() => ![...document.querySelectorAll('.index-top-chat [data-chat-item-key]')].some(row =>
+      row.textContent.includes('Index chat message 120') && row.getBoundingClientRect().top < row.closest('.fleet-chat-log').getBoundingClientRect().bottom))
+    const ordinary = await chat.boundingBox()
+
+    // Dictation shows the HUD in the ordinary chat, where it sits over the composer.
+    await tap(composer)
+    await tap(chat.locator('.fleet-composer-mic-toggle'))
+    await page.locator('#voice-hud').waitFor()
+    const before = await page.evaluate(boxes)
+    // The position Maximize starts from, once the log has stopped moving.
+    let row = await page.evaluate(firstVisibleRow)
+    for (let still = 0; still < 5;) {
+      await page.waitForTimeout(60)
+      const now = await page.evaluate(firstVisibleRow)
+      still = now.key === row.key && now.offset === row.offset ? still + 1 : 0
+      row = now
+    }
+
+    await tap(chat.getByRole('button', { name: 'Maximize', exact: true }))
+    const restore = chat.getByRole('button', { name: 'Restore', exact: true })
+    await restore.waitFor()
+    const safe = insets || { top: 0, bottom: 0, left: 0, right: 0 }
+    const area = { left: safe.left, top: safe.top, right: viewport.width - safe.right, bottom: viewport.height - safe.bottom }
+    await settle(page, `maximized chat fills the safe area ${JSON.stringify(area)}`, ({ area }) => {
+      const box = document.querySelector('.index-top-chat .fleet-chat-shape').getBoundingClientRect()
+      return box.left === area.left && box.top === area.top && box.right === area.right && box.bottom === area.bottom
+    }, { area })
+    let at = await page.evaluate(boxes)
+    assert.ok(at.composer && at.restore && at.pull, JSON.stringify(at))
+    for (const name of ['pull', 'restore', 'buttons', 'composer']) {
+      assert.ok(inside(at[name], area), `${name} is inside the safe area ${JSON.stringify(area)}: ${JSON.stringify(at[name])}`)
+    }
+    if (mobile) {
+      assert.ok(inside(at.hud, area), `the HUD is on screen inside the safe area: ${JSON.stringify(at.hud)}`)
+      assert.ok(at.hud.top >= at.pull.bottom, `the HUD is below the header's terminal pull: ${JSON.stringify(at.hud)} ${JSON.stringify(at.pull)}`)
+      for (const name of ['restore', 'buttons', 'composer', 'field']) {
+        assert.ok(!overlaps(at.hud, at[name]), `the HUD clears the ${name}: ${JSON.stringify(at.hud)} ${JSON.stringify(at[name])}`)
+      }
+    } else {
+      assert.deepEqual(at.hud, before.hud, 'desktop keeps the HUD where it was')
+    }
+
+    if (mobile) {
+      // The keyboard opens: Chromium headless has none, so the visual viewport
+      // shrinks and moves as it does under a phone keyboard.
+      await composer.focus()
+      const keyboard = { height: Math.round(viewport.height * 0.49), top: 28 }
+      await page.evaluate(keyboard => {
+        Object.defineProperty(visualViewport, 'height', { value: keyboard.height, configurable: true })
+        Object.defineProperty(visualViewport, 'offsetTop', { value: keyboard.top, configurable: true })
+        visualViewport.dispatchEvent(new Event('resize'))
+        visualViewport.dispatchEvent(new Event('scroll'))
+      }, keyboard)
+      // The keyboard covers the home indicator, so only the top inset applies.
+      await settle(page, `keyboard open: chat spans ${keyboard.top + safe.top}..${keyboard.top + keyboard.height}`, ({ keyboard, safe }) => {
+        const box = document.querySelector('.index-top-chat .fleet-chat-shape').getBoundingClientRect()
+        return box.top === keyboard.top + safe.top && box.bottom === keyboard.top + keyboard.height
+      }, { keyboard, safe })
+      at = await page.evaluate(boxes)
+      const visible = { left: 0, top: keyboard.top + safe.top, right: viewport.width, bottom: keyboard.top + keyboard.height }
+      for (const name of ['pull', 'composer', 'field', 'hud']) {
+        assert.ok(inside(at[name], visible), `keyboard open: ${name} is visible above the keyboard ${JSON.stringify(visible)}: ${JSON.stringify(at[name])}`)
+      }
+      assert.ok(at.hud.top >= at.pull.bottom && !overlaps(at.hud, at.composer) && !overlaps(at.hud, at.restore),
+        `keyboard open: the HUD stays clear of the header and composer: ${JSON.stringify(at)}`)
+      await page.keyboard.press('End')
+      await page.keyboard.type(' typed')
+      await page.evaluate(() => {
+        delete visualViewport.height
+        delete visualViewport.offsetTop
+        visualViewport.dispatchEvent(new Event('resize'))
+      })
+      await settle(page, `keyboard closed: chat spans ${area.top}..${area.bottom} again`, ({ area }) => {
+        const box = document.querySelector('.index-top-chat .fleet-chat-shape').getBoundingClientRect()
+        return box.top === area.top && box.bottom === area.bottom
+      }, { area })
+    }
+
+    await tap(restore)
+    await chat.getByRole('button', { name: 'Maximize', exact: true }).waitFor()
+    assert.equal(await composer.inputValue(), mobile ? 'phone draft typed' : 'phone draft')
+    assert.deepEqual(await chat.boundingBox(), ordinary, 'the ordinary chat is where it was')
+    // The row Maximize started from is back at its offset, within subpixel
+    // rounding. On the 375x667 phone it is not, on 85b592e47 as well as here:
+    // Restore lands on another row. That predates this case and is tracked
+    // separately, so its check is a todo there.
+    await t.test('Restore returns the log to the row Maximize started from', { todo: scrollTodo }, async () => {
+      const offset = await page.evaluate(key => {
+        const log = document.querySelector('.index-top-chat .fleet-chat-log')
+        const row = log.querySelector(`[data-chat-item-key="${key}"]`)
+        return row && log.getBoundingClientRect().top + log.clientTop - row.getBoundingClientRect().top
+      }, row.key)
+      assert.ok(offset !== null && Math.abs(offset - row.offset) <= 1.5, `row ${row.key} at ${offset}, was ${row.offset}`)
+    })
+    assert.deepEqual((await page.evaluate(boxes)).hud, before.hud, 'the ordinary chat\'s HUD is back where it was')
+    assert.equal(await page.evaluate(() => document.documentElement.style.getPropertyValue('--index-chat-hud-top')), '')
+    assert.deepEqual(sends, [])
+    assert.deepEqual(errors, [])
+  })
+}

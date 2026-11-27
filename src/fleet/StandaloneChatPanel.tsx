@@ -25,6 +25,7 @@ import { FleetChatMounted } from '../shapes/FleetChatShape'
 import type { PanelMaximizeControl } from '../shapes/FleetPanelChrome'
 import { asEditorContextValue, createIndexEditor, type IndexEditorShape } from './index-editor'
 import { useFleetIdentity } from '../fleet-data-adapter'
+import { isPhoneViewport } from '../phoneViewport'
 // @ts-ignore — vanilla JS module
 import { getDeviceId } from './fleet-data.mjs'
 
@@ -67,17 +68,27 @@ type StandaloneChatProps = {
 
 export function IndexChatPanel(props: Pick<StandaloneChatProps, 'filter' | 'trafficMode' | 'onFilterCommit'>) {
   const [maximized, setMaximized] = useState(false)
+  // On a phone the maximized chat keeps clear of the notch and home indicator,
+  // and the voice HUD moves from over the composer to just below the header.
+  const phone = maximized && isPhoneViewport()
   const slot = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     if (!maximized) return
     const viewport = window.visualViewport
     const style = slot.current!.style
+    const root = document.documentElement.style
     const measure = () => {
       if (!viewport) return
       style.setProperty('--index-chat-left', viewport.offsetLeft + 'px')
       style.setProperty('--index-chat-top', viewport.offsetTop + 'px')
       style.setProperty('--index-chat-width', viewport.width + 'px')
       style.setProperty('--index-chat-height', viewport.height + 'px')
+      // Below the visual viewport sits the keyboard when it is open, which
+      // already covers the home indicator's inset.
+      style.setProperty('--index-chat-below', Math.max(0, window.innerHeight - viewport.offsetTop - viewport.height) + 'px')
+      if (!phone) return
+      const log = slot.current!.querySelector('.fleet-chat-log')
+      if (log) root.setProperty('--index-chat-hud-top', Math.round(log.getBoundingClientRect().top) + 6 + 'px')
     }
     const escape = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) setMaximized(false)
@@ -90,12 +101,13 @@ export function IndexChatPanel(props: Pick<StandaloneChatProps, 'filter' | 'traf
       viewport?.removeEventListener('resize', measure)
       viewport?.removeEventListener('scroll', measure)
       window.removeEventListener('keydown', escape)
+      root.removeProperty('--index-chat-hud-top')
     }
-  }, [maximized])
+  }, [maximized, phone])
 
   // The slot stays in the index layout so expanding its child never changes
   // the page's scroll range. The editor and its chat stay mounted in place.
-  return <div ref={slot} className={`index-top-chat${maximized ? ' index-chat-maximized' : ''}`}>
+  return <div ref={slot} className={`index-top-chat${maximized ? ' index-chat-maximized' : ''}${phone ? ' index-chat-phone' : ''}`}>
     <StandaloneChatPanel {...props} panelKey="index" maximize={{ maximized, toggle: () => setMaximized(value => !value) }} />
   </div>
 }
