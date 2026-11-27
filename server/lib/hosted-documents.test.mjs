@@ -49,7 +49,7 @@ function setup(t, scopes = {}, options = {}) {
 test('document access is absent by default and requests cannot grant it', async t => {
   const f = setup(t)
   const binding = await f.binding()
-  assert.deepEqual(f.service.tools(binding).map(tool => tool.name), ['hosted_binding', 'inbox', 'ack_inbox', 'reply'])
+  assert.deepEqual(f.service.tools(binding).map(tool => tool.name), ['hosted_binding', 'inbox', 'ack_inbox', 'attachment', 'reply'])
   await assert.rejects(f.service.tool(binding, 'documents', {}), /not configured/)
   await assert.rejects(f.service.tool(binding, 'ref', { project, documentProjects: [project] }), /Invalid document arguments/)
   assert.deepEqual(f.calls, [])

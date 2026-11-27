@@ -951,3 +951,88 @@ test('a file chatted to a daemonless cloud agent is read by its own session, ver
     await d.cleanup()
   }
 })
+
+test('a hosted-adapter recipient reads a chatted file through its attachment tool; a non-recipient and bad uploads fail closed', { timeout: 60000 }, async () => {
+  const d = await deployment()
+  const { createHash } = await import('node:crypto')
+  const { unlinkSync } = await import('node:fs')
+  const OUTSIDER = 'fleet:hosted-outsider'
+  d.env.OUTSIDER_TOKEN = randomBytes(32).toString('hex')
+  const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
+  const call = async (token, tool, args) => {
+    const response = await fetch(d.base + '/mcp/hosted', { method: 'POST', signal: AbortSignal.timeout(10000),
+      headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'tools/call', 'mcp-name': tool },
+      body: JSON.stringify({ jsonrpc: '2.0', id: tool, method: 'tools/call', params: { name: tool, arguments: args,
+        _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientInfo': { name: 'wire-attach', version: '1' }, 'io.modelcontextprotocol/clientCapabilities': {} } } }) })
+    return { status: response.status, body: await response.json() }
+  }
+  const upload = async (name, bytes) => {
+    const response = await fetch(d.base + '/api/upload', { method: 'POST', body: bytes, signal: AbortSignal.timeout(5000),
+      headers: { authorization: 'Bearer ' + d.env.TLDA_TOKEN_RW, 'content-type': 'application/octet-stream', 'x-filename': encodeURIComponent(name) } })
+    assert.equal(response.status, 200)
+    const value = await response.json()
+    return { value, attachment: { type: 'file', name, url: d.base + value.url, sha256: sha256(bytes), size: bytes.length, mimeType: 'application/octet-stream' } }
+  }
+  const refOf = (eventId, agentId, id) => d.seed(async store => (await store.getEventById(eventId))?.metadata?.recipient_refs?.[agentId]?.attachments?.[String(id)] || null)
+  try {
+    d.configure([d.binding(WORKER), { ...d.binding(OUTSIDER, 'session_outsider'), tokenEnv: 'OUTSIDER_TOKEN', claudeCloud: { mode: 'cli', accountContext: join(d.state, 'outsider-account') } }])
+    mkdirSync(join(d.state, 'outsider-account'))
+    await d.seed(async store => {
+      for (const id of [WORKER, OUTSIDER]) await store.upsertAgent({ id, friendly_name: id.slice(6), human: false, dead: false })
+      await store.upsertAgent({ id: 'fleet:test-sender', friendly_name: 'test-sender', human: true })
+    })
+    const rpc = await d.start()
+
+    // Disposable bytes: good, deleted after upload (expired), replaced on disk (stale), off-server URL.
+    const dummy = randomBytes(4096)
+    const good = await upload('dummy-attachment.bin', dummy)
+    const expired = await upload('expired-attachment.bin', randomBytes(64))
+    unlinkSync(expired.value.path)
+    const stale = await upload('stale-attachment.bin', randomBytes(64))
+    writeFileSync(stale.value.path, randomBytes(64))
+    const foreign = { ...good.attachment, name: 'foreign-attachment.bin', url: 'http://127.0.0.2:9' + new URL(good.attachment.url).pathname + new URL(good.attachment.url).search }
+    const sent = await rpc('chat', { from: 'fleet:test-sender', to: WORKER, message: 'files {{att:0}} {{att:1}} {{att:2}} {{att:3}}', _tempId: 'hosted-attach',
+      inline_attachments: [{ ...good.attachment, id: 0 }, { ...expired.attachment, id: 1 }, { ...stale.attachment, id: 2 }, { ...foreign, id: 3 }] })
+    const eventId = sent.event_ids[0]
+
+    // Honest state: the server did not deliver, says how the recipient reads it, and raises no failure.
+    let ref
+    for (let i = 0; i < 100 && (ref = await refOf(eventId, WORKER, 0))?.state === 'pending'; i++) await sleep(50)
+    assert.equal(ref?.state, 'skipped', JSON.stringify(ref))
+    assert.match(ref.reason, new RegExp(`read it with the attachment tool \\(event_id ${eventId}, attachment_id 0\\)`))
+    const notices = await d.seed(async store => (await store.getInboxDeliveriesLimited(WORKER, 100)).filter(row => row.from === 'tlda-materializer'))
+    assert.deepEqual(notices, [])
+
+    // The authorized consumer reads exact bytes, directly and through the Claude bridge.
+    const read = await call(d.env.CLOUD_WORKER_TOKEN, 'attachment', { event_id: eventId, attachment_id: 0 })
+    assert.equal(read.status, 200, JSON.stringify(read.body))
+    assert.equal(read.body.error, undefined, JSON.stringify(read.body.error))
+    const blob = Buffer.from(read.body.result.content.find(block => block.type === 'resource').resource.blob, 'base64')
+    assert.ok(blob.equals(dummy))
+    assert.equal(sha256(blob), good.attachment.sha256)
+    assert.deepEqual({ ...read.body.result.structuredContent }, { event_id: eventId, attachment_id: 0, name: 'dummy-attachment.bin', mimeType: 'application/octet-stream', size: 4096, sha256: good.attachment.sha256 })
+    const bridge = createHostedBridge({ server: d.base, thread: SESSION, token: d.env.CLOUD_WORKER_TOKEN })
+    await bridge.handle({ method: 'initialize', params: { protocolVersion: '2025-06-18' } })
+    const bridged = await bridge.handle({ method: 'tools/call', params: { name: 'attachment', arguments: { event_id: eventId, attachment_id: 0 } } })
+    assert.ok(Buffer.from(bridged.content.find(block => block.type === 'resource').resource.blob, 'base64').equals(dummy))
+
+    // Fail closed: reasons, no bytes, no URL.
+    for (const [id, reason] of [[1, /expired-attachment\.bin on message \d+ not delivered: the upload is no longer on the server/],
+      [2, /stale-attachment\.bin on message \d+ not delivered: the bytes on the server no longer match the sender's sha256/],
+      [3, /foreign-attachment\.bin on message \d+ not delivered: it is not an upload on this server/],
+      [9, /has no file attachment 9/]]) {
+      const refused = await call(d.env.CLOUD_WORKER_TOKEN, 'attachment', { event_id: eventId, attachment_id: id })
+      assert.match(refused.body.error?.message || '', reason, JSON.stringify(refused.body))
+      assert.equal(refused.body.result, undefined)
+      assert.doesNotMatch(JSON.stringify(refused.body), /api\/file|127\.0\.0\.2/)
+    }
+    // A valid binding that is not a recipient is refused, though it names the event and attachment exactly.
+    const outsider = await call(d.env.OUTSIDER_TOKEN, 'attachment', { event_id: eventId, attachment_id: 0 })
+    assert.match(outsider.body.error?.message || '', /requires a message addressed to this recipient/)
+    assert.equal(outsider.body.result, undefined)
+    const anonymous = await call(randomBytes(32).toString('hex'), 'attachment', { event_id: eventId, attachment_id: 0 })
+    assert.equal(anonymous.status, 401)
+  } catch (error) {
+    error.message += '\nDisposable unified-server log:\n' + d.log(); throw error
+  } finally { await d.cleanup() }
+})

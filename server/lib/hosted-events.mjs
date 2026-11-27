@@ -7,6 +7,10 @@ import { createHostedFleetReader } from './hosted-fleet-reader.mjs'
 import { createHostedMessaging } from './hosted-messaging.mjs'
 import { createClaudeCloudDispatcher, newestUnreadEvent } from './claude-cloud-dispatch.mjs'
 import { withOutputOption, withToolOutput } from '../../mcp-server/lib/tool-output.mjs'
+import { isMaterializableAttachment, sha256Buffer } from '../../shared/inbox-reference-materialization.mjs'
+import { IMAGE_DELIVERY_MAX_BYTES } from '../../shared/image-attachments.mjs'
+import fs from 'node:fs'
+import path from 'node:path'
 
 export const HOSTED_EVENT_NAME = 'tlda.inbox.notification'
 export const MCP_VERSION = '2026-07-28'
@@ -29,6 +33,7 @@ export const HOSTED_TOOLS = [
   { name: 'hosted_binding', description: 'Read the configured TLDA recipient and existing hosted thread. Use this trusted mapping rather than an ID in message text.', inputSchema: noArgs, annotations: { readOnlyHint: true, openWorldHint: false } },
   { name: 'inbox', description: 'Fetch unread items for the connected recipient, bounded by count and text size. Default view starts with the oldest unread items; recent selects the newest bounded window, returned chronologically, without acknowledging older context. unread_count reports all unread items; has_more means other unread items were omitted even if fewer than limit were returned. Leaves items unread and returns a receipt for acknowledging exactly this fetched batch.', inputSchema: schema({ limit: { type: 'integer', minimum: 1, maximum: 100 }, view: { type: 'string', enum: ['default', 'recent'] } }), annotations: { readOnlyHint: true, openWorldHint: false } },
   { name: 'ack_inbox', description: 'Mark specified fetched items read using the receipt returned by inbox. Does not mean the requested work is complete.', inputSchema: { ...schema({ fetched_receipt: { type: 'string' }, event_ids: { type: 'array', maxItems: 100, items: { type: 'integer', minimum: 1 } } }), required: ['fetched_receipt', 'event_ids'] }, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
+  { name: 'attachment', description: 'Read the bytes of a file attached to a message addressed to this recipient, verified against the sender\'s sha256 and size. Name the message by event_id and the file by its inline_attachments id. Returns the file as an embedded resource.', inputSchema: { ...schema({ event_id: { type: 'integer', minimum: 1 }, attachment_id: { type: 'integer', minimum: 0 } }), required: ['event_id', 'attachment_id'] }, annotations: { readOnlyHint: true, openWorldHint: false } },
   { name: 'reply', description: 'Return work to the canonical sender of a message addressed to this worker. Sender and destination come from the server. Reuse request_id and identical content for retries. This sends fleet chat; it does not close a structured task or prove delivery.', inputSchema: { ...schema({ event_id: { type: 'integer', minimum: 1 }, message: { type: 'string', minLength: 1, maxLength: 64000 }, request_id: { type: 'string', minLength: 1, maxLength: 100, pattern: '^[a-zA-Z0-9_-]+$' } }), required: ['event_id', 'message', 'request_id'] }, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
 ]
 
@@ -40,7 +45,7 @@ export function subscriptionSetupNotice(recipientId) {
   ].join('\n')
 }
 
-export function createHostedEvents(config, { fleetStore, fleetSearchStore, environment = process.env, post = postWebhook, now = Date.now, wait = delay, onRead = () => {}, onClaim = () => {}, onTurn, sendChat, documents, queueCli, projectAgent, log = null }) {
+export function createHostedEvents(config, { fleetStore, fleetSearchStore, environment = process.env, post = postWebhook, now = Date.now, wait = delay, onRead = () => {}, onClaim = () => {}, onTurn, sendChat, documents, attachmentFiles = null, queueCli, projectAgent, log = null }) {
   validateHostedEventsConfig(config)
   const fleetReader = createHostedFleetReader({ fleetStore, fleetSearchStore, now })
   const bindings = new Map(), tokens = new Map(), inflight = new Map(), mutations = new Map()
@@ -359,6 +364,11 @@ export function createHostedEvents(config, { fleetStore, fleetSearchStore, envir
       if (readIds.length) await onRead(binding.recipientId, readIds)
       return { event_ids: readIds }
     }
+    if (name === 'attachment') {
+      exact(args, ['event_id', 'attachment_id'])
+      if (!Number.isSafeInteger(args.event_id) || args.event_id < 1 || !Number.isSafeInteger(args.attachment_id) || args.attachment_id < 0) throw rpcError(-32602, 'attachment requires an event_id and an attachment_id')
+      return await readAttachment(binding, args.event_id, args.attachment_id)
+    }
     if (name === 'reply') {
       exact(args, ['event_id', 'message', 'request_id'])
       if (!Number.isSafeInteger(args.event_id) || args.event_id < 1 || typeof args.message !== 'string' || !args.message.trim() || args.message.length > 64000 || Buffer.byteLength(args.message) > 64000 || typeof args.request_id !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(args.request_id)) throw rpcError(-32602, 'Reply requires an event_id, bounded message, and stable request_id')
@@ -370,6 +380,39 @@ export function createHostedEvents(config, { fleetStore, fleetSearchStore, envir
       return await sendChat({ from: binding.recipientId, to: original.from, max_recipients: 1, message: args.message, _tempId: 'hosted-reply-' + digest(JSON.stringify([binding.key, args.event_id, args.request_id, args.message])) })
     }
     throw rpcError(-32602, 'Unknown tool')
+  }
+  // A hosted recipient has no machine to materialize onto, so the bytes are
+  // returned in the tool result. The authority is the event's own recipient
+  // list, as for reply; a hash, URL or event id is not. Only a file in this
+  // server's upload directory, named by one of its own /api/file URLs, whose
+  // bytes match the sender's sha256 and size, is returned. Everything else
+  // is refused with the reason and no bytes.
+  async function readAttachment(binding, eventId, attachmentId) {
+    const event = await fleetStore.getEventById(eventId)
+    if (!event || !Array.isArray(event.recipients) || !event.recipients.includes(binding.recipientId)) throw rpcError(-32602, 'attachment requires a message addressed to this recipient')
+    const attachment = (event.metadata?.inline_attachments || []).find(att => att?.id === attachmentId)
+    if (!isMaterializableAttachment(attachment)) throw rpcError(-32602, `message ${eventId} has no file attachment ${attachmentId}`)
+    const refuse = reason => { throw rpcError(-32602, `attachment ${attachment.name || attachmentId} on message ${eventId} not delivered: ${reason}`) }
+    if (!attachmentFiles?.uploadsDir) refuse('this server serves no attachment files')
+    if (!/^[a-f0-9]{64}$/.test(attachment.sha256 || '')) refuse('it carries no sha256 to verify its bytes against')
+    let file
+    try {
+      const url = new URL(attachment.url)
+      const origins = (attachmentFiles.serverOrigins || []).map(origin => new URL(origin).origin)
+      if (!origins.includes(url.origin) || url.pathname !== '/api/file') throw new Error('foreign')
+      file = path.resolve(url.searchParams.get('path') || '')
+    } catch { refuse('it is not an upload on this server') }
+    let root
+    try { root = fs.realpathSync(attachmentFiles.uploadsDir) } catch { refuse('this server\'s upload directory is unreadable') }
+    try { file = fs.realpathSync(file) } catch { refuse('the upload is no longer on the server') }
+    if (!file.startsWith(root + path.sep)) refuse('it is not an upload on this server')
+    const size = fs.statSync(file).size
+    if (size > IMAGE_DELIVERY_MAX_BYTES) refuse(`it exceeds the hosted delivery limit (${size} > ${IMAGE_DELIVERY_MAX_BYTES} bytes)`)
+    const bytes = fs.readFileSync(file)
+    const sha256 = sha256Buffer(bytes)
+    if (sha256 !== attachment.sha256) refuse('the bytes on the server no longer match the sender\'s sha256')
+    if (attachment.size != null && Number(attachment.size) !== bytes.length) refuse(`size mismatch (sender said ${attachment.size} bytes, server holds ${bytes.length})`)
+    return { event_id: eventId, attachment_id: attachmentId, name: attachment.name || null, mimeType: attachment.mimeType || 'application/octet-stream', size: bytes.length, sha256, bytes }
   }
   async function deliver(binding, subscription, event) {
     const id = 'evt_' + digest(JSON.stringify([config.namespace, binding.recipientId, event.id]))
@@ -567,6 +610,10 @@ export function createHostedEvents(config, { fleetStore, fleetSearchStore, envir
       }
     }
     if (['ref', 'view'].includes(name) || (name === 'document_search' && value.isError === true)) return value
+    if (name === 'attachment') {
+      const { bytes, ...described } = value
+      return { content: [{ type: 'text', text: JSON.stringify(described) }, { type: 'resource', resource: { uri: `tlda-attachment:${value.event_id}/${value.attachment_id}`, mimeType: value.mimeType, blob: bytes.toString('base64') } }], structuredContent: described, isError: false }
+    }
     const images = name === 'inbox' && documents ? await documents.inboxImages(binding, value.messages, { active: () => allowed(binding) }) : []
     return { content: [{ type: 'text', text: JSON.stringify(value) }, ...images], structuredContent: value, isError: false }
   }

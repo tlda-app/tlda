@@ -4483,6 +4483,28 @@ async function materializeRecipientAttachment({ eventId, eventTimestamp, recipie
     })
     return null
   }
+  // A hosted-adapter recipient (/mcp/hosted) has no route and no machine; it
+  // reads the bytes through its own attachment tool, which checks it is a
+  // recipient. Not a failure, and not delivered either.
+  if (current.noDaemon && !current.daemonless && hostedEvents?.configured(recipientId)) {
+    await patchRecipientAttachmentState(eventId, recipientId, attachment.id, {
+      kind: 'attachment',
+      state: 'skipped',
+      status: 'skipped',
+      title: attachment.name || null,
+      contentType: attachment.mimeType || null,
+      hash: attachment.sha256 || null,
+      sourceAgent: sourceAgent || 'unknown',
+      provenance: {
+        eventId,
+        attachmentId: String(attachment.id),
+        url: attachment.url || null,
+      },
+      reason: `hosted recipient; read it with the attachment tool (event_id ${eventId}, attachment_id ${attachment.id})`,
+      updated_at: new Date().toISOString(),
+    })
+    return null
+  }
   if (current.error) {
     return fail(`${current.error} (op=materialize-attachment)`)
   }
@@ -4591,6 +4613,7 @@ const hostedEvents = serverRuntimeConfig.hostedEvents ? createHostedEvents(serve
   },
   sendChat: (payload, options) => dispatchInternalChat(payload, options),
   queueCli: cloudCliQueue,
+  attachmentFiles: { uploadsDir: RESOLVED_UPLOAD_DIR, serverOrigins: [getServerUrl(), getFleetServerUrl()] },
   documents: createHostedDocuments({ serverUrl: getServerUrl(), configDir: CONFIG_DIR,
     environment: getActiveEnvName(), uploadsDir: RESOLVED_UPLOAD_DIR,
     sendChat: payload => dispatchInternalChat(payload, { hostedDocumentCompletionOwner: payload.from }) }),
