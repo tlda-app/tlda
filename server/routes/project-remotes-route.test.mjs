@@ -14,7 +14,12 @@ import { createGitRemotes } from '../../shared/git-remotes.mjs'
 const execFile = promisify(execFileCb)
 const git = (cwd, args) => execFile('git', args, { cwd, encoding: 'utf8' })
 
-test('remote routes expose token writeability and keep revision reads inside the Git tree', async () => {
+// Tokens carry no level (f046144a3): every admitted caller sees the remotes as
+// writable, and only the daemon's own per-remote and per-branch writability can
+// make one read-only. Who may push is requireOperatorWrite's question, which
+// resolves a token identity; with no token gating configured it admits every
+// caller, so it is not asserted here.
+test('remote routes keep the daemon\'s read-only remotes and branches, and keep revision reads inside the Git tree', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-project-remotes-route-'))
   const projectsDir = join(root, 'projects')
   const checkout = join(root, 'checkout')
@@ -31,13 +36,12 @@ test('remote routes expose token writeability and keep revision reads inside the
 
   const app = express()
   app.use(express.json())
-  app.use((req, _res, next) => {
-    req.authLevel = req.headers.authorization === 'Bearer read-token' ? 'read' : 'rw'
-    next()
-  })
   app.locals.sendProjectSourceDaemon = async (project, daemonOperation, params) => {
     daemonCalls.push({ project, daemonOperation, params })
-    if (params.operation === 'list') return []
+    if (params.operation === 'list') return [
+      { name: 'origin', branches: [{ name: 'main' }, { name: 'protected', writable: false }] },
+      { name: 'mirror', writable: false, branches: [{ name: 'main' }] },
+    ]
     if (params.operation === 'read-file') return remotes.readFile(params.revision, params.file)
     if (params.operation === 'push') return { ok: true }
     throw new Error('unexpected operation')
@@ -54,14 +58,18 @@ test('remote routes expose token writeability and keep revision reads inside the
     })
     assert.equal(created.status, 201)
 
-    const readList = await fetch(`${base}/fixture/remotes`, { headers: { authorization: 'Bearer read-token' } }).then(response => response.json())
-    assert.equal(readList.writable, false)
-    const rwList = await fetch(`${base}/fixture/remotes`, { headers: { authorization: 'Bearer rw-token' } }).then(response => response.json())
-    assert.equal(rwList.writable, true)
+    const list = await fetch(`${base}/fixture/remotes`).then(response => response.json())
+    assert.equal(list.writable, true)
+    const writability = Object.fromEntries(list.remotes.map(remote => [remote.name,
+      { writable: remote.writable, branches: Object.fromEntries(remote.branches.map(branch => [branch.name, branch.writable])) }]))
+    assert.deepEqual(writability, {
+      origin: { writable: true, branches: { main: true, protected: false } },
+      mirror: { writable: false, branches: { main: false } },
+    })
 
     const push = await fetch(`${base}/fixture/remotes`, {
       method: 'POST',
-      headers: { authorization: 'Bearer rw-token', 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ project: 'other-project', operation: 'push', name: 'origin', branch: 'main' }),
     })
     assert.equal(push.status, 200)
