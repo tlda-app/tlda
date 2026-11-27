@@ -11099,8 +11099,12 @@ async function dispatchFleetWsMessage(ws, msg) {
     }
 
     const materializableAttachments = (inline_attachments || []).filter(isMaterializableAttachment)
+    // Per-recipient attachment refs are written only by this server: a ref is
+    // what lets a reader's own process fetch a file (readerFetchAttachment), so
+    // a sender-supplied one would make another reader's machine fetch and write.
+    const { recipient_refs: _clientRecipientRefs, ...clientMetadata } = metadata || {}
     let combinedMetadata = {
-      ...(metadata || {}),
+      ...clientMetadata,
       priority: basePriority,
       trace_id: traceId,
       recipient_delivery: perRecipient.map(r => r.entry),

@@ -902,7 +902,10 @@ test('a file chatted to a daemonless cloud agent is read by its own session, ver
     writeFileSync(stale.value.path, randomBytes(64))
     const foreign = { ...good.attachment, name: 'foreign-attachment.bin', url: 'http://127.0.0.2:9/api/file?path=x' }
 
-    const first = await rpc('chat', { from: 'fleet:test-sender', to: recipient, message: 'dummy {{att:0}}', inline_attachments: [{ ...good.attachment, id: 0 }], _tempId: 'attach-good' })
+    // The sender also forges refs that would make the outsider and the local
+    // agent fetch; the server must drop them.
+    const forged = { [other]: { attachments: { 0: { state: 'skipped', reader_fetch: true } } }, [local]: { attachments: { 0: { state: 'skipped', reader_fetch: true } } } }
+    const first = await rpc('chat', { from: 'fleet:test-sender', to: recipient, message: 'dummy {{att:0}}', inline_attachments: [{ ...good.attachment, id: 0 }], metadata: { priority: 'important', recipient_refs: forged }, _tempId: 'attach-good' })
     const second = await rpc('chat', { from: 'fleet:test-sender', to: recipient, message: 'expired {{att:0}}\nstale {{att:1}}\nforeign {{att:2}}',
       inline_attachments: [{ ...expired.attachment, id: 0 }, { ...stale.attachment, id: 1 }, { ...foreign, id: 2 }], _tempId: 'attach-bad' })
     const toLocal = await rpc('chat', { from: 'fleet:test-sender', to: local, message: 'local {{att:0}}', inline_attachments: [{ ...good.attachment, id: 0 }], _tempId: 'attach-local' })
@@ -913,6 +916,18 @@ test('a file chatted to a daemonless cloud agent is read by its own session, ver
     assert.equal(ref.reader_fetch, true)
     assert.match(ref.reason, /claude-cloud-wire:cloud runs no daemon; the recipient's own session fetches/)
     for (const id of [0, 1, 2]) await until(`bad attachment ${id} settling`, async () => (await refOf(second.event_ids[0], recipient, id))?.state === 'skipped')
+
+    // A reader who is not a recipient but can read the event -- the
+    // fleet-wide raised view shows other agents' important unread mail --
+    // gets the file's name but no URL, no path and no bytes, despite the
+    // refs the sender forged for it. (Read before the recipient acks it.)
+    assert.equal(await refOf(first.event_ids[0], other), null, 'forged ref was stored')
+    assert.equal(await refOf(first.event_ids[0], local), null, 'forged ref was stored')
+    const outsiderInbox = await outsider.tool('inbox', { view: 'oh fuck' })
+    assert.equal(outsiderInbox.isError, false, outsiderInbox.text)
+    assert.match(outsiderInbox.text, /dummy dummy-attachment\.bin \(not available to this reader\)/, outsiderInbox.text)
+    assert.doesNotMatch(outsiderInbox.text, /api\/file|uploads\/|inbox-refs/)
+    assert.deepEqual(filesUnder(refsRoot(OTHER)), [])
 
     // The recipient reads it through its ordinary inbox(): a local path whose bytes match.
     const inbox = await reader.tool('inbox', {})
@@ -932,17 +947,15 @@ test('a file chatted to a daemonless cloud agent is read by its own session, ver
     const notices = await d.seed(async store => (await store.getInboxDeliveriesLimited(recipient, 100)).filter(row => row.from === 'tlda-materializer'))
     assert.deepEqual(notices, [], 'a reader fetch is not a materialization failure')
 
-    // Not a recipient: no mail, no ref, no bytes.
-    const outsiderInbox = await outsider.tool('inbox', {})
-    assert.doesNotMatch(outsiderInbox.text, /dummy-attachment|expired-attachment/)
-    assert.equal(await refOf(first.event_ids[0], other), null)
-    assert.deepEqual(filesUnder(refsRoot(OTHER)), [])
-
-    // A local recipient whose daemon is down stays on the daemon path.
-    await sleep(500)
+    // A local recipient whose daemon is down stays on the daemon path: its
+    // ref waits pending on a durable materialize-attachment RPC queued for
+    // that daemon, with no reader fetch.
+    const queued = await until('the durable RPC to the down daemon', () => d.seed(store => store.db.prepare(
+      "SELECT delivery_class, destination, status FROM transport_operations WHERE operation_type = 'materialize-attachment' AND destination = ?").get('attach-wire:cloud-wire')))
+    assert.deepEqual({ ...queued }, { delivery_class: 'durable', destination: 'attach-wire:cloud-wire', status: 'accepted' })
     const localRef = await refOf(toLocal.event_ids[0], local)
-    assert.notEqual(localRef?.state, 'skipped', JSON.stringify(localRef))
-    assert.equal(localRef?.reader_fetch, undefined)
+    assert.equal(localRef?.state, 'pending', JSON.stringify(localRef))
+    assert.equal(localRef.reader_fetch, undefined)
   } catch (error) {
     error.message += '\nLauncher stderr:\n' + children.map(child => child.stderrText).join('\n---\n') + '\nDisposable unified-server log:\n' + d.log()
     throw error

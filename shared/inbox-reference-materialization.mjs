@@ -153,6 +153,20 @@ export function recipientAttachmentRef(metadata, recipientId, attachmentId) {
   return metadata?.recipient_refs?.[recipientId]?.attachments?.[String(attachmentId)] || null
 }
 
+// Whether a reader is denied an event's file: it gets the name, never the URL
+// or a path. The event's recipient list decides (a fleet-wide raised view or a
+// subscription reader is not on it). Where a row carries no recipient list,
+// refs decide: the server writes one for each agent recipient it materializes
+// a file for, so refs for others but none for this reader deny it. An event
+// with neither (an amend, an older event) is not judged here.
+export function attachmentWithheldFromReader(event, readerId, attachmentId) {
+  if (Array.isArray(event?.recipients)) return !event.recipients.includes(readerId)
+  const refs = event?.metadata?.recipient_refs
+  if (!refs || typeof refs !== 'object') return false
+  if (refs[readerId]?.attachments?.[String(attachmentId)]) return false
+  return Object.values(refs).some(recipient => recipient?.attachments?.[String(attachmentId)])
+}
+
 export function formatRecipientAttachmentRef(ref) {
   if (!ref) return ''
   if (ref.state === 'available' && (ref.localPath || ref.path || ref.projectPath || ref.projectArtifactId)) {
@@ -167,10 +181,20 @@ export function formatRecipientAttachmentRef(ref) {
 // A recipient with no daemon (a cloud machine's route) is recorded `skipped`
 // with `reader_fetch: true` by the server: nothing on its machine can receive a
 // materialization RPC, so its own MCP process fetches the bytes when it reads
-// its inbox. Only the reader's own ref authorizes the fetch -- the server wrote
-// it only for an event recipient -- and only from the fleet server's upload
-// route, through the same read path the daemon uses. The bytes are verified
-// against the sender's sha256 and size and land where a daemon would put them.
+// its inbox. Only the reader's own ref authorizes the fetch: the server writes
+// it only for an event recipient and strips any ref a sender supplies. The
+// fetch goes only to the fleet server's upload route, follows no redirect,
+// and the bytes are verified against the sender's sha256 and size and land
+// where a daemon would put them.
+//
+// Trust model: the fetch carries no recipient credential. On the deployment
+// this was built and tested on, /api/file is protected by tailnet trust (token
+// gating off), not by a recipient-specific authorization check -- the same
+// read the daemon's materialization makes. The ref decides whether this
+// reader's process fetches; it is not what authorizes the read. This has been
+// tested only on that ungated tailnet deployment and does not establish
+// support for a gated or public one.
+//
 // Returns null when this ref is not a reader fetch; otherwise the written
 // result or `{ error }`.
 export async function readerFetchAttachment(att, ref, { serverUrl, fetcher = globalThis.fetch, eventId, eventTimestamp, sourceAgent, root } = {}) {
@@ -183,17 +207,34 @@ export async function readerFetchAttachment(att, ref, { serverUrl, fetcher = glo
   } catch {
     return { error: 'the attachment has no fetchable fleet-server URL; not fetched' }
   }
-  if (target.origin !== origin || target.pathname !== '/api/file') return { error: 'the attachment is not a fleet-server upload; not fetched' }
+  if (target.origin !== origin || target.pathname !== '/api/file' || target.username || target.password) return { error: 'the attachment is not a fleet-server upload; not fetched' }
   if (Number(att.size) > MATERIALIZATION_MAX_BYTES) return { error: `attachment exceeds max size (${att.size} > ${MATERIALIZATION_MAX_BYTES})` }
+  // Already verified on this machine (an earlier read): no second download.
+  let dest = null
+  try { dest = buildInboxRefPath({ root, sourceAgent, date: eventTimestamp, eventId, name: att.name }) } catch {}
+  if (dest) {
+    try {
+      const existing = fs.readFileSync(dest)
+      if (sha256Buffer(existing) === att.sha256 && (att.size == null || existing.length === Number(att.size))) {
+        return { localPath: dest, path: dest, size: existing.length, hash: att.sha256, sha256: att.sha256, attachment_id: att.id }
+      }
+    } catch {}
+  }
   let res
   try {
-    res = await fetcher(target.toString())
+    res = await fetcher(target.toString(), { redirect: 'error' })
   } catch (error) {
-    return { error: `fetch from the fleet server failed: ${error.name}: ${error.message}` }
+    // The cause code only: undici's message can carry the URL.
+    return { error: `fetch from the fleet server failed: ${error.cause?.code || error.name}` }
   }
   if (!res.ok) {
     await res.body?.cancel?.().catch(() => {})
     return { error: `fetch from the fleet server failed: HTTP ${res.status}${res.status === 404 ? ' (the upload is no longer on the server)' : ''}` }
+  }
+  const announced = Number(res.headers?.get?.('content-length') || 0)
+  if (announced > MATERIALIZATION_MAX_BYTES || (att.size != null && announced && announced !== Number(att.size))) {
+    await res.body?.cancel?.().catch(() => {})
+    return { error: `attachment size mismatch before download (sender said ${att.size ?? 'nothing'} bytes, server announced ${announced})` }
   }
   try {
     const bytes = Buffer.from(await res.arrayBuffer())
