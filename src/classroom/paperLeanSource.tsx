@@ -216,12 +216,18 @@ export function leanInterfacePage({ check, name, label, revision, measure }: {
   if (check.status === 'stale') rows.push(['Current', `revision ${escape(short(revision) || 'unknown')}`])
   // The author's mappings onto other projects' claims: statements, not
   // evidence, and never given a revision they were checked at.
+  const MAPPING_NOTE = 'author mapping — no Lean evidence · no checked revision'
+  const wrapped = (text: string, width = WIDTH - PAD * 2) => Math.max(1, Math.ceil(text.length * 6.6 / width))
+  // A Uses row wraps in its definition column, beside the 6.5em term column;
+  // rows.length counts each once, mappingRows its further lines.
+  let mappingRows = 0
   for (const mapping of check.mappings || []) {
+    const via = mapping.declaration ? ` via ${mapping.declaration}` : ''
+    mappingRows += wrapped(`${mapping.project}:${mapping.label}${via} ${MAPPING_NOTE}`, WIDTH - PAD * 2 - 6.5 * 13) - 1
     rows.push(['Uses', `<code>${escape(mapping.project)}:${escape(mapping.label)}</code>${mapping.declaration ? ` via <code>${escape(mapping.declaration)}</code>` : ''}`
-      + ' <span class="q" data-mapping="author">author mapping — no Lean evidence · no checked revision</span>'])
+      + ` <span class="q" data-mapping="author">${MAPPING_NOTE}</span>`])
   }
-  const wrapped = (text: string) => Math.max(1, Math.ceil(text.length * 6.6 / (WIDTH - PAD * 2)))
-  const cssH = HEADER + LEAN_LINE * (wrapped(summary.text) + rows.length + statementRows + 1) + PAD * 2
+  const cssH = HEADER + LEAN_LINE * (wrapped(summary.text) + rows.length + mappingRows + statementRows + 1) + PAD * 2
   const html = `<!doctype html><html><head><meta charset="utf-8"><style>
 html,body{margin:0;background:transparent;color:#222;font:13px/${LEAN_LINE}px system-ui,sans-serif}
 header{height:${HEADER - 12}px;padding:6px ${PAD}px;overflow:hidden}

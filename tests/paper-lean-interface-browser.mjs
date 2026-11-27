@@ -22,11 +22,13 @@ const expected = {
   unchecked: { 'thm:exact': { status: 'not-checked', text: /^⚠ Not checked$/ }, 'thm:partial': { status: 'not-checked', text: /^⚠ Not checked$/ } },
   partial: { 'thm:exact': { status: 'checked', text: /^Checked · assumes Claims\.borrowed_lemma$/ }, 'thm:partial': { status: 'partial', text: /^⚠ Partial: the proof admits a gap \(sorry\)$/ } },
   checked: { 'thm:exact': { status: 'checked', text: /^Checked · assumes Claims\.borrowed_lemma$/ }, 'thm:partial': { status: 'checked', text: /^Checked$/ } },
-  failed: { 'thm:exact': { status: 'check-failed', text: /^⚠ Check failed: checks\/main\/claims\.lean:9:39: error: type mismatch$/ }, 'thm:partial': { status: 'check-failed', text: /^⚠ Check failed: / } },
+  failed: { 'thm:exact': { status: 'check-failed', text: /^⚠ Check failed: checks\/main\/claims\.lean:12:39: error: type mismatch$/ }, 'thm:partial': { status: 'check-failed', text: /^⚠ Check failed: / } },
   stale: { 'thm:exact': { status: 'stale', text: /^⚠ Stale: checked at revision [0-9a-f]{12}; the Lean file has changed since$/ }, 'thm:partial': { status: 'stale', text: /^⚠ Stale: / } },
 }
 const declarations = { 'thm:exact': 'Claims.exact', 'thm:partial': 'Claims.partial_claim' }
 const names = { 'thm:exact': 'Theorem 1', 'thm:partial': 'Theorem 2' }
+// The author's `-- uses:` mappings in each claim's block of the fixture companion.
+const mappings = { 'thm:exact': 3, 'thm:partial': 0 }
 
 const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {})
 for (const [state, claims] of Object.entries(expected)) {
@@ -64,6 +66,14 @@ for (const [state, claims] of Object.entries(expected)) {
     check(`${tag}: shows the checked revision and toolchain`, recorded ? view.rows.Checked.includes(STANDARD_TOOLCHAIN) && /^revision [0-9a-f]{12} · /.test(view.rows.Checked) : view.rows.Checked === 'No check record.', view.rows.Checked)
     check(`${tag}: ${state === 'stale' ? 'shows' : 'has no'} the current revision`, state === 'stale' ? view.rows.Current === `revision ${revision.slice(0, 12)}` : view.rows.Current === undefined, String(view.rows.Current))
     if (want.status === 'checked' || want.status === 'partial' || want.status === 'stale') check(`${tag}: shows the statement Lean checked`, /^∀ \(n : Nat\), n (\+ 0 =|≤) n/.test(view.rows.Statement), view.rows.Statement)
+    // Each mapping is a Uses row, and the last one ends inside the card: the
+    // card's height counts the rows a mapping wraps to.
+    const fit = await card.locator('iframe').contentFrame().locator('body').evaluate(() => {
+      const uses = [...document.querySelectorAll('dt')].filter(dt => dt.textContent === 'Uses').map(dt => dt.nextElementSibling)
+      return { uses: uses.length, bottom: uses.length ? Math.ceil(uses.at(-1).getBoundingClientRect().bottom) : null, height: window.innerHeight }
+    })
+    check(`${tag}: one Uses row per author mapping`, fit.uses === mappings[label], JSON.stringify(fit))
+    if (fit.uses) check(`${tag}: the last Uses row ends inside the card`, fit.bottom <= fit.height, JSON.stringify(fit))
     if (label === 'thm:exact' && ['checked', 'partial'].includes(state)) check(`${tag}: the named external input is shown as assumed`, view.rows.Assumes.startsWith('Claims.borrowed_lemma'), view.rows.Assumes)
 
     // The reader pans to the card, as a reader does, and goes one step

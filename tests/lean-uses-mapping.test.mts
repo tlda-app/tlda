@@ -43,6 +43,24 @@ test('the producer writes the mapping beside, not into, what Lean reported', () 
   assert.match(parseLeanCheckRecord(JSON.stringify({ ...record, endpoints: [{ ...endpoint, mappings: [{ project: 'a b', label: 'x' }] }] })).error, /malformed mappings/)
 })
 
+test('a uses line the record would refuse is ignored, and the file\'s checks still read as checked', () => {
+  // A whitespace-only label: if the producer wrote it, the record validator
+  // would refuse the whole record and every claim in the file would read as
+  // not checked.
+  const bad = companion.replace('-- uses: \\ref{xp-upstream:thm:base} Upstream.base', '$&\n-- uses: \\ref{xp-upstream: } Upstream.other')
+  assert.notEqual(bad, companion)
+  const lines = bad.split('\n').length - 1
+  const record = checkRecord({ content: bad, file: 'checks/main/claims.lean', endpoints: companionEndpoints(bad), toolchain: 'leanprover/lean4:v4.36.0',
+    messages: [
+      { severity: 'information', pos: { line: lines + 1 }, data: 'Downstream.uses : ∀ (n : Nat), n ≤ 2 * n' },
+      { severity: 'information', pos: { line: lines + 2 }, data: "'Downstream.uses' depends on axioms: [Downstream.upstream_base]" },
+    ] })
+  const parsed = parseLeanCheckRecord(JSON.stringify(record))
+  const status = leanCheckStatus({ record: parsed.record, label: 'thm:uses', currentSha256: record.sha256, uses: parseSymbolicBlocks(bad)[0].uses })
+  assert.equal(status.status, 'checked', `record refused: ${parsed.error}`)
+  assert.deepEqual(status.mappings, [mapping], 'the well-formed mapping beside it is kept')
+})
+
 test('the status carries the mapping whatever the evidence says, and the mapping changes no status', () => {
   const [block] = parseSymbolicBlocks(companion)
   const unchecked = leanCheckStatus({ label: 'thm:uses', currentSha256: 'a'.repeat(64), declaration: 'Downstream.uses', uses: block.uses })
