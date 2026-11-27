@@ -833,7 +833,7 @@ test('lifecycle wake of a Claude cloud agent queues a turn into its session inst
   } finally { await d.cleanup() }
 })
 
-test('a file chatted to a daemonless cloud agent is read by its own session, verified, and refused to anyone else', { timeout: 120000 }, async () => {
+test('a file chatted to a daemonless cloud agent is read by its own session, verified, and shown to whoever is shown the message', { timeout: 120000 }, async () => {
   const d = await deployment()
   const { spawn } = await import('node:child_process')
   const { createHash } = await import('node:crypto')
@@ -917,16 +917,17 @@ test('a file chatted to a daemonless cloud agent is read by its own session, ver
     assert.match(ref.reason, /claude-cloud-wire:cloud runs no daemon; the recipient's own session fetches/)
     for (const id of [0, 1, 2]) await until(`bad attachment ${id} settling`, async () => (await refOf(second.event_ids[0], recipient, id))?.state === 'skipped')
 
-    // A reader who is not a recipient but can read the event -- the
-    // fleet-wide raised view shows other agents' important unread mail --
-    // gets the file's name but no URL, no path and no bytes, despite the
-    // refs the sender forged for it. (Read before the recipient acks it.)
+    // A reader shown the message without being addressed -- the fleet-wide
+    // raised view shows other agents' important unread mail -- gets the file,
+    // as the upload: access follows visibility. The refs the sender forged for
+    // it were dropped, so nothing is fetched onto its machine. (Read before
+    // the recipient acks it.)
     assert.equal(await refOf(first.event_ids[0], other), null, 'forged ref was stored')
     assert.equal(await refOf(first.event_ids[0], local), null, 'forged ref was stored')
     const outsiderInbox = await outsider.tool('inbox', { view: 'oh fuck' })
     assert.equal(outsiderInbox.isError, false, outsiderInbox.text)
-    assert.match(outsiderInbox.text, /dummy dummy-attachment\.bin \(not available to this reader\)/, outsiderInbox.text)
-    assert.doesNotMatch(outsiderInbox.text, /api\/file|uploads\/|inbox-refs/)
+    assert.ok(outsiderInbox.text.includes(`dummy dummy-attachment.bin: ${good.attachment.url}`), outsiderInbox.text)
+    assert.doesNotMatch(outsiderInbox.text, /not available|inbox-refs/)
     assert.deepEqual(filesUnder(refsRoot(OTHER)), [])
 
     // The recipient reads it through its ordinary inbox(): a local path whose bytes match.
@@ -965,7 +966,7 @@ test('a file chatted to a daemonless cloud agent is read by its own session, ver
   }
 })
 
-test('a hosted-adapter recipient reads a chatted file through its attachment tool; a non-recipient and bad uploads fail closed', { timeout: 60000 }, async () => {
+test('a hosted-adapter recipient reads a chatted file through its attachment tool; a binding not shown it and bad uploads fail closed', { timeout: 60000 }, async () => {
   const d = await deployment()
   const { createHash } = await import('node:crypto')
   const { unlinkSync } = await import('node:fs')
@@ -1039,9 +1040,9 @@ test('a hosted-adapter recipient reads a chatted file through its attachment too
       assert.equal(refused.body.result, undefined)
       assert.doesNotMatch(JSON.stringify(refused.body), /api\/file|127\.0\.0\.2/)
     }
-    // A valid binding that is not a recipient is refused, though it names the event and attachment exactly.
+    // A valid binding whose inbox does not show the message is refused, though it names the event and attachment exactly.
     const outsider = await call(d.env.OUTSIDER_TOKEN, 'attachment', { event_id: eventId, attachment_id: 0 })
-    assert.match(outsider.body.error?.message || '', /requires a message addressed to this recipient/)
+    assert.match(outsider.body.error?.message || '', /requires a message this inbox shows/)
     assert.equal(outsider.body.result, undefined)
     const anonymous = await call(randomBytes(32).toString('hex'), 'attachment', { event_id: eventId, attachment_id: 0 })
     assert.equal(anonymous.status, 401)

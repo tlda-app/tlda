@@ -165,6 +165,7 @@ export const FLEET_STORE_METHODS = Object.freeze([
   'insertEventRecord',
   'insertSessionEntries',
   'isUnreadPending',
+  'inboxShowsEvent',
   'lifecycle',
   'listPendingTimerEvents',
   'markAlive',

@@ -87,7 +87,6 @@ import {
 import { createOperationMailbox, operationMailboxStartedResult, operationMailboxCompletion } from '../shared/operation-mailbox.mjs';
 import {
   PENDING_ATTACHMENT_FOOTNOTE,
-  attachmentWithheldFromReader,
   formatRecipientAttachmentRef,
   hasPendingAttachmentPlaceholders,
   pendingAttachmentPlaceholder,
@@ -2985,14 +2984,14 @@ export async function resolveInboxMessage(message, resolvers) {
   let renderedPendingPlaceholder = false;
   // A reader with no daemon fetches its own file attachments here, where a
   // local reader's daemon would already have written them. Only a ref the
-  // server recorded for this reader, as a recipient of this event, starts a
-  // fetch. The read itself rests on tailnet trust, not a recipient-specific
-  // check on /api/file; tested only on that ungated tailnet deployment, not a
-  // gated or public one (see readerFetchAttachment).
+  // server wrote for this reader starts a fetch; a reader without one is shown
+  // the upload as before. Access follows message visibility: whoever is shown
+  // the message may have its files. The read rests on tailnet trust, not a
+  // per-reader check on /api/file; tested only on that ungated tailnet
+  // deployment, not a gated or public one (see readerFetchAttachment).
   const readerFetched = new Map();
   for (const [idx, att] of inlineAtts.entries()) {
     if (!att || isImageAttachment(att) || (att.local && att.path)) continue;
-    if (attachmentWithheldFromReader(message, readerId, idx)) continue;
     const fetched = await readerFetchAttachment(att, recipientAttachmentRef(message.metadata, readerId, idx), {
       serverUrl: activeFleetServerUrl(),
       fetcher: fleetFetch,
@@ -3007,9 +3006,6 @@ export async function resolveInboxMessage(message, resolvers) {
     // Image attachments render as their describe line (identity + delivery
     // outcome); the pixels ride alongside as image blocks below.
     if (att && isImageAttachment(att)) return imageDescribeFor(att.id ?? +idx) || token;
-    // Not a recipient of this event (the fleet-wide raised view renders other
-    // agents' mail): the name only -- no upload URL, no sender or server path.
-    if (attachmentWithheldFromReader(message, readerId, idx)) return `${att?.name || `attachment ${idx}`} (not available to this reader)`;
     if (att?.local && att.path) return att.path;
     const fetched = readerFetched.get(String(idx));
     if (fetched) return fetched.localPath || `${att?.name || `attachment ${idx}`} (not delivered: ${fetched.error})`;

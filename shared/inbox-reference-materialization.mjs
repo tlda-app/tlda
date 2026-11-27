@@ -153,22 +153,6 @@ export function recipientAttachmentRef(metadata, recipientId, attachmentId) {
   return metadata?.recipient_refs?.[recipientId]?.attachments?.[String(attachmentId)] || null
 }
 
-// Whether a reader is denied an event's file: it gets the name, never the URL
-// or a path. The sender and the event's recipients may read it; anyone else
-// (the fleet-wide raised view shows other agents' mail) may not. The server
-// hydrates `recipients` on inbox rows; a server from before that sends the
-// raw `to_json` column, read here until both sides are deployed. A row with
-// neither cannot be judged and is denied.
-export function attachmentWithheldFromReader(event, readerId, _attachmentId) {
-  if (!readerId) return true
-  if (event?.from === readerId) return false
-  let recipients = event?.recipients
-  if (!Array.isArray(recipients) && typeof event?.to_json === 'string') {
-    try { recipients = JSON.parse(event.to_json) } catch { recipients = null }
-  }
-  return !Array.isArray(recipients) || !recipients.includes(readerId)
-}
-
 export function formatRecipientAttachmentRef(ref) {
   if (!ref) return ''
   if (ref.state === 'available' && (ref.localPath || ref.path || ref.projectPath || ref.projectArtifactId)) {
@@ -183,17 +167,19 @@ export function formatRecipientAttachmentRef(ref) {
 // A recipient with no daemon (a cloud machine's route) is recorded `skipped`
 // with `reader_fetch: true` by the server: nothing on its machine can receive a
 // materialization RPC, so its own MCP process fetches the bytes when it reads
-// its inbox. Only the reader's own ref authorizes the fetch: the server writes
-// it only for an event recipient and strips any ref a sender supplies. The
+// its inbox. Only a ref the server wrote for this reader starts the fetch: the
+// server writes one for each agent it materializes for and strips any ref a
+// sender supplies, so a sender cannot make another machine fetch and write. The
 // fetch goes only to the fleet server's upload route, follows no redirect,
 // and the bytes are verified against the sender's sha256 and size and land
 // where a daemon would put them.
 //
-// Trust model: the fetch carries no recipient credential. On the deployment
-// this was built and tested on, /api/file is protected by tailnet trust (token
-// gating off), not by a recipient-specific authorization check -- the same
-// read the daemon's materialization makes. The ref decides whether this
-// reader's process fetches; it is not what authorizes the read. This has been
+// Trust model: access follows message visibility -- whoever is shown a
+// message may have its files, as with images -- and the fetch carries no
+// per-reader credential. On the deployment this was built and tested on,
+// /api/file is protected by tailnet trust (token gating off), the same read
+// the daemon's materialization makes. The ref decides whether this reader's
+// process fetches; it is not an authorization. This has been
 // tested only on that ungated tailnet deployment and does not establish
 // support for a gated or public one.
 //

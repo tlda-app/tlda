@@ -1,7 +1,9 @@
-// A reader's inbox line for a file attachment reveals the file only to the
-// sender and the event's recipients. Anyone else (the fleet-wide raised view
-// shows other agents' mail) gets the name and "not available": no /api/file
-// URL, no server or sender path, no fetched bytes. Synthetic events, inserted
+// Access to a file attachment follows message visibility (David's decision:
+// tlda has no recipient authority). Whoever the inbox shows a message -- its
+// recipients, its sender, the fleet-wide raised view of other agents' mail --
+// gets its files: the upload, or, for a reader the server wrote a reader-fetch
+// ref for, a verified local copy. The safety checks on that fetch (origin,
+// path, no redirect, no userinfo, size and sha256) still hold. Synthetic events, inserted
 // into a real FleetStore and read back through the same queries the server's
 // my-task and raised-unread handlers use, so the rows have production shape.
 // Fetch is stubbed.
@@ -63,13 +65,13 @@ async function event(refs, _id, { recipients = ['fleet:reader'], from = 'fleet:s
 const readerFetchRef = { 'fleet:reader': { attachments: { 0: { state: 'skipped', reader_fetch: true } } } }
 const refsFiles = () => { try { return readdirSync(process.env.TLDA_INBOX_REFS_DIR, { recursive: true, withFileTypes: true }).filter(e => e.isFile() && !e.name.startsWith('.')) } catch { return [] } }
 
-test('a reader that is not a recipient gets the name and not-available: no URL, no path, no bytes', async () => {
+test('a reader shown another agent\'s message in the raised view gets the upload; with no ref of its own, nothing is fetched', async () => {
   fetched.length = 0
   const resolved = await resolveInboxMessage(await event({ 'fleet:someone-else': { attachments: { 0: { state: 'skipped', reader_fetch: true } } } }, 9101, { recipients: ['fleet:someone-else'] }), resolvers)
   const all = JSON.stringify(resolved)
-  assert.doesNotMatch(all, /api\/file|uploads|1795000000000/, all)
-  assert.match(all, /dummy\.bin \(not available to this reader\)/, all)
-  assert.deepEqual(fetched, [])
+  assert.match(all, /dummy\.bin: http:\/\/127\.0\.0\.1:1\/api\/file/, all)
+  assert.doesNotMatch(all, /not available/)
+  assert.deepEqual(fetched, [], 'another reader\'s ref starts no fetch here')
   assert.deepEqual(refsFiles(), [])
 })
 
@@ -94,14 +96,13 @@ test('a human recipient with no ref of its own, beside an agent co-recipient tha
   assert.match(JSON.stringify(resolved), /dummy\.bin: http:\/\/127\.0\.0\.1:1\/api\/file/)
 })
 
-test('a non-recipient reading the raised view of an event addressed to a human gets no URL, no path, no fetch', async () => {
+test('a reader shown, in the raised view, an event addressed to a human gets the upload', async () => {
   fetched.length = 0
   const row = await event(null, 0, { recipients: ['fleet:david'] })
   assert.equal(row.to_json, undefined)
   assert.deepEqual(row.recipients, ['fleet:david'])
   const all = JSON.stringify(await resolveInboxMessage(row, resolvers))
-  assert.match(all, /dummy\.bin \(not available to this reader\)/, all)
-  assert.doesNotMatch(all, /api\/file|uploads/)
+  assert.match(all, /dummy\.bin: http:\/\/127\.0\.0\.1:1\/api\/file/, all)
   assert.deepEqual(fetched, [])
 })
 
@@ -111,20 +112,12 @@ test('the sender reading its own event in the raised view still gets the upload'
   assert.match(JSON.stringify(resolved), /dummy\.bin: http:\/\/127\.0\.0\.1:1\/api\/file/)
 })
 
-test("a local attachment's sender path is withheld from a non-recipient and shown to a recipient", async () => {
+test("a local attachment's sender path is shown to whoever is shown the message", async () => {
   const local = { local: true, path: '/home/sender/private/dummy.bin' }
-  const denied = JSON.stringify(await resolveInboxMessage(await event(null, 0, { recipients: ['fleet:david'], att: local }), resolvers))
-  assert.match(denied, /dummy\.bin \(not available to this reader\)/)
-  assert.doesNotMatch(denied, /home\/sender/)
-  const allowed = JSON.stringify(await resolveInboxMessage(await event(null, 0, { att: local }), resolvers))
-  assert.match(allowed, /\/home\/sender\/private\/dummy\.bin/)
-})
-
-test('a reader-fetch ref on an event the reader is not a recipient of starts no fetch', async () => {
-  fetched.length = 0
-  const resolved = await resolveInboxMessage(await event(readerFetchRef, 9104, { recipients: ['fleet:someone-else'] }), resolvers)
-  assert.match(JSON.stringify(resolved), /dummy\.bin \(not available to this reader\)/)
-  assert.deepEqual(fetched, [])
+  for (const recipients of [['fleet:david'], ['fleet:reader']]) {
+    const shown = JSON.stringify(await resolveInboxMessage(await event(null, 0, { recipients, att: local }), resolvers))
+    assert.match(shown, /\/home\/sender\/private\/dummy\.bin/)
+  }
 })
 
 test('a recipient of an event with no refs (an amend) still gets the upload as before', async () => {

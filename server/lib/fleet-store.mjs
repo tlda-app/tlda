@@ -6918,8 +6918,7 @@ export class FleetStore {
   getInboxDeliveriesLimited(agentId, limit = 50, charBudget = 24000, options = {}) {
     const n = Math.max(1, Math.min(Number.parseInt(String(limit), 10) || 50, 200));
     const recent = options?.view === 'recent';
-    // Hydrated: a reader decides what an event's attachments show it by the
-    // event's recipient list (attachmentWithheldFromReader).
+    // Hydrated like every other event read, so rows carry `recipients`.
     const rows = FleetStore.hydrateEvents(this._query(recent ? this._getInboxDeliveriesRecentLimited : this._getInboxDeliveriesLimited, agentId, n));
     const budget = Math.max(1, Number.parseInt(String(charBudget), 10) || 24000);
     const page = [];
@@ -6945,8 +6944,7 @@ export class FleetStore {
   // is usually not the recipient. Answering it must not consume the alert.
   getUnreadRaisedFleetWide(sinceIso, limit = 40) {
     const n = Math.max(1, Math.min(Number.parseInt(String(limit), 10) || 40, 100));
-    // Hydrated: this view shows other agents' mail, and the reader is denied an
-    // event's attachments by the event's recipient list.
+    // Hydrated like every other event read, so rows carry `recipients`.
     return FleetStore.hydrateEvents(this._query(this._getUnreadRaisedFleetWide, String(sinceIso), n));
   }
 
@@ -7199,6 +7197,12 @@ export class FleetStore {
   replaceEventTextAndMetadata(eventId, newText, metadata) {
     if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) throw new Error('Expected metadata');
     this._replaceEventTextAndMetadata.run({ text: newText, metadata: JSON.stringify(metadata), id: eventId });
+  }
+
+  // Does this agent's inbox show the event? The inbox is the delivery rows
+  // (getInboxDeliveriesLimited joins on them), read or unread.
+  inboxShowsEvent(eventId, agentId) {
+    return !!this._getUnreadForEvent.get(eventId, agentId);
   }
 
   // Has this recipient's copy of the event not been read yet? Absent row and

@@ -382,14 +382,15 @@ export function createHostedEvents(config, { fleetStore, fleetSearchStore, envir
     throw rpcError(-32602, 'Unknown tool')
   }
   // A hosted recipient has no machine to materialize onto, so the bytes are
-  // returned in the tool result. The authority is the event's own recipient
-  // list, as for reply; a hash, URL or event id is not. Only a file in this
+  // returned in the tool result. Access follows message visibility (tlda's
+  // rule, as for images): a bound consumer may read the files of any event its
+  // own inbox shows it. A hash, URL or event id alone is not access. Only a file in this
   // server's upload directory, named by one of its own /api/file URLs, whose
   // bytes match the sender's sha256 and size, is returned. Everything else
   // is refused with the reason and no bytes.
   async function readAttachment(binding, eventId, attachmentId) {
     const event = await fleetStore.getEventById(eventId)
-    if (!event || !Array.isArray(event.recipients) || !event.recipients.includes(binding.recipientId)) throw rpcError(-32602, 'attachment requires a message addressed to this recipient')
+    if (!event || !await fleetStore.inboxShowsEvent(eventId, binding.recipientId)) throw rpcError(-32602, 'attachment requires a message this inbox shows')
     const attachment = (event.metadata?.inline_attachments || []).find(att => att?.id === attachmentId)
     if (!isMaterializableAttachment(attachment)) throw rpcError(-32602, `message ${eventId} has no file attachment ${attachmentId}`)
     const refuse = reason => { throw rpcError(-32602, `attachment ${attachment.name || attachmentId} on message ${eventId} not delivered: ${reason}`) }
