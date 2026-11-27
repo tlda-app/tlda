@@ -1662,7 +1662,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
           if (restoredEditorRef.current !== editor) {
             restoredEditorRef.current = editor
             const session = loadSession()
-            setTimeout(() => {
+            const restoreTimer = setTimeout(() => {
               if (session?.pageId) {
                 // Restore TLDraw page (multipage HTML) before restoring camera
                 const pages = editor.getPages()
@@ -1677,7 +1677,12 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
                   editor.setCurrentPage(session.pageId as any)
                 }
               }
-              if (initialCamera) {
+              // A fresh explicit link owns its landing. Reloading that same
+              // history entry after reading onward should keep the newer position.
+              const navigation = window.performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined
+              const resumeEntry = !isPresentation && session?.camera && window.history.state?.tldaReaderRoom === roomId
+                && (navigation?.type === 'reload' || navigation?.type === 'back_forward')
+              if (initialCamera && !resumeEntry) {
                 // URL camera params override session restore
                 if (initialCamera.sourcePath) {
                   const route = presentationRoute(window.location.pathname, window.location.search)
@@ -1733,6 +1738,9 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
                 // again discards pans made to reveal the HUD band above it.
                 // Explicit slide/camera links still own their landing.
                 editor.setCamera(session.camera)
+              }
+              if (initialCamera && !isPresentation) {
+                try { window.history.replaceState({ ...window.history.state, tldaReaderRoom: roomId }, '') } catch { /* restricted history */ }
               }
               // Reader pages may start at the HTML loader's provisional height.
               // Reconcile after restoring a deep camera so the existing extent
@@ -1827,21 +1835,33 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
                 setPanelsLocal(false)
               }
 
-              // Start save watchers only after restore
-              let cameraTimer: ReturnType<typeof setTimeout> | null = null
-              react('save-camera', () => {
-                editor.getCamera() // subscribe
-                if (cameraTimer) clearTimeout(cameraTimer)
-                cameraTimer = setTimeout(() => {
-                  saveSession()
-                }, 500)
-              })
-
-              // Save session on page switch (multipage HTML)
-              react('save-page', () => {
-                editor.getCurrentPageId() // subscribe
+              // Android may freeze a background tab before its trailing camera
+              // save runs. Flush synchronously while this restored editor is still readable.
+              let cameraTimer: ReturnType<typeof setTimeout> | undefined
+              const flushSession = () => {
+                clearTimeout(cameraTimer)
+                cameraTimer = undefined
                 saveSession()
+              }
+              const onVisibility = () => {
+                if (window.document.visibilityState === 'hidden') flushSession()
+              }
+              window.document.addEventListener('visibilitychange', onVisibility)
+              window.addEventListener('pagehide', flushSession)
+              editor.disposables.add(() => {
+                clearTimeout(cameraTimer)
+                window.document.removeEventListener('visibilitychange', onVisibility)
+                window.removeEventListener('pagehide', flushSession)
               })
+              editor.disposables.add(react('save-camera', () => {
+                editor.getCamera()
+                clearTimeout(cameraTimer)
+                cameraTimer = setTimeout(flushSession, 500)
+              }))
+              editor.disposables.add(react('save-page', () => {
+                editor.getCurrentPageId()
+                saveSession()
+              }))
 
               // Camera broadcast: gated on camera-link toggle; slides also gate on presenter role
               react('broadcast-camera', () => {
@@ -1857,14 +1877,15 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
                 }, 30)
               })
 
-              react('save-tool', () => {
-                editor.getCurrentToolId() // subscribe
+              editor.disposables.add(react('save-tool', () => {
+                editor.getCurrentToolId()
                 saveSession()
-              })
+              }))
 
               // Browse bounce-back removed — BrowseTool now subclasses SelectTool
               // and handles fleet/HTML routing in its own Idle state. No tool switching needed.
             }, 500)
+            editor.disposables.add(() => clearTimeout(restoreTimer))
           }
 
           // Keyboard shortcuts

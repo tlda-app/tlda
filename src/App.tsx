@@ -1,3 +1,4 @@
+import { isReaderLaunch, lastReaderProject, rememberReaderProject } from './readerLaunch'
 import { useState, useEffect, useMemo, useRef, useSyncExternalStore, Component, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import type { SvgDocument } from './loaders/types'
@@ -215,6 +216,16 @@ function parseInitialCamera(): { x: number; y: number; z: number; page?: string;
 function DocumentApp() {
   const [state, setState] = useState<State | null>(null)
   const viewingIdentity = useFleetIdentity()
+  const readerProject = state?.phase === 'svg' ? state.roomId.slice('doc-'.length) : null
+  useEffect(() => {
+    if (!readerProject || isClassroomSurface() || PAGES_FROM !== 'store') return
+    const remember = () => {
+      if (document.visibilityState === 'visible') rememberReaderProject(readerProject)
+    }
+    remember()
+    document.addEventListener('visibilitychange', remember)
+    return () => document.removeEventListener('visibilitychange', remember)
+  }, [readerProject])
   const loadingProject = state?.phase === 'loading' && state.roomId.startsWith('doc-')
     ? state.roomId.slice(4)
     : null
@@ -295,26 +306,33 @@ function DocumentApp() {
       setState({ phase: 'loading', message: 'Loading document...', roomId })
       loadDocument(projectName, roomId, undefined, true)
     } else {
-      // No doc specified — show document picker or auto-load single doc
+      const entry = new URL(window.location.href)
+      const launcher = isReaderLaunch(entry) && !isClassroomSurface() && PAGES_FROM === 'store'
+      const last = launcher ? lastReaderProject() : null
+      let cancelled = false
       setState({ phase: 'loading', message: 'Loading...', roomId: '' })
       // Retry manifest fetch a few times — server may still be initializing projects
       const tryManifest = async (attempts = 4) => {
-        for (let i = 0; i < attempts; i++) {
+        for (let i = 0; i < attempts && !cancelled; i++) {
           let manifest: Record<string, DocConfig>
           try {
             manifest = await fetchManifest()
           } catch (e) {
+            if (cancelled) return
             const msg = (e as Error).message
             setState({ phase: 'error', message: msg, errorType: msg.includes('Authentication') ? 'auth' : 'generic' })
             return
           }
+          if (cancelled) return
           const docs = Object.keys(manifest)
           if (docs.length > 0) {
-            if (docs.length === 1) {
-              const name = docs[0]
-              const newUrl = new URL(window.location.href)
-              newUrl.searchParams.set('project', name)
-              window.history.replaceState({}, '', newUrl.toString())
+            // Only resume a project the current manifest still lists. Keep
+            // credentials, shared links and camera coordinates out of the saved launch target.
+            const name = last && Object.hasOwn(manifest, last) ? last : docs.length === 1 ? docs[0] : null
+            if (launcher) entry.searchParams.delete('resume')
+            if (name) {
+              entry.searchParams.set('project', name)
+              window.history.replaceState(window.history.state, '', entry)
               const roomId = `doc-${name}`
               setState({ phase: 'loading', message: `Loading ${name}...`, roomId })
               loadDocument(name, roomId, undefined, true)
@@ -329,6 +347,11 @@ function DocumentApp() {
                   .then(data => (data.projects || []).map((p: ArchivedProject) => p.name))
                   .catch(() => [] as string[]),
               ])
+              if (cancelled) return
+              if (launcher) window.history.replaceState(window.history.state, '', entry)
+              if (entry.pathname === '/' && !entry.search && !entry.hash && document.visibilityState === 'visible') {
+                rememberReaderProject(null)
+              }
               setState({
                 phase: 'picker',
                 manifest,
@@ -342,9 +365,10 @@ function DocumentApp() {
           }
           if (i < attempts - 1) await new Promise(r => setTimeout(r, 1000))
         }
-        setState({ phase: 'error', message: 'No documents found. Use `tlda create` to add a project.' })
+        if (!cancelled) setState({ phase: 'error', message: 'No documents found. Use `tlda create` to add a project.' })
       }
       tryManifest()
+      return () => { cancelled = true }
     }
   }, [])
 
