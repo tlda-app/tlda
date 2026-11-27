@@ -94,7 +94,6 @@ function runService({ service, gitDir, project, req = null, daemonId = null, adv
         TLDA_NODE: process.execPath,
         TLDA_GIT_SOURCE_OPERATION: req?.headers?.['x-tlda-source-operation'] || '',
         TLDA_GIT_TEACHING_OVERRIDE: req?.headers?.['x-tlda-teaching-override'] || '',
-        TLDA_GIT_TEACHING_MESSAGE_ID: req?.headers?.['x-tlda-teaching-message-id'] || '',
       },
       stdio: ['pipe', 'pipe', 'pipe'],
     })

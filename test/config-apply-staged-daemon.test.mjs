@@ -102,7 +102,10 @@ test('plain machine real CLI refuses the staged change before reading the candid
   const before = inventory(f.dir)
   const result = f.run(['--only', label, '--from', join(f.dir,'does-not-exist')])
   assert.notEqual(result.status, 0)
-  assert.match(result.output, /teaching guard operation=config-apply .*REFUSED/)
+  // No teaching windows are configured on a plain machine, so the guard admits
+  // it; the staged apply refuses on its own rule, before reading or writing.
+  assert.match(result.output, /teaching guard operation=config-apply .*allowed: not inside a teaching window/)
+  assert.match(result.output, /Staged daemon apply is preview-only pending reviewed deployment provisioning/)
   assert.deepEqual(inventory(f.dir), before)
 })
 

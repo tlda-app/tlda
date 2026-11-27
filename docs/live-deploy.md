@@ -111,94 +111,38 @@ partial state. Recovery and rollback keep their existing semantics.
 
 ### Explicit source and configuration operations
 
-The app uses the same evaluator and schedule for explicit rebuild, relink,
-base-propagation and config-apply entrypoints. Ordinary edit-triggered builds
-remain unguarded for every actor. No human identity exception is inferred.
-The CLI, MCP rebuild tools, daemon lifecycle RPCs, HTTP rebuild and source-owner
-routes, source proposal admission, and preview configuration apply enforce the
-appropriate operation before their first effect. Read-only preflights and dry
-runs remain available. Direct role start/stop, recovery and client refresh retain
-their existing semantics; these are not newly guarded entrypoints.
+Explicit rebuild, relink, base-propagation and config-apply operations are
+refused during teaching windows, which are an ordinary `server.yaml` setting.
+This is separate from the deploy refusal above, which keeps its own schedule.
 
-Each explicit operation reads the deployment-owned files directly. For a managed
-machine runtime, the existing environment's declared `runtimeRoot` must name its
-`<deployment>-current` link. Its parent is the deployment root: the helper is
-`_utils/teaching-window.mjs` and the schedule is `config/teaching-windows.json`
-under that root. Preserve that declared path when locating them; resolving the
-current link into a release must not select release-local authority.
+```yaml
+teachingWindows:
+  timeZone: America/New_York
+  windows:
+    - { days: [Tue, Thu], start: "10:00", end: "11:15" }
+```
 
-For the installed iMac role's `checkout`, the helper and schedule are the role's
-`bin/teaching-window.mjs` and `config/teaching-windows.json`. The shared guard
-checks both against the existing `config/deploy.json.teachingGuard` pins, just
-as the receiver does. It does not infer a role from the working directory.
-There are no teaching-specific environment variables to distribute. The former
-`TLDA_TEACHING_*` variables are ignored; requests cannot select another authority.
-An absent managed declaration, missing or invalid file, pin mismatch or evaluator
-older than protocol version 2 refuses explicitly with the expected path inline.
-Ordinary source edits do not require that configuration.
+No `teachingWindows`, or no windows, refuses nothing, on any machine. An
+operation is refused only while the time is inside a window, from `start` up to
+but not including `end`, in `timeZone`. A window crossing midnight is written as
+two windows. A `server.yaml` that does not load refuses rather than reading as no
+windows. The refusal is HTTP 423 `ERR_TEACHING_WINDOW`; it names the operation,
+the window and the file it came from, and that nothing was changed.
 
-CLI overrides use the same conversation rule and paired
-`--teaching-override --teaching-message-id <Skip-message-id>` options. MCP rebuild
-arguments are `teachingOverride` and `teachingMessageId`; HTTP uses paired
-`X-Tlda-Teaching-Override: true` and `X-Tlda-Teaching-Message-Id` headers. The ID is
-logged, not independently authenticated as a conversation.
+Each check reads `server.yaml` on the machine that makes it, when it is made.
+The server checks the HTTP rebuild and source-owner routes, the link history
+step, Git receive (discovery, POST, the proposal pre-receive hook and the first
+queue admission), and startup proposal recovery. Config apply checks the
+`server.yaml` of the machine it runs on. Ordinary source edits are never
+refused. A source push whose operation is missing or unknown is treated as an
+explicit operation, not as an edit: outside a window it is admitted, inside one
+it is refused unless overridden.
 
-The existing source transport carries `explicitOperation` and `teaching` in the
-admission message. Git HTTP carries `X-Tlda-Source-Operation` (`edit`, `rebuild`,
-`relink` or `base-propagation`) and any paired teaching headers in URL-scoped Git
-configuration. The server checks receive discovery and POST before repository
-effects, the proposal pre-receive hook checks before ref publication, and the
-server rechecks before the first automatic queue admission. Only refs named in
-that receive's command packets receive its operation metadata; an unrelated
-retained ref cannot borrow a subsequent edit's exemption. The later control
-message rechecks too. Fetch/upload-pack remains unchanged.
-
-Missing or unknown source operation metadata is an explicit refusal, including
-outside teaching time. This rollout deliberately requires coordinated senders:
-there is no legacy fallback that guesses an edit. Before installing the receiver,
-inventory every loaded writer (machine daemons, server source-room writer, CLI
-and MCP runtime) and arrange the bounded refusal interval while they are upgraded.
-Install the reviewed helper and expanded private schedule as one attended
-maintenance operation, update both iMac pins, then install/reload the reviewed
-sender and receiver code. Stage all inputs before changing canonical files and
-do not interleave pushes with partially updated inputs. The old helper rejects
-the expanded schedule and a version-2 helper rejects the old schedule. The
-initial receiver can call the new evaluator's default deploy operation once the
-helper, schedule and pins match; new app code explicitly requires protocol 2.
-Record the transient refusal interval while canonical inputs are replaced.
-Do not relax the schema, disable a check or infer success from the Git ref.
-
-No per-process teaching environment bootstrap is needed, but already-running
-processes still hold old app code or an imported evaluator. Reload server and
-daemon code through the guarded deployment. Refresh existing harness/MCP sessions
-through the supported whole-session hibernate/wake route, targeting live identities
-and preserving their sessions; changing a symlink or restarting only the daemon
-does not reload those clients. Verify fresh PIDs/start times and the actual
-explicit-operation receipt from each loaded writer. CLI invocations must use the
-current installed runtime. Record those code-reload intervals and recover using
-the original operation after consistent canonical files and code are loaded.
-
-Keep queued proposals and on-disk edits intact during sender refusal. Content
-a settle finds in the checkout is an edit, whether the watcher saw it change or
-the startup or recovery sweep found it afterwards, so a settle's commit that
-records no operation is sent as `edit`. A recorded explicit operation
-(`rebuild`, `relink`, `base-propagation`) is never relabelled as `edit`;
-teaching windows still gate those. A re-send of an old proposal keeps the
-operation its commit records; one that records none is refused, and the
-startup settle that follows sends that content as the edit it is. Server startup
-continues already-admitted queue recovery but refuses first admission of a bare
-retained ref without operation provenance. A subsequent real
-edit has its own edit provenance, while source-room recovery retains its typed
-edit transaction. Check retained source and retry the original explicit command
-when allowed, with the paired override only when requested in conversation.
-
-After installation, verify build-info, health and loaded revision stamps on all
-writers, then demonstrate a real ordinary edit from each loaded writer during a
-controlled protected window. Check explicit refusal before queue/source/config
-effects, outside-window and override controls, and expected-duration refusal.
-Hook installation and isolated checks establish source behavior, not live
-enforcement or loaded-writer acceptance. No unattended job may wait and deploy
-when the window ends.
+The override is a plain flag, logged with the operation: `--teaching-override`
+for the CLI and the teaching command, and `X-Tlda-Teaching-Override: true` over
+HTTP, which daemon Git pushes carry the same way. An
+`X-Tlda-Teaching-Message-Id` header or `--teaching-message-id` argument from an
+older sender is accepted and ignored.
 
 ## What the hook does, in order
 

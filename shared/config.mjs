@@ -407,6 +407,16 @@ const STARTER_SERVER_YAML = `# tlda server settings. The file itself is required
 # DISPLAY ONLY — stored timestamps stay UTC. Absent = this machine's own zone.
 # timezone: America/New_York
 
+# Teaching windows: while the time is inside one, source, build and
+# configuration operations (link, build, push, rebuild, config apply) are
+# refused unless the operator passes the teaching override. Absent, or no
+# windows, refuses nothing. Times are 24-hour, in timeZone; a window crossing
+# midnight is written as two windows.
+# teachingWindows:
+#   timeZone: America/New_York
+#   windows:
+#     - { days: [Tue, Thu], start: "10:00", end: "11:15" }
+
 # The subscription slots every agent is minted with, and how loud each starts.
 # Two kinds of being talked to: someone addressed me, or someone addressed a set
 # I am in. An agent turns a slot down to batch(30s) or hold; nothing turns it

@@ -11,7 +11,6 @@ try {
   if (mode === 'pre-receive') {
     await requireSourceOperation(process.env.TLDA_GIT_SOURCE_OPERATION, {
       override: process.env.TLDA_GIT_TEACHING_OVERRIDE === 'true',
-      ...(process.env.TLDA_GIT_TEACHING_MESSAGE_ID ? { messageId: process.env.TLDA_GIT_TEACHING_MESSAGE_ID } : {}),
     }, process.env.TLDA_GIT_PROJECT)
     await validateProposalUpdates({
       gitDir: process.env.GIT_DIR,

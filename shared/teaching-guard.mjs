@@ -1,78 +1,78 @@
-import { realpathSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
-import { createHash } from 'node:crypto'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import { CONFIG_DIR, getRuntimeRoot } from './config.mjs'
+import { existsSync, realpathSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { CONFIG_DIR, loadServerConfig } from './config.mjs'
+import { activeTeachingWindow } from './teaching-window.mjs'
 
-const MODULE_ROOT = fileURLToPath(new URL('..', import.meta.url))
+const SERVER_YAML = join(CONFIG_DIR, 'server.yaml')
 
-// Preserve the declared current-link path: resolving it into a release would
-// select a release-local authority rather than the deployment's own files.
-export async function deploymentTeachingInputs({ moduleRoot = MODULE_ROOT, runtime = getRuntimeRoot(null, MODULE_ROOT), configDir = CONFIG_DIR } = {}) {
-  if (basename(moduleRoot) === 'checkout') {
-    const role = dirname(moduleRoot), config = join(role, 'config/deploy.json')
-    const helper = join(role, 'bin/teaching-window.mjs'), schedule = join(role, 'config/teaching-windows.json')
-    let pins
-    try { pins = JSON.parse(await readFile(config, 'utf8')).teachingGuard }
-    catch (error) { throw new Error(`${config}: cannot read valid deployment JSON (${error.message})`) }
-    if (!pins || Object.keys(pins).sort().join(',') !== 'helperSha256,scheduleSha256'
-      || !/^[a-f0-9]{64}$/.test(pins.helperSha256 || '') || !/^[a-f0-9]{64}$/.test(pins.scheduleSha256 || '')) {
-      throw new Error(`${config}: teachingGuard requires helperSha256 and scheduleSha256 for ${helper} and ${schedule}`)
-    }
-    for (const [path, expected] of [[helper, pins.helperSha256], [schedule, pins.scheduleSha256]]) {
-      const actual = createHash('sha256').update(await readFile(path)).digest('hex')
-      if (actual !== expected) throw new Error(`${path}: installed SHA-256 ${actual} differs from ${config} pin ${expected}`)
-    }
-    return { helper, schedule }
-  }
-  if (!runtime.declared || !isAbsolute(runtime.runtimeRoot || '') || !basename(runtime.runtimeRoot).endsWith('-current')) {
-    throw new Error(`${join(configDir, 'daemon.yaml')}: explicit operations require the existing declared managed runtimeRoot ending in -current, or installed role checkout with ${join(dirname(moduleRoot), 'config/deploy.json')}; observed runtimeRoot=${JSON.stringify(runtime.runtimeRoot)}, declared=${runtime.declared}`)
-  }
-  const deployRoot = dirname(runtime.runtimeRoot)
-  return { helper: join(deployRoot, '_utils/teaching-window.mjs'), schedule: join(deployRoot, 'config/teaching-windows.json') }
+/**
+ * The `teachingWindows` setting of this machine's server.yaml. A machine with
+ * no server.yaml has no windows. A server.yaml that does not load throws:
+ * an unreadable setting is not read as "no windows".
+ */
+export function configuredTeachingWindows() {
+  if (!existsSync(SERVER_YAML)) return null
+  return loadServerConfig().teachingWindows || null
 }
 
-// Requests can assert only the logged override, never select authority paths.
-export async function requireTeachingOperation(operation, { override = false, messageId, target = '' } = {}) {
-  let receipt, inputs
+function describe(window) {
+  return `${window.days.join(', ')} ${window.start}-${window.end} (${window.timeZone})`
+}
+
+/**
+ * Refuses `operation` while the time is inside a configured teaching window,
+ * unless `override` is true. `messageId` is accepted from older senders and
+ * ignored. `windows` and `now` are for tests; by default the setting is read
+ * from server.yaml at the time of the call.
+ */
+export async function requireTeachingOperation(operation, { override = false, target = '', windows, now = new Date() } = {}) {
+  const log = verdict => console.warn(`${now.toISOString()} teaching guard operation=${operation} target=${JSON.stringify(target)} ${verdict}`)
+  let window
   try {
-    inputs = await deploymentTeachingInputs()
-    const { helper, schedule } = inputs
-    if (typeof override !== 'boolean' || override !== (messageId !== undefined) || (messageId !== undefined && (typeof messageId !== 'string' || !/^[1-9]\d*$/.test(messageId)))) {
-      throw new Error('teaching override requires the explicit flag and positive canonical Skip message ID; usable ONLY when Skip is actively talking to the agent AND asked for this operation')
-    }
-    const options = override ? { GIT_PUSH_OPTION_COUNT: '2', GIT_PUSH_OPTION_0: 'teaching-override', GIT_PUSH_OPTION_1: `teaching-message-id=${messageId}` } : { GIT_PUSH_OPTION_COUNT: '0' }
-    const { checkTeachingWindow, TEACHING_GUARD_VERSION } = await import(pathToFileURL(helper).href)
-    if (TEACHING_GUARD_VERSION !== 2) throw new Error('teaching evaluator does not implement required operation/duration protocol version 2')
-    receipt = checkTeachingWindow(schedule, options, new Date(), operation)
+    if (typeof override !== 'boolean') throw new Error('the teaching override must be true or false')
+    window = activeTeachingWindow(windows === undefined ? configuredTeachingWindows() : windows, now)
   } catch (error) {
-    if (inputs) error.message = `${inputs.schedule}: ${error.message}`
-    console.warn(`${new Date().toISOString()} teaching guard operation=${operation} target=${JSON.stringify(target)} REFUSED: ${error.message}`)
+    log(`REFUSED: ${error.message}`)
     throw Object.assign(error, { code: 'ERR_TEACHING_WINDOW', status: 423 })
   }
-  console.warn(`${new Date().toISOString()} teaching guard operation=${operation} target=${JSON.stringify(target)} ${receipt}`)
-  return receipt
+  if (!window) {
+    const receipt = 'allowed: not inside a teaching window'
+    log(receipt)
+    return receipt
+  }
+  if (override) {
+    const receipt = `allowed by the teaching override, inside the teaching window ${describe(window)}`
+    log(receipt)
+    return receipt
+  }
+  const error = new Error(`${operation}${target ? ` of ${target}` : ''} was refused: it is inside the teaching window ${describe(window)} set in teachingWindows of ${SERVER_YAML}. Nothing was changed. To run it anyway, pass the teaching override (tlda: --teaching-override; HTTP: X-Tlda-Teaching-Override: true).`)
+  log(`REFUSED: ${error.message}`)
+  throw Object.assign(error, { code: 'ERR_TEACHING_WINDOW', status: 423 })
 }
 
+/** The override a request carries. A message-ID header from an older sender is ignored. */
 export function teachingOverrideFromRequest(req) {
   const flag = req.headers?.['x-tlda-teaching-override']
   if (flag !== undefined && flag !== 'true') throw Object.assign(new Error('X-Tlda-Teaching-Override must be true when supplied'), { status: 400 })
-  return { override: flag === 'true', ...(req.headers?.['x-tlda-teaching-message-id'] !== undefined ? { messageId: req.headers['x-tlda-teaching-message-id'] } : {}) }
+  return { override: flag === 'true' }
 }
 
+/**
+ * A source push. Edits are never refused; every other operation, including a
+ * push whose operation is missing or unknown, is a teaching operation.
+ */
 export async function requireSourceOperation(operation, teaching = {}, target = '') {
-  if (!['edit', 'rebuild', 'relink', 'base-propagation'].includes(operation)) {
-    throw Object.assign(new Error('source push has missing or unknown operation metadata; upgrade the sender and retry the original operation without relabeling it as an edit; retained source must not be overwritten or discarded'), { status: 423 })
-  }
-  if (operation !== 'edit') return requireTeachingOperation(operation, { ...teaching, target })
+  if (operation === 'edit') return
+  return requireTeachingOperation(operation || 'unknown', { override: teaching.override === true, target })
 }
 
+// Run as a command: `node shared/teaching-guard.mjs <operation> [--teaching-override]`.
+// `--teaching-message-id <id>` from an older caller is accepted and ignored.
 // Node's stdin marker is not an executable filename to resolve.
 if (process.argv[1] && process.argv[1] !== '-' && import.meta.url === pathToFileURL(realpathSync(resolve(process.argv[1]))).href) {
   const [, , operation, ...args] = process.argv
-  const index = args.indexOf('--teaching-message-id')
   try {
-    await requireTeachingOperation(operation, { override: args.includes('--teaching-override'), ...(index >= 0 ? { messageId: args[index + 1] ?? null } : {}) })
+    await requireTeachingOperation(operation, { override: args.includes('--teaching-override') })
   } catch (error) { process.stderr.write(`${error.message}\n`); process.exitCode = 1 }
 }

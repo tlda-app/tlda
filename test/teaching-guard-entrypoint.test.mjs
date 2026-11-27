@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -34,15 +34,27 @@ test('the real receiver stdin invocation can import its reader precondition help
   assert.equal(result.stdout.trim(), 'Receiver precondition loaded')
 })
 
-for (const symlink of [false, true]) test(`direct teaching command still refuses missing authority${symlink ? ' through a symlink' : ''}`, t => {
+for (const symlink of [false, true]) test(`the direct teaching command reads teachingWindows from server.yaml${symlink ? ' through a symlink' : ''}`, t => {
   const scratch = mkdtempSync(join(tmpdir(), 'teaching-entrypoint-'))
   t.after(() => rmSync(scratch, { recursive: true, force: true }))
   const entry = symlink ? join(scratch, 'teaching-command.mjs') : guard
   if (symlink) symlinkSync(guard, entry)
-  const result = spawnSync(process.execPath, [entry, 'config-apply'], {
+  const run = (...args) => spawnSync(process.execPath, [entry, 'config-apply', ...args], {
     cwd: root, encoding: 'utf8', env: { ...process.env, TLDA_CONFIG_DIR: scratch },
   })
+  // No server.yaml, no managed runtime, no role checkout: nothing to refuse.
+  let result = run()
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stderr, /teaching guard operation=config-apply .*allowed: not inside a teaching window/)
+  // Every day, all day bar the last minute.
+  writeFileSync(join(scratch, 'server.yaml'), 'teachingWindows:\n  timeZone: UTC\n  windows:\n    - { days: [Sun, Mon, Tue, Wed, Thu, Fri, Sat], start: "00:00", end: "23:59" }\n')
+  result = run()
   assert.equal(result.status, 1, result.stderr)
-  assert.match(result.stderr, /teaching guard operation=config-apply .*REFUSED/)
-  assert.match(result.stderr, /explicit operations require/)
+  assert.match(result.stderr, /config-apply was refused: it is inside the teaching window/)
+  result = run('--teaching-override')
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stderr, /allowed by the teaching override/)
+  // An older caller's message ID is accepted alongside the flag.
+  result = run('--teaching-override', '--teaching-message-id', '42')
+  assert.equal(result.status, 0, result.stderr)
 })
