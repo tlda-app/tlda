@@ -907,7 +907,7 @@ function assertLinkNamesThisDaemonsServer(project, named) {
     + `To link to ${named}, run under a daemon that serves it (set TLDA_ENV and TLDA_CONFIG_DIR for that environment).`)
 }
 
-async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null, kind = null, remote = null, mirrorMode = null, sourceOwner = null, seedBranch = null, seedRevision = 'HEAD', documentRoots = null, forceRebuild = false, acceptContainedServerHistory = false, continueServerSourceHead = false, preflightOnly = false, restore = false, server = null, token = null, teaching = {} }) {
+async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null, kind = null, remote = null, branch = null, mirrorMode = null, sourceOwner = null, seedBranch = null, seedRevision = 'HEAD', documentRoots = null, forceRebuild = false, acceptContainedServerHistory = false, continueServerSourceHead = false, preflightOnly = false, restore = false, server = null, token = null, teaching = {} }) {
   if (!preflightOnly && (restore || projectMetadata?.name === project)) await requireTeachingOperation('relink', { ...teaching, target: project })
   if (!project || !sourceDir) throw new Error('project and sourceDir are required')
   assertLinkNamesThisDaemonsServer(project, server)
@@ -917,7 +917,7 @@ async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null
 
   let restoredCheckout = null
   if (restore) {
-    if (sourceOwner || seedBranch || seedRevision !== 'HEAD' || forceRebuild || acceptContainedServerHistory || continueServerSourceHead || kind || remote || mirrorMode) {
+    if (sourceOwner || seedBranch || seedRevision !== 'HEAD' || forceRebuild || acceptContainedServerHistory || continueServerSourceHead || kind || remote || branch || mirrorMode) {
       throw new Error(`${project}: restore only registers an existing checkout; history, source-owner, remote and rebuild options cannot be combined with it`)
     }
     restoredCheckout = await validateProjectLinkRestore({ project, sourceDir, documentRoots })
@@ -1066,7 +1066,9 @@ async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null
     }
   }
   const result = sourceSync.bindSource(project, sourceDir, {
-    ...(!restore ? { kind, remote, mirrorMode, sourceOwner } : {}),
+    // `branch` is the remote branch the poller follows; without it the
+    // binding falls back to `main` whatever branch the link pushed.
+    ...(!restore ? { kind, remote, branch: branch || undefined, mirrorMode, sourceOwner } : {}),
     // Only when the caller named one. Absent, the binding carries no server and
     // the manager falls back to the daemon's, which is every ordinary link.
     ...(server ? { server } : {}),
