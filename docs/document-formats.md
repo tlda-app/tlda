@@ -109,6 +109,7 @@ allowlist change.
   - The region must still sit at its recorded offsets in the accepted source at that revision; otherwise the route answers 409 and the span must be reopened.
   - `checkOpenedEdit` then requires every byte before and after the opened span to be identical.
 - **Writing:** the new whole-file text goes through `submitFiles` with `expectedRevision`, so a concurrent change is a 409. A successful apply answers `undo`. The undo is applied with `{ undo, mode: 'apply' }`, and it is refused with 409 if the span no longer holds the applied text.
+- **Where models live:** `<project>/.tlda/outlines/<slug>.model.json`, beside the parts manifest. A build publication swaps `source/` and `output/` wholesale, so a model kept in either would not outlive the next build.
 - **Unchanged behaviour:** the move-only `editedMd` path keeps its earlier behaviour. `check` reports any reworded token as `TEXT REWRITTEN`.
 
 ### Offset contract
@@ -128,6 +129,7 @@ Tests:
 - `server/lib/outline/outline-chain.test.mjs` covers chains, summands, the label and punctuation joiners, and the prose levels.
 - `server/routes/outline-routes.test.mjs` covers the routes against a real project store, including non-ASCII byte-exactness and the UTF-8 refusal.
 - `tests/outline-shape-depth.test.tsx` and `tests/source-editor-extract-outline.test.tsx` cover the two entry points.
+- `server/routes/outline-model-survives-build.test.mjs` runs the real server and a real LaTeX build between an apply and the next preview.
 
 `server/lib/outline/chosen-depth-paper.fixture.mjs` is a synthetic paper with two prose paragraphs and a five-link chain whose `\label` leads the equation body. `server/lib/outline/structured-paper.fixture.mjs` is a multi-file synthetic paper. Its files carry a `% edits: refused` header, the marker an agent-side prose-edit guard reads. tlda itself does not read that marker.
 

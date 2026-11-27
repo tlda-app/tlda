@@ -2234,9 +2234,7 @@ router.get('/:name/outline', requireRead, async (req, res) => {
       model.regionEnd = offsets.end
       model.revision = await (await sourceLifecycleStore(req.params.name)).gitRepository()
         .then(git => git.head(req.params.name)).catch(() => null) || null
-      const modelDir = join(getOutputDir(req.params.name), 'outlines')
-      await mkdir(modelDir, { recursive: true })
-      await writeFile(join(modelDir, `${slug}.model.json`), JSON.stringify(model), 'utf8')
+      await writeOutlineModel(req.params.name, slug, model)
       modelOk = true
     } catch (modelErr) {
       console.warn(`[outline] token model unavailable for ${slug} (${String(modelErr?.message || modelErr)}); returning plain note`)
@@ -2266,11 +2264,27 @@ router.get('/:name/outline', requireRead, async (req, res) => {
 // side, and its \label or the offset where a label would go. Offsets are
 // relative to the region; `regionStart` maps them into the file.
 //   GET /:name/outline-model?slug=<slug>
-async function readOutlineModel(name, slug) {
+//
+// The models are server state, not build output. They used to live under
+// `output/outlines/`, and build publication swaps `output/` wholesale, so the
+// first build after an apply took every model with it and the next preview
+// answered ENOENT. They live under the project's `.tlda/`, beside the parts
+// manifest, which no build swap touches (see projectPartsRoot).
+function outlineModelPath(name, slug) {
   if (!/^[A-Za-z0-9._-]+$/.test(String(slug || ''))) {
     throw Object.assign(new Error(`outline slug ${JSON.stringify(slug ?? null)} is not a model name`), { status: 400 })
   }
-  const file = join(getOutputDir(name), 'outlines', `${slug}.model.json`)
+  return join(liveProjectDir(name), '.tlda', 'outlines', `${slug}.model.json`)
+}
+
+async function writeOutlineModel(name, slug, model) {
+  const file = outlineModelPath(name, slug)
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(file, JSON.stringify(model), 'utf8')
+}
+
+async function readOutlineModel(name, slug) {
+  const file = outlineModelPath(name, slug)
   let model
   try { model = JSON.parse(await readFile(file, 'utf8')) } catch (error) {
     throw Object.assign(new Error(`no outline model ${slug} for ${name} (${error.code || error.message}); open the span with GET /api/projects/${name}/outline first`), { status: 404 })
