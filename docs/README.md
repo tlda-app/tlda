@@ -12,6 +12,8 @@ the release archive.
 - [Fleet agent guide](fleet-agents.md) — how agents log in, communicate, and work an obligation
 - [Cloud agent setup](cloud-fleet-workers.md) — dot/ChatGPT, Codex cloud/Work,
   and Claude cloud: connection, identity, notifications, and verification
+- [Renaming a project](renaming-a-project.md) — `tlda project rename --name`: what moves,
+  what the old name does afterwards, refusals, and finishing a rename that stopped
 - [Sandbox Git hooks](sandbox-git-hooks.md) — background branch pushes, existing
   sync exclusions, installation and failure logs
 - [Reading history and marking up chat](agent-history-and-chat-tools.md) — `thread`, `search`,

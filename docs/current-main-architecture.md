@@ -472,6 +472,33 @@ a zoomed-out level. Go zooms the main canvas out to it; a return arrow restores
 the prior view. There is no separate map document, no boxes with titles, and
 nothing to build that renders a project some other way.
 
+### Project names and former names
+
+A project's name is its identity in every store that holds it; none of them
+has a foreign key, so a rename (`POST /api/projects/:name/rename`,
+`server/lib/project-rename-operation.mjs`) rewrites each one explicitly, in
+phases: refuse before anything changes (phase 0); the server's own state under
+both names' locks, with the directory rename as the commit point (phase 1:
+`project-rename.mjs`, `project-rename-references.mjs`); each linked checkout
+through its daemon's `project-source-rename-name` (phase 2:
+`daemon/project-name-rename.mjs`, `daemon/book-item-rename.mjs`); then
+`project-renamed` to open clients (phase 3). There is no journal: every step
+reads the world and does only what is left, so the same request finishes a
+rename that stopped, and a state that is neither is refused.
+
+The old name is kept in `project.json` `formerNames`. That list is the only
+record of it, and `resolveProjectName` (`project-store.mjs`, answered by the
+project-files worker from `project-former-names.mjs`) is the only lookup: a
+current name is itself, a former name is the project holding it now, anything
+else is nothing. A rename carries the old project's own former names forward,
+so a chain resolves in one hop. Former names are reserved; two projects
+holding one is refused, not resolved. Reads under a former name redirect (308)
+to the same path under the current name; writes are refused with `renamedTo`
+(`former-name-routes.mjs`, `git-http.mjs`, proposal admission), on the Git
+transport as an `ERR` packet carrying `RenamedTo <name>`
+(`shared/project-renamed.mjs`), which a daemon reads as a `renamed` sync
+refusal. An unknown name is 404 as before.
+
 ## Fleet and agent tools
 
 Fleet state lives on the server. `mcp-server/fleet-tools.mjs` exposes
