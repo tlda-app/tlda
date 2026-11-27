@@ -370,6 +370,47 @@ A companion's imports are found in its Lake package's source directories
 `lean-toolchain` and any README under `checks/` are versioned with the
 companions a document attaches.
 
+### Editing part of a LaTeX display
+
+A LaTeX passage can be opened as an outline and edited one piece at a time:
+
+- a clause of prose;
+- one row of an `equation` or `align` display;
+- only the right-hand side of a row.
+
+Nothing outside the opened piece changes, down to the byte.
+
+**Opening an outline.** There are two ways in:
+
+- **From the paper:** highlight a passage, then choose **Extract to outline** on the highlight's source card.
+- **From the source editor:** select text in a `.tex` file, then choose **Extract to outline**. The button appears only when there is a selection in a TeX file.
+
+Either way, the canvas gets an outline shape for exactly that span. If the extract fails, the card or the editor shows the server's reason.
+
+**Choosing a depth.** The outline lists the passage's pieces in order:
+
+- **Prose:** each clause has an **open** control.
+- **Displays:** each row has **open equality**, and **open rhs** when the row has a relation such as `=` or `\le`.
+- **Labels:** a row's badge shows its `\label{…}`, or where a label could attach if the row has none.
+
+"One equality" means one display row. In a chain such as `a = b = c` written on one row, the right-hand side is everything after the first relation.
+
+**Changing the text.** Opening a piece shows its exact source text in an edit box:
+
+| Control | What it does |
+| --- | --- |
+| **preview** | Shows the change and writes nothing. |
+| **apply** | Submits the change against the revision the outline was opened at. |
+| **undo** | Restores the previous text exactly. |
+| **↻ reset** | Reloads the outline. |
+
+- **What gets submitted:** **apply** sends only the opened piece's file. Every other file is untouched, including the main file and other `\input` sections.
+- **When the source moved:** if the file changed after the outline was opened, **apply** is refused and the change is not merged. Reopen the span to continue.
+- **Undo:** it is refused if a later change has overwritten the applied text.
+- **Encoding:** a file whose bytes are not valid UTF-8 is refused too, because its other bytes could not be guaranteed unchanged.
+
+**Files marked `% edits: refused`.** Some agent configurations install a prose-edit guard that agents' file edits go through. That guard refuses an agent's direct edit to any file with `% edits: refused` near its top. The guard is part of those agent configurations, not of tlda, and tlda does not read the marker. **apply** goes through the server, which the guard does not see. The server allows **apply** only to the operator.
+
 ## Markdown documents
 
 Markdown is a versioned document format in tlda. Use it for outlines, proof

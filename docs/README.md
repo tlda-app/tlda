@@ -7,7 +7,8 @@ the release archive.
 
 - [README](../README.md) — product overview and short setup path
 - [Using tlda](using-tlda.md) — canonical user behavior: project linking and history,
-  identity, Markdown, search, agents, permissions, and local configuration
+  identity, editing part of a LaTeX display, Markdown, search, agents, permissions,
+  and local configuration
 - [Hosting tlda](hosting.md) — serving privately and deploying
 - [Fleet agent guide](fleet-agents.md) — how agents log in, communicate, and work an obligation
 - [Cloud agent setup](cloud-fleet-workers.md) — dot/ChatGPT, Codex cloud/Work,
@@ -24,7 +25,8 @@ the release archive.
 
 ## Operator reference
 
-- [Document formats](document-formats.md) — LaTeX, Markdown, Quarto, and PDF inputs
+- [Document formats](document-formats.md) — LaTeX, Markdown, Quarto, and PDF inputs;
+  chosen-depth TeX editing routes and their offset contract
 - [Drawable grids](drawable-grids.md) — figures readers enter data onto by drawing,
   how a document declares one, and how to produce the standalone copy that still
   runs when tlda does not
