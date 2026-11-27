@@ -413,14 +413,20 @@ function CardControls({ editor, paper, pages, paperRegion, onSource, onPassage }
         const tabbable = inView(right.x - 220, at.y + 4, 186, 26)
         // Left of the close control: the claim's source, one step deeper,
         // and the way back to where the reader was reading.
-        return <div className="paper-lean-card-actions" data-card={card.id} style={{ right: screenWidth - (right.x - 34), top: at.y + 4 }}>
-          {claim.view === 'interface' && <button type="button" className="paper-lean-action" tabIndex={tabbable ? 0 : -1} title="Open the Lean source and the check's evidence"
-            onClick={() => onSource(claim)}>Source</button>}
-          {claim.view === 'interface' && claimPassages(paper, pages, claim).map(passage =>
-            <button key={`${passage.project}:${passage.label}`} type="button" className="paper-lean-action" tabIndex={tabbable ? 0 : -1}
+        // The author's mapped passages take a row of their own below, so a
+        // long project:label never pushes Source off a narrow screen.
+        const passages = claim.view === 'interface' ? claimPassages(paper, pages, claim) : []
+        const passagesTabbable = inView(right.x - 220, at.y + 32, 186, 26)
+        return <>{passages.length > 0 && <div className="paper-lean-card-actions" data-card={card.id} style={{ right: screenWidth - (right.x - 34), top: at.y + 32 }}>
+          {passages.map(passage =>
+            <button key={`${passage.project}:${passage.label}`} type="button" className="paper-lean-action" tabIndex={passagesTabbable ? 0 : -1}
               data-upstream={`${passage.project}:${passage.label}`}
               title={`The passage the author mapped this claim onto, in ${passage.project} at its revision when published; not checked`}
               onClick={() => onPassage(claim, passage)}>{passage.project}:{passage.label}</button>)}
+        </div>}
+        <div className="paper-lean-card-actions" data-card={card.id} style={{ right: screenWidth - (right.x - 34), top: at.y + 4 }}>
+          {claim.view === 'interface' && <button type="button" className="paper-lean-action" tabIndex={tabbable ? 0 : -1} title="Open the Lean source and the check's evidence"
+            onClick={() => onSource(claim)}>Source</button>}
           <button type="button" className="paper-lean-action" tabIndex={tabbable ? 0 : -1} disabled={!card.returnCamera}
             title={claim.view === 'upstream' ? 'Return to the claim\'s Lean interface' : 'Return to where you were reading'}
             onClick={() => {
@@ -428,7 +434,7 @@ function CardControls({ editor, paper, pages, paperRegion, onSource, onPassage }
               editor.setCamera(card.returnCamera)
               focusDestination(claim.label)
             }}>{claim.view === 'upstream' ? 'Back to interface' : 'Back to paper'}</button>
-        </div>
+        </div></>
       })()}
       {card.references.map(reference => {
         const target = labelPoint(paper, pages, reference.label)
