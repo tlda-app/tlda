@@ -10,8 +10,14 @@
 //   "checkedAt": "<ISO time>", "ok": true, "error": "<first Lean error, with position>"?,
 //   "endpoints": [ { "label": "<tex label>", "name": "<fully qualified decl>",
 //     "statement": "<Lean's pretty-printed type>", "axioms": ["..."], "sorry": false,
-//     "error": "<first Lean error in this endpoint, with position>"? } ]
+//     "error": "<first Lean error in this endpoint, with position>"?,
+//     "mappings": [ { "project": "<project>", "label": "<its tex label>", "declaration": "<Lean name>"? } ]? } ]
 // }
+//
+// `mappings` are the author's `-- uses:` lines in the block, copied as
+// written. They say which claim of another project the author maps this
+// claim onto; they are not evidence, carry no revision, and never change
+// the endpoint's status.
 
 // The axioms every classical Lean proof may use. Anything else an endpoint
 // depends on is a named external input, shown as assumed.
@@ -40,6 +46,11 @@ export function parseLeanCheckRecord(text) {
     if (endpoint.axioms !== undefined && !(Array.isArray(endpoint.axioms) && endpoint.axioms.every(isString))) {
       return { error: `endpoint ${index} has malformed axioms` }
     }
+    if (endpoint.mappings !== undefined && !(Array.isArray(endpoint.mappings) && endpoint.mappings.every(mapping =>
+      mapping && typeof mapping === 'object' && isString(mapping.project) && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(mapping.project)
+      && isString(mapping.label) && mapping.label && (mapping.declaration === undefined || isString(mapping.declaration))))) {
+      return { error: `endpoint ${index} has malformed mappings` }
+    }
   }
   return { record }
 }
@@ -58,7 +69,7 @@ export function parseLeanCheckRecord(text) {
  * Every status carries the declaration name where one exists, and the checked
  * revision and toolchain where a record exists.
  */
-export function leanCheckStatus({ record = null, label, part = '', currentSha256, currentRevision = null, declaration = null }) {
+export function leanCheckStatus({ record = null, label, part = '', currentSha256, currentRevision = null, declaration = null, uses = [] }) {
   const endpoint = record?.endpoints.find(item => item.label === label) || null
   const base = {
     label,
@@ -74,6 +85,10 @@ export function leanCheckStatus({ record = null, label, part = '', currentSha256
     error: null,
     part: null,
     admitted: false,
+    // The author's `-- uses:` mappings as the companion states them now,
+    // whatever the status and with or without a record: statements, shown
+    // with no checked revision, beside the evidence and apart from it.
+    mappings: uses.map(({ project, label, declaration }) => ({ project, label, declaration: declaration || null })),
   }
   if (!endpoint) return { ...base, status: 'not-checked' }
   if (record.sha256 !== currentSha256) return { ...base, status: 'stale' }

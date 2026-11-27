@@ -72,7 +72,8 @@ export function companionEndpoints(content) {
     const { line, name } = found[0]
     const prefix = name.startsWith('_root_.') ? '' : namespaceAt[line - 1]
     endpoints.push({ label: block.label, startLine: block.startLine, endLine: block.endLine,
-      name: (prefix ? `${prefix}.` : '') + name.replace(/^_root_\./, '') })
+      name: (prefix ? `${prefix}.` : '') + name.replace(/^_root_\./, ''),
+      ...(block.uses?.length ? { mappings: block.uses } : {}) })
   }
   return endpoints
 }
@@ -137,6 +138,9 @@ export function checkRecord({ content, file, endpoints, messages, toolchain, rev
         ...(statement && !error ? { statement: statement.replace(/^\s*\S+\s*:\s*/s, '').trim() } : {}),
         axioms, sorry: axioms.includes('sorryAx'),
         ...(error ? { error } : {}),
+        // The author's `-- uses:` lines, carried as written: a mapping, never
+        // evidence that Lean checked anything upstream.
+        ...(endpoint.mappings ? { mappings: endpoint.mappings } : {}),
       }
     }),
   }

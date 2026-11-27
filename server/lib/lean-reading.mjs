@@ -60,8 +60,8 @@ export function readingBlocksFor({ sources, companions, associations, records = 
       const match = matchReadingQuotes(scope.text, definition.ranges, block.quotes)
       const declaration = leanBlockDeclaration(companion.content, block)
       const check = parsed?.error
-        ? { ...leanCheckStatus({ label: block.label, part: block.part, currentSha256: sha256, declaration }), error: `${leanCheckRecordPath(companion.file)}: ${parsed.error}` }
-        : leanCheckStatus({ record: parsed?.record, label: block.label, part: block.part, currentSha256: sha256, declaration })
+        ? { ...leanCheckStatus({ label: block.label, part: block.part, currentSha256: sha256, declaration, uses: block.uses }), error: `${leanCheckRecordPath(companion.file)}: ${parsed.error}` }
+        : leanCheckStatus({ record: parsed?.record, label: block.label, part: block.part, currentSha256: sha256, declaration, uses: block.uses })
       blocks.push({ path: companion.file, sha256, label: block.label, part: block.part,
         startLine: block.startLine, endLine: block.endLine, file, paperSha256, definitionLine: definition.line,
         passageLine: match.quotes[0]?.sourceLine,

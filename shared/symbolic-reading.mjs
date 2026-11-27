@@ -46,8 +46,17 @@ export function parseSymbolicBlocks(content) {
       const match = /^\s*--\s*>\s?(.*)$/.exec(line)
       return match ? [{ quote: match[1], line: block.startLine + offset + 1 }] : []
     }),
+    uses: visible.slice(block.startLine, block.endLine).flatMap(line => {
+      const use = USES.exec(line)
+      return use ? [{ project: use[1], label: use[2].trim(), ...(use[3] ? { declaration: use[3] } : {}) }] : []
+    }),
   }))
 }
+
+// `-- uses: \ref{<project>:<label>} <Declaration>` inside a block: the
+// author's statement that this claim rests on another project's labelled
+// claim, through that declaration. An author mapping, never Lean evidence.
+const USES = /^\s*--\s*uses:\s*\\ref\{([A-Za-z0-9][A-Za-z0-9_-]*):([^{}]+)\}\s*([^\s]+)?\s*$/
 
 // A header identifies the TeX scope. Consecutive quote lines may describe one
 // proof, but a later quote introducing a new declaration starts a new reading.
