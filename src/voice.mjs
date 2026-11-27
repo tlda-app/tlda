@@ -2895,6 +2895,37 @@ let _deepgramRelayConnected = false
 let _deepgramRecognizerStatus = null // authoritative connected|idle|error from the bridge
 let _deepgramRecognizerRelay = null  // relay socket that delivered the status
 let _deepgramHardFailure = null      // explicit local nonrecoverable evidence only
+// Browser device IDs are origin-local. Pin the choice for one dictation so
+// reconnecting an existing session cannot silently pick a newly saved input.
+const VOICE_INPUT_KEY = 'tlda:device-pref:voice-input'
+let _sessionVoiceInput = ''
+let _unsavedVoiceInput = null
+let _checkActiveVoiceInput = null
+const _voiceInputListeners = new Set()
+export function preferredVoiceInput() {
+  if (_unsavedVoiceInput !== null) return _unsavedVoiceInput
+  try { return localStorage.getItem(VOICE_INPUT_KEY) || '' } catch { return '' }
+}
+export function chooseVoiceInput(id) {
+  try {
+    localStorage.setItem(VOICE_INPUT_KEY, id)
+    _unsavedVoiceInput = null
+  } catch { _unsavedVoiceInput = id }
+  notifyVoiceInput()
+}
+export function subscribeVoiceInput(listener) {
+  _voiceInputListeners.add(listener)
+  return () => _voiceInputListeners.delete(listener)
+}
+function notifyVoiceInput() { for (const listener of _voiceInputListeners) listener() }
+export function voiceInputObservation() {
+  const track = deepgramMicTrack()
+  return {
+    active: track && track.readyState !== 'ended' ? { label: track.label, id: track.getSettings?.().deviceId } : null,
+    savedForTabOnly: _unsavedVoiceInput !== null,
+    error: _backend === 'deepgram' && _recording ? _deepgramHardFailure : null,
+  }
+}
 let _deepgramMicAttempt = 0          // exact owner of async mic-start publication
 let _deepgramPcmPaused = false
 let _deepgramRecoveringEpoch = null
@@ -4087,6 +4118,7 @@ function micWatchdogAction(ctxState) {
 async function startDeepgramMic() {
   if (_deepgramStream || !_recording) return
 
+  const requestedInput = _sessionVoiceInput
   const micAttempt = ++_deepgramMicAttempt
   const micStartPhase = (phase, detail = {}) => vlog('mic native start phase', {
     micAttempt,
@@ -4097,17 +4129,24 @@ async function startDeepgramMic() {
   try {
     micStartPhase('get-user-media-request')
     const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, sampleRate: 16000, echoCancellation: true, noiseSuppression: true }
+      audio: {
+        channelCount: 1, sampleRate: 16000, echoCancellation: true, noiseSuppression: true,
+        ...(requestedInput && { deviceId: { exact: requestedInput } }),
+      }
     })
     if (micAttempt !== _deepgramMicAttempt || !_recording) {
       stream.getTracks().forEach(track => track.stop())
       return
     }
+    const resolvedTrack = deepgramMicTrack(stream)
+    const resolvedSettings = resolvedTrack?.getSettings?.() || null
+    if (requestedInput && resolvedSettings?.deviceId !== requestedInput) {
+      stream.getTracks().forEach(track => track.stop())
+      throw new DOMException('Browser did not confirm the selected microphone', 'OverconstrainedError')
+    }
     _deepgramStream = stream
-    const resolvedTrack = deepgramMicTrack(_deepgramStream)
     _micTrackLabel = resolvedTrack?.label || null
     _micSawNonZeroPcm = false
-    const resolvedSettings = resolvedTrack?.getSettings?.() || null
     if (deepgramTrackHasLiveInput(_deepgramStream)) {
       _lastMicFrameTime = Date.now()
     }
@@ -4120,16 +4159,32 @@ async function startDeepgramMic() {
       sampleRate: resolvedSettings?.sampleRate ?? null,
       channelCount: resolvedSettings?.channelCount ?? null,
     })
+    if (requestedInput) {
+      // Some routes change without ending the old track. A browser-reported
+      // change away from the exact input must also stop capture.
+      _checkActiveVoiceInput = () => {
+        if (_deepgramStream !== stream || resolvedTrack.getSettings?.().deviceId === requestedInput) return
+        _deepgramHardFailure = 'selected microphone unavailable'
+        _voiceHealthLabel = _deepgramHardFailure
+        stopDeepgramMic()
+        showHud(_deepgramHardFailure, '#c87070')
+      }
+      navigator.mediaDevices.addEventListener?.('devicechange', _checkActiveVoiceInput)
+    }
     _deepgramHardFailure = null
+    notifyVoiceInput()
   } catch (err) {
     micStartPhase('get-user-media-rejected', { error: err?.name || 'UnknownError' })
     recordingTranscriptError('Transcription could not access the microphone; the recording is still available.')
     console.error('voice: deepgram mic access failed', err)
     const failure = await classifyMicFailure(err)
     if (micAttempt !== _deepgramMicAttempt) return
-    _deepgramHardFailure = failure.label
+    _deepgramHardFailure = requestedInput && failure.kind !== 'denied' &&
+      (err?.name === 'NotFoundError' || err?.name === 'OverconstrainedError')
+      ? 'selected microphone unavailable' : failure.label
+    notifyVoiceInput()
     _voiceHealthLabel = _deepgramHardFailure
-    showHud(failure.label, '#c87070')
+    showHud(_deepgramHardFailure, '#c87070')
     fadeHud(5000)
     return
   }
@@ -4146,6 +4201,8 @@ async function startDeepgramMic() {
       if (_recording) showRecordingHud()
     }
     track.onunmute = () => {
+      _checkActiveVoiceInput?.()
+      if (!_deepgramStream) return
       _lastMicFrameTime = Date.now()
       vlog('mic track unmuted', { label: track.label || null, readyState: track.readyState || null })
       _voiceHealthLabel = deepgramHealthLabel()
@@ -4168,7 +4225,11 @@ async function startDeepgramMic() {
   micStartPhase('audio-context-created', { state: _deepgramContext.state })
   if (_deepgramContext.state === 'suspended') {
     micStartPhase('audio-context-resume')
-    await _deepgramContext.resume()
+    try { await _deepgramContext.resume() } catch (err) {
+      if (micAttempt !== _deepgramMicAttempt) return
+      throw err
+    }
+    if (micAttempt !== _deepgramMicAttempt) return
     micStartPhase('audio-context-resumed', { state: _deepgramContext.state })
   }
   micStartPhase('media-stream-source-create')
@@ -4186,6 +4247,7 @@ async function startDeepgramMic() {
     await _deepgramContext.audioWorklet.addModule(`${import.meta.env?.BASE_URL ?? '/'}deepgram-capture-worklet.js`)
     micStartPhase('audio-worklet-module-loaded')
   } catch (err) {
+    if (micAttempt !== _deepgramMicAttempt) return
     micStartPhase('audio-worklet-module-rejected', { error: err?.name || 'UnknownError' })
     recordingTranscriptError('Transcription could not start audio capture; the recording is still available.')
     vlog('audioWorklet.addModule failed', { err: err?.message })
@@ -4198,7 +4260,7 @@ async function startDeepgramMic() {
   }
   // addModule is async — a stop or backend switch may have torn the context
   // down while we awaited. Bail rather than build a node on a dead context.
-  if (!_deepgramContext || !_deepgramStream) {
+  if (micAttempt !== _deepgramMicAttempt) {
     micStartPhase('cancelled-after-worklet-load')
     return
   }
@@ -4355,6 +4417,10 @@ function stopDeepgramMic() {
     _deepgramContext.close().catch(e => console.warn('[voice] AudioContext close failed:', e.message))
     _deepgramContext = null
   }
+  if (_checkActiveVoiceInput) {
+    navigator.mediaDevices.removeEventListener?.('devicechange', _checkActiveVoiceInput)
+    _checkActiveVoiceInput = null
+  }
   if (_deepgramStream) {
     for (const track of _deepgramStream.getTracks()) {
       track.onended = null
@@ -4364,6 +4430,7 @@ function stopDeepgramMic() {
     }
     _deepgramStream = null
   }
+  notifyVoiceInput()
 }
 
 // --- Voice evidence: one record per sent message ---
@@ -4596,6 +4663,11 @@ function startRecording() {
   if (_recording) return
   if (_backend === 'none') return   // no backend enabled — voice is off
   if (_backend === 'chrome' && !SpeechRecognition) return
+  if (_backend === 'chrome' && preferredVoiceInput()) {
+    showHud('Browser dictation needs System default', '#c87070')
+    fadeHud(5000)
+    return
+  }
 
   // No guard on having a target: recording can run targetless. With no
   // accumulator/textarea, fillTextarea discards the stream until a target is
@@ -4625,6 +4697,7 @@ function startRecording() {
   _serviceUnavailableRetries = 0
 
   if (_backend === 'deepgram') {
+    if (!_deepgramStream) _sessionVoiceInput = preferredVoiceInput()
     connectDeepgramBridge(_deepgramRelayGeneration)
     startDeepgramMic()
     // Ensure Deepgram session is started (may have been stopped by hardResetVoice)
@@ -4740,7 +4813,7 @@ async function hardResetVoice({ keepDeepgramMic = false } = {}) {
   hideHealthDot()
   // Force the browser to drop and reacquire the microphone at the OS level.
   // Skip for whisper-stream (captures mic via SDL) and deepgram (manages its own stream).
-  if (_backend !== 'whisper-stream' && _backend !== 'deepgram') {
+  if (_backend !== 'whisper-stream' && _backend !== 'deepgram' && !preferredVoiceInput()) {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
       for (const track of stream.getTracks()) {

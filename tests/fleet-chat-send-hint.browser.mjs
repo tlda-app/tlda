@@ -10,7 +10,7 @@ import { syncSchema } from '../server/lib/sync-rooms.mjs'
 
 // Load the built app into a disposable canvas. Collect the actual browser's
 // fleet requests. The only listener serves the stock AudioWorklet for the fake mic.
-async function openChat(t, width) {
+async function openChat(t, width, installMedia) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH,
     args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] })
   const context = await browser.newContext({ viewport: { width, height: 820 }, hasTouch: true, permissions: ['microphone'] })
@@ -47,7 +47,7 @@ async function openChat(t, width) {
     } else if (path === '/voice/deepgram-sdk') {
       voice.socket = ws
       ws.onMessage(raw => {
-        if (typeof raw !== 'string') { voice.audio = true; return }
+        if (typeof raw !== 'string') { voice.audio = true; voice.onFrame?.(raw); return }
         const frame = JSON.parse(raw)
         voice.frames.push(frame.type)
         if (frame.epoch != null) {
@@ -85,6 +85,7 @@ async function openChat(t, width) {
       pages: [{ file: 'example-page-1.svg', width: 620, height: 860 }],
     } })
     if (path === '/example-page-1.svg') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 620 860"/>' })
+    if (path === '/api/voice/backends') return route.fulfill({ json: { backends: [{ value: 'deepgram-sdk', label: 'Deepgram', available: true }] } })
     if (path === '/api/voice/deepgram-sdk/start') return route.fulfill({ json: { ok: true } })
     if (path === '/api/fleet-table') return route.fulfill({ json: { agents: [actor, recipient] } })
     const asset = resolve(dist, '.' + path)
@@ -92,6 +93,7 @@ async function openChat(t, width) {
     return route.fulfill({ status: 404 })
   })
   await page.addInitScript(() => { localStorage.setItem('tlda-device-id', 'device-control'); localStorage.setItem('fleet-hud-expanded', '1') })
+  if (installMedia) await page.addInitScript(installMedia)
   await page.goto(origin + '/?project=control&pw=1&name=control')
   await page.waitForFunction(() => window.__tldraw_editor__ && window.__tldaCameraRestoredAt)
   await page.evaluate(() => {
@@ -126,6 +128,184 @@ async function assertEventually(check, message, timeout = 3000) {
   while (!await check() && Date.now() < end) await new Promise(r => setTimeout(r, 20))
   assert.ok(await check(), message)
 }
+
+// Two generated signals go through the stock worklet and relay path. The test
+// checks the signal in memory; it stores only the input class, never audio.
+function installPickerInputs() {
+  const f = window.pickerMic = {
+    permission: 'prompt', requests: [], tracks: [], wireless: true, wrongRoute: false,
+  }
+  window.SpeechRecognition = class {
+    start() { f.browserStarts = (f.browserStarts || 0) + 1 }
+    stop() {}
+    abort() {}
+  }
+  const names = { tablet: 'Built-in tablet microphone', wireless: 'Bluetooth headset' }
+  const query = navigator.permissions.query.bind(navigator.permissions)
+  navigator.permissions.query = d => d.name === 'microphone' ? Promise.resolve({ state: f.permission }) : query(d)
+  navigator.mediaDevices.enumerateDevices = async () => f.permission !== 'granted'
+    ? [{ kind: 'audioinput', deviceId: '', label: '' }]
+    : ['default', 'tablet', ...(f.wireless ? ['wireless'] : [])].map(deviceId => ({
+      kind: 'audioinput', deviceId, label: names[deviceId] || 'Default input',
+    }))
+  navigator.mediaDevices.getUserMedia = async ({ audio }) => {
+    const exact = audio?.deviceId?.exact
+    f.requests.push(exact || 'system')
+    if (f.permission === 'denied') throw new DOMException('Denied', 'NotAllowedError')
+    if (exact === 'wireless' && !f.wireless) throw new DOMException('Missing input', 'NotFoundError')
+    f.permission = 'granted'
+    const id = f.wrongRoute ? 'tablet' : exact || 'tablet'
+    const ctx = new AudioContext()
+    const signal = ctx.createConstantSource()
+    signal.offset.value = id === 'tablet' ? -0.25 : 0.5
+    const destination = ctx.createMediaStreamDestination()
+    signal.connect(destination); signal.start(); await ctx.resume()
+    const stream = destination.stream
+    const track = stream.getAudioTracks()[0]
+    const settings = track.getSettings.bind(track)
+    Object.defineProperty(track, 'getSettings', { value: () => ({ ...settings(), deviceId: f.changedId || id }) })
+    Object.defineProperty(track, 'label', { value: names[id] })
+    f.tracks.push(track)
+    return stream
+  }
+}
+
+async function openMicSettings(page) {
+  await page.getByRole('button', { name: 'Open table of contents' }).tap()
+  await page.locator('.doc-panel-tab--gear').tap()
+  const section = page.locator('[aria-controls="prefs-section-voice"]')
+  if (await section.getAttribute('aria-expanded') === 'false') await section.tap()
+  const picker = page.getByRole('combobox', { name: 'Dictation microphone' })
+  await picker.waitFor()
+  return picker
+}
+
+test('the touch voice picker routes two distinct signals, preserves the live draft and remembers the next input', async t => {
+  const { page, field, chat, voice, requests } = await openChat(t, 800, installPickerInputs)
+  const heard = new Set()
+  let returnFinal = false
+  voice.onFrame = chunk => {
+    const sample = chunk.readInt16LE(chunk.length - 2)
+    if (sample < -5000) heard.add('tablet')
+    if (sample > 10000) {
+      heard.add('wireless')
+      if (returnFinal) {
+        returnFinal = false
+        voice.socket.send(JSON.stringify({ type: 'transcript', epoch: voice.epoch, text: 'receiver test', is_final: true }))
+      }
+    }
+  }
+  const mic = chat.locator('.fleet-composer-mic-toggle')
+  const draft = 'keep this draft'
+  await field.fill(draft)
+  let picker = await openMicSettings(page)
+  assert.equal(await picker.inputValue(), '')
+  assert.deepEqual(await picker.locator('option').allTextContents(), ['System default'])
+  assert.equal((await picker.boundingBox()).height >= 40, true)
+  assert.equal(await page.evaluate(() => window.pickerMic.requests.length), 0)
+  await field.tap()
+  await mic.tap()
+  await assertEventually(() => heard.has('tablet'), 'negative signal from default input')
+  picker = await openMicSettings(page)
+  const status = page.locator('.prefs-microphone-status')
+  await assertEventually(async () => (await status.innerText()).includes('Active input · Built-in tablet microphone'), 'actual current input')
+  await picker.selectOption('wireless')
+  assert.match(await status.innerText(), /Active input · Built-in tablet microphone/)
+  assert.deepEqual(await page.evaluate(() => window.pickerMic.requests), ['system'])
+  assert.ok(await page.evaluate(() => window.pickerMic.tracks[0].readyState === 'live'))
+  await field.tap()
+  await mic.tap()
+  await mic.tap()
+  await assertEventually(() => heard.has('wireless'), 'positive signal from selected external input')
+  picker = await openMicSettings(page)
+  assert.match(await status.innerText(), /Active input · Bluetooth headset/)
+  assert.equal(await field.inputValue(), draft)
+  returnFinal = true
+  await assertEventually(async () => (await field.inputValue()).includes('receiver test'), 'the selected signal drove a fixture final to the composer')
+  assert.ok(!requests.some(r => r.type === 'prefs-set' && JSON.stringify(r).includes('wireless')))
+  await page.reload()
+  await page.waitForFunction(() => window.__tldraw_editor__ && window.__tldaCameraRestoredAt)
+  picker = await openMicSettings(page)
+  assert.equal(await picker.inputValue(), 'wireless')
+  assert.equal(await page.evaluate(() => window.pickerMic.requests.length), 0)
+})
+
+test('voice picker keeps a missing, mismatched or denied explicit input off until System default is chosen', async t => {
+  const { page, field, chat, voice } = await openChat(t, 800, installPickerInputs)
+  const mic = chat.locator('.fleet-composer-mic-toggle')
+  await page.evaluate(() => { window.pickerMic.permission = 'granted' })
+  let picker = await openMicSettings(page)
+  await picker.selectOption('wireless')
+  await field.tap()
+  await mic.tap()
+  await assertEventually(() => voice.audio, 'selected input capturing before unplug')
+  await page.evaluate(() => {
+    const f = window.pickerMic
+    f.wireless = false
+    navigator.mediaDevices.dispatchEvent(new Event('devicechange'))
+    const track = f.tracks.at(-1)
+    track.stop(); track.dispatchEvent(new Event('ended'))
+  })
+  await page.waitForFunction(() => window.pickerMic.requests.length === 2)
+  picker = await openMicSettings(page)
+  const status = page.locator('.prefs-microphone-status')
+  assert.equal(await picker.inputValue(), 'wireless')
+  assert.match(await picker.locator('option:checked').innerText(), /not listed/)
+  assert.match(await status.innerText(), /selected microphone unavailable/)
+  assert.match(await status.innerText(), /Active input · None/)
+  await field.tap(); await mic.tap()
+  await page.evaluate(() => { window.pickerMic.wireless = true; window.pickerMic.wrongRoute = true })
+  await mic.tap()
+  await page.waitForFunction(() => window.pickerMic.tracks.length === 2 && window.pickerMic.tracks[1].readyState === 'ended')
+  await mic.tap()
+  await page.evaluate(() => { window.pickerMic.permission = 'denied'; window.pickerMic.wrongRoute = false })
+  await mic.tap()
+  picker = await openMicSettings(page)
+  await assertEventually(async () => /denied/i.test(await status.innerText()), 'explicit permission refusal is visible')
+  assert.deepEqual(await page.evaluate(() => window.pickerMic.requests), ['wireless', 'wireless', 'wireless', 'wireless'])
+  await picker.selectOption('')
+  await page.evaluate(() => { window.pickerMic.permission = 'granted' })
+  await field.tap(); await mic.tap(); await mic.tap()
+  await page.waitForFunction(() => window.pickerMic.requests.at(-1) === 'system' && window.pickerMic.tracks.at(-1).readyState === 'live')
+  await mic.tap()
+})
+
+test('Browser dictation requires System default and discloses that it cannot identify its active input', async t => {
+  const { page, field, chat } = await openChat(t, 800, installPickerInputs)
+  const mic = chat.locator('.fleet-composer-mic-toggle')
+  await page.evaluate(() => { window.pickerMic.permission = 'granted' })
+  let picker = await openMicSettings(page)
+  await picker.selectOption('wireless')
+  const backend = page.locator('#prefs-section-voice select').first()
+  await backend.selectOption('chrome')
+  await page.getByText(/Browser dictation uses System default/).waitFor()
+  await field.tap(); await mic.tap()
+  await page.locator('#voice-hud').getByText('Browser dictation needs System default').waitFor()
+  assert.equal(await page.evaluate(() => window.pickerMic.browserStarts || 0), 0)
+  picker = await openMicSettings(page)
+  await picker.selectOption('')
+  await field.tap(); await mic.tap()
+  await page.waitForFunction(() => window.pickerMic.browserStarts === 1)
+  assert.equal(await page.evaluate(() => window.pickerMic.requests.length), 0)
+  await mic.tap()
+})
+
+test('an explicit microphone stops if the browser changes a live track to another reported input', async t => {
+  const { page, field, chat, voice } = await openChat(t, 800, installPickerInputs)
+  await page.evaluate(() => { window.pickerMic.permission = 'granted' })
+  const picker = await openMicSettings(page)
+  await picker.selectOption('wireless')
+  await field.tap(); await chat.locator('.fleet-composer-mic-toggle').tap()
+  await assertEventually(() => voice.audio, 'confirmed input reached relay')
+  await page.evaluate(() => {
+    window.pickerMic.changedId = 'tablet'
+    navigator.mediaDevices.dispatchEvent(new Event('devicechange'))
+  })
+  assert.equal(await page.evaluate(() => window.pickerMic.tracks[0].readyState), 'ended')
+  await openMicSettings(page)
+  assert.match(await page.locator('.prefs-microphone-status').innerText(), /selected microphone unavailable/)
+  assert.deepEqual(await page.evaluate(() => window.pickerMic.requests), ['wireless'])
+})
 
 for (const [width, pointer] of [[768, 'touch'], [1180, 'pen']]) {
   test(`the right-hand chat hint sends exactly once at ${width}px by ${pointer}`, async t => {

@@ -518,6 +518,11 @@ html[data-theme="dark"] .agent-indicator[data-agent="todd"].agent-stale {
   border-radius: 3px;
   background: white;
 }
+.prefs-microphone-select { max-width: 100%; }
+.prefs-microphone-status { white-space: normal; overflow-wrap: anywhere; }
+@media (any-pointer: coarse) {
+  .prefs-microphone-select { min-height: 40px; }
+}
 .prefs-color-swatch {
   width: 14px;
   height: 14px;

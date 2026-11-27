@@ -20,6 +20,7 @@ import {
 import { useFleetAgentsSelection, useFleetChatAgents, useFleetIdentity } from '../fleet-data-adapter'
 // @ts-ignore — vanilla JS module
 import { getDeviceId, subscribe as subscribeFleet } from '../fleet/fleet-data.mjs'
+import { VoiceMicrophonePicker } from './VoiceMicrophonePicker'
 import { createVoiceBackendProbe, type VoiceBackendOption } from '../voiceBackendProbe'
 import { agentDisplayLabel } from '../shapes/fleet-utils'
 // @ts-ignore - vanilla JS module
@@ -79,7 +80,7 @@ const PREFS_SEARCH_TEXT: Record<PrefsSectionId, string> = {
   account: 'account user identity switch classroom device transfer',
   appearance: 'appearance theme colour color scheme dark light system one fog lilac warm power mono blue text font size',
   workspace: 'workspace agents project all chat default dm quiet tools only link previews eye hover click document panel toc button table of contents',
-  voice: 'voice backend off browser deepgram toggle shortcut right shift f18 submit phrases dictation destination editor note color',
+  voice: 'voice microphone audio input system default bluetooth backend off browser deepgram toggle shortcut right shift f18 submit phrases dictation destination editor note color',
   advanced: 'advanced devices rename per device override global line height faint opacity chrome content touch target editor vim follow build save cmd click local texsync layout height rail column preferred minimum margin aspect snap strength nudge tool output fold bash write markdown diff thread search cards messages compact toc hover region ribbon provenance pen tool circle wheel response curve radio subtitles dwell notifications browser bots self check countdown meter deepgram idle cutoff preroll resume rms offline buffer endpointing utterance',
 }
 
@@ -609,6 +610,10 @@ export function PrefsTab({
             )}
           </select>
         </PrefSubsection>
+
+        {(prefs.voiceBackend === 'deepgram-sdk' || prefs.voiceBackend === 'chrome') && <PrefSubsection title="Dictation microphone">
+          <VoiceMicrophonePicker browserManaged={prefs.voiceBackend === 'chrome'} />
+        </PrefSubsection>}
 
         {voiceEnabled && (
           <>
