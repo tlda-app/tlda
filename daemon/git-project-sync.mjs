@@ -858,9 +858,16 @@ export function createGitProjectSync({
           // Declared members: content no walk can find, because nothing in the text
           // refers to it. Reported when a declaration names something absent, rather
           // than silently adding a path that is not there.
+          // A declared directory contributes the files under it, read from the
+          // immutable tree, minus whatever `.closure` excludes inside it. A
+          // revision holds files; the directory itself is never a member.
+          const excludedByConfig = file => closureConfig.excludes.some(prefix => file === prefix || file.startsWith(prefix + '/'))
           for (const declared of closureConfig.includes) {
-            if (fs.existsSync(path.join(extracted, declared))) live.add(declared)
-            else log.info?.(`${project}: .closure declares ${declared} a member, but it is not in the settled tree — leaving it out`)
+            const declaredFiles = treeEntries.get(declared)?.type === 'tree'
+              ? [...treeEntries].filter(([file, entry]) => entry.type !== 'tree' && file.startsWith(declared + '/') && !excludedByConfig(file)).map(([file]) => file)
+              : fs.existsSync(path.join(extracted, declared)) ? [declared] : []
+            for (const file of declaredFiles) live.add(file)
+            if (!declaredFiles.length) log.info?.(`${project}: .closure declares ${declared} a member, but it is not in the settled tree — leaving it out`)
           }
           if (deadItems.length) {
             log.info?.(`${project}: ${candidate} is the live root; ${deadItems.length} other manifest item(s) are dead for it and are not traversed`)
@@ -995,6 +1002,9 @@ export function createGitProjectSync({
         if (isBookLevelPath(member)) continue
         const entry = committedEntry(member)
         if (!entry) throw new Error(`${project}: immutable closure member is absent: ${member}`)
+        // Git expands a directory entry written without its trailing slash by
+        // joining names with no separator (`pkg` + `A.lean` = `pkgA.lean`).
+        if (entry.type === 'tree') throw new Error(`${project}: closure member ${member} is a directory, and a revision holds only files; refusing rather than writing it as one tree entry`)
         revisionEntries.set(member, entry)
       }
       for (const [file, entry] of baseTreeEntries) {
