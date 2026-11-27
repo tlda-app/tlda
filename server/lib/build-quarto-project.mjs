@@ -726,7 +726,10 @@ export async function buildQuartoProject(name, log = console.log, {
   // the slides builder uses.
   const deck = linkedDeck({ outputDir, pages: toc.pages, declaredRoots: toc.entries.filter(entry => entry.built).map(entry => entry.root) })
   const companionFile = READER_COMPANION_FILE
-  if (readerRoots.length) {
+  // A deck root that failed with nothing retained before it has no pair to
+  // check: its own failure, in rootFailures, is what this build reports.
+  const readerRootFailedUnlinked = !deck && rootFailures.some(failure => readerRoots.includes(failure.root))
+  if (readerRoots.length && !readerRootFailedUnlinked) {
     const companion = readReaderCompanion(outputDir)
     if (!deck || !companion || companion.sourceRevision !== deck.pages[0].build.sourceRevision
         || companion.buildId !== deck.pages[0].build.buildId || companion.root !== readerRoots[0]

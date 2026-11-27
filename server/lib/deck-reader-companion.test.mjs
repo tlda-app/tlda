@@ -232,7 +232,7 @@ test('missing profile, missing reader figure, wrong reader format and non-deck p
     const f = fixture(t)
     if (marker === 'MISSING_PROFILE') rmSync(join(f.repo, '_quarto-reader.yml'))
     const revision = f.commit('VERSION_BAD', true, marker)
-    await assert.rejects(f.build(revision), pattern)
+    await refused(f.build(revision), pattern)
     assert.equal(retainedArtifact(f.name, f.root, 'main', { storeRoot: f.storeRoot }), null)
     assert.equal(readReaderCompanion(f.outputDir), null)
   })
