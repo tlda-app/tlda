@@ -741,6 +741,54 @@ export function toggleHighlightDebug(): boolean {
 }
 
 /**
+ * The selection's exact source span -> GET /outline (which writes the token
+ * model) -> an `outline` shape bound to that model, beside the highlight.
+ * Columns come from the resolved lines when the resolver gave them; a line
+ * without them contributes its whole content. On failure the card's header
+ * says what the server answered.
+ */
+export async function extractToOutline(
+  editor: Editor,
+  projectName: string,
+  file: string,
+  lines: Array<{ line: number; content?: string; hlStart?: number; hlEnd?: number }>,
+  bounds: { minX: number; minY: number; maxX: number; maxY: number },
+  status?: HTMLElement,
+): Promise<TLShapeId | null> {
+  const first = lines[0]
+  const last = lines[lines.length - 1]
+  const qs = new URLSearchParams({
+    startLine: String(first.line),
+    startCol: String(first.hlStart ?? 0),
+    endLine: String(last.line),
+    endCol: String(last.hlEnd ?? (last.content ?? '').length),
+    file,
+  })
+  const url = `${serverBase()}/api/projects/${encodeURIComponent(projectName)}/outline?${qs}`
+  let body: any = null
+  try {
+    const resp = await fetch(url)
+    body = await resp.json().catch(() => null)
+    if (!resp.ok || !body?.slug) {
+      const why = body?.error || (resp.ok ? 'the passage has no token model (the outline could not partition it exactly)' : `HTTP ${resp.status}`)
+      if (status) status.textContent = `Extract to outline failed: ${why}`
+      log.warn('outline-hl', 'extract failed', { status: resp.status, why })
+      return null
+    }
+  } catch (error: any) {
+    if (status) status.textContent = `Extract to outline failed: ${String(error?.message || error)}`
+    return null
+  }
+  const id = createShapeId()
+  editor.createShape({
+    id, type: 'outline' as any,
+    x: bounds.maxX + 24, y: bounds.minY,
+    props: { w: 460, h: 520, doc: projectName, slug: body.slug },
+  } as any)
+  return id
+}
+
+/**
  * Show a transient source context card near a highlight.
  * Displays the resolved tex source lines with the matched region highlighted.
  * Also used on hover (browse tool) — call showSourceContextCardForShape for that.
@@ -804,6 +852,25 @@ function showSourceContextCard(
       openSource(projectName, file, first.line)
     })
     header.appendChild(editBtn)
+  }
+
+  // "Extract to outline": the exact highlighted span, opened as an outline
+  // whose tokens can be opened one at a time (a clause, one equality, or its
+  // right-hand side) and edited with preview, apply and undo.
+  if (file && first.line && projectName) {
+    const outlineBtn = document.createElement('button')
+    outlineBtn.textContent = 'Extract to outline'
+    outlineBtn.title = 'Extract this passage to an outline you can open at a chosen depth'
+    outlineBtn.className = 'hl-source-card-extract'
+    Object.assign(outlineBtn.style, {
+      background: 'none', border: '1px solid rgba(127,127,127,0.35)', borderRadius: '4px', cursor: 'pointer',
+      fontSize: '11px', opacity: '0.7', padding: '0 5px', marginLeft: '6px',
+    })
+    outlineBtn.addEventListener('click', (e) => {
+      e.stopPropagation()
+      void extractToOutline(editor, projectName, file, highlighted.length > 0 ? highlighted : displayLines, bounds, headerLabel)
+    })
+    header.appendChild(outlineBtn)
   }
 
   card.appendChild(header)

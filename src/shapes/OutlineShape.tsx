@@ -74,6 +74,9 @@ export function OutlineComponent({ shape }: { shape: any }) {
   const [dragKey, setDragKey] = useState<string | null>(null)
   const [dropIdx, setDropIdx] = useState<number | null>(null)
   const rowRefs = useRef<Map<string, HTMLElement>>(new Map())
+  // Chosen depth: the model's display parts, and the one token opened for editing.
+  const [depth, setDepth] = useState<DepthModel | null>(null)
+  const [opened, setOpened] = useState<Opened | null>(null)
 
   const load = useCallback(() => {
     setStatus('loading')
@@ -82,6 +85,8 @@ export function OutlineComponent({ shape }: { shape: any }) {
         if (!r.ok) throw new Error(`outline-model ${r.status}`)
         const j = await r.json()
         setRows(parseOutlineMd(j.markdown || ''))
+        setDepth({ revision: j.revision || null, displays: Array.isArray(j.displays) ? j.displays : [] })
+        setOpened(null)
         setStatus('ready')
         setDirty(false)
         setApply(null)
@@ -256,12 +261,21 @@ export function OutlineComponent({ shape }: { shape: any }) {
                         />
                       )}
                     </span>
+                    {r.id && r.kind === 'clause' && (
+                      <span className="ol-handle ol-open" style={{ ...hoverShow, cursor: 'pointer', color: dim, fontSize: 11 }}
+                        onPointerDown={(e) => { stopEventPropagation(e); setOpened(openToken({ leaf: r.id! }, r.body, depth)) }}
+                        title="Open this clause to edit it">open</span>
+                    )}
                     {/* row actions */}
                     <span className="ol-handle" style={{ ...hoverShow, display: 'flex', gap: 4, color: dim }}>
                       <span className="ol-ins" style={{ cursor: 'pointer' }} onPointerDown={(e) => { stopEventPropagation(e); insertAfter(i) }} title="Insert below">＋</span>
                       <span className="ol-del" style={{ cursor: 'pointer' }} onPointerDown={(e) => { stopEventPropagation(e); toggleDelete(r.key) }} title={r.deleted ? 'Undo delete' : 'Delete'}>×</span>
                     </span>
                   </div>
+                  {r.id && r.kind === 'display' && (
+                    <DisplayParts display={depth?.displays.find((d) => d.leaf === r.id)} level={r.level}
+                      onOpen={(open, text) => setOpened(openToken(open, text, depth))} />
+                  )}
                 </div>
               ))}
               {dropIdx === rows.length && dragKey && <div style={{ height: 2, background: 'rgba(124,58,237,0.7)', margin: '0 8px' }} />}
@@ -273,6 +287,10 @@ export function OutlineComponent({ shape }: { shape: any }) {
             <pre style={{ margin: 0, padding: 10, fontSize: 11.5, fontFamily: '"SF Mono", Menlo, monospace', whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: 'var(--text,#1a1a1a)' }}>{emitMd(rows)}</pre>
           )}
         </div>
+
+        {opened && status === 'ready' && (
+          <OpenedPanel doc={doc} slug={slug} opened={opened} setOpened={setOpened} />
+        )}
 
         {/* footer / apply */}
         <div style={{ flexShrink: 0, borderTop: '1px solid rgba(127,127,127,0.12)', padding: '5px 8px', display: 'flex', alignItems: 'center', gap: 8, fontSize: 11, color: dim }}>
@@ -291,6 +309,105 @@ export function OutlineComponent({ shape }: { shape: any }) {
         </div>
       </div>
     </HTMLContainer>
+  )
+}
+
+type Part = { start: number; end: number; text: string } | null
+type DisplayRow = { index: number; row: Part; lhs: Part; relation: Part; rhs: Part; label: (Part & { key: string }) | null; attach: number | null }
+type Display = { leaf: string; env: string | null; rows: DisplayRow[] }
+type DepthModel = { revision: string | null; displays: Display[] }
+type OpenSpec = { leaf: string; row?: number; part?: 'row' | 'rhs' | 'lhs' }
+type Opened = {
+  open: OpenSpec; what: string; original: string; text: string; revision: string | null
+  label: string | null; preview?: any; applied?: any; undone?: any; error?: string; busy?: boolean
+}
+
+function openToken(open: OpenSpec, text: string, depth: DepthModel | null): Opened {
+  const display = open.row !== undefined ? depth?.displays.find((d) => d.leaf === open.leaf) : null
+  const row = display?.rows[open.row ?? -1]
+  const label = row ? (row.label ? `\\label{${row.label.key}}` : 'no label — a label can attach after this row') : null
+  const what = open.row === undefined ? 'clause' : open.part === 'rhs' ? `right-hand side of row ${open.row + 1}` : `equality, row ${open.row + 1}`
+  return { open, what, original: text, text, revision: depth?.revision || null, label }
+}
+
+const mono: React.CSSProperties = { fontFamily: '"SF Mono", Menlo, monospace', fontSize: 11.5 }
+
+function DisplayParts({ display, level, onOpen }: { display?: Display; level: number; onOpen: (open: OpenSpec, text: string) => void }) {
+  if (!display || !display.rows.length) return null
+  const dim = 'rgba(127,127,127,0.55)'
+  return (
+    <div className="ol-display-parts" style={{ paddingLeft: 24 + (level + 1) * 16, paddingRight: 8, paddingBottom: 2 }}>
+      {display.rows.map((row) => (
+        <div key={row.index} className="ol-eq-row" style={{ display: 'flex', alignItems: 'baseline', gap: 6, ...mono }}>
+          <span style={{ flex: 1, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+            {row.lhs?.text}{row.relation ? ` ${row.relation.text} ` : ''}<span style={{ background: 'rgba(124,58,237,0.08)' }}>{row.rhs?.text}</span>
+          </span>
+          <span className="ol-label" style={{ color: row.label ? '#4a7' : dim, fontSize: 10 }}
+            title={row.label ? 'This row’s label' : 'This row has no label; one can attach at the end of the row'}>
+            {row.label ? `\\label{${row.label.key}}` : '＋label'}
+          </span>
+          {row.row && <span className="ol-open-eq" style={{ cursor: 'pointer', color: dim, fontSize: 10 }}
+            onPointerDown={(e) => { stopEventPropagation(e); onOpen({ leaf: display.leaf, row: row.index, part: 'row' }, row.row!.text) }}>open equality</span>}
+          {row.rhs && <span className="ol-open-rhs" style={{ cursor: 'pointer', color: dim, fontSize: 10 }}
+            onPointerDown={(e) => { stopEventPropagation(e); onOpen({ leaf: display.leaf, row: row.index, part: 'rhs' }, row.rhs!.text) }}>open rhs</span>}
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function OpenedPanel({ doc, slug, opened, setOpened }: { doc: string; slug: string; opened: Opened; setOpened: (o: Opened | null) => void }) {
+  const post = async (body: any) => {
+    const r = await fetch(`/api/projects/${encodeURIComponent(doc)}/outline-apply`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    })
+    const j = await r.json().catch(() => ({}))
+    if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`)
+    return j
+  }
+  const run = (what: 'preview' | 'apply' | 'undo') => {
+    setOpened({ ...opened, busy: true, error: undefined })
+    const body = what === 'undo'
+      ? { undo: opened.applied.undo, mode: 'apply' }
+      : { slug, open: opened.open, text: opened.text, mode: what, expectedRevision: opened.revision }
+    post(body)
+      .then((j) => setOpened({
+        ...opened, busy: false, error: undefined,
+        ...(what === 'preview' ? { preview: j } : what === 'apply' ? { applied: j, preview: j } : { undone: j }),
+      }))
+      .catch((e) => setOpened({ ...opened, busy: false, error: String(e?.message || e) }))
+  }
+  const dim = 'rgba(127,127,127,0.6)'
+  const btn = (enabled: boolean): React.CSSProperties => ({ cursor: enabled ? 'pointer' : 'default', opacity: enabled ? 1 : 0.4, fontWeight: 600, color: enabled ? 'var(--accent,#7c3aed)' : dim })
+  const locked = Boolean(opened.applied)
+  const shown = opened.preview
+  return (
+    <div className="ol-opened" style={{ flexShrink: 0, borderTop: '1px solid rgba(127,127,127,0.18)', padding: '6px 8px', display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11 }}
+      onPointerDown={(e) => stopEventPropagation(e)}>
+      <div style={{ display: 'flex', gap: 8, color: dim }}>
+        <span style={{ fontWeight: 600 }}>OPENED</span>
+        <span style={{ flex: 1 }}>{opened.what}</span>
+        {opened.label && <span className="ol-opened-label" style={{ color: opened.label.startsWith('\\label') ? '#4a7' : dim }}>{opened.label}</span>}
+        <span style={{ cursor: 'pointer' }} onPointerDown={(e) => { stopEventPropagation(e); setOpened(null) }} title="Close">×</span>
+      </div>
+      <textarea className="ol-opened-text" value={opened.text} disabled={locked}
+        onChange={(e) => setOpened({ ...opened, text: e.target.value, preview: undefined })}
+        style={{ ...mono, width: '100%', boxSizing: 'border-box', minHeight: 44, resize: 'vertical' }} />
+      {shown && (
+        <div className="ol-opened-diff" style={{ ...mono, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+          <div style={{ color: '#c55' }}>− {shown.before}</div>
+          <div style={{ color: '#4a9' }}>+ {shown.after}</div>
+          <div style={{ color: dim }}>{shown.file} bytes {shown.span?.start}–{shown.span?.end}; nothing else changes</div>
+        </div>
+      )}
+      {opened.error && <div className="ol-opened-error" style={{ color: '#c55' }}>{opened.error}</div>}
+      {opened.applied && <div className="ol-opened-applied" style={{ color: '#4a9' }}>applied at {String(opened.applied.revision || '').slice(0, 9)}{opened.undone ? `; undone at ${String(opened.undone.revision || '').slice(0, 9)}` : ''}</div>}
+      <div style={{ display: 'flex', gap: 12, justifyContent: 'flex-end' }}>
+        <span className="ol-preview" style={btn(!locked && !opened.busy)} onPointerDown={(e) => { stopEventPropagation(e); if (!locked && !opened.busy) run('preview') }}>preview</span>
+        <span className="ol-apply" style={btn(!locked && !opened.busy && Boolean(shown))} title="Apply the previewed change" onPointerDown={(e) => { stopEventPropagation(e); if (!locked && !opened.busy && shown) run('apply') }}>apply</span>
+        <span className="ol-undo" style={btn(locked && !opened.undone && !opened.busy)} onPointerDown={(e) => { stopEventPropagation(e); if (locked && !opened.undone && !opened.busy) run('undo') }}>undo</span>
+      </div>
+    </div>
   )
 }
 
