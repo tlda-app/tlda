@@ -177,6 +177,14 @@ export function openedEdit(original, span, replacement) {
     throw new Error(`opened span ${JSON.stringify(span)} is not inside the ${original.length}-character source`)
   }
   if (typeof replacement !== 'string') throw new Error('the opened token\'s new text must be a string')
+  // Offsets are UTF-16 code units; a boundary inside a surrogate pair would
+  // split an astral character and change bytes outside the opened token.
+  for (const at of [start, end]) {
+    const hi = original.charCodeAt(at - 1), lo = original.charCodeAt(at)
+    if (at > 0 && at < original.length && hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) {
+      throw new Error(`opened span boundary ${at} falls inside a surrogate pair (an astral character); the span must cover whole characters`)
+    }
+  }
   const text = original.slice(0, start) + replacement + original.slice(end)
   return {
     text,

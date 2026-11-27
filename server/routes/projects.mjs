@@ -2342,7 +2342,14 @@ async function readAcceptedText(name, revision, path) {
   const git = await (await sourceLifecycleStore(name)).gitRepository()
   const bytes = revision ? (await git.readRevisionFiles(revision, [path])).get(path) : null
   if (!bytes) throw Object.assign(new Error(`${name}: ${path} is not in the accepted source${revision ? ` at ${revision}` : ''}`), { status: 404 })
-  return bytes.toString('utf8')
+  // Offsets in this API are UTF-16 code units of the decoded text; the edit is
+  // re-encoded as UTF-8 by the source transaction. Text that does not
+  // round-trip would not come back byte-identical, so it is refused.
+  const text = bytes.toString('utf8')
+  if (!Buffer.from(text, 'utf8').equals(bytes)) {
+    throw Object.assign(new Error(`${name}: ${path} at ${revision} is not valid UTF-8, so an opened-token edit could not keep its other bytes identical`), { status: 422 })
+  }
+  return text
 }
 
 function openedSpan(model, open) {

@@ -15,6 +15,7 @@ import projectRoutes from './projects.mjs'
 import { closeProjectStore, initProjectStore, sourceLifecycleStore, sourceDir } from '../lib/project-store.mjs'
 import { STRUCTURED_PAPER, BOUND_SPAN } from '../lib/outline/structured-paper.fixture.mjs'
 import { dirname } from 'node:path'
+import { writeFileSync as writeBytes, mkdirSync as mkdirBytes } from 'node:fs'
 
 // The revision store commits; give the test its own identity rather than the host's.
 for (const [k, v] of Object.entries({ GIT_AUTHOR_NAME: 'outline-test', GIT_AUTHOR_EMAIL: 'outline-test@example.invalid', GIT_COMMITTER_NAME: 'outline-test', GIT_COMMITTER_EMAIL: 'outline-test@example.invalid' })) process.env[k] ??= v
@@ -196,4 +197,83 @@ test('a structured paper: the opened right-hand side in an \\input sub-file chan
     assert.equal(undone.status, 202)
     for (const [path, content] of Object.entries(STRUCTURED_PAPER)) assert.equal(await accepted(path), content, `${path} is back to its exact bytes`)
   }, STRUCTURED_PAPER)
+})
+
+// Non-ASCII on every side of the opened span: é (2 bytes), ≤ ∑ Ω (3 bytes),
+// 𝔼 😀 (4 bytes, surrogate pairs in JS) in prose and comments, before and
+// after; one case opens a right-hand side that itself holds 𝔼. The check is
+// on the accepted file's BYTES. With OUTLINE_BYTES_DIR set, the before /
+// applied / undone files are written there for sha256sum and cmp.
+const UNICODE_TEX = [
+  '% edits: refused',
+  '\\section{Résumé — ≤ bounds} % café ≤ 𝔼',
+  'We bound 𝔼[X] for naïve readers. % 𝔼 in a comment, é, ≤',
+  '\\begin{align}',
+  '  𝔼[X] &= ∑_i p_i x_i \\label{eq:mean} \\\\',
+  '       &\\le 𝔼[\\max_i x_i] % ≤ é 𝔼',
+  '\\end{align}',
+  'and Ω follows. 😀',
+  '',
+].join('\n')
+
+for (const [name, row, original, edited] of [
+  ['3-byte rhs', 0, '∑_i p_i x_i', '∑_i x_i p_i + 😀'],
+  ['rhs holding an astral character', 1, '𝔼[\\max_i x_i]', '\\max_i x_i'],
+]) {
+  test(`non-ASCII around and inside the opened span (${name}): only the span's bytes change; undo is byte-exact`, async () => {
+    await withApp(async ({ call, first, head }) => {
+      const lines = UNICODE_TEX.split('\n')
+      const q = `?startLine=3&startCol=0&endLine=8&endCol=${lines[7].length}&file=main.tex`
+      const opened = await call('GET', `/outline${q}`)
+      assert.equal(opened.status, 200, JSON.stringify(opened.body))
+      assert.ok(opened.body.slug, JSON.stringify(opened.body))
+      const model = await call('GET', `/outline-model?slug=${opened.body.slug}`)
+      const rows = model.body.displays[0].rows
+      assert.equal(rows[row].rhs.text, original)
+      const git = await (await sourceLifecycleStore('paper')).gitRepository()
+      const bytesAt = async () => (await git.readRevisionFiles(await head(), ['main.tex'])).get('main.tex')
+      const before = await bytesAt()
+      assert.ok(before.equals(Buffer.from(UNICODE_TEX, 'utf8')))
+
+      const applied = await call('POST', '/outline-apply', { slug: opened.body.slug, open: { leaf: model.body.displays[0].leaf, row, part: 'rhs' }, text: edited, mode: 'apply', expectedRevision: first })
+      assert.equal(applied.status, 202, JSON.stringify(applied.body))
+      const after = await bytesAt()
+      // The span in BYTES: the UTF-8 length of the text before it, and of the span itself.
+      const startChar = UNICODE_TEX.indexOf(original, UNICODE_TEX.indexOf('\\begin{align}'))
+      const startByte = Buffer.byteLength(UNICODE_TEX.slice(0, startChar), 'utf8')
+      const oldBytes = Buffer.byteLength(original, 'utf8')
+      const newBytes = Buffer.byteLength(edited, 'utf8')
+      assert.ok(after.subarray(0, startByte).equals(before.subarray(0, startByte)), 'every byte before the span is identical')
+      assert.ok(after.subarray(startByte + newBytes).equals(before.subarray(startByte + oldBytes)), 'every byte after the span is identical')
+      assert.ok(after.subarray(startByte, startByte + newBytes).equals(Buffer.from(edited, 'utf8')), 'the span holds exactly the new text')
+      assert.equal(after.length - before.length, newBytes - oldBytes)
+
+      const undone = await call('POST', '/outline-apply', { undo: applied.body.undo, mode: 'apply' })
+      assert.equal(undone.status, 202, JSON.stringify(undone.body))
+      const restored = await bytesAt()
+      assert.ok(restored.equals(before), 'undo restores the exact original bytes')
+
+      if (process.env.OUTLINE_BYTES_DIR) {
+        const dir = `${process.env.OUTLINE_BYTES_DIR}/${name.replace(/[^a-z0-9]+/gi, '-')}`
+        mkdirBytes(dir, { recursive: true })
+        writeBytes(`${dir}/before.tex`, before)
+        writeBytes(`${dir}/applied.tex`, after)
+        writeBytes(`${dir}/undone.tex`, restored)
+        writeBytes(`${dir}/span.json`, JSON.stringify({ startByte, oldBytes, newBytes, original, edited }) + '\n')
+      }
+    }, { 'main.tex': UNICODE_TEX })
+  })
+}
+
+test('source that is not valid UTF-8 is refused, not rewritten lossily', async () => {
+  const bad = Buffer.concat([Buffer.from(TEX.slice(0, TEX.indexOf('We now')), 'utf8'), Buffer.from([0xff]), Buffer.from(TEX.slice(TEX.indexOf('We now')), 'utf8')])
+  await withApp(async ({ call, first, head }) => {
+    const opened = await call('GET', `/outline${SPAN}`)
+    assert.ok(opened.body.slug, JSON.stringify(opened.body))
+    const model = await call('GET', `/outline-model?slug=${opened.body.slug}`)
+    const res = await call('POST', '/outline-apply', { slug: opened.body.slug, open: { leaf: model.body.displays[0].leaf, row: 1, part: 'rhs' }, text: 'h(x)', mode: 'apply', expectedRevision: first })
+    assert.equal(res.status, 422, JSON.stringify(res))
+    assert.match(res.body.error, /not valid UTF-8/)
+    assert.equal(await head(), first, 'nothing was written')
+  }, { 'main.tex': bad })
 })

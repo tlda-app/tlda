@@ -2,7 +2,7 @@
 // and the one-opened-token edit that may change only that span. Synthetic TeX.
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { displayParts, regionFromSpan, regionOffsetsFromSpan } from './outline.mjs'
+import { displayParts, regionFromSpan, regionOffsetsFromSpan, splitsSurrogatePair } from './outline.mjs'
 import { openedEdit, checkOpenedEdit, buildModel, check } from './model.mjs'
 
 const SRC = [
@@ -101,4 +101,25 @@ test('regionFromSpan is unchanged and agrees with the offsets it is now built on
   const o = regionOffsetsFromSpan(SRC, 2, 3, 2, 9)
   assert.equal(regionFromSpan(SRC, 2, 3, 2, 9), SRC.slice(o.start, o.end))
   assert.equal(regionFromSpan(SRC, 2, 3, 2, 9), 'convexity')
+})
+
+test('offsets are UTF-16 code units: a column inside an astral character widens to the whole character', () => {
+  const text = 'Let 𝔼 be fixed.'
+  const inside = text.indexOf('𝔼') + 1 // between the two halves of the pair
+  assert.equal(splitsSurrogatePair(text, inside), true)
+  // Counterfactual: slicing there would split the character and encode as U+FFFD.
+  assert.equal(Buffer.from(text.slice(0, inside), 'utf8').subarray(-3).toString('hex'), 'efbfbd')
+  const o = regionOffsetsFromSpan(text, 1, inside, 1, text.length)
+  assert.equal(text.slice(o.start, o.end), '𝔼 be fixed.')
+  const o2 = regionOffsetsFromSpan(text, 1, 0, 1, inside)
+  assert.equal(text.slice(o2.start, o2.end), 'Let 𝔼')
+  assert.ok(Buffer.from(text.slice(o2.start, o2.end), 'utf8').equals(Buffer.from('Let 𝔼', 'utf8')))
+})
+
+test('an opened span that would split an astral character is refused', () => {
+  const text = 'a &= 𝔼[X] \\\\'
+  const at = text.indexOf('𝔼')
+  assert.throws(() => openedEdit(text, { start: at + 1, end: text.length }, 'Y'), /inside a surrogate pair/)
+  const ok = openedEdit(text, { start: at, end: at + '𝔼[X]'.length }, '𝔼[Y]')
+  assert.equal(ok.text, 'a &= 𝔼[Y] \\\\')
 })

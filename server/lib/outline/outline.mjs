@@ -344,7 +344,20 @@ export function regionOffsetsFromSpan(text, startLine, startCol, endLine, endCol
   const isWord = (c) => c != null && /\w/.test(c)
   while (s > 0 && isWord(text[s - 1]) && isWord(text[s])) s--
   while (e < text.length && isWord(text[e - 1]) && isWord(text[e])) e++
+  // Offsets are UTF-16 code units. A boundary between the two halves of a
+  // surrogate pair (an astral character such as 𝔼) would split the character
+  // and encode as U+FFFD; widen it to the whole character.
+  if (splitsSurrogatePair(text, s)) s--
+  if (splitsSurrogatePair(text, e)) e++
   return { start: s, end: e }
+}
+
+// True when `offset` falls between a high and a low surrogate in `text`.
+export function splitsSurrogatePair(text, offset) {
+  if (offset <= 0 || offset >= text.length) return false
+  const hi = text.charCodeAt(offset - 1)
+  const lo = text.charCodeAt(offset)
+  return hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff
 }
 
 export function outlineForRegion(text) {
