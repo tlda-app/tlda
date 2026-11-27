@@ -15,6 +15,10 @@ Classes:
   credential     a credential shape (only privilege-granting ones need the
                  filter: #8615807; a human decides)
   personal-path  a literal /Users/<name>/ or /home/<name>/ path (#10848884)
+  tailnet-host   a literal Tailscale host name (*.ts.net), with the stage tool's
+                 pattern; names under a placeholder tailnet (my-tailnet,
+                 example, example-tailnet, your-tailnet, tailnet-name) are not
+                 flagged
   old-id         a pre-filter commit id inside a file or message (FILE from
                  filter-once.sh); fine in file contents per #10848872
   old-commit     a commit that is itself from the pre-filter history
@@ -52,6 +56,9 @@ CREDENTIAL = [
     re.compile(r'(?i)\b(?:token|secret|password|passwd|api[_-]?key)\b["\']?\s*[:=]\s*["\']?[A-Za-z0-9_\-+/=]{20,}'),
 ]
 PERSONAL_PATH = re.compile(r'/(?:Users|home)/[A-Za-z0-9._-]+/')
+# The pattern cli/lib/stage-front-end.mjs uses for a shared build, so the two agree.
+TAILNET_HOST = re.compile(r'\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.ts\.net\b', re.I)
+PLACEHOLDER_TAILNETS = {'my-tailnet', 'example', 'example-tailnet', 'your-tailnet', 'tailnet-name'}
 HEX = re.compile(r'\b[0-9a-f]{7,40}\b')
 MAX_BYTES = 8 << 20
 COLUMNS = ('class', 'where', 'path', 'line', 'fingerprint', 'commit', 'hint')
@@ -102,6 +109,10 @@ def scan_text(text, where, path, commit, old, out):
         m = PERSONAL_PATH.search(line)
         if m:
             row('personal-path', n, line)
+        for host in dict.fromkeys(h.lower() for h in TAILNET_HOST.findall(line)):
+            labels = host[:-len('.ts.net')].split('.')
+            if labels[-1] not in PLACEHOLDER_TAILNETS:
+                row('tailnet-host', n, host)
         if old:
             for token in HEX.findall(line):
                 if old.hit(token):
