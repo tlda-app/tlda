@@ -124,6 +124,7 @@ import { createMuseServeSend } from '../agent-runtime/muse-serve-send.mjs'
 import { createMuseServeIngest } from '../agent-runtime/muse-serve-ingest.mjs'
 import { createAgentRouteResolver } from '../daemon/agent-route.mjs'
 import { createProjectWorkingAgents } from '../daemon/project-working-agents.mjs'
+import { createDaemonApi, observeDaemonHttp2 } from '../daemon/server-http.mjs'
 import { createLocalArtifacts } from '../daemon/local-artifacts.mjs'
 import { createPromptPlan } from '../daemon/prompt-plan.mjs'
 import { createAgentStatus } from '../daemon/agent-status.mjs'
@@ -351,6 +352,7 @@ const config = loadDaemonLaunchConfig()
 // environment name selects the complete database/store authority; TLDA_SERVER is
 // not a second selector.
 const SERVER = getDaemonFleetServerUrl()
+const http2Recovery = observeDaemonHttp2({ servers: [SERVER, getDaemonStoreUrl()], log })
 // The active environment NAME (TLDA_ENV -> environments.default). This is the
 // single selector we propagate to spawned agents so their MCP resolves the same
 // complete environment (database + store) the daemon did. A stray default cannot
@@ -407,6 +409,7 @@ if (process.env.TLDA_DEV_DAEMON) {
 }
 
 const TOKEN = getRwToken()
+const daemonApi = createDaemonApi({ server: SERVER, token: TOKEN })
 const TMUX_SOCKET = config.tmuxSocket || null
 // Reserve where a new process is needed, after existing-runtime recovery.
 // A wake for a still-running process must not be refused at the RPC door.
@@ -857,7 +860,8 @@ function applyProjectWorldOwnership(reason) {
 async function loadLocallyBoundProjects() {
   return loadBoundProjectMetadata({
     boundProjectNames: () => sourceSync.boundProjectNames(),
-    fetchProject: (name, { signal } = {}) => daemonApi('GET', `/api/projects/${encodeURIComponent(name)}`, null, { signal }),
+    fetchProject: (name, { signal }) => daemonApi('GET', `/api/projects/${encodeURIComponent(name)}`, null, { signal, requireJson: true }),
+    waitForMetadataRetry: http2Recovery.waitForMetadataRetry,
     sendWarning: sendMsg,
     log,
   })
@@ -2917,25 +2921,6 @@ function sendMsgWithReply(obj, { timeoutMs = 15000, linkTiming = null } = {}) {
   return machineRpc.requestWithReply(obj, { timeoutMs, linkTiming })
 }
 
-async function daemonApi(method, route, body = null, { signal = null } = {}) {
-  const response = await fetch(`${SERVER}${route}`, {
-    method,
-    headers: {
-      ...(TOKEN ? { authorization: `Bearer ${TOKEN}` } : {}),
-      ...(body ? { 'content-type': 'application/json' } : {}),
-    },
-    ...(body ? { body: JSON.stringify(body) } : {}),
-    ...(signal ? { signal } : {}),
-  })
-  const payload = await response.json().catch(() => ({}))
-  if (!response.ok) {
-    const error = new Error(payload.error || `${method} ${route} failed (${response.status})`)
-    error.status = response.status
-    throw error
-  }
-  return payload
-}
-
 function teardownWatchers({ jsonl = true, reason = 'unspecified' } = {}) {
   // This path emitted nothing, so "did teardown actually run?" was unanswerable
   // from the log -- grepping for it returned zero hits from a path that
@@ -3237,6 +3222,7 @@ let shutdownStarted = false
 async function shutdown(signal, exitCode = 0) {
   if (shutdownStarted) return
   shutdownStarted = true
+  http2Recovery.close()
   _serverReady = false
   // Log WHY we're dying so the next post-mortem isn't a scavenger hunt.
   log.info(`shutdown via ${signal || 'unknown'} signal; saving cursors and exiting`)

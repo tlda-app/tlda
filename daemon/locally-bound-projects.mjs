@@ -9,16 +9,24 @@
 // Bounded, not queued: requests run in chunks of `concurrency` with a
 // per-request `timeoutMs`, so a sick server costs at most one timeout per
 // chunk instead of an unbounded sequential stall (measured 105s across 155
-// bindings on one welcome). No scheduler, no backoff, no retry — a name that
-// fails is omitted and warned, same as before, just faster.
-export async function loadLocallyBoundProjects({ boundProjectNames, fetchProject, sendWarning, log, timeoutMs = 10000, concurrency = 10 }) {
+// bindings on one welcome). Only a confirmed HTTP/2 session retirement
+// permits a second GET, inside the same deadline and concurrency slot.
+export async function loadLocallyBoundProjects({ boundProjectNames, fetchProject, waitForMetadataRetry, sendWarning, log, timeoutMs = 10000, concurrency = 10 }) {
   const names = boundProjectNames()
   const loaded = []
+  async function readMetadata(name, signal) {
+    try {
+      return await fetchProject(name, { signal })
+    } catch (error) {
+      if (!(await waitForMetadataRetry?.(error, signal))) throw error
+      return fetchProject(name, { signal })
+    }
+  }
   const fetchOne = async name => {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(new Error(`timed out after ${timeoutMs}ms`)), timeoutMs)
     try {
-      return await fetchProject(name, { signal: controller.signal })
+      return await readMetadata(name, controller.signal)
     } catch (error) {
       const reason = error?.name === 'AbortError' ? `timed out after ${timeoutMs}ms` : error.message
       const message = `Linked project metadata is unavailable for ${name}: ${reason}`
