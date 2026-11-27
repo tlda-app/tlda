@@ -32,15 +32,15 @@ async function withBook(t, { indexBound }) {
   })
   const members = { 'chapter-a': 'chapters/chapter-a.qmd', 'new-deck': 'decks/new-deck.qmd' }
   for (const [name, item] of Object.entries(members)) {
-    createProject({ name, mainFile: item, format: 'quarto' })
+    createProject({ name, mainFile: item, format: 'qmd' })
     await accept(name, [{ path: item, content: `---\ntitle: ${name}\n---\n# ${name}\n` }])
   }
-  createProject({ name: BOOK, mainFile: 'index.qmd', format: 'quarto' })
+  createProject({ name: BOOK, mainFile: 'index.qmd', format: 'qmd' })
   await accept(BOOK, [
     { path: '_quarto.yml', content: manifest(['index.qmd', 'chapters/chapter-a.qmd']) },
     { path: 'index.qmd', content: '---\ntitle: Course\n---\n' },
   ])
-  createProject({ name: 'index', mainFile: 'index.qmd', format: 'quarto' })
+  createProject({ name: 'index', mainFile: 'index.qmd', format: 'qmd' })
   await accept('index', [
     { path: '_quarto.yml', content: manifest(['index.qmd', 'chapters/chapter-a.qmd', 'decks/new-deck.qmd']) },
     { path: 'index.qmd', content: '---\ntitle: Course\n---\n' },
@@ -83,10 +83,10 @@ test('undeclared bound course decks nest under the book in pickers without splic
     'ordinary-sampling-ii-nov17': 'decks/ordinary-sampling-ii-nov17.qmd',
   }
   for (const [name, item] of Object.entries(members)) {
-    createProject({ name, mainFile: item, format: 'quarto' })
+    createProject({ name, mainFile: item, format: 'qmd' })
     await accept(name, [{ path: item, content: `---\ntitle: ${name}\n---\n# ${name}\n` }])
   }
-  createProject({ name: BOOK, mainFile: 'index.qmd', format: 'quarto' })
+  createProject({ name: BOOK, mainFile: 'index.qmd', format: 'qmd' })
   await accept(BOOK, [
     { path: '_quarto.yml', content: manifest(['index.qmd', 'chapters/chapter-a.qmd', 'chapters/chapter-b.qmd']) },
     { path: 'index.qmd', content: '---\ntitle: Course\n---\n' },

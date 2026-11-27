@@ -28,14 +28,14 @@ test('real collection reads reuse scans and invalidate navigation inputs', async
   try {
     await initProjectStore(join(root, 'projects'))
     for (const name of ['a', 'b']) {
-      createProject({ name, mainFile: `chapters/${name}.qmd`, format: 'quarto' })
+      createProject({ name, mainFile: `chapters/${name}.qmd`, format: 'qmd' })
     }
     // Real lifecycle journals, accepted Git revisions and manifests, including
     // unrelated carriers: no mocked scanner or artificial timing delay.
     const owners = []
     for (let i = 0; i < 12; i++) {
       const name = `carrier-${i}`
-      createProject({ name, mainFile: 'index.qmd', format: 'quarto' })
+      createProject({ name, mainFile: 'index.qmd', format: 'qmd' })
       const lifecycle = await sourceLifecycleStore(name)
       const git = await lifecycle.gitRepository()
       const revision = await git.acceptRevision({ project: name, files: [

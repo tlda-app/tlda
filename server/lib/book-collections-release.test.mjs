@@ -37,17 +37,17 @@ async function withCourse(t, { generateIndex = course('bin/generate-index.py'), 
   })
   for (const item of [...CHAPTERS.ready, ...CHAPTERS.unmarked]) {
     const name = bookItemProjectName(item)
-    createProject({ name, mainFile: item, format: 'quarto' })
+    createProject({ name, mainFile: item, format: 'qmd' })
     await accept(name, [{ path: item, content: course(item) }])
   }
-  createProject({ name: CARRIER, mainFile: 'index.qmd', format: 'quarto' })
+  createProject({ name: CARRIER, mainFile: 'index.qmd', format: 'qmd' })
   await accept(CARRIER, [
     { path: '_quarto.yml', content: course('_quarto.yml') },
     { path: 'index.qmd', content: '---\ntitle: Book\n---\n' },
     ...(generateIndex === null ? [] : [{ path: 'bin/generate-index.py', content: generateIndex }]),
   ])
   for (const copy of copies) {
-    createProject({ name: copy, mainFile: 'index.qmd', format: 'quarto' })
+    createProject({ name: copy, mainFile: 'index.qmd', format: 'qmd' })
     await accept(copy, [
       { path: '_quarto.yml', content: course('_quarto.yml') },
       { path: 'index.qmd', content: '---\ntitle: Book\n---\n' },
@@ -103,7 +103,7 @@ test('with no primary named the collections still derive and the result says so'
     else process.env.TLDA_SOURCE_BINDING_REGISTRY_PATH = previous
     rmSync(root, { recursive: true, force: true })
   })
-  createProject({ name: CARRIER, mainFile: 'index.qmd', format: 'quarto' })
+  createProject({ name: CARRIER, mainFile: 'index.qmd', format: 'qmd' })
   await accept(CARRIER, [
     { path: '_quarto.yml', content: course('_quarto.yml') },
     { path: 'index.qmd', content: '---\ntitle: Book\n---\n' },
@@ -133,21 +133,21 @@ test('an item checkout carrying a stale copy of the course config is not a book'
   })
   const config = chapters => `book:\n  chapters:\n${chapters.map(item => `    - ${item}`).join('\n')}\n`
   // The book renders from its index, the manifest's first item.
-  createProject({ name: CARRIER, mainFile: 'index.qmd', format: 'quarto' })
+  createProject({ name: CARRIER, mainFile: 'index.qmd', format: 'qmd' })
   await accept(CARRIER, [
     { path: '_quarto.yml', content: config(['index.qmd', 'chapters/a.qmd', 'chapters/b.qmd']) },
     { path: 'index.qmd', content: '---\ntitle: Book\n---\n' },
   ])
   // A chapter's checkout synced the course config when the book had a
   // different chapter list, as chapter-bias-and-coverage did on testing.
-  createProject({ name: 'a', mainFile: 'chapters/a.qmd', format: 'quarto' })
+  createProject({ name: 'a', mainFile: 'chapters/a.qmd', format: 'qmd' })
   await accept('a', [
     { path: '_quarto.yml', content: config(['index.qmd', 'chapters/a.qmd', 'chapters/old.qmd']) },
     { path: 'chapters/a.qmd', content: '---\ntitle: A\n---\n' },
   ])
   // A newly linked deck inherits the course config before that config names
   // the deck. It is still a document, not another copy of the whole book.
-  createProject({ name: 'new-deck', mainFile: 'decks/new.qmd', format: 'quarto' })
+  createProject({ name: 'new-deck', mainFile: 'decks/new.qmd', format: 'qmd' })
   await accept('new-deck', [
     { path: '_quarto.yml', content: config(['index.qmd', 'chapters/a.qmd']) },
     { path: 'decks/new.qmd', content: '---\ntitle: New deck\nformat: revealjs\n---\n' },
