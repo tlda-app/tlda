@@ -524,7 +524,7 @@ router.post('/lifecycle-reconciliation', requireOperatorWrite, async (req, res) 
 })
 
 function isDevbotHealthProbe(body) {
-  if (!body || body.actor || body.approval_id) return false
+  if (!body) return false
   const name = String(body.name || '')
   const title = String(body.title || '')
   return (

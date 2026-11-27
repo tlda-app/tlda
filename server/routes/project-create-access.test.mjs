@@ -65,7 +65,7 @@ test('project creation admits a gated server token and refuses a missing or unkn
 
 // dev-bot's ephemeral health probes are admitted archived so they never clutter
 // the active picker; an ordinary project is not.
-test('a dev-bot health probe is created archived and an ordinary project is not', async t => {
+test('a dev-bot health probe is created archived and an ordinary project is not, with or without an old CLI\'s actor and approval_id', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'project-create-probe-'))
   initAuth({ tokenGating: false })
   await initProjectStore(dir)
@@ -85,4 +85,14 @@ test('a dev-bot health probe is created archived and an ordinary project is not'
   const ordinary = await post({ name: 'ordinary', title: 'Ordinary' })
   assert.equal(ordinary.status, 201, await ordinary.clone().text())
   assert.notEqual((await ordinary.json()).archived, true)
+
+  // Receiver first: a CLI from before the gate's removal still sends actor and
+  // approval_id on every create. The route reads neither, so neither refuses a
+  // create or changes what a dev-bot probe is.
+  const oldCli = await post({ name: 'from-an-old-cli', title: 'From an old CLI', actor: 'fleet:agent', approval_id: 8 })
+  assert.equal(oldCli.status, 201, await oldCli.clone().text())
+  assert.notEqual((await oldCli.json()).archived, true)
+  const oldCliProbe = await post({ name: 'devbot-render-8fadd543-markdown', title: 'Devbot markdown render probe', actor: 'fleet:agent', approval_id: 8 })
+  assert.equal(oldCliProbe.status, 201, await oldCliProbe.clone().text())
+  assert.equal((await oldCliProbe.json()).archived, true)
 })
