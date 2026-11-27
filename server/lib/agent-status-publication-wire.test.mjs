@@ -4,7 +4,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import WebSocket from 'ws'
+import { ResilientWS } from '../../shared/fleet-transport.mjs'
 import { NEED_NATS, startTestBroker } from './test-support/broker.mjs'
 import { openBrokerDaemon } from './test-support/broker-daemon.mjs'
 import { removeTempDir } from './test-support/remove-temp-dir.mjs'
@@ -13,9 +13,9 @@ import { startServer, stopServer, unusedPort } from './unified-server-test-harne
 test('live chat receives only admitted status edges across a completion and a new turn', NEED_NATS, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'status-publication-'))
   const broker = await startTestBroker(dir)
-  let server, daemon, reader
+  let server, daemon, reader, readerTransport
   t.after(async () => {
-    reader?.terminate()
+    readerTransport?.close()
     await daemon?.close()
     await stopServer(server)
     broker.stop()
@@ -25,7 +25,16 @@ test('live chat receives only admitted status edges across a completion and a ne
     port: await unusedPort(), projectsDir: join(dir, 'projects'),
     fleetDb: join(dir, 'fleet.db'), env: broker.serverEnv,
   })
-  reader = new WebSocket(server.origin.replace(/^http/, 'ws') + '/ws/fleet', { rejectUnauthorized: false })
+  readerTransport = new ResilientWS({
+    url: () => server.origin.replace(/^http/, 'ws') + '/ws/fleet',
+    label: 'status-publication-wire-test',
+    connectAttemptTimeoutMs: 5000,
+    socketOptions: () => ({ rejectUnauthorized: false }),
+    onMessage: () => {},
+  })
+  readerTransport.connect()
+  reader = readerTransport.ws
+  assert.ok(reader, 'the shared transport creates the wire observer socket')
   await once(reader, 'open')
   daemon = await openBrokerDaemon({ brokerHttpUrl: broker.wsUrl, dir, machineId: 'status-control', envName: 'test' })
   const edges = []
