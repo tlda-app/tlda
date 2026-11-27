@@ -50,12 +50,17 @@ function stubApp() {
       const parent = await git.head(name)
       const previous = parent ? await git.readManifest(parent) : []
       const replaced = new Set(body.files.map(file => file.path))
-      // As the real acceptance does: the accepted revision is the closure of
-      // the roots computed from the submitted tree (documentRootsIn, by file
-      // type), so a file outside it is not accepted although it lands on disk.
+      // As the real acceptance does (3de6746, 79b2439): the accepted revision
+      // is the closure of the roots computed from the submitted tree
+      // (documentRootsIn, by file type) PLUS each existing root the project
+      // declares with a format its type does not imply (a filed Lean file).
+      // A file outside both is not accepted although it lands on disk.
       const all = [...previous.filter(file => !replaced.has(file.path)).map(file => ({ path: file.path, sha: file.sha256 })), ...body.files]
       const contents = new Map(body.files.map(file => [file.path, file.content]))
       const roots = new Set((await documentRootsIn(all.map(file => file.path), async file => contents.get(file) ?? null)).map(root => root.path))
+      for (const root of (await readProject(name))?.documentRoots || []) {
+        if (root?.format === 'lean' && all.some(file => file.path === root.path)) roots.add(root.path)
+      }
       const revision = await git.acceptRevision({
         project: name, parent, message: 'test lean filing',
         files: all.filter(file => roots.has(file.path)),
@@ -87,10 +92,10 @@ async function request(app, method, path, body) {
   }
 }
 
-// TODO until the acceptance closure honours a declared Lean root (claude-o3vc5xvt):
-// with the real closure rule, the filed Lean file is not in the accepted
-// revision, and a re-click submits the upload again over later edits.
-test('a Lean upload click files it once as a declared lean document served at its own page', { todo: 'accepted revision drops a declared Lean root (acceptance closure fix pending)' }, async () => {
+// Needs 3de6746 + 79b2439 (claude-o3vc5xvt): the Lean root must be declared
+// before the filing is submitted, and acceptance must keep declared Lean
+// roots. Without them the filed file is not in the accepted revision.
+test('a Lean upload click files it once as a declared lean document served at its own page', async () => {
   const { app, calls } = stubApp()
   const upload = writeUpload('1795000000001-two.lean', LEAN)
   const res = await request(app, 'POST', '/parts', { sourcePath: 'two.lean', title: 'two.lean', sourceUrl: upload.url })
