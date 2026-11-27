@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -19,7 +19,7 @@ const declaration = root => [
 ].join('\r\n')
 
 function fixture(t, oldRoot) {
-  const dir = mkdtempSync(join(tmpdir(), 'staged-daemon-plan-'))
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'staged-daemon-plan-')))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const config = join(dir, 'config')
   const agents = join(dir, 'Library', 'LaunchAgents')
@@ -338,7 +338,7 @@ test('ordinary apply refuses Air enrollment before any staged read, log, or job 
   const before = inventory(f.dir)
   const result = f.run(authorityOnly)
   assert.notEqual(result.status, 0)
-  assert.match(result.output, /unprivileged Darwin owner/)
+  assert.match(result.output, /unprivileged Darwin owner|fixed owner configuration/)
   assert.deepEqual(inventory(f.dir), before)
 })
 
@@ -455,6 +455,9 @@ test('ordinary staged apply uses installed authority on first migration and reru
 
 for (const [name, state, reason] of [
   ['restored previous HTTP 410 process', {noWelcome:true}, /previous files and supervision restored. Air enrollment failed/],
+  ['teaching admission changes after stop', {protectedAfterStop:true}, /protected teaching window; previous files and supervision restored. Air enrollment failed/],
+  ['bootstrap has no PID until kickstart', {delayedPid:true,noWelcome:true}, /previous files and supervision restored. Air enrollment failed/],
+  ['KeepAlive replaces the initially started process', {replacedPid:true,noWelcome:true}, /previous files and supervision restored. Air enrollment failed/],
   ['previous process fails to start', {noWelcome:true,oldFails:true}, /previous files restored, previous supervision unverified: fixture: previous bootstrap refused/],
   ['concurrent owner edit', {concurrent:true}, /restoration incomplete or unverified: Concurrent change/],
 ]) {
@@ -488,6 +491,9 @@ test('changing preimages, authority or role refuses before the first supervisor 
     [{}, a=>[...a.slice(0,-1),'0'.repeat(64)], /both installed hashes/],
     [{machineId:'mini'}, a=>a, /installed air machine declaration/],
     [{manager:'Background'}, a=>a, /configuration is not applied/],
+    [{fileAcl:true}, a=>a, /one link and no ACL/],
+    [{fileUid:0}, a=>a, /ordinary owner\/group/],
+    [{fileLinks:2}, a=>a, /one link and no ACL/],
   ]) {
     f.state(input)
     const before = inventory(f.dir)
@@ -497,6 +503,29 @@ test('changing preimages, authority or role refuses before the first supervisor 
     assert.doesNotMatch(result.output,/fixture: supervisor|apply only|prepare only|ERR_ACCESS_DENIED/)
     assert.deepEqual(inventory(f.dir),before)
   }
+})
+
+test('an independently started Air job is preserved during failed activation', t => {
+  const f = airFixture(t)
+  f.state({independentStart:true})
+  const original = readFileSync(f.daemon)
+  const result = f.run(f.stageArgs(), true)
+  assert.notEqual(result.status, 0, result.output)
+  assert.match(result.output, /job was not registered by this invocation; preserved/)
+  assert.equal((result.output.match(/fixture: supervisor bootout/g) || []).length, 1)
+  assert.deepEqual(readFileSync(f.daemon), readFileSync(f.staged))
+  assert.deepEqual(readFileSync(join(f.daemon+'.air-apply-pending','swap')), original)
+})
+
+test('an ACL-only edit to a displaced inode is retained after verification failure', t => {
+  const f = airFixture(t)
+  f.state({aclAfterStart:true})
+  const original = readFileSync(f.daemon)
+  const result = f.run(f.stageArgs(), true)
+  assert.notEqual(result.status, 0, result.output)
+  assert.match(result.output, /one link and no ACL/)
+  assert.match(result.output, /restoration incomplete or unverified/)
+  assert.deepEqual(readFileSync(join(f.daemon+'.air-apply-pending','swap')), original)
 })
 
 test('pinned module loads verified bytes, refusing a changed file, symlink, linked ancestor or non-file', async t => {

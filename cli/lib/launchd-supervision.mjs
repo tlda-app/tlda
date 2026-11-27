@@ -59,6 +59,8 @@ export async function bootstrapLaunchdJob({
   now = () => Date.now(),
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
   log = () => {},
+  rejectAlreadyLoaded = false,
+  onBootstrapped = () => {},
 }) {
   const started = now()
   let attempts = 0
@@ -66,9 +68,13 @@ export async function bootstrapLaunchdJob({
     attempts++
     try {
       await runLaunchctl(['bootstrap', domain, plist])
+      await onBootstrapped()
       break
     } catch (error) {
-      if (isLaunchdAlreadyLoaded(error)) break
+      if (isLaunchdAlreadyLoaded(error)) {
+        if (rejectAlreadyLoaded) throw new Error('Service was loaded independently: ' + domain + '/' + label)
+        break
+      }
       if (!isLaunchdBootstrapIoError(error)) throw new Error(launchctlFailureMessage(error))
       const elapsed = now() - started
       if (elapsed >= timeoutMs) throw new Error(`${launchctlFailureMessage(error)}; bootstrap ${domain}/${label} failed after ${elapsed}ms (${attempts} attempts)`)

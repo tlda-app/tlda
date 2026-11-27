@@ -2698,7 +2698,7 @@ function writeLaunchdJob(job) {
   }
 }
 
-function launchdApplySupervisor() {
+function launchdApplySupervisor({ rejectAlreadyLoaded = false, onBootstrapped = () => {} } = {}) {
   const logOffsets = new Map()
   const bootoutIfLoaded = async targetJob => {
     const target = daemonLaunchdTarget(targetJob.label)
@@ -2730,6 +2730,8 @@ function launchdApplySupervisor() {
       domain: daemonLaunchdDomain(),
       runLaunchctl,
       log: message => console.error(message),
+      rejectAlreadyLoaded,
+      onBootstrapped: () => onBootstrapped(targetJob),
     })
   }
   return {
@@ -2895,7 +2897,15 @@ async function applyStagedDaemon(file, only, admitAir) {
     const next = { ...previous, content: plist.after.bytes.toString('utf8') }
     if (!statSync(join(plan.plannedRoot, 'bin/fleet-daemon.mjs')).isFile()) throw new Error('Missing staged Air daemon entry')
     execFileSync('/usr/bin/plutil', ['-lint', '-'], {input: plist.after.bytes, stdio: ['pipe', 'pipe', 'pipe']})
-    const ops = launchdApplySupervisor()
+    let registeredCurrent = false
+    // Registration belongs to this apply only after its bootstrap succeeds;
+    // launchd may assign the PID later or replace it through KeepAlive.
+    const ops = launchdApplySupervisor({
+      rejectAlreadyLoaded: true,
+      onBootstrapped(job) {
+        if (job === next) registeredCurrent = true
+      },
+    })
     const previousSupervised = () => {
       const printed = readLoadedLaunchdJob(label)
       const state = parseLaunchdJobState(printed)
@@ -2923,6 +2933,9 @@ async function applyStagedDaemon(file, only, admitAir) {
         try {
           const printed = await runLaunchctl(['print', daemonLaunchdTarget(label)])
           if (launchdDefinitionMatches(next.content, printed) !== true) throw new Error('Loaded job changed during activation')
+          if (!registeredCurrent) {
+            throw new Error(`Loaded Air job was not registered by this invocation; preserved (pid ${parseLaunchdPid(printed)}, observed ${new Date().toISOString()})`)
+          }
         } catch (error) {
           if (/No such process|Could not find service/i.test(error.message)) return
           throw error

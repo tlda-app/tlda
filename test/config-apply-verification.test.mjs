@@ -21,6 +21,8 @@ test('another daemon startup cannot supply the welcome or project receipt', () =
   assert.equal(daemonApplyReadiness(logText, 2345).ready, false)
   assert.equal(daemonApplyReadiness(`[daemon] fleet-daemon starting pid=2345\n${logText}`, 2345).ready, false)
   assert.equal(daemonApplyReadiness(`[daemon] fleet-daemon starting pid=${pid}\n[gate1-trace] welcome-received {}\n`, pid).ready, false)
+  assert.equal(daemonApplyReadiness(logText.replace('pid=1234', 'pid=12345'), pid).ready, false)
+  assert.equal(daemonApplyReadiness(logText + '[daemon] fleet-daemon starting pid=9999\n', pid).ready, false)
 })
 
 test('rollback restores only the previous runtime declaration and refuses a concurrent change', () => {

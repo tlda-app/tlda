@@ -81,3 +81,26 @@ test('non-EIO bootstrap failures are not retried', async () => {
   }), /Operation not permitted/)
   assert.equal(attempts, 1)
 })
+
+test('strict registration does not adopt an already loaded job or claim its bootstrap', async () => {
+  for (const strict of [false, true]) {
+    let kicked = false, registered = false
+    const operation = bootstrapLaunchdJob({plist:'/example/daemon.plist',label:'example.daemon',domain:'gui/501',
+      rejectAlreadyLoaded:strict,onBootstrapped:()=>{registered=true},
+      runLaunchctl:async args=>{if(args[0]==='bootstrap')throw Error('errno=37');kicked=true},
+    })
+    if (strict) await assert.rejects(operation,/loaded independently/)
+    else await operation
+    assert.equal(registered,false)
+    assert.equal(kicked,!strict)
+  }
+})
+
+test('a successful registration is recorded before a failing kickstart', async () => {
+  let registered = false
+  await assert.rejects(bootstrapLaunchdJob({plist:'/example/daemon.plist',label:'example.daemon',domain:'gui/501',
+    onBootstrapped:()=>{registered=true},
+    runLaunchctl:async args=>{if(args[0]==='kickstart'){assert.equal(registered,true);throw Error('kickstart failed')}},
+  }),/kickstart failed/)
+  assert.equal(registered,true)
+})

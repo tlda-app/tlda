@@ -1,11 +1,24 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, fchmodSync, fsyncSync, mkdirSync, openSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { readStagedDaemonFile, stagedDaemonFileSteps } from './config-apply-staged-daemon.mjs'
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex')
 const same = (a, b) => a.mode === b.mode && a.bytes.equals(b.bytes)
+
+function checkAccessMetadata(path) {
+  const entry = lstatSync(path)
+  const acl = execFileSync('/bin/ls', ['-lde', path], {
+    env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' }, encoding: 'utf8',
+  })
+  if (!entry.isFile() || entry.isSymbolicLink() || entry.uid !== process.getuid()
+      || entry.gid !== process.getgid() || entry.nlink !== 1 || /^\s*\d+:/m.test(acl)) {
+    throw new Error(`Air file requires ordinary owner/group (uid ${process.getuid()}, gid ${process.getgid()}), one link and no ACL; ` +
+      `observed uid ${entry.uid}, gid ${entry.gid}, links ${entry.nlink}, ACL entries ${acl.split('\n').filter(line => /^\s*\d+:/.test(line)).length} ` +
+      `at ${new Date().toISOString()}; preserved: ${path}`)
+  }
+}
 
 // Darwin's atomic exchange leaves the displaced inode at the private path.
 // A writer racing the final precondition check cannot have its bytes unlinked.
@@ -27,7 +40,7 @@ export async function transitionStagedAirDaemon(plan, supervisor) {
     return { ...file, dir, swap: join(dir, 'swap'), owned: false, staged: false, swapped: false }
   })
   const changed = rows.filter(row => !same(row.before, row.after))
-  const observed = () => rows.map(row => readStagedDaemonFile(row.path))
+  const observed = () => rows.map(row => { checkAccessMetadata(row.path); return readStagedDaemonFile(row.path) })
   const check = () => {
     const state = observed()
     for (const [i, row] of rows.entries()) {
@@ -68,6 +81,7 @@ export async function transitionStagedAirDaemon(plan, supervisor) {
       check()
       exchange(row.path, row.swap)
       row.swapped = true
+      checkAccessMetadata(row.swap)
       if (!same(readStagedDaemonFile(row.swap), row.before)) throw new Error('Preimage changed at replacement: ' + row.path)
     }
     await supervisor.admit()
@@ -77,6 +91,7 @@ export async function transitionStagedAirDaemon(plan, supervisor) {
     await supervisor.verifyCurrent()
     check()
     for (const row of changed) {
+      checkAccessMetadata(row.swap)
       if (!same(readStagedDaemonFile(row.swap), row.before)) throw new Error('Prior file changed during verification: ' + row.path)
     }
   } catch (failure) {
@@ -91,14 +106,16 @@ export async function transitionStagedAirDaemon(plan, supervisor) {
       for (const row of [...changed].reverse()) {
         if (!row.swapped) continue
         check()
+        checkAccessMetadata(row.swap)
         if (!same(readStagedDaemonFile(row.swap), row.before)) throw new Error('Prior file changed at ' + row.swap)
         exchange(row.path, row.swap)
         row.swapped = false
+        checkAccessMetadata(row.swap)
         if (!same(readStagedDaemonFile(row.swap), row.after)) throw new Error('Independent edit retained at ' + row.swap)
       }
       check()
       filesRestored = true
-      await supervisor.admit()
+      // A refused cutover must still restore the already-running service.
       check()
       await supervisor.startPrevious()
       await supervisor.verifyPrevious()
@@ -129,6 +146,7 @@ export function validateAirStagedPlan(plan, expectedDaemon, expectedPlist) {
     throw new Error('Expected only the fixed Air testing runtime, daemon config and plist')
   }
   if (paths.some(path => realpathSync(path) !== path)) throw new Error('Linked Air config or plist path')
+  for (const path of paths) checkAccessMetadata(path)
   if (digest(plan.files[0].before.bytes) !== expectedDaemon || digest(plan.files[1].before.bytes) !== expectedPlist) {
     throw new Error('Air apply requires matching --expect-daemon and --expect-plist preimages')
   }

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
 import { registerHooks } from 'node:module'
+import { fileURLToPath } from 'node:url'
 import { join, resolve } from 'node:path'
 import { parse } from 'yaml'
 
@@ -25,6 +26,7 @@ const specs = [
 ]
 function local(path) {
   if (typeof path !== 'string') return path
+  if (path === fileURLToPath(new URL('../../../cli/lib/air-daemon-authority.py', import.meta.url))) return path
   for (const [prefix, folder] of [[config,'config'], [userHome + '/Library','Library'], [runtime,'runtime']]) {
     if (path === prefix || path.startsWith(prefix + '/')) return join(process.cwd(), folder, path.slice(prefix.length))
   }
@@ -43,7 +45,7 @@ export function installFixture() {
   const data = source => ({url: 'data:text/javascript,' + encodeURIComponent(source), shortCircuit: true})
   const plist = join(process.cwd(), 'Library/LaunchAgents', label + '.plist')
   let loaded = fs.readFileSync(plist, 'utf8')
-  let pid = input.existingPid ?? 7001, reads = 0
+  let pid = input.existingPid ?? 7001, reads = 0, serviceStopped = false, modernStarted = false
   const log = join(process.cwd(), 'config/fleet-daemon.testing.log')
   const files = specs.map(([path,mode,sha256]) => ({path, mode, sha256,
     bytes: Buffer.byteLength(path.endsWith('deploy.json') ? 'fixture-deploy' : 'fixture-' + path),
@@ -56,6 +58,10 @@ export function installFixture() {
       environments:{values:{testing:{fleetDaemon:input.daemon !== false}}}}
   }
   function printLoaded() {
+    if (!loaded && serviceStopped && input.independentStart && fs.readFileSync(plist, 'utf8').includes(runtime)) {
+      loaded=fs.readFileSync(plist,'utf8');pid=9001
+      console.log('fixture: independent start')
+    }
     if (!loaded) throw Error('Could not find service')
     const strings = section => [...section.matchAll(/<string>(.*?)<\/string>/gs)].map(m => m[1].replaceAll('&quot;','"'))
     const args = strings(loaded.match(/<array>(.*?)<\/array>/s)?.[1] || '')
@@ -72,6 +78,8 @@ export function installFixture() {
     throw Object.assign(Error('fixture PID absent'),{code:'ESRCH'})
   }
   function simulate(command, args, options) {
+    if (command === '/bin/ls') return input.fileAcl || input.aclAfterStart && modernStarted && args[1].endsWith('/swap')
+      ? 'file\n 0: user:owner deny read\n' : 'file\n'
     if (command === '/bin/launchctl' && args[0] === 'managername') return input.manager ?? 'Aqua'
     if (command === '/usr/bin/xcode-select') return '/fixture/developer-tools'
     if (command === '/usr/bin/python3') {
@@ -102,15 +110,17 @@ export function installFixture() {
     assert.equal(target, verb === 'bootstrap' ? 'gui/501' : 'gui/501/'+label)
     if (verb === 'print') return printLoaded()
     console.log('fixture: supervisor ' + verb)
-    if (verb === 'bootout') {loaded=null;return ''}
+    if (verb === 'bootout') {loaded=null;serviceStopped=true;return ''}
     if (verb === 'bootstrap') {
       assert.equal(local(args[2]), plist)
-      loaded=fs.readFileSync(plist,'utf8'); pid++
+      loaded=fs.readFileSync(plist,'utf8'); pid=input.delayedPid ? null : pid+1
       if (input.oldFails && !loaded.includes(runtime)) {loaded=null; throw Error('fixture: previous bootstrap refused')}
       return ''
     }
     assert.equal(verb,'kickstart')
     const modern = loaded.includes(runtime)
+    if (!pid) pid=7002
+    if (modern) {modernStarted=true;if(input.replacedPid)pid=9002}
     if (input.concurrent && modern) fs.appendFileSync(local(config+'/daemon.yaml'), '# owner edit\n')
     fs.appendFileSync(log, 'fleet-daemon starting pid='+pid+'\n'+(modern && !input.noWelcome ? 'welcome-received\nconnected work received: 3 projects\n' : 'legacy endpoint HTTP 410\n'))
     return ''
@@ -149,7 +159,7 @@ export function installFixture() {
       console.log('fixture: evaluated installed v2 authority')
       assert.equal(schedule, root+'/config/teaching-windows.json'); assert.deepEqual(options,{GIT_PUSH_OPTION_COUNT:'0'})
       assert.ok(now instanceof Date); assert.equal(operation,'config-apply')
-      if (input.protected) throw Error('fixture: protected teaching window')
+      if (input.protected || input.protectedAfterStop && serviceStopped) throw Error('fixture: protected teaching window')
       return receipt
     },
   }
@@ -158,9 +168,11 @@ export function installFixture() {
     const parent = context.parentURL
     if (![cli, authority, staged, transaction].includes(parent)) return next(specifier, context)
     if (specifier === 'fs' || specifier === 'node:fs') {
-      const names = ['openSync','mkdirSync','rmdirSync','unlinkSync','readFileSync','statSync','existsSync','realpathSync']
+      const names = ['openSync','mkdirSync','rmdirSync','unlinkSync','readFileSync','statSync','lstatSync','existsSync','realpathSync']
       return data('export * from "node:fs";import * as fs from "node:fs";'+names.map(n=>
-        n === 'realpathSync' && parent === transaction
+        n === 'lstatSync' && parent === transaction
+          ? 'export const lstatSync=p=>{const s=fs.lstatSync(globalThis.airFixture.local(p));s.uid='+JSON.stringify(input.fileUid??501)+';s.gid='+JSON.stringify(process.getgid())+';s.nlink='+JSON.stringify(input.fileLinks??1)+';return s}'
+          : n === 'realpathSync' && parent === transaction
           ? 'export const realpathSync=p=>fs.realpathSync(globalThis.airFixture.local(p))===globalThis.airFixture.local(p) ? p : fs.realpathSync(globalThis.airFixture.local(p))'
           : 'export const '+n+'=(p,...args)=>fs.'+n+'(globalThis.airFixture.local(p),...args)').join(';'))
     }

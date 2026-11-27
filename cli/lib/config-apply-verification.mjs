@@ -20,9 +20,9 @@ export function plistValue(content, key) {
 // Only this PID's startup window can establish its welcome/project receipt.
 export function daemonApplyReadiness(logText, pid) {
   const text = String(logText)
-  const start = text.lastIndexOf(`starting pid=${pid}`)
-  if (start < 0) return {ready: false, reason: `no startup line for pid ${pid}`}
-  const current = text.slice(start).split(/fleet-daemon[^\n]*starting pid=/)[0]
+  const latest = [...text.matchAll(/fleet-daemon[^\n]*starting pid=(\d+)(?=\s|$)/g)].at(-1)
+  if (!latest || latest[1] !== String(pid)) return {ready: false, reason: `no current startup line for pid ${pid}`}
+  const current = text.slice(latest.index + latest[0].length)
   if (!current.includes('welcome-received')) return {ready: false, reason: `pid ${pid} has no daemon welcome`}
   const projects = current.match(/connected work received: (\d+) projects/)?.[1]
   if (projects === undefined) return {ready: false, reason: `pid ${pid} has not received its projects`}
