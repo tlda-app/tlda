@@ -909,6 +909,14 @@ test('a file chatted to a daemonless cloud agent is read by its own session, ver
     const second = await rpc('chat', { from: 'fleet:test-sender', to: recipient, message: 'expired {{att:0}}\nstale {{att:1}}\nforeign {{att:2}}',
       inline_attachments: [{ ...expired.attachment, id: 0 }, { ...stale.attachment, id: 1 }, { ...foreign, id: 2 }], _tempId: 'attach-bad' })
     const toLocal = await rpc('chat', { from: 'fleet:test-sender', to: local, message: 'local {{att:0}}', inline_attachments: [{ ...good.attachment, id: 0 }], _tempId: 'attach-local' })
+    // A file whose upload is briefly unreachable while the recipient reads its
+    // inbox: inbox() acknowledges the row, so opening the message must deliver it.
+    const retryBytes = randomBytes(2048)
+    const retry = await upload('retry-attachment.bin', retryBytes)
+    const { renameSync } = await import('node:fs')
+    renameSync(retry.value.path, retry.value.path + '.away')
+    const third = await rpc('chat', { from: 'fleet:test-sender', to: recipient, message: 'retry {{att:0}}', inline_attachments: [{ ...retry.attachment, id: 0 }], _tempId: 'attach-retry' })
+    await until('the retry ref settling', async () => (await refOf(third.event_ids[0], recipient))?.state === 'skipped')
 
     // Delivery state is honest: the server did not deliver; it says why, and it is no failure.
     const ref = await until('the cloud recipient ref settling', async () => { const value = await refOf(first.event_ids[0], recipient); return value?.state !== 'pending' && value })
@@ -944,7 +952,14 @@ test('a file chatted to a daemonless cloud agent is read by its own session, ver
     assert.match(inbox.text, /stale-attachment\.bin \(not delivered: attachment sha256 mismatch\)/)
     assert.match(inbox.text, /foreign-attachment\.bin \(not delivered: the attachment is not a fleet-server upload; not fetched\)/)
     assert.doesNotMatch(inbox.text, /127\.0\.0\.2/, 'a refused URL is not echoed')
+    assert.match(inbox.text, /retry-attachment\.bin \(not delivered: fetch from the fleet server failed: HTTP 404/)
     assert.deepEqual(filesUnder(refsRoot(RECIPIENT)).sort(), ['dummy-attachment.bin'], 'only verified bytes land')
+    renameSync(retry.value.path + '.away', retry.value.path)
+    const opened = await reader.tool('thread', { message_id: third.event_ids[0] })
+    assert.equal(opened.isError, false, opened.text)
+    const retryPath = opened.text.match(/(\/[^\s"\\]*inbox-refs\/[^\s"\\]*retry-attachment\.bin)/)?.[1]
+    assert.ok(retryPath, `thread(message_id) delivered no file:\n${opened.text}`)
+    assert.ok(readFileSync(retryPath).equals(retryBytes))
     const notices = await d.seed(async store => (await store.getInboxDeliveriesLimited(recipient, 100)).filter(row => row.from === 'tlda-materializer'))
     assert.deepEqual(notices, [], 'a reader fetch is not a materialization failure')
 

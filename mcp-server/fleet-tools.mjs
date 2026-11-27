@@ -2927,6 +2927,63 @@ function inboxMessageKind(message, readerId) {
   return 'message';
 }
 
+// `{{att:N}}` file tokens -> what this reader has: its local copy (fetched here
+// first when the server wrote it a reader-fetch ref), the pending placeholder,
+// the recorded outcome, or the upload. Shared by inbox() and
+// thread(message_id), so a file a reader could not take during one inbox()
+// render is still delivered when it opens the message.
+async function resolveFileAttachmentTokens(sourceText, message, readerId, { imageToken = (_att, _idx, token) => token } = {}) {
+  const inlineAtts = Array.isArray(message.metadata?.inline_attachments) ? message.metadata.inline_attachments : [];
+  let renderedPendingPlaceholder = false;
+  // A reader with no daemon fetches its own file attachments here, where a
+  // local reader's daemon would already have written them. Only a ref the
+  // server wrote for this reader starts a fetch; a reader without one is shown
+  // the upload as before. Access follows message visibility: whoever is shown
+  // the message may have its files. The read rests on tailnet trust, not a
+  // per-reader check on /api/file; tested only on that ungated tailnet
+  // deployment, not a gated or public one (see readerFetchAttachment).
+  const readerFetched = new Map();
+  for (const [idx, att] of inlineAtts.entries()) {
+    if (!att || isImageAttachment(att) || (att.local && att.path)) continue;
+    const fetched = await readerFetchAttachment(att, recipientAttachmentRef(message.metadata, readerId, idx), {
+      serverUrl: activeFleetServerUrl(),
+      fetcher: fleetFetch,
+      eventId: message.id,
+      eventTimestamp: message.timestamp,
+      sourceAgent: message.from,
+    });
+    if (fetched) readerFetched.set(String(idx), fetched);
+  }
+  const text = sourceText.replace(/\{\{att:(\d+)\}\}/g, (token, idx) => {
+    const att = message.metadata?.inline_attachments?.[+idx];
+    // Image attachments render as their describe line (identity + delivery
+    // outcome); the pixels ride alongside as image blocks below.
+    if (att && isImageAttachment(att)) return imageToken(att, idx, token);
+    if (att?.local && att.path) return att.path;
+    const fetched = readerFetched.get(String(idx));
+    if (fetched) return fetched.localPath || `${att?.name || `attachment ${idx}`} (not delivered: ${fetched.error})`;
+    const ref = recipientAttachmentRef(message.metadata, readerId, idx);
+    if (ref?.state === 'pending') {
+      renderedPendingPlaceholder = true;
+      return pendingAttachmentPlaceholder(ref, att);
+    }
+    const rendered = formatRecipientAttachmentRef(ref);
+    if (rendered) return rendered;
+    if (att?.url) return `${att.name || `attachment ${idx}`}: ${att.url}`;
+    // Last resort: show the PATH, never the marker. The browser has always
+    // degraded to a chip here; this side used to return `{{att:N}}` verbatim, so
+    // an agent handed a file saw an internal placeholder that reads like a
+    // templating bug. Worse, the substitution also fires inside quoted tool
+    // output, so a build report once showed a LaTeX error naming `{{att:0}}`
+    // instead of a filename -- output altered between the tool and the reader.
+    // See docs/the-instrument-or-the-code.md shape 10 and docs/naming-errata.md.
+    if (att?.path) return att.path;
+    if (att?.name) return att.name;
+    return token;
+  });
+  return { text, renderedPendingPlaceholder };
+}
+
 export async function resolveInboxMessage(message, resolvers) {
   const fromLabel = message.metadata?.fromLabel || message.from;
   const ctx = message.metadata?.context;
@@ -2981,52 +3038,8 @@ export async function resolveInboxMessage(message, resolvers) {
   const imageRefSub = substituteImageRefs(chipResolvedText, inlineAtts, imageDescribeById);
   for (const id of imageRefSub.referencedIds) describedImageIds.add(id);
   const imageRefResolvedText = imageRefSub.text;
-  let renderedPendingPlaceholder = false;
-  // A reader with no daemon fetches its own file attachments here, where a
-  // local reader's daemon would already have written them. Only a ref the
-  // server wrote for this reader starts a fetch; a reader without one is shown
-  // the upload as before. Access follows message visibility: whoever is shown
-  // the message may have its files. The read rests on tailnet trust, not a
-  // per-reader check on /api/file; tested only on that ungated tailnet
-  // deployment, not a gated or public one (see readerFetchAttachment).
-  const readerFetched = new Map();
-  for (const [idx, att] of inlineAtts.entries()) {
-    if (!att || isImageAttachment(att) || (att.local && att.path)) continue;
-    const fetched = await readerFetchAttachment(att, recipientAttachmentRef(message.metadata, readerId, idx), {
-      serverUrl: activeFleetServerUrl(),
-      fetcher: fleetFetch,
-      eventId: message.id,
-      eventTimestamp: message.timestamp,
-      sourceAgent: message.from,
-    });
-    if (fetched) readerFetched.set(String(idx), fetched);
-  }
-  const attachmentResolvedText = imageRefResolvedText.replace(/\{\{att:(\d+)\}\}/g, (token, idx) => {
-    const att = message.metadata?.inline_attachments?.[+idx];
-    // Image attachments render as their describe line (identity + delivery
-    // outcome); the pixels ride alongside as image blocks below.
-    if (att && isImageAttachment(att)) return imageDescribeFor(att.id ?? +idx) || token;
-    if (att?.local && att.path) return att.path;
-    const fetched = readerFetched.get(String(idx));
-    if (fetched) return fetched.localPath || `${att?.name || `attachment ${idx}`} (not delivered: ${fetched.error})`;
-    const ref = recipientAttachmentRef(message.metadata, readerId, idx);
-    if (ref?.state === 'pending') {
-      renderedPendingPlaceholder = true;
-      return pendingAttachmentPlaceholder(ref, att);
-    }
-    const rendered = formatRecipientAttachmentRef(ref);
-    if (rendered) return rendered;
-    if (att?.url) return `${att.name || `attachment ${idx}`}: ${att.url}`;
-    // Last resort: show the PATH, never the marker. The browser has always
-    // degraded to a chip here; this side used to return `{{att:N}}` verbatim, so
-    // an agent handed a file saw an internal placeholder that reads like a
-    // templating bug. Worse, the substitution also fires inside quoted tool
-    // output, so a build report once showed a LaTeX error naming `{{att:0}}`
-    // instead of a filename -- output altered between the tool and the reader.
-    // See docs/the-instrument-or-the-code.md shape 10 and docs/naming-errata.md.
-    if (att?.path) return att.path;
-    if (att?.name) return att.name;
-    return token;
+  const { text: attachmentResolvedText, renderedPendingPlaceholder } = await resolveFileAttachmentTokens(imageRefResolvedText, message, readerId, {
+    imageToken: (att, idx, token) => imageDescribeFor(att.id ?? +idx) || token,
   });
   const refResolvedText = resolvers.resolveTheoremRefs(attachmentResolvedText, ctx?.doc, ctx?.version);
   const { text: imgResolvedText, images } = await resolvers.resolveImages(refResolvedText, {
@@ -6554,6 +6567,12 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
     for (const m of filtered) {
       const atts = Array.isArray(m.metadata?.inline_attachments) ? m.metadata.inline_attachments : [];
       if (!atts.length) continue;
+      // Opening one message delivers its files as inbox() does, so a file a
+      // reader missed there (a failed fetch, a ref still pending, a row already
+      // acknowledged) is not lost. History pages stay as they are.
+      if (isMessageIdRead && typeof m.text === 'string') {
+        m.text = (await resolveFileAttachmentTokens(m.text, m, threadReaderId)).text;
+      }
       const deliver = hydrateThreadImages && threadImageBlocks.length < THREAD_HYDRATE_MAX_IMAGES;
       const { results, blocks } = await resolveEventImages(atts, {
         deliver,
