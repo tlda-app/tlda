@@ -12,6 +12,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeProjectStore, createProject, initProjectStore, sourceLifecycleStore, updateProject } from '../server/lib/project-store.mjs'
+import { buildTreeMessageBody } from '../shared/build-tree-trailers.mjs'
 
 const MAIN = '\\documentclass{article}\\begin{document}Hello\\end{document}'
 
@@ -32,20 +33,27 @@ async function runWorker({ changedFile, content }) {
   writeFileSync(join(root, 'paper', 'output', 'relevant-files.json'),
     JSON.stringify({ files: ['main.tex'] }))
 
+  // Every revision names the tree its build assembles (shared/build-tree-trailers.mjs);
+  // build-instance.mjs refuses one that does not. Here the build tree holds the same files.
+  const baseFiles = [{ path: 'main.tex', content: MAIN }, { path: 'notes.tex', content: 'notes' }]
+  const baseTree = await git.acceptRevision({ project: 'paper', files: baseFiles, message: 'base build tree' })
   const base = await git.acceptRevision({
     project: 'paper',
-    files: [{ path: 'main.tex', content: MAIN }, { path: 'notes.tex', content: 'notes' }],
-    message: 'base',
+    parent: baseTree,
+    files: baseFiles,
+    message: `base\n\n${buildTreeMessageBody(baseTree)}`,
   })
   await git.advanceHead('paper', base, null)
+  const proposalFiles = [
+    { path: 'main.tex', content: changedFile === 'main.tex' ? content : MAIN },
+    { path: 'notes.tex', content: changedFile === 'notes.tex' ? content : 'notes' },
+  ]
+  const proposalTree = await git.acceptRevision({ project: 'paper', parent: base, files: proposalFiles, message: `edit ${changedFile} build tree` })
   const proposal = await git.acceptRevision({
     project: 'paper',
     parent: base,
-    files: [
-      { path: 'main.tex', content: changedFile === 'main.tex' ? content : MAIN },
-      { path: 'notes.tex', content: changedFile === 'notes.tex' ? content : 'notes' },
-    ],
-    message: `edit ${changedFile}`,
+    files: proposalFiles,
+    message: `edit ${changedFile}\n\n${buildTreeMessageBody(proposalTree)}`,
   })
   await closeProjectStore()
 
@@ -58,7 +66,11 @@ async function runWorker({ changedFile, content }) {
     seen.push({ method: message.m, args: message.a })
     child.send({ t: 'rpc-result', id: message.id, ok: true, result: { published: true } })
   })
-  child.send({ t: 'build', name: 'paper', projectsDir: root, kind: 'build', sourceRevision: proposal, acceptSeq: 2 })
+  // What the server's dispatcher sends: the build tree it read from the trailer at
+  // admission, and the scope heads (base is what last rendered: relevant-files.json
+  // above). Without heads and with no journal row, the worker scopes the whole tree.
+  const scopeHeads = { publishedHead: base, scopeHead: base, successfulBuildHead: base }
+  child.send({ t: 'build', name: 'paper', projectsDir: root, kind: 'build', sourceRevision: proposal, acceptSeq: 2, buildTree: proposalTree, scopeHeads })
   await new Promise(resolve => child.once('exit', resolve))
   return seen
 }
