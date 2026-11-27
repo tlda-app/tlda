@@ -3012,6 +3012,10 @@ export async function resolveInboxMessage(message, resolvers) {
     }
     const rendered = formatRecipientAttachmentRef(ref);
     if (rendered) return rendered;
+    // No ref for this reader: it is not a recipient of the file (a CC or
+    // wiretap reader), so it gets the name only -- not the upload URL, and
+    // not the server path the last resort below would print.
+    if (att?.url && !ref) return `${att.name || `attachment ${idx}`} (not available to this reader)`;
     if (att?.url) return `${att.name || `attachment ${idx}`}: ${att.url}`;
     // Last resort: show the PATH, never the marker. The browser has always
     // degraded to a chip here; this side used to return `{{att:N}}` verbatim, so
