@@ -214,6 +214,9 @@ test('separateNotes folds slide body separately from ::: {.notes} and place-keep
     state.doc.lineAt(r.from).number,
     state.doc.lineAt(r.to).number,
   ])
+  // "# Section 1" has only a blank line before its first slide, so there is no
+  // intro to fold and the heading carries no unfold control.
+  assert.ok(!linePairs.some(([from]) => from === 1), 'a blank-only section intro is not folded')
   assert.deepEqual(linePairs, [
     [3, 7],
     [8, 14],
@@ -224,6 +227,18 @@ test('separateNotes folds slide body separately from ::: {.notes} and place-keep
   assert.equal(anchorLineForOutlineDepth(state, 10, 2), 3)
   assert.equal(anchorLineForOutlineDepth(state, 10, 3), 8)
   assert.equal(anchorLineForOutlineDepth(state, 6, 3), 6)
+})
+
+test('at slide depth a section intro with a real beat folds up to its first slide', () => {
+  const state = EditorState.create({
+    doc: ['# Section 1', '', 'An introductory beat.', '', '## First Slide', '- bullet'].join('\n'),
+    extensions: [markdown({ base: markdownLanguage }), quartoEditing()],
+  })
+  const linePairs = depthFoldRanges(state, 2, { separateNotes: true }).ranges.map(r => [
+    state.doc.lineAt(r.from).number,
+    state.doc.lineAt(r.to).number,
+  ])
+  assert.deepEqual(linePairs[0], [1, 4])
 })
 
 test('Source Editor Highlight alpha defaults to 0.85, persists to storage, and allows 0 to suppress laser', () => {

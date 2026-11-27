@@ -270,7 +270,9 @@ function sectionNotesFoldRanges(state: EditorState, range: { from: number; to: n
 // split as the section-depth fold, ending before the first slide.
 function sectionIntroFoldRanges(state: EditorState, range: { from: number; to: number }, showNotes: boolean) {
   const to = Math.min(range.to, state.doc.line(sectionIntroEndLine(state, range)).to)
-  if (to <= range.from) return []
+  // A blank-only intro has nothing to hide; folding it leaves an unfold
+  // control on the section heading that opens onto empty lines.
+  if (to <= range.from || !state.sliceDoc(range.from, to).trim()) return []
   const intro = { from: range.from, to }
   return showNotes ? sectionNotesFoldRanges(state, intro) || [intro] : [intro]
 }
