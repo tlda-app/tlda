@@ -127,6 +127,12 @@ export async function resolveProjectName(name) {
   return projectFilesDb.resolveProjectName(name)
 }
 
+// A rename's project_files rows (S4): the worker owns that database.
+export async function renameProjectFiles(from, to) {
+  if (!projectFilesDb) throw new Error('project store is not initialized')
+  return projectFilesDb.renameProject(from, to)
+}
+
 // The project holding `name` as a former name, read from disk, or null.
 export function formerNameHolder(name) {
   if (!existsSync(projectsDir)) return null

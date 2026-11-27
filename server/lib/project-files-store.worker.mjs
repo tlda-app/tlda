@@ -9,6 +9,7 @@ import model from 'wink-eng-lite-web-model'
 import BM25Vectorizer from 'wink-nlp/utilities/bm25-vectorizer.js'
 import winkIts from 'wink-nlp/src/its.js'
 import { resolveFromProjects } from './project-former-names.mjs'
+import { renameProjectFilesRows } from './project-rename-references.mjs'
 
 import { normalizeSourceManifest, sourceManifestContext } from '../../shared/source-manifest.mjs'
 import { normalizeDocumentRoots } from '../../shared/document-roots.mjs'
@@ -593,6 +594,8 @@ parentPort.on('message', (message) => {
         ? readProject(message.project)
       : message.method === 'resolve-project-name'
         ? resolveProjectName(message.project)
+      : message.method === 'rename-project'
+        ? renameProjectFilesRows(db, message.project, message.to)
         : message.method === 'update-project'
           ? updateProject(message.project, message.updates, message.condition)
           : message.method === 'read'
