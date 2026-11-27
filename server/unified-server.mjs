@@ -12988,12 +12988,16 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
     if (!agentId || !['thinking', 'compacting', 'idle', 'unknown'].includes(activity)) return
     const activityAtMs = Date.parse(msg.ts) || Date.now()
     const idleSinceMs = activity === 'idle' ? Date.parse(msg.idle_since) : NaN
-    runtimeStatusStore.updateActivity(agentId, activity, {
+    const previous = runtimeStatusStore.evidenceFor(agentId)
+    const admitted = runtimeStatusStore.updateActivity(agentId, activity, {
       tool: msg.tool || null,
       atMs: activityAtMs,
       ...(Number.isFinite(idleSinceMs) && idleSinceMs <= activityAtMs ? { idleSinceMs } : {}),
     })
-    broadcastEvent('agent-status', { agent: agentId, activity, tool: msg.tool || null, ts: msg.ts || new Date(activityAtMs).toISOString() })
+    // updateActivity returns the previous evidence when it rejects a delayed report.
+    if (admitted !== previous) {
+      broadcastEvent('agent-status', { agent: agentId, activity, tool: msg.tool || null, ts: msg.ts || new Date(activityAtMs).toISOString() })
+    }
     if (activity === 'thinking' || activity === 'compacting') {
       transcribeDaemonActivity(agentId, activityAtMs)
       markDaemonPipeTouch()

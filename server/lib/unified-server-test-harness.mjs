@@ -18,11 +18,12 @@ export async function unusedPort() {
   return port
 }
 
-export async function startServer({ port, projectsDir, fleetDb, crashBoundary = null, bindingRegistry = null, helloDelayMs = null }) {
+export async function startServer({ port, projectsDir, fleetDb, crashBoundary = null, bindingRegistry = null, helloDelayMs = null, env = {} }) {
   const child = spawn(process.execPath, ['server/unified-server.mjs', '--i-am-tlda-cli'], {
     cwd: join(import.meta.dirname, '..', '..'),
     env: {
       ...process.env,
+      ...env,
       HOST: '127.0.0.1',
       PORT: String(port),
       PROJECTS_DIR: projectsDir,
