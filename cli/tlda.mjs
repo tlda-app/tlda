@@ -2894,15 +2894,8 @@ async function cmdConfigApply() {
   const dryRun = hasFlag('dry-run')
   const only = getFlag('only')
   if (getFlagAll('only').includes('air-daemon-authority') || args.includes('--only=air-daemon-authority')) {
-    const flags = args.slice(2).filter(value => value !== '--dry-run')
-    if (flags.length !== 2 || flags[0] !== '--only' || flags[1] !== 'air-daemon-authority'
-        || args.length !== (dryRun ? 5 : 4)) {
-      throw new Error('Air authority accepts only --only air-daemon-authority and optional --dry-run')
-    }
-    // No privileged or mutating operation is wired to this selector.
-    if (!dryRun) throw new Error('Air authority installation requires the deployment-owned attended installer, which is not connected')
-    const { inspectAirDaemonAuthority } = await import('./lib/air-daemon-authority.mjs')
-    console.log(await inspectAirDaemonAuthority(getActiveEnvName()))
+    const { applyAirDaemonAuthority } = await import('./lib/air-daemon-authority.mjs')
+    console.log(await applyAirDaemonAuthority(args.slice(2)))
     return
   }
   // A Fly reader apply checks the guard after resolving its actual deployment.

@@ -20,7 +20,8 @@ export function installFixture() {
       case 'node:os':
         return data('export const userInfo=()=>({username:"skip",homedir:"/Users/skip"})')
       case '../../shared/config.mjs':
-        return data('export const CONFIG_DIR="/Users/skip/.config/tlda",getMachineId=()=>' + JSON.stringify(input.identity ?? 'air'))
+        return data('export {getActiveEnvName} from ' + JSON.stringify(new URL(specifier, observer).href) +
+          '; export const CONFIG_DIR="/Users/skip/.config/tlda",getMachineId=()=>' + JSON.stringify(input.identity ?? 'air'))
       case '../../agent-launch/permission-ledger.mjs':
         return data(`export function readDaemonConfig(file) {
           if(file !== '/Users/skip/.config/tlda/daemon.yaml') throw Error('unexpected daemon config')
@@ -31,6 +32,7 @@ export function installFixture() {
           import assert from 'node:assert/strict'
           let reads = 0
           export function execFileSync(command, args, options) {
+            console.log('fixture: owner inspection call')
             assert.deepEqual(options.env, {PATH:'/usr/bin:/bin', LC_ALL:'C'})
             assert.equal(options.cwd, '/')
             if (command === '/bin/launchctl') {

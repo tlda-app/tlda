@@ -3,7 +3,7 @@ import { userInfo } from 'node:os'
 import process from 'node:process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { readDaemonConfig } from '../../agent-launch/permission-ledger.mjs'
-import { CONFIG_DIR, getMachineId } from '../../shared/config.mjs'
+import { CONFIG_DIR, getActiveEnvName, getMachineId } from '../../shared/config.mjs'
 import { fleetDaemonEnvironmentNames } from '../../shared/daemon-config-schema.mjs'
 import { assertOwnerCapableLaunchdManager } from './config-apply-transition.mjs'
 
@@ -28,6 +28,19 @@ function previewAirTeachingWindow(evaluator) {
   const receipt = evaluator.checkTeachingWindow(root + '/config/teaching-windows.json', { GIT_PUSH_OPTION_COUNT: '0' }, new Date(), 'config-apply')
   if (typeof receipt !== 'string' || !receipt.trim()) throw new Error('Teaching evaluator did not return a receipt')
   return receipt
+}
+
+// Ordinary config apply stops here for this selector. Preflight only reads the
+// installed inputs. Its output cannot authorize installation or activate a job.
+export async function applyAirDaemonAuthority(args) {
+  const dryRun = args.includes('--dry-run')
+  const selection = args.filter(arg => arg !== '--dry-run')
+  if (selection.length !== 2 || selection[0] !== '--only' || selection[1] !== 'air-daemon-authority'
+      || args.length !== (dryRun ? 3 : 2)) {
+    throw new Error('Air authority accepts only --only air-daemon-authority and optional --dry-run')
+  }
+  if (!dryRun) throw new Error('Air authority installation requires the deployment-owned attended installer, which is not connected')
+  return inspectAirDaemonAuthority(getActiveEnvName())
 }
 
 export async function inspectAirDaemonAuthority(envName) {
@@ -59,5 +72,6 @@ export async function inspectAirDaemonAuthority(envName) {
     throw new Error('Air authority changed during inspection')
   }
   return 'Read-only inspection of com.tlda.fleet-daemon.testing: ' + receipt +
-    '\nInstalled evaluator SHA-256 ' + after.helperSha256 + '\nInstalled schedule SHA-256 ' + after.scheduleSha256
+    '\nInstalled evaluator SHA-256 ' + after.helperSha256 + '\nInstalled schedule SHA-256 ' + after.scheduleSha256 +
+    '\nInstallation and daemon readiness require separate evidence.'
 }

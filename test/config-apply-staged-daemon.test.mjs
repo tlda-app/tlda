@@ -369,9 +369,10 @@ test('Air authority cannot be supplied a source, path, override or second role',
   }
 })
 
+const observerModule = new URL('./fixtures/air-authority/observer.mjs', import.meta.url).href
+const observerPreload = 'data:text/javascript,' + encodeURIComponent('import {installFixture} from ' + JSON.stringify(observerModule) + ';installFixture()')
+
 test('ordinary CLI evaluates only the inspected inputs in an isolated owner-observation fixture', t => {
-  const module = new URL('./fixtures/air-authority/observer.mjs', import.meta.url).href
-  const preload = 'data:text/javascript,' + encodeURIComponent('import {installFixture} from ' + JSON.stringify(module) + ';installFixture()')
   const f = fixture(t)
   for (const [observations, status, reason, opened] of [
     [{}, 0, /fixture: ordinary-v2 receipt/, true],
@@ -389,7 +390,7 @@ test('ordinary CLI evaluates only the inspected inputs in an isolated owner-obse
   ]) {
     writeFileSync(join(f.dir, 'observations.json'), JSON.stringify(observations))
     const before = inventory(f.dir)
-    const result = f.run([...authorityOnly, '--dry-run'], ['--import', preload])
+    const result = f.run([...authorityOnly, '--dry-run'], ['--import', observerPreload])
     assert.equal(result.status, status, result.output)
     assert.match(result.output, reason)
     assert.equal(result.output.includes('fixture: opened pinned evaluator'), opened, result.output)
@@ -397,3 +398,78 @@ test('ordinary CLI evaluates only the inspected inputs in an isolated owner-obse
     assert.deepEqual(inventory(f.dir), before)
   }
 })
+
+test('a successful inspection and a caller-supplied copy cannot authorize an installation', t => {
+  const f = fixture(t)
+  writeFileSync(join(f.dir, 'observations.json'), '{}')
+  // The worker may read its fixture and modules, but Node denies all child
+  // processes and file writes. The macOS observation calls are inert stubs.
+  const options = ['--permission', '--allow-fs-read=*', '--import', observerPreload]
+  const before = inventory(f.dir)
+  const preview = f.run([...authorityOnly, '--dry-run'], options)
+  assert.equal(preview.status, 0, preview.output)
+  assert.match(preview.output, /fixture: ordinary-v2 receipt/)
+  assert.match(preview.output, /Installation and daemon readiness require separate evidence/)
+  assert.deepEqual(inventory(f.dir), before)
+
+  const saved = join(f.dir, 'operator-preview.txt')
+  writeFileSync(saved, preview.output)
+  const withPreview = inventory(f.dir)
+  for (const [extra, why] of [
+    [[], /requires the deployment-owned attended installer/],
+    [['--from', saved], /accepts only --only air-daemon-authority/],
+    [['--role-root', f.dir], /accepts only --only air-daemon-authority/],
+    [['--only', label], /accepts only --only air-daemon-authority/],
+  ]) {
+    const result = f.run([...authorityOnly, ...extra], options)
+    assert.equal(result.status, 1, result.output)
+    assert.match(result.output, why)
+    assert.doesNotMatch(result.output, /fixture:|Read-only inspection|ERR_ACCESS_DENIED/)
+    assert.deepEqual(inventory(f.dir), withPreview)
+  }
+})
+
+for (const [outcome, expectedFailure] of [
+  ['legacy 410', /rollback failed: pid 71 has no daemon welcome/],
+  ['previous process missing', /rollback failed: job is not loaded/],
+  ['concurrent owner edit', /rollback failed: Daemon configuration or plist changed concurrently/],
+]) {
+  test('failed Air enrollment with ' + outcome, async t => {
+    const { transitionLaunchdJob } = await import('../cli/lib/config-apply-transition.mjs')
+    const { appliedJobState } = await import('../cli/lib/config-apply-verification.mjs')
+    const f = fixture(t)
+    const { observe, steps, write } = await preparedFiles(f)
+    const original = observe()
+    const previous = { label, root: '/fixture/installed', pid: 71, loaded: true }
+    const next = { label, root: proposed, pid: 72, previous }
+    let live = previous
+    const verified = []
+    await assert.rejects(transitionLaunchdJob(next, 'update', {
+      install: async job => { if (job === next) for (const row of steps()) write(row) },
+      bootout: async () => { live = null },
+      bootstrap: async job => { if (job === next || outcome !== 'previous process missing') live = job },
+      beforeRollback: async () => { for (const row of steps({ rollbackAfter: 2 })) write(row) },
+      verify: async job => {
+        verified.push(job)
+        const script = join(job.root, 'bin/fleet-daemon.mjs')
+        const result = appliedJobState({
+          printed: live === job ? 'state = running\npid = ' + job.pid : null,
+          definitionMatches: true, alive: live === job, daemon: true,
+          script, command: 'node --import tsx ' + script, cwd: job.root, root: job.root,
+          logText: 'fleet-daemon starting pid=' + job.pid + (job === previous ? '\nlegacy endpoint HTTP 410' : ''),
+        })
+        assert.equal(result.ready, false)
+        if (job === next && outcome === 'concurrent owner edit') writeFileSync(f.daemon, 'owner edit\n')
+        throw new Error(result.reason)
+      },
+    }), expectedFailure)
+    if (outcome === 'concurrent owner edit') {
+      assert.equal(readFileSync(f.daemon, 'utf8'), 'owner edit\n')
+      assert.deepEqual(verified, [next])
+    } else {
+      assert.deepEqual(observe(), original)
+      assert.deepEqual(verified, [next, previous])
+    }
+    assert.equal(live, outcome === 'legacy 410' ? previous : null)
+  })
+}
