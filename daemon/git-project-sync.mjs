@@ -15,6 +15,7 @@ import { deriveCourseBookSpec } from '../shared/course-book-spec.mjs'
 import { DECK_PROFILE, SUPPLEMENTAL_PROFILE, qmdChunkSourcedFiles, qmdDeckRenderRoots } from '../shared/qmd-deck-roots.mjs'
 import { BOOK_NAMES, QUARTO_NAMES, bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from '../shared/quarto-project-config.mjs'
 import { readClosureConfig } from '../shared/closure-config.mjs'
+import { renamedToIn } from '../shared/project-renamed.mjs'
 
 import { formatActorTrailers, parseActorTrailers } from '../shared/revision-actor-trailers.mjs'
 import { formatGuardedSourcePinTrailer, parseGuardedSourcePinTrailer } from '../shared/guarded-source-pin-trailers.mjs'
@@ -1593,6 +1594,11 @@ export function createGitProjectSync({
       return { ok: true, ...submitted }
     } catch (error) {
       const output = `${error.stdout || ''}\n${error.stderr || ''}\n${error.message || ''}`
+      // The project was renamed on the server: nothing under this name is
+      // admitted, so there is no admission to confirm and nothing to merge.
+      // The revision stays committed on the work branch.
+      const renamedTo = renamedToIn(output)
+      if (renamedTo) return { ok: false, status: 'renamed', renamedTo, revision }
       const match = output.match(/WrongHead\s+([0-9a-f]{40})/i)
       if (!match) {
         // No authoritative head verdict: the ref may or may not have

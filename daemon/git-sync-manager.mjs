@@ -126,7 +126,7 @@ const samePaths = (a, b) => a.length === b.length && a.every(path => b.includes(
 
 // Refusals that mean a save did not reach the project, which raise the
 // per-document sync-error badge. `failed` is a settle that threw.
-const CRITICAL_SYNC_REFUSALS = new Set(['not-on-work-branch', 'WrongHead', 'conflicted', 'unrelated-histories', 'failed'])
+const CRITICAL_SYNC_REFUSALS = new Set(['not-on-work-branch', 'WrongHead', 'renamed', 'conflicted', 'unrelated-histories', 'failed'])
 export function syncRefusalIsCritical(status) {
   return CRITICAL_SYNC_REFUSALS.has(status)
 }
@@ -141,6 +141,12 @@ export function describeSyncRefusal({ project, sourceDir, result }) {
       + `and ${mine} does not descend from it: revisions from another editor (the in-app editor or another checkout) were accepted first. `
       + `Nothing saved here since then has been built. To fix it, bring this checkout onto the accepted revision, `
       + `then save once more:\n\n    git -C ${sourceDir} merge ${head}\n\nThe next settle is then a child of the accepted head and goes through.`
+  }
+  if (status === 'renamed' && result?.renamedTo) {
+    const to = String(result.renamedTo)
+    return `${project}: this project is now ${to} on the server, and this checkout still carries the name ${project}, so your save was not sent. `
+      + `It is committed on this checkout's work branch${result.revision ? ` as ${String(result.revision).slice(0, 7)}` : ''}; nothing is lost. `
+      + `The rename has not reached this machine's daemon. It finishes here with:\n\n    tlda project rename ${project} --name ${to}\n\nThe next save then goes to ${to}.`
   }
   return `${project}: proposal not accepted: ${status}`
 }
