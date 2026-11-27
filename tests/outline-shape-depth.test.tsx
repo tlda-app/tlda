@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
-import test, { after } from 'node:test'
+import test, { after, type TestContext } from 'node:test'
 import { registerHooks } from 'node:module'
 import { createServer } from 'node:http'
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { STRUCTURED_PAPER, BOUND_SPAN } from '../server/lib/outline/structured-paper.fixture.mjs'
+import { CHOSEN_DEPTH_PAPER, PASSAGE_SPAN, CHAIN } from '../server/lib/outline/chosen-depth-paper.fixture.mjs'
 
 // The outline shape's chosen-depth controls, driven through the DOM against
 // the real outline routes (real project store and Git revision store;
@@ -39,7 +40,7 @@ type Scenario = {
   labels: string[]; row: number; original: string; edited: string
 }
 
-async function runScenario(t: any, sc: Scenario) {
+async function mount(t: TestContext, files: Record<string, string>, sp: Scenario['span']) {
   const { default: express } = await import('express')
   const { default: projectRoutes } = await import('../server/routes/projects.mjs')
   const { closeProjectStore, initProjectStore, sourceLifecycleStore, sourceDir } = await import('../server/lib/project-store.mjs')
@@ -73,15 +74,14 @@ async function runScenario(t: any, sc: Scenario) {
   })
   assert.equal((await realFetch(`${base}/api/projects`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'paper', mainFile: 'main.tex', format: 'svg' }) })).status, 201)
   const git = await (await sourceLifecycleStore('paper')).gitRepository()
-  const first = await git.acceptRevision({ project: 'paper', files: Object.entries(sc.files).map(([path, content]) => ({ path, content })) })
+  const first = await git.acceptRevision({ project: 'paper', files: Object.entries(files).map(([path, content]) => ({ path, content })) })
   await git.advanceHead('paper', first, null)
-  for (const [path, content] of Object.entries(sc.files)) {
+  for (const [path, content] of Object.entries(files)) {
     mkdirSync(dirname(join(sourceDir('paper'), path)), { recursive: true })
     writeFileSync(join(sourceDir('paper'), path), content)
   }
-  const accepted = async (path = sc.span.file) => (await git.readRevisionFiles(await git.head('paper'), [path])).get(path)?.toString('utf8')
+  const accepted = async (path = sp.file) => (await git.readRevisionFiles(await git.head('paper'), [path])).get(path)?.toString('utf8')
   // What "Extract to outline" asks for: the card's exact span.
-  const sp = sc.span
   const extracted = await (await realFetch(`${base}/api/projects/paper/outline?startLine=${sp.startLine}&startCol=${sp.startCol}&endLine=${sp.endLine}&endCol=${sp.endCol}&file=${encodeURIComponent(sp.file)}`)).json()
   assert.ok(extracted.slug, JSON.stringify(extracted))
 
@@ -120,22 +120,29 @@ async function runScenario(t: any, sc: Scenario) {
 
   await act(async () => rootEl.render(createElement('div', { style: { width: 460, height: 520 } },
     createElement(OutlineComponent, { shape: { id: 'shape:o', type: 'outline', props: { doc: 'paper', slug: extracted.slug, w: 460, h: 520 } } }))))
+  const textarea = () => document.querySelector('.ol-opened-text') as HTMLTextAreaElement
+  const type = async (value: string) => act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value')!.set!
+    setter.call(textarea(), value)
+    textarea().dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+  })
+  return { accepted, settle, press, textarea, type, first }
+}
+
+async function runScenario(t: TestContext, sc: Scenario) {
+  const sp = sc.span
+  const { accepted, settle, press, textarea, type } = await mount(t, sc.files, sp)
   await settle(() => document.querySelectorAll('.ol-eq-row').length === sc.labels.length, `the display's ${sc.labels.length} rows`)
 
   const labels = [...document.querySelectorAll('.ol-label')].map(el => el.textContent)
   assert.deepEqual(labels, sc.labels, 'each row shows its label, or where a label can attach')
 
   await press(document.querySelectorAll('.ol-open-rhs')[sc.row])
-  const textarea = () => document.querySelector('.ol-opened-text') as HTMLTextAreaElement
   assert.equal(textarea().value, sc.original, 'only the right-hand side is opened')
   assert.match(document.querySelector('.ol-opened')!.textContent!, new RegExp(`right-hand side of row ${sc.row + 1}`))
   assert.equal(document.querySelector('.ol-opened-label')!.textContent!, sc.labels[sc.row].startsWith('\\label') ? sc.labels[sc.row] : 'no label — a label can attach after this row')
 
-  await act(async () => {
-    const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value')!.set!
-    setter.call(textarea(), sc.edited)
-    textarea().dispatchEvent(new dom.window.Event('input', { bubbles: true }))
-  })
+  await type(sc.edited)
   await press(document.querySelector('.ol-preview')!)
   await settle(() => Boolean(document.querySelector('.ol-opened-diff')), 'the preview')
   assert.ok(document.querySelector('.ol-opened-diff')!.textContent!.startsWith(`− ${sc.original}+ ${sc.edited}`))
@@ -165,4 +172,65 @@ test('a structured paper: the opened right-hand side sits in an \\input section;
     files: STRUCTURED_PAPER, span: BOUND_SPAN,
     labels: ['\\label{eq:err}', '\\label{eq:mid}', '＋label'], row: 1, original: "\\tfrac{1}{2}\\, y\\, f'(y)", edited: "y\\, f'(y)",
   })
+})
+
+test('the depth view: the chain shows A = ⋯ = E, expands to its links and one link\'s terms; opening one term applies only it and undoes; the label stays', async (t) => {
+  const { accepted, settle, press, textarea, type } = await mount(t, CHOSEN_DEPTH_PAPER, PASSAGE_SPAN)
+  const src = CHOSEN_DEPTH_PAPER['main.tex']
+  await settle(() => document.querySelectorAll('.ol-eq-row').length === 1, 'the outline view')
+  // Control: until the reader chooses the depth view, the outline view is what it was.
+  assert.equal(document.querySelector('.ol-depth'), null, 'the depth view is opt-in')
+  assert.ok(document.querySelector('.ol-tab.active')!.textContent === 'outline')
+
+  await press(document.querySelector('.ol-tab-depth')!)
+  await settle(() => Boolean(document.querySelector('.ol-depth-glance')), 'the depth view')
+  assert.deepEqual([...document.querySelectorAll('.ol-depth-paragraph')].length, 2, 'two paragraphs, collapsed')
+  assert.equal(document.querySelector('.ol-depth-glance')!.textContent, `${CHAIN[0]} = ⋯ = ${CHAIN[4]}`, 'the chain at a glance')
+  assert.equal(document.querySelector('.ol-depth-row .ol-label')!.textContent, '\\label{eq:bias}')
+
+  await press(document.querySelector('.ol-depth-row .ol-depth-caret')!)
+  await settle(() => document.querySelectorAll('.ol-depth-link').length === 5, 'the five links')
+  await press(document.querySelectorAll('.ol-depth-link .ol-depth-caret')[2])
+  await settle(() => document.querySelectorAll('.ol-depth-summand').length === 3, 'link 3\'s three terms')
+
+  const term = "\\tfrac{h^2}{2} f''(x)\\int u^2K(u)\\,du"
+  await press(document.querySelectorAll('.ol-open-summand')[1])
+  assert.equal(textarea().value, term, 'only that term is opened')
+  assert.match(document.querySelector('.ol-opened')!.textContent!, /term 2 of link 3/)
+  await type("\\tfrac{h^2}{2}\\mu_2(K) f''(x)")
+  await press(document.querySelector('.ol-preview')!)
+  await settle(() => Boolean(document.querySelector('.ol-opened-diff')), 'the preview')
+  assert.equal(await accepted(), src, 'preview writes nothing')
+  await press(document.querySelector('.ol-apply')!)
+  await settle(() => Boolean(document.querySelector('.ol-opened-applied')), 'the apply')
+  const at = src.indexOf(term)
+  assert.equal(await accepted(), src.slice(0, at) + "\\tfrac{h^2}{2}\\mu_2(K) f''(x)" + src.slice(at + term.length), 'only the term changed; the label, relations and full stop did not')
+  await press(document.querySelector('.ol-undo')!)
+  await settle(() => /undone/.test(document.querySelector('.ol-opened-applied')?.textContent || ''), 'the undo')
+  assert.equal(await accepted(), src, 'undo restores the exact bytes')
+})
+
+test('the depth view: a paragraph expands to sentences and a sentence to clauses; opening one sentence applies only it', async (t) => {
+  const { accepted, settle, press, textarea, type } = await mount(t, CHOSEN_DEPTH_PAPER, PASSAGE_SPAN)
+  const src = CHOSEN_DEPTH_PAPER['main.tex']
+  await settle(() => document.querySelectorAll('.ol-eq-row').length === 1, 'the outline view')
+  await press(document.querySelector('.ol-tab-depth')!)
+  await settle(() => document.querySelectorAll('.ol-depth-paragraph').length === 2, 'the paragraphs')
+  await press(document.querySelector('.ol-depth-paragraph .ol-depth-caret')!)
+  await settle(() => document.querySelectorAll('.ol-depth-sentence').length === 2, 'paragraph 1\'s two sentences')
+  await press(document.querySelectorAll('.ol-depth-sentence .ol-depth-caret')[1])
+  await settle(() => document.querySelectorAll('.ol-depth-clause').length > 1, 'sentence 2\'s clauses')
+
+  const sentence = 'We bound the bias of the local estimator before turning to its variance.'
+  await press(document.querySelectorAll('.ol-open-sentence')[0])
+  assert.equal(textarea().value, sentence)
+  await type('We bound the bias first.')
+  await press(document.querySelector('.ol-preview')!)
+  await settle(() => Boolean(document.querySelector('.ol-opened-diff')), 'the preview')
+  await press(document.querySelector('.ol-apply')!)
+  await settle(() => Boolean(document.querySelector('.ol-opened-applied')), 'the apply')
+  assert.equal(await accepted(), src.replace(sentence, 'We bound the bias first.'))
+  await press(document.querySelector('.ol-undo')!)
+  await settle(() => /undone/.test(document.querySelector('.ol-opened-applied')?.textContent || ''), 'the undo')
+  assert.equal(await accepted(), src)
 })

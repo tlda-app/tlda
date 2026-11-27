@@ -60,7 +60,7 @@ import { compareCourseSurfaces, pageBuildCurrency, resolvePublishedBase } from '
 import { projectRevisionStatus } from '../lib/source-lifecycle.mjs'
 import { buildAsQueued } from '../lib/project-revision-status.mjs'
 import { normalizeBuildTimings } from '../lib/build-timings.mjs'
-import { outlineForRegion, regionFromSpan, regionOffsetsFromSpan, structuralLeaves, displayParts } from '../lib/outline/outline.mjs'
+import { outlineForRegion, regionFromSpan, regionOffsetsFromSpan, structuralLeaves, displayParts, summandSpans, proseParts } from '../lib/outline/outline.mjs'
 import { buildModel, assertRoundTrip, emitModelMarkdown, parseEditedOutline, check as checkOutlineEdit, render as renderOutline, openedEdit, checkOpenedEdit } from '../lib/outline/model.mjs'
 import { findTextNearSourceLine, sourceTextSpanToPdfSpans } from '../lib/synctex-query.mjs'
 import { compareHighlightFeedbackBySource, highlightFeedbackFromShape } from '../lib/highlight-feedback.mjs'
@@ -2294,18 +2294,38 @@ function outlineDisplayParts(model) {
     const parts = displayParts(region, lf.start, lf.end)
     return {
       leaf: lf.id,
+      start: lf.start,
+      end: lf.end,
       env: parts?.env || null,
       rows: (parts?.rows || []).map((row, index) => ({
         index,
         row: pick(row),
+        content: pick(row.content),
         lhs: pick(row.lhs),
         relation: row.relation ? { ...pick(row.relation) } : null,
         rhs: pick(row.rhs),
+        // The chain: links between every top-level relation, each with its
+        // summands (top-level binary + and -) when it has more than one.
+        links: row.links.map((link, k) => {
+          const summands = summandSpans(region, link.start, link.end)
+          return { index: k, ...pick(link), relationBefore: k ? row.relations[k - 1].text : null, summands: summands.length > 1 ? summands.map(pick) : [] }
+        }),
+        punct: row.punct ? pick(row.punct) : null,
         label: row.label ? { ...pick(row.label), key: row.label.key } : null,
         attach: row.attach,
       })),
     }
   })
+}
+
+// Paragraphs and sentences above the clause tokens (outline.mjs proseParts),
+// with their text, for opening prose at a chosen level.
+function outlineProse(model) {
+  const { region, leaves } = outlineRegionLeaves(model)
+  return proseParts(region, leaves).map((p, index) => ({
+    index, start: p.start, end: p.end, text: region.slice(p.start, p.end),
+    sentences: p.sentences.map((sn, si) => ({ index: si, start: sn.start, end: sn.end, text: region.slice(sn.start, sn.end), clauses: sn.clauses })),
+  }))
 }
 
 router.get('/:name/outline-model', requireRead, async (req, res) => {
@@ -2319,6 +2339,7 @@ router.get('/:name/outline-model', requireRead, async (req, res) => {
       revision: model.revision || null,
       markdown: emitModelMarkdown(model),
       displays: outlineDisplayParts(model),
+      prose: outlineProse(model),
     })
   } catch (error) {
     res.status(error.status || 500).json({ error: error.message })
@@ -2328,7 +2349,7 @@ router.get('/:name/outline-model', requireRead, async (req, res) => {
 // Apply an outline edit.
 //   { slug, editedMd }  — the move-only outline (reorder/insert/delete):
 //       answers the model check and the rendered region; writes nothing.
-//   { slug, open: { leaf, row, part: 'row'|'rhs'|'lhs' } | { leaf }, text,
+//   { slug, open: (see openedSpan), text,
 //     mode: 'preview'|'apply', expectedRevision }
 //       — one opened token at a chosen depth. Preview answers the before/after
 //       and the exact file span, writing nothing. Apply submits the whole file
@@ -2352,8 +2373,25 @@ async function readAcceptedText(name, revision, path) {
   return text
 }
 
+// The one span an opened token may change, in region offsets:
+//   { paragraph }            a prose paragraph (proseParts)
+//   { paragraph, sentence }  one sentence of that paragraph
+//   { leaf }                 one token (a clause)
+//   { leaf, row, part }      part of display row `row`: 'row' (its content,
+//                            never its label, tags, comments or closing
+//                            punctuation), 'lhs', 'rhs', 'link' with `link`,
+//                            or 'summand' with `link` and `summand`
 function openedSpan(model, open) {
   const { region, leaves } = outlineRegionLeaves(model)
+  if (open && open.paragraph !== undefined && open.paragraph !== null) {
+    const paragraphs = proseParts(region, leaves)
+    const para = paragraphs[open.paragraph]
+    if (!para) throw Object.assign(new Error(`this outline has no paragraph ${open.paragraph} (it has ${paragraphs.length}${paragraphs.length ? '' : '; an outline opened before sentence grouping was recorded has none, so reopen the span'})`), { status: 400 })
+    if (open.sentence === undefined || open.sentence === null) return { start: para.start, end: para.end, region }
+    const sent = para.sentences[open.sentence]
+    if (!sent) throw Object.assign(new Error(`paragraph ${open.paragraph} has no sentence ${open.sentence} (it has ${para.sentences.length})`), { status: 400 })
+    return { start: sent.start, end: sent.end, region }
+  }
   const leaf = leaves.find(lf => lf.id === open?.leaf)
   if (!leaf) throw Object.assign(new Error(`no token [${open?.leaf}] in this outline`), { status: 400 })
   if (open.row === undefined || open.row === null) return { start: leaf.start, end: leaf.end, region }
@@ -2361,8 +2399,22 @@ function openedSpan(model, open) {
   const row = parts?.rows?.[open.row]
   if (!row) throw Object.assign(new Error(`token [${open.leaf}] has no row ${open.row}${parts ? ` (it has ${parts.rows.length})` : ' (it is not a display)'}`), { status: 400 })
   const part = open.part || 'row'
-  const span = part === 'row' ? { start: row.start, end: row.end } : part === 'rhs' ? row.rhs : part === 'lhs' ? row.lhs : null
-  if (!span) throw Object.assign(new Error(`row ${open.row} of [${open.leaf}] has no ${part}${part === 'rhs' ? ' (no relation in the row)' : ''}`), { status: 400 })
+  let span = null
+  let missing = ''
+  if (part === 'row') span = row.content
+  else if (part === 'rhs') { span = row.rhs; missing = ' (no relation in the row)' }
+  else if (part === 'lhs') span = row.lhs
+  else if (part === 'link' || part === 'summand') {
+    const link = row.links[open.link]
+    if (!link) missing = ` ${open.link} (the row has links 0-${row.links.length - 1})`
+    else if (part === 'link') span = link
+    else {
+      const summands = summandSpans(region, link.start, link.end)
+      span = summands.length > 1 ? summands[open.summand] || null : null
+      if (!span) missing = ` ${open.summand} in link ${open.link} (that link has ${summands.length > 1 ? `summands 0-${summands.length - 1}` : 'no top-level + or -'})`
+    }
+  }
+  if (!span) throw Object.assign(new Error(`row ${open.row} of [${open.leaf}] has no ${part}${missing}`), { status: 400 })
   return { start: span.start, end: span.end, region, label: row.label ? { key: row.label.key, text: region.slice(row.label.start, row.label.end) } : null, attach: row.attach }
 }
 

@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import projectRoutes from './projects.mjs'
 import { closeProjectStore, initProjectStore, sourceLifecycleStore, sourceDir } from '../lib/project-store.mjs'
 import { STRUCTURED_PAPER, BOUND_SPAN } from '../lib/outline/structured-paper.fixture.mjs'
+import { CHOSEN_DEPTH_PAPER, PASSAGE_SPAN, CHAIN, PASSAGE_PARAGRAPH_2 } from '../lib/outline/chosen-depth-paper.fixture.mjs'
 import { dirname } from 'node:path'
 import { writeFileSync as writeBytes, mkdirSync as mkdirBytes } from 'node:fs'
 
@@ -276,4 +277,88 @@ test('source that is not valid UTF-8 is refused, not rewritten lossily', async (
     assert.match(res.body.error, /not valid UTF-8/)
     assert.equal(await head(), first, 'nothing was written')
   }, { 'main.tex': bad })
+})
+
+// The design's passage: two paragraphs, then `\begin{equation}\label{eq:bias} A = B = C = D = E.`
+const PAPER = CHOSEN_DEPTH_PAPER['main.tex']
+const PSPAN = `?startLine=${PASSAGE_SPAN.startLine}&startCol=${PASSAGE_SPAN.startCol}&endLine=${PASSAGE_SPAN.endLine}&endCol=${PASSAGE_SPAN.endCol}&file=main.tex`
+
+async function openPassage(call) {
+  const opened = await call('GET', `/outline${PSPAN}`)
+  assert.equal(opened.status, 200, JSON.stringify(opened.body))
+  const model = await call('GET', `/outline-model?slug=${opened.body.slug}`)
+  assert.equal(model.status, 200, JSON.stringify(model.body))
+  return { slug: opened.body.slug, model: model.body }
+}
+
+// Apply `text` to the opened span, check that only that span changed, undo, and check the exact original came back.
+async function applyAndUndo({ call, accepted, first }, slug, open, text, before) {
+  const preview = await call('POST', '/outline-apply', { slug, open, text, mode: 'preview' })
+  assert.equal(preview.status, 200, JSON.stringify(preview.body))
+  assert.equal(preview.body.before, before)
+  const { start, end } = preview.body.span
+  assert.equal(PAPER.slice(start, end), before)
+  const applied = await call('POST', '/outline-apply', { slug, open, text, mode: 'apply', expectedRevision: first })
+  assert.equal(applied.status, 202, JSON.stringify(applied.body))
+  const after = await accepted()
+  assert.equal(after, PAPER.slice(0, start) + text + PAPER.slice(end), 'only the opened span changed')
+  assert.ok(after.includes('\\begin{equation}\\label{eq:bias}\n'), 'the label is byte-identical')
+  const undone = await call('POST', '/outline-apply', { undo: applied.body.undo, mode: 'apply' })
+  assert.equal(undone.status, 202, JSON.stringify(undone.body))
+  assert.equal(await accepted(), PAPER, 'undo restores the original bytes exactly')
+}
+
+test('the design passage: outline-model answers two paragraphs with their sentences, and the display\'s chain with its links and summands', async () => {
+  await withApp(async ({ call }) => {
+    const { model } = await openPassage(call)
+    assert.deepEqual(model.prose.map(p => p.sentences.length), [2, 1])
+    assert.equal(model.prose[1].text, PASSAGE_PARAGRAPH_2)
+    const row = model.displays[0].rows[0]
+    assert.deepEqual(row.links.map(l => l.text), CHAIN)
+    assert.deepEqual(row.links.map(l => l.relationBefore), [null, '=', '=', '=', '='])
+    assert.deepEqual(row.links.map(l => l.summands.length), [2, 0, 3, 2, 0])
+    assert.equal(row.label.key, 'eq:bias')
+    assert.equal(row.punct.text, '.')
+    assert.equal(row.lhs.text, CHAIN[0], 'the leading \\label is not part of the left side')
+    assert.ok(!row.content.text.includes('\\label') && !row.content.text.endsWith('.'))
+  }, CHOSEN_DEPTH_PAPER)
+})
+
+for (const [what, open, text, before] of [
+  ['a paragraph', { paragraph: 1 }, 'The calculation is short.', PASSAGE_PARAGRAPH_2],
+  ['a sentence', { paragraph: 0, sentence: 0 }, 'We first bound the bias.', 'We bound the bias of the local estimator before turning to its variance.'],
+  ['one link of the chain', 'link:3', "\\tfrac{h^2}{2}\\mu_2(K)\\, f''(x) + o(h^2)", CHAIN[3]],
+  ['one summand of one link', 'summand:2:1', "\\tfrac{h^2}{2}\\mu_2(K) f''(x)", "\\tfrac{h^2}{2} f''(x)\\int u^2K(u)\\,du"],
+  ['the left side, whose \\label leads the equation body', 'lhs', '\\operatorname{bias}(x)', CHAIN[0]],
+  ['the whole equation (its content, not its label or full stop)', 'row', 'b(x) = O(h^2)', CHAIN.join(' = ')],
+]) {
+  test(`the design passage: opening ${what} previews, applies only those bytes, and undoes exactly`, async () => {
+    await withApp(async (ctx) => {
+      const { slug, model } = await openPassage(ctx.call)
+      const leaf = model.displays[0].leaf
+      const spec = typeof open !== 'string' ? open
+        : open.startsWith('link:') ? { leaf, row: 0, part: 'link', link: Number(open.split(':')[1]) }
+          : open.startsWith('summand:') ? { leaf, row: 0, part: 'summand', link: Number(open.split(':')[1]), summand: Number(open.split(':')[2]) }
+            : { leaf, row: 0, part: open }
+      await applyAndUndo(ctx, slug, spec, text, before)
+    }, CHOSEN_DEPTH_PAPER)
+  })
+}
+
+test('the design passage: a stale link apply is refused with a 409 and writes nothing; a missing summand is named', async () => {
+  await withApp(async ({ call, head, accepted, first }) => {
+    const { slug, model } = await openPassage(call)
+    const leaf = model.displays[0].leaf
+    const moved = await call('POST', '/outline-apply', { slug, open: { paragraph: 0, sentence: 0 }, text: 'We bound the bias first.', mode: 'apply', expectedRevision: first })
+    assert.equal(moved.status, 202, JSON.stringify(moved.body))
+    const now = await accepted()
+    const stale = await call('POST', '/outline-apply', { slug, open: { leaf, row: 0, part: 'link', link: 4 }, text: 'o(1)', mode: 'apply', expectedRevision: first })
+    assert.equal(stale.status, 409, JSON.stringify(stale.body))
+    assert.equal(stale.body.written, false)
+    assert.equal(await accepted(), now, 'the refused apply wrote nothing')
+    assert.notEqual(await head(), first)
+    const none = await call('POST', '/outline-apply', { slug, open: { leaf, row: 0, part: 'summand', link: 1, summand: 0 }, text: 'x', mode: 'preview' })
+    assert.equal(none.status, 400)
+    assert.match(none.body.error, /no summand 0 in link 1 \(that link has no top-level \+ or -\)/)
+  }, CHOSEN_DEPTH_PAPER)
 })

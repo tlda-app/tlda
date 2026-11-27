@@ -374,8 +374,9 @@ companions a document attaches.
 
 A LaTeX passage can be opened as an outline and edited one piece at a time:
 
-- a clause of prose;
+- a paragraph, one sentence, or one clause of prose;
 - one row of an `equation` or `align` display;
+- one link of an equality chain, or one term of that link;
 - only the right-hand side of a row.
 
 Nothing outside the opened piece changes, down to the byte.
@@ -393,7 +394,15 @@ Either way, the canvas gets an outline shape for exactly that span. If the extra
 - **Displays:** each row has **open equality**, and **open rhs** when the row has a relation such as `=` or `\le`.
 - **Labels:** a row's badge shows its `\label{…}`, or where a label could attach if the row has none.
 
-"One equality" means one display row. In a chain such as `a = b = c` written on one row, the right-hand side is everything after the first relation.
+"One equality" means one display row: its content, without its `\label`, `\nonumber`, comments or the sentence's closing full stop. The right-hand side is everything after the first relation.
+
+**The depth view.** The outline's **depth** tab shows the passage collapsed, and each level opens on request:
+
+- **Prose:** each paragraph is one line. Expanding it shows its sentences, and expanding a sentence shows its clauses. Each paragraph, sentence and clause has **open**.
+- **Equality chains:** a row such as `A = B = C = D = E` first shows only its ends, `A = ⋯ = E`. Expanding it lists every link, and expanding a link with top-level `+` or `-` lists its terms. The row, each link and each term have **open**.
+- **What stays fixed:** opening a link or a term makes only those characters editable. The relations between links, the signs between terms, the row's `\label` (even at the start of the equation), its comments and the closing punctuation stay exactly as they are.
+
+The outline tab is unchanged, and the depth tab is used only when chosen.
 
 **Changing the text.** Opening a piece shows its exact source text in an edit box:
 

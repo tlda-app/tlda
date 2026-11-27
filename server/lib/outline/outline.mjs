@@ -92,6 +92,7 @@ function headerRank(raw) {
 //   - level     : nesting depth (section→Step→sentence→clause→display + lists)
 //   - kind      : 'label' | 'clause' | 'display'
 //   - body      : the rendered/KaTeX-safe display string (note + .md show this)
+//   - sentence  : (clauses only) the ordinal of the sentence the clause is in
 // Empty-after-cleaning leaves are dropped (their text falls into a joiner gap).
 export function structuralLeaves(text) {
   const atomics = findAtomicSpans(text)
@@ -100,17 +101,19 @@ export function structuralLeaves(text) {
   let headerBase = 1   // indent level for a sentence's first clause
   let lastLevel = 0    // level of the previous leaf — displays nest one deeper
 
+  let sentence = 0     // ordinal of the spaCy sentence a clause belongs to
   const emitProse = (start, end) => {
     const prose = text.slice(start, end)
     if (!prose.trim()) return
     for (const clauses of clauseSplit(prose, start)) {
+      sentence++
       clauses.forEach((cl, i) => {
         const body = cleanInline(katexSafe(viewText(text.slice(cl.start, cl.end))))
         if (!body) return
         // first clause of a sentence sits at the section base; the rest of the
         // sentence's clauses nest one level under it.
         const level = headerBase + listDepthAt(text, cl.start) + (i === 0 ? 0 : 1)
-        leaves.push({ start: cl.start, end: cl.end, level, kind: 'clause', body })
+        leaves.push({ start: cl.start, end: cl.end, level, kind: 'clause', body, sentence })
         lastLevel = level
       })
     }
@@ -185,12 +188,19 @@ export function regionFromSpan(text, startLine, startCol, endLine, endCol) {
 //
 // displayParts(text, start, end) -> null | {
 //   start, end, env, bodyStart, bodyEnd,
-//   rows: [{ start, end, lhs:{start,end}, relation:{start,end,text}|null,
-//            rhs:{start,end}|null, label:{start,end,key}|null, attach }]
+//   rows: [{ start, end, content:{start,end}, lhs:{start,end},
+//            relation:{start,end,text}|null, rhs:{start,end}|null,
+//            links:[{start,end}], relations:[{start,end,text}],
+//            label:{start,end,key}|null, attach, punct:{start,end,text}|null }]
 // }
 // Offsets index `text`. A row is the body split at top-level `\\`; its
-// relation is the first top-level relation (`=`, `\le`, `:=`, ...), with an
-// alignment `&` directly before it counted as part of the left side's end.
+// content excludes its label, tags, comments and closing sentence punctuation
+// (`punct`), wherever they sit. Every top-level relation (`=`, `\le`, `:=`,
+// ...) splits the content into links, so `A = B = C` has links A, B, C;
+// `relation` is the first, `lhs` the first link and `rhs` everything after the
+// first relation. An alignment `&` directly before a relation is not part of
+// the link. Relations inside braces, environments, parentheses, brackets and
+// sized delimiters are not split points.
 // `label` is the row's own `\label{…}`; when a row has none, `attach` is the
 // offset where one would go (after the row's last content, before trailing
 // whitespace and comments). Braces, nested environments, `\text{…}` and
@@ -245,6 +255,97 @@ function trimSpan(text, s, e) {
   return { start: s, end: e }
 }
 
+// Walk math text[from,to) calling visit(i) only at positions outside every
+// group: braces, nested environments, comments, and delimiters -- `(`/`)`,
+// `[`/`]`, `\{`/`\}`, `\langle`/`\rangle`, and the sized `\left ... \right`,
+// `\bigl ... \bigr` pairs, whose delimiter is consumed with them (so the `<`
+// of `\left<` is not a relation). A control word is visited once, at its
+// backslash, and then skipped whole. visit may return a number of characters
+// to skip. The bracket counts are one counter, so a half-open `[0,1)` closes.
+const SIZED_DELIM = /^\\(left|right|middle|[bB]igg?[lrm]?)(?![A-Za-z])/
+const DELIM_TOKEN = /^\s*(\\[A-Za-z]+|\\.|.)/
+const OPENERS = new Set(['(', '[', '\\{', '\\langle', '\\lbrace', '\\lbrack', '\\lceil', '\\lfloor', '\\lvert', '\\lVert'])
+const CLOSERS = new Set([')', ']', '\\}', '\\rangle', '\\rbrace', '\\rbrack', '\\rceil', '\\rfloor', '\\rvert', '\\rVert'])
+
+function walkMath(text, from, to, visit) {
+  let depth = 0 // braces, environments and delimiters together
+  for (let i = from; i < to; i++) {
+    const c = text[i]
+    if (c === '%' && text[i - 1] !== '\\') { while (i < to && text[i] !== '\n') i++; continue }
+    if (c === '\\') {
+      const rest = text.slice(i, Math.min(to, i + 80))
+      const be = /^\\(begin|end)\{[^}]*\}/.exec(rest)
+      if (be) { depth = Math.max(0, depth + (be[1] === 'begin' ? 1 : -1)); i += be[0].length - 1; continue }
+      const sized = SIZED_DELIM.exec(rest)
+      if (sized) {
+        const tok = DELIM_TOKEN.exec(text.slice(i + sized[0].length, to))
+        const name = sized[1]
+        const delim = tok ? tok[1] : ''
+        const opens = name === 'left' || /l$/.test(name) || (!/[rm]$|^right$|^middle$/.test(name) && OPENERS.has(delim))
+        const closes = name === 'right' || /r$/.test(name) || (!/[lm]$|^left$|^middle$/.test(name) && CLOSERS.has(delim))
+        if (opens) depth++
+        else if (closes) depth = Math.max(0, depth - 1)
+        i += sized[0].length + (tok ? tok[0].length : 0) - 1
+        continue
+      }
+      const word = /^\\(?:[A-Za-z]+|.)/.exec(rest)[0]
+      if (OPENERS.has(word)) { depth++; i += word.length - 1; continue }
+      if (CLOSERS.has(word)) { depth = Math.max(0, depth - 1); i += word.length - 1; continue }
+      if (depth === 0) {
+        const skip = visit(i)
+        if (skip) { i += skip - 1; continue }
+      }
+      i += word.length - 1
+      continue
+    }
+    if (c === '{' || c === '(' || c === '[') { depth++; continue }
+    if (c === '}' || c === ')' || c === ']') { depth = Math.max(0, depth - 1); continue }
+    if (depth === 0) {
+      const skip = visit(i)
+      if (skip) i += skip - 1
+    }
+  }
+}
+
+// Every top-level relation in text[from,to), in order.
+function relationsIn(text, from, to) {
+  const found = []
+  walkMath(text, from, to, (i) => {
+    for (const r of RELATIONS) {
+      if (!text.startsWith(r, i)) continue
+      // `\le` must not match the start of `\left`; a letter after a command is a different command.
+      if (r[0] === '\\' && /[A-Za-z]/.test(text[i + r.length] || '')) continue
+      found.push({ start: i, end: i + r.length, text: r })
+      return r.length
+    }
+    return 0
+  })
+  return found
+}
+
+// The summands of one expression text[from,to): the pieces between its
+// top-level binary `+` and `-`. A sign with nothing before it, or directly
+// after another operator, a relation, `^`, `_` or `&`, is unary and does not
+// split. The operators themselves belong to no summand, so opening a summand
+// cannot change a sign. Always at least one summand (the whole expression).
+const UNARY_AFTER = /(?:[+\-*/=<>,&^_]|\\(?:cdot|times|pm|mp|div|circ|ast))\s*$/
+export function summandSpans(text, from, to) {
+  const cuts = []
+  walkMath(text, from, to, (i) => {
+    const c = text[i]
+    if (c !== '+' && c !== '-') return 0
+    const before = text.slice(from, i)
+    if (!before.trim() || UNARY_AFTER.test(before)) return 0
+    cuts.push(i)
+    return 1
+  })
+  const spans = []
+  let s = from
+  for (const at of cuts) { spans.push(trimSpan(text, s, at)); s = at + 1 }
+  spans.push(trimSpan(text, s, to))
+  return spans.filter((sp) => sp.start < sp.end)
+}
+
 export function displayParts(text, start, end) {
   const envl = displayEnvelope(text, start, end)
   if (!envl) return null
@@ -271,7 +372,8 @@ export function displayParts(text, start, end) {
   for (const [rs, re] of rowRanges) {
     const span = trimSpan(text, rs, re)
     if (span.start >= span.end) continue
-    // The row's content end: before trailing comments, \label, \nonumber/\notag.
+    // The row's content: without its \label, \nonumber/\notag and comments,
+    // whether they come first (a label at the start of an equation body) or last.
     let label = null
     const tags = []
     walkTopLevel(text, span.start, span.end, (i) => {
@@ -281,50 +383,103 @@ export function displayParts(text, start, end) {
       if (tm) { tags.push({ start: i, end: i + tm[0].length }); return tm[0].length }
       return 0
     })
+    let contentStart = span.start
     let contentEnd = span.end
+    // Push the content start forward past leading label/tags/comment lines.
+    for (let moved = true; moved;) {
+      moved = false
+      contentStart = trimSpan(text, contentStart, contentEnd).start
+      for (const x of [label, ...tags]) {
+        if (x && x.start === contentStart) { contentStart = x.end; moved = true }
+      }
+      if (text[contentStart] === '%') {
+        const nl = text.indexOf('\n', contentStart)
+        contentStart = nl < 0 || nl > contentEnd ? contentEnd : nl + 1
+        moved = true
+      }
+    }
     // Pull the content end back past trailing label/tags/comments/whitespace.
     for (let moved = true; moved;) {
       moved = false
-      const t = trimSpan(text, span.start, contentEnd)
+      const t = trimSpan(text, contentStart, contentEnd)
       contentEnd = t.end
       for (const x of [label, ...tags]) {
-        if (x && x.end === contentEnd) { contentEnd = x.start; moved = true }
+        if (x && x.end === contentEnd && x.start >= contentStart) { contentEnd = x.start; moved = true }
       }
       // A trailing comment line inside the row.
       const lineStart = text.lastIndexOf('\n', contentEnd - 1) + 1
       const pct = text.slice(lineStart, contentEnd).search(/(?<!\\)%/)
-      if (pct >= 0 && lineStart + pct >= span.start) { contentEnd = lineStart + pct; moved = true }
+      if (pct >= 0 && lineStart + pct >= contentStart) { contentEnd = lineStart + pct; moved = true }
     }
-    const content = trimSpan(text, span.start, contentEnd)
-    let relation = null
-    walkTopLevel(text, content.start, content.end, (i) => {
-      if (relation) return 0
-      for (const r of RELATIONS) {
-        if (!text.startsWith(r, i)) continue
-        // `\le` must not match the start of `\left`; a letter after a command is a different command.
-        if (r[0] === '\\' && /[A-Za-z]/.test(text[i + r.length] || '')) continue
-        // `<`/`>`/`=` inside `<=`-style or `:=` is handled by the ordering above.
-        relation = { start: i, end: i + r.length, text: r }
-        return r.length
+    const attach = trimSpan(text, contentStart, contentEnd).end
+    // Sentence punctuation closing the display (`... = O(h^2).`) is a joiner,
+    // not part of the last expression. `\,` and `\;` are spacing, not punctuation.
+    let punct = null
+    {
+      const t = trimSpan(text, contentStart, contentEnd)
+      if (t.end > t.start && /[.,;]/.test(text[t.end - 1]) && text[t.end - 2] !== '\\') {
+        punct = { start: t.end - 1, end: t.end, text: text[t.end - 1] }
+        contentEnd = t.end - 1
       }
-      return 0
-    })
-    let lhs, rhs = null
-    if (relation) {
-      let lhsEnd = relation.start
-      while (lhsEnd > content.start && /\s/.test(text[lhsEnd - 1])) lhsEnd--
-      if (text[lhsEnd - 1] === '&') lhsEnd--
-      lhs = trimSpan(text, content.start, lhsEnd)
-      rhs = trimSpan(text, relation.end, content.end)
-    } else {
-      lhs = content
     }
+    const content = trimSpan(text, contentStart, contentEnd)
+    // The chain: every top-level relation splits the row into links L0 rel L1 rel ... Ln.
+    const relations = relationsIn(text, content.start, content.end)
+    const links = []
+    let from = content.start
+    for (const r of [...relations, null]) {
+      let to = r ? r.start : content.end
+      while (to > from && /\s/.test(text[to - 1])) to--
+      if (r && text[to - 1] === '&') to--
+      let ls = from
+      while (ls < to && /\s/.test(text[ls])) ls++
+      if (links.length > 0 && text[ls] === '&') ls++
+      links.push(trimSpan(text, ls, to))
+      if (r) from = r.end
+    }
+    const relation = relations[0] || null
+    const lhs = links[0]
+    const rhs = relation ? trimSpan(text, relation.end, content.end) : null
     rows.push({
-      start: span.start, end: span.end, lhs, relation, rhs, label,
-      attach: label ? null : content.end,
+      start: span.start, end: span.end, content, lhs, relation, rhs, label,
+      attach: label ? null : attach, links, relations, punct,
     })
   }
   return { start, end, env, bodyStart, bodyEnd, rows }
+}
+
+// The prose levels above the clause: paragraphs and sentences, from the
+// model's clause tokens. A paragraph is a run of clause tokens with no blank
+// line and no non-prose token (a display, a header) between them; a sentence
+// is the clauses spaCy put in one sentence. `leaves` carry region offsets
+// (start, end) and, from structuralLeaves, `sentence`. Opening a level opens
+// the span from its first clause's start to its last clause's end.
+//   -> [{ start, end, sentences: [{ start, end, clauses: [leafId] }] }]
+// A model written before `sentence` was recorded has no prose levels: [].
+export function proseParts(region, leaves) {
+  const clauses = leaves.filter((lf) => lf.kind === 'clause')
+  if (!clauses.length || clauses.some((lf) => !Number.isInteger(lf.sentence))) return []
+  const paragraphs = []
+  let prev = null
+  for (const lf of leaves) {
+    if (lf.kind !== 'clause') { prev = null; continue }
+    const gap = prev ? region.slice(prev.end, lf.start) : ''
+    let para = paragraphs[paragraphs.length - 1]
+    if (!prev || /\n[ \t]*\n/.test(gap)) {
+      para = { start: lf.start, end: lf.end, sentences: [] }
+      paragraphs.push(para)
+    }
+    let sent = para.sentences[para.sentences.length - 1]
+    if (!sent || sent.ordinal !== lf.sentence) {
+      sent = { start: lf.start, end: lf.end, ordinal: lf.sentence, clauses: [] }
+      para.sentences.push(sent)
+    }
+    sent.clauses.push(lf.id)
+    sent.end = lf.end
+    para.end = lf.end
+    prev = lf
+  }
+  return paragraphs.map((p) => ({ start: p.start, end: p.end, sentences: p.sentences.map(({ ordinal, ...rest }) => rest) }))
 }
 
 // The exact (start,end) of the region regionFromSpan returns, so a caller

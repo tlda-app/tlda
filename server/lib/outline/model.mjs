@@ -34,6 +34,7 @@ export function buildModel(text, leaves) {
       text: verbatim,
       body: lf.body ?? viewText(verbatim),
       joinerAfter: text.slice(lf.end, joinerEnd),
+      ...(Number.isInteger(lf.sentence) ? { sentence: lf.sentence } : {}),
     }
   })
   return { head, leaves: out }

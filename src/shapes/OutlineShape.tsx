@@ -68,7 +68,7 @@ export function OutlineComponent({ shape }: { shape: any }) {
   const [rows, setRows] = useState<Row[]>([])
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [errMsg, setErrMsg] = useState('')
-  const [view, setView] = useState<'outline' | 'md'>('outline')
+  const [view, setView] = useState<'outline' | 'depth' | 'md'>('outline')
   const [dirty, setDirty] = useState(false)
   const [apply, setApply] = useState<any>(null)
   const [dragKey, setDragKey] = useState<string | null>(null)
@@ -85,7 +85,7 @@ export function OutlineComponent({ shape }: { shape: any }) {
         if (!r.ok) throw new Error(`outline-model ${r.status}`)
         const j = await r.json()
         setRows(parseOutlineMd(j.markdown || ''))
-        setDepth({ revision: j.revision || null, displays: Array.isArray(j.displays) ? j.displays : [] })
+        setDepth({ revision: j.revision || null, displays: Array.isArray(j.displays) ? j.displays : [], prose: Array.isArray(j.prose) ? j.prose : [] })
         setOpened(null)
         setStatus('ready')
         setDirty(false)
@@ -210,6 +210,7 @@ export function OutlineComponent({ shape }: { shape: any }) {
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, opacity: 0.7 }} title={slug}>{slug || '(no slug)'}</span>
           <span style={{ display: 'flex', gap: 8 }}>
             <span className={`ol-tab ${view === 'outline' ? 'active' : ''}`} style={{ cursor: 'pointer' }} onPointerDown={(e) => { stopEventPropagation(e); setView('outline') }}>outline</span>
+            <span className={`ol-tab ol-tab-depth ${view === 'depth' ? 'active' : ''}`} style={{ cursor: 'pointer' }} onPointerDown={(e) => { stopEventPropagation(e); setView('depth') }} title="Open the passage at a chosen depth: paragraph, sentence, clause, or one link or term of an equation">depth</span>
             <span className={`ol-tab ${view === 'md' ? 'active' : ''}`} style={{ cursor: 'pointer' }} onPointerDown={(e) => { stopEventPropagation(e); setView('md') }}>md</span>
           </span>
         </div>
@@ -283,6 +284,10 @@ export function OutlineComponent({ shape }: { shape: any }) {
             </div>
           )}
 
+          {status === 'ready' && view === 'depth' && (
+            <DepthView depth={depth} rows={rows} onOpen={(open, text, what) => setOpened(openToken(open, text, depth, what))} />
+          )}
+
           {status === 'ready' && view === 'md' && (
             <pre style={{ margin: 0, padding: 10, fontSize: 11.5, fontFamily: '"SF Mono", Menlo, monospace', whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: 'var(--text,#1a1a1a)' }}>{emitMd(rows)}</pre>
           )}
@@ -313,21 +318,30 @@ export function OutlineComponent({ shape }: { shape: any }) {
 }
 
 type Part = { start: number; end: number; text: string } | null
-type DisplayRow = { index: number; row: Part; lhs: Part; relation: Part; rhs: Part; label: (Part & { key: string }) | null; attach: number | null }
-type Display = { leaf: string; env: string | null; rows: DisplayRow[] }
-type DepthModel = { revision: string | null; displays: Display[] }
-type OpenSpec = { leaf: string; row?: number; part?: 'row' | 'rhs' | 'lhs' }
+type Link = { index: number; start: number; end: number; text: string; relationBefore: string | null; summands: { start: number; end: number; text: string }[] }
+type DisplayRow = {
+  index: number; row: Part; content?: Part; lhs: Part; relation: Part; rhs: Part; links?: Link[]
+  punct?: Part; label: (Part & { key: string }) | null; attach: number | null
+}
+type Display = { leaf: string; start?: number; env: string | null; rows: DisplayRow[] }
+type Sentence = { index: number; start: number; end: number; text: string; clauses: string[] }
+type Paragraph = { index: number; start: number; end: number; text: string; sentences: Sentence[] }
+type DepthModel = { revision: string | null; displays: Display[]; prose: Paragraph[] }
+type OpenSpec =
+  | { leaf: string; row?: number; part?: 'row' | 'rhs' | 'lhs' | 'link' | 'summand'; link?: number; summand?: number }
+  | { paragraph: number; sentence?: number }
 type Opened = {
   open: OpenSpec; what: string; original: string; text: string; revision: string | null
   label: string | null; preview?: any; applied?: any; undone?: any; error?: string; busy?: boolean
 }
 
-function openToken(open: OpenSpec, text: string, depth: DepthModel | null): Opened {
-  const display = open.row !== undefined ? depth?.displays.find((d) => d.leaf === open.leaf) : null
-  const row = display?.rows[open.row ?? -1]
+function openToken(open: OpenSpec, text: string, depth: DepthModel | null, what?: string): Opened {
+  const display = 'leaf' in open && open.row !== undefined ? depth?.displays.find((d) => d.leaf === open.leaf) : null
+  const row = 'leaf' in open ? display?.rows[open.row ?? -1] : undefined
   const label = row ? (row.label ? `\\label{${row.label.key}}` : 'no label — a label can attach after this row') : null
-  const what = open.row === undefined ? 'clause' : open.part === 'rhs' ? `right-hand side of row ${open.row + 1}` : `equality, row ${open.row + 1}`
-  return { open, what, original: text, text, revision: depth?.revision || null, label }
+  const named = what ?? ('paragraph' in open ? (open.sentence === undefined ? `paragraph ${open.paragraph + 1}` : `sentence ${open.sentence + 1} of paragraph ${open.paragraph + 1}`)
+    : open.row === undefined ? 'clause' : open.part === 'rhs' ? `right-hand side of row ${open.row + 1}` : `equality, row ${open.row + 1}`)
+  return { open, what: named, original: text, text, revision: depth?.revision || null, label }
 }
 
 const mono: React.CSSProperties = { fontFamily: '"SF Mono", Menlo, monospace', fontSize: 11.5 }
@@ -347,11 +361,103 @@ function DisplayParts({ display, level, onOpen }: { display?: Display; level: nu
             {row.label ? `\\label{${row.label.key}}` : '＋label'}
           </span>
           {row.row && <span className="ol-open-eq" style={{ cursor: 'pointer', color: dim, fontSize: 10 }}
-            onPointerDown={(e) => { stopEventPropagation(e); onOpen({ leaf: display.leaf, row: row.index, part: 'row' }, row.row!.text) }}>open equality</span>}
+            onPointerDown={(e) => { stopEventPropagation(e); onOpen({ leaf: display.leaf, row: row.index, part: 'row' }, (row.content ?? row.row)!.text) }}>open equality</span>}
           {row.rhs && <span className="ol-open-rhs" style={{ cursor: 'pointer', color: dim, fontSize: 10 }}
             onPointerDown={(e) => { stopEventPropagation(e); onOpen({ leaf: display.leaf, row: row.index, part: 'rhs' }, row.rhs!.text) }}>open rhs</span>}
         </div>
       ))}
+    </div>
+  )
+}
+
+// The depth view: the passage at the level the reader chooses. Prose starts
+// as paragraphs, which expand to sentences and then to clauses; a display row
+// starts as its chain at a glance (`A = ⋯ = E`), which expands to every link,
+// and a link with top-level + or - expands to its summands. Every level has an
+// open control; opening makes only that span editable (the server's
+// openedSpan), so labels, joiners and every other byte stay as they are.
+const clip = (t: string, n = 90) => { const v = t.replace(/\s+/g, ' ').trim(); return v.length > n ? `${v.slice(0, n - 1)}…` : v }
+
+function DepthView({ depth, rows, onOpen }: { depth: DepthModel | null; rows: Row[]; onOpen: (open: OpenSpec, text: string, what: string) => void }) {
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
+  const dim = 'rgba(127,127,127,0.55)'
+  if (!depth) return null
+  const toggle = (key: string) => setExpanded((ex) => { const next = new Set(ex); if (next.has(key)) next.delete(key); else next.add(key); return next })
+  const bodyOf = (id: string) => rows.find((r) => r.id === id)?.body ?? id
+  const caret = (key: string, can = true) => (
+    <span className="ol-depth-caret" style={{ width: 12, cursor: can ? 'pointer' : 'default', color: dim, userSelect: 'none', visibility: can ? 'visible' : 'hidden' }}
+      onPointerDown={(e) => { stopEventPropagation(e); if (can) toggle(key) }}>{expanded.has(key) ? '▾' : '▸'}</span>
+  )
+  const open = (cls: string, title: string, fn: () => void) => (
+    <span className={`ol-depth-open ${cls}`} style={{ cursor: 'pointer', color: dim, fontSize: 10, whiteSpace: 'nowrap' }} title={title}
+      onPointerDown={(e) => { stopEventPropagation(e); fn() }}>open</span>
+  )
+  const line = (indent: number, children: React.ReactNode, cls = '') => (
+    <div className={`ol-depth-node ${cls}`} style={{ display: 'flex', alignItems: 'baseline', gap: 6, padding: '1px 8px', paddingLeft: 6 + indent * 14 }}>{children}</div>
+  )
+  type Item = { at: number; node: React.ReactNode }
+  const items: Item[] = []
+  for (const p of depth.prose) {
+    const pk = `p${p.index}`
+    items.push({ at: p.start, node: (
+      <div key={pk}>
+        {line(0, <>{caret(pk)}<span style={{ color: dim, fontSize: 10 }}>¶</span><span style={{ flex: 1 }}>{expanded.has(pk) ? `paragraph ${p.index + 1}` : clip(p.text)}</span>
+          {open('ol-open-paragraph', 'Open this paragraph to edit it', () => onOpen({ paragraph: p.index }, p.text, `paragraph ${p.index + 1}`))}</>, 'ol-depth-paragraph')}
+        {expanded.has(pk) && p.sentences.map((sn) => {
+          const sk = `${pk}s${sn.index}`
+          return (
+            <div key={sk}>
+              {line(1, <>{caret(sk, sn.clauses.length > 1)}<span style={{ flex: 1 }}>{expanded.has(sk) ? `sentence ${sn.index + 1}` : clip(sn.text, 120)}</span>
+                {open('ol-open-sentence', 'Open this sentence to edit it', () => onOpen({ paragraph: p.index, sentence: sn.index }, sn.text, `sentence ${sn.index + 1} of paragraph ${p.index + 1}`))}</>, 'ol-depth-sentence')}
+              {expanded.has(sk) && sn.clauses.map((id) => (
+                <div key={`${sk}${id}`}>{line(2, <><span style={{ width: 12 }} /><span style={{ flex: 1 }}>{bodyOf(id)}</span>
+                  {open('ol-open-clause', 'Open this clause to edit it', () => onOpen({ leaf: id }, bodyOf(id), 'clause'))}</>, 'ol-depth-clause')}</div>
+              ))}
+            </div>
+          )
+        })}
+      </div>
+    ) })
+  }
+  for (const d of depth.displays) {
+    d.rows.forEach((row) => {
+      const links = row.links || []
+      const rk = `d${d.leaf}r${row.index}`
+      const rel = (k: number) => links[k]?.relationBefore ?? ''
+      const glance = links.length > 2 ? `${links[0].text} ${rel(1)} ⋯ ${rel(links.length - 1)} ${links[links.length - 1].text}`
+        : links.length === 2 ? `${links[0].text} ${rel(1)} ${links[1].text}` : (row.content ?? row.row)?.text ?? ''
+      const labelBadge = <span className="ol-label" style={{ color: row.label ? '#4a7' : dim, fontSize: 10 }}>{row.label ? `\\label{${row.label.key}}` : ''}</span>
+      const linkName = (k: number) => (k === 0 ? 'left side' : `link ${k + 1}`)
+      items.push({ at: (d.start ?? row.row?.start ?? 0) + row.index / 1000, node: (
+        <div key={rk} style={mono}>
+          {line(0, <>{caret(rk, links.length > 1)}<span style={{ color: dim, fontSize: 10 }}>⟦⟧</span>
+            <span className="ol-depth-glance" style={{ flex: 1, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{expanded.has(rk) ? links.map((l, k) => `${k ? ` ${l.relationBefore} ` : ''}${l.text}`).join('') : glance}</span>
+            {labelBadge}
+            {open('ol-open-row', 'Open the whole equation (not its label)', () => onOpen({ leaf: d.leaf, row: row.index, part: 'row' }, (row.content ?? row.row)!.text, `equation, row ${row.index + 1}`))}</>, 'ol-depth-row')}
+          {expanded.has(rk) && links.map((l) => {
+            const lk = `${rk}l${l.index}`
+            return (
+              <div key={lk}>
+                {line(1, <>{caret(lk, l.summands.length > 1)}<span style={{ color: dim, width: 24, textAlign: 'right' }}>{l.relationBefore ?? ''}</span>
+                  <span style={{ flex: 1, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{l.text}</span>
+                  {open('ol-open-link', `Open only this ${linkName(l.index)}`, () => onOpen({ leaf: d.leaf, row: row.index, part: 'link', link: l.index }, l.text, `${linkName(l.index)} of the chain`))}</>, 'ol-depth-link')}
+                {expanded.has(lk) && l.summands.map((t, j) => (
+                  <div key={`${lk}t${j}`}>{line(2, <><span style={{ width: 12 }} /><span style={{ color: dim, width: 12 }}>{j ? l.text.slice(l.summands[j - 1].end - l.start, t.start - l.start).trim() : ''}</span>
+                    <span style={{ flex: 1, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{t.text}</span>
+                    {open('ol-open-summand', 'Open only this term', () => onOpen({ leaf: d.leaf, row: row.index, part: 'summand', link: l.index, summand: j }, t.text, `term ${j + 1} of ${linkName(l.index)}`))}</>, 'ol-depth-summand')}</div>
+                ))}
+              </div>
+            )
+          })}
+        </div>
+      ) })
+    })
+  }
+  items.sort((a, b) => a.at - b.at)
+  return (
+    <div className="ol-depth" style={{ padding: '4px 0' }}>
+      {items.map((it) => it.node)}
+      {!items.length && <div style={{ padding: 12, color: dim }}>nothing to open at depth here{depth.prose.length ? '' : ' (reopen the span to get paragraph and sentence levels)'}</div>}
     </div>
   )
 }
