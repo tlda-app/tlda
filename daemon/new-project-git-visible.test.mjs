@@ -9,6 +9,11 @@ import { promisify } from 'node:util'
 import Database from 'better-sqlite3'
 
 import { startServer, stopServer, unusedPort } from '../server/lib/unified-server-test-harness.mjs'
+import { HAVE_NATS, NEED_NATS, startTestBroker } from '../server/lib/test-support/broker.mjs'
+import { helloAndWelcome, openDaemonSocket } from '../server/lib/test-support/broker-daemon.mjs'
+import { createMachineRpc } from './machine-rpc.mjs'
+import { parseBuildTreeTrailer } from '../shared/build-tree-trailers.mjs'
+import { gitDaemonNamespace } from '../shared/history-seed-ref.mjs'
 import { createGitSyncManager } from './git-sync-manager.mjs'
 
 function sourceWatcher() {
@@ -50,7 +55,9 @@ let failedPhase = null
 const PHASE_TIMEOUT_MS = 180_000
 
 function phase(name, body, timeout = PHASE_TIMEOUT_MS) {
-  test(name, { timeout }, async t => {
+  // No broker, no daemon link: every phase is skipped, saying so, as the
+  // broker wire tests are (NEED_NATS).
+  test(name, { timeout, ...NEED_NATS }, async t => {
     if (failedPhase) {
       t.skip(`not run: "${failedPhase}" failed`)
       return
@@ -74,6 +81,40 @@ let previousTls
 let previousGitTls
 let port
 let base
+let broker
+let serverEnv
+const daemons = new Map()
+
+// A daemon's end of the broker link, as bin/fleet-daemon.mjs has it: hello,
+// then source-proposal-admit for each proposal its manager pushes.
+// The server's Git URL for `name` with a daemon's credential. The daemon
+// builds its credential into the push URL and never stores it on a remote,
+// so a test reading the server's refs supplies one the same way.
+async function serverGitUrl(name, machineId) {
+  const url = new URL(`/git/${name}`, base)
+  url.username = gitDaemonNamespace((await admittingDaemon(machineId)).daemonId)
+  url.password = 'fixture-token'
+  return url.toString()
+}
+
+async function admittingDaemon(machineId) {
+  if (daemons.has(machineId)) return daemons.get(machineId)
+  const socket = await openDaemonSocket({ brokerHttpUrl: broker.wsUrl, dir: root, machineId, envName: 'wire-test' })
+  const rpc = createMachineRpc({ sendMsg: message => socket.send(message), log: { info() {}, warn() {}, error() {} } })
+  socket.on('message', raw => rpc.handleReply(JSON.parse(String(raw))))
+  await helloAndWelcome(socket, { machineId, envName: 'wire-test' })
+  const daemon = {
+    daemonId: `${machineId}:wire-test`,
+    socket,
+    admit: async ({ project, revision, proposalRef, forceRebuild = false, explicitOperation, teaching }) => {
+      const admitted = await rpc.requestWithReply({ type: 'source-proposal-admit', project, revision, ref: proposalRef, retry_terminal: forceRebuild,
+        ...(explicitOperation ? { explicitOperation, teaching } : {}) }, { timeoutMs: 60_000 })
+      if (!admitted?.ok) throw new Error(`${project}: server did not confirm proposal admission: ${JSON.stringify(admitted)}`)
+    },
+  }
+  daemons.set(machineId, daemon)
+  return daemon
+}
 const project = 'git-visible-paper'
 const remoteProject = 'remote-visible-paper'
 
@@ -134,7 +175,14 @@ before(async () => {
   fleetDb = join(root, 'fleet.db')
   peerCheckout = join(root, 'peer-checkout')
   port = await unusedPort()
-  base = `https://127.0.0.1:${port}`
+  // The server's own config, not the person's, from a real broker: a daemon
+  // reaches the server only through it, and a pushed proposal is admitted
+  // only when its daemon asks (source-proposal-admit, as bin/fleet-daemon.mjs
+  // does). No TLS pair, so the server serves plain HTTP on every machine; the
+  // URL is taken from what it announces.
+  if (!HAVE_NATS) return
+  broker = await startTestBroker(root)
+  serverEnv = { ...broker.serverEnv, TLDA_ENV: 'wire-test', TLDA_TLS_CERT: join(root, 'no-cert.pem'), TLDA_TLS_KEY: join(root, 'no-key.pem') }
   previousTls = process.env.NODE_TLS_REJECT_UNAUTHORIZED
   previousGitTls = process.env.GIT_SSL_NO_VERIFY
   process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'
@@ -146,6 +194,8 @@ after(async () => {
   await peerManager?.closeAll()
   await manager?.closeAll()
   await stopServer(server)
+  for (const daemon of daemons.values()) await daemon.socket.close()
+  broker?.stop()
   rmSync(root, { recursive: true, force: true })
   if (previousTls == null) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED
   else process.env.NODE_TLS_REJECT_UNAUTHORIZED = previousTls
@@ -165,7 +215,8 @@ phase('fixture setup', async () => {
 })
 
 phase('server startup', async () => {
-  server = await startServer({ port, projectsDir, fleetDb })
+  server = await startServer({ port, projectsDir, fleetDb, env: serverEnv })
+  base = server.origin
 })
 
 phase('project creation', async () => {
@@ -179,7 +230,7 @@ phase('project creation', async () => {
 phase('daemon Git manager setup', async () => {
   watcher = sourceWatcher()
   manager = createGitSyncManager({
-    bindingsFile: join(root, 'bindings.json'), daemonId: 'daemon-git-visible', server: base,
+    bindingsFile: join(root, 'bindings.json'), daemonId: (await admittingDaemon('gitvisible')).daemonId, onProposalSubmitted: (await admittingDaemon('gitvisible')).admit, server: base,
     token: 'fixture-token',
     watch: watcher.watch, quietMs: 10, log: { info() {}, warn() {}, error() {} },
   })
@@ -194,7 +245,7 @@ phase('daemon Git manager setup', async () => {
 })
 
 phase('ordinary Git submission', async () => {
-  submission = await manager.submit(project)
+  submission = await manager.submit(project, { explicitOperation: 'edit' })
   assert.equal(submission.status, 'SubmittedToBuildQueue')
 })
 
@@ -232,8 +283,11 @@ phase('rendered page', async () => {
   assert.match(await pageResponse.text(), /Rendered through the daemon Git remote/)
 
   assert.equal((await git(checkout, ['symbolic-ref', '--short', 'HEAD'])).stdout.trim(), `tlda/${project}`)
-  assert.equal((await git(checkout, ['rev-parse', 'HEAD'])).stdout.trim(), submission.revision)
-  assert.notEqual(authorRevision, submission.revision, 'link creates the filtered project branch once')
+  // The work branch holds the full settled tree and the revision is its
+  // closure (bc486fed7): the branch is at the build tree the revision names.
+  assert.equal((await git(checkout, ['rev-parse', 'HEAD'])).stdout.trim(), submission.buildTree)
+  assert.equal(parseBuildTreeTrailer((await git(checkout, ['log', '-1', '--format=%B', submission.revision])).stdout), submission.buildTree)
+  assert.equal(submission.buildTree, authorRevision, 'the link keeps the author\'s own commit; it no longer rewrites the branch to the closure (458f97c6f)')
   // `refs/tlda/applied/<binding>` used to be the answer here. Nothing writes it
   // any more — git-project-sync says so where it declines to export the name,
   // "publishing the name invites a reader that would be reading a fossil". The
@@ -293,21 +347,21 @@ phase('cross-daemon accepted head convergence', async () => {
   await git(peerCheckout, ['config', 'user.name', 'peer fixture'])
   await git(peerCheckout, ['config', 'user.email', 'peer@example.test'])
   const peerRemote = new URL(`/git/${project}`, base)
-  peerRemote.username = 'daemon-peer'
+  peerRemote.username = gitDaemonNamespace((await admittingDaemon('peer')).daemonId)
   peerRemote.password = 'fixture-token'
   await git(peerCheckout, ['remote', 'add', 'tlda', peerRemote.toString()])
   await git(peerCheckout, ['fetch', '--no-tags', 'tlda', `+refs/tlda/source/${project}:refs/tlda/fetched/${project}`])
   await git(peerCheckout, ['checkout', '-B', 'main', `refs/tlda/fetched/${project}`])
   peerWatcher = sourceWatcher()
   peerManager = createGitSyncManager({
-    bindingsFile: join(root, 'peer-bindings.json'), daemonId: 'daemon-peer', server: base,
+    bindingsFile: join(root, 'peer-bindings.json'), daemonId: (await admittingDaemon('peer')).daemonId, onProposalSubmitted: (await admittingDaemon('peer')).admit, server: base,
     token: 'fixture-token', watch: () => peerWatcher, quietMs: 10,
     log: { info() {}, warn() {}, error() {} },
   })
   peerManager.bindSource(project, peerCheckout)
   await peerManager.sync([{ name: project, mainFile: 'README.md' }])
   writeFileSync(join(peerCheckout, 'README.md'), '# Git-visible paper\n\nAccepted from the peer daemon.\n')
-  const peerSubmission = await peerManager.submit(project)
+  const peerSubmission = await peerManager.submit(project, { explicitOperation: 'edit' })
   assert.equal(peerSubmission.status, 'SubmittedToBuildQueue')
   const peerDeadline = Date.now() + 120_000
   while (Date.now() < peerDeadline) {
@@ -316,12 +370,12 @@ phase('cross-daemon accepted head convergence', async () => {
     await new Promise(resolve => setTimeout(resolve, 100))
   }
   assert.equal(peerProject.acceptSeq, 4, JSON.stringify({ peerProject, server: server.output() }))
-  const proposalsBefore = (await git(checkout, ['ls-remote', 'tlda', 'refs/tlda/proposals/daemon-git-visible/*'])).stdout
+  const proposalsBefore = (await git(checkout, ['ls-remote', await serverGitUrl(project, 'gitvisible'), `refs/tlda/proposals/${gitDaemonNamespace((await admittingDaemon('gitvisible')).daemonId)}/*`])).stdout
   await manager.headChanged(project, peerProject.sourceRevision)
   assert.equal((await git(checkout, ['rev-parse', fetchedRef])).stdout.trim(), peerProject.sourceRevision)
   assert.match(readFileSync(join(checkout, 'README.md'), 'utf8'), /Accepted from the peer daemon/)
   await new Promise(resolve => setTimeout(resolve, 50))
-  const proposalsAfter = (await git(checkout, ['ls-remote', 'tlda', 'refs/tlda/proposals/daemon-git-visible/*'])).stdout
+  const proposalsAfter = (await git(checkout, ['ls-remote', await serverGitUrl(project, 'gitvisible'), `refs/tlda/proposals/${gitDaemonNamespace((await admittingDaemon('gitvisible')).daemonId)}/*`])).stdout
   assert.equal(proposalsAfter, proposalsBefore, 'applying an accepted peer head must not submit feedback work')
   peerPageResponse = await fetch(`${base}/docs/${project}/index.html`)
   assert.equal(peerPageResponse.status, 200)
@@ -351,7 +405,7 @@ phase('remote-backed edit convergence', async () => {
   assert.equal(remoteCreated.status, 201, await remoteCreated.text())
   remoteWatcher = sourceWatcher()
   remoteManager = createGitSyncManager({
-    bindingsFile: join(root, 'remote-bindings.json'), daemonId: 'daemon-remote', server: base,
+    bindingsFile: join(root, 'remote-bindings.json'), daemonId: (await admittingDaemon('remote')).daemonId, onProposalSubmitted: (await admittingDaemon('remote')).admit, server: base,
     token: 'fixture-token',
     watch: () => remoteWatcher, quietMs: 10, log: { info() {}, warn() {}, error() {} },
   })
@@ -381,7 +435,7 @@ phase('remote-backed edit convergence', async () => {
   })
   await remoteManager.sync([{ name: remoteProject, mainFile: 'README.md' }])
   await remoteManager.standOnWorkBranch(remoteProject)
-  remoteInitialSubmission = await remoteManager.submit(remoteProject)
+  remoteInitialSubmission = await remoteManager.submit(remoteProject, { explicitOperation: 'edit' })
   assert.equal(remoteInitialSubmission.status, 'SubmittedToBuildQueue')
   const remoteInitialDeadline = Date.now() + 120_000
   while (Date.now() < remoteInitialDeadline) {
@@ -419,8 +473,8 @@ phase('remote-backed edit convergence', async () => {
 phase('divergent edit withholding and resolution', async () => {
   // The parked ref, not the applied fossil — see the note at the first use.
   remoteFetchedRef = `refs/tlda/fetched/${remoteProject}`
-  remoteProposalPattern = 'refs/tlda/proposals/daemon-remote/*'
-  remoteProposalsBeforeConflict = (await git(remoteSourceDir, ['ls-remote', 'tlda', remoteProposalPattern])).stdout
+  remoteProposalPattern = `refs/tlda/proposals/${gitDaemonNamespace((await admittingDaemon('remote')).daemonId)}/*`
+  remoteProposalsBeforeConflict = (await git(remoteSourceDir, ['ls-remote', await serverGitUrl(remoteProject, 'remote'), remoteProposalPattern])).stdout
   writeFileSync(join(remoteSourceDir, 'README.md'), '# Remote-visible paper\n\nLocal conflicting side.\n')
   await git(remoteSourceDir, ['add', 'README.md'])
   await git(remoteSourceDir, ['commit', '-m', 'local conflicting edit'])
@@ -440,7 +494,7 @@ phase('divergent edit withholding and resolution', async () => {
   assert.equal(heldProject.acceptSeq, remoteEditedProject.acceptSeq)
   assert.equal((await git(externalRemote, ['rev-parse', 'refs/heads/main'])).stdout.trim(), conflictingRemoteRevision)
   assert.match((await git(remoteSourceDir, ['status', '--porcelain'])).stdout, /^UU README\.md$/m)
-  const remoteProposalsWhileHeld = (await git(remoteSourceDir, ['ls-remote', 'tlda', remoteProposalPattern])).stdout
+  const remoteProposalsWhileHeld = (await git(remoteSourceDir, ['ls-remote', await serverGitUrl(remoteProject, 'remote'), remoteProposalPattern])).stdout
   assert.equal(remoteProposalsWhileHeld, remoteProposalsBeforeConflict, 'a conflict must not choose a side or submit work')
   heldPageResponse = await fetch(`${base}/docs/${remoteProject}/index.html`)
   assert.equal(heldPageResponse.status, 200)
@@ -455,7 +509,7 @@ phase('divergent edit withholding and resolution', async () => {
   // merge-in-progress, correctly, and the test had stopped half way through
   // what a person resolving a conflict actually does.
   await git(remoteSourceDir, ['commit', '--no-edit'])
-  resolvedSubmission = await remoteManager.submit(remoteProject)
+  resolvedSubmission = await remoteManager.submit(remoteProject, { explicitOperation: 'edit' })
   assert.equal(resolvedSubmission.status, 'SubmittedToBuildQueue')
   const resolutionDeadline = Date.now() + 120_000
   while (Date.now() < resolutionDeadline) {
@@ -493,12 +547,13 @@ phase('daemon and server restart convergence', async () => {
   manager = null
   await stopServer(server)
   server = null
-  server = await startServer({ port, projectsDir, fleetDb })
+  server = await startServer({ port, projectsDir, fleetDb, env: serverEnv })
+  base = server.origin
   assert.deepEqual(readQueueRow(resolvedProject.sourceRevision), durableResolutionRow, 'restart must not rotate or duplicate completed work')
 
   restartedWatcher = sourceWatcher()
   remoteManager = createGitSyncManager({
-    bindingsFile: join(root, 'remote-bindings.json'), daemonId: 'daemon-remote', server: base,
+    bindingsFile: join(root, 'remote-bindings.json'), daemonId: (await admittingDaemon('remote')).daemonId, onProposalSubmitted: (await admittingDaemon('remote')).admit, server: base,
     token: 'fixture-token',
     watch: () => restartedWatcher, quietMs: 10, log: { info() {}, warn() {}, error() {} },
   })
