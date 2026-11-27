@@ -348,3 +348,38 @@ test('a tablet reader can tap Close history with all comparison controls present
     daemon.closeAll()
   }
 })
+
+// "Extract to outline" sits over the editor body. With no rule of its own it
+// rendered in normal flow underneath `.fleet-source-editor-body`
+// (absolute, inset 0), so the body took every click on it.
+test('Extract to outline is the hit-test target at its own centre', async t => {
+  const { daemon } = await retainedSource(t)
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
+  const page = await browser.newPage({ viewport: { width: 1400, height: 980 } })
+  const canvas = new TLSocketRoom({ schema: syncSchema })
+  try {
+    await mountApp(page, daemon, canvas, false)
+    const panel = page.locator('.fleet-hud-wrap .tl-shape .fleet-source-editor')
+    const field = panel.locator('.cm-content').first()
+    await field.waitFor()
+    await page.waitForFunction(() => window.__tldaCameraRestoredAt)
+    await placePanelOnScreen(panel)
+    await field.evaluate(el => {
+      const view = el.cmTile.root.view
+      const from = view.state.doc.line(2).from
+      view.dispatch({ selection: { anchor: from, head: view.state.doc.line(2).to } })
+    })
+    const button = panel.getByRole('button', { name: 'Extract to outline' })
+    await button.waitFor()
+    const hit = await button.evaluate(el => {
+      const r = el.getBoundingClientRect()
+      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+      return { onButton: Boolean(top && el.contains(top)), top: top ? `${top.tagName.toLowerCase()}.${[...top.classList].join('.')}` : null }
+    })
+    assert.equal(hit.onButton, true, `the element at the button's centre is ${hit.top}`)
+  } finally {
+    await browser.close()
+    canvas.close()
+    daemon.closeAll()
+  }
+})

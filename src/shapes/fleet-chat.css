@@ -5196,6 +5196,34 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
 /* Follow off, the document elsewhere: a quiet cue over the editor's lower
    right corner. Absolutely placed so it takes no room; nothing shifts when it
    comes and goes. */
+/* "Extract to outline" for a TeX selection: overlaid on the editor, like the
+   rejoin control, so the absolutely placed editor body does not cover it. */
+.fleet-source-editor-extract {
+  position: absolute;
+  top: 6px;
+  right: calc(14px + var(--source-editor-offscreen-right, 0px));
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 70%;
+  pointer-events: none;
+  font: calc(var(--fleet-base-font, 11px) * 0.909091)/1.2 system-ui, sans-serif;
+}
+.fleet-source-editor-extract button {
+  pointer-events: all;
+  border: 0;
+  border-radius: 3px;
+  background: var(--surface, #161625);
+  color: var(--text, #e0e0f0);
+  font: inherit;
+  padding: 1px 6px;
+  cursor: pointer;
+}
+.fleet-source-editor-extract [role="alert"] {
+  pointer-events: all;
+  color: var(--danger, #e06c75);
+}
 .fleet-source-editor-rejoin {
   position: absolute;
   right: calc(14px + var(--source-editor-offscreen-right, 0px));
