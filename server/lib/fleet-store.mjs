@@ -16,6 +16,8 @@
  */
 
 import { reviewDigest, actionTitles, destinationKey, checkResult, checkReconciliation } from './reviewed-fleet-action.mjs';
+import { renameDocHistory, renameFleetReferences } from './project-rename-references.mjs'
+import { docHistoryDbPath } from './doc-history-store.mjs'
 import Database from 'better-sqlite3';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -6798,6 +6800,22 @@ export class FleetStore {
   // ---- QA system ----
 
   // ---- Fleet prefs (per user/fleet ID) ----
+
+  // A project rename's rows here (project-rename-references.mjs): current
+  // project labels, `doc:` subscriptions, shared documents, project-keyed
+  // preferences. History is left as written.
+  // doc-history.db sits beside this store (doc-history-store.mjs), written by
+  // the search process; its rows are renamed here, on their own connection.
+  renameProjectReferences(from, to) {
+    const fleet = renameFleetReferences(this.db, from, to)
+    let docHistory = 0
+    const historyPath = this.dbPath && docHistoryDbPath(this.dbPath)
+    if (historyPath && fs.existsSync(historyPath)) {
+      const history = new Database(historyPath)
+      try { history.pragma('busy_timeout = 5000'); docHistory = renameDocHistory(history, from, to) } finally { history.close() }
+    }
+    return { fleet, docHistory }
+  }
 
   setFleetPref(userId, key, value) {
     this.db.prepare('INSERT OR REPLACE INTO fleet_prefs (user_id, key, value) VALUES (?, ?, ?)').run(userId, key, JSON.stringify(value));

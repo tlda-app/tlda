@@ -112,8 +112,10 @@ import { documentProjectFilter, documentResultFilter, resultKindFilter, SEARCH_R
 const MODEL_PREFILTER_MAX_AGENTS = 50
 import { daemonHelloDecision } from '../shared/daemon-identity.mjs'
 import { resolveServerIsolation } from '../shared/server-identity.mjs'
-import { initProjectStore, listProjects, readProject, updateProject, getProjectsDir, projectDir as getProjectDir, liveProjectDir, readProjectPartsManifest, readClientSourceManifest, searchProjectContent, sourceLifecycleStore, resolveProjectName } from './lib/project-store.mjs'
+import { initProjectStore, listProjects, readProject, updateProject, getProjectsDir, projectDir as getProjectDir, liveProjectDir, readProjectPartsManifest, readClientSourceManifest, searchProjectContent, sourceLifecycleStore, resolveProjectName, renameProjectFiles, serializeProjectStoreOperation } from './lib/project-store.mjs'
 import { createFormerNameRoutes } from './lib/former-name-routes.mjs'
+import { createProjectRenameOperation } from './lib/project-rename-operation.mjs'
+import { configuredArtifactStoreRoot } from './lib/build-artifacts.mjs'
 import { projectRevisionStatus } from './lib/source-lifecycle.mjs'
 import { createSourceGitStore } from './lib/source-git-store.mjs'
 import { sendDaemonHelloProjectHeads } from './lib/daemon-hello-project-heads.mjs'
@@ -130,7 +132,7 @@ import { createGitSyncManager } from '../daemon/git-sync-manager.mjs'
 import { clearSourceEditsForAgent, recordSourceEditActivity, recordSourceEditTurnEnded } from './lib/source-edit-activity.mjs'
 import { killAllBuilds, setShadowMirrorHandler, adoptShadowHistoryRef, setCacheFailureNotifier } from './lib/build-runner.mjs'
 import { createShadowMirrorRpcHandler } from './lib/shadow-mirror-rpc.mjs'
-import { admitProposal, buildWorkState, initBuildDispatcher, keptPublicationTransactions, isViewedFromViewing, killAllDispatchedBuilds, notifyBuildViewingChanged, recoverBuildPublications, recoverProposalBuilds, serializedPublication, setAdmissionOutcomeNotifier, setBuildHeadNotifier, setBuildIsViewedProvider } from './lib/build-dispatch.mjs'
+import { admitProposal, buildQueueDatabase, withBuildAdmissionsHeld, buildWorkState, initBuildDispatcher, keptPublicationTransactions, isViewedFromViewing, killAllDispatchedBuilds, notifyBuildViewingChanged, recoverBuildPublications, recoverProposalBuilds, serializedPublication, setAdmissionOutcomeNotifier, setBuildHeadNotifier, setBuildIsViewedProvider } from './lib/build-dispatch.mjs'
 import { migrateAllProjectParts } from './lib/migrate-project-parts.mjs'
 import { createGitHttpHandler } from './lib/git-http.mjs'
 import { parseHistorySeedRef } from '../shared/history-seed-ref.mjs'
@@ -168,7 +170,7 @@ import { writeSentinel, writeSentinelWarning } from './lib/sentinel.mjs'
 import { createPreviewDelivery } from './lib/preview-delivery.mjs'
 import { reanimateNotificationText } from './lib/reanimate-notification.mjs'
 import { projectSyncHealth as computeProjectSyncHealth, projectsSyncHealth as computeProjectsSyncHealth } from './lib/source-sync-state.mjs'
-import { initSyncRooms, getOrCreateRoom, flushAllRooms, closeAllRooms, replayCachedSignals, onGlobalEvent, emitGlobalEvent, broadcastSignal, getRoomRecords, listActiveRooms, roomResidency, updateShape, putShape, replaceRoomSnapshot, assertTypedRoomRecord } from './lib/sync-rooms.mjs'
+import { initSyncRooms, withRoomDisposed, allowCreatedProjectRoom, getOrCreateRoom, flushAllRooms, closeAllRooms, replayCachedSignals, onGlobalEvent, emitGlobalEvent, broadcastSignal, getRoomRecords, listActiveRooms, roomResidency, updateShape, putShape, replaceRoomSnapshot, assertTypedRoomRecord } from './lib/sync-rooms.mjs'
 import { emitShapeChangedDebounced } from './lib/webhooks.mjs'
 import { classroomRoomAccess } from '../shared/classroom-rooms.mjs'
 import { roomAccessFor } from './lib/room-access.mjs'
@@ -6155,6 +6157,56 @@ installLegacyPromptResponseRoute(app, () => fleetStore, broadcastEvent)
 
 // ---------- Doc asset serving ----------
 // Serves from server/projects/{name}/output/ at /docs/{name}/*
+
+// A project rename (project-rename-operation.mjs). Registered before the
+// former-name routes below, so the same request run again, after the server
+// has moved and the old name is a former name, reaches it and finishes.
+const renameProjectOperation = createProjectRenameOperation({
+  projectsDir: PROJECTS_DIR,
+  storeRoot: configuredArtifactStoreRoot() || PROJECTS_DIR,
+  bindingsFor: name => sourceBindingsForProject(name),
+  daemonVersion: daemonKey => daemonConnections.has(daemonKey) ? (daemonConnections.get(daemonKey)._version || 'unknown') : null,
+  sendDaemon: (daemonKey, operation, params) => sendDaemonEphemeral(daemonKey, operation, params, { timeoutMs: 120000 }),
+  readRegistry: readSourceBindingRegistry,
+  writeRegistry: registry => { writeSourceBindingRegistry(registry); broadcastEvent('projects-updated', {}) },
+  primaryBook: () => configuredPrimaryBook(),
+  activeBuilds: name => buildQueueDatabase().prepare("SELECT revision, state FROM build_submissions WHERE project = ? AND state IN ('pending', 'running') ORDER BY id").all(name),
+  withLocks: (from, to, fn) => {
+    const [first, second] = [from, to].sort()
+    return serializeProjectStoreOperation(first, () => serializeProjectStoreOperation(second, () =>
+      serializedPublication(from, () => serializedPublication(to, () => withBuildAdmissionsHeld(async () => {
+        await sourceRoomDaemon.closeProject(from)
+        const result = await withRoomDisposed(`doc-${from}`, fn)
+        allowCreatedProjectRoom(`doc-${to}`)
+        return result
+      })))))
+  },
+  databases: () => ({ queue: buildQueueDatabase(), classroom: classroomStore.db }),
+  renameFleet: (from, to) => fleetStore.renameProjectReferences(from, to),
+  renameProjectFiles,
+  renameSourceRoom: async (dir, from, to) => {
+    const manager = createGitSyncManager({
+      bindingsFile: join(dir, '.source-room', 'git-bindings.json'),
+      daemonId: sourceRoomDaemonKey(to),
+      server: localServerBaseUrl(),
+      remoteUrlFor: name => new URL(`/git/${encodeURIComponent(name)}`, localServerBaseUrl()),
+      log: console,
+    })
+    try { return await manager.renameProjectName(from, to) } finally { await manager.closeAll() }
+  },
+  listProjects,
+  emit: (event, payload) => { emitGlobalEvent(event, payload); broadcastEvent(event, payload) },
+})
+app.post('/api/projects/:name/rename', requireOperatorWrite, express.json(), async (req, res) => {
+  const from = docsProjectName(req.params.name)
+  const to = req.body?.newName
+  if (typeof to !== 'string' || !to) return res.status(400).json({ error: 'newName is required' })
+  try {
+    res.json({ ok: true, ...await renameProjectOperation({ from, to }) })
+  } catch (error) {
+    res.status(409).json({ ok: false, error: error.message, ...(error.phase ? { phase: error.phase, report: error.report } : {}) })
+  }
+})
 
 // A renamed project's former name: reads redirect to the current name,
 // writes are refused naming it (former-name-routes.mjs).

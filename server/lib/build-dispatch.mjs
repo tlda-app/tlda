@@ -1966,6 +1966,11 @@ export function builtSavesOf(project, lifecycles, { limit = 5, queue = activeDis
   return saves
 }
 
+/** The build queue's database, for a project rename's row rewrite (S4). */
+export function buildQueueDatabase(queue = dispatcher()) {
+  return queue.store.db
+}
+
 /** Run an operation that no revision admission can interleave with. */
 export function withBuildAdmissionsHeld(operation, queue = dispatcher()) {
   return queue.serializeAdmissions(operation)
