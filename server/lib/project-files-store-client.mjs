@@ -70,6 +70,7 @@ export class ProjectFilesStoreClient {
   listProjects() { return this._call('list-projects', {}) }
   projectMeta() { return this._call('project-meta', {}) }
   readProject(project) { return this._call('read-project', { project }) }
+  resolveProjectName(project) { return this._call('resolve-project-name', { project }) }
   updateProject(project, updates, condition = null) { return this._call('update-project', { project, updates, condition }) }
   read(project) { return this._call('read', { project }) }
   replace(project, paths) { return this._call('replace', { project, paths }) }

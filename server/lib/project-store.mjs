@@ -23,6 +23,7 @@ import {
 import { resolveContainedPath } from './path-containment.mjs'
 import { createSourceLifecycleStore } from './source-lifecycle.mjs'
 import { ProjectFilesStoreClient } from './project-files-store-client.mjs'
+import { resolveFromProjects } from './project-former-names.mjs'
 import { formatForDocumentPath } from '../../shared/document-roots.mjs'
 import { documentAxes } from '../../shared/document-formats.mjs'
 import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
@@ -118,6 +119,25 @@ export async function readProject(name) {
   return { ...sharedProject, ...documentAxes(sharedProject) }
 }
 
+// The project a name refers to now: `{ current, former }`, or null for a name
+// no project has or had. The one lookup for a name that may be a former one
+// (project-former-names.mjs).
+export async function resolveProjectName(name) {
+  if (!projectFilesDb) throw new Error('project store is not initialized')
+  return projectFilesDb.resolveProjectName(name)
+}
+
+// The project holding `name` as a former name, read from disk, or null.
+export function formerNameHolder(name) {
+  if (!existsSync(projectsDir)) return null
+  const projects = []
+  for (const entry of readdirSync(projectsDir)) {
+    try { projects.push(JSON.parse(readFileSync(join(projectsDir, entry, 'project.json'), 'utf8'))) } catch {}
+  }
+  const resolved = resolveFromProjects(projects.filter(project => project?.name !== name), name)
+  return resolved?.former ? resolved.current : null
+}
+
 /**
  * The Quarto config of a revision's named build inputs, or its own config
  * when it names no build tree. Never read a mutable checkout.
@@ -208,6 +228,8 @@ export function createProject({ name, title, mainFile, format = null, documentRo
   if (projectStoreReservations.has(name) || existsSync(join(dir, 'project.json'))) {
     throw new Error(`Project "${name}" already exists`)
   }
+  const holder = formerNameHolder(name)
+  if (holder) throw new Error(`Project name "${name}" is reserved: it is a former name of project "${holder}", and its links lead there`)
 
   const declaredRoots = normalizeDocumentRoots(documentRoots, {
     mainFile: Array.isArray(documentRoots) && documentRoots.length === 0 ? null : mainFile,

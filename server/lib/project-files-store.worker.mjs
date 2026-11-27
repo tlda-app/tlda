@@ -8,6 +8,7 @@ import winkNLP from 'wink-nlp'
 import model from 'wink-eng-lite-web-model'
 import BM25Vectorizer from 'wink-nlp/utilities/bm25-vectorizer.js'
 import winkIts from 'wink-nlp/src/its.js'
+import { resolveFromProjects } from './project-former-names.mjs'
 
 import { normalizeSourceManifest, sourceManifestContext } from '../../shared/source-manifest.mjs'
 import { normalizeDocumentRoots } from '../../shared/document-roots.mjs'
@@ -516,6 +517,13 @@ function listProjects() {
     .filter(Boolean)
 }
 
+// A name with its own project.json is itself; any other is looked up in
+// every project's former names (project-former-names.mjs).
+function resolveProjectName(name) {
+  if (readProject(name)?.name === name) return { current: name, former: false }
+  return resolveFromProjects(listProjects(), name)
+}
+
 function snapshotModifiedAt(project) {
   const snapshot = join(projectsDir, project, 'sync-snapshot.json')
   if (!existsSync(snapshot)) return null
@@ -583,6 +591,8 @@ parentPort.on('message', (message) => {
         ? projectMeta()
       : message.method === 'read-project'
         ? readProject(message.project)
+      : message.method === 'resolve-project-name'
+        ? resolveProjectName(message.project)
         : message.method === 'update-project'
           ? updateProject(message.project, message.updates, message.condition)
           : message.method === 'read'
