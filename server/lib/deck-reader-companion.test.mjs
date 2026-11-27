@@ -80,6 +80,18 @@ function fixture(t) {
     commands: () => readFileSync(join(base, 'commands.jsonl'), 'utf8').trim().split('\n').map(JSON.parse) }
 }
 
+// A root that fails is reported, not thrown: buildQuartoProject keeps
+// rendering its siblings and answers ok:false, naming each failed root and
+// its error (build-quarto-project.mjs, "continuing with sibling roots").
+async function refused(building, pattern, root = 'decks/deck.qmd') {
+  const result = await building
+  assert.equal(result.ok, false, `the build was not refused: ${JSON.stringify({ ok: result.ok, error: result.error ?? null })}`)
+  assert.deepEqual(result.rootFailures.map(failure => failure.root), [root])
+  assert.match(result.rootFailures[0].error, pattern)
+  assert.match(result.error, pattern)
+  return result
+}
+
 function checkDependencies(outputDir, page) {
   const html = readFileSync(join(outputDir, page), 'utf8')
   for (const [, reference] of html.matchAll(/(?:src|href)="([^"]+)"/g)) {
@@ -152,6 +164,12 @@ test('opt-in isolation and removal leave ordinary decks single-rendered', fixtur
   assert.equal(f.commands().length, 4)
 })
 
+test('control: refused() fails a build that succeeds, and one refused for another reason', fixtureOptions, async t => {
+  const f = fixture(t)
+  await assert.rejects(refused(f.build(f.commit('VERSION_GOOD')), /reader fixture failed/), /the build was not refused/)
+  await assert.rejects(refused(f.build(f.commit('VERSION_BAD', true, 'FAIL_READER')), /reader input link escapes build source/))
+})
+
 test('reader failure refuses the new artifact and preserves the old pair with its old provenance', fixtureOptions, async t => {
   const f = fixture(t)
   const good = f.commit('VERSION_GOOD')
@@ -159,7 +177,7 @@ test('reader failure refuses the new artifact and preserves the old pair with it
   const previous = readReaderCompanion(f.outputDir)
   const oldDeck = readFileSync(join(f.outputDir, result.manifest.pages[0].file), 'utf8')
   const bad = f.commit('VERSION_BAD', true, 'FAIL_READER')
-  await assert.rejects(f.build(bad), /reader fixture failed/)
+  await refused(f.build(bad), /reader fixture failed/)
   assert.deepEqual(readReaderCompanion(f.outputDir), previous)
   assert.equal(readFileSync(join(f.outputDir, result.manifest.pages[0].file), 'utf8'), oldDeck)
   assert.equal(retainedArtifact(f.name, f.root, 'main', { storeRoot: f.storeRoot }).provenance.sourceRevision, good)
@@ -198,7 +216,7 @@ test('escaping source link fails before rendering and preserves the previous pai
   writeFileSync(join(f.base, 'private-sentinel'), 'disposable fixture only')
   symlinkSync(join(f.base, 'private-sentinel'), join(f.repo, 'external-link'))
   const bad = f.commit('VERSION_BAD')
-  await assert.rejects(f.build(bad), /reader input link escapes build source/)
+  await refused(f.build(bad), /reader input link escapes build source/)
   assert.equal(f.commands().length, calls, 'neither renderer ran after containment refusal')
   assert.deepEqual(readReaderCompanion(f.outputDir), previous)
   assert.equal(retainedArtifact(f.name, f.root, 'main', { storeRoot: f.storeRoot }).provenance.sourceRevision, good)
