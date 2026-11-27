@@ -33,7 +33,7 @@ column); they are not reported.
 --fail-on-flags exits 1 when anything is reported, except classes named with
 --no-fail.
 """
-import argparse, bisect, hashlib, re, subprocess, sys
+import argparse, bisect, fnmatch, hashlib, re, subprocess, sys
 
 NAME = re.compile(r'\bSkip\b')
 QUOTE = [
@@ -44,6 +44,26 @@ QUOTE = [
 ]
 WORD_USE = re.compile(r'\bSkip\b(?:\s*\(|\s+(?:the|this|that|these|those|it|if|when|unless|any|all|a|an|empty|over|past|ahead|to|for|rest|missing|already|non)\b|["\'`]\s*[,)\]}])')
 PROFANE = re.compile(r'\b(?:fuck\w*|shit\w*|asshole\w*|bitch\w*|dick\b|damn\w*|crap\w*)', re.I)
+
+
+class CredentialUrl:
+    pattern = re.compile(r'[a-z][a-z0-9+.\-]*://[^/\s:@]+:[^/\s@]{6,}@')
+    authentication = re.compile(r'://[^/\s:@]+:[^/\s@]{6,}@')
+    scheme_chars = frozenset('abcdefghijklmnopqrstuvwxyz0123456789+.-')
+
+    def search(self, line):
+        # Locate the authority first. Starting the original greedy scheme at
+        # every letter makes long non-URL data quadratic; match once instead.
+        for auth in self.authentication.finditer(line):
+            start = end = auth.start()
+            while start and line[start - 1] in self.scheme_chars:
+                start -= 1
+            while start < end and not 'a' <= line[start] <= 'z':
+                start += 1
+            if start < end:
+                return self.pattern.match(line, start)
+
+
 CREDENTIAL = [
     re.compile(r'\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b'),
     re.compile(r'\bgithub_pat_[A-Za-z0-9_]{40,}\b'),
@@ -52,20 +72,21 @@ CREDENTIAL = [
     re.compile(r'\bxox[abprs]-[A-Za-z0-9\-]{10,}\b'),
     re.compile(r'\btskey-[A-Za-z0-9\-]{10,}\b'),
     re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----'),
-    re.compile(r'[a-z][a-z0-9+.\-]*://[^/\s:@]+:[^/\s@]{6,}@'),
+    CredentialUrl(),
     re.compile(r'(?i)\b(?:token|secret|password|passwd|api[_-]?key)\b["\']?\s*[:=]\s*["\']?[A-Za-z0-9_\-+/=]{20,}'),
 ]
 PERSONAL_PATH = re.compile(r'/(?:Users|home)/[A-Za-z0-9._-]+/')
 # The pattern cli/lib/stage-front-end.mjs uses for a shared build, so the two agree.
 TAILNET_HOST = re.compile(r'\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.ts\.net\b', re.I)
+TAILNET_SUFFIX = re.compile(r'\.ts\.net\b', re.I)
 PLACEHOLDER_TAILNETS = {'my-tailnet', 'example', 'example-tailnet', 'your-tailnet', 'tailnet-name'}
 HEX = re.compile(r'\b[0-9a-f]{7,40}\b')
 MAX_BYTES = 8 << 20
 COLUMNS = ('class', 'where', 'path', 'line', 'fingerprint', 'commit', 'hint')
 
 
-def git(git_dir, *args):
-    return subprocess.run(['git', '--git-dir', git_dir, *args], check=True, capture_output=True, text=True).stdout
+def git(git_dir, *args, input=None):
+    return subprocess.run(['git', '--git-dir', git_dir, *args], input=input, check=True, capture_output=True, text=True).stdout
 
 
 def digest(*parts):
@@ -109,7 +130,8 @@ def scan_text(text, where, path, commit, old, out):
         m = PERSONAL_PATH.search(line)
         if m:
             row('personal-path', n, line)
-        for host in dict.fromkeys(h.lower() for h in TAILNET_HOST.findall(line)):
+        hosts = TAILNET_HOST.findall(line) if TAILNET_SUFFIX.search(line) else []
+        for host in dict.fromkeys(h.lower() for h in hosts):
             labels = host[:-len('.ts.net')].split('.')
             if labels[-1] not in PLACEHOLDER_TAILNETS:
                 row('tailnet-host', n, host)
@@ -120,27 +142,51 @@ def scan_text(text, where, path, commit, old, out):
                     break
 
 
-def blobs(git_dir, items):
+def blobs(git_dir, items, excluded_ids, progress=False):
     """items: (blob id, path, commit). Yields (path, commit, text) for text blobs."""
-    items = list(items)
+    items = [item for item in items if item[0] not in excluded_ids]
     if not items:
         return
-    proc = subprocess.run(['git', '--git-dir', git_dir, 'cat-file', '--batch'],
-                          input=''.join(f'{b}\n' for b, _, _ in items).encode(), check=True, capture_output=True)
-    data, pos = proc.stdout, 0
-    for _, path, commit in items:
-        header_end = data.index(b'\n', pos)
-        _, kind, size = data[pos:header_end].split(b' ')
-        size = int(size)
-        body = data[header_end + 1: header_end + 1 + size]
-        pos = header_end + 1 + size + 1
-        if kind != b'blob' or size > MAX_BYTES or b'\0' in body[:8000]:
-            continue
-        yield path, commit, body.decode('utf-8', 'replace')
+    # Keep one bounded blob, rather than every historical blob, in memory.
+    with subprocess.Popen(['git', '--git-dir', git_dir, 'cat-file', '--batch'],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        try:
+            for blob, path, commit in items:
+                if progress:
+                    print(f'scanning-blob\t{blob}\t{path}', file=sys.stderr, flush=True)
+                proc.stdin.write(f'{blob}\n'.encode())
+                proc.stdin.flush()
+                header = proc.stdout.readline().split()
+                if len(header) != 3:
+                    raise RuntimeError(f'cat-file returned no object metadata for {blob}')
+                _, kind, size = header
+                size = int(size)
+                keep = kind == b'blob' and size <= MAX_BYTES
+                body = bytearray()
+                remaining = size
+                while remaining:
+                    chunk = proc.stdout.read(min(remaining, 65536))
+                    if not chunk:
+                        raise RuntimeError(f'cat-file truncated object {blob}')
+                    remaining -= len(chunk)
+                    if keep:
+                        body.extend(chunk)
+                if proc.stdout.read(1) != b'\n':
+                    raise RuntimeError(f'cat-file framing failed for {blob}')
+                if keep and b'\0' not in body[:8000]:
+                    yield path, commit, body.decode('utf-8', 'replace')
+        finally:
+            proc.stdin.close()
+        if proc.wait():
+            raise RuntimeError('cat-file failed')
 
 
 def collect(g, a, old):
     out = []
+    excluded_ids = set()
+    def exclude(blob, path):
+        if any(fnmatch.fnmatchcase(path, pattern) for pattern in a.exclude_path):
+            excluded_ids.add(blob)
     if a.tree:
         listing = git(g, 'ls-tree', '-r', '-z', a.tree).split('\0')
         items = []
@@ -149,25 +195,51 @@ def collect(g, a, old):
                 continue
             meta, path = entry.split('\t', 1)
             if meta.split()[1] == 'blob':
+                exclude(meta.split()[2], path)
                 items.append((meta.split()[2], path, '-'))
-        for path, commit, text in blobs(g, items):
+        for path, commit, text in blobs(g, items, excluded_ids, getattr(a, 'progress', False)):
             scan_text(text, 'tree', path, commit, old, out)
         return out, [a.tree]
     rev_args = [a.history] if a.history else a.range.split()
     commits = git(g, 'rev-list', '--reverse', *rev_args).split()
     seen, items = set(), []
-    for c in commits:
-        scan_text(git(g, 'log', '-1', '--format=%B', c), 'message', c, c, old, out)
+    if not commits:
+        return out, rev_args
+    commit_input = '\n'.join(commits) + '\n'
+    messages = git(g, 'log', '--no-walk=unsorted', '--stdin', '--format=%H%x00%B%x00', input=commit_input).split('\0')
+    if len(messages) != 2 * len(commits) + 1 or messages[-1].strip():
+        raise RuntimeError('commit message framing failed')
+    for i, c in enumerate(commits):
+        if messages[2 * i].strip() != c:
+            raise RuntimeError('commit message order differs from revision walk')
+        scan_text(messages[2 * i + 1], 'message', c, c, old, out)
         if old and c in old.full:
             out.append(('old-commit', 'commit', c, 0, digest('old-commit', c), c, ''))
-        listing = git(g, 'diff-tree', '-r', '-z', '--no-renames', '--root', '--no-commit-id', c).split('\0')
-        for i in range(0, len(listing) - 1, 2):
-            fields, path = listing[i].split(), listing[i + 1]
-            if len(fields) < 5 or fields[3] == '0' * 40 or fields[3] in seen:
-                continue
-            seen.add(fields[3])
-            items.append((fields[3], path, c))
-    for path, commit, text in blobs(g, items):
+    listing = git(g, 'diff-tree', '--stdin', '--always', '--diff-merges=first-parent', '-r', '-z', '--no-renames', '--root', input=commit_input).split('\0')
+    walked, i, c = [], 0, None
+    while i < len(listing) - 1:
+        token = listing[i]
+        i += 1
+        if re.fullmatch(r'[0-9a-f]{40}', token):
+            c = token
+            walked.append(c)
+            continue
+        if not c or not token.startswith(':') or i >= len(listing) - 1:
+            raise RuntimeError('diff-tree metadata framing failed')
+        fields, path = token.split(), listing[i]
+        i += 1
+        if len(fields) != 5:
+            raise RuntimeError('diff-tree object metadata missing')
+        if fields[1] == '160000':
+            continue
+        exclude(fields[3], path)
+        if fields[3] == '0' * 40 or fields[3] in seen:
+            continue
+        seen.add(fields[3])
+        items.append((fields[3], path, c))
+    if walked != commits:
+        raise RuntimeError('diff-tree walk does not cover every requested commit in order')
+    for path, commit, text in blobs(g, items, excluded_ids, getattr(a, 'progress', False)):
         scan_text(text, 'history', path, commit, old, out)
     # A fingerprint keeps the oldest commit it appeared in.
     first = {}
@@ -199,6 +271,8 @@ def main():
     scope.add_argument('--range', help='rev-list arguments, as one string')
     ap.add_argument('--old-ids')
     ap.add_argument('--reviewed')
+    ap.add_argument('--exclude-path', action='append', default=[], help='do not read matching paths or identical blobs under other paths')
+    ap.add_argument('--progress', action='store_true', help='log requested blob identities and paths to stderr, never contents')
     ap.add_argument('--group', action='store_true')
     ap.add_argument('--fail-on-flags', action='store_true')
     ap.add_argument('--no-fail', nargs='*', default=[])
