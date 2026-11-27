@@ -1,8 +1,33 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { runtimeStateFromProcessList, runtimeSessionsFromProcessList } from './tmux.mjs'
+import { runtimeStateFromProcessList, runtimeSessionsFromProcessList, listRuntimeSessionNames, tmuxServerAbsent } from './tmux.mjs'
+import { spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 
 const panes = 'probe\t0\t100\t%1'
+
+test('only an observed absent tmux server permits an empty census', () => {
+  const missing = {code:1,stderr:'error connecting to /private/tmp/tmux-501/default (No such file or directory)\n'}
+  assert.equal(tmuxServerAbsent(missing),true)
+  assert.equal(tmuxServerAbsent({code:1,stderr:'no server running on /tmp/tmux-501/default\n'}),true)
+  assert.equal(tmuxServerAbsent({code:1,stderr:'no sessions\n'}),true)
+  for (const other of [
+    {...missing,code:'ENOENT'}, {...missing,killed:true}, {...missing,signal:'SIGTERM'},
+    {code:1,stderr:'error connecting to /private/tmp/tmux-501/default (Permission denied)'},
+    {code:'ENOENT',message:'spawn tmux ENOENT'}, {code:1,stderr:'unknown probe failure'},
+    {code:1,signal:'SIGTERM',stderr:'no server running on /tmp/default'},
+    {code:1,stderr:'error connecting to /tmp/no sessions (Permission denied)'},
+    {code:1,message:'no server running'},
+  ]) assert.equal(tmuxServerAbsent(other),false,JSON.stringify(other))
+})
+
+test('a never-started real tmux socket is an observed empty runtime census', async t => {
+  if (spawnSync('tmux', ['-V']).status !== 0) return t.skip('tmux is not installed')
+  const state = await listRuntimeSessionNames({ tmuxSocket: 'tlda-probe-' + randomUUID() })
+  assert.equal(state.probed, true, JSON.stringify(state))
+  assert.deepEqual(state.names, [])
+  assert.equal(state.panesProbed, true)
+})
 
 test('a shell mentioning a future harness command is not a running harness', () => {
   for (const command of [

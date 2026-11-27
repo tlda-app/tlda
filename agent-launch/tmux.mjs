@@ -619,15 +619,21 @@ export async function sessionPaneAlive(session, { tmuxSocket = process.env.TMUX_
 // `probed: false`. A caller deciding whether to spawn needs those apart -- the
 // first is proof of absence and the second is proof of nothing.
 //
-// `no server running` is tmux answering the question: there are no sessions at
-// all. Any other failure is a failure to look.
+// A missing socket is tmux's other first-launch answer for an absent server.
+// Missing executables, denied access and interrupted probes remain unknown.
+export function tmuxServerAbsent(error) {
+  if (error?.code !== 1 || error.killed || error.signal) return false
+  const stderr = String(error?.stderr || '').trim()
+  return /^(?:no server running(?: on \/[^\n]+)?|no sessions|error connecting to \/[^\n]+ \(No such file or directory\))$/i.test(stderr)
+}
+
 export async function listSessionNames({ tmuxSocket = process.env.TMUX_SOCKET || null } = {}) {
   try {
     const { stdout } = await tmux(tmuxSocket, 'list-sessions', '-F', '#{session_name}')
     return { probed: true, names: stdout.split('\n').map(line => line.trim()).filter(Boolean) }
   } catch (error) {
     const text = `${error?.stderr || ''} ${error?.message || ''}`
-    if (/no server running|no sessions/i.test(text)) return { probed: true, names: [] }
+    if (tmuxServerAbsent(error)) return { probed: true, names: [] }
     // A caller that has to refuse because the count is unknown should be able to
     // say what tmux actually reported, rather than sending the reader to a log.
     return { probed: false, names: [], error: text.trim() || 'tmux list-sessions failed' }
@@ -666,7 +672,7 @@ export async function listRunningSessionNames({ tmuxSocket = process.env.TMUX_SO
     return { probed: true, ...splitRunningSessions(stdout) }
   } catch (error) {
     const text = `${error?.stderr || ''} ${error?.message || ''}`
-    if (/no server running|no sessions/i.test(text)) return { probed: true, names: [], sessions: [] }
+    if (tmuxServerAbsent(error)) return { probed: true, names: [], sessions: [] }
     return { probed: false, names: [], sessions: [], error: text.trim() || 'tmux list-panes failed' }
   }
 }
@@ -710,7 +716,7 @@ export async function listRuntimeSessionNames({ tmuxSocket = process.env.TMUX_SO
     paneText = panes.stdout
   } catch (error) {
     const detail = `${error?.stderr || ''} ${error?.message || ''}`.trim()
-    if (/no server running|no sessions/i.test(detail)) {
+    if (tmuxServerAbsent(error)) {
       return { probed: true, names: [], uncertain: [], sessionNames: [], paneIds: [], panesProbed: true, observedAt: new Date().toISOString() }
     }
     return { probed: false, names: [], uncertain: [`tmux: ${detail}`], panesProbed: false, observedAt: new Date().toISOString() }
