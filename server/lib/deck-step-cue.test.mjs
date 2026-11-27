@@ -374,3 +374,48 @@ test('injectSlidesBridge and injectPublicationBridge wire step-cue head CSS, ins
     dom.window.close()
   }
 })
+
+// R80: a cue written after display math sits at the end of the equation's line.
+// The KaTeX markup below is the shape Quarto's katex method renders into.
+const katexDisplay = '<span class="math display"><span class="katex-display"><span class="katex">'
+  + '<span class="katex-mathml">m</span><span class="katex-html" aria-hidden="true"><span class="base">E = mc^2</span></span>'
+  + '</span></span></span>'
+
+test('a cue after rendered display math moves into the equation line; text before the equation stays', () => {
+  const dom = new JSDOM(`<!doctype html><html><head></head><body><div class="reveal"><div class="slides">
+    <section id="bare"><p>${katexDisplay} <span class="step-cue">Next</span></p><div class="fragment">f</div></section>
+    <section id="lead"><p>Thus ${katexDisplay} <span class="step-cue">Next</span></p><div class="fragment">g</div></section>
+    <section id="inline"><p>Inline <span class="math inline">x</span> <span class="step-cue">Next</span></p></section>
+  </div></div></body></html>`)
+  const doc = dom.window.document
+  initStepCues(doc, makeRevealStub())
+  for (const id of ['bare', 'lead']) {
+    const cue = doc.querySelector(`#${id} .step-cue`)
+    assert.equal(cue.parentElement.className, 'katex-html', `${id}: cue sits in the equation's line`)
+    assert.equal(cue.previousElementSibling.className, 'base', `${id}: after the equation's last box`)
+    assert.equal(cue.getAttribute('data-step-cue-placed'), 'display-math')
+    assert.equal(findAssociatedFragment(cue), doc.querySelector(`#${id} .fragment`), `${id}: still steps the fragment after it`)
+  }
+  const lead = doc.querySelector('#lead p')
+  assert.equal(lead.firstChild.nodeType, 3)
+  assert.equal(lead.firstChild.textContent.trim(), 'Thus', 'text before the equation is untouched')
+  assert.equal(doc.querySelector('#inline .step-cue').parentElement.tagName, 'P', 'a cue after inline math stays put')
+  // Idempotent across syncs.
+  initStepCues(doc, makeRevealStub())
+  assert.equal(doc.querySelectorAll('#bare .katex-html .step-cue').length, 1)
+})
+
+test('a cue after display math that has not rendered yet waits for a later sync', () => {
+  const dom = new JSDOM(`<!doctype html><html><head></head><body><div class="reveal"><div class="slides">
+    <section><p><span class="math display">E = mc^2</span> <span class="step-cue">Next</span></p></section>
+  </div></div></body></html>`)
+  const doc = dom.window.document
+  initStepCues(doc, makeRevealStub())
+  const cue = doc.querySelector('.step-cue')
+  assert.equal(cue.parentElement.tagName, 'P')
+  assert.equal(cue.hasAttribute('data-step-cue-placed'), false)
+  // KaTeX renders into the span; the next sync places the cue.
+  doc.querySelector('.math.display').innerHTML = katexDisplay.replace(/^<span class="math display">|<\/span>$/g, '')
+  initStepCues(doc, makeRevealStub())
+  assert.equal(cue.parentElement.className, 'katex-html')
+})

@@ -71,6 +71,9 @@ export const STEP_CUE_CSS = [
   '  pointer-events: none !important;',
   '  cursor: default !important;',
   '}',
+  // A cue placed at the end of a display equation's line sits inside KaTeX's
+  // box; it keeps the slide's own font rather than KaTeX's.
+  '.katex .step-cue { font-family: var(--r-main-font, inherit); font-style: normal; }',
   '@media print {',
   '  .reveal .step-cue, .step-cue { display: none !important; }',
   '}',
@@ -216,6 +219,35 @@ export function syncStepCues(root) {
   }
 }
 
+/**
+ * Put a cue written after display math at the end of the equation's line.
+ *
+ * Pandoc keeps `$$…$$ [Next]{.step-cue}` in one paragraph, and the display
+ * equation is a block, so the zero-width cue started a line of its own at the
+ * left margin (measured: 616 px left of the equation's end, one line below).
+ * A CSS layout of the paragraph cannot fix it without also moving text written
+ * before the equation, so the cue is moved instead: into KaTeX's rendered line,
+ * after its last box. It keeps zero width, so the equation stays centred, and
+ * nothing else in the paragraph moves. KaTeX renders after the page loads, so
+ * this runs on every sync and acts once the equation exists; a cue whose
+ * equation has not rendered yet is left where it is until the next sync.
+ */
+export function placeDisplayMathCues(scope) {
+  if (!scope || typeof scope.querySelectorAll !== 'function') return
+  var cues = scope.querySelectorAll('.step-cue')
+  for (var i = 0; i < cues.length; i++) {
+    var cue = cues[i]
+    if (cue.getAttribute('data-step-cue-placed') === 'display-math') continue
+    var prev = cue.previousSibling
+    while (prev && prev.nodeType === 3 && !/\S/.test(prev.textContent || '')) prev = prev.previousSibling
+    if (!prev || prev.nodeType !== 1 || !prev.classList || !prev.classList.contains('math') || !prev.classList.contains('display')) continue
+    var line = typeof prev.querySelector === 'function' ? prev.querySelector('.katex-display .katex-html') : null
+    if (!line) continue
+    line.appendChild(cue)
+    cue.setAttribute('data-step-cue-placed', 'display-math')
+  }
+}
+
 export function initStepCues(root, reveal) {
   var scope = root || (typeof document !== 'undefined' ? document : null)
   if (!scope || typeof scope.querySelectorAll !== 'function') return
@@ -258,6 +290,7 @@ export function initStepCues(root, reveal) {
       }
     })(cues[i])
   }
+  placeDisplayMathCues(scope)
   syncStepCues(scope)
 }
 
@@ -293,6 +326,7 @@ export const DECK_STEP_CUE_RUNTIME_JS = [
   enrichDeckExtentSlide.toString(),
   findAssociatedFragment.toString(),
   syncStepCues.toString(),
+  placeDisplayMathCues.toString(),
   initStepCues.toString(),
   installDeckStepCues.toString(),
 ].join('\n')
