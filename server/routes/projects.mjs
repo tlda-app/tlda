@@ -60,8 +60,8 @@ import { compareCourseSurfaces, pageBuildCurrency, resolvePublishedBase } from '
 import { projectRevisionStatus } from '../lib/source-lifecycle.mjs'
 import { buildAsQueued } from '../lib/project-revision-status.mjs'
 import { normalizeBuildTimings } from '../lib/build-timings.mjs'
-import { outlineForRegion, regionFromSpan, structuralLeaves } from '../lib/outline/outline.mjs'
-import { buildModel, assertRoundTrip } from '../lib/outline/model.mjs'
+import { outlineForRegion, regionFromSpan, regionOffsetsFromSpan, structuralLeaves, displayParts } from '../lib/outline/outline.mjs'
+import { buildModel, assertRoundTrip, emitModelMarkdown, parseEditedOutline, check as checkOutlineEdit, render as renderOutline, openedEdit, checkOpenedEdit } from '../lib/outline/model.mjs'
 import { findTextNearSourceLine, sourceTextSpanToPdfSpans } from '../lib/synctex-query.mjs'
 import { compareHighlightFeedbackBySource, highlightFeedbackFromShape } from '../lib/highlight-feedback.mjs'
 import { inventoryPublicationHalves, inventoryRenderedDocuments } from '../lib/publication-inventory.mjs'
@@ -2226,6 +2226,13 @@ router.get('/:name/outline', requireRead, async (req, res) => {
       assertRoundTrip(model, region)
       model.regionFile = file
       model.span = { startLine, startCol, endLine, endCol }
+      // Where the region sits in the file, and the accepted source revision it
+      // was read against, so an opened-token edit can be pinned to both.
+      const offsets = regionOffsetsFromSpan(text, startLine, startCol, endLine, endCol)
+      model.regionStart = offsets.start
+      model.regionEnd = offsets.end
+      model.revision = await (await sourceLifecycleStore(req.params.name)).gitRepository()
+        .then(git => git.head(req.params.name)).catch(() => null) || null
       const modelDir = join(getOutputDir(req.params.name), 'outlines')
       await mkdir(modelDir, { recursive: true })
       await writeFile(join(modelDir, `${slug}.model.json`), JSON.stringify(model), 'utf8')
@@ -2248,6 +2255,168 @@ router.get('/:name/outline', requireRead, async (req, res) => {
     res.json({ markdown, tex, md: mdView, span: { startLine, startCol, endLine, endCol }, file, slug: modelOk ? slug : '' })
   } catch (e) {
     res.status(500).json({ error: String(e?.message || e) })
+  }
+})
+
+// The outline's token model, written by GET /:name/outline, for the canvas
+// OutlineShape (which has called these two routes since it was added; they
+// were missing). GET returns the id-tagged outline, and for each display leaf
+// its parts below the display: rows, each row's left side, relation, right
+// side, and its \label or the offset where a label would go. Offsets are
+// relative to the region; `regionStart` maps them into the file.
+//   GET /:name/outline-model?slug=<slug>
+async function readOutlineModel(name, slug) {
+  if (!/^[A-Za-z0-9._-]+$/.test(String(slug || ''))) {
+    throw Object.assign(new Error(`outline slug ${JSON.stringify(slug ?? null)} is not a model name`), { status: 400 })
+  }
+  const file = join(getOutputDir(name), 'outlines', `${slug}.model.json`)
+  let model
+  try { model = JSON.parse(await readFile(file, 'utf8')) } catch (error) {
+    throw Object.assign(new Error(`no outline model ${slug} for ${name} (${error.code || error.message}); open the span with GET /api/projects/${name}/outline first`), { status: 404 })
+  }
+  return model
+}
+
+function outlineRegionLeaves(model) {
+  let region = model.head
+  const leaves = []
+  for (const lf of model.leaves) {
+    leaves.push({ ...lf, start: region.length, end: region.length + lf.text.length })
+    region += lf.text + lf.joinerAfter
+  }
+  return { region, leaves }
+}
+
+function outlineDisplayParts(model) {
+  const { region, leaves } = outlineRegionLeaves(model)
+  const pick = (s) => (s ? { start: s.start, end: s.end, text: region.slice(s.start, s.end) } : null)
+  return leaves.filter(lf => lf.kind === 'display').map(lf => {
+    const parts = displayParts(region, lf.start, lf.end)
+    return {
+      leaf: lf.id,
+      env: parts?.env || null,
+      rows: (parts?.rows || []).map((row, index) => ({
+        index,
+        row: pick(row),
+        lhs: pick(row.lhs),
+        relation: row.relation ? { ...pick(row.relation) } : null,
+        rhs: pick(row.rhs),
+        label: row.label ? { ...pick(row.label), key: row.label.key } : null,
+        attach: row.attach,
+      })),
+    }
+  })
+}
+
+router.get('/:name/outline-model', requireRead, async (req, res) => {
+  try {
+    const model = await readOutlineModel(req.params.name, req.query.slug)
+    res.json({
+      slug: req.query.slug,
+      file: model.regionFile || null,
+      span: model.span || null,
+      regionStart: Number.isInteger(model.regionStart) ? model.regionStart : null,
+      revision: model.revision || null,
+      markdown: emitModelMarkdown(model),
+      displays: outlineDisplayParts(model),
+    })
+  } catch (error) {
+    res.status(error.status || 500).json({ error: error.message })
+  }
+})
+
+// Apply an outline edit.
+//   { slug, editedMd }  — the move-only outline (reorder/insert/delete):
+//       answers the model check and the rendered region; writes nothing.
+//   { slug, open: { leaf, row, part: 'row'|'rhs'|'lhs' } | { leaf }, text,
+//     mode: 'preview'|'apply', expectedRevision }
+//       — one opened token at a chosen depth. Preview answers the before/after
+//       and the exact file span, writing nothing. Apply submits the whole file
+//       through the revision-checked source transaction against
+//       expectedRevision, so a concurrent change is a 409, and answers the
+//       inverse edit as `undo`.
+//   { undo: { file, start, end, expect, text, expectedRevision }, mode: 'apply' }
+//       — the inverse of an apply, through the same transaction and pin; it is
+//       refused if the span no longer holds what the apply wrote.
+async function readAcceptedText(name, revision, path) {
+  const git = await (await sourceLifecycleStore(name)).gitRepository()
+  const bytes = revision ? (await git.readRevisionFiles(revision, [path])).get(path) : null
+  if (!bytes) throw Object.assign(new Error(`${name}: ${path} is not in the accepted source${revision ? ` at ${revision}` : ''}`), { status: 404 })
+  return bytes.toString('utf8')
+}
+
+function openedSpan(model, open) {
+  const { region, leaves } = outlineRegionLeaves(model)
+  const leaf = leaves.find(lf => lf.id === open?.leaf)
+  if (!leaf) throw Object.assign(new Error(`no token [${open?.leaf}] in this outline`), { status: 400 })
+  if (open.row === undefined || open.row === null) return { start: leaf.start, end: leaf.end, region }
+  const parts = displayParts(region, leaf.start, leaf.end)
+  const row = parts?.rows?.[open.row]
+  if (!row) throw Object.assign(new Error(`token [${open.leaf}] has no row ${open.row}${parts ? ` (it has ${parts.rows.length})` : ' (it is not a display)'}`), { status: 400 })
+  const part = open.part || 'row'
+  const span = part === 'row' ? { start: row.start, end: row.end } : part === 'rhs' ? row.rhs : part === 'lhs' ? row.lhs : null
+  if (!span) throw Object.assign(new Error(`row ${open.row} of [${open.leaf}] has no ${part}${part === 'rhs' ? ' (no relation in the row)' : ''}`), { status: 400 })
+  return { start: span.start, end: span.end, region, label: row.label ? { key: row.label.key, text: region.slice(row.label.start, row.label.end) } : null, attach: row.attach }
+}
+
+async function submitOpenedFile(req, name, path, content, expectedRevision) {
+  const daemon = req.app?.locals?.sourceRoomDaemon
+  if (!daemon?.submitFiles) throw Object.assign(new Error('source-room Git submission is not configured'), { status: 503 })
+  return daemon.submitFiles(name, { files: [{ path, content, encoding: 'utf8' }], expectedRevision })
+}
+
+router.post('/:name/outline-apply', requireOperatorWrite, async (req, res) => {
+  const name = req.params.name
+  const body = req.body || {}
+  try {
+    if (body.undo) {
+      const u = body.undo
+      if (body.mode !== 'apply') return res.status(400).json({ error: "undo is applied with mode: 'apply'" })
+      const current = await readAcceptedText(name, u.expectedRevision, u.file)
+      if (current.slice(u.start, u.end) !== u.expect) {
+        return res.status(409).json({ error: `${u.file}: the span ${u.start}-${u.end} no longer holds the applied text at ${u.expectedRevision}; undo would overwrite a later change` })
+      }
+      const edit = openedEdit(current, { start: u.start, end: u.end }, u.text)
+      const submitted = await submitOpenedFile(req, name, u.file, edit.text, u.expectedRevision)
+      return res.status(submitted.status).json({ ...submitted.body, undone: { file: u.file, start: u.start, end: edit.newSpan.end } })
+    }
+    const model = await readOutlineModel(name, body.slug)
+    if (body.editedMd !== undefined) {
+      const entries = parseEditedOutline(String(body.editedMd))
+      const verdict = checkOutlineEdit(model, entries)
+      return res.json({ ...verdict, ok: verdict.violations.length === 0, rendered: verdict.violations.length ? null : renderOutline(model, entries), written: false })
+    }
+    if (!body.open) return res.status(400).json({ error: 'outline-apply needs editedMd, open, or undo' })
+    if (typeof body.text !== 'string') return res.status(400).json({ error: 'the opened token\'s new text is required as `text`' })
+    if (!Number.isInteger(model.regionStart) || !model.regionFile) {
+      return res.status(409).json({ error: `outline model ${body.slug} predates file offsets; reopen the span with GET /api/projects/${name}/outline` })
+    }
+    const span = openedSpan(model, body.open)
+    const revision = body.mode === 'apply' ? body.expectedRevision : (body.expectedRevision || model.revision)
+    if (body.mode === 'apply' && typeof revision !== 'string') return res.status(400).json({ error: 'apply needs the expectedRevision the outline was opened at' })
+    const current = await readAcceptedText(name, revision, model.regionFile)
+    const regionEnd = model.regionStart + span.region.length
+    if (current.slice(model.regionStart, regionEnd) !== span.region) {
+      return res.status(409).json({ error: `${model.regionFile}: the outlined region is not at offsets ${model.regionStart}-${regionEnd} in the accepted source at ${revision}; reopen the span` })
+    }
+    const fileSpan = { start: model.regionStart + span.start, end: model.regionStart + span.end }
+    const edit = openedEdit(current, fileSpan, body.text)
+    const gate = checkOpenedEdit(current, edit.text, fileSpan)
+    if (gate.violations.length) return res.status(400).json({ error: gate.violations.join('; ') })
+    const answer = {
+      file: model.regionFile, span: fileSpan, before: edit.before, after: edit.after,
+      label: span.label, attach: Number.isInteger(span.attach) ? model.regionStart + span.attach : null,
+      revision,
+    }
+    if (body.mode !== 'apply') return res.json({ ...answer, mode: 'preview', written: false })
+    const submitted = await submitOpenedFile(req, name, model.regionFile, edit.text, revision)
+    if (submitted.status >= 300 || !submitted.body?.ok) return res.status(submitted.status).json({ ...submitted.body, ...answer, written: false })
+    res.status(submitted.status).json({
+      ...submitted.body, ...answer, mode: 'apply', written: true,
+      undo: { file: model.regionFile, start: edit.newSpan.start, end: edit.newSpan.end, expect: edit.after, text: edit.before, expectedRevision: submitted.body.revision },
+    })
+  } catch (error) {
+    res.status(error.status || 500).json({ error: error.message })
   }
 })
 

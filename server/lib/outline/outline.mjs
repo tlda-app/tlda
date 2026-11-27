@@ -173,6 +173,163 @@ function cleanInline(s) {
 // internal coordinate — the result is the exact continuous substring from the
 // first selected word to the last.
 export function regionFromSpan(text, startLine, startCol, endLine, endCol) {
+  const { start, end } = regionOffsetsFromSpan(text, startLine, startCol, endLine, endCol)
+  return text.slice(start, end)
+}
+
+// --- chosen depth inside a display ----------------------------------------
+// `structuralLeaves` stops at a display: an equation or align block is one
+// leaf. A person who wants to change one equality, or only its right-hand
+// side, needs the parts below that, as exact offsets into the same text so an
+// edit can replace one part and leave every other byte where it was.
+//
+// displayParts(text, start, end) -> null | {
+//   start, end, env, bodyStart, bodyEnd,
+//   rows: [{ start, end, lhs:{start,end}, relation:{start,end,text}|null,
+//            rhs:{start,end}|null, label:{start,end,key}|null, attach }]
+// }
+// Offsets index `text`. A row is the body split at top-level `\\`; its
+// relation is the first top-level relation (`=`, `\le`, `:=`, ...), with an
+// alignment `&` directly before it counted as part of the left side's end.
+// `label` is the row's own `\label{…}`; when a row has none, `attach` is the
+// offset where one would go (after the row's last content, before trailing
+// whitespace and comments). Braces, nested environments, `\text{…}` and
+// comments are skipped, so a relation inside them is not a split point.
+const RELATIONS = ['\\coloneqq', '\\lesssim', '\\gtrsim', '\\approx', '\\equiv', '\\simeq', '\\leq', '\\geq', '\\neq', '\\sim', '\\le', '\\ge', '\\ne', ':=', '=', '<', '>']
+const TRAILING_TAGS = /^(?:\\nonumber|\\notag)\b/
+
+function displayEnvelope(text, start, end) {
+  const raw = text.slice(start, end)
+  let m = raw.match(/^\\begin\{(equation\*?|align\*?|aligned|gather\*?|multline\*?)\}/)
+  if (m) {
+    const close = `\\end{${m[1]}}`
+    if (!raw.endsWith(close)) return null
+    return { env: m[1], bodyStart: start + m[0].length, bodyEnd: end - close.length }
+  }
+  if (raw.startsWith('\\[') && raw.endsWith('\\]')) return { env: '\\[', bodyStart: start + 2, bodyEnd: end - 2 }
+  if (raw.startsWith('$$') && raw.endsWith('$$') && raw.length >= 4) return { env: '$$', bodyStart: start + 2, bodyEnd: end - 2 }
+  return null
+}
+
+// Walk text[from,to) at top level (brace depth 0, outside nested
+// environments and comments), calling visit(i) at each such position.
+// visit may return a number of characters to skip.
+function walkTopLevel(text, from, to, visit) {
+  let depth = 0
+  let env = 0
+  for (let i = from; i < to; i++) {
+    const c = text[i]
+    if (c === '%' && text[i - 1] !== '\\') { while (i < to && text[i] !== '\n') i++; continue }
+    if (c === '\\') {
+      const m = /^\\(begin|end)\{[^}]*\}/.exec(text.slice(i, Math.min(to, i + 80)))
+      if (m) { env += m[1] === 'begin' ? 1 : -1; i += m[0].length - 1; continue }
+      if (depth === 0 && env === 0) {
+        const skip = visit(i)
+        if (skip) { i += skip - 1; continue }
+      }
+      i++ // a control symbol: never treat its second character as structure
+      continue
+    }
+    if (c === '{') { depth++; continue }
+    if (c === '}') { depth = Math.max(0, depth - 1); continue }
+    if (depth === 0 && env === 0) {
+      const skip = visit(i)
+      if (skip) i += skip - 1
+    }
+  }
+}
+
+function trimSpan(text, s, e) {
+  while (s < e && /\s/.test(text[s])) s++
+  while (e > s && /\s/.test(text[e - 1])) e--
+  return { start: s, end: e }
+}
+
+export function displayParts(text, start, end) {
+  const envl = displayEnvelope(text, start, end)
+  if (!envl) return null
+  const { env, bodyStart, bodyEnd } = envl
+  // Row boundaries: top-level `\\` (with an optional `*` and `[length]`).
+  const cuts = []
+  walkTopLevel(text, bodyStart, bodyEnd, (i) => {
+    if (text.startsWith('\\\\', i)) {
+      let j = i + 2
+      if (text[j] === '*') j++
+      const opt = /^\s*\[[^\]]*\]/.exec(text.slice(j, bodyEnd))
+      if (opt) j += opt[0].length
+      cuts.push({ at: i, after: j })
+      return j - i
+    }
+    return 0
+  })
+  const rowRanges = []
+  let s = bodyStart
+  for (const c of cuts) { rowRanges.push([s, c.at]); s = c.after }
+  rowRanges.push([s, bodyEnd])
+
+  const rows = []
+  for (const [rs, re] of rowRanges) {
+    const span = trimSpan(text, rs, re)
+    if (span.start >= span.end) continue
+    // The row's content end: before trailing comments, \label, \nonumber/\notag.
+    let label = null
+    const tags = []
+    walkTopLevel(text, span.start, span.end, (i) => {
+      const lm = /^\\label\{([^{}]*)\}/.exec(text.slice(i, span.end))
+      if (lm) { label = { start: i, end: i + lm[0].length, key: lm[1] }; return lm[0].length }
+      const tm = TRAILING_TAGS.exec(text.slice(i, span.end))
+      if (tm) { tags.push({ start: i, end: i + tm[0].length }); return tm[0].length }
+      return 0
+    })
+    let contentEnd = span.end
+    // Pull the content end back past trailing label/tags/comments/whitespace.
+    for (let moved = true; moved;) {
+      moved = false
+      const t = trimSpan(text, span.start, contentEnd)
+      contentEnd = t.end
+      for (const x of [label, ...tags]) {
+        if (x && x.end === contentEnd) { contentEnd = x.start; moved = true }
+      }
+      // A trailing comment line inside the row.
+      const lineStart = text.lastIndexOf('\n', contentEnd - 1) + 1
+      const pct = text.slice(lineStart, contentEnd).search(/(?<!\\)%/)
+      if (pct >= 0 && lineStart + pct >= span.start) { contentEnd = lineStart + pct; moved = true }
+    }
+    const content = trimSpan(text, span.start, contentEnd)
+    let relation = null
+    walkTopLevel(text, content.start, content.end, (i) => {
+      if (relation) return 0
+      for (const r of RELATIONS) {
+        if (!text.startsWith(r, i)) continue
+        // `\le` must not match the start of `\left`; a letter after a command is a different command.
+        if (r[0] === '\\' && /[A-Za-z]/.test(text[i + r.length] || '')) continue
+        // `<`/`>`/`=` inside `<=`-style or `:=` is handled by the ordering above.
+        relation = { start: i, end: i + r.length, text: r }
+        return r.length
+      }
+      return 0
+    })
+    let lhs, rhs = null
+    if (relation) {
+      let lhsEnd = relation.start
+      while (lhsEnd > content.start && /\s/.test(text[lhsEnd - 1])) lhsEnd--
+      if (text[lhsEnd - 1] === '&') lhsEnd--
+      lhs = trimSpan(text, content.start, lhsEnd)
+      rhs = trimSpan(text, relation.end, content.end)
+    } else {
+      lhs = content
+    }
+    rows.push({
+      start: span.start, end: span.end, lhs, relation, rhs, label,
+      attach: label ? null : content.end,
+    })
+  }
+  return { start, end, env, bodyStart, bodyEnd, rows }
+}
+
+// The exact (start,end) of the region regionFromSpan returns, so a caller
+// can map region offsets back to file offsets.
+export function regionOffsetsFromSpan(text, startLine, startCol, endLine, endCol) {
   const lines = text.split('\n')
   const offsetOf = (ln, col) => {
     let off = 0
@@ -187,7 +344,7 @@ export function regionFromSpan(text, startLine, startCol, endLine, endCol) {
   const isWord = (c) => c != null && /\w/.test(c)
   while (s > 0 && isWord(text[s - 1]) && isWord(text[s])) s--
   while (e < text.length && isWord(text[e - 1]) && isWord(text[e])) e++
-  return text.slice(s, e)
+  return { start: s, end: e }
 }
 
 export function outlineForRegion(text) {

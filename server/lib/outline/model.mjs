@@ -159,6 +159,49 @@ export function seedChainFromLeaf(model, leafId) {
   }
 }
 
+// ---------- one opened token: the only bytes an edit may change ----------
+// `check` below keeps every token's words fixed. A person can also OPEN one
+// token at a chosen depth (a clause, one equality of a display, or only its
+// right-hand side; outline.mjs `displayParts` gives those spans) and change
+// that token's text. The gate is the same idea one level down: the opened
+// span is the only part allowed to differ, and every byte before and after it
+// must be identical to the original.
+//
+//   openedEdit(original, { start, end }, replacement)
+//     -> { text, span:{start,end}, newSpan:{start,end}, before, after }
+//   checkOpenedEdit(original, edited, { start, end })
+//     -> { violations: [string], newEnd }
+export function openedEdit(original, span, replacement) {
+  const { start, end } = span || {}
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || end > original.length) {
+    throw new Error(`opened span ${JSON.stringify(span)} is not inside the ${original.length}-character source`)
+  }
+  if (typeof replacement !== 'string') throw new Error('the opened token\'s new text must be a string')
+  const text = original.slice(0, start) + replacement + original.slice(end)
+  return {
+    text,
+    span: { start, end },
+    newSpan: { start, end: start + replacement.length },
+    before: original.slice(start, end),
+    after: replacement,
+  }
+}
+
+export function checkOpenedEdit(original, edited, span) {
+  const { start, end } = span
+  const violations = []
+  const suffixLen = original.length - end
+  if (edited.slice(0, start) !== original.slice(0, start)) {
+    let i = 0
+    while (i < start && edited[i] === original[i]) i++
+    violations.push(`bytes before the opened token changed (first difference at offset ${i}); only the opened token may change`)
+  }
+  if (edited.length < start + suffixLen || edited.slice(edited.length - suffixLen) !== original.slice(end)) {
+    violations.push(`bytes after the opened token changed (the ${suffixLen} characters after offset ${end} are not identical); only the opened token may change`)
+  }
+  return { violations, newEnd: edited.length - suffixLen }
+}
+
 // ---------- check: classify the edit, reject any rewritten token ----------
 // The single gate behind "tokens, not words": if a token's shown text differs
 // from its verbatim source, that's a TEXT REWRITTEN violation and the apply is
