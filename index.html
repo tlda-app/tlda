@@ -13,6 +13,9 @@
     <style>
       html[data-theme="dark"], html[data-theme="dark"] body { background: #0f0f1a; color: #c0c0d4; }
       html[data-theme="light"], html[data-theme="light"] body { background: #d2dfe3; color: #222; }
+      .reader-boot { min-height: 100dvh; display: grid; place-items: center; }
+      .reader-loading-mark { width: 48px; height: 48px; object-fit: contain; }
+      html[data-theme="dark"] .reader-loading-mark { filter: invert(1); }
     </style>
     <script>
       (() => {
@@ -23,11 +26,13 @@
         document.documentElement.style.background = dark ? '#0f0f1a' : '#d2dfe3'
       })()
     </script>
-    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/dompurify@3.0.6/dist/purify.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/dompurify@3.0.6/dist/purify.min.js"></script>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root"><div class="reader-boot" role="status" aria-label="Loading">
+      <img class="reader-loading-mark" src="/tlda-mark.svg" width="48" height="48" alt="" />
+    </div></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

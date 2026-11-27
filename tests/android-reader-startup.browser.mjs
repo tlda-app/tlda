@@ -274,3 +274,77 @@ test('installed launch after browser restart restores the last document and page
     assert.equal(new URL(home.url()).searchParams.has('project'), false)
   } finally { await cdp.send('PWA.uninstall', { manifestId }) }
 })
+
+test('the HTML shell and React document loader render the vector at 48 CSS pixels', async t => {
+  const { page, origin, pauseDocument, resume } = await fixture(t)
+  const scripts = Promise.withResolvers()
+  pauseDocument()
+  await page.route('**/assets/*.js', async route => { await scripts.promise; await route.continue() })
+  await page.route('https://cdn.jsdelivr.net/**', async route => { await scripts.promise; await route.abort() })
+  try {
+    await page.goto(origin + '/?project=' + project, { waitUntil: 'commit' })
+    const metric = async selector => {
+      const img = page.locator(selector)
+      await img.waitFor()
+      return img.evaluate(async el => {
+        await el.decode()
+        const { width, height } = el.getBoundingClientRect()
+        return [new URL(el.currentSrc).pathname, width, height, el.naturalWidth]
+      })
+    }
+    assert.deepEqual(await metric('.reader-boot img'), ['/tlda-mark.svg', 48, 48, 1024])
+    scripts.resolve()
+    assert.deepEqual(await metric('.LoadingScreen img'), ['/tlda-mark.svg', 48, 48, 1024])
+    resume()
+    await readerReady(page)
+    assert.equal(await page.locator('.reader-boot, .LoadingScreen').count(), 0)
+  } finally { scripts.resolve(); resume() }
+})
+
+test('the served install manifest offers decoded PNGs through 1024px inside the maskable safe area', async t => {
+  const { page, origin, context } = await fixture(t, true)
+  await page.goto(origin)
+  const cdp = await context.newCDPSession(page)
+  const parsed = await cdp.send('Page.getAppManifest')
+  assert.deepEqual(parsed.errors, [])
+  const manifest = JSON.parse(parsed.data)
+  assert.match(manifest.background_color, /^#[a-f\d]{6}$/i)
+  const icons = await page.evaluate(async ({ icons, manifestUrl }) => {
+    async function draw(url, size) {
+      const image = new Image()
+      image.src = url
+      await image.decode()
+      const canvas = document.createElement('canvas')
+      canvas.width = canvas.height = size
+      const ctx = canvas.getContext('2d')
+      ctx.fillStyle = 'white'; ctx.fillRect(0, 0, size, size)
+      ctx.drawImage(image, 0, 0, size, size)
+      return { image, pixels: ctx.getImageData(0, 0, size, size).data }
+    }
+    return Promise.all(icons.map(async icon => {
+      const size = parseInt(icon.sizes)
+      const url = new URL(icon.src, manifestUrl)
+      const { image, pixels } = await draw(url, size)
+      const reference = await draw('/tlda-mark.svg', size)
+      let ink = 0, outside = 0, mismatch = 0
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (Math.abs(pixels[i] - reference.pixels[i]) > 50) mismatch++
+        if (pixels[i] >= 125) continue
+        ink++
+        const x = (i / 4 % size + 0.5) / size - 0.5
+        const y = (Math.floor(i / 4 / size) + 0.5) / size - 0.5
+        if (x * x + y * y > 0.4 * 0.4) outside++
+      }
+      return { size, natural: [image.naturalWidth, image.naturalHeight], purpose: icon.purpose, type: icon.type,
+        ink, outside, mismatch: mismatch / (size * size) }
+    }))
+  }, { icons: manifest.icons, manifestUrl: parsed.url })
+  assert.deepEqual(icons.map(i => i.size), [192, 512, 1024])
+  for (const icon of icons) {
+    assert.deepEqual(icon.natural, [icon.size, icon.size])
+    assert.equal(icon.type, 'image/png')
+    assert.ok(icon.purpose.split(' ').includes('maskable'))
+    assert.ok(icon.ink > 0 && icon.outside === 0, JSON.stringify(icon))
+    assert.ok(icon.mismatch < 0.005, JSON.stringify(icon))
+  }
+})

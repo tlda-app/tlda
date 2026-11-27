@@ -1,3 +1,4 @@
+import { ReaderLoadingScreen } from './ReaderLoadingScreen'
 import { useMemo, useEffect, useRef, useState, useCallback, useContext, createContext, useSyncExternalStore, Component } from 'react'
 import type { ReactNode, ErrorInfo } from 'react'
 import { createPortal } from 'react-dom'
@@ -867,6 +868,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
         <SlideNavSlot />
       </>
       return {
+        LoadingScreen: ReaderLoadingScreen,
         PageMenu: null,
         SharePanel: null,
         MainMenu: null,

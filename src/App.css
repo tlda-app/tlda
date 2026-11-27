@@ -60,14 +60,6 @@ body.tlda-pan-mode iframe {
 
 
 
-.App.loading {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-family: system-ui, -apple-system, sans-serif;
-  color: #64748b;
-}
-
 .LoadingScreen {
   display: flex;
   flex-direction: column;

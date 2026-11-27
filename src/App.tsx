@@ -1,3 +1,4 @@
+import { ReaderLoadingScreen } from './ReaderLoadingScreen'
 import { isReaderLaunch, lastReaderProject, rememberReaderProject } from './readerLaunch'
 import { useState, useEffect, useMemo, useRef, useSyncExternalStore, Component, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
@@ -612,7 +613,7 @@ function DocumentApp() {
   }
 
   if (!state) {
-    return <><IdentityPicker /><div className="App loading">Loading...</div></>
+    return <><IdentityPicker /><div className="App"><ReaderLoadingScreen message="Loading…" /></div></>
   }
 
   switch (state.phase) {
@@ -645,9 +646,7 @@ function DocumentApp() {
     case 'loading':
       return (
         <div className="App">
-          <div className="LoadingScreen">
-            <p>{state.message}</p>
-          </div>
+          <ReaderLoadingScreen message={state.message} />
         </div>
       )
     case 'error':
