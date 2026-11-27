@@ -1696,6 +1696,11 @@ router.get('/:name/files', requireRead, async (req, res) => {
       format: root.format,
     })
   }
+  // A filed Lean document is a declared root only; the computed roots above
+  // never infer one from its extension.
+  for (const column of await declaredLeanColumns(req.params.name, { project })) {
+    documents.push({ sourceFile: column.sourceFile, outputFile: column.outputFile, title: column.title, format: 'lean' })
+  }
   res.json({ files, documents })
 })
 

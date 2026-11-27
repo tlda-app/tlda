@@ -6311,10 +6311,14 @@ async function solutionsVariantPathFor(req, servedFilePath, outputRoot) {
  */
 async function serveSourcePart(req, res, name, column) {
   const { project: source, path } = column.storage
-  const page = path.replace(/\.lean$/i, '.lean.html').replace(/\.(md|markdown)$/i, '.html')
   res.set('Cache-Control', 'no-store')
   const refuse = (status, reason) => res.status(status).type('html').send(sourcePartNotice(column, reason))
-  if (!await readProject(source)) return refuse(404, `The source project “${source}” no longer exists.`)
+  const sourceRecord = await readProject(source)
+  if (!sourceRecord) return refuse(404, `The source project “${source}” no longer exists.`)
+  // The page the source itself serves this path as: a Markdown project's
+  // main document is its index.html.
+  const { markdownColumnFileForSource } = await import('./lib/document-columns.mjs')
+  const page = markdownColumnFileForSource(path, { defaultColumn: sourceRecord.format === 'markdown' && sourceRecord.mainFile === path })
   const solutionPages = await classroomSolutionOutputPages(req, source, page)
   const reader = await new Promise(resolve => {
     requireClassroomDocumentReader(req, res, error => resolve(error || null), source, { solutionPages })
