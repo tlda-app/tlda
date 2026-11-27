@@ -9,8 +9,6 @@ import { createServer as createSocketServer } from 'node:net'
 import { pathToFileURL } from 'node:url'
 import { parse } from 'espree'
 import express from 'express'
-import projectRoutes from '../server/routes/projects.mjs'
-import { initProjectStore, closeProjectStore, createProject, readProject, updateProject } from '../server/lib/project-store.mjs'
 import { daemonLifecycleSocketPath } from '../shared/daemon-socket-path.mjs'
 import { createGitSyncManager } from './git-sync-manager.mjs'
 import { createGitProjectSync } from './git-project-sync.mjs'
@@ -19,6 +17,12 @@ import { resolveMintCwd } from './mint-cwd.mjs'
 import { mintableProjects } from '../server/lib/spawn-routing.mjs'
 
 const sourceRoot = path.resolve(import.meta.dirname, '..')
+// The project routes read the server's config when they load. Give them this
+// test's own (empty) config, not the person's ~/.config/tlda, before loading.
+process.env.TLDA_CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-link-restore-config-'))
+fs.writeFileSync(path.join(process.env.TLDA_CONFIG_DIR, 'server.yaml'), '')
+const { default: projectRoutes } = await import('../server/routes/projects.mjs')
+const { initProjectStore, closeProjectStore, createProject, readProject, updateProject } = await import('../server/lib/project-store.mjs')
 const daemonSource = fs.readFileSync(path.join(sourceRoot, 'bin/fleet-daemon.mjs'), 'utf8')
 const declarations = parse(daemonSource, { ecmaVersion: 'latest', sourceType: 'module', range: true }).body
 const declaration = declarations.find(node => node.type === 'FunctionDeclaration' && node.id.name === 'rpcLinkProjectSource')
@@ -39,6 +43,10 @@ test('real link CLI restores a local clone without a source transaction; ordinar
   fs.writeFileSync(loader, `import { mock } from 'node:test';\nconst guard = await import(${JSON.stringify(guardUrl)});\nmock.module(${JSON.stringify(guardUrl)}, { namedExports: { ...guard, requireTeachingOperation: async () => 'isolated protocol test' } });\n`)
   execFileSync('git', ['clone', '--quiet', '--local', '--single-branch', '--branch', 'main', sourceRoot, checkout])
   const git = (...args) => execFileSync('git', args, { cwd: checkout, encoding: 'utf8', env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } }).trim()
+  // The ordinary link commits in this clone; it must not depend on the
+  // machine's global git identity.
+  git('config', 'user.name', 'Link restore test')
+  git('config', 'user.email', 'link-restore@example.test')
   fs.appendFileSync(path.join(checkout, 'package.json'), '\n')
   git('add', 'package.json')
   fs.appendFileSync(path.join(checkout, 'README.md'), '\nRestore preservation test.\n')
