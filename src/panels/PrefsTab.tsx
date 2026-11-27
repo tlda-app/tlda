@@ -611,8 +611,8 @@ export function PrefsTab({
           </select>
         </PrefSubsection>
 
-        {(prefs.voiceBackend === 'deepgram-sdk' || prefs.voiceBackend === 'chrome') && <PrefSubsection title="Dictation microphone">
-          <VoiceMicrophonePicker browserManaged={prefs.voiceBackend === 'chrome'} />
+        {(selectedVoiceBackend === 'deepgram-sdk' || selectedVoiceBackend === 'chrome') && <PrefSubsection title="Dictation microphone">
+          <VoiceMicrophonePicker browserManaged={selectedVoiceBackend === 'chrome'} />
         </PrefSubsection>}
 
         {voiceEnabled && (
