@@ -8,11 +8,14 @@ async function metadataError(response) {
 export function displayedMarkdownSource(doc) {
   const tag = doc?.head?.querySelector('meta[name="tlda-markdown-source"]')
   if (!tag) return null
-  const { file, partId, sha256 } = JSON.parse(decodeURIComponent(tag.content))
+  const { file, partId, sha256, project, revision } = JSON.parse(decodeURIComponent(tag.content))
   if (typeof file !== 'string' || !/\.(md|markdown)$/i.test(file) || !/^[\da-f]{64}$/.test(sha256)) {
     throw new Error('The displayed Markdown did not identify its source bytes.')
   }
-  return { url: doc.URL, file, partId, sha256 }
+  if (project !== undefined && (typeof project !== 'string' || !project || !/^[\da-f]{40,64}$/.test(String(revision)))) {
+    throw new Error('The displayed source Part did not identify its source project and revision.')
+  }
+  return { url: doc.URL, file, partId, sha256, ...(project !== undefined && { project, revision }) }
 }
 
 /**
@@ -41,6 +44,18 @@ export async function documentDownloadTarget({ url = '', source = '', project = 
   const column = markdownColumn?.temporaryMarkdownColumn === true ? markdownColumn : null
   if (column && !place?.version && !displayed) {
     throw new Error('The displayed Markdown has no source fingerprint. Reload the page before downloading it.')
+  }
+  if (displayed?.project) {
+    // A source Part: another project's file, read at the revision shown.
+    const frame = new URL(displayed.url)
+    if (!place || !address || frame.origin !== address.origin || frame.pathname !== address.pathname || place.version
+      || decodeURIComponent(place.file) !== `sources/${displayed.partId}.html`) {
+      throw new Error('The displayed source Part and the requested page have different addresses.')
+    }
+    const href = new URL(`/api/projects/${encodeURIComponent(displayed.project)}/source/${encodeURIComponent(displayed.file)}`, base)
+    href.searchParams.set('download', '1')
+    href.searchParams.set('revision', displayed.revision)
+    return { href: href.href, filename: displayed.file.slice(displayed.file.lastIndexOf('/') + 1), sha256: displayed.sha256 }
   }
   if (displayed) {
     const frame = new URL(displayed.url)

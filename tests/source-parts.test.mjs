@@ -135,6 +135,21 @@ test('a head change names exactly the windows whose path changed', () => {
   assert.deepEqual(index.pathsOf('src'), ['b.md'])
 })
 
+test('a source Part page fingerprints the bytes it shows and names their project and revision', async () => {
+  const { renderMarkdownColumnHtml } = await import('../server/lib/build-markdown.mjs')
+  const { createHash } = await import('node:crypto')
+  const bytes = Buffer.from('# Notes\n\nLine one.\n')
+  const html = renderMarkdownColumnHtml({ sourceBytes: bytes, title: 'notes.md', projectName: 'src', sourceFile: 'dir/notes.md', mainFile: null,
+    partId: 'p1', sourceProject: 'src', sourceRevision: 'c'.repeat(40) })
+  const tag = html.match(/<meta name="tlda-markdown-source" content="([^"]+)">/)
+  assert.ok(tag, 'the page carries the fingerprint Download verifies')
+  assert.deepEqual(JSON.parse(decodeURIComponent(tag[1])), {
+    file: 'dir/notes.md', partId: 'p1', sha256: createHash('sha256').update(bytes).digest('hex'), project: 'src', revision: 'c'.repeat(40),
+  })
+  const own = renderMarkdownColumnHtml({ sourceBytes: bytes, title: 'n', sourceFile: 'n.md', partId: 'p2' })
+  assert.ok(!decodeURIComponent(own.match(/content="([^"]+)">/)[1]).includes('"project"'), 'a page of this project names no other project')
+})
+
 test.after(async () => {
   server.closeAllConnections(); server.close()
   await closeProjectStore()

@@ -6412,7 +6412,8 @@ async function serveSourcePart(req, res, name, column) {
     html = renderLeanDocumentHtml({ source: text, title: column.title })
   } else {
     const { renderMarkdownColumnHtml } = await import('./lib/build-markdown.mjs')
-    html = renderMarkdownColumnHtml({ source: text, title: column.title, projectName: source, sourceFile: path, mainFile: null })
+    html = renderMarkdownColumnHtml({ sourceBytes: bytes, title: column.title, projectName: source, sourceFile: path, mainFile: null,
+      partId: column.id, sourceProject: source, sourceRevision: head })
   }
   const workspace = Boolean(resolveIdentity(extractToken(req)))
   html = html.replace(/<body\b[^>]*>/, tag => tag + sourcePartHeader(column, head, page, { workspace }))

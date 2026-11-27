@@ -864,7 +864,7 @@ export function markdownTocForSource(source, page) {
   return toc
 }
 
-export function renderMarkdownColumnHtml({ sourceBytes, source = sourceBytes?.toString('utf8'), title, isTaskDoc, agentNames = [], projectName = null, sourceFile = null, sourceRoot = null, mainFile = null, macros = {}, partId }) {
+export function renderMarkdownColumnHtml({ sourceBytes, source = sourceBytes?.toString('utf8'), title, isTaskDoc, agentNames = [], projectName = null, sourceFile = null, sourceRoot = null, mainFile = null, macros = {}, partId, sourceProject = null, sourceRevision = null }) {
   // The document's own includes resolve against the directory its file lives
   // in. Without the root (unit tests pass bare strings) only the given source
   // is scanned, exactly as before.
@@ -901,7 +901,10 @@ export function renderMarkdownColumnHtml({ sourceBytes, source = sourceBytes?.to
   let content = md.renderer.render(tokens, md.options, env)
   content = rewriteMarkdownHrefTargets(linkifyMarkdownDocRefs(content), { projectName, sourceFile, mainFile })
   const taskDocAssets = taskDocRenderLayerAssets(isTaskDoc, agentNames)
-  const fingerprint = sourceBytes && { file: sourceFile, partId, sha256: createHash('sha256').update(sourceBytes).digest('hex') }
+  // Another project's file shown here (a source Part) also names that project
+  // and the revision the bytes were read at, which is where Download reads them.
+  const fingerprint = sourceBytes && { file: sourceFile, partId, sha256: createHash('sha256').update(sourceBytes).digest('hex'),
+    ...(sourceProject && { project: sourceProject, revision: sourceRevision }) }
   return `<!DOCTYPE html>
 <html lang="en">
 <head>

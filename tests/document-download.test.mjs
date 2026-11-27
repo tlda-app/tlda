@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { documentDownloadTarget } from '../src/shapes/document-download.mjs'
+import { displayedMarkdownSource, documentDownloadTarget } from '../src/shapes/document-download.mjs'
 const base = 'https://tlda.example/'
 
 test('explicit Markdown and built Quarto source paths are downloaded without changing their identity', async () => {
@@ -103,4 +103,30 @@ test('a linked Unicode filename keeps its accepted spelling when the reader reco
   }, base, async () => Response.json({ documents: [{ sourceFile: 'λ.md', outputFile: 'λ.html' }] }))
   assert.equal(target.filename, 'λ.md')
   assert.equal(new URL(target.href).pathname, '/api/projects/p/source/%CE%BB.md')
+})
+
+test('a source Part downloads its source project\'s file at the revision shown, and only from its own page', async () => {
+  const id = '47b8732f-3242-4c7b-8db2-8d109b7f118b'
+  const markdownColumn = { temporaryMarkdownColumn: true, materializedDoc: 'viewer', materializedFile: `sources/${id}.html`, sourceFileName: 'notes.md' }
+  const url = `/docs/viewer/sources/${id}.html?t=17`
+  const revision = 'a'.repeat(40)
+  const sha256 = '1'.repeat(64)
+  const displayed = { url: new URL(url, base).href, file: 'dir/notes.md', partId: id, sha256, project: 'source-project', revision }
+  const noLookup = async path => assert.fail(`a source Part needs no metadata lookup; asked ${path}`)
+  const target = await documentDownloadTarget({ url, markdownColumn, displayed }, base, noLookup)
+  assert.equal(target.href, `${base}api/projects/source-project/source/dir%2Fnotes.md?download=1&revision=${revision}`)
+  assert.equal(target.filename, 'notes.md')
+  assert.equal(target.sha256, sha256)
+  // The fingerprint belongs to the page it came from.
+  await assert.rejects(documentDownloadTarget({ url, markdownColumn, displayed: { ...displayed, partId: '0c7ee4c7-97b0-4650-a504-e57cb16f9bf5' } }, base, noLookup), /different addresses/)
+  await assert.rejects(documentDownloadTarget({ url: '/docs/viewer/sources/other.html', markdownColumn, displayed }, base, noLookup), /different addresses/)
+})
+
+test('a source Part page names its project and revision, and a malformed one is refused', () => {
+  const meta = value => ({ URL: 'https://tlda.example/docs/viewer/sources/x.html', head: { querySelector: () => ({ content: encodeURIComponent(JSON.stringify(value)) }) } })
+  const fingerprint = { file: 'notes.md', partId: 'x', sha256: '1'.repeat(64) }
+  assert.deepEqual(displayedMarkdownSource(meta({ ...fingerprint, project: 'src', revision: 'b'.repeat(40) })),
+    { url: 'https://tlda.example/docs/viewer/sources/x.html', ...fingerprint, project: 'src', revision: 'b'.repeat(40) })
+  assert.equal(displayedMarkdownSource(meta(fingerprint)).project, undefined)
+  assert.throws(() => displayedMarkdownSource(meta({ ...fingerprint, project: 'src', revision: 'HEAD' })), /source project and revision/)
 })
