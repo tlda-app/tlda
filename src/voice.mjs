@@ -13,11 +13,52 @@
 import { appendToken } from './authToken.ts'
 import { log } from './logger.ts'
 import { createSocketTransitionTracker } from './socketTransitions.mjs'
+import { createVoiceTransitionRing } from './voiceTransitions.mjs'
 import { perfTabId } from './perfTabId.ts'
 
 // Observation only: one record per open/close of the Deepgram bridge socket.
 // Paths that retire a socket with onclose nulled record their close here too.
 const _bridgeTransitions = createSocketTransitionTracker('voice-bridge')
+// Dropout instrumentation: timing and counts only, for this tab, sent with the
+// voice runtime summary (live-perf). No audio, transcript text or device label.
+const _voiceTransitions = createVoiceTransitionRing()
+const _voiceFrames = {
+  sent: 0, lastSentAt: 0,                       // PCM frames sent straight to the bridge (backlog replays are flushedAudioFrames)
+  bridgeAudioReports: 0, bridgeLastAudioAt: 0,  // bridge_telemetry reporting newer browser audio received; no per-frame ack exists
+  bridgeReconnects: null,
+  results: 0,                                   // transcript results (Chrome onresult, Whisper transcript, Deepgram result)
+}
+let _lastNonZeroMicFrameAt = 0                  // last worklet frame with any non-zero sample; zero-PCM frames never move it
+function setRecordingFlag(value) {
+  if (_recording !== value) _voiceTransitions.record('recording', value ? 'on' : 'off')
+  _recording = value
+}
+function setActiveTextarea(textarea) {
+  if (Boolean(_activeTextarea) !== Boolean(textarea)) _voiceTransitions.record('composer', textarea ? 'attached' : 'detached')
+  _activeTextarea = textarea
+}
+function markVoiceResult() {
+  _lastResultTime = Date.now()
+  _voiceFrames.results += 1
+}
+// The bridge reports how long ago it last received browser audio. A report of
+// newer audio than the last one counts as the bridge confirming receipt; a
+// rise in its reconnect count is an upstream reconnect.
+function noteBridgeTelemetry(bridge) {
+  const ago = bridge?.lastBrowserAudioAgoMs
+  if (Number.isFinite(ago)) {
+    const at = bridge.receivedAt - ago
+    if (at > _voiceFrames.bridgeLastAudioAt) {
+      _voiceFrames.bridgeLastAudioAt = at
+      _voiceFrames.bridgeAudioReports += 1
+    }
+  }
+  const reconnects = bridge?.reconnectCount
+  if (Number.isFinite(reconnects)) {
+    if (_voiceFrames.bridgeReconnects !== null && reconnects > _voiceFrames.bridgeReconnects) _voiceTransitions.record('bridge', 'upstream-reconnect')
+    _voiceFrames.bridgeReconnects = reconnects
+  }
+}
 // The whisper bridge is a separate socket and a separate kind.
 const _whisperTransitions = createSocketTransitionTracker('voice-whisper')
 import { getPref, normalizeRadioSubtitleDwellSec, parseCsvPref, subscribePref, whenPrefsLoaded } from './preferences.ts'
@@ -1251,6 +1292,8 @@ function sendDeepgramAudioChunk(data, capturedAt = performance.now()) {
   const now = Date.now()
   _audioChunkCadenceMs = _lastAudioChunkTime ? now - _lastAudioChunkTime : null
   _lastAudioChunkTime = now
+  _voiceFrames.sent += 1
+  _voiceFrames.lastSentAt = now
   return true
 }
 
@@ -1916,7 +1959,7 @@ export function setVoiceTarget(textarea, targetHandle) {
       _inputListeners = { input: onEdit, click: onEdit, keydown: onKeydown }
     }
   }
-  _activeTextarea = textarea
+  setActiveTextarea(textarea)
   _activeTargetHandle = targetHandle || null
   _activeTargetTargetsKey = nextTargetsKey
   _activeTargetHasTargetsKey = nextHasTargetsKey
@@ -1939,7 +1982,7 @@ export function clearVoiceTarget(textarea) {
       _inputListeners = null
     }
     _voiceDumping = false
-    _activeTextarea = null
+    setActiveTextarea(null)
     _activeTargetHandle = null
     _activeTargetTargetsKey = ''
     _activeTargetHasTargetsKey = false
@@ -1986,7 +2029,7 @@ export function setVoiceAccumulator(sink) {
     } catch {}
     _recognition = null
   }
-  _recording = false
+  setRecordingFlag(false)
   // Clear textarea target if one is set
   if (_inputListeners && _activeTextarea) {
     _activeTextarea.removeEventListener('input', _inputListeners.input)
@@ -1994,7 +2037,7 @@ export function setVoiceAccumulator(sink) {
     _activeTextarea.removeEventListener('keydown', _inputListeners.keydown, true)
     _inputListeners = null
   }
-  _activeTextarea = null
+  setActiveTextarea(null)
   _activeTargetHandle = null
   _activeTargetTargetsKey = ''
   _activeTargetHasTargetsKey = false
@@ -2126,6 +2169,7 @@ export function getVoiceRuntimeSummary(now = Date.now()) {
       micFrameCadenceMs: _micFrameCadenceMs,
       audioChunkCadenceMs: _audioChunkCadenceMs,
       lastMicFrameAgoMs: _lastMicFrameTime ? now - _lastMicFrameTime : null,
+      lastNonZeroMicFrameAgoMs: _lastNonZeroMicFrameAt ? now - _lastNonZeroMicFrameAt : null,
       lastAudioChunkAgoMs: _lastAudioChunkTime ? now - _lastAudioChunkTime : null,
       audioBacklogMaxBytes: deepgramBacklog.maxBytes,
       audioBacklogFrames: deepgramBacklog.frames,
@@ -2148,6 +2192,15 @@ export function getVoiceRuntimeSummary(now = Date.now()) {
       lastMessageAgoMs: _lastWhisperMessageTime ? now - _lastWhisperMessageTime : null,
     },
     lastResultAgoMs: _lastResultTime ? now - _lastResultTime : null,
+    frames: {
+      sent: _voiceFrames.sent,
+      lastSentAgoMs: _voiceFrames.lastSentAt ? now - _voiceFrames.lastSentAt : null,
+      flushed: deepgramBacklog.flushedFrames,
+      bridgeAudioReports: _voiceFrames.bridgeAudioReports,
+      bridgeLastAudioAgoMs: _voiceFrames.bridgeLastAudioAt ? now - _voiceFrames.bridgeLastAudioAt : null,
+      results: _voiceFrames.results,
+    },
+    transitions: _voiceTransitions.snapshot(now),
     recentLogCount: _voiceLogs.length,
     documentHidden: typeof document !== 'undefined' ? document.hidden : null,
   }
@@ -2242,7 +2295,7 @@ export function enterVoiceSink() {
     _activeTextarea.removeEventListener('keydown', _inputListeners.keydown, true)
     _inputListeners = null
   }
-  _activeTextarea = null
+  setActiveTextarea(null)
   _activeTargetHandle = null
   _activeTargetTargetsKey = ''
   _activeTargetHasTargetsKey = false
@@ -2499,7 +2552,7 @@ function _setupRecognition() {
     // Discard results from a stale session (generation bumped since setup).
     if (_speechEpoch !== myEpoch || _recognition !== myRecognition) return
 
-    _lastResultTime = Date.now()
+    markVoiceResult()
     _chromeUnexpectedRestartFailures = 0
     dotAudioFlowing()
 
@@ -2658,7 +2711,7 @@ function _setupRecognition() {
           console.warn('voice: retry failed', err)
           showHud('mic failed — tap to retry', '#c87070')
           fadeHud(5000)
-          _recording = false
+          setRecordingFlag(false)
         }
       }, 1000)
       return
@@ -2704,7 +2757,7 @@ function _setupRecognition() {
     }
     showHud('mic error: ' + e.error, '#c87070')
     fadeHud(3000)
-    _recording = false
+    setRecordingFlag(false)
   }
 
   _recognition.onend = () => {
@@ -2778,7 +2831,7 @@ function onWhisperMessage(event) {
     const text = cleanWhisperText(msg.text)
     if (!text) return
 
-    _lastResultTime = Date.now()
+    markVoiceResult()
     dotAudioFlowing()
     whisperLog(`msg: state=${_state} text="${text.slice(0,40)}"`)
 
@@ -2901,6 +2954,7 @@ const VOICE_INPUT_KEY = 'tlda:device-pref:voice-input'
 let _sessionVoiceInput = ''
 let _unsavedVoiceInput = null
 let _checkActiveVoiceInput = null
+let _countDeviceChange = null
 const _voiceInputListeners = new Set()
 export function preferredVoiceInput() {
   if (_unsavedVoiceInput !== null) return _unsavedVoiceInput
@@ -3354,6 +3408,7 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
     if (msg.type === 'bridge_telemetry') {
       if (relay !== _deepgramWs) return
       _lastBridgeTelemetry = { ...(msg.bridge || {}), receivedAt: Date.now() }
+      noteBridgeTelemetry(_lastBridgeTelemetry)
       return
     }
 
@@ -3616,7 +3671,7 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
       }
     }
 
-    _lastResultTime = Date.now()
+    markVoiceResult()
     dotAudioFlowing()
 
     // ASSEMBLY INSTRUMENT — every transcript, before any buffer is touched. `speech_final`
@@ -3982,6 +4037,7 @@ function connectDeepgramBridge(generation) {
     clearDeepgramConnectDeadline(_deepgramWs)
     _deepgramWs.onclose = null
     _bridgeTransitions.closed({ intentional: true, cause: 'replaced-stale-socket', codeAvailable: false, readyState: _deepgramWs.readyState })
+    _voiceTransitions.record('bridge', 'replaced')
     try { _deepgramWs.close() } catch {}
     _deepgramWs = null
   }
@@ -4005,6 +4061,7 @@ function connectDeepgramBridge(generation) {
       _deepgramRelayConnected = false
       relay.onclose = null
       _bridgeTransitions.closed({ cause: 'handshake-timeout', codeAvailable: false })
+      _voiceTransitions.record('bridge', 'handshake-timeout')
       try { relay.close() } catch {}
       vlog('bridge WS handshake timed out', { timeoutMs: DEEPGRAM_CONNECT_TIMEOUT_MS, ageMs: Date.now() - attemptStartedAt })
       showDontSpeak('holding speech; not sending')
@@ -4021,6 +4078,7 @@ function connectDeepgramBridge(generation) {
       if (_deepgramWs !== relay || !deepgramRelayAuthorityIsCurrent(generation)) {
         if (_deepgramWs === relay) {
           _bridgeTransitions.closed({ intentional: true, cause: 'superseded-on-open', codeAvailable: false })
+          _voiceTransitions.record('bridge', 'superseded')
           _deepgramWs = null
         }
         relay.onclose = null
@@ -4028,6 +4086,7 @@ function connectDeepgramBridge(generation) {
         return
       }
       _bridgeTransitions.opened({ handshakeMs: openedAt - attemptStartedAt })
+      _voiceTransitions.record('bridge', 'open')
       _deepgramRelayConnected = true
       _voiceHealthLabel = deepgramHealthLabel()
       showRecordingHud()
@@ -4041,6 +4100,7 @@ function connectDeepgramBridge(generation) {
       clearDeepgramConnectDeadline(relay)
       if (_deepgramWs !== relay) return
       _bridgeTransitions.closed({ code: event?.code, reason: event?.reason, wasClean: event?.wasClean, everOpened: openedAt !== null })
+      _voiceTransitions.record('bridge', 'close')
       _deepgramRelayConnected = false
       _deepgramWs = null
       // The backlog survives the close and replays on the next epoch_ready.
@@ -4193,6 +4253,7 @@ async function startDeepgramMic() {
   const track = _deepgramStream.getAudioTracks()[0]
   if (track) {
     track.onmute = () => {
+      _voiceTransitions.record('track', 'mute')
       _micAudible = false
       _micLevel = 0
       vlog('mic track muted', { label: track.label || null, readyState: track.readyState || null })
@@ -4201,6 +4262,7 @@ async function startDeepgramMic() {
       if (_recording) showRecordingHud()
     }
     track.onunmute = () => {
+      _voiceTransitions.record('track', 'unmute')
       _checkActiveVoiceInput?.()
       if (!_deepgramStream) return
       _lastMicFrameTime = Date.now()
@@ -4210,6 +4272,7 @@ async function startDeepgramMic() {
       if (_recording) showRecordingHud()
     }
     track.onended = () => {
+      _voiceTransitions.record('track', 'ended')
       vlog('mic track ended — OS killed mic', { recording: _recording, backend: _backend })
       showDontSpeak('mic stopped; restarting')
       stopDeepgramMic()
@@ -4218,6 +4281,13 @@ async function startDeepgramMic() {
       }
     }
     micStartPhase('track-ended-handler-attached')
+    // Route and device changes, counted whether or not a specific input was
+    // chosen: is this track still on the input it started on?
+    const startInput = track.getSettings?.().deviceId ?? null
+    _countDeviceChange = () => {
+      _voiceTransitions.record('device', (track.getSettings?.().deviceId ?? null) === startInput ? 'input-same' : 'input-changed')
+    }
+    navigator.mediaDevices?.addEventListener?.('devicechange', _countDeviceChange)
   }
 
   micStartPhase('audio-context-create')
@@ -4277,6 +4347,7 @@ async function startDeepgramMic() {
     if (pcmHasNonZeroSample(pcm)) {
       _zeroPcmSince = null
       _micSawNonZeroPcm = true
+      _lastNonZeroMicFrameAt = now
       if (_recording && _lastStatusWord === 'no sound') {
         showRecordingHud()
       }
@@ -4409,6 +4480,7 @@ function stopDeepgramMic() {
   _zeroPcmSince = null
   _micTrackLabel = null
   _micSawNonZeroPcm = false
+  _lastNonZeroMicFrameAt = 0
   if (_deepgramWorklet) {
     try { _deepgramWorklet.port.onmessage = null; _deepgramWorklet.disconnect() } catch {}
     _deepgramWorklet = null
@@ -4420,6 +4492,10 @@ function stopDeepgramMic() {
   if (_checkActiveVoiceInput) {
     navigator.mediaDevices.removeEventListener?.('devicechange', _checkActiveVoiceInput)
     _checkActiveVoiceInput = null
+  }
+  if (_countDeviceChange) {
+    navigator.mediaDevices?.removeEventListener?.('devicechange', _countDeviceChange)
+    _countDeviceChange = null
   }
   if (_deepgramStream) {
     for (const track of _deepgramStream.getTracks()) {
@@ -4675,7 +4751,7 @@ function startRecording() {
 
   _micChannel?.postMessage('mic-start')
 
-  _recording = true
+  setRecordingFlag(true)
   _dgUpstreamPaused = false   // fresh recording — upstream is active until routing/tab says otherwise
   emitRecordingChange()
   _state = 'edit'
@@ -4720,7 +4796,7 @@ function startRecording() {
       } catch (err) {
         console.warn('voice: could not start recognition', err)
         logSpeechContext('browser voice start threw', { error: err?.name || String(err) })
-        _recording = false
+        setRecordingFlag(false)
         showHud('mic failed — tap to retry', '#c87070')
         fadeHud(3000)
       }
@@ -4743,7 +4819,7 @@ function stopRecording() {
     if (_backend === 'deepgram') disconnectDeepgramBridge()
     return
   }
-  _recording = false
+  setRecordingFlag(false)
   emitRecordingChange()
 
   stopVoiceLivenessWatchdog()
@@ -4798,7 +4874,7 @@ async function hardResetVoice({ keepDeepgramMic = false } = {}) {
     disconnectDeepgramBridge()
   }
   resetDeepgramTextState({ ignoreUntilUtteranceEnd: _backend === 'deepgram' && keepDeepgramMic })
-  _recording = false
+  setRecordingFlag(false)
   _state = 'edit'
   _accumulator = null
   _left = _interim = _right = ''

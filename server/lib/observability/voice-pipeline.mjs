@@ -1,6 +1,9 @@
 export function buildVoicePipelineSnapshot({ livePerfSamples = [], now = Date.now() } = {}) {
   const browser = livePerfSamples.slice(-100).map(sample => ({
     timestamp: sample.ts || null,
+    // The tab that sent the sample, as live-perf records it; rows of
+    // different tabs are never merged (see `sessions` below).
+    session_id: sample.sessionId ?? sample.data?.sessionId ?? null,
     backend: sample.data?.voice?.backend || 'none',
     recording: !!sample.data?.voice?.recording,
     liveness: sample.data?.voice?.liveness || 'unknown',
@@ -32,6 +35,25 @@ export function buildVoicePipelineSnapshot({ livePerfSamples = [], now = Date.no
     bridge_reconnectCount: sample.data?.voice?.deepgram?.bridge?.reconnectCount ?? null,
     bridge_droppedChunks: sample.data?.voice?.deepgram?.bridge?.droppedChunks ?? null,
     bridge_flushedChunks: sample.data?.voice?.deepgram?.bridge?.flushedChunks ?? null,
+    // Session-scoped state voiceDebugSnapshot already sends in live-perf.
+    track_muted: sample.data?.voice?.deepgram?.trackMuted ?? null,
+    zero_pcm_ms: sample.data?.voice?.deepgram?.zeroPcmMs ?? null,
+    ever_saw_nonzero_pcm: sample.data?.voice?.deepgram?.everSawNonZeroPcm ?? null,
+    last_nonzero_mic_frame_ms: sample.data?.voice?.deepgram?.lastNonZeroMicFrameAgoMs ?? null,
+    audio_context_state: sample.data?.voice?.deepgram?.audioContextState ?? null,
+    upstream_paused: sample.data?.voice?.deepgram?.upstreamPaused ?? null,
+    last_result_ms: sample.data?.voice?.lastResultAgoMs ?? null,
+    has_textarea: sample.data?.voice?.hasTextarea ?? null,
+    span_open: sample.data?.voice?.spanOpen ?? null,
+    span_committed_len: sample.data?.voice?.spanCommittedLen ?? null,
+    span_interim_len: sample.data?.voice?.spanInterimLen ?? null,
+    document_hidden: sample.data?.voice?.documentHidden ?? null,
+    frames_sent: sample.data?.voice?.frames?.sent ?? null,
+    last_frame_sent_ms: sample.data?.voice?.frames?.lastSentAgoMs ?? null,
+    bridge_audio_reports: sample.data?.voice?.frames?.bridgeAudioReports ?? null,
+    bridge_last_audio_ms: sample.data?.voice?.frames?.bridgeLastAudioAgoMs ?? null,
+    transcript_results: sample.data?.voice?.frames?.results ?? null,
+    transitions: transitionsOf(sample.data?.voice?.transitions),
   }))
   const latestBrowser = browser.at(-1) || null
   const latestNumber = key => {
@@ -48,6 +70,9 @@ export function buildVoicePipelineSnapshot({ livePerfSamples = [], now = Date.no
       read_only: true,
     },
     latest_browser: latestBrowser,
+    // One entry per tab, its latest row: counters of different tabs are not
+    // comparable, and a merged latest value would mix them.
+    sessions: latestBySession(browser),
     latest_counters: {
       bufferedAmount: latestNumber('bufferedAmount'),
       audioBacklogFrames: latestNumber('audioBacklogFrames'),
@@ -64,4 +89,25 @@ export function buildVoicePipelineSnapshot({ livePerfSamples = [], now = Date.no
     },
     browser,
   }
+}
+
+// The transition ring as sent: counts and recent {agoMs, type, reason} only.
+function transitionsOf(value) {
+  if (!value || typeof value !== 'object') return null
+  return {
+    total: Number.isFinite(value.total) ? value.total : null,
+    counts: value.counts && typeof value.counts === 'object' ? { ...value.counts } : {},
+    recent: Array.isArray(value.recent)
+      ? value.recent.map(entry => ({ agoMs: entry?.agoMs ?? null, type: entry?.type ?? null, reason: entry?.reason ?? null }))
+      : [],
+  }
+}
+
+function latestBySession(rows) {
+  const sessions = {}
+  for (const row of rows) {
+    if (!row.session_id) continue
+    sessions[row.session_id] = row
+  }
+  return sessions
 }
