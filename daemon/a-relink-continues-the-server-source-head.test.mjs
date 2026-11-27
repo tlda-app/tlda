@@ -25,7 +25,7 @@ import { createServer } from 'node:http'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
 
 import { daemonLifecycleSocketPath } from '../shared/daemon-socket-path.mjs'
@@ -106,7 +106,14 @@ async function withDaemon(serverUrl, run) {
     `      store: ${serverUrl}`,
     '      licenseKey: ""',
   ].join('\n'))
-  const child = spawn(process.execPath, ['bin/fleet-daemon.mjs'], {
+  // The teaching guard admits explicit operations only from a managed
+  // runtime (a deployed -current tree or an installed role checkout), and
+  // this protocol test runs from a plain checkout. Stub only that guard, as
+  // project-link-restore.test.mjs does; the daemon, its RPC and Git are real.
+  const guardUrl = pathToFileURL(join(ROOT, 'shared', 'teaching-guard.mjs')).href
+  const loader = join(dir, 'teaching-window-stub.mjs')
+  writeFileSync(loader, `import { mock } from 'node:test';\nconst guard = await import(${JSON.stringify(guardUrl)});\nmock.module(${JSON.stringify(guardUrl)}, { namedExports: { ...guard, requireTeachingOperation: async () => 'isolated protocol test' } });\n`)
+  const child = spawn(process.execPath, ['--experimental-test-module-mocks', '--import', loader, 'bin/fleet-daemon.mjs'], {
     cwd: ROOT,
     env: { ...process.env, TLDA_CONFIG_DIR: dir, TLDA_ENV: 'test', PROJECTS_DIR: join(dir, 'projects') },
     stdio: ['ignore', 'pipe', 'pipe'],
