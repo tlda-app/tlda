@@ -17,6 +17,7 @@ import { STRUCTURED_PAPER, BOUND_SPAN } from '../lib/outline/structured-paper.fi
 import { CHOSEN_DEPTH_PAPER, PASSAGE_SPAN, CHAIN, PASSAGE_PARAGRAPH_2 } from '../lib/outline/chosen-depth-paper.fixture.mjs'
 import { dirname } from 'node:path'
 import { writeFileSync as writeBytes, mkdirSync as mkdirBytes } from 'node:fs'
+import { labelKeysIn } from '../lib/outline/label-insert.mjs'
 
 // The revision store commits; give the test its own identity rather than the host's.
 for (const [k, v] of Object.entries({ GIT_AUTHOR_NAME: 'outline-test', GIT_AUTHOR_EMAIL: 'outline-test@example.invalid', GIT_COMMITTER_NAME: 'outline-test', GIT_COMMITTER_EMAIL: 'outline-test@example.invalid' })) process.env[k] ??= v
@@ -155,6 +156,59 @@ test('apply against a revision that is no longer the head is refused with a 409 
     const wrongUndo = await call('POST', '/outline-apply', { undo: { ...ok.body.undo, expect: 'something else' }, mode: 'apply' })
     assert.equal(wrongUndo.status, 409)
   })
+})
+
+test('a label is inserted at an unlabelled row\'s attach point: preview, apply byte-exactly, the accepted source names it, undo restores', async () => {
+  await withApp(async ({ call, head, accepted, submitted, first }) => {
+    const opened = await call('GET', `/outline${SPAN}`)
+    const model = await call('GET', `/outline-model?slug=${opened.body.slug}`)
+    const row = model.body.displays[0].rows[1]
+    assert.equal(row.label, null)
+    const open = { leaf: model.body.displays[0].leaf, row: 1, part: 'attach' }
+
+    const preview = await call('POST', '/outline-apply', { slug: opened.body.slug, open, text: '\\label{eq:second}', mode: 'preview' })
+    assert.equal(preview.status, 200, JSON.stringify(preview.body))
+    assert.deepEqual([preview.body.before, preview.body.after], ['', '\\label{eq:second}'])
+    assert.equal(preview.body.span.start, preview.body.span.end, 'the opened span is zero-width')
+    assert.equal(submitted.length, 0)
+
+    const applied = await call('POST', '/outline-apply', { slug: opened.body.slug, open, text: '\\label{eq:second}', mode: 'apply', expectedRevision: first })
+    assert.equal(applied.status, 202, JSON.stringify(applied.body))
+    const after = await accepted()
+    const at = preview.body.span.start
+    assert.equal(after, TEX.slice(0, at) + '\\label{eq:second}' + TEX.slice(at), 'only the label is inserted')
+    assert.ok(after.includes('&\\le g(x)\\label{eq:second} % loose\n'), 'it sits after the row\'s content, before its comment')
+
+    // The accepted source now names the key on that row. (GET /outline reads
+    // the project's source directory, which this harness does not rewrite.)
+    assert.deepEqual(labelKeysIn(after).get('eq:second'), [8])
+
+    const undone = await call('POST', '/outline-apply', { undo: applied.body.undo, mode: 'apply' })
+    assert.equal(undone.status, 202, JSON.stringify(undone.body))
+    assert.equal(await accepted(), TEX)
+    assert.notEqual(await head(), first)
+  })
+})
+
+test('a label insertion is refused for a used key, a labelled row or anything but one \\label, and writes nothing', async () => {
+  await withApp(async ({ call, head, submitted, first }) => {
+    const opened = await call('GET', `/outline${SPAN}`)
+    const model = await call('GET', `/outline-model?slug=${opened.body.slug}`)
+    const leaf = model.body.displays[0].leaf
+    const used = await call('POST', '/outline-apply', { slug: opened.body.slug, open: { leaf, row: 1, part: 'attach' }, text: '\\label{eq:first}', mode: 'apply', expectedRevision: first })
+    assert.equal(used.status, 400)
+    assert.match(used.body.error, /eq:first\} is already used at main\.tex:7/)
+    const usedInSub = await call('POST', '/outline-apply', { slug: opened.body.slug, open: { leaf, row: 1, part: 'attach' }, text: '\\label{sec:other}', mode: 'preview' })
+    assert.equal(usedInSub.status, 400)
+    assert.match(usedInSub.body.error, /sections\/other\.tex:1/)
+    const labelled = await call('POST', '/outline-apply', { slug: opened.body.slug, open: { leaf, row: 0, part: 'attach' }, text: '\\label{eq:new}', mode: 'preview' })
+    assert.equal(labelled.status, 400)
+    assert.match(labelled.body.error, /already has \\label\{eq:first\}/)
+    const prose = await call('POST', '/outline-apply', { slug: opened.body.slug, open: { leaf, row: 1, part: 'attach' }, text: 'g(x) \\label{eq:x}', mode: 'preview' })
+    assert.equal(prose.status, 400)
+    assert.equal(submitted.length, 0)
+    assert.equal(await head(), first)
+  }, { 'main.tex': TEX, 'sections/other.tex': '\\section{Other}\\label{sec:other}\n' })
 })
 
 test('the move-only outline still answers its check and never writes', async () => {

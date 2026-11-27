@@ -62,6 +62,7 @@ import { buildAsQueued } from '../lib/project-revision-status.mjs'
 import { normalizeBuildTimings } from '../lib/build-timings.mjs'
 import { outlineForRegion, regionFromSpan, regionOffsetsFromSpan, structuralLeaves, displayParts, summandSpans, proseParts } from '../lib/outline/outline.mjs'
 import { buildModel, assertRoundTrip, emitModelMarkdown, parseEditedOutline, check as checkOutlineEdit, render as renderOutline, openedEdit, checkOpenedEdit } from '../lib/outline/model.mjs'
+import { checkLabelInsert } from '../lib/outline/label-insert.mjs'
 import { findTextNearSourceLine, sourceTextSpanToPdfSpans } from '../lib/synctex-query.mjs'
 import { compareHighlightFeedbackBySource, highlightFeedbackFromShape } from '../lib/highlight-feedback.mjs'
 import { inventoryPublicationHalves, inventoryRenderedDocuments } from '../lib/publication-inventory.mjs'
@@ -2373,6 +2374,14 @@ async function readAcceptedText(name, revision, path) {
   return text
 }
 
+// Every accepted .tex file at `revision`, for a project-wide label-key check.
+async function readAcceptedTexSources(name, revision) {
+  const git = await (await sourceLifecycleStore(name)).gitRepository()
+  const paths = (await git.readManifest(revision)).map(entry => entry.path).filter(path => /\.tex$/i.test(path))
+  const files = await git.readRevisionFiles(revision, paths)
+  return paths.map(path => ({ path, text: files.get(path)?.toString('utf8') ?? '' }))
+}
+
 // The one span an opened token may change, in region offsets:
 //   { paragraph }            a prose paragraph (proseParts)
 //   { paragraph, sentence }  one sentence of that paragraph
@@ -2401,7 +2410,13 @@ function openedSpan(model, open) {
   const part = open.part || 'row'
   let span = null
   let missing = ''
-  if (part === 'row') span = row.content
+  if (part === 'attach') {
+    // A zero-width span where an unlabelled row's \label would go: only an
+    // insertion can happen there.
+    if (row.label) throw Object.assign(new Error(`row ${open.row} of [${open.leaf}] already has \\label{${row.label.key}}`), { status: 400 })
+    if (!Number.isInteger(row.attach)) throw Object.assign(new Error(`row ${open.row} of [${open.leaf}] has no attach point`), { status: 400 })
+    span = { start: row.attach, end: row.attach }
+  } else if (part === 'row') span = row.content
   else if (part === 'rhs') { span = row.rhs; missing = ' (no relation in the row)' }
   else if (part === 'lhs') span = row.lhs
   else if (part === 'link' || part === 'summand') {
@@ -2459,6 +2474,10 @@ router.post('/:name/outline-apply', requireOperatorWrite, async (req, res) => {
       return res.status(409).json({ error: `${model.regionFile}: the outlined region is not at offsets ${model.regionStart}-${regionEnd} in the accepted source at ${revision}; reopen the span` })
     }
     const fileSpan = { start: model.regionStart + span.start, end: model.regionStart + span.end }
+    if (body.open.part === 'attach') {
+      const verdict = checkLabelInsert(body.text, await readAcceptedTexSources(name, revision))
+      if (!verdict.ok) return res.status(400).json({ error: verdict.error, written: false })
+    }
     const edit = openedEdit(current, fileSpan, body.text)
     const gate = checkOpenedEdit(current, edit.text, fileSpan)
     if (gate.violations.length) return res.status(400).json({ error: gate.violations.join('; ') })
