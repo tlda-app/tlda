@@ -195,6 +195,8 @@ export function findNavigateTargetShape(
 export type BookMembershipLike = {
   primary?: boolean
   members: readonly { item: string; name: string; state: string }[]
+  // The book's decks, each its own project (book-collections.mjs).
+  decks?: readonly { item: string; name: string; state: string }[]
 }
 
 /**
@@ -233,7 +235,7 @@ export function bookMemberLinkPath(
   const coursePath = decodeURIComponent(served[1])
   const ordered = [...collections].sort((a, b) => Number(!!b.primary) - Number(!!a.primary))
   for (const collection of ordered) {
-    const member = collection.members.find(m =>
+    const member = [...collection.members, ...(collection.decks || [])].find(m =>
       m.state === 'linked' && m.item.replace(/\.qmd$/, '.html') === coursePath)
     if (member) return `/docs/${encodeURIComponent(member.name)}/${coursePath.split('/').map(encodeURIComponent).join('/')}`
   }
@@ -373,3 +375,22 @@ export function createNavigateDedupe() {
 }
 
 export type NavigateDedupe = ReturnType<typeof createNavigateDedupe>
+
+/**
+ * What a reader is told when a link's target is not there: the file and the
+ * place it named, and why, so a broken link never reads like a working one.
+ */
+export function linkTargetNotFoundMessage(file: string | null, anchor: string | null, why?: string | null): string {
+  const target = `${file || 'that link'}${anchor ? `#/${anchor}` : ''}`
+  return `Link target not found: ${target}${why ? ` (${why.replace(/\.$/, '')})` : ''}.`
+}
+
+/**
+ * Whether a link's place is missing from a target that resolved: a deck with
+ * no such slide, or a page with no such section. A target that could not be
+ * read at all is not this case; the opened page shows its own failure.
+ */
+export function linkPlaceMissing(anchor: string | null, resolved: { deck: boolean; at?: unknown; section?: boolean }): boolean {
+  if (!anchor) return false
+  return resolved.deck ? !resolved.at : resolved.section === false
+}

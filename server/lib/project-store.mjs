@@ -161,9 +161,25 @@ export function formerNameHolder(name) {
  * are not YAML. Absence (no revision, no candidates, no declaring config)
  * returns null and is a valid no-book answer, not an error.
  */
+// The slides profile read in the same batch as the config, from the same
+// tree: the deck sources the book lists, for link routing (book-collections).
+function slidesProfileFrom(blobs, slidesNames, project, configRevision, revision) {
+  for (const name of slidesNames) {
+    const bytes = blobs.get(name)
+    if (!bytes) continue
+    try {
+      return parseYaml(bytes.toString('utf8')) || null
+    } catch (error) {
+      throw new Error(`${project}: ${name} at ${configRevision} (source ${revision}) is not readable as YAML: ${error?.message || error}`)
+    }
+  }
+  return null
+}
+
 export async function readQuartoConfigAtRevision(project, revision) {
   if (!revision) return null
   const names = [...QUARTO_NAMES, ...BOOK_NAMES]
+  const slidesNames = ['_quarto-slides.yml', '_quarto-slides.yaml']
   let blobs
   let configRevision = revision
   let namedConfigPaths = null
@@ -178,7 +194,7 @@ export async function readQuartoConfigAtRevision(project, revision) {
       configRevision = buildTree
       namedConfigPaths = new Set(inputs.files.map(entry => entry.path).filter(path => names.includes(path)))
     }
-    blobs = await lifecycle.readRevisionFiles(configRevision, names)
+    blobs = await lifecycle.readRevisionFiles(configRevision, [...names, ...slidesNames])
     for (const path of namedConfigPaths || []) {
       if (blobs.get(path) == null) throw new Error(`${path} is unreadable in named build tree ${configRevision}`)
     }
@@ -194,7 +210,7 @@ export async function readQuartoConfigAtRevision(project, revision) {
     } catch (error) {
       throw new Error(`${project}: ${name} at ${configRevision} (source ${revision}) is not readable as YAML: ${error?.message || error}`)
     }
-    if (parsed?.project || parsed?.book) return { rel: name, parsed, sourceRevision: revision, configRevision }
+    if (parsed?.project || parsed?.book) return { rel: name, parsed, sourceRevision: revision, configRevision, slidesProfile: slidesProfileFrom(blobs, slidesNames, project, configRevision, revision) }
   }
   return null
 }

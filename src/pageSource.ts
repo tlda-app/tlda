@@ -163,6 +163,9 @@ export interface BookCollection {
   // True for the collection the deployment names as its primary book (`primaryBook`). Optional so a
   // collection served from before the marking reads as non-primary.
   primary?: boolean
+  // The decks the book's slides profile lists, each resolved to its own project. Not shown as
+  // members; used to route a link from one deck to another. Optional for an older server.
+  decks?: { item: string; name: string; state: string }[]
 }
 
 export interface BookCollectionError {

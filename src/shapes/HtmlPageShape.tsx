@@ -20,7 +20,7 @@ import { DeckLintFlagPills } from '../DeckLintFlags'
 import { lintFlagsSurfaceAllowed } from '../deck-lint-flags.mjs'
 import { presentationLocationMatchesPage, presentationRoute } from '../presentationRoute'
 import { createMeasuredGeometryWriter } from '../measuredGeometryWrite'
-import { ANCHOR_RESOLVE_TIMEOUT_MS, bookMemberLinkPath, createLinkPeekTracker, createNavigateDedupe, docviewInLayoutExtent, findNavigateTargetShape, iframeServesShapeId, isFailedDocumentLoad, htmlPageReloadUrl, resolvePageLinkPreviewHref, workspaceLinkHref } from '../html-page-navigation-helpers'
+import { ANCHOR_RESOLVE_TIMEOUT_MS, bookMemberLinkPath, createLinkPeekTracker, linkPlaceMissing, linkTargetNotFoundMessage, createNavigateDedupe, docviewInLayoutExtent, findNavigateTargetShape, iframeServesShapeId, isFailedDocumentLoad, htmlPageReloadUrl, resolvePageLinkPreviewHref, workspaceLinkHref } from '../html-page-navigation-helpers'
 import { goToDeckPlace, hideSlide, showAnySlidePreview } from '../sourceSlideHover'
 import { eyeOpenDelayMs, eyeTriggerOpens, linkPreviewMode } from '../previewEye'
 import { getDeviceId, getHumanId, isDeviceReady } from '../fleet/fleet-data.mjs'
@@ -1592,9 +1592,8 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
             // the target and that nothing matches it — including that a .qmd
             // href survived the build, which is what an unbuilt link target
             // leaves behind.
-            const targetName = [e.data.targetFile ?? null, e.data.anchor ? `#${e.data.anchor}` : '']
-              .filter(Boolean).join('') || e.data.targetPath || 'that link'
-            showNavigateToast(editor, shape.id, `No open page matches "${targetName}".`)
+            showNavigateToast(editor, shape.id, linkTargetNotFoundMessage(e.data.targetFile ?? e.data.targetPath ?? null, anchor,
+              'no open page or project document matches it'))
             return
           }
           const [, encodedProject, encodedFile] = projectDoc
@@ -1618,6 +1617,13 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
               { materializedDoc: decodeURIComponent(encodedProject), materializedFile: outputFile },
               `${documentUrl.pathname}${documentUrl.search}`,
             )
+            // The document exists but the place the link names is not in it: it
+            // is opened at its start, and the reader is told the link's target
+            // was not found, so a broken link never reads like a working one.
+            if (linkPlaceMissing(anchor, resolved)) {
+              showNavigateToast(editor, shape.id, linkTargetNotFoundMessage(e.data.targetFile ?? outputFile, anchor, resolved.problem))
+              return
+            }
             // Finish the navigation the reader asked for. __tldaOpened means the
             // document has been created once, so a target still missing on the
             // second pass stops rather than opening again.

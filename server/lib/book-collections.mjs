@@ -31,6 +31,7 @@ import { coalesceInflight } from '../../shared/inflight-coalesce.mjs'
 import { projectRevisionStatus } from './source-lifecycle.mjs'
 import { CONFIG_DIR, loadServerConfig } from '../../shared/config.mjs'
 import { bookItemProjectName, bookItemTitle, bookRootsFrom, bookRootLevelsFrom } from '../../shared/quarto-project-config.mjs'
+import { deckRenderEntriesFrom } from '../../shared/qmd-deck-roots.mjs'
 import { readDocumentManifest } from './document-manifest.mjs'
 import { resolveContainedPath } from './path-containment.mjs'
 
@@ -234,8 +235,17 @@ async function deriveOne(name, records, boundProjects, primary = configuredPrima
       ...(resolved.completed ? { completed: true } : {}),
     })
   }
+  // The decks the book's slides profile lists, each resolved to its own
+  // project the way a chapter is. Kept apart from `members`, which the book's
+  // tabs show: these are for routing a link between two decks to the deck's
+  // project (bookMemberLinkPath).
+  const stems = items.map(item => item.split('/').pop().replace(/\.qmd$/i, ''))
+  const decks = deckRenderEntriesFrom(config.slidesProfile, stems).map(item => {
+    const resolved = resolveBookMember(item, { owner: name, primary, records, boundProjects })
+    return { item, name: resolved.name, state: resolved.state }
+  })
   const owner = records.get(name)
-  const collection = { owner: name, manifestRev: revision, manifestConfigRevision: config.configRevision, title: owner?.titleEdited ? owner.title : bookTitleFrom(config?.parsed), members }
+  const collection = { owner: name, manifestRev: revision, manifestConfigRevision: config.configRevision, title: owner?.titleEdited ? owner.title : bookTitleFrom(config?.parsed), members, decks }
   return { collection }
 }
 

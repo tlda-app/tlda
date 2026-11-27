@@ -73,6 +73,29 @@ function expandRenderEntry(dir, rel, chapterStems, addLog) {
 }
 
 /**
+ * The deck sources a parsed slides profile names, without a checkout: its
+ * `project.render` entries, exclusions skipped, and a `*` name rule expanded
+ * against the book's chapter stems as `expandRenderEntry` expands it. Nothing
+ * here checks that a file exists; a caller resolving these to projects finds
+ * out which ones do. Used where only an accepted revision's bytes are at hand.
+ */
+export function deckRenderEntriesFrom(profile, chapterStems = []) {
+  const entries = Array.isArray(profile?.project?.render) ? profile.project.render : []
+  const roots = []
+  for (const entry of entries) {
+    const rel = String(entry).replace(/\\/g, '/').replace(/^\.?\/+/, '')
+    if (!rel || rel.startsWith('!') || !rel.endsWith('.qmd')) continue
+    if (!rel.includes('*')) { roots.push(rel); continue }
+    const slash = rel.lastIndexOf('/')
+    const parent = slash === -1 ? '' : rel.slice(0, slash)
+    const parts = rel.slice(slash + 1).split('*')
+    if (parent.includes('*') || parts.length !== 2) continue
+    for (const stem of chapterStems) roots.push((parent ? `${parent}/` : '') + parts[0] + stem + parts[1])
+  }
+  return [...new Set(roots)]
+}
+
+/**
  * The deck sources `--profile slides` is allowed to build.
  *
  * `_quarto-slides.yml` is a Quarto PROFILE, not a second project: it sets
