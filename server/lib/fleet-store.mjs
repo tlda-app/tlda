@@ -6918,7 +6918,9 @@ export class FleetStore {
   getInboxDeliveriesLimited(agentId, limit = 50, charBudget = 24000, options = {}) {
     const n = Math.max(1, Math.min(Number.parseInt(String(limit), 10) || 50, 200));
     const recent = options?.view === 'recent';
-    const rows = this._query(recent ? this._getInboxDeliveriesRecentLimited : this._getInboxDeliveriesLimited, agentId, n);
+    // Hydrated: a reader decides what an event's attachments show it by the
+    // event's recipient list (attachmentWithheldFromReader).
+    const rows = FleetStore.hydrateEvents(this._query(recent ? this._getInboxDeliveriesRecentLimited : this._getInboxDeliveriesLimited, agentId, n));
     const budget = Math.max(1, Number.parseInt(String(charBudget), 10) || 24000);
     const page = [];
     let used = 0;
@@ -6943,7 +6945,9 @@ export class FleetStore {
   // is usually not the recipient. Answering it must not consume the alert.
   getUnreadRaisedFleetWide(sinceIso, limit = 40) {
     const n = Math.max(1, Math.min(Number.parseInt(String(limit), 10) || 40, 100));
-    return this._query(this._getUnreadRaisedFleetWide, String(sinceIso), n);
+    // Hydrated: this view shows other agents' mail, and the reader is denied an
+    // event's attachments by the event's recipient list.
+    return FleetStore.hydrateEvents(this._query(this._getUnreadRaisedFleetWide, String(sinceIso), n));
   }
 
   // Return agent IDs that used editor tools (Edit/Write/NotebookEdit) on files in

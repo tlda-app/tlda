@@ -154,17 +154,19 @@ export function recipientAttachmentRef(metadata, recipientId, attachmentId) {
 }
 
 // Whether a reader is denied an event's file: it gets the name, never the URL
-// or a path. The event's recipient list decides (a fleet-wide raised view or a
-// subscription reader is not on it). Where a row carries no recipient list,
-// refs decide: the server writes one for each agent recipient it materializes
-// a file for, so refs for others but none for this reader deny it. An event
-// with neither (an amend, an older event) is not judged here.
-export function attachmentWithheldFromReader(event, readerId, attachmentId) {
-  if (Array.isArray(event?.recipients)) return !event.recipients.includes(readerId)
-  const refs = event?.metadata?.recipient_refs
-  if (!refs || typeof refs !== 'object') return false
-  if (refs[readerId]?.attachments?.[String(attachmentId)]) return false
-  return Object.values(refs).some(recipient => recipient?.attachments?.[String(attachmentId)])
+// or a path. The sender and the event's recipients may read it; anyone else
+// (the fleet-wide raised view shows other agents' mail) may not. The server
+// hydrates `recipients` on inbox rows; a server from before that sends the
+// raw `to_json` column, read here until both sides are deployed. A row with
+// neither cannot be judged and is denied.
+export function attachmentWithheldFromReader(event, readerId, _attachmentId) {
+  if (!readerId) return true
+  if (event?.from === readerId) return false
+  let recipients = event?.recipients
+  if (!Array.isArray(recipients) && typeof event?.to_json === 'string') {
+    try { recipients = JSON.parse(event.to_json) } catch { recipients = null }
+  }
+  return !Array.isArray(recipients) || !recipients.includes(readerId)
 }
 
 export function formatRecipientAttachmentRef(ref) {

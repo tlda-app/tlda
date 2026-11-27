@@ -1,7 +1,10 @@
-// A reader's inbox line for a file attachment reveals the file only to a
-// recipient of it. A reader with no recipient ref (not addressed, a CC or a
-// wiretap reader) gets the name and "not available": no /api/file URL, no
-// server path, no fetched bytes. Synthetic events only; fetch is stubbed.
+// A reader's inbox line for a file attachment reveals the file only to the
+// sender and the event's recipients. Anyone else (the fleet-wide raised view
+// shows other agents' mail) gets the name and "not available": no /api/file
+// URL, no server or sender path, no fetched bytes. Synthetic events, inserted
+// into a real FleetStore and read back through the same queries the server's
+// my-task and raised-unread handlers use, so the rows have production shape.
+// Fetch is stubbed.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
@@ -35,21 +38,34 @@ let respond = () => new Response(bytes)
 globalThis.fetch = async (url, options = {}) => { fetched.push({ url: String(url), redirect: options.redirect }); return respond() }
 
 const { resolveInboxMessage } = await import('./fleet-tools.mjs')
+const { FleetStore } = await import('../server/lib/fleet-store.mjs')
+const store = new FleetStore(join(fixture, 'fleet.db'), { taskDoc: false })
+test.after(() => store.close())
 const resolvers = {
   resolveChipTokens: async text => ({ text, images: [] }),
   resolveTheoremRefs: text => text,
   resolveImages: async text => ({ text, images: [] }),
 }
-const event = (refs, id, { recipients = ['fleet:reader'], att = {} } = {}) => ({
-  id, type: 'chat', from: 'fleet:sender', text: 'file {{att:0}}', timestamp: '2026-11-27T13:00:00.000Z', recipients,
-  metadata: { inline_attachments: [{ id: 0, type: 'file', name: 'dummy.bin', url: URL_, path: UPLOAD, sha256, size: bytes.length, ...att }], ...(refs ? { recipient_refs: refs } : {}) },
-})
+// Inserts the event and returns its row as the server would send it: from the
+// reader's own inbox when the reader is a recipient, else from the raised view.
+let tick = 0
+async function event(refs, _id, { recipients = ['fleet:reader'], from = 'fleet:sender', att = {} } = {}) {
+  const timestamp = new Date(Date.now() - 60_000 + ++tick).toISOString()
+  const { id } = await store.insertEventRecord({ type: 'chat', timestamp, from, to: recipients, text: 'file {{att:0}}', unread: true,
+    metadata: { priority: 'important', inline_attachments: [{ id: 0, type: 'file', name: 'dummy.bin', url: URL_, path: UPLOAD, sha256, size: bytes.length, ...att }], ...(refs ? { recipient_refs: refs } : {}) } }, { notify: false })
+  const rows = recipients.includes('fleet:reader')
+    ? store.getInboxDeliveriesLimited('fleet:reader', 200, 10_000_000)
+    : store.getUnreadRaisedFleetWide(new Date(Date.now() - 3600_000).toISOString(), 100)
+  const row = rows.find(r => Number(r.id) === Number(id))
+  assert.ok(row, `event ${id} not returned by the real query`)
+  return row
+}
 const readerFetchRef = { 'fleet:reader': { attachments: { 0: { state: 'skipped', reader_fetch: true } } } }
 const refsFiles = () => { try { return readdirSync(process.env.TLDA_INBOX_REFS_DIR, { recursive: true, withFileTypes: true }).filter(e => e.isFile() && !e.name.startsWith('.')) } catch { return [] } }
 
 test('a reader that is not a recipient gets the name and not-available: no URL, no path, no bytes', async () => {
   fetched.length = 0
-  const resolved = await resolveInboxMessage(event({ 'fleet:someone-else': { attachments: { 0: { state: 'skipped', reader_fetch: true } } } }, 9101, { recipients: ['fleet:someone-else'] }), resolvers)
+  const resolved = await resolveInboxMessage(await event({ 'fleet:someone-else': { attachments: { 0: { state: 'skipped', reader_fetch: true } } } }, 9101, { recipients: ['fleet:someone-else'] }), resolvers)
   const all = JSON.stringify(resolved)
   assert.doesNotMatch(all, /api\/file|uploads|1795000000000/, all)
   assert.match(all, /dummy\.bin \(not available to this reader\)/, all)
@@ -59,13 +75,13 @@ test('a reader that is not a recipient gets the name and not-available: no URL, 
 
 test('an authorized local reader still gets its daemon-materialized path', async () => {
   const local = join(fixture, 'daemon-wrote', 'dummy.bin')
-  const resolved = await resolveInboxMessage(event({ 'fleet:reader': { attachments: { 0: { state: 'available', localPath: local } } } }, 9102), resolvers)
+  const resolved = await resolveInboxMessage(await event({ 'fleet:reader': { attachments: { 0: { state: 'available', localPath: local } } } }, 9102), resolvers)
   assert.match(JSON.stringify(resolved), new RegExp(local.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')))
 })
 
 test('an authorized daemonless reader still fetches, verifies and gets its own path', async () => {
   fetched.length = 0
-  const resolved = await resolveInboxMessage(event({ 'fleet:reader': { attachments: { 0: { state: 'skipped', reader_fetch: true } } } }, 9103), resolvers)
+  const resolved = await resolveInboxMessage(await event({ 'fleet:reader': { attachments: { 0: { state: 'skipped', reader_fetch: true } } } }, 9103), resolvers)
   const all = JSON.stringify(resolved)
   const path = all.match(/(\/[^\s"\\]*inbox-refs\/[^\s"\\]*dummy\.bin)/)?.[1]
   assert.ok(path, all)
@@ -73,24 +89,56 @@ test('an authorized daemonless reader still fetches, verifies and gets its own p
   assert.equal(fetched.length, 1)
 })
 
+test('a human recipient with no ref of its own, beside an agent co-recipient that has one, still gets the upload', async () => {
+  const resolved = await resolveInboxMessage(await event({ 'fleet:agent': { attachments: { 0: { state: 'available', localPath: '/elsewhere/dummy.bin' } } } }, 0, { recipients: ['fleet:reader', 'fleet:agent'] }), resolvers)
+  assert.match(JSON.stringify(resolved), /dummy\.bin: http:\/\/127\.0\.0\.1:1\/api\/file/)
+})
+
+test('a non-recipient reading the raised view of an event addressed to a human gets no URL, no path, no fetch', async () => {
+  fetched.length = 0
+  const row = await event(null, 0, { recipients: ['fleet:david'] })
+  assert.equal(row.to_json, undefined)
+  assert.deepEqual(row.recipients, ['fleet:david'])
+  const all = JSON.stringify(await resolveInboxMessage(row, resolvers))
+  assert.match(all, /dummy\.bin \(not available to this reader\)/, all)
+  assert.doesNotMatch(all, /api\/file|uploads/)
+  assert.deepEqual(fetched, [])
+})
+
+test('the sender reading its own event in the raised view still gets the upload', async () => {
+  const refs = { 'fleet:agent': { attachments: { 0: { state: 'available', localPath: '/elsewhere/dummy.bin' } } } }
+  const resolved = await resolveInboxMessage(await event(refs, 0, { recipients: ['fleet:david', 'fleet:agent'], from: 'fleet:reader' }), resolvers)
+  assert.match(JSON.stringify(resolved), /dummy\.bin: http:\/\/127\.0\.0\.1:1\/api\/file/)
+})
+
+test("a local attachment's sender path is withheld from a non-recipient and shown to a recipient", async () => {
+  const local = { local: true, path: '/home/sender/private/dummy.bin' }
+  const denied = JSON.stringify(await resolveInboxMessage(await event(null, 0, { recipients: ['fleet:david'], att: local }), resolvers))
+  assert.match(denied, /dummy\.bin \(not available to this reader\)/)
+  assert.doesNotMatch(denied, /home\/sender/)
+  const allowed = JSON.stringify(await resolveInboxMessage(await event(null, 0, { att: local }), resolvers))
+  assert.match(allowed, /\/home\/sender\/private\/dummy\.bin/)
+})
+
 test('a reader-fetch ref on an event the reader is not a recipient of starts no fetch', async () => {
   fetched.length = 0
-  const resolved = await resolveInboxMessage(event(readerFetchRef, 9104, { recipients: ['fleet:someone-else'] }), resolvers)
+  const resolved = await resolveInboxMessage(await event(readerFetchRef, 9104, { recipients: ['fleet:someone-else'] }), resolvers)
   assert.match(JSON.stringify(resolved), /dummy\.bin \(not available to this reader\)/)
   assert.deepEqual(fetched, [])
 })
 
 test('a recipient of an event with no refs (an amend) still gets the upload as before', async () => {
-  const resolved = await resolveInboxMessage(event(null, 9105, { recipients: ['fleet:reader'] }), resolvers)
+  const resolved = await resolveInboxMessage(await event(null, 9105, { recipients: ['fleet:reader'] }), resolvers)
   assert.match(JSON.stringify(resolved), /dummy\.bin: http:\/\/127\.0\.0\.1:1\/api\/file/)
 })
 
 test('the reader fetch follows no redirect, and a verified local copy is not downloaded again', async () => {
   fetched.length = 0
   const name = 'refetch.bin'
-  await resolveInboxMessage(event(readerFetchRef, 9106, { att: { name } }), resolvers)
+  const row = await event(readerFetchRef, 9106, { att: { name } })
+  await resolveInboxMessage(structuredClone(row), resolvers)
   assert.deepEqual(fetched.map(f => f.redirect), ['error'])
-  const again = await resolveInboxMessage(event(readerFetchRef, 9106, { att: { name } }), resolvers)
+  const again = await resolveInboxMessage(structuredClone(row), resolvers)
   assert.match(JSON.stringify(again), /inbox-refs[^"]*refetch\.bin/)
   assert.equal(fetched.length, 1, 'second read used the verified copy')
 })
@@ -98,7 +146,7 @@ test('the reader fetch follows no redirect, and a verified local copy is not dow
 test('a URL carrying userinfo is refused before any fetch and is not echoed', async () => {
   fetched.length = 0
   const url = `http://user:secret@127.0.0.1:1/api/file?path=${encodeURIComponent(UPLOAD)}`
-  const resolved = await resolveInboxMessage(event(readerFetchRef, 9107, { att: { name: 'userinfo.bin', url } }), resolvers)
+  const resolved = await resolveInboxMessage(await event(readerFetchRef, 9107, { att: { name: 'userinfo.bin', url } }), resolvers)
   const all = JSON.stringify(resolved)
   assert.match(all, /userinfo\.bin \(not delivered: the attachment is not a fleet-server upload; not fetched\)/)
   assert.doesNotMatch(all, /secret|api\/file/)
@@ -110,7 +158,7 @@ test('an announced size that disagrees with the sender is refused before the bod
   let bodyRead = false
   respond = () => new Response(new ReadableStream({ pull(c) { bodyRead = true; c.enqueue(new Uint8Array(10)); c.close() } }, { highWaterMark: 0 }), { headers: { 'content-length': '999' } })
   try {
-    const resolved = await resolveInboxMessage(event(readerFetchRef, 9108, { att: { name: 'oversize.bin' } }), resolvers)
+    const resolved = await resolveInboxMessage(await event(readerFetchRef, 9108, { att: { name: 'oversize.bin' } }), resolvers)
     assert.match(JSON.stringify(resolved), /oversize\.bin \(not delivered: attachment size mismatch before download/)
     assert.equal(bodyRead, false)
     assert.equal(refsFiles().some(e => e.name === 'oversize.bin'), false)
