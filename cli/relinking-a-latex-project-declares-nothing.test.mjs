@@ -151,7 +151,7 @@ const rootsOf = record => {
 async function latexProjectDeclaringNothing(name, { mainFile = null } = {}) {
   const created = await fetch(`${base}/api/projects`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ name, title: name, format: 'svg', actor: 'skip', ...(mainFile ? { mainFile } : {}) }),
+    body: JSON.stringify({ name, title: name, format: 'svg', ...(mainFile ? { mainFile } : {}) }),
   })
   assert.equal(created.status, 201, await created.text())
 
