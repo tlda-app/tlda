@@ -62,7 +62,7 @@ test('two editors in one room both save on their own schedule without a conflict
   const dan = editor('dan')
   try {
     await initProjectStore(store)
-    createProject({ name, mainFile: file, format: 'quarto' })
+    createProject({ name, mainFile: file, format: 'qmd' })
     const lifecycle = await sourceLifecycleStore(name)
     const repository = await lifecycle.gitRepository()
     const remote = join(store, name, '.source-lifecycle', 'git')
