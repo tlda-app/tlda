@@ -257,20 +257,92 @@ async function pushLockedBranches(common, updates) {
   }
 }
 
+// A project rename moves its work branch from `oldRef` to `newRef` locally
+// (daemon/project-name-rename.mjs). Branch deletions are otherwise never
+// pushed; this one is, because the rename made it. On each sandbox remote the
+// new branch is pushed first, then the old one is deleted, but only when its
+// remote tip is already in the new branch (so the deletion loses nothing),
+// leased on that tip, and not excluded for another pusher.
+async function followRename(common, oldRef, newRef) {
+  const report = (state, target, detail = '') => console.log(JSON.stringify({
+    observedAt: new Date().toISOString(), state, repository: common, operation: 'rename', ...target, detail,
+  }))
+  const local = async ref => {
+    try { return (await execFile('git', ['--git-dir', common, 'rev-parse', '--verify', '--quiet', ref], { encoding: 'utf8' })).stdout.trim() }
+    catch (error) { if (error.code === 1) return null; throw error }
+  }
+  const [oldLocal, newLocal] = [await local(oldRef), await local(newRef)]
+  if (oldLocal || !newLocal) {
+    report('skipped', { oldRef, newRef }, `The local rename is not finished: ${oldRef} is ${oldLocal || 'absent'} and ${newRef} is ${newLocal || 'absent'}`)
+    return
+  }
+  const remotes = (await sandboxPushRemotes(common)).filter(remote => {
+    if (!ownsBranch(oldRef, remote.excludes)) return true
+    report('legacy-owned', { remote: remote.name, url: remote.url, oldRef, newRef })
+    return false
+  })
+  if (!remotes.length) return
+  await pushBranches(common, [{ ref: newRef, commit: newLocal }])
+  let env
+  try { env = pushEnvironment(await installationToken()) } catch (error) {
+    for (const remote of remotes) report('failed', { remote: remote.name, url: remote.url, oldRef, newRef }, `Authentication: ${error.message}`)
+    return
+  }
+  for (const remote of remotes) {
+    const target = { remote: remote.name, url: remote.url, oldRef, newRef }
+    try {
+      const listed = (await execFile('git', ['--git-dir', common, 'ls-remote', '--refs', remote.url, oldRef], { env, encoding: 'utf8', timeout: 15000 })).stdout.trim()
+      const remoteTip = listed.split('\t')[0] || null
+      if (!remoteTip) { report('deleted', target, 'The remote has no old branch'); continue }
+      const contained = await execFile('git', ['--git-dir', common, 'merge-base', '--is-ancestor', remoteTip, newRef], { encoding: 'utf8' })
+        .then(() => true, () => false)
+      if (!contained) {
+        report('failed', target, `Kept: the remote's ${oldRef} is at ${remoteTip}, which ${newRef} (${newLocal}) does not contain`)
+        continue
+      }
+      const result = await execFile('git', ['--git-dir', common, 'push', '--porcelain', `--force-with-lease=${oldRef}:${remoteTip}`, remote.url, `:${oldRef}`], { env, encoding: 'utf8', timeout: 60000 })
+      report('deleted', target, result.stdout.trim())
+    } catch (error) {
+      report('failed', target, `git ${error.cmd?.includes(' push ') ? 'push' : 'command'} exited ${error.code ?? 'unknown'}; stdout=${error.stdout?.trim() || '(none)'}; stderr=${error.stderr || error.message}`)
+    }
+  }
+}
+
+// Start followRename detached, as the hooks start a push: the rename does
+// not wait on GitHub. Its report lines go to the same sandbox-push.log.
+export async function launchSandboxRename(cwd, oldRef, newRef, { spawnImpl = null } = {}) {
+  if (!(await sandboxPushRemotes(cwd)).length) return { launched: false }
+  const common = await git(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
+  const { spawn } = await import('node:child_process')
+  const log = await fs.open(path.join(common, 'sandbox-push.log'), 'a', 0o600)
+  try {
+    const child = (spawnImpl || spawn)(process.execPath, [worker, 'rename', common, oldRef, newRef], {
+      detached: true, stdio: ['ignore', log.fd, log.fd], env: repositoryEnvironment(),
+    })
+    child.unref?.()
+    return { launched: true, common, child }
+  } finally { await log.close() }
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === worker) {
   const [operation, ...args] = process.argv.slice(2)
   let updates = []
   try {
-    if (operation !== 'push') throw new Error('Use install-sandbox-push.mjs to install the Git hooks')
-    let input = ''
-    for await (const part of process.stdin) input += part
-    updates = branchUpdates(input)
-    if (updates.length) {
-      // Git exports worktree/index overrides to hooks. Repository discovery
-      // below uses the captured common Git directory, even after a throwaway
-      // worktree is removed, so those overrides must not redirect it.
+    if (operation === 'rename') {
       process.env = repositoryEnvironment()
-      await pushBranches(args[0], updates)
+      await followRename(...args)
+    } else {
+      if (operation !== 'push') throw new Error('Use install-sandbox-push.mjs to install the Git hooks')
+      let input = ''
+      for await (const part of process.stdin) input += part
+      updates = branchUpdates(input)
+      if (updates.length) {
+        // Git exports worktree/index overrides to hooks. Repository discovery
+        // below uses the captured common Git directory, even after a throwaway
+        // worktree is removed, so those overrides must not redirect it.
+        process.env = repositoryEnvironment()
+        await pushBranches(args[0], updates)
+      }
     }
   } catch (error) {
     console.error(JSON.stringify({ observedAt: new Date().toISOString(), state: 'failed', operation,

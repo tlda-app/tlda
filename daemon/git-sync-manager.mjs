@@ -15,7 +15,7 @@ import { createStagedIndexWatcher } from './staged-index-watcher.mjs'
 import { credentialFreeGitUrl, gitHttpInvocation, sourceOperationGitOptions } from '../shared/git-http-credentials.mjs'
 import { coalesceInflight } from '../shared/inflight-coalesce.mjs'
 import { parseActorTrailers } from '../shared/revision-actor-trailers.mjs'
-import { installSandboxPush } from './sandbox-push.mjs'
+import { installSandboxPush, launchSandboxRename } from './sandbox-push.mjs'
 import { renameLocalProjectName } from './project-name-rename.mjs'
 
 const defaultExecFile = promisify(execFileCb)
@@ -165,7 +165,7 @@ export function describeRecoveryProbeFailure({ project, sourceDir, error, observ
     + `(recovery probe failed at ${when}): ${detail}`
 }
 
-export function createGitSyncManager({ bindingsFile, daemonId, server, token = null, log = console, watch = watchSourceTree, execFile: rawExecFile = defaultExecFile, createProjectSync = createGitProjectSync, remoteUrlFor = null, quietMs = 250, recoverySweepMs = 1500, recoveryBackoffBaseMs = RECOVERY_BACKOFF_BASE_MS, recoveryBackoffCapMs = RECOVERY_BACKOFF_CAP_MS, fetchViewing = null, ownsSourceDir = null, onProposalSubmitted = null, onDocumentsDropped = async () => {}, onSyncRefused = async () => {}, onSyncChanged = async () => {}, onSourceStartupWarning = async () => {}, onRemotePublishFailed = async () => {}, addDocumentRoot = null, resolveProposalActor = null, settleProposalActor = null, preserveAcceptedBuildTree = false, automaticEdits = true, recoveryOperation = 'unknown', syncRefusalReminderMs = SYNC_REFUSAL_REMINDER_MS, branchRefusalAfterMs = 60_000 } = {}) {
+export function createGitSyncManager({ bindingsFile, daemonId, server, token = null, log = console, watch = watchSourceTree, execFile: rawExecFile = defaultExecFile, createProjectSync = createGitProjectSync, remoteUrlFor = null, quietMs = 250, recoverySweepMs = 1500, recoveryBackoffBaseMs = RECOVERY_BACKOFF_BASE_MS, recoveryBackoffCapMs = RECOVERY_BACKOFF_CAP_MS, fetchViewing = null, ownsSourceDir = null, onProposalSubmitted = null, onDocumentsDropped = async () => {}, onSyncRefused = async () => {}, onSyncChanged = async () => {}, onSourceStartupWarning = async () => {}, onRemotePublishFailed = async () => {}, addDocumentRoot = null, resolveProposalActor = null, settleProposalActor = null, preserveAcceptedBuildTree = false, automaticEdits = true, followSandboxRename = launchSandboxRename, recoveryOperation = 'unknown', syncRefusalReminderMs = SYNC_REFUSAL_REMINDER_MS, branchRefusalAfterMs = 60_000 } = {}) {
   if (!bindingsFile || !daemonId || !server) throw new Error('bindingsFile, daemonId, and server are required')
   const recordSourceTiming = createSourceTimingLog(log)
 
@@ -1335,13 +1335,23 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         if (runtime.remoteTimer) clearInterval(runtime.remoteTimer)
       }
       const serverOverride = item.server || null
-      return await renameLocalProjectName({
+      const result = await renameLocalProjectName({
         sourceDir: item.sourceDir, from: project, to: newName,
         git: async args => (await rawExecFile('git', args, { cwd: item.sourceDir, encoding: 'utf8' })).stdout,
         readBindings: load, writeBindings: save,
         remoteUrl: projectRemoteUrl(newName, serverOverride), oldRemoteUrl: projectRemoteUrl(project, serverOverride),
         credentialFree: credentialFreeGitUrl, afterStep,
       })
+      // A sandbox remote gets the new branch and loses the old one, in the
+      // background; the rename does not wait on it or fail with it.
+      let sandbox
+      try {
+        sandbox = await followSandboxRename(item.sourceDir, `refs/heads/tlda/${safeRefPart(project)}`, `refs/heads/tlda/${safeRefPart(newName)}`)
+      } catch (error) {
+        log.warn(`${project} → ${newName}: the sandbox branch rename could not start: ${error.message}`)
+        sandbox = { launched: false, error: error.message }
+      }
+      return { ...result, sandbox: { launched: Boolean(sandbox?.launched), ...(sandbox?.error ? { error: sandbox.error } : {}) } }
     } catch (error) {
       renameError = error
       throw error
