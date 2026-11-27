@@ -17,7 +17,7 @@ A token that names nothing in either history is left alone.
 Prints one row per rewrite or report: action, path, line, old token, new token.
 Commit ids are history metadata, not content; no other text is printed.
 """
-import argparse, bisect, os, re, subprocess, sys, tempfile
+import argparse, bisect, fnmatch, os, re, subprocess, sys, tempfile
 
 HEX = re.compile(r'\b[0-9a-f]{7,40}\b')
 MAX_BYTES = 8 << 20
@@ -44,6 +44,7 @@ def main():
     ap.add_argument('source_ids')
     ap.add_argument('--ref', default='refs/heads/main')
     ap.add_argument('--dry-run', action='store_true')
+    ap.add_argument('--exclude-path', action='append', default=[], help='do not read matching paths or identical blobs under other paths')
     a = ap.parse_args()
     g = a.git_dir
 
@@ -71,13 +72,19 @@ def main():
             return 'unmapped', '-'
         return None, None
 
-    rows, changed = [], []
+    rows, changed, items, excluded = [], [], [], set()
     for entry in git(g, 'ls-tree', '-r', '-z', tip).decode().split('\0'):
         if not entry:
             continue
         meta, path = entry.split('\t', 1)
         mode, kind, blob = meta.split()
         if kind != 'blob':
+            continue
+        if any(fnmatch.fnmatchcase(path, pattern) for pattern in a.exclude_path):
+            excluded.add(blob)
+        items.append((mode, path, blob))
+    for mode, path, blob in items:
+        if blob in excluded:
             continue
         body = git(g, 'cat-file', 'blob', blob)
         if len(body) > MAX_BYTES or b'\0' in body[:8000]:
