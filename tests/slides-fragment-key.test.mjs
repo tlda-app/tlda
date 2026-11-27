@@ -5,6 +5,7 @@ import {
   fragmentKeyForSlide,
   nextSlideAction,
   prevSlideAction,
+  retreatStep,
 } from '../src/slidesFragmentState.ts'
 
 // Story-2 deck-advance decoupling: a deck is ONE page shape carrying every
@@ -82,4 +83,20 @@ test('bridge reports route to the addressed slide, not slide 0', () => {
 
 test('reports without addresses fall back to shapeId', () => {
   assert.equal(fragmentKeyForReport({ shapeId: SHAPE }, true), SHAPE)
+})
+
+// Stepping back into a slide shows it completed, as Reveal's own prev() does
+// (5.1.0: prev() from the slide after lands on f = last, every fragment shown).
+test('stepping back into a slide shows every fragment it has', () => {
+  const state = new Map([[deckKey(2), { total: 2, current: 0 }]])
+  // Reported by the deck, even after the slide was reset on the way forward.
+  assert.equal(retreatStep(state, deckKey(2), 0), 2)
+  // Declared by the outline before the deck has reported that slide.
+  assert.equal(retreatStep(new Map(), deckKey(2), 3), 3)
+  // The larger of the two answers.
+  assert.equal(retreatStep(state, deckKey(2), 1), 2)
+  // A slide without fragments is simply shown.
+  assert.equal(retreatStep(new Map(), deckKey(5), 0), 0)
+  // Another slide's fragments never answer for this one.
+  assert.equal(retreatStep(state, deckKey(3), 0), 0)
 })

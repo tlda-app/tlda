@@ -41,6 +41,7 @@ import {
   nextSlideAction,
   prevSlideAction,
   resolveInitialSlide,
+  retreatStep,
 } from './slidesFragmentState'
 import {
   buildDeckOutlineSlides,
@@ -872,22 +873,6 @@ export function SlidesNavigator({ editor, document, embedded = false, linked = f
     }
   }, [currentSlide, totalSlides, controlBoxes, goToSlide])
 
-  // Keyboard Left keeps its fragment-first behavior. The left edge button
-  // jumps directly to the previous slide instead.
-  const handlePrev = useCallback(() => {
-    const box = controlBoxes()[currentSlide]
-    if (!box) return
-    // Try going back a fragment first — this slide's own only
-    const action = prevSlideAction(fragmentState, fragmentKeyForBox(box), currentSlide)
-    if (action === 'step-fragment') {
-      postFragmentStep(box.shapeId, 'prev', box)
-      return
-    }
-    // No more fragments back — go to prev slide
-    if (action === 'retreat-slide') {
-      goToSlide(currentSlide - 1)
-    }
-  }, [currentSlide, controlBoxes, goToSlide])
 
   const handleSelectSlide = useCallback((index: number) => {
     const clamped = Math.max(0, Math.min(index, totalSlides - 1))
@@ -947,6 +932,29 @@ export function SlidesNavigator({ editor, document, embedded = false, linked = f
       broadcastSlideFragment(box.shapeId, targetStep, total)
     }
   }, [totalSlides, currentSlide, goToSlide, controlBoxes, embedded, document.name])
+
+  // Keyboard Left keeps its fragment-first behavior. The left edge button
+  // jumps directly to the previous slide instead. Stepping back past this
+  // slide's first fragment lands on the previous slide completed, as Reveal's
+  // own prev() does (Skip, chat#10867272): a published copy of the deck and
+  // the canvas presenter agree on reverse.
+  const handlePrev = useCallback(() => {
+    const box = controlBoxes()[currentSlide]
+    if (!box) return
+    // Try going back a fragment first — this slide's own only
+    const action = prevSlideAction(fragmentState, fragmentKeyForBox(box), currentSlide)
+    if (action === 'step-fragment') {
+      postFragmentStep(box.shapeId, 'prev', box)
+      return
+    }
+    // No more fragments back — go to the previous slide, shown completed
+    if (action === 'retreat-slide') {
+      const target = controlBoxes()[currentSlide - 1]
+      const steps = target ? retreatStep(fragmentState, fragmentKeyForBox(target), target.fragments?.length ?? 0) : 0
+      if (steps > 0) handleSelectFragment(currentSlide - 1, steps)
+      else goToSlide(currentSlide - 1)
+    }
+  }, [currentSlide, controlBoxes, goToSlide, handleSelectFragment])
 
   // The pen wheel's steps: next/prev advance like Advance and Back; slide steps jump.
   useEffect(() => {

@@ -93,3 +93,17 @@ export function prevSlideAction(
   if (currentSlide > 0) return 'retreat-slide'
   return 'stay'
 }
+
+/**
+ * The fragment step a slide is shown at when the reader steps back into it.
+ *
+ * Reveal's convention, measured on 5.1.0 (`Reveal.prev()` / `left()`): going
+ * back into the previous slide shows it completed, with every fragment
+ * visible. The navigator follows it, so the canvas presenter and a published
+ * copy of the same deck agree on reverse. The step count is the larger of
+ * what the deck has reported for that slide and what its outline declares;
+ * 0 means the slide has no fragments and is simply shown.
+ */
+export function retreatStep(state: Map<string, FragmentCounts>, key: string, declaredSteps = 0): number {
+  return Math.max(state.get(key)?.total ?? 0, declaredSteps, 0)
+}
