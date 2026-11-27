@@ -180,7 +180,10 @@ test('ordinary accepted worker publishes and versions only admitted reading chan
   assert.equal((await check()).status, 'not-checked')
   files[recordPath] = record(digest(files[path]))
   await push({ expected: true })
-  assert.equal((await check()).status, 'checked')
+  // The fixture's block covers the named part "(step)" of its claim, so a
+  // clean record for it is partial, naming that part (Dot's status rule).
+  const checked = await check()
+  assert.deepEqual([checked.status, checked.part, checked.admitted], ['partial', '(step)', false])
   files[recordPath] = record(digest('other companion bytes'))
   await push({ expected: true })
   assert.equal((await check()).status, 'stale')
