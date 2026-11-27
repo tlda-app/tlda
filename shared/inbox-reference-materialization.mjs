@@ -195,7 +195,11 @@ export async function readerFetchAttachment(att, ref, { serverUrl, fetcher = glo
   } catch {
     return { error: 'the attachment has no fetchable fleet-server URL; not fetched' }
   }
-  if (target.origin !== origin || target.pathname !== '/api/file' || target.username || target.password) return { error: 'the attachment is not a fleet-server upload; not fetched' }
+  // A differing origin is named, both sides, origin only: a sender configured
+  // with another fleet-server URL is a plausible misconfiguration, and the
+  // refusal should say what it saw. The rest of the URL is never echoed.
+  if (target.origin !== origin) return { error: `the attachment is on ${target.origin}, not this reader's fleet server ${origin}; not fetched` }
+  if (target.pathname !== '/api/file' || target.username || target.password) return { error: 'the attachment is not a fleet-server upload; not fetched' }
   if (Number(att.size) > MATERIALIZATION_MAX_BYTES) return { error: `attachment exceeds max size (${att.size} > ${MATERIALIZATION_MAX_BYTES})` }
   // Already verified on this machine (an earlier read): no second download.
   let dest = null

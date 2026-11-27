@@ -180,3 +180,12 @@ test('the reader fetch carries its own size-scaled deadline, not the 10 s reques
   assert.equal(readerFetchTimeoutMs(25 * 1024 * 1024), 130_000)
   assert.equal(readerFetchTimeoutMs(1e12), 300_000)
 })
+
+test('a refused other-origin upload names both origins and nothing more of the URL', async () => {
+  fetched.length = 0
+  const url = `https://imac.example.test:8443/api/file?path=${encodeURIComponent(UPLOAD)}`
+  const all = JSON.stringify(await resolveInboxMessage(await event(readerFetchRef, 9111, { att: { name: 'elsewhere.bin', url } }), resolvers))
+  assert.match(all, /elsewhere\.bin \(not delivered: the attachment is on https:\/\/imac\.example\.test:8443, not this reader's fleet server http:\/\/127\.0\.0\.1:1; not fetched\)/, all)
+  assert.doesNotMatch(all, /api\/file|uploads/)
+  assert.deepEqual(fetched, [])
+})
