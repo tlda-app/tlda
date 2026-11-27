@@ -1023,8 +1023,8 @@ test('a hosted-adapter recipient reads a chatted file through its attachment too
     const stale = await upload('stale-attachment.bin', randomBytes(64))
     writeFileSync(stale.value.path, randomBytes(64))
     const foreign = { ...good.attachment, name: 'foreign-attachment.bin', url: 'http://127.0.0.2:9' + new URL(good.attachment.url).pathname + new URL(good.attachment.url).search }
-    const sent = await rpc('chat', { from: 'fleet:test-sender', to: WORKER, message: 'files {{att:0}} {{att:1}} {{att:2}} {{att:3}}', _tempId: 'hosted-attach',
-      inline_attachments: [{ ...good.attachment, id: 0 }, { ...expired.attachment, id: 1 }, { ...stale.attachment, id: 2 }, { ...foreign, id: 3 }] })
+    const sent = await rpc('chat', { from: 'fleet:test-sender', to: WORKER, message: 'files {{att:0}} {{att:1}} {{att:2}} {{att:3}} {{att:4}}', _tempId: 'hosted-attach',
+      inline_attachments: [{ ...good.attachment, id: 0 }, { ...expired.attachment, id: 1 }, { ...stale.attachment, id: 2 }, { ...foreign, id: 3 }, { ...good.attachment, url: good.value.url, id: 4 }] })
     const eventId = sent.event_ids[0]
 
     // Honest state: the server did not deliver, says how the recipient reads it, and raises no failure.
@@ -1043,6 +1043,11 @@ test('a hosted-adapter recipient reads a chatted file through its attachment too
     assert.ok(blob.equals(dummy))
     assert.equal(sha256(blob), good.attachment.sha256)
     assert.deepEqual({ ...read.body.result.structuredContent }, { event_id: eventId, attachment_id: 0, name: 'dummy-attachment.bin', mimeType: 'application/octet-stream', size: 4096, sha256: good.attachment.sha256 })
+    // A relative /api/file URL, as /api/upload returns it, names this server.
+    assert.match(good.value.url, /^\/api\/file\?/)
+    const relative = await call(d.env.CLOUD_WORKER_TOKEN, 'attachment', { event_id: eventId, attachment_id: 4 })
+    assert.equal(relative.body.error, undefined, JSON.stringify(relative.body.error))
+    assert.ok(Buffer.from(relative.body.result.content.find(block => block.type === 'resource').resource.blob, 'base64').equals(dummy))
     const bridge = createHostedBridge({ server: d.base, thread: SESSION, token: d.env.CLOUD_WORKER_TOKEN })
     await bridge.handle({ method: 'initialize', params: { protocolVersion: '2025-06-18' } })
     const bridged = await bridge.handle({ method: 'tools/call', params: { name: 'attachment', arguments: { event_id: eventId, attachment_id: 0 } } })

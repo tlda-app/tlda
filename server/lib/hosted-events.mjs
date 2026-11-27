@@ -400,8 +400,9 @@ export function createHostedEvents(config, { fleetStore, fleetSearchStore, envir
     if (!/^[a-f0-9]{64}$/.test(attachment.sha256 || '')) refuse('it carries no sha256 to verify its bytes against')
     let file
     try {
-      const url = new URL(attachment.url)
       const origins = (attachmentFiles.serverOrigins || []).map(origin => new URL(origin).origin)
+      // A relative /api/file URL (what /api/upload returns) names this server.
+      const url = new URL(attachment.url, origins[0])
       if (!origins.includes(url.origin) || url.pathname !== '/api/file') throw new Error('foreign')
       file = path.resolve(url.searchParams.get('path') || '')
     } catch { refuse('it is not an upload on this server') }
