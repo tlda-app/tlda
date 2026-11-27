@@ -62,12 +62,14 @@ export async function endLineInventory({ serverUrl, headers = {}, fetchImpl = fe
             }
           }
           const companion = companions.get(entry.path)
+          // A row with an error has no verdict: its line count is not of the bytes the map cites.
+          const error = companion.error
+            || (entry.sha256 && companion.sha256 !== entry.sha256 ? 'companion bytes differ from the bytes the map cites' : null)
           rows.push({
             project: project.name, target, page: Number(page), label: entry.label, path: entry.path,
             startLine: entry.startLine, endLine: entry.endLine, physicalLines: companion.lines ?? null,
-            affected: companion.lines == null ? null : entry.endLine > companion.lines,
-            ...(companion.error ? { error: companion.error } : {}),
-            ...(companion.sha256 && entry.sha256 && companion.sha256 !== entry.sha256 ? { error: 'companion bytes differ from the bytes the map cites' } : {}),
+            affected: error ? null : entry.endLine > companion.lines,
+            ...(error ? { error } : {}),
           })
         }
       }

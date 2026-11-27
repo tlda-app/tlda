@@ -77,5 +77,19 @@ test('a companion that differs from the cited bytes is reported, not judged sile
     const { rows } = await endLineInventory({ serverUrl: 'http://sandbox.example', fetchImpl, projects: ['new-paper'] })
     assert.equal(rows.length, 1)
     assert.equal(rows[0].error, 'companion bytes differ from the bytes the map cites')
+    assert.equal(rows[0].affected, null, 'a row with an error carries no verdict')
   } finally { maps['new-paper'] = saved }
+})
+
+test('an unreadable companion is an error row with no verdict', async () => {
+  const { fetchImpl } = server()
+  const saved = maps['old-paper']
+  maps['old-paper'] = { leanReading: { ...saved.leanReading, pages: { 2: [{ ...entry('thm:a', 3), path: 'Missing.lean' }] } } }
+  try {
+    const { rows } = await endLineInventory({ serverUrl: 'http://sandbox.example', fetchImpl, projects: ['old-paper'] })
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0].error, `companion unreadable at ${REV} (HTTP 404)`)
+    assert.equal(rows[0].affected, null)
+    assert.equal(rows[0].physicalLines, null)
+  } finally { maps['old-paper'] = saved }
 })
