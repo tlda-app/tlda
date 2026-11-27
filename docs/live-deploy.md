@@ -125,9 +125,13 @@ quietWindows:
 No `quietWindows`, or no windows, refuses nothing, on any machine. An operation
 is refused only while the time is inside a window, from `start` up to but not
 including `end`, in `timeZone`. A window crossing midnight is written as two
-windows. A `server.yaml` that does not load refuses rather than reading as no
-windows. The refusal is HTTP 423 `ERR_TEACHING_WINDOW`; it names the operation,
-the quiet window and the file it came from, and that nothing was changed.
+windows. Only the `quietWindows` key is read for this: a mistake anywhere else
+in `server.yaml` refuses nothing. A `quietWindows` that does not load means no
+windows, with a warning that names the file, the key and the error; it refuses
+nothing, with or without the override. The refusal is HTTP 423
+`ERR_TEACHING_WINDOW`; it names the operation, the instant it was evaluated (in
+the window's zone and in UTC), the quiet window and the file it came from, and
+that nothing was changed.
 
 Each check reads `server.yaml` on the machine that makes it, when it is made.
 The server checks the HTTP rebuild and source-owner routes, the link history
@@ -138,10 +142,12 @@ refused. A source push whose operation is missing or unknown is treated as an
 explicit operation, not as an edit: outside a window it is admitted, inside one
 it is refused unless overridden.
 
-`/api/health` reports `quietWindow`: `{ active }`, the window the time is
-inside or null, or `{ error }` when the setting does not load. Before its first
-write, a client reads it and refuses while the server is inside a window, so a
-refused command changes nothing: the CLI's link, create, add, push, scratch,
+`/api/health` reports `quietWindow`: `active`, the window the time is inside or
+null; `evaluatedAt`, the instant it was evaluated; `local`, that instant in the
+window's zone while one is active; and `warning` when the setting does not
+load. Before its first write, a client reads it and refuses while the server is
+inside a window, naming the command that was run, the server it read and the
+instant, so a refused command changes nothing: the CLI's link, add, push, scratch,
 move, book link-manifest, build and classroom setup, and the daemon's link,
 rebuild and publish. When the state cannot be read (the request fails, or an
 older server does not report it), the client proceeds and the server enforces
@@ -153,10 +159,11 @@ The override is a plain flag, logged with the operation:
 `--quiet-window-override` for the CLI and the guard command,
 `quietWindowOverride` for the MCP `build` and `rebuild_accepted_revision` tools,
 and `X-Tlda-Quiet-Window-Override: true` over HTTP, which daemon Git pushes
-carry the same way. From an older sender, `X-Tlda-Teaching-Override: true` and
-`--teaching-override` count as the override, and an
-`X-Tlda-Teaching-Message-Id` header or `--teaching-message-id` argument is
-accepted and ignored.
+carry the same way. From an older sender, the server still counts an
+`X-Tlda-Teaching-Override: true` header as the override and ignores an
+`X-Tlda-Teaching-Message-Id` header. The CLI refuses the removed
+`--teaching-override` and `--teaching-message-id` flags by name, and the guard
+command does not accept `--teaching-override`.
 
 ## What the hook does, in order
 

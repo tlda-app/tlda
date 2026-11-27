@@ -50,13 +50,12 @@ for (const symlink of [false, true]) test(`the direct teaching command reads qui
   writeFileSync(join(scratch, 'server.yaml'), 'quietWindows:\n  timeZone: UTC\n  windows:\n    - { days: [Sun, Mon, Tue, Wed, Thu, Fri, Sat], start: "00:00", end: "23:59" }\n')
   result = run()
   assert.equal(result.status, 1, result.stderr)
-  assert.match(result.stderr, /config-apply was refused: it is inside the quiet window/)
+  assert.match(result.stderr, /config-apply was refused: at \w{3} \d\d:\d\d \(UTC\), evaluated [\dT:.Z-]+, it is inside the quiet window/)
   result = run('--quiet-window-override')
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stderr, /allowed by the quiet-window override/)
-  // An older caller's flag is the same override, and its message ID is accepted.
+  // The older flag is gone: it is no override.
   result = run('--teaching-override')
-  assert.equal(result.status, 0, result.stderr)
-  result = run('--teaching-override', '--teaching-message-id', '42')
-  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(result.stderr, /config-apply was refused/)
 })

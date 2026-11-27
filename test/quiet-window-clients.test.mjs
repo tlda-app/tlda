@@ -24,17 +24,22 @@ test('the pre-check refuses inside a window before anything, and proceeds when t
   const log = line => logged.push(line)
   let reads = 0
   const read = state => async () => { reads++; return state }
-  await assert.rejects(requireServerQuietWindowClear('relink', { target: 'deck', readState: read({ active: ACTIVE }), log }), error =>
-    error.status === 423 && error.message === 'relink of deck was refused before anything was changed: the server is inside the quiet window Tue 10:00-11:15 (America/New_York). To run it anyway, pass --quiet-window-override.')
+  const inside = { active: ACTIVE, evaluatedAt: '2026-12-01T15:30:00.000Z', local: 'Tue 10:30 (America/New_York)' }
+  await assert.rejects(requireServerQuietWindowClear('relink', { command: 'tlda project add', target: 'deck', server: 'server http://127.0.0.1:1', readState: read(inside), log }), error =>
+    error.status === 423 && error.message === 'tlda project add of deck was refused before anything was changed: server http://127.0.0.1:1 reported, at Tue 10:30 (America/New_York), evaluated 2026-12-01T15:30:00.000Z, that it is inside the quiet window Tue 10:00-11:15 (America/New_York). To run it anyway, pass --quiet-window-override.')
   assert.equal(await requireServerQuietWindowClear('relink', { readState: read({ active: null }), log }), 'clear')
   reads = 0
   assert.equal(await requireServerQuietWindowClear('relink', { override: true, readState: read({ active: ACTIVE }), log }), 'override')
   assert.equal(reads, 0, 'the override does not need the state')
-  await assert.rejects(requireServerQuietWindowClear('rebuild', { readState: read({ error: 'server.yaml is malformed: x' }), log }), /refused before anything was changed: the server's quietWindows setting does not load/)
+  // A setting that does not load is no windows: logged, never refused.
+  const warning = 'quiet windows are off: key quietWindows in /x/server.yaml does not load (bad zone); nothing is refused until it does'
+  assert.equal(await requireServerQuietWindowClear('rebuild', { readState: read({ active: null, warning }), log }), 'clear')
+  assert.ok(logged.some(line => line.endsWith(warning)), 'the warning is passed on')
+  assert.equal(await requireServerQuietWindowClear('rebuild', { readState: read({ error: 'server.yaml is malformed: x' }), log }), 'clear', 'an earlier server\'s error report is not a refusal')
   // An older server reports no state, and an unreachable one cannot be read: proceed.
   assert.equal(await requireServerQuietWindowClear('rebuild', { readState: read(undefined), log }), 'unreported')
   assert.equal(await requireServerQuietWindowClear('rebuild', { readState: async () => { throw new Error('ECONNREFUSED') }, log }), 'unread')
-  assert.ok(logged.some(line => /could not be read from the server \(ECONNREFUSED\); proceeding, and the server enforces/.test(line)))
+  assert.ok(logged.some(line => /could not be read from the server at \d{4}-[\d-]+T[\d:.]+Z \(ECONNREFUSED\); proceeding, and the server enforces/.test(line)))
 })
 
 test('a later quiet-window refusal names what was already changed; other errors pass through', () => {
@@ -45,6 +50,8 @@ test('a later quiet-window refusal names what was already changed; other errors 
   assert.equal(namingEarlierChanges(refusal, []), refusal, 'nothing changed: the refusal stands as it is')
   const other = Object.assign(new Error('Project not found'), { status: 404 })
   assert.equal(namingEarlierChanges(other, ['POST /api/projects']), other)
+  const locked = Object.assign(new Error('Slide #s1 is locked; the quiet window of review is over'), { status: 423 })
+  assert.equal(namingEarlierChanges(locked, ['POST /api/projects']), locked, 'another 423 is not a quiet-window refusal')
 })
 
 test('daemon Git pushes carry the quiet-window override header and no message ID', () => {
@@ -97,7 +104,7 @@ test('the real CLI reads the running server\'s quiet window and refuses before i
   assert.equal((await health()).active.start, '00:00', 'the server reports the window it is inside')
   const refused = cli('build', 'quiet-window-demo')
   assert.equal(refused.status, 1, refused.stdout + refused.stderr)
-  assert.match(refused.stderr, /rebuild was refused before anything was changed: the server is inside the quiet window Sun, Mon, Tue, Wed, Thu, Fri, Sat 00:00-23:59 \(UTC\)\. To run it anyway, pass --quiet-window-override\./)
+  assert.match(refused.stderr, new RegExp(`tlda build was refused before anything was changed: server ${origin.replace(/[.]/g, '\\.')} reported, at \\w{3} \\d\\d:\\d\\d \\(UTC\\), evaluated \\d{4}-[\\d-]+T[\\d:.]+Z, that it is inside the quiet window Sun, Mon, Tue, Wed, Thu, Fri, Sat 00:00-23:59 \\(UTC\\)\\. To run it anyway, pass --quiet-window-override\\.`))
 
   // The override, and a server with no windows, each get past the check to the
   // command's next step, the daemon's rebuild, which fails here for its own
@@ -110,5 +117,13 @@ test('the real CLI reads the running server\'s quiet window and refuses before i
     assert.doesNotMatch(result.stdout + result.stderr, /quiet window/, `${label}: not refused for a quiet window`)
     assert.match(result.stdout + result.stderr, /local daemon project-rebuild failed/, `${label}: the command reached the daemon rebuild`)
   }
-  assert.deepEqual(await health(), { active: null }, 'with no windows the server reports none')
+  const none = await health()
+  assert.equal(none.active, null, 'with no windows the server reports none')
+  assert.equal(none.warning, undefined)
+  assert.match(none.evaluatedAt, /^\d{4}-[\d-]+T[\d:.]+Z$/)
+  // An old flag is refused by name, not left to turn its value into a project name.
+  const old = cli('build', '--teaching-message-id', '123')
+  assert.equal(old.status, 1)
+  assert.match(old.stderr, /--teaching-override was removed|--teaching-message-id was removed; quiet windows take --quiet-window-override, with no message ID/)
+  assert.doesNotMatch(old.stdout + old.stderr, /\b123\b.*not found|project 123/i)
 })

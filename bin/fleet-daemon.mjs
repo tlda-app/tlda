@@ -912,7 +912,7 @@ function assertLinkNamesThisDaemonsServer(project, named) {
 // window on the push itself; this keeps a refused RPC from changing anything.
 function daemonQuietWindowPrecheck(operation, project, teaching = {}) {
   return requireServerQuietWindowClear(operation, {
-    override: teaching.override === true, target: project,
+    override: teaching.override === true, target: project, server: `server ${SERVER}`,
     readState: async () => (await daemonApi('GET', '/api/health'))?.quietWindow,
     log: message => log.warn(message),
   })

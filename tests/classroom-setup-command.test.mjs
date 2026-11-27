@@ -47,7 +47,9 @@ function classroomServer({ withInstructorToken = true, existingRole = 'instructo
       res.setHeader('content-type', 'application/json')
       if (req.method === 'GET' && req.url === '/api/health') {
         // What a current server reports; setup reads it before its first write.
-        res.end(JSON.stringify({ ok: true, quietWindow: { active: quietWindow } }))
+        res.end(JSON.stringify({ ok: true, quietWindow: quietWindow
+          ? { active: quietWindow, evaluatedAt: '2026-12-01T15:30:00.000Z', local: 'Tue 10:30 (America/New_York)' }
+          : { active: null, evaluatedAt: '2026-12-01T15:30:00.000Z' } }))
       } else if (req.url?.includes('/source-room/files')) {
         res.statusCode = 500
         res.end(JSON.stringify({ error: 'source-room snapshot path must not be used by classroom setup' }))
@@ -453,7 +455,7 @@ test('inside a quiet window setup refuses before rendering, classroom records or
       '--work-dir', join(root, 'render-must-not-exist'),
     ])
     assert.notEqual(result.code, 0)
-    assert.match(result.stderr, /relink was refused before anything was changed: the server is inside the quiet window Tue 10:00-11:15 \(America\/New_York\)/)
+    assert.match(result.stderr, /tlda classroom setup was refused before anything was changed: server http:\/\/127\.0\.0\.1:\d+ reported, at Tue 10:30 \(America\/New_York\), evaluated 2026-12-01T15:30:00\.000Z, that it is inside the quiet window Tue 10:00-11:15 \(America\/New_York\)/)
     assert.equal(fs.existsSync(join(root, 'render-must-not-exist')), false)
     assert.deepEqual(fixture.requests.map(req => `${req.method} ${req.url}`), ['GET /api/health'], 'only the quiet-window state was read')
   } finally {

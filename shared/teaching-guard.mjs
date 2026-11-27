@@ -1,23 +1,46 @@
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { CONFIG_DIR, loadServerConfig } from './config.mjs'
-import { activeTeachingWindow } from './teaching-window.mjs'
+import { parse as parseYaml } from 'yaml'
+import { CONFIG_DIR } from './config.mjs'
+import { activeTeachingWindow, validateTeachingWindows } from './teaching-window.mjs'
 
 const SERVER_YAML = join(CONFIG_DIR, 'server.yaml')
 
 /**
- * The `quietWindows` setting of this machine's server.yaml. A machine with
- * no server.yaml has no windows. A server.yaml that does not load throws:
- * an unreadable setting is not read as "no windows".
+ * The `quietWindows` setting of this machine's server.yaml, read on its own:
+ * `{ setting, warning }`. Only that key decides anything; the rest of the file
+ * is never validated here, so a mistake elsewhere refuses nothing. No file, no
+ * key, or a key that does not load all mean no windows. A key that does not
+ * load comes back with a warning naming the file, the key and the error.
  */
+export function readQuietWindows() {
+  if (!existsSync(SERVER_YAML)) return { setting: null }
+  try {
+    const document = parseYaml(readFileSync(SERVER_YAML, 'utf8'))
+    const value = document && typeof document === 'object' ? document.quietWindows : undefined
+    if (value === undefined || value === null) return { setting: null }
+    return { setting: validateTeachingWindows(value, SERVER_YAML) }
+  } catch (error) {
+    return { setting: null, warning: `quiet windows are off: key quietWindows in ${SERVER_YAML} does not load (${error.message}); nothing is refused until it does` }
+  }
+}
+
+/** The configured windows, or null; see readQuietWindows. */
 export function configuredTeachingWindows() {
-  if (!existsSync(SERVER_YAML)) return null
-  return loadServerConfig().quietWindows || null
+  return readQuietWindows().setting
 }
 
 function describe(window) {
   return `${window.days.join(', ')} ${window.start}-${window.end} (${window.timeZone})`
+}
+
+/** `now` as the window's own zone shows it, e.g. "Tue 10:42 (America/New_York)". */
+function localInstant(now, timeZone) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+    timeZone, weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(now).map(part => [part.type, part.value]))
+  return `${parts.weekday} ${parts.hour}:${parts.minute} (${timeZone})`
 }
 
 /**
@@ -28,25 +51,28 @@ function describe(window) {
  */
 export async function requireTeachingOperation(operation, { override = false, target = '', windows, now = new Date() } = {}) {
   const log = verdict => console.warn(`${now.toISOString()} quiet-window guard operation=${operation} target=${JSON.stringify(target)} ${verdict}`)
-  let window
+  let window, warning
   try {
     if (typeof override !== 'boolean') throw new Error('the quiet-window override must be true or false')
-    window = activeTeachingWindow(windows === undefined ? configuredTeachingWindows() : windows, now)
+    let setting = windows
+    if (windows === undefined) ({ setting, warning } = readQuietWindows())
+    window = activeTeachingWindow(setting, now)
   } catch (error) {
     log(`REFUSED: ${error.message}`)
     throw Object.assign(error, { code: 'ERR_TEACHING_WINDOW', status: 423 })
   }
   if (!window) {
-    const receipt = 'allowed: not inside a quiet window'
+    const receipt = warning ? `allowed: ${warning}` : 'allowed: not inside a quiet window'
     log(receipt)
     return receipt
   }
+  const at = `at ${localInstant(now, window.timeZone)}, evaluated ${now.toISOString()}`
   if (override) {
-    const receipt = `allowed by the quiet-window override, inside the quiet window ${describe(window)}`
+    const receipt = `allowed by the quiet-window override, ${at}, inside the quiet window ${describe(window)}`
     log(receipt)
     return receipt
   }
-  const error = new Error(`${operation}${target ? ` of ${target}` : ''} was refused: it is inside the quiet window ${describe(window)} set in quietWindows of ${SERVER_YAML}. Nothing was changed. To run it anyway, pass the quiet-window override (tlda: --quiet-window-override; HTTP: X-Tlda-Quiet-Window-Override: true).`)
+  const error = new Error(`${operation}${target ? ` of ${target}` : ''} was refused: ${at}, it is inside the quiet window ${describe(window)} set in quietWindows of ${SERVER_YAML}. Nothing was changed. To run it anyway, pass the quiet-window override (tlda: --quiet-window-override; HTTP: X-Tlda-Quiet-Window-Override: true).`)
   log(`REFUSED: ${error.message}`)
   throw Object.assign(error, { code: 'ERR_TEACHING_WINDOW', status: 423 })
 }
@@ -73,13 +99,22 @@ export async function requireSourceOperation(operation, teaching = {}, target = 
 }
 
 /**
- * The quiet-window state the server reports in /api/health: `{ active }`,
- * the window the time is inside or null, or `{ error }` when the setting does
- * not load.
+ * The quiet-window state the server reports in /api/health: `active`, the
+ * window the time is inside or null; `evaluatedAt`, the instant it was
+ * evaluated; `local`, that instant in the window's zone while one is active;
+ * and `warning` when the setting does not load (which means no windows).
  */
 export function quietWindowState(now = new Date()) {
-  try { return { active: activeTeachingWindow(configuredTeachingWindows(), now) } }
-  catch (error) { return { error: error.message } }
+  const { setting, warning } = readQuietWindows()
+  let active = null
+  try { active = activeTeachingWindow(setting, now) } catch (error) {
+    return { active: null, evaluatedAt: now.toISOString(), warning: `quiet windows are off: key quietWindows in ${SERVER_YAML} could not be evaluated (${error.message}); nothing is refused until it can` }
+  }
+  return {
+    active, evaluatedAt: now.toISOString(),
+    ...(active ? { local: localInstant(now, active.timeZone) } : {}),
+    ...(warning ? { warning } : {}),
+  }
 }
 
 /**
@@ -89,22 +124,24 @@ export function quietWindowState(now = new Date()) {
  * fails, or an older server does not report it -- the client proceeds, and the
  * server still enforces the window on the operation itself.
  */
-export async function requireServerQuietWindowClear(operation, { override = false, target = '', readState, log = message => console.warn(message) }) {
+export async function requireServerQuietWindowClear(operation, { override = false, target = '', command = operation, server = 'the server', readState, log = message => console.warn(message), now = () => new Date() }) {
   if (override === true) return 'override'
   let state
+  const readAt = now().toISOString()
   try { state = await readState() } catch (error) {
-    log(`quiet-window state could not be read from the server (${error.message}); proceeding, and the server enforces any quiet window on ${operation} itself`)
+    log(`quiet-window state could not be read from ${server} at ${readAt} (${error.message}); proceeding, and the server enforces any quiet window on ${operation} itself`)
     return 'unread'
   }
   if (!state || typeof state !== 'object') {
-    log(`the server does not report its quiet-window state; proceeding, and the server enforces any quiet window on ${operation} itself`)
+    log(`${server} does not report its quiet-window state (read at ${readAt}); proceeding, and the server enforces any quiet window on ${operation} itself`)
     return 'unreported'
   }
-  if (state.error) {
-    throw Object.assign(new Error(`${operation}${target ? ` of ${target}` : ''} was refused before anything was changed: the server's quietWindows setting does not load (${state.error}).`), { code: 'ERR_TEACHING_WINDOW', status: 423 })
-  }
+  // A setting that does not load means no windows: reported, never refused.
+  // (`error` is what an earlier server of this series reported.)
+  if (state.warning || state.error) log(`${server} at ${readAt}: ${state.warning || state.error}`)
   if (state.active) {
-    throw Object.assign(new Error(`${operation}${target ? ` of ${target}` : ''} was refused before anything was changed: the server is inside the quiet window ${describe(state.active)}. To run it anyway, pass --quiet-window-override.`), { code: 'ERR_TEACHING_WINDOW', status: 423 })
+    const when = state.local ? `at ${state.local}, evaluated ${state.evaluatedAt}` : `read at ${readAt}`
+    throw Object.assign(new Error(`${command}${target ? ` of ${target}` : ''} was refused before anything was changed: ${server} reported, ${when}, that it is inside the quiet window ${describe(state.active)}. To run it anyway, pass --quiet-window-override.`), { code: 'ERR_TEACHING_WINDOW', status: 423 })
   }
   return 'clear'
 }
@@ -114,18 +151,17 @@ export async function requireServerQuietWindowClear(operation, { override = fals
  * already changed named in front of it. Any other error is returned as it is.
  */
 export function namingEarlierChanges(error, changes) {
-  const refusal = error?.code === 'ERR_TEACHING_WINDOW' || error?.status === 423 || /quiet window/.test(error?.message || '')
+  const refusal = error?.code === 'ERR_TEACHING_WINDOW'
+    || /was refused(?: before anything was changed)?: .*inside the quiet window /.test(error?.message || '')
   if (!refusal || !changes.length) return error
   return Object.assign(new Error(`Already changed before this refusal: ${changes.join('; ')}. ${error.message}`), { code: error.code, status: error.status, cause: error })
 }
 
 // Run as a command: `node shared/teaching-guard.mjs <operation> [--quiet-window-override]`.
-// An older caller's `--teaching-override` is the same flag, and its
-// `--teaching-message-id <id>` is accepted and ignored.
 // Node's stdin marker is not an executable filename to resolve.
 if (process.argv[1] && process.argv[1] !== '-' && import.meta.url === pathToFileURL(realpathSync(resolve(process.argv[1]))).href) {
   const [, , operation, ...args] = process.argv
   try {
-    await requireTeachingOperation(operation, { override: args.includes('--quiet-window-override') || args.includes('--teaching-override') })
+    await requireTeachingOperation(operation, { override: args.includes('--quiet-window-override') })
   } catch (error) { process.stderr.write(`${error.message}\n`); process.exitCode = 1 }
 }

@@ -1210,7 +1210,7 @@ async function cmdBookEdit() {
  * attaches to that branch rather than refusing, which is the same rule one level down.
  */
 async function cmdBookLinkManifest() {
-  await cliQuietWindowPrecheck('base-propagation')
+  await cliQuietWindowPrecheck('base-propagation', 'tlda book link-manifest')
   const dirArg = getPositional(1) || '.'
   let dir
   try {
@@ -1326,7 +1326,7 @@ function runGitForBookLink(cwd, args) {
 }
 
 async function cmdScratch() {
-  await cliQuietWindowPrecheck('relink')
+  await cliQuietWindowPrecheck('relink', 'tlda project scratch')
   const filePath = getPositional(0)
   if (!filePath) {
     console.error('Usage: tlda project scratch <file.md> [--title "Title"]')
@@ -1384,7 +1384,7 @@ async function cmdScratch() {
 }
 
 async function cmdCreate() {
-  await cliQuietWindowPrecheck('relink')
+  await cliQuietWindowPrecheck('relink', 'tlda project link')
   const name = getPositional(0)
   const rootArgs = getPositionals().slice(1)
   const restore = hasFlag('restore')
@@ -1807,7 +1807,7 @@ async function cmdCreate() {
 }
 
 async function cmdPush() {
-  await cliQuietWindowPrecheck('relink')
+  await cliQuietWindowPrecheck('relink', 'tlda project push')
   const name = getPositional(0) || await inferProjectName()
   if (!name) exitNotLinkedHere('tlda project push <name>')
 
@@ -1913,7 +1913,7 @@ async function cmdUnlink() {
  * whose tree already equals the branch's submits nothing.
  */
 async function cmdProjectAdd() {
-  await cliQuietWindowPrecheck('relink')
+  await cliQuietWindowPrecheck('relink', 'tlda project add')
   const files = getPositionals()
   if (!files.length) {
     console.error('Usage: tlda project add <file> [file ...] [--project <name>] [--from <branch>]')
@@ -4247,7 +4247,7 @@ async function cmdBuild() {
     }
     return
   }
-  await cliQuietWindowPrecheck('rebuild')
+  await cliQuietWindowPrecheck('rebuild', 'tlda build')
   const name = getPositional(0) || await inferProjectName()
   if (!name) exitNotLinkedHere('tlda build <name>')
   if (hasFlag('accepted-revision')) {
@@ -4569,7 +4569,7 @@ async function cmdClassroomSetup() {
     console.log(COMMAND_HELP.classroom)
     return
   }
-  await cliQuietWindowPrecheck('relink')
+  await cliQuietWindowPrecheck('relink', 'tlda classroom setup')
   const courseId = requiredClassroomSetupFlag('course')
   const courseTitle = requiredClassroomSetupFlag('course-title')
   const instructorTokenFile = getFlag('instructor-token-file')
@@ -5110,7 +5110,7 @@ async function fetchAgentsByExactCwd(cwd, { apiImpl = api } = {}) {
 }
 
 async function cmdMoveProject() {
-  if (!hasFlag('dry-run')) await cliQuietWindowPrecheck('relink')
+  if (!hasFlag('dry-run')) await cliQuietWindowPrecheck('relink', 'tlda project move')
   const name = getPositional(0) || await inferProjectName()
   const targetConfig = getPositional(1)
   if (!name || !targetConfig) {
@@ -5952,6 +5952,11 @@ async function callLocalDaemonLifecycle(op, params = {}, { socketPath = FLEET_DA
 }
 
 function cliTeachingOverride() {
+  // Removed flags are refused by name: left unrecognised, a removed value flag
+  // would leave its value behind as a positional argument (a project name).
+  for (const removed of ['teaching-override', 'teaching-message-id']) {
+    if (hasFlag(removed)) throw new Error(`--${removed} was removed; quiet windows take --quiet-window-override, with no message ID`)
+  }
   if (args.filter(value => value === '--quiet-window-override').length > 1) throw new Error('duplicate --quiet-window-override')
   return { override: hasFlag('quiet-window-override') }
 }
@@ -5964,8 +5969,11 @@ function cliTeachingHeaders() {
 // window, unless --quiet-window-override is given. The server enforces the
 // window on the operation itself too; this keeps a refused command from
 // changing anything first.
-async function cliQuietWindowPrecheck(operation) {
+// `command` is what the person ran, for the refusal; `operation` decides.
+async function cliQuietWindowPrecheck(operation, command) {
   return requireServerQuietWindowClear(operation, {
+    command,
+    server: `server ${getServer()}`,
     override: cliTeachingOverride().override,
     readState: async () => (await api('GET', '/api/health', null, { timeoutMs: 10000 }))?.quietWindow,
   })

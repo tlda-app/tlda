@@ -2,7 +2,6 @@ import { parseDurationMs } from './inbox-attention.mjs'
 import { isAbsoluteRoot } from './runtime-root.mjs'
 import { validateHostedEventsConfig } from './hosted-events-config.mjs'
 import { validateCloudMachinesConfig } from './cloud-session-identity.mjs'
-import { validateTeachingWindows } from './teaching-window.mjs'
 
 function isRecord(value) {
   return !!value && typeof value === 'object' && !Array.isArray(value)
@@ -212,8 +211,10 @@ export const SERVER_CONFIG_TOP_LEVEL_KEYS = Object.freeze([
   // docs/chat-linters.md.
   'chatLinters',
   // When source, build and configuration operations are refused unless
-  // overridden: `{ timeZone, windows: [{ days, start, end }] }`, validated by
-  // shared/teaching-window.mjs. Absent, or no windows, refuses nothing.
+  // overridden: `{ timeZone, windows: [{ days, start, end }] }`. Read and
+  // validated only by shared/teaching-guard.mjs, so a value that does not load
+  // means no windows (with a warning) rather than a server.yaml that does not
+  // load. Absent, or no windows, refuses nothing.
   'quietWindows',
 ])
 
@@ -389,7 +390,6 @@ export function validateServerConfigTopLevel(root, label = 'server config') {
     throw new Error(`${label}: "primaryBook" must be a nonempty string naming a project`)
   }
   if (config.timezone !== undefined) validateTimeZone(config.timezone, label)
-  if (config.quietWindows !== undefined) validateTeachingWindows(config.quietWindows, label)
   if (config.telemetryUrl !== undefined) validateTelemetryUrl(config.telemetryUrl, label)
   if (config.deepgramBridgeUrl !== undefined) validateWebSocketUrl(config.deepgramBridgeUrl, 'deepgramBridgeUrl', label)
   if (config.deepgramDirectUrl !== undefined) validateWebSocketUrl(config.deepgramDirectUrl, 'deepgramDirectUrl', label)
