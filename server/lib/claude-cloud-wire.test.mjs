@@ -966,12 +966,13 @@ test('a file chatted to a daemonless cloud agent is read by its own session, ver
   }
 })
 
-test('a hosted-adapter recipient reads a chatted file through its attachment tool; a binding not shown it and bad uploads fail closed', { timeout: 60000 }, async () => {
+test('a hosted-adapter recipient reads a chatted file through its attachment tool; a fleetRead binding reads it too; a binding that cannot read it and bad uploads fail closed', { timeout: 60000 }, async () => {
   const d = await deployment()
   const { createHash } = await import('node:crypto')
   const { unlinkSync } = await import('node:fs')
-  const OUTSIDER = 'fleet:hosted-outsider'
+  const OUTSIDER = 'fleet:hosted-outsider', HISTORIAN = 'fleet:hosted-historian'
   d.env.OUTSIDER_TOKEN = randomBytes(32).toString('hex')
+  d.env.HISTORIAN_TOKEN = randomBytes(32).toString('hex')
   const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
   const call = async (token, tool, args) => {
     const response = await fetch(d.base + '/mcp/hosted', { method: 'POST', signal: AbortSignal.timeout(10000),
@@ -989,10 +990,12 @@ test('a hosted-adapter recipient reads a chatted file through its attachment too
   }
   const refOf = (eventId, agentId, id) => d.seed(async store => (await store.getEventById(eventId))?.metadata?.recipient_refs?.[agentId]?.attachments?.[String(id)] || null)
   try {
-    d.configure([d.binding(WORKER), { ...d.binding(OUTSIDER, 'session_outsider'), tokenEnv: 'OUTSIDER_TOKEN', claudeCloud: { mode: 'cli', accountContext: join(d.state, 'outsider-account') } }])
-    mkdirSync(join(d.state, 'outsider-account'))
+    // The historian has fleetRead: thread/search can show it any event, though its inbox shows none of these.
+    d.configure([d.binding(WORKER), { ...d.binding(OUTSIDER, 'session_outsider'), tokenEnv: 'OUTSIDER_TOKEN', claudeCloud: { mode: 'cli', accountContext: join(d.state, 'outsider-account') } },
+      { ...d.binding(HISTORIAN, 'session_historian'), tokenEnv: 'HISTORIAN_TOKEN', fleetRead: true, claudeCloud: { mode: 'cli', accountContext: join(d.state, 'historian-account') } }])
+    mkdirSync(join(d.state, 'outsider-account')); mkdirSync(join(d.state, 'historian-account'))
     await d.seed(async store => {
-      for (const id of [WORKER, OUTSIDER]) await store.upsertAgent({ id, friendly_name: id.slice(6), human: false, dead: false })
+      for (const id of [WORKER, OUTSIDER, HISTORIAN]) await store.upsertAgent({ id, friendly_name: id.slice(6), human: false, dead: false })
       await store.upsertAgent({ id: 'fleet:test-sender', friendly_name: 'test-sender', human: true })
     })
     const rpc = await d.start()
@@ -1040,9 +1043,18 @@ test('a hosted-adapter recipient reads a chatted file through its attachment too
       assert.equal(refused.body.result, undefined)
       assert.doesNotMatch(JSON.stringify(refused.body), /api\/file|127\.0\.0\.2/)
     }
-    // A valid binding whose inbox does not show the message is refused, though it names the event and attachment exactly.
+    // A fleetRead binding can read this event through thread, so it gets the file, verified, though its inbox does not show it.
+    assert.equal(await d.seed(store => store.inboxShowsEvent(eventId, HISTORIAN)), false)
+    const shownByThread = await call(d.env.HISTORIAN_TOKEN, 'thread', { message_id: eventId })
+    assert.equal(shownByThread.body.error, undefined, JSON.stringify(shownByThread.body))
+    const historian = await call(d.env.HISTORIAN_TOKEN, 'attachment', { event_id: eventId, attachment_id: 0 })
+    assert.equal(historian.body.error, undefined, JSON.stringify(historian.body.error))
+    assert.ok(Buffer.from(historian.body.result.content.find(block => block.type === 'resource').resource.blob, 'base64').equals(dummy))
+    const historianStale = await call(d.env.HISTORIAN_TOKEN, 'attachment', { event_id: eventId, attachment_id: 2 })
+    assert.match(historianStale.body.error?.message || '', /no longer match the sender's sha256/, 'safety checks still apply')
+    // A valid binding without fleetRead whose inbox does not show the message is refused, though it names the event and attachment exactly.
     const outsider = await call(d.env.OUTSIDER_TOKEN, 'attachment', { event_id: eventId, attachment_id: 0 })
-    assert.match(outsider.body.error?.message || '', /requires a message this inbox shows/)
+    assert.match(outsider.body.error?.message || '', /requires a message this binding can read/)
     assert.equal(outsider.body.result, undefined)
     const anonymous = await call(randomBytes(32).toString('hex'), 'attachment', { event_id: eventId, attachment_id: 0 })
     assert.equal(anonymous.status, 401)

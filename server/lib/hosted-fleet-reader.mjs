@@ -32,13 +32,17 @@ function preview(text) {
   return { text: value.slice(0, PREVIEW), text_truncated: value.length > PREVIEW }
 }
 
+// The one fleetRead gate: a binding that has it may read any fleet event
+// through thread or search. The hosted attachment tool asks the same question.
+export const hostedFleetReadAllowed = binding => binding?.fleetRead === true
+
 export function createHostedFleetReader({ fleetStore, fleetSearchStore, now = Date.now }) {
   function historyWorker() {
     if (!fleetSearchStore) throw new Error('Hosted history/search unavailable: the isolated search worker was not configured')
     return fleetSearchStore
   }
   async function tool(binding, name, args = {}) {
-    if (binding.fleetRead !== true) invalid('Fleet read access is not configured for this binding')
+    if (!hostedFleetReadAllowed(binding)) invalid('Fleet read access is not configured for this binding')
     if (!keys.has(name) || !args || typeof args !== 'object' || Array.isArray(args) || Object.keys(args).some(key => !keys.get(name).includes(key))) invalid('Invalid fleet read arguments')
     const limit = args.limit ?? 20
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) invalid('limit must be between 1 and 50')
@@ -97,5 +101,5 @@ export function createHostedFleetReader({ fleetStore, fleetSearchStore, now = Da
         agent_id: event.agent_id, task_id: event.task_id, ...preview(eventBodyMarkdown({ ...event, metadata: metadata(event.metadata) }, { limits: { arg: 600, result: 600 }, full: false })),
         detail: { message_id: event.id } })) }
   }
-  return { tool, tools: binding => binding.fleetRead === true ? HOSTED_FLEET_READ_TOOLS : [] }
+  return { tool, tools: binding => hostedFleetReadAllowed(binding) ? HOSTED_FLEET_READ_TOOLS : [] }
 }

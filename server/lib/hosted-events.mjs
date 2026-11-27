@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 import { hostedBindingOwner, ownerLabelDigest, ownerLabelRecipientId, validateHostedEventsConfig } from '../../shared/hosted-events-config.mjs'
 import { callbackUrl, postWebhook, signingKey, webhookHeaders } from './hosted-event-webhook.mjs'
-import { createHostedFleetReader } from './hosted-fleet-reader.mjs'
+import { createHostedFleetReader, hostedFleetReadAllowed } from './hosted-fleet-reader.mjs'
 import { createHostedMessaging } from './hosted-messaging.mjs'
 import { createClaudeCloudDispatcher, newestUnreadEvent } from './claude-cloud-dispatch.mjs'
 import { withOutputOption, withToolOutput } from '../../mcp-server/lib/tool-output.mjs'
@@ -383,14 +383,16 @@ export function createHostedEvents(config, { fleetStore, fleetSearchStore, envir
   }
   // A hosted recipient has no machine to materialize onto, so the bytes are
   // returned in the tool result. Access follows message visibility (tlda's
-  // rule, as for images): a bound consumer may read the files of any event its
-  // own inbox shows it. A hash, URL or event id alone is not access. Only a file in this
+  // rule, as for images): a bound consumer may read the files of any event it
+  // can read -- one its own inbox shows it, or, with fleetRead, any event
+  // thread or search would show it. A hash, URL or event id alone is not
+  // access. Only a file in this
   // server's upload directory, named by one of its own /api/file URLs, whose
   // bytes match the sender's sha256 and size, is returned. Everything else
   // is refused with the reason and no bytes.
   async function readAttachment(binding, eventId, attachmentId) {
     const event = await fleetStore.getEventById(eventId)
-    if (!event || !await fleetStore.inboxShowsEvent(eventId, binding.recipientId)) throw rpcError(-32602, 'attachment requires a message this inbox shows')
+    if (!event || !(hostedFleetReadAllowed(binding) || await fleetStore.inboxShowsEvent(eventId, binding.recipientId))) throw rpcError(-32602, 'attachment requires a message this binding can read')
     const attachment = (event.metadata?.inline_attachments || []).find(att => att?.id === attachmentId)
     if (!isMaterializableAttachment(attachment)) throw rpcError(-32602, `message ${eventId} has no file attachment ${attachmentId}`)
     const refuse = reason => { throw rpcError(-32602, `attachment ${attachment.name || attachmentId} on message ${eventId} not delivered: ${reason}`) }
