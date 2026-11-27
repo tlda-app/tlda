@@ -16,6 +16,7 @@ import { credentialFreeGitUrl, gitHttpInvocation, sourceOperationGitOptions } fr
 import { coalesceInflight } from '../shared/inflight-coalesce.mjs'
 import { parseActorTrailers } from '../shared/revision-actor-trailers.mjs'
 import { installSandboxPush } from './sandbox-push.mjs'
+import { renameLocalProjectName } from './project-name-rename.mjs'
 
 const defaultExecFile = promisify(execFileCb)
 const watchSourceTree = (root, onChange) => fs.watch(root, { recursive: true, persistent: true }, onChange)
@@ -1284,6 +1285,30 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     return { renamed: true, project, previousSourceDir: from, sourceDir: to, projects: affected.map(binding => binding.project) }
   }
 
+  // The daemon side of a project rename: this checkout's refs, work branch,
+  // `tlda` remote and binding key move to the new name (see
+  // project-name-rename.mjs). Its source synchronization must be stopped
+  // first; the rename RPC does that and restarts it. Re-running after a stop
+  // finishes the rename, so either name finds the binding.
+  async function renameProjectName(project, newName, { afterStep } = {}) {
+    for (const name of [project, newName]) {
+      if (runtimes.has(name) || starts.has(name) || movingProjects.has(name) || projectOperations.has(name)) {
+        throw new Error(`${name}: source synchronization is running on this checkout; it was not renamed`)
+      }
+    }
+    const item = record(project) || record(newName)
+    if (!item) throw new Error(`${project}: no linked checkout on this machine under "${project}" or "${newName}"`)
+    if (item.sourceOwner) throw new Error(`${project}: its checkout belongs to ${item.sourceOwner}; it is renamed with that project`)
+    const serverOverride = item.server || null
+    return renameLocalProjectName({
+      sourceDir: item.sourceDir, from: project, to: newName,
+      git: async args => (await rawExecFile('git', args, { cwd: item.sourceDir, encoding: 'utf8' })).stdout,
+      readBindings: load, writeBindings: save,
+      remoteUrl: projectRemoteUrl(newName, serverOverride), oldRemoteUrl: projectRemoteUrl(project, serverOverride),
+      credentialFree: credentialFreeGitUrl, afterStep,
+    })
+  }
+
   async function sync(projects = [], { prepareOnly = false } = {}) {
     const startedAt = Date.now()
     const byName = new Map(projects.map(project => [project.name, project]))
@@ -1732,6 +1757,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     bindSource,
     unbindSource,
     renameDirectory,
+    renameProjectName,
     sync,
     headChanged: (project, ...args) => withProjectOperation(project, () => headChanged(project, ...args)),
     pollRemote: (project, ...args) => withProjectOperation(project, () => pollRemote(project, ...args)),
