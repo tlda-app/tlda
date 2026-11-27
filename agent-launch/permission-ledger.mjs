@@ -149,7 +149,7 @@ function validateDaemonDefault(config = {}) {
   return config
 }
 
-function validateDaemonConfig(parsed, { validateDefault = true } = {}) {
+export function validateDaemonConfig(parsed, { validateDefault = true } = {}) {
   const root = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : parsed
   validateDaemonConfigTopLevel(root, 'daemon config')
   return validateDefault ? validateDaemonDefault(root) : root

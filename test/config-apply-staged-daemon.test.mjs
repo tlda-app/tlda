@@ -1,0 +1,322 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import test from 'node:test'
+
+const cli = fileURLToPath(new URL('../cli/tlda.mjs', import.meta.url))
+const label = 'com.tlda.fleet-daemon.testing'
+const proposed = '/fixture/deploy/testing-current'
+const digest = bytes => createHash('sha256').update(bytes).digest('hex')
+const declaration = root => [
+  '# Keep the original comment and CRLF', 'environments:', '  default: testing', '  values:',
+  '    testing:', "      database: 'https://example.invalid'", '      store: https://example.invalid',
+  '      licenseKey: private-fixture-value', ...(root ? ['      runtimeRoot: ' + root] : []),
+  '    sibling:', '      database: https://example.invalid', '      store: https://example.invalid', "      licenseKey: ''", '',
+].join('\r\n')
+
+function fixture(t, oldRoot) {
+  const dir = mkdtempSync(join(tmpdir(), 'staged-daemon-plan-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const config = join(dir, 'config')
+  const agents = join(dir, 'Library', 'LaunchAgents')
+  const bin = join(dir, 'bin')
+  mkdirSync(bin)
+  writeFileSync(join(bin, 'launchctl'), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$HOME/supervisor-calls"\nexit 1\n', { mode: 0o700 })
+  mkdirSync(config)
+  mkdirSync(agents, { recursive: true })
+  const daemon = join(config, 'daemon.yaml')
+  const staged = join(dir, 'staged.yaml')
+  const plist = join(agents, label + '.plist')
+  writeFileSync(daemon, declaration(oldRoot), { mode: 0o600 })
+  writeFileSync(staged, declaration(proposed), { mode: 0o600 })
+  writeFileSync(plist, '<plist><dict><key>Label</key><string>' + label + '</string><key>WorkingDirectory</key><string>/fixture/installed</string></dict></plist>\n', { mode: 0o640 })
+  function run(args, nodeOptions = []) {
+    const p = spawnSync(process.execPath, [...nodeOptions, cli, 'config', 'apply', ...args], {
+      cwd: dir, encoding: 'utf8', env: { HOME: dir, PATH: bin + ':' + dirname(process.execPath), TLDA_CONFIG_DIR: config },
+    })
+    return { status: p.status, output: p.stdout + p.stderr }
+  }
+  return { dir, config, daemon, staged, plist, run }
+}
+
+function inventory(directory) {
+  return readdirSync(directory, { withFileTypes: true, recursive: true }).map(entry => {
+    const file = join(entry.parentPath, entry.name)
+    const st = lstatSync(file)
+    return [file, st.mode, st.mtimeMs, st.isFile() ? digest(readFileSync(file)) : null]
+  }).sort()
+}
+
+for (const oldRoot of [undefined, '/fixture/declared']) {
+  test('CLI stages a pure runtime and rollback plan with old declaration ' + String(oldRoot), t => {
+    const f = fixture(t, oldRoot)
+    const before = inventory(f.dir)
+    const result = f.run(['--only', label, '--from', f.staged, '--dry-run'])
+    assert.equal(result.status, 0, result.output)
+    assert.ok(result.output.includes('Current declaration: ' + (oldRoot || '(undeclared)')), result.output)
+    assert.ok(result.output.includes('Installed WorkingDirectory: /fixture/installed'))
+    assert.ok(result.output.includes('Planned WorkingDirectory: ' + proposed))
+    assert.ok(result.output.includes(digest(readFileSync(f.daemon))))
+    assert.ok(result.output.includes(digest(readFileSync(f.staged))))
+    assert.ok(result.output.includes(digest(readFileSync(f.plist))))
+    assert.doesNotMatch(result.output, /private-fixture-value/)
+    assert.deepEqual(inventory(f.dir), before)
+  })
+}
+
+test('CLI rejects other jobs, broader config edits and missing inputs without side effects', t => {
+  const f = fixture(t)
+  for (const only of ['fleet-daemon', label + '-other', 'com.tlda.fleet-daemon.sibling']) {
+    const before = inventory(f.dir)
+    const result = f.run(['--dry-run', '--only', only, '--from', f.staged])
+    assert.notEqual(result.status, 0)
+    assert.match(result.output, /exact daemon label/)
+    assert.deepEqual(inventory(f.dir), before)
+  }
+  const cases = [
+    [declaration(proposed).replace('private-fixture-value','new-private-value'), /only runtimeRoot/],
+    [declaration('relative'), /absolute path/],
+    [declaration(undefined), /runtimeRoot/],
+    ['environments: [\n', /YAML/],
+  ]
+  for (const [text, reason] of cases) {
+    writeFileSync(f.staged, text)
+    const before = inventory(f.dir)
+    const result = f.run(['--dry-run', '--only', label, '--from', f.staged])
+    assert.notEqual(result.status, 0)
+    assert.match(result.output, reason)
+    assert.doesNotMatch(result.output, /private-fixture-value|new-private-value/)
+    assert.deepEqual(inventory(f.dir), before)
+  }
+  const result = f.run(['--dry-run', '--only', label, '--from'])
+  assert.notEqual(result.status, 0)
+  assert.match(result.output, /--from requires/)
+})
+
+test('plain machine real CLI refuses the staged change before reading the candidate or writing', t => {
+  const f = fixture(t)
+  const before = inventory(f.dir)
+  const result = f.run(['--only', label, '--from', join(f.dir,'does-not-exist')])
+  assert.notEqual(result.status, 0)
+  assert.match(result.output, /teaching guard operation=config-apply .*REFUSED/)
+  assert.deepEqual(inventory(f.dir), before)
+})
+
+test('CLI refuses missing, linked or misidentified installed plists', t => {
+  const f = fixture(t)
+  rmSync(f.plist)
+  const run = () => f.run(['--only', label, '--dry-run', '--from', f.staged])
+  assert.notEqual(run().status, 0)
+  symlinkSync(f.staged, f.plist)
+  assert.notEqual(run().status, 0)
+  rmSync(f.plist)
+  writeFileSync(f.plist, '<plist><key>Label</key><string>other</string><key>WorkingDirectory</key><string>/other</string></plist>')
+  const before = inventory(f.dir)
+  const result = run()
+  assert.notEqual(result.status, 0)
+  assert.match(result.output, /matching Label and WorkingDirectory/)
+  assert.deepEqual(inventory(f.dir), before)
+})
+
+test('CLI refuses a daemon-disabled environment or two environment names producing one plist label', t => {
+  const f = fixture(t)
+  for (const [change, env, only, reason] of [
+    [text => text.replace('    testing:', '    testing:\n      fleetDaemon: false'), 'testing', label, /no daemon job/],
+    [text => text.replaceAll('testing', 't-a').replace('    sibling:', '    t+a:'), 't-a', 'com.tlda.fleet-daemon.t-a', /Ambiguous daemon label/],
+  ]) {
+    writeFileSync(f.daemon, change(declaration(undefined)))
+    writeFileSync(f.staged, change(declaration(proposed)))
+    const path = join(dirname(f.plist), only + '.plist')
+    writeFileSync(path, '<plist><key>Label</key><string>' + only + '</string><key>WorkingDirectory</key><string>/old</string></plist>')
+    const before = inventory(f.dir)
+    const result = f.run(['--only', only, '--from', f.staged, '--env', env, '--dry-run'])
+    assert.notEqual(result.status, 0)
+    assert.match(result.output, reason)
+    assert.deepEqual(inventory(f.dir), before)
+  }
+})
+
+async function preparedFiles(f) {
+  const { planStagedDaemon, readStagedDaemonFile, stagedDaemonFileSteps } = await import('../cli/lib/config-apply-staged-daemon.mjs')
+  const plan = planStagedDaemon({
+    daemonFile: f.daemon, plistFile: f.plist, envName: 'testing', label,
+    current: readStagedDaemonFile(f.daemon), installed: readStagedDaemonFile(f.plist), staged: readStagedDaemonFile(f.staged),
+    renderPlist: (_config, root) => readFileSync(f.plist, 'utf8').replace('/fixture/installed', root),
+  })
+  const observe = () => plan.files.map(row => readStagedDaemonFile(row.path))
+  const steps = options => stagedDaemonFileSteps(plan.files, observe(), options)
+  const write = row => {
+    writeFileSync(row.path, row.bytes)
+    chmodSync(row.path, row.mode)
+  }
+  return { observe, steps, write, plan }
+}
+
+for (const oldRoot of [undefined, '/fixture/old']) {
+  test('restore exact original bytes and modes after each failed stage for ' + String(oldRoot), async t => {
+    const f = fixture(t, oldRoot)
+    const { observe, steps, write } = await preparedFiles(f)
+    const original = observe()
+    for (const completed of [0, 1, 2]) {
+      for (const row of steps().slice(0, completed)) write(row)
+      if (completed > 0) assert.deepEqual(readFileSync(f.daemon), readFileSync(f.staged))
+      const undo = steps({ rollbackAfter: completed })
+      assert.deepEqual(undo.map(row => row.path), [f.daemon, f.plist].slice(0, completed).reverse())
+      for (const row of undo) write(row)
+      assert.deepEqual(observe(), original)
+    }
+  })
+}
+
+test('failed fake supervisor verification returns failure and restores the omitted declaration and both file preimages', async t => {
+  const { transitionLaunchdJob } = await import('../cli/lib/config-apply-transition.mjs')
+  const f = fixture(t)
+  const { steps, write, observe } = await preparedFiles(f)
+  const original = observe()
+  const previous = { label, loaded: true }, next = { label, previous }
+  let running = previous
+  await assert.rejects(transitionLaunchdJob(next, 'update', {
+    install: async job => {
+      if (job === next) for (const row of steps()) write(row)
+    },
+    bootout: async () => { running = null },
+    bootstrap: async job => { running = job },
+    verify: async job => {
+      assert.equal(running, job)
+      if (job === next) throw new Error('fixture: missing welcome')
+      assert.deepEqual(observe(), original)
+    },
+    beforeRollback: async () => { for (const row of steps({ rollbackAfter: 2 })) write(row) },
+  }), /fixture: missing welcome/)
+  assert.deepEqual(observe(), original)
+  assert.equal(running, previous)
+})
+
+test('reject changed bytes or permissions in either file before producing any forward or rollback step', async t => {
+  for (const completed of [0, 1, 2]) {
+    for (const target of ['daemon', 'plist']) {
+      for (const drift of ['contents', 'mode']) {
+        const f = fixture(t)
+        const { steps, write, observe } = await preparedFiles(f)
+        for (const row of steps().slice(0, completed)) write(row)
+        if (drift === 'contents') writeFileSync(f[target], 'new owner edit\n')
+        else chmodSync(f[target], 0o400)
+        const edited = observe()
+        assert.throws(() => steps({ rollbackAfter: completed }), /changed concurrently/)
+        if (!completed) assert.throws(() => steps(), /changed concurrently/)
+        assert.deepEqual(observe(), edited)
+      }
+    }
+  }
+})
+
+test('CLI rejects malformed staging flags instead of falling through to legacy apply', t => {
+  const f = fixture(t)
+  const before = inventory(f.dir)
+  for (const extra of [['--from=' + f.staged], ['--from', f.staged, '--from', f.daemon], ['--from', f.staged, '--only', label]]) {
+    const result = f.run(['--dry-run', '--only', label, ...extra])
+    assert.notEqual(result.status, 0, result.output)
+    assert.match(result.output, /Use --from|single staged file/)
+    assert.deepEqual(inventory(f.dir), before)
+  }
+})
+
+test('rollback preconditions include unchanged files and repeated matching plans produce no writes', async t => {
+  const f = fixture(t, proposed)
+  const { steps, write, observe } = await preparedFiles(f)
+  const before = observe()
+  const forward = steps()
+  assert.deepEqual(forward.map(row => row.path), [f.plist])
+  write(forward[0])
+  const undo = steps({ rollbackAfter: 1 })
+  assert.deepEqual(undo.map(row => row.path), [f.plist])
+  write(undo[0])
+  assert.deepEqual(observe(), before)
+  write(forward[0])
+  const matching = await preparedFiles(f)
+  assert.deepEqual(matching.steps(), [])
+  assert.deepEqual(matching.steps({ rollbackAfter: 0 }), [])
+  assert.throws(() => matching.steps({ rollbackAfter: 1 }), /transition position/)
+  chmodSync(f.daemon, 0o400)
+  assert.throws(() => steps({ rollbackAfter: 1 }), /changed concurrently/)
+})
+
+test('CLI rejects loss of owner comments or line endings outside the chosen field', t => {
+  const f = fixture(t)
+  for (const edited of [
+    declaration(proposed).replace(/^#.*\r\n/, ''), declaration(proposed).replaceAll('\r\n', '\n'),
+  ]) {
+    writeFileSync(f.staged, edited)
+    const before = inventory(f.dir)
+    const result = f.run(['--dry-run','--only',label,'--from',f.staged])
+    assert.notEqual(result.status, 0)
+    assert.match(result.output, /only runtimeRoot/)
+    assert.deepEqual(inventory(f.dir), before)
+  }
+})
+
+test('CLI accepts a scoped insertion in a flow mapping and a quoted value replacement', t => {
+  const f = fixture(t)
+  const flow = '﻿environments: {default: testing, values: {testing: {database: "https://example.invalid", store: "https://example.invalid", licenseKey: ""}}}\r\n'
+  for (const original of [flow, flow.replace('database:', 'runtimeRoot: "/previous", database:')]) {
+    writeFileSync(f.daemon, original)
+    writeFileSync(f.staged, flow.replace('database:', 'runtimeRoot: "' + proposed + '", database:'))
+    const result = f.run(['--dry-run','--only',label,'--from',f.staged])
+    assert.equal(result.status, 0, result.output)
+    assert.ok(result.output.includes('Planned WorkingDirectory: ' + proposed))
+  }
+})
+
+test('CLI rechecks independent expected baseline hashes, including unrelated installed plist edits', t => {
+  const f = fixture(t)
+  const args = ['--dry-run', '--only', label, '--from', f.staged]
+  const oldDaemon = digest(readFileSync(f.daemon))
+  const oldPlist = digest(readFileSync(f.plist))
+  const pins = ['--expect-daemon', oldDaemon, '--expect-plist', oldPlist]
+  assert.equal(f.run([...args, ...pins]).status, 0)
+  for (const partial of [pins.slice(0, 2), pins.slice(2)]) {
+    assert.match(f.run([...args, ...partial]).output, /both installed hashes/)
+  }
+  for (const file of [f.daemon, f.plist]) {
+    const original = readFileSync(file)
+    writeFileSync(file, Buffer.concat([original, Buffer.from('\n')]))
+    const before = inventory(f.dir)
+    const result = f.run([...args, ...pins])
+    assert.notEqual(result.status, 0)
+    assert.match(result.output, /both installed hashes/)
+    assert.deepEqual(inventory(f.dir), before)
+    writeFileSync(file, original)
+  }
+})
+
+test('CLI detects owner edit between snapshot and output and leaves the new bytes in place', t => {
+  const f = fixture(t)
+  const preload = join(f.dir, 'fixture-edit.cjs')
+  // Deterministic interleaving inside the disposable process. Keep both reads
+  // in the CLI; inject only the independent owner's edit of this fixture file.
+  writeFileSync(preload, [
+    "const fs = require('node:fs')",
+    "const { syncBuiltinESMExports } = require('node:module')",
+    'const original = fs.openSync',
+    'let reads = 0',
+    'fs.openSync = function(file, flags, ...args) {',
+    '  if (file === ' + JSON.stringify(f.plist) + " && typeof flags === 'number' && ++reads === 2) {",
+    "    fs.appendFileSync(file, '<!-- owner edit -->')",
+    '  }',
+    '  return original.call(this, file, flags, ...args)',
+    '}',
+    'syncBuiltinESMExports()',
+  ].join('\n'))
+  const before = readFileSync(f.plist, 'utf8')
+  const result = f.run(['--dry-run', '--only', label, '--from', f.staged], ['--require', preload])
+  assert.notEqual(result.status, 0)
+  assert.match(result.output, /changed concurrently/)
+  assert.doesNotMatch(result.output, /Planned SHA-256/)
+  assert.equal(readFileSync(f.plist, 'utf8'), before + '<!-- owner edit -->')
+  assert.equal(readFileSync(f.daemon, 'utf8'), declaration(undefined))
+  assert.deepEqual(readdirSync(f.config), ['daemon.yaml'])
+})

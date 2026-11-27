@@ -288,7 +288,7 @@ const COMMAND_HELP = {
   daemon:  'tlda daemon [start|restart|stop|status|log|run|install|uninstall]\n\n  Control the per-machine fleet daemon.\n  It watches project source directories and agent session activity,\n  then pushes events to the tlda server over WebSocket. Restart operates only on an already-loaded launchd service. Stop refuses because unloading the job from an agent shell strands it; use restart or uninstall.',
   doctor:  'tlda doctor [--fix]\ntlda doctor yolo [--name yolo] [--model <provider-model>] [--kind codex] [--cwd /path] [--no-attach] [--dry-run]\n\n  Run a health check for local tools, server, SPA bundle, daemon, MCP setup,\n  project builds, and doc sync stores.\n\n  --fix  Apply the limited automatic repairs that doctor explicitly offers.\n\n  yolo   Break-glass: locally launch an unrestricted repair agent outside the\n         normal daemon/server/grant path. Deliberately shallow so it works when\n         the normal spawn path is broken.\n\n         With no model or kind, uses the configured default model. --model names\n         a provider model directly; --kind then defaults to codex. Run in a\n         terminal and it attaches you into the agent session when it comes up\n         (--no-attach to skip). Non-interactive calls report the local tmux\n         session and local mint id; they do not claim a fleet-recipient binding.',
   'repo-doctor': 'tlda project repo-doctor <project> [--rescue|--apply|--rollback|--cleanup]\n\n  Diagnose a project source repo for tlda-induced damage.\n  No flag: diagnose only (read-only).\n  --rescue   Compute a rescue plan (dry run).\n  --apply    Execute the rescue plan.\n  --rollback Roll back a previous rescue apply.\n  --cleanup  Clean rescue apply state.',
-  config:  'tlda config [init | apply | mcp-setup | setup | auth | set <key> <value> | get [key]]\n\n  init       Create missing daemon.yaml and server.yaml for this machine.\n             Existing configuration is never overwritten.\n  apply      Reconcile MCP configuration and launchd jobs.\n             MCP commands use the selected environment runtimeRoot; installed\n             package runtimes also work without a declaration. Source checkouts are refused.\n             --dry-run       show the plan without changing configuration or processes.\n             --only mcp      reconcile MCP files only; running sessions stay unchanged.\n             --only <label>  reconcile only matching launchd jobs, without changing MCP files.\n             Launchd changes take effect through unload/load; kickstart restarts\n             the loaded definition without reloading its file.\n  mcp-setup  Write a managed tlda entry in the current directory .mcp.json.\n             Remove the obsolete fleet script entry; retain other servers and settings.\n  setup      Run one-time local setup tasks, such as editor URL handlers.\n  auth       Manage access tokens.\n  set        Manage CLI preferences.\n  get        Show CLI preferences.',
+  config:  'tlda config [init | apply | mcp-setup | setup | auth | set <key> <value> | get [key]]\n\n  init       Create missing daemon.yaml and server.yaml for this machine.\n             Existing configuration is never overwritten.\n  apply      Reconcile MCP configuration and launchd jobs.\n             MCP commands use the selected environment runtimeRoot; installed\n             package runtimes also work without a declaration. Source checkouts are refused.\n             --dry-run       show the plan without changing configuration or processes.\n             --from <file>  preview a staged daemon runtime with --dry-run and --only <exact daemon label>.\n                             Pair --expect-daemon and --expect-plist to check installed SHA-256 values.\n             --only mcp      reconcile MCP files only; running sessions stay unchanged.\n             --only <label>  reconcile only matching launchd jobs, without changing MCP files.\n             Launchd changes take effect through unload/load; kickstart restarts\n             the loaded definition without reloading its file.\n  mcp-setup  Write a managed tlda entry in the current directory .mcp.json.\n             Remove the obsolete fleet script entry; retain other servers and settings.\n  setup      Run one-time local setup tasks, such as editor URL handlers.\n  auth       Manage access tokens.\n  set        Manage CLI preferences.\n  get        Show CLI preferences.',
   mcp: 'tlda mcp [--dry-run]\n\n  Run the selected environment deployed MCP over stdio, preserving signals\n  and exit status. Refuse source checkout runtimes. Used by portable project MCP configuration.\n  --dry-run  Print the resolved command and args as JSON without starting the MCP.',
 }
 
@@ -308,7 +308,7 @@ const VALUE_FLAGS = new Set([
   'model', 'cwd', 'effort', 'mode', 'name', 'kind', 'course-dir',
   'agent-id', 'policy', 'permissions', 'machine', 'limit', 'poll', 'config',
   'label', 'plist', 'only', 'version', 'project', 'repo', 'into', 'from', 'source-owner', 'authorize-cloud-account', 'role-root',
-  'expect-server', 'expect-daemon', 'publication-baseline', 'expect-publication-baseline',
+  'expect-server', 'expect-daemon', 'expect-plist', 'publication-baseline', 'expect-publication-baseline',
   'course', 'course-title', 'instructor-preferred-name', 'instructor-pronouns', 'instructor-login', 'instructor-token-file', 'assignment', 'assignment-title', 'due',
   'login', 'student', 'page', 'instructor-token-out',
   'source', 'handout', 'solutions', 'solutions-version', 'handout-filter', 'solution-filter',
@@ -2231,10 +2231,9 @@ function daemonEnvironmentPlist({ configDir = null, envName = DAEMON_WORLD_NAME,
   return renderEnvironmentPlist(daemonEnvironmentEntries({ configDir, envName, processTitle, extraEnv, runtimeRoot }))
 }
 
-function daemonPlistContent({ label = FLEET_DAEMON_LABEL, logFile = FLEET_DAEMON_LOGFILE, configDir = null, envName = DAEMON_WORLD_NAME, cliPath = null, processTitle = null, extraEnv = [] } = {}) {
+function daemonPlistContent({ label = FLEET_DAEMON_LABEL, logFile = FLEET_DAEMON_LOGFILE, configDir = null, envName = DAEMON_WORLD_NAME, cliPath = null, processTitle = null, extraEnv = [], runtimeRoot = daemonRuntimeRootForEnv(envName) } = {}) {
   // Script, working directory and preload must all name the same tree, or the
   // daemon runs one environment's code under another environment's name.
-  const runtimeRoot = daemonRuntimeRootForEnv(envName)
   const daemonScript = runtimeRoot === FLEET_DAEMON_MAIN_ROOT ? FLEET_DAEMON_SCRIPT : join(runtimeRoot, 'bin', 'fleet-daemon.mjs')
   const command = `exec /opt/homebrew/bin/node --import tsx ${JSON.stringify(daemonScript)}`
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -2449,7 +2448,7 @@ function daemonConfigSuffix(configName) {
   return configName === 'default' ? '' : `.${String(configName).replace(/[^a-zA-Z0-9._-]+/g, '-')}`
 }
 
-function daemonJobForEnvName(envName, daemonConfig = null) {
+function daemonJobForEnvName(envName, daemonConfig = null, runtimeRoot) {
   const suffix = daemonConfigSuffix(envName)
   const label = `com.tlda.fleet-daemon${suffix}`
   const logFile = join(CONFIG_DIR, `fleet-daemon${suffix}.log`)
@@ -2468,7 +2467,7 @@ function daemonJobForEnvName(envName, daemonConfig = null) {
     name: envName,
     label,
     plist,
-    content: daemonPlistContent({ label, logFile, envName, extraEnv }),
+    content: daemonPlistContent({ label, logFile, envName, extraEnv, runtimeRoot }),
   }
 }
 
@@ -2850,11 +2849,60 @@ function verifyDeclaredLaunchdJobsRunning(jobs) {
   return notRunning
 }
 
+async function previewStagedDaemon(file, only) {
+  const { planStagedDaemon, readStagedDaemonFile, stagedDaemonFileSteps } = await import('./lib/config-apply-staged-daemon.mjs')
+  if (!file) throw new Error('--from requires a staged daemon.yaml path')
+  const envName = getActiveEnvName()
+  const labelFor = name => 'com.tlda.fleet-daemon' + daemonConfigSuffix(name)
+  const label = labelFor(envName)
+  if (only !== label) throw new Error('Staged daemon preview requires the exact daemon label --only ' + label)
+  const daemonFile = defaultDaemonConfigPath(CONFIG_DIR)
+  const plistFile = labelPlistPath(label)
+  const current = readStagedDaemonFile(daemonFile)
+  const installed = readStagedDaemonFile(plistFile)
+  const hash = bytes => createHash('sha256').update(bytes).digest('hex')
+  if (hasFlag('expect-daemon') || hasFlag('expect-plist')) {
+    if (hash(current.bytes) !== getFlag('expect-daemon') || hash(installed.bytes) !== getFlag('expect-plist')) {
+      throw new Error('Staged preview requires both installed hashes to match --expect-daemon and --expect-plist')
+    }
+  }
+  const plan = planStagedDaemon({
+    daemonFile, plistFile, envName, label, current, installed,
+    staged: readStagedDaemonFile(file),
+    renderPlist: (config, runtimeRoot) => {
+      const names = fleetDaemonEnvironmentNames(config.environments.values).filter(name => labelFor(name) === label)
+      if (names.length !== 1) throw new Error('Ambiguous daemon label in the current declaration: ' + label)
+      const { missing } = resolveLaunchdEnv(declaredLaunchdEnvNames(config), { env: process.env })
+      for (const name of missing) console.error(red(formatMissingLaunchdEnvWarning([name])))
+      return daemonJobForEnvName(envName, config, runtimeRoot).content
+    },
+  })
+  const forward = stagedDaemonFileSteps(plan.files, plan.files.map(row => readStagedDaemonFile(row.path)))
+  const rollback = stagedDaemonFileSteps(plan.files, plan.files.map(row => row.after), { rollbackAfter: forward.length })
+  console.log('Dry run for ' + label + ' (file plan only). Staged activation requires reviewed deployment provisioning.')
+  console.log('Current declaration: ' + (plan.currentRoot || '(undeclared)'))
+  console.log('Installed WorkingDirectory: ' + plan.installedRoot)
+  console.log('Planned WorkingDirectory: ' + plan.plannedRoot)
+  if (!forward.length) console.log('Both files already match the plan.')
+  for (const file of forward) console.log('Planned SHA-256 ' + hash(file.bytes) + '  ' + file.path)
+  for (const file of rollback) console.log('Rollback SHA-256 ' + hash(file.bytes) + '  ' + file.path)
+}
+
 async function cmdConfigApply() {
   const dryRun = hasFlag('dry-run')
   const only = getFlag('only')
   // A Fly reader apply checks the guard after resolving its actual deployment.
   if (!dryRun && only !== 'fly-readers') await requireTeachingOperation('config-apply', cliTeachingOverride())
+  if (only !== 'imac-role' && only !== 'fly-readers') {
+    if (args.some(value => /^--(?:from|expect-daemon|expect-plist)=/.test(value))) throw new Error('Use --from <staged daemon.yaml>')
+    if (hasFlag('from') || hasFlag('expect-daemon') || hasFlag('expect-plist')) {
+      if (!dryRun) throw new Error('Staged daemon apply is preview-only pending reviewed deployment provisioning')
+      if (['--from', '--only', '--expect-daemon', '--expect-plist'].some(flag => args.filter(value => value === flag).length > 1)) {
+        throw new Error('Specify a single staged file and daemon label, with each expected hash at most once')
+      }
+      return previewStagedDaemon(getFlag('from'), only)
+    }
+  }
   const applyLog = beginConfigApplyLog(CONFIG_DIR)
   if (!only || only === 'mcp') {
     const plan = planMcpConfigApply({ envName: getActiveEnvName(), agentConfigDir: readDaemonConfigForCwd(process.cwd()).agentConfigDir })
