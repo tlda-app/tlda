@@ -1287,26 +1287,72 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
 
   // The daemon side of a project rename: this checkout's refs, work branch,
   // `tlda` remote and binding key move to the new name (see
-  // project-name-rename.mjs). Its source synchronization must be stopped
-  // first; the rename RPC does that and restarts it. Re-running after a stop
-  // finishes the rename, so either name finds the binding.
+  // project-name-rename.mjs). A busy runtime refuses it; an idle one is
+  // stopped, and started again under the new name afterwards, whether or not
+  // the rename finished. Re-running after a stop finishes the rename, so
+  // either name finds the binding.
   async function renameProjectName(project, newName, { afterStep } = {}) {
-    for (const name of [project, newName]) {
-      if (runtimes.has(name) || starts.has(name) || movingProjects.has(name) || projectOperations.has(name)) {
-        throw new Error(`${name}: source synchronization is running on this checkout; it was not renamed`)
-      }
-    }
     const item = record(project) || record(newName)
     if (!item) throw new Error(`${project}: no linked checkout on this machine under "${project}" or "${newName}"`)
     if (item.sourceOwner) throw new Error(`${project}: its checkout belongs to ${item.sourceOwner}; it is renamed with that project`)
-    const serverOverride = item.server || null
-    return renameLocalProjectName({
-      sourceDir: item.sourceDir, from: project, to: newName,
-      git: async args => (await rawExecFile('git', args, { cwd: item.sourceDir, encoding: 'utf8' })).stdout,
-      readBindings: load, writeBindings: save,
-      remoteUrl: projectRemoteUrl(newName, serverOverride), oldRemoteUrl: projectRemoteUrl(project, serverOverride),
-      credentialFree: credentialFreeGitUrl, afterStep,
-    })
+    const running = []
+    for (const name of [project, newName]) {
+      const runtime = runtimes.get(name)
+      if (runtime?.startupRecovery) await runtime.startupRecovery.catch(() => {})
+      const busy = [
+        movingProjects.has(name) && 'its directory is moving',
+        projectOperations.has(name) && 'a source operation is running',
+        starts.has(name) && 'it is starting',
+        runtime?.settleInFlight && 'a settle is in flight',
+        runtime?.startupRecovery && 'startup recovery is running',
+        runtime?.cluster.state().mirrorDepth && 'a mirror is being applied',
+      ].filter(Boolean)
+      if (busy.length) throw new Error(`${project} → ${newName} refused, nothing changed: ${name} is busy (${busy.join('; ')})`)
+      if (runtime) running.push(name)
+    }
+    // A merge in progress is refused before the runtime is stopped; the
+    // rename checks it again with everything else once it is.
+    const merging = await rawExecFile('git', ['rev-parse', '--verify', '-q', 'MERGE_HEAD'], { cwd: item.sourceDir, encoding: 'utf8' })
+      .then(({ stdout }) => stdout.trim(), () => null)
+    if (merging) throw new Error(`${project} → ${newName} refused, nothing changed: a merge is in progress in ${item.sourceDir} (MERGE_HEAD ${merging})`)
+    movingProjects.add(project); movingProjects.add(newName)
+    let renameError = null
+    try {
+      for (const name of running) {
+        const runtime = runtimes.get(name)
+        runtimes.delete(name)
+        bindingGenerations.delete(name)
+        runtime.cancelBranchRefusal()
+        runtime.cluster.close()
+        runtime.indexWatcher?.close()
+        await runtime.watcher?.close()
+        if (runtime.remoteTimer) clearInterval(runtime.remoteTimer)
+      }
+      const serverOverride = item.server || null
+      return await renameLocalProjectName({
+        sourceDir: item.sourceDir, from: project, to: newName,
+        git: async args => (await rawExecFile('git', args, { cwd: item.sourceDir, encoding: 'utf8' })).stdout,
+        readBindings: load, writeBindings: save,
+        remoteUrl: projectRemoteUrl(newName, serverOverride), oldRemoteUrl: projectRemoteUrl(project, serverOverride),
+        credentialFree: credentialFreeGitUrl, afterStep,
+      })
+    } catch (error) {
+      renameError = error
+      throw error
+    } finally {
+      movingProjects.delete(project); movingProjects.delete(newName)
+      if (running.length) {
+        // Started again under whichever name the binding now carries.
+        const current = record(newName) || record(project)
+        try {
+          const runtime = await start(current, { prepareOnly: true, deferRemotePoll: true })
+          void finishStartup(runtime).catch(error => reportSourceStartupWarning(runtime.item, error.message))
+        } catch (error) {
+          const restart = new Error(`${project} → ${newName}: ${renameError ? `the rename stopped (${renameError.message})` : 'the checkout was renamed'}, but source watching could not restart for ${current.project} at ${current.sourceDir}: ${error.message}`, { cause: error })
+          throw renameError ? new AggregateError([renameError, restart], restart.message) : restart
+        }
+      }
+    }
   }
 
   async function sync(projects = [], { prepareOnly = false } = {}) {

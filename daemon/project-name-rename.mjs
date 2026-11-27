@@ -68,6 +68,8 @@ export async function renameLocalProjectName({ sourceDir, from, to, git, readBin
   if (resolvedBound !== here) {
     throw new Error(`${from} → ${to} refused, nothing changed: the binding is for ${boundDir}, not this checkout ${here}`)
   }
+  const merging = await rev('MERGE_HEAD')
+  if (merging) throw new Error(`${from} → ${to} refused, nothing changed: a merge is in progress in ${here} (MERGE_HEAD ${merging})`)
   const current = await (async () => { try { return (await git(['remote', 'get-url', 'tlda'])).trim() } catch { return null } })()
   const remoteState = !current ? 'absent'
     : credentialFree(current) === credentialFree(remoteUrl) ? 'new'

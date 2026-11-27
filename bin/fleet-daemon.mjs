@@ -1171,6 +1171,42 @@ async function rpcRenameProjectDirectory({ project, directoryName, destinationDi
   return result
 }
 
+// The daemon side of a project rename (`POST /api/projects/:name/rename`
+// phase 2). The server has already moved the project; this moves the
+// checkout's refs, branch, remote and binding key to the new name, and a
+// course item's `_projects/<old>` directory to `_projects/<new>`, then
+// registers the binding again. Each part reads the checkout first, so the
+// server re-sends the same request after any stop.
+async function rpcRenameProjectName({ project, newName, expectedSourceDir, bindingId }) {
+  if (!project || !newName || !expectedSourceDir || !bindingId) throw new Error('project, newName, expectedSourceDir and bindingId are required')
+  const binding = sourceSync.bindingRecords().find(item => item.project === project)
+    || sourceSync.bindingRecords().find(item => item.project === newName)
+  // A course item's directory carries its name; a re-run after the directory
+  // moved finds it at `_projects/<new>`.
+  const courseItem = path.basename(path.dirname(expectedSourceDir)) === '_projects' && path.basename(expectedSourceDir) === project
+  const movedDir = courseItem ? path.join(path.dirname(expectedSourceDir), newName) : null
+  if (!binding || binding.bindingId !== bindingId || (binding.sourceDir !== expectedSourceDir && binding.sourceDir !== movedDir)) {
+    throw new Error(`${project} → ${newName} refused, nothing changed: expected binding ${bindingId} at ${expectedSourceDir}; this machine has ${binding ? `${binding.project} → ${binding.sourceDir} (binding ${binding.bindingId})` : `no binding for ${project} or ${newName}`}`)
+  }
+  const result = await sourceSync.renameProjectName(project, newName)
+  let directory = null
+  if (courseItem && sourceSync.getSourceDir(newName) === expectedSourceDir) {
+    const onMoved = prepareProjectAgentDirectoryMove({
+      sourceDir: expectedSourceDir, directoryName: newName, destinationDir: null,
+      envName: ACTIVE_ENV, mintStore, permissionLedger, projectWorldsFile: PROJECT_WORLDS_FILE,
+    })
+    try { directory = await sourceSync.renameDirectory(newName, newName, { onMoved }) }
+    catch (error) { throw new Error(`${project} → ${newName}: the checkout's refs and binding carry ${newName}, but its directory ${expectedSourceDir} was not moved to ${movedDir}: ${error.message}`, { cause: error }) }
+  }
+  try {
+    const registration = await sendMsgWithReply({ type: 'source-bindings-set', source_bindings: sourceSync.bindingRecords() })
+    if (!registration?.ok) throw new Error(`the server answered ${JSON.stringify(registration)}`)
+  } catch (error) {
+    throw new Error(`${project} → ${newName}: the checkout is renamed${directory ? ` and at ${directory.sourceDir}` : ''}, but the server did not confirm the binding: ${error.message}`, { cause: error })
+  }
+  return { ...result, sourceDir: sourceSync.getSourceDir(newName), directory }
+}
+
 async function rpcRebuildProject({ project, teaching = {} }) {
   await requireTeachingOperation('rebuild', { ...teaching, target: project })
   return rebuildLinkedProject(sourceSync, project, teaching)
@@ -2774,6 +2810,7 @@ machineRpc.register({
   'project-book-edit': ({ itemProject, completedBook, projectMetadata }) =>
     editCompletedBookItem({ project: itemProject, completedBook, projectMetadata, sourceSync, linkSource: rpcLinkProjectSource }),
   'project-source-rename-directory': rpcRenameProjectDirectory,
+  'project-source-rename-name': rpcRenameProjectName,
 })
 
 function startLocalLifecycleRpc() {
