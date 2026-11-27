@@ -1,3 +1,4 @@
+import { renamedToMessage } from '../../shared/project-renamed.mjs'
 import { requireSourceOperation } from '../../shared/teaching-guard.mjs'
 
 export function createSourceProposalAdmissionHandler({
@@ -6,6 +7,7 @@ export function createSourceProposalAdmissionHandler({
   log = message => console.warn(message), slowThresholdMs = 50,
   checkExplicitOperation = requireSourceOperation,
   onAdmitted = () => {},
+  renamedProject = async () => null,
 }) {
   return async function handleSourceProposalAdmission(ws, msg, context = {}) {
     const { project, ref, revision } = msg
@@ -26,6 +28,9 @@ export function createSourceProposalAdmissionHandler({
     let submissionId = null
     try {
       const operation = msg.explicitOperation && msg.explicitOperation !== 'edit' ? msg.explicitOperation : msg.retry_terminal === true ? 'rebuild' : msg.explicitOperation
+      // A former name of a renamed project admits nothing.
+      const renamedTo = await renamedProject(project)
+      if (renamedTo) throw Object.assign(new Error(renamedToMessage(project, renamedTo)), { renamedTo })
       await checkExplicitOperation(operation, msg.teaching || {}, project)
       const parsed = parseDaemonProposalRef(ref, ws._daemonKey)
       if (!parsed || parsed.revision !== revision) throw new Error(`invalid proposal ref for ${ws._daemonKey || 'unknown daemon'}`)
@@ -63,7 +68,7 @@ export function createSourceProposalAdmissionHandler({
       ok = true
     } catch (e) {
       error = e
-      if (msg.id) ws.send(JSON.stringify({ id: msg.id, error: e.message }))
+      if (msg.id) ws.send(JSON.stringify({ id: msg.id, error: e.message, ...(e.renamedTo ? { renamedTo: e.renamedTo } : {}) }))
     } finally {
       // The admission record is how a server-side admission is tied back to the
       // caller that sent it: the RPC id echoes the caller's in-flight request,

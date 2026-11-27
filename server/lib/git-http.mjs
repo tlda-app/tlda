@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { createGunzip, createInflate } from 'node:zlib'
 import { installProposalHooks, listProposalRefs } from './git-proposals.mjs'
 import { requireSourceOperation, teachingOverrideFromRequest } from '../../shared/teaching-guard.mjs'
+import { renamedToMessage } from '../../shared/project-renamed.mjs'
 
 // git compresses the upload-pack request body and says so, but not the
 // receive-pack one. Piping the raw stream therefore fed gzip bytes to
@@ -193,7 +194,7 @@ function logServiceFailure({ project, endpoint, service, daemonId, gitDir, resul
   console.error(`[git-http] ${project}: ${service} ${endpoint} for daemon ${daemonId || '?'} exited ${result.code} in ${gitDir}; answered 500. git stderr: ${stderr.slice(0, 4000)}`)
 }
 
-export function createGitHttpHandler({ resolveIdentity, repositoryForProject, admitProposal, reportAdmissionOutcome = null }) {
+export function createGitHttpHandler({ resolveIdentity, repositoryForProject, admitProposal, reportAdmissionOutcome = null, renamedProject = async () => null }) {
   return async function gitHttp(req, res, next) {
     const started = performance.now()
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`)
@@ -228,6 +229,19 @@ export function createGitHttpHandler({ resolveIdentity, repositoryForProject, ad
     const endpoint = match[2]
     const requestedService = url.searchParams.get('service')
     const service = endpoint === 'info/refs' ? requestedService : endpoint
+    // A former name of a renamed project: nothing is read or written under
+    // it. Discovery carries the refusal on Git's ERR packet, which git prints
+    // ("fatal: remote error: RenamedTo <name>: ..."); an HTTP 409 body would
+    // reach the client as a bare status.
+    const renamedTo = await renamedProject(project)
+    if (renamedTo) {
+      const message = renamedToMessage(project, renamedTo)
+      if (endpoint === 'info/refs' && ['git-receive-pack', 'git-upload-pack'].includes(service)) {
+        res.setHeader('Content-Type', `application/x-${service}-advertisement`)
+        res.end(Buffer.from(pktLine(`# service=${service}\n`) + '0000' + pktLine(`ERR ${message}\n`)))
+      } else res.status(409).end(message)
+      return
+    }
     const operation = req.headers['x-tlda-source-operation']
     let teaching
     if (service === 'git-receive-pack') {

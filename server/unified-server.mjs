@@ -112,7 +112,8 @@ import { documentProjectFilter, documentResultFilter, resultKindFilter, SEARCH_R
 const MODEL_PREFILTER_MAX_AGENTS = 50
 import { daemonHelloDecision } from '../shared/daemon-identity.mjs'
 import { resolveServerIsolation } from '../shared/server-identity.mjs'
-import { initProjectStore, listProjects, readProject, updateProject, getProjectsDir, projectDir as getProjectDir, liveProjectDir, readProjectPartsManifest, readClientSourceManifest, searchProjectContent, sourceLifecycleStore } from './lib/project-store.mjs'
+import { initProjectStore, listProjects, readProject, updateProject, getProjectsDir, projectDir as getProjectDir, liveProjectDir, readProjectPartsManifest, readClientSourceManifest, searchProjectContent, sourceLifecycleStore, resolveProjectName } from './lib/project-store.mjs'
+import { createFormerNameRoutes } from './lib/former-name-routes.mjs'
 import { projectRevisionStatus } from './lib/source-lifecycle.mjs'
 import { createSourceGitStore } from './lib/source-git-store.mjs'
 import { sendDaemonHelloProjectHeads } from './lib/daemon-hello-project-heads.mjs'
@@ -490,6 +491,13 @@ try {
 const PORT = process.env.PORT || DEFAULT_PORT
 const HOST = process.env.HOST || '0.0.0.0'
 const PROJECTS_DIR = process.env.PROJECTS_DIR || join(__dirname, 'projects')
+// The current name of a project `name` used to be called, or null when
+// `name` is a project now or never was one (S1's resolver).
+async function renamedProject(name) {
+  if (await fs.promises.access(join(PROJECTS_DIR, name, 'project.json')).then(() => true, () => false)) return null
+  const resolved = await resolveProjectName(name).catch(() => null)
+  return resolved?.former ? resolved.current : null
+}
 const classroomStore = new ClassroomStore()
 
 
@@ -561,6 +569,7 @@ const sourceProposalAdmissionHandler = createSourceProposalAdmissionHandler({
   slowThresholdMs: HOT_OP_WARN_MS,
   // A save admitted from a checkout can end its "not published".
   onAdmitted: ({ project }) => emitGlobalEvent('sync-changed', { name: project }),
+  renamedProject,
 })
 const eventLoopDelay = monitorEventLoopDelay({ resolution: 20 })
 const stopMemorySampler = startMemorySampler()
@@ -4613,6 +4622,7 @@ app.use(createGitHttpHandler({
   },
   admitProposal,
   reportAdmissionOutcome: detail => publishAdmissionOutcome(detail),
+  renamedProject,
 }))
 
 app.use(express.json({ limit: '50mb' }))
@@ -6146,6 +6156,16 @@ installLegacyPromptResponseRoute(app, () => fleetStore, broadcastEvent)
 // ---------- Doc asset serving ----------
 // Serves from server/projects/{name}/output/ at /docs/{name}/*
 
+// A renamed project's former name: reads redirect to the current name,
+// writes are refused naming it (former-name-routes.mjs).
+for (const mount of ['/docs', '/static', '/api/projects', '/api/ref-commit']) {
+  app.use(mount, createFormerNameRoutes({
+    mount,
+    projectExists: name => fs.promises.access(join(PROJECTS_DIR, name, 'project.json')).then(() => true, () => false),
+    resolveProjectName,
+    authorize: requireRead,
+  }))
+}
 app.use('/docs', canonicalizeDocsRequest)
 app.use('/docs', serveReceivedClassroomSubmission)
 restrictCourseContent(app, { serveCourseContent, store: classroomStore, projectsDir: PROJECTS_DIR })
