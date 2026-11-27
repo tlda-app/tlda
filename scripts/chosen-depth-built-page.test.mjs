@@ -114,8 +114,9 @@ function recordedServer({ pages, buildEnds = 'success', settleAfter = 1 }) {
       const body = JSON.parse(init.body)
       if (body.mode === 'preview') return json({ span: { start: 4, end: 17 }, before: 'The old text.' })
       if (body.undo) { head = 'r2'; return json({ ok: true, revision: 'r2' }, 202) }
+      // As the real route answers: its own `revision` (the pin) over the submission's.
       head = 'r1'
-      return json({ ok: true, revision: 'r1', undo: { file: 'main.tex' } }, 202)
+      return json({ ok: true, revision: body.expectedRevision, undo: { file: 'main.tex', expectedRevision: 'r1' } }, 202)
     }
     if (path === '/docs/p/main-source-map.json') return json({ pages: { 1: [{ file: 'main.tex', line: 1, y: 1 }] } })
     if (path === '/docs/p/main-page-1.svg') return new Response(`<svg><text>${pages[head]}</text></svg>`, { headers: { 'content-type': 'image/svg+xml' } })

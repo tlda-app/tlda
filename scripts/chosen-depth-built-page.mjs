@@ -300,9 +300,14 @@ export async function run(options, { fetchImpl = globalThis.fetch, sleep = ms =>
     step('before', { line, page: before.page, mappedLine: before.mappedLine, opened: preview.before })
 
     const applied = await post('apply', '/outline-apply', { slug: extracted.slug, open, text: options.text, mode: 'apply', expectedRevision: model.revision })
-    await settled('build-after', applied.revision)
+    // The apply answer's top-level `revision` is the revision it was pinned to
+    // (server/routes/projects.mjs spreads its own fields over the submission's);
+    // the revision the apply wrote is the one its undo is pinned to.
+    const appliedRevision = applied.undo?.expectedRevision
+    if (typeof appliedRevision !== 'string') throw new Stop('apply', 'the apply answer carries no undo.expectedRevision, so the revision it wrote is unknown', { applied })
+    await settled('build-after', appliedRevision)
     const after = await pageText('page-after', texBase, file, line)
-    step('after', { revision: applied.revision, page: after.page })
+    step('after', { revision: appliedRevision, page: after.page })
 
     let undone = null
     if (options.undo) {
