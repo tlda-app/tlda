@@ -485,7 +485,9 @@ npm install -g github:tlda-app/tlda
 ```
 
 Install a TeX distribution that provides those three commands through your
-operating system's package manager.
+operating system's package manager. tlda builds papers with pdfLaTeX, so a
+paper that needs XeLaTeX or LuaLaTeX (one that loads `fontspec`, for example)
+will not build.
 
 ### Start tlda and link the paper
 
@@ -504,18 +506,28 @@ the paper. A browser edit advances the server revision; the local checkout sees
 that revision when it next submits and receives a merge conflict when the two
 copies changed concurrently.
 
-If you use Overleaf, link its Git URL with your Overleaf Git token instead.
+If the paper lives on Overleaf, clone it with Overleaf's Git integration and
+link the clone. Git integration is a premium Overleaf feature. When Git asks
+for credentials, the username is `git` and the password is an Overleaf Git
+token.
 
 ```bash
-tlda project link my-paper https://git.overleaf.com/your-project-id \
-  --main paper.tex \
-  --token "$OVERLEAF_TOKEN" \
-  --poll 60
+git clone https://git.overleaf.com/your-project-id my-paper
+cd my-paper
+tlda project link my-paper main.tex
 ```
 
-The server brings in the repository's history, builds it, polls for changes, and
-pushes source edits made through tlda. The details, including moving an existing
-tlda project without losing its version history, are in
+tlda does not sync with Overleaf. When your coauthors have edited on Overleaf,
+bring their changes in; when you want Overleaf to have yours, send them.
+
+```bash
+tlda project remote pull origin main
+tlda project remote push origin main
+```
+
+Projects cloned from Overleaf before it renamed its branch use `master` in
+place of `main`. The details, including moving an existing tlda project without
+losing its version history, are in
 [Using tlda](docs/using-tlda.md#project-source-linking-and-history).
 
 ### Put it behind an authentication boundary
