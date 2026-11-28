@@ -19,6 +19,7 @@ function harness() {
     open() { this.readyState = 1; this.onopen?.() }
   }
   const backlog = new PcmBacklog()
+  const transitions = []
   const context = vm.createContext({
     _deepgramRelayGeneration: 1, _recording: true, _backend: 'deepgram',
     _deepgramReconnectTimer: null, _deepgramConnectDeadline: null,
@@ -27,6 +28,11 @@ function harness() {
     _deepgramRelayConnected: false, _dgUpstreamPaused: false, _speechEpoch: 1,
     _deepgramAudioBacklog: backlog,
     clearDeepgramAudioBacklog() { backlog.clear() },
+    // The rest of voice.mjs's module state that this slice calls: the bridge's
+    // socket-transition tracker, the dropout ring, and the backlog drain timer.
+    _bridgeTransitions: { opened: detail => transitions.push({ opened: detail }), closed: detail => transitions.push({ closed: detail }) },
+    _voiceTransitions: { record: (type, reason) => transitions.push({ type, reason }) },
+    stopDeepgramBacklogDrain() {},
     WebSocket: Socket, URL, deepgramBridgeUrl: () => 'wss://example.invalid',
     showRecordingHud() {}, vlog() {}, showDontSpeak() {}, recordingTranscriptError() {},
     stopDeepgramMic() {}, deepgramHealthLabel: () => 'mic live', dgStartMsg: () => '{"type":"start"}',
