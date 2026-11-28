@@ -991,7 +991,7 @@ export class DocClosureBuilder {
       if (ignored?.size) {
         this.missing = this.missing.filter((entry, i) => {
           if (!targets[i] || !ignored.has(targets[i])) return true
-          this.warnings.push(`${entry.from}: ${entry.ref} names ${targets[i]}, which the course's git ignores (generated output, absent in this checkout); not carried`)
+          this.warnings.push(`${entry.from}: ${entry.ref} names ${targets[i]}, which the course's git ignores (generated output, absent in this checkout); not carried, and the extracted project will not regenerate it`)
           return false
         })
       }

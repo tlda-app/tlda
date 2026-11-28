@@ -550,7 +550,7 @@ for (const [label, options, extracts] of [
       if (extracts) {
         const closure = await computeDocClosure(root, 'chapters/talk.qmd')
         assert.ok(!closure.files.some(file => file.includes('code.qmd')), closure.files.join(', '))
-        assert.deepEqual(closure.warnings, ["chapters/talk.qmd: shared/code.qmd names shared/generated/code.qmd, which the course's git ignores (generated output, absent in this checkout); not carried"])
+        assert.deepEqual(closure.warnings, ["chapters/talk.qmd: shared/code.qmd names shared/generated/code.qmd, which the course's git ignores (generated output, absent in this checkout); not carried, and the extracted project will not regenerate it"])
       } else {
         await assert.rejects(
           () => computeDocClosure(root, 'chapters/talk.qmd'),
@@ -592,6 +592,20 @@ test('a rendered-page link leaving the course is refused as an escape, not warne
       () => computeDocClosure(course, 'chapters/talk.qmd'),
       error => error instanceof DocClosureError && /escapes the course root/.test(error.message) && /\.\.\/\.\.\/outside\.html/.test(error.message),
     )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a generated include that exists in the checkout is carried as an ordinary file', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-doc-generated-present-'))
+  try {
+    generatedIncludeCourse(root)
+    // The pre-render has run, as in the live course.
+    write(root, 'shared/generated/code.qmd', 'generated\n')
+    const closure = await computeDocClosure(root, 'chapters/talk.qmd')
+    assert.ok(closure.files.includes('chapters/shared/code.qmd'), closure.files.join(', '))
+    assert.deepEqual(closure.warnings, [])
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
