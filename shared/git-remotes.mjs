@@ -101,12 +101,24 @@ export function createGitRemotes({ sourceDir, run = execFile } = {}) {
     return { name }
   }
 
-  async function pull(name, branch) {
+  // A pull in two parts, so a caller can run the merge, which writes the
+  // checkout, apart from the fetch, which only talks to the remote.
+  async function fetchBranch(name, branch) {
     await verifyRemote(name)
     await verifyBranch(branch)
     await git(['fetch', '--prune', '--no-tags', name, `+refs/heads/${branch}:refs/remotes/${name}/${branch}`])
+  }
+
+  async function mergeFetched(name, branch) {
+    await verifyRemote(name)
+    await verifyBranch(branch)
     await git(['merge', '--no-edit', `refs/remotes/${name}/${branch}`])
     return { remote: name, branch, commit: await output(['rev-parse', 'HEAD']) }
+  }
+
+  async function pull(name, branch) {
+    await fetchBranch(name, branch)
+    return mergeFetched(name, branch)
   }
 
   async function push(name, branch, revision = 'HEAD') {
@@ -223,5 +235,5 @@ export function createGitRemotes({ sourceDir, run = execFile } = {}) {
     return repoPathFor(absolutePath)
   }
 
-  return { list, add, delete: deleteRemote, pull, push, checkout, readFile, resolveRef, currentBranch, repoPathFor, trackPath }
+  return { list, add, delete: deleteRemote, pull, fetchBranch, mergeFetched, push, checkout, readFile, resolveRef, currentBranch, repoPathFor, trackPath }
 }

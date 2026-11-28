@@ -5,7 +5,7 @@ import { proposalRef } from '../shared/history-seed-ref.mjs'
 
 const defaultExecFile = promisify(execFileCb)
 
-export function createRemoteGitBridge({ sourceDir, remote = 'origin', branch = 'main', mode = 'branch', project = null, daemonId = null, onRemoteSettled, onPublishFailed = async () => {}, execFile = defaultExecFile, log = console } = {}) {
+export function createRemoteGitBridge({ sourceDir, remote = 'origin', branch = 'main', mode = 'branch', project = null, daemonId = null, onRemoteSettled, onPublishFailed = async () => {}, execFile = defaultExecFile, log = console, withCheckout = operation => operation() } = {}) {
   if (!sourceDir || typeof onRemoteSettled !== 'function') throw new Error('sourceDir and onRemoteSettled are required')
   if (mode === 'tlda-project' && (!project || !daemonId)) throw new Error('tlda-project remote bridge requires project and daemonId')
   const observedRef = 'refs/tlda/remote/observed'
@@ -21,25 +21,42 @@ export function createRemoteGitBridge({ sourceDir, remote = 'origin', branch = '
     return (await git(['diff', '--name-only', '--diff-filter=U', '-z'])).stdout.split('\0').filter(Boolean)
   }
 
+  // The network part, outside the checkout's serialized chain: a slow or hung
+  // remote must not hold up the checkout's settles.
+  async function fetchRemote() {
+    await createGitRemotes({ sourceDir }).list({ fetch: true, names: [remote] })
+  }
+
+  // The checkout part, inside the chain (`withCheckout`, the sync's own
+  // serialization): reading what was fetched, recording it, and merging it
+  // into the checkout a settle commits in. Beside a settle, the merge moved the
+  // branch under it, left MERGE_HEAD for it to refuse, or failed to write the
+  // index.
+  function mergeFetched() {
+    return withCheckout(async () => {
+      const fetched = await rev(`refs/remotes/${remote}/${branch}`)
+      const observed = await rev(observedRef)
+      const held = await conflictedFiles()
+      if (held.length) return { ok: false, status: 'conflicted', conflicted: held, revision: fetched }
+      if (!fetched || fetched === observed) return { ok: true, status: 'unchanged', revision: fetched }
+      await git(['update-ref', observedRef, fetched, observed || '0000000000000000000000000000000000000000'])
+      const published = await rev(publishedRef)
+      if (fetched === published) return { ok: true, status: 'publication-acknowledged', revision: fetched }
+      try {
+        await git(['merge', '--no-edit', `refs/remotes/${remote}/${branch}`])
+      } catch (error) {
+        const conflicted = await conflictedFiles()
+        if (!conflicted.length) throw error
+        return { ok: false, status: 'conflicted', conflicted, revision: fetched }
+      }
+      await onRemoteSettled({ revision: await rev('HEAD'), remoteRevision: fetched })
+      return { ok: true, status: 'merged', revision: fetched }
+    })
+  }
+
   async function pollOnce() {
-    const remoteState = (await createGitRemotes({ sourceDir }).list({ fetch: true, names: [remote] }))[0]
-    const fetched = remoteState?.branches.find(item => item.name === branch)?.commit || null
-    const observed = await rev(observedRef)
-    const held = await conflictedFiles()
-    if (held.length) return { ok: false, status: 'conflicted', conflicted: held, revision: fetched }
-    if (!fetched || fetched === observed) return { ok: true, status: 'unchanged', revision: fetched }
-    await git(['update-ref', observedRef, fetched, observed || '0000000000000000000000000000000000000000'])
-    const published = await rev(publishedRef)
-    if (fetched === published) return { ok: true, status: 'publication-acknowledged', revision: fetched }
-    try {
-      await createGitRemotes({ sourceDir }).pull(remote, branch)
-    } catch (error) {
-      const conflicted = await conflictedFiles()
-      if (!conflicted.length) throw error
-      return { ok: false, status: 'conflicted', conflicted, revision: fetched }
-    }
-    await onRemoteSettled({ revision: await rev('HEAD'), remoteRevision: fetched })
-    return { ok: true, status: 'merged', revision: fetched }
+    await fetchRemote()
+    return mergeFetched()
   }
 
   async function publishOnce(revision) {
@@ -68,7 +85,8 @@ export function createRemoteGitBridge({ sourceDir, remote = 'origin', branch = '
       if (!/couldn't find remote ref|remote ref does not exist/i.test(error.stderr || error.message || '')) throw error
     }
     const remoteHead = await rev(`refs/remotes/${remote}/${branch}`)
-    if (remoteHead && !(await ancestor(remoteHead, revision))) return pollOnce()
+    // Just fetched: what remains is the checkout part.
+    if (remoteHead && !(await ancestor(remoteHead, revision))) return mergeFetched()
     try {
       await createGitRemotes({ sourceDir }).push(remote, branch, revision)
     } catch (error) {
