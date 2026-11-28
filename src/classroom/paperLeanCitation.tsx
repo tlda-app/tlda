@@ -17,6 +17,9 @@ export function CitationGroup({ left, top, viewportWidth, children }: { left: nu
     style={{ left: left > viewportWidth - width - 4 ? Math.max(4, viewportWidth - width - 4) : left, top }}>{children}</div>
 }
 
+// A citation link's own words: what it shows, besides a warning mark.
+export const citationText = (name: string | null) => name ? `Lean · ${name}` : 'Lean'
+
 export function CitationLink({ entry, name, refusal, tabbable, onOpen, block }: { entry: ReadingEntry; name: string | null; refusal: string | null; tabbable: boolean; onOpen: () => void
   /** The workspace's preview eye finds its citation by this. */
   block?: number }) {
@@ -24,6 +27,6 @@ export function CitationLink({ entry, name, refusal, tabbable, onOpen, block }: 
   return <button type="button" className="paper-lean-citation" disabled={!!refusal} data-label={entry.label} data-path={entry.path} tabIndex={tabbable ? 0 : -1}
     {...(block === undefined ? {} : { 'data-block': block })}
     title={[name, `${entry.path}, lines ${entry.startLine}–${entry.endLine}`, warning].filter(Boolean).join(' · ')} onClick={onOpen}>
-    {name ? `Lean · ${name}` : 'Lean'}{warning && <span className="paper-lean-warning" role="note" aria-label={warning}> &#9888;</span>}
+    {citationText(name)}{warning && <span className="paper-lean-warning" role="note" aria-label={warning}> &#9888;</span>}
   </button>
 }

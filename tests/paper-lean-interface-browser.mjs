@@ -2,7 +2,8 @@
 // Signed-out check of a claim's Lean interface in a staged paper: the claim's
 // lozenge opens its Lean statement and status beside the paper; its source and
 // the check's evidence are one step deeper; Back to paper returns to where the
-// reader was. Run against the synthetic Lean interface paper
+// reader was, also after a reload; on a phone an opened card lies under no
+// citation link. Run against the synthetic Lean interface paper
 // (tests/fixtures/lean-interface-paper), staged once per companion state.
 // node tests/paper-lean-interface-browser.mjs <site origin> <JSON {state: snapshot path}>
 // States: unchecked, partial, checked, failed, stale.
@@ -115,6 +116,21 @@ for (const [state, claims] of Object.entries(expected)) {
     const back = await citation.boundingBox()
     check(`${tag}: Back to paper restores the reading position`, before && back && Math.abs(back.x - before.x) < 2 && Math.abs(back.y - before.y) < 2 && (!away || Math.abs(away.x - before.x) > 50 || Math.abs(away.y - before.y) > 50),
       JSON.stringify({ before, away, back }))
+    // After a reload the kept card still knows where it was opened from:
+    // away again, reload (which keeps the card and the view), then Back.
+    await page.mouse.move(700, 450)
+    for (let i = 0; i < 4; i++) await page.mouse.wheel(0, 300)
+    await page.waitForTimeout(400)
+    const kept = await citation.boundingBox()
+    await page.reload()
+    await page.waitForFunction(() => document.documentElement.dataset.paperReady === 'true')
+    await page.waitForTimeout(400)
+    const reloaded = await citation.boundingBox()
+    await page.locator(`.paper-lean-card-actions[data-card="${cardId}"] button`, { hasText: 'Back to paper' }).dispatchEvent('click')
+    await page.waitForTimeout(400)
+    const backAfterReload = await citation.boundingBox()
+    check(`${tag}: after a reload, Back to paper restores the reading position`, kept && reloaded && Math.abs(reloaded.y - kept.y) < 2 && Math.abs(kept.y - before.y) > 50
+      && backAfterReload && Math.abs(backAfterReload.x - before.x) < 2 && Math.abs(backAfterReload.y - before.y) < 2, JSON.stringify({ before, kept, reloaded, backAfterReload }))
     // Close both cards for the next claim.
     for (let i = 0; i < 4 && await page.locator('.paper-lean-close').count(); i++) {
       await page.locator('.paper-lean-close').first().dispatchEvent('click')
@@ -122,6 +138,30 @@ for (const [state, claims] of Object.entries(expected)) {
     }
   }
   await page.context().close()
+
+  // On a phone the citation links keep their screen size while the paper is
+  // zoomed out: an opened card must not lie under any of them.
+  const phone = await (await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3, serviceWorkers: 'block' })).newPage()
+  await phone.goto(new URL('app.html', new URL(paths[state], origin)).href)
+  await phone.waitForFunction(() => document.documentElement.dataset.paperReady === 'true')
+  for (const label of Object.keys(claims)) {
+    await phone.locator(`.paper-lean-citation[data-label="${label}"]`).dispatchEvent('click')
+    await phone.locator(`[data-shape-id^="shape:paper-lean-"][data-shape-id$="interface"]:not(.tl-shape-background) iframe[title="${names[label]} · Lean interface"]`).waitFor({ state: 'attached', timeout: 15000 })
+    await phone.waitForTimeout(400)
+    const boxes = await phone.evaluate(() => {
+      const rect = element => { const box = element.getBoundingClientRect(); return { left: box.left, top: box.top, right: box.right, bottom: box.bottom } }
+      return { links: [...document.querySelectorAll('.paper-lean-citation')].map(link => ({ label: link.dataset.label, ...rect(link) })),
+        cards: [...document.querySelectorAll('[data-shape-id^="shape:paper-lean-"]:not(.tl-shape-background)')].map(card => ({ id: card.dataset.shapeId, ...rect(card) })) }
+    })
+    const overlaps = boxes.cards.flatMap(card => boxes.links.filter(link => link.left < card.right && link.right > card.left && link.top < card.bottom && link.bottom > card.top)
+      .map(link => ({ link: link.label, card: card.id.slice(-30), linkBox: link, cardBox: card })))
+    check(`${state} ${label}: on a phone, the opened card lies under no citation link`, boxes.cards.length > 0 && overlaps.length === 0, JSON.stringify(overlaps.length ? overlaps : boxes))
+    for (let i = 0; i < 4 && await phone.locator('.paper-lean-close').count(); i++) {
+      await phone.locator('.paper-lean-close').first().dispatchEvent('click')
+      await phone.waitForTimeout(150)
+    }
+  }
+  await phone.context().close()
 }
 await browser.close()
 console.log(JSON.stringify(results, null, 2))

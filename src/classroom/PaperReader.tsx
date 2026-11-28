@@ -7,7 +7,7 @@ import { PAGE_GAP } from '../layoutConstants'
 import { readingFraction, readingPage, type ReadingEntry, type ReadingPage } from '../leanReading'
 import { CLASSROOM_SHAPE_UTILS } from './classroomShapeUtils'
 import { LEAN_LINE, LEAN_TEXT_LEFT, leanCheckEvidence, leanInterfacePage, leanPage, upstreamPassagePage, type LeanReference, type UpstreamPassage } from './paperLeanSource'
-import { CitationGroup, CitationLink } from './paperLeanCitation'
+import { CitationGroup, CitationLink, citationText } from './paperLeanCitation'
 import { besideOpenCards, cardId, textWidth, type CardKey } from './paperLeanCard'
 
 // A published paper: one immutable snapshot of one paged document, read by a
@@ -35,8 +35,10 @@ function svgDataUrl(svg: string) {
 
 // What a reader opened stays in this browser, as tldraw keeps a canvas: the
 // camera and the open cards, for this snapshot only. Storage can be absent
-// or refuse; the paper then opens at its start with no cards.
-interface Kept { camera?: TLCamera; cards?: CardKey[] }
+// or refuse; the paper then opens at its start with no cards. A card keeps
+// where the reader was when it opened, so its Back still returns there.
+type KeptCard = CardKey & { returnCamera?: TLCamera }
+interface Kept { camera?: TLCamera; cards?: KeptCard[] }
 const keptKey = (paper: Paper) => `tlda-paper:${paper.project}@${paper.revision}`
 function readKept(paper: Paper): Kept {
   try { return JSON.parse(localStorage.getItem(keptKey(paper)) || '{}') as Kept } catch { return {} }
@@ -152,7 +154,7 @@ function PaperPages({ paper, recenter }: { paper: Paper; recenter: boolean }) {
       setPages(loaded)
       if (kept.camera) editor.setCamera(kept.camera)
       // The cards this browser had open.
-      for (const card of kept.cards || []) await (card.view === 'interface' ? openInterface : card.view === 'upstream' ? openUpstream : openCard)(editor, paper, loaded, card, { recenter: false, signal: abort.signal }).catch(() => {})
+      for (const { returnCamera, ...card } of kept.cards || []) await (card.view === 'interface' ? openInterface : card.view === 'upstream' ? openUpstream : openCard)(editor, paper, loaded, card, { recenter: false, signal: abort.signal, returnCamera }).catch(() => {})
       keep(editor, paper)
       await frames.shown(abort.signal)
       setShown(true)
@@ -223,7 +225,10 @@ function centreOn(editor: Editor, point: { x: number; y: number }) {
 }
 function keep(editor: Editor, paper: Paper) {
   const cards = editor.getCurrentPageShapes().filter(shape => String(shape.id).startsWith('shape:paper-lean-'))
-    .map(shape => (shape.meta as { card?: CardKey }).card).filter((card): card is CardKey => !!card)
+    .flatMap(shape => {
+      const { card, returnCamera } = shape.meta as { card?: CardKey; returnCamera?: TLCamera }
+      return card ? [{ ...card, ...(returnCamera ? { returnCamera } : {}) }] : []
+    })
   writeKept(paper, { camera: editor.getCamera(), cards })
 }
 
@@ -242,7 +247,7 @@ function citedEntry(pages: LoadedPage[], card: CardKey) {
 // A claim's Lean interface, just right of the paper and level with the claim:
 // its statement and status. It remembers where the reader was when it opened,
 // so Back to paper returns there.
-async function openInterface(editor: Editor, paper: Paper, pages: LoadedPage[], card: CardKey, { recenter }: { recenter: boolean; signal?: AbortSignal }) {
+async function openInterface(editor: Editor, paper: Paper, pages: LoadedPage[], card: CardKey, { recenter, returnCamera }: { recenter: boolean; signal?: AbortSignal; returnCamera?: TLCamera }) {
   const { page, entry } = citedEntry(pages, card)
   const check = entry.check
   if (!check?.name) throw new Error(`${paper.references[entry.label]?.name || entry.label} has no Lean endpoint.`)
@@ -255,8 +260,8 @@ async function openInterface(editor: Editor, paper: Paper, pages: LoadedPage[], 
     const top = citedY - 26
     const open = editor.getCurrentPageShapes().filter(shape => String(shape.id).startsWith('shape:paper-lean-'))
       .map(shape => editor.getShapePageBounds(shape.id)).filter((bounds): bounds is NonNullable<typeof bounds> => !!bounds)
-    const right = besideOpenCards(Math.max(...pages.map(candidate => candidate.x + candidate.w)) + 96, top, { w: view.cssW, h: view.cssH }, open)
-    installPage(editor, () => editor.createShape({ id, type: 'html-snapshot', x: right, y: top, meta: { card: placed, references: [], returnCamera: editor.getCamera(), check: check.status },
+    const right = besideOpenCards(besidePaper(editor, paper, pages), top, { w: view.cssW, h: view.cssH }, open)
+    installPage(editor, () => editor.createShape({ id, type: 'html-snapshot', x: right, y: top, meta: { card: placed, references: [], returnCamera: returnCamera ?? editor.getCamera(), check: check.status },
       props: { w: view.cssW, h: view.cssH, cssW: view.cssW, cssH: view.cssH, html: view.html, label: `${paper.references[entry.label]?.name || entry.label} · Lean interface` } } as unknown as TLShapePartial))
   }
   const shape = editor.getShapePageBounds(id)
@@ -287,7 +292,7 @@ async function openCard(editor: Editor, paper: Paper, pages: LoadedPage[], card:
     const top = citedY - lean.citedTop
     const open = editor.getCurrentPageShapes().filter(shape => String(shape.id).startsWith('shape:paper-lean-'))
       .map(shape => editor.getShapePageBounds(shape.id)).filter((bounds): bounds is NonNullable<typeof bounds> => !!bounds)
-    const right = besideOpenCards(Math.max(...pages.map(candidate => candidate.x + candidate.w)) + 96, top, { w: lean.cssW, h: lean.cssH }, open)
+    const right = besideOpenCards(besidePaper(editor, paper, pages), top, { w: lean.cssW, h: lean.cssH }, open)
     signal?.throwIfAborted()
     installPage(editor, () => editor.createShape({ id, type: 'html-snapshot', x: right, y: top, meta: { card: placed, references: lean.references },
       props: { w: lean.cssW, h: lean.cssH, cssW: lean.cssW, cssH: lean.cssH, html: lean.html, label: `${paper.references[entry.label]?.name || entry.path} · Lean` } } as unknown as TLShapePartial))
@@ -320,7 +325,7 @@ async function openUpstream(editor: Editor, paper: Paper, pages: LoadedPage[], c
     const top = interfaceCard ? interfaceCard.y : 16
     const open = editor.getCurrentPageShapes().filter(shape => String(shape.id).startsWith('shape:paper-lean-'))
       .map(shape => editor.getShapePageBounds(shape.id)).filter((bounds): bounds is NonNullable<typeof bounds> => !!bounds)
-    const right = besideOpenCards(interfaceCard ? interfaceCard.maxX + 24 : Math.max(...pages.map(candidate => candidate.x + candidate.w)) + 96, top, { w: view.cssW, h: view.cssH }, open)
+    const right = besideOpenCards(interfaceCard ? interfaceCard.maxX + 24 : besidePaper(editor, paper, pages), top, { w: view.cssW, h: view.cssH }, open)
     signal?.throwIfAborted()
     installPage(editor, () => editor.createShape({ id, type: 'html-snapshot', x: right, y: top, meta: { card, references: [], ...(returnCamera ? { returnCamera } : {}) },
       props: { w: view.cssW, h: view.cssH, cssW: view.cssW, cssH: view.cssH, html: view.html, label: `${view.title} · ${view.line}` } } as unknown as TLShapePartial))
@@ -329,28 +334,57 @@ async function openUpstream(editor: Editor, paper: Paper, pages: LoadedPage[], c
   if (recenter && shape) centreOn(editor, { x: shape.x + Math.min(shape.w, editor.getViewportScreenBounds().w / editor.getZoomLevel()) / 2, y: shape.y + shape.h / 2 })
 }
 
+// Each cited passage's place, just past its page's right edge and level with
+// it. Citations of one passage share its place: they sit side by side.
+function citationGroups(pages: LoadedPage[]) {
+  const byPlace = new Map<string, { page: LoadedPage; entry: ReadingEntry; key: string; x: number; y: number }[]>()
+  for (const page of pages) {
+    if (!page.reading) continue
+    const root = new DOMParser().parseFromString(page.svg, 'image/svg+xml').documentElement as unknown as SVGSVGElement
+    page.reading.entries.forEach((entry, index) => {
+      const fraction = readingFraction(root, entry)
+      if (fraction === null) return
+      const point = { page, entry, key: `${page.file}#${index}`, x: page.x + page.w, y: page.y + fraction * page.h }
+      const place = `${page.file}:${Math.round(point.y)}`
+      byPlace.set(place, [...(byPlace.get(place) || []), point])
+    })
+  }
+  return [...byPlace.entries()]
+}
+
+// Where a card opens: 96 past the paper's right edge and, at the zoom it opens
+// at, past the widest group of citation links too. The links keep their screen
+// size at any zoom, so on a narrow screen, zoomed out, 96 alone put the card
+// under them. Each group is measured as the links draw it, each link with a
+// warning mark, the widest it can draw.
+function besidePaper(editor: Editor, paper: Paper, pages: LoadedPage[]) {
+  const edge = Math.max(...pages.map(page => page.x + page.w))
+  const layer = document.querySelector('.paper-reader .paper-lean-citations')
+  let widest = 0
+  for (const [, group] of layer ? citationGroups(pages) : []) {
+    const probe = document.createElement('div')
+    probe.className = 'paper-lean-citation-group'
+    probe.style.visibility = 'hidden'
+    for (const point of group) {
+      const link = document.createElement('button')
+      link.className = 'paper-lean-citation'
+      link.textContent = `${citationText(paper.references[point.entry.label]?.name || null)} \u26a0`
+      probe.append(link)
+    }
+    layer!.append(probe)
+    widest = Math.max(widest, probe.offsetWidth)
+    probe.remove()
+  }
+  // The links start 4 px past the edge; the card keeps 16 px clear of them.
+  return edge + Math.max(96, (4 + widest + 16) / editor.getZoomLevel())
+}
+
 // One link per cited passage, at the passage's place on its page. Positions
 // follow the camera, so they stay on the passage while the reader pans.
 function LeanCitations({ editor, paper, pages, refused, onOpen }: { editor: Editor; paper: Paper; pages: LoadedPage[]; refused: Record<string, string>; onOpen: (page: LoadedPage, entry: ReadingEntry) => void }) {
   // Read so the links re-render when the camera moves.
   useValue('paper camera', () => editor.getCamera(), [editor])
-  const points = useMemo(() => pages.flatMap(page => {
-    if (!page.reading) return []
-    const root = new DOMParser().parseFromString(page.svg, 'image/svg+xml').documentElement as unknown as SVGSVGElement
-    return page.reading.entries.flatMap((entry, index) => {
-      const fraction = readingFraction(root, entry)
-      return fraction === null ? [] : [{ page, entry, key: `${page.file}#${index}`, x: page.x + page.w, y: page.y + fraction * page.h }]
-    })
-  }), [pages])
-  // Citations of one passage share its place: they sit side by side.
-  const groups = useMemo(() => {
-    const byPlace = new Map<string, typeof points>()
-    for (const point of points) {
-      const place = `${point.page.file}:${Math.round(point.y)}`
-      byPlace.set(place, [...(byPlace.get(place) || []), point])
-    }
-    return [...byPlace.entries()]
-  }, [points])
+  const groups = useMemo(() => citationGroups(pages), [pages])
   const { w: viewportWidth, h: viewportHeight } = editor.getViewportScreenBounds()
   return <div className="paper-lean-citations" aria-label="Lean citations">{groups.map(([place, group]) => {
     const at = editor.pageToViewport({ x: group[0].x, y: group[0].y })
