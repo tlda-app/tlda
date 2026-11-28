@@ -3,7 +3,7 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { createHash } from 'node:crypto'
-import { existsSync, createReadStream, readFileSync, statSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, createReadStream, readdirSync, readFileSync, statSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { join } from 'node:path'
 import { scanTexDependencyClosure } from '../../shared/tex-deps.mjs'
@@ -162,4 +162,26 @@ export function stampReadingPage(file, reading) {
 export function historicalReadingIndex(identity, blocks, labels, points, dvi) {
   return readingIndex(identity, blocks, labels, (file, line) =>
     points[JSON.stringify([file, line])] || [], dvi)
+}
+
+// A cited Lean file whose quotation the build could not match to the paper:
+// one build warning per citation, in the form the build card shows
+// (`<file>:<line>: WARN: ...`). Read from the source maps this build wrote.
+export function leanReadingWarnings(outDir) {
+  const warnings = []
+  let files = []
+  try { files = readdirSync(outDir).filter(file => file.endsWith('-source-map.json')).sort() } catch { return warnings }
+  for (const file of files) {
+    let reading
+    try { reading = JSON.parse(readFileSync(join(outDir, file), 'utf8')).leanReading } catch { continue }
+    for (const [page, entries] of Object.entries(reading?.pages || {})) {
+      for (const entry of entries) {
+        const problem = entry.status === 'differs' ? 'differs from the paper' : entry.status === 'unplaced' ? 'could not be found in the paper' : null
+        if (!problem) continue
+        warnings.push({ message: `${entry.path}:${entry.startLine}: WARN: the quotation for \\ref{${entry.label}} ${entry.part || ''} ${problem} (page ${page})`.replace(/ +/g, ' '),
+          file: entry.path, line: entry.startLine, category: 'lean-reading' })
+      }
+    }
+  }
+  return warnings
 }

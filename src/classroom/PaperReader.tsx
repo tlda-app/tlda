@@ -1,22 +1,19 @@
-/* eslint-disable react-hooks/set-state-in-effect -- Each effect loads one published file named by the URL; its state resets are bounded by that input. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AssetRecordType, Tldraw, createShapeId, useValue, type Editor, type TLCamera, type TLShapePartial } from 'tldraw'
+import { AssetRecordType, Tldraw, createShapeId, react, useValue, type Editor, type TLCamera, type TLShapeId, type TLShapePartial } from 'tldraw'
 import { LICENSE_KEY } from '../activeConfig'
 import { INLINE_ASSETS } from '../inlineAssets'
 import { fetchText, fileUrl, openPaper, type Paper, type PaperPage } from './paperSource'
 import { PAGE_GAP } from '../layoutConstants'
 import { readingFraction, readingPage, type ReadingEntry, type ReadingPage } from '../leanReading'
 import { CLASSROOM_SHAPE_UTILS } from './classroomShapeUtils'
-import { renderLeanSource } from './paperLeanSource'
+import { leanPage, leanQuoteWarning } from './paperLeanSource'
 
 // A published paper: one immutable snapshot of one paged document, read by a
 // signed-out visitor. It makes no Classroom, course, sync or workspace request;
 // everything it shows comes from the snapshot's own files.
 
 interface LoadedPage extends PaperPage { x: number; y: number; w: number; h: number; svg: string; reading: ReadingPage | null }
-interface HistoryState { paperCamera?: TLCamera; fromPaper?: boolean }
 
-const params = () => new URLSearchParams(window.location.search)
 const readerComponents = { PageMenu: null, MainMenu: null, SharePanel: null, CursorChatBubble: null, Toolbar: null, StylePanel: null, NavigationPanel: null, HelpMenu: null, ActionsMenu: null, QuickActions: null }
 
 // The reader is read-only from mount, and tldraw refuses every write while it
@@ -34,57 +31,92 @@ function svgDataUrl(svg: string) {
   return `data:image/svg+xml;base64,${btoa(binary)}`
 }
 
+// What a reader opened stays in this browser, as tldraw keeps a canvas: the
+// camera and the open cards, for this snapshot only. Storage can be absent
+// or refuse; the paper then opens at its start with no cards.
+interface Kept { camera?: TLCamera; cards?: CardKey[] }
+interface CardKey { page: string; path: string; line: number; label: string }
+const keptKey = (paper: Paper) => `tlda-paper:${paper.project}@${paper.revision}`
+function readKept(paper: Paper): Kept {
+  try { return JSON.parse(localStorage.getItem(keptKey(paper)) || '{}') as Kept } catch { return {} }
+}
+function writeKept(paper: Paper, kept: Kept) {
+  try { localStorage.setItem(keptKey(paper), JSON.stringify(kept)) } catch { /* not kept; the reader still works */ }
+}
+// Recentering on a newly opened card: the reader's choice, kept the same way.
+// On a narrow screen the card would open off screen, so it starts on there.
+const RECENTER_KEY = 'tlda-paper:recenter'
+function readRecenter() {
+  try { const kept = localStorage.getItem(RECENTER_KEY); if (kept !== null) return kept === 'true' } catch { /* default */ }
+  return window.innerWidth < 700
+}
+
 export function PaperReader() {
   const [paper, setPaper] = useState<Paper | null>(null)
   const [error, setError] = useState('')
-  const [lean, setLean] = useState(() => params().get('lean'))
+  const [recenter, setRecenter] = useState(readRecenter)
   useEffect(() => { void openPaper().then(setPaper).catch(failure => setError((failure as Error).message)) }, [])
-  useEffect(() => {
-    const onPop = () => setLean(params().get('lean'))
-    window.addEventListener('popstate', onPop)
-    return () => window.removeEventListener('popstate', onPop)
-  }, [])
-  const openLean = useCallback((page: LoadedPage, entry: ReadingEntry, camera: TLCamera) => {
-    // Remember where the reader was on the paper's own history entry, then
-    // give the Lean file its own entry so reload reopens it and Back returns.
-    history.replaceState({ ...(history.state || {}), paperCamera: camera } satisfies HistoryState, '', window.location.href)
-    const url = new URL(window.location.href)
-    url.searchParams.set('lean', entry.path)
-    url.searchParams.set('page', page.file)
-    url.searchParams.set('line', String(entry.startLine))
-    url.searchParams.set('label', entry.label)
-    url.hash = ''
-    history.pushState({ fromPaper: true } satisfies HistoryState, '', url)
-    setLean(entry.path)
-  }, [])
   return <main className="classroom-app paper-reader">
     <header className="classroom-toolbar">
       <strong>{paper?.title || 'Paper'}</strong>
       {paper && <a href={fileUrl(`${paper.target}.pdf`)} download>PDF</a>}
       {paper?.revision && <span title={`Published snapshot of revision ${paper.revision}`}>Snapshot {paper.revision.slice(0, 12)}</span>}
+      <label className="paper-recenter"><input type="checkbox" checked={recenter} onChange={event => {
+        setRecenter(event.target.checked)
+        try { localStorage.setItem(RECENTER_KEY, String(event.target.checked)) } catch { /* this visit only */ }
+      }} /> Recenter on open</label>
     </header>
     {error && <div role="alert" className="classroom-message">{error}</div>}
-    {paper && !lean && <PaperPages paper={paper} onLean={openLean} />}
-    {paper && lean && <PaperLean paper={paper} onBack={() => {
-      // Opened from the paper: return to that entry and its position. Opened
-      // directly (a shared or typed link): show the paper from its start.
-      if ((history.state as HistoryState | null)?.fromPaper) { history.back(); return }
-      const url = new URL(window.location.href)
-      for (const key of ['lean', 'page', 'line', 'label']) url.searchParams.delete(key)
-      history.replaceState({}, '', url)
-      setLean(null)
-    }} />}
+    {paper && <PaperPages paper={paper} recenter={recenter} />}
   </main>
 }
 
-function PaperPages({ paper, onLean }: { paper: Paper; onLean: (page: LoadedPage, entry: ReadingEntry, camera: TLCamera) => void }) {
+// Each page's body is an inert document in its own frame, loaded after the
+// shape is placed. Watching starts before any page is installed, so every
+// frame's load is seen; the paper is shown once the frames on screen have
+// loaded and painted, not when the pages were merely placed.
+function watchPageFrames(root: HTMLElement) {
+  const pending = new Set<HTMLIFrameElement>()
+  let loaded = 0
+  let wake = () => {}
+  const watch = (frame: HTMLIFrameElement) => {
+    if (pending.has(frame) || frame.dataset.paperLoaded) return
+    pending.add(frame)
+    frame.addEventListener('load', () => { pending.delete(frame); frame.dataset.paperLoaded = 'true'; loaded++; wake() }, { once: true })
+  }
+  const frames = () => root.querySelectorAll<HTMLIFrameElement>('[data-shape-id^="shape:paper-page-"] iframe')
+  const observer = new MutationObserver(() => { frames().forEach(watch); wake() })
+  observer.observe(root, { childList: true, subtree: true })
+  const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
+  return {
+    async shown(signal: AbortSignal) {
+      await frame(); await frame()
+      frames().forEach(watch)
+      while ([...frames()].some(element => !element.dataset.paperLoaded) || !loaded) {
+        signal.throwIfAborted()
+        await new Promise<void>(resolve => { wake = resolve; signal.addEventListener('abort', () => resolve(), { once: true }) })
+      }
+      await frame(); await frame()
+    },
+    stop: () => observer.disconnect(),
+  }
+}
+
+function PaperPages({ paper, recenter }: { paper: Paper; recenter: boolean }) {
+  const section = useRef<HTMLElement>(null)
+  const [shown, setShown] = useState(false)
   const [editor, setEditor] = useState<Editor | null>(null)
   const [pages, setPages] = useState<LoadedPage[]>([])
   const [progress, setProgress] = useState('Loading paper…')
   const [error, setError] = useState('')
+  // A citation whose card was refused, with the reason, shown on its lozenge.
+  const [refused, setRefused] = useState<Record<string, string>>({})
   useEffect(() => {
-    if (!editor) return
+    if (!editor || !section.current) return
     const abort = new AbortController()
+    const frames = watchPageFrames(section.current)
+    const kept = readKept(paper)
+    setShown(false)
     void (async () => {
       const width = Math.max(...paper.pages.map(page => page.width))
       let top = 16
@@ -106,33 +138,97 @@ function PaperPages({ paper, onLean }: { paper: Paper; onLean: (page: LoadedPage
         })
         if (!editor.getShape(id)) throw new Error(`Page ${index + 1} (${page.file}) could not be placed on the reader.`)
         loaded.push({ ...page, x: 16, y: top, w, h, svg, reading: readingPage(paper.project, svg) })
-        if (index === 0) {
-          const restore = (history.state as HistoryState | null)?.paperCamera
-          if (restore) editor.setCamera(restore)
-          else editor.setCamera({ x: 0, y: 0, z: Math.max(0.1, Math.min(1.5, (editor.getViewportScreenBounds().w - 32) / (width + 32))) })
-        }
+        if (index === 0) editor.setCamera(kept.camera || { x: 0, y: 0, z: Math.max(0.1, Math.min(1.5, (editor.getViewportScreenBounds().w - 32) / (width + 32))) })
         top += h + PAGE_GAP
         setProgress(`Loaded page ${index + 1} of ${paper.pages.length}`)
       }
       setPages(loaded)
-      const restore = (history.state as HistoryState | null)?.paperCamera
-      if (restore) editor.setCamera(restore)
+      if (kept.camera) editor.setCamera(kept.camera)
+      // The cards this browser had open.
+      for (const card of kept.cards || []) await openCard(editor, paper, loaded, card, { recenter: false, signal: abort.signal }).catch(() => {})
+      keep(editor, paper)
+      await frames.shown(abort.signal)
+      setShown(true)
       document.documentElement.dataset.paperReady = 'true'
     })().catch(failure => { if (!abort.signal.aborted) setError((failure as Error).message) })
-    return () => { abort.abort(); delete document.documentElement.dataset.paperReady }
+    // The camera is kept as the reader moves, a moment after it settles.
+    let pending = 0
+    const stopCamera = react('keep paper camera', () => {
+      editor.getCamera()
+      clearTimeout(pending)
+      pending = window.setTimeout(() => keep(editor, paper), 300)
+    })
+    return () => { abort.abort(); frames.stop(); stopCamera(); clearTimeout(pending); delete document.documentElement.dataset.paperReady }
   }, [editor, paper])
-  return <section className="classroom-reader" aria-label={paper.title}>
+  useEffect(() => {
+    if (!editor) return
+    const close = (event: Event) => {
+      const id = (event as CustomEvent<string>).detail as TLShapeId
+      if (!String(id).startsWith('shape:paper-lean-')) return
+      installPage(editor, () => editor.deleteShape(id))
+      keep(editor, paper)
+    }
+    window.addEventListener(CARD_CLOSE, close)
+    return () => window.removeEventListener(CARD_CLOSE, close)
+  }, [editor, paper])
+  const open = useCallback((page: LoadedPage, entry: ReadingEntry) => {
+    if (!editor) return
+    const key = `${page.file}#${entry.path}:${entry.startLine}`
+    void openCard(editor, paper, pages, { page: page.file, path: entry.path, line: entry.startLine, label: entry.label }, { recenter })
+      .then(() => keep(editor, paper)).catch(failure => setRefused(current => ({ ...current, [key]: (failure as Error).message })))
+  }, [editor, paper, pages, recenter])
+  return <section ref={section} className="classroom-reader" aria-label={paper.title}>
     <Tldraw shapeUtils={CLASSROOM_SHAPE_UTILS} licenseKey={LICENSE_KEY} assets={INLINE_ASSETS} components={readerComponents} forceMobile
       onMount={mounted => { mounted.updateInstanceState({ isReadonly: true }); setEditor(mounted); return () => setEditor(null) }} />
-    {editor && <LeanCitations editor={editor} pages={pages} onLean={onLean} />}
-    {!pages.length && !error && <div className="classroom-media-progress" role="status">{progress}</div>}
+    {editor && <LeanCitations editor={editor} paper={paper} pages={pages} refused={refused} onOpen={open} />}
+    {editor && <CardCloseButtons editor={editor} />}
+    {!shown && !error && <div className="classroom-media-progress" role="status">{progress}</div>}
     {error && <div className="classroom-message" role="alert">{error}</div>}
   </section>
 }
 
+const CARD_CLOSE = 'paper-lean-card-close'
+const cardId = (card: CardKey) => createShapeId(`paper-lean-${card.page}-${card.line}-${encodeURIComponent(card.label)}`)
+function keep(editor: Editor, paper: Paper) {
+  const cards = editor.getCurrentPageShapes().filter(shape => String(shape.id).startsWith('shape:paper-lean-'))
+    .map(shape => (shape.meta as { card?: CardKey }).card).filter((card): card is CardKey => !!card)
+  writeKept(paper, { camera: editor.getCamera(), cards })
+}
+
+// A cited passage's Lean file as a page on the canvas, just right of the
+// paper and level with the passage. The file is the snapshot's own copy,
+// checked against the SHA-256 the page cites, and its cited range must lie in
+// it; otherwise nothing is placed and the reason is shown.
+async function openCard(editor: Editor, paper: Paper, pages: LoadedPage[], card: CardKey, { recenter, signal }: { recenter: boolean; signal?: AbortSignal }) {
+  const page = pages.find(candidate => candidate.file === card.page) || pages.find(candidate => candidate.reading?.entries.some(entry => entry.path === card.path && entry.startLine === card.line))
+  const entry = page?.reading?.entries.find(candidate => candidate.path === card.path && candidate.startLine === card.line && (!card.label || candidate.label === card.label))
+  if (!page || !entry) throw new Error(`This paper does not cite ${card.path} at line ${card.line}.`)
+  const placed: CardKey = { page: page.file, path: entry.path, line: entry.startLine, label: entry.label }
+  const id = cardId(placed)
+  const fraction = readingFraction(new DOMParser().parseFromString(page.svg, 'image/svg+xml').documentElement as unknown as SVGSVGElement, entry)
+  const citedY = page.y + (fraction ?? 0) * page.h
+  if (!editor.getShape(id)) {
+    const text = await fetchText(`source/${entry.path}`, signal)
+    const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))
+    const actual = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+    if (actual !== entry.sha256) throw new Error(`The published ${entry.path} has SHA-256 ${actual}, but the paper cites ${entry.sha256}; it is not shown.`)
+    const lastLine = text.endsWith('\n') ? text.split('\n').length - 1 : text.split('\n').length
+    if (entry.startLine < 1 || entry.startLine > entry.endLine || entry.endLine > lastLine)
+      throw new Error(`The paper cites lines ${entry.startLine}–${entry.endLine} of ${entry.path}, which has ${lastLine} lines; the citation is not shown as exact.`)
+    const lean = leanPage({ text, path: entry.path, start: entry.startLine, end: entry.endLine, name: paper.names[entry.label] || null,
+      part: entry.part, status: entry.status, revision: paper.revision })
+    const right = Math.max(...pages.map(candidate => candidate.x + candidate.w)) + 24
+    signal?.throwIfAborted()
+    installPage(editor, () => editor.createShape({ id, type: 'html-snapshot', x: right, y: citedY - lean.citedTop, meta: { card: placed },
+      props: { w: lean.cssW, h: lean.cssH, cssW: lean.cssW, cssH: lean.cssH, html: lean.html, label: `${paper.names[entry.label] || entry.path} · Lean` } } as unknown as TLShapePartial))
+  }
+  const shape = editor.getShapePageBounds(id)
+  if (recenter && shape) editor.centerOnPoint({ x: shape.x + Math.min(shape.w, editor.getViewportPageBounds().w) / 2, y: citedY })
+}
+
 // One link per cited passage, at the passage's place on its page. Positions
 // follow the camera, so they stay on the passage while the reader pans.
-function LeanCitations({ editor, pages, onLean }: { editor: Editor; pages: LoadedPage[]; onLean: (page: LoadedPage, entry: ReadingEntry, camera: TLCamera) => void }) {
+function LeanCitations({ editor, paper, pages, refused, onOpen }: { editor: Editor; paper: Paper; pages: LoadedPage[]; refused: Record<string, string>; onOpen: (page: LoadedPage, entry: ReadingEntry) => void }) {
   // Read so the links re-render when the camera moves.
   useValue('paper camera', () => editor.getCamera(), [editor])
   const points = useMemo(() => pages.flatMap(page => {
@@ -143,58 +239,39 @@ function LeanCitations({ editor, pages, onLean }: { editor: Editor; pages: Loade
       return fraction === null ? [] : [{ page, entry, key: `${page.file}#${index}`, x: page.x + page.w, y: page.y + fraction * page.h }]
     })
   }), [pages])
+  const viewportWidth = editor.getViewportScreenBounds().w
   return <div className="paper-lean-citations" aria-label="Lean citations">{points.map(point => {
     const at = editor.pageToViewport({ x: point.x, y: point.y })
-    return <a key={point.key} className="paper-lean-citation" href={`?lean=${encodeURIComponent(point.entry.path)}&line=${point.entry.startLine}`}
-      style={{ left: at.x + 4, top: at.y - 10 }} data-label={point.entry.label}
-      title={`${point.entry.path}, lines ${point.entry.startLine}–${point.entry.endLine}`}
-      onClick={event => { event.preventDefault(); onLean(point.page, point.entry, editor.getCamera()) }}>
-      Lean {point.entry.label}
-    </a>
+    return <CitationLink key={point.key} left={at.x + 4} top={at.y - 10} viewportWidth={viewportWidth} entry={point.entry}
+      name={paper.names[point.entry.label] || null} refusal={refused[`${point.page.file}#${point.entry.path}:${point.entry.startLine}`] || null}
+      onOpen={() => onOpen(point.page, point.entry)} />
   })}</div>
 }
 
-function PaperLean({ paper, onBack }: { paper: Paper; onBack: () => void }) {
-  const [view, setView] = useState<{ entry: ReadingEntry; text: string } | null>(null)
-  const [error, setError] = useState('')
-  const target = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const abort = new AbortController()
-    setView(null); setError('')
-    void (async () => {
-      const path = params().get('lean') || ''
-      const line = Number(params().get('line'))
-      const label = params().get('label')
-      const pageFile = params().get('page')
-      const pages = pageFile ? paper.pages.filter(page => page.file === pageFile) : paper.pages
-      let entry: ReadingEntry | undefined
-      for (const page of pages) {
-        const reading = readingPage(paper.project, await fetchText(page.file, abort.signal))
-        entry = reading?.entries.find(candidate => candidate.path === path && candidate.startLine === line && (!label || candidate.label === label))
-        if (entry) break
-      }
-      if (!entry) throw new Error(`This paper does not cite ${path} at line ${line}.`)
-      const text = await fetchText(`source/${entry.path}`, abort.signal)
-      const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))
-      const actual = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
-      if (actual !== entry.sha256) throw new Error(`The published ${entry.path} has SHA-256 ${actual}, but the paper cites ${entry.sha256}; it is not shown.`)
-      setView({ entry, text })
-    })().catch(failure => { if (!abort.signal.aborted) setError((failure as Error).message) })
-    return () => abort.abort()
-  }, [paper])
-  useEffect(() => {
-    if (!view) return
-    target.current?.querySelector('[data-cited="start"]')?.scrollIntoView({ block: 'center' })
-    document.documentElement.dataset.leanReady = 'true'
-    return () => { delete document.documentElement.dataset.leanReady }
-  }, [view])
-  return <section className="paper-lean" aria-label="Lean source">
-    <div className="paper-lean-bar">
-      <button type="button" onClick={onBack}>Back to paper</button>
-      {view && <span><code>{view.entry.path}</code>, lines {view.entry.startLine}–{view.entry.endLine} · cited by {view.entry.label} {view.entry.part}</span>}
-      {view && <span className="paper-lean-pin" title={`SHA-256 ${view.entry.sha256}`}>Source as published at {paper.revision.slice(0, 12)}</span>}
-    </div>
-    {error && <div role="alert" className="classroom-message">{error}</div>}
-    {view && <div ref={target} className="paper-lean-source">{renderLeanSource(view.text, view.entry.startLine, view.entry.endLine)}</div>}
-  </section>
+// A link sits just past its page's right edge. Where that edge is at or past
+// the screen's (a phone reading the page at full width), the link stays
+// inside the screen over the page's margin rather than off it.
+function CitationLink({ left, top, viewportWidth, entry, name, refusal, onOpen }: { left: number; top: number; viewportWidth: number; entry: ReadingEntry; name: string | null; refusal: string | null; onOpen: () => void }) {
+  const [width, setWidth] = useState(0)
+  const measure = useCallback((button: HTMLButtonElement | null) => { if (button) setWidth(button.offsetWidth) }, [])
+  const warning = refusal || leanQuoteWarning(entry.status)
+  return <button type="button" ref={measure} className="paper-lean-citation" disabled={!!refusal}
+    style={{ left: Math.max(4, Math.min(left, viewportWidth - width - 4)), top }} data-label={entry.label}
+    title={[name, `${entry.path}, lines ${entry.startLine}–${entry.endLine}`, warning].filter(Boolean).join(' · ')} onClick={onOpen}>
+    {name ? `Lean · ${name}` : 'Lean'}{warning && <span className="paper-lean-warning" role="note" aria-label={warning}> &#9888;</span>}
+  </button>
+}
+
+// Each open card's close control, at its top right, following the camera.
+function CardCloseButtons({ editor }: { editor: Editor }) {
+  const cards = useValue('paper lean cards', () => editor.getCurrentPageShapes().filter(shape => String(shape.id).startsWith('shape:paper-lean-'))
+    .map(shape => ({ id: shape.id, bounds: editor.getShapePageBounds(shape.id) })), [editor])
+  useValue('paper camera', () => editor.getCamera(), [editor])
+  return <div className="paper-lean-citations">{cards.map(card => {
+    if (!card.bounds) return null
+    const at = editor.pageToViewport({ x: card.bounds.maxX, y: card.bounds.y })
+    return <button key={card.id} type="button" className="paper-lean-close" aria-label="Close Lean file" title="Close"
+      data-card={card.id} style={{ left: at.x - 30, top: at.y + 4 }}
+      onClick={() => window.dispatchEvent(new CustomEvent(CARD_CLOSE, { detail: card.id }))}>×</button>
+  })}</div>
 }

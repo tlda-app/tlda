@@ -85,8 +85,8 @@ import { completedBuildEvent } from './build-completion.mjs'
 import { documentAxes, sourceFormat } from '../../shared/document-formats.mjs'
 import { orientationWarnings } from './orientation-warnings.mjs'
 import { sourceLabelTypes, labelIndexType } from '../../shared/tex-label-types.mjs'
-import { collectReadingBlocks, currentReadingIndex } from './lean-reading.mjs'
-import { parseAuxLabels } from '../../shared/tex-aux-labels.mjs'
+import { collectReadingBlocks, currentReadingIndex, leanReadingWarnings } from './lean-reading.mjs'
+import { parseAuxCrefTypes, parseAuxLabels, sourceCrefNames } from '../../shared/tex-aux-labels.mjs'
 
 // --- Side-effect reporter ----------------------------------------------------
 // Everything in the build that reaches the live server — client broadcasts
@@ -1633,6 +1633,17 @@ async function generateTheoremMap(ctx) {
     }
   }
 
+  // The cleveref type and the paper's name for it, where the paper loads
+  // cleveref; what \Cref would print for the label.
+  const crefTypes = parseAuxCrefTypes(auxText)
+  const crefNames = sourceCrefNames(texFiles.map(file => { try { return readFileSync(file, 'utf8') } catch { return '' } }))
+  for (const entry of entries) {
+    const cref = crefTypes.get(entry.label)
+    if (!cref) continue
+    entry.cref = cref
+    if (crefNames.has(cref)) entry.crefName = crefNames.get(cref)
+  }
+
   const map = {}
   for (const entry of entries) map[entry.label] = entry
 
@@ -2048,6 +2059,8 @@ export async function recordBuildVersion({
   // in its document warnings (orientation-warnings.mjs).
   if (project && sourceFormat(project) === 'tex') {
     warnings = [...(warnings || []), ...await orientationWarnings(shadowRepoDir(name))]
+    // A cited Lean quotation that diverges from the paper is a build warning.
+    warnings = [...warnings, ...leanReadingWarnings(outputDir(name))]
   }
   // Reported at each terminal point below rather than here: a line printed at
   // this position covers only the prefix and leaves the sentinel write and the

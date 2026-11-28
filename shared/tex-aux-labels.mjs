@@ -32,3 +32,31 @@ export function parseAuxLabels(text) {
   }
   return labels
 }
+
+// cleveref records each label's reference type beside it, as
+// \newlabel{key@cref}{{[type][counter value][prefix]number}{[page]...}}. That
+// type is what \cref and \Cref name, including theorems that share a counter,
+// so it is read from here rather than from the label's spelling.
+export function parseAuxCrefTypes(text) {
+  const types = new Map()
+  for (const match of String(text || '').matchAll(/\\newlabel\s*\{([^{}]+)@cref\}\s*\{\s*\{\[([^\]]*)\]/g)) {
+    if (match[2]) types.set(match[1], match[2])
+  }
+  return types
+}
+
+// The names a paper gives cleveref: \Crefname{type}{singular}{plural}, or
+// \crefname, whose singular cleveref capitalises for \Cref.
+export function sourceCrefNames(texts) {
+  const names = new Map()
+  const lower = new Map()
+  for (const text of texts) {
+    for (const match of String(text || '').matchAll(/\\(Crefname|crefname)\s*\{([^{}]+)\}\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g)) {
+      const [, command, type, singular] = match
+      if (command === 'Crefname') names.set(type.trim(), singular.trim())
+      else lower.set(type.trim(), singular.trim())
+    }
+  }
+  for (const [type, singular] of lower) if (!names.has(type) && singular) names.set(type, singular[0].toUpperCase() + singular.slice(1))
+  return names
+}

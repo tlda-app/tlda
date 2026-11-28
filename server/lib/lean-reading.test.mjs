@@ -209,3 +209,23 @@ test('a uniquely located changed exponent keeps its source coordinate and differ
     assert.deepEqual([fallback.status,fallback.passageLine,fallback.paperLine,fallback.y], ['differs',2,1,70])
   }
 })
+
+test('a citation whose quotation diverges is a build warning the card shows', async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { leanReadingWarnings } = await import('./lean-reading.mjs')
+  const { appBuildWarnings } = await import('./build-runner.mjs')
+  const dir = mkdtempSync(join(tmpdir(), 'lean-warn-'))
+  try {
+    const entry = (label, status, startLine) => ({ path: 'checks/main/reading.lean', label, part: '(statement)', startLine, status })
+    writeFileSync(join(dir, 'main-source-map.json'), JSON.stringify({ leanReading: { pages: { 1: [entry('lem:a', 'matched', 2), entry('lem:b', 'differs', 6)], 2: [entry('eq:c', 'unplaced', 10)] } } }))
+    const warnings = leanReadingWarnings(dir)
+    assert.deepEqual(warnings.map(w => w.message), [
+      'checks/main/reading.lean:6: WARN: the quotation for \\ref{lem:b} (statement) differs from the paper (page 1)',
+      'checks/main/reading.lean:10: WARN: the quotation for \\ref{eq:c} (statement) could not be found in the paper (page 2)',
+    ])
+    assert.equal(appBuildWarnings(warnings).length, 2, 'in the form the build card keeps')
+    assert.deepEqual(leanReadingWarnings(join(dir, 'absent')), [])
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})

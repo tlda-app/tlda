@@ -10,8 +10,8 @@ const sha = text => createHash('sha256').update(text).digest('hex')
 const revision = 'b'.repeat(40), input = 'c'.repeat(40)
 const lean = '-- ---- \\ref{lem:x} (statement) ----\n-- > A sentence.\ntheorem t : True := trivial\n'
 
-function server({ lean: served = lean, revisions = [revision, revision], extra = {}, secondInput = input } = {}) {
-  const entry = { path: 'checks/main/reading.lean', sha256: sha(lean), label: 'lem:x', part: '(statement)', startLine: 1, endLine: 3,
+function server({ lean: served = lean, revisions = [revision, revision], extra = {}, secondInput = input, endLine = 3 } = {}) {
+  const entry = { path: 'checks/main/reading.lean', sha256: sha(lean), label: 'lem:x', part: '(statement)', startLine: 1, endLine,
     file: 'main.tex', paperSha256: 'd'.repeat(64), paperLine: 2, y: 10, anchor: 'lemma.1', status: 'matched' }
   const svgFor = (page, pageInput) => {
     const reading = { project: 'paper', root: 'main.tex', target: 'main', page, revision, sourceRevision: revision, input: pageInput, dvi: 'e'.repeat(64), entries: [{ ...entry, label: `lem:${page}` }] }
@@ -28,6 +28,13 @@ function server({ lean: served = lean, revisions = [revision, revision], extra =
     '/docs/paper/main-page-1.svg': svgFor(1, input),
     '/docs/paper/main-page-2.svg': svgFor(2, secondInput),
     '/docs/paper/main.pdf': '%PDF-1.5 fixture',
+    // The build's theorem map: one cited label with a cleveref record, one
+    // without, and an uncited label whose details must not be published.
+    '/docs/paper/main-theorem-map.json': JSON.stringify({
+      'lem:1': { label: 'lem:1', type: 'lem', number: '1', page: 1, cref: 'lemma', file: 'main.tex', line: 9 },
+      'lem:2': { label: 'lem:2', type: 'lem', number: '2', page: 2, file: 'main.tex', line: 12 },
+      'thm:private': { label: 'thm:private', type: 'thm', number: '3', page: 2, cref: 'theorem', crefName: 'Secret', file: 'main.tex', line: 20 },
+    }),
     [`/api/projects/paper/history/shadow/source?version=${revision}&file=checks%2Fmain%2Freading.lean`]: JSON.stringify({ project: 'paper', version: revision, sourceRevision: revision, input, file: 'checks/main/reading.lean', content: served }),
     ...extra,
   }
@@ -79,8 +86,10 @@ test('stages exactly the pages, PDF, cited Lean source, manifests and reader she
   const { staging, snapshot } = await stagePaperSnapshot({ serverUrl: 'http://server', project: 'paper', revision, basePath: '/papers/paper/x/', distDir, fetchImpl, into: join(parent, 'snapshot') })
   t.after(() => { rmSync(parent, { recursive: true, force: true }); rmSync(distDir, { recursive: true, force: true }) })
   assert.deepEqual(readdirSync(parent), ['snapshot'], 'the complete snapshot lands at --into')
-  assert.deepEqual(files(staging), ['app.html', 'assets/classroom-a1.js', 'assets/font-d4.woff2', 'assets/lazy-e5.js', 'assets/shared-c3.js', 'document-manifest.json',
+  assert.deepEqual(files(staging), ['app.html', 'assets/classroom-a1.js', 'assets/font-d4.woff2', 'assets/lazy-e5.js', 'assets/shared-c3.js', 'citation-names.json', 'document-manifest.json',
     'main-page-1.svg', 'main-page-2.svg', 'main.pdf', 'manifest.json', 'page-info.json', PAPER_SNAPSHOT_FILE, 'source/checks/main/reading.lean'])
+  assert.deepEqual(JSON.parse(readFileSync(join(staging, 'citation-names.json'), 'utf8')), { 'lem:1': 'Lemma 1' },
+    'what \\Cref prints for cited labels with a cleveref record; nothing for the others or for uncited labels')
   assert.equal(readFileSync(join(staging, 'source/checks/main/reading.lean'), 'utf8'), lean)
   assert.equal(readFileSync(join(staging, 'assets/lazy-e5.js'), 'utf8'), 'the preloaded chunk', 'the build-root chunk, not the directory-relative one')
   const manifest = JSON.parse(readFileSync(join(staging, 'manifest.json'), 'utf8'))
@@ -106,6 +115,8 @@ test('refuses a revision the server is not serving, a moved revision and a Lean 
     await assert.rejects(stagePaperSnapshot({ serverUrl: 'http://server', project: 'paper', revision, basePath: '/p/', distDir, fetchImpl: server({ lean: lean + '-- changed\n' }).fetchImpl }), /has SHA-256 .* but the paper cites/)
     await assert.rejects(stagePaperSnapshot({ serverUrl: 'http://server', project: 'paper', revision, basePath: '/p/', distDir, fetchImpl: server({ secondInput: '9'.repeat(40) }).fetchImpl }),
       /checks\/main\/reading\.lean is cited as input c{40} .*main-page-1\.svg lem:1.* and as input 9{40} .*main-page-2\.svg lem:2/, 'two producers of one path refuse; neither is kept')
+    await assert.rejects(stagePaperSnapshot({ serverUrl: 'http://server', project: 'paper', revision, basePath: '/p/', distDir, fetchImpl: server({ endLine: 4 }).fetchImpl }),
+      /main-page-1\.svg lem:1 cites lines 1–4 of checks\/main\/reading\.lean, which has 3 lines; nothing staged/, 'a range past the file is a build fault')
   } finally { rmSync(distDir, { recursive: true, force: true }) }
 })
 

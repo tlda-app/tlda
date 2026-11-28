@@ -27,7 +27,7 @@ const path = 'checks/main/reading.lean'
 const svg = (revision, paper = tex) => {
   const matched = paper === tex
   const entry = { file: 'main.tex', path, sha256: sha(author), paperSha256: sha(paper), label: 'eq:step', part: '(sum)',
-    status: matched ? 'matched' : 'differs', startLine: 2, endLine: 6, anchor: 'equation.1', paperLine: 3, passageLine: 3, y: 38 }
+    status: matched ? 'matched' : 'differs', startLine: 2, endLine: 5, anchor: 'equation.1', paperLine: 3, passageLine: 3, y: 38 }
   const page = { project: 'example', root: 'main.tex', target: 'main', page: 4, revision, sourceRevision: revision, input: sha(revision).slice(0,40), dvi: sha('DVI-' + revision), entries: [entry] }
   return '<svg viewBox="-72 -72 612 792"><metadata id="tlda-lean-reading">' + JSON.stringify(page) + '</metadata><text>paper</text></svg>'
 }
@@ -379,4 +379,11 @@ test('open and return through the ordinary card, with independent versions and s
   await openCard()
   assert.equal(document.querySelector('#card pre span').textContent, grouped, 'published header-wide ranges remain readable')
 
+})
+
+test('the last Lean block ends at the file\'s last line, not after its final newline', async () => {
+  const { parseSymbolicBlocks } = await import('../shared/symbolic-reading.mjs')
+  const content = '-- ---- \\ref{a} (x) ----\ntheorem a : True := trivial\n\n-- ---- \\ref{b} (y) ----\ntheorem b : True := trivial\n'
+  assert.deepEqual(parseSymbolicBlocks(content).map(block => [block.label, block.startLine, block.endLine]), [['a', 1, 3], ['b', 4, 5]])
+  assert.deepEqual(parseSymbolicBlocks(content.slice(0, -1)).map(block => block.endLine), [3, 5], 'without a final newline')
 })

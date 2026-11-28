@@ -20,6 +20,7 @@ import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, rmdir, stat, writeFi
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import { renderPublishedShell } from '../../server/lib/publish-copy.mjs'
+import { crefDisplay } from '../../shared/cref-display.mjs'
 
 const COMMIT = /^[0-9a-f]{40}$/
 const DIGEST = /^[0-9a-f]{64}$/
@@ -68,6 +69,7 @@ function publishedDocumentManifest(manifest, project) {
     view: { kind: 'svg-pages' },
   }
 }
+export const CITATION_NAMES_FILE = 'citation-names.json'
 export const PAPER_SNAPSHOT_FILE = 'paper-snapshot.json'
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
@@ -132,7 +134,7 @@ export async function stagePaperSnapshot({ serverUrl, project, revision, basePat
           throw new Error(`Paper snapshot: page ${page.file} cites an invalid Lean file record ${JSON.stringify(entry.path)}; nothing staged`)
         }
         if (!COMMIT.test(reading.input || '')) throw new Error(`Paper snapshot: page ${page.file} records no producing input for ${entry.path}; nothing staged`)
-        citations.push({ page: page.file, label: entry.label, path: entry.path, sha256: entry.sha256, input: reading.input })
+        citations.push({ page: page.file, label: entry.label, path: entry.path, sha256: entry.sha256, input: reading.input, startLine: entry.startLine, endLine: entry.endLine })
       }
     }
     put(page.file, svg)
@@ -158,6 +160,15 @@ export async function stagePaperSnapshot({ serverUrl, project, revision, basePat
     }
     const bytes = Buffer.from(String(pinned.content), 'utf8')
     if (sha256(bytes) !== expected) throw new Error(`Paper snapshot: ${path} at ${revision} has SHA-256 ${sha256(bytes)}, but the paper cites ${expected}; nothing staged`)
+    // A cited range must lie in the file it cites; a range past its end is a
+    // fault in the project's build, and the paper is not published with it.
+    const text = bytes.toString('utf8')
+    const lastLine = text.endsWith('\n') ? text.split('\n').length - 1 : text.split('\n').length
+    for (const citation of citations.filter(candidate => candidate.path === path)) {
+      if (!Number.isSafeInteger(citation.startLine) || !Number.isSafeInteger(citation.endLine) || citation.startLine < 1 || citation.startLine > citation.endLine || citation.endLine > lastLine) {
+        throw new Error(`Paper snapshot: ${citation.page} ${citation.label} cites lines ${citation.startLine}–${citation.endLine} of ${path}, which has ${lastLine} lines; nothing staged`)
+      }
+    }
     put(`source/${path}`, bytes)
   }
 
@@ -168,6 +179,17 @@ export async function stagePaperSnapshot({ serverUrl, project, revision, basePat
   if (after.sourceRevision !== revision) throw new Error(`Paper snapshot: ${project} moved from ${revision} to ${after.sourceRevision} while staging; nothing staged`)
 
   put('manifest.json', Buffer.from(`${JSON.stringify({ documents: { [project]: publishedRecord(before, revision) } }, null, 2)}\n`))
+  // What \Cref prints for each cited label, from the build's theorem map:
+  // only labels the paper's cleveref records name, and nothing else the map
+  // holds. A paper without cleveref publishes an empty list.
+  const theoremMap = JSON.parse((await get(docs(`${target}-theorem-map.json`), 'the theorem map')).toString('utf8'))
+  const names = {}
+  for (const label of [...new Set(citations.map(citation => citation.label))].sort()) {
+    const record = theoremMap?.[label]
+    const name = record && crefDisplay({ type: record.cref, name: record.crefName, number: record.number })
+    if (name) names[label] = name
+  }
+  put(CITATION_NAMES_FILE, Buffer.from(`${JSON.stringify(names, null, 2)}\n`))
   put('page-info.json', Buffer.from(`${JSON.stringify(documentManifest.pages.map(({ file, width, height }) => ({ file, width, height })), null, 2)}\n`))
 
   // Everything is written to a fresh directory and moved to --into only once

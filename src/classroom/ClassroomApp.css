@@ -36,12 +36,10 @@ html,body,#root{margin:0;width:100%;height:100%;font-family:system-ui,sans-serif
    Lean passage beside its place on the page, and the cited source on its own. */
 .paper-reader .classroom-reader{overflow:hidden}
 .paper-lean-citations{position:absolute;inset:0;pointer-events:none;z-index:400}
-.paper-lean-citation{position:absolute;pointer-events:auto;font-size:12px;line-height:20px;padding:0 6px;border-radius:10px;background:var(--tl-color-panel,#fff);color:var(--tl-color-text,#222);box-shadow:0 0 0 1px rgba(0,0,0,.15);text-decoration:none;white-space:nowrap}
-.paper-lean{flex:1;min-height:0;display:flex;flex-direction:column}
-.paper-lean-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:6px 12px;font-size:13px}
-.paper-lean-bar button{font:inherit;min-height:32px}
-.paper-lean-pin{opacity:.7}
-.paper-lean-source{flex:1;overflow:auto;padding:0 12px 24px;font-size:13px}
-.paper-lean-lines{margin:0;padding-left:4em}
-.paper-lean-lines li{white-space:pre-wrap;overflow-wrap:anywhere}
-.paper-lean-cited{background:rgba(255,200,0,.25)}
+.paper-lean-citation{position:absolute;pointer-events:auto;border:0;cursor:pointer;font-family:inherit;font-size:12px;line-height:20px;padding:0 6px;border-radius:10px;background:var(--tl-color-panel,#fff);color:var(--tl-color-text,#222);box-shadow:0 0 0 1px rgba(0,0,0,.15);text-decoration:none;white-space:nowrap}
+.paper-lean-close{position:absolute;pointer-events:auto;width:26px;height:26px;border:0;border-radius:13px;background:var(--tl-color-panel,#fff);box-shadow:0 0 0 1px rgba(0,0,0,.15);font-size:16px;line-height:26px;cursor:pointer}
+.paper-recenter{display:inline-flex;gap:4px;align-items:center;font-size:12px;margin-left:auto}
+/* The app's quiet warning mark (BuildWarningPill): present, not loud. */
+.paper-lean-warning{opacity:.45}
+.paper-lean-citation:hover .paper-lean-warning{opacity:.8}
+.paper-lean-citation:disabled{cursor:default;opacity:.6}

@@ -31,12 +31,14 @@ export const maskLeanNonCode = content => maskLean(content, true)
 export function parseSymbolicBlocks(content) {
   const lines = String(content || '').split('\n')
   const visible = maskLeanBlockComments(content).split('\n')
+  // A final newline ends the last line; it does not start another one.
+  const lineCount = lines.length > 1 && lines.at(-1) === '' ? lines.length - 1 : lines.length
   const blocks = []
   for (let i = 0; i < visible.length; i++) {
     const header = /^\s*--\s*-{4,}\s*\\ref\{([^{}]+)\}\s*(.*?)\s*-{4,}\s*$/.exec(visible[i])
     if (!header) continue
     if (blocks.length) blocks.at(-1).endLine = i
-    blocks.push({ label: header[1].trim(), part: header[2].trim(), heading: lines[i].trim(), startLine: i + 1, endLine: lines.length, quotes: [] })
+    blocks.push({ label: header[1].trim(), part: header[2].trim(), heading: lines[i].trim(), startLine: i + 1, endLine: lineCount, quotes: [] })
   }
   return blocks.map(block => ({ ...block,
     text: lines.slice(block.startLine - 1, block.endLine).join('\n'),

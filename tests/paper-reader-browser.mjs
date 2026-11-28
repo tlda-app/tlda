@@ -89,6 +89,17 @@ async function visiblePages(page) {
 // The canvas and page ground are light; a page with no glyphs measures 0.
 // Small phone-zoom text is grey, so mid-grey counts as ink.
 const shows = (seen, number) => !!seen[number]?.decoded && seen[number].onScreen && seen[number].ink > 0.0005
+// A citation is reachable when its whole link is inside the screen and it is
+// what a tap at its centre lands on.
+const reachable = (page, label) => page.evaluate(label => {
+  const link = document.querySelector(`.paper-lean-citation[data-label="${label}"]`)
+  if (!link) return { found: false }
+  const box = link.getBoundingClientRect()
+  const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)
+  return { found: true, inside: box.left >= 0 && box.right <= window.innerWidth && box.top >= 0 && box.bottom <= window.innerHeight, onTop: hit === link,
+    box: { left: box.left, right: box.right, top: box.top }, width: window.innerWidth }
+}, label)
+const isReachable = state => state.found && state.inside && state.onTop
 async function scrollUntilShown(page, kind, number) {
   await page.mouse.move(widths[kind].viewport.width / 2, widths[kind].viewport.height / 2)
   for (let step = 0; step < 60; step++) {
@@ -127,7 +138,7 @@ async function scrollUntilShown(page, kind, number) {
     && sha(await pdf.body()) === listed.files.find(file => file.path === 'main.pdf').sha256)
   check('PDF link present in the reader', await page.getByRole('link', { name: 'PDF' }).count() === 1)
   // The deliberate allowlist: every staged file is one of these kinds.
-  const allowed = path => /^(?:app\.html|document-manifest\.json|manifest\.json|page-info\.json|main-page-\d+\.svg|main\.pdf)$/.test(path)
+  const allowed = path => /^(?:app\.html|citation-names\.json|document-manifest\.json|manifest\.json|page-info\.json|main-page-\d+\.svg|main\.pdf)$/.test(path)
     || /^source\/checks\/[^]+\.lean$/.test(path) || /^assets\/[^/]+$/.test(path)
   const unexpected = listed.files.map(file => file.path).filter(path => !allowed(path))
   check('every staged file is on the allowlist', unexpected.length === 0, unexpected.join(' '))
@@ -136,44 +147,92 @@ async function scrollUntilShown(page, kind, number) {
   await context.close()
 }
 
-// Slice 2: a citation opens the exact Lean declaration from the same snapshot,
-// survives reload, and Back restores the paper position.
+// A citation's Lean card on the canvas: its shape, where it is on screen,
+// the page document it carries, and whether that page shows ink there.
+const cardFor = async (page, label) => {
+  const card = await page.evaluate(label => {
+    const shape = [...document.querySelectorAll('.tl-shape:not(.tl-shape-background)[data-shape-id^="shape:paper-lean-"]')]
+      .find(element => decodeURIComponent(element.dataset.shapeId).endsWith('-' + label))
+    if (!shape) return null
+    const box = shape.getBoundingClientRect()
+    return { id: shape.dataset.shapeId, srcdoc: shape.querySelector('iframe')?.getAttribute('srcdoc') || '', box: { x: box.x, y: box.y, w: box.width, h: box.height },
+      top: document.querySelector('.classroom-toolbar')?.getBoundingClientRect().bottom || 0, width: window.innerWidth, height: window.innerHeight }
+  }, label)
+  if (!card) return null
+  const x = Math.max(0, card.box.x), y = Math.max(card.top, card.box.y)
+  const w = Math.min(card.width, card.box.x + card.box.w) - x, h = Math.min(card.height, card.box.y + card.box.h) - y
+  card.ink = w >= 40 && h >= 40 ? await inkFraction(await page.screenshot({ clip: { x, y, width: w, height: h } })) : 0
+  return card
+}
+const cardShows = card => !!card && card.ink > 0.0005
+async function openCard(page, label) {
+  await page.locator(`.paper-lean-citation[data-label="${label}"]`).click()
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const card = await cardFor(page, label)
+    if (cardShows(card)) return card
+    await page.waitForTimeout(50)
+  }
+  return cardFor(page, label)
+}
+async function closeCard(page, label) {
+  const card = await cardFor(page, label)
+  await page.locator(`.paper-lean-close[data-card="${card.id}"]`).click()
+  await page.waitForFunction(id => !document.querySelector(`[data-shape-id="${id}"]`), card.id)
+}
+const unescape = text => text.replaceAll('&quot;', '"').replaceAll('&gt;', '>').replaceAll('&lt;', '<').replaceAll('&amp;', '&')
+const cardRows = srcdoc => [...srcdoc.matchAll(/<div class="l( c)?"(?: id="cited")?><span class="n">(\d+)<\/span>(.*?)<\/div>/g)]
+  .map(match => ({ cited: !!match[1], line: Number(match[2]), text: unescape(match[3]).replace(/^ $/, '') }))
+
+// Slice 2: a citation opens the exact Lean declaration from the same snapshot
+// as a card on the canvas beside the paper. The card stays, like any shape,
+// through reload, until the reader closes it.
 for (const kind of ['desktop', 'mobile']) {
   const { context, page } = await visitor(kind)
   await openFromWebsite(page)
   const opening = await visiblePages(page)
   check(`${kind}: the first page's body is decoded and visible`, shows(opening, 1), JSON.stringify(opening))
-  // Move off the opening position so restoring it is a real observation.
-  const opened = await citation(page).boundingBox()
+  const firstCitation = await reachable(page, 'lem:refl')
+  check(`${kind}: the first page's citation is wholly on screen and tappable`, isReachable(firstCitation), JSON.stringify(firstCitation))
+  check(`${kind}: a citation without a cleveref name is labelled only Lean`, (await citation(page).textContent()).trim() === 'Lean')
+  // Move off the opening position so keeping it is a real observation.
   await page.mouse.move(widths[kind].viewport.width / 2, widths[kind].viewport.height / 2)
   await page.mouse.wheel(0, 140)
   await page.waitForTimeout(400)
   const before = await citation(page).boundingBox()
-  check(`${kind}: the reader moved off the opening position`, opened && before && Math.abs(opened.y - before.y) > 20, JSON.stringify({ opened, before }))
-  await citation(page).click()
-  await page.waitForFunction(() => document.documentElement.dataset.leanReady === 'true')
-  const url = new URL(page.url())
-  check(`${kind}: URL names the cited file and line`, url.searchParams.get('lean') === 'checks/main/reading.lean' && url.searchParams.get('line') === '2')
-  const cited = page.locator('.paper-lean-cited')
-  check(`${kind}: the cited declaration is marked`, await cited.count() === 4 && (await cited.allTextContents()).join('\n').includes('theorem refl_nat (n : Nat) : n = n := rfl'))
+  const card = await openCard(page, 'lem:refl')
+  check(`${kind}: the citation opens its Lean file as a visible card on the canvas`, cardShows(card), JSON.stringify(card && { box: card.box, ink: card.ink }))
+  const placed = await citation(page).boundingBox()
+  if (kind === 'desktop') check('desktop: opening leaves the camera where it was', Math.abs(before.y - placed.y) < 2 && Math.abs(before.x - placed.x) < 2, JSON.stringify({ before, placed }))
+  else check('mobile: opening recentres on the card', card.box.x < widths.mobile.viewport.width / 2, JSON.stringify(card.box))
   const served = await (await page.request.get(new URL('source/checks/main/reading.lean', snapshot).href)).text()
-  const shown = (await page.locator('.paper-lean-lines li').allTextContents()).map(line => line.trim() ? line : '')
-  check(`${kind}: shown source is the snapshot's file`, shown.join('\n') === served.replace(/\n$/, ''), JSON.stringify(shown))
-  check(`${kind}: no verification claim is shown`, await page.getByText(/verified|compiles|proof checked/i).count() === 0)
+  const rows = cardRows(card.srcdoc)
+  check(`${kind}: the card is the snapshot's file, every line`, rows.map(row => row.text).join('\n') === served.replace(/\n$/, ''), JSON.stringify(rows))
+  check(`${kind}: the card marks exactly the cited lines`, JSON.stringify(rows.filter(row => row.cited).map(row => row.line)) === '[2,3,4,5]'
+    && rows.filter(row => row.cited).some(row => row.text === 'theorem refl_nat (n : Nat) : n = n := rfl'))
+  check(`${kind}: no verification claim is shown`, !/verified|compiles|proof checked/i.test(card.srcdoc) && await page.getByText(/verified|compiles|proof checked/i).count() === 0)
+  check(`${kind}: a matched quotation carries no warning`, !card.srcdoc.includes('&#9888;'))
+  const kept = await citation(page).boundingBox()
   await page.reload()
-  await page.waitForFunction(() => document.documentElement.dataset.leanReady === 'true')
-  check(`${kind}: reload reopens the same declaration`, (await page.locator('.paper-lean-cited').allTextContents()).join('\n').includes('theorem refl_nat'))
-  await page.goBack()
   await page.waitForFunction(() => document.documentElement.dataset.paperReady === 'true')
-  await citation(page).waitFor()
   await page.waitForTimeout(300)
+  const reloaded = await cardFor(page, 'lem:refl')
   const after = await citation(page).boundingBox()
-  check(`${kind}: Back restores the paper position`, before && after && Math.abs(before.x - after.x) < 2 && Math.abs(before.y - after.y) < 2, JSON.stringify({ before, after }))
+  check(`${kind}: reload keeps the card`, cardShows(reloaded), JSON.stringify(reloaded && { box: reloaded.box, ink: reloaded.ink }))
+  check(`${kind}: reload keeps the reader's position`, Math.abs(kept.x - after.x) < 2 && Math.abs(kept.y - after.y) < 2, JSON.stringify({ kept, after }))
+  await closeCard(page, 'lem:refl')
+  check(`${kind}: the close control removes the card`, !(await cardFor(page, 'lem:refl')))
+  await page.reload()
+  await page.waitForFunction(() => document.documentElement.dataset.paperReady === 'true')
+  await page.waitForTimeout(300)
+  check(`${kind}: a closed card stays closed after reload`, !(await cardFor(page, 'lem:refl')))
   const returned = await visiblePages(page)
-  check(`${kind}: after Back the paper body is visible again`, shows(returned, 1), JSON.stringify(returned))
+  check(`${kind}: the paper body is visible after reload`, shows(returned, 1), JSON.stringify(returned))
   // Page navigation: the reader reaches the second page and it shows.
   const second = await scrollUntilShown(page, kind, 2)
   check(`${kind}: scrolling reaches a visible second page`, shows(second, 2), JSON.stringify(second))
+  const secondCitation = await reachable(page, 'eq:addzero')
+  check(`${kind}: the second page's citation is wholly on screen and tappable`, isReachable(secondCitation), JSON.stringify(secondCitation))
+  check(`${kind}: the build's finding on that quotation marks its citation quietly`, await page.locator('.paper-lean-citation[data-label="eq:addzero"] .paper-lean-warning').count() === 1)
   // Read-only: the visitor's ordinary editing gestures change nothing.
   // Every shape on the canvas is listed, background layers aside: only the paper's pages.
   const shapeIds = () => page.evaluate(() => [...document.querySelectorAll('.tl-shape:not(.tl-shape-background)')].map(shape => shape.dataset.shapeId).sort())
@@ -203,6 +262,11 @@ for (const kind of ['desktop', 'mobile']) {
   check(`${kind}: delete, select-all, draw, shape and text gestures change nothing`,
     JSON.stringify(shapesBefore) === JSON.stringify(['shape:paper-page-0', 'shape:paper-page-1']) && JSON.stringify(shapesAfter) === JSON.stringify(shapesBefore) && sameLayout && shows(afterGestures, 2),
     JSON.stringify({ shapesBefore, shapesAfter, second, afterGestures }))
+  const secondCard = await openCard(page, 'eq:addzero')
+  const secondRows = cardRows(secondCard?.srcdoc || '')
+  check(`${kind}: the second page's citation opens its declaration`, cardShows(secondCard)
+    && JSON.stringify(secondRows.filter(row => row.cited).map(row => row.line)) === '[6,7,8]', JSON.stringify(secondRows.filter(row => row.cited)))
+  check(`${kind}: its card carries the build's warning in the quiet style`, /&#9888; The quotation could not be found in the paper\./.test(secondCard?.srcdoc || ''))
   await context.close()
 }
 
@@ -223,28 +287,32 @@ for (const kind of ['desktop', 'mobile']) {
 }
 
 // Slice 3: cold opens and repeated proof jumps at both widths, with the
-// browser's CPU throttled to stand in for a loaded or slower device.
+// browser's CPU throttled to stand in for a loaded or slower device. A cold
+// open lasts until the first page's body shows ink; a jump until the card
+// does; a close until the card is gone.
 const quantiles = values => { const sorted = [...values].sort((a, b) => a - b); return { median: sorted[Math.floor(sorted.length / 2)], max: sorted.at(-1), runs: sorted.length } }
 for (const kind of ['desktop', 'mobile']) {
   for (const cpu of [1, 4]) {
-    const cold = [], jump = [], back = []
+    const cold = [], firstPaint = [], jump = [], close = []
     for (let round = 0; round < rounds; round++) {
       const { context, page } = await visitor(kind, cpu)
+      const started = Date.now()
       cold.push(await openFromWebsite(page))
+      const readySample = await visiblePages(page)
+      check(`${kind} cpu×${cpu} round ${round + 1}: the first sample after ready shows the first page`, shows(readySample, 1), JSON.stringify(readySample))
+      firstPaint.push(Date.now() - started)
       for (let repeat = 0; repeat < 3; repeat++) {
-        let started = Date.now()
-        await citation(page).click()
-        await page.waitForFunction(() => document.documentElement.dataset.leanReady === 'true')
-        jump.push(Date.now() - started)
-        started = Date.now()
-        await page.goBack()
-        await page.waitForFunction(() => document.documentElement.dataset.paperReady === 'true' && !document.documentElement.dataset.leanReady)
-        await citation(page).waitFor()
-        back.push(Date.now() - started)
+        let at = Date.now()
+        const card = await openCard(page, 'lem:refl')
+        if (!cardShows(card)) throw new Error(`${kind} cpu×${cpu}: the card did not show`)
+        jump.push(Date.now() - at)
+        at = Date.now()
+        await closeCard(page, 'lem:refl')
+        close.push(Date.now() - at)
       }
       await context.close()
     }
-    results.timings[`${kind} cpu×${cpu}`] = { coldOpenMs: quantiles(cold), proofJumpMs: quantiles(jump), backMs: quantiles(back) }
+    results.timings[`${kind} cpu×${cpu}`] = { coldOpenMs: quantiles(cold), firstSampleShownMs: quantiles(firstPaint), proofJumpMs: quantiles(jump), closeMs: quantiles(close) }
   }
 }
 await browser.close()
