@@ -16,10 +16,12 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import net from 'node:net'
+import { publishedAppRedirects } from '../shared/publication-redirects.mjs'
 
 const ROOT = join(import.meta.dirname, '..')
 const CHAPTER = 'book/chapters/chapter-one.html'
 const HEADING = 'One chapter of the course'
+const COURSE = 'sandbox'
 
 async function unusedPort() {
   return new Promise(resolve => {
@@ -38,9 +40,15 @@ test('the mounted /app/ route gives the reader the page the site names, and that
   mkdirSync(join(site, 'app/book/chapters'), { recursive: true })
   writeFileSync(join(site, 'app.html'), '<!doctype html><html><head><title>Reader</title></head><body><div id="root"></div></body></html>\n')
   writeFileSync(join(site, 'static', CHAPTER), `<!doctype html><html><head><title>${HEADING}</title></head><body><main><h1>${HEADING}</h1><p>Its text.</p></main></body></html>\n`)
-  // The publisher's stub for that chapter: it names the page from the site root.
-  const stubLocation = `static/${CHAPTER}`
-  writeFileSync(join(site, 'app', CHAPTER), `<!doctype html><meta http-equiv="refresh" content="0; url=../../../app.html?location=${encodeURIComponent(stubLocation)}">\n`)
+  // The publisher's own stub for that chapter, written by the function the
+  // publisher writes it with. It names the page from the site root.
+  const stub = publishedAppRedirects([`static/${CHAPTER}`], { courseId: COURSE }).get(`app/${CHAPTER}`)
+  assert.ok(stub, `the publisher writes a stub for app/${CHAPTER}`)
+  writeFileSync(join(site, 'app', CHAPTER), stub)
+  const stubHref = /<meta http-equiv="refresh" content="0; url=([^"]*)">/.exec(stub)?.[1]?.replace(/&quot;/g, '"').replace(/&amp;/g, '&')
+  assert.ok(stubHref, `the stub names where it goes: ${stub}`)
+  const stubTarget = new URL(stubHref, `http://site/app/${CHAPTER}`)
+  const stubLocation = stubTarget.searchParams.get('location')
 
   const port = await unusedPort()
   const config = join(dir, 'config')
@@ -76,11 +84,13 @@ test('the mounted /app/ route gives the reader the page the site names, and that
   }
   const base = `http://127.0.0.1:${port}/publication/`
 
-  const route = await fetch(`${base}app/${CHAPTER}?course=qtm285`, { redirect: 'manual' })
+  const route = await fetch(`${base}app/${CHAPTER}?course=${COURSE}`, { redirect: 'manual' })
   assert.equal(route.status, 302, `the /app/ route redirects to the shell: ${route.status} ${await route.text()}\n${output.slice(-2000)}`)
   const shell = new URL(route.headers.get('location'), base)
   assert.equal(shell.pathname, '/publication/app.html')
-  assert.equal(shell.searchParams.get('course'), 'qtm285', 'the reader keeps its course')
+  assert.equal(shell.pathname, `/publication${stubTarget.pathname}`, 'the route goes to the shell the stub goes to')
+  assert.equal(shell.searchParams.get('course'), COURSE, 'the reader keeps its course')
+  assert.equal(shell.searchParams.get('course'), stubTarget.searchParams.get('course'), 'as the stub does')
   const location = shell.searchParams.get('location')
 
   // What the reader's canvas then loads as its page.
