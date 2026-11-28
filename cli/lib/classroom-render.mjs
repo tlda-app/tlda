@@ -7,6 +7,7 @@ import { metadataChainFor } from '../../shared/quarto-project-config.mjs'
 import { scanQuartoConfigInputs } from '../../shared/qmd-doc-closure.mjs'
 import { deriveCourseBookSpec } from '../../shared/course-book-spec.mjs'
 import { qmdChunkSourcedFiles, qmdDeckRenderRoots } from '../../shared/qmd-deck-roots.mjs'
+import { handoutDocumentReferences } from '../../server/lib/classroom-handout-references.mjs'
 
 // The exact records classroom setup sends after rendering and linking.
 export function classroomSetupRecords({ rendered, assignmentId, assignmentTitle, dueAt,
@@ -111,6 +112,59 @@ function includeClosure(root, start, { relativeOnly = false } = {}) {
     }
   }
   return [...copied].sort()
+}
+
+// The files handout derivation will carry out of the staged source project,
+// read the way it reads them (handoutDocumentReferences): each document's
+// images, includes, filters, header files and R literal loads, following
+// included documents. The derivation walks the generated handout, which the
+// master's chunks and includes survive into, so walking the master stages
+// what it will look for. A reference that resolves outside the course or to
+// nothing is left for the derivation, which names it when it refuses.
+function handoutReferenceFiles(sourceRoot, start) {
+  const root = path.resolve(sourceRoot)
+  const inside = relativePath => !relativePath.startsWith('..') && !path.isAbsolute(relativePath)
+  const files = new Set()
+  const take = relativePath => {
+    if (!inside(relativePath)) return false
+    const absolute = path.join(root, relativePath)
+    if (!fs.existsSync(absolute) || !fs.statSync(absolute).isFile()) return false
+    files.add(relativePath)
+    return true
+  }
+  const pending = [start]
+  const walked = new Set()
+  while (pending.length) {
+    const document = pending.shift()
+    if (walked.has(document)) continue
+    walked.add(document)
+    const base = path.dirname(document)
+    const beside = ref => path.normalize(path.join(base, ref))
+    const fromRoot = ref => path.normalize(ref.replace(/^\/+/, ''))
+    const refs = handoutDocumentReferences(readText(path.join(root, document)))
+    for (const ref of new Set([...refs.images, ...refs.includes])) {
+      const relativePath = ref.startsWith('/') ? fromRoot(ref) : beside(ref)
+      if (take(relativePath) && refs.includes.includes(ref) && /\.qmd$/i.test(relativePath)) pending.push(relativePath)
+    }
+    for (const ref of refs.headers) take(fromRoot(ref))
+    for (const ref of [...refs.filters, ...refs.rFiles]) take(beside(ref))
+    for (const selection of refs.rDirectories) {
+      const directory = beside(selection.dir)
+      if (!inside(directory) || !fs.existsSync(path.join(root, directory))) continue
+      const carries = name => (selection.allFiles || !name.startsWith('.')) && (!selection.pattern || selection.pattern.test(name))
+      const walk = relativeDir => {
+        for (const entry of fs.readdirSync(path.join(root, relativeDir), { withFileTypes: true })) {
+          const relativePath = path.join(relativeDir, entry.name)
+          if (entry.isDirectory()) {
+            if (selection.recursive && (selection.allFiles || !entry.name.startsWith('.'))) walk(relativePath)
+          } else if (carries(entry.name)) take(relativePath)
+        }
+      }
+      walk(directory)
+    }
+  }
+  files.delete(start)
+  return [...files].sort()
 }
 
 // A course may reach one directory by two names: `chapters/shared` is a symlink to
@@ -493,10 +547,12 @@ export function generateClassroomFixture({
   fs.writeFileSync(path.join(outDir, 'index.qmd'), `---\ntitle: ${JSON.stringify(bookTitle)}\n---\n`)
 
   const includes = withLinkedNames(sourceRoot, includeClosure(sourceRoot, selectedHomework))
+  const handoutReferences = withLinkedNames(sourceRoot, handoutReferenceFiles(sourceRoot, selectedHomework))
   for (const relativePath of withSiblingDirectoryLinks(sourceRoot, [
     ...projectResources,
     ...tooling.map(([, value]) => value),
     ...includes,
+    ...handoutReferences,
   ])) {
     copyFile(sourceRoot, outDir, relativePath)
     copiedFiles.add(path.normalize(relativePath))

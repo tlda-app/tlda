@@ -93,6 +93,32 @@ test('a classroom fixture is generated from any Quarto book with its own tooling
   }
 })
 
+test('setup stages the data an included document reads in a chunk the homework build does not evaluate', () => {
+  const source = tempDir('tlda-classroom-handout-data-source-')
+  const dir = tempDir('tlda-classroom-handout-data-')
+  try {
+    fs.mkdirSync(path.join(source, 'homework'), { recursive: true })
+    fs.mkdirSync(path.join(source, 'data'), { recursive: true })
+    fs.writeFileSync(path.join(source, '_quarto.yml'), 'project:\n  type: book\nbook:\n  chapters:\n    - homework/hw1.qmd\n')
+    fs.writeFileSync(path.join(source, 'homework/hw1.qmd'), '---\ntitle: HW1\n---\n\n{{< include counties.qmd >}}\n')
+    // The chunk is evaluated in the handout and the chapter, not in the
+    // homework build, so nothing about the homework render reads the CSV.
+    fs.writeFileSync(path.join(source, 'homework/counties.qmd'),
+      '```{r}\n#| eval: !expr "!course_homework"\ncounties = read.csv("../data/county_info.csv")\n```\n')
+    fs.writeFileSync(path.join(source, 'data/county_info.csv'), 'county,population\nA,1\n')
+    fs.writeFileSync(path.join(source, 'data/unreferenced.csv'), 'x\n1\n')
+
+    const fixture = generateClassroomFixture({ sourceRoot: source, outDir: dir })
+
+    assert.ok(fixture.copiedFiles.includes(path.join('data', 'county_info.csv')), `copied: ${fixture.copiedFiles.join(', ')}`)
+    assert.equal(fs.readFileSync(path.join(dir, 'data/county_info.csv'), 'utf8'), 'county,population\nA,1\n')
+    assert.equal(fs.existsSync(path.join(dir, 'data/unreferenced.csv')), false)
+  } finally {
+    fs.rmSync(source, { recursive: true, force: true })
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('a course with no tooling at all still produces a fixture', () => {
   const source = tempDir('tlda-classroom-bare-source-')
   const dir = tempDir('tlda-classroom-bare-')
