@@ -50,10 +50,12 @@ export function CompactCitationGroup({ right, top, children }: { right: number; 
 }
 
 // One citation in a compact row: its own link, at least 24 px each way,
-// named for its claim.
+// named for its claim, with the warning mark a single link shows.
 export function CitationMember({ entry, name, text, refusal, tabbable, onOpen }: { entry: ReadingEntry; name: string | null; text: string; refusal: string | null; tabbable: boolean; onOpen: () => void }) {
   const warning = refusal || leanQuoteWarning(entry.status)
   return <button type="button" className="paper-lean-citation paper-lean-citation-member" disabled={!!refusal} data-label={entry.label} data-path={entry.path} tabIndex={tabbable ? 0 : -1}
     aria-label={`Open Lean for ${name || entry.label}${warning ? ` (${warning})` : ''}`}
-    title={[name, `${entry.path}, lines ${entry.startLine}–${entry.endLine}`, warning].filter(Boolean).join(' · ')} onClick={onOpen}>{text}</button>
+    title={[name, `${entry.path}, lines ${entry.startLine}–${entry.endLine}`, warning].filter(Boolean).join(' · ')} onClick={onOpen}>
+    {text}{warning && <span className="paper-lean-warning" role="note" aria-label={warning}> &#9888;</span>}
+  </button>
 }

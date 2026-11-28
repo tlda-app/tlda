@@ -382,6 +382,27 @@ for (const [state, claims] of Object.entries(expected)) {
     await tapPage.context().close()
   }
 
+  // A warned member of the compact row shows the warning mark a single link
+  // shows: here, a citation whose source was refused (answered 404).
+  {
+    const warnContext = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3, serviceWorkers: 'block' })
+    await warnContext.route('**/source/**', route => route.fulfill({ status: 404, body: 'not here' }))
+    const warnPage = await warnContext.newPage()
+    await warnPage.goto(new URL('app.html', new URL(paths[state], origin)).href)
+    await warnPage.waitForFunction(() => document.documentElement.dataset.paperReady === 'true')
+    const label = Object.keys(claims)[0]
+    const member = warnPage.locator(`.paper-lean-citation-compact .paper-lean-citation[data-label="${label}"]`)
+    await member.dispatchEvent('click')
+    await warnPage.locator('.paper-lean-card-actions button', { hasText: /^Source$/ }).first().waitFor({ state: 'attached', timeout: 15000 })
+    await warnPage.locator('.paper-lean-card-actions button', { hasText: /^Source$/ }).first().dispatchEvent('click')
+    await warnPage.waitForFunction(label => document.querySelector(`.paper-lean-citation-compact .paper-lean-citation[data-label="${label}"]`)?.disabled, label, { timeout: 15000 }).catch(() => {})
+    const mark = member.locator('.paper-lean-warning')
+    const shown = { disabled: await member.evaluate(link => link.disabled), marks: await mark.count(), visible: await mark.first().isVisible().catch(() => false), text: await member.textContent(),
+      box: await mark.first().boundingBox().catch(() => null) }
+    check(`${state} ${label}: a warned member of the compact row shows its warning mark`, shown.disabled && shown.marks === 1 && shown.visible && shown.box && shown.box.width > 0 && /\u26a0/.test(shown.text), JSON.stringify(shown))
+    await warnContext.close()
+  }
+
   // A source that cannot be shown leaves the claim's interface open.
   {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
