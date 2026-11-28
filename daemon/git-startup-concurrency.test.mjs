@@ -154,6 +154,9 @@ test('a stalled recovery does not prevent later watchers, while startup stays bo
     log: { info(line) { if (line.startsWith('[source-startup-recovery] ')) trace.push(JSON.parse(line.slice('[source-startup-recovery] '.length))) }, warn() {}, error() {} },
   })
   t.after(async () => { release(); await manager.closeAll(); await rm(root, { recursive: true, force: true }) })
+  // Real checkouts: binding installs the sandbox push hook in each (26cd4e420),
+  // so a folder that is not a repository warns on its own account.
+  for (let i = 0; i < 12; i++) await execFile('git', ['init', '-q', path.join(root, `project-${i}`)])
   for (let i = 0; i < 12; i++) manager.bindSource(`project-${i}`, path.join(root, `project-${i}`))
   const syncing = manager.sync().then(() => null, error => error)
   try {

@@ -48,6 +48,7 @@ import { promisify } from 'node:util'
 import { createGitProjectSync } from './git-project-sync.mjs'
 import { createGitSyncManager } from './git-sync-manager.mjs'
 import { createSourceRoomDaemon } from '../server/lib/source-room-daemon.mjs'
+import { serializedPublication } from '../server/lib/build-dispatch.mjs'
 
 const execFile = promisify(execFileCb)
 const git = (cwd, args) => execFile('git', args, { cwd, encoding: 'utf8', timeout: 30_000 })
@@ -237,6 +238,8 @@ test('an edit typed into the ROOM reaches the document', async () => {
   })
 
   const daemon = createSourceRoomDaemon({
+    // The server's own per-project publication lock, as unified-server passes it.
+    serializedPublication,
     projectDir: project => join(projectsDir, project),
     readProject: async name => ({ name, mainFile: 'paper.md' }),
     sourceLifecycleStore: async () => ({
@@ -317,6 +320,8 @@ test('a CONTAMINATED room cannot lose a browser edit silently', async () => {
   const held = []
   const queued = []
   const daemon = createSourceRoomDaemon({
+    // The server's own per-project publication lock, as unified-server passes it.
+    serializedPublication,
     projectDir: project => join(projectsDir, project),
     readProject: async name => ({ name, mainFile: 'paper.md' }),
     sourceLifecycleStore: async () => ({

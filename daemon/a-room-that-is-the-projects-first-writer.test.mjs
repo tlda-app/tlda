@@ -49,6 +49,7 @@ import { promisify } from 'node:util'
 import { createGitProjectSync } from './git-project-sync.mjs'
 import { createGitSyncManager } from './git-sync-manager.mjs'
 import { createSourceRoomDaemon } from '../server/lib/source-room-daemon.mjs'
+import { serializedPublication } from '../server/lib/build-dispatch.mjs'
 
 const execFile = promisify(execFileCb)
 const git = (cwd, args) => execFile('git', args, { cwd, encoding: 'utf8', timeout: 30_000 })
@@ -185,6 +186,8 @@ test('through the real source-room API, a first document becomes a proposal', as
   })
 
   const daemon = createSourceRoomDaemon({
+    // The server's own per-project publication lock, as unified-server passes it.
+    serializedPublication,
     projectDir: project => join(projectsDir, project),
     readProject: async name => ({ name, mainFile: 'main.md' }),
     sourceLifecycleStore: async () => ({
