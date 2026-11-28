@@ -47,7 +47,7 @@ test('a client that connects the moment the bridge announces its server is accep
       try {
         let announced = false
         for (let i = 0; i < 500 && !announced; i++) {
-          announced = /WebSocket server on ws:\/\/localhost:\d+/.test(child.output)
+          announced = new RegExp(`WebSocket server on ws://127\\.0\\.0\\.1:${port}\\b`).test(child.output)
           if (!announced) await new Promise(r => setTimeout(r, 5))
         }
         assert.ok(announced, `run ${run}: the bridge never announced its server:\n${child.output}`)
@@ -68,7 +68,7 @@ test('a bridge that cannot listen says where and why, exits, and announces nothi
     const child = startBridge(port, home)
     const [code] = await once(child, 'exit')
     assert.equal(code, 1, child.output)
-    assert.match(child.output, new RegExp(`could not listen on 127\\.0\\.0\\.1:${port} \\(ws\\): EADDRINUSE`))
+    assert.match(child.output, new RegExp(`could not listen on 127\\.0\\.0\\.1:${port} \\(ws\\): EADDRINUSE: listen EADDRINUSE`))
     assert.doesNotMatch(child.output, /WebSocket server on/)
   } finally {
     await new Promise(done => holder.close(done))

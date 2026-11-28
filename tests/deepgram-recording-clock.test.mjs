@@ -64,14 +64,9 @@ test('the real voice bridge reuses one mocked SDK connection and returns recordi
   child.stderr.on('data', b => { log += b })
   try {
     for (let i = 0; !log.includes('WebSocket server on') && i < 100; i++) await new Promise(r => setTimeout(r, 20))
+    // The bridge prints this line from its listening event, so a client may
+    // connect on it (tests/deepgram-bridge-listening.test.mjs).
     assert.match(log, /WebSocket server on/)
-    // The bridge prints that line before its listener is bound, so a connection
-    // made on it alone was intermittently refused. Wait until the port accepts.
-    const { connect } = await import('node:net')
-    const accepts = () => new Promise(done => { const s = connect(port, '127.0.0.1'); s.once('connect', () => { s.destroy(); done(true) }); s.once('error', () => done(false)) })
-    let listening = false
-    for (let i = 0; !listening && i < 250; i++) { listening = await accepts(); if (!listening) await new Promise(r => setTimeout(r, 20)) }
-    assert.ok(listening, `the bridge announced a server but 127.0.0.1:${port} accepted no connection within 5 s; its log:\n${log}`)
     ws = new WebSocket(`ws://127.0.0.1:${port}`)
     const messages = []
     ws.on('message', data => messages.push(JSON.parse(data)))

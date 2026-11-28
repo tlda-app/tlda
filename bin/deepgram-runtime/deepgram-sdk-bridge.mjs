@@ -196,14 +196,18 @@ if (useTls) {
 // connects on this line must be accepted. ws re-emits the HTTPS server's
 // listening and error events on wss, so both branches report here. A failure
 // to listen says where and why, and the bridge exits.
+// The host announced is the one given by --host (an IPv6 address bracketed, as
+// in a URL). With no --host the server is on every interface, and localhost
+// reaches it.
+const announcedHost = !HOST ? 'localhost' : HOST.includes(':') ? `[${HOST}]` : HOST
 const listenFailed = (error) => {
-  console.error(`[deepgram-sdk-bridge] could not listen on ${HOST || "*"}:${PORT} (${useTls ? 'wss' : 'ws'}): ${error.code || error.message}`)
+  console.error(`[deepgram-sdk-bridge] could not listen on ${HOST || "*"}:${PORT} (${useTls ? 'wss' : 'ws'}): ${error.code ? `${error.code}: ` : ''}${error.message}`)
   process.exit(1)
 }
 wss.once('error', listenFailed)
 wss.once('listening', () => {
   wss.off('error', listenFailed)
-  console.log(`[deepgram-sdk-bridge] WebSocket server on ${useTls ? 'wss' : 'ws'}://localhost:${PORT}`)
+  console.log(`[deepgram-sdk-bridge] WebSocket server on ${useTls ? 'wss' : 'ws'}://${announcedHost}:${PORT}`)
 })
 console.log(`[deepgram-sdk-bridge] Using ${KEYWORDS.length} keyterm boosts`)
 
