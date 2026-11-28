@@ -1810,7 +1810,12 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     }
     if (operation === 'push') return remotes.push(params.name, branch, params.revision)
     if (operation === 'checkout') {
-      const checkedOut = await remotes.checkout(params.name, branch, params.revision)
+      // As the pull: the fetch outside the checkout's serialized chain, the
+      // clean-tree check and the checkout inside it.
+      await remotes.fetchBranch(params.name, branch)
+      const runtime = runtimes.get(project)
+      const checkout = () => remotes.checkoutFetched(params.name, branch, params.revision)
+      const checkedOut = await (runtime ? runtime.sync.withCheckout(checkout) : checkout())
       const submission = await submit(project, { explicitOperation: 'edit' })
       return { ...checkedOut, submission }
     }

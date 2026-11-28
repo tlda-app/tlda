@@ -1,12 +1,17 @@
 import { execFile as execFileCb } from 'node:child_process'
 import { promisify } from 'node:util'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createGitRemotes } from '../shared/git-remotes.mjs'
 import { proposalRef } from '../shared/history-seed-ref.mjs'
 
 const defaultExecFile = promisify(execFileCb)
 
-export function createRemoteGitBridge({ sourceDir, remote = 'origin', branch = 'main', mode = 'branch', project = null, daemonId = null, onRemoteSettled, onPublishFailed = async () => {}, execFile = defaultExecFile, log = console, withCheckout = operation => operation() } = {}) {
+export function createRemoteGitBridge({ sourceDir, remote = 'origin', branch = 'main', mode = 'branch', project = null, daemonId = null, onRemoteSettled, onPublishFailed = async () => {}, execFile = defaultExecFile, log = console, withCheckout } = {}) {
   if (!sourceDir || typeof onRemoteSettled !== 'function') throw new Error('sourceDir and onRemoteSettled are required')
+  // The checkout's serialization (the sync's chain): every merge runs in it.
+  if (typeof withCheckout !== 'function') throw new Error('withCheckout is required: the remote bridge merges only inside the checkout\'s serialized chain')
   if (mode === 'tlda-project' && (!project || !daemonId)) throw new Error('tlda-project remote bridge requires project and daemonId')
   const observedRef = 'refs/tlda/remote/observed'
   const publishedRef = 'refs/tlda/remote/published'
@@ -43,7 +48,10 @@ export function createRemoteGitBridge({ sourceDir, remote = 'origin', branch = '
       const published = await rev(publishedRef)
       if (fetched === published) return { ok: true, status: 'publication-acknowledged', revision: fetched }
       try {
-        await git(['merge', '--no-edit', `refs/remotes/${remote}/${branch}`])
+        // The commit just recorded, not the ref by name: a fetch outside the
+        // chain (the remote panel's) may move the ref before the merge runs.
+        // The message is git's own for the remote-tracking branch.
+        await git(['merge', '--no-edit', '-m', await mergeMessage(fetched), fetched])
       } catch (error) {
         const conflicted = await conflictedFiles()
         if (!conflicted.length) throw error
@@ -52,6 +60,17 @@ export function createRemoteGitBridge({ sourceDir, remote = 'origin', branch = '
       await onRemoteSettled({ revision: await rev('HEAD'), remoteRevision: fetched })
       return { ok: true, status: 'merged', revision: fetched }
     })
+  }
+
+  // git's merge message for the remote-tracking branch, as a merge by name
+  // writes it, for a merge of the commit that branch named.
+  async function mergeMessage(commit) {
+    const dir = mkdtempSync(join(tmpdir(), 'tlda-merge-msg-'))
+    try {
+      const source = join(dir, 'source')
+      writeFileSync(source, `${commit}\t\tremote-tracking branch 'refs/remotes/${remote}/${branch}'\n`)
+      return (await git(['fmt-merge-msg', '-F', source])).stdout.trim()
+    } finally { rmSync(dir, { recursive: true, force: true }) }
   }
 
   async function pollOnce() {

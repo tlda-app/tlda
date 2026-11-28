@@ -69,7 +69,7 @@ export function createGitRemotes({ sourceDir, run = execFile } = {}) {
     const currentCommit = await output(['rev-parse', '--verify', 'HEAD^{commit}']).catch(() => null)
     const remotes = []
     for (const name of names) {
-      if (fetch) await git(['fetch', '--prune', '--no-tags', name])
+      if (fetch) await fetchRefs(['fetch', '--prune', '--no-tags', name])
       const url = await output(['remote', 'get-url', name])
       const refs = await lines([
         'for-each-ref',
@@ -103,10 +103,19 @@ export function createGitRemotes({ sourceDir, run = execFile } = {}) {
 
   // A pull in two parts, so a caller can run the merge, which writes the
   // checkout, apart from the fetch, which only talks to the remote.
+  // A fetch beside another fetch of the same remote (a poll and the remote
+  // panel) can find a tracking ref locked; once more is enough.
+  async function fetchRefs(args) {
+    try { return await git(args) } catch (error) {
+      if (!/cannot lock ref/i.test(`${error?.stderr || ''}${error?.message || ''}`)) throw error
+      return git(args)
+    }
+  }
+
   async function fetchBranch(name, branch) {
     await verifyRemote(name)
     await verifyBranch(branch)
-    await git(['fetch', '--prune', '--no-tags', name, `+refs/heads/${branch}:refs/remotes/${name}/${branch}`])
+    await fetchRefs(['fetch', '--prune', '--no-tags', name, `+refs/heads/${branch}:refs/remotes/${name}/${branch}`])
   }
 
   async function mergeFetched(name, branch) {
@@ -129,12 +138,13 @@ export function createGitRemotes({ sourceDir, run = execFile } = {}) {
     return { remote: name, branch, commit }
   }
 
-  async function checkout(name, branch, expectedRevision = null) {
+  // A checkout in two parts, as a pull: the fetch, which only talks to the
+  // remote, and the rest, which reads and writes the working tree.
+  async function checkoutFetched(name, branch, expectedRevision = null) {
     await verifyRemote(name)
     await verifyBranch(branch)
     const dirty = (await git(['status', '--porcelain', '-z'])).stdout
     if (dirty) throw new Error('Refusing to checkout a remote branch over a dirty working tree')
-    await git(['fetch', '--prune', '--no-tags', name, `+refs/heads/${branch}:refs/remotes/${name}/${branch}`])
     const remoteCommit = await output(['rev-parse', '--verify', `refs/remotes/${name}/${branch}^{commit}`])
     if (expectedRevision && remoteCommit !== expectedRevision) {
       throw new Error(`Remote branch moved: expected ${expectedRevision}, found ${remoteCommit}`)
@@ -147,6 +157,11 @@ export function createGitRemotes({ sourceDir, run = execFile } = {}) {
     }
     else await git(['checkout', '-b', branch, '--track', `${name}/${branch}`])
     return { remote: name, branch, commit: await output(['rev-parse', 'HEAD']) }
+  }
+
+  async function checkout(name, branch, expectedRevision = null) {
+    await fetchBranch(name, branch)
+    return checkoutFetched(name, branch, expectedRevision)
   }
 
   async function readFile(revision, file) {
@@ -235,5 +250,5 @@ export function createGitRemotes({ sourceDir, run = execFile } = {}) {
     return repoPathFor(absolutePath)
   }
 
-  return { list, add, delete: deleteRemote, pull, fetchBranch, mergeFetched, push, checkout, readFile, resolveRef, currentBranch, repoPathFor, trackPath }
+  return { list, add, delete: deleteRemote, pull, fetchBranch, mergeFetched, push, checkout, checkoutFetched, readFile, resolveRef, currentBranch, repoPathFor, trackPath }
 }
