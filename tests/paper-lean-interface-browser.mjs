@@ -4,7 +4,9 @@
 // the check's evidence are one step deeper; Back to paper returns to where the
 // reader was, also after a reload; on a phone an opened card lies under no
 // citation link; a reopened claim's source goes Back to the latest place; a
-// refused source leaves the interface open. Run against the synthetic Lean interface paper
+// refused source leaves the interface open; zoomed out on a phone, card
+// controls stay tappable inside their own cards, or the card zooms to itself.
+// Run against the synthetic Lean interface paper
 // (tests/fixtures/lean-interface-paper), staged once per companion state.
 // node tests/paper-lean-interface-browser.mjs <site origin> <JSON {state: snapshot path}>
 // States: unchecked, partial, checked, failed, stale.
@@ -196,6 +198,74 @@ for (const [state, claims] of Object.entries(expected)) {
     check(`${state} ${label}: a reopened claim's source card goes Back to the latest reading position`, first && latest && returned && Math.abs(latest.y - first.y) > 50
       && Math.abs(returned.y - latest.y) < 2 && Math.abs(returned.x - latest.x) < 2, JSON.stringify({ first, latest, returned }))
     await desk.context().close()
+  }
+
+  // Zoomed out on a phone, with both claims open (the first as its source),
+  // every card control stays its own target, inside its own card, over no
+  // other; once a card is too small for a tappable row, the card is one
+  // target that zooms to it, and its controls come back at full size.
+  {
+    const phoneZoom = await (await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3, serviceWorkers: 'block' })).newPage()
+    await phoneZoom.goto(new URL('app.html', new URL(paths[state], origin)).href)
+    await phoneZoom.waitForFunction(() => document.documentElement.dataset.paperReady === 'true')
+    const [firstLabel, secondLabel] = Object.keys(claims)
+    await phoneZoom.locator(`.paper-lean-citation[data-label="${firstLabel}"]`).dispatchEvent('click')
+    await phoneZoom.locator('.paper-lean-card-actions button', { hasText: /^Source$/ }).first().waitFor({ state: 'attached', timeout: 15000 })
+    await phoneZoom.locator('.paper-lean-card-actions button', { hasText: /^Source$/ }).first().dispatchEvent('click')
+    await phoneZoom.waitForFunction(() => [...document.querySelectorAll('.paper-lean-close')].some(close => !close.dataset.card.endsWith('interface')), null, { timeout: 15000 })
+    await phoneZoom.locator(`.paper-lean-citation[data-label="${secondLabel}"]`).dispatchEvent('click')
+    await phoneZoom.waitForFunction(() => document.querySelectorAll('[data-shape-id^="shape:paper-lean-"]:not(.tl-shape-background)').length === 2, null, { timeout: 15000 })
+    await phoneZoom.waitForTimeout(400)
+    const layout = () => phoneZoom.evaluate(() => {
+      const box = element => { const r = element.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, w: r.width, h: r.height } }
+      const cards = Object.fromEntries([...document.querySelectorAll('[data-shape-id^="shape:paper-lean-"]:not(.tl-shape-background)')].map(card => [card.dataset.shapeId, box(card)]))
+      const controls = [...document.querySelectorAll('.paper-lean-close, .paper-lean-card-actions button')].map(control => {
+        const r = box(control)
+        const card = control.dataset.card || control.closest('[data-card]')?.dataset.card
+        const cx = r.left + r.w / 2, cy = r.top + r.h / 2
+        const onScreen = r.w > 0 && cx >= 0 && cy >= 0 && cx <= innerWidth && cy <= innerHeight
+        const top = onScreen ? document.elementFromPoint(cx, cy) : null
+        return { text: control.textContent.trim().slice(0, 30), card, passage: !!control.closest('.paper-lean-passages'), box: r, onScreen, hit: !onScreen || top === control || control.contains(top) }
+      }).filter(control => control.onScreen)
+      return { cards, controls, zoomTargets: [...document.querySelectorAll('.paper-lean-zoom')].map(target => target.dataset.card) }
+    })
+    const problems = view => {
+      const found = []
+      for (const control of view.controls) {
+        if (!control.hit) found.push(`${control.text}@${control.card.slice(-24)} is under something else`)
+        if (control.box.h < 23.5) found.push(`${control.text}@${control.card.slice(-24)} is ${control.box.h.toFixed(1)} px tall`)
+        const card = view.cards[control.card]
+        if (!control.passage && card && (control.box.left < card.left - 0.5 || control.box.right > card.right + 0.5 || control.box.top < card.top - 0.5 || control.box.bottom > card.bottom + 0.5))
+          found.push(`${control.text}@${control.card.slice(-24)} reaches outside its card`)
+      }
+      view.controls.forEach((a, i) => view.controls.slice(i + 1).forEach(b => {
+        if (a.box.left < b.box.right && b.box.left < a.box.right && a.box.top < b.box.bottom && b.box.top < a.box.bottom) found.push(`${a.text}@${a.card.slice(-24)} overlaps ${b.text}@${b.card.slice(-24)}`)
+      }))
+      return found
+    }
+    // Zoom out in small steps, so each regime is passed through: full size,
+    // scaled to the card, and hidden.
+    const steps = []
+    await phoneZoom.mouse.move(195, 420)
+    for (let step = 0; step < 80; step++) {
+      if (step) { await phoneZoom.keyboard.down('Control'); await phoneZoom.mouse.wheel(0, 12); await phoneZoom.keyboard.up('Control'); await phoneZoom.waitForTimeout(120) }
+      const view = await layout()
+      const zoom = await phoneZoom.evaluate(() => new DOMMatrix(getComputedStyle(document.querySelector('.tl-html-layer')).transform).a)
+      steps.push({ step, zoom: Math.round(zoom * 1000) / 1000, controls: view.controls.length, scaled: view.controls.filter(control => control.box.h < 25.5).length, zoomTargets: view.zoomTargets.length, problems: problems(view) })
+      if (view.zoomTargets.length >= 2) break
+    }
+    check(`${state}: zoomed out on a phone, every card control is its own tappable target inside its own card`, steps.every(step => step.problems.length === 0), JSON.stringify(steps.filter(step => step.problems.length)))
+    check(`${state}: zooming out passes through controls scaled to their card`, steps.some(step => step.scaled > 0), JSON.stringify(steps.map(({ step, zoom, controls, scaled, zoomTargets }) => ({ step, zoom, controls, scaled, zoomTargets }))))
+    const hidden = steps.find(step => step.zoomTargets > 0)
+    check(`${state}: a card too small for its controls becomes one target that zooms to it`, hidden, JSON.stringify(steps.map(({ step, zoom, controls, zoomTargets }) => ({ step, zoom, controls, zoomTargets }))))
+    const target = (await layout()).zoomTargets[0]
+    await phoneZoom.locator(`.paper-lean-zoom[data-card="${target}"]`).dispatchEvent('click')
+    await phoneZoom.waitForTimeout(500)
+    const zoomed = await layout()
+    const close = zoomed.controls.find(control => control.card === target && control.text === '×')
+    check(`${state}: tapping it zooms to the card, its controls back at full size`, close && Math.abs(close.box.h - 26) < 0.5 && !zoomed.zoomTargets.includes(target) && problems(zoomed).length === 0,
+      JSON.stringify({ close, zoomTargets: zoomed.zoomTargets, problems: problems(zoomed) }))
+    await phoneZoom.context().close()
   }
 
   // A source that cannot be shown leaves the claim's interface open.

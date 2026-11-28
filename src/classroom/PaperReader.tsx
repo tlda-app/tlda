@@ -427,6 +427,24 @@ function labelPoint(paper: Paper, pages: LoadedPage[], label: string) {
   return page ? { x: page.x + page.w / 2, y: page.y, pageTop: true } : null
 }
 
+// A card's control row: the close control (26 px, in the card's top right
+// corner, 4 px in) and, left of it, its actions; 34 px from the card's top
+// to the row's foot. Below MIN_TARGET a control is no longer reliably
+// tappable (WCAG 2.2, target size minimum: 24 px).
+const CONTROL = 26
+const CONTROL_INSET = 34
+const CONTROL_ROW = 34
+const MIN_TARGET = 24
+// An action's width as .paper-lean-action draws it: 12 px of the reader's
+// face, 6 px padding each side.
+let actionMeasure: CanvasRenderingContext2D | null = null
+function actionWidth(text: string) {
+  actionMeasure ??= document.createElement('canvas').getContext('2d')
+  if (!actionMeasure) return 0
+  actionMeasure.font = `12px ${getComputedStyle(document.querySelector('.paper-reader') || document.body).fontFamily}`
+  return actionMeasure.measureText(text).width + 12
+}
+
 // Each open card's controls, following the camera: its close control at the
 // top right, and over each line that refers to a label, a link to it.
 function CardControls({ editor, paper, pages, paperRegion, onSource, onPassage }: { editor: Editor; paper: Paper; pages: LoadedPage[]; paperRegion: React.RefObject<HTMLElement | null>; onSource: (card: CardKey) => void; onPassage: (card: CardKey, passage: UpstreamPassage) => void }) {
@@ -450,17 +468,49 @@ function CardControls({ editor, paper, pages, paperRegion, onSource, onPassage }
     })
     ;(citation || paperRegion.current)?.focus({ preventScroll: true })
   }))
-  return <div className="paper-lean-citations">{cards.map(card => {
-    if (!card.bounds) return null
+  // Each card's controls, laid out: at full size while its row fits inside
+  // the card; scaled down with the card below that, to no less than a
+  // tappable size; hidden below that, the card then one target that zooms
+  // to it. So a card's controls never reach past its own card onto a
+  // neighbour's.
+  const laid = cards.flatMap(card => {
+    if (!card.bounds) return []
     const at = editor.pageToViewport({ x: card.bounds.x, y: card.bounds.y })
     const right = editor.pageToViewport({ x: card.bounds.maxX, y: card.bounds.y })
+    const claim = card.card && (card.card.view === 'interface' || card.returnCamera) ? card.card : null
+    // A passage's Back names what is where it returns: the claim's
+    // interface, or its source once Source has taken the interface's place.
+    const claimCard = claim && { page: claim.page, path: claim.path, line: claim.line, endLine: claim.endLine, label: claim.label }
+    const backTo = !claim || !claimCard ? null : claim.view !== 'upstream' ? 'paper'
+      : cards.some(open => open.id === cardId({ ...claimCard, view: 'interface' })) ? 'interface'
+      : cards.some(open => open.id === cardId(claimCard)) ? 'source' : null
+    const actions = claim ? [...(claim.view === 'interface' ? ['Source'] : []), backTo ? `Back to ${backTo}` : 'Back'] : []
+    const row = CONTROL_INSET + (actions.length ? actions.reduce((sum, text) => sum + actionWidth(text), 0) + 4 * (actions.length - 1) + 4 : 0)
+    const fit = Math.min(1, (right.x - at.x) / row, card.bounds.h * zoom / CONTROL_ROW)
+    const scale = fit * CONTROL >= MIN_TARGET ? fit : 0
+    return [{ card, at, right, claim, backTo, scale }]
+  })
+  return <div className="paper-lean-citations">{laid.filter(({ scale }) => !scale).map(({ card, at, right }) =>
+    // Drawn first, so no card's controls are ever under it.
+    <button key={`zoom:${card.id}`} type="button" className="paper-lean-zoom" data-card={card.id}
+      aria-label={`Zoom to ${card.card?.label || 'this card'}`} title="Zoom to this card"
+      tabIndex={inView(at.x, at.y, right.x - at.x, Math.min(26, card.bounds!.h * zoom)) ? 0 : -1}
+      style={{ left: at.x, top: at.y, width: right.x - at.x, height: card.bounds!.h * zoom }}
+      onClick={() => {
+        // Its width fills the screen, at no more than full size; its top left
+        // at the top left of the view.
+        const bounds = card.bounds!
+        const z = Math.min(1, (screenWidth - 32) / bounds.w)
+        editor.setCamera({ x: 16 / z - bounds.x, y: 16 / z - bounds.y, z })
+      }} />)}
+  {laid.filter(({ scale }) => scale).map(({ card, at, right, claim, backTo, scale }) => {
+    const transform = scale < 1 ? `scale(${scale})` : undefined
     return <div key={card.id}>
       <button type="button" className="paper-lean-close" aria-label="Close Lean file" title="Close"
-        data-card={card.id} style={{ left: right.x - 30, top: at.y + 4 }} tabIndex={inView(right.x - 30, at.y + 4, 26, 26) ? 0 : -1}
+        data-card={card.id} style={{ left: right.x - 30 * scale, top: at.y + 4 * scale, transform, transformOrigin: '0 0' }} tabIndex={inView(right.x - 30 * scale, at.y + 4 * scale, 26 * scale, 26 * scale) ? 0 : -1}
         onClick={() => window.dispatchEvent(new CustomEvent(CARD_CLOSE, { detail: card.id }))}>×</button>
-      {card.card && (card.card.view === 'interface' || card.returnCamera) && (() => {
-        const claim = card.card!
-        const tabbable = inView(right.x - 220, at.y + 4, 186, 26)
+      {claim && (() => {
+        const tabbable = inView(right.x - 220 * scale, at.y + 4 * scale, 186 * scale, 26 * scale)
         // Left of the close control: the claim's source, one step deeper,
         // and the way back to where the reader was reading.
         // The author's mapped passages take a row of their own just above the
@@ -469,23 +519,17 @@ function CardControls({ editor, paper, pages, paperRegion, onSource, onPassage }
         // wraps within the screen: its right edge on screen, its width no
         // more than the room to the screen's left edge.
         const passages = claim.view === 'interface' ? claimPassages(paper, pages, claim) : []
-        const passagesTabbable = inView(right.x - 220, at.y - 30, 186, 26)
-        const passagesRight = Math.min(screenWidth, right.x - 34)
-        // A passage's Back names what is where it returns: the claim's
-        // interface, or its source once Source has taken the interface's place.
-        const claimCard = { page: claim.page, path: claim.path, line: claim.line, endLine: claim.endLine, label: claim.label }
-        const backTo = claim.view !== 'upstream' ? 'paper'
-          : cards.some(open => open.id === cardId({ ...claimCard, view: 'interface' })) ? 'interface'
-          : cards.some(open => open.id === cardId(claimCard)) ? 'source' : null
+        const passagesTabbable = inView(right.x - 220 * scale, at.y - 30 * scale, 186 * scale, 26 * scale)
+        const passagesRight = Math.min(screenWidth, right.x - 34 * scale)
         return <>{passages.length > 0 && <div className="paper-lean-card-actions paper-lean-passages" data-card={card.id}
-          style={{ right: screenWidth - passagesRight, bottom: screenHeight - (at.y - 4), maxWidth: Math.max(0, passagesRight) }}>
+          style={{ right: screenWidth - passagesRight, bottom: screenHeight - (at.y - 4 * scale), maxWidth: Math.max(0, passagesRight) / scale, transform, transformOrigin: '100% 100%' }}>
           {passages.map(passage =>
             <button key={`${passage.project}:${passage.label}`} type="button" className="paper-lean-action" tabIndex={passagesTabbable ? 0 : -1}
               data-upstream={`${passage.project}:${passage.label}`}
               title={`The passage the author mapped this claim onto, in ${passage.project} at its revision when published; not checked`}
               onClick={() => onPassage(claim, passage)}>{passage.project}:{passage.label}</button>)}
         </div>}
-        <div className="paper-lean-card-actions" data-card={card.id} style={{ right: screenWidth - (right.x - 34), top: at.y + 4 }}>
+        <div className="paper-lean-card-actions" data-card={card.id} style={{ right: screenWidth - (right.x - 34 * scale), top: at.y + 4 * scale, transform, transformOrigin: '100% 0' }}>
           {claim.view === 'interface' && <button type="button" className="paper-lean-action" tabIndex={tabbable ? 0 : -1} title="Open the Lean source and the check's evidence"
             onClick={() => onSource(claim)}>Source</button>}
           <button type="button" className="paper-lean-action" tabIndex={tabbable ? 0 : -1} disabled={!card.returnCamera}
