@@ -4535,6 +4535,31 @@ async function materializeRecipientAttachment({ eventId, eventTimestamp, recipie
   }
 }
 
+// A daemonless reader that opens a chat message it may read but was given no
+// ref when it was sent -- a later subscriber or a fleetRead thread by id
+// (event-by-id), or the fleet-wide raised view -- is written its reader-fetch
+// ref here, before the event is returned, so its own session takes the bytes
+// as an addressed one does. Whoever reads a message gets its attachments.
+// The reader is the socket's own logged-in agent, never a name in the request,
+// and only this server writes the ref. Readers with a daemon, humans and dead
+// agents are left as they are: shown the upload.
+async function grantOpenedEventReaderRefs(event, readerId) {
+  if (!readerId || !event || event.type !== 'chat') return event
+  const attachments = (event.metadata?.inline_attachments || []).filter(isMaterializableAttachment)
+  const missing = attachments.filter(att => !event.metadata?.recipient_refs?.[readerId]?.attachments?.[String(att.id)])
+  if (!missing.length) return event
+  const reader = await fleetStore.getAgent?.(readerId)
+  if (!reader || reader.human || reader.dead) return event
+  const route = await agentRouteOrError(reader)
+  if (!route.daemonless) return event
+  for (const attachment of missing) {
+    await patchRecipientAttachmentState(event.id, readerId, attachment.id,
+      readerFetchRefRecord({ route, readerFetchOnly: true, attachment, eventId: event.id, sourceAgent: event.from }))
+  }
+  const stored = await fleetStore.getEventById(event.id)
+  return stored ? { ...event, metadata: { ...event.metadata, recipient_refs: stored.metadata?.recipient_refs } } : event
+}
+
 function queueRecipientMaterialization({ eventId, eventTimestamp, recipientId, sourceAgent, attachments, readerFetchOnly = false }) {
   const materializable = (attachments || []).filter(isMaterializableAttachment)
   if (materializable.length === 0) return
@@ -9816,7 +9841,7 @@ async function dispatchFleetWsMessage(ws, msg) {
       error('event-by-id requires a positive integer event_id')
       return
     }
-    const original = await fleetStore.getEventById(eventId)
+    const original = await grantOpenedEventReaderRefs(await fleetStore.getEventById(eventId), ws._tldaAgentId || null)
     if (!original || original.type !== 'chat') {
       reply({ event: original || null })
       return
@@ -11606,7 +11631,9 @@ async function dispatchFleetWsMessage(ws, msg) {
   if (type === 'raised-unread') {
     const hours = Math.max(1, Math.min(Number.parseInt(String(msg.hours), 10) || 24, 168))
     const since = new Date(Date.now() - hours * 3600_000).toISOString()
-    const rows = await fleetStore.getUnreadRaisedFleetWide?.(since, msg.limit) || []
+    const reader = ws._tldaAgentId || null
+    const rows = []
+    for (const row of await fleetStore.getUnreadRaisedFleetWide?.(since, msg.limit) || []) rows.push(await grantOpenedEventReaderRefs(row, reader))
     reply({ messages: rows, window_hours: hours, since })
     return
   }

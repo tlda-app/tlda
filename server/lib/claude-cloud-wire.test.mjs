@@ -892,6 +892,17 @@ test('a file chatted to a daemonless cloud agent is read by its own session, ver
       const tap = store.addWiretap(tapper, 'from:test-sender', null)
       store.addSubscription({ owner: tapper, query: 'from:test-sender', notificationPolicy: 'immediate', createdBy: tapper, adapter: 'wiretap', adapterId: tap.id })
       store.addSubscription({ owner: local, query: 'from:test-sender', notificationPolicy: 'immediate', createdBy: local, adapter: 'test' })
+      // Observers that get no ref at send: a human, a dead agent, and the
+      // outsider's subscription whose policy makes no delivery decision.
+      // Both on a cloud route, so only being human or dead keeps them out.
+      await store.upsertAgent({ id: 'fleet:human-observer', friendly_name: 'human-observer', human: true })
+      await store.setAgentDaemonRoute('fleet:human-observer', `${MACHINE}:cloud`)
+      store.addSubscription({ owner: 'fleet:human-observer', query: 'from:test-sender', notificationPolicy: 'immediate', createdBy: 'fleet:human-observer', adapter: 'test' })
+      await store.upsertAgent({ id: 'fleet:dead-observer', friendly_name: 'dead-observer', human: false, dead: false })
+      store.addSubscription({ owner: 'fleet:dead-observer', query: 'from:test-sender', notificationPolicy: 'immediate', createdBy: 'fleet:dead-observer', adapter: 'test' })
+      await store.upsertAgent({ id: 'fleet:dead-observer', friendly_name: 'dead-observer', human: false, dead: true })
+      await store.setAgentDaemonRoute('fleet:dead-observer', `${MACHINE}:cloud`)
+      store.addSubscription({ owner: other, query: 'from:test-sender', notificationPolicy: 'no-such-policy', createdBy: other, adapter: 'test' })
     })
     const rpc = await d.start()
     const reader = join_(RECIPIENT), outsider = join_(OTHER), subscriberSession = join_(SUBSCRIBER), tapperSession = join_(TAPPER)
@@ -934,18 +945,33 @@ test('a file chatted to a daemonless cloud agent is read by its own session, ver
     assert.match(ref.reason, /claude-cloud-wire:cloud runs no daemon; the recipient's own session fetches/)
     for (const id of [0, 1, 2]) await until(`bad attachment ${id} settling`, async () => (await refOf(second.event_ids[0], recipient, id))?.state === 'skipped')
 
-    // A reader shown the message without being addressed -- the fleet-wide
-    // raised view shows other agents' important unread mail -- gets the file,
-    // as the upload: access follows visibility. The refs the sender forged for
-    // it were dropped, so nothing is fetched onto its machine. (Read before
-    // the recipient acks it.)
+    // At send, the outsider gets no ref: the refs the sender forged for it and
+    // for the local agent were dropped, and its own subscription makes no
+    // delivery decision. A human and a dead observer get none either.
     assert.equal(await refOf(first.event_ids[0], other), null, 'forged ref was stored')
     assert.equal(await refOf(first.event_ids[0], local), null, 'forged ref was stored')
+    assert.equal(await refOf(first.event_ids[0], 'fleet:human-observer'), null, 'a human observer got a ref')
+    assert.equal(await refOf(first.event_ids[0], 'fleet:dead-observer'), null, 'a dead observer got a ref')
+    // A reader shown the message later -- the fleet-wide raised view shows
+    // other agents' important unread mail -- gets the file too: the server
+    // writes its own reader-fetch ref when it returns the message to the
+    // daemonless outsider, and the outsider's session takes the verified
+    // bytes. (Read before the recipient acks it.)
     const outsiderInbox = await outsider.tool('inbox', { view: 'oh fuck' })
     assert.equal(outsiderInbox.isError, false, outsiderInbox.text)
-    assert.ok(outsiderInbox.text.includes(`dummy dummy-attachment.bin: ${good.attachment.url}`), outsiderInbox.text)
-    assert.doesNotMatch(outsiderInbox.text, /not available|inbox-refs/)
-    assert.deepEqual(filesUnder(refsRoot(OTHER)), [])
+    const raisedPath = outsiderInbox.text.match(/"?(\/[^\s"]*inbox-refs\/[^\s"]*dummy-attachment\.bin)/)?.[1]
+    assert.ok(raisedPath, `the raised view delivered no file:\n${outsiderInbox.text}`)
+    assert.ok(raisedPath.startsWith(refsRoot(OTHER)), raisedPath)
+    assert.ok(readFileSync(raisedPath).equals(dummy))
+    const outsiderRef = await refOf(first.event_ids[0], other)
+    assert.equal(outsiderRef?.reader_fetch, true, JSON.stringify(outsiderRef))
+    assert.match(outsiderRef.reason, /runs no daemon/)
+    // And a message it was never sent nor shown at send, opened by id.
+    const byId = await outsider.tool('thread', { message_id: toLocal.event_ids[0] })
+    assert.equal(byId.isError, false, byId.text)
+    const byIdPath = byId.text.match(/(\/[^\s"\\]*inbox-refs\/[^\s"\\]*dummy-attachment\.bin)/)?.[1]
+    assert.ok(byIdPath, `thread(message_id) on a message opened later delivered no file:\n${byId.text}`)
+    assert.ok(readFileSync(byIdPath).equals(dummy))
 
     // A daemonless subscriber and a daemonless tap reader are shown the message
     // too, so the server writes each of them its own reader-fetch ref (never the
