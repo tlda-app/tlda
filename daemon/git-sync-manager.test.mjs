@@ -104,7 +104,7 @@ test('one broken binding does not prevent a later project binding from starting'
   // `good` started and its startup settle pushed its proposal (5408bf367), so
   // the explicit submit finds that revision already submitted (04ff8bf9e).
   const submitted = await manager.submit('good')
-  assert.equal(submitted.ok, true, JSON.stringify(submitted))
+  assert.equal(submitted.status, 'already-submitted', JSON.stringify(submitted))
   const proposal = `refs/tlda/proposals/daemon-isolation/main/${submitted.revision}`
   assert.equal((await git(goodRemote, ['rev-parse', proposal])).stdout.trim(), submitted.revision)
 })
