@@ -910,6 +910,10 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       onPublishFailed: onRemotePublishFailed,
       log,
     }) : null
+    // A poll fetches, pulls and merges in this checkout, so it runs in the
+    // sync's serialized chain: beside a settle, the merge moved the branch under
+    // it, left MERGE_HEAD for it to refuse, or failed to write the index.
+    const pollRemoteBridge = remoteBridge ? () => sync.withCheckout(() => remoteBridge.poll()) : null
     // The filter must be populated locally before the watcher is advertised:
     // an installed watcher with an empty filter would silently drop edits.
     await refreshWatchedMembers()
@@ -969,7 +973,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       if (!runtimeIsActive(runtime) || !remoteBridge || runtime.remoteTimer) return
       runtime.remoteTimer = setInterval(
         () => {
-          if (runtimeIsActive(runtime)) void withProjectOperation(item.project, () => remoteBridge.poll()).catch(error => log.warn(`${item.project}: remote Git poll failed: ${error.message}`))
+          if (runtimeIsActive(runtime)) void withProjectOperation(item.project, () => pollRemoteBridge()).catch(error => log.warn(`${item.project}: remote Git poll failed: ${error.message}`))
         },
         Math.max(15, Number(item.pollSeconds) || 60) * 1000,
       )
@@ -977,7 +981,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     }
     // The refusal reporter and the sync notice ride on the runtime so the
     // recovery sweep can use the same paths a settle does.
-    runtime = { item, sync, cluster, watcher, indexWatcher, remoteBridge, remoteTimer: null, refreshWatchedMembers, settleInFlight: false, reportSyncRefusal, noticeSyncChanged, cancelBranchRefusal, startRemotePolling, recoverStartup }
+    runtime = { item, sync, cluster, watcher, indexWatcher, remoteBridge, pollRemoteBridge, remoteTimer: null, refreshWatchedMembers, settleInFlight: false, reportSyncRefusal, noticeSyncChanged, cancelBranchRefusal, startRemotePolling, recoverStartup }
     runtimes.set(item.project, runtime)
     // Explicit room transactions can use the local runtime without publishing
     // its retained tree first. Ordinary startup runs this only after every
@@ -1015,7 +1019,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         else await settleEditCluster({ trigger: 'startup' })
         if (recoverError) throw recoverError
         if (!runtimeIsActive(runtime)) return runtime
-        if (remoteBridge) await withProjectOperation(item.project, () => remoteBridge.poll())
+        if (remoteBridge) await withProjectOperation(item.project, () => pollRemoteBridge())
         outcome = 'returned'
         return runtime
       } catch (error) {
@@ -1058,7 +1062,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       if (!prepareOnly) return finishStartup(runtime)
       if (!deferRemotePoll) {
         runtime.startRemotePolling()
-        if (runtime.remoteBridge) await withProjectOperation(item.project, () => runtime.remoteBridge.poll())
+        if (runtime.remoteBridge) await withProjectOperation(item.project, () => runtime.pollRemoteBridge())
       }
       return runtime
     })
@@ -1502,7 +1506,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     if (!item) return { skipped: true, reason: 'not-bound' }
     if (item.sourceOwner) return { skipped: true, reason: 'projection-owned', sourceOwner: item.sourceOwner }
     const runtime = await start(item)
-    return runtime.remoteBridge ? runtime.remoteBridge.poll() : { skipped: true, reason: 'not-remote-backed' }
+    return runtime.remoteBridge ? runtime.pollRemoteBridge() : { skipped: true, reason: 'not-remote-backed' }
   }
 
   /** Put a bound checkout on its work branch. Called at link; see git-project-sync. */

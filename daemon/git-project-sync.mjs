@@ -2981,6 +2981,9 @@ export function createGitProjectSync({
     // reads the same; `workBranchRef` joins it so a caller can name the person's
     // branch without rebuilding the string.
     get refs() { return { localRef, revisionRef, workBranchRef, sharedRef, fetchedRef } },
+    // The checkout's one serialization, for git work the sync does not do itself:
+    // a remote poll's fetch, pull and merge run between settles, never beside one.
+    withCheckout: operation => serialized(operation),
     editClusterSettled: options => serialized(() => settle(options)),
     workBranchStatus,
     standOnWorkBranch: options => serialized(() => standOnWorkBranch(options)),
