@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 // Does the reader's "Class layer / Mine" control cover the page heading a
-// student sees? Run from the tlda tree under test (its dist/ built):
-//   node tests/classroom-layer-control-clears-heading.browser.mjs <port> <config dir> <out dir> <label> [project file]
+// student or teacher sees? Run from the tlda tree under test (its dist/ built):
+//   node tests/classroom-layer-control-clears-heading.browser.mjs <port> <config dir> <out dir> <label> [page dir] [page file]
 // READER_TOKEN=tok-prof checks the teacher view instead of the student's.
-// With no project, a markdown page with a "Homework 1" heading is created and
-// built through the app's own API. The overlap is measured on screen: the
+// The page is made in this run's own server through the app's own API: with
+// a page dir, an HTML project of that directory's files (as classroom setup
+// links a handout), opened at its page file; without one, a markdown page with
+// a "Homework 1" heading. The overlap is measured on screen: the
 // control's box against the heading text's box, mapped out of the page iframe
 // through its rendered scale. Desktop 1440x900 and phone 390x844.
 import fs from 'node:fs'
@@ -14,7 +16,8 @@ import { spawn } from 'node:child_process'
 import { chromium } from 'playwright'
 
 const APP = process.cwd()
-const [port, configDir, outDir, label, givenProject, givenFile] = process.argv.slice(2)
+const [port, configDir, outDir, label, pageDir, pageFile] = process.argv.slice(2)
+if (pageDir && !pageFile) { console.error(`a page dir (${pageDir}) needs the page file to open in it`); process.exit(2) }
 fs.mkdirSync(outDir, { recursive: true })
 const origin = `http://127.0.0.1:${port}`
 const COURSE = 'heading-check', TOKEN = process.env.READER_TOKEN || 'tok-bea'
@@ -47,14 +50,28 @@ const api = async (method, route, body) => {
   return { status: r.status, text: await r.text() }
 }
 
-let project = givenProject, file = givenFile
-if (!project) {
-  project = 'heading-check-md'; file = 'main.html'
-  const created = await api('POST', '/api/projects', { name: project, title: 'Homework 1', mainFile: 'main.md', format: 'markdown', documentRoots: ['main.md'] })
-  const content = '# Homework 1\n\nAnswer both exercises. Show your work.\n\n**Exercise 1** Add the first ten positive integers.\n'
-  const pushed = await api('POST', `/api/projects/${project}/source-room/files`, { sourceManifest: ['main.md'], expectedRevision: null, editedBy: 'heading-check',
-    files: [{ path: 'main.md', encoding: 'base64', content: Buffer.from(content).toString('base64') }] })
-  console.log('# project', created.status, pushed.status, pushed.text.slice(0, 160))
+const filesOf = (dir, prefix = '') => fs.readdirSync(path.join(dir, prefix), { withFileTypes: true }).flatMap(entry => {
+  const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+  return entry.isDirectory() ? filesOf(dir, rel) : [rel]
+})
+let project, file
+{
+  let created, pushed
+  if (pageDir) {
+    project = 'heading-check-page'; file = pageFile
+    const paths = filesOf(pageDir)
+    if (!paths.includes(file)) { console.error(`${file} is not in ${pageDir}`); finish(2) }
+    created = await api('POST', '/api/projects', { name: project, title: project, mainFile: file, format: 'html', documentRoots: [file] })
+    pushed = await api('POST', `/api/projects/${project}/source-room/files`, { sourceManifest: paths, expectedRevision: null, editedBy: 'heading-check',
+      files: paths.map(rel => ({ path: rel, encoding: 'base64', content: fs.readFileSync(path.join(pageDir, rel)).toString('base64') })) })
+  } else {
+    project = 'heading-check-md'; file = 'main.html'
+    created = await api('POST', '/api/projects', { name: project, title: 'Homework 1', mainFile: 'main.md', format: 'markdown', documentRoots: ['main.md'] })
+    const content = '# Homework 1\n\nAnswer both exercises. Show your work.\n\n**Exercise 1** Add the first ten positive integers.\n'
+    pushed = await api('POST', `/api/projects/${project}/source-room/files`, { sourceManifest: ['main.md'], expectedRevision: null, editedBy: 'heading-check',
+      files: [{ path: 'main.md', encoding: 'base64', content: Buffer.from(content).toString('base64') }] })
+  }
+  console.log('# project', project, created.status, pushed.status, pushed.text.slice(0, 160))
   let built = null
   for (const deadline = Date.now() + 300_000; Date.now() < deadline;) {
     const p = JSON.parse((await api('GET', `/api/projects/${project}`)).text)
@@ -62,8 +79,10 @@ if (!project) {
     await new Promise(r => setTimeout(r, 1000))
   }
   console.log('# build', built?.buildStatus, JSON.stringify(built?.pages || null).slice(0, 200))
-  const info = JSON.parse((await api('GET', `/docs/${project}/page-info.json`)).text || '[]')
-  file = info[0]?.file || file
+  if (!pageDir) {
+    const info = JSON.parse((await api('GET', `/docs/${project}/page-info.json`)).text || '[]')
+    file = info[0]?.file || file
+  }
   if (built?.buildStatus !== 'success') { console.error(serverLog.slice(-3000)); finish(3) }
 }
 
