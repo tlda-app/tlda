@@ -3,7 +3,8 @@
 // lozenge opens its Lean statement and status beside the paper; its source and
 // the check's evidence are one step deeper; Back to paper returns to where the
 // reader was, also after a reload; on a phone an opened card lies under no
-// citation link. Run against the synthetic Lean interface paper
+// citation link; a reopened claim's source goes Back to the latest place; a
+// refused source leaves the interface open. Run against the synthetic Lean interface paper
 // (tests/fixtures/lean-interface-paper), staged once per companion state.
 // node tests/paper-lean-interface-browser.mjs <site origin> <JSON {state: snapshot path}>
 // States: unchecked, partial, checked, failed, stale.
@@ -164,6 +165,57 @@ for (const [state, claims] of Object.entries(expected)) {
     }
   }
   await phone.context().close()
+
+  // A claim reopened after reading on: its source card, already open, is
+  // reached again, and its Back returns to the latest reading position.
+  {
+    const desk = await (await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })).newPage()
+    await desk.goto(new URL('app.html', new URL(paths[state], origin)).href)
+    await desk.waitForFunction(() => document.documentElement.dataset.paperReady === 'true')
+    await desk.waitForTimeout(400)
+    const label = Object.keys(claims)[0]
+    const citation = desk.locator(`.paper-lean-citation[data-label="${label}"]`)
+    const at = async () => { const box = await citation.boundingBox(); return box && { x: Math.round(box.x), y: Math.round(box.y) } }
+    const source = async () => {
+      await desk.locator('.paper-lean-card-actions button', { hasText: /^Source$/ }).first().dispatchEvent('click')
+      await desk.waitForFunction(() => [...document.querySelectorAll('.paper-lean-close')].some(close => !close.dataset.card.endsWith('interface'))
+        && ![...document.querySelectorAll('.paper-lean-close')].some(close => close.dataset.card.endsWith('interface')), null, { timeout: 15000 })
+      await desk.waitForTimeout(300)
+    }
+    const back = async () => { await desk.locator('.paper-lean-card-actions button', { hasText: 'Back to paper' }).last().dispatchEvent('click'); await desk.waitForTimeout(500) }
+    const first = await at()
+    await citation.click(); await desk.waitForTimeout(800)
+    await source(); await back()
+    await desk.mouse.move(400, 400); await desk.mouse.wheel(0, 120); await desk.waitForTimeout(400)
+    const latest = await at()
+    await citation.click(); await desk.waitForTimeout(800)
+    await source()
+    await desk.mouse.wheel(0, 500); await desk.waitForTimeout(400)
+    await back()
+    const returned = await at()
+    check(`${state} ${label}: a reopened claim's source card goes Back to the latest reading position`, first && latest && returned && Math.abs(latest.y - first.y) > 50
+      && Math.abs(returned.y - latest.y) < 2 && Math.abs(returned.x - latest.x) < 2, JSON.stringify({ first, latest, returned }))
+    await desk.context().close()
+  }
+
+  // A source that cannot be shown leaves the claim's interface open.
+  {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
+    await context.route('**/source/**', route => route.fulfill({ status: 404, body: 'not here' }))
+    const desk = await context.newPage()
+    await desk.goto(new URL('app.html', new URL(paths[state], origin)).href)
+    await desk.waitForFunction(() => document.documentElement.dataset.paperReady === 'true')
+    const label = Object.keys(claims)[0]
+    await desk.locator(`.paper-lean-citation[data-label="${label}"]`).click()
+    await desk.locator('.paper-lean-card-actions button', { hasText: /^Source$/ }).first().waitFor({ state: 'attached', timeout: 15000 })
+    await desk.locator('.paper-lean-card-actions button', { hasText: /^Source$/ }).first().dispatchEvent('click')
+    await desk.waitForFunction(label => document.querySelector(`.paper-lean-citation[data-label="${label}"]`)?.disabled, label, { timeout: 15000 }).catch(() => {})
+    await desk.waitForTimeout(300)
+    const open = await desk.evaluate(() => [...document.querySelectorAll('.paper-lean-close')].map(close => close.dataset.card))
+    const refused = await desk.locator(`.paper-lean-citation[data-label="${label}"]`).evaluate(link => ({ disabled: link.disabled, title: link.title }))
+    check(`${state} ${label}: a refused source leaves the interface open`, refused.disabled && open.length === 1 && open[0].endsWith('interface'), JSON.stringify({ open, refused }))
+    await context.close()
+  }
 }
 await browser.close()
 console.log(JSON.stringify(results, null, 2))

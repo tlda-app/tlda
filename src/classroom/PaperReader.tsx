@@ -198,7 +198,13 @@ function PaperPages({ paper, recenter }: { paper: Paper; recenter: boolean }) {
     const returnCamera = (from?.meta as { returnCamera?: TLCamera } | undefined)?.returnCamera
     if (from) installPage(editor, () => editor.deleteShape(from.id))
     void openCard(editor, paper, pages, source, { recenter, returnCamera }).then(() => keep(editor, paper))
-      .catch(failure => setRefused(current => ({ ...current, [`${source.page}#${source.path}:${source.line}`]: (failure as Error).message })))
+      .catch(failure => {
+        // The source was refused: the interface is put back as it was, so
+        // the claim is never left with neither card.
+        if (from && !editor.getShape(from.id)) installPage(editor, () => editor.createShape(from as unknown as TLShapePartial))
+        keep(editor, paper)
+        setRefused(current => ({ ...current, [`${source.page}#${source.path}:${source.line}`]: (failure as Error).message }))
+      })
   }, [editor, paper, pages, recenter])
   // An author mapping's passage in another project opens beside the claim's
   // interface. Back from it returns to the interface; Back from there, to the paper.
@@ -301,6 +307,11 @@ async function openCard(editor: Editor, paper: Paper, pages: LoadedPage[], card:
     signal?.throwIfAborted()
     installPage(editor, () => editor.createShape({ id, type: 'html-snapshot', x: right, y: top, meta: { card: placed, references: lean.references, ...(returnCamera ? { returnCamera } : {}) },
       props: { w: lean.cssW, h: lean.cssH, cssW: lean.cssW, cssH: lean.cssH, html: lean.html, label: `${paper.references[entry.label]?.name || entry.path} · Lean` } } as unknown as TLShapePartial))
+  } else if (returnCamera) {
+    // Already open, reached again from its interface: Back returns to where
+    // the reader is now, not to where the card was first opened from.
+    const existing = editor.getShape(id)!
+    installPage(editor, () => editor.updateShape({ id, type: existing.type, meta: { ...existing.meta, returnCamera } } as unknown as TLShapePartial))
   }
   const shape = editor.getShapePageBounds(id)
   if (recenter && shape) centreOn(editor, { x: shape.x + Math.min(shape.w, editor.getViewportScreenBounds().w / editor.getZoomLevel()) / 2, y: citedY })
@@ -460,6 +471,12 @@ function CardControls({ editor, paper, pages, paperRegion, onSource, onPassage }
         const passages = claim.view === 'interface' ? claimPassages(paper, pages, claim) : []
         const passagesTabbable = inView(right.x - 220, at.y - 30, 186, 26)
         const passagesRight = Math.min(screenWidth, right.x - 34)
+        // A passage's Back names what is where it returns: the claim's
+        // interface, or its source once Source has taken the interface's place.
+        const claimCard = { page: claim.page, path: claim.path, line: claim.line, endLine: claim.endLine, label: claim.label }
+        const backTo = claim.view !== 'upstream' ? 'paper'
+          : cards.some(open => open.id === cardId({ ...claimCard, view: 'interface' })) ? 'interface'
+          : cards.some(open => open.id === cardId(claimCard)) ? 'source' : null
         return <>{passages.length > 0 && <div className="paper-lean-card-actions paper-lean-passages" data-card={card.id}
           style={{ right: screenWidth - passagesRight, bottom: screenHeight - (at.y - 4), maxWidth: Math.max(0, passagesRight) }}>
           {passages.map(passage =>
@@ -472,12 +489,12 @@ function CardControls({ editor, paper, pages, paperRegion, onSource, onPassage }
           {claim.view === 'interface' && <button type="button" className="paper-lean-action" tabIndex={tabbable ? 0 : -1} title="Open the Lean source and the check's evidence"
             onClick={() => onSource(claim)}>Source</button>}
           <button type="button" className="paper-lean-action" tabIndex={tabbable ? 0 : -1} disabled={!card.returnCamera}
-            title={claim.view === 'upstream' ? 'Return to the claim\'s Lean interface' : 'Return to where you were reading'}
+            title={backTo === 'paper' ? 'Return to where you were reading' : backTo ? `Return to the claim's Lean ${backTo}` : 'Return to where you opened this passage'}
             onClick={() => {
               if (!card.returnCamera) return
               editor.setCamera(card.returnCamera)
               focusDestination(claim.label)
-            }}>{claim.view === 'upstream' ? 'Back to interface' : 'Back to paper'}</button>
+            }}>{backTo ? `Back to ${backTo}` : 'Back'}</button>
         </div></>
       })()}
       {card.references.map(reference => {

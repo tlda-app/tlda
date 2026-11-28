@@ -68,6 +68,17 @@ for (const [name, options] of Object.entries(viewports)) {
   const covering = layout.buttons.filter(({ passage, box, card }) => passage && card
     && box.left < card.right && box.right > card.left && box.top < card.bottom && box.bottom > card.top)
   check(`${name}: no passage covers the card's own text`, covering.length === 0, JSON.stringify(covering.map(button => ({ text: button.text, box: round(button.box), card: round(button.card) }))))
+  // A passage's Back names what is where it returns: the interface, then,
+  // once Source has taken the interface's place, the source.
+  await passages.first().dispatchEvent('click')
+  const passageBack = page.locator('.paper-lean-card-actions button', { hasText: /^Back to (interface|source)$|^Back$/ })
+  await passageBack.first().waitFor({ state: 'attached', timeout: 15000 })
+  const beforeSource = await passageBack.first().textContent()
+  await page.locator('.paper-lean-card-actions button', { hasText: /^Source$/ }).first().dispatchEvent('click')
+  await page.waitForFunction(() => ![...document.querySelectorAll('.paper-lean-close')].some(close => close.dataset.card.endsWith('interface')), null, { timeout: 15000 })
+  await page.waitForTimeout(300)
+  const afterSource = await passageBack.first().textContent()
+  check(`${name}: a passage's Back names the card it returns to`, beforeSource === 'Back to interface' && afterSource === 'Back to source', JSON.stringify({ beforeSource, afterSource }))
   await context.close()
 }
 await browser.close()
