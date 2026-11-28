@@ -5,7 +5,6 @@ import os from 'node:os'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
-import { installCliTestTeachingRuntime } from '../server/lib/test-support/cli-teaching-runtime.mjs'
 
 function runCli(args, { cwd = process.cwd(), env = {} } = {}) {
   return new Promise(resolve => {
@@ -114,11 +113,9 @@ test('classroom setup help documents the required instructor procedure', async (
   assert.match(result.stdout, /No instructor is created and no token is rotated/)
 })
 
-// Each case must reach its own refusal. `classroom setup` passes the teaching
-// guard first, which a disposable checkout cannot satisfy, so these runs install
-// the existing CLI admission double (test-support/cli-teaching-runtime.mjs) in
-// their own configuration directory. Without it every case would stop at the
-// guard and the token checks below would never run.
+// Each case must reach its own refusal. With no quiet window configured nothing
+// refuses at the guard, so the token checks below run; RUNTIME_ROOT_REFUSAL
+// asserts the retired runtime-root guard never answers instead.
 const RUNTIME_ROOT_REFUSAL = /explicit operations require the existing declared managed runtimeRoot/
 for (const [label, token, existingRole, existingCourse, refusal] of [
   ['empty file', '', 'instructor', 'qtm285', /must contain one nonempty token/],
@@ -135,7 +132,6 @@ for (const [label, token, existingRole, existingCourse, refusal] of [
     const configDir = join(root, 'config')
     fs.mkdirSync(configDir)
     fs.writeFileSync(join(configDir, 'daemon.yaml'), `environments:\n  default: testing\n  values:\n    testing:\n      database: ${fixture.url}\n      store: ${fixture.url}\n      licenseKey: ""\n`)
-    installCliTestTeachingRuntime(configDir)
     try {
       const result = await runCli([
         'classroom', 'setup', '--server', fixture.url, '--token', 'rw-token',
@@ -163,6 +159,9 @@ test('inside a quiet window setup refuses before rendering, classroom records or
   const root = fs.mkdtempSync(join(os.tmpdir(), 'tlda-quiet-window-setup-'))
   const tokenFile = join(root, 'instructor.token')
   fs.writeFileSync(tokenFile, 'existing-instructor-token', { mode: 0o600 })
+  const configDir = join(root, 'config')
+  fs.mkdirSync(configDir)
+  fs.writeFileSync(join(configDir, 'daemon.yaml'), `environments:\n  default: testing\n  values:\n    testing:\n      database: ${fixture.url}\n      store: ${fixture.url}\n      licenseKey: ""\n`)
   try {
     const result = await runCli([
       'classroom', 'setup', '--server', fixture.url, '--token', 'rw-token',
@@ -170,7 +169,7 @@ test('inside a quiet window setup refuses before rendering, classroom records or
       '--assignment', 'hw1', '--assignment-title', 'HW', '--due', '2026-11-05T23:59:00-05:00',
       '--homework-root', join(root, 'homework-root'), '--homework', 'homework/hw1.qmd', '--handout-generator', 'bin/make-handout.py',
       '--work-dir', join(root, 'render-must-not-exist'),
-    ])
+    ], { env: { TLDA_CONFIG_DIR: configDir, TLDA_ENV: 'testing' } })
     assert.notEqual(result.code, 0)
     assert.match(result.stderr, /tlda classroom setup was refused before anything was changed: server http:\/\/127\.0\.0\.1:\d+ reported, at Tue 10:30 \(America\/New_York\), evaluated 2026-12-01T15:30:00\.000Z, that it is inside the quiet window Tue 10:00-11:15 \(America\/New_York\)/)
     assert.equal(fs.existsSync(join(root, 'render-must-not-exist')), false)
