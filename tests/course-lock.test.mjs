@@ -114,7 +114,13 @@ test('the hook: course agent refused outside, allowed inside; other agents untou
   await createCourseLockMirror({ env }).sync({ courseProject: 'qtm285-book', courseRoot: course, rows: [
     { fleetId: 'fleet:teacher', course: true }, { fleetId: 'fleet:app', course: false },
   ] })
-  const call = (id, file_path, tool_name = 'Write') => runHook({ tool_name, tool_input: { file_path, content: 'x' }, cwd: dir }, { ...env, FLEET_ID: id })
+  // The course lock's own verdict. This test's world is under os.tmpdir(), so
+  // a call the course lock lets through is then refused by the temp guard
+  // (shared/temp-work-guard.mjs), which runs after it.
+  const call = (id, file_path, tool_name = 'Write') => {
+    const verdict = runHook({ tool_name, tool_input: { file_path, content: 'x' }, cwd: dir }, { ...env, FLEET_ID: id })
+    return /^Temp guard: /.test(verdict.reason || '') ? { allow: true } : verdict
+  }
 
   const refused = call('fleet:teacher', path.join(dir, 'elsewhere', 'deck.qmd'))
   assert.equal(refused.allow, false)

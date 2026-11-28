@@ -20,9 +20,12 @@
  * itself as Talk would reintroduce exactly that.
  */
 
-import { decide, readModeForEnv, modeIdentityCandidates, normalizeHookToolCall, MODE_LABELS } from '../shared/agent-mode.mjs'
+import fs from 'node:fs'
+import path from 'node:path'
+import { decide, readModeForEnv, modeIdentityCandidates, normalizeHookToolCall, MODE_LABELS, SHELL_TOOLS } from '../shared/agent-mode.mjs'
 import { decideCourseLock, readCourseLockForEnv } from '../shared/course-lock.mjs'
 import { decideDeckSlideEdit } from '../shared/deck-slide-hook.mjs'
+import { decideTempWork } from '../shared/temp-work-guard.mjs'
 
 let parsedInput = null
 
@@ -86,6 +89,14 @@ function faultMessage(fault, detail, identity) {
     + `${repair}`
 }
 
+// The git working tree holding a path: the nearest ancestor with a .git entry.
+function gitWorkingTree(file) {
+  for (let dir = path.dirname(path.resolve(file)); ; dir = path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, '.git'))) return dir
+    if (dir === path.dirname(dir)) return null
+  }
+}
+
 async function main() {
   let input = {}
   try {
@@ -138,10 +149,21 @@ async function main() {
     // check itself must not wedge every tool call of every agent. It is
     // reported on stderr, which each harness records with the hook run.
     process.stderr.write(`Course lock: the check threw while deciding about ${toolName} (${e.message}); the call was allowed.\n`)
-    return allow()
+    lock = { allow: true }
   }
-  if (lock.allow) return allow()
-  return deny(lock.reason)
+  if (!lock.allow) return deny(lock.reason)
+
+  // Work never lives in temp (shared/temp-work-guard.mjs). A fault in the
+  // check itself is reported and allows, like the course lock above.
+  let temp
+  try {
+    temp = decideTempWork({ toolName, toolInput: slideInput, cwd: input.cwd || input.workspacePaths?.[0] || process.cwd(), shellTools: SHELL_TOOLS, repoRootOf: gitWorkingTree })
+  } catch (e) {
+    process.stderr.write(`Temp guard: the check threw while deciding about ${toolName} (${e.message}); the call was allowed.\n`)
+    temp = { allow: true }
+  }
+  if (!temp.allow) return deny(temp.reason)
+  return allow()
 }
 
 main().catch((e) => {

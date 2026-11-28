@@ -200,7 +200,7 @@ const NATIVE_READ_TOOLS = Object.freeze([
 ])
 
 // Shell tools across all four harnesses, routed to decideShell().
-const SHELL_TOOLS = Object.freeze([
+export const SHELL_TOOLS = Object.freeze([
   'Bash',           // Claude & Codex PreToolUse
   'exec_command',   // Codex
   'exec',           // Codex
