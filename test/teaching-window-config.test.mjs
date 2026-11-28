@@ -53,7 +53,7 @@ test('a configured window refuses inside it, naming the window, and allows outsi
   setServerYaml(`quietWindows:\n  timeZone: America/New_York\n  windows:\n    - { days: [Tue, Thu], start: "10:00", end: "11:15" }\n`)
   await assert.rejects(quiet(() => requireTeachingOperation('rebuild', { now: at('10:30'), target: 'deck' })), error =>
     error.status === 423 && error.code === 'ERR_TEACHING_WINDOW'
-    && error.message.startsWith('rebuild of deck was refused: at Tue 10:30 (America/New_York), evaluated 2026-12-01T15:30:00.000Z, it is inside the quiet window Tue, Thu 10:00-11:15 (America/New_York)')
+    && error.message.startsWith('Rebuilding deck was refused: at Tue 10:30 (America/New_York), evaluated 2026-12-01T15:30:00.000Z, it is inside the quiet window Tue, Thu 10:00-11:15 (America/New_York)')
     && error.message.includes(serverYaml) && /Nothing was changed/.test(error.message))
   assert.match(await quiet(() => requireTeachingOperation('rebuild', { now: at('11:15') })), /^allowed/)
   assert.match(await quiet(() => requireTeachingOperation('rebuild', { now: at('10:30', '02') })), /^allowed/)
@@ -93,6 +93,23 @@ test('only quietWindows decides: an error elsewhere refuses nothing, and a quiet
   assert.equal(state.active, null)
   assert.match(state.warning, /key quietWindows in .*server\.yaml does not load/)
   assert.equal(state.error, undefined, 'never reported as an error that clients refuse on')
+  // A file that does not parse: the warning names the whole file, not the key.
+  setServerYaml('tokenGating: [\n')
+  const unparsed = await quiet(() => requireTeachingOperation('config-apply', { now: at('10:30') }))
+  assert.match(unparsed, /^allowed: quiet windows are off: .*server\.yaml does not parse as YAML \(.+\), so its quietWindows key cannot be read; nothing is refused until it parses$/)
+  assert.ok(unparsed.includes(serverYaml), 'the warning names the file')
+  assert.doesNotMatch(unparsed, /key quietWindows in /)
+  assert.match(quietWindowState(at('10:30')).warning, /server\.yaml does not parse as YAML/)
+})
+
+test('a refusal names the operation as the person asked for it', async () => {
+  setServerYaml('quietWindows:\n  timeZone: America/New_York\n  windows:\n    - { days: [Tue], start: "10:00", end: "11:15" }\n')
+  const refusal = (operation, target) => quiet(() => requireTeachingOperation(operation, { target, now: at('10:30') })).then(() => null, error => error.message)
+  assert.match(await refusal('relink', 'owned'), /^Linking owned to its source was refused: at Tue 10:30/)
+  assert.match(await refusal('rebuild', 'deck'), /^Rebuilding deck was refused: /)
+  assert.match(await refusal('config-apply'), /^tlda config apply was refused: /)
+  assert.match(await refusal('unknown', 'deck'), /^A source change to deck that names no operation was refused: /)
+  assert.match(await refusal('publish', 'deck'), /^publish of deck was refused: /, 'an operation with no phrase keeps its own name')
 })
 
 test('edits are never refused; every other source push, including an unlabelled one, is a teaching operation', async () => {
@@ -129,7 +146,7 @@ test('a guarded route on the running router: refused inside a window, allowed wi
   assert.ok(activeTeachingWindow({ timeZone: 'UTC', windows: [{ days: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], start: '00:00', end: '23:59' }] }), 'the test runs inside its window')
   const refused = await post()
   assert.equal(refused.status, 423)
-  assert.match(refused.body.error, /^rebuild of no-such-project was refused: at \w{3} \d\d:\d\d \(UTC\), evaluated \d{4}-\d\d-\d\dT[\d:.]+Z, it is inside the quiet window/)
+  assert.match(refused.body.error, /^Rebuilding no-such-project was refused: at \w{3} \d\d:\d\d \(UTC\), evaluated \d{4}-\d\d-\d\dT[\d:.]+Z, it is inside the quiet window/)
   assert.equal((await post({ 'x-tlda-quiet-window-override': 'true' })).status, 404, 'the override admits it')
   assert.equal((await post({ 'x-tlda-teaching-override': 'true' })).status, 404, 'an older sender\'s override header still counts')
   assert.equal((await post({ 'x-tlda-teaching-override': 'true', 'x-tlda-teaching-message-id': '42' })).status, 404, 'an older sender\'s message-ID header is accepted')

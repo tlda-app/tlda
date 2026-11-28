@@ -50,12 +50,20 @@ for (const symlink of [false, true]) test(`the direct teaching command reads qui
   writeFileSync(join(scratch, 'server.yaml'), 'quietWindows:\n  timeZone: UTC\n  windows:\n    - { days: [Sun, Mon, Tue, Wed, Thu, Fri, Sat], start: "00:00", end: "23:59" }\n')
   result = run()
   assert.equal(result.status, 1, result.stderr)
-  assert.match(result.stderr, /config-apply was refused: at \w{3} \d\d:\d\d \(UTC\), evaluated [\dT:.Z-]+, it is inside the quiet window/)
+  assert.match(result.stderr, /tlda config apply was refused: at \w{3} \d\d:\d\d \(UTC\), evaluated [\dT:.Z-]+, it is inside the quiet window/)
   result = run('--quiet-window-override')
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stderr, /allowed by the quiet-window override/)
-  // The older flag is gone: it is no override.
+  // The older flags are gone, and refused by name before any check, inside a
+  // window or not.
+  for (const args of [['--teaching-override'], ['--teaching-message-id', '123'], ['--teaching-message-id=123']]) {
+    result = run(...args)
+    assert.equal(result.status, 1, args.join(' '))
+    assert.match(result.stderr, new RegExp(`^${args[0].split('=')[0]} was removed; quiet windows take --quiet-window-override, with no message ID\\. Nothing was checked or changed\\.`))
+    assert.doesNotMatch(result.stderr, /quiet-window guard operation=/, 'no check ran')
+  }
+  writeFileSync(join(scratch, 'server.yaml'), '')
   result = run('--teaching-override')
-  assert.equal(result.status, 1, result.stderr)
-  assert.match(result.stderr, /config-apply was refused/)
+  assert.equal(result.status, 1, 'refused with no window too')
+  assert.match(result.stderr, /--teaching-override was removed/)
 })

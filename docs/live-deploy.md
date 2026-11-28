@@ -162,8 +162,10 @@ and `X-Tlda-Quiet-Window-Override: true` over HTTP, which daemon Git pushes
 carry the same way. From an older sender, the server still counts an
 `X-Tlda-Teaching-Override: true` header as the override and ignores an
 `X-Tlda-Teaching-Message-Id` header. The CLI refuses the removed
-`--teaching-override` and `--teaching-message-id` flags by name, and the guard
-command does not accept `--teaching-override`.
+`--teaching-override` and `--teaching-message-id` flags by name, and so does
+the guard command: either flag ends it with exit 1, before any check and
+before any change, saying the flag was removed and naming
+`--quiet-window-override`.
 
 ## What the hook does, in order
 
