@@ -173,7 +173,8 @@ test('PDF marking carries admitted bytes without mutating the reader or acceptin
 // serializePrivatePage, plus a raw resource address a carry error may hold.
 const HOST_FAILURE = 'Submitted page capture was cancelled while waiting for 2 mathematics element(s) to render (math script from https://cdn.jsdelivr.net). '
   + 'A submitted page stylesheet (from https://backend.example) could not be carried: it loads from https://fonts.googleapis.com (no response). '
-  + 'https://fonts.googleapis.com/css2?family=Proof&key=query-control: no response.'
+  + 'https://fonts.googleapis.com/css2?family=Proof&key=query-control: no response. '
+  + 'https://cdn.example/f(1).woff2?sig=signature-control returned HTTP 403 (https://cdn.example/path-token-control/x.css).'
 
 test('a refusal keeps the origins it names and drops resource paths and queries', async () => {
   const host = new JSDOM('<div id="ans-exr-one" class="callout">Exact answer</div>', {
@@ -194,13 +195,12 @@ test('a refusal keeps the origins it names and drops resource paths and queries'
     const prepared = replies.at(-1).error
     assert.equal(prepared, 'Submitted page capture was cancelled while waiting for 2 mathematics element(s) to render (math script from https://cdn.jsdelivr.net). '
       + 'A submitted page stylesheet (from https://backend.example) could not be carried: it loads from https://fonts.googleapis.com (no response). '
-      + 'https://fonts.googleapis.com: no response.')
+      + 'https://fonts.googleapis.com: no response. '
+      + 'https://cdn.example returned HTTP 403 (https://cdn.example).')
     send('tlda-private-page-capture'); await tick()
     const exported = replies.at(-1).error
-    // The export path keeps a resource's path, as before; never its query.
-    assert.equal(exported, 'Submitted page capture was cancelled while waiting for 2 mathematics element(s) to render (math script from https://cdn.jsdelivr.net). '
-      + 'A submitted page stylesheet (from https://backend.example) could not be carried: it loads from https://fonts.googleapis.com (no response). '
-      + 'https://fonts.googleapis.com/css2: no response.')
-    for (const error of [prepared, exported]) assert.doesNotMatch(error, /query-control|family=|\?|\[resource\]/)
+    // The export path redacts the same way: origin only.
+    assert.equal(exported, prepared)
+    for (const error of [prepared, exported]) assert.doesNotMatch(error, /query-control|signature-control|path-token-control|family=|f\(1\)|woff2|css2|\?|\[resource\]/)
   } finally { host.close() }
 })

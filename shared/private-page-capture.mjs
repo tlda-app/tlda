@@ -291,9 +291,10 @@ export function installPrivateExercisePreparation(policy, serialize, resourcesFa
     } catch (error) {
       let detail = typeof error?.message === 'string' ? error.message : 'The selected exercise could not be prepared.'
       // Name a resource by its origin only: a path or query may carry a
-      // credential. Parentheses and trailing punctuation belong to the prose.
-      detail = detail.replace(/https?:\/\/[^\s"'<>()]+/gi, ref => {
-        const trail = ref.match(/[.,;:!?]+$/)?.[0] || ''
+      // credential. An address runs to whitespace (a path may hold
+      // parentheses); trailing punctuation and a closing parenthesis are prose.
+      detail = detail.replace(/https?:\/\/[^\s"'<>]+/gi, ref => {
+        const trail = ref.match(/[.,;:!?)\]]+$/)?.[0] || ''
         try { return new URL(ref.slice(0, ref.length - trail.length)).origin + trail } catch { return '[resource]' + trail }
       })
       for (const key of ['token', 'classroomToken', 'access_token']) {
@@ -327,11 +328,12 @@ export function installPrivatePageCapture(policy, serialize, resourcesFactory, s
       reply({ ok: true, snapshot })
     } catch (error) {
       let detail = typeof error?.message === 'string' ? error.message : 'The submitted page could not be captured completely.'
-      // Report the failed stage without transporting credential query values.
-      // Parentheses and trailing punctuation belong to the prose, not the address.
-      detail = detail.replace(/https?:\/\/[^\s"'<>()]+/gi, ref => {
-        const trail = ref.match(/[.,;:!?]+$/)?.[0] || ''
-        try { const url = new URL(ref.slice(0, ref.length - trail.length)); return url.origin + (url.pathname === '/' ? '' : url.pathname) + trail } catch { return '[resource]' + trail }
+      // Report the failed stage by origin only: a path or query may carry a
+      // credential. An address runs to whitespace (a path may hold
+      // parentheses); trailing punctuation and a closing parenthesis are prose.
+      detail = detail.replace(/https?:\/\/[^\s"'<>]+/gi, ref => {
+        const trail = ref.match(/[.,;:!?)\]]+$/)?.[0] || ''
+        try { return new URL(ref.slice(0, ref.length - trail.length)).origin + trail } catch { return '[resource]' + trail }
       })
       for (const key of ['token', 'classroomToken', 'access_token']) {
         const secret = new URL(window.location.href).searchParams.get(key)
