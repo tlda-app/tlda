@@ -105,7 +105,10 @@ test('repeated saves under the old name are told once, and the settle is not loo
   const { root, dir } = await checkoutWithRevision()
   const server = await renamedServer(t, 'alpha-item', 'gamma-item')
   const refused = []
-  let settles = 0
+  // Settles that committed a save, and the ones that found nothing to commit:
+  // before the first write that is the manager's startup settle; after it, a
+  // settle the refusal set off on its own.
+  let saves = 0, pushed = 0, inFlight = 0, startupSettles = 0, extraSettles = 0, writing = false, lastSettleAt = 0
   const manager = createGitSyncManager({
     bindingsFile: join(root, 'bindings.json'), daemonId: 'daemon-a', server: 'http://unused.test',
     remoteUrlFor: () => server.url, log: quiet, quietMs: 10,
@@ -117,9 +120,16 @@ test('repeated saves under the old name are told once, and the settle is not loo
         watchedMembers: async () => ['main.md'],
         // The settle as the real one ends: a committed revision, then the push.
         editClusterSettled: async () => {
-          settles++
-          await git(dir, ['commit', '-qam', `save ${settles}`])
-          return sync.pushRevision((await git(dir, ['rev-parse', 'HEAD'])).stdout.trim())
+          inFlight++
+          lastSettleAt = Date.now()
+          try {
+            try { await git(dir, ['commit', '-qam', `save ${saves + 1}`]) } catch (error) {
+              if (writing) extraSettles++; else startupSettles++
+              throw error
+            }
+            saves++
+            try { return await sync.pushRevision((await git(dir, ['rev-parse', 'HEAD'])).stdout.trim()) } finally { pushed++ }
+          } finally { inFlight-- }
         },
       }
     },
@@ -127,17 +137,24 @@ test('repeated saves under the old name are told once, and the settle is not loo
   t.after(() => manager.closeAll())
   manager.bindSource('alpha-item', dir, { documentRoots: ['main.md'] })
   await manager.sync([{ name: 'alpha-item', mainFile: 'main.md' }]).catch(() => {})
-  await new Promise(resolve => setTimeout(resolve, 300))
-  // The startup settle, if one ran, found nothing to commit; count saves from here.
-  const atStart = { settles, requests: server.requests.length, refused: refused.length }
+  // The startup settle, if one runs, finds nothing to commit. Wait until it is
+  // over (none in flight, none for 500 ms) rather than for a fixed time: on a
+  // loaded machine it ran after a fixed 300 ms and was counted as a save.
+  await until(() => ({ inFlight, quiet: Date.now() - lastSettleAt }), now => now.inFlight === 0 && now.quiet >= 500, 'the startup settle to finish')
+  const atStart = { saves, requests: server.requests.length, refused: refused.length }
+  assert.equal(atStart.saves, 0, 'nothing is saved before a write')
   assert.equal(atStart.refused, 0, 'nothing is reported before a save')
+  writing = true
   for (const text of ['one', 'two', 'three']) {
-    const before = settles
+    const before = saves
     writeFileSync(join(dir, 'main.md'), `# alpha\n\n${text}\n`)
-    await until(() => settles, count => count > before, `the settle of ${text}`)
-    await new Promise(resolve => setTimeout(resolve, 150))
+    await until(() => saves, count => count > before, `the save of ${text}`)
+    await until(() => pushed, count => count >= saves, `the push of ${text}`)
   }
-  assert.equal(settles - atStart.settles, 3, 'one settle per save: a renamed refusal does not settle again on its own')
+  // Anything the refusal might set off on its own has time to show.
+  await new Promise(resolve => setTimeout(resolve, 500))
+  assert.equal(saves, 3, 'one settle per save')
+  assert.equal(extraSettles, 0, 'a renamed refusal does not settle again on its own')
   assert.equal(refused.length, 1, `told once, not per save: ${JSON.stringify(refused.map(event => event.status))}`)
   assert.equal(refused[0].status, 'renamed')
   assert.match(refused[0].reason, /now gamma-item on the server/)
