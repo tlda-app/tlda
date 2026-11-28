@@ -16,6 +16,7 @@ import type { ClassroomPage } from './ClassroomApp'
 import { preparePublishedExercise } from './preparePublishedExercise'
 import { FILES_BASE } from '../pageSource'
 
+const FRAME_LOAD_TIMEOUT_MS = 30000
 const pageUrl = (page: ClassroomPage) => `${STORE_HTTP}/docs/${encodeURIComponent(page.documentKey)}/${page.file.split('/').map(encodeURIComponent).join('/')}`
 
 /** Use the real submitted page and its existing bridge, never authored HTML. */
@@ -117,8 +118,18 @@ export function ClassroomMarking({ editor, pageShapeId, page, assignment, submis
     if (!submission.pagePath) { setError('This hand-in has no recorded rendered page.'); return }
     const abort = new AbortController()
     const wait = whenHtmlIframeLoaded(pageShapeId, '')
+    // A page that never reports loading is a failure to show, not a wait.
+    let frameTimer: ReturnType<typeof setTimeout> | undefined
+    const frameLoaded = new Promise<boolean | 'timeout'>(resolve => {
+      void wait.loaded.then(resolve)
+      frameTimer = setTimeout(() => resolve('timeout'), FRAME_LOAD_TIMEOUT_MS)
+    })
     const prepare = async () => {
-      const frame = htmlIframeElements.get(pageShapeId) || (await wait.loaded ? htmlIframeElements.get(pageShapeId) : null)
+      const loaded = htmlIframeElements.has(pageShapeId) || await frameLoaded
+      if (loaded === 'timeout') {
+        throw new Error(`The marking page ${page.file} did not report loading within ${FRAME_LOAD_TIMEOUT_MS / 1000} s (its frame is ${htmlIframeElements.has(pageShapeId) ? 'registered' : 'not registered'}).`)
+      }
+      const frame = htmlIframeElements.get(pageShapeId)
       if (!frame) throw new Error('The marking page is not loaded.')
       const solutionPage = page.documentKey === assignment.solutionsDocKey
       const selected = page.sourceUrl && solutionPage
@@ -143,7 +154,7 @@ export function ClassroomMarking({ editor, pageShapeId, page, assignment, submis
         assignmentId: assignment.id, solutionsDocKey: page.documentKey, answerMarkup: '', navigation, preparedSeed })
     }
     void prepare().catch(failure => { if (!abort.signal.aborted) setError(failure.message) })
-    return () => { abort.abort(); wait.dispose() }
+    return () => { abort.abort(); clearTimeout(frameTimer); wait.dispose() }
   }, [submission, problemId, page, assignment.id, assignment.solutionsDocKey, editor, pageShapeId, navigation, rows, attempt])
   return <>
     <div className="classroom-problem-control"><label>Problem <select aria-label="Problem" value={problemId} onChange={event => {

@@ -82,7 +82,12 @@ function loadedUrl(iframe: HTMLIFrameElement): string {
  * Reveal scroll-page coordinates must not answer for the laid-out canvas. */
 export function htmlIframeLayoutReady(iframe: HTMLIFrameElement): boolean {
   if (!loadedUrl(iframe).includes('_tldaDeck=1')) return true
-  const pages = iframe.contentDocument?.querySelectorAll<HTMLElement>('.scroll-page')
+  // The classroom reader sets the deck flag on every page; a page with no
+  // reveal deck in it (no `.reveal`, no scroll page) lays out no strip, so it
+  // is ready once it has loaded.
+  const doc = iframe.contentDocument
+  if (doc && !doc.querySelector('.reveal, .scroll-page')) return true
+  const pages = doc?.querySelectorAll<HTMLElement>('.scroll-page')
   return !!pages?.length && Array.from(pages).every(page =>
     page.style.getPropertyValue('--tlda-section-top') !== '',
   )
