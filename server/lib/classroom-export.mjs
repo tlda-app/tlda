@@ -83,7 +83,7 @@ function identityOf(shape) {
 export async function buildClassroomExport({ store, principal, course, students, assignments, sourceDir, projectDir, submissionFiles, readRoomRecords, listFeedbackRooms, resolveSubmissionBuild }) {
   const instructor = store.isInstructorOf(principal, course.id)
   const isCourseInstructor = id => { const row = store.getInstructor(id); return Boolean(row && row.active !== 0 && row.courseId === course.id) }
-  const files = {}, submissions = [], recordingIndexes = new Map()
+  const files = {}, submissions = [], recordingIndexes = new Map(), roomRecords = new Map()
   const exportedAt = new Date().toISOString()
   const index = [`# ${course.title}`, '', `Exported ${exportedAt}.`, '',
     'Submitted source files remain in their assignment/student folders.',
@@ -103,7 +103,7 @@ export async function buildClassroomExport({ store, principal, course, students,
       try { records.set(id, { meta: JSON.parse(await readFile(join(dir, file), 'utf8')), dir }) }
       catch (error) { errors.push(`Recording ${id} could not be read: ${error.message}`) }
     }
-    const value = { records, errors, rooms: new Map() }
+    const value = { records, errors }
     recordingIndexes.set(doc, value)
     return value
   }
@@ -153,7 +153,7 @@ export async function buildClassroomExport({ store, principal, course, students,
           // recordings are kept under that document.
           const docs = [assignment.solutionsDocKey, submission.contentRef].filter(Boolean)
           const indexes = await Promise.all(docs.map(recordingsFor))
-          const data = { records: new Map(indexes.flatMap(index => [...index.records])), errors: indexes.flatMap(index => index.errors), rooms: new Map() }
+          const data = { records: new Map(indexes.flatMap(index => [...index.records])), errors: indexes.flatMap(index => index.errors) }
           if (instructor) row.issues.push(...data.errors)
           else if (data.errors.length) row.issues.push('Some feedback metadata could not be read; completeness could not be established.')
           const roots = []
@@ -166,8 +166,9 @@ export async function buildClassroomExport({ store, principal, course, students,
             if (!owner) continue
             if (!instructor && owner.studentId !== student.id) continue
             if (roomAccessFor({ roomId: room, principal, classroomStore: store }) === 'deny') continue
-            if (!data.rooms.has(room)) data.rooms.set(room, await readRoomRecords(room))
-            for (const shape of data.rooms.get(room)) {
+            // A room's records do not depend on the document: read each once per export.
+            if (!roomRecords.has(room)) roomRecords.set(room, await readRoomRecords(room))
+            for (const shape of roomRecords.get(room)) {
               // A received copy carries thread. A student's unsent/outgoing
               // reply is their own layer too, but is not returned marking.
               if (!instructor && !shape.meta?.thread) continue
