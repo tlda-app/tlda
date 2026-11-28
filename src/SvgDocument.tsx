@@ -16,6 +16,7 @@ import {
   defaultTldrawOptions,
   HighlightShapeUtil,
   createTLStore,
+  Box,
 } from 'tldraw'
 import type { TLComponents, Editor, TLPageId, TLShapeId } from 'tldraw'
 import 'tldraw/tldraw.css'
@@ -102,7 +103,9 @@ import { FormatToolbar } from './toolbar/FormatToolbar'
 import { ProjectContext, PanelContext, BottomPanelsContext, AgentPillContext } from './PanelContext'
 import { NoteDropHandler } from './NoteDropHandler'
 import type { DocumentControls, DocumentControlState } from './documentControls'
-import { presentationDocumentForRoutedDeck, setCurrentDocumentInfo, type SvgDocument } from './svgDocumentLoader'
+import { loadSlidesDocument, presentationDocumentForRoutedDeck, setCurrentDocumentInfo, type SvgDocument } from './svgDocumentLoader'
+import { spatialDeckStripInView } from './shapes/document-pages'
+import { isDeckWritingShape } from './loaders/deckWriting'
 import { deckFileInView, type InViewPage } from './loaders/bookDeckInView'
 import { presentationLocationMatchesPage, presentationPath, presentationPathWithCourse, presentationRoute } from './presentationRoute'
 import { PAGES_FROM, STORE_HTTP } from './activeConfig'
@@ -411,7 +414,55 @@ function PresentationModeSwitch({ document }: { document: SvgDocument }) {
 /** Slide navigation wrapper — uses SlidesNavigator for spatial canvas navigation */
 function SlideNavWrapper({ document }: { document: SvgDocument }) {
   const editor = useEditor()
-  return <SlidesNavigator editor={editor} document={document} />
+  const linked = useLinkedDeckInView(editor, document)
+  if (linked) return <SlidesNavigator key={linked.pages[0].shapeId} editor={editor} document={linked} embedded />
+  return <SlidesNavigator key="own" editor={editor} document={document} />
+}
+
+/**
+ * The deck a link opened from another project, while it is the deck on screen.
+ *
+ * Which deck is on screen is spatialDeckStripInView's answer: the deck shape
+ * with the most of the viewport, the same rule that hands the navigator to a
+ * deck's writing shape. When that shape is none of this document's pages, the
+ * presenter controls belong to it, so this builds its deck document from its
+ * own project's build, bound to the shape the link opened and placed where
+ * that shape is. Null while it loads, and whenever a deck of this document is
+ * the one on screen.
+ */
+function useLinkedDeckInView(editor: Editor, document: SvgDocument): SvgDocument | null {
+  const linkedKey = useValue(`linked-deck-in-view-${document.name}`, () => {
+    const shape = spatialDeckStripInView(editor)?.shape
+    if (!shape || isDeckWritingShape(shape)) return null
+    if (document.pages.some(page => page.shapeId === shape.id)) return null
+    const meta = (shape.meta ?? {}) as { materializedDoc?: unknown; materializedFile?: unknown }
+    const url = String((shape.props as { url?: unknown }).url || '')
+    if (typeof meta.materializedDoc !== 'string' || typeof meta.materializedFile !== 'string' || !url) return null
+    return JSON.stringify({ shapeId: shape.id, project: meta.materializedDoc, file: meta.materializedFile, url, x: shape.x, y: shape.y })
+  }, [editor, document])
+  const [loaded, setLoaded] = useState<{ key: string; document: SvgDocument } | null>(null)
+  useEffect(() => {
+    if (!linkedKey) return
+    const { shapeId, project, file, url, x, y } = JSON.parse(linkedKey) as { shapeId: TLShapeId; project: string; file: string; url: string; x: number; y: number }
+    let current = true
+    const basePath = `${import.meta.env.BASE_URL || '/'}docs/${encodeURIComponent(project)}/`
+    loadSlidesDocument(project, basePath).then(deck => {
+      if (!current) return
+      const page = deck.pages[0]
+      if (!page || page.file !== file || !deck.deckLayout) {
+        log.warn('deck', `linked deck ${project}/${file}: its build's first deck is ${page?.file ?? 'absent'}${deck.deckLayout ? '' : ', with no slide layout'}; the presenter controls stay on ${document.name}`)
+        return
+      }
+      setLoaded({
+        key: linkedKey,
+        document: { ...deck, pages: [{ ...page, shapeId, src: url, bounds: new Box(x, y, deck.deckLayout.stripWidth, deck.deckLayout.stripHeight) }] },
+      })
+    }, (error: Error) => {
+      if (current) log.warn('deck', `linked deck ${project}/${file}: ${basePath}page-info.json did not load (${error.message}); the presenter controls stay on ${document.name}`)
+    })
+    return () => { current = false }
+  }, [linkedKey, document.name])
+  return linkedKey && loaded?.key === linkedKey ? loaded.document : null
 }
 
 /**
@@ -460,8 +511,10 @@ function BookDeckNavWrapper({ document }: { document: SvgDocument }) {
     () => (deckFile ? presentationDocumentForRoutedDeck(document, deckFile) : null),
     [document, deckFile],
   )
+  const linked = useLinkedDeckInView(editor, document)
+  if (linked) return <SlidesNavigator key={linked.pages[0].shapeId} editor={editor} document={linked} embedded />
   if (!deckDocument?.deckLayout) return null
-  return <SlidesNavigator editor={editor} document={deckDocument} embedded />
+  return <SlidesNavigator key="own" editor={editor} document={deckDocument} embedded />
 }
 
 /**

@@ -165,8 +165,8 @@ async function createProject(base, name, mainFile, checkout, output) {
  * named slide is, whether the target is what the pointer hits across it, and
  * Reveal's position. Null fields mean the deck is not there to measure.
  */
-async function seen(page, slideId) {
-  const frame = page.frames().find(f => f.url().includes('/docs/block3-plot/'))
+async function seen(page, slideId, deck = 'block3-plot') {
+  const frame = page.frames().find(f => f.url().includes(`/docs/${deck}/`))
   const inFrame = frame ? await frame.evaluate(id => {
     const section = document.getElementById(id)
     const box = section?.getBoundingClientRect()
@@ -191,7 +191,7 @@ async function seen(page, slideId) {
     const hits = [[0.5, 0.5], [0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]].map(([fx, fy]) =>
       document.elementFromPoint(visible[0] + (visible[2] - visible[0]) * fx, visible[1] + (visible[3] - visible[1]) * fy)?.closest('.tl-shape')?.dataset.shapeId ?? null)
     return { shape: shape?.dataset.shapeId ?? null, slide: slide.map(Math.round), view: [innerWidth, innerHeight], hits, docviews }
-  }, { src: '/docs/block3-plot/', box: inFrame?.box ?? null, frameSize: inFrame?.frameSize ?? [1, 1] })
+  }, { src: `/docs/${deck}/`, box: inFrame?.box ?? null, frameSize: inFrame?.frameSize ?? [1, 1] })
   return { ...inFrame, ...onPage }
 }
 
@@ -229,17 +229,18 @@ test('a link from one deck to another brings the other deck forward, on the name
     step: { link: 'The second step', slide: 'fragment-slide', outline: 'Links to the other deck', fragment: 0 },
     missing: { link: 'No such slide', slide: 'title-slide', outline: 'A link with no target', fragment: undefined, missing: 'no-such-slide' },
   }
+  /** The app's Back, which is in the table of contents. */
+  async function back(page) {
+    const open = page.getByRole('button', { name: 'Open table of contents' })
+    if (await open.count() && await open.first().isVisible()) await open.first().click()
+    await page.getByRole('button', { name: 'Back to the previous document' }).click()
+  }
   /** Open the links deck on `page`, follow one link, and check what the reader then sees. */
   // `load` opens the links deck's page first; without it the reader followed a
   // link from it on this page, and goes back to it with the app's Back.
   async function followLink(page, { link, slide, outline, fragment, missing }, { load = true } = {}) {
     const linksFrame = () => page.frames().find(f => f.url().includes('/docs/block3-links/'))
-    if (!load) {
-      // Back is in the table of contents.
-      const open = page.getByRole('button', { name: 'Open table of contents' })
-      if (await open.count() && await open.first().isVisible()) await open.first().click()
-      await page.getByRole('button', { name: 'Back to the previous document' }).click()
-    }
+    if (!load) await back(page)
     if (load) {
       // No pw=1: in automation mode the page leaves out the reader's fleet
       // workspace, and with it the document view a link can peek into.
@@ -293,6 +294,58 @@ test('a link from one deck to another brings the other deck forward, on the name
     await followLink(page, LINKS.plot)
     await followLink(page, LINKS.fragment, { load: false })
     await followLink(page, LINKS.missing, { load: false })
+    await page.context().close()
+  })
+  // The presenter controls drive the deck on screen: after the link, the deck
+  // it brought forward; after Back, the links deck again.
+  await t.test('Advance moves the deck a link brought forward, and after Back moves the links deck', async () => {
+    const page = await (await browser.newContext({ viewport: { width: 1600, height: 1000 } })).newPage()
+    const reveal = deck => {
+      const frame = page.frames().find(f => f.url().includes(`/docs/${deck}/`))
+      return frame ? frame.evaluate(() => ({ id: window.Reveal?.getCurrentSlide?.()?.id ?? null, ...window.Reveal?.getIndices?.() })).catch(error => ({ error: error.message })) : null
+    }
+    const advance = page.locator('.slides-nav-cluster .slides-nav-button--next')
+    await followLink(page, LINKS.plot)
+
+    const linksBefore = await reveal('block3-links')
+    await advance.click()
+    let state = null
+    for (const deadline = Date.now() + 10_000; Date.now() < deadline; await page.waitForTimeout(200)) {
+      state = await seen(page, 'fragment-slide')
+      if (state.current === 'fragment-slide' && inView(state)) break
+    }
+    // Let anything still moving settle before reading it as where Advance left the reader.
+    await page.waitForTimeout(1000)
+    state = await seen(page, 'fragment-slide')
+    let measured = JSON.stringify({ state, linksBefore, linksAfter: await reveal('block3-links') })
+    assert.equal(state.current, 'fragment-slide', `Advance moves block3-plot from plot-slide to fragment-slide: ${measured}`)
+    assert.ok(inView(state), `block3-plot stays in view, on fragment-slide: ${measured}`)
+    if (linksBefore) assert.deepEqual(await reveal('block3-links'), linksBefore, `the links deck does not move: ${measured}`)
+
+    await back(page)
+    let links = null
+    for (const deadline = Date.now() + 20_000; Date.now() < deadline; await page.waitForTimeout(200)) {
+      links = await seen(page, 'links-slide', 'block3-links')
+      if (inView(links)) break
+    }
+    assert.ok(inView(links), `Back puts the links deck in view on links-slide: ${JSON.stringify(links)}`)
+    // The links deck's own controls come back on screen here. The camera stays
+    // where Back put it: the links slide does not move on the screen.
+    const settled = []
+    for (let i = 0; i < 15; i++, await page.waitForTimeout(200)) settled.push((await seen(page, 'links-slide', 'block3-links')).slide)
+    const drift = Math.max(...settled.map(box => box ? Math.max(...box.map((v, j) => Math.abs(v - settled[0][j]))) : Infinity))
+    assert.ok(drift <= 2, `the camera does not move after Back: links-slide on screen over 3 s ${JSON.stringify(settled)}`)
+
+    const plotBefore = await reveal('block3-plot')
+    await advance.click()
+    let linksAfter = null
+    for (const deadline = Date.now() + 10_000; Date.now() < deadline; await page.waitForTimeout(200)) {
+      linksAfter = await reveal('block3-links')
+      if (linksAfter?.id && linksAfter.id !== 'links-slide') break
+    }
+    measured = JSON.stringify({ linksAfter, plotBefore, plotAfter: await reveal('block3-plot') })
+    assert.equal(linksAfter?.id, 'control-slide', `after Back, Advance moves the links deck to its next slide: ${measured}`)
+    if (plotBefore) assert.deepEqual(await reveal('block3-plot'), plotBefore, `block3-plot does not move: ${measured}`)
     await page.context().close()
   })
 })
