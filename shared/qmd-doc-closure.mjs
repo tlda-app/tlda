@@ -250,7 +250,9 @@ export class DocClosureBuilder {
    * for external refs. Unresolvable and escaping refs are recorded for the
    * loud failure in build().
    */
-  resolve(fromRel, rawRef) {
+  // `baseDir` is the directory a relative ref is read against: the referring
+  // file's own by default; inside an include, the including document's.
+  resolve(fromRel, rawRef, baseDir = dirname(fromRel)) {
     const ref = String(rawRef || '').split(/[#?]/)[0].trim().replace(/^<|>$/g, '')
     if (!ref || isExternalRef(ref)) return null
     // Quarto reads a reference beginning with `/` against the PROJECT ROOT, not
@@ -260,7 +262,7 @@ export class DocClosureBuilder {
     // in the course. `normalizeRel` already strips the leading slash.
     const refPath = ref.startsWith('/')
       ? normalizeRel(ref)
-      : normalizeRel(join(dirname(fromRel), ref))
+      : normalizeRel(join(baseDir, ref))
     if (!refPath || refPath.startsWith('../')) {
       this.outside.push({ from: fromRel, ref: String(rawRef), real: `(lexical escape: ${refPath || ref})` })
       return null
@@ -365,11 +367,18 @@ export class DocClosureBuilder {
     }
   }
 
+  // QUARTO DOES NOT REBASE INSIDE AN INCLUDE (measured; see markdown-deps.mjs):
+  // an included file's text is pasted into the including document, so its
+  // relative refs, and the chunks R runs, resolve from the including
+  // document's directory. Each queue entry carries that base; an include
+  // inherits it, the seed document starts from its own directory.
   contentWalk() {
     const visited = new Set()
-    const queue = [this.doc]
+    const queue = [{ rel: this.doc, base: dirname(normalizeRel(this.doc)) }]
     while (queue.length > 0) {
-      const current = normalizeRel(queue.shift())
+      const entry = queue.shift()
+      const current = normalizeRel(entry.rel)
+      const base = entry.base
       if (!current || visited.has(current)) continue
       visited.add(current)
       const currentAbs = join(this.root, current)
@@ -387,8 +396,8 @@ export class DocClosureBuilder {
         // A chunk's literal data read (scanMarkdownDeps' RECOGNISED_READ_FUNCTIONS,
         // the one list) follows the chunk-data rule: a missing file warns. A
         // sourced script is code and stays a content reference, fatal when missing.
-        if (dep.kind === 'exec' && dep.readFunction !== 'source') this.followChunkDataRef(current, dep.ref)
-        else this.followContentRef(current, dep.ref, queue, true)
+        if (dep.kind === 'exec' && dep.readFunction !== 'source') this.followChunkDataRef(current, dep.ref, base)
+        else this.followContentRef(current, dep.ref, queue, true, base, dep.kind)
       }
       for (const dep of wide) {
         if (narrowRefs.has(dep.ref)) continue
@@ -397,11 +406,13 @@ export class DocClosureBuilder {
         // own; `[data](run.zip)` names bytes this page needs.
         const bare = String(dep.ref || '').split(/[#?]/)[0].trim().replace(/^<|>$/g, '')
         if (MARKDOWN_EXT.test(bare)) continue
-        this.followContentRef(current, dep.ref, queue, false)
+        this.followContentRef(current, dep.ref, queue, false, base, dep.kind)
       }
-      // Already root-relative (the scanner resolves against the project
-      // root), so this checks rather than re-resolves.
-      for (const sourced of this.deps.qmdChunkSourcedFiles(current, this.root)) {
+      // Already root-relative, resolved beside the file it reads. That is where
+      // R runs only when the file is read from its own directory; an included
+      // file's fenced source() calls arrive above as exec deps, read from the
+      // including document's base.
+      for (const sourced of base === dirname(current) ? this.deps.qmdChunkSourcedFiles(current, this.root) : []) {
         const refPath = normalizeRel(sourced)
         if (!refPath || refPath.startsWith('../')) continue
         let realAbs
@@ -425,10 +436,10 @@ export class DocClosureBuilder {
     }
   }
 
-  followContentRef(from, ref, queue, markdownOk) {
+  followContentRef(from, ref, queue, markdownOk, base = dirname(from), kind = 'ref') {
     const bare = String(ref || '').split(/[#?]/)[0].trim().replace(/^<|>$/g, '')
     if (!bare || isExternalRef(bare)) return
-    const resolved = this.resolve(from, bare)
+    const resolved = this.resolve(from, bare, base)
     if (!resolved) return
     if (!existsSync(resolved.realAbs)) {
       this.missing.push({ from, ref: String(ref), path: resolved.refPath })
@@ -436,20 +447,22 @@ export class DocClosureBuilder {
     }
     if (statSync(resolved.realAbs).isDirectory()) return
     if (MARKDOWN_EXT.test(resolved.refPath)) {
-      if (markdownOk) queue.push(resolved.refPath)
+      // An include keeps the including document's base; anything else is read
+      // from its own directory.
+      if (markdownOk) queue.push({ rel: resolved.refPath, base: kind === 'include' ? base : dirname(resolved.refPath) })
       return
     }
     this.addFile(resolved.refPath, resolved.realAbs)
   }
 
-  followChunkDataRef(from, rawRef) {
+  followChunkDataRef(from, rawRef, base = dirname(from)) {
     const ref = String(rawRef || '').trim()
     if (!ref || isExternalRef(ref)) return
     if (ref.startsWith('/') || ref.startsWith('~')) {
       this.warnings.push(`${from}: chunk data path is absolute, not closurized: ${ref}`)
       return
     }
-    const refPath = normalizeRel(join(dirname(from), ref))
+    const refPath = normalizeRel(join(base, ref))
     if (!refPath || refPath.startsWith('../')) {
       this.warnings.push(`${from}: chunk data path escapes the course root: ${ref}`)
       return

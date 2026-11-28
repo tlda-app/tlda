@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import { DocClosureError, computeDocClosure, materializeDocClosure } from './qmd-doc-closure.mjs'
+import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
 
 function write(root, rel, content) {
   const abs = join(root, rel)
@@ -366,6 +367,41 @@ test('an include beginning with / resolves against the project root', async () =
     // The project-root path, not a path under the including file's directory.
     assert.ok(files.includes('shared/style.qmd'), `expected shared/style.qmd in ${JSON.stringify(files)}`)
     assert.ok(!files.some((rel) => rel.endsWith('shared/shared/style.qmd')))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('refs inside an include at another depth resolve from the including document, as sync and Quarto read them', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-doc-include-base-'))
+  try {
+    write(root, '_quarto.yml', ['project:', '  type: tlda', 'book:', '  chapters:', '    - chapters/talk.qmd', ''].join('\n'))
+    write(root, 'chapters/talk.qmd', '# Talk\n\n{{< include ../shared/parts/lib.qmd >}}\n')
+    // Pasted into chapters/talk.qmd, so every relative ref below is read from chapters/.
+    write(root, 'shared/parts/lib.qmd', [
+      '![plot](figs/plot.png)',
+      '',
+      '```{r}',
+      'x = read.csv("data/x.csv")',
+      'source("../R/helpers.R")',
+      '```',
+      '',
+    ].join('\n'))
+    // Both candidates exist, so only the base decides which one is carried.
+    for (const dir of ['chapters', 'shared/parts']) {
+      write(root, `${dir}/figs/plot.png`, 'png')
+      write(root, `${dir}/data/x.csv`, 'v\n1\n')
+    }
+    write(root, 'R/helpers.R', '# helpers\n')
+    write(root, 'shared/R/helpers.R', '# wrong helpers\n')
+
+    const closure = await computeDocClosure(root, 'chapters/talk.qmd')
+    const sync = scanMarkdownDependencyClosure('chapters/talk.qmd', root, { includeNavigationLinks: false })
+    const expected = ['R/helpers.R', 'chapters/data/x.csv', 'chapters/figs/plot.png']
+    const candidates = files => files.filter(file => /(?:figs\/plot\.png|data\/x\.csv|helpers\.R)$/.test(file)).sort()
+    assert.deepEqual(candidates(closure.files), expected)
+    assert.deepEqual(candidates(sync.files), expected)
+    assert.deepEqual(closure.warnings, [])
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
