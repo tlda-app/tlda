@@ -8,7 +8,7 @@
 // remedy: `no-channel` when nobody is pulling its notifications. The daemon
 // decides what that means (daemon/notification-symptom-action.mjs).
 import assert from 'node:assert/strict'
-import { spawn, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { removeTempDir } from './test-support/remove-temp-dir.mjs'
 import { createServer } from 'node:net'
@@ -128,6 +128,12 @@ async function withFleet({ daemonReply, recipientShell = null, withReader = fals
   store.setAgentDaemonRoute('fleet:target', 'mini:testing')
   await store.close()
 
+  // This test speaks https:// and wss://, so the server gets its own
+  // throwaway pair rather than whichever pair the host's HOME holds (or none).
+  const tlsCert = join(dir, 'tls', 'cert.pem'), tlsKey = join(dir, 'tls', 'key.pem')
+  mkdirSync(join(dir, 'tls'))
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=127.0.0.1',
+    '-keyout', tlsKey, '-out', tlsCert], { stdio: 'ignore' })
   const nats = spawn(NATS_SERVER, ['-c', join(dir, 'nats.conf')], { stdio: 'ignore' })
   const port = await unusedPort()
   const child = spawn(process.execPath, ['server/unified-server.mjs', '--i-am-tlda-cli'], {
@@ -137,6 +143,7 @@ async function withFleet({ daemonReply, recipientShell = null, withReader = fals
       HOST: '127.0.0.1', PORT: String(port), PROJECTS_DIR: join(dir, 'projects'),
       TLDA_FLEET_DB: dbPath, TLDA_CONFIG_DIR: configDir, TLDA_DEV_SERVER: '1', TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1',
       TLDA_BROKER_PASSWORD: brokerPassword,
+      TLDA_TLS_CERT: tlsCert, TLDA_TLS_KEY: tlsKey,
       // The shell tests age a reservation written before the server starts; a
       // slow start must not carry a fresh one past the deadline.
       TLDA_SPAWN_LOGIN_DEADLINE_MS: '300000',

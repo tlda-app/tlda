@@ -12,7 +12,9 @@ import { ResilientWS } from '../../shared/resilient-ws.mjs'
 import { validateServerConfigTopLevel } from '../../shared/daemon-config-schema.mjs'
 import { upgradeStatus as httpUpgradeStatus } from './test-support/upgrade-status.mjs'
 
-const serverOrigins = new Map()
+// The server is started with no certificate pair (TLDA_TLS_CERT/KEY name
+// nothing), so it always serves plain HTTP.
+const serverOrigin = port => `http://127.0.0.1:${port}`
 
 async function stopChild(child) {
   if (child.exitCode !== null) return
@@ -41,7 +43,6 @@ async function waitForServer(child) {
     if (Date.now() >= deadline) throw new Error(`server did not start: ${output}`)
     await new Promise(resolve => setTimeout(resolve, 25))
   }
-  serverOrigins.set(child.testPort, `${output.match(/Unified server running on (https?):\/\//)[1]}://127.0.0.1:${child.testPort}`)
 }
 
 function request(ws, id, type, payload) {
@@ -62,7 +63,7 @@ function request(ws, id, type, payload) {
 
 async function openFleetWs(port, options = {}) {
   const { query = '', route = '/ws/fleet', ...socketOptions } = options
-  const ws = new WebSocket(`${serverOrigins.get(port).replace(/^http/, 'ws')}${route}${query}`, { rejectUnauthorized: false, ...socketOptions })
+  const ws = new WebSocket(`${serverOrigin(port).replace(/^http/, 'ws')}${route}${query}`, socketOptions)
   await new Promise((resolve, reject) => {
     ws.once('open', resolve)
     ws.once('error', reject)
@@ -71,7 +72,7 @@ async function openFleetWs(port, options = {}) {
 }
 
 // The status an upgrade gets: 101 when it opens, else the refusal's code.
-const upgradeStatus = (port, route, { headers } = {}) => httpUpgradeStatus(serverOrigins.get(port), route, headers)
+const upgradeStatus = (port, route, { headers } = {}) => httpUpgradeStatus(serverOrigin(port), route, headers)
 
 function startServer(dir, dbPath, port, extraEnv = {}) {
   const child = spawn(process.execPath, ['server/unified-server.mjs', '--i-am-tlda-cli'], {
@@ -116,7 +117,7 @@ test('agent login requires daemon route proof before clearing a shell', async ()
     await waitForServer(child)
     ws = await openFleetWs(port)
 
-    const filtered = new WebSocket(`${serverOrigins.get(port).replace(/^http/, 'ws')}/ws/fleet?agent=${encodeURIComponent('fleet:recipient')}`, { rejectUnauthorized: false })
+    const filtered = new WebSocket(`${serverOrigin(port).replace(/^http/, 'ws')}/ws/fleet?agent=${encodeURIComponent('fleet:recipient')}`)
     await new Promise((resolve, reject) => {
       filtered.once('open', resolve)
       filtered.once('error', reject)
@@ -168,7 +169,7 @@ test('gated fleet sockets require operator credentials; rebind and logout stop p
   const sockets = []
   let resilient
   const requestJson = async (route, body, headers = {}) => {
-    const response = await fetch(`${serverOrigins.get(port)}${route}`, {
+    const response = await fetch(`${serverOrigin(port)}${route}`, {
       method: body ? 'POST' : 'GET', headers: { 'content-type': 'application/json', ...headers },
       ...(body ? { body: JSON.stringify(body) } : {}),
     })
@@ -203,7 +204,7 @@ test('gated fleet sockets require operator credentials; rebind and logout stop p
     assert.equal((await request(operator, 'login-operator', 'login', { name: 'wireoperator' })).id, 'fleet:wire-operator')
 
     // Drive the actual Node transport with its header option, not a claimed id.
-    resilient = new ResilientWS({ url: () => `${serverOrigins.get(port).replace(/^http/, 'ws')}/ws/fleet`, headers: () => ({ Authorization: 'Bearer fleet-wire-operator' }), label: 'fleet-auth-control', onMessage: () => {}, log: () => {} })
+    resilient = new ResilientWS({ url: () => `${serverOrigin(port).replace(/^http/, 'ws')}/ws/fleet`, headers: () => ({ Authorization: 'Bearer fleet-wire-operator' }), label: 'fleet-auth-control', onMessage: () => {}, log: () => {} })
     await new Promise((resolve, reject) => { resilient._onOpen = resolve; resilient.connect(); setTimeout(() => reject(new Error('header transport did not open')), 5000).unref() })
     const node = resilient.ws
     const nodeLogin = { agent_id: 'fleet:wire-mcp', machine_id: 'wire-machine', env_name: 'testing', kind: 'codex' }
