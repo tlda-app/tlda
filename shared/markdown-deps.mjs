@@ -37,11 +37,9 @@ const QUARTO_INCLUDE_RE = /\{\{<\s*include\s+([^\s>]+)\s*>\}\}/g
 // does. A missing literal is reported by the caller as missing; an unfollowed
 // computed read is silent by design.
 //
-// THE LIST IS MAINTAINED HERE, in one place, because the same set already exists
-// in `server/lib/qmd-doc-closure.mjs:100` for extraction and the daemon cannot
-// import from `server/lib`. Two copies of a maintained list is the divergence
-// that produced the cache-item defect earlier tonight; when the extraction side
-// can import this, it should.
+// THE LIST IS MAINTAINED HERE, in one place. The extraction closure
+// (`shared/qmd-doc-closure.mjs`) reads chunk literals through this scanner too,
+// so there is no second copy to diverge.
 //
 // Measured against the real course before seeding it: `read.csv` 238 uses,
 // `source` 30, `readLines` 5, `file.path` 3. `file.path` is deliberately absent —

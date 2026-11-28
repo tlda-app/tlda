@@ -251,6 +251,28 @@ test('a missing markdown reference fails naming the referrer', async () => {
   }
 })
 
+test('every recognised chunk read follows the chunk-data rule; a missing sourced script still refuses', async () => {
+  const root = fixtureChapterCourse()
+  const talk = readFileSync(join(root, 'chapters', 'talk.qmd'), 'utf8')
+  try {
+    // readLines and read.delim are on the one maintained list
+    // (RECOGNISED_READ_FUNCTIONS) and were not on the closure's former copy.
+    write(root, 'data/notes.txt', 'note\n')
+    write(root, 'chapters/talk.qmd', `${talk}\n\`\`\`{r}\nnotes = readLines("data/notes.txt")\nlater = read.delim("data/not-yet.tsv")\n\`\`\`\n`)
+    const closure = await computeDocClosure(root, 'chapters/talk.qmd')
+    assert.ok(closure.files.includes('chapters/data/notes.txt'), closure.files.join(', '))
+    assert.deepEqual(closure.warnings.map(warning => warning.match(/: ([^:]+)$/)?.[1]), ['data/guarded.csv', 'data/not-yet.tsv'])
+
+    write(root, 'chapters/talk.qmd', `${talk}\n\`\`\`{r}\nsource("helpers/missing.R")\n\`\`\`\n`)
+    await assert.rejects(
+      () => computeDocClosure(root, 'chapters/talk.qmd'),
+      error => error instanceof DocClosureError && /chapters\/talk\.qmd → .*helpers\/missing\.R/.test(error.message),
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('a reference escaping the course root fails rather than pulling a foreign file', async () => {
   const root = fixtureDeckCourse()
   try {

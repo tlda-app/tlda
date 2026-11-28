@@ -46,11 +46,13 @@
  * - `isSourceFilePath`/`isQuartoRenderOutput` (shared/source-manifest.mjs) for
  *   admission: everything beside the document except what a render produced.
  *
- * Chunk data literals (`read.csv("data/x.csv")`) are followed when the path is
- * a plain string literal. The engine deliberately does not resolve computed
- * paths, and neither does this: a literal that is missing or absolute is a
- * WARNING, not a failure — R code guards loads with `exists()`, so absence
- * here does not prove absence at render. The build arbitrates.
+ * Chunk data literals (`read.csv("data/x.csv")`, any read in
+ * RECOGNISED_READ_FUNCTIONS, shared/markdown-deps.mjs) are followed when the
+ * path is a plain string literal. The engine deliberately does not resolve
+ * computed paths, and neither does this: a data literal that is missing or
+ * absolute is a WARNING, not a failure — R code guards loads with `exists()`,
+ * so absence here does not prove absence at render. The build arbitrates. A
+ * `source()` literal is code, not data, and a missing one fails.
  *
  * Four rules are load-bearing:
  * - REFERENCED PATHS, RESOLVED BYTES. Each entry maps the path as written
@@ -107,11 +109,6 @@ const PATH_KEYS = new Set([
 // chapter list is meaningless standalone), `pre-render` (course assembly, not
 // render input), `resources` (publication copies, not render input).
 const CHAPTER_QUARTO_KEYS = ['filters', 'format', 'knitr', 'webr', 'execute']
-
-// R data loaders with a plain string-literal path. Deliberately literal-only:
-// anything computed is beyond a static scan, and pretending otherwise reports
-// dependencies that are not there.
-const CHUNK_DATA_CALL = /\b(?:read\.csv2?|read\.table|read_csv2?|read_tsv|read_delim|readRDS|load|fread)\s*\(\s*(['"])([^'"]+)\1/g
 
 // What a script named by `pre-render`/`post-render` loads, by plain string
 // literal only -- the same policy as the chunk scan above. The build renders from
@@ -386,7 +383,13 @@ export class DocClosureBuilder {
       const narrow = scanMarkdownDeps(content, baseDir, { includeNavigationLinks: false })
       const wide = scanMarkdownDeps(content, baseDir, { includeNavigationLinks: true })
       const narrowRefs = new Set(narrow.map(dep => dep.ref))
-      for (const dep of narrow) this.followContentRef(current, dep.ref, queue, true)
+      for (const dep of narrow) {
+        // A chunk's literal data read (scanMarkdownDeps' RECOGNISED_READ_FUNCTIONS,
+        // the one list) follows the chunk-data rule: a missing file warns. A
+        // sourced script is code and stays a content reference, fatal when missing.
+        if (dep.kind === 'exec' && dep.readFunction !== 'source') this.followChunkDataRef(current, dep.ref)
+        else this.followContentRef(current, dep.ref, queue, true)
+      }
       for (const dep of wide) {
         if (narrowRefs.has(dep.ref)) continue
         // A navigation link: followed only when its target is not another
@@ -419,7 +422,6 @@ export class DocClosureBuilder {
         }
         this.addFile(refPath, realAbs)
       }
-      this.followChunkDataLiterals(current, content)
     }
   }
 
@@ -440,33 +442,31 @@ export class DocClosureBuilder {
     this.addFile(resolved.refPath, resolved.realAbs)
   }
 
-  followChunkDataLiterals(from, content) {
-    for (const match of content.matchAll(CHUNK_DATA_CALL)) {
-      const ref = match[2].trim()
-      if (!ref || isExternalRef(ref)) continue
-      if (ref.startsWith('/') || ref.startsWith('~')) {
-        this.warnings.push(`${from}: chunk data path is absolute, not closurized: ${ref}`)
-        continue
-      }
-      const refPath = normalizeRel(join(dirname(from), ref))
-      if (!refPath || refPath.startsWith('../')) {
-        this.warnings.push(`${from}: chunk data path escapes the course root: ${ref}`)
-        continue
-      }
-      let realAbs
-      try {
-        realAbs = realpathSync(join(this.root, refPath))
-      } catch {
-        this.warnings.push(`${from}: chunk data file is missing (the render guards some loads; the build arbitrates): ${ref}`)
-        continue
-      }
-      const realRel = toPosix(relative(this.rootReal, realAbs))
-      if (!realRel || realRel.startsWith('..')) {
-        this.warnings.push(`${from}: chunk data path escapes the course root: ${ref}`)
-        continue
-      }
-      if (existsSync(realAbs) && statSync(realAbs).isFile()) this.addFile(refPath, realAbs)
+  followChunkDataRef(from, rawRef) {
+    const ref = String(rawRef || '').trim()
+    if (!ref || isExternalRef(ref)) return
+    if (ref.startsWith('/') || ref.startsWith('~')) {
+      this.warnings.push(`${from}: chunk data path is absolute, not closurized: ${ref}`)
+      return
     }
+    const refPath = normalizeRel(join(dirname(from), ref))
+    if (!refPath || refPath.startsWith('../')) {
+      this.warnings.push(`${from}: chunk data path escapes the course root: ${ref}`)
+      return
+    }
+    let realAbs
+    try {
+      realAbs = realpathSync(join(this.root, refPath))
+    } catch {
+      this.warnings.push(`${from}: chunk data file is missing (the render guards some loads; the build arbitrates): ${ref}`)
+      return
+    }
+    const realRel = toPosix(relative(this.rootReal, realAbs))
+    if (!realRel || realRel.startsWith('..')) {
+      this.warnings.push(`${from}: chunk data path escapes the course root: ${ref}`)
+      return
+    }
+    if (existsSync(realAbs) && statSync(realAbs).isFile()) this.addFile(refPath, realAbs)
   }
 
   /**
