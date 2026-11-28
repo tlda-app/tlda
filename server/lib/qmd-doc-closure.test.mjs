@@ -3,6 +3,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { execFileSync } from 'node:child_process'
 
 import { DocClosureError, computeDocClosure, materializeDocClosure } from './qmd-doc-closure.mjs'
 import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
@@ -521,3 +522,43 @@ test('a link to a rendered page or an absent generated handout archive is render
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+// A course that generates an include in pre-render: shared/code.qmd is a
+// committed link into a folder the course's git ignores, empty until the
+// pre-render writes it. chapters/shared links to ../shared, as in the course.
+function generatedIncludeCourse(root, { git = true, ignore = 'shared/generated/\n' } = {}) {
+  write(root, '_quarto.yml', ['project:', '  type: tlda', 'book:', '  chapters:', '    - chapters/talk.qmd', ''].join('\n'))
+  write(root, 'chapters/talk.qmd', '# Talk\n\n{{< include shared/code.qmd >}}\n')
+  mkdirSync(join(root, 'shared'), { recursive: true })
+  symlinkSync('generated/code.qmd', join(root, 'shared', 'code.qmd'))
+  symlinkSync('../shared', join(root, 'chapters', 'shared'))
+  if (git) {
+    execFileSync('git', ['init', '-q', root])
+    write(root, '.gitignore', ignore)
+  }
+}
+
+for (const [label, options, extracts] of [
+  ['a git checkout that ignores the generated folder', {}, true],
+  ['a git checkout that does not ignore it', { ignore: 'other/\n' }, false],
+  ['a course that is not a git checkout', { git: false }, false],
+]) {
+  test(`an include linked into generated output, in ${label}, ${extracts ? 'warns and extracts' : 'still refuses'}`, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'tlda-doc-generated-include-'))
+    try {
+      generatedIncludeCourse(root, options)
+      if (extracts) {
+        const closure = await computeDocClosure(root, 'chapters/talk.qmd')
+        assert.ok(!closure.files.some(file => file.includes('code.qmd')), closure.files.join(', '))
+        assert.deepEqual(closure.warnings, ["chapters/talk.qmd: shared/code.qmd names shared/generated/code.qmd, which the course's git ignores (generated output, absent in this checkout); not carried"])
+      } else {
+        await assert.rejects(
+          () => computeDocClosure(root, 'chapters/talk.qmd'),
+          error => error instanceof DocClosureError && /incomplete closure/.test(error.message) && /chapters\/talk\.qmd → shared\/code\.qmd/.test(error.message),
+        )
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+}

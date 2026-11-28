@@ -72,7 +72,8 @@
  *   which is what "no cross-project URLs" means mechanically.
  */
 
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 
@@ -132,6 +133,37 @@ const JS_SCRIPT_RESOURCE = /\bnew\s+URL\s*\(\s*(['"])([^'"\n]+)\1\s*,\s*import\.
 const PY_SCRIPT_WITH_NAME = /\.with_name\(\s*(['"])([^'"\n/\\]+)\1\s*\)/g
 const PY_SCRIPT_MODULE = /^[ \t]*(?:from[ \t]+([A-Za-z_]\w*)[ \t.]|import[ \t]+([A-Za-z_]\w*(?:[ \t]*,[ \t]*[A-Za-z_]\w*)*))/gm
 const R_SCRIPT_SOURCE = /(?:^|[^\w.])source\s*\(\s*(['"])([^'"\n]+)\1/g
+
+// The course path a reference finally names, following its symlinks as far as
+// they exist: `shared/x.qmd` linked to `gen/x.qmd` names `gen/x.qmd`, whether
+// or not that file has been generated yet. Null when it leaves the course.
+function linkTargetPath(root, rel) {
+  let parts = normalizeRel(rel).split('/').filter(Boolean)
+  const done = []
+  for (let hops = 0; parts.length && hops < 64; hops++) {
+    const next = [...done, parts[0]]
+    let stats = null
+    try { stats = lstatSync(join(root, ...next)) } catch { break }
+    if (!stats.isSymbolicLink()) { done.push(parts.shift()); continue }
+    const target = readlinkSync(join(root, ...next))
+    const joined = normalizeRel(target.startsWith('/') ? relative(root, target) : join(...done, target))
+    if (!joined || joined.startsWith('../') || joined === '..') return null
+    parts = [...joined.split('/').filter(Boolean), ...parts.slice(1)]
+    done.length = 0
+  }
+  return normalizeRel([...done, ...parts].join('/'))
+}
+
+// Of `rels` (course-relative), those the course's git ignores, or null when
+// git cannot say (not a git checkout, or git unavailable).
+function gitIgnoredPaths(root, rels) {
+  if (!rels.length) return new Set()
+  // check-ignore prints each ignored path exactly as it was given.
+  const byArgument = new Map(rels.map(rel => [join(root, rel), rel]))
+  const result = spawnSync('git', ['-C', root, 'check-ignore', '--', ...byArgument.keys()], { encoding: 'utf8' })
+  if (result.error || (result.status !== 0 && result.status !== 1)) return null
+  return new Set(result.stdout.split('\n').filter(line => byArgument.has(line)).map(line => byArgument.get(line)))
+}
 
 export class DocClosureError extends Error {
   constructor(message) {
@@ -945,6 +977,21 @@ export class DocClosureBuilder {
     if (this.outside.length > 0) {
       const lines = this.outside.map(entry => `  ${entry.from} → ${entry.ref} escapes to ${entry.real}`)
       this.fail(`closure escapes the course root:\n${lines.join('\n')}`)
+    }
+    // A missing reference whose final target the course's git ignores is
+    // generated output (a pre-render step writes it) not yet produced in this
+    // checkout: warned, not carried. Outside a git checkout nothing is known
+    // to be generated, and missing stays missing.
+    if (this.missing.length > 0) {
+      const targets = this.missing.map(entry => entry.path ? linkTargetPath(this.root, entry.path) : null)
+      const ignored = gitIgnoredPaths(this.root, [...new Set(targets.filter(Boolean))])
+      if (ignored?.size) {
+        this.missing = this.missing.filter((entry, i) => {
+          if (!targets[i] || !ignored.has(targets[i])) return true
+          this.warnings.push(`${entry.from}: ${entry.ref} names ${targets[i]}, which the course's git ignores (generated output, absent in this checkout); not carried`)
+          return false
+        })
+      }
     }
     if (this.missing.length > 0 && this.requireComplete) {
       const seen = new Set()
