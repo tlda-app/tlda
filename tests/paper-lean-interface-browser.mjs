@@ -5,7 +5,8 @@
 // reader was, also after a reload; on a phone an opened card lies under no
 // citation link; a reopened claim's source goes Back to the latest place; a
 // refused source leaves the interface open; zoomed out on a phone, card
-// controls stay tappable inside their own cards, or the card zooms to itself.
+// controls stay tappable inside their own cards, or the card zooms to itself,
+// and no citation link is drawn over another or over a card's controls.
 // Run against the synthetic Lean interface paper
 // (tests/fixtures/lean-interface-paper), staged once per companion state.
 // node tests/paper-lean-interface-browser.mjs <site origin> <JSON {state: snapshot path}>
@@ -209,6 +210,16 @@ for (const [state, claims] of Object.entries(expected)) {
     await phoneZoom.goto(new URL('app.html', new URL(paths[state], origin)).href)
     await phoneZoom.waitForFunction(() => document.documentElement.dataset.paperReady === 'true')
     const [firstLabel, secondLabel] = Object.keys(claims)
+    // The margin's citation links, at the phone's opening zoom, before any
+    // card is open: none is drawn over another.
+    const linkBoxes = () => phoneZoom.evaluate(() => [...document.querySelectorAll('.paper-lean-citation')].map(link => {
+      const r = link.getBoundingClientRect()
+      return { label: link.dataset.label, box: { left: r.left, top: r.top, right: r.right, bottom: r.bottom } }
+    }).filter(({ box }) => box.right > 0 && box.left < innerWidth && box.bottom > 0 && box.top < innerHeight))
+    const crossing = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+    const linkOverlaps = links => links.flatMap((a, i) => links.slice(i + 1).filter(b => crossing(a.box, b.box)).map(b => `link ${a.label} overlaps link ${b.label}`))
+    const opening = await linkBoxes()
+    check(`${state}: at a phone's opening zoom, no citation link is drawn over another`, opening.length === Object.keys(claims).length && linkOverlaps(opening).length === 0, JSON.stringify(opening))
     await phoneZoom.locator(`.paper-lean-citation[data-label="${firstLabel}"]`).dispatchEvent('click')
     await phoneZoom.locator('.paper-lean-card-actions button', { hasText: /^Source$/ }).first().waitFor({ state: 'attached', timeout: 15000 })
     await phoneZoom.locator('.paper-lean-card-actions button', { hasText: /^Source$/ }).first().dispatchEvent('click')
@@ -227,7 +238,9 @@ for (const [state, claims] of Object.entries(expected)) {
         const top = onScreen ? document.elementFromPoint(cx, cy) : null
         return { text: control.textContent.trim().slice(0, 30), card, passage: !!control.closest('.paper-lean-passages'), box: r, onScreen, hit: !onScreen || top === control || control.contains(top) }
       }).filter(control => control.onScreen)
-      return { cards, controls, zoomTargets: [...document.querySelectorAll('.paper-lean-zoom')].map(target => target.dataset.card) }
+      const links = [...document.querySelectorAll('.paper-lean-citation')].map(link => ({ label: link.dataset.label, box: box(link) }))
+        .filter(({ box }) => box.right > 0 && box.left < innerWidth && box.bottom > 0 && box.top < innerHeight)
+      return { cards, controls, links, zoomTargets: [...document.querySelectorAll('.paper-lean-zoom')].map(target => target.dataset.card) }
     })
     const problems = view => {
       const found = []
@@ -241,21 +254,35 @@ for (const [state, claims] of Object.entries(expected)) {
       view.controls.forEach((a, i) => view.controls.slice(i + 1).forEach(b => {
         if (a.box.left < b.box.right && b.box.left < a.box.right && a.box.top < b.box.bottom && b.box.top < a.box.bottom) found.push(`${a.text}@${a.card.slice(-24)} overlaps ${b.text}@${b.card.slice(-24)}`)
       }))
+      // The margin's citation links: none over another, none over a card's controls.
+      found.push(...linkOverlaps(view.links))
+      for (const link of view.links) for (const control of view.controls) if (crossing(link.box, control.box)) found.push(`link ${link.label} covers ${control.text}@${control.card.slice(-24)}`)
       return found
     }
     // Zoom out in small steps, so each regime is passed through: full size,
     // scaled to the card, and hidden.
     const steps = []
+    // Pan so the page's edge, its links and the cards are all on screen: the
+    // links sit just left of the cards.
     await phoneZoom.mouse.move(195, 420)
+    for (let i = 0; i < 20; i++) {
+      const left = await phoneZoom.evaluate(() => Math.min(...[...document.querySelectorAll('.paper-lean-citation')].map(link => link.getBoundingClientRect().left)))
+      if (left >= 8) break
+      await phoneZoom.mouse.wheel(Math.max(-120, left - 8), 0)
+      await phoneZoom.waitForTimeout(120)
+    }
+    // The wheel zooms where it lands on the canvas itself, below the page
+    // and the cards: over a page or a card it lands in that frame instead.
+    await phoneZoom.mouse.move(300, 800)
     for (let step = 0; step < 80; step++) {
       if (step) { await phoneZoom.keyboard.down('Control'); await phoneZoom.mouse.wheel(0, 12); await phoneZoom.keyboard.up('Control'); await phoneZoom.waitForTimeout(120) }
       const view = await layout()
       const zoom = await phoneZoom.evaluate(() => new DOMMatrix(getComputedStyle(document.querySelector('.tl-html-layer')).transform).a)
-      steps.push({ step, zoom: Math.round(zoom * 1000) / 1000, controls: view.controls.length, scaled: view.controls.filter(control => control.box.h < 25.5).length, zoomTargets: view.zoomTargets.length, problems: problems(view) })
+      steps.push({ step, zoom: Math.round(zoom * 1000) / 1000, controls: view.controls.length, links: view.links.length, scaled: view.controls.filter(control => control.box.h < 25.5).length, zoomTargets: view.zoomTargets.length, problems: problems(view) })
       if (view.zoomTargets.length >= 2) break
     }
     check(`${state}: zoomed out on a phone, every card control is its own tappable target inside its own card`, steps.every(step => step.problems.length === 0), JSON.stringify(steps.filter(step => step.problems.length)))
-    check(`${state}: zooming out passes through controls scaled to their card`, steps.some(step => step.scaled > 0), JSON.stringify(steps.map(({ step, zoom, controls, scaled, zoomTargets }) => ({ step, zoom, controls, scaled, zoomTargets }))))
+    check(`${state}: zooming out passes through controls scaled to their card, with the links on screen`, steps.some(step => step.scaled > 0) && steps.every(step => step.zoomTargets === 2 || step.links > 0), JSON.stringify(steps.map(({ step, zoom, controls, links, scaled, zoomTargets }) => ({ step, zoom, controls, links, scaled, zoomTargets }))))
     const hidden = steps.find(step => step.zoomTargets > 0)
     check(`${state}: a card too small for its controls becomes one target that zooms to it`, hidden, JSON.stringify(steps.map(({ step, zoom, controls, zoomTargets }) => ({ step, zoom, controls, zoomTargets }))))
     const target = (await layout()).zoomTargets[0]

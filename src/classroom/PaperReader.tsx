@@ -368,6 +368,21 @@ function citationGroups(pages: LoadedPage[]) {
   return [...byPlace.entries()]
 }
 
+// A citation link is one 20 px line. Groups closer than that on screen, at
+// the current zoom, are drawn as one group, side by side, as citations of
+// one passage are: no link is ever drawn over another.
+const LINK_HEIGHT = 20
+type CitationPoint = ReturnType<typeof citationGroups>[number][1][number]
+function closeGroupsMerged(groups: ReturnType<typeof citationGroups>, zoom: number) {
+  const merged: [string, CitationPoint[]][] = []
+  for (const [place, group] of [...groups].sort((a, b) => a[1][0].y - b[1][0].y)) {
+    const last = merged.at(-1)
+    if (last && last[1][0].page === group[0].page && (group[0].y - last[1][0].y) * zoom < LINK_HEIGHT) last[1].push(...group)
+    else merged.push([place, [...group]])
+  }
+  return merged
+}
+
 // Where a card opens: 96 past the paper's right edge and, at the zoom it opens
 // at, past the widest group of citation links too. The links keep their screen
 // size at any zoom, so on a narrow screen, zoomed out, 96 alone put the card
@@ -377,7 +392,7 @@ function besidePaper(editor: Editor, paper: Paper, pages: LoadedPage[]) {
   const edge = Math.max(...pages.map(page => page.x + page.w))
   const layer = document.querySelector('.paper-reader .paper-lean-citations')
   let widest = 0
-  for (const [, group] of layer ? citationGroups(pages) : []) {
+  for (const [, group] of layer ? closeGroupsMerged(citationGroups(pages), editor.getZoomLevel()) : []) {
     const probe = document.createElement('div')
     probe.className = 'paper-lean-citation-group'
     probe.style.visibility = 'hidden'
@@ -400,13 +415,15 @@ function besidePaper(editor: Editor, paper: Paper, pages: LoadedPage[]) {
 function LeanCitations({ editor, paper, pages, refused, onOpen }: { editor: Editor; paper: Paper; pages: LoadedPage[]; refused: Record<string, string>; onOpen: (page: LoadedPage, entry: ReadingEntry) => void }) {
   // Read so the links re-render when the camera moves.
   useValue('paper camera', () => editor.getCamera(), [editor])
+  const zoom = useValue('paper zoom', () => editor.getZoomLevel(), [editor])
   const groups = useMemo(() => citationGroups(pages), [pages])
   const { w: viewportWidth, h: viewportHeight } = editor.getViewportScreenBounds()
-  return <div className="paper-lean-citations" aria-label="Lean citations">{groups.map(([place, group]) => {
+  return <div className="paper-lean-citations" aria-label="Lean citations">{closeGroupsMerged(groups, zoom).map(([place, group]) => {
     const at = editor.pageToViewport({ x: group[0].x, y: group[0].y })
     // Off screen, a citation leaves the tab order: Tab never lands on something unseen.
     const inView = at.y - 10 >= 0 && at.y + 10 <= viewportHeight && at.x + 4 < viewportWidth
-    return <CitationGroup key={place} left={at.x + 4} top={at.y - 10} viewportWidth={viewportWidth}>{group.map(point =>
+    // Keyed by its members: a group whose members change is measured afresh.
+    return <CitationGroup key={`${place}:${group.map(point => point.key).join(',')}`} left={at.x + 4} top={at.y - 10} viewportWidth={viewportWidth}>{group.map(point =>
       <CitationLink key={point.key} entry={point.entry} name={paper.references[point.entry.label]?.name || null} tabbable={inView}
         refusal={refused[`${point.page.file}#${point.entry.path}:${point.entry.startLine}`] || null}
         onOpen={() => onOpen(point.page, point.entry)} />)}</CitationGroup>
