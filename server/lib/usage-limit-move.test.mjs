@@ -52,3 +52,20 @@ test('an agent that is not limited, or an unavailable other account, is offered 
   const noToken = { ...choices, accounts: [{ name: 'max', available: true }, { name: 'team', available: false, reason: 'no OAuth token' }] }
   assert.equal(usageLimitMoveTarget({ agent, choices: noToken }), null)
 })
+
+// An agent whose daemon reports no recorded account is no evidence about any
+// account, and is offered nothing: there is no known account to move it from.
+test('a reply with no recorded account says nothing about any account and offers nothing', async () => {
+  const unrecorded = { ok: false, harness: 'claude', accounts: [], current: null, error: 'other has no recorded Claude account' }
+  const limited = await limitedAccounts([{ id: 'fleet:other', usage_limit: limit }], async () => unrecorded)
+  assert.equal(limited.size, 0)
+  assert.equal(usageLimitMoveTarget({ agent, choices: unrecorded }), null)
+  // Even a reply that still lists accounts is not read past its error.
+  assert.equal(usageLimitMoveTarget({ agent, choices: { ...choices, ok: false, current: 'max', error: 'x' } }), null)
+})
+
+test('the limit is attributed to the limited agent\'s recorded account', async () => {
+  const limited = await limitedAccounts([{ id: 'fleet:on-team', usage_limit: limit }], async () => ({ ...choices, current: 'team' }))
+  assert.deepEqual([...limited], ['team'])
+  assert.equal(usageLimitMoveTarget({ agent: { id: 'fleet:on-team', usage_limit: limit }, choices: { ...choices, current: 'team' }, limited }), 'max')
+})

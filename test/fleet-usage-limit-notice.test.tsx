@@ -168,3 +168,17 @@ test('an account that changed before the click reports the unchanged result', as
     assert.doesNotMatch(view.host.textContent || '', /restarted/)
   } finally { await view.unmount() }
 })
+
+test('an agent with no recorded account gets no move offer, and the notice says why', async () => {
+  const error = 'limited has no recorded Claude account: its mint mint-l has no claudeCenter in launch_recipe, so the account it runs on is unknown. It is not inferred from the default account.'
+  const view = await mount({
+    target: LIMITED,
+    loadOffer: async () => ({ ok: false, error, usage_limit_move: null }),
+    move: async () => assert.fail('nothing to move to'),
+  })
+  try {
+    assert.match(view.host.textContent || '', /hit its usage limit/i)
+    assert.equal(view.host.querySelector('[role="button"]'), null, 'no move is offered')
+    assert.equal(view.host.querySelector('.fleet-dead-reanimate-status')?.textContent, `No account move can be offered: ${error}`)
+  } finally { await view.unmount() }
+})

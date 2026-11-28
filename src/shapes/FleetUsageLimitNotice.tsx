@@ -17,6 +17,9 @@ const observationTime = new Intl.DateTimeFormat(undefined, {
 
 export function FleetUsageLimitNotice({ target, loadOffer, move }: FleetUsageLimitNoticeProps) {
   const [offer, setOffer] = useState<{ key: string; account: string } | null>(null)
+  // Why no account can be offered, when the owning daemon says so: an agent
+  // with no recorded account has no known current account to move away from.
+  const [offerError, setOfferError] = useState<{ key: string; message: string } | null>(null)
   const [moveState, setMoveState] = useState<MoveState | null>(null)
   const targetId = target?.id
   const targetKey = target ? `${target.id}\n${target.at}` : ''
@@ -24,8 +27,10 @@ export function FleetUsageLimitNotice({ target, loadOffer, move }: FleetUsageLim
     if (!targetId) return
     let live = true
     loadOffer(targetId).then(reply => {
-      if (live) setOffer(reply?.usage_limit_move && reply.ok !== false ? { key: targetKey, account: reply.usage_limit_move } : null)
-    }).catch(() => { if (live) setOffer(null) })
+      if (!live) return
+      setOffer(reply?.usage_limit_move && reply.ok !== false ? { key: targetKey, account: reply.usage_limit_move } : null)
+      setOfferError(reply?.ok === false && reply.error ? { key: targetKey, message: reply.error } : null)
+    }).catch(() => { if (live) { setOffer(null); setOfferError(null) } })
     return () => { live = false }
   }, [targetKey, targetId, loadOffer])
 
@@ -33,6 +38,7 @@ export function FleetUsageLimitNotice({ target, loadOffer, move }: FleetUsageLim
   const activeMove = !target || moveState?.key === targetKey ? moveState : null
   if (!target && (!activeMove || activeMove.state === 'error')) return null
   const account = target && offer?.key === targetKey ? offer.account : null
+  const noOffer = target && offerError?.key === targetKey ? offerError.message : null
   const observed = target ? Date.parse(target.at) : NaN
 
   const trigger = async () => {
@@ -82,6 +88,7 @@ export function FleetUsageLimitNotice({ target, loadOffer, move }: FleetUsageLim
           >move to {account}?</span>
         </>
       )}
+      {!account && !activeMove && noOffer && <span className="fleet-dead-reanimate-status">No account move can be offered: {noOffer}</span>}
       {activeMove && <span className="fleet-dead-reanimate-status">{activeMove.message}</span>}
     </div>
   )

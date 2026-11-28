@@ -3,7 +3,7 @@ import test from 'node:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { claudeAccounts, claudeAccountConfigRoots, claudeCenterChoices, counterpartConfigDirs, readClaudeCenter, resolveClaudeCenterLaunch, resolveMintClaudeCenter, validateClaudeCenter } from './claude-center.mjs'
+import { claudeAccounts, claudeAccountConfigRoots, claudeCenterChoices, claudeLaneAccount, counterpartConfigDirs, readClaudeCenter, resolveClaudeCenterLaunch, resolveMintClaudeCenter, validateClaudeCenter } from './claude-center.mjs'
 import { buildCmd } from './harness/claude.mjs'
 
 function fixture(t, { center = 'team', teamLane = true, token = 'team-token-value', maxToken = 'max-token-value' } = {}) {
@@ -281,4 +281,14 @@ default: example
   assert.equal(readClaudeCenter(home, launch.accounts), 'max')
   writeFileSync(path.join(home, '.tlda', 'centers', 'current'), 'team\n')
   assert.equal(readClaudeCenter(home, launch.accounts), 'team')
+})
+
+test('claudeLaneAccount names the account whose config root holds a lane, or null', () => {
+  const home = mkdtempSync(path.join(tmpdir(), 'claude-lane-account-'))
+  const accounts = { claude: { default: 'max', values: { max: { configRoot: '~/max', token: '~/max.token' }, team: { configRoot: '~/team', token: '~/team.token' } } } }
+  assert.equal(claudeLaneAccount(path.join(home, 'team', 'app'), { accounts, home }), 'team')
+  assert.equal(claudeLaneAccount(path.join(home, 'max', 'app'), { accounts, home }), 'max')
+  assert.equal(claudeLaneAccount(path.join(home, 'elsewhere', 'app'), { accounts, home }), null)
+  assert.equal(claudeLaneAccount(undefined, { accounts, home }), null)
+  rmSync(home, { recursive: true, force: true })
 })

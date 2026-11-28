@@ -53,7 +53,7 @@
  */
 
 import { retiredRefusal } from '../daemon/retired-refusal.mjs'
-import { claudeAccountApplies, resolveMintClaudeCenter } from '../agent-launch/claude-center.mjs'
+import { claudeAccountApplies, claudeLaneAccount, resolveMintClaudeCenter } from '../agent-launch/claude-center.mjs'
 import { agentAccountChoices, mintForPerson, recordWakeClaudeCenter, resolveWakeClaudeCenter } from '../daemon/wake-center.mjs'
 import { createRestart } from '../daemon/restart-core.mjs'
 import { readAppSurface } from '../daemon/app-surface.mjs'
@@ -2310,8 +2310,11 @@ async function rpcMint(params = {}) {
   }
   // Whose agent this is, and so which Claude account a new Claude agent bills:
   // an explicit account, else that person's (accounts.claude.people), else the
-  // default. Only an explicit or a person's account is recorded; a default
-  // mint keeps following the default, as before.
+  // default. The account is recorded whenever one applies, the default
+  // included, so the agent's account is a fact of its mint and not a reading of
+  // the default switch (which the owner flips). A default mint records it only
+  // when the lane is under a declared account: there the launch picks the same
+  // tree either way, and elsewhere no account applies to it.
   const forPerson = mintForPerson({
     requestedFor: params.for,
     requester,
@@ -2324,7 +2327,9 @@ async function rpcMint(params = {}) {
   })
     ? resolveMintClaudeCenter({ requestedCenter: params.claudeCenter, forPerson, accounts: spawnConfig.accounts })
     : { center: params.claudeCenter, source: params.claudeCenter === undefined ? 'default' : 'explicit' }
-  const mintClaudeCenter = mintCenter.source === 'default' ? undefined : mintCenter.center
+  const mintClaudeCenter = mintCenter.source !== 'default' ? mintCenter.center
+    : mintCenter.center !== undefined && claudeLaneAccount(spawnConfig.agentConfigDir, { accounts: spawnConfig.accounts }) ? mintCenter.center
+      : undefined
   const failIfNotFresh = !!params.failIfNotFresh || !!params.fail_if_not_fresh
   let preReservedBotFleetId = null
   const cleanupPreReservedBotSeat = async reason => {

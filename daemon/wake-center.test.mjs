@@ -49,8 +49,8 @@ test('the agents panel is offered the accounts whose tokens are readable, and th
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wake-center-'))
   fs.mkdirSync(path.join(home, '.claude'), { recursive: true })
   fs.writeFileSync(path.join(home, '.claude', '.fleet-oauth-token'), 'max-token')
-  let choices = agentAccountChoices({ facts, home })
-  assert.equal(choices.current, 'max', 'no selection and no current file runs on max')
+  let choices = agentAccountChoices({ facts: { ...facts, launchRecipe: { ...facts.launchRecipe, claudeCenter: 'max' } }, home })
+  assert.equal(choices.current, 'max', 'the recorded account')
   assert.deepEqual(choices.accounts.map(row => [row.name, row.available]), [['max', true], ['team', false]])
   assert.match(choices.accounts[1].reason, /no OAuth token readable/)
   fs.mkdirSync(path.join(home, '.tlda', 'centers', 'team'), { recursive: true })
@@ -61,5 +61,41 @@ test('the agents panel is offered the accounts whose tokens are readable, and th
   const codex = agentAccountChoices({ facts: { ...facts, processState: { harness: 'codex' }, launchRecipe: { kind: 'codex' } }, home })
   assert.deepEqual(codex.accounts, [])
   assert.match(codex.reason, /Claude-native session/)
+  fs.rmSync(home, { recursive: true, force: true })
+})
+
+// The account an agent runs on is the one its mint or last move recorded. It
+// used to fall back to the default switch, which the owner flips: after a flip
+// to max, an agent minted on team was reported on max, and a usage-limit move
+// offered it team, the account it was limited on.
+test('the current account is the recorded one, whatever the default switch says now', async () => {
+  const fs = await import('node:fs')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  const { agentAccountChoices } = await import('./wake-center.mjs')
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wake-center-'))
+  fs.mkdirSync(path.join(home, '.tlda', 'centers'), { recursive: true })
+  fs.writeFileSync(path.join(home, '.tlda', 'centers', 'current'), 'max\n')
+  const choices = agentAccountChoices({ facts: { ...facts, launchRecipe: { ...facts.launchRecipe, claudeCenter: 'team' } }, home })
+  assert.equal(choices.ok, true)
+  assert.equal(choices.current, 'team')
+  fs.rmSync(home, { recursive: true, force: true })
+})
+
+test('an agent with no recorded account is an explicit error naming it, not a reading of the default', async () => {
+  const fs = await import('node:fs')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  const { agentAccountChoices } = await import('./wake-center.mjs')
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wake-center-'))
+  fs.mkdirSync(path.join(home, '.tlda', 'centers'), { recursive: true })
+  fs.writeFileSync(path.join(home, '.tlda', 'centers', 'current'), 'team\n')
+  const unrecorded = { ...facts, friendlyName: 'worker-a', fleetId: 'fleet:worker-a', mintId: 'mint-a' }
+  const choices = agentAccountChoices({ facts: unrecorded, home })
+  assert.equal(choices.ok, false)
+  assert.equal(choices.current, null, 'no account is guessed')
+  assert.deepEqual(choices.accounts, [], 'no move is offered from an unknown account')
+  assert.match(choices.error, /^worker-a has no recorded Claude account: its mint mint-a has no claudeCenter in launch_recipe/)
+  assert.match(choices.error, /not inferred from the default account/)
   fs.rmSync(home, { recursive: true, force: true })
 })

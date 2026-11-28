@@ -113,7 +113,7 @@ export async function runMoveAccountLifecycle({
   const label = agent?.friendly_name || agent?.id || 'agent'
   const choice = (choices?.accounts || []).find(row => row.name === account)
   if (!choice) {
-    throw new Error(`${label} cannot move to account "${account}": ${choices?.reason || `${daemonKey} offers ${(choices?.accounts || []).map(row => row.name).join(', ') || 'no accounts'}`}`)
+    throw new Error(`${label} cannot move to account "${account}": ${choices?.error || choices?.reason || `${daemonKey} offers ${(choices?.accounts || []).map(row => row.name).join(', ') || 'no accounts'}`}`)
   }
   if (!choice.available) {
     throw new Error(`account "${account}" is unavailable on ${daemonKey}: ${choice.reason}`)

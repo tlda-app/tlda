@@ -1,4 +1,4 @@
-import { claudeCenterChoices, readClaudeCenter, validateClaudeCenter } from '../agent-launch/claude-center.mjs'
+import { claudeCenterChoices, validateClaudeCenter } from '../agent-launch/claude-center.mjs'
 
 function accountSelectionRefusal(facts) {
   const recipe = facts?.launchRecipe
@@ -28,16 +28,30 @@ export function resolveWakeClaudeCenter({ facts, requestedCenter, accounts } = {
 }
 
 // What the agents panel offers for one agent: the accounts it can be moved to
-// and the one it runs on now. An agent with no explicit selection runs on the
-// configured default account, so that is what it reports.
+// and the one it runs on now, which is the account its mint or its last move
+// recorded. It is never read from the configured default: that is a switch the
+// owner flips, so after a flip it named the other account, and the usage-limit
+// offer proposed moving a limited agent back onto the account it was limited
+// on. An agent with no recorded account is an error, not a guess.
 export function agentAccountChoices({ facts, home, accounts } = {}) {
   const refusal = accountSelectionRefusal(facts)
   if (refusal) return { ok: true, harness: facts?.processState?.harness || facts?.launchRecipe?.kind || null, accounts: [], current: null, reason: refusal }
+  const current = facts.launchRecipe.claudeCenter
+  if (!current) {
+    const who = facts.friendlyName || facts.fleetId || facts.mintId || 'this agent'
+    return {
+      ok: false,
+      harness: 'claude',
+      accounts: [],
+      current: null,
+      error: `${who} has no recorded Claude account: its mint ${facts.mintId || '(unknown)'} has no claudeCenter in launch_recipe, so the account it runs on is unknown. It is not inferred from the default account.`,
+    }
+  }
   return {
     ok: true,
     harness: 'claude',
     accounts: claudeCenterChoices(home, accounts),
-    current: facts.launchRecipe.claudeCenter || readClaudeCenter(home, accounts),
+    current,
   }
 }
 

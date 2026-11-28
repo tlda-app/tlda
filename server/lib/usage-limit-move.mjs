@@ -16,14 +16,14 @@ export function limitEvidenceAgents(agents, excludeId) {
 }
 
 // The accounts that limited agents are on now, read from each agent's owning
-// daemon (`agent-accounts`). An agent whose daemon cannot answer says nothing
-// about any account.
+// daemon (`agent-accounts`). An agent whose daemon cannot answer, or that has
+// no recorded account, says nothing about any account.
 export async function limitedAccounts(agents, accountsFor) {
   const names = new Set()
   await Promise.all(agents.map(async agent => {
     try {
-      const current = (await accountsFor(agent))?.current
-      if (current) names.add(current)
+      const reply = await accountsFor(agent)
+      if (reply?.ok !== false && reply?.current) names.add(reply.current)
     } catch { /* unanswered: no evidence */ }
   }))
   return names
@@ -34,7 +34,7 @@ export async function limitedAccounts(agents, accountsFor) {
 // session to resume, so it cannot move.
 export function usageLimitMoveTarget({ agent, choices, limited = new Set() }) {
   if (!agent?.usage_limit || agent.dead || agent.human) return null
-  if (!choices?.accounts?.length || !choices.current) return null
+  if (choices?.ok === false || !choices?.accounts?.length || !choices.current) return null
   return choices.accounts.find(choice => choice.name !== choices.current
     && choice.available && !limited.has(choice.name))?.name || null
 }

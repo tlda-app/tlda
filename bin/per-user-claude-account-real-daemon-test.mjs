@@ -5,7 +5,7 @@
 // same fleet-socket spawn a browser uses:
 //   dan-test   -> mapped to `beta`: launches in beta's lane tree with beta's
 //                 token, and the mint records `for` and `claudeCenter: beta`;
-//   skip-test  -> unmapped: launches on the default as before, records no account;
+//   skip-test  -> unmapped: launches on the default and records it;
 //   ghost-test -> mapped to an undeclared account: refused, by name.
 // The minted Claude processes cannot authenticate with the fake tokens; the
 // test reads what was launched and recorded, then kills them.
@@ -325,10 +325,10 @@ jsonlTailIdleSeconds: 600
   const skipSession = skip.processState?.tmux_session || skip.processState?.tmuxSession
   if (skipSession) tmuxSessions.add(skipSession)
   assert.equal(skip.launchRecipe?.for, PEOPLE.skip)
-  assert.equal(skip.launchRecipe?.claudeCenter, undefined, 'an unmapped mint records no account and follows the default')
+  assert.equal(skip.launchRecipe?.claudeCenter, 'alpha', 'an unmapped mint records the default account it was minted on')
   const skipEnv = await skipEnvRead
   assert.equal(skipEnv?.CLAUDE_CONFIG_DIR, `${ACCOUNTS_DIR}/alpha/app/claude`, `an unmapped agent runs on the default lane: ${JSON.stringify(skipEnv)}`)
-  console.log('PASS: an unmapped person\'s mint launched on the default account, as before')
+  console.log('PASS: an unmapped person\'s mint launched on the default account and recorded it')
 
   // A person mapped to an account that is not declared: refused by name. The
   // spawn answers at once and the mint runs after; the daemon's record of the

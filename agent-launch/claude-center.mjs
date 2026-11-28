@@ -137,6 +137,13 @@ export function counterpartConfigDirs(agentConfigDir, { accounts, home = os.home
   return list.values.filter(account => account !== lane.account).map(account => path.join(account.configRoot, lane.relative))
 }
 
+// The account whose config root holds this lane, or null when the lane is not
+// under any declared account (no account applies to a launch from it).
+export function claudeLaneAccount(agentConfigDir, { accounts, home = os.homedir() } = {}) {
+  if (typeof agentConfigDir !== 'string' || !agentConfigDir) return null
+  return laneOf(agentConfigDir, claudeAccounts({ accounts, home }))?.account.name || null
+}
+
 // Every account's config root, for scans that look in all lanes.
 export function claudeAccountConfigRoots({ accounts, home = os.homedir() } = {}) {
   return claudeAccounts({ accounts, home }).values.map(account => account.configRoot)
