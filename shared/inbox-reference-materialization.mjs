@@ -200,21 +200,27 @@ export async function readerFetchAttachment(att, ref, { serverUrl, fetcher = glo
   // refusal should say what it saw. The rest of the URL is never echoed.
   if (target.origin !== origin) return { error: `the attachment is on ${target.origin}, not this reader's fleet server ${origin}; not fetched` }
   if (target.pathname !== '/api/file' || target.username || target.password) return { error: 'the attachment is not a fleet-server upload; not fetched' }
-  if (Number(att.size) > MATERIALIZATION_MAX_BYTES) return { error: `attachment exceeds max size (${att.size} > ${MATERIALIZATION_MAX_BYTES})` }
+  // The size the sender recorded, when it is a byte count. Anything else (a
+  // string that is not a number, a negative number) is no size at all: read
+  // as NaN it passed every size comparison, so the streamed cap below never
+  // tripped and an unannounced body was buffered whole.
+  const recorded = att.size == null || att.size === '' ? NaN : Number(att.size)
+  const recordedSize = Number.isFinite(recorded) && recorded >= 0 ? recorded : null
+  if (recordedSize != null && recordedSize > MATERIALIZATION_MAX_BYTES) return { error: `attachment exceeds max size (${recordedSize} > ${MATERIALIZATION_MAX_BYTES})` }
   // Already verified on this machine (an earlier read): no second download.
   let dest = null
   try { dest = buildInboxRefPath({ root, sourceAgent, date: eventTimestamp, eventId, name: att.name }) } catch {}
   if (dest) {
     try {
       const existing = fs.readFileSync(dest)
-      if (sha256Buffer(existing) === att.sha256 && (att.size == null || existing.length === Number(att.size))) {
+      if (sha256Buffer(existing) === att.sha256 && (recordedSize == null || existing.length === recordedSize)) {
         return { localPath: dest, path: dest, size: existing.length, hash: att.sha256, sha256: att.sha256, attachment_id: att.id }
       }
     } catch {}
   }
   // One deadline for the request and the body, scaled to the file: the
   // caller's ordinary 10 s request timeout would cut off a large body.
-  const limit = att.size != null ? Number(att.size) : MATERIALIZATION_MAX_BYTES
+  const limit = recordedSize ?? MATERIALIZATION_MAX_BYTES
   const signal = AbortSignal.timeout(readerFetchTimeoutMs(limit))
   let res
   try {
@@ -228,9 +234,9 @@ export async function readerFetchAttachment(att, ref, { serverUrl, fetcher = glo
     return { error: `fetch from the fleet server failed: HTTP ${res.status}${res.status === 404 ? ' (the upload is no longer on the server)' : ''}` }
   }
   const announced = Number(res.headers?.get?.('content-length') || 0)
-  if (announced > MATERIALIZATION_MAX_BYTES || (att.size != null && announced && announced !== Number(att.size))) {
+  if (announced > MATERIALIZATION_MAX_BYTES || (recordedSize != null && announced && announced !== recordedSize)) {
     await res.body?.cancel?.().catch(() => {})
-    return { error: `attachment size mismatch before download (sender said ${att.size ?? 'nothing'} bytes, server announced ${announced})` }
+    return { error: `attachment size mismatch before download (sender said ${recordedSize ?? 'nothing'} bytes, server announced ${announced})` }
   }
   // Streamed, and abandoned as soon as it passes the size the sender recorded
   // (or the cap), whether or not the server announced a length.
@@ -250,7 +256,7 @@ export async function readerFetchAttachment(att, ref, { serverUrl, fetcher = glo
   }
   try {
     const bytes = Buffer.concat(chunks)
-    return await materializeAttachmentBytes({ bytes, eventId, eventTimestamp, attachmentId: att.id, sourceAgent, name: att.name, expectedSha256: att.sha256, expectedSize: att.size, root })
+    return await materializeAttachmentBytes({ bytes, eventId, eventTimestamp, attachmentId: att.id, sourceAgent, name: att.name, expectedSha256: att.sha256, expectedSize: recordedSize, root })
   } catch (error) {
     return { error: error.message }
   }

@@ -170,6 +170,31 @@ test('a body with no announced length is abandoned as soon as it passes the reco
   } finally { respond = () => new Response(bytes) }
 })
 
+// A recorded size that is not a byte count is no recorded size: the 25 MiB
+// cap bounds the download. Read as NaN it passed every size comparison and the
+// whole unannounced body was buffered before anything rejected it.
+for (const size of ['abc', -1]) {
+  test(`a recorded size of ${JSON.stringify(size)} is no size: an unannounced 40 MiB body stops at the 25 MiB cap`, async () => {
+    fetched.length = 0
+    const chunk = new Uint8Array(1024 * 1024)
+    let pulled = 0
+    respond = () => new Response(new ReadableStream({ pull(c) { if (pulled >= 40) return c.close(); pulled++; c.enqueue(chunk) } }, { highWaterMark: 0 }))
+    try {
+      const resolved = await resolveInboxMessage(await event(readerFetchRef, 9112, { att: { name: 'unsized.bin', size } }), resolvers)
+      assert.match(JSON.stringify(resolved), /unsized\.bin \(not delivered: attachment exceeds its recorded size during download \(more than 26214400 bytes received\)/)
+      assert.ok(pulled <= 27, `kept reading past the cap: ${pulled} MiB pulled of 40`)
+      assert.equal(refsFiles().some(e => e.name === 'unsized.bin'), false)
+    } finally { respond = () => new Response(bytes) }
+  })
+}
+
+test('a recorded size that is not a byte count does not stop a file within the cap from being delivered', async () => {
+  fetched.length = 0
+  const resolved = await resolveInboxMessage(await event(readerFetchRef, 9113, { att: { name: 'unsized-small.bin', size: 'abc' } }), resolvers)
+  assert.doesNotMatch(JSON.stringify(resolved), /unsized-small\.bin \(not delivered/, JSON.stringify(resolved))
+  assert.equal(refsFiles().some(e => e.name === 'unsized-small.bin'), true)
+})
+
 test('the reader fetch carries its own size-scaled deadline, not the 10 s request timeout', async () => {
   const { readerFetchTimeoutMs } = await import('../shared/inbox-reference-materialization.mjs')
   fetched.length = 0
