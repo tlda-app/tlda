@@ -77,7 +77,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path'
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 
 import { scanMarkdownDeps } from './markdown-deps.mjs'
-import { BOOK_NAMES, METADATA_NAMES, QUARTO_NAMES, bookRootsFrom, findQuartoProjectConfig, findQuartoProjectConfigSync, isAnyProjectConfig, metadataChainFor } from './quarto-project-config.mjs'
+import { BOOK_NAMES, METADATA_NAMES, QUARTO_NAMES, bookRootsFrom, executesFromProjectRoot, findQuartoProjectConfig, findQuartoProjectConfigSync, isAnyProjectConfig, metadataChainFor } from './quarto-project-config.mjs'
 import { isQuartoRenderOutput, isSourceFilePath } from './source-manifest.mjs'
 
 const QMD_PROFILE_NAMES = ['_quarto-slides.yml', '_quarto-slides.yaml', '_quarto-supplemental.yml', '_quarto-supplemental.yaml']
@@ -371,16 +371,21 @@ export class DocClosureBuilder {
   // an included file's text is pasted into the including document, so its
   // relative refs, and the chunks R runs, resolve from the including
   // document's directory. Each queue entry carries that base; an include
-  // inherits it, the seed document starts from its own directory.
+  // inherits it, the seed document starts from its own directory. R runs
+  // there too, or at the project root under execute-dir: project
+  // (executesFromProjectRoot, shared with project sync). A file is walked once
+  // per (file, base): from two bases it names different files.
   contentWalk() {
     const visited = new Set()
+    const runsFromRoot = executesFromProjectRoot(this.root)
     const queue = [{ rel: this.doc, base: dirname(normalizeRel(this.doc)) }]
     while (queue.length > 0) {
       const entry = queue.shift()
       const current = normalizeRel(entry.rel)
       const base = entry.base
-      if (!current || visited.has(current)) continue
-      visited.add(current)
+      const runDir = runsFromRoot ? '.' : base
+      if (!current || visited.has(`${current}\0${base}`)) continue
+      visited.add(`${current}\0${base}`)
       const currentAbs = join(this.root, current)
       if (!existsSync(currentAbs) || !statSync(currentAbs).isFile()) {
         this.missing.push({ from: '(seed)', ref: current, path: current })
@@ -396,8 +401,8 @@ export class DocClosureBuilder {
         // A chunk's literal data read (scanMarkdownDeps' RECOGNISED_READ_FUNCTIONS,
         // the one list) follows the chunk-data rule: a missing file warns. A
         // sourced script is code and stays a content reference, fatal when missing.
-        if (dep.kind === 'exec' && dep.readFunction !== 'source') this.followChunkDataRef(current, dep.ref, base)
-        else this.followContentRef(current, dep.ref, queue, true, base, dep.kind)
+        if (dep.kind === 'exec' && dep.readFunction !== 'source') this.followChunkDataRef(current, dep.ref, runDir)
+        else this.followContentRef(current, dep.ref, queue, true, dep.kind === 'exec' ? runDir : base, dep.kind)
       }
       for (const dep of wide) {
         if (narrowRefs.has(dep.ref)) continue
@@ -408,11 +413,9 @@ export class DocClosureBuilder {
         if (MARKDOWN_EXT.test(bare)) continue
         this.followContentRef(current, dep.ref, queue, false, base, dep.kind)
       }
-      // Already root-relative, resolved beside the file it reads. That is where
-      // R runs only when the file is read from its own directory; an included
-      // file's fenced source() calls arrive above as exec deps, read from the
-      // including document's base.
-      for (const sourced of base === dirname(current) ? this.deps.qmdChunkSourcedFiles(current, this.root) : []) {
+      // Root-relative, resolved from the directory R runs in (inline
+      // `r source(...)` included, which the fenced scan above does not see).
+      for (const sourced of this.deps.qmdChunkSourcedFiles(current, this.root, runDir)) {
         const refPath = normalizeRel(sourced)
         if (!refPath || refPath.startsWith('../')) continue
         let realAbs

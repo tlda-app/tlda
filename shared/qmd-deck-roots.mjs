@@ -125,12 +125,15 @@ export function qmdDeckRenderRoots(dir, addLog = () => {}) {
 // generality it does not have is how the next person stops checking.
 const CHUNK_SOURCE_CALL = /(?:^|[^\w.])source\s*\(\s*(['"])([^'"]+)\1/g
 
-export function qmdChunkSourcedFiles(documentPath, projectDir) {
+// `runDir` is the project-relative directory R runs the document in: its own
+// directory by default; for an included file, the including document's (or the
+// project root under execute-dir: project).
+export function qmdChunkSourcedFiles(documentPath, projectDir, runDir = dirname(documentPath)) {
   const abs = join(projectDir, documentPath)
   if (!existsSync(abs)) return []
   const found = []
   for (const [, , ref] of readFileSync(abs, 'utf8').matchAll(CHUNK_SOURCE_CALL)) {
-    const rel = relative(projectDir, join(dirname(abs), ref)).replace(/\\/g, '/')
+    const rel = relative(projectDir, join(projectDir, runDir, ref)).replace(/\\/g, '/')
     if (!rel || rel.startsWith('../')) continue
     found.push(rel)
   }

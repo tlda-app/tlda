@@ -18,8 +18,7 @@ import os from 'os'
 import fs from 'fs'
 import { readFile, realpath, stat } from 'fs/promises'
 import { MARKDOWN_DEPENDENCY_EXTENSIONS } from './source-manifest.mjs'
-import { findQuartoProjectConfigSync } from './quarto-project-config.mjs'
-import YAML from 'yaml'
+import { executesFromProjectRoot } from './quarto-project-config.mjs'
 
 const MD_IMAGE_RE = /!\[[^\]]*\]\(([^)]+)\)/g
 const MD_LINK_RE = /(?<!!)\[[^\]]*\]\(([^)]+)\)/g
@@ -180,8 +179,9 @@ export function scanMarkdownDeps(content, baseDir, { includeNavigationLinks = tr
   // document's directory, while a linked document is its own page with its own base.
   collect(QUARTO_INCLUDE_RE, 'include')
   // The chunk pass retains the recognized function as well as its literal path.
-  // Tagged `exec`: an execution-time read resolves against the project root,
-  // not the document, and the closure needs the kind to tell them apart.
+  // Tagged `exec`: an execution-time read resolves where R runs (the rendered
+  // document's directory, or the root under execute-dir: project; see
+  // executesFromProjectRoot), not beside the file, and callers need the kind.
   for (const block of fencedCodeBlocks(content)) {
     deps.push(...scanReadDeps(block, baseDir, seen, sources))
   }
@@ -232,46 +232,6 @@ function isReferencedAsset(targetRel) {
   return MARKDOWN_DEPENDENCY_EXTENSIONS.has(path.extname(targetRel).toLowerCase())
 }
 
-// WHERE R RUNS. Quarto executes a document's chunks in that document's own
-// directory unless the project declares `project: execute-dir: project`, and a
-// course writes its reads that way (`read.csv("../data/x.csv")` from
-// `homework/`). An include is pasted into the document that includes it, so its
-// chunks run in that document's directory, and a script a chunk `source()`s runs
-// there too. So an execution-time read resolves from the rendered document's
-// directory (the walk's carried base), or from the project root under
-// `execute-dir: project`. The setting is read from the configuration Quarto
-// merges: the project config, then each active profile's
-// `_quarto-<profile>.yml` over it, in order, the profiles being QUARTO_PROFILE
-// when set, else the config's `profile: default:`. (`profile: group:` is not
-// modelled.) An unreadable config is the build's to report; the walk then
-// reads as Quarto's default.
-//
-// `source(path, chdir = TRUE)` runs the script in its own directory; that
-// argument is not modelled, and a sourced script's reads resolve where the
-// sourcing chunk runs.
-function executesFromProjectRoot(root, env = process.env) {
-  try {
-    const found = findQuartoProjectConfigSync(root, { fallback: true })
-    if (!found) return false
-    let executeDir = found.parsed?.project?.['execute-dir']
-    const declared = env.QUARTO_PROFILE ? env.QUARTO_PROFILE : found.parsed?.profile?.default
-    const profiles = (Array.isArray(declared) ? declared : String(declared || '').split(','))
-      .map(name => String(name).trim()).filter(Boolean)
-    for (const name of profiles) {
-      for (const ext of ['yml', 'yaml']) {
-        const file = path.join(root, `_quarto-${name}.${ext}`)
-        if (!fs.existsSync(file)) continue
-        const overlay = YAML.parse(fs.readFileSync(file, 'utf8'))
-        const value = overlay?.project?.['execute-dir']
-        if (value !== undefined) executeDir = value
-        break
-      }
-    }
-    return executeDir === 'project'
-  } catch {
-    return false
-  }
-}
 
 /**
  * `exclude` — project-relative path prefixes the walk does not follow or report.
@@ -399,7 +359,7 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
       const ref = projectRelativeRef(dep.ref)
       if (!ref) continue
       // A leading slash means the project root, whatever the current base is.
-      // An execution-time read resolves where R runs (see executesFromProjectRoot):
+      // An execution-time read resolves where R runs (see executesFromProjectRoot, quarto-project-config.mjs):
       // the rendered document's directory, which is the carried base.
       const base = ref.startsWith('/') ? root
         : dep.kind === 'exec' ? (fromProjectRoot ? root : scanBase)

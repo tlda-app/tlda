@@ -225,3 +225,45 @@ export function bookRootLevelsFrom(parsed) {
   visit(parsed?.book?.chapters, 'chapter')
   return levels
 }
+
+// WHERE R RUNS. Quarto executes a document's chunks in that document's own
+// directory unless the project declares `project: execute-dir: project`, and a
+// course writes its reads that way (`read.csv("../data/x.csv")` from
+// `homework/`). An include is pasted into the document that includes it, so its
+// chunks run in that document's directory, and a script a chunk `source()`s runs
+// there too. So an execution-time read resolves from the rendered document's
+// directory (the walk's carried base), or from the project root under
+// `execute-dir: project`. The setting is read from the configuration Quarto
+// merges: the project config, then each active profile's
+// `_quarto-<profile>.yml` over it, in order, the profiles being QUARTO_PROFILE
+// when set, else the config's `profile: default:`. (`profile: group:` is not
+// modelled.) An unreadable config is the build's to report; the walk then
+// reads as Quarto's default.
+//
+// Read by project sync (markdown-deps.mjs) and the extraction closure
+// (qmd-doc-closure.mjs) alike. `source(path, chdir = TRUE)` runs the script in
+// its own directory; that argument is not modelled, and a sourced script's
+// reads resolve where the sourcing chunk runs.
+export function executesFromProjectRoot(root, env = process.env) {
+  try {
+    const found = findQuartoProjectConfigSync(root, { fallback: true })
+    if (!found) return false
+    let executeDir = found.parsed?.project?.['execute-dir']
+    const declared = env.QUARTO_PROFILE ? env.QUARTO_PROFILE : found.parsed?.profile?.default
+    const profiles = (Array.isArray(declared) ? declared : String(declared || '').split(','))
+      .map(name => String(name).trim()).filter(Boolean)
+    for (const name of profiles) {
+      for (const ext of ['yml', 'yaml']) {
+        const file = join(root, `_quarto-${name}.${ext}`)
+        if (!existsSync(file)) continue
+        const overlay = parseYaml(readFileSync(file, 'utf8'))
+        const value = overlay?.project?.['execute-dir']
+        if (value !== undefined) executeDir = value
+        break
+      }
+    }
+    return executeDir === 'project'
+  } catch {
+    return false
+  }
+}

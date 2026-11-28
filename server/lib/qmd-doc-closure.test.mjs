@@ -406,3 +406,46 @@ test('refs inside an include at another depth resolve from the including documen
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+function runDirCourse(root, { config = '', profiles = {} } = {}) {
+  write(root, '_quarto.yml', ['project:', '  type: tlda', ...config.split('\n').filter(Boolean), 'book:', '  chapters:', '    - chapters/talk.qmd', ''].join('\n'))
+  for (const [name, body] of Object.entries(profiles)) write(root, `_quarto-${name}.yml`, body)
+  write(root, 'chapters/talk.qmd', '# Talk\n\n```{r}\nx = read.csv("data/x.csv")\n```\n')
+  write(root, 'data/x.csv', 'root\n')
+  write(root, 'chapters/data/x.csv', 'beside\n')
+}
+
+for (const [label, options] of [
+  ['the project config', { config: '  execute-dir: project' }],
+  ['an active profile', { config: 'profile:\n  default: course', profiles: { course: 'project:\n  execute-dir: project\n' } }],
+]) {
+  test(`under execute-dir: project set in ${label}, a chunk read resolves from the project root, as in sync`, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'tlda-doc-execute-dir-'))
+    try {
+      runDirCourse(root, options)
+      const closure = await computeDocClosure(root, 'chapters/talk.qmd')
+      const sync = scanMarkdownDependencyClosure('chapters/talk.qmd', root, { includeNavigationLinks: false })
+      const data = files => files.filter(file => file.endsWith('x.csv')).sort()
+      assert.deepEqual(data(closure.files), ['data/x.csv'])
+      assert.deepEqual(data(sync.files), ['data/x.csv'])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+}
+
+test('an inline r source() inside an include at another depth resolves from the including document', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-doc-inline-source-'))
+  try {
+    write(root, '_quarto.yml', ['project:', '  type: tlda', 'book:', '  chapters:', '    - chapters/talk.qmd', ''].join('\n'))
+    write(root, 'chapters/talk.qmd', '# Talk\n\n{{< include ../shared/parts/lib.qmd >}}\n')
+    write(root, 'shared/parts/lib.qmd', 'Loaded: `r source("../R/h.R")`\n')
+    write(root, 'R/h.R', '# helpers\n')
+    write(root, 'shared/R/h.R', '# beside the include, not where R runs\n')
+    const closure = await computeDocClosure(root, 'chapters/talk.qmd')
+    assert.ok(closure.files.includes('R/h.R'), closure.files.join(', '))
+    assert.ok(!closure.files.includes('shared/R/h.R'))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
