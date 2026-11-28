@@ -521,10 +521,24 @@ test('one owner token routes two sessions, preserves the old seat and refuses un
     }
     const calls = await d.waitForCalls(2)
     assert.deepEqual(calls.map(call => call.argv[2]), agents.map(([, session]) => session))
+    // A valid request whose session is absent or unknown is refused with 403:
+    // the bearer authenticated an owner, and a 401 would tell an MCP client to
+    // re-authenticate, which a static bearer cannot (34999bde). A bearer that
+    // authenticates no owner is still 401.
+    const { MCP_VERSION } = await import('./hosted-events.mjs')
+    const hostedRequest = (token, thread) => fetch(d.base + '/mcp/hosted', { method: 'POST', signal: AbortSignal.timeout(5000), headers: {
+      authorization: 'Bearer ' + token, 'content-type': 'application/json', 'mcp-protocol-version': MCP_VERSION, 'mcp-method': 'tools/call', 'mcp-name': 'hosted_binding',
+      ...(thread ? { 'X-Tlda-Hosted-Thread': thread } : {}) },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'hosted_binding', arguments: {}, _meta: {
+        'io.modelcontextprotocol/protocolVersion': MCP_VERSION, 'io.modelcontextprotocol/clientInfo': { name: 'wire', version: '0' }, 'io.modelcontextprotocol/clientCapabilities': {} } } }) })
     for (const thread of [undefined, 'session_unknown']) {
-      const refused = await fetch(d.base + '/mcp/hosted', { method: 'POST', signal: AbortSignal.timeout(5000), headers: { authorization: 'Bearer ' + d.env.CLOUD_WORKER_TOKEN, 'content-type': 'application/json', ...(thread ? { 'X-Tlda-Hosted-Thread': thread } : {}) }, body: '{}' })
-      assert.equal(refused.status, 401)
+      const refused = await hostedRequest(d.env.CLOUD_WORKER_TOKEN, thread)
+      assert.equal(refused.status, 403, `session ${thread ?? '(none)'}: ${await refused.text()}`)
+      assert.equal(refused.headers.get('www-authenticate'), null)
     }
+    const unauthenticated = await hostedRequest('not-a-worker-token', agents[0][1])
+    assert.equal(unauthenticated.status, 401)
+    assert.equal(unauthenticated.headers.get('www-authenticate'), 'Bearer')
   } catch (error) {
     error.message += '\nDisposable unified-server log:\n' + d.log(); throw error
   } finally { await d.cleanup() }
@@ -608,8 +622,14 @@ test('a Claude cloud session joins as an ordinary agent over the fleet socket an
     await assert.rejects(rpc('cloud-identity', { session_id: 'session_taken', machine: MACHINE }), /did not join from cloud session/)
     await assert.rejects(rpc('cloud-identity', { session_id: 'session_retired', machine: MACHINE }), /was retired/)
     await assert.rejects(rpc('mint-shell', { agent_id: 'fleet:test-sender', kind: 'claude', shell: true, metadata: { cloud_session_id: 'session_other', cloud_machine: MACHINE } }), /joins as/)
-    // A rejoin cannot move the agent to another account.
-    await assert.rejects(rpc('cloud-identity', { session_id: JOIN, machine: OTHER }), new RegExp(`joined under cloud machine ${MACHINE}, not ${OTHER}`))
+    // A rejoin cannot move the agent to another account. A joined worker that
+    // names another machine is first checked against both accounts' native
+    // ownership (51f6f319); OTHER's credential cannot be read here, so the
+    // check refuses and the association, route and machine stay as they were.
+    await assert.rejects(rpc('cloud-identity', { session_id: JOIN, machine: OTHER }), /association unchanged/)
+    const unmoved = await read()
+    assert.equal(unmoved.agent.metadata.cloud_machine, MACHINE)
+    assert.equal(unmoved.route.daemon_key, `${MACHINE}:cloud`)
     await assert.rejects(rpc('mint-shell', { agent_id: id, kind: 'claude', shell: true, metadata: { cloud_session_id: JOIN, cloud_machine: OTHER } }), /joined under cloud machine/)
   } catch (error) {
     error.message += '\nLauncher stderr:\n' + children.map(child => child.stderrText).join('\n---\n') + '\nDisposable unified-server log:\n' + d.log()
