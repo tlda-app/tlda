@@ -4,6 +4,9 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 import YAML from 'yaml'
 import { metadataChainFor } from '../../shared/quarto-project-config.mjs'
+import { scanQuartoConfigInputs } from '../../shared/qmd-doc-closure.mjs'
+import { deriveCourseBookSpec } from '../../shared/course-book-spec.mjs'
+import { qmdChunkSourcedFiles, qmdDeckRenderRoots } from '../../shared/qmd-deck-roots.mjs'
 
 // The exact records classroom setup sends after rendering and linking.
 export function classroomSetupRecords({ rendered, assignmentId, assignmentTitle, dueAt,
@@ -30,6 +33,8 @@ export function classroomSetupRecords({ rendered, assignmentId, assignmentTitle,
 function readText(file) {
   return fs.readFileSync(file, 'utf8')
 }
+
+const QUARTO_CONFIG_FILE = /^_(?:quarto(?:[-.][^/]*)?|metadata)\.ya?ml$/
 
 function copyFile(root, out, relativePath) {
   const source = path.join(root, relativePath)
@@ -509,6 +514,18 @@ export function generateClassroomFixture({
     if (copiedFiles.has(relativePath)) continue
     copyFile(sourceRoot, outDir, relativePath)
     copiedFiles.add(relativePath)
+  }
+  // What the course's own configuration references for this document, as
+  // the project sync computes it (scanQuartoConfigInputs): a filter named by
+  // path inside an extension brings that extension's directory, whose
+  // scripts and styles the filter loads. The configuration files themselves
+  // stay behind: the render config written below replaces them.
+  const configInputs = scanQuartoConfigInputs(sourceRoot, selectedHomework, { deriveCourseBookSpec, qmdDeckRenderRoots, qmdChunkSourcedFiles })
+  for (const relativePath of configInputs.files) {
+    const normalized = path.normalize(relativePath)
+    if (QUARTO_CONFIG_FILE.test(path.basename(normalized)) || copiedFiles.has(normalized)) continue
+    copyFile(sourceRoot, outDir, normalized)
+    copiedFiles.add(normalized)
   }
 
   // The fixture's master is a derived copy: bind the routing keys it

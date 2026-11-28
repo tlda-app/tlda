@@ -410,3 +410,27 @@ test('a directory link beside a staged support file is staged with the target co
     for (const d of [dir, course, outside]) fs.rmSync(d, { recursive: true, force: true })
   }
 })
+
+test('a filter inside an extension carries the files it loads, as the course config references them', () => {
+  const source = tempDir('tlda-classroom-extension-source-')
+  const dir = tempDir('tlda-classroom-extension-')
+  try {
+    // The filter is named by path, not by --extension: setup must still carry
+    // the script the filter loads from its extension directory.
+    fs.mkdirSync(path.join(source, 'homework'), { recursive: true })
+    fs.mkdirSync(path.join(source, '_extensions', 'drawable-tldraw'), { recursive: true })
+    fs.writeFileSync(path.join(source, '_quarto.yml'), 'project:\n  type: book\nbook:\n  chapters:\n    - homework/hw1.qmd\nformat:\n  html:\n    filters:\n      - _extensions/drawable-tldraw/drawable.lua\n')
+    fs.writeFileSync(path.join(source, 'homework/hw1.qmd'), '# HW1\n')
+    fs.writeFileSync(path.join(source, '_extensions/drawable-tldraw/_extension.yml'), 'title: drawable\ncontributes:\n  filters:\n    - drawable.lua\n')
+    fs.writeFileSync(path.join(source, '_extensions/drawable-tldraw/drawable.lua'), '-- loads drawable.js beside it\n')
+    fs.writeFileSync(path.join(source, '_extensions/drawable-tldraw/drawable.js'), '// drawable\n')
+    const fixture = generateClassroomFixture({ sourceRoot: source, outDir: dir })
+    for (const file of ['_extensions/drawable-tldraw/drawable.lua', '_extensions/drawable-tldraw/drawable.js']) {
+      assert.ok(fixture.copiedFiles.includes(file), `${file} is collected`)
+      assert.equal(fs.readFileSync(path.join(dir, file), 'utf8'), fs.readFileSync(path.join(source, file), 'utf8'))
+    }
+  } finally {
+    fs.rmSync(source, { recursive: true, force: true })
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
