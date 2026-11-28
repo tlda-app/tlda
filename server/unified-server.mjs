@@ -9854,6 +9854,15 @@ async function dispatchFleetWsMessage(ws, msg) {
             text: amend.text,
             metadata: {
               ...(amend.metadata || {}),
+              // The amend replaces the text. The files stay the original's
+              // unless the amend brought its own, and the per-reader refs
+              // that let a daemonless reader fetch them live on the original:
+              // dropping them left even an addressed cloud recipient with only
+              // the upload line.
+              ...(amend.metadata?.inline_attachments ? {} : original.metadata?.inline_attachments ? { inline_attachments: original.metadata.inline_attachments } : {}),
+              ...(original.metadata?.recipient_refs || amend.metadata?.recipient_refs
+                ? { recipient_refs: { ...(original.metadata?.recipient_refs || {}), ...(amend.metadata?.recipient_refs || {}) } }
+                : {}),
               original_event_id: original.id,
               amended_by_event_id: amend.id,
             },

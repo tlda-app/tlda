@@ -1016,6 +1016,16 @@ test('a file chatted to a daemonless cloud agent is read by its own session, ver
     const retryPath = opened.text.match(/(\/[^\s"\\]*inbox-refs\/[^\s"\\]*retry-attachment\.bin)/)?.[1]
     assert.ok(retryPath, `thread(message_id) delivered no file:\n${opened.text}`)
     assert.ok(readFileSync(retryPath).equals(retryBytes))
+    // An amended message keeps its files and its readers' refs: the amend
+    // replaces the text, and opening it by id still delivers the file.
+    const amended = await rpc('amend', { from: 'fleet:test-sender', event_id: first.event_ids[0], message: 'dummy, corrected {{att:0}}' })
+    assert.equal(amended.ok, true, JSON.stringify(amended))
+    const reopened = await reader.tool('thread', { message_id: first.event_ids[0] })
+    assert.equal(reopened.isError, false, reopened.text)
+    assert.match(reopened.text, /dummy, corrected/)
+    const amendedPath = reopened.text.match(/(\/[^\s"\\]*inbox-refs\/[^\s"\\]*dummy-attachment\.bin)/)?.[1]
+    assert.ok(amendedPath, `thread(message_id) on the amended message delivered no file:\n${reopened.text}`)
+    assert.ok(readFileSync(amendedPath).equals(dummy))
     const notices = await d.seed(async store => (await store.getInboxDeliveriesLimited(recipient, 100)).filter(row => row.from === 'tlda-materializer'))
     assert.deepEqual(notices, [], 'a reader fetch is not a materialization failure')
 
@@ -1030,6 +1040,13 @@ test('a file chatted to a daemonless cloud agent is read by its own session, ver
     assert.equal(await d.seed(store => store.db.prepare(
       "SELECT COUNT(*) AS n FROM transport_operations WHERE operation_type = 'materialize-attachment' AND destination = ?").get('attach-wire:cloud-wire').n), 1,
       'a daemon-routed observer\'s machine was asked to copy a file it was only shown')
+    // A reader with a daemon that opens a message it was not sent is shown the
+    // upload: opening it writes nothing to the message.
+    const before = await d.seed(async store => JSON.stringify((await store.getEventById(first.event_ids[0])).metadata))
+    await rpc('login', { agent_id: local, daemon_key: 'attach-wire:cloud-wire' })
+    const openedByDaemonReader = await rpc('event-by-id', { event_id: first.event_ids[0] })
+    assert.ok(openedByDaemonReader.event, JSON.stringify(openedByDaemonReader))
+    assert.equal(await d.seed(async store => JSON.stringify((await store.getEventById(first.event_ids[0])).metadata)), before, 'a daemon reader\'s open wrote to the message')
     const localRef = await refOf(toLocal.event_ids[0], local)
     assert.equal(localRef?.state, 'pending', JSON.stringify(localRef))
     assert.equal(localRef.reader_fetch, undefined)
