@@ -14,7 +14,7 @@ import { join } from 'node:path'
 import projectRoutes from './projects.mjs'
 import { closeProjectStore, initProjectStore, sourceLifecycleStore, sourceDir } from '../lib/project-store.mjs'
 import { STRUCTURED_PAPER, BOUND_SPAN } from '../lib/outline/structured-paper.fixture.mjs'
-import { CHOSEN_DEPTH_PAPER, PASSAGE_SPAN, CHAIN, PASSAGE_PARAGRAPH_2 } from '../lib/outline/chosen-depth-paper.fixture.mjs'
+import { CHOSEN_DEPTH_PAPER, PASSAGE_SPAN, CHAIN, PASSAGE_PARAGRAPH_1, PASSAGE_PARAGRAPH_2 } from '../lib/outline/chosen-depth-paper.fixture.mjs'
 import { dirname } from 'node:path'
 import { writeFileSync as writeBytes, mkdirSync as mkdirBytes } from 'node:fs'
 import { labelKeysIn } from '../lib/outline/label-insert.mjs'
@@ -415,4 +415,55 @@ test('the design passage: a stale link apply is refused with a 409 and writes no
     assert.equal(none.status, 400)
     assert.match(none.body.error, /no summand 0 in link 1 \(that link has no top-level \+ or -\)/)
   }, CHOSEN_DEPTH_PAPER)
+})
+
+// spaCy answers in Python string offsets (code points); the outline counts
+// UTF-16 code units. An astral character is one code point and two units, so
+// unless the offsets are converted, each 😀 or 𝔼 before a boundary moves it one
+// unit early: the first sentence loses its full stop, the second starts with
+// a space and loses its last letter, and an apply of that sentence writes
+// around the wrong bytes. Measured before the fix: "…variance.A replacement
+// sentence.h.", accepted.
+const ASTRAL_P1 = PASSAGE_PARAGRAPH_1.replace('local estimator', 'local 😀 estimator').replace('the design density', 'the 𝔼 design density')
+const ASTRAL_PAPER = PAPER.replace(PASSAGE_PARAGRAPH_1, ASTRAL_P1)
+const [ASTRAL_S1, ASTRAL_S2] = ASTRAL_P1.match(/[^.]+\./g).map(s => s.trim())
+
+test('astral characters before prose boundaries: the sentences are exact, and applying the second writes exactly its bytes', async () => {
+  await withApp(async ({ call, accepted, first, head }) => {
+    const { slug, model } = await openPassage(call)
+    assert.deepEqual(model.prose[0].sentences.map(s => s.text), [ASTRAL_S1, ASTRAL_S2])
+    const text = 'A replacement sentence with 😀.'
+    const applied = await call('POST', '/outline-apply', { slug, open: { paragraph: 0, sentence: 1 }, text, mode: 'apply', expectedRevision: first })
+    assert.equal(applied.status, 202, JSON.stringify(applied.body))
+    assert.equal(applied.body.before, ASTRAL_S2)
+    const after = ASTRAL_PAPER.replace(ASTRAL_S2, text)
+    assert.equal(await accepted(), after, 'only the second sentence changed, its full stop and the space before it included')
+    // The re-derived model is exact too: a second edit, past the first, lands on its own bytes.
+    assert.equal(applied.body.outline?.rederived, true, JSON.stringify(applied.body.outline))
+    const next = (await call('GET', `/outline-model?slug=${slug}`)).body
+    assert.equal(next.revision, await head())
+    assert.deepEqual(next.prose[0].sentences.map(s => s.text), [ASTRAL_S1, text])
+    const term = "\\tfrac{h^2}{2} f''(x)\\int u^2K(u)\\,du"
+    const second = await call('POST', '/outline-apply', { slug, open: { leaf: next.displays[0].leaf, row: 0, part: 'summand', link: 2, summand: 1 }, text: '\\tfrac{h^2}{2} 𝔼 f', mode: 'apply', expectedRevision: next.revision })
+    assert.equal(second.status, 202, JSON.stringify(second.body))
+    assert.equal(await accepted(), after.replace(term, '\\tfrac{h^2}{2} 𝔼 f'))
+    const undone = await call('POST', '/outline-apply', { undo: second.body.undo, mode: 'apply' })
+    assert.equal(undone.status, 202, JSON.stringify(undone.body))
+    assert.equal(await accepted(), after, 'undo restores the exact bytes')
+  }, { 'main.tex': ASTRAL_PAPER })
+})
+
+// A source with CRLF line endings: clause-split.py must read the text exactly
+// as written, or every offset after a line break comes back one short.
+const CRLF_PAPER = PAPER.replace(/\n/g, '\r\n')
+const [CRLF_S1, CRLF_S2] = PASSAGE_PARAGRAPH_1.match(/[^.]+\./g).map(s => s.trim())
+
+test('a CRLF source: the sentences are exact, and applying the second writes exactly its bytes', async () => {
+  await withApp(async ({ call, accepted, first }) => {
+    const { slug, model } = await openPassage(call)
+    assert.deepEqual(model.prose[0].sentences.map(s => s.text), [CRLF_S1, CRLF_S2])
+    const applied = await call('POST', '/outline-apply', { slug, open: { paragraph: 0, sentence: 1 }, text: 'A replacement sentence.', mode: 'apply', expectedRevision: first })
+    assert.equal(applied.status, 202, JSON.stringify(applied.body))
+    assert.equal(await accepted(), CRLF_PAPER.replace(CRLF_S2, 'A replacement sentence.'))
+  }, { 'main.tex': CRLF_PAPER })
 })

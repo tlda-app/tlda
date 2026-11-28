@@ -46,6 +46,18 @@ function findAtomicSpans(text) {
 // --- clause split of a prose run via spaCy ------------------------------
 // Returns sentences, each a list of clause leaves: [[{start,end},…], …].
 // The grouping is what lets the outline nest clause-under-sentence.
+//
+// clause-split.py answers in Python string offsets, which count code points.
+// Every offset here counts UTF-16 code units, as JS strings do, and an astral
+// character (😀, 𝔼) is one code point but two units, so each one before a
+// boundary would move that boundary one unit early. This is the one place the
+// two meet; the offsets are converted here and nowhere else.
+function codePointsToUnits(text) {
+  const units = [0]
+  for (const ch of text) units.push(units[units.length - 1] + ch.length)
+  return units
+}
+
 function clauseSplit(prose, baseOffset) {
   const dir = mkdtempSync(join(tmpdir(), 'outline-clause-'))
   const f = join(dir, 'run.txt')
@@ -53,8 +65,15 @@ function clauseSplit(prose, baseOffset) {
   const res = spawnSync('python3', [CLAUSE_SPLIT, f], { encoding: 'utf8' })
   if (res.status !== 0) throw new Error('clause-split.py failed: ' + (res.stderr || res.status))
   const sents = JSON.parse(res.stdout || '[]')
+  const units = codePointsToUnits(prose)
+  const unit = (cp) => {
+    if (!Number.isInteger(cp) || cp < 0 || cp >= units.length) {
+      throw new Error(`clause-split.py answered offset ${cp}, outside a prose run of ${units.length - 1} code points`)
+    }
+    return baseOffset + units[cp]
+  }
   return sents.map((clauses) =>
-    clauses.map(([a, b]) => ({ start: baseOffset + a, end: baseOffset + b })))
+    clauses.map(([a, b]) => ({ start: unit(a), end: unit(b) })))
 }
 
 // Number of enumerate/itemize environments open at a character position —
@@ -465,7 +484,8 @@ export function proseParts(region, leaves) {
     if (lf.kind !== 'clause') { prev = null; continue }
     const gap = prev ? region.slice(prev.end, lf.start) : ''
     let para = paragraphs[paragraphs.length - 1]
-    if (!prev || /\n[ \t]*\n/.test(gap)) {
+    // A blank line, with CRLF line endings too.
+    if (!prev || /\n[ \t\r]*\n/.test(gap)) {
       para = { start: lf.start, end: lf.end, sentences: [] }
       paragraphs.push(para)
     }

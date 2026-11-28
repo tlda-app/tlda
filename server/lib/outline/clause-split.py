@@ -181,7 +181,9 @@ def split(text: str):
 
 
 def main():
-    with open(sys.argv[1], "r", encoding="utf-8") as f:
+    # newline="": read the text exactly as written. The default translates
+    # \r\n to \n, and every offset after a CRLF would come back one short.
+    with open(sys.argv[1], "r", encoding="utf-8", newline="") as f:
         text = f.read()
     # Output: list of sentences, each a list of [start,end] clause spans.
     json.dump(split(text), sys.stdout)
