@@ -285,13 +285,40 @@ for (const [state, claims] of Object.entries(expected)) {
     check(`${state}: zooming out passes through controls scaled to their card, with the links on screen`, steps.some(step => step.scaled > 0) && steps.every(step => step.zoomTargets === 2 || step.links > 0), JSON.stringify(steps.map(({ step, zoom, controls, links, scaled, zoomTargets }) => ({ step, zoom, controls, links, scaled, zoomTargets }))))
     const hidden = steps.find(step => step.zoomTargets > 0)
     check(`${state}: a card too small for its controls becomes one target that zooms to it`, hidden, JSON.stringify(steps.map(({ step, zoom, controls, zoomTargets }) => ({ step, zoom, controls, zoomTargets }))))
+    // Its target is named as the card is headed: the claim's name.
+    const targetNames = await phoneZoom.evaluate(() => [...document.querySelectorAll('.paper-lean-zoom')].map(target => target.getAttribute('aria-label')))
+    check(`${state}: a hidden card's zoom target is named by the claim's name`, targetNames.length === 2 && targetNames.every(name => /^Zoom to Theorem \d+$/.test(name)), JSON.stringify(targetNames))
+    // A two-finger pinch that starts over a hidden card's body zooms the canvas.
+    const scaleNow = () => phoneZoom.evaluate(() => new DOMMatrix(getComputedStyle(document.querySelector('.tl-html-layer')).transform).a)
+    const body = await phoneZoom.evaluate(() => {
+      const card = document.querySelector('[data-shape-id^="shape:paper-lean-"]:not(.tl-shape-background)').getBoundingClientRect()
+      const x = Math.min(Math.max(card.left + card.width / 2, 60), 330), y = Math.min(Math.max(card.top + card.height * 0.6, 60), 780)
+      const at = document.elementFromPoint(x, y)
+      return { x, y, card: { top: card.top, height: card.height }, hit: `${at?.tagName}.${String(at?.className || '').slice(0, 40)}` }
+    })
+    const cdp = await phoneZoom.context().newCDPSession(phoneZoom)
+    const touch = (type, points) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map((point, id) => ({ x: point.x, y: point.y, id })) })
+    const beforePinch = await scaleNow()
+    await touch('touchStart', [{ x: body.x - 15, y: body.y }, { x: body.x + 15, y: body.y }])
+    for (let i = 1; i <= 8; i++) { await touch('touchMove', [{ x: body.x - 15 - i * 6, y: body.y }, { x: body.x + 15 + i * 6, y: body.y }]); await phoneZoom.waitForTimeout(16) }
+    await touch('touchEnd', [])
+    await phoneZoom.waitForTimeout(300)
+    const afterPinch = await scaleNow()
+    check(`${state}: a pinch that starts over a hidden card zooms the canvas`, afterPinch > beforePinch * 1.05, JSON.stringify({ body, beforePinch, afterPinch }))
+    // Back out until a card is hidden again; its target, from the keyboard,
+    // zooms to the card and puts focus on the card's close control.
+    await phoneZoom.mouse.move(300, 800)
+    for (let i = 0; i < 80 && !(await layout()).zoomTargets.length; i++) { await phoneZoom.keyboard.down('Control'); await phoneZoom.mouse.wheel(0, 12); await phoneZoom.keyboard.up('Control'); await phoneZoom.waitForTimeout(120) }
     const target = (await layout()).zoomTargets[0]
-    await phoneZoom.locator(`.paper-lean-zoom[data-card="${target}"]`).dispatchEvent('click')
+    await phoneZoom.locator(`.paper-lean-zoom[data-card="${target}"]`).focus()
+    await phoneZoom.keyboard.press('Enter')
     await phoneZoom.waitForTimeout(500)
     const zoomed = await layout()
     const close = zoomed.controls.find(control => control.card === target && control.text === '×')
+    const focused = await phoneZoom.evaluate(() => ({ className: document.activeElement?.className, card: document.activeElement?.dataset?.card }))
     check(`${state}: tapping it zooms to the card, its controls back at full size`, close && Math.abs(close.box.h - 26) < 0.5 && !zoomed.zoomTargets.includes(target) && problems(zoomed).length === 0,
       JSON.stringify({ close, zoomTargets: zoomed.zoomTargets, problems: problems(zoomed) }))
+    check(`${state}: after the zoom, focus is on the card's close control`, focused.className === 'paper-lean-close' && focused.card === target, JSON.stringify(focused))
     await phoneZoom.context().close()
   }
 

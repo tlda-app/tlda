@@ -454,12 +454,18 @@ const CONTROL_ROW = 34
 const MIN_TARGET = 24
 // An action's width as .paper-lean-action draws it: 12 px of the reader's
 // face, 6 px padding each side.
+// Measured once per text.
 let actionMeasure: CanvasRenderingContext2D | null = null
+const actionWidths = new Map<string, number>()
 function actionWidth(text: string) {
+  const known = actionWidths.get(text)
+  if (known !== undefined) return known
   actionMeasure ??= document.createElement('canvas').getContext('2d')
   if (!actionMeasure) return 0
   actionMeasure.font = `12px ${getComputedStyle(document.querySelector('.paper-reader') || document.body).fontFamily}`
-  return actionMeasure.measureText(text).width + 12
+  const width = actionMeasure.measureText(text).width + 12
+  actionWidths.set(text, width)
+  return width
 }
 
 // Each open card's controls, following the camera: its close control at the
@@ -507,24 +513,31 @@ function CardControls({ editor, paper, pages, paperRegion, onSource, onPassage }
     const scale = fit * CONTROL >= MIN_TARGET ? fit : 0
     return [{ card, at, right, claim, backTo, scale }]
   })
-  return <div className="paper-lean-citations">{laid.filter(({ scale }) => !scale).map(({ card, at, right }) =>
-    // Drawn first, so no card's controls are ever under it.
+  // A hidden card's target is a strip where its control row was, a tappable
+  // height tall: the rest of the card stays canvas, so a pinch or pan that
+  // starts over it reaches the canvas. Drawn first, so no card's controls
+  // are ever under it; among the targets, the card drawn on top is last.
+  const hidden = laid.filter(({ scale }) => !scale)
+    .sort((a, b) => (editor.getShape(a.card.id)?.index ?? '') < (editor.getShape(b.card.id)?.index ?? '') ? -1 : 1)
+  return <div className="paper-lean-citations">{hidden.map(({ card, at, right }) =>
     <button key={`zoom:${card.id}`} type="button" className="paper-lean-zoom" data-card={card.id}
-      aria-label={`Zoom to ${card.card?.label || 'this card'}`} title="Zoom to this card"
-      tabIndex={inView(at.x, at.y, right.x - at.x, Math.min(26, card.bounds!.h * zoom)) ? 0 : -1}
-      style={{ left: at.x, top: at.y, width: right.x - at.x, height: card.bounds!.h * zoom }}
+      aria-label={`Zoom to ${card.card ? paper.references[card.card.label]?.name || card.card.label : 'this card'}`} title="Zoom to this card"
+      tabIndex={inView(at.x, at.y, right.x - at.x, MIN_TARGET) ? 0 : -1}
+      style={{ left: at.x, top: at.y, width: right.x - at.x, height: MIN_TARGET }}
       onClick={() => {
         // Its width fills the screen, at no more than full size; its top left
-        // at the top left of the view.
+        // at the top left of the view. Focus then goes to its close control.
         const bounds = card.bounds!
         const z = Math.min(1, (screenWidth - 32) / bounds.w)
         editor.setCamera({ x: 16 / z - bounds.x, y: 16 / z - bounds.y, z })
+        requestAnimationFrame(() => requestAnimationFrame(() =>
+          document.querySelector<HTMLButtonElement>(`.paper-lean-close[data-card="${card.id}"]`)?.focus({ preventScroll: true })))
       }} />)}
   {laid.filter(({ scale }) => scale).map(({ card, at, right, claim, backTo, scale }) => {
     const transform = scale < 1 ? `scale(${scale})` : undefined
     return <div key={card.id}>
       <button type="button" className="paper-lean-close" aria-label="Close Lean file" title="Close"
-        data-card={card.id} style={{ left: right.x - 30 * scale, top: at.y + 4 * scale, transform, transformOrigin: '0 0' }} tabIndex={inView(right.x - 30 * scale, at.y + 4 * scale, 26 * scale, 26 * scale) ? 0 : -1}
+        data-card={card.id} style={{ left: right.x - 30 * scale, top: at.y + 4 * scale, ...(transform ? { transform, transformOrigin: '0 0' } : {}) }} tabIndex={inView(right.x - 30 * scale, at.y + 4 * scale, 26 * scale, 26 * scale) ? 0 : -1}
         onClick={() => window.dispatchEvent(new CustomEvent(CARD_CLOSE, { detail: card.id }))}>×</button>
       {claim && (() => {
         const tabbable = inView(right.x - 220 * scale, at.y + 4 * scale, 186 * scale, 26 * scale)
@@ -539,14 +552,14 @@ function CardControls({ editor, paper, pages, paperRegion, onSource, onPassage }
         const passagesTabbable = inView(right.x - 220 * scale, at.y - 30 * scale, 186 * scale, 26 * scale)
         const passagesRight = Math.min(screenWidth, right.x - 34 * scale)
         return <>{passages.length > 0 && <div className="paper-lean-card-actions paper-lean-passages" data-card={card.id}
-          style={{ right: screenWidth - passagesRight, bottom: screenHeight - (at.y - 4 * scale), maxWidth: Math.max(0, passagesRight) / scale, transform, transformOrigin: '100% 100%' }}>
+          style={{ right: screenWidth - passagesRight, bottom: screenHeight - (at.y - 4 * scale), maxWidth: Math.max(0, passagesRight) / scale, ...(transform ? { transform, transformOrigin: '100% 100%' } : {}) }}>
           {passages.map(passage =>
             <button key={`${passage.project}:${passage.label}`} type="button" className="paper-lean-action" tabIndex={passagesTabbable ? 0 : -1}
               data-upstream={`${passage.project}:${passage.label}`}
               title={`The passage the author mapped this claim onto, in ${passage.project} at its revision when published; not checked`}
               onClick={() => onPassage(claim, passage)}>{passage.project}:{passage.label}</button>)}
         </div>}
-        <div className="paper-lean-card-actions" data-card={card.id} style={{ right: screenWidth - (right.x - 34 * scale), top: at.y + 4 * scale, transform, transformOrigin: '100% 0' }}>
+        <div className="paper-lean-card-actions" data-card={card.id} style={{ right: screenWidth - (right.x - 34 * scale), top: at.y + 4 * scale, ...(transform ? { transform, transformOrigin: '100% 0' } : {}) }}>
           {claim.view === 'interface' && <button type="button" className="paper-lean-action" tabIndex={tabbable ? 0 : -1} title="Open the Lean source and the check's evidence"
             onClick={() => onSource(claim)}>Source</button>}
           <button type="button" className="paper-lean-action" tabIndex={tabbable ? 0 : -1} disabled={!card.returnCamera}
