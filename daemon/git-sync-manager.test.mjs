@@ -22,7 +22,7 @@ function testWatcher() {
 const execFile = promisify(execFileCb)
 const git = (cwd, args) => execFile('git', args, { cwd, encoding: 'utf8', timeout: 30000 })
 
-test('bound working-copy event settles through the one Git proposal path', async () => {
+test('bound working-copy event settles through the one Git proposal path', async t => {
   // `warnings` was used twice below and declared only in the NEXT test, so this
   // case threw ReferenceError before it could assert anything -- and it threw
   // while EVALUATING the assertion's own message argument, which is why the
@@ -50,6 +50,7 @@ test('bound working-copy event settles through the one Git proposal path', async
     remoteUrlFor: () => remote, quietMs: 10, watch: watcher.watch,
     log: { info() {}, warn(value) { warnings.push(String(value)) }, error(value) { warnings.push(String(value)) } },
   })
+  t.after(() => manager.closeAll())
   manager.bindSource('paper', checkout)
   await manager.sync([{ name: 'paper', mainFile: 'main.tex' }])
   writeFileSync(join(checkout, 'main.tex'), 'settled\n')
@@ -109,7 +110,7 @@ test('one broken binding does not prevent a later project binding from starting'
   assert.equal((await git(goodRemote, ['rev-parse', proposal])).stdout.trim(), submitted.revision)
 })
 
-test('existing tlda remote is reconciled without attempting to add it again', async () => {
+test('existing tlda remote is reconciled without attempting to add it again', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-git-remote-reconcile-'))
   const checkout = join(root, 'checkout')
   const oldRemote = join(root, 'old.git')
@@ -124,13 +125,14 @@ test('existing tlda remote is reconciled without attempting to add it again', as
     remoteUrlFor: () => newRemote, watch: () => testWatcher(),
     log: { info() {}, warn() {}, error() {} },
   })
+  t.after(() => manager.closeAll())
   manager.bindSource('paper', checkout, { documentRoots: ['main.tex'] })
   await manager.sync([{ name: 'paper', mainFile: 'main.tex' }])
   assert.equal((await git(checkout, ['remote', 'get-url', 'tlda'])).stdout.trim(), newRemote)
   await manager.closeAll()
 })
 
-test('two projects submit to their owning project remotes', async () => {
+test('two projects submit to their owning project remotes', async t => {
   // ONE CHECKOUT EACH. This used to bind both projects to a single checkout,
   // which Skip disallowed on 2026-08-27 -- *"maybe let's just disallow that"* /
   // *"like, just clone right?"* -- because a checkout stands on ONE work branch,
@@ -161,6 +163,7 @@ test('two projects submit to their owning project remotes', async () => {
     remoteUrlFor: project => remotes[project], watch: () => testWatcher(),
     log: { info() {}, warn() {}, error() {} },
   })
+  t.after(() => manager.closeAll())
   manager.bindSource('paper', checkouts.paper, { documentRoots: ['main.tex'] })
   manager.bindSource('response', checkouts.response, { documentRoots: ['main.tex'] })
   await manager.sync([
@@ -233,7 +236,7 @@ test('an up-to-date immutable proposal still requests confirmed admission', asyn
   )
 })
 
-test('explicit submit confirms admission even when the shared tree is already equal', async () => {
+test('explicit submit confirms admission even when the shared tree is already equal', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-git-equal-tree-submit-'))
   const checkout = join(root, 'checkout')
   const remote = join(root, 'paper.git')
@@ -256,6 +259,7 @@ test('explicit submit confirms admission even when the shared tree is already eq
     onProposalSubmitted: async event => admissions.push(event),
     log: { info() {}, warn() {}, error() {} },
   })
+  t.after(() => manager.closeAll())
   manager.bindSource('paper', checkout, { bindingId: 'binding-a', documentRoots: ['main.tex'] })
   await manager.sync([{ name: 'paper', mainFile: 'main.tex' }])
   const submitted = await manager.submit('paper')
@@ -353,7 +357,7 @@ test('a restart submits an edit made while the daemon was down, and submits noth
   await third.closeAll()
 })
 
-test('concurrent starts share one initialization and one watcher', async () => {
+test('concurrent starts share one initialization and one watcher', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-git-concurrent-start-'))
   const checkout = join(root, 'checkout')
   const remote = join(root, 'paper.git')
@@ -385,6 +389,7 @@ test('concurrent starts share one initialization and one watcher', async () => {
     },
     log: { info() {}, warn() {}, error() {} },
   })
+  t.after(() => manager.closeAll())
   manager.bindSource('paper', checkout, { documentRoots: ['main.tex'] })
 
   const first = manager.sync([{ name: 'paper', mainFile: 'main.tex' }])
@@ -398,7 +403,7 @@ test('concurrent starts share one initialization and one watcher', async () => {
   await manager.closeAll()
 })
 
-test('a rejected start clears its reservation so a later call can retry', async () => {
+test('a rejected start clears its reservation so a later call can retry', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-git-start-retry-'))
   const checkout = join(root, 'checkout')
   const remote = join(root, 'paper.git')
@@ -420,6 +425,7 @@ test('a rejected start clears its reservation so a later call can retry', async 
     },
     log: { info() {}, warn() {}, error() {} },
   })
+  t.after(() => manager.closeAll())
   manager.bindSource('paper', checkout, { documentRoots: ['main.tex'] })
 
   await assert.rejects(manager.sync([{ name: 'paper', mainFile: 'main.tex' }]), /synthetic remote failure/)
@@ -430,7 +436,7 @@ test('a rejected start clears its reservation so a later call can retry', async 
   await manager.closeAll()
 })
 
-test('a binding missing from server metadata still starts, settles, and proposes', async () => {
+test('a binding missing from server metadata still starts, settles, and proposes', async t => {
   // 2026-09-29: qtm285-book was omitted from every welcome's project list
   // (loader GETs failing against a sick server) and sync() skipped it with no
   // line anywhere — no runtime, no watcher, 28 minutes of silence. sync()
@@ -456,6 +462,7 @@ test('a binding missing from server metadata still starts, settles, and proposes
     remoteUrlFor: () => remote, quietMs: 10, watch: testWatcher().watch,
     log: { info() {}, warn(value) { warnings.push(String(value)) }, error(value) { warnings.push(String(value)) } },
   })
+  t.after(() => manager.closeAll())
   // No mainFile in the record: the runtime starts with mainFile null, and the
   // settle below proves nothing downstream misbehaves because of it.
   manager.bindSource('paper', checkout)
@@ -474,7 +481,7 @@ test('a binding missing from server metadata still starts, settles, and proposes
   await manager.closeAll()
 })
 
-test('a binding owned by another environment stays stopped', async () => {
+test('a binding owned by another environment stays stopped', async t => {
   // The gate that stays: worlds ownership. Removing the server-membership
   // gate must not start checkouts another daemon owns.
   const warnings = []
@@ -496,6 +503,7 @@ test('a binding owned by another environment stays stopped', async () => {
     ownsSourceDir: () => false,
     log: { info() {}, warn(value) { warnings.push(String(value)) }, error(value) { warnings.push(String(value)) } },
   })
+  t.after(() => manager.closeAll())
   manager.bindSource('paper', checkout)
   await manager.sync([])
   assert.deepEqual(manager.watchedProjects(), [])
@@ -505,7 +513,7 @@ test('a binding owned by another environment stays stopped', async () => {
   await manager.closeAll()
 })
 
-test('a remote-backed binding with null mainFile merges without throwing', async () => {
+test('a remote-backed binding with null mainFile merges without throwing', async t => {
   // The only daemon-side read of a binding's mainFile notes the remote-settled
   // path into the edit cluster; null must fall back safely, not throw.
   const warnings = []
@@ -530,6 +538,7 @@ test('a remote-backed binding with null mainFile merges without throwing', async
     remoteUrlFor: () => remote, quietMs: 10, watch: testWatcher().watch,
     log: { info() {}, warn(value) { warnings.push(String(value)) }, error(value) { warnings.push(String(value)) } },
   })
+  t.after(() => manager.closeAll())
   manager.bindSource('paper', checkout, { remote: 'origin', branch: 'main' })
   await manager.sync([])
   await git(root, ['clone', '-b', 'main', peerRepo, peer])

@@ -38,21 +38,27 @@ import { createGitProjectSync } from './git-project-sync.mjs'
 const execFile = promisify(execFileCb)
 const git = (cwd, args) => execFile('git', args, { cwd, encoding: 'utf8', timeout: 30_000 })
 
-const managerOver = (root, options = {}) => createGitSyncManager({
-  bindingsFile: join(root, 'bindings.json'),
-  daemonId: 'daemon-a',
-  server: 'http://unused.test',
-  log: { info() {}, warn() {}, error() {} },
-  ...options,
-})
+// Every manager closes when its test ends, passed or failed: one left open
+// keeps polling, and the file never exits to print its totals.
+const managerOver = (t, root, options = {}) => {
+  const manager = createGitSyncManager({
+    bindingsFile: join(root, 'bindings.json'),
+    daemonId: 'daemon-a',
+    server: 'http://unused.test',
+    log: { info() {}, warn() {}, error() {} },
+    ...options,
+  })
+  t.after(() => manager.closeAll())
+  return manager
+}
 
-test('preflight refuses the real checkout through a symlink without changing its binding or HEAD', async () => {
+test('preflight refuses the real checkout through a symlink without changing its binding or HEAD', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-owned-preflight-'))
   const checkout = join(root, 'checkout')
   const alias = join(root, 'alias')
   await git(root, ['init', '-b', 'main', checkout])
   symlinkSync(checkout, alias, 'dir')
-  const manager = managerOver(root)
+  const manager = managerOver(t, root)
   manager.bindSource('first-project', checkout)
   const before = readFileSync(join(root, 'bindings.json'), 'utf8')
   const head = (await git(checkout, ['symbolic-ref', 'HEAD'])).stdout
@@ -64,13 +70,13 @@ test('preflight refuses the real checkout through a symlink without changing its
   assert.equal(manager.bindingStatus('first-project', alias).alreadyLinked, true)
 })
 
-test('owner relink and projection preflight remain allowed through a checkout alias', async () => {
+test('owner relink and projection preflight remain allowed through a checkout alias', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-owned-projection-'))
   const checkout = join(root, 'checkout')
   const alias = join(root, 'alias')
   await git(root, ['init', '-b', 'main', checkout])
   symlinkSync(checkout, alias, 'dir')
-  const manager = managerOver(root)
+  const manager = managerOver(t, root)
   manager.bindSource('book', checkout)
   manager.assertCanBindSource('deck', alias, { sourceOwner: 'book' })
   manager.bindSource('deck', alias, { sourceOwner: 'book', documentRoots: ['deck.qmd'] })
@@ -79,11 +85,11 @@ test('owner relink and projection preflight remain allowed through a checkout al
   assert.throws(() => manager.assertCanBindSource('other', checkout), /project book/)
 })
 
-test('relinking a projection as an ordinary project cannot clear its owner and take the checkout', async () => {
+test('relinking a projection as an ordinary project cannot clear its owner and take the checkout', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-projection-relink-'))
   const checkout = join(root, 'checkout')
   await git(root, ['init', '-b', 'main', checkout])
-  const manager = managerOver(root)
+  const manager = managerOver(t, root)
   manager.bindSource('book', checkout)
   manager.bindSource('deck', checkout, { sourceOwner: 'book', documentRoots: ['deck.qmd'] })
   const before = readFileSync(join(root, 'bindings.json'), 'utf8')
@@ -93,11 +99,11 @@ test('relinking a projection as an ordinary project cannot clear its owner and t
   assert.equal((await git(checkout, ['symbolic-ref', 'HEAD'])).stdout.trim(), 'refs/heads/main')
 })
 
-test('a second project cannot be linked to a checkout that already has one', async () => {
+test('a second project cannot be linked to a checkout that already has one', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-one-checkout-'))
   const checkout = join(root, 'shared')
   await git(root, ['init', '-b', 'main', checkout])
-  const manager = managerOver(root)
+  const manager = managerOver(t, root)
 
   manager.bindSource('first-project', checkout)
 
@@ -119,14 +125,14 @@ test('a second project cannot be linked to a checkout that already has one', asy
     ['first-project'], 'the rejected project was not recorded')
 })
 
-test('re-binding the SAME project to its own checkout still works', async () => {
+test('re-binding the SAME project to its own checkout still works', async t => {
   // The line the guard must not cross. `project link` is run again on a project
   // that is already linked — that is the ordinary relink path and it must stay
   // ordinary, or the repair for rootless projects stops working.
   const root = mkdtempSync(join(tmpdir(), 'tlda-rebind-'))
   const checkout = join(root, 'mine')
   await git(root, ['init', '-b', 'main', checkout])
-  const manager = managerOver(root)
+  const manager = managerOver(t, root)
 
   manager.bindSource('paper', checkout, { mainFile: 'main.tex' })
   const again = manager.bindSource('paper', checkout, { mainFile: 'main.tex' })
@@ -134,11 +140,11 @@ test('re-binding the SAME project to its own checkout still works', async () => 
   assert.equal(again.linked, false, 'a re-bind is not a new link')
 })
 
-test('an explicit projection shares its owners checkout without becoming another owner', async () => {
+test('an explicit projection shares its owners checkout without becoming another owner', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-projection-binding-'))
   const checkout = join(root, 'shared')
   await git(root, ['init', '-b', 'main', checkout])
-  const manager = managerOver(root)
+  const manager = managerOver(t, root)
 
   manager.bindSource('book', checkout, { documentRoots: ['book.qmd'] })
   const projection = manager.bindSource('probability-deck', checkout, {
@@ -154,11 +160,11 @@ test('an explicit projection shares its owners checkout without becoming another
   ])
 })
 
-test('a projection does not become a second editor-attribution authority', async () => {
+test('a projection does not become a second editor-attribution authority', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-projection-attribution-'))
   const checkout = join(root, 'shared')
   await git(root, ['init', '-b', 'main', checkout])
-  const manager = managerOver(root)
+  const manager = managerOver(t, root)
   manager.bindSource('book', checkout, { documentRoots: ['book.qmd'] })
   manager.bindSource('deck', checkout, { sourceOwner: 'book', documentRoots: ['decks/probability.qmd'] })
 
@@ -167,11 +173,11 @@ test('a projection does not become a second editor-attribution authority', async
   })
 })
 
-test('an owner cannot be unbound while its projection depends on it', async () => {
+test('an owner cannot be unbound while its projection depends on it', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-projection-unbind-'))
   const checkout = join(root, 'shared')
   await git(root, ['init', '-b', 'main', checkout])
-  const manager = managerOver(root)
+  const manager = managerOver(t, root)
   manager.bindSource('book', checkout, { documentRoots: ['book.qmd'] })
   manager.bindSource('deck', checkout, { sourceOwner: 'book', documentRoots: ['deck.qmd'] })
 
@@ -179,7 +185,7 @@ test('an owner cannot be unbound while its projection depends on it', async () =
   assert.deepEqual(manager.boundProjectNames(), ['book', 'deck'], 'the refusal leaves both bindings intact')
 })
 
-test('projection submission carries its caller server and one-shot token only to the projection', async () => {
+test('projection submission carries its caller server and one-shot token only to the projection', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-projection-credential-'))
   const checkout = join(root, 'shared')
   await git(root, ['init', '-b', 'main', checkout])
@@ -200,7 +206,7 @@ test('projection submission carries its caller server and one-shot token only to
     setDocumentRoots() {},
   })
   const watcher = { on() {}, close() {} }
-  const manager = managerOver(root, { createProjectSync, watch: () => watcher })
+  const manager = managerOver(t, root, { createProjectSync, watch: () => watcher })
   manager.bindSource('book', checkout, { documentRoots: ['book.qmd'] })
   manager.bindSource('deck', checkout, { sourceOwner: 'book', documentRoots: ['deck.qmd'] })
 
@@ -215,7 +221,7 @@ test('projection submission carries its caller server and one-shot token only to
   assert.equal(target.password, 'one-shot')
 })
 
-test('a projection history seed does not replace the owner transport remote', async () => {
+test('a projection history seed does not replace the owner transport remote', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-projection-seed-'))
   const checkout = join(root, 'shared')
   const ownerRemote = join(root, 'book.git')
@@ -230,7 +236,7 @@ test('a projection history seed does not replace the owner transport remote', as
   await git(checkout, ['commit', '-m', 'base'])
   await git(checkout, ['remote', 'add', 'tlda', ownerRemote])
   const revision = (await git(checkout, ['rev-parse', 'HEAD'])).stdout.trim()
-  const manager = managerOver(root, { remoteUrlFor: project => project === 'deck' ? projectionRemote : ownerRemote })
+  const manager = managerOver(t, root, { remoteUrlFor: project => project === 'deck' ? projectionRemote : ownerRemote })
 
   await manager.pushHistorySeed('deck', checkout, revision, null, undefined, true)
 
@@ -239,7 +245,7 @@ test('a projection history seed does not replace the owner transport remote', as
   assert.equal((await git(projectionRemote, ['rev-parse', seed])).stdout.trim(), revision)
 })
 
-test('projection head-change and welcome polling cannot start a second runtime or watcher', async () => {
+test('projection head-change and welcome polling cannot start a second runtime or watcher', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-projection-runtime-'))
   const checkout = join(root, 'shared')
   const remote = join(root, 'book.git')
@@ -252,7 +258,7 @@ test('projection head-change and welcome polling cannot start a second runtime o
   await git(checkout, ['add', '-A'])
   await git(checkout, ['commit', '-m', 'base'])
   let watchers = 0
-  const manager = managerOver(root, {
+  const manager = managerOver(t, root, {
     remoteUrlFor: () => remote,
     watch: () => { watchers += 1; return { on() {}, close() {} } },
   })
@@ -271,13 +277,13 @@ test('projection head-change and welcome polling cannot start a second runtime o
   await manager.closeAll()
 })
 
-test('a projection requires its declared owner in the same checkout', async () => {
+test('a projection requires its declared owner in the same checkout', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-projection-owner-'))
   const first = join(root, 'first')
   const second = join(root, 'second')
   await git(root, ['init', '-b', 'main', first])
   await git(root, ['init', '-b', 'main', second])
-  const manager = managerOver(root)
+  const manager = managerOver(t, root)
   manager.bindSource('book', first, { documentRoots: ['book.qmd'] })
 
   assert.throws(() => manager.bindSource('deck', second, {
@@ -303,8 +309,7 @@ test('a projection revision descends from its accepted filtered head', async t =
   await git(checkout, ['add', '-A'])
   await git(checkout, ['commit', '-m', 'base'])
 
-  const manager = managerOver(root, { remoteUrlFor: project => remotes[project] })
-  t.after(() => manager.closeAll())
+  const manager = managerOver(t, root, { remoteUrlFor: project => remotes[project] })
   manager.bindSource('book', checkout, { documentRoots: ['book.qmd'] })
   manager.bindSource('deck', checkout, { sourceOwner: 'book', documentRoots: ['decks/probability.qmd'] })
   await manager.sync([{ name: 'book', mainFile: 'book.qmd' }, { name: 'deck', mainFile: 'decks/probability.qmd' }])
