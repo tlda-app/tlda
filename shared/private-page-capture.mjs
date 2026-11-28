@@ -13,23 +13,38 @@ export function sameCaptureIdentity(a, b) {
 export async function serializePrivatePage(doc, signal, resourcesFactory, selected = null, carryPdfPages = false) {
   const host = doc.defaultView
   if (!host || host.document !== doc) throw new Error('The submitted page is no longer available.')
-  const check = () => { if (signal.aborted) throw new Error('Submitted page capture was cancelled.') }
+  // A cancellation while a wait is pending names that wait, as the page shows
+  // it at that moment: which fonts are still loading, how much mathematics is
+  // unrendered and where the page loads its math script from, which image.
+  const check = (waiting = null) => {
+    if (signal.aborted) throw new Error(`Submitted page capture was cancelled${waiting ? ` while waiting for ${waiting()}` : ''}.`)
+  }
+  const origin = ref => { try { return new URL(ref, doc.baseURI).origin } catch { return 'an unreadable address' } }
+  const waitingForReadiness = () => doc.readyState !== 'complete'
+    ? `the page to finish loading (document ${doc.readyState})`
+    : `fonts to load: ${[...new Set([...doc.fonts].filter(font => font.status === 'loading').map(font => font.family))].join(', ') || 'none named'}`
+  const unrenderedMath = () => [...doc.querySelectorAll('.math')].filter(math => math.textContent?.trim() && !math.querySelector('mjx-container,.MathJax,.katex,svg'))
+  const waitingForMath = () => {
+    const scripts = [...new Set([...doc.querySelectorAll('script[src]')]
+      .map(script => script.getAttribute('src')).filter(src => /mathjax|katex/i.test(src)).map(origin))]
+    return `${unrenderedMath().length} mathematics element(s) to render (${scripts.length ? `math script from ${scripts.join(', ')}` : 'the page loads no MathJax or KaTeX script'})`
+  }
   const deadline = Date.now() + 30000
   const pause = () => new Promise(resolve => host.setTimeout(resolve, 40))
   while (doc.readyState !== 'complete' || doc.fonts?.status === 'loading') {
-    check(); if (Date.now() > deadline) throw new Error('Submitted page readiness timed out.'); await pause()
+    check(waitingForReadiness); if (Date.now() > deadline) throw new Error('Submitted page readiness timed out.'); await pause()
   }
   for (const font of doc.fonts || []) if (font.status === 'error') throw new Error('A submitted page font failed to load.')
   if (doc.querySelector('mjx-merror,.mjx-merror,.katex-error')) throw new Error('Submitted page mathematics did not render.')
-  while ([...doc.querySelectorAll('.math')].some(math => math.textContent?.trim() && !math.querySelector('mjx-container,.MathJax,.katex,svg'))) {
-    check(); if (Date.now() > deadline) throw new Error('Submitted page mathematics timed out.'); await pause()
+  while (unrenderedMath().length) {
+    check(waitingForMath); if (Date.now() > deadline) throw new Error('Submitted page mathematics timed out.'); await pause()
   }
   const scope = selected || doc
   if (scope.querySelector('canvas,iframe,object,video,audio,foreignObject,animate,animateMotion,animateTransform,set,.tlda-mermaid-placeholder')
     || (scope.querySelector('embed') && (!selected || !carryPdfPages))) throw new Error('The submitted page contains unsupported embedded content.')
   for (const image of selected ? selected.querySelectorAll('img') : doc.images) {
     if (!selected) image.loading = 'eager' // This frame is isolated for export, never the active reader.
-    while (!image.complete) { check(); if (Date.now() > deadline) throw new Error('A submitted page image timed out.'); await pause() }
+    while (!image.complete) { check(() => `an image from ${origin(image.currentSrc || image.src)} to load`); if (Date.now() > deadline) throw new Error('A submitted page image timed out.'); await pause() }
     if (!image.naturalWidth) throw new Error('A submitted page image failed to render.')
   }
   check()

@@ -326,3 +326,16 @@ test('capture retains inert mathematical layout and prepares the complete unmark
     assert.equal(window.document.querySelector('mjx-container').getAttribute('data-transport'), 'credential-control')
   } finally { window.close() }
 })
+
+test('a capture cancelled while the page math is unrendered names that wait and where the math script comes from', async () => {
+  // The script element is inert here (jsdom runs no scripts): this is the page
+  // a browser shows when its MathJax host is unreachable.
+  const window = new JSDOM('<html><head><script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-chtml-full.js"></script></head><body><p>Let <span class="math inline">\\(x^2\\)</span> and <span class="math display">\\[y\\]</span>.</p></body></html>', { url: 'https://private.example/docs/control/homework.html' }).window
+  await tick()
+  const controller = new window.AbortController()
+  setTimeout(() => controller.abort(), 120)
+  try {
+    await assert.rejects(serializePrivatePage(window.document, controller.signal, () => ({})),
+      { message: 'Submitted page capture was cancelled while waiting for 2 mathematics element(s) to render (math script from https://cdn.jsdelivr.net).' })
+  } finally { window.close() }
+})
