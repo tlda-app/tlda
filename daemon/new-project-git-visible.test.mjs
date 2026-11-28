@@ -404,10 +404,13 @@ phase('remote-backed edit convergence', async () => {
   })
   assert.equal(remoteCreated.status, 201, await remoteCreated.text())
   remoteWatcher = sourceWatcher()
+  // The manager's own record of its settles, which the wait below reads.
+  const remoteLog = []
+  const record = line => { remoteLog.push(String(line)) }
   remoteManager = createGitSyncManager({
     bindingsFile: join(root, 'remote-bindings.json'), daemonId: (await admittingDaemon('remote')).daemonId, onProposalSubmitted: (await admittingDaemon('remote')).admit, server: base,
     token: 'fixture-token',
-    watch: () => remoteWatcher, quietMs: 10, log: { info() {}, warn() {}, error() {} },
+    watch: () => remoteWatcher, quietMs: 10, log: { info: record, warn: record, error: record },
   })
   // This was `remoteManager.prepareRemote(...)` until a811ad4ea, "Make project
   // link the sole creation path", which deleted it and `remoteCheckoutsRoot`
@@ -434,6 +437,19 @@ phase('remote-backed edit convergence', async () => {
     kind: 'git', remote: 'origin', branch: remoteBranch, pollSeconds: 15,
   })
   await remoteManager.sync([{ name: remoteProject, mainFile: 'README.md' }])
+  // sync()'s first poll observes the external remote's head and, through
+  // onRemoteSettled, opens a settle of the checkout that runs after the edit
+  // cluster's quiet period. Let it run before the work branch is stood on,
+  // where it refuses and publishes nothing. Standing first left that settle and
+  // the explicit submit below racing to publish the same revision: on a loaded
+  // machine the settle won and the explicit submit read already-submitted.
+  const observationSettled = () => {
+    const opened = remoteLog.findIndex(line => line.startsWith(`${remoteProject}: settle via watch`))
+    return opened >= 0 && remoteLog.slice(opened + 1).some(line => line.startsWith(`${remoteProject}: settle cycle `) && line.includes(' outcome='))
+  }
+  const observationDeadline = Date.now() + 30_000
+  while (!observationSettled() && Date.now() < observationDeadline) await new Promise(resolve => setTimeout(resolve, 20))
+  assert.ok(observationSettled(), `the settle the first remote observation opened did not run within 30s; the manager logged: ${JSON.stringify(remoteLog)}`)
   await remoteManager.standOnWorkBranch(remoteProject)
   remoteInitialSubmission = await remoteManager.submit(remoteProject, { explicitOperation: 'edit' })
   assert.equal(remoteInitialSubmission.status, 'SubmittedToBuildQueue')
