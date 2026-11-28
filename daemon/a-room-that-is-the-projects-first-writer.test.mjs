@@ -229,29 +229,44 @@ test('through the real source-room API, a first document becomes a proposal', as
   daemon.closeAll()
 })
 
-test('NEGATIVE: a file that cannot be staged is not reported as queued', async () => {
-  // THE FAILURE PATH, and it is the one that hides everything else.
+test('NEGATIVE: a file that cannot become a revision is not answered as queued', async () => {
+  // THE FAILURE PATH, and it is the one that hides everything else. A room's
+  // files go through `submitRoomFiles`, one baseline/candidate/submit
+  // transaction (cf2de21cb). When it refuses a file, the writer must not
+  // answer `202 queued` for a document that will never appear: the answer says
+  // so and why, and nothing reaches the server's proposals.
   //
-  // `trackPath` answers `{ inRepo: false, tracked: false }` WITHOUT throwing
-  // whenever the path does not textually match git's `--show-toplevel` — a
-  // realpath difference is enough. An earlier version of this fix warned and
-  // carried on, so `submitFiles` answered `202 queued` for a file that could
-  // never become a revision: the document simply never appeared, and the only
-  // trace was a log line.
-  //
-  // The bytes are persisted before this point, in the room's tree and its Yjs
-  // document, so refusing costs nothing and `flushRoom`'s catch schedules a
-  // retry.
+  // The refusal here is a real one, from the transaction itself: a directory
+  // takes `main.md`'s place on disk after the writer's own best-effort check
+  // and before `submitRoomFiles` runs (the live-room race that check leaves to
+  // the sync), so the requested file collides with it structurally.
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'tlda-room-unstageable-')))
+  const remote = join(root, 'server.git')
   const projectsDir = join(root, 'projects')
   const working = join(projectsDir, 'paper', '.source-room', 'working')
+  await git(root, ['init', '--bare', remote])
   mkdirSync(working, { recursive: true })
   await git(working, ['init', '-b', 'main'])
   await git(working, ['config', 'user.name', 'source-room'])
   await git(working, ['config', 'user.email', 'room@tlda'])
 
-  const queued = []
+  const watcher = new EventEmitter()
+  watcher.add = () => {}
+  watcher.unwatch = async () => {}
+  watcher.close = async () => {}
+  const quiet = { info() {}, warn() {}, error() {} }
+  const manager = createGitSyncManager({
+    bindingsFile: join(root, 'bindings.json'),
+    daemonId: 'source-room:paper',
+    server: 'http://unused.test',
+    remoteUrlFor: () => remote,
+    quietMs: 10,
+    watch: () => watcher,
+    log: quiet,
+  })
   const daemon = createSourceRoomDaemon({
+    // The server's own per-project publication lock, as unified-server passes it.
+    serializedPublication,
     projectDir: project => join(projectsDir, project),
     readProject: async name => ({ name, mainFile: 'main.md' }),
     sourceLifecycleStore: async () => ({
@@ -261,16 +276,15 @@ test('NEGATIVE: a file that cannot be staged is not reported as queued', async (
     }),
     readClientSourceManifest: async () => ['main.md'],
     gitSyncManagerForProject: () => ({
-      bindSource: () => {},
-      sync: async () => {},
-      standOnWorkBranch: async () => ({ ok: true, status: 'stood' }),
-      headChanged: async () => ({ ok: true }),
-      // The exact shape `trackPath` returns for a path it will not stage.
-      remoteOperation: async () => ({ inRepo: false, tracked: false, path: null }),
-      queuePaths: (project, paths) => { queued.push(...paths) },
+      ...manager,
+      submitRoomFiles: async (...args) => {
+        mkdirSync(join(working, 'main.md'), { recursive: true })
+        writeFileSync(join(working, 'main.md', 'notes.md'), 'a directory where the document should be\n')
+        return manager.submitRoomFiles(...args)
+      },
     }),
     pushDelayMs: 5,
-    log: { info() {}, warn() {}, error() {} },
+    log: quiet,
   })
 
   const answer = await daemon.submitFiles('paper', {
@@ -278,12 +292,13 @@ test('NEGATIVE: a file that cannot be staged is not reported as queued', async (
   })
 
   assert.notEqual(answer.status, 202,
-    `an unstageable file must not be answered as queued: ${JSON.stringify(answer)}`)
+    `a file that cannot become a revision must not be answered as queued: ${JSON.stringify(answer)}`)
   assert.equal(answer.body?.ok, false, 'and the answer says so')
-  assert.match(String(answer.body?.error || ''), /was not staged/,
+  assert.match(String(answer.body?.error || ''), /not accepted \(conflicted\): requested file main\.md collides structurally with a directory/,
     `naming what went wrong: ${JSON.stringify(answer.body)}`)
-  assert.deepEqual(queued, [],
-    `and nothing was queued for a settle that could only refuse it (saw ${JSON.stringify(queued)})`)
+  assert.equal((await git(remote, ['for-each-ref', 'refs/tlda/proposals'])).stdout.trim(), '',
+    'and nothing reached the server')
 
   daemon.closeAll()
+  await manager.closeAll()
 })
