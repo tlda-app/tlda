@@ -443,6 +443,18 @@ export class DocClosureBuilder {
   followContentRef(from, ref, queue, markdownOk, base = dirname(from), kind = 'ref') {
     const bare = String(ref || '').split(/[#?]/)[0].trim().replace(/^<|>$/g, '')
     if (!bare || isExternalRef(bare)) return
+    // An image or other resource inside an include that exists only beside the
+    // include, not where Quarto reads it, renders as a broken resource rather
+    // than failing the build: carry the file beside the include and warn. A
+    // nested include or a sourced script that resolves nowhere fails the
+    // render, so it still refuses below.
+    const ownDir = dirname(from)
+    if (base !== ownDir && !bare.startsWith('/') && kind !== 'include' && kind !== 'exec' && !MARKDOWN_EXT.test(bare)
+      && !existsSync(join(this.root, normalizeRel(join(base, bare))))
+      && existsSync(join(this.root, normalizeRel(join(ownDir, bare))))) {
+      this.warnings.push(`${from}: ${bare} is not where Quarto reads it (${normalizeRel(join(base, bare))}); carried from beside the include (${normalizeRel(join(ownDir, bare))})`)
+      base = ownDir
+    }
     const resolved = this.resolve(from, bare, base)
     if (!resolved) return
     if (!existsSync(resolved.realAbs)) {

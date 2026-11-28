@@ -449,3 +449,44 @@ test('an inline r source() inside an include at another depth resolves from the 
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('inside an include, a resource present only beside the include is carried with a warning; a nested include there refuses', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-doc-include-beside-'))
+  try {
+    write(root, '_quarto.yml', ['project:', '  type: tlda', 'book:', '  chapters:', '    - chapters/talk.qmd', ''].join('\n'))
+    write(root, 'chapters/talk.qmd', '# Talk\n\n{{< include ../shared/parts/lib.qmd >}}\n')
+    write(root, 'shared/parts/lib.qmd', '![plot](figs/plot.png)\n')
+    write(root, 'shared/parts/figs/plot.png', 'png')
+    const closure = await computeDocClosure(root, 'chapters/talk.qmd')
+    assert.ok(closure.files.includes('shared/parts/figs/plot.png'), closure.files.join(', '))
+    assert.equal(closure.warnings.length, 1)
+    assert.match(closure.warnings[0], /figs\/plot\.png is not where Quarto reads it \(chapters\/figs\/plot\.png\)/)
+
+    write(root, 'shared/parts/lib.qmd', '{{< include nested.qmd >}}\n')
+    write(root, 'shared/parts/nested.qmd', 'nested\n')
+    await assert.rejects(
+      () => computeDocClosure(root, 'chapters/talk.qmd'),
+      error => error instanceof DocClosureError && /shared\/parts\/lib\.qmd → nested\.qmd/.test(error.message),
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a deck root\'s execute-dir comes from the slides profile the build renders it with', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-doc-deck-execute-dir-'))
+  try {
+    // The course config says file; the slides profile the build passes for
+    // this deck says project.
+    write(root, '_quarto.yml', 'project:\n  type: default\n  execute-dir: file\n')
+    write(root, '_quarto-slides.yml', 'project:\n  type: default\n  execute-dir: project\n  render:\n    - decks/talk-slides.qmd\nformat: revealjs\n')
+    write(root, 'decks/talk-slides.qmd', '# Talk\n\n```{r}\nx = read.csv("data/deck.csv")\n```\n')
+    write(root, 'data/deck.csv', 'root\n')
+    write(root, 'decks/data/deck.csv', 'beside\n')
+    const closure = await computeDocClosure(root, 'decks/talk-slides.qmd')
+    assert.equal(closure.kind, 'deck')
+    assert.deepEqual(closure.files.filter(file => file.endsWith('deck.csv')), ['data/deck.csv'])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
