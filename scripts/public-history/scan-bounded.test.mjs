@@ -1,5 +1,5 @@
 // The history scanner on synthetic repositories, against the scanner it
-// replaced (427efa38f) as the counterfactual:
+// replaced (fixtures/scan-before-bounded-reading.py) as the counterfactual:
 // - it holds one bounded blob at a time, not the whole history;
 // - an excluded path's blob is never requested, nor any alias of it, even one
 //   committed earlier under another path;
@@ -19,9 +19,10 @@ const env = { ...process.env, GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fix
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', env, maxBuffer: 1 << 26 }).trim()
 const TOKEN = 'ghp' + '_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'
 
-// The scanner as it was before the bounded reader, from this repository's history.
-const OLD = join(mkdtempSync(join(tmpdir(), 'scan-old-')), 'scan.py')
-writeFileSync(OLD, execFileSync('git', ['-C', here, 'show', '427efa38f:scripts/public-history/scan.py'], { encoding: 'utf8' }))
+// The scanner as it was before the bounded reader (scan.py as of the
+// tailnet-host class commit), kept as a fixture so the test needs no commit
+// outside the history it lands in.
+const OLD = join(here, 'fixtures', 'scan-before-bounded-reading.py')
 
 function commit(repo, files, message) {
   for (const [path, content] of Object.entries(files)) {

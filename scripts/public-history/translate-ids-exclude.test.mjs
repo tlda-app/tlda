@@ -17,9 +17,9 @@ const TRANSLATE = join(here, 'translate-ids.py')
 const env = { ...process.env, GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' }
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', env }).trim()
 
-// The translator before --exclude-path, from this repository's history.
-const OLD = join(mkdtempSync(join(tmpdir(), 'translate-old-')), 'translate-ids.py')
-writeFileSync(OLD, execFileSync('git', ['-C', here, 'show', '427efa38f:scripts/public-history/translate-ids.py'], { encoding: 'utf8' }))
+// The translator before --exclude-path, kept as a fixture so the test needs no
+// commit outside the history it lands in.
+const OLD = join(here, 'fixtures', 'translate-ids-before-exclude-path.py')
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'translate-exclude-'))
