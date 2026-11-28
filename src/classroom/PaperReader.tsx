@@ -6,8 +6,8 @@ import { citedRangeFault, fetchText, fileUrl, openPaper, type Paper, type PaperP
 import { PAGE_GAP } from '../layoutConstants'
 import { readingFraction, readingPage, type ReadingEntry, type ReadingPage } from '../leanReading'
 import { CLASSROOM_SHAPE_UTILS } from './classroomShapeUtils'
-import { LEAN_LINE, LEAN_TEXT_LEFT, leanCheckEvidence, leanInterfacePage, leanPage, upstreamPassagePage, type LeanReference, type UpstreamPassage } from './paperLeanSource'
-import { CitationGroup, CitationLink, citationText } from './paperLeanCitation'
+import { LEAN_LINE, LEAN_TEXT_LEFT, leanQuoteWarning, leanCheckEvidence, leanInterfacePage, leanPage, upstreamPassagePage, type LeanReference, type UpstreamPassage } from './paperLeanSource'
+import { CitationGroup, CitationLink, CitationMember, CompactCitationGroup, citationText, shortName } from './paperLeanCitation'
 import { besideOpenCards, cardId, textWidth, type CardKey } from './paperLeanCard'
 
 // A published paper: one immutable snapshot of one paged document, read by a
@@ -369,18 +369,38 @@ function citationGroups(pages: LoadedPage[]) {
 }
 
 // A citation link is one 20 px line. Groups closer than that on screen, at
-// the current zoom, are drawn as one group, side by side, as citations of
-// one passage are: no link is ever drawn over another.
+// the current zoom, are drawn as one group (merged: true): no link is ever
+// drawn over another.
 const LINK_HEIGHT = 20
 type CitationPoint = ReturnType<typeof citationGroups>[number][1][number]
 function closeGroupsMerged(groups: ReturnType<typeof citationGroups>, zoom: number) {
-  const merged: [string, CitationPoint[]][] = []
+  const merged: { place: string; points: CitationPoint[]; merged: boolean }[] = []
   for (const [place, group] of [...groups].sort((a, b) => a[1][0].y - b[1][0].y)) {
     const last = merged.at(-1)
-    if (last && last[1][0].page === group[0].page && (group[0].y - last[1][0].y) * zoom < LINK_HEIGHT) last[1].push(...group)
-    else merged.push([place, [...group]])
+    if (last && last.points[0].page === group[0].page && (group[0].y - last.points[0].y) * zoom < LINK_HEIGHT) { last.points.push(...group); last.merged = true }
+    else merged.push({ place, points: [...group], merged: false })
   }
   return merged
+}
+
+// A citation link's width, drawn alone with its full label (and its warning
+// mark, if it shows one), measured once per label as the links draw it.
+const linkWidths = new Map<string, number>()
+function fullLinkWidth(name: string | null, warned: boolean) {
+  const text = `${citationText(name)}${warned ? ' \u26a0' : ''}`
+  const known = linkWidths.get(text)
+  if (known !== undefined) return known
+  const layer = document.querySelector('.paper-reader .paper-lean-citations')
+  if (!layer) return 0
+  const link = document.createElement('button')
+  link.className = 'paper-lean-citation'
+  link.style.visibility = 'hidden'
+  link.textContent = text
+  layer.append(link)
+  const width = link.offsetWidth
+  link.remove()
+  linkWidths.set(text, width)
+  return width
 }
 
 // Where a card opens: 96 past the paper's right edge and, at the zoom it opens
@@ -392,7 +412,9 @@ function besidePaper(editor: Editor, paper: Paper, pages: LoadedPage[]) {
   const edge = Math.max(...pages.map(page => page.x + page.w))
   const layer = document.querySelector('.paper-reader .paper-lean-citations')
   let widest = 0
-  for (const [, group] of layer ? closeGroupsMerged(citationGroups(pages), editor.getZoomLevel()) : []) {
+  for (const { points: group, merged } of layer ? closeGroupsMerged(citationGroups(pages), editor.getZoomLevel()) : []) {
+    // A merged row ends where its widest member, drawn alone, would.
+    if (merged) { widest = Math.max(widest, ...group.map(point => fullLinkWidth(paper.references[point.entry.label]?.name || null, true))); continue }
     const probe = document.createElement('div')
     probe.className = 'paper-lean-citation-group'
     probe.style.visibility = 'hidden'
@@ -418,10 +440,27 @@ function LeanCitations({ editor, paper, pages, refused, onOpen }: { editor: Edit
   const zoom = useValue('paper zoom', () => editor.getZoomLevel(), [editor])
   const groups = useMemo(() => citationGroups(pages), [pages])
   const { w: viewportWidth, h: viewportHeight } = editor.getViewportScreenBounds()
-  return <div className="paper-lean-citations" aria-label="Lean citations">{closeGroupsMerged(groups, zoom).map(([place, group]) => {
+  return <div className="paper-lean-citations" aria-label="Lean citations">{closeGroupsMerged(groups, zoom).map(({ place, points: group, merged }) => {
     const at = editor.pageToViewport({ x: group[0].x, y: group[0].y })
     // Off screen, a citation leaves the tab order: Tab never lands on something unseen.
     const inView = at.y - 10 >= 0 && at.y + 10 <= viewportHeight && at.x + 4 < viewportWidth
+    const nameOf = (point: CitationPoint) => paper.references[point.entry.label]?.name || null
+    if (merged) {
+      // Nearby passages' citations, compact: "Lean · Thm 1 · 2", one link per
+      // citation, ending where the widest of them would end drawn alone.
+      const refusalOf = (point: CitationPoint) => refused[`${point.page.file}#${point.entry.path}:${point.entry.startLine}`] || null
+      const right = Math.min(at.x + 4 + Math.max(...group.map(point => fullLinkWidth(nameOf(point), !!(refusalOf(point) || leanQuoteWarning(point.entry.status))))), viewportWidth - 4)
+      const kindOf = (name: string | null) => name?.match(/^\S+/)?.[0] ?? null
+      return <CompactCitationGroup key={`${place}:${group.map(point => point.key).join(',')}`} right={right} top={at.y - 12}>{group.map((point, index) => {
+        const name = nameOf(point)
+        const short = name ? shortName(name) : point.entry.label
+        // After the first, a claim of the same kind shows only its number.
+        const text = index === 0 ? short : `· ${name && kindOf(name) === kindOf(nameOf(group[0])) ? name.replace(/^\S+\s+/, '') : short}`
+        return <CitationMember key={point.key} entry={point.entry} name={name} text={text} tabbable={inView}
+          refusal={refused[`${point.page.file}#${point.entry.path}:${point.entry.startLine}`] || null}
+          onOpen={() => onOpen(point.page, point.entry)} />
+      })}</CompactCitationGroup>
+    }
     // Keyed by its members: a group whose members change is measured afresh.
     return <CitationGroup key={`${place}:${group.map(point => point.key).join(',')}`} left={at.x + 4} top={at.y - 10} viewportWidth={viewportWidth}>{group.map(point =>
       <CitationLink key={point.key} entry={point.entry} name={paper.references[point.entry.label]?.name || null} tabbable={inView}
@@ -519,11 +558,15 @@ function CardControls({ editor, paper, pages, paperRegion, onSource, onPassage }
   // are ever under it; among the targets, the card drawn on top is last.
   const hidden = laid.filter(({ scale }) => !scale)
     .sort((a, b) => (editor.getShape(a.card.id)?.index ?? '') < (editor.getShape(b.card.id)?.index ?? '') ? -1 : 1)
-  return <div className="paper-lean-citations">{hidden.map(({ card, at, right }) =>
-    <button key={`zoom:${card.id}`} type="button" className="paper-lean-zoom" data-card={card.id}
+  return <div className="paper-lean-citations">{hidden.map(({ card, at, right }) => {
+    // At the card's top, or, with that above the view while some of the card
+    // is on screen, at the view's top: a card partly above the view can still
+    // be tapped and reached by Tab.
+    const top = at.y + card.bounds!.h * zoom > 0 ? Math.max(at.y, 0) : at.y
+    return <button key={`zoom:${card.id}`} type="button" className="paper-lean-zoom" data-card={card.id}
       aria-label={`Zoom to ${card.card ? paper.references[card.card.label]?.name || card.card.label : 'this card'}`} title="Zoom to this card"
-      tabIndex={inView(at.x, at.y, right.x - at.x, MIN_TARGET) ? 0 : -1}
-      style={{ left: at.x, top: at.y, width: right.x - at.x, height: MIN_TARGET }}
+      tabIndex={inView(at.x, top, right.x - at.x, MIN_TARGET) ? 0 : -1}
+      style={{ left: at.x, top, width: right.x - at.x, height: MIN_TARGET }}
       onClick={() => {
         // Its width fills the screen, at no more than full size; its top left
         // at the top left of the view. Focus then goes to its close control.
@@ -532,7 +575,8 @@ function CardControls({ editor, paper, pages, paperRegion, onSource, onPassage }
         editor.setCamera({ x: 16 / z - bounds.x, y: 16 / z - bounds.y, z })
         requestAnimationFrame(() => requestAnimationFrame(() =>
           document.querySelector<HTMLButtonElement>(`.paper-lean-close[data-card="${card.id}"]`)?.focus({ preventScroll: true })))
-      }} />)}
+      }} />
+  })}
   {laid.filter(({ scale }) => scale).map(({ card, at, right, claim, backTo, scale }) => {
     const transform = scale < 1 ? `scale(${scale})` : undefined
     return <div key={card.id}>

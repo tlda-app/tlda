@@ -30,3 +30,30 @@ export function CitationLink({ entry, name, refusal, tabbable, onOpen, block }: 
     {citationText(name)}{warning && <span className="paper-lean-warning" role="note" aria-label={warning}> &#9888;</span>}
   </button>
 }
+
+// A claim's name, short, for a compact row: "Theorem 1" is "Thm 1".
+const SHORT_KIND: Record<string, string> = { Theorem: 'Thm', Lemma: 'Lem', Proposition: 'Prop', Corollary: 'Cor', Definition: 'Def' }
+export function shortName(name: string) {
+  const [, kind, rest] = name.match(/^(\S+)\s+(.+)$/) || []
+  return kind && SHORT_KIND[kind] ? `${SHORT_KIND[kind]} ${rest}` : name
+}
+
+// Citations of nearby passages, merged into one row, drawn compactly: the
+// prefix once, then one link per citation, so the row is no wider than one
+// full link. Its right edge is held at `right`; like a single link, it goes
+// off the screen's left edge with its page.
+export function CompactCitationGroup({ right, top, children }: { right: number; top: number; children: ReactNode }) {
+  const [width, setWidth] = useState(0)
+  const measure = useCallback((group: HTMLDivElement | null) => { if (group) setWidth(group.offsetWidth) }, [])
+  return <div ref={measure} className="paper-lean-citation-group paper-lean-citation-compact" style={{ left: right - width, top }}>
+    <span className="paper-lean-citation-prefix" aria-hidden="true">Lean · </span>{children}</div>
+}
+
+// One citation in a compact row: its own link, at least 24 px each way,
+// named for its claim.
+export function CitationMember({ entry, name, text, refusal, tabbable, onOpen }: { entry: ReadingEntry; name: string | null; text: string; refusal: string | null; tabbable: boolean; onOpen: () => void }) {
+  const warning = refusal || leanQuoteWarning(entry.status)
+  return <button type="button" className="paper-lean-citation paper-lean-citation-member" disabled={!!refusal} data-label={entry.label} data-path={entry.path} tabIndex={tabbable ? 0 : -1}
+    aria-label={`Open Lean for ${name || entry.label}${warning ? ` (${warning})` : ''}`}
+    title={[name, `${entry.path}, lines ${entry.startLine}–${entry.endLine}`, warning].filter(Boolean).join(' · ')} onClick={onOpen}>{text}</button>
+}

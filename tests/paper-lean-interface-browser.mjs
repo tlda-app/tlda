@@ -220,6 +220,31 @@ for (const [state, claims] of Object.entries(expected)) {
     const linkOverlaps = links => links.flatMap((a, i) => links.slice(i + 1).filter(b => crossing(a.box, b.box)).map(b => `link ${a.label} overlaps link ${b.label}`))
     const opening = await linkBoxes()
     check(`${state}: at a phone's opening zoom, no citation link is drawn over another`, opening.length === Object.keys(claims).length && linkOverlaps(opening).length === 0, JSON.stringify(opening))
+    // There the two claims' citations share one compact row: it covers no
+    // more of the text line than one full link would, ending where that link
+    // would end; each member is its own 24 px target, named for its claim.
+    const row = await phoneZoom.evaluate(() => {
+      const box = element => { const r = element.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, w: r.width, h: r.height } }
+      const group = document.querySelector('.paper-lean-citation-compact')
+      const page = document.querySelector('[data-shape-id^="shape:paper-page-"]:not(.tl-shape-background)')
+      const members = group ? [...group.querySelectorAll('.paper-lean-citation')].map(member => ({ label: member.dataset.label, name: member.getAttribute('aria-label'), text: member.textContent, box: box(member) })) : []
+      // One full link, as it is drawn alone: the widest of the members' names.
+      const widest = Math.max(...members.map(member => {
+        const link = document.createElement('button')
+        link.className = 'paper-lean-citation'
+        link.textContent = `Lean · ${member.name.replace(/^Open Lean for /, '')}`
+        document.querySelector('.paper-lean-citations').append(link)
+        const width = link.getBoundingClientRect().width
+        link.remove()
+        return width
+      }))
+      const end = Math.min(box(page).right + 4 + widest, innerWidth - 4)
+      return { group: group && box(group), text: group?.textContent, members, oneLink: { left: end - widest, right: end } }
+    })
+    check(`${state}: at a phone's opening zoom, nearby citations share one compact row no wider than one link`, row.group && row.members.length === Object.keys(claims).length
+      && row.group.left >= row.oneLink.left - 0.5 && row.group.right <= row.oneLink.right + 0.5, JSON.stringify(row))
+    check(`${state}: each member of the compact row is a 24 px target named for its claim`, row.members.length === Object.keys(claims).length
+      && row.members.every(member => member.box.w >= 24 && member.box.h >= 24 && /^Open Lean for Theorem \d+$/.test(member.name)), JSON.stringify(row.members))
     await phoneZoom.locator(`.paper-lean-citation[data-label="${firstLabel}"]`).dispatchEvent('click')
     await phoneZoom.locator('.paper-lean-card-actions button', { hasText: /^Source$/ }).first().waitFor({ state: 'attached', timeout: 15000 })
     await phoneZoom.locator('.paper-lean-card-actions button', { hasText: /^Source$/ }).first().dispatchEvent('click')
@@ -285,6 +310,28 @@ for (const [state, claims] of Object.entries(expected)) {
     check(`${state}: zooming out passes through controls scaled to their card, with the links on screen`, steps.some(step => step.scaled > 0) && steps.every(step => step.zoomTargets === 2 || step.links > 0), JSON.stringify(steps.map(({ step, zoom, controls, links, scaled, zoomTargets }) => ({ step, zoom, controls, links, scaled, zoomTargets }))))
     const hidden = steps.find(step => step.zoomTargets > 0)
     check(`${state}: a card too small for its controls becomes one target that zooms to it`, hidden, JSON.stringify(steps.map(({ step, zoom, controls, zoomTargets }) => ({ step, zoom, controls, zoomTargets }))))
+    // A hidden card whose top is above the view keeps its target on screen,
+    // at the top of what is visible of it, and in the tab order.
+    // Measured from the top of the canvas, below the reader's header.
+    const cardTop = () => phoneZoom.evaluate(() => document.querySelector('[data-shape-id^="shape:paper-lean-"]:not(.tl-shape-background)').getBoundingClientRect().top - document.querySelector('.classroom-reader').getBoundingClientRect().top)
+    const cardHeight = await phoneZoom.evaluate(() => document.querySelector('[data-shape-id^="shape:paper-lean-"]:not(.tl-shape-background)').getBoundingClientRect().height)
+    // Pan in small steps until its top is above the view but most of it is on screen.
+    for (let i = 0; i < 60; i++) {
+      const top = await cardTop()
+      if (top < 0 && top > -cardHeight / 3) break
+      await phoneZoom.mouse.wheel(0, Math.max(-60, Math.min(60, top + cardHeight / 6)))
+      await phoneZoom.waitForTimeout(100)
+    }
+    await phoneZoom.waitForTimeout(300)
+    const strip = await phoneZoom.evaluate(() => {
+      const card = document.querySelector('[data-shape-id^="shape:paper-lean-"]:not(.tl-shape-background)')
+      const target = document.querySelector(`.paper-lean-zoom[data-card="${card.dataset.shapeId}"]`)
+      const view = document.querySelector('.classroom-reader').getBoundingClientRect().top
+      const r = card.getBoundingClientRect(), t = target?.getBoundingClientRect()
+      return { card: { top: r.top - view, bottom: r.bottom - view }, strip: t && { top: t.top - view, bottom: t.bottom - view, h: t.height }, tabIndex: target?.tabIndex }
+    })
+    check(`${state}: a hidden card above the view keeps its zoom target on screen and tabbable`, strip.card.top < 0 && strip.card.bottom > 24 && strip.strip
+      && strip.strip.top >= -0.5 && strip.strip.top <= 0.5 && strip.strip.h >= 24 && strip.tabIndex === 0, JSON.stringify(strip))
     // Its target is named as the card is headed: the claim's name.
     const targetNames = await phoneZoom.evaluate(() => [...document.querySelectorAll('.paper-lean-zoom')].map(target => target.getAttribute('aria-label')))
     check(`${state}: a hidden card's zoom target is named by the claim's name`, targetNames.length === 2 && targetNames.every(name => /^Zoom to Theorem \d+$/.test(name)), JSON.stringify(targetNames))
@@ -320,6 +367,19 @@ for (const [state, claims] of Object.entries(expected)) {
       JSON.stringify({ close, zoomTargets: zoomed.zoomTargets, problems: problems(zoomed) }))
     check(`${state}: after the zoom, focus is on the card's close control`, focused.className === 'paper-lean-close' && focused.card === target, JSON.stringify(focused))
     await phoneZoom.context().close()
+  }
+
+  // Each member of the compact row, tapped, opens its own claim's card.
+  for (const label of Object.keys(claims)) {
+    const tapPage = await (await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3, serviceWorkers: 'block' })).newPage()
+    await tapPage.goto(new URL('app.html', new URL(paths[state], origin)).href)
+    await tapPage.waitForFunction(() => document.documentElement.dataset.paperReady === 'true')
+    await tapPage.waitForTimeout(300)
+    await tapPage.locator(`.paper-lean-citation-compact .paper-lean-citation[data-label="${label}"]`).tap()
+    const opened = await tapPage.locator(`iframe[title="${names[label]} · Lean interface"]`).waitFor({ state: 'attached', timeout: 15000 }).then(() => true, () => false)
+    const open = await tapPage.evaluate(() => [...document.querySelectorAll('[data-shape-id^="shape:paper-lean-"]:not(.tl-shape-background) iframe')].map(frame => frame.title))
+    check(`${state} ${label}: a tap on its member of the compact row opens its own card`, opened && open.length === 1, JSON.stringify(open))
+    await tapPage.context().close()
   }
 
   // A source that cannot be shown leaves the claim's interface open.

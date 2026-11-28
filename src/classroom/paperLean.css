@@ -10,6 +10,11 @@
 .paper-lean-citation:focus-visible{outline:2px solid #5fa8a0;outline-offset:1px;opacity:1}
 /* The workspace's preview eye sits in the group beside its citation. */
 .paper-lean-citation-group > .tlda-preview-eye{pointer-events:auto}
+/* Nearby citations merged into one compact row: the prefix once, then one
+   tappable link per citation, at least 24 px each way. */
+.paper-lean-citation-compact{gap:0;align-items:center}
+.paper-lean-citation-prefix{font-size:12px;line-height:24px;padding-left:4px;color:var(--tl-color-text,#222);opacity:.7;white-space:pre}
+.paper-lean-citation-member{min-width:24px;line-height:24px;padding:0 2px}
 /* A Lean interface card's own controls: as light as the citations. */
 .paper-lean-card-actions{position:absolute;display:flex;gap:4px;pointer-events:none}
 .paper-lean-action{pointer-events:auto;border:0;background:transparent;cursor:pointer;font-family:inherit;font-size:12px;line-height:26px;padding:0 6px;color:var(--tl-color-text,#222);opacity:.7;white-space:nowrap}
