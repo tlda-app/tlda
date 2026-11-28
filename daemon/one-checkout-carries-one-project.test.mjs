@@ -186,6 +186,7 @@ test('projection submission carries its caller server and one-shot token only to
   const pushes = []
   const createProjectSync = options => ({
     members: async () => [],
+    watchedMembers: async () => [],
     recover: async () => ({ ok: true }),
     editClusterSettled: async () => ({ ok: true, status: 'equal-tree', revision: null }),
     submitCurrent: async received => ({ ok: true, revision: 'a'.repeat(40), received }),
@@ -284,7 +285,7 @@ test('a projection requires its declared owner in the same checkout', async () =
   }), /bound to another checkout/)
 })
 
-test('a projection revision descends from its accepted filtered head', async () => {
+test('a projection revision descends from its accepted filtered head', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-projection-revision-'))
   const checkout = join(root, 'shared')
   const remotes = {
@@ -303,6 +304,7 @@ test('a projection revision descends from its accepted filtered head', async () 
   await git(checkout, ['commit', '-m', 'base'])
 
   const manager = managerOver(root, { remoteUrlFor: project => remotes[project] })
+  t.after(() => manager.closeAll())
   manager.bindSource('book', checkout, { documentRoots: ['book.qmd'] })
   manager.bindSource('deck', checkout, { sourceOwner: 'book', documentRoots: ['decks/probability.qmd'] })
   await manager.sync([{ name: 'book', mainFile: 'book.qmd' }, { name: 'deck', mainFile: 'decks/probability.qmd' }])

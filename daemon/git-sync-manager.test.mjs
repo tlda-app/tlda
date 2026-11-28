@@ -65,7 +65,7 @@ test('bound working-copy event settles through the one Git proposal path', async
   await manager.closeAll()
 })
 
-test('one broken binding does not prevent a later project binding from starting', async () => {
+test('one broken binding does not prevent a later project binding from starting', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-git-sync-isolation-'))
   const brokenCheckout = join(root, 'broken-checkout')
   const goodCheckout = join(root, 'good-checkout')
@@ -88,20 +88,25 @@ test('one broken binding does not prevent a later project binding from starting'
     watch: () => testWatcher(),
     log: { info() {}, warn() {}, error() {} },
   })
+  t.after(() => manager.closeAll())
   manager.bindSource('broken', brokenCheckout, { documentRoots: ['main.tex'] })
   manager.bindSource('good', goodCheckout, { documentRoots: ['main.tex'] })
-  // This used to assert `sync` rejects with an AggregateError naming `broken:`.
-  // 73adc3047 made a checkout with no commits legitimate — it starts at the
-  // project head — so the empty checkout here is no longer a failure at all, and
-  // demanding a rejection was asserting the state before that commit. The
-  // guarantee in this test's name is unchanged and is what is checked now: the
-  // binding that cannot submit reports why, and it does not stop the other one.
-  await manager.sync([{ name: 'broken', mainFile: 'main.tex' }, { name: 'good', mainFile: 'main.tex' }])
+  // The empty checkout is legitimate since 73adc3047 (it starts at the project
+  // head), but its remote does not exist, so its startup recovery cannot fetch.
+  // `sync()` reports that recovery failure (a9cb65c40), naming only `broken`,
+  // after every binding has started: the broken one does not stop the other.
+  await assert.rejects(
+    manager.sync([{ name: 'broken', mainFile: 'main.tex' }, { name: 'good', mainFile: 'main.tex' }]),
+    error => error instanceof AggregateError && error.errors.length === 1 && /^broken: /.test(error.errors[0].message),
+  )
 
   assert.equal((await manager.submit('broken')).status, 'empty-checkout')
+  // `good` started and its startup settle pushed its proposal (5408bf367), so
+  // the explicit submit finds that revision already submitted (04ff8bf9e).
   const submitted = await manager.submit('good')
-  assert.equal(submitted.status, 'SubmittedToBuildQueue')
-  await manager.closeAll()
+  assert.equal(submitted.ok, true, JSON.stringify(submitted))
+  const proposal = `refs/tlda/proposals/daemon-isolation/main/${submitted.revision}`
+  assert.equal((await git(goodRemote, ['rev-parse', proposal])).stdout.trim(), submitted.revision)
 })
 
 test('existing tlda remote is reconciled without attempting to add it again', async () => {
@@ -184,7 +189,7 @@ test('two projects submit to their owning project remotes', async () => {
   await manager.closeAll()
 })
 
-test('an up-to-date immutable proposal still requests confirmed admission', async () => {
+test('an up-to-date immutable proposal still requests confirmed admission', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-git-proposal-readmit-'))
   const checkout = join(root, 'checkout')
   const remote = join(root, 'paper.git')
@@ -204,6 +209,7 @@ test('an up-to-date immutable proposal still requests confirmed admission', asyn
     onProposalSubmitted: async event => admissions.push(event),
     log: { info() {}, warn() {}, error() {} },
   })
+  t.after(() => manager.closeAll())
   manager.bindSource('paper', checkout, { documentRoots: ['main.tex'] })
   await manager.sync([{ name: 'paper', mainFile: 'main.tex' }])
   const first = await manager.submit('paper')
@@ -225,7 +231,6 @@ test('an up-to-date immutable proposal still requests confirmed admission', asyn
     admissions.map(item => item.proposalRef),
     [first.proposalRef, first.proposalRef, first.proposalRef],
   )
-  await manager.closeAll()
 })
 
 test('explicit submit confirms admission even when the shared tree is already equal', async () => {
@@ -280,7 +285,7 @@ test('explicit submit confirms admission even when the shared tree is already eq
 // does not, and the second half of this test is that: a restart with nothing
 // outstanding submits nothing, because settle() returns `equal-tree` without
 // pushing when its tree matches the shared one.
-test('a restart submits an edit made while the daemon was down, and submits nothing when there was none', async () => {
+test('a restart submits an edit made while the daemon was down, and submits nothing when there was none', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-git-restart-window-'))
   const checkout = join(root, 'checkout')
   const remote = join(root, 'paper.git')
@@ -306,6 +311,7 @@ test('a restart submits an edit made while the daemon was down, and submits noth
       log: { info() {}, warn() {}, error() {} },
     })
     manager.bindSource('paper', checkout, { documentRoots: ['main.tex'] })
+    t.after(() => manager.closeAll())
     return manager
   }
   const proposals = async () => (await git(remote, ['for-each-ref', '--format=%(refname)', 'refs/tlda/proposals']))
