@@ -118,10 +118,13 @@ export function createStaticPublicationRouter({ dir, shellConfigForRequest = nul
 
     // A mounted publication has a destination base that legacy /app paths do
     // not encode. Use the same file-hosting shell URL emitted in the archive.
+    // Its `location` names the page from the site root (`static/book/...`), as
+    // the site's own reader stubs and its document manifest do: the reader's
+    // canvas loads <base><location>.
     if (req.baseUrl !== '/app') {
       const base = req.baseUrl.slice(0, -'/app'.length)
       const params = new URLSearchParams(req.url.split('?')[1] || '')
-      const file = relative(join(dir, 'static'), candidates.find(isFile)).split('\\').join('/')
+      const file = relative(dir, candidates.find(isFile)).split('\\').join('/')
       params.set('location', file)
       return res.redirect(302, `${base}/app.html?${params}`)
     }
