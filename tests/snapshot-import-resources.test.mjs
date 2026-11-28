@@ -45,3 +45,31 @@ test('failed or cyclic imports stay explicit and cannot appear fully carried', a
     }
   } finally { window.close() }
 })
+
+// tldraw's own cursor rule, as the drawable-tldraw extension ships it in its
+// stylesheet: a quoted SVG data URI whose markup holds single quotes and an
+// inner url(%23shadow) filter reference. The whole quoted url() is one token,
+// so the inner reference is neither fetched nor reported, and a sibling
+// relative url() is still carried.
+const TLDRAW_CURSOR = `url("data:image/svg+xml,<svg height='32' width='32' viewBox='0 0 32 32' xmlns='http://www.w3.org/2000/svg' style='color: black;'><defs><filter id='shadow' y='-40%' x='-40%' width='180px' height='180%' color-interpolation-filters='sRGB'><feDropShadow dx='1' dy='1' stdDeviation='1.2' flood-opacity='.5'/></filter></defs><g fill='none' transform='rotate(0 16 16)' filter='url(%23shadow)'><path d='m12 24.4219v-16.015l11.591 11.619h-6.781l-.411.124z' fill='white'/><path d='m21.0845 25.0962-3.605 1.535-4.682-11.089 3.686-1.553z' fill='white'/><path d='m19.751 24.4155-1.844.774-3.1-7.374 1.841-.775z' fill='black'/><path d='m13 10.814v11.188l2.969-2.866.428-.139h4.768z' fill='black'/></g></svg>")`
+
+test('a quoted data-URI cursor is carried whole, and its inner fragment reference is not fetched', async () => {
+  const window = new JSDOM('').window
+  const requests = []
+  const css = `.tl-container{cursor:${TLDRAW_CURSOR} 12 8,default}.mark{background:url(img/mark.png)}.f{filter:url(#local)}`
+  try {
+    const tools = snapshotResources(window, async url => {
+      requests.push(url)
+      if (url !== 'https://styles.example/ext/img/mark.png') throw new Error('HTTP 404')
+      return Object.assign(new window.Blob(['png-bytes']), { text: async () => 'png-bytes' })
+    })
+    const linked = []
+    const styles = await tools.carriedStyles({ stylesheets: [], inline: [css] }, 'https://styles.example/ext/drawable.css', linked)
+    assert.deepEqual(linked, [], 'nothing is left linked')
+    assert.deepEqual(requests, ['https://styles.example/ext/img/mark.png'], 'only the real relative resource is fetched')
+    assert.ok(styles.inline[0].includes(`cursor:${TLDRAW_CURSOR} 12 8,default`), 'the data URI is carried byte for byte')
+    assert.match(styles.inline[0], /\.mark\{background:url\("data:[^"]*"\)\}/)
+    assert.ok(styles.inline[0].includes('filter:url(#local)'))
+    assert.equal(tools.absoluteCssUrls(css, 'https://styles.example/ext/drawable.css').includes(`cursor:${TLDRAW_CURSOR}`), true, 'absolutizing leaves the data URI alone')
+  } finally { window.close() }
+})

@@ -8,8 +8,56 @@ export function snapshotResources(host, loadBlob) {
   // cells carry `rgba(0, 0, 0, 0) 0 0 0 9999px inset`).
   const paintsShadow = value => value !== 'none'
     && value.split(/,(?![^(]*\))/).some(part => !/\binset\b|rgba\([^)]*,\s*0(?:\.0+)?\s*\)|transparent/.test(part))
-  const absoluteCssUrls = (css, base) => css.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (match, quote, ref) => {
-    if (/^(data:|[a-z]+:|#)/i.test(ref)) return match
+  // The end of a CSS string opened at `open`: just past its closing quote,
+  // stepping over backslash escapes.
+  const endOfCssString = (css, open) => {
+    let at = open + 1
+    while (at < css.length && css[at] !== css[open]) at += css[at] === '\\' ? 2 : 1
+    return Math.min(at + 1, css.length)
+  }
+  // Every url() token in stylesheet text, read as CSS reads it. A quoted url()
+  // runs to its own closing quote, so the quotes and parentheses inside a data
+  // URI (an SVG cursor's `filter='url(%23shadow)'`) belong to it. An unquoted
+  // url() runs to its first ')'. Text inside any other string holds no url().
+  const cssUrlTokens = css => {
+    const tokens = []
+    let at = 0
+    while (at < css.length) {
+      const c = css[at]
+      if (c === '"' || c === "'") { at = endOfCssString(css, at); continue }
+      if (!/^url\(/i.test(css.slice(at, at + 4)) || /[\w-]/.test(css[at - 1] || '')) { at += 1; continue }
+      let open = at + 4
+      while (/\s/.test(css[open] || '')) open += 1
+      if (css[open] === '"' || css[open] === "'") {
+        const close = endOfCssString(css, open)
+        let end = close
+        while (/\s/.test(css[end] || '')) end += 1
+        if (css[end] !== ')') { at = close; continue }
+        tokens.push({ start: at, end: end + 1, quote: css[open], ref: css.slice(open + 1, close - 1) })
+        at = end + 1
+        continue
+      }
+      let end = open
+      while (end < css.length && css[end] !== ')') end += css[end] === '\\' ? 2 : 1
+      if (end >= css.length) break
+      tokens.push({ start: at, end: end + 1, quote: '', ref: css.slice(open, end).trim() })
+      at = end + 1
+    }
+    return tokens
+  }
+  // A reference inside the document itself: a data URI or a fragment, written
+  // plainly or percent-encoded. Nothing to fetch.
+  const localCssRef = ref => /^(?:data:|#|%23)/i.test(ref)
+  const mapCssUrls = (css, replace) => {
+    let out = '', end = 0
+    for (const token of cssUrlTokens(css)) {
+      out += css.slice(end, token.start) + replace(token, css.slice(token.start, token.end))
+      end = token.end
+    }
+    return out + css.slice(end)
+  }
+  const absoluteCssUrls = (css, base) => mapCssUrls(css, ({ quote, ref }, match) => {
+    if (localCssRef(ref) || /^[a-z]+:/i.test(ref)) return match
     return `url(${quote}${new URL(ref, base).href}${quote})`
   })
   function prefixSvgIds(svg, prefix) {
@@ -83,16 +131,15 @@ export function snapshotResources(host, loadBlob) {
       const absolute = absoluteCssUrls(expanded, cssBase)
       if (/@import\b/i.test(absolute)) linked.push('A stylesheet still contains an uncarried import.')
       let result = '', end = 0
-      for (const match of absolute.matchAll(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi)) {
-        result += absolute.slice(end, match.index)
-        const ref = match[2]
-        let replacement = match[0]
-        if (!/^(data:|#)/i.test(ref)) {
-          try { replacement = `url("${await dataUri(await loadBlob(new URL(ref, cssBase).href))}")` }
-          catch (error) { linked.push(`${ref}: ${error.message}`) }
+      for (const token of cssUrlTokens(absolute)) {
+        result += absolute.slice(end, token.start)
+        let replacement = absolute.slice(token.start, token.end)
+        if (!localCssRef(token.ref)) {
+          try { replacement = `url("${await dataUri(await loadBlob(new URL(token.ref, cssBase).href))}")` }
+          catch (error) { linked.push(`${token.ref}: ${error.message}`) }
         }
         result += replacement
-        end = match.index + match[0].length
+        end = token.end
       }
       return result + absolute.slice(end)
     }
