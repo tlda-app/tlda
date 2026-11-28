@@ -99,11 +99,16 @@ async function dragTouch(page, from, dx, dy, cancel = false) {
   const session = await page.context().newCDPSession(page)
   const box = await from.boundingBox()
   const x = box.x + box.width / 2, y = box.y + box.height / 2
+  // Timestamped as a finger moves: 200 ms apart, ending held still at the end
+  // point. Sent back to back with no times, the moves read as a flick, and the
+  // release starts a fling; a tap that lands during a fling only stops it, so
+  // the next tap (Restore) did nothing in about one run in three.
+  const start = Date.now() / 1000 - 0.8
   try {
-    for (const [type, fraction] of [['touchStart', 0], ['touchMove', 0.5], ['touchMove', 1]]) {
-      await session.send('Input.dispatchTouchEvent', { type, touchPoints: [{ x: x + dx * fraction, y: y + dy * fraction, id: 1 }] })
+    for (const [type, fraction, at] of [['touchStart', 0, 0], ['touchMove', 0.5, 0.2], ['touchMove', 1, 0.4], ['touchMove', 1, 0.6]]) {
+      await session.send('Input.dispatchTouchEvent', { type, timestamp: start + at, touchPoints: [{ x: x + dx * fraction, y: y + dy * fraction, id: 1 }] })
     }
-    await session.send('Input.dispatchTouchEvent', { type: cancel ? 'touchCancel' : 'touchEnd', touchPoints: [] })
+    await session.send('Input.dispatchTouchEvent', { type: cancel ? 'touchCancel' : 'touchEnd', timestamp: start + 0.8, touchPoints: [] })
   } finally { await session.detach() }
 }
 
