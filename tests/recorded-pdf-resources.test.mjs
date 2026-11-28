@@ -78,3 +78,21 @@ test('a recorded background holding tldraw cursor data URIs is complete, and the
     assert.deepEqual(requests, [])
   } finally { window.close() }
 })
+
+test('the PDF asset path carries a url() after a comment holding an apostrophe', async () => {
+  const source = readFileSync(new URL('../src/sticky/pdfAssets.ts', import.meta.url), 'utf8')
+  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
+  const window = new JSDOM('', { url: 'https://reader.example/' }).window
+  const helpers = {}, requests = []
+  runInNewContext(code, {
+    exports: helpers, window, DOMParser: window.DOMParser, XMLSerializer: window.XMLSerializer, URL, atob, AbortSignal, FileReader: window.FileReader,
+    require: pdfAssetsRequire,
+    fetch: async url => { requests.push(url); return { ok: true, blob: async () => new window.Blob(['png'], { type: 'image/png' }) } },
+  })
+  try {
+    const html = "<style>/* don't */ .a{background:url(img/a.png)}</style><p>Answer</p>"
+    const prepared = await helpers.htmlForPdf(html, false)
+    assert.deepEqual(requests, ['https://reader.example/img/a.png'])
+    assert.match(new window.DOMParser().parseFromString(prepared, 'text/html').querySelector('style').textContent, /\.a\{background:url\("data:image\/png;base64,[^"]+"\)\}/)
+  } finally { window.close() }
+})

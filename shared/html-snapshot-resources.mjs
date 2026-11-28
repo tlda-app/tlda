@@ -18,12 +18,18 @@ export function snapshotResources(host, loadBlob) {
   // Every url() token in stylesheet text, read as CSS reads it. A quoted url()
   // runs to its own closing quote, so the quotes and parentheses inside a data
   // URI (an SVG cursor's `filter='url(%23shadow)'`) belong to it. An unquoted
-  // url() runs to its first ')'. Text inside any other string holds no url().
+  // url() runs to its first ')'. Text inside any other string, or inside a
+  // comment (where an apostrophe opens no string), holds no url().
   const cssUrlTokens = css => {
     const tokens = []
     let at = 0
     while (at < css.length) {
       const c = css[at]
+      if (c === '/' && css[at + 1] === '*') {
+        const close = css.indexOf('*/', at + 2)
+        at = close < 0 ? css.length : close + 2
+        continue
+      }
       if (c === '"' || c === "'") { at = endOfCssString(css, at); continue }
       if (!/^url\(/i.test(css.slice(at, at + 4)) || /[\w-]/.test(css[at - 1] || '')) { at += 1; continue }
       let open = at + 4
@@ -45,9 +51,11 @@ export function snapshotResources(host, loadBlob) {
     }
     return tokens
   }
-  // A reference inside the document itself: a data URI or a fragment, written
-  // plainly or percent-encoded. Nothing to fetch.
-  const localCssRef = ref => /^(?:data:|#|%23)/i.test(ref)
+  // Nothing to fetch: a data URI, a fragment of the document itself, or an
+  // empty url(), which would otherwise resolve to the stylesheet's own
+  // address. A percent-encoded `%23x` is a path named `#x`, not a fragment;
+  // inside a quoted data URI it is part of that one token.
+  const localCssRef = ref => !ref.trim() || /^(?:data:|#)/i.test(ref.trim())
   const mapCssUrls = (css, replace) => {
     let out = '', end = 0
     for (const token of cssUrlTokens(css)) {

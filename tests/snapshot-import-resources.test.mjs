@@ -73,3 +73,22 @@ test('a quoted data-URI cursor is carried whole, and its inner fragment referenc
     assert.equal(tools.absoluteCssUrls(css, 'https://styles.example/ext/drawable.css').includes(`cursor:${TLDRAW_CURSOR}`), true, 'absolutizing leaves the data URI alone')
   } finally { window.close() }
 })
+
+test('url() tokens: a comment opens no string, %23 names a path, and an empty url() names nothing', async () => {
+  const window = new JSDOM('').window
+  const requests = []
+  try {
+    const tools = snapshotResources(window, async url => {
+      requests.push(url)
+      return Object.assign(new window.Blob(['bytes']), { text: async () => 'bytes' })
+    })
+    const css = "/* don't */ .a{background:url(img/a.png)} .b{background:url(%23hash.png)} .c{background:url(\"\")} .d{filter:url(#local)}"
+    assert.deepEqual(tools.cssUrlTokens(css).map(token => token.ref), ['img/a.png', '%23hash.png', '', '#local'])
+    assert.deepEqual(tools.cssUrlTokens(css).filter(token => !tools.localCssRef(token.ref)).map(token => token.ref), ['img/a.png', '%23hash.png'])
+    const linked = []
+    await tools.carriedStyles({ stylesheets: [], inline: [css] }, 'https://styles.example/ext/sheet.css', linked)
+    assert.deepEqual(linked, [])
+    // Not the stylesheet's own address for the empty url().
+    assert.deepEqual(requests, ['https://styles.example/ext/img/a.png', 'https://styles.example/ext/%23hash.png'])
+  } finally { window.close() }
+})
