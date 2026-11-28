@@ -99,7 +99,7 @@ export function symbolicCompanionReadings(sources, companions, { mainFile, sibli
   const target = texTargetName(mainFile)
   const own = labelDefinitions(reached)
   const others = siblings.filter(sibling => sibling.root !== mainFile)
-    .map(sibling => ({ target: texTargetName(sibling.root), definitions: labelDefinitions(sibling.sources) }))
+    .map(sibling => ({ root: sibling.root, target: texTargetName(sibling.root), definitions: labelDefinitions(sibling.sources) }))
   const targets = new Set([target, ...others.map(other => other.target)])
   const associations = []
   const refusals = []
@@ -113,7 +113,14 @@ export function symbolicCompanionReadings(sources, companions, { mainFile, sibli
       // `<target>/` qualifies only when it names one of this project's TeX
       // targets: a label may itself contain `/`.
       const slash = written.indexOf('/')
-      const qualifier = slash > 0 && targets.has(written.slice(0, slash)) ? written.slice(0, slash) : null
+      let qualifier = slash > 0 && targets.has(written.slice(0, slash)) ? written.slice(0, slash) : null
+      // A label written with a slash (`\label{fig/plot}`) whose prefix happens
+      // to be a target name stays that label unless the named target defines
+      // the rest.
+      if (qualifier) {
+        const named = qualifier === target ? [own] : others.filter(other => other.target === qualifier).map(other => other.definitions)
+        if (!named.some(definitions => definitions.get(written.slice(slash + 1)))) qualifier = null
+      }
       if (qualifier && qualifier !== target) continue
       const label = qualifier ? written.slice(slash + 1) : written
       const file = own.get(label)
@@ -123,8 +130,14 @@ export function symbolicCompanionReadings(sources, companions, { mainFile, sibli
       const rivals = qualifier ? others.filter(other => other.target === qualifier) : others
       const clashing = rivals.filter(other => other.definitions.has(label) && other.definitions.get(label) !== file)
       if (clashing.length) {
+        const roots = [mainFile, ...clashing.map(other => other.root)]
+        // Roots that share a file name share a target name: no qualifier can
+        // tell them apart.
+        const sameName = [...new Set(roots.map(texTargetName))]
+          .map(name => ({ target: name, roots: roots.filter(root => texTargetName(root) === name).sort() }))
+          .filter(group => group.roots.length > 1)
         refusals.push({ path: companion.file, line: block.startLine, label: written,
-          targets: [...new Set([target, ...clashing.map(other => other.target)])].sort() })
+          targets: [...new Set([target, ...clashing.map(other => other.target)])].sort(), ...(sameName.length ? { sameName } : {}) })
         continue
       }
       associations.push({ file, label, written, path: companion.file })
@@ -137,7 +150,10 @@ export function symbolicCompanionAssociations(sources, companions, options) {
   return symbolicCompanionReadings(sources, companions, options).associations
 }
 
-export const isCompanionPath = file => file.startsWith('checks/') && file.endsWith('.lean') && !excludedReadingPath(file)
+// Lake's build and package directory: installed packages and build output,
+// never the author's companions.
+const isLakePath = file => file.split('/').includes('.lake')
+export const isCompanionPath = file => file.startsWith('checks/') && file.endsWith('.lean') && !excludedReadingPath(file) && !isLakePath(file)
 
 function readingPathFilter(exclusions) {
   return rel => excludedReadingPath(rel)
@@ -179,8 +195,9 @@ export function lakePackage(file, { exists, read }) {
       const config = dir === '.' ? name : `${dir}/${name}`
       if (!exists(config)) continue
       const text = read(config) || ''
-      const pattern = name.endsWith('.toml') ? /^[ \t]*srcDir[ \t]*=[ \t]*"([^"\n]*)"/gm : /\bsrcDir[ \t]*:=[ \t]*"([^"\n]*)"/g
-      const declared = [...text.matchAll(pattern)].map(match => match[1])
+      // TOML takes a basic ("...") or literal ('...') string.
+      const pattern = name.endsWith('.toml') ? /^[ \t]*srcDir[ \t]*=[ \t]*(?:"([^"\n]*)"|'([^'\n]*)')/gm : /\bsrcDir[ \t]*:=[ \t]*"([^"\n]*)"/g
+      const declared = [...text.matchAll(pattern)].map(match => match[1] ?? match[2])
       const srcDirs = (declared.length ? declared : ['.'])
         .map(srcDir => path.posix.normalize(path.posix.join(dir, srcDir)))
         .filter(srcDir => srcDir !== '..' && !srcDir.startsWith('../') && !srcDir.startsWith('/'))
@@ -232,7 +249,7 @@ function addSymbolicDependencies(root, sources, assets, exclude, mainFile, docum
     try { entries = fs.readdirSync(path.join(realRoot, rel), { withFileTypes: true }) } catch { return }
     for (const entry of entries) {
       const file = `${rel}/${entry.name}`
-      if (excluded(file)) continue
+      if (excluded(file) || isLakePath(file)) continue
       // No directory-link traversal: it can cycle or alias the same companion.
       if (entry.isDirectory()) {
         if (!isGeneratedSourceHistoryPath(file + '/', noSiblingOutputs)) visit(file)

@@ -360,6 +360,9 @@ two TeX roots define the same label in different files, the block attaches to
 neither and the document's warnings say so. Write `\ref{<target>/<label>}`,
 where `<target>` is the root's file name without `.tex` (the name its pages
 carry), to choose one. Roots that reach the same defining file both attach.
+Two roots with the same file name in different folders share a target name, so
+no prefix can choose between them; rename one. A label that itself contains a
+`/` stays that label unless the target its prefix names defines the rest.
 
 A companion's imports are found in its Lake package's source directories
 (`srcDir` in `lakefile.toml` or `lakefile.lean`), then at the project root;

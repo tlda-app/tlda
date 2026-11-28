@@ -151,3 +151,41 @@ test('srcDir alone: a companion the stem rule also admits finds its imports unde
   put('Lean/Proofs/Main.lean', 'def proof := 1\n')
   assert.ok(scanTexDependencyClosure('main.tex', dir).files.includes('Lean/Proofs/Main.lean'), 'the imported proof module is in the closure')
 })
+
+test('nothing under a .lake directory in checks/ is read as a companion', t => {
+  const { put, dir } = project(t)
+  put('paper.tex', String.raw`\label{thm:body}`)
+  put('checks/Reading.lean', String.raw`-- ---- \ref{thm:body} ----`)
+  put('checks/.lake/packages/dep/Dep.lean', String.raw`-- ---- \ref{thm:body} ----`)
+  put('checks/pkg/.lake/build/Gen.lean', String.raw`-- ---- \ref{thm:body} ----`)
+  let companions = []
+  const closure = scanTexDependencyClosure('paper.tex', dir, { onCompanions: found => { companions = found.companions.map(c => c.file) } })
+  assert.deepEqual(closure.files, ['checks/Reading.lean', 'paper.tex'])
+  assert.deepEqual(companions, ['checks/Reading.lean'], 'the walk does not read .lake')
+})
+
+test('a label written with a slash stays that label unless the named target defines the rest', t => {
+  const { put, attached } = project(t)
+  put('fig.tex', String.raw`\label{fig/plot}`)
+  put('paper.tex', String.raw`\label{fig/table} \label{thm:body}`)
+  put('checks/Figures.lean', String.raw`-- ---- \ref{fig/plot} ----
+-- ---- \ref{fig/table} ----`)
+  const roots = ['fig.tex', 'paper.tex']
+  assert.deepEqual(attached('fig.tex', roots), ['checks/Figures.lean#fig/plot'])
+  assert.deepEqual(attached('paper.tex', roots), ['checks/Figures.lean#fig/table'])
+  // When the named target does define the rest, the prefix qualifies.
+  put('fig.tex', String.raw`\label{fig/plot} \label{table}`)
+  put('paper.tex', String.raw`\label{table}`)
+  assert.deepEqual(attached('fig.tex', roots), ['checks/Figures.lean#fig/plot', 'checks/Figures.lean#table'])
+  assert.deepEqual(attached('paper.tex', roots), [])
+})
+
+test('a TOML literal-string srcDir is read', t => {
+  const { put, dir } = project(t)
+  put('paper.tex', String.raw`\label{thm:body}`)
+  put('lakefile.toml', "name = 'paper'\nsrcDir = 'Lean'\n")
+  put('checks/Reading.lean', String.raw`import Proofs.Main
+-- ---- \ref{thm:body} ----`)
+  put('Lean/Proofs/Main.lean', 'def proof := 1\n')
+  assert.ok(scanTexDependencyClosure('paper.tex', dir).files.includes('Lean/Proofs/Main.lean'))
+})

@@ -97,11 +97,14 @@ export async function collectReadingBlocks(source, root, documentRoots, readAcce
 // One document warning per refused block, in the build card's form.
 export function leanReadingRefusalWarnings(refusals) {
   const seen = new Set()
-  return refusals.flatMap(({ path, line, label, targets }) => {
+  return refusals.flatMap(({ path, line, label, targets, sameName = [] }) => {
     const key = `${path}:${line}`
     if (seen.has(key)) return []
     seen.add(key)
-    return [{ message: `${key}: WARN: \\ref{${label}} is refused: it is defined in more than one TeX target (${targets.join(', ')}); write \\ref{<target>/${label}}, e.g. \\ref{${targets[0]}/${label}}, to choose one`,
+    const message = sameName.length
+      ? `${key}: WARN: \\ref{${label}} is refused: ${sameName.map(group => `${group.roots.join(' and ')} share the target name ${group.target}`).join('; ')}, so no \\ref{<target>/...} can choose between them; rename one of those roots`
+      : `${key}: WARN: \\ref{${label}} is refused: it is defined in more than one TeX target (${targets.join(', ')}); write \\ref{<target>/${label}}, e.g. \\ref{${targets[0]}/${label}}, to choose one`
+    return [{ message,
       file: path, line, category: 'lean-reading' }]
   })
 }
