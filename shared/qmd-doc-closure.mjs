@@ -119,7 +119,10 @@ const CHUNK_DATA_CALL = /\b(?:read\.csv2?|read\.table|read_csv2?|read_tsv|read_d
 // the script computes (`join(ROOT, 'katex-assets', ...)`) is beyond a static scan
 // and is not guessed at.
 // - JavaScript: relative `import`/`export ... from`, `import()`, `require()`;
-//   resolved against the script's directory, as node resolves them.
+//   resolved against the script's directory, as node resolves them. A file the
+//   script reads by `new URL('x', import.meta.url)` (alone or inside
+//   `fileURLToPath`), node's module-relative resource idiom and the counterpart
+//   of Python's `with_name`, resolves against the script's directory too.
 // - Python: `Path(__file__).with_name('x')` against the script's directory, and a
 //   top-level `import x` / `from x import` that names a sibling `x.py` (python puts
 //   the script's directory on `sys.path`; anything else is stdlib or installed).
@@ -127,6 +130,7 @@ const CHUNK_DATA_CALL = /\b(?:read\.csv2?|read\.table|read_csv2?|read_tsv|read_d
 //   directory quarto runs a project script in.
 const JS_SCRIPT_EXT = /\.(?:mjs|cjs|js|ts|mts|cts)$/i
 const JS_SCRIPT_IMPORT = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)(['"])(\.{1,2}\/[^'"\n]+)\1/g
+const JS_SCRIPT_RESOURCE = /\bnew\s+URL\s*\(\s*(['"])([^'"\n]+)\1\s*,\s*import\.meta\.url\s*\)/g
 const PY_SCRIPT_WITH_NAME = /\.with_name\(\s*(['"])([^'"\n/\\]+)\1\s*\)/g
 const PY_SCRIPT_MODULE = /^[ \t]*(?:from[ \t]+([A-Za-z_]\w*)[ \t.]|import[ \t]+([A-Za-z_]\w*(?:[ \t]*,[ \t]*[A-Za-z_]\w*)*))/gm
 const R_SCRIPT_SOURCE = /(?:^|[^\w.])source\s*\(\s*(['"])([^'"\n]+)\1/g
@@ -508,6 +512,11 @@ export class DocClosureBuilder {
             .find(candidate => existsSync(join(this.root, candidate))) || refPath
         }
         follow(match[2], refPath, true)
+      }
+      for (const match of content.matchAll(JS_SCRIPT_RESOURCE)) {
+        const ref = match[2].split(/[#?]/)[0].trim()
+        if (!ref || isExternalRef(ref) || ref.startsWith('/')) continue
+        follow(match[2], fromScriptDir(ref), true)
       }
     } else if (/\.py$/i.test(rel)) {
       for (const match of content.matchAll(PY_SCRIPT_WITH_NAME)) follow(match[2], fromScriptDir(match[2]), true)

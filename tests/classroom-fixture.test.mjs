@@ -119,6 +119,32 @@ test('setup stages the data an included document reads in a chunk the homework b
   }
 })
 
+test('setup stages what a configured pre-render script reads beside itself', () => {
+  const source = tempDir('tlda-classroom-hook-read-source-')
+  const dir = tempDir('tlda-classroom-hook-read-')
+  try {
+    fs.mkdirSync(path.join(source, 'homework'), { recursive: true })
+    fs.mkdirSync(path.join(source, 'bin'), { recursive: true })
+    fs.mkdirSync(path.join(source, 'katex-assets'), { recursive: true })
+    fs.writeFileSync(path.join(source, '_quarto.yml'), 'project:\n  type: book\n  pre-render:\n    - node bin/check-macros-defined.mjs --book\nbook:\n  chapters:\n    - homework/hw1.qmd\n')
+    fs.writeFileSync(path.join(source, 'homework/hw1.qmd'), '# HW1\n')
+    // The server build runs this check on any project that has it, so what it
+    // reads must travel with it.
+    fs.writeFileSync(path.join(source, 'bin/check-macros-defined.mjs'),
+      "import { readFileSync } from 'node:fs'\nimport { fileURLToPath } from 'node:url'\nconst macros = readFileSync(fileURLToPath(new URL('../katex-assets/macros.js', import.meta.url)), 'utf8')\n")
+    fs.writeFileSync(path.join(source, 'katex-assets/macros.js'), 'window.macros = {}\n')
+
+    const fixture = generateClassroomFixture({ sourceRoot: source, outDir: dir })
+
+    assert.ok(fixture.copiedFiles.includes(path.join('bin', 'check-macros-defined.mjs')), `copied: ${fixture.copiedFiles.join(', ')}`)
+    assert.ok(fixture.copiedFiles.includes(path.join('katex-assets', 'macros.js')), `copied: ${fixture.copiedFiles.join(', ')}`)
+    assert.equal(fs.readFileSync(path.join(dir, 'katex-assets/macros.js'), 'utf8'), 'window.macros = {}\n')
+  } finally {
+    fs.rmSync(source, { recursive: true, force: true })
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('a course with no tooling at all still produces a fixture', () => {
   const source = tempDir('tlda-classroom-bare-source-')
   const dir = tempDir('tlda-classroom-bare-')

@@ -48,6 +48,31 @@ test('a JavaScript hook carries the modules it imports, transitively', t => {
   assert.deepEqual(missing, [])
 })
 
+test('a JavaScript hook carries the files it reads relative to itself by new URL(..., import.meta.url)', t => {
+  const root = project(t, {
+    '_quarto.yml': config(['node bin/check-macros.mjs --book']),
+    'doc.qmd': '# Doc\n',
+    'bin/check-macros.mjs': [
+      "import { readFileSync } from 'node:fs'",
+      "import { fileURLToPath } from 'node:url'",
+      "const macros = readFileSync(fileURLToPath(new URL('../katex-assets/macros.js', import.meta.url)), 'utf8')",
+      "const words = readFileSync(new URL('./words.txt', import.meta.url), 'utf8')",
+      "const remote = new URL('https://example.invalid/x.js', import.meta.url)",
+      "const computed = new URL(name, import.meta.url)",
+      '',
+    ].join('\n'),
+    'katex-assets/macros.js': 'window.macros = {}\n',
+    'katex-assets/unrelated.js': '\n',
+    'bin/words.txt': 'word\n',
+  })
+  const { files, missing } = scanQuartoConfigInputs(root, 'doc.qmd', deps)
+  for (const file of ['bin/check-macros.mjs', 'katex-assets/macros.js', 'bin/words.txt']) {
+    assert.ok(files.includes(file), `${file} travels with the hook; got ${files.join(', ')}`)
+  }
+  assert.ok(!files.includes('katex-assets/unrelated.js'), 'a file the hook does not name stays out')
+  assert.deepEqual(missing, [])
+})
+
 test('a Python generator carries what it loads by with_name and its sibling modules', t => {
   const root = project(t, {
     '_quarto.yml': config(['bin/build-handouts.py', 'python3 bin/generate-index.py']),
