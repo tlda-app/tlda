@@ -480,12 +480,15 @@ export class DocClosureBuilder {
     // than failing the build: carry the file beside the include and warn. A
     // nested include or a sourced script that resolves nowhere fails the
     // render, so it still refuses below.
-    // A link to a page the build renders (an .html whose .qmd sibling is in the
-    // course) names render output, not source: nothing to carry, and not a
-    // missing file.
+    // A link to a page the build has not rendered yet (an absent .html whose
+    // .qmd sibling is in the course) names render output, not source: nothing
+    // to carry, and not a missing file. A committed .html is carried as any
+    // file is, and a path leaving the course is resolve()'s to refuse.
     const written = bare.startsWith('/') ? normalizeRel(bare) : normalizeRel(join(base, bare))
-    if (/\.html?$/i.test(written) && existsSync(join(this.root, written.replace(/\.html?$/i, '.qmd')))) {
-      this.warnings.push(`${from}: ${bare} is the rendered page of ${written.replace(/\.html?$/i, '.qmd')}, render output; not carried`)
+    if (/\.html?$/i.test(written) && written && !written.startsWith('../') && written !== '..'
+      && !existsSync(join(this.root, written))
+      && existsSync(join(this.root, written.replace(/\.html?$/i, '.qmd')))) {
+      this.warnings.push(`${from}: ${bare} is the rendered page of ${written.replace(/\.html?$/i, '.qmd')}, render output not present; not carried`)
       return
     }
     const ownDir = dirname(from)
