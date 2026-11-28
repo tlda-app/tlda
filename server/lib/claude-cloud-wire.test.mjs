@@ -53,7 +53,13 @@ console.log(JSON.stringify({ ok: true, session_id: session, url: 'https://claude
   const env = Object.fromEntries(['HOME', 'LANG'].filter(key => process.env[key]).map(key => [key, process.env[key]]))
   Object.assign(env, { PATH: `${bin}:${process.env.PATH}`, NODE_ENV: 'test', HOST: '127.0.0.1', PORT: String(port), TLDA_CONFIG_DIR: configDir, TLDA_ENV: 'cloud-wire', PROJECTS_DIR: join(state, 'projects'), TLDA_FLEET_DB: join(state, 'fleet.db'), TLDA_CLASSROOM_DB: join(state, 'classroom.db'), TLDA_TOKEN_RW: randomBytes(32).toString('hex'), TLDA_DEV_SERVER: '1', TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1', CLOUD_WORKER_TOKEN: randomBytes(32).toString('hex'),
     // A server launched from a Claude session carries that session's identity.
-    CLAUDE_CODE_SESSION_ID: 'parent-session-must-not-leak' })
+    CLAUDE_CODE_SESSION_ID: 'parent-session-must-not-leak',
+    // Plain HTTP, whatever the host holds: the server serves HTTPS when it can
+    // read a certificate pair, by default the mkcert pair under HOME, and this
+    // harness speaks http:// to 127.0.0.1. On a machine with that pair (the
+    // Mini) every test failed with "server never became healthy". These paths
+    // never exist, so no pair is found.
+    TLDA_TLS_CERT: join(state, 'no-tls', 'cert.pem'), TLDA_TLS_KEY: join(state, 'no-tls', 'key.pem') })
   const broker = withBroker ? await startTestBroker(join(state, 'broker')) : null
   if (broker) env.TLDA_BROKER_PASSWORD = broker.password
   const brokerConfig = broker ? { broker: parseYaml(readFileSync(join(broker.configDir, 'server.yaml'), 'utf8')).broker } : {}
