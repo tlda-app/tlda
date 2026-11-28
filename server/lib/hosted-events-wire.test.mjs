@@ -26,8 +26,9 @@ test('real chat dispatch preserves immediate, hold, urgent, batch, observer, and
   const port = probe.address().port; await new Promise(done => probe.close(done))
   const base = `http://127.0.0.1:${port}`
   const operator = randomBytes(32).toString('hex')
+  // TLDA_TLS_CERT/KEY: plain HTTP whatever certificate HOME holds (as dd473cdcf); the paths never exist.
   const env = Object.fromEntries(['PATH', 'HOME', 'LANG'].filter(key => process.env[key]).map(key => [key, process.env[key]]))
-  Object.assign(env, { NODE_ENV: 'test', HOST: '127.0.0.1', PORT: String(port), TLDA_CONFIG_DIR: configDir, TLDA_ENV: 'hosted-test', PROJECTS_DIR: join(state, 'projects'), TLDA_FLEET_DB: join(state, 'fleet.db'), TLDA_CLASSROOM_DB: join(state, 'classroom.db'), TLDA_TOKEN_RW: operator, TLDA_DEV_SERVER: '1', TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1' })
+  Object.assign(env, { NODE_ENV: 'test', HOST: '127.0.0.1', PORT: String(port), TLDA_CONFIG_DIR: configDir, TLDA_ENV: 'hosted-test', PROJECTS_DIR: join(state, 'projects'), TLDA_FLEET_DB: join(state, 'fleet.db'), TLDA_CLASSROOM_DB: join(state, 'classroom.db'), TLDA_TOKEN_RW: operator, TLDA_DEV_SERVER: '1', TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1', TLDA_TLS_CERT: join(state, 'no-tls', 'cert.pem'), TLDA_TLS_KEY: join(state, 'no-tls', 'key.pem') })
   const names = ['immediate', 'hold', 'batch', 'observer']
   const hostedConfig = { namespace: 'wire-test', callbackOrigins: ['https://localhost'], bindings: names.map((name, index) => {
     const tokenEnv = `HOSTED_TEST_${index}`; env[tokenEnv] = randomBytes(32).toString('hex')
@@ -236,7 +237,7 @@ test('real server distinguishes default fallback, unbound exposure and authentic
     const scoped = randomBytes(32).toString('hex')
     const recipient = 'fleet:bootstrap-test'
     const env = Object.fromEntries(['PATH', 'HOME', 'LANG'].filter(key => process.env[key]).map(key => [key, process.env[key]]))
-    Object.assign(env, { NODE_ENV: 'test', HOST: '127.0.0.1', PORT: String(port), TLDA_CONFIG_DIR: configDir, TLDA_ENV: 'hosted-exposure-test', PROJECTS_DIR: join(state, 'projects'), TLDA_FLEET_DB: join(state, 'fleet.db'), TLDA_CLASSROOM_DB: join(state, 'classroom.db'), TLDA_TOKEN_RW: operator, TLDA_DEV_SERVER: '1', TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1' })
+    Object.assign(env, { NODE_ENV: 'test', HOST: '127.0.0.1', PORT: String(port), TLDA_CONFIG_DIR: configDir, TLDA_ENV: 'hosted-exposure-test', PROJECTS_DIR: join(state, 'projects'), TLDA_FLEET_DB: join(state, 'fleet.db'), TLDA_CLASSROOM_DB: join(state, 'classroom.db'), TLDA_TOKEN_RW: operator, TLDA_DEV_SERVER: '1', TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1', TLDA_TLS_CERT: join(state, 'no-tls', 'cert.pem'), TLDA_TLS_KEY: join(state, 'no-tls', 'key.pem') })
     if (bound) env.HOSTED_BOOTSTRAP_TOKEN = scoped
     const hostedEvents = { namespace: 'bootstrap-test', callbackOrigins: [], bindings: [{ recipientId: recipient, hostedThreadId: 'existing-bootstrap-thread', tokenEnv: 'HOSTED_BOOTSTRAP_TOKEN' }] }
     writeFileSync(join(configDir, 'server.yaml'), JSON.stringify({ tokenGating: true, tokensFromEnvironmentOnly: true, uploadDir: join(state, 'uploads'), ...(bound ? { hostedEvents } : exposed ? { exposeHostedEndpoint: true } : {}) }))

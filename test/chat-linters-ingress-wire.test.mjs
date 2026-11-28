@@ -158,6 +158,8 @@ os.setPriority = (...args) => {
       PROJECTS_DIR: join(root, 'projects'), TLDA_FLEET_DB: dbPath,
       TLDA_CONFIG_DIR: configDir, TLDA_ENV: 'chat-linters-test', TLDA_DEV_SERVER: '1',
       TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1',
+      // Plain HTTP whatever certificate the host holds (as dd473cdcf): these paths never exist.
+      TLDA_TLS_CERT: join(configDir, 'no-tls', 'cert.pem'), TLDA_TLS_KEY: join(configDir, 'no-tls', 'key.pem'),
       NODE_OPTIONS: [`--require=${shimPath}`, process.env.NODE_OPTIONS].filter(Boolean).join(' '),
     },
     stdio: ['ignore', 'pipe', 'pipe'],

@@ -44,8 +44,9 @@ test('Claude-style stdio client reads, acknowledges and replies through the host
   const port = probe.address().port; await new Promise(done => probe.close(done))
   const base = `http://127.0.0.1:${port}`
   const operator = randomBytes(32).toString('hex'), token = randomBytes(32).toString('hex')
+  // TLDA_TLS_CERT/KEY: plain HTTP whatever certificate HOME holds (as dd473cdcf); the paths never exist.
   const env = Object.fromEntries(['PATH', 'HOME', 'LANG'].filter(key => process.env[key]).map(key => [key, process.env[key]]))
-  Object.assign(env, { NODE_ENV: 'test', HOST: '127.0.0.1', PORT: String(port), TLDA_CONFIG_DIR: configDir, TLDA_ENV: 'bridge-test', PROJECTS_DIR: join(state, 'projects'), TLDA_FLEET_DB: join(state, 'fleet.db'), TLDA_CLASSROOM_DB: join(state, 'classroom.db'), TLDA_TOKEN_RW: operator, TLDA_DEV_SERVER: '1', TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1', HOSTED_BRIDGE_TOKEN: token })
+  Object.assign(env, { NODE_ENV: 'test', HOST: '127.0.0.1', PORT: String(port), TLDA_CONFIG_DIR: configDir, TLDA_ENV: 'bridge-test', PROJECTS_DIR: join(state, 'projects'), TLDA_FLEET_DB: join(state, 'fleet.db'), TLDA_CLASSROOM_DB: join(state, 'classroom.db'), TLDA_TOKEN_RW: operator, TLDA_DEV_SERVER: '1', TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1', TLDA_TLS_CERT: join(state, 'no-tls', 'cert.pem'), TLDA_TLS_KEY: join(state, 'no-tls', 'key.pem'), HOSTED_BRIDGE_TOKEN: token })
   // No callback origin: the bridge needs tools only, never a webhook.
   writeFileSync(join(configDir, 'server.yaml'), JSON.stringify({ tokenGating: true, tokensFromEnvironmentOnly: true, uploadDir: join(state, 'uploads'), hostedEvents: { namespace: 'bridge-test', callbackOrigins: [], bindings: [{ recipientId: WORKER, hostedThreadId: THREAD, tokenEnv: 'HOSTED_BRIDGE_TOKEN' }] } }))
   writeFileSync(join(configDir, 'daemon.yaml'), `environments:\n  default: bridge-test\n  values:\n    bridge-test:\n      database: ${base}\n      store: ${base}\n      licenseKey: ""\n      runtimeRoot: ${JSON.stringify(resolve(repo))}\nterminalInputAllowed: false\n`)

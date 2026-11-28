@@ -71,6 +71,13 @@ test('the mounted /app/ route gives the reader the page the site names, and that
       TLDA_STATIC_DIR: site,
       TLDA_DEV_SERVER: '1',
       TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1',
+      // Plain HTTP, whatever the host holds: the server serves HTTPS when it
+      // can read a certificate pair, by default the mkcert pair under HOME,
+      // and this test speaks http:// to 127.0.0.1. On a machine with that pair
+      // (the Mini) every request failed with "fetch failed". These paths never
+      // exist, so no pair is found.
+      TLDA_TLS_CERT: join(dir, 'no-tls', 'cert.pem'),
+      TLDA_TLS_KEY: join(dir, 'no-tls', 'key.pem'),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
