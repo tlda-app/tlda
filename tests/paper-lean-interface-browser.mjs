@@ -383,14 +383,15 @@ for (const [state, claims] of Object.entries(expected)) {
   }
 
   // A warned member of the compact row shows the warning mark a single link
-  // shows: here, a citation whose source was refused (answered 404).
-  {
+  // shows: here, a citation whose source was refused (answered 404). The
+  // mark widens the row; back at the opening view, the row still ends where
+  // one link would, on screen. Each member is refused in turn.
+  for (const label of Object.keys(claims)) {
     const warnContext = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3, serviceWorkers: 'block' })
     await warnContext.route('**/source/**', route => route.fulfill({ status: 404, body: 'not here' }))
     const warnPage = await warnContext.newPage()
     await warnPage.goto(new URL('app.html', new URL(paths[state], origin)).href)
     await warnPage.waitForFunction(() => document.documentElement.dataset.paperReady === 'true')
-    const label = Object.keys(claims)[0]
     const member = warnPage.locator(`.paper-lean-citation-compact .paper-lean-citation[data-label="${label}"]`)
     await member.dispatchEvent('click')
     await warnPage.locator('.paper-lean-card-actions button', { hasText: /^Source$/ }).first().waitFor({ state: 'attached', timeout: 15000 })
@@ -400,6 +401,29 @@ for (const [state, claims] of Object.entries(expected)) {
     const shown = { disabled: await member.evaluate(link => link.disabled), marks: await mark.count(), visible: await mark.first().isVisible().catch(() => false), text: await member.textContent(),
       box: await mark.first().boundingBox().catch(() => null) }
     check(`${state} ${label}: a warned member of the compact row shows its warning mark`, shown.disabled && shown.marks === 1 && shown.visible && shown.box && shown.box.width > 0 && /\u26a0/.test(shown.text), JSON.stringify(shown))
+    // Back to the opening view (the refused source left the interface open).
+    await warnPage.locator('.paper-lean-card-actions button', { hasText: 'Back to paper' }).first().dispatchEvent('click')
+    await warnPage.waitForTimeout(500)
+    const row = await warnPage.evaluate(label => {
+      const group = document.querySelector('.paper-lean-citation-compact')
+      const page = document.querySelector('[data-shape-id^="shape:paper-page-"]:not(.tl-shape-background)')
+      const members = [...group.querySelectorAll('.paper-lean-citation')]
+      // One full link as drawn alone, the refused one with its mark: the widest.
+      const widest = Math.max(...members.map(member => {
+        const link = document.createElement('button')
+        link.className = 'paper-lean-citation'
+        link.textContent = `Lean · ${member.getAttribute('aria-label').replace(/^Open Lean for /, '').replace(/ \(.*\)$/, '')}${member.dataset.label === label ? ' \u26a0' : ''}`
+        document.querySelector('.paper-lean-citations').append(link)
+        const width = link.getBoundingClientRect().width
+        link.remove()
+        return width
+      }))
+      const r = group.getBoundingClientRect()
+      const markBox = group.querySelector(`.paper-lean-citation[data-label="${label}"] .paper-lean-warning`)?.getBoundingClientRect()
+      return { row: { left: r.left, right: r.right }, end: Math.min(page.getBoundingClientRect().right + 4 + widest, innerWidth - 4), innerWidth, mark: markBox && { left: markBox.left, right: markBox.right } }
+    }, label)
+    check(`${state} ${label}: with its member warned, the compact row still ends where one link would, on screen`, row.row.right <= row.end + 0.5 && row.row.right <= row.innerWidth - 4 + 0.5
+      && row.mark && row.mark.right <= row.innerWidth - 4 + 0.5, JSON.stringify(row))
     await warnContext.close()
   }
 

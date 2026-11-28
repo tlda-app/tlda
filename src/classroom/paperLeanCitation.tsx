@@ -1,4 +1,4 @@
-import { useCallback, useState, type ReactNode } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { ReadingEntry } from '../leanReading'
 import { leanQuoteWarning } from './paperLeanSource'
 import './paperLean.css'
@@ -41,11 +41,17 @@ export function shortName(name: string) {
 // Citations of nearby passages, merged into one row, drawn compactly: the
 // prefix once, then one link per citation, so the row is no wider than one
 // full link. Its right edge is held at `right`; like a single link, it goes
-// off the screen's left edge with its page.
+// off the screen's left edge with its page. Its width is measured after every
+// render, before it is painted: a member that gains a warning mark widens it,
+// and its right edge stays put.
 export function CompactCitationGroup({ right, top, children }: { right: number; top: number; children: ReactNode }) {
   const [width, setWidth] = useState(0)
-  const measure = useCallback((group: HTMLDivElement | null) => { if (group) setWidth(group.offsetWidth) }, [])
-  return <div ref={measure} className="paper-lean-citation-group paper-lean-citation-compact" style={{ left: right - width, top }}>
+  const group = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const measured = group.current?.offsetWidth ?? 0
+    if (measured !== width) setWidth(measured)
+  })
+  return <div ref={group} className="paper-lean-citation-group paper-lean-citation-compact" style={{ left: right - width, top }}>
     <span className="paper-lean-citation-prefix" aria-hidden="true">Lean · </span>{children}</div>
 }
 
