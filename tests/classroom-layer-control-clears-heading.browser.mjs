@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Does the reader's "Class layer / Mine" control cover the page heading a
-// student or teacher sees? Run from the tlda tree under test (its dist/ built):
+// Does the reader's "Class layer / Mine" control cover the page heading, or a
+// book page's breadcrumb, that a student or teacher sees? Run from the tlda
+// tree under test (its dist/ built):
 //   node tests/classroom-layer-control-clears-heading.browser.mjs <port> <config dir> <out dir> <label> [page dir] [page file]
 // READER_TOKEN=tok-prof checks the teacher view instead of the student's.
 // The page is made in this run's own server through the app's own API: with
@@ -102,9 +103,10 @@ for (const [name, viewport] of [['desktop', { width: 1440, height: 900 }], ['pho
   const iframe = page.locator('.tl-shape[data-shape-type="html-page"] iframe').first()
   const box = await iframe.boundingBox()
   const inner = await iframe.evaluate(el => ({ w: el.clientWidth, h: el.clientHeight }))
-  // Every heading the page shows: the title block and each h1-h3, as the
-  // boxes of their text.
-  const texts = await frame.evaluate(() => [...document.querySelectorAll('h1, h2, h3, .title')].map(h => {
+  // Every heading the page shows, and its breadcrumb: the title block, each
+  // h1-h3, and a Quarto book page's breadcrumb trail, as the boxes of their
+  // text.
+  const texts = await frame.evaluate(() => [...document.querySelectorAll('h1, h2, h3, .title, .quarto-page-breadcrumbs, nav[aria-label="breadcrumb"]')].map(h => {
     const range = document.createRange(); range.selectNodeContents(h)
     const r = range.getBoundingClientRect()
     return { text: h.textContent.trim().replace(/\s+/g, ' '), left: r.left, top: r.top, width: r.width, height: r.height }
