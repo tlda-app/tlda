@@ -229,7 +229,7 @@ test('through the real source-room API, a first document becomes a proposal', as
   daemon.closeAll()
 })
 
-test('NEGATIVE: a file that cannot become a revision is not answered as queued', async () => {
+test('NEGATIVE: a file that cannot become a revision is not answered as queued', async t => {
   // THE FAILURE PATH, and it is the one that hides everything else. A room's
   // files go through `submitRoomFiles`, one baseline/candidate/submit
   // transaction (cf2de21cb). When it refuses a file, the writer must not
@@ -264,6 +264,7 @@ test('NEGATIVE: a file that cannot become a revision is not answered as queued',
     watch: () => watcher,
     log: quiet,
   })
+  t.after(() => manager.closeAll())
   const daemon = createSourceRoomDaemon({
     // The server's own per-project publication lock, as unified-server passes it.
     serializedPublication,
@@ -286,6 +287,7 @@ test('NEGATIVE: a file that cannot become a revision is not answered as queued',
     pushDelayMs: 5,
     log: quiet,
   })
+  t.after(() => daemon.closeAll())
 
   const answer = await daemon.submitFiles('paper', {
     files: [{ path: 'main.md', content: '# paper\n\nfirst words\n' }],
@@ -298,7 +300,4 @@ test('NEGATIVE: a file that cannot become a revision is not answered as queued',
     `naming what went wrong: ${JSON.stringify(answer.body)}`)
   assert.equal((await git(remote, ['for-each-ref', 'refs/tlda/proposals'])).stdout.trim(), '',
     'and nothing reached the server')
-
-  daemon.closeAll()
-  await manager.closeAll()
 })
