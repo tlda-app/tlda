@@ -166,6 +166,7 @@ import { createCloudLaunchWatch } from './lib/cloud-launch-watch.mjs'
 import { createCloudLaunch } from './lib/cloud-launch.mjs'
 import { createHostedDocuments } from './lib/hosted-documents.mjs'
 import { hostedCompletionOwner, needsLocalAttachmentCopy } from './lib/hosted-completion-delivery.mjs'
+import { readerFetchRefRecord } from './lib/reader-fetch-ref.mjs'
 import { createHostedEventsRouter, requestMetaTracer } from './routes/hosted-events.mjs'
 import { writeSentinel, writeSentinelWarning } from './lib/sentinel.mjs'
 import { createPreviewDelivery } from './lib/preview-delivery.mjs'
@@ -4463,43 +4464,11 @@ async function materializeRecipientAttachment({ eventId, eventTimestamp, recipie
   // runs the ordinary MCP server, which fetches and verifies the bytes itself
   // when it reads its inbox (readerFetchAttachment). The server did not
   // deliver, so the state says skipped, with the reason; it is not a failure.
-  // An observer (a subscription or tap reader the message was not addressed
-  // to) is given a ref only so that its own daemonless session can fetch. If it
-  // is no longer daemonless, nothing is written on its machine: it is shown the
-  // upload, as an observer with a daemon always has been.
-  if (readerFetchOnly && !current.daemonless) {
-    await patchRecipientAttachmentState(eventId, recipientId, attachment.id, {
-      kind: 'attachment',
-      state: 'skipped',
-      status: 'skipped',
-      title: attachment.name || null,
-      contentType: attachment.mimeType || null,
-      hash: attachment.sha256 || null,
-      sourceAgent: sourceAgent || 'unknown',
-      provenance: { eventId, attachmentId: String(attachment.id), url: attachment.url || null },
-      reason: 'an observer with a daemon is shown the upload; nothing is copied to its machine',
-      updated_at: new Date().toISOString(),
-    })
-    return null
-  }
-  if (current.daemonless) {
-    await patchRecipientAttachmentState(eventId, recipientId, attachment.id, {
-      kind: 'attachment',
-      state: 'skipped',
-      status: 'skipped',
-      title: attachment.name || null,
-      contentType: attachment.mimeType || null,
-      hash: attachment.sha256 || null,
-      sourceAgent: sourceAgent || 'unknown',
-      provenance: {
-        eventId,
-        attachmentId: String(attachment.id),
-        url: attachment.url || null,
-      },
-      reason: `${current.daemonless} runs no daemon; the recipient's own session fetches and verifies the file when it reads its inbox`,
-      reader_fetch: true,
-      updated_at: new Date().toISOString(),
-    })
+  // An observer (readerFetchOnly) with a daemon is shown the upload and
+  // nothing is copied to its machine (server/lib/reader-fetch-ref.mjs).
+  const readerRecord = readerFetchRefRecord({ route: current, readerFetchOnly, attachment, eventId, sourceAgent })
+  if (readerRecord) {
+    await patchRecipientAttachmentState(eventId, recipientId, attachment.id, readerRecord)
     return null
   }
   // A hosted-adapter recipient (/mcp/hosted) has no route and no machine; it
