@@ -535,6 +535,7 @@ function generatedIncludeCourse(root, { git = true, ignore = 'shared/generated/\
   if (git) {
     execFileSync('git', ['init', '-q', root])
     write(root, '.gitignore', ignore)
+    execFileSync('git', ['-C', root, 'add', '-A'])
   }
 }
 
@@ -608,5 +609,39 @@ test('a generated include that exists in the checkout is carried as an ordinary 
     assert.deepEqual(closure.warnings, [])
   } finally {
     rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a parent repository that tracks nothing in the course is not the course\'s git: a missing image still refuses', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'tlda-doc-dotfiles-parent-'))
+  try {
+    // A dotfiles repository at home ignores everything; the course is not its own repository.
+    execFileSync('git', ['init', '-q', home])
+    write(home, '.gitignore', '*\n')
+    const course = join(home, 'course')
+    write(course, '_quarto.yml', ['project:', '  type: tlda', 'book:', '  chapters:', '    - chapters/talk.qmd', ''].join('\n'))
+    write(course, 'chapters/talk.qmd', '# Talk\n\n![gone](figs/gone.png)\n')
+    await assert.rejects(
+      () => computeDocClosure(course, 'chapters/talk.qmd'),
+      error => error instanceof DocClosureError && /incomplete closure/.test(error.message) && /chapters\/talk\.qmd → figs\/gone\.png/.test(error.message),
+    )
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('a monorepo that tracks the course is the course\'s git: an include linked into its ignored generated folder warns', async () => {
+  const mono = mkdtempSync(join(tmpdir(), 'tlda-doc-monorepo-'))
+  try {
+    const course = join(mono, 'courses', 'stats')
+    generatedIncludeCourse(course, { git: false })
+    execFileSync('git', ['init', '-q', mono])
+    write(mono, '.gitignore', 'courses/stats/shared/generated/\n')
+    execFileSync('git', ['-C', mono, 'add', '-A'])
+    const closure = await computeDocClosure(course, 'chapters/talk.qmd')
+    assert.equal(closure.warnings.length, 1)
+    assert.match(closure.warnings[0], /names shared\/generated\/code\.qmd, which the course's git ignores/)
+  } finally {
+    rmSync(mono, { recursive: true, force: true })
   }
 })

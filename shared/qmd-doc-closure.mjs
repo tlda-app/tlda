@@ -155,12 +155,20 @@ function linkTargetPath(root, rel) {
 }
 
 // Of `rels` (course-relative), those the course's git ignores, or null when
-// git cannot say (not a git checkout, or git unavailable).
+// git cannot say: not a git checkout, git unavailable, or a repository that
+// tracks nothing under the course (a dotfiles repository in a home directory
+// that ignores `*` is not the course's git). A monorepo that tracks the
+// course's files is. The caller's git environment is not inherited.
 function gitIgnoredPaths(root, rels) {
   if (!rels.length) return new Set()
+  const env = { ...process.env }
+  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR']) delete env[key]
+  const git = args => spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024 })
+  const tracked = git(['ls-files', '-z', '--', '.'])
+  if (tracked.error || tracked.status !== 0 || !tracked.stdout) return null
   // check-ignore prints each ignored path exactly as it was given.
   const byArgument = new Map(rels.map(rel => [join(root, rel), rel]))
-  const result = spawnSync('git', ['-C', root, 'check-ignore', '--', ...byArgument.keys()], { encoding: 'utf8' })
+  const result = git(['check-ignore', '--', ...byArgument.keys()])
   if (result.error || (result.status !== 0 && result.status !== 1)) return null
   return new Set(result.stdout.split('\n').filter(line => byArgument.has(line)).map(line => byArgument.get(line)))
 }
