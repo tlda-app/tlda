@@ -1,6 +1,6 @@
 // A link from one deck of a course to another, in the real app.
 //
-// A disposable course from tests/fixtures/classroom-course with two decks,
+// A disposable course, a one-chapter book written here, with two decks,
 // scaffolded as `tlda classroom new deck` scaffolds them and landed on the
 // course's main (a deck joins the book on landing, as a chapter does). The
 // unified server builds the three projects through its own pipeline: the two
@@ -66,7 +66,9 @@ function git(dir, ...args) {
 /** The course, with both deck items landed on main. */
 function seedCourse(dir) {
   const course = join(dir, 'course')
-  cpSync(join(ROOT, 'tests/fixtures/classroom-course'), course, { recursive: true })
+  mkdirSync(course)
+  writeFileSync(join(course, '_quarto.yml'), 'project:\n  type: book\nbook:\n  title: Block 3 course\n  chapters:\n    - index.qmd\n')
+  writeFileSync(join(course, 'index.qmd'), '---\ntitle: Block 3 course\n---\n\nThe course index.\n')
   writeFileSync(join(course, '_quarto-slides.yml'), SLIDES_PROFILE)
   mkdirSync(join(course, '_extensions/tlda'), { recursive: true })
   cpSync(join(ROOT, 'extensions/tlda-revealjs/_extensions/tlda'), join(course, '_extensions/tlda/tlda'), { recursive: true })
@@ -101,6 +103,13 @@ async function unusedPort() {
 
 async function startServer(t, dir) {
   const port = await unusedPort()
+  // The page's database and store are this server, so the reader logs into its
+  // fleet and their workspace layout, with its document view, is on the page.
+  const config = join(dir, 'config')
+  mkdirSync(config)
+  writeFileSync(join(config, 'server.yaml'), '{}\n')
+  writeFileSync(join(config, 'daemon.yaml'), ['environments:', '  default: local', '  values:', '    local:',
+    `      database: http://127.0.0.1:${port}`, `      store: http://127.0.0.1:${port}`, '      licenseKey: ""', ''].join('\n'))
   const child = spawn(process.execPath, ['server/unified-server.mjs', '--i-am-tlda-cli'], {
     cwd: ROOT,
     env: {
@@ -112,6 +121,10 @@ async function startServer(t, dir) {
       TLDA_SOURCE_BINDING_REGISTRY_PATH: join(dir, 'bindings.json'),
       TLDA_DEV_SERVER: '1',
       TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1',
+      TLDA_CONFIG_DIR: config,
+      TLDA_ENV: 'local',
+      TLDA_FLEET_SERVER: `http://127.0.0.1:${port}`,
+      TLDA_SELF_BASE_URL: `http://127.0.0.1:${port}`,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
@@ -167,16 +180,17 @@ async function seen(page, slideId) {
     }
   }, slideId).catch(error => ({ error: error.message })) : null
   const onPage = await page.evaluate(({ src, box, frameSize }) => {
+    const docviews = document.querySelectorAll('.fleet-docview').length
     const iframe = [...document.querySelectorAll('iframe')].find(f => (f.getAttribute('src') || '').includes(src))
     const shape = iframe?.closest('.tl-shape')
-    if (!iframe || !box) return { shape: shape?.dataset.shapeId ?? null, slide: null, hits: [] }
+    if (!iframe || !box) return { shape: shape?.dataset.shapeId ?? null, slide: null, hits: [], docviews }
     const frameRect = iframe.getBoundingClientRect()
     const sx = frameRect.width / frameSize[0], sy = frameRect.height / frameSize[1]
     const slide = [frameRect.left + box[0] * sx, frameRect.top + box[1] * sy, frameRect.left + box[2] * sx, frameRect.top + box[3] * sy]
     const visible = [Math.max(slide[0], 0), Math.max(slide[1], 0), Math.min(slide[2], innerWidth), Math.min(slide[3], innerHeight)]
     const hits = [[0.5, 0.5], [0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]].map(([fx, fy]) =>
       document.elementFromPoint(visible[0] + (visible[2] - visible[0]) * fx, visible[1] + (visible[3] - visible[1]) * fy)?.closest('.tl-shape')?.dataset.shapeId ?? null)
-    return { shape: shape?.dataset.shapeId ?? null, slide: slide.map(Math.round), view: [innerWidth, innerHeight], hits }
+    return { shape: shape?.dataset.shapeId ?? null, slide: slide.map(Math.round), view: [innerWidth, innerHeight], hits, docviews }
   }, { src: '/docs/block3-plot/', box: inFrame?.box ?? null, frameSize: inFrame?.frameSize ?? [1, 1] })
   return { ...inFrame, ...onPage }
 }
@@ -214,7 +228,9 @@ test('a link from one deck to another brings the other deck forward, on the name
     await t.test(`"${link}" opens block3-plot on ${slide}`, async () => {
       const page = await (await browser.newContext({ viewport: { width: 1600, height: 1000 } })).newPage()
       const linksFrame = () => page.frames().find(f => f.url().includes('/docs/block3-links/'))
-      await page.goto(`${base}/?project=block3-links&name=Reviewer&pw=1`)
+      // No pw=1: in automation mode the page leaves out the reader's fleet
+      // workspace, and with it the document view a link can peek into.
+      await page.goto(`${base}/?project=block3-links&name=Reviewer`)
       for (const deadline = Date.now() + 60_000; !linksFrame() && Date.now() < deadline;) await page.waitForTimeout(250)
       assert.ok(linksFrame(), 'the links deck opens')
       await linksFrame().locator('a', { hasText: link }).first().waitFor({ state: 'attached', timeout: 30_000 })
@@ -231,6 +247,9 @@ test('a link from one deck to another brings the other deck forward, on the name
           && (fragment === undefined || state.indices?.f === fragment) && (!missing || messages.size)) break
       }
       const measured = JSON.stringify({ state, messages: [...messages] })
+      // The reader's workspace is on the page, document view included: the
+      // case a link must not peek into.
+      assert.ok(state?.docviews > 0, `the reader's document view is on the page: ${measured}`)
       assert.ok(state?.url?.includes('_tldaDeck=1'), `block3-plot opened as a deck: ${measured}`)
       assert.ok(inView(state), `the ${slide} slide covers the middle of the view and block3-plot is what is seen across it: ${measured}`)
       assert.equal(state.current, slide, `Reveal is on ${slide}: ${measured}`)

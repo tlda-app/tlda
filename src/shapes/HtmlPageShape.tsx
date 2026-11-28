@@ -1657,7 +1657,11 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
         // The reader's layout docview takes the click (peek); without one the
         // main view navigates instead (go). A second click on the same link,
         // with no docview interaction in between, commits and goes too.
-        const dvShape = memberLayoutDocview(editor)
+        // A deck is not peeked: the peek shows it in the docview, which sits
+        // behind a deck strip filling the view, so the reader saw nothing move
+        // (measured by claude-j7wmaary and again here). A link to a deck goes
+        // to it.
+        const dvShape = String(targetShape.props?.url || '').includes('_tldaDeck=1') ? undefined : memberLayoutDocview(editor)
         const peekKey = `${targetShape.id}::${anchor ?? ''}`
         const commitPeek = !!dvShape
           && !isTemporaryMarkdownNavigation
