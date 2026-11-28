@@ -230,7 +230,7 @@ test('newly opened deck targets use deck mode and retain the requested place aft
       ui.navigate({ targetPath, targetFile: 'slides.html', anchor })
       await new Promise(resolve => setImmediate(resolve))
       assert.deepEqual(ui.calls.resolved.at(-1), { path: targetPath, place: parseDocPlaceFragment(anchor) })
-      assert.equal(ui.calls.created.at(-1).at(-1), `${targetPath}?_tldaDeck=1`)
+      assert.equal(ui.calls.created.at(-1).at(-1), `${targetPath}?_tldaDeck=1&view=scroll`)
       assert.equal(ui.calls.renavigated.at(-1).anchor, anchor)
       assert.equal(ui.calls.renavigated.at(-1).__tldaOpened, true)
     }

@@ -1630,8 +1630,9 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
             if (linkPlaceMissing(anchor, resolved)) {
               showNavigateToast(editor, shape.id, linkTargetNotFoundMessage(e.data.targetFile ?? outputFile, anchor, resolved.problem))
               // Still go to the document, at its start: the reader followed a
-              // link and should see where it leads.
-              renavigate({ ...e.data, anchor: null, __tldaOpened: true })
+              // link and should see where it leads. A deck already open keeps
+              // its slide unless told, so the go below sends it to the start.
+              renavigate({ ...e.data, anchor: null, __tldaOpened: true, __tldaDeckStart: resolved.deck === true })
               return
             }
             // Finish the navigation the reader asked for. __tldaOpened means the
@@ -1641,9 +1642,52 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
           })
           return
         }
+        // A deck already open: the place the link names may not be in it. Ask the
+        // deck, as a newly opened one is asked above, and treat a missing place
+        // the same way: say so, and go to the deck at its start.
+        if (anchor && !e.data.__tldaOpened && !e.data.__tldaPlaceChecked && String(targetShape.props?.url || '').includes('_tldaDeck=1')) {
+          const place = parseDocPlaceFragment(anchor)
+          if (place) {
+            const deckPath = String(targetShape.props.url).split('?', 1)[0]
+            void resolveSlideFrame(deckPath, place).then(resolved => {
+              if (!linkPlaceMissing(anchor, resolved)) return renavigate({ ...e.data, __tldaPlaceChecked: true })
+              showNavigateToast(editor, shape.id, linkTargetNotFoundMessage(e.data.targetFile ?? deckPath.split('/').pop() ?? null, anchor, resolved.problem))
+              renavigate({ ...e.data, anchor: null, __tldaOpened: true, __tldaDeckStart: true })
+            })
+            return
+          }
+        }
         // Resolve again as the target loads. Only the first resolved deck place
         // steps its fragments; subsequent geometry reports must not rewind it.
         let deckAddressed = false
+        if (e.data.__tldaDeckStart) {
+          // The deck's first slide: a deck opened earlier is on whatever slide it
+          // was left on, and one just opened may resume. The goto is sent once
+          // Reveal can take it; the camera goes to that slide, as it does for a
+          // named one, once the slide has a place on the canvas, which can come
+          // later.
+          let sent = false
+          const toStart = () => {
+            const reveal = (htmlIframeElements.get(targetShape.id)?.contentWindow as (Window & {
+              Reveal?: { isReady?: () => boolean; getSlide?: (h: number, v?: number) => Element | undefined }
+            }) | undefined)?.Reveal
+            if (!reveal?.isReady?.()) return false
+            const fresh = editor.getShape(targetShape.id) as HtmlPageShapeRecord | undefined
+            // The slide at h 0 can be a section wrapping the one with an id.
+            const start = reveal.getSlide?.(0, 0)
+            const firstId = start?.id || start?.querySelector('section[id]')?.id
+              || htmlIframeElements.get(targetShape.id)?.contentDocument?.querySelector('.reveal .slides section[id]')?.id
+            const position = fresh && firstId ? htmlLinkPosition(editor, fresh, firstId) : null
+            if (!sent) sent = goToDeckPlace({ shapeId: targetShape.id, indexh: 0, indexv: 0, step: 0 })
+            if (!sent || !fresh || position?.y == null) return false
+            editor.centerOnPoint({ x: position.centerX ?? fresh.x + fresh.props.w / 2, y: fresh.y + position.y + editor.getViewportPageBounds().h * 0.35 }, { animation: { duration: 300 } })
+            return true
+          }
+          // Polled, never at once: the move below to the deck's top must not land
+          // after the move to its first slide.
+          const poll = setInterval(() => { if (toStart()) clearInterval(poll) }, 200)
+          setTimeout(() => clearInterval(poll), ANCHOR_RESOLVE_TIMEOUT_MS)
+        }
         let targetCenterX = targetShape.x + targetShape.props.w / 2
         const readAnchorY = () => {
           if (!anchor) return null

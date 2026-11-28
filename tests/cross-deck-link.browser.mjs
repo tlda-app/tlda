@@ -101,7 +101,7 @@ async function unusedPort() {
   })
 }
 
-async function startServer(t, dir) {
+async function startServer(cleanups, dir) {
   const port = await unusedPort()
   // The page's database and store are this server, so the reader logs into its
   // fleet and their workspace layout, with its document view, is on the page.
@@ -131,7 +131,7 @@ async function startServer(t, dir) {
   let output = ''
   child.stdout.on('data', chunk => { output += chunk })
   child.stderr.on('data', chunk => { output += chunk })
-  t.after(() => new Promise(resolve => { child.once('exit', resolve); child.kill('SIGTERM') }))
+  cleanups.push(() => new Promise(resolve => { if (child.exitCode != null) return resolve(); child.once('exit', resolve); child.kill('SIGTERM') }))
   for (const deadline = Date.now() + 90_000; !output.includes('Unified server running');) {
     if (child.exitCode != null || Date.now() > deadline) throw new Error(`server did not start: ${output.slice(-3000)}`)
     await new Promise(resolve => setTimeout(resolve, 50))
@@ -206,9 +206,13 @@ function inView(state) {
 test('a link from one deck to another brings the other deck forward, on the named slide and fragment', { timeout: 900_000 }, async t => {
   try { execFileSync('quarto', ['--version']) } catch (error) { throw new Error(`this test renders decks with Quarto, and quarto is not on PATH: ${error.message}`) }
   const dir = mkdtempSync(join(tmpdir(), 'tlda-cross-deck-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  // Node runs after-hooks in the order they were added; the directory goes
+  // last, once the server writing into it has exited.
+  const cleanups = []
+  t.after(async () => { for (const cleanup of cleanups.reverse()) await cleanup() })
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
   const course = seedCourse(dir)
-  const { base, output } = await startServer(t, dir)
+  const { base, output } = await startServer(cleanups, dir)
   await createProject(base, 'block3-plot', 'decks/block3-plot.qmd', join(course, '_projects/block3-plot'), output)
   await createProject(base, 'block3-links', 'decks/block3-links.qmd', join(course, '_projects/block3-links'), output)
   await createProject(base, 'block3-course', 'index.qmd', course, output)
@@ -217,50 +221,78 @@ test('a link from one deck to another brings the other deck forward, on the name
     [['block3-plot', 'linked'], ['block3-links', 'linked']], JSON.stringify(books))
 
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
-  t.after(() => browser.close())
-  for (const { link, slide, outline, fragment, missing } of [
-    { link: 'The plot slide', slide: 'plot-slide', outline: 'Links to the other deck', fragment: undefined },
+  cleanups.push(() => browser.close())
+  const LINKS = {
+    plot: { link: 'The plot slide', slide: 'plot-slide', outline: 'Links to the other deck', fragment: undefined },
     // A slide link shows the slide before its first fragment; frame n shows n - 1 fragments.
-    { link: 'The fragment slide', slide: 'fragment-slide', outline: 'Links to the other deck', fragment: -1 },
-    { link: 'The second step', slide: 'fragment-slide', outline: 'Links to the other deck', fragment: 0 },
-    { link: 'No such slide', slide: 'title-slide', outline: 'A link with no target', fragment: undefined, missing: 'no-such-slide' },
-  ]) {
-    await t.test(`"${link}" opens block3-plot on ${slide}`, async () => {
-      const page = await (await browser.newContext({ viewport: { width: 1600, height: 1000 } })).newPage()
-      const linksFrame = () => page.frames().find(f => f.url().includes('/docs/block3-links/'))
+    fragment: { link: 'The fragment slide', slide: 'fragment-slide', outline: 'Links to the other deck', fragment: -1 },
+    step: { link: 'The second step', slide: 'fragment-slide', outline: 'Links to the other deck', fragment: 0 },
+    missing: { link: 'No such slide', slide: 'title-slide', outline: 'A link with no target', fragment: undefined, missing: 'no-such-slide' },
+  }
+  /** Open the links deck on `page`, follow one link, and check what the reader then sees. */
+  // `load` opens the links deck's page first; without it the reader followed a
+  // link from it on this page, and goes back to it with the app's Back.
+  async function followLink(page, { link, slide, outline, fragment, missing }, { load = true } = {}) {
+    const linksFrame = () => page.frames().find(f => f.url().includes('/docs/block3-links/'))
+    if (!load) {
+      // Back is in the table of contents.
+      const open = page.getByRole('button', { name: 'Open table of contents' })
+      if (await open.count() && await open.first().isVisible()) await open.first().click()
+      await page.getByRole('button', { name: 'Back to the previous document' }).click()
+    }
+    if (load) {
       // No pw=1: in automation mode the page leaves out the reader's fleet
       // workspace, and with it the document view a link can peek into.
       await page.goto(`${base}/?project=block3-links&name=Reviewer`)
       for (const deadline = Date.now() + 60_000; !linksFrame() && Date.now() < deadline;) await page.waitForTimeout(250)
       assert.ok(linksFrame(), 'the links deck opens')
       await linksFrame().locator('a', { hasText: link }).first().waitFor({ state: 'attached', timeout: 30_000 })
-      await page.locator('[aria-label="Slide outline"] [data-outline-kind="slide"]', { hasText: outline }).first().click()
-      await page.waitForTimeout(1000)
-      await linksFrame().locator('a', { hasText: link }).first().click()
-      // The message shows for 4.5 s; it is read while it is up.
-      const messages = new Set()
-      let state = null
-      for (const deadline = Date.now() + 20_000; Date.now() < deadline; await page.waitForTimeout(200)) {
-        for (const text of await page.locator('[role="status"]').allInnerTexts().catch(() => [])) if (/Link target not found/.test(text)) messages.add(text.trim())
-        state = await seen(page, slide)
-        if (inView(state) && state.current === slide
-          && (fragment === undefined || state.indices?.f === fragment) && (!missing || messages.size)) break
-      }
-      const measured = JSON.stringify({ state, messages: [...messages] })
-      // The reader's workspace is on the page, document view included: the
-      // case a link must not peek into.
-      assert.ok(state?.docviews > 0, `the reader's document view is on the page: ${measured}`)
-      assert.ok(state?.url?.includes('_tldaDeck=1'), `block3-plot opened as a deck: ${measured}`)
-      assert.ok(inView(state), `the ${slide} slide covers the middle of the view and block3-plot is what is seen across it: ${measured}`)
-      assert.equal(state.current, slide, `Reveal is on ${slide}: ${measured}`)
-      if (fragment !== undefined) assert.equal(state.indices?.f, fragment, `Reveal is at fragment ${fragment}: ${measured}`)
-      if (missing) {
-        assert.equal(state.indices?.h, 0, `the deck opens at its start: ${measured}`)
-        assert.ok([...messages].some(text => text.startsWith(`Link target not found: block3-plot.html#/${missing}`)), `the reader is told: ${measured}`)
-      } else {
-        assert.deepEqual([...messages], [], `no "not found" message: ${measured}`)
-      }
+    }
+    // The outline takes the camera to the links slide; the links deck is drawn
+    // again once the camera is back on it.
+    await page.locator('[aria-label="Slide outline"] [data-outline-kind="slide"]', { hasText: outline }).first().click()
+    for (const deadline = Date.now() + 20_000; !linksFrame() && Date.now() < deadline;) await page.waitForTimeout(250)
+    assert.ok(linksFrame(), `the links deck is drawn after the outline takes the camera to it: ${JSON.stringify(page.frames().map(f => f.url()))}`)
+    await page.waitForTimeout(1000)
+    await linksFrame().locator('a', { hasText: link }).first().click()
+    // The message shows for 4.5 s; it is read while it is up.
+    const messages = new Set()
+    let state = null
+    for (const deadline = Date.now() + 20_000; Date.now() < deadline; await page.waitForTimeout(200)) {
+      for (const text of await page.locator('[role="status"]').allInnerTexts().catch(() => [])) if (/Link target not found/.test(text)) messages.add(text.trim())
+      state = await seen(page, slide)
+      if (inView(state) && state.current === slide
+        && (fragment === undefined || state.indices?.f === fragment) && (!missing || messages.size)) break
+    }
+    const measured = JSON.stringify({ link, state, messages: [...messages] })
+    // The reader's workspace is on the page, document view included: the
+    // case a link must not peek into.
+    assert.ok(state?.docviews > 0, `the reader's document view is on the page: ${measured}`)
+    assert.ok(state?.url?.includes('_tldaDeck=1'), `block3-plot opened as a deck: ${measured}`)
+    assert.ok(inView(state), `the ${slide} slide covers the middle of the view and block3-plot is what is seen across it: ${measured}`)
+    assert.equal(state.current, slide, `Reveal is on ${slide}: ${measured}`)
+    if (fragment !== undefined) assert.equal(state.indices?.f, fragment, `Reveal is at fragment ${fragment}: ${measured}`)
+    if (missing) {
+      assert.equal(state.indices?.h, 0, `the deck opens at its start: ${measured}`)
+      assert.ok([...messages].some(text => text.startsWith(`Link target not found: block3-plot.html#/${missing}`)), `the reader is told: ${measured}`)
+    } else {
+      assert.deepEqual([...messages], [], `no "not found" message: ${measured}`)
+    }
+  }
+  for (const spec of Object.values(LINKS)) {
+    await t.test(`"${spec.link}" opens block3-plot on ${spec.slide}`, async () => {
+      const page = await (await browser.newContext({ viewport: { width: 1600, height: 1000 } })).newPage()
+      await followLink(page, spec)
       await page.context().close()
     })
   }
+  // The deck is already open, on another slide, when the link to a missing
+  // slide is followed: it still goes back to its start.
+  await t.test('after "The plot slide" and "The fragment slide", "No such slide" opens block3-plot at its start', async () => {
+    const page = await (await browser.newContext({ viewport: { width: 1600, height: 1000 } })).newPage()
+    await followLink(page, LINKS.plot)
+    await followLink(page, LINKS.fragment, { load: false })
+    await followLink(page, LINKS.missing, { load: false })
+    await page.context().close()
+  })
 })
