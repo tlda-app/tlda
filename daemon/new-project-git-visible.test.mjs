@@ -492,8 +492,12 @@ phase('divergent edit withholding and resolution', async () => {
   remoteProposalPattern = `refs/tlda/proposals/${gitDaemonNamespace((await admittingDaemon('remote')).daemonId)}/*`
   remoteProposalsBeforeConflict = (await git(remoteSourceDir, ['ls-remote', await serverGitUrl(remoteProject, 'remote'), remoteProposalPattern])).stdout
   writeFileSync(join(remoteSourceDir, 'README.md'), '# Remote-visible paper\n\nLocal conflicting side.\n')
-  await git(remoteSourceDir, ['add', 'README.md'])
-  await git(remoteSourceDir, ['commit', '-m', 'local conflicting edit'])
+  // Staged and committed by one git process. A separate `git add` left the
+  // edit staged in the watched checkout until the commit; when that gap
+  // passed the daemon's staged-index quiet period (a loaded machine), its
+  // settle submitted the local side before the conflict existed, and the
+  // proposal and accept-count assertions below failed.
+  await git(remoteSourceDir, ['commit', '-m', 'local conflicting edit', '--', 'README.md'])
 
   await git(externalPeer, ['fetch', 'origin'])
   await git(externalPeer, ['checkout', '-B', 'main', 'origin/main'])
@@ -517,14 +521,16 @@ phase('divergent edit withholding and resolution', async () => {
   assert.match(await heldPageResponse.text(), /Edit arriving from the external remote/)
 
   writeFileSync(join(remoteSourceDir, 'README.md'), '# Remote-visible paper\n\nHuman resolved both sides.\n')
-  await git(remoteSourceDir, ['add', 'README.md'])
   // Resolving a merge means finishing it. `git add` alone leaves MERGE_HEAD in
   // place, and settle refuses while it is there — "a merge the PERSON started
   // is theirs to finish, and MERGE_HEAD is theirs too", which is its own
   // guarantee in git-project-mirror-unrelated. So a submit here answered
   // merge-in-progress, correctly, and the test had stopped half way through
   // what a person resolving a conflict actually does.
-  await git(remoteSourceDir, ['commit', '--no-edit'])
+  // `-a` stages the resolution in the same process, for the reason above: a
+  // settle opened by a staged gap would publish the resolution first and the
+  // explicit submit below would read already-submitted.
+  await git(remoteSourceDir, ['commit', '--no-edit', '-a'])
   resolvedSubmission = await remoteManager.submit(remoteProject, { explicitOperation: 'edit' })
   assert.equal(resolvedSubmission.status, 'SubmittedToBuildQueue')
   const resolutionDeadline = Date.now() + 120_000
