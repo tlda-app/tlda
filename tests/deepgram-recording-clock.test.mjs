@@ -53,7 +53,11 @@ test('the real voice bridge reuses one mocked SDK connection and returns recordi
   await writeFile(hook, `import { registerHooks } from 'node:module';
     registerHooks({resolve(s,c,next){return s==='@deepgram/sdk'
       ? {url:${JSON.stringify('data:text/javascript,' + encodeURIComponent(sdk))},shortCircuit:true} : next(s,c)}});`)
-  const child = spawn(process.execPath, ['--import', hook, 'bin/deepgram-runtime/deepgram-sdk-bridge.mjs', '--host', '127.0.0.1', '--port', String(port), '--key', 'synthetic-test-key'], { stdio: ['ignore', 'pipe', 'pipe'] })
+  // HOME is the test's own directory, so the bridge serves plain ws:// as this
+  // test expects. The bridge serves wss:// whenever HOME holds the mkcert pair
+  // (~/.config/tlda/localhost+2.pem) and has no other switch; on a machine
+  // holding that pair (the Mini) the ws:// connection failed.
+  const child = spawn(process.execPath, ['--import', hook, 'bin/deepgram-runtime/deepgram-sdk-bridge.mjs', '--host', '127.0.0.1', '--port', String(port), '--key', 'synthetic-test-key'], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, HOME: dir } })
   const exited = once(child, 'exit')
   let log = '', ws
   child.stdout.on('data', b => { log += b })
@@ -61,6 +65,13 @@ test('the real voice bridge reuses one mocked SDK connection and returns recordi
   try {
     for (let i = 0; !log.includes('WebSocket server on') && i < 100; i++) await new Promise(r => setTimeout(r, 20))
     assert.match(log, /WebSocket server on/)
+    // The bridge prints that line before its listener is bound, so a connection
+    // made on it alone was intermittently refused. Wait until the port accepts.
+    const { connect } = await import('node:net')
+    const accepts = () => new Promise(done => { const s = connect(port, '127.0.0.1'); s.once('connect', () => { s.destroy(); done(true) }); s.once('error', () => done(false)) })
+    let listening = false
+    for (let i = 0; !listening && i < 250; i++) { listening = await accepts(); if (!listening) await new Promise(r => setTimeout(r, 20)) }
+    assert.ok(listening, `the bridge announced a server but 127.0.0.1:${port} accepted no connection within 5 s; its log:\n${log}`)
     ws = new WebSocket(`ws://127.0.0.1:${port}`)
     const messages = []
     ws.on('message', data => messages.push(JSON.parse(data)))
