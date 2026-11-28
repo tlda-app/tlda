@@ -19,6 +19,7 @@ import fs from 'fs'
 import { readFile, realpath, stat } from 'fs/promises'
 import { MARKDOWN_DEPENDENCY_EXTENSIONS } from './source-manifest.mjs'
 import { findQuartoProjectConfigSync } from './quarto-project-config.mjs'
+import YAML from 'yaml'
 
 const MD_IMAGE_RE = /!\[[^\]]*\]\(([^)]+)\)/g
 const MD_LINK_RE = /(?<!!)\[[^\]]*\]\(([^)]+)\)/g
@@ -238,11 +239,35 @@ function isReferencedAsset(targetRel) {
 // chunks run in that document's directory, and a script a chunk `source()`s runs
 // there too. So an execution-time read resolves from the rendered document's
 // directory (the walk's carried base), or from the project root under
-// `execute-dir: project`. An unreadable config is the build's to report; the
-// walk then reads as Quarto's default.
-function executesFromProjectRoot(root) {
+// `execute-dir: project`. The setting is read from the configuration Quarto
+// merges: the project config, then each active profile's
+// `_quarto-<profile>.yml` over it, in order, the profiles being QUARTO_PROFILE
+// when set, else the config's `profile: default:`. (`profile: group:` is not
+// modelled.) An unreadable config is the build's to report; the walk then
+// reads as Quarto's default.
+//
+// `source(path, chdir = TRUE)` runs the script in its own directory; that
+// argument is not modelled, and a sourced script's reads resolve where the
+// sourcing chunk runs.
+function executesFromProjectRoot(root, env = process.env) {
   try {
-    return findQuartoProjectConfigSync(root, { fallback: true })?.parsed?.project?.['execute-dir'] === 'project'
+    const found = findQuartoProjectConfigSync(root, { fallback: true })
+    if (!found) return false
+    let executeDir = found.parsed?.project?.['execute-dir']
+    const declared = env.QUARTO_PROFILE ? env.QUARTO_PROFILE : found.parsed?.profile?.default
+    const profiles = (Array.isArray(declared) ? declared : String(declared || '').split(','))
+      .map(name => String(name).trim()).filter(Boolean)
+    for (const name of profiles) {
+      for (const ext of ['yml', 'yaml']) {
+        const file = path.join(root, `_quarto-${name}.${ext}`)
+        if (!fs.existsSync(file)) continue
+        const overlay = YAML.parse(fs.readFileSync(file, 'utf8'))
+        const value = overlay?.project?.['execute-dir']
+        if (value !== undefined) executeDir = value
+        break
+      }
+    }
+    return executeDir === 'project'
   } catch {
     return false
   }
@@ -271,7 +296,6 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
   const main = String(mainFile || '').replace(/\\/g, '/').replace(/^\/+/, '')
   const markdown = new Set()
   const assets = new Set()
-  const scannedR = new Set()
   const missing = []
   // QUARTO DOES NOT REBASE INSIDE AN INCLUDE, so neither can this walk. Measured with
   // quarto 1.9.38 on a fixture planting both candidates: a document at
@@ -341,12 +365,17 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
   }
 
   const fromProjectRoot = executesFromProjectRoot(root)
+  const warnings = []
+  // A file reached from two run directories reads different files from each,
+  // so a file is walked once per (file, base), not once.
+  const walked = new Set()
   const queue = [{ rel: main, base: path.dirname(main) }]
 
   while (queue.length > 0) {
     const { rel: current, base: currentBase } = queue.shift()
     const rSource = isRSource(current)
-    if (!current || (rSource ? scannedR.has(current) : markdown.has(current))) continue
+    if (!current || walked.has(`${current}\0${currentBase}`)) continue
+    walked.add(`${current}\0${currentBase}`)
     const abs = path.resolve(root, current)
     const rel = path.relative(root, abs).replace(/\\/g, '/')
     if (!rel || rel.startsWith('../') || path.isAbsolute(rel)) continue
@@ -358,7 +387,6 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
       continue
     }
     if (rSource) {
-      scannedR.add(rel)
       if (!rSourceTarget(realRoot, realpath(abs), excluded)) continue
       assets.add(rel)
     } else markdown.add(rel)
@@ -378,7 +406,10 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
           : scanBase
       const targetAbs = path.resolve(base, ref.startsWith('/') ? `.${ref}` : ref)
       const targetRel = path.relative(root, targetAbs).replace(/\\/g, '/')
-      if (!targetRel || targetRel.startsWith('../') || path.isAbsolute(targetRel)) continue
+      if (!targetRel || targetRel.startsWith('../') || path.isAbsolute(targetRel)) {
+        if (dep.kind === 'exec') warnings.push(`${rel}: execution-time read escapes the project root, not followed: ${dep.ref}`)
+        continue
+      }
       // Before the existence check: an excluded reference is not a missing one.
       if (excluded(targetRel)) continue
       if (diskCapture && !isMarkdownPath(targetRel) && !isReferencedAsset(targetRel)) continue
@@ -389,11 +420,9 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
         continue
       }
       if (isMarkdownPath(targetRel)) {
-        if (!markdown.has(targetRel)) {
-          // An include keeps the current base; anything else starts from itself.
-          const childBase = dep.kind === 'include' ? currentBase : path.dirname(targetRel)
-          queue.push({ rel: targetRel, base: childBase })
-        }
+        // An include keeps the current base; anything else starts from itself.
+        const childBase = dep.kind === 'include' ? currentBase : path.dirname(targetRel)
+        queue.push({ rel: targetRel, base: childBase })
       } else if (isReferencedAsset(targetRel)) {
         assets.add(targetRel)
         admitLinkTarget(targetRel)
@@ -409,6 +438,7 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
     assets: [...assets].sort(),
     files: [...markdown, ...assets].sort(),
     missing,
+    warnings,
     ...(diskCapture ? { captureFiles: [...captureFiles].sort(), watchFiles: [...watchFiles].sort() } : {}),
   }
 }
@@ -491,17 +521,19 @@ export async function scanMarkdownDependencyClosureAsync(mainFile, sourceDir, { 
   const main = String(mainFile || '').replace(/\\/g, '/').replace(/^\/+/, '')
   const markdown = new Set()
   const assets = new Set()
-  const scannedR = new Set()
   const missing = []
   const fromProjectRoot = executesFromProjectRoot(root)
   // Each entry carries the directory its R chunks run in (see
   // executesFromProjectRoot): an include and a sourced script inherit it.
   const queue = [{ rel: main, runDir: path.dirname(main) }]
+  const warnings = []
+  const walked = new Set() // (file, run directory), as in the sync walk
 
   while (queue.length > 0) {
     const { rel: current, runDir } = queue.shift()
     const rSource = isRSource(current)
-    if (!current || (rSource ? scannedR.has(current) : markdown.has(current))) continue
+    if (!current || walked.has(`${current}\0${runDir}`)) continue
+    walked.add(`${current}\0${runDir}`)
     const abs = path.resolve(root, current)
     const rel = path.relative(root, abs).replace(/\\/g, '/')
     if (!rel || rel.startsWith('../') || path.isAbsolute(rel)) continue
@@ -511,7 +543,6 @@ export async function scanMarkdownDependencyClosureAsync(mainFile, sourceDir, { 
       continue
     }
     if (rSource) {
-      scannedR.add(rel)
       const target = rSourceTarget(realRoot, await realpath(abs), excluded)
       if (!target) continue
       assets.add(rel)
@@ -526,7 +557,10 @@ export async function scanMarkdownDependencyClosureAsync(mainFile, sourceDir, { 
       const base = dep.kind === 'exec' ? (fromProjectRoot ? root : path.resolve(root, runDir)) : path.dirname(abs)
       const targetAbs = path.resolve(base, ref)
       const targetRel = path.relative(root, targetAbs).replace(/\\/g, '/')
-      if (!targetRel || targetRel.startsWith('../') || path.isAbsolute(targetRel)) continue
+      if (!targetRel || targetRel.startsWith('../') || path.isAbsolute(targetRel)) {
+        if (dep.kind === 'exec') warnings.push(`${rel}: execution-time read escapes the project root, not followed: ${dep.ref}`)
+        continue
+      }
       if (excluded(targetRel)) continue
       if (!await isFile(targetAbs)) {
         missing.push({ from: rel, ref: dep.ref, path: targetRel })
@@ -534,7 +568,7 @@ export async function scanMarkdownDependencyClosureAsync(mainFile, sourceDir, { 
       }
       if (isMarkdownPath(targetRel)) {
         // An include runs in the including document; a linked page in its own directory.
-        if (!markdown.has(targetRel)) queue.push({ rel: targetRel, runDir: dep.kind === 'include' ? runDir : path.dirname(targetRel) })
+        queue.push({ rel: targetRel, runDir: dep.kind === 'include' ? runDir : path.dirname(targetRel) })
       } else if (isReferencedAsset(targetRel)) {
         assets.add(targetRel)
         if (dep.readFunction === 'source' && isRSource(targetRel)) queue.push({ rel: targetRel, runDir })
@@ -548,6 +582,7 @@ export async function scanMarkdownDependencyClosureAsync(mainFile, sourceDir, { 
     assets: [...assets].sort(),
     files: [...markdown, ...assets].sort(),
     missing,
+    warnings,
   }
 }
 

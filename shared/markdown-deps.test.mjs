@@ -178,6 +178,55 @@ for (const [name, scan] of [['sync', scanMarkdownDependencyClosure], ['async', s
     assert.deepEqual(closure.missing, [])
   })
 
+  for (const [how, config, env] of [
+    ['profile: default:', 'project:\n  type: book\nprofile:\n  default: course\n', undefined],
+    ['QUARTO_PROFILE', 'project:\n  type: book\n', 'course'],
+  ]) {
+    test(`${name}: execute-dir: project set in a profile chosen by ${how} resolves from the project root`, async t => {
+      const root = mkdtempSync(join(tmpdir(), 'tlda-execute-dir-profile-'))
+      const before = process.env.QUARTO_PROFILE
+      t.after(() => {
+        rmSync(root, { recursive: true, force: true })
+        if (before === undefined) delete process.env.QUARTO_PROFILE
+        else process.env.QUARTO_PROFILE = before
+      })
+      if (env === undefined) delete process.env.QUARTO_PROFILE
+      else process.env.QUARTO_PROFILE = env
+      for (const dir of ['homework', 'homework/data', 'data']) mkdirSync(join(root, dir))
+      writeFileSync(join(root, '_quarto.yml'), config)
+      writeFileSync(join(root, '_quarto-course.yml'), 'project:\n  execute-dir: project\n')
+      writeFileSync(join(root, 'homework/hw1.qmd'), '```{r}\nx = read.csv("data/x.csv")\n```\n')
+      writeFileSync(join(root, 'data/x.csv'), 'root\n')
+      writeFileSync(join(root, 'homework/data/x.csv'), 'beside\n')
+      const closure = await scan('homework/hw1.qmd', root)
+      assert.ok(closure.assets.includes('data/x.csv'), `assets: ${closure.assets.join(', ')}`)
+      assert.ok(!closure.assets.includes('homework/data/x.csv'))
+    })
+  }
+
+  test(`${name}: a script sourced from two run directories reads from each`, async t => {
+    const root = mkdtempSync(join(tmpdir(), 'tlda-two-run-dirs-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    for (const dir of ['homework', 'R']) mkdirSync(join(root, dir))
+    writeFileSync(join(root, 'index.qmd'), '[Homework](homework/hw1.qmd)\n\n```{r}\nsource("R/load.R")\n```\n')
+    writeFileSync(join(root, 'homework/hw1.qmd'), '```{r}\nsource("../R/load.R")\n```\n')
+    writeFileSync(join(root, 'R/load.R'), 'inputs = read.csv("inputs.csv")\n')
+    writeFileSync(join(root, 'inputs.csv'), 'a\n')
+    const closure = await scan('index.qmd', root)
+    assert.ok(closure.assets.includes('inputs.csv'), `assets: ${closure.assets.join(', ')}`)
+    // homework/inputs.csv does not exist: the read from homework/ is reported, not dropped.
+    assert.deepEqual(closure.missing, [{ from: 'R/load.R', ref: 'inputs.csv', path: 'homework/inputs.csv' }])
+  })
+
+  test(`${name}: an execution-time read that leaves the project is reported, not dropped`, async t => {
+    const root = mkdtempSync(join(tmpdir(), 'tlda-escaping-read-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    mkdirSync(join(root, 'homework'))
+    writeFileSync(join(root, 'homework/hw1.qmd'), '```{r}\nx = read.csv("../../outside.csv")\n```\n')
+    const closure = await scan('homework/hw1.qmd', root)
+    assert.deepEqual(closure.warnings, ['homework/hw1.qmd: execution-time read escapes the project root, not followed: ../../outside.csv'])
+  })
+
   test(`${name}: under execute-dir: project a chunk read resolves from the project root`, async t => {
     const root = mkdtempSync(join(tmpdir(), 'tlda-execute-dir-'))
     t.after(() => rmSync(root, { recursive: true, force: true }))
