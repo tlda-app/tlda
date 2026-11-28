@@ -427,8 +427,9 @@ function SlideNavWrapper({ document }: { document: SvgDocument }) {
  * deck's writing shape. When that shape is none of this document's pages, the
  * presenter controls belong to it, so this builds its deck document from its
  * own project's build, bound to the shape the link opened and placed where
- * that shape is. Null while it loads, and whenever a deck of this document is
- * the one on screen.
+ * that shape is. The build is loaded once per linked deck; moving the deck
+ * loads nothing again. Null while it loads, and whenever a deck of this
+ * document is the one on screen.
  */
 function useLinkedDeckInView(editor: Editor, document: SvgDocument): SvgDocument | null {
   const linkedKey = useValue(`linked-deck-in-view-${document.name}`, () => {
@@ -438,12 +439,12 @@ function useLinkedDeckInView(editor: Editor, document: SvgDocument): SvgDocument
     const meta = (shape.meta ?? {}) as { materializedDoc?: unknown; materializedFile?: unknown }
     const url = String((shape.props as { url?: unknown }).url || '')
     if (typeof meta.materializedDoc !== 'string' || typeof meta.materializedFile !== 'string' || !url) return null
-    return JSON.stringify({ shapeId: shape.id, project: meta.materializedDoc, file: meta.materializedFile, url, x: shape.x, y: shape.y })
+    return JSON.stringify({ shapeId: shape.id, project: meta.materializedDoc, file: meta.materializedFile, url })
   }, [editor, document])
   const [loaded, setLoaded] = useState<{ key: string; document: SvgDocument } | null>(null)
   useEffect(() => {
     if (!linkedKey) return
-    const { shapeId, project, file, url, x, y } = JSON.parse(linkedKey) as { shapeId: TLShapeId; project: string; file: string; url: string; x: number; y: number }
+    const { shapeId, project, file, url } = JSON.parse(linkedKey) as { shapeId: TLShapeId; project: string; file: string; url: string }
     let current = true
     const basePath = `${import.meta.env.BASE_URL || '/'}docs/${encodeURIComponent(project)}/`
     loadSlidesDocument(project, basePath).then(deck => {
@@ -453,15 +454,24 @@ function useLinkedDeckInView(editor: Editor, document: SvgDocument): SvgDocument
         log.warn('deck', `linked deck ${project}/${file}: its build's first deck is ${page?.file ?? 'absent'}${deck.deckLayout ? '' : ', with no slide layout'}; the presenter controls stay on ${document.name}`)
         return
       }
-      setLoaded({
-        key: linkedKey,
-        document: { ...deck, pages: [{ ...page, shapeId, src: url, bounds: new Box(x, y, deck.deckLayout.stripWidth, deck.deckLayout.stripHeight) }] },
-      })
+      const { stripWidth, stripHeight } = deck.deckLayout
+      // The deck's place on the canvas is read where the shape is at the time
+      // it is asked, so moving the deck needs no reload and no new navigator.
+      const linkedPage = {
+        ...page,
+        shapeId,
+        src: url,
+        get bounds() {
+          const shape = editor.getShape(shapeId)
+          return new Box(shape?.x ?? 0, shape?.y ?? 0, stripWidth, stripHeight)
+        },
+      }
+      setLoaded({ key: linkedKey, document: { ...deck, pages: [linkedPage] } })
     }, (error: Error) => {
       if (current) log.warn('deck', `linked deck ${project}/${file}: ${basePath}page-info.json did not load (${error.message}); the presenter controls stay on ${document.name}`)
     })
     return () => { current = false }
-  }, [linkedKey, document.name])
+  }, [editor, linkedKey, document.name])
   return linkedKey && loaded?.key === linkedKey ? loaded.document : null
 }
 

@@ -186,6 +186,14 @@ function resetSlideFragmentsToStart(box: { shapeId: string; indexh?: number; ind
   if (sent) fragmentState.set(key, { ...fs, current: 0 })
 }
 
+/**
+ * Decks that have landed in this page load, by navigator identity. The landing
+ * (?slide, or the stored resume position) is where a deck opens. The navigator
+ * mounts again when the presenter controls move to a deck a link brought
+ * forward and back, and coming back is not opening the deck again.
+ */
+const landedDecks = new Set<string>()
+
 export function SlidesNavigator({ editor, document, embedded = false }: SlidesNavigatorProps) {
   const writingInView = useValue(`deck-writing-in-view-${document.name}`, () => {
     const viewed: unknown = spatialDeckStripInView(editor)?.shape
@@ -656,9 +664,16 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
           documentForFit(document, reportedRectsRef.current),
           { x: (vp.minX + vp.maxX) / 2, y: (vp.minY + vp.maxY) / 2 },
         ))
+      } else if (landedDecks.has(navKey)) {
+        // Back on a deck that already landed in this page load. Its place is the
+        // slide it stored when the reader left it, which is where Back returns;
+        // the camera is the reader's and does not move. Not the slide under the
+        // camera: Back is still animating here, across other slides.
+        setCurrentSlide(resolveInitialSlide(null, readStoredSlide(deckPositionKey(document.name)), parsedSlideCount))
       } else {
+        landedDecks.add(navKey)
         // An explicit ?slide link wins; otherwise resume this tab's last position
-        // so a reload/remount continues the deck instead of resetting to 1.
+        // so a reload continues the deck instead of resetting to 1.
         const positionKey = deckPositionKey(document.name)
         // The parsed count, not the live total: this runs before the deck
         // has reported, where the two are equal, and the extent handler's
