@@ -119,6 +119,30 @@ test('setup stages the data an included document reads in a chunk the homework b
   }
 })
 
+for (const [label, reference, linkPath] of [
+  ['an image', '![map](figs/map.png)\n', 'homework/figs/map.png'],
+  ['an R read', '```{r}\nx = read.csv("../data/outside.csv")\n```\n', 'data/outside.csv'],
+]) {
+  test(`setup refuses ${label} that a course link resolves outside the course`, () => {
+    const source = tempDir('tlda-classroom-link-escape-source-')
+    const outside = tempDir('tlda-classroom-link-escape-outside-')
+    const dir = tempDir('tlda-classroom-link-escape-')
+    try {
+      for (const directory of ['homework', path.dirname(linkPath)]) fs.mkdirSync(path.join(source, directory), { recursive: true })
+      fs.writeFileSync(path.join(source, '_quarto.yml'), 'project:\n  type: book\nbook:\n  chapters:\n    - homework/hw1.qmd\n')
+      fs.writeFileSync(path.join(source, 'homework/hw1.qmd'), `# HW1\n\n${reference}`)
+      fs.writeFileSync(path.join(outside, 'private.bin'), 'outside bytes')
+      fs.symlinkSync(path.join(outside, 'private.bin'), path.join(source, linkPath))
+
+      assert.throws(() => generateClassroomFixture({ sourceRoot: source, outDir: dir }),
+        new RegExp(`handout reference escapes the source root through a link: ${linkPath.replace(/[./]/g, '\\$&')}`))
+      assert.equal(fs.existsSync(path.join(dir, linkPath)), false)
+    } finally {
+      for (const root of [source, outside, dir]) fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+}
+
 test('setup stages what a configured pre-render script reads beside itself', () => {
   const source = tempDir('tlda-classroom-hook-read-source-')
   const dir = tempDir('tlda-classroom-hook-read-')

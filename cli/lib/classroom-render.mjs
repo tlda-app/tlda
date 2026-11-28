@@ -119,16 +119,25 @@ function includeClosure(root, start, { relativeOnly = false } = {}) {
 // images, includes, filters, header files and R literal loads, following
 // included documents. The derivation walks the generated handout, which the
 // master's chunks and includes survive into, so walking the master stages
-// what it will look for. A reference that resolves outside the course or to
-// nothing is left for the derivation, which names it when it refuses.
+// what it will look for. A reference that names nothing, or whose path as
+// written leaves the course, is left for the derivation, which names it when
+// it refuses. One that is inside the course as written but resolves outside it
+// through a link is refused here by name, like a project resource: staging
+// copies bytes, so the outside file would arrive as course content.
 function handoutReferenceFiles(sourceRoot, start) {
   const root = path.resolve(sourceRoot)
+  const realRoot = fs.realpathSync(root)
   const inside = relativePath => !relativePath.startsWith('..') && !path.isAbsolute(relativePath)
   const files = new Set()
   const take = relativePath => {
     if (!inside(relativePath)) return false
     const absolute = path.join(root, relativePath)
-    if (!fs.existsSync(absolute) || !fs.statSync(absolute).isFile()) return false
+    if (!fs.existsSync(absolute)) return false
+    const actual = fs.realpathSync(absolute)
+    if (!actual.startsWith(`${realRoot}${path.sep}`)) {
+      throw new Error(`handout reference escapes the source root through a link: ${relativePath} -> ${actual}`)
+    }
+    if (!fs.statSync(actual).isFile()) return false
     files.add(relativePath)
     return true
   }
