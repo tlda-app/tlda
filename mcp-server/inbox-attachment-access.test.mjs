@@ -188,12 +188,15 @@ for (const size of ['abc', -1]) {
   })
 }
 
-test('a recorded size that is not a byte count does not stop a file within the cap from being delivered', async () => {
-  fetched.length = 0
-  const resolved = await resolveInboxMessage(await event(readerFetchRef, 9113, { att: { name: 'unsized-small.bin', size: 'abc' } }), resolvers)
-  assert.doesNotMatch(JSON.stringify(resolved), /unsized-small\.bin \(not delivered/, JSON.stringify(resolved))
-  assert.equal(refsFiles().some(e => e.name === 'unsized-small.bin'), true)
-})
+for (const [i, size] of ['abc', 1.5, true].entries()) {
+  test(`a recorded size of ${JSON.stringify(size)} is not a byte count and does not stop a file within the cap from being delivered`, async () => {
+    fetched.length = 0
+    const name = `unsized-small-${i}.bin`
+    const resolved = await resolveInboxMessage(await event(readerFetchRef, 9113 + i, { att: { name, size } }), resolvers)
+    assert.doesNotMatch(JSON.stringify(resolved), new RegExp(`${name.replace('.', '\\.')} \\(not delivered`), JSON.stringify(resolved))
+    assert.equal(refsFiles().some(e => e.name === name), true)
+  })
+}
 
 test('the reader fetch carries its own size-scaled deadline, not the 10 s request timeout', async () => {
   const { readerFetchTimeoutMs } = await import('../shared/inbox-reference-materialization.mjs')

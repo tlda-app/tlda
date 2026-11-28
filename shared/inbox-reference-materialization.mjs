@@ -200,12 +200,13 @@ export async function readerFetchAttachment(att, ref, { serverUrl, fetcher = glo
   // refusal should say what it saw. The rest of the URL is never echoed.
   if (target.origin !== origin) return { error: `the attachment is on ${target.origin}, not this reader's fleet server ${origin}; not fetched` }
   if (target.pathname !== '/api/file' || target.username || target.password) return { error: 'the attachment is not a fleet-server upload; not fetched' }
-  // The size the sender recorded, when it is a byte count. Anything else (a
-  // string that is not a number, a negative number) is no size at all: read
+  // The size the sender recorded, when it is a byte count: a whole number of
+  // bytes, at least 0. Anything else (text that is not a number, a negative or
+  // fractional number, true) is no size at all: read
   // as NaN it passed every size comparison, so the streamed cap below never
   // tripped and an unannounced body was buffered whole.
-  const recorded = att.size == null || att.size === '' ? NaN : Number(att.size)
-  const recordedSize = Number.isFinite(recorded) && recorded >= 0 ? recorded : null
+  const recorded = att.size == null || att.size === '' || typeof att.size === 'boolean' ? NaN : Number(att.size)
+  const recordedSize = Number.isSafeInteger(recorded) && recorded >= 0 ? recorded : null
   if (recordedSize != null && recordedSize > MATERIALIZATION_MAX_BYTES) return { error: `attachment exceeds max size (${recordedSize} > ${MATERIALIZATION_MAX_BYTES})` }
   // Already verified on this machine (an earlier read): no second download.
   let dest = null
