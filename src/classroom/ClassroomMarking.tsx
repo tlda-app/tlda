@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { createShapeId, type Editor, type TLShapeId, type TLShapePartial } from 'tldraw'
 import { STORE_HTTP } from '../activeConfig'
 import { appendToken } from '../authToken'
-import { htmlIframeElements, whenHtmlIframeLoaded } from '../htmlIframeRegistry'
+import { describeHtmlIframeLayout, htmlIframeElements, whenHtmlIframeLoaded } from '../htmlIframeRegistry'
 import { createHtmlFrameController } from '../htmlFrameUpdate'
 import { classroomApi, type Assignment, type CourseStatus, type ProblemsView, type Submission } from './api'
 import { MarkingSticky } from './MarkingSticky'
@@ -127,7 +127,7 @@ export function ClassroomMarking({ editor, pageShapeId, page, assignment, submis
     const prepare = async () => {
       const loaded = htmlIframeElements.has(pageShapeId) || await frameLoaded
       if (loaded === 'timeout') {
-        throw new Error(`The marking page ${page.file} did not report loading within ${FRAME_LOAD_TIMEOUT_MS / 1000} s (its frame is ${htmlIframeElements.has(pageShapeId) ? 'registered' : 'not registered'}).`)
+        throw new Error(`The marking page ${page.file} did not report loading within ${FRAME_LOAD_TIMEOUT_MS / 1000} s; observed then: ${describeHtmlIframeLayout(htmlIframeElements.get(pageShapeId))}.`)
       }
       const frame = htmlIframeElements.get(pageShapeId)
       if (!frame) throw new Error('The marking page is not loaded.')

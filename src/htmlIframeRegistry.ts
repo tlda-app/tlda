@@ -93,6 +93,26 @@ export function htmlIframeLayoutReady(iframe: HTMLIFrameElement): boolean {
   )
 }
 
+/**
+ * What the layout readiness above observed in a frame, for a failure message:
+ * the loaded document's path (its query carries credentials and is left out),
+ * whether it carries the deck flag, whether it holds a reveal deck, and how
+ * many of its scroll pages have their section offset written.
+ */
+export function describeHtmlIframeLayout(iframe: HTMLIFrameElement | undefined): string {
+  if (!iframe) return 'no frame is registered'
+  const url = loadedUrl(iframe)
+  let where = url
+  try { where = new URL(url, 'https://html-page.invalid').pathname } catch { /* keep what the frame reports */ }
+  const flagged = url.includes('_tldaDeck=1')
+  const doc = iframe.contentDocument
+  if (!doc) return `${where} (deck flag ${flagged ? 'set' : 'not set'}; its document cannot be read)`
+  const deck = !!doc.querySelector('.reveal, .scroll-page')
+  const pages = Array.from(doc.querySelectorAll<HTMLElement>('.scroll-page'))
+  const laidOut = pages.filter(page => page.style.getPropertyValue('--tlda-section-top') !== '').length
+  return `${where} (deck flag ${flagged ? 'set' : 'not set'}; ${deck ? `a reveal deck, ${laidOut} of ${pages.length} scroll pages laid out` : 'not a reveal deck'}; layout ready: ${htmlIframeLayoutReady(iframe) ? 'yes' : 'no'})`
+}
+
 /** A failed update leaves the previous frame visible, and cancels its own wait. */
 export function noteHtmlIframeUpdateFailed(shapeId: string, url: string) {
   const waiters = loadWaiters.get(shapeId)

@@ -14,6 +14,7 @@ import {
   noteHtmlIframeLoaded,
   whenHtmlIframeLoaded,
   disposeHtmlIframeLoadWaiters,
+  describeHtmlIframeLayout,
 } from '../src/htmlIframeRegistry'
 
 function equal(actual: unknown, expected: unknown, label: string) {
@@ -41,6 +42,8 @@ const frame = (shape: string, body: string) => {
   equal(await outcome(loaded), 'pending', 'chapter: pending before the frame loads')
   noteHtmlIframeLoaded(shape, frame(shape, '<main><div id="ans-sum">55</div></main>').iframe)
   equal(await outcome(loaded), 'loaded', 'chapter: a flagged page with no reveal deck settles LOADED on load')
+  const described = describeHtmlIframeLayout(htmlIframeElements.get(shape))
+  equal(described.startsWith('/docs/submission-x/received/u/hw1.html (deck flag set; not a reveal deck; layout ready: yes)'), true, `chapter: described as ${described}`)
 }
 
 // 2. Control: a reveal deck waits for its strip layout, then settles.
@@ -51,6 +54,10 @@ const frame = (shape: string, body: string) => {
   const { loaded } = whenHtmlIframeLoaded(shape, '')
   noteHtmlIframeLoaded(shape, iframe)
   equal(await outcome(loaded), 'pending', 'deck: still pending before its layout is written')
+  // The failure message names the condition that has not held, without the query.
+  const described = describeHtmlIframeLayout(iframe)
+  equal(described.includes('a reveal deck, 0 of 1 scroll pages laid out') && described.includes('layout ready: no'), true, `deck: described as ${described}`)
+  equal(described.includes('?') || described.includes('_tldaShape'), false, `deck: the description leaves the query out: ${described}`)
   ;(dom.window.document.querySelector('.scroll-page') as HTMLElement).style.setProperty('--tlda-section-top', '12px')
   equal(await outcome(loaded), 'loaded', 'deck: settles LOADED once every page has its section offset')
 }

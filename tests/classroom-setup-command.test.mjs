@@ -5,6 +5,7 @@ import os from 'node:os'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
+import { installCliTestTeachingRuntime } from '../server/lib/test-support/cli-teaching-runtime.mjs'
 
 function runCli(args, { cwd = process.cwd(), env = {} } = {}) {
   return new Promise(resolve => {
@@ -113,18 +114,28 @@ test('classroom setup help documents the required instructor procedure', async (
   assert.match(result.stdout, /No instructor is created and no token is rotated/)
 })
 
-for (const [label, token, existingRole, existingCourse] of [
-  ['empty file', '', 'instructor', 'qtm285'],
-  ['missing file', null, 'instructor', 'qtm285'],
-  ['invalid token', 'invalid-instructor-token', 'instructor', 'qtm285'],
-  ['student token', 'existing-instructor-token', 'student', 'qtm285'],
-  ['other course', 'existing-instructor-token', 'instructor', 'other-course'],
+// Each case must reach its own refusal. `classroom setup` passes the teaching
+// guard first, which a disposable checkout cannot satisfy, so these runs install
+// the existing CLI admission double (test-support/cli-teaching-runtime.mjs) in
+// their own configuration directory. Without it every case would stop at the
+// guard and the token checks below would never run.
+const RUNTIME_ROOT_REFUSAL = /explicit operations require the existing declared managed runtimeRoot/
+for (const [label, token, existingRole, existingCourse, refusal] of [
+  ['empty file', '', 'instructor', 'qtm285', /must contain one nonempty token/],
+  ['missing file', null, 'instructor', 'qtm285', /Cannot read instructor token file .*: ENOENT/],
+  ['invalid token', 'invalid-instructor-token', 'instructor', 'qtm285', /Unauthorized/],
+  ['student token', 'existing-instructor-token', 'student', 'qtm285', /requires its existing instructor credential; resolved role: student/],
+  ['other course', 'existing-instructor-token', 'instructor', 'other-course', /requires its existing instructor credential; resolved role: instructor/],
 ]) {
   test(`existing-course setup refuses ${label} before rendering or project/course mutations`, async () => {
     const fixture = await classroomServer({ withInstructorToken: false, existingRole, existingCourse })
     const root = fs.mkdtempSync(join(os.tmpdir(), 'tlda-existing-refusal-'))
     const tokenFile = join(root, 'instructor.token')
     if (token !== null) fs.writeFileSync(tokenFile, token, { mode: 0o600 })
+    const configDir = join(root, 'config')
+    fs.mkdirSync(configDir)
+    fs.writeFileSync(join(configDir, 'daemon.yaml'), `environments:\n  default: testing\n  values:\n    testing:\n      database: ${fixture.url}\n      store: ${fixture.url}\n      licenseKey: ""\n`)
+    installCliTestTeachingRuntime(configDir)
     try {
       const result = await runCli([
         'classroom', 'setup', '--server', fixture.url, '--token', 'rw-token',
@@ -132,8 +143,10 @@ for (const [label, token, existingRole, existingCourse] of [
         '--assignment', 'hw1', '--assignment-title', 'HW', '--due', '2026-11-05T23:59:00-05:00',
         '--homework-root', join(root, 'homework-root'), '--homework', 'homework/hw1.qmd', '--handout-generator', 'bin/make-handout.py',
         '--work-dir', join(root, 'render-must-not-exist'),
-      ])
+      ], { env: { TLDA_CONFIG_DIR: configDir, TLDA_ENV: 'testing' } })
       assert.notEqual(result.code, 0)
+      assert.doesNotMatch(result.stdout + result.stderr, RUNTIME_ROOT_REFUSAL)
+      assert.match(result.stdout + result.stderr, refusal)
       assert.equal(fs.existsSync(join(root, 'render-must-not-exist')), false)
       assert.ok(fixture.requests.every(req => req.method === 'GET' && ['/api/health', '/api/classroom/me?course=qtm285'].includes(req.url)))
       if (token) assert.equal((result.stdout + result.stderr).includes(token), false)
