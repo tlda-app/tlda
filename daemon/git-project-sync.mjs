@@ -2639,6 +2639,30 @@ export function createGitProjectSync({
     } catch { return `unreadable:${revision}` }
   }
 
+  // Whether a retained commit is one a settle made and, by its own rule, did
+  // not push: its 'equal-tree' outcome. That needs the accepted head's closure
+  // tree and build tree, and no different proposal superseded: an undo
+  // restores the accepted bytes too, but must reach the queue, or the queue
+  // keeps only the edit it undid. Such a commit is not outstanding; re-sending
+  // it proposed the accepted content again ahead of the next edit.
+  //
+  // The proposal a revision superseded is among its parents: filteredProjectCommit
+  // puts the previous proposal first, beside the branch commit, the build tree
+  // and the accepted inputs. Every parent that is a revision commit is checked,
+  // which can include an accepted one; one whose tree differs makes the commit
+  // outstanding, which is how recovery treated every such commit before.
+  async function settledWithoutProposing(local, fetched) {
+    const [localTree, fetchedTree] = (await git(['rev-parse', `${local}^{tree}`, `${fetched}^{tree}`])).stdout.trim().split('\n')
+    if (localTree !== fetchedTree) return false
+    const parents = (await git(['log', '-1', '--format=%P', local])).stdout.trim().split(/\s+/).filter(Boolean)
+    if (parents.length) {
+      const superseded = (await git(['log', '--no-walk=unsorted', '--format=%T %s', ...parents])).stdout.split('\n')
+        .map(line => line.match(/^([0-9a-f]+) (.*)$/)).filter(match => match && match[2] === REVISION_COMMIT_SUBJECT)
+      if (superseded.some(([, tree]) => tree !== localTree)) return false
+    }
+    return await effectiveBuildTree(local) === await effectiveBuildTree(fetched)
+  }
+
   async function recover({ explicitOperation = 'unknown' } = {}) {
     await adoptWorkBranch()
     const conflicts = await unresolved()
@@ -2652,18 +2676,8 @@ export function createGitProjectSync({
     await fetchHead()
     const fetched = await rev(fetchedRef)
     const local = await rev(localRef)
-    // A settle that finds the accepted head's tree commits it but pushes
-    // nothing (its 'equal-tree' outcome), so that commit is retained here
-    // without being the head's ancestor. It is not outstanding: re-sending it
-    // proposed the accepted content again ahead of the next edit. The same
-    // test the settle used: closure tree and build tree both equal.
-    if (local && fetched && local !== fetched) {
-      const [localTree, fetchedTree] = await Promise.all([local, fetched].map(async commit => (await git(['rev-parse', `${commit}^{tree}`])).stdout.trim()))
-      if (localTree === fetchedTree && await effectiveBuildTree(local) === await effectiveBuildTree(fetched)) {
-        return { ok: true, status: 'current', revision: local }
-      }
-    }
     if (local && (!fetched || !(await isAncestor(local, fetched)))) {
+      if (fetched && await settledWithoutProposing(local, fetched)) return { ok: true, status: 'current', revision: local }
       // An unpublished proposal is sent again as the operation that made it,
       // when its commit records one. A caller that names an operation keeps
       // it; a commit that records none still goes as the caller's, which the

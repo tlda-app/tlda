@@ -407,3 +407,38 @@ test('native settle refuses when the accepted ref names no commit at all', async
   assert.equal((await git(['rev-parse', 'HEAD'])).trim(), before, 'a refused settle moves no ref')
   assert.match((await git(['status', '--porcelain'])).trim(), /main.qmd/, 'the edit is retained')
 })
+
+// An undo restores the accepted bytes, so its tree equals the accepted head's,
+// but it supersedes a proposal that differs: the server must hear it, or its
+// queue keeps only the edit the person undid. When the undo's push fails, the
+// restart is the only thing left to send it. (Recovery once treated every
+// retained commit with the accepted head's trees as current, which dropped it.)
+test('a restart sends again an undo whose push failed', async t => {
+  const { checkout, remote, git, sync, submitted, accepted } = await setup(t)
+  const proposals = async () => (await execFile('git', ['--git-dir', remote, 'for-each-ref', '--format=%(refname)', 'refs/tlda/proposals'])).stdout.trim().split('\n').filter(Boolean)
+  writeFileSync(join(checkout, 'part.qmd'), 'An edit.\n')
+  const first = await sync.editClusterSettled({ explicitOperation: 'edit' })
+  assert.equal(first.status, 'SubmittedToBuildQueue')
+  // The server cannot be reached: the push fails, and the admission callback,
+  // which cannot confirm anything, throws.
+  let offline = false
+  submitted.push = function (event) { if (offline) throw new Error('server unreachable'); return Array.prototype.push.call(this, event) }
+  await git(['remote', 'set-url', 'tlda', join(checkout, '..', 'nowhere.git')]); offline = true
+  writeFileSync(join(checkout, 'part.qmd'), 'Original included text.\n')
+  await sync.editClusterSettled({ explicitOperation: 'edit' }).catch(() => {})
+  const undo = (await git(['rev-parse', 'refs/tlda/project/deck'])).trim()
+  await git(['remote', 'set-url', 'tlda', remote]); offline = false
+  assert.notEqual(undo, first.revision, 'the undo settle committed nothing')
+  assert.equal((await git(['rev-parse', `${undo}^{tree}`])).trim(), (await git(['rev-parse', `${accepted}^{tree}`])).trim(),
+    'the undo does not restore the accepted tree')
+  assert.ok(!(await proposals()).some(ref => ref.endsWith(undo)), 'the undo reached the queue while the server was unreachable')
+
+  const restarted = createGitProjectSync({
+    sourceDir: checkout, project: 'deck', daemonId: 'test-daemon', bindingId: 'test-binding',
+    documentRoots: ['main.qmd'], log: quiet, preserveAcceptedBuildTree: true, onSubmitted: event => submitted.push(event),
+  })
+  const recovered = await restarted.recover()
+  await restarted.editClusterSettled({ explicitOperation: 'edit' })
+  assert.ok((await proposals()).some(ref => ref.endsWith(undo)),
+    `the undo never reached the queue after the restart (recover answered ${recovered.status}); the server still holds only the edit it undid`)
+})
