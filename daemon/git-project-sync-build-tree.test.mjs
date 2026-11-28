@@ -162,7 +162,8 @@ for (const room of [false, true]) {
 test('generated-path exclusion keeps declared roots and the named input exceptions', async t => {
   const files = {
     '_book/declared.qmd': '# Declared input\n\n{{< include part.qmd >}}\n',
-    '_book/part.qmd': 'Required include\n\n```{r}\nread.csv("_book/data.csv")\n```\n',
+    // R runs in the rendered document's directory (_book/), Quarto's default.
+    '_book/part.qmd': 'Required include\n\n```{r}\nread.csv("data.csv")\n```\n',
     '_book/data.csv': 'x,y\n1,2\n',
     '_book/generated.html': '<html>unreferenced output</html>',
     'reports/reference.tex': 'Authored TeX',

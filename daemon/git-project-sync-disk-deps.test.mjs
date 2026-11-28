@@ -39,8 +39,10 @@ async function project(t, baseFiles = {}) {
 test('ordinary submit captures a new include and its literal reads, leaving scratch and ignored files untracked', async t => {
   const { git, write, sync } = await project(t)
   await write('decks/lesson.qmd', '# Lesson\n{{< include inputs/population.qmd >}}\n{{< include ignored.qmd >}}\n')
-  await write('decks/inputs/population.qmd', '```{r}\nsource("R/loader.R")\n```\n')
-  await write('R/loader.R', 'read.csv("data/population.csv")\n')
+  // R runs in decks/, the rendered document's directory, for the included
+  // chunk and for the script it sources.
+  await write('decks/inputs/population.qmd', '```{r}\nsource("../R/loader.R")\n```\n')
+  await write('R/loader.R', 'read.csv("../data/population.csv")\n')
   await write('data/population.csv', 'group,total\nA,12\n')
   await write('decks/ignored.qmd', 'ignored\n')
   await write('notes.qmd', 'unrelated working record\n')

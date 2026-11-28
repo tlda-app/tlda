@@ -18,6 +18,7 @@ import os from 'os'
 import fs from 'fs'
 import { readFile, realpath, stat } from 'fs/promises'
 import { MARKDOWN_DEPENDENCY_EXTENSIONS } from './source-manifest.mjs'
+import { findQuartoProjectConfigSync } from './quarto-project-config.mjs'
 
 const MD_IMAGE_RE = /!\[[^\]]*\]\(([^)]+)\)/g
 const MD_LINK_RE = /(?<!!)\[[^\]]*\]\(([^)]+)\)/g
@@ -230,6 +231,23 @@ function isReferencedAsset(targetRel) {
   return MARKDOWN_DEPENDENCY_EXTENSIONS.has(path.extname(targetRel).toLowerCase())
 }
 
+// WHERE R RUNS. Quarto executes a document's chunks in that document's own
+// directory unless the project declares `project: execute-dir: project`, and a
+// course writes its reads that way (`read.csv("../data/x.csv")` from
+// `homework/`). An include is pasted into the document that includes it, so its
+// chunks run in that document's directory, and a script a chunk `source()`s runs
+// there too. So an execution-time read resolves from the rendered document's
+// directory (the walk's carried base), or from the project root under
+// `execute-dir: project`. An unreadable config is the build's to report; the
+// walk then reads as Quarto's default.
+function executesFromProjectRoot(root) {
+  try {
+    return findQuartoProjectConfigSync(root, { fallback: true })?.parsed?.project?.['execute-dir'] === 'project'
+  } catch {
+    return false
+  }
+}
+
 /**
  * `exclude` — project-relative path prefixes the walk does not follow or report.
  *
@@ -322,6 +340,7 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
     else assets.add(targetRel)
   }
 
+  const fromProjectRoot = executesFromProjectRoot(root)
   const queue = [{ rel: main, base: path.dirname(main) }]
 
   while (queue.length > 0) {
@@ -352,9 +371,11 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
       const ref = projectRelativeRef(dep.ref)
       if (!ref) continue
       // A leading slash means the project root, whatever the current base is.
-      // An execution-time read also resolves from the root: R runs with the
-      // project root as its working directory, whatever carried the base here.
-      const base = dep.kind === 'exec' || ref.startsWith('/') ? root : scanBase
+      // An execution-time read resolves where R runs (see executesFromProjectRoot):
+      // the rendered document's directory, which is the carried base.
+      const base = ref.startsWith('/') ? root
+        : dep.kind === 'exec' ? (fromProjectRoot ? root : scanBase)
+          : scanBase
       const targetAbs = path.resolve(base, ref.startsWith('/') ? `.${ref}` : ref)
       const targetRel = path.relative(root, targetAbs).replace(/\\/g, '/')
       if (!targetRel || targetRel.startsWith('../') || path.isAbsolute(targetRel)) continue
@@ -376,7 +397,8 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
       } else if (isReferencedAsset(targetRel)) {
         assets.add(targetRel)
         admitLinkTarget(targetRel)
-        if (dep.readFunction === 'source' && isRSource(targetRel)) queue.push({ rel: targetRel, base: '' })
+        // A sourced script runs where the sourcing chunk runs.
+        if (dep.readFunction === 'source' && isRSource(targetRel)) queue.push({ rel: targetRel, base: currentBase })
       }
     }
   }
@@ -471,10 +493,13 @@ export async function scanMarkdownDependencyClosureAsync(mainFile, sourceDir, { 
   const assets = new Set()
   const scannedR = new Set()
   const missing = []
-  const queue = [main]
+  const fromProjectRoot = executesFromProjectRoot(root)
+  // Each entry carries the directory its R chunks run in (see
+  // executesFromProjectRoot): an include and a sourced script inherit it.
+  const queue = [{ rel: main, runDir: path.dirname(main) }]
 
   while (queue.length > 0) {
-    const current = queue.shift()
+    const { rel: current, runDir } = queue.shift()
     const rSource = isRSource(current)
     if (!current || (rSource ? scannedR.has(current) : markdown.has(current))) continue
     const abs = path.resolve(root, current)
@@ -497,9 +522,8 @@ export async function scanMarkdownDependencyClosureAsync(mainFile, sourceDir, { 
     for (const dep of deps) {
       const ref = projectRelativeRef(dep.ref)
       if (!ref) continue
-      // Same as the sync walk: an execution-time read resolves from the
-      // project root, where R runs, not from the reading file.
-      const base = dep.kind === 'exec' ? root : path.dirname(abs)
+      // Same as the sync walk: an execution-time read resolves where R runs.
+      const base = dep.kind === 'exec' ? (fromProjectRoot ? root : path.resolve(root, runDir)) : path.dirname(abs)
       const targetAbs = path.resolve(base, ref)
       const targetRel = path.relative(root, targetAbs).replace(/\\/g, '/')
       if (!targetRel || targetRel.startsWith('../') || path.isAbsolute(targetRel)) continue
@@ -509,10 +533,11 @@ export async function scanMarkdownDependencyClosureAsync(mainFile, sourceDir, { 
         continue
       }
       if (isMarkdownPath(targetRel)) {
-        if (!markdown.has(targetRel)) queue.push(targetRel)
+        // An include runs in the including document; a linked page in its own directory.
+        if (!markdown.has(targetRel)) queue.push({ rel: targetRel, runDir: dep.kind === 'include' ? runDir : path.dirname(targetRel) })
       } else if (isReferencedAsset(targetRel)) {
         assets.add(targetRel)
-        if (dep.readFunction === 'source' && isRSource(targetRel)) queue.push(targetRel)
+        if (dep.readFunction === 'source' && isRSource(targetRel)) queue.push({ rel: targetRel, runDir })
       }
     }
   }

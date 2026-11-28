@@ -132,18 +132,19 @@ function execReadFixture() {
   mkdirSync(join(source, 'data'))
   mkdirSync(join(source, 'R'))
   writeFileSync(join(source, 'chapters', 'doc.qmd'), '{{< include ../shared/lib.qmd >}}\n')
-  writeFileSync(join(source, 'shared', 'lib.qmd'), '```{r}\nd <- read.csv("data/x.csv")\nsource("R/helpers.R")\n```\n')
+  // Included into chapters/doc.qmd, so its chunk runs in chapters/.
+  writeFileSync(join(source, 'shared', 'lib.qmd'), '```{r}\nd <- read.csv("data/x.csv")\nsource("../R/helpers.R")\n```\n')
   writeFileSync(join(source, 'data', 'x.csv'), 'v\n1\n')
   writeFileSync(join(source, 'chapters', 'data', 'x.csv'), 'v\n2\n')
   writeFileSync(join(source, 'R', 'helpers.R'), '# helpers\n')
   return source
 }
 
-test('an R-chunk data read resolves against the project root', () => {
+test('an R-chunk data read resolves against the rendered document directory, where Quarto runs R', () => {
   const closure = scanMarkdownDependencyClosure('chapters/doc.qmd', execReadFixture(), { includeNavigationLinks: false })
 
-  assert.ok(closure.files.includes('data/x.csv'), `root data must be a member: ${closure.files.join(',')}`)
-  assert.ok(!closure.files.includes('chapters/data/x.csv'), 'the document-relative candidate must not be admitted')
+  assert.ok(closure.files.includes('chapters/data/x.csv'), `document-relative data must be a member: ${closure.files.join(',')}`)
+  assert.ok(!closure.files.includes('data/x.csv'), 'the project-root candidate must not be admitted')
   assert.deepEqual(closure.missing, [])
 })
 
@@ -157,12 +158,39 @@ test('a sourced R file is a dependency of the reading document', () => {
 test('the async closure agrees on execution reads', async () => {
   const closure = await scanMarkdownDependencyClosureAsync('chapters/doc.qmd', execReadFixture())
 
-  assert.ok(closure.files.includes('data/x.csv'), `root data must be a member: ${closure.files.join(',')}`)
+  assert.ok(closure.files.includes('chapters/data/x.csv'), `document-relative data must be a member: ${closure.files.join(',')}`)
+  assert.ok(!closure.files.includes('data/x.csv'), 'the project-root candidate must not be admitted')
   assert.ok(closure.files.includes('R/helpers.R'), `sourced R must be a member: ${closure.files.join(',')}`)
   assert.deepEqual(closure.missing, [])
 })
 
 for (const [name, scan] of [['sync', scanMarkdownDependencyClosure], ['async', scanMarkdownDependencyClosureAsync]]) {
+  test(`${name}: a homework chunk's ../data read is the course data file, as Quarto runs it`, async t => {
+    const root = mkdtempSync(join(tmpdir(), 'tlda-homework-data-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    for (const dir of ['homework', 'data']) mkdirSync(join(root, dir))
+    writeFileSync(join(root, '_quarto.yml'), 'project:\n  type: book\n')
+    writeFileSync(join(root, 'homework/hw1.qmd'), '# HW1\n\n{{< include counties.qmd >}}\n')
+    writeFileSync(join(root, 'homework/counties.qmd'), '```{r}\n#| eval: !expr "!course_homework"\ncounties = read.csv("../data/georgia_county_info.csv")\n```\n')
+    writeFileSync(join(root, 'data/georgia_county_info.csv'), 'county,population\nA,1\n')
+    const closure = await scan('homework/hw1.qmd', root)
+    assert.ok(closure.assets.includes('data/georgia_county_info.csv'), `assets: ${closure.assets.join(', ')}`)
+    assert.deepEqual(closure.missing, [])
+  })
+
+  test(`${name}: under execute-dir: project a chunk read resolves from the project root`, async t => {
+    const root = mkdtempSync(join(tmpdir(), 'tlda-execute-dir-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    for (const dir of ['homework', 'homework/data', 'data']) mkdirSync(join(root, dir))
+    writeFileSync(join(root, '_quarto.yml'), 'project:\n  type: book\n  execute-dir: project\n')
+    writeFileSync(join(root, 'homework/hw1.qmd'), '```{r}\nx = read.csv("data/x.csv")\n```\n')
+    writeFileSync(join(root, 'data/x.csv'), 'root\n')
+    writeFileSync(join(root, 'homework/data/x.csv'), 'beside\n')
+    const closure = await scan('homework/hw1.qmd', root)
+    assert.ok(closure.assets.includes('data/x.csv'), `assets: ${closure.assets.join(', ')}`)
+    assert.ok(!closure.assets.includes('homework/data/x.csv'), 'the document-relative candidate is not where R runs')
+  })
+
   test(`${name}: only genuine source edges execute R assets regardless of earlier asset references`, async t => {
     const root = mkdtempSync(join(tmpdir(), 'tlda-r-source-edges-'))
     t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -202,21 +230,23 @@ for (const [name, scan] of [['sync', scanMarkdownDependencyClosure], ['async', s
       '{{< include ../shared/lib.qmd >}}',
       'Prose source("prose.R") and `source("inline.R")` are not execution reads.',
     ].join('\n'))
-    writeFileSync(join(root, 'shared/lib.qmd'), '```{r}\nsource("R/entry.R")\nsource("R/entry.R")\n```')
+    // Every read below runs in chapters/, the rendered document's directory,
+    // including those inside the sourced scripts.
+    writeFileSync(join(root, 'shared/lib.qmd'), '```{r}\nsource("../R/entry.R")\nsource("../R/entry.R")\n```')
     writeFileSync(join(root, 'R/entry.R'), [
-      'source("R/nested.r")',
+      'source("../R/nested.r")',
       'source(file.path("R", "computed.R"))',
       'read.csv(f)',
       'example <- "![](not-an-image.png) {{< include not-markdown.qmd >}}"',
-      ...RECOGNISED_READ_FUNCTIONS.map((fn, i) => `${fn}("data/${i}.txt")`),
+      ...RECOGNISED_READ_FUNCTIONS.map((fn, i) => `${fn}("../data/${i}.txt")`),
     ].join('\n'))
-    writeFileSync(join(root, 'R/nested.r'), 'source("R/entry.R")\nsource("R/missing.R")\nsource("../outside.R")')
+    writeFileSync(join(root, 'R/nested.r'), 'source("../R/entry.R")\nsource("../R/missing.R")\nsource("../../outside.R")')
     for (let i = 0; i < RECOGNISED_READ_FUNCTIONS.length; i++) writeFileSync(join(root, `data/${i}.txt`), 'value')
 
     const closure = await scan('chapters/doc.qmd', root)
     assert.deepEqual(closure.markdown, ['chapters/doc.qmd', 'shared/lib.qmd'])
     assert.deepEqual(closure.assets, ['R/entry.R', 'R/nested.r', ...RECOGNISED_READ_FUNCTIONS.map((_, i) => `data/${i}.txt`)].sort())
-    assert.deepEqual(closure.missing, [{ from: 'R/nested.r', ref: 'R/missing.R', path: 'R/missing.R' }])
+    assert.deepEqual(closure.missing, [{ from: 'R/nested.r', ref: '../R/missing.R', path: 'R/missing.R' }])
     assert.equal(new Set(closure.files).size, closure.files.length, 'repeated and cyclic sources are visited once')
   })
 
