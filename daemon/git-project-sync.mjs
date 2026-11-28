@@ -1770,12 +1770,6 @@ export function createGitProjectSync({
         // settled locally and never reached the server, and every later
         // settle repeated the full closure scan to the same end. A revision
         // naming no build tree builds from its own tree.
-        const effectiveBuildTree = async revision => {
-          try {
-            const named = parseBuildTreeTrailer((await git(['log', '-1', '--format=%B', revision])).stdout)
-            return (await git(['rev-parse', `${named || revision}^{tree}`])).stdout.trim()
-          } catch { return `unreadable:${revision}` }
-        }
         const [oursBuild, sharedBuild] = await Promise.all([
           effectiveBuildTree(committed.revision),
           effectiveBuildTree(shared),
@@ -2636,6 +2630,15 @@ export function createGitProjectSync({
     return chain
   }
 
+  // The tree a build of `revision` reads: the build tree its trailer names, or
+  // its own tree when it names none.
+  async function effectiveBuildTree(revision) {
+    try {
+      const named = parseBuildTreeTrailer((await git(['log', '-1', '--format=%B', revision])).stdout)
+      return (await git(['rev-parse', `${named || revision}^{tree}`])).stdout.trim()
+    } catch { return `unreadable:${revision}` }
+  }
+
   async function recover({ explicitOperation = 'unknown' } = {}) {
     await adoptWorkBranch()
     const conflicts = await unresolved()
@@ -2649,6 +2652,17 @@ export function createGitProjectSync({
     await fetchHead()
     const fetched = await rev(fetchedRef)
     const local = await rev(localRef)
+    // A settle that finds the accepted head's tree commits it but pushes
+    // nothing (its 'equal-tree' outcome), so that commit is retained here
+    // without being the head's ancestor. It is not outstanding: re-sending it
+    // proposed the accepted content again ahead of the next edit. The same
+    // test the settle used: closure tree and build tree both equal.
+    if (local && fetched && local !== fetched) {
+      const [localTree, fetchedTree] = await Promise.all([local, fetched].map(async commit => (await git(['rev-parse', `${commit}^{tree}`])).stdout.trim()))
+      if (localTree === fetchedTree && await effectiveBuildTree(local) === await effectiveBuildTree(fetched)) {
+        return { ok: true, status: 'current', revision: local }
+      }
+    }
     if (local && (!fetched || !(await isAncestor(local, fetched)))) {
       // An unpublished proposal is sent again as the operation that made it,
       // when its commit records one. A caller that names an operation keeps

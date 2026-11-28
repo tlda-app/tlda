@@ -336,13 +336,14 @@ test('a restart submits an edit made while the daemon was down, and submits noth
   const second = start()
   await second.sync([{ name: 'paper', mainFile: 'main.tex' }])
   const afterRestart = await proposals()
-  assert.ok(
-    afterRestart.length > afterFirstStart.length,
-    `restart did not submit the edit made while the daemon was down (${afterFirstStart.length} proposal refs before, ${afterRestart.length} after)`,
-  )
-  const submitted = afterRestart.filter(ref => !afterFirstStart.includes(ref)).pop()
-  const bytes = (await git(remote, ['show', `${submitted.split('/').pop()}:main.tex`])).stdout
-  assert.match(bytes, /typed while the daemon was down/, 'the submitted revision does not carry the edit')
+  // Exactly one new proposal, and it is the edit. The refs are named by hash,
+  // so picking one of several by position passed or failed by hash order; the
+  // first start's settled commit, whose tree is the accepted head's, was being
+  // proposed again alongside the edit.
+  const submitted = afterRestart.filter(ref => !afterFirstStart.includes(ref))
+  const texts = await Promise.all(submitted.map(async ref => (await git(remote, ['show', `${ref.split('/').pop()}:main.tex`])).stdout))
+  assert.deepEqual(texts, ['typed while the daemon was down\n'],
+    `the restart should propose exactly the edit made while the daemon was down; it proposed ${submitted.length}: ${JSON.stringify(texts)}`)
   await second.closeAll()
 
   // And now the half that keeps this from becoming a boot-time revision factory:
