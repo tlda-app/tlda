@@ -3311,7 +3311,8 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
           <button type="button" onClick={() => showLineInDocument(editorLines.cursor)} title="Move the document to the editor's cursor" aria-label="Move the document to the editor's cursor">⇱</button>
         </div>
       )}
-      {outlineSelection && doc?.projectName && (
+      {/* The conflict notice takes the same corner; it is answered first. */}
+      {outlineSelection && doc?.projectName && !(currentFileConflicted && notice) && (
         <div className="fleet-source-editor-extract" onPointerDown={stopEventPropagation}>
           <button type="button" title="Extract the selected passage to an outline you can open at a chosen depth"
             onClick={() => {

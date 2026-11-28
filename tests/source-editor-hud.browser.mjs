@@ -49,7 +49,7 @@ async function retainedSource(t) {
   return { daemon, working, revision }
 }
 
-async function mountApp(page, daemon, canvas, initialVim = true) {
+async function mountApp(page, daemon, canvas, initialVim = true, { remotes } = {}) {
   const dist = resolve(process.env.TLDA_TEST_DIST || 'dist')
   const endpoint = { http: site, ws: 'ws://editor.test' }
   const config = { name: 'control', store: endpoint, database: endpoint, licenseKey: '', pages: 'store', basePath: '/' }
@@ -97,6 +97,7 @@ async function mountApp(page, daemon, canvas, initialVim = true) {
       body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 620 860"><text x="18" y="62">Café</text></svg>' })
     if (path === '/api/projects/' + project) return route.fulfill({ json: entry })
     if (path === '/api/projects/' + project + '/files') return route.fulfill({ json: { files: [file] } })
+    if (remotes && path === '/api/projects/' + project + '/remotes') return route.fulfill({ json: { project, writable: true, remotes } })
     const asset = resolve(dist, '.' + path)
     if (asset.startsWith(dist + sep) && (path.startsWith('/assets/') || path === '/tlda-mark.svg')) {
       return route.fulfill({ path: asset })
@@ -377,6 +378,51 @@ test('Extract to outline is the hit-test target at its own centre', async t => {
       return { onButton: Boolean(top && el.contains(top)), top: top ? `${top.tagName.toLowerCase()}.${[...top.classList].join('.')}` : null }
     })
     assert.equal(hit.onButton, true, `the element at the button's centre is ${hit.top}`)
+  } finally {
+    await browser.close()
+    canvas.close()
+    daemon.closeAll()
+  }
+})
+
+// The version picker holds the panel's top-right corner. Extract stood in the
+// same corner at the same z-index and, rendered later, covered the picker's
+// centre, so a click meant for the picker started an extract.
+test('Extract to outline and the version picker are each the hit-test target at their own centres', async t => {
+  const { daemon, revision } = await retainedSource(t)
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
+  const page = await browser.newPage({ viewport: { width: 1400, height: 980 } })
+  const canvas = new TLSocketRoom({ schema: syncSchema })
+  try {
+    await mountApp(page, daemon, canvas, false, {
+      remotes: [{ name: 'origin', branches: [{ name: 'main', commit: revision }, { name: 'draft', commit: revision }] }],
+    })
+    const panel = page.locator('.fleet-hud-wrap .tl-shape .fleet-source-editor')
+    const field = panel.locator('.cm-content').first()
+    await field.waitFor()
+    await page.waitForFunction(() => window.__tldaCameraRestoredAt)
+    await placePanelOnScreen(panel)
+    const picker = panel.getByRole('combobox', { name: 'Document version' })
+    await picker.waitFor({ state: 'attached' })
+    await field.evaluate(el => {
+      const view = el.cmTile.root.view
+      const from = view.state.doc.line(2).from
+      view.dispatch({ selection: { anchor: from, head: view.state.doc.line(2).to } })
+    })
+    const button = panel.getByRole('button', { name: 'Extract to outline' })
+    await button.waitFor()
+    const hit = el => {
+      const r = el.getBoundingClientRect()
+      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+      return { rect: [r.left, r.top, r.right, r.bottom].map(Math.round), onTarget: Boolean(top && el.contains(top)),
+        top: top ? `${top.tagName.toLowerCase()}.${[...top.classList].join('.')}` : null }
+    }
+    const atPicker = await picker.evaluate(hit)
+    const atButton = await button.evaluate(hit)
+    assert.equal(atPicker.onTarget, true, `the element at the picker's centre ${JSON.stringify(atPicker.rect)} is ${atPicker.top}`)
+    assert.equal(atButton.onTarget, true, `the element at the button's centre ${JSON.stringify(atButton.rect)} is ${atButton.top}`)
+    const [a, b] = [atPicker.rect, atButton.rect]
+    assert.ok(a[2] <= b[0] || b[2] <= a[0] || a[3] <= b[1] || b[3] <= a[1], `picker ${JSON.stringify(a)} and Extract ${JSON.stringify(b)} overlap`)
   } finally {
     await browser.close()
     canvas.close()

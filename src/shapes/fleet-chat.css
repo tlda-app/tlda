@@ -5220,6 +5220,11 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
   padding: 1px 6px;
   cursor: pointer;
 }
+/* The version picker holds the panel's top-right corner, 8px to 24px from its
+   right edge, so Extract stands to its left rather than over it. */
+.fleet-source-editor-with-version-picker .fleet-source-editor-extract {
+  right: calc(30px + var(--source-editor-offscreen-right, 0px));
+}
 .fleet-source-editor-extract [role="alert"] {
   pointer-events: all;
   color: var(--danger, #e06c75);
