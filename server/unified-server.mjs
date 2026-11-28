@@ -4434,7 +4434,7 @@ function notifyRecipientMaterializationFailures({ eventId, recipientId, failures
   })
 }
 
-async function materializeRecipientAttachment({ eventId, eventTimestamp, recipientId, sourceAgent, attachment }) {
+async function materializeRecipientAttachment({ eventId, eventTimestamp, recipientId, sourceAgent, attachment, readerFetchOnly = false }) {
   const recipient = await fleetStore.getAgent?.(recipientId)
   if (!recipient || recipient.human) return
   const fail = async (error) => {
@@ -4463,6 +4463,25 @@ async function materializeRecipientAttachment({ eventId, eventTimestamp, recipie
   // runs the ordinary MCP server, which fetches and verifies the bytes itself
   // when it reads its inbox (readerFetchAttachment). The server did not
   // deliver, so the state says skipped, with the reason; it is not a failure.
+  // An observer (a subscription or tap reader the message was not addressed
+  // to) is given a ref only so that its own daemonless session can fetch. If it
+  // is no longer daemonless, nothing is written on its machine: it is shown the
+  // upload, as an observer with a daemon always has been.
+  if (readerFetchOnly && !current.daemonless) {
+    await patchRecipientAttachmentState(eventId, recipientId, attachment.id, {
+      kind: 'attachment',
+      state: 'skipped',
+      status: 'skipped',
+      title: attachment.name || null,
+      contentType: attachment.mimeType || null,
+      hash: attachment.sha256 || null,
+      sourceAgent: sourceAgent || 'unknown',
+      provenance: { eventId, attachmentId: String(attachment.id), url: attachment.url || null },
+      reason: 'an observer with a daemon is shown the upload; nothing is copied to its machine',
+      updated_at: new Date().toISOString(),
+    })
+    return null
+  }
   if (current.daemonless) {
     await patchRecipientAttachmentState(eventId, recipientId, attachment.id, {
       kind: 'attachment',
@@ -4547,7 +4566,7 @@ async function materializeRecipientAttachment({ eventId, eventTimestamp, recipie
   }
 }
 
-function queueRecipientMaterialization({ eventId, eventTimestamp, recipientId, sourceAgent, attachments }) {
+function queueRecipientMaterialization({ eventId, eventTimestamp, recipientId, sourceAgent, attachments, readerFetchOnly = false }) {
   const materializable = (attachments || []).filter(isMaterializableAttachment)
   if (materializable.length === 0) return
   setImmediate(async () => {
@@ -4555,7 +4574,7 @@ function queueRecipientMaterialization({ eventId, eventTimestamp, recipientId, s
     try {
       for (const attachment of materializable) {
         try {
-          results.push(await materializeRecipientAttachment({ eventId, eventTimestamp, recipientId, sourceAgent, attachment }))
+          results.push(await materializeRecipientAttachment({ eventId, eventTimestamp, recipientId, sourceAgent, attachment, readerFetchOnly }))
         } catch (e) {
           const record = {
             kind: 'attachment',
@@ -11121,8 +11140,25 @@ async function dispatchFleetWsMessage(ws, msg) {
     // Local-copy refs are per recipient. Hosted own view completions return
     // verified uploads inline instead; do not leave phantom local pending refs.
     const refRecipients = perRecipient.filter(r => r.recipientAgent && !r.recipientAgent.human && r.localAttachmentCopy).map(r => r.to)
+    // Whoever is shown a message may have its files. A subscription or tap
+    // reader the message was not addressed to is shown it too, and a daemonless
+    // one (a cloud session) can only take the bytes through a ref this server
+    // writes for it. Observers with a daemon are left as they were: shown the
+    // upload, with nothing copied to their machine. Readers who gain sight of
+    // the message after this send (a later subscription, a fleetRead thread by
+    // id) are not covered here.
+    const observerRefRecipients = []
     if (materializableAttachments.length) {
-      for (const to of refRecipients) {
+      for (const id of watchRecipients) {
+        if (refRecipients.includes(id) || id === SERVER_OWNER_ID) continue
+        const observer = await fleetStore.getAgent?.(id)
+        if (!observer || observer.human || observer.dead) continue
+        if ((await agentRouteOrError(observer)).daemonless) observerRefRecipients.push(id)
+      }
+    }
+    const attachmentRefRecipients = [...refRecipients, ...observerRefRecipients]
+    if (materializableAttachments.length) {
+      for (const to of attachmentRefRecipients) {
         combinedMetadata = initializeRecipientRefs(combinedMetadata, to, materializableAttachments, { sourceAgent: from })
       }
     }
@@ -11146,8 +11182,8 @@ async function dispatchFleetWsMessage(ws, msg) {
         createdAt: ts,
       })
     }
-    if (materializableAttachments.length && refRecipients.length) {
-      for (const to of refRecipients) {
+    if (materializableAttachments.length && attachmentRefRecipients.length) {
+      for (const to of attachmentRefRecipients) {
         combinedMetadata = finalizeRecipientRefProvenance(combinedMetadata, {
           recipientId: to,
           eventId,
@@ -11188,7 +11224,7 @@ async function dispatchFleetWsMessage(ws, msg) {
     // Echo _tempId on the broadcast so a client whose WS reply was lost during
     // a hiccup can still bind this echo to its orphaned optimistic entry
     // (the reply, not the DB row, is what normally carries _tempId).
-    insertedEvents.push({ id: eventId, type: 'chat', timestamp: ts, from_id: from, recipients, text, metadata: Object.keys(combinedMetadata).length ? combinedMetadata : null, materializableAttachments, materializationRecipients: refRecipients, ...(tempId ? { _tempId: tempId } : {}) })
+    insertedEvents.push({ id: eventId, type: 'chat', timestamp: ts, from_id: from, recipients, text, metadata: Object.keys(combinedMetadata).length ? combinedMetadata : null, materializableAttachments, materializationRecipients: attachmentRefRecipients, readerFetchOnlyRecipients: observerRefRecipients, ...(tempId ? { _tempId: tempId } : {}) })
     for (const r of perRecipient) {
       if (!r.deliveryDecision) continue
       if (r.deliveryDecision.delivery === 'notified') {
@@ -11272,7 +11308,7 @@ async function dispatchFleetWsMessage(ws, msg) {
     const result = { ok: true, event_ids: eventIds, recipients, receipts, _tempId: tempId || null, trace_id: traceId }
     onStored?.(result)
     for (const ev of insertedEvents) {
-      const { materializableAttachments: _materializableAttachments, materializationRecipients, ...broadcastEv } = ev
+      const { materializableAttachments: _materializableAttachments, materializationRecipients, readerFetchOnlyRecipients = [], ...broadcastEv } = ev
       broadcastEvent('fleet-event', broadcastEv)
       if (_materializableAttachments?.length) {
         for (const recipientId of materializationRecipients) {
@@ -11282,6 +11318,7 @@ async function dispatchFleetWsMessage(ws, msg) {
             recipientId,
             sourceAgent: ev.from_id,
             attachments: _materializableAttachments,
+            readerFetchOnly: readerFetchOnlyRecipients.includes(recipientId),
           })
         }
       }

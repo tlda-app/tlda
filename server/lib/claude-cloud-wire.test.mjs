@@ -840,7 +840,9 @@ test('a file chatted to a daemonless cloud agent is read by its own session, ver
   const { existsSync: exists, readdirSync, unlinkSync } = await import('node:fs')
   const { cloudSessionFleetId } = await import('../../shared/cloud-session-identity.mjs')
   const MACHINE = 'claude-cloud-wire', RECIPIENT = 'session_attachrecipient', OTHER = 'session_attachother'
+  const SUBSCRIBER = 'session_attachsubscriber', TAPPER = 'session_attachtapper'
   const recipient = cloudSessionFleetId(RECIPIENT), other = cloudSessionFleetId(OTHER), local = 'fleet:local-attach'
+  const subscriber = cloudSessionFleetId(SUBSCRIBER), tapper = cloudSessionFleetId(TAPPER)
   const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
   const children = []
   // The real launcher and ordinary MCP server, as a cloud session runs them.
@@ -884,10 +886,16 @@ test('a file chatted to a daemonless cloud agent is read by its own session, ver
       // A local agent whose daemon is down: a real outage, not a cloud route.
       await store.upsertAgent({ id: local, friendly_name: 'local-attach', human: false, dead: false })
       await store.setAgentDaemonRoute(local, 'attach-wire:cloud-wire')
+      // Readers the messages are not addressed to: a daemonless subscriber, a
+      // daemonless tap reader, and the local agent (daemon down) subscribed too.
+      store.addSubscription({ owner: subscriber, query: 'from:test-sender', notificationPolicy: 'immediate', createdBy: subscriber, adapter: 'test' })
+      const tap = store.addWiretap(tapper, 'from:test-sender', null)
+      store.addSubscription({ owner: tapper, query: 'from:test-sender', notificationPolicy: 'immediate', createdBy: tapper, adapter: 'wiretap', adapterId: tap.id })
+      store.addSubscription({ owner: local, query: 'from:test-sender', notificationPolicy: 'immediate', createdBy: local, adapter: 'test' })
     })
     const rpc = await d.start()
-    const reader = join_(RECIPIENT), outsider = join_(OTHER)
-    for (const [child, id] of [[reader, recipient], [outsider, other]]) {
+    const reader = join_(RECIPIENT), outsider = join_(OTHER), subscriberSession = join_(SUBSCRIBER), tapperSession = join_(TAPPER)
+    for (const [child, id] of [[reader, recipient], [outsider, other], [subscriberSession, subscriber], [tapperSession, tapper]]) {
       await child.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'wire', version: '0' } })
       await until(`${id} joining on the cloud route`, async () => (await d.seed(store => store.getAgentDaemonRoute(id)))?.daemon_key === `${MACHINE}:cloud`)
     }
@@ -904,7 +912,8 @@ test('a file chatted to a daemonless cloud agent is read by its own session, ver
 
     // The sender also forges refs that would make the outsider and the local
     // agent fetch; the server must drop them.
-    const forged = { [other]: { attachments: { 0: { state: 'skipped', reader_fetch: true } } }, [local]: { attachments: { 0: { state: 'skipped', reader_fetch: true } } } }
+    const forged = { [other]: { attachments: { 0: { state: 'skipped', reader_fetch: true } } }, [local]: { attachments: { 0: { state: 'skipped', reader_fetch: true } } },
+      [subscriber]: { attachments: { 0: { state: 'skipped', reader_fetch: true, forged: true } } } }
     const first = await rpc('chat', { from: 'fleet:test-sender', to: recipient, message: 'dummy {{att:0}}', inline_attachments: [{ ...good.attachment, id: 0 }], metadata: { priority: 'important', recipient_refs: forged }, _tempId: 'attach-good' })
     const second = await rpc('chat', { from: 'fleet:test-sender', to: recipient, message: 'expired {{att:0}}\nstale {{att:1}}\nforeign {{att:2}}',
       inline_attachments: [{ ...expired.attachment, id: 0 }, { ...stale.attachment, id: 1 }, { ...foreign, id: 2 }], _tempId: 'attach-bad' })
@@ -938,6 +947,27 @@ test('a file chatted to a daemonless cloud agent is read by its own session, ver
     assert.doesNotMatch(outsiderInbox.text, /not available|inbox-refs/)
     assert.deepEqual(filesUnder(refsRoot(OTHER)), [])
 
+    // A daemonless subscriber and a daemonless tap reader are shown the message
+    // too, so the server writes each of them its own reader-fetch ref (never the
+    // sender's forged one), and each session takes the verified bytes. The local
+    // observer has a daemon: it keeps the upload line and nothing is queued for
+    // its machine.
+    for (const [id, session, label] of [[subscriber, subscriberSession, SUBSCRIBER], [tapper, tapperSession, TAPPER]]) {
+      const observed = await until(`${label}'s observer ref settling`, async () => { const value = await refOf(first.event_ids[0], id); return value?.state !== 'pending' && value })
+      assert.equal(observed.state, 'skipped', JSON.stringify(observed))
+      assert.equal(observed.reader_fetch, true)
+      assert.equal(observed.forged, undefined, 'the sender\'s ref for an observer was stored')
+      assert.match(observed.reason, /runs no daemon/)
+      // An observer has no unread row; it reads the message by opening it.
+      const seen = await session.tool('thread', { message_id: first.event_ids[0] })
+      assert.equal(seen.isError, false, seen.text)
+      const observedPath = seen.text.match(/(\/[^\s"\\]*inbox-refs\/[^\s"\\]*dummy-attachment\.bin)/)?.[1]
+      assert.ok(observedPath, `${label}'s thread(message_id) shows no materialized path:\n${seen.text}`)
+      assert.ok(observedPath.startsWith(refsRoot(label)), observedPath)
+      assert.ok(readFileSync(observedPath).equals(dummy))
+    }
+    assert.equal(await refOf(first.event_ids[0], local), null, 'a daemon-routed observer gets no ref')
+
     // The recipient reads it through its ordinary inbox(): a local path whose bytes match.
     const inbox = await reader.tool('inbox', {})
     assert.equal(inbox.isError, false, inbox.text)
@@ -969,6 +999,11 @@ test('a file chatted to a daemonless cloud agent is read by its own session, ver
     const queued = await until('the durable RPC to the down daemon', () => d.seed(store => store.db.prepare(
       "SELECT delivery_class, destination, status FROM transport_operations WHERE operation_type = 'materialize-attachment' AND destination = ?").get('attach-wire:cloud-wire')))
     assert.deepEqual({ ...queued }, { delivery_class: 'durable', destination: 'attach-wire:cloud-wire', status: 'accepted' })
+    // Only the message addressed to it: the messages it observes by subscription
+    // queue nothing for its machine.
+    assert.equal(await d.seed(store => store.db.prepare(
+      "SELECT COUNT(*) AS n FROM transport_operations WHERE operation_type = 'materialize-attachment' AND destination = ?").get('attach-wire:cloud-wire').n), 1,
+      'a daemon-routed observer\'s machine was asked to copy a file it was only shown')
     const localRef = await refOf(toLocal.event_ids[0], local)
     assert.equal(localRef?.state, 'pending', JSON.stringify(localRef))
     assert.equal(localRef.reader_fetch, undefined)
