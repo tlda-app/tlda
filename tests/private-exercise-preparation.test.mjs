@@ -168,3 +168,39 @@ test('PDF marking carries admitted bytes without mutating the reader or acceptin
     await assert.rejects(capture(true), /unsupported embedded content/)
   } finally { observe.disconnect(); host.close() }
 })
+
+// What a capture refusal reports about the hosts it waited on, as written by
+// serializePrivatePage, plus a raw resource address a carry error may hold.
+const HOST_FAILURE = 'Submitted page capture was cancelled while waiting for 2 mathematics element(s) to render (math script from https://cdn.jsdelivr.net). '
+  + 'A submitted page stylesheet (from https://backend.example) could not be carried: it loads from https://fonts.googleapis.com (no response). '
+  + 'https://fonts.googleapis.com/css2?family=Proof&key=query-control: no response.'
+
+test('a refusal keeps the origins it names and drops resource paths and queries', async () => {
+  const host = new JSDOM('<div id="ans-exr-one" class="callout">Exact answer</div>', {
+    url: 'https://backend.example/docs/submission/work.html', runScripts: 'outside-only',
+  }).window
+  const replies = [], parent = { postMessage: value => replies.push(value) }
+  Object.defineProperty(host, 'parent', { value: parent })
+  host.document.getElementById('ans-exr-one').getBoundingClientRect = () => ({ left: 0, top: 0, width: 480, height: 120 })
+  const policy = { parentOrigins: ['https://reader.example'], identity }
+  const refuse = async () => { throw new Error(HOST_FAILURE) }
+  host.eval(`(${installPrivateExercisePreparation.toString()})`)(policy, refuse, null, sameCaptureIdentity)
+  host.eval(`(${installPrivatePageCapture.toString()})`)(policy, refuse, null, sameCaptureIdentity)
+  const send = type => host.dispatchEvent(new host.MessageEvent('message', {
+    source: parent, origin: 'https://reader.example', data: { type, version: 1, requestId, identity, exerciseId: 'ans-exr-one' },
+  }))
+  try {
+    send('tlda-private-exercise-prepare'); await tick()
+    const prepared = replies.at(-1).error
+    assert.equal(prepared, 'Submitted page capture was cancelled while waiting for 2 mathematics element(s) to render (math script from https://cdn.jsdelivr.net). '
+      + 'A submitted page stylesheet (from https://backend.example) could not be carried: it loads from https://fonts.googleapis.com (no response). '
+      + 'https://fonts.googleapis.com: no response.')
+    send('tlda-private-page-capture'); await tick()
+    const exported = replies.at(-1).error
+    // The export path keeps a resource's path, as before; never its query.
+    assert.equal(exported, 'Submitted page capture was cancelled while waiting for 2 mathematics element(s) to render (math script from https://cdn.jsdelivr.net). '
+      + 'A submitted page stylesheet (from https://backend.example) could not be carried: it loads from https://fonts.googleapis.com (no response). '
+      + 'https://fonts.googleapis.com/css2: no response.')
+    for (const error of [prepared, exported]) assert.doesNotMatch(error, /query-control|family=|\?|\[resource\]/)
+  } finally { host.close() }
+})

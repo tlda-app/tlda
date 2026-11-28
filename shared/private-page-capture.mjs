@@ -290,7 +290,12 @@ export function installPrivateExercisePreparation(policy, serialize, resourcesFa
       reply({ ok: true, snapshot, rect: settled, ...(pdfs?.length ? { pdfs } : {}) })
     } catch (error) {
       let detail = typeof error?.message === 'string' ? error.message : 'The selected exercise could not be prepared.'
-      detail = detail.replace(/https?:\/\/[^\s"'<>]+/gi, '[resource]')
+      // Name a resource by its origin only: a path or query may carry a
+      // credential. Parentheses and trailing punctuation belong to the prose.
+      detail = detail.replace(/https?:\/\/[^\s"'<>()]+/gi, ref => {
+        const trail = ref.match(/[.,;:!?]+$/)?.[0] || ''
+        try { return new URL(ref.slice(0, ref.length - trail.length)).origin + trail } catch { return '[resource]' + trail }
+      })
       for (const key of ['token', 'classroomToken', 'access_token']) {
         const secret = new URL(window.location.href).searchParams.get(key)
         if (secret && (detail.includes(secret) || detail.includes(encodeURIComponent(secret)))) detail = 'Exercise preparation could not carry transport credentials.'
@@ -323,7 +328,11 @@ export function installPrivatePageCapture(policy, serialize, resourcesFactory, s
     } catch (error) {
       let detail = typeof error?.message === 'string' ? error.message : 'The submitted page could not be captured completely.'
       // Report the failed stage without transporting credential query values.
-      detail = detail.replace(/https?:\/\/[^\s"'<>]+/gi, ref => { try { const url = new URL(ref); return url.origin + url.pathname } catch { return '[resource]' } })
+      // Parentheses and trailing punctuation belong to the prose, not the address.
+      detail = detail.replace(/https?:\/\/[^\s"'<>()]+/gi, ref => {
+        const trail = ref.match(/[.,;:!?]+$/)?.[0] || ''
+        try { const url = new URL(ref.slice(0, ref.length - trail.length)); return url.origin + (url.pathname === '/' ? '' : url.pathname) + trail } catch { return '[resource]' + trail }
+      })
       for (const key of ['token', 'classroomToken', 'access_token']) {
         const secret = new URL(window.location.href).searchParams.get(key)
         if (secret && (detail.includes(secret) || detail.includes(encodeURIComponent(secret)))) detail = 'The submitted page could not be captured without transport credentials.'
