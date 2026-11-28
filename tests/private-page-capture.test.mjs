@@ -339,3 +339,22 @@ test('a capture cancelled while the page math is unrendered names that wait and 
       { message: 'Submitted page capture was cancelled while waiting for 2 mathematics element(s) to render (math script from https://cdn.jsdelivr.net).' })
   } finally { window.close() }
 })
+
+test('a stylesheet whose font import cannot be reached is refused naming the import host, not its address', async () => {
+  const window = new JSDOM('<html><head><link rel="stylesheet" href="theme.css"></head><body><p>Answer</p></body></html>', { url: 'https://private.example/docs/control/homework.html?classroomToken=credential-control' }).window
+  const requested = []
+  window.fetch = async url => {
+    requested.push(url)
+    if (url === 'https://private.example/docs/control/theme.css') {
+      return new Response('@import url("https://fonts.googleapis.com/css2?family=Proof&display=swap");\nbody{color:black}')
+    }
+    throw new TypeError('Failed to fetch')
+  }
+  await tick()
+  try {
+    await assert.rejects(serializePrivatePage(window.document, new window.AbortController().signal, snapshotResources),
+      { message: 'A submitted page stylesheet (from https://private.example) could not be carried: it loads from https://fonts.googleapis.com (no response).' })
+    // The refused import is attempted (as an import, then as its uncarried url()).
+    assert.deepEqual([...new Set(requested)], ['https://private.example/docs/control/theme.css', 'https://fonts.googleapis.com/css2?family=Proof&display=swap'])
+  } finally { window.close() }
+})

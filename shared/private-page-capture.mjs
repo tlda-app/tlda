@@ -49,14 +49,21 @@ export async function serializePrivatePage(doc, signal, resourcesFactory, select
   }
   check()
   const base = doc.baseURI
+  const failedLoads = new Set()
   const loadBlob = async (ref, redirect = 'follow') => {
     check()
     const url = new URL(ref, base)
     if (!['http:', 'https:', 'data:'].includes(url.protocol)) throw new Error('A submitted resource uses an unsupported URL.')
     // Resources use the admitted frame's ordinary authenticated context. Never
     // carry credentials to another origin or include a transport URL in errors.
-    const response = await host.fetch(url.href, { credentials: url.origin === host.location.origin ? 'same-origin' : 'omit', signal, redirect })
-    if (!response.ok) throw new Error(`A submitted page resource returned HTTP ${response.status}.`)
+    // A failed load records only its origin and outcome, which errors may name.
+    let response
+    try { response = await host.fetch(url.href, { credentials: url.origin === host.location.origin ? 'same-origin' : 'omit', signal, redirect }) }
+    catch (error) { failedLoads.add(`${url.origin} (no response)`); throw error }
+    if (!response.ok) {
+      failedLoads.add(`${url.origin} (HTTP ${response.status})`)
+      throw new Error(`A submitted page resource returned HTTP ${response.status}.`)
+    }
     return response.blob()
   }
   const tools = resourcesFactory(host, loadBlob)
@@ -133,8 +140,11 @@ export async function serializePrivatePage(doc, signal, resourcesFactory, select
     const original = stylesheetSources.get(copiedLinks[i])
     if (original.disabled) { copiedLinks[i].remove(); continue }
     const sheetUrl = original.href
+    failedLoads.clear()
     const styles = await tools.carriedStyles({ stylesheets: [sheetUrl], inline: [] }, base, linked)
-    if (linked.length) throw new Error('A submitted page stylesheet could not be carried.')
+    if (linked.length) {
+      throw new Error(`A submitted page stylesheet${failedLoads.size ? ` (from ${new URL(sheetUrl).origin})` : ''} could not be carried${failedLoads.size ? `: it loads from ${[...failedLoads].join(', ')}` : ''}.`)
+    }
     const style = doc.createElement('style'); style.textContent = styles.inline.join('\n')
     if (original.media) style.setAttribute('media', original.media)
     styleBases.set(style, sheetUrl)
