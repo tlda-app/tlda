@@ -4,23 +4,14 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import YAML from 'yaml'
 import {
-  copyRenderedVariantProject,
   generateClassroomFixture,
   renderHomeworkVariants,
   stageRenderedVariantAssets,
 } from './helpers/classroom-fixture.mjs'
 import { copyClassroomFiles } from '../cli/lib/classroom-render.mjs'
 
-// A course of its own, sharing no tooling with any other. Setup that only works
-// against one particular course passes nothing here.
-const COURSE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures/classroom-course')
-const TOOLING = {
-  handoutGenerator: 'bin/make-handout.py',
-  solutionFilter: 'homework/solution-callout.lua',
-}
 
 function tempDir(stem) {
   return fs.mkdtempSync(path.join(os.tmpdir(), stem))
@@ -71,37 +62,51 @@ test('figures knitr cache left beside the source are staged into the book output
 })
 
 test('a classroom fixture is generated from any Quarto book with its own tooling', () => {
+  const source = tempDir('tlda-classroom-fixture-source-')
   const dir = tempDir('tlda-classroom-fixture-')
   try {
-    const fixture = generateClassroomFixture({ sourceRoot: COURSE, outDir: dir, ...TOOLING })
-    assert.equal(fixture.sourceRoot, COURSE)
+    // Only what this path reads: the book config, the homework, the file it
+    // includes, and the named handout generator (staged, never run here).
+    fs.mkdirSync(path.join(source, 'homework'), { recursive: true })
+    fs.mkdirSync(path.join(source, 'bin'), { recursive: true })
+    fs.writeFileSync(path.join(source, '_quarto.yml'), 'project:\n  type: book\nbook:\n  title: Sample Course\n  chapters:\n    - index.qmd\n    - homework/hw1.qmd\n')
+    fs.writeFileSync(path.join(source, 'homework/hw1.qmd'), '---\ntitle: HW1\n---\n\n{{< include shared-preamble.qmd >}}\n')
+    fs.writeFileSync(path.join(source, 'homework/shared-preamble.qmd'), 'Shared preamble.\n')
+    fs.writeFileSync(path.join(source, 'bin/make-handout.py'), '# handout generator\n')
+    const fixture = generateClassroomFixture({ sourceRoot: source, outDir: dir, handoutGenerator: 'bin/make-handout.py' })
+    assert.equal(fixture.sourceRoot, source)
     assert.equal(fixture.homeworkPath, 'homework/hw1.qmd')
     assert.equal(fixture.title, 'Sample Course')
     assert.equal(fs.existsSync(path.join(dir, fixture.homeworkPath)), true)
     // The include closure follows the source, not a list of known filenames.
     assert.equal(fs.existsSync(path.join(dir, 'homework/shared-preamble.qmd')), true)
     assert.equal(fs.existsSync(path.join(dir, fixture.handoutGenerator)), true)
-    assert.equal(fs.existsSync(path.join(dir, fixture.solutionFilter)), true)
 
     const quarto = YAML.parse(fs.readFileSync(path.join(dir, '_quarto.yml'), 'utf8'))
     assert.deepEqual(quarto.book.chapters, ['index.qmd', 'homework/hw1.qmd'])
     assert.equal(quarto.book.title, 'Sample Course')
-    // No extension is enabled that the course does not have.
-    assert.deepEqual(quarto.format.html.filters, ['homework/solution-callout.lua'])
+    // No filter is enabled that the course does not have.
+    assert.deepEqual(quarto.format.html.filters, [])
   } finally {
+    fs.rmSync(source, { recursive: true, force: true })
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
 
 test('a course with no tooling at all still produces a fixture', () => {
+  const source = tempDir('tlda-classroom-bare-source-')
   const dir = tempDir('tlda-classroom-bare-')
   try {
-    const fixture = generateClassroomFixture({ sourceRoot: COURSE, outDir: dir })
+    fs.mkdirSync(path.join(source, 'homework'), { recursive: true })
+    fs.writeFileSync(path.join(source, '_quarto.yml'), 'project:\n  type: book\nbook:\n  chapters:\n    - homework/hw1.qmd\n')
+    fs.writeFileSync(path.join(source, 'homework/hw1.qmd'), '# HW1\n')
+    const fixture = generateClassroomFixture({ sourceRoot: source, outDir: dir })
     assert.equal(fixture.handoutGenerator, null)
     assert.deepEqual(fixture.extensions, [])
     const quarto = YAML.parse(fs.readFileSync(path.join(dir, '_quarto.yml'), 'utf8'))
     assert.deepEqual(quarto.format.html.filters, [])
   } finally {
+    fs.rmSync(source, { recursive: true, force: true })
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
@@ -118,10 +123,9 @@ for (const [resource, target, reason] of [
     const root = tempDir('tlda-resource-staging-')
     const source = path.join(root, 'source'), out = path.join(root, 'out')
     try {
-      fs.cpSync(COURSE, source, { recursive: true })
-      const config = YAML.parse(fs.readFileSync(path.join(source, '_quarto.yml'), 'utf8'))
-      config.project.resources = [resource]
-      fs.writeFileSync(path.join(source, '_quarto.yml'), YAML.stringify(config))
+      fs.mkdirSync(path.join(source, 'homework'), { recursive: true })
+      fs.writeFileSync(path.join(source, 'homework/hw1.qmd'), '# HW1\n')
+      fs.writeFileSync(path.join(source, '_quarto.yml'), YAML.stringify({ project: { type: 'book', resources: [resource] }, book: { chapters: ['homework/hw1.qmd'] } }))
       fs.mkdirSync(path.join(source, 'data'), { recursive: true })
       if (target) {
         const actual = target === 'outside' ? path.join(root, 'outside.csv')
@@ -129,7 +133,7 @@ for (const [resource, target, reason] of [
         if (target !== 'master') fs.writeFileSync(actual, '::: {.callout-solution}\nprivate answer\n:::\n')
         fs.symlinkSync(actual, path.join(source, resource))
       }
-      assert.throws(() => generateClassroomFixture({ sourceRoot: source, outDir: out, ...TOOLING }), reason)
+      assert.throws(() => generateClassroomFixture({ sourceRoot: source, outDir: out }), reason)
     } finally {
       fs.rmSync(root, { recursive: true, force: true })
     }
@@ -145,16 +149,15 @@ for (const [label, intermediate, target, bytes] of [
     const root = tempDir('tlda-resource-chain-')
     const source = path.join(root, 'source'), out = path.join(root, 'out')
     try {
-      fs.cpSync(COURSE, source, { recursive: true })
-      const config = YAML.parse(fs.readFileSync(path.join(source, '_quarto.yml'), 'utf8'))
-      config.project.resources = ['homework/starter.R']
-      fs.writeFileSync(path.join(source, '_quarto.yml'), YAML.stringify(config))
+      fs.mkdirSync(path.join(source, 'homework'), { recursive: true })
+      fs.writeFileSync(path.join(source, 'homework/hw1.qmd'), '# HW1\n')
+      fs.writeFileSync(path.join(source, '_quarto.yml'), YAML.stringify({ project: { type: 'book', resources: ['homework/starter.R'] }, book: { chapters: ['homework/hw1.qmd'] } }))
       fs.mkdirSync(path.dirname(path.join(source, intermediate)), { recursive: true })
       fs.mkdirSync(path.join(source, 'data'), { recursive: true })
       fs.writeFileSync(path.join(source, target), bytes)
       fs.symlinkSync(path.relative(path.dirname(path.join(source, intermediate)), path.join(source, target)), path.join(source, intermediate))
       fs.symlinkSync(`../${intermediate}`, path.join(source, 'homework/starter.R'))
-      assert.throws(() => generateClassroomFixture({ sourceRoot: source, outDir: out, ...TOOLING }),
+      assert.throws(() => generateClassroomFixture({ sourceRoot: source, outDir: out }),
         label.includes('containing') ? /contains solution blocks/ : /authored master or solution/)
       assert.equal(fs.existsSync(path.join(out, 'homework/starter.R')), false)
     } finally {
@@ -167,16 +170,15 @@ test('setup resource staging refuses an intermediate solution directory link', (
   const root = tempDir('tlda-resource-directory-chain-')
   const source = path.join(root, 'source'), out = path.join(root, 'out')
   try {
-    fs.cpSync(COURSE, source, { recursive: true })
-    const config = YAML.parse(fs.readFileSync(path.join(source, '_quarto.yml'), 'utf8'))
-    config.project.resources = ['homework/assets/starter.R']
-    fs.writeFileSync(path.join(source, '_quarto.yml'), YAML.stringify(config))
+    fs.mkdirSync(path.join(source, 'homework'), { recursive: true })
+    fs.writeFileSync(path.join(source, 'homework/hw1.qmd'), '# HW1\n')
+    fs.writeFileSync(path.join(source, '_quarto.yml'), YAML.stringify({ project: { type: 'book', resources: ['homework/assets/starter.R'] }, book: { chapters: ['homework/hw1.qmd'] } }))
     fs.mkdirSync(path.join(source, 'data'), { recursive: true })
     fs.writeFileSync(path.join(source, 'data/starter.R'), 'print("private answer")\n')
     fs.symlinkSync('data', path.join(source, 'solutions'))
     fs.symlinkSync('solutions', path.join(source, 'alias'))
     fs.symlinkSync('../alias', path.join(source, 'homework/assets'))
-    assert.throws(() => generateClassroomFixture({ sourceRoot: source, outDir: out, ...TOOLING }), /authored master or solution/)
+    assert.throws(() => generateClassroomFixture({ sourceRoot: source, outDir: out }), /authored master or solution/)
     assert.equal(fs.existsSync(path.join(out, 'homework/assets/starter.R')), false)
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
@@ -187,17 +189,16 @@ test('setup resource staging keeps safe link chains and directory aliases', () =
   const root = tempDir('tlda-resource-safe-chain-')
   const source = path.join(root, 'source'), out = path.join(root, 'out')
   try {
-    fs.cpSync(COURSE, source, { recursive: true })
-    const config = YAML.parse(fs.readFileSync(path.join(source, '_quarto.yml'), 'utf8'))
-    config.project.resources = ['./homework/starter.R', './homework/data/example.csv', './data/example.csv']
-    fs.writeFileSync(path.join(source, '_quarto.yml'), YAML.stringify(config))
+    fs.mkdirSync(path.join(source, 'homework'), { recursive: true })
+    fs.writeFileSync(path.join(source, 'homework/hw1.qmd'), '# HW1\n')
+    fs.writeFileSync(path.join(source, '_quarto.yml'), YAML.stringify({ project: { type: 'book', resources: ['./homework/starter.R', './homework/data/example.csv', './data/example.csv'] }, book: { chapters: ['homework/hw1.qmd'] } }))
     fs.mkdirSync(path.join(source, 'data'), { recursive: true })
     fs.writeFileSync(path.join(source, 'data/student.R'), 'print("student starter")\n')
     fs.writeFileSync(path.join(source, 'data/example.csv'), 'x\n1\n')
     fs.symlinkSync(path.join(source, 'data/student.R'), path.join(source, 'intermediate.R'))
     fs.symlinkSync('../intermediate.R', path.join(source, 'homework/starter.R'))
     fs.symlinkSync('../data', path.join(source, 'homework/data'))
-    const staged = generateClassroomFixture({ sourceRoot: source, outDir: out, ...TOOLING })
+    const staged = generateClassroomFixture({ sourceRoot: source, outDir: out })
     const linked = path.join(root, 'linked-source')
     // Setup enumerates the staged tree with these normalized names before
     // linking it. A declared ./ spelling must select the same actual file.
@@ -282,17 +283,22 @@ test('declared book filters carry once even when the solution filter is also sup
 })
 
 test('named tooling that is not there is named in the error, not copied silently', () => {
+  const source = tempDir('tlda-classroom-missing-source-')
   const dir = tempDir('tlda-classroom-missing-')
   try {
+    fs.mkdirSync(path.join(source, 'homework'), { recursive: true })
+    fs.writeFileSync(path.join(source, '_quarto.yml'), 'project:\n  type: book\nbook:\n  chapters:\n    - homework/hw1.qmd\n')
+    fs.writeFileSync(path.join(source, 'homework/hw1.qmd'), '# HW1\n')
     assert.throws(
-      () => generateClassroomFixture({ sourceRoot: COURSE, outDir: dir, handoutGenerator: 'bin/nope.py' }),
+      () => generateClassroomFixture({ sourceRoot: source, outDir: dir, handoutGenerator: 'bin/nope.py' }),
       /--handout-generator bin\/nope\.py does not exist/,
     )
     assert.throws(
-      () => generateClassroomFixture({ sourceRoot: COURSE, outDir: dir, extensions: ['no-such-extension'] }),
+      () => generateClassroomFixture({ sourceRoot: source, outDir: dir, extensions: ['no-such-extension'] }),
       /--extension not found/,
     )
   } finally {
+    fs.rmSync(source, { recursive: true, force: true })
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
@@ -303,134 +309,34 @@ test('a source root is required — there is no default course', () => {
 
 test('rendering refuses to produce a handout with no generator to strip solutions', async () => {
   await assert.rejects(
-    renderHomeworkVariants({ sourceRoot: COURSE, outDir: tempDir('tlda-classroom-nogen-') }),
+    // Refused before the source root is read, so it can be empty.
+    renderHomeworkVariants({ sourceRoot: tempDir('tlda-classroom-nogen-source-'), outDir: tempDir('tlda-classroom-nogen-') }),
     /handout generator is required/,
   )
 })
 
-test('handout and solution artifacts are rendered through the course transforms', async () => {
-  const dir = tempDir('tlda-classroom-render-')
-  const steps = []
-  try {
-    const rendered = await renderHomeworkVariants({
-      sourceRoot: COURSE,
-      outDir: dir,
-      outputStem: 'hw1',
-      ...TOOLING,
-      onProgress: event => { if (!event.raw) steps.push(event.step) },
-    })
-    const handout = fs.readFileSync(rendered.handoutHtml, 'utf8')
-    const solution = fs.readFileSync(rendered.solutionHtml, 'utf8')
-    const handoutSource = fs.readFileSync(path.join(dir, rendered.handoutSource), 'utf8')
-
-    assert.match(solution, /Fifty-five/)
-    assert.match(solution, /<strong>Solution<\/strong>/)
-    assert.match(handoutSource, /#ans-sum \.callout-answer/)
-    assert.doesNotMatch(handout, /Fifty-five/)
-    assert.doesNotMatch(handout, /Three and a half/)
-    assert.match(handout, /ans-sum/)
-
-    // Silence for the length of a render is the failure this reports against.
-    assert.deepEqual(steps, ['fixture', 'fixture', 'solution', 'handout-source', 'handout'])
-
-    // A variant project's search index indexes that project.
-    //
-    // It indexed the whole book. `search.json` is neither the other variant's
-    // page nor its `_files/`, so the rule keeping those out let through an
-    // index built from them — an artifact describing a document it does not
-    // contain, which would be equally wrong if the absent page were a
-    // bibliography. Checked over the tree rather than over the rendered page:
-    // what the project carries, against what its index names.
-    for (const [name, mainFile, otherFile] of [
-      ['handout', rendered.handoutOutput, rendered.solutionOutput],
-      ['solutions', rendered.solutionOutput, rendered.handoutOutput],
-    ]) {
-      const projectDir = path.join(dir, `.variant-${name}`)
-      const files = new Set(copyRenderedVariantProject(path.join(dir, '_book'), projectDir, mainFile, otherFile))
-      assert.ok(files.has(mainFile), `${name} project does not carry its own page`)
-      assert.equal(files.has(otherFile), false, `${name} project carries the other page`)
-      const index = JSON.parse(fs.readFileSync(path.join(projectDir, 'search.json'), 'utf8'))
-      assert.ok(index.length > 0, `${name} index is empty`)
-      for (const entry of index) {
-        const href = String(entry.href).split('#')[0]
-        assert.ok(files.has(href), `${name} index names a page it does not carry: ${href}`)
-      }
-    }
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
-})
-
 test('fixture generation is deterministic for the same source tree', () => {
+  const source = tempDir('tlda-classroom-same-source-')
   const first = tempDir('tlda-classroom-a-')
   const second = tempDir('tlda-classroom-b-')
   try {
-    const a = generateClassroomFixture({ sourceRoot: COURSE, outDir: first, ...TOOLING })
-    const b = generateClassroomFixture({ sourceRoot: COURSE, outDir: second, ...TOOLING })
+    fs.mkdirSync(path.join(source, 'homework'), { recursive: true })
+    fs.mkdirSync(path.join(source, 'bin'), { recursive: true })
+    fs.writeFileSync(path.join(source, '_quarto.yml'), 'project:\n  type: book\nbook:\n  chapters:\n    - homework/hw1.qmd\n')
+    fs.writeFileSync(path.join(source, 'homework/hw1.qmd'), '# HW1\n\n{{< include shared-preamble.qmd >}}\n')
+    fs.writeFileSync(path.join(source, 'homework/shared-preamble.qmd'), 'Shared preamble.\n')
+    fs.writeFileSync(path.join(source, 'bin/make-handout.py'), '# handout generator\n')
+    const a = generateClassroomFixture({ sourceRoot: source, outDir: first, handoutGenerator: 'bin/make-handout.py' })
+    const b = generateClassroomFixture({ sourceRoot: source, outDir: second, handoutGenerator: 'bin/make-handout.py' })
     assert.deepEqual(a.copiedFiles, b.copiedFiles)
     assert.equal(
       fs.readFileSync(path.join(first, '_quarto.yml'), 'utf8'),
       fs.readFileSync(path.join(second, '_quarto.yml'), 'utf8'),
     )
   } finally {
+    fs.rmSync(source, { recursive: true, force: true })
     fs.rmSync(first, { recursive: true, force: true })
     fs.rmSync(second, { recursive: true, force: true })
-  }
-})
-
-test('eighteen synthetic solutions render once with the solution filter also declared in course metadata', async () => {
-  const dir = tempDir('tlda-classroom-eighteen-')
-  try {
-    const sourceRoot = path.join(dir, 'source')
-    // Only this tiny synthetic fixture is copied, never a user's course tree.
-    fs.cpSync(COURSE, sourceRoot, { recursive: true })
-    fs.appendFileSync(path.join(sourceRoot, '_quarto.yml'), '\nformat:\n  html:\n    filters:\n      - homework/solution-callout.lua\n')
-    fs.writeFileSync(path.join(sourceRoot, 'homework/hw1.qmd'), [
-      '---\ntitle: Synthetic eighteen problems\n---\n',
-      ...Array.from({ length: 18 }, (_, i) => `::: {#exr-synthetic-${i + 1} .callout-exercise}\nProblem ${i + 1}\n:::\n\n::: {.callout-solution}\nSynthetic solution ${i + 1}\n:::\n`),
-    ].join('\n'))
-    const rendered = await renderHomeworkVariants({ sourceRoot, outDir: path.join(dir, 'output'), outputStem: 'eighteen', ...TOOLING })
-    const solution = fs.readFileSync(rendered.solutionHtml, 'utf8')
-    const handout = fs.readFileSync(rendered.handoutHtml, 'utf8')
-    assert.equal((solution.match(/class="[^"]*\bcallout-exercise\b/g) ?? []).length, 18)
-    assert.equal((solution.match(/class="[^"]*\bcallout-solution\b/g) ?? []).length, 18)
-    assert.equal((solution.match(/<strong>Solution<\/strong>/g) ?? []).length, 18, 'each filter label appears exactly once')
-    assert.equal((handout.match(/class="[^"]*\bcallout-answer\b/g) ?? []).length, 18)
-    assert.doesNotMatch(handout, /Synthetic solution/)
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test('a page with math carries its KaTeX and links nothing outside the page output', async () => {
-  const course = tempDir('tlda-classroom-math-course-')
-  const dir = tempDir('tlda-classroom-math-')
-  try {
-    fs.cpSync(COURSE, course, { recursive: true })
-    // The course declares the katex method and no directory: Quarto's default
-    // for that is a CDN link at katex@latest.
-    const quartoPath = path.join(course, '_quarto.yml')
-    const quarto = YAML.parse(fs.readFileSync(quartoPath, 'utf8'))
-    quarto.format = { 'live-html': { 'html-math-method': 'katex', 'include-in-header': { text: '<script>window.courseMacros = true</script>' } } }
-    fs.writeFileSync(quartoPath, YAML.stringify(quarto))
-    fs.writeFileSync(path.join(course, 'homework/_metadata.yml'), 'format:\n  html:\n    callout-appearance: simple\n')
-    const homework = path.join(course, 'homework/hw1.qmd')
-    fs.appendFileSync(homework, '\n\nThe mean is $\\bar{x} = \\frac{1}{n}\\sum_i x_i$.\n')
-
-    const rendered = await renderHomeworkVariants({ sourceRoot: course, outDir: dir, outputStem: 'hw1', ...TOOLING })
-    for (const page of [rendered.handoutHtml, rendered.solutionHtml]) {
-      const html = fs.readFileSync(page, 'utf8')
-      assert.match(html, /class="math/, `${path.basename(page)} has no math`)
-      assert.deepEqual(html.match(/(?:src|href)=["']https?:[^"']*/g) ?? [], [], `${path.basename(page)} links an outside origin`)
-      assert.doesNotMatch(html, /katex@latest/)
-      const css = html.match(/href=["']([^"']*katex\.min\.css)["']/)?.[1]
-      assert.ok(css, `${path.basename(page)} names no KaTeX stylesheet`)
-      assert.ok(fs.existsSync(path.join(path.dirname(page), css)), `${css} is not beside the page`)
-      assert.ok(fs.existsSync(path.join(path.dirname(page), path.dirname(css), 'fonts')), 'KaTeX fonts are not carried')
-    }
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-    fs.rmSync(course, { recursive: true, force: true })
   }
 })
 

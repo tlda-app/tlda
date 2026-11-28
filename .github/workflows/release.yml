@@ -111,7 +111,6 @@ jobs:
               --exclude='./server/data' \
               --exclude='./server/projects' \
               --exclude='./test-results' \
-              --exclude='./tests/fixtures/classroom-course' \
               -czf /tmp/tlda-${VERSION}.tar.gz .
           # Print SHA256 for Homebrew formula
           shasum -a 256 /tmp/tlda-${VERSION}.tar.gz
