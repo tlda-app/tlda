@@ -4,7 +4,7 @@ import { basename, dirname, join, posix } from 'node:path'
 import { parseClosureConfig } from '../../shared/closure-config.mjs'
 import { parseBuildTreeTrailer } from '../../shared/build-tree-trailers.mjs'
 import { diskMemberPaths } from '../../shared/markdown-deps.mjs'
-import { localLeanImports, symbolicCompanionAssociations, symbolicPaperSources } from '../../shared/tex-deps.mjs'
+import { isCompanionPath, leanImportFiles, symbolicCompanionAssociations, symbolicPaperSources } from '../../shared/tex-deps.mjs'
 import { texRenderRoots } from './build-runner.mjs'
 import { readingBlocksFor, readingIndex } from './lean-reading.mjs'
 import { leanCheckRecordPath } from '../../shared/lean-check-record.mjs'
@@ -71,7 +71,7 @@ function snapshotPaper(files, text) {
 // already staged the new build tree. Old or deleted blobs are fetched in
 // batches only when reached. Nothing here checks out either revision.
 async function membership(project, git, version, files, admitted, staged, source, contents, associations) {
-  const candidates = [...admitted.keys()].filter(path => path.startsWith('checks/') && path.endsWith('.lean'))
+  const candidates = [...admitted.keys()].filter(isCompanionPath)
   if (!candidates.length) return new Map()
   const needed = new Map()
   const text = entry => {
@@ -96,12 +96,11 @@ async function membership(project, git, version, files, admitted, staged, source
       const { excludes } = parseClosureConfig(text(closure))
       const roots = texRenderRoots(project, source, tree)
       for (const root of roots) {
-        const { reached, stems, siblingFiles, excluded } = symbolicPaperSources(source, root, roots, excludes, undefined, tree)
-        const companions = candidates.filter(path => stems.has(path.split('/')[1]) && tree.file(path, excluded))
+        const { reached, siblings, excluded } = symbolicPaperSources(source, root, roots, excludes, undefined, tree)
+        const companions = candidates.filter(path => tree.file(path, excluded))
           .map(file => ({ file, content: text({ path: file, sha256: admitted.get(file) }) }))
         if (!companions.length) continue
-        const owners = symbolicCompanionAssociations(reached, companions,
-          { mainFile: root, documentRoots: roots, siblingSources: siblingFiles() })
+        const owners = symbolicCompanionAssociations(reached, companions, { mainFile: root, siblings: siblings() })
         const records = new Map()
         for (const path of new Set(owners.map(owner => owner.path))) {
           const recordPath = leanCheckRecordPath(path), blob = admitted.get(recordPath)
@@ -116,7 +115,8 @@ async function membership(project, git, version, files, admitted, staged, source
           const path = pending.pop(), key = root + '\0' + path, blob = admitted.get(path)
           if (!blob || members.has(key) || !tree.file(path, excluded)) continue
           members.set(key, blob)
-          pending.push(...localLeanImports(text({ path, sha256: blob })))
+          pending.push(...leanImportFiles(path, text({ path, sha256: blob }),
+            { exists: file => Boolean(tree.file(file, excluded)), read: file => tree.read(file) }))
         }
       }
     }

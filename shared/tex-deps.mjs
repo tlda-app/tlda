@@ -68,66 +68,93 @@ function excludedReadingPath(file) {
     || isGeneratedSourceHistoryPath(file, noSiblingOutputs)
 }
 
-// The author folder may name the document or a defining included TeX file.
-// Only this document supplies labels. Other reached source paths can make a
-// folder ambiguous, but their definitions cannot make a reading match.
-export function symbolicCompanionAssociations(sources, companions, { mainFile, documentRoots = [], siblingSources = [] } = {}) {
-  const reached = sources.filter(({ file }) => /\.tex$/i.test(file) && !excludedReadingPath(file))
-  if (!reached.some(({ file }) => file === mainFile)) return []
-  const owners = new Map()
-  for (const file of new Set([...reached.map(source => source.file), ...documentRoots, ...siblingSources])) {
-    if (!/\.tex$/i.test(file) || excludedReadingPath(file)) continue
-    const stem = path.posix.parse(file).name
-    owners.set(stem, owners.has(stem) ? null : file)
-  }
+// A TeX target's name: the root's basename without `.tex`, the name its pages
+// and outputs carry (build-runner's texBase).
+export const texTargetName = file => path.posix.basename(file, '.tex')
+
+// Each label a closure defines, with the one file defining it; null when it is
+// defined more than once, so it cannot identify a single statement.
+function labelDefinitions(sources) {
   const definitions = new Map()
-  for (const { file, content } of reached) {
+  for (const { file, content } of sources) {
+    if (!/\.tex$/i.test(file) || excludedReadingPath(file)) continue
     for (const match of maskTexComments(content).matchAll(/\\label\s*\{([^{}]+)\}/g)) {
       const label = match[1].trim()
       definitions.set(label, definitions.has(label) ? null : file)
     }
   }
-  const associations = []
-  for (const companion of companions) {
-    const [checks, stem] = companion.file.split('/')
-    if (checks !== 'checks' || !companion.file.endsWith('.lean') || excludedReadingPath(companion.file)) continue
-    const owner = owners.get(stem)
-    if (!owner) continue
-    const labels = new Set(parseSymbolicBlocks(companion.content).map(block => block.label))
-    // A document-level folder may cite any reached definition. An included
-    // file's folder needs a defining reference there to establish ownership;
-    // the same authored file can then cite other unique labels in the paper.
-    const matches = [...labels].filter(label => definitions.get(label))
-    if (owner !== mainFile && !matches.some(label => definitions.get(label) === owner)) continue
-    for (const label of matches) associations.push({ file: definitions.get(label), label, path: companion.file })
-  }
-  return associations
+  return definitions
 }
+
+// A companion is any Lean file under checks/. Its folder says nothing about
+// which document it reads: each block names a label, and a target attaches
+// the blocks whose label it defines exactly once. A bare `\ref{<label>}` is
+// not namespaced: it is the project's label, so when another TeX root defines
+// the same label in a different file it is refused rather than guessed, and
+// `\ref{<target>/<label>}` chooses the target. Roots that reach the same
+// defining file agree, so both attach.
+export function symbolicCompanionReadings(sources, companions, { mainFile, siblings = [] } = {}) {
+  const reached = sources.filter(({ file }) => /\.tex$/i.test(file) && !excludedReadingPath(file))
+  if (!reached.some(({ file }) => file === mainFile)) return { associations: [], refusals: [] }
+  const target = texTargetName(mainFile)
+  const own = labelDefinitions(reached)
+  const others = siblings.filter(sibling => sibling.root !== mainFile)
+    .map(sibling => ({ target: texTargetName(sibling.root), definitions: labelDefinitions(sibling.sources) }))
+  const targets = new Set([target, ...others.map(other => other.target)])
+  const associations = []
+  const refusals = []
+  for (const companion of companions) {
+    if (!isCompanionPath(companion.file)) continue
+    const seen = new Set()
+    for (const block of parseSymbolicBlocks(companion.content)) {
+      const written = block.label
+      if (seen.has(written)) continue
+      seen.add(written)
+      // `<target>/` qualifies only when it names one of this project's TeX
+      // targets: a label may itself contain `/`.
+      const slash = written.indexOf('/')
+      const qualifier = slash > 0 && targets.has(written.slice(0, slash)) ? written.slice(0, slash) : null
+      if (qualifier && qualifier !== target) continue
+      const label = qualifier ? written.slice(slash + 1) : written
+      const file = own.get(label)
+      if (!file) continue
+      // A qualified label still collides with a root that carries the same
+      // target name (two roots with one basename).
+      const rivals = qualifier ? others.filter(other => other.target === qualifier) : others
+      const clashing = rivals.filter(other => other.definitions.has(label) && other.definitions.get(label) !== file)
+      if (clashing.length) {
+        refusals.push({ path: companion.file, line: block.startLine, label: written,
+          targets: [...new Set([target, ...clashing.map(other => other.target)])].sort() })
+        continue
+      }
+      associations.push({ file, label, written, path: companion.file })
+    }
+  }
+  return { associations, refusals }
+}
+
+export function symbolicCompanionAssociations(sources, companions, options) {
+  return symbolicCompanionReadings(sources, companions, options).associations
+}
+
+export const isCompanionPath = file => file.startsWith('checks/') && file.endsWith('.lean') && !excludedReadingPath(file)
 
 function readingPathFilter(exclusions) {
   return rel => excludedReadingPath(rel)
     || exclusions.some(prefix => rel === prefix || rel.startsWith(`${prefix.replace(/\/$/, '')}/`))
 }
 
-// Ownership always uses the same confined TeX graph, even when comparing
-// companion bytes from two acceptances around an unchanged paper.
+// The target's TeX graph and every other document root's, each confined the
+// same way, so a label can be compared across the project's documents.
 export function symbolicPaperSources(root, mainFile, documentRoots, exclusions, sources, tree) {
   const excluded = readingPathFilter(exclusions)
   const confined = rel => tree ? tree.file(rel, excluded) : diskMemberPaths(rel, root, excluded)
   const reached = sources?.every(source => confined(source.file))
     ? sources : scanTexSources(mainFile, root, confined, tree).sources
-  const stems = new Set(reached.filter(source => /\.tex$/i.test(source.file)).map(source => path.posix.parse(source.file).name))
-  const siblingFiles = () => {
-    const files = new Set()
-    for (const sibling of documentRoots) {
-      if (sibling === mainFile || !/\.tex$/i.test(sibling) || !confined(sibling)) continue
-      for (const file of scanTexSources(sibling, root, confined, tree).tex) {
-        if (stems.has(path.posix.parse(file).name) && confined(file)) files.add(file)
-      }
-    }
-    return files
-  }
-  return { reached, stems, siblingFiles, excluded, confined }
+  const siblings = () => documentRoots
+    .filter(sibling => sibling !== mainFile && /\.tex$/i.test(sibling) && confined(sibling))
+    .map(sibling => ({ root: sibling, sources: scanTexSources(sibling, root, confined, tree).sources }))
+  return { reached, siblings, excluded, confined }
 }
 
 export function localLeanImports(content) {
@@ -140,33 +167,93 @@ export function localLeanImports(content) {
   return paths
 }
 
+export const LAKE_CONFIGS = ['lakefile.toml', 'lakefile.lean']
+
+// The Lake package a Lean file belongs to: the nearest enclosing directory in
+// the project holding a Lake config, with the source directories it declares
+// (`srcDir`, package or library; "." when none is declared).
+export function lakePackage(file, { exists, read }) {
+  let dir = path.posix.dirname(file)
+  for (;;) {
+    for (const name of LAKE_CONFIGS) {
+      const config = dir === '.' ? name : `${dir}/${name}`
+      if (!exists(config)) continue
+      const text = read(config) || ''
+      const pattern = name.endsWith('.toml') ? /^[ \t]*srcDir[ \t]*=[ \t]*"([^"\n]*)"/gm : /\bsrcDir[ \t]*:=[ \t]*"([^"\n]*)"/g
+      const declared = [...text.matchAll(pattern)].map(match => match[1])
+      const srcDirs = (declared.length ? declared : ['.'])
+        .map(srcDir => path.posix.normalize(path.posix.join(dir, srcDir)))
+        .filter(srcDir => srcDir !== '..' && !srcDir.startsWith('../') && !srcDir.startsWith('/'))
+      return { dir, config, srcDirs: [...new Set(srcDirs)] }
+    }
+    if (dir === '.') return null
+    dir = path.posix.dirname(dir)
+  }
+}
+
+// The project files a Lean file's local imports name: each module resolved in
+// its Lake package's source directories, then at the project root. Installed
+// packages and .lake are never searched; an unresolved module keeps its
+// root-relative name for the caller to find absent.
+export function leanImportFiles(file, content, io) {
+  const bases = [...(lakePackage(file, io)?.srcDirs || []), '.']
+  return localLeanImports(content).map(rel => bases.map(base => base === '.' ? rel : `${base}/${rel}`).find(candidate => io.exists(candidate)) ?? rel)
+}
+
+// Verification metadata that travels with attached companions: their Lake
+// package's config and toolchain, and README files under checks/.
+export const isChecksReadme = file => file.startsWith('checks/') && /^readme(?:\.[^/]*)?$/i.test(path.posix.basename(file))
+export const isLeanReadingFile = file => file.endsWith('.lean') || isChecksReadme(file)
+  || [...LAKE_CONFIGS, 'lean-toolchain'].includes(path.posix.basename(file))
+
+function lakeSupportFiles(lean, io) {
+  const files = new Set()
+  for (const file of lean) {
+    const pkg = lakePackage(file, io)
+    if (!pkg) continue
+    files.add(pkg.config)
+    const toolchain = pkg.dir === '.' ? 'lean-toolchain' : `${pkg.dir}/lean-toolchain`
+    if (io.exists(toolchain)) files.add(toolchain)
+  }
+  return files
+}
 function addSymbolicDependencies(root, sources, assets, exclude, mainFile, documentRoots, onCompanions) {
   if (!fs.lstatSync(path.join(root, 'checks'), { throwIfNoEntry: false })?.isDirectory()) return
   let realRoot
   try { realRoot = fs.realpathSync.native(root) } catch { return }
   if (!exclude && !diskMemberPaths(CLOSURE_CONFIG_NAME, realRoot)) return
   const exclusions = exclude ?? readClosureConfig(realRoot).excludes
-  const { reached, stems, siblingFiles, excluded, confined } = symbolicPaperSources(realRoot, mainFile, documentRoots, exclusions, sources)
+  const { reached, siblings, excluded, confined } = symbolicPaperSources(realRoot, mainFile, documentRoots, exclusions, sources)
   const companions = []
+  const readmes = []
   const visit = rel => {
     if (!confined(rel)) return
     let entries
     try { entries = fs.readdirSync(path.join(realRoot, rel), { withFileTypes: true }) } catch { return }
     for (const entry of entries) {
       const file = `${rel}/${entry.name}`
-      if (excluded(file) || (rel === 'checks' && !stems.has(entry.name))) continue
+      if (excluded(file)) continue
       // No directory-link traversal: it can cycle or alias the same companion.
       if (entry.isDirectory()) {
         if (!isGeneratedSourceHistoryPath(file + '/', noSiblingOutputs)) visit(file)
       } else if (entry.name.endsWith('.lean') && confined(file)) {
         try { companions.push({ file, content: fs.readFileSync(path.join(realRoot, file), 'utf8') }) } catch { /* Not a readable source. */ }
+      } else if (isChecksReadme(file) && confined(file)) {
+        readmes.push(file)
       }
     }
   }
   visit('checks')
   if (!companions.length) return
-  const associations = symbolicCompanionAssociations(reached, companions, { mainFile, documentRoots, siblingSources: siblingFiles() })
-  if (associations.length) onCompanions?.({ sources: reached, companions, associations })
+  const { associations, refusals } = symbolicCompanionReadings(reached, companions, { mainFile, siblings: siblings() })
+  if (associations.length || refusals.length) onCompanions?.({ sources: reached, companions, associations, refusals })
+  if (!associations.length) return
+  const isFile = rel => {
+    if (!confined(rel)) return false
+    try { return fs.statSync(path.join(realRoot, rel)).isFile() } catch { return false }
+  }
+  const io = { exists: isFile, read: rel => { try { return fs.readFileSync(path.join(realRoot, rel), 'utf8') } catch { return null } } }
+  const admit = file => { for (const member of confined(file) || []) assets.add(member) }
   const pending = associations.map(item => item.path)
   // A companion's Lean check record is part of its reading: the status the
   // paper shows comes from it.
@@ -175,22 +262,22 @@ function addSymbolicDependencies(root, sources, assets, exclude, mainFile, docum
     if (members && fs.statSync(path.join(realRoot, record), { throwIfNoEntry: false })?.isFile()) for (const member of members) assets.add(member)
   }
   const seen = new Set()
+  const lean = new Set()
   while (pending.length) {
     const file = pending.shift()
     if (seen.has(file)) continue
     seen.add(file)
-    const members = confined(file)
-    if (!members) continue
-    let content
-    try {
-      if (!fs.statSync(path.join(realRoot, file)).isFile()) continue
-      content = fs.readFileSync(path.join(realRoot, file), 'utf8')
-    } catch { continue }
-    for (const member of members) assets.add(member)
-    // Lean's literal module name identifies one local source file. Do not
-    // search installed packages, .lake, or sweep a module's sibling directory.
-    pending.push(...localLeanImports(content))
+    if (!isFile(file)) continue
+    const content = io.read(file)
+    if (content === null) continue
+    admit(file)
+    lean.add(file)
+    // Lean's module name identifies one local source file, found in its Lake
+    // package's source directories. Do not search installed packages, .lake,
+    // or sweep a module's sibling directory.
+    pending.push(...leanImportFiles(file, content, io))
   }
+  for (const file of [...lakeSupportFiles(lean, io), ...readmes]) if (isFile(file)) admit(file)
 }
 
 

@@ -48,21 +48,26 @@ export function readingBlocksFor({ sources, companions, associations, records = 
     const recordText = records.get(companion.file)
     const parsed = recordText === undefined ? null : parseLeanCheckRecord(recordText)
     for (const block of parseSymbolicBlocks(companion.content).flatMap(readingsInHeader)) {
-      const file = owned.find(a => a.label === block.label)?.file
-      if (!file) continue
+      // The header as written may qualify its label with a target; the
+      // reading carries the TeX label the paper defines.
+      const owner = owned.find(a => (a.written ?? a.label) === block.label)
+      if (!owner) continue
+      const { file, label } = owner
       if (!scopes.has(file)) {
         const content = sources.find(s => s.file === file).content
         scopes.set(file, { scope: texReadingScopes(content), paperSha256: digest(content) })
       }
       const { scope, paperSha256 } = scopes.get(file)
-      const definition = scope.labels.find(l => l.label === block.label)
+      const definition = scope.labels.find(l => l.label === label)
       if (!definition) continue
       const match = matchReadingQuotes(scope.text, definition.ranges, block.quotes)
+      // The check record and the author's mappings name the block by its
+      // header as written; the reading carries the TeX label.
       const declaration = leanBlockDeclaration(companion.content, block)
       const check = parsed?.error
         ? { ...leanCheckStatus({ label: block.label, part: block.part, currentSha256: sha256, declaration, uses: block.uses }), error: `${leanCheckRecordPath(companion.file)}: ${parsed.error}` }
         : leanCheckStatus({ record: parsed?.record, label: block.label, part: block.part, currentSha256: sha256, declaration, uses: block.uses })
-      blocks.push({ path: companion.file, sha256, label: block.label, part: block.part,
+      blocks.push({ path: companion.file, sha256, label, part: block.part,
         startLine: block.startLine, endLine: block.endLine, file, paperSha256, definitionLine: definition.line,
         passageLine: match.quotes[0]?.sourceLine,
         status: match.status === 'differs' && !match.quotes.some(q => q.sourceLine) ? 'unplaced' : match.status,
@@ -72,17 +77,33 @@ export function readingBlocksFor({ sources, companions, associations, records = 
   return blocks
 }
 
-export async function collectReadingBlocks(source, root, documentRoots, readAccepted) {
+// `refusals` receives each accepted block whose bare label another TeX root
+// also defines (shared/tex-deps.mjs symbolicCompanionReadings).
+export async function collectReadingBlocks(source, root, documentRoots, readAccepted, refusals = []) {
   let association = null
   if (!readAccepted || !existsSync(join(source, 'checks'))) return []
   scanTexDependencyClosure(root, source, { documentRoots, onCompanions: found => { association = found } })
-  if (!association || !readingBlocksFor(association).length) return []
+  const refused = association?.refusals || []
+  if (!association || (!readingBlocksFor(association).length && !refused.length)) return []
   const paths = [...new Set(association.companions.map(companion => companion.file))]
   // A check record is read only from the accepted tree, like its companion.
   const admitted = await readAccepted([...paths, ...paths.map(leanCheckRecordPath)])
+  refusals.push(...refused.filter(refusal => admitted.has(refusal.path)))
   const records = new Map(paths.filter(path => admitted.has(leanCheckRecordPath(path)) && existsSync(join(source, leanCheckRecordPath(path))))
     .map(path => [path, readFileSync(join(source, leanCheckRecordPath(path)), 'utf8')]))
   return readingBlocksFor({ ...association, records }).filter(block => admitted.has(block.path))
+}
+
+// One document warning per refused block, in the build card's form.
+export function leanReadingRefusalWarnings(refusals) {
+  const seen = new Set()
+  return refusals.flatMap(({ path, line, label, targets }) => {
+    const key = `${path}:${line}`
+    if (seen.has(key)) return []
+    seen.add(key)
+    return [{ message: `${key}: WARN: \\ref{${label}} is refused: it is defined in more than one TeX target (${targets.join(', ')}); write \\ref{<target>/${label}}, e.g. \\ref{${targets[0]}/${label}}, to choose one`,
+      file: path, line, category: 'lean-reading' }]
+  })
 }
 
 export function readingIndex(identity, blocks, labels, positions, dviPath, { dvi, keepEmpty = false } = {}) {

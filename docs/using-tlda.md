@@ -337,6 +337,36 @@ when another item's project holds the only copy of a deliverable that is
 scheduled, or marked `main`, and the copy is not marked `source`. The refusal
 names the document, the project that holds it, and where it was found.
 
+### Lean companions for a paper
+
+A LaTeX project's Lean proofs live under `checks/`, directly or in any
+subfolder; the folder names no document. A Lean file marks the claim each block
+reads with a header naming the paper's label:
+
+```lean
+-- ---- \ref{thm:main} (statement) ----
+-- > The sentence of the paper this block reads.
+theorem main_result : ... := ...
+```
+
+Each TeX target of the project attaches the blocks whose label it defines
+exactly once, so splitting a paper into a letter and a supplement, renaming its
+root, or moving a lemma between them needs no change to the Lean files. A label
+that a target's compiled output does not define (inside a conditional the
+target turns off, say) attaches nothing there.
+
+A bare `\ref{<label>}` is not namespaced: it names the project's label. When
+two TeX roots define the same label in different files, the block attaches to
+neither and the document's warnings say so. Write `\ref{<target>/<label>}`,
+where `<target>` is the root's file name without `.tex` (the name its pages
+carry), to choose one. Roots that reach the same defining file both attach.
+
+A companion's imports are found in its Lake package's source directories
+(`srcDir` in `lakefile.toml` or `lakefile.lean`), then at the project root;
+`.lake` and installed packages are never read. The package's Lake config, its
+`lean-toolchain` and any README under `checks/` are versioned with the
+companions a document attaches.
+
 ## Markdown documents
 
 Markdown is a versioned document format in tlda. Use it for outlines, proof

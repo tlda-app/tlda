@@ -85,7 +85,7 @@ import { completedBuildEvent } from './build-completion.mjs'
 import { documentAxes, sourceFormat } from '../../shared/document-formats.mjs'
 import { orientationWarnings } from './orientation-warnings.mjs'
 import { sourceLabelTypes, labelIndexType } from '../../shared/tex-label-types.mjs'
-import { collectReadingBlocks, currentReadingIndex, leanReadingWarnings } from './lean-reading.mjs'
+import { collectReadingBlocks, currentReadingIndex, leanReadingWarnings, leanReadingRefusalWarnings } from './lean-reading.mjs'
 import { parseAuxCrefTypes, parseAuxLabels, sourceCrefNames } from '../../shared/tex-aux-labels.mjs'
 
 // --- Side-effect reporter ----------------------------------------------------
@@ -2539,9 +2539,10 @@ async function _runBuildInner(name, { sourceRevision = null, readingInput = null
     // Capture associations from the instance's named input before any TeX
     // pass can write files. Render-only calls have no source attribution.
     const readingBlocks = new Map()
+    const readingRefusals = []
     if (readingInput && sourceRevision && existsSync(join(srcDir, 'checks'))) {
       for (const root of mainFiles) {
-        try { readingBlocks.set(root, await collectReadingBlocks(srcDir, root, mainFiles, readAcceptedReadings)) }
+        try { readingBlocks.set(root, await collectReadingBlocks(srcDir, root, mainFiles, readAcceptedReadings, readingRefusals)) }
         catch (error) { ctx.addLog(`Lean reading unavailable for ${root}: ${error.message}`) }
       }
     }
@@ -2694,7 +2695,10 @@ async function _runBuildInner(name, { sourceRevision = null, readingInput = null
     // and it's like ... error message: blank space"). The later write still
     // happens and carries the completion lines added after this point.
     writeFileSync(join(projDir, 'build.log'), log.join('\n'))
-    const { errors: buildErrSnapshot, warnings: buildWarnSnapshot } = await extractBuildErrors(name)
+    const { errors: buildErrSnapshot, warnings: extractedWarnings } = await extractBuildErrors(name)
+    // A Lean block whose bare label two TeX targets define attaches to
+    // neither; the document says which block and how to choose.
+    const buildWarnSnapshot = [...(extractedWarnings || []), ...leanReadingRefusalWarnings(readingRefusals)]
 
     // Total pages across all targets — what the viewer reports as project.pages.
     const expectedPages = totalPages

@@ -144,7 +144,9 @@ lemma reflexive (x : Nat) : x = x := rfl
   for (const revision of [buildTree, first.revision]) {
     assert.equal(await git(remote, ['show', `${revision}:checks/paper/reading.lean`]), reading)
     const files = await git(remote, ['ls-tree', '-r', '--name-only', revision])
-    assert.equal(files.includes('checks/part/ambiguous.lean'), revision === buildTree)
+    // The folder names no document: a block attaches by its label wherever
+    // it sits under checks/. lemma:left is defined once in the paper.
+    assert.ok(files.includes('checks/part/ambiguous.lean'))
     assert.equal(files.includes('checks/paper/private/reading.lean'), revision === buildTree)
     assert.match(files, /Support\/Facts\.lean/)
     assert.equal(await git(remote, ['show', `${revision}:Support/Facts.lean`]), 'module\npublic def localFact := 1\n')
@@ -154,7 +156,9 @@ lemma reflexive (x : Nat) : x = x := rfl
       assert.match(files, /review\.md/)
       assert.doesNotMatch(files, /checks\/appendix\/another-name\.lean/)
     } else assert.match(files, /checks\/appendix\/another-name\.lean/)
-    assert.doesNotMatch(files, /ignored\.lean|checks\/unused|checks\/old|unrelated\.lean|wrong-owner\.lean/)
+    assert.match(files, /checks\/old\/reading\.lean/)
+    assert.match(files, /checks\/body\/wrong-owner\.lean/)
+    assert.doesNotMatch(files, /ignored\.lean|checks\/unused|unrelated\.lean/)
   }
   assert.equal(await git(checkout, ['ls-files', '--', 'checks/paper/ignored.lean']), '')
   assert.equal(readFileSync(join(checkout, 'checks/paper/ignored.lean'), 'utf8'), String.raw`-- ---- \ref{lemma:paper} ----`)

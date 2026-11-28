@@ -35,7 +35,7 @@ export function readingPage(project: string, svg?: string, columnVersion?: strin
     if (!project || p.project !== project || !hash.test(p.revision) || !hash.test(p.sourceRevision) || !hash.test(p.input) || !digest.test(p.dvi)
       || (columnVersion && !p.revision.startsWith(columnVersion)) || !pathOK(p.root) || !p.target
       || !Number.isSafeInteger(p.page) || p.page < 1 || !Array.isArray(p.entries)) return null
-    if (!p.entries.every(e => pathOK(e.path) && /^checks\/.+\/.+\.lean$/.test(e.path) && pathOK(e.file)
+    if (!p.entries.every(e => pathOK(e.path) && /^checks\/.+\.lean$/.test(e.path) && pathOK(e.file)
       && digest.test(e.sha256) && digest.test(e.paperSha256) && e.label && Number.isSafeInteger(e.startLine) && e.startLine > 0
       && Number.isSafeInteger(e.paperLine) && e.paperLine > 0 && (Number.isFinite(e.y) || (e.y === null && e.anchor)))) return null
     return p

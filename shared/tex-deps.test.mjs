@@ -22,13 +22,13 @@ import Mathlib
 /- -- ---- \ref{not:active} ---- -/
 ` }]
   assert.deepEqual(symbolicCompanionAssociations(sources, companions, { mainFile: 'paper.tex' }), [
-    { file: 'paper.tex', label: 'lemma:first', path: companions[0].file },
-    { file: 'paper.tex', label: 'eq:step', path: companions[0].file },
+    { file: 'paper.tex', label: 'lemma:first', written: 'lemma:first', path: companions[0].file },
+    { file: 'paper.tex', label: 'eq:step', written: 'eq:step', path: companions[0].file },
   ])
   assert.deepEqual(symbolicCompanionAssociations([...sources, { file: 'second.tex', content: String.raw`\label{lemma:first} \label{eq:step}` }], companions, { mainFile: 'paper.tex' }), [])
 })
 
-test('Lean admission is confined to reached labels and local imports, not other checks or Python', t => {
+test('Lean admission follows reached labels from any checks/ folder and local imports, not Python', t => {
   const dir = mkdtempSync(join(tmpdir(), 'tlda-lean-deps-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const put = (file, text) => {
@@ -51,8 +51,9 @@ import Support.Facts
   put('checks/old/reading.lean', String.raw`-- ---- \ref{lemma:bound} ----`)
   put('checks/paper/old.py', 'raise RuntimeError("must not execute or admit")\n')
   put('checks/verify_quotes.py', 'raise RuntimeError("not a Lean dependency")\n')
+  // checks/old reads lemma:bound too: a folder name never decides ownership.
   assert.deepEqual(scanTexDependencyClosure('paper.tex', dir).files, [
-    'Support/Base.lean', 'Support/Facts.lean', 'body.tex', 'checks/paper/reading.lean', 'paper.tex',
+    'Support/Base.lean', 'Support/Facts.lean', 'body.tex', 'checks/old/reading.lean', 'checks/paper/reading.lean', 'paper.tex',
   ])
   assert.deepEqual(scanTexDependencyClosure('other.tex', dir).files, ['checks/other/reading.lean', 'other.tex'])
   assert.deepEqual(scanTexDependencyClosure('paper.tex', dir, { exclude: ['checks'] }).files, ['body.tex', 'paper.tex'])
@@ -223,23 +224,35 @@ test('an SVG-authored figure excludes its generated PDF and bounding-box compani
   ])
 })
 
-test('independent root owners cannot borrow companions through equal labels', t => {
+test('a bare label two independent roots define is refused; target/label chooses one', t => {
   const dir = mkdtempSync(join(tmpdir(), 'tlda-lean-owners-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   for (const owner of ['alpha', 'beta']) {
     mkdirSync(join(dir, 'checks', owner), { recursive: true })
     writeFileSync(join(dir, `${owner}.tex`), String.raw`\label{lemma:same} \label{eq:cross}`)
-    writeFileSync(join(dir, 'checks', owner, 'different-name.lean'), String.raw`-- ---- \ref{lemma:same} ----
--- ---- \ref{eq:cross} ----`)
   }
+  writeFileSync(join(dir, 'checks/bare.lean'), String.raw`-- ---- \ref{lemma:same} ----`)
+  writeFileSync(join(dir, 'checks/alpha/qualified.lean'), String.raw`-- ---- \ref{beta/eq:cross} ----`)
+  // One root alone has no rival: the bare label is its own.
+  assert.deepEqual(scanTexDependencyClosure('alpha.tex', dir).files, ['alpha.tex', 'checks/bare.lean'])
+  const documentRoots = ['alpha.tex', 'beta.tex']
+  const seen = {}
   for (const owner of ['alpha', 'beta']) {
-    assert.deepEqual(scanTexDependencyClosure(`${owner}.tex`, dir).files,
-      [`${owner}.tex`, `checks/${owner}/different-name.lean`])
+    const closure = scanTexDependencyClosure(`${owner}.tex`, dir, { documentRoots, onCompanions: found => { seen[owner] = found } })
+    assert.deepEqual(closure.files, owner === 'beta' ? ['beta.tex', 'checks/alpha/qualified.lean'] : ['alpha.tex'])
+    assert.deepEqual(seen[owner].refusals, [{ path: 'checks/bare.lean', line: 1, label: 'lemma:same', targets: ['alpha', 'beta'] }])
   }
+  assert.deepEqual(seen.beta.associations, [{ file: 'beta.tex', label: 'eq:cross', written: 'beta/eq:cross', path: 'checks/alpha/qualified.lean' }])
+  // A qualifier that names no target is part of the label.
+  writeFileSync(join(dir, 'alpha.tex'), String.raw`\label{lemma:same} \label{fig/plot}`)
+  writeFileSync(join(dir, 'checks/slash.lean'), String.raw`-- ---- \ref{fig/plot} ----`)
+  assert.ok(scanTexDependencyClosure('alpha.tex', dir, { documentRoots }).files.includes('checks/slash.lean'))
+  // Two roots with one basename share the target name, so it cannot choose.
   mkdirSync(join(dir, 'nested'))
-  writeFileSync(join(dir, 'nested/alpha.tex'), String.raw`\label{lemma:same}`)
-  assert.deepEqual(scanTexDependencyClosure('alpha.tex', dir,
-    { documentRoots: ['alpha.tex', 'nested/alpha.tex'] }).files, ['alpha.tex'], 'colliding owner stems remain unadmitted')
+  writeFileSync(join(dir, 'nested/alpha.tex'), String.raw`\label{eq:cross}`)
+  writeFileSync(join(dir, 'checks/alpha/qualified.lean'), String.raw`-- ---- \ref{alpha/eq:cross} ----`)
+  writeFileSync(join(dir, 'alpha.tex'), String.raw`\label{eq:cross}`)
+  assert.ok(!scanTexDependencyClosure('alpha.tex', dir, { documentRoots: ['alpha.tex', 'nested/alpha.tex'] }).files.includes('checks/alpha/qualified.lean'))
 })
 
 test('public import follows the same confined local source closure as import', t => {
@@ -262,8 +275,8 @@ public import Support.Facts
     ['checks/paper/reading.lean', 'paper.tex'])
 })
 
-test('a uniquely reached defining TeX stem owns a reading with multiple labels', t => {
-  const dir = mkdtempSync(join(tmpdir(), 'tlda-included-owner-'))
+test('roots that reach one defining file both attach; distinct definitions collide', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-lean-shared-source-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const put = (file, content) => {
     mkdirSync(join(dir, file, '..'), { recursive: true })
@@ -272,36 +285,24 @@ test('a uniquely reached defining TeX stem owns a reading with multiple labels',
   put('supplementary_appendix.tex', String.raw`\input{appendix_e} \label{eq:overview}`)
   put('appendix_e.tex', String.raw`\label{lemma:fixture} \label{eq:second}`)
   put('independent.tex', String.raw`\label{lemma:fixture}`)
-  const reading = String.raw`-- ---- \ref{lemma:fixture} (a) ----
--- ---- \ref{eq:second} (b) ----`
-  put('checks/appendix_e/different-name.lean', reading)
-  const companion = { file: 'checks/appendix_e/multiple.lean', content: reading + String.raw`
--- ---- \ref{eq:overview} (c) ----` }
-  assert.deepEqual(symbolicCompanionAssociations([
-    { file: 'supplementary_appendix.tex', content: String.raw`\label{eq:overview}` },
-    { file: 'appendix_e.tex', content: String.raw`\label{lemma:fixture} \label{eq:second}` },
-  ], [companion], { mainFile: 'supplementary_appendix.tex' }), [
-    { file: 'appendix_e.tex', label: 'lemma:fixture', path: companion.file },
-    { file: 'appendix_e.tex', label: 'eq:second', path: companion.file },
-    { file: 'supplementary_appendix.tex', label: 'eq:overview', path: companion.file },
-  ])
-  put('checks/appendix_e/wrong.lean', String.raw`-- ---- \ref{eq:overview} ----`)
-  put('checks/supplementary_appendix/root-owner.lean', reading)
+  put('checks/any-name.lean', String.raw`-- ---- \ref{lemma:fixture} (a) ----
+-- ---- \ref{eq:second} (b) ----
+-- ---- \ref{eq:overview} (c) ----`)
   const mainFile = 'supplementary_appendix.tex'
   const documentRoots = [mainFile, 'independent.tex']
-  assert.deepEqual(scanTexDependencyClosure(mainFile, dir, { documentRoots }).assets,
-    ['checks/appendix_e/different-name.lean', 'checks/supplementary_appendix/root-owner.lean'])
-  assert.deepEqual(scanTexDependencyClosure('independent.tex', dir, { documentRoots }).assets, [])
-  put('nested/appendix_e.tex', String.raw`\label{lemma:elsewhere}`)
-  put(mainFile, String.raw`\input{appendix_e} \input{nested/appendix_e} \label{eq:overview}`)
-  assert.deepEqual(scanTexDependencyClosure(mainFile, dir, { documentRoots }).assets,
-    ['checks/supplementary_appendix/root-owner.lean'], 'two reached source paths claim the same folder')
-  put(mainFile, String.raw`\input{appendix_e} \label{eq:overview}`)
-  put('independent.tex', String.raw`\input{nested/appendix_e}`)
-  put('nested/appendix_e.tex', String.raw`\label{lemma:fixture}`)
+  const found = {}
+  const scan = document => scanTexDependencyClosure(document, dir, { documentRoots, onCompanions: readings => { found[document] = readings } })
+  assert.deepEqual(scan(mainFile).assets, ['checks/any-name.lean'])
+  assert.deepEqual(found[mainFile].associations.map(item => [item.file, item.label]), [['appendix_e.tex', 'eq:second'], [mainFile, 'eq:overview']])
+  assert.deepEqual(found[mainFile].refusals.map(item => [item.label, item.targets]), [['lemma:fixture', ['independent', 'supplementary_appendix']]])
+  assert.deepEqual(scan('independent.tex').assets, [], 'its only cited label is refused')
+  // Both documents now reach the one file that defines lemma:fixture.
+  put('independent.tex', String.raw`\input{appendix_e}`)
   for (const document of documentRoots) {
-    assert.ok(!scanTexDependencyClosure(document, dir, { documentRoots }).assets.includes('checks/appendix_e/different-name.lean'),
-      'an ambiguous folder cannot be shared by distinct definitions in independent documents')
+    delete found[document]
+    assert.deepEqual(scan(document).assets, ['checks/any-name.lean'])
+    assert.deepEqual(found[document].refusals, [])
+    assert.ok(found[document].associations.some(item => item.label === 'lemma:fixture' && item.file === 'appendix_e.tex'))
   }
 })
 

@@ -18,6 +18,7 @@ import { parseActorTrailers } from '../shared/revision-actor-trailers.mjs'
 import { installSandboxPush, launchSandboxRename } from './sandbox-push.mjs'
 import { renameLocalProjectName } from './project-name-rename.mjs'
 import { applyBookItemRename, planBookItemRename } from './book-item-rename.mjs'
+import { isLeanReadingFile } from '../shared/tex-deps.mjs'
 
 const defaultExecFile = promisify(execFileCb)
 const watchSourceTree = (root, onChange) => fs.watch(root, { recursive: true, persistent: true }, onChange)
@@ -55,7 +56,7 @@ export function createRuntimeSourceWatcher({ sourceDir, watchedMembers, membersR
       // The recursive parent subscription also reports a newly created checks
       // directory. Its files can already exist before the OS installs the child
       // watch, so resolve that bounded subtree as well as individual Lean saves.
-      const lean = file.endsWith('.lean')
+      const lean = isLeanReadingFile(relative.join('/'))
       let checksDirectory = false
       if (relative[0] === 'checks') {
         try { checksDirectory = fs.statSync(file).isDirectory() } catch { /* Removed. */ }

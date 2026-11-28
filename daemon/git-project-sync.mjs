@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { scanTexDependencyClosure } from '../shared/tex-deps.mjs'
+import { scanTexDependencyClosure, isLeanReadingFile } from '../shared/tex-deps.mjs'
 import { buildTreeMessageBody, parseBuildTreeTrailer } from '../shared/build-tree-trailers.mjs'
 import { diskMemberPaths, scanMarkdownDependencyClosure } from '../shared/markdown-deps.mjs'
 import { documentRootsIn, latexDocumentRootPaths } from '../shared/document-roots.mjs'
@@ -2856,7 +2856,7 @@ export function createGitProjectSync({
         const realRoot = fs.realpathSync.native(sourceDir)
         const excluded = rel => closureConfig.excludes.some(prefix => rel === prefix || rel.startsWith(`${prefix}/`))
         for (const file of closure.files) {
-          if (!configuredRoots.length && !file.endsWith('.lean')) continue
+          if (!configuredRoots.length && !isLeanReadingFile(file)) continue
           for (const member of diskMemberPaths(file, realRoot, excluded) || []) {
             if (!isBookLevelPath(member)) captureFiles.add(member)
             watchFiles.add(member)
@@ -2897,7 +2897,7 @@ export function createGitProjectSync({
   }
 
   async function discoverSourceMembers(changed) {
-    const candidates = (await diskSourceMembers()).captureFiles.filter(file => file.endsWith('.lean')
+    const candidates = (await diskSourceMembers()).captureFiles.filter(file => isLeanReadingFile(file)
       && changed.some(raw => {
         const rel = String(raw).replace(/\\/g, '/')
         return file === rel || (rel === 'checks' || rel.startsWith('checks/')) && file.startsWith(`${rel}/`)
