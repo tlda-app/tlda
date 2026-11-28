@@ -107,7 +107,7 @@ test('capture acquires entitled bytes before layout and refuses missing or chang
   const compile = file => ts.transpileModule(readFileSync(new URL(file, import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const environment = { window: host, document: host.document, DOMParser: host.DOMParser, URL, atob, AbortController, TextEncoder, performance, setTimeout, clearTimeout }
   const assets = {}
-  runInNewContext(compile('../src/sticky/pdfAssets.ts'), { ...environment, exports: assets, require: name => name.endsWith('activeConfig') ? { STORE_HTTP: 'https://private.example' } : { readClassroomToken: () => null } })
+  runInNewContext(compile('../src/sticky/pdfAssets.ts'), { ...environment, exports: assets, require: name => name.endsWith('activeConfig') ? { STORE_HTTP: 'https://private.example' } : name.includes('html-snapshot-resources') ? { snapshotResources } : { readClassroomToken: () => null } })
   const calls = [], layouts = []
   const resourceResponses = new Map()
   // The app's own KaTeX files, as the Vite-only module would hand them over.

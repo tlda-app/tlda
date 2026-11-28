@@ -286,5 +286,5 @@ export function snapshotResources(host, loadBlob) {
   async function measuredHeight(doc, html, cssW, signal) {
     return (await measuredSize(doc, html, cssW, signal)).cssH
   }
-  return { absoluteCssUrls, prefixSvgIds, inlineImage, carriedStyles, dataUri, measuredHeight, measuredSize, withDocument }
+  return { cssUrlTokens, localCssRef, absoluteCssUrls, prefixSvgIds, inlineImage, carriedStyles, dataUri, measuredHeight, measuredSize, withDocument }
 }

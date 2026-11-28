@@ -1,5 +1,12 @@
 import { STORE_HTTP } from '../activeConfig'
 import { readClassroomToken } from '../classroom/classroomToken'
+import { snapshotResources } from '../../shared/html-snapshot-resources.mjs'
+
+// Stylesheet url() tokens, read by the same parser snapshot capture carries
+// them with: a quoted data URI is one token, whatever url() it contains.
+function cssUrlParser() {
+  return snapshotResources(window, () => { throw new Error('Reading stylesheet url() tokens fetches nothing.') })
+}
 
 function resourceName(url: string): string {
   try { const parsed = new URL(url); return parsed.origin + parsed.pathname } catch { return 'unnamed resource' }
@@ -42,7 +49,8 @@ export function assertRecordedPdfResources(html: string): void {
       return /^[0-9a-f]{1,6}$/i.test(hex) ? String.fromCodePoint(code > 0 && code <= 0x10ffff ? code : 0xfffd) : escape
     })
     if (/@import\b/i.test(decoded)) throw new Error('A recorded background has an unresolved stylesheet import. No complete PDF was produced.')
-    for (const match of decoded.matchAll(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi)) check(match[2])
+    const { cssUrlTokens, localCssRef } = cssUrlParser()
+    for (const token of cssUrlTokens(decoded)) if (!localCssRef(token.ref)) check(token.ref)
   }
   if (doc.querySelector('canvas,iframe,object,embed,video,audio,source,.tlda-mermaid-placeholder')) throw new Error('A recorded background contains content without a supported inert PDF representation.')
   for (const link of doc.querySelectorAll('link[rel~="stylesheet"]')) {
@@ -68,13 +76,12 @@ export function assertRecordedPdfResources(html: string): void {
 async function cssResources(css: string, base: string, recorded = false): Promise<string> {
   // An unexpanded import would disappear when the SVG is drawn to an image.
   if (/@import\b/i.test(css)) throw new Error(`PDF stylesheet ${resourceName(base)} contains an unresolved @import.`)
-  const matches = [...css.matchAll(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi)]
+  const { cssUrlTokens, localCssRef } = cssUrlParser()
   let result = '', end = 0
-  for (const match of matches) {
-    result += css.slice(end, match.index)
-    const ref = match[2]
-    result += /^(data:|#)/i.test(ref) ? match[0] : `url("${await dataUri(await resource(new URL(ref, base).href, recorded))}")`
-    end = match.index! + match[0].length
+  for (const token of cssUrlTokens(css)) {
+    result += css.slice(end, token.start)
+    result += localCssRef(token.ref) ? css.slice(token.start, token.end) : `url("${await dataUri(await resource(new URL(token.ref, base).href, recorded))}")`
+    end = token.end
   }
   return result + css.slice(end)
 }
