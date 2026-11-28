@@ -52,6 +52,7 @@ test('the binding a --github link records carries the pushed branch', async t =>
   }
   const link = new Function('sourceSync', 'sendMsgWithReply', 'log', `
     const requireTeachingOperation = async () => {};
+    const daemonQuietWindowPrecheck = async () => {};
     const assertLinkNamesThisDaemonsServer = () => {};
     const courseItemLinkRefusal = () => null;
     const applyProjectWorldOwnership = () => {};
