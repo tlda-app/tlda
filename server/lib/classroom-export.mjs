@@ -147,8 +147,13 @@ export async function buildClassroomExport({ store, principal, course, students,
 
       {
         try {
-          const doc = assignment.solutionsDocKey
-          const data = doc ? await recordingsFor(doc) : { records: new Map(), errors: [], rooms: new Map() }
+          // Marking is recorded on the solution page (the workspace handoff) or
+          // on this student's own handed-in page (the classroom frontend). A
+          // returned sticky names one of these two documents, and its
+          // recordings are kept under that document.
+          const docs = [assignment.solutionsDocKey, submission.contentRef].filter(Boolean)
+          const indexes = await Promise.all(docs.map(recordingsFor))
+          const data = { records: new Map(indexes.flatMap(index => [...index.records])), errors: indexes.flatMap(index => index.errors), rooms: new Map() }
           if (instructor) row.issues.push(...data.errors)
           else if (data.errors.length) row.issues.push('Some feedback metadata could not be read; completeness could not be established.')
           const roots = []
@@ -168,7 +173,7 @@ export async function buildClassroomExport({ store, principal, course, students,
               if (!instructor && !shape.meta?.thread) continue
               const identity = identityOf(shape)
               if (shape.type === 'av-sticky' && identity?.assignmentId === assignment.id && identity.studentId === student.id) {
-                if (!doc || shape.props?.doc !== doc) row.issues.push(`Returned item ${shape.id} has no matching configured recording document and could not be exported.`)
+                if (!docs.includes(shape.props?.doc)) row.issues.push(`Returned item ${shape.id} has no matching configured recording document and could not be exported.`)
                 // Which side of the exchange the sticky sits on, from the room it was read in: this
                 // student's own layer, or an active instructor of the course's. A room owned by
                 // anyone else gets no side, and the client then claims no direction. Only this fact
@@ -193,7 +198,7 @@ export async function buildClassroomExport({ store, principal, course, students,
             if (meta.prelude) await copy(meta.prelude.recordingId, rootRoom, staged, visiting)
             for (const shape of recordedShapes(meta)) {
               if (shape.type === 'av-sticky') {
-                if (shape.props?.doc !== doc) throw new Error('A nested feedback recording belongs to a different document and was not exported.')
+                if (!docs.includes(shape.props?.doc)) throw new Error('A nested feedback recording belongs to a different document and was not exported.')
                 await copy(shape.props.recordingId, rootRoom, staged, visiting)
               }
               for (const ref of Object.values(shape.props || {}).filter(value => typeof value === 'string')) {
@@ -223,7 +228,7 @@ export async function buildClassroomExport({ store, principal, course, students,
               const shapePath = `${auxiliary}/stickies/${encodeURIComponent(rootShape.shape.id)}.json`
               files[shapePath] = strToU8(JSON.stringify(rootShape.shape))
               row.stickyRoots.push({ shapePath, shapeId: rootShape.shape.id, recordingId: rootShape.shape.props.recordingId,
-                documentKey: doc, problemId: identityOf(rootShape.shape).problemId, side: rootShape.side })
+                documentKey: rootShape.shape.props.doc, problemId: identityOf(rootShape.shape).problemId, side: rootShape.side })
             } catch (error) { row.issues.push(error.message) }
           }
         } catch (error) { row.issues.push(`Feedback recordings could not be exported: ${error.message}`) }
