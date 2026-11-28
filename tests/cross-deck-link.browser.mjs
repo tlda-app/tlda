@@ -1,0 +1,247 @@
+// A link from one deck of a course to another, in the real app.
+//
+// A disposable course from tests/fixtures/classroom-course with two decks,
+// scaffolded as `tlda classroom new deck` scaffolds them and landed on the
+// course's main (a deck joins the book on landing, as a chapter does). The
+// unified server builds the three projects through its own pipeline: the two
+// decks and the course book whose slides profile lists them. The browser opens
+// the links deck as a reader does and follows each link.
+//
+// What the reader must see is checked on the screen: the named slide's box
+// covers the middle of the view, the target deck is what the pointer hits
+// there, and Reveal is on that slide and fragment.
+//
+// Needs the built app (dist/) and Quarto on PATH.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { spawn, execFileSync } from 'node:child_process'
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import net from 'node:net'
+import { chromium } from 'playwright'
+import { scaffoldCourseItem } from '../cli/lib/classroom-new.mjs'
+
+const ROOT = join(import.meta.dirname, '..')
+
+const SLIDES_PROFILE = `project:
+  type: default
+  render: []
+`
+const PLOT_BODY = `
+## A plot {#plot-slide}
+
+The plot slide.
+
+## Three steps {#fragment-slide}
+
+::: {.incremental}
+- First step
+- Second step
+- Third step
+:::
+
+## Fragments by class {#fragment-class-slide}
+
+::: {.fragment}
+Shown on the first advance.
+:::
+`
+const LINKS_BODY = `
+## Links to the other deck {#links-slide}
+
+- [The plot slide](block3-plot.html#/plot-slide)
+- [The fragment slide](block3-plot.html#/fragment-slide)
+- [The second step](block3-plot.html#/fragment-slide:frame-2)
+
+## A link with no target {#control-slide}
+
+- [No such slide](block3-plot.html#/no-such-slide)
+`
+
+function git(dir, ...args) {
+  return execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { encoding: 'utf8' })
+}
+
+/** The course, with both deck items landed on main. */
+function seedCourse(dir) {
+  const course = join(dir, 'course')
+  cpSync(join(ROOT, 'tests/fixtures/classroom-course'), course, { recursive: true })
+  writeFileSync(join(course, '_quarto-slides.yml'), SLIDES_PROFILE)
+  mkdirSync(join(course, '_extensions/tlda'), { recursive: true })
+  cpSync(join(ROOT, 'extensions/tlda-revealjs/_extensions/tlda'), join(course, '_extensions/tlda/tlda'), { recursive: true })
+  git(course, 'init', '-q', '-b', 'main')
+  git(course, 'add', '-A')
+  git(course, 'commit', '-qm', 'seed')
+  for (const [name, body] of [['block3-plot', PLOT_BODY], ['block3-links', LINKS_BODY]]) {
+    const item = scaffoldCourseItem({ courseDir: course, kind: 'deck', name, scheduling: 'unscheduled' })
+    appendFileSync(join(item.worktree, item.path), body)
+    git(item.worktree, 'commit', '-qam', `${name} body`)
+  }
+  // Landing both: each scaffold added its deck to the same render list, so the
+  // second merge meets the first there, and the landed list holds both.
+  git(course, 'merge', '-q', '--no-edit', 'tlda/block3-plot')
+  try { git(course, 'merge', '-q', '--no-edit', 'tlda/block3-links') } catch {
+    assert.equal(git(course, 'diff', '--name-only', '--diff-filter=U').trim(), '_quarto-slides.yml')
+    writeFileSync(join(course, '_quarto-slides.yml'), SLIDES_PROFILE.replace('render: []', 'render: [ decks/block3-plot.qmd, decks/block3-links.qmd ]'))
+    git(course, 'add', '_quarto-slides.yml')
+    git(course, 'commit', '-q', '--no-edit')
+  }
+  return course
+}
+
+async function unusedPort() {
+  return new Promise(resolve => {
+    const server = net.createServer().listen(0, '127.0.0.1', () => {
+      const { port } = server.address()
+      server.close(() => resolve(port))
+    })
+  })
+}
+
+async function startServer(t, dir) {
+  const port = await unusedPort()
+  const child = spawn(process.execPath, ['server/unified-server.mjs', '--i-am-tlda-cli'], {
+    cwd: ROOT,
+    env: {
+      ...process.env,
+      HOST: '127.0.0.1',
+      PORT: String(port),
+      PROJECTS_DIR: join(dir, 'projects'),
+      TLDA_FLEET_DB: join(dir, 'fleet.db'),
+      TLDA_SOURCE_BINDING_REGISTRY_PATH: join(dir, 'bindings.json'),
+      TLDA_DEV_SERVER: '1',
+      TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let output = ''
+  child.stdout.on('data', chunk => { output += chunk })
+  child.stderr.on('data', chunk => { output += chunk })
+  t.after(() => new Promise(resolve => { child.once('exit', resolve); child.kill('SIGTERM') }))
+  for (const deadline = Date.now() + 90_000; !output.includes('Unified server running');) {
+    if (child.exitCode != null || Date.now() > deadline) throw new Error(`server did not start: ${output.slice(-3000)}`)
+    await new Promise(resolve => setTimeout(resolve, 50))
+  }
+  return { base: `http://127.0.0.1:${port}`, output: () => output }
+}
+
+/** A project from a checkout's tracked files, submitted and built by the server. */
+async function createProject(base, name, mainFile, checkout, output) {
+  const call = async (method, path, body) => {
+    const reply = await fetch(base + path, { method, headers: { 'content-type': 'application/json' }, body: body && JSON.stringify(body) })
+    return { status: reply.status, text: await reply.text() }
+  }
+  const commit = git(checkout, 'rev-parse', 'HEAD').trim()
+  const paths = git(checkout, 'ls-tree', '-r', '-z', '--name-only', commit).split('\0').filter(Boolean)
+  const files = paths.map(path => ({ path, encoding: 'base64', content: execFileSync('git', ['-C', checkout, 'show', `${commit}:${path}`]).toString('base64') }))
+  const created = await call('POST', '/api/projects', { name, title: name, mainFile, format: 'qmd' })
+  assert.equal(created.status, 201, `${name}: ${created.text}`)
+  const pushed = await call('POST', `/api/projects/${encodeURIComponent(name)}/source-room/files`, { sourceManifest: paths, expectedRevision: null, files, editedBy: 'cross-deck-test' })
+  assert.equal(pushed.status, 202, `${name}: ${pushed.text}`)
+  for (const deadline = Date.now() + 300_000; Date.now() < deadline; await new Promise(resolve => setTimeout(resolve, 500))) {
+    const status = JSON.parse((await call('GET', `/api/projects/${encodeURIComponent(name)}`)).text).buildStatus
+    if (status === 'success') return
+    if (status === 'failed' || status === 'error') throw new Error(`${name} build ${status}: ${output().slice(-3000)}`)
+  }
+  throw new Error(`${name} did not build in 300 s: ${output().slice(-3000)}`)
+}
+
+/**
+ * What the reader sees of the target deck, measured on the screen: where the
+ * named slide is, whether the target is what the pointer hits across it, and
+ * Reveal's position. Null fields mean the deck is not there to measure.
+ */
+async function seen(page, slideId) {
+  const frame = page.frames().find(f => f.url().includes('/docs/block3-plot/'))
+  const inFrame = frame ? await frame.evaluate(id => {
+    const section = document.getElementById(id)
+    const box = section?.getBoundingClientRect()
+    const reveal = window.Reveal
+    return {
+      url: location.pathname + location.search,
+      box: box && box.width > 0 && box.height > 0 ? [box.left, box.top, box.right, box.bottom] : null,
+      frameSize: [innerWidth, innerHeight],
+      indices: reveal?.getIndices?.() ?? null,
+      current: reveal?.getCurrentSlide?.()?.id ?? null,
+    }
+  }, slideId).catch(error => ({ error: error.message })) : null
+  const onPage = await page.evaluate(({ src, box, frameSize }) => {
+    const iframe = [...document.querySelectorAll('iframe')].find(f => (f.getAttribute('src') || '').includes(src))
+    const shape = iframe?.closest('.tl-shape')
+    if (!iframe || !box) return { shape: shape?.dataset.shapeId ?? null, slide: null, hits: [] }
+    const frameRect = iframe.getBoundingClientRect()
+    const sx = frameRect.width / frameSize[0], sy = frameRect.height / frameSize[1]
+    const slide = [frameRect.left + box[0] * sx, frameRect.top + box[1] * sy, frameRect.left + box[2] * sx, frameRect.top + box[3] * sy]
+    const visible = [Math.max(slide[0], 0), Math.max(slide[1], 0), Math.min(slide[2], innerWidth), Math.min(slide[3], innerHeight)]
+    const hits = [[0.5, 0.5], [0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]].map(([fx, fy]) =>
+      document.elementFromPoint(visible[0] + (visible[2] - visible[0]) * fx, visible[1] + (visible[3] - visible[1]) * fy)?.closest('.tl-shape')?.dataset.shapeId ?? null)
+    return { shape: shape?.dataset.shapeId ?? null, slide: slide.map(Math.round), view: [innerWidth, innerHeight], hits }
+  }, { src: '/docs/block3-plot/', box: inFrame?.box ?? null, frameSize: inFrame?.frameSize ?? [1, 1] })
+  return { ...inFrame, ...onPage }
+}
+
+/** The named slide covers the middle of the view and the target deck is what the reader sees across it. */
+function inView(state) {
+  if (!state.slide || !state.shape) return false
+  const [cx, cy] = [state.view[0] / 2, state.view[1] / 2]
+  const [l, t, r, b] = state.slide
+  return l <= cx && cx <= r && t <= cy && cy <= b && state.hits.length > 0 && state.hits.every(id => id === state.shape)
+}
+
+test('a link from one deck to another brings the other deck forward, on the named slide and fragment', { timeout: 900_000 }, async t => {
+  try { execFileSync('quarto', ['--version']) } catch (error) { throw new Error(`this test renders decks with Quarto, and quarto is not on PATH: ${error.message}`) }
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-cross-deck-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const course = seedCourse(dir)
+  const { base, output } = await startServer(t, dir)
+  await createProject(base, 'block3-plot', 'decks/block3-plot.qmd', join(course, '_projects/block3-plot'), output)
+  await createProject(base, 'block3-links', 'decks/block3-links.qmd', join(course, '_projects/block3-links'), output)
+  await createProject(base, 'block3-course', 'index.qmd', course, output)
+  const books = await (await fetch(`${base}/api/projects/book-collections`)).json()
+  assert.deepEqual(books.collections.find(c => c.owner === 'block3-course')?.decks?.map(d => [d.name, d.state]),
+    [['block3-plot', 'linked'], ['block3-links', 'linked']], JSON.stringify(books))
+
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
+  t.after(() => browser.close())
+  for (const { link, slide, outline, fragment, missing } of [
+    { link: 'The plot slide', slide: 'plot-slide', outline: 'Links to the other deck', fragment: undefined },
+    // A slide link shows the slide before its first fragment; frame n shows n - 1 fragments.
+    { link: 'The fragment slide', slide: 'fragment-slide', outline: 'Links to the other deck', fragment: -1 },
+    { link: 'The second step', slide: 'fragment-slide', outline: 'Links to the other deck', fragment: 0 },
+    { link: 'No such slide', slide: 'title-slide', outline: 'A link with no target', fragment: undefined, missing: 'no-such-slide' },
+  ]) {
+    await t.test(`"${link}" opens block3-plot on ${slide}`, async () => {
+      const page = await (await browser.newContext({ viewport: { width: 1600, height: 1000 } })).newPage()
+      const linksFrame = () => page.frames().find(f => f.url().includes('/docs/block3-links/'))
+      await page.goto(`${base}/?project=block3-links&name=Reviewer&pw=1`)
+      for (const deadline = Date.now() + 60_000; !linksFrame() && Date.now() < deadline;) await page.waitForTimeout(250)
+      assert.ok(linksFrame(), 'the links deck opens')
+      await linksFrame().locator('a', { hasText: link }).first().waitFor({ state: 'attached', timeout: 30_000 })
+      await page.locator('[aria-label="Slide outline"] [data-outline-kind="slide"]', { hasText: outline }).first().click()
+      await page.waitForTimeout(1000)
+      await linksFrame().locator('a', { hasText: link }).first().click()
+      // The message shows for 4.5 s; it is read while it is up.
+      const messages = new Set()
+      let state = null
+      for (const deadline = Date.now() + 20_000; Date.now() < deadline; await page.waitForTimeout(200)) {
+        for (const text of await page.locator('[role="status"]').allInnerTexts().catch(() => [])) if (/Link target not found/.test(text)) messages.add(text.trim())
+        state = await seen(page, slide)
+        if (inView(state) && state.current === slide
+          && (fragment === undefined || state.indices?.f === fragment) && (!missing || messages.size)) break
+      }
+      const measured = JSON.stringify({ state, messages: [...messages] })
+      assert.ok(state?.url?.includes('_tldaDeck=1'), `block3-plot opened as a deck: ${measured}`)
+      assert.ok(inView(state), `the ${slide} slide covers the middle of the view and block3-plot is what is seen across it: ${measured}`)
+      assert.equal(state.current, slide, `Reveal is on ${slide}: ${measured}`)
+      if (fragment !== undefined) assert.equal(state.indices?.f, fragment, `Reveal is at fragment ${fragment}: ${measured}`)
+      if (missing) {
+        assert.equal(state.indices?.h, 0, `the deck opens at its start: ${measured}`)
+        assert.ok([...messages].some(text => text.startsWith(`Link target not found: block3-plot.html#/${missing}`)), `the reader is told: ${measured}`)
+      } else {
+        assert.deepEqual([...messages], [], `no "not found" message: ${measured}`)
+      }
+      await page.context().close()
+    })
+  }
+})

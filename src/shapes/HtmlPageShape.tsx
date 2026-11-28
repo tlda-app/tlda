@@ -1607,8 +1607,15 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
             // An embedded Reveal without deck mode is locked to slide one by
             // its bridge. Open decks through their existing canvas mode so the
             // requested slide and fragment can be addressed after they load.
+            // That mode is deck mode in Reveal's scroll view, as a project's own
+            // deck is opened (slidesLoader): scroll view takes only at
+            // initialization, and without it no slide has a box, so the link's
+            // place is never found and the deck stays on its title slide.
             const documentUrl = new URL(targetPath, window.location.href)
-            if (resolved.deck) documentUrl.searchParams.set('_tldaDeck', '1')
+            if (resolved.deck) {
+              documentUrl.searchParams.set('_tldaDeck', '1')
+              documentUrl.searchParams.set('view', 'scroll')
+            }
             await createTemporaryMarkdownColumn(
               editor,
               editor.getViewportPageBounds().center,
@@ -1622,6 +1629,9 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
             // was not found, so a broken link never reads like a working one.
             if (linkPlaceMissing(anchor, resolved)) {
               showNavigateToast(editor, shape.id, linkTargetNotFoundMessage(e.data.targetFile ?? outputFile, anchor, resolved.problem))
+              // Still go to the document, at its start: the reader followed a
+              // link and should see where it leads.
+              renavigate({ ...e.data, anchor: null, __tldaOpened: true })
               return
             }
             // Finish the navigation the reader asked for. __tldaOpened means the
