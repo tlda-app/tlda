@@ -12,7 +12,8 @@ import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import projectRoutes from './projects.mjs'
-import { closeProjectStore, initProjectStore, sourceLifecycleStore, sourceDir } from '../lib/project-store.mjs'
+import { closeProjectStore, initProjectStore, sourceLifecycleStore, sourceDir, liveProjectDir } from '../lib/project-store.mjs'
+import { readdirSync } from 'node:fs'
 import { STRUCTURED_PAPER, BOUND_SPAN } from '../lib/outline/structured-paper.fixture.mjs'
 import { CHOSEN_DEPTH_PAPER, PASSAGE_SPAN, CHAIN, PASSAGE_PARAGRAPH_1, PASSAGE_PARAGRAPH_2 } from '../lib/outline/chosen-depth-paper.fixture.mjs'
 import { dirname } from 'node:path'
@@ -450,6 +451,8 @@ test('astral characters before prose boundaries: the sentences are exact, and ap
     const undone = await call('POST', '/outline-apply', { undo: second.body.undo, mode: 'apply' })
     assert.equal(undone.status, 202, JSON.stringify(undone.body))
     assert.equal(await accepted(), after, 'undo restores the exact bytes')
+    // Each model write is a rename of a finished temporary file: none is left behind.
+    assert.deepEqual(readdirSync(join(liveProjectDir('paper'), '.tlda', 'outlines')), [`${slug}.model.json`])
   }, { 'main.tex': ASTRAL_PAPER })
 })
 

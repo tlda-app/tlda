@@ -21,7 +21,7 @@ import { isLockedSourceCardRetarget } from '../../shared/document-shape-schemas.
 import { describeSilent, firstAnsweringViewer, mostRecentConnection, VIEWER_PING_WAIT_MS } from '../lib/viewer-capture-target.mjs'
 import { execFile } from 'child_process'
 import { createHash, randomUUID } from 'crypto'
-import { access, mkdir, readFile, readdir, rm, stat, unlink, utimes, writeFile } from 'fs/promises'
+import { access, mkdir, readFile, readdir, rename, rm, stat, unlink, utimes, writeFile } from 'fs/promises'
 import { existsSync, readFileSync, readdirSync, mkdirSync, statSync, writeFileSync } from 'fs'
 import { join, basename, dirname, resolve, sep, isAbsolute } from 'path'
 import { promisify, isDeepStrictEqual } from 'util'
@@ -2277,10 +2277,19 @@ function outlineModelPath(name, slug) {
   return join(liveProjectDir(name), '.tlda', 'outlines', `${slug}.model.json`)
 }
 
+// Written to a temporary file beside it and renamed into place, so a read that
+// races a write sees the old model or the new one, never half of either.
 async function writeOutlineModel(name, slug, model) {
   const file = outlineModelPath(name, slug)
   await mkdir(dirname(file), { recursive: true })
-  await writeFile(file, JSON.stringify(model), 'utf8')
+  const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`
+  try {
+    await writeFile(temporary, JSON.stringify(model), 'utf8')
+    await rename(temporary, file)
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => {})
+    throw error
+  }
 }
 
 async function readOutlineModel(name, slug) {
