@@ -233,35 +233,54 @@ export function bookRootLevelsFrom(parsed) {
 // chunks run in that document's directory, and a script a chunk `source()`s runs
 // there too. So an execution-time read resolves from the rendered document's
 // directory (the walk's carried base), or from the project root under
-// `execute-dir: project`. The setting is read from the configuration Quarto
-// merges: the project config, then each active profile's
-// `_quarto-<profile>.yml` over it, in order, the profiles being QUARTO_PROFILE
-// when set, else the config's `profile: default:`. (`profile: group:` is not
-// modelled.) An unreadable config is the build's to report; the walk then
-// reads as Quarto's default.
+// `execute-dir: project`.
+//
+// The setting is read from the configuration Quarto merges for this render
+// (src/project/project-profile.ts):
+// - the active profiles: the profile the build passes for this root
+//   (`renderProfile`, from quartoRootProfile in qmd-deck-roots.mjs), which
+//   replaces any other selection; else `profile: default:` from
+//   `_quarto.yml.local`, else from the project config. No build sets
+//   QUARTO_PROFILE and the process environment is not read; Quarto's dotenv
+//   selection is not modelled either;
+// - each `profile: group:` with no active member activates its first member;
+// - profiles merge over the project config first-listed-wins, and
+//   `_quarto.yml.local` merges over everything.
+// An unreadable config is the build's to report; the walk then reads as
+// Quarto's default.
 //
 // Read by project sync (markdown-deps.mjs) and the extraction closure
 // (qmd-doc-closure.mjs) alike. `source(path, chdir = TRUE)` runs the script in
 // its own directory; that argument is not modelled, and a sourced script's
 // reads resolve where the sourcing chunk runs.
-export function executesFromProjectRoot(root, env = process.env) {
+export function executesFromProjectRoot(root, renderProfile = null) {
   try {
     const found = findQuartoProjectConfigSync(root, { fallback: true })
     if (!found) return false
-    let executeDir = found.parsed?.project?.['execute-dir']
-    const declared = env.QUARTO_PROFILE ? env.QUARTO_PROFILE : found.parsed?.profile?.default
-    const profiles = (Array.isArray(declared) ? declared : String(declared || '').split(','))
-      .map(name => String(name).trim()).filter(Boolean)
-    for (const name of profiles) {
-      for (const ext of ['yml', 'yaml']) {
-        const file = join(root, `_quarto-${name}.${ext}`)
-        if (!existsSync(file)) continue
-        const overlay = parseYaml(readFileSync(file, 'utf8'))
-        const value = overlay?.project?.['execute-dir']
-        if (value !== undefined) executeDir = value
-        break
+    const readYaml = names => {
+      for (const name of names) {
+        const file = join(root, name)
+        if (existsSync(file)) return parseYaml(readFileSync(file, 'utf8')) ?? {}
       }
+      return null
     }
+    const local = readYaml(['_quarto.yml.local', '_quarto.yaml.local'])
+    const listed = value => (Array.isArray(value) ? value : String(value ?? '').split(','))
+      .map(name => String(name).trim()).filter(Boolean)
+    const active = renderProfile ? [renderProfile]
+      : listed(local?.profile?.default ?? found.parsed?.profile?.default)
+    const groups = found.parsed?.profile?.group
+    const groupList = Array.isArray(groups) ? (groups.every(Array.isArray) ? groups : [groups]) : []
+    for (const group of groupList) {
+      const members = listed(group)
+      if (members.length && !members.some(name => active.includes(name))) active.push(members[0])
+    }
+    let executeDir = found.parsed?.project?.['execute-dir']
+    for (const name of [...active].reverse()) {
+      const value = readYaml([`_quarto-${name}.yml`, `_quarto-${name}.yaml`])?.project?.['execute-dir']
+      if (value !== undefined) executeDir = value
+    }
+    if (local?.project?.['execute-dir'] !== undefined) executeDir = local.project['execute-dir']
     return executeDir === 'project'
   } catch {
     return false

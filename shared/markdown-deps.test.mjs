@@ -178,11 +178,16 @@ for (const [name, scan] of [['sync', scanMarkdownDependencyClosure], ['async', s
     assert.deepEqual(closure.missing, [])
   })
 
-  for (const [how, config, env] of [
-    ['profile: default:', 'project:\n  type: book\nprofile:\n  default: course\n', undefined],
-    ['QUARTO_PROFILE', 'project:\n  type: book\n', 'course'],
+  // Each case: the project's files, and whether Quarto runs the chunk from the
+  // project root (src/project/project-profile.ts; quarto.org/docs/projects/profiles.html).
+  for (const [label, files, fromRoot, env = {}] of [
+    ['default: [a, b], first-listed wins', { '_quarto.yml': 'project:\n  type: book\nprofile:\n  default: [a, b]\n', '_quarto-a.yml': 'project:\n  execute-dir: project\n', '_quarto-b.yml': 'project:\n  execute-dir: file\n' }, true],
+    ['a group default activates its first member', { '_quarto.yml': 'project:\n  type: book\nprofile:\n  group:\n    - [p, q]\n', '_quarto-p.yml': 'project:\n  execute-dir: project\n' }, true],
+    ['_quarto.yml.local merges over everything', { '_quarto.yml': 'project:\n  type: book\n  execute-dir: file\n', '_quarto.yml.local': 'project:\n  execute-dir: project\n' }, true],
+    ['the build\'s deck profile replaces default:', { '_quarto.yml': 'project:\n  type: book\nprofile:\n  default: a\n', '_quarto-a.yml': 'project:\n  execute-dir: file\n', '_quarto-slides.yml': 'project:\n  execute-dir: project\n  render:\n    - homework/hw1.qmd\n' }, true],
+    ['QUARTO_PROFILE is not the build\'s and is not read', { '_quarto.yml': 'project:\n  type: book\n', '_quarto-a.yml': 'project:\n  execute-dir: project\n' }, false, { QUARTO_PROFILE: 'a' }],
   ]) {
-    test(`${name}: execute-dir: project set in a profile chosen by ${how} resolves from the project root`, async t => {
+    test(`${name}: execute-dir through profiles: ${label}`, async t => {
       const root = mkdtempSync(join(tmpdir(), 'tlda-execute-dir-profile-'))
       const before = process.env.QUARTO_PROFILE
       t.after(() => {
@@ -190,19 +195,31 @@ for (const [name, scan] of [['sync', scanMarkdownDependencyClosure], ['async', s
         if (before === undefined) delete process.env.QUARTO_PROFILE
         else process.env.QUARTO_PROFILE = before
       })
-      if (env === undefined) delete process.env.QUARTO_PROFILE
-      else process.env.QUARTO_PROFILE = env
+      if (env.QUARTO_PROFILE === undefined) delete process.env.QUARTO_PROFILE
+      else process.env.QUARTO_PROFILE = env.QUARTO_PROFILE
       for (const dir of ['homework', 'homework/data', 'data']) mkdirSync(join(root, dir))
-      writeFileSync(join(root, '_quarto.yml'), config)
-      writeFileSync(join(root, '_quarto-course.yml'), 'project:\n  execute-dir: project\n')
+      for (const [file, body] of Object.entries(files)) writeFileSync(join(root, file), body)
       writeFileSync(join(root, 'homework/hw1.qmd'), '```{r}\nx = read.csv("data/x.csv")\n```\n')
       writeFileSync(join(root, 'data/x.csv'), 'root\n')
       writeFileSync(join(root, 'homework/data/x.csv'), 'beside\n')
       const closure = await scan('homework/hw1.qmd', root)
-      assert.ok(closure.assets.includes('data/x.csv'), `assets: ${closure.assets.join(', ')}`)
-      assert.ok(!closure.assets.includes('homework/data/x.csv'))
+      assert.deepEqual(closure.assets.filter(file => file.endsWith('x.csv')), [fromRoot ? 'data/x.csv' : 'homework/data/x.csv'])
     })
   }
+
+  test(`${name}: a file walked from two run directories reports each unresolved reference once`, async t => {
+    const root = mkdtempSync(join(tmpdir(), 'tlda-dedupe-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    for (const dir of ['hw', 'shared']) mkdirSync(join(root, dir))
+    writeFileSync(join(root, 'index.qmd'), '[HW](hw/a.qmd)\n\n{{< include shared/part.qmd >}}\n')
+    writeFileSync(join(root, 'hw/a.qmd'), '{{< include ../shared/part.qmd >}}\n')
+    writeFileSync(join(root, 'shared/part.qmd'), '![gone](/gone.png)\n\n```{r}\nx = read.csv("/../../../outside.csv")\ny = read.csv("../../../../outside.csv")\n```\n')
+    const closure = await scan('index.qmd', root)
+    const keys = closure.missing.map(item => `${item.from} ${item.ref} ${item.path}`)
+    assert.equal(new Set(keys).size, keys.length, keys.join('; '))
+    assert.equal(new Set(closure.warnings).size, closure.warnings.length, closure.warnings.join('; '))
+    assert.ok(closure.warnings.length >= 1, 'the escaping read is reported')
+  })
 
   test(`${name}: a script sourced from two run directories reads from each`, async t => {
     const root = mkdtempSync(join(tmpdir(), 'tlda-two-run-dirs-'))

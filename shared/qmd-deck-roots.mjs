@@ -26,6 +26,15 @@ import { bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from '
 export const DECK_PROFILE = 'slides'
 export const SUPPLEMENTAL_PROFILE = 'supplemental'
 
+// The profile the build renders `root` with (compileQuartoRoot), or null for
+// none. A reader companion render passes `reader` itself; that render is not
+// a root's own and is decided by its caller.
+export function quartoRootProfile(projectDir, root, addLog = () => {}) {
+  if (qmdDeckRenderRoots(projectDir, addLog).includes(root)) return DECK_PROFILE
+  if (qmdSupplementalRenderRoots(projectDir).includes(root)) return SUPPLEMENTAL_PROFILE
+  return null
+}
+
 export function qmdSupplementalRenderRoots(dir) {
   for (const name of [`_quarto-${SUPPLEMENTAL_PROFILE}.yml`, `_quarto-${SUPPLEMENTAL_PROFILE}.yaml`]) {
     const path = join(dir, name)

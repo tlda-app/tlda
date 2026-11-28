@@ -77,6 +77,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path'
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 
 import { scanMarkdownDeps } from './markdown-deps.mjs'
+import { quartoRootProfile } from './qmd-deck-roots.mjs'
 import { BOOK_NAMES, METADATA_NAMES, QUARTO_NAMES, bookRootsFrom, executesFromProjectRoot, findQuartoProjectConfig, findQuartoProjectConfigSync, isAnyProjectConfig, metadataChainFor } from './quarto-project-config.mjs'
 import { isQuartoRenderOutput, isSourceFilePath } from './source-manifest.mjs'
 
@@ -377,7 +378,7 @@ export class DocClosureBuilder {
   // per (file, base): from two bases it names different files.
   contentWalk() {
     const visited = new Set()
-    const runsFromRoot = executesFromProjectRoot(this.root)
+    const runsFromRoot = executesFromProjectRoot(this.root, quartoRootProfile(this.root, this.doc))
     const queue = [{ rel: this.doc, base: dirname(normalizeRel(this.doc)) }]
     while (queue.length > 0) {
       const entry = queue.shift()

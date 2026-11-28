@@ -19,6 +19,7 @@ import fs from 'fs'
 import { readFile, realpath, stat } from 'fs/promises'
 import { MARKDOWN_DEPENDENCY_EXTENSIONS } from './source-manifest.mjs'
 import { executesFromProjectRoot } from './quarto-project-config.mjs'
+import { quartoRootProfile } from './qmd-deck-roots.mjs'
 
 const MD_IMAGE_RE = /!\[[^\]]*\]\(([^)]+)\)/g
 const MD_LINK_RE = /(?<!!)\[[^\]]*\]\(([^)]+)\)/g
@@ -250,6 +251,18 @@ function isReferencedAsset(targetRel) {
  * post-filter on the result — the latter leaves whatever the excluded file itself
  * referenced in the closure.
  */
+// A file walked from two run directories can report one unresolved
+// reference twice; each is reported once.
+function uniqueMissing(missing) {
+  const seen = new Set()
+  return missing.filter(item => {
+    const key = `${item.from}\0${item.ref}\0${item.path}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
 export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavigationLinks = true, exclude = [], diskCapture = false } = {}) {
   const root = path.resolve(sourceDir)
   const excluded = rel => exclude.some(prefix => rel === prefix || rel.startsWith(prefix.endsWith('/') ? prefix : `${prefix}/`))
@@ -324,8 +337,10 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
     else assets.add(targetRel)
   }
 
-  const fromProjectRoot = executesFromProjectRoot(root)
-  const warnings = []
+  const fromProjectRoot = executesFromProjectRoot(root, quartoRootProfile(root, main))
+  // Return value only: no caller reports these yet. A Set, since a file walked
+  // from two run directories reaches the same escaping read twice.
+  const warnings = new Set()
   // A file reached from two run directories reads different files from each,
   // so a file is walked once per (file, base), not once.
   const walked = new Set()
@@ -367,7 +382,7 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
       const targetAbs = path.resolve(base, ref.startsWith('/') ? `.${ref}` : ref)
       const targetRel = path.relative(root, targetAbs).replace(/\\/g, '/')
       if (!targetRel || targetRel.startsWith('../') || path.isAbsolute(targetRel)) {
-        if (dep.kind === 'exec') warnings.push(`${rel}: execution-time read escapes the project root, not followed: ${dep.ref}`)
+        if (dep.kind === 'exec') warnings.add(`${rel}: execution-time read escapes the project root, not followed: ${dep.ref}`)
         continue
       }
       // Before the existence check: an excluded reference is not a missing one.
@@ -397,8 +412,8 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
     markdown: [...markdown].sort(),
     assets: [...assets].sort(),
     files: [...markdown, ...assets].sort(),
-    missing,
-    warnings,
+    missing: uniqueMissing(missing),
+    warnings: [...warnings],
     ...(diskCapture ? { captureFiles: [...captureFiles].sort(), watchFiles: [...watchFiles].sort() } : {}),
   }
 }
@@ -482,11 +497,11 @@ export async function scanMarkdownDependencyClosureAsync(mainFile, sourceDir, { 
   const markdown = new Set()
   const assets = new Set()
   const missing = []
-  const fromProjectRoot = executesFromProjectRoot(root)
+  const fromProjectRoot = executesFromProjectRoot(root, quartoRootProfile(root, main))
   // Each entry carries the directory its R chunks run in (see
   // executesFromProjectRoot): an include and a sourced script inherit it.
   const queue = [{ rel: main, runDir: path.dirname(main) }]
-  const warnings = []
+  const warnings = new Set() // return value only, as in the sync walk
   const walked = new Set() // (file, run directory), as in the sync walk
 
   while (queue.length > 0) {
@@ -518,7 +533,7 @@ export async function scanMarkdownDependencyClosureAsync(mainFile, sourceDir, { 
       const targetAbs = path.resolve(base, ref)
       const targetRel = path.relative(root, targetAbs).replace(/\\/g, '/')
       if (!targetRel || targetRel.startsWith('../') || path.isAbsolute(targetRel)) {
-        if (dep.kind === 'exec') warnings.push(`${rel}: execution-time read escapes the project root, not followed: ${dep.ref}`)
+        if (dep.kind === 'exec') warnings.add(`${rel}: execution-time read escapes the project root, not followed: ${dep.ref}`)
         continue
       }
       if (excluded(targetRel)) continue
@@ -541,8 +556,8 @@ export async function scanMarkdownDependencyClosureAsync(mainFile, sourceDir, { 
     markdown: [...markdown].sort(),
     assets: [...assets].sort(),
     files: [...markdown, ...assets].sort(),
-    missing,
-    warnings,
+    missing: uniqueMissing(missing),
+    warnings: [...warnings],
   }
 }
 
