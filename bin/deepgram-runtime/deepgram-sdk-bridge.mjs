@@ -189,11 +189,22 @@ if (useTls) {
   })
   wss = new WebSocketServer({ server: httpsServer })
   httpsServer.listen(PORT, HOST)
-  console.log(`[deepgram-sdk-bridge] WebSocket server on wss://localhost:${PORT}`)
 } else {
   wss = new WebSocketServer({ port: PORT, host: HOST })
-  console.log(`[deepgram-sdk-bridge] WebSocket server on ws://localhost:${PORT}`)
 }
+// The server is announced once it is listening, never before: a client that
+// connects on this line must be accepted. ws re-emits the HTTPS server's
+// listening and error events on wss, so both branches report here. A failure
+// to listen says where and why, and the bridge exits.
+const listenFailed = (error) => {
+  console.error(`[deepgram-sdk-bridge] could not listen on ${HOST || "*"}:${PORT} (${useTls ? 'wss' : 'ws'}): ${error.code || error.message}`)
+  process.exit(1)
+}
+wss.once('error', listenFailed)
+wss.once('listening', () => {
+  wss.off('error', listenFailed)
+  console.log(`[deepgram-sdk-bridge] WebSocket server on ${useTls ? 'wss' : 'ws'}://localhost:${PORT}`)
+})
 console.log(`[deepgram-sdk-bridge] Using ${KEYWORDS.length} keyterm boosts`)
 
 function sendToBrowser(ws, msg) {
