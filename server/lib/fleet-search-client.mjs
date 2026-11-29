@@ -155,6 +155,13 @@ function recycleLogFile() {
   return process.env.TLDA_SEARCH_RECYCLE_LOG || join(homedir(), '.config', 'tlda', 'search-recycles.log')
 }
 
+// Slow requests go beside the fleet store's [slowquery] lines and the
+// document search's, in the file those are read from.
+const slowRequestMs = () => Number(process.env.TLDA_SEARCH_REQUEST_LOG_MS || 1000)
+function slowQueryLogFile() {
+  return join(homedir(), '.config', 'tlda', 'slowquery.log')
+}
+
 function logSearchRecycle(entry) {
   let line
   try {
@@ -315,9 +322,22 @@ export class FleetSearchClient {
     this._pending.delete(message.id)
     worker.inflight.delete(message.id)
     if (waiter.timer) clearTimeout(waiter.timer)
-    const elapsedMs = performance.now() - waiter.queuedAt
-    if (elapsedMs >= Number(process.env.TLDA_SEARCH_REQUEST_LOG_MS || 1000)) {
-      console.warn(`[fleet-search-request] ${elapsedMs.toFixed(1)}ms ${JSON.stringify(waiter.context || {})}`)
+    const now = performance.now()
+    const elapsedMs = now - waiter.queuedAt
+    if (elapsedMs >= slowRequestMs()) {
+      // Queue and run apart: a thread read that took 2 s because it waited
+      // behind four ranked searches and one that ran for 2 s need different
+      // fixes, and the total alone cannot say which (R46, 2026-11-29).
+      const entry = {
+        ts: new Date().toISOString(), kind: 'fleet-search-request', method: waiter.method,
+        ms: Math.round(elapsedMs), queuedMs: Math.round(waiter.startedAt - waiter.queuedAt), runMs: Math.round(now - waiter.startedAt),
+        worker: waiter.workerIndex ?? null, waitedBehind: waiter.waitedBehind || null, context: waiter.context || null,
+      }
+      console.warn(`[fleet-search-request] ${elapsedMs.toFixed(1)}ms queued ${entry.queuedMs}ms ran ${entry.runMs}ms on worker ${entry.worker}`
+        + `${entry.waitedBehind ? ` behind: ${entry.waitedBehind}` : ''} ${JSON.stringify(waiter.context || {})}`)
+      appendFile(slowQueryLogFile(), JSON.stringify(entry) + '\n', err => {
+        if (err) console.warn(`[fleet-search-request] slowquery-log append failed: ${err.message}`)
+      })
     }
     if (message.error) {
       const error = new Error(message.error.message)
@@ -421,6 +441,10 @@ export class FleetSearchClient {
     waiter.timer = null
     waiter.startedAt = performance.now()
     const queuedMs = waiter.startedAt - waiter.queuedAt
+    // What held the pool while this request waited, read as it leaves the
+    // queue: the slow-request line below names it, so a wait is attributed.
+    if (queuedMs >= slowRequestMs() / 2) waiter.waitedBehind = this._describeWorkers()
+    waiter.workerIndex = worker.index
     // Query deadlines cancel reads, not indexing transactions. Large commits
     // can legitimately take longer to write; killing them rolls the work back.
     // Queued requests retain the existing queue-wait bound.

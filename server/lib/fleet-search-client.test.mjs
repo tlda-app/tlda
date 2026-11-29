@@ -23,7 +23,7 @@
 // What is exercised is exactly the client-side bookkeeping that was missing.
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { afterEach, beforeEach } from 'node:test'
@@ -627,4 +627,47 @@ test('default per-query timeout is calibrated to 12s, and close() settles if a w
   await client.close()
   await assert.rejects(running, /exited/)
   assert.equal(client._pending.size, 0, 'close() leaves zero dangling waiters when child exits')
+})
+
+test('a slow request is logged with its queue wait, its run and what held the pool', { timeout: 5000 }, async () => {
+  const previousLog = process.env.TLDA_SEARCH_REQUEST_LOG_MS
+  const previousHome = process.env.HOME
+  const home = mkdtempSync(join(tmpdir(), 'tlda-search-slow-'))
+  mkdirSync(join(home, '.config', 'tlda'), { recursive: true })
+  process.env.TLDA_SEARCH_REQUEST_LOG_MS = '40'
+  process.env.HOME = home
+  const client = new StubClient('/nonexistent.db', { workers: 2 })
+  try {
+    await client.ready()
+    const [w0, w1] = client._workers.map(worker => worker.child)
+    const ranked = client.searchAll('the', { limit: 50 })
+    const other = client.searchAll('variance', { limit: 50 })
+    await tick()
+    const thread = client.queryChatHistoryBlocks({ blocks: [], limit: 50 })
+    await tick()
+    assert.equal(client._queue.length, 1, 'the thread read waits: both workers are busy')
+    await new Promise(resolve => setTimeout(resolve, 60))
+    w1.emit('message', { id: w1.sent[0].id, result: [] })
+    await other
+    await tick()
+    assert.equal(w1.sent[1].method, 'queryChatHistoryBlocks')
+    w1.emit('message', { id: w1.sent[1].id, result: [] })
+    await thread
+    w0.emit('message', { id: w0.sent[0].id, result: [] })
+    await ranked
+    await new Promise(resolve => setTimeout(resolve, 50))
+    const entries = readFileSync(join(home, '.config', 'tlda', 'slowquery.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    const entry = entries.find(e => e.method === 'queryChatHistoryBlocks')
+    assert.equal(entry.kind, 'fleet-search-request')
+    assert.ok(entry.queuedMs >= 40, `queuedMs ${entry.queuedMs}`)
+    assert.ok(entry.runMs < entry.queuedMs, `runMs ${entry.runMs}`)
+    assert.equal(entry.worker, 1)
+    assert.match(entry.waitedBehind, /worker 0 running searchAll\(\)/)
+  } finally {
+    await client.close()
+    if (previousLog === undefined) delete process.env.TLDA_SEARCH_REQUEST_LOG_MS
+    else process.env.TLDA_SEARCH_REQUEST_LOG_MS = previousLog
+    process.env.HOME = previousHome
+    rmSync(home, { recursive: true, force: true })
+  }
 })
