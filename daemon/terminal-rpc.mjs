@@ -11,6 +11,8 @@ import {
   trimTerminalSeedBlankRows,
 } from '../shared/terminal-seed.mjs'
 import { acquirePaneInputLock } from '../shared/pane-input-lock.mjs'
+import { agyComposerHoldsExactly, agyComposerRegion } from '../shared/agy-composer.mjs'
+import { createTerminalNoticeGate } from '../mcp-server/lib/terminal-notice-gate.mjs'
 import { assertTerminalTextInputAllowed } from '../shared/terminal-input-policy.mjs'
 import { systemMessage } from '../shared/terminal-system-markers.mjs'
 import { exactTmuxTarget, exactTmuxTargets, exactTmuxWindowTarget } from '../shared/tmux-target.mjs'
@@ -125,6 +127,9 @@ export function createTerminalRpc({
   observeSessionOwner = null,
   killExitTimeoutMs = 2500,
   killExitPollMs = 50,
+  noticeGate = () => createTerminalNoticeGate(),
+  agyDoorbellSettlePollMs = 500,
+  agyDoorbellSettlePolls = 6,
 }) {
   if (typeof onSessionInventoryChanged !== 'function') {
     throw new Error('createTerminalRpc requires onSessionInventoryChanged')
@@ -446,6 +451,49 @@ export function createTerminalRpc({
     return AGY_QUEUED_HINT_RE.test(tail) || AGY_QUEUED_ITEM_RE.test(tail)
   }
 
+  // agy 1.5.18, measured 2026-11-28: Escape on a turn with a queued
+  // `📬 Check your inbox()` doorbell stops the turn and puts the doorbell back
+  // in the composer, unsubmitted. The notice gate then holds every later
+  // doorbell behind a composer that is not empty. When the composer holds
+  // exactly a doorbell the gate typed into this pane, it is settled: submitted
+  // with Enter if mail behind it is unread, cleared with C-u if inbox() has
+  // already read it (submitting would only run an empty turn). Anything else in
+  // the composer is not ours and is left alone.
+  async function settleParkedAgyDoorbell(tmuxSession, agentId) {
+    const composer = async () => agyComposerRegion(cleanPaneText(await capturePaneTail(tmuxSession), stripAnsi))
+    let lock
+    try {
+      lock = await acquirePaneInputLock(tmuxSession, { timeoutMs: 5000, op: 'daemon-agy-interrupt-doorbell', log })
+    } catch (e) {
+      if (e?.code === 'PANE_INPUT_LOCK_TIMEOUT') return { settled: false, reason: 'pane input lock busy' }
+      throw e
+    }
+    try {
+      let region = null
+      try { region = await composer() } catch { return { settled: false, reason: 'pane unreadable' } }
+      let parked = null
+      try {
+        parked = noticeGate().parkedDoorbell({ agentId, session: tmuxSession, holds: text => agyComposerHoldsExactly(region, text) })
+      } catch (e) {
+        return { settled: false, reason: `notice gate unreadable: ${e.message}` }
+      }
+      if (!parked) return null
+      const action = parked.read ? 'cleared' : 'submitted'
+      const key = parked.read ? 'C-u' : 'Enter'
+      try { await tmux('send-keys', '-t', tmuxSession, key) } catch (e) {
+        return { settled: false, action, text: parked.text, reason: `${key} could not be sent: ${e.message}` }
+      }
+      for (let i = 0; i < agyDoorbellSettlePolls; i++) {
+        await new Promise(r => setTimeout(r, agyDoorbellSettlePollMs))
+        try { region = await composer() } catch { continue }
+        if (!agyComposerHoldsExactly(region, parked.text)) return { settled: true, action, text: parked.text }
+      }
+      return { settled: false, action, text: parked.text, reason: `the doorbell was still in the composer after ${key}: ${JSON.stringify(String(region).slice(-300))}` }
+    } finally {
+      lock.release()
+    }
+  }
+
   async function rpcInterrupt(args = {}) {
     if (!resolveAgentRoute) throw new Error('agent route resolution unavailable')
     const route = resolveAgentRoute(args)
@@ -478,7 +526,8 @@ export function createTerminalRpc({
         // Repeated interrupt is best-effort; stopped=false reports remaining uncertainty.
       }
     }
-    return { ok: true, stopped }
+    const doorbell = stopped && sessionKind === 'agy' ? await settleParkedAgyDoorbell(tmuxSession, route.agent_id || null) : null
+    return { ok: true, stopped, ...(doorbell ? { doorbell } : {}) }
   }
 
   function pendingQueuedIdx(lines) {

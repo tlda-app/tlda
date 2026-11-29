@@ -115,6 +115,7 @@ import { runtimeStatusName } from '../shared/fleet-runtime-status.mjs';
 import { normalizeRefNumber as _normalizeRefNumber, refTypeForName as _refTypeForName, buildTheoremRefRegex as _buildTheoremRefRegex } from '../shared/doc-refs.mjs';
 import { harnessFromEnv, harnessHydratesMcpImages, harnessKindFromEnv } from './lib/harness-adapters.mjs';
 import { acquirePaneInputLock, readParkedWake, writeParkedWake, clearParkedWake } from '../shared/pane-input-lock.mjs';
+import { agyComposerRegion } from '../shared/agy-composer.mjs';
 import { timerSetEventIdFromAck, timerSetMessage } from './lib/timer-protocol.mjs';
 import WebSocket from 'ws';
 import {
@@ -1987,20 +1988,7 @@ const AGY_NOTIFY_SUBMIT_ATTEMPTS = 3;
 // mail itself stays in inbox().
 export const AGY_NOTIFY_DELIVERIES = 3;
 
-// agy's composer is the last `>`-led line plus its wrapped continuation,
-// down to the rule beneath it; submitted text scrolls above it as
-// `>`-led transcript, so the probe must be read off this region, not the
-// whole pane (the muse rule, same reason).
-function agyComposerRegion(paneText) {
-  const lines = String(paneText || '').split('\n');
-  for (let i = lines.length - 1; i >= 0; i--) {
-    if (!/^>/.test(lines[i])) continue;
-    const region = [lines[i]];
-    for (let j = i + 1; j < lines.length && !/^\s*─{10,}/.test(lines[j]); j++) region.push(lines[j]);
-    return region.join('\n');
-  }
-  return null;
-}
+// agy's composer region: shared/agy-composer.mjs.
 
 // The composer may already hold text and wraps a long line, so the probe
 // is the notice's tail compared with whitespace removed. A long paste is
@@ -7936,6 +7924,26 @@ async function deliverTerminalNotice(harness, content, hold, meta = {}) {
       catch { return 'hold'; }
       if (parked) write.text = parked;
     }
+    // agy 1.5.18 puts a doorbell queued behind a turn back in the composer,
+    // unsubmitted, when the turn is interrupted, and every later doorbell is
+    // held behind it. A composer holding exactly a doorbell the gate typed into
+    // this pane is ours: unread mail behind it is submitted here, and a
+    // doorbell inbox() has already read is cleared so this notice can follow.
+    if (!write.text && harness === 'agy') {
+      let parked;
+      try {
+        const composer = agyComposerText(await tmuxCapturePaneStyled(session));
+        parked = composer
+          ? _terminalNoticeGate.parkedDoorbell({ agentId: activeAgentId() || null, session, holds: text => noticeText(composer) === noticeText(text) })
+          : null;
+      } catch { return 'hold'; }
+      if (parked && !parked.read) { write.text = parked.text; write.seen = true; }
+      else if (parked) {
+        const cleared = await clearParkedAgyDoorbell(session, parked.text);
+        logEvent({ type: 'notice-stale-cleared', harness, tmuxSession: session, cleared, text: parked.text });
+        if (!cleared) return 'hold';
+      }
+    }
     let attached = false;
     const sourceRead = (eventIds, publication) => _terminalNoticeGate.readReason({ session, agentId: activeAgentId(), eventIds, publication });
     const sameOffer = () => write.publication ? write.publication === meta.publication : write.brokerSeq === hold.seq;
@@ -8075,6 +8083,20 @@ async function deliverTerminalNotice(harness, content, hold, meta = {}) {
 }
 
 const noticeText = text => String(text).replace(/\s+/g, '');
+
+// Clear a doorbell whose mail inbox() already read from agy's composer (C-u,
+// measured on agy 1.5.20 to empty a wrapped single-line composer). True once
+// the composer no longer holds it.
+async function clearParkedAgyDoorbell(session, text) {
+  try { execFileSync('tmux', ['send-keys', '-t', session, 'C-u'], { timeout: 5000 }); } catch { return false; }
+  for (let i = 0; i < 6; i++) {
+    await new Promise(resolve => setTimeout(resolve, 250));
+    let composer;
+    try { composer = agyComposerText(await tmuxCapturePaneStyled(session)); } catch { continue; }
+    if (composer !== null && noticeText(composer) !== noticeText(text)) return true;
+  }
+  return false;
+}
 
 // How many times a notice's text shows anywhere on a captured pane.
 function noticeCopies(pane, line) {

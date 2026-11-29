@@ -470,3 +470,40 @@ setTimeout(() => process.exit(0), 60000)
     fs.rmSync(paneDir, { recursive: true, force: true })
   }
 })
+
+test('parkedDoorbell: a doorbell typed into a pane is still recognised after inbox() reads it, and reads as read', () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'notice-gate-parked-'))
+  let clock = 1_000
+  const gate = createTerminalNoticeGate({ stateDir, now: () => clock })
+  const scope = { agentId: 'fleet:a', session: 'fleet-a' }
+  const B1 = '📬 Check your inbox(). You have a message from x: B1'
+  const holds = held => text => text === held
+  assert.equal(gate.parkedDoorbell({ ...scope, holds: holds(B1) }), null, 'nothing typed yet')
+  gate.noteNoticeSubmitted({ ...scope, harness: 'agy', text: B1, eventIds: [7] })
+  assert.deepEqual(gate.parkedDoorbell({ ...scope, holds: holds(B1) }), { text: B1, read: false })
+  clock += 10
+  gate.noteInboxRead({ ...scope, harness: 'agy', eventIds: [7], drainedAll: true })
+  assert.equal(gate.loadState(scope).unconsumedNotice, null)
+  assert.deepEqual(gate.parkedDoorbell({ ...scope, holds: holds(B1) }), { text: B1, read: true })
+  // A second process on the same pane reads the same record from disk.
+  assert.deepEqual(createTerminalNoticeGate({ stateDir, now: () => clock }).parkedDoorbell({ session: 'fleet-a', holds: holds(B1) }), { text: B1, read: true })
+  assert.equal(gate.parkedDoorbell({ agentId: 'fleet:a', session: 'fleet-other', holds: holds(B1) }), null, 'another pane was never given it')
+  assert.equal(gate.parkedDoorbell({ ...scope, holds: holds('a person typed this') }), null)
+})
+
+test('parkedDoorbell: the typed record is bounded and a doorbell typed again after a read is unread', () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'notice-gate-parked-'))
+  let clock = 1_000
+  const gate = createTerminalNoticeGate({ stateDir, now: () => clock })
+  const scope = { agentId: 'fleet:a', session: 'fleet-a' }
+  const doorbell = n => `📬 Check your inbox(). You have a message from x: ${n}`
+  for (let n = 0; n < 12; n++) { clock += 1; gate.noteNoticeSubmitted({ ...scope, harness: 'agy', text: doorbell(n), eventIds: [100 + n] }) }
+  assert.equal(gate.loadState(scope).typedNotices.length, 8)
+  assert.equal(gate.parkedDoorbell({ ...scope, holds: text => text === doorbell(0) }), null, 'the oldest records age out')
+  clock += 1
+  gate.noteInboxRead({ ...scope, harness: 'agy', eventIds: [], drainedAll: true })
+  clock += 1
+  gate.noteNoticeSubmitted({ ...scope, harness: 'agy', text: doorbell(11), eventIds: [200] })
+  assert.deepEqual(gate.parkedDoorbell({ ...scope, holds: text => text === doorbell(11) }), { text: doorbell(11), read: false },
+    'the same text typed again after the read points at mail that read never saw')
+})

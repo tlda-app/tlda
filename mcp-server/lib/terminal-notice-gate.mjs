@@ -43,6 +43,9 @@ const STATE_STALE_MS = 12 * 60 * 60 * 1000
 
 export const DEFAULT_BURST_COALESCE_MS = 2_500
 export const DEFAULT_MAX_ACKED_EVENT_IDS = 1024
+// Doorbells typed into a pane, kept after inbox() reads them so a doorbell
+// that comes back into the composer can be recognised as ours.
+const MAX_TYPED_NOTICES = 8
 
 export function isInboxNoticeText(text) {
   return typeof text === 'string' && INBOX_NOTICE_RE.test(text)
@@ -140,8 +143,30 @@ function emptyGateEntry() {
     observedPublications: [],
     drainedPublications: [],
     unconsumedNotice: null,
+    lastDrainedReadAtMs: 0,
+    typedNotices: [],
     updatedAtMs: 0,
   }
+}
+
+const typedNoticeKey = notice => `${notice.session}\0${notice.submittedAtMs}\0${notice.text}`
+
+function sanitizeTypedNotices(values) {
+  if (!Array.isArray(values)) return []
+  return values
+    .filter(n => n && typeof n === 'object' && typeof n.text === 'string' && n.text && Number.isFinite(n.submittedAtMs))
+    .map(n => ({
+      session: typeof n.session === 'string' ? n.session : '',
+      text: n.text,
+      eventIds: normalizeEventIds(n.eventIds),
+      submittedAtMs: Number(n.submittedAtMs),
+    }))
+    .slice(-MAX_TYPED_NOTICES)
+}
+
+function mergeTypedNotices(left, right) {
+  const byKey = new Map([...left, ...right].map(n => [typedNoticeKey(n), n]))
+  return [...byKey.values()].sort((x, y) => x.submittedAtMs - y.submittedAtMs).slice(-MAX_TYPED_NOTICES)
 }
 
 function sanitizeGateEntry(raw, maxAckedEventIds) {
@@ -168,6 +193,8 @@ function sanitizeGateEntry(raw, maxAckedEventIds) {
     observedPublications: strings(raw.observedPublications),
     drainedPublications: strings(raw.drainedPublications),
     unconsumedNotice: unconsumed,
+    lastDrainedReadAtMs: Number.isFinite(raw.lastDrainedReadAtMs) && raw.lastDrainedReadAtMs >= 0 ? Number(raw.lastDrainedReadAtMs) : 0,
+    typedNotices: sanitizeTypedNotices(raw.typedNotices),
     updatedAtMs: Number.isFinite(raw.updatedAtMs) ? Number(raw.updatedAtMs) : 0,
   }
 }
@@ -191,6 +218,8 @@ function mergeGateEntries(a, b, maxAckedEventIds) {
     observedPublications: mergeIds(a.observedPublications, b.observedPublications),
     drainedPublications: mergeIds(a.drainedPublications, b.drainedPublications),
     unconsumedNotice: candidates[0] || null,
+    lastDrainedReadAtMs: Math.max(a.lastDrainedReadAtMs || 0, b.lastDrainedReadAtMs || 0),
+    typedNotices: mergeTypedNotices(a.typedNotices || [], b.typedNotices || []),
     updatedAtMs: Math.max(a.updatedAtMs || 0, b.updatedAtMs || 0),
   }
 }
@@ -312,6 +341,8 @@ export function createTerminalNoticeGate({
         : state.drainedPublications,
       unconsumedNotice: stillSubmitted.length || keepPublication
         ? { ...previous, eventIds: stillSubmitted, readSeqAtSubmit: state.inboxReadSeq + 1 } : null,
+      lastDrainedReadAtMs: drainedAll ? currentMs : state.lastDrainedReadAtMs,
+      typedNotices: state.typedNotices,
       updatedAtMs: currentMs,
     }
     saveState(keys, next)
@@ -336,10 +367,35 @@ export function createTerminalNoticeGate({
         eventIds: submittedIds,
         publication,
       },
+      typedNotices: mergeTypedNotices(state.typedNotices, [{
+        session: String(session || ''),
+        text: String(text),
+        eventIds: normalizeEventIds(eventIds),
+        submittedAtMs: currentMs,
+      }]),
       updatedAtMs: currentMs,
     }
     saveState(keys, next)
     return next
+  }
+
+  // The doorbell this pane's composer holds, when it is exactly one this gate
+  // typed into that pane, and whether the mail behind it has been read.
+  // `holds(text)` is the caller's reading of its composer. A doorbell is read
+  // when inbox() acknowledged every event it carried, or a complete inbox()
+  // read ran after it was typed: either way nothing it pointed at is unread.
+  // Anything else in the composer -- a person's draft, or a doorbell with text
+  // added -- matches no record and is not ours.
+  function parkedDoorbell({ agentId = null, session = null, holds } = {}) {
+    if (!session || typeof holds !== 'function') return null
+    const { state } = loadState({ agentId, session })
+    const matches = state.typedNotices.filter(n => n.session === String(session) && holds(n.text))
+    if (!matches.length) return null
+    const acked = new Set(state.ackedEventIds)
+    const read = notice => state.lastDrainedReadAtMs >= notice.submittedAtMs
+      || (notice.eventIds.length > 0 && notice.eventIds.every(id => acked.has(id) || atOrBelowWatermark(id, state.watermarkEventId)))
+    const latest = matches.at(-1)
+    return { text: latest.text, read: matches.every(read) }
   }
 
   async function evaluateNotice({
@@ -466,6 +522,7 @@ export function createTerminalNoticeGate({
     },
     noteInboxRead,
     noteNoticeSubmitted,
+    parkedDoorbell,
     loadState: scope => loadState(scope).state,
     reset,
   }
