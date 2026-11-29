@@ -40,7 +40,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile as execFileCb } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -142,7 +142,14 @@ async function acceptNewestProposal(remote, daemonId) {
   return revision
 }
 
-test('when both trees of one project publish, neither edit is lost', async () => {
+// The two trees here share no history: each was initialised on its own, so the
+// room's accepted revision and the person's checkout have no common commit.
+// Which lineage the project keeps is an operator decision, not a sync step
+// (a7f53be03; Skip, 2026-11-29: keep refusing unrelated histories). So the
+// second publish is REFUSED, by name, with the decision it needs, and nothing
+// is lost: the browser edit stays in the document and the person's edit stays
+// in their checkout.
+test('when two trees of one project share no history, the second publish is refused by name and neither edit is lost', async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'tlda-two-trees-')))
   const { remote, checkout, room } = await projectWithTwoPublishingTrees(root)
 
@@ -150,22 +157,23 @@ test('when both trees of one project publish, neither edit is lost', async () =>
   writeFileSync(join(room, 'paper.md'), BASE.replace('bravo', 'bravo-FROM-BROWSER'))
   const roomPush = await syncFor(room, remote, 'source-room').editClusterSettled()
   assert.notEqual(roomPush?.ok, false, `the room published: ${JSON.stringify(roomPush)}`)
-  await acceptNewestProposal(remote, 'source-room')
+  const accepted = await acceptNewestProposal(remote, 'source-room')
   assert.match(await publishedText(remote), /bravo-FROM-BROWSER/,
     'the browser edit is in the document at this point')
 
-  // THE PERSON edits a DIFFERENT line in their own checkout and publishes.
-  // Nothing here is a conflict: the two edits are eight lines apart.
+  // THE PERSON edits a different line in their own, unrelated checkout.
   writeFileSync(join(checkout, 'paper.md'), BASE.replace('hotel', 'hotel-FROM-DISK'))
   const diskPush = await syncFor(checkout, remote, 'daemon-a').editClusterSettled()
-  assert.notEqual(diskPush?.ok, false, `the person published: ${JSON.stringify(diskPush)}`)
-  await acceptNewestProposal(remote, 'daemon-a')
+  assert.equal(diskPush?.ok, false, `refused: ${JSON.stringify(diskPush)}`)
+  assert.equal(diskPush.status, 'unrelated-histories')
+  assert.equal(diskPush.head, accepted, 'it names the accepted revision it could not join')
+  assert.match(diskPush.reason, new RegExp(`^paper: the accepted revision ${accepted.slice(0, 7)} shares no history with this checkout`))
+  assert.match(diskPush.reason, /Which lineage the project keeps is a decision, not a sync step: relink this checkout from the accepted revision, or republish from here deliberately\.$/)
 
-  const published = await publishedText(remote)
-  assert.match(published, /hotel-FROM-DISK/, 'the disk edit is in the document')
-  assert.match(published, /bravo-FROM-BROWSER/,
-    'AND THE BROWSER EDIT IS STILL THERE — a second tree publishing must not erase the first. '
-    + `The document now reads:\n---\n${published}---`)
+  assert.equal((await git(remote, ['rev-parse', 'refs/tlda/source/paper'])).stdout.trim(), accepted, 'the accepted head did not move')
+  assert.match(await publishedText(remote), /bravo-FROM-BROWSER/, 'the browser edit is still in the document')
+  assert.match((await git(checkout, ['show', 'HEAD:paper.md'])).stdout + readFileSync(join(checkout, 'paper.md'), 'utf8'), /hotel-FROM-DISK/,
+    'and the person\'s edit is still in their checkout')
 })
 
 test('a browser edit that is merely SLOW or HELD is not this defect', async () => {
