@@ -1354,6 +1354,25 @@ function stableTabs(retries = 5) {
 // up (or in an unknown state) is a read failure that exits nonzero, not proof
 // of no tab. Only a readable non-empty list without a match, or a browser
 // confirmed down, may report nothing-to-park with exit 0.
+// What `release` asks the page, and how its answer is said. The page's hook is
+// defined only on a `pw=1` app page (src/pills/FleetIconPill.tsx).
+export const RELEASE_FLEET_SHAPES_EVAL = 'async () => JSON.stringify(window.__tldaReleaseFleetShapes ? await window.__tldaReleaseFleetShapes() : { missing: true })'
+
+export function fleetShapeReleaseLine(evalStdout) {
+  let result = null
+  for (const line of String(evalStdout).split('\n')) {
+    const text = line.trim()
+    if (!text.startsWith('"')) continue
+    try { result = JSON.parse(JSON.parse(text)); break } catch { /* not the result line */ }
+  }
+  if (!result) return `fleet shapes: the page gave no answer to the release check (${JSON.stringify(String(evalStdout).trim().slice(0, 160))})`
+  if (result.missing) return 'fleet shapes: none removed: this page has no release hook (not a pw=1 app page, or a build before it)'
+  const where = `${result.userId} on ${result.project || 'no project'}`
+  if (!result.removed) return `fleet shapes: ${where} owned none`
+  if (!result.unconfirmed?.length) return `fleet shapes: removed ${result.removed} owned by ${where}; the server confirmed all ${result.removed} gone`
+  return `fleet shapes: removed ${result.removed} owned by ${where}, but after 15 s the server still had ${result.unconfirmed.length}: ${result.unconfirmed.join(', ')}`
+}
+
 export function releaseMissVerdict({ found, tabCount, sessionState, session }) {
   if (found) return null // caller parks; no verdict needed
   if (tabCount > 0) return { text: 'no window of mine to park', error: false, exit: 0 }
@@ -1784,8 +1803,8 @@ export async function cmdPw(args, repoRoot) {
         'tlda-dev pw — bounded shared browser pool, a private tab per agent',
         '',
         '  tlda-dev pw acquire           open my assigned shared browser + ensure my tab',
-        '  tlda-dev pw setup --project NAME  real environment, unused project, default fleet layout',
-        '  tlda-dev pw release           close my tab (browser stays up for others)',
+        '  tlda-dev pw setup --project NAME  real environment, unused project, default fleet layout (3-col; single-chat at a phone viewport)',
+        '  tlda-dev pw release           remove my session\'s fleet shapes from the project, then close my tab (browser stays up for others)',
         '  tlda-dev pw status            session state + my tab + URL',
         '  tlda-dev pw sweep             park stale/error tabs in my assigned browser',
         '  tlda-dev pw reap              close my assigned shared browser',
@@ -2019,6 +2038,11 @@ export async function cmdPw(args, repoRoot) {
         // page (reclaims its memory) and clears the marker, returning the window
         // to the pool for the next agent to claim — no churn, no new raise.
         pw(['tab-select', String(mine.index)], { stdio: 'ignore' })
+        // The session's default layout wrote fleet shapes into the project's
+        // room under this tab's fresh identity. Remove them through the page,
+        // which confirms each with the server before the tab is parked (parking
+        // cancels unsent changes).
+        console.log(fleetShapeReleaseLine(pw(['eval', RELEASE_FLEET_SHAPES_EVAL]).stdout || ''))
         pw(['goto', 'about:blank'], { stdio: 'ignore' })
         clearTouch()
         console.log(`parked my window (#${mine.index}) back to the pool`)

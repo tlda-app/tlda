@@ -405,40 +405,47 @@ export function FleetIconPill({ mainEditor }: FleetIconPillProps) {
       const ownedFleetShapeCount = mainEditor.getCurrentPageShapes().filter((shape: any) =>
         isFleetShapeForOwnerKey(shape, userId, ownerDeviceId),
       ).length
-      // A pooled-browser session is told it already has a layout, so nothing is
-      // fabricated for it.
+      // A pooled-browser session (`pw=1`, which `tlda-dev pw goto` and
+      // `pwSetupUrl` set on every URL the pool opens) is an automated session:
+      // it gets the layout a phone gets at a phone viewport, and `3-col` at any
+      // other size, which a desktop person is not given by default (Skip,
+      // 2026-11-29: "the app obviously should give a test session a layout").
       //
-      // Read the branch below rather than this line: a desktop human is given
-      // no auto layout at all, and then sees the panes they placed themselves,
-      // which persist in the room. An automated session was being handed a
-      // `3-col` nobody is ever given — so a camera pointed at this app was
-      // photographing a layout that exists for no one.
+      // The layout writes fleet shapes into the project's synced room under a
+      // fresh identity each launch (eleven launches once left sixty-six shapes
+      // in a room other people read), so `tlda-dev pw release` removes them
+      // through `__tldaReleaseFleetShapes` below before it parks the tab.
       //
-      // This does not make the pooled session equal to a person's: it is a
-      // fresh anonymous identity every launch, so it owns nothing and now gets
-      // an empty canvas, which is also not what anybody sees. Both are wrong;
-      // an absent pane is visibly absent, while a fabricated one reads as a
-      // feature. A walk that needs a pane opens it, which exercises the act.
-      //
-      // `pw=1` rather than `navigator.webdriver`, because `tlda-dev pw goto`
-      // and `pwSetupUrl` both set it on every URL the pool opens, and a browser
-      // driven some other way is not the case this is about.
-      //
-      // "Is this automated" is answered in three places — here,
-      // `src/cameraLink.ts` and `src/main.tsx` — and this one now deliberately
-      // differs from the other two, which still read
-      // `navigator.webdriver || pw === '1'`. Written down rather than unified:
-      // whoever changes what automated means should know there are three
-      // answers, and a refactor to one nobody asked for is how a fix acquires a
-      // second concept here.
-      //
-      // It also stops the debris: the layout writes six fleet shapes into the
-      // project's synced room, and an automated launch mints a fresh identity
-      // each time, so eleven launches once left sixty-six shapes under eleven
-      // identities in a room other people read.
+      // "Is this automated" is also answered in `src/cameraLink.ts` and
+      // `src/main.tsx`, both still `navigator.webdriver || pw === '1'`.
       const pooledBrowserSession = new URLSearchParams(window.location.search).get('pw') === '1'
+      if (pooledBrowserSession) {
+        // For `tlda-dev pw release`: remove this session's fleet shapes from the
+        // room and say which the server has confirmed gone. Parking the tab
+        // closes its sync client, which cancels unsent changes rather than
+        // flushing them, so each removal is confirmed by the server (404 on the
+        // shape) before release parks it.
+        ;(window as unknown as { __tldaReleaseFleetShapes?: () => Promise<unknown> }).__tldaReleaseFleetShapes = async () => {
+          const ids = mainEditor.store.allRecords()
+            .filter(record => record.typeName === 'shape' && isFleetShapeForOwnerKey(record, userId, ownerDeviceId))
+            .map(record => record.id)
+          if (ids.length) mainEditor.store.remove(ids)
+          const project = new URLSearchParams(window.location.search).get('project') || ''
+          let unconfirmed: string[] = ids.map(String)
+          const deadline = Date.now() + 15_000
+          while (unconfirmed.length && project && Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 500))
+            const still: string[] = []
+            for (const id of unconfirmed) {
+              const response = await fetch(`/api/projects/${encodeURIComponent(project)}/shapes/${encodeURIComponent(id)}`).catch(() => null)
+              if (response?.status !== 404) still.push(id)
+            }
+            unconfirmed = still
+          }
+          return { userId, deviceId: ownerDeviceId, project, removed: ids.length, unconfirmed }
+        }
+      }
       const defaultLayout = selectAutoFleetDefaultLayout({
-        explicitLayout: pooledBrowserSession,
         automatedSession: navigator.webdriver || pooledBrowserSession,
         phoneViewport: isPhoneFleetDefaultViewport({
           ...viewport,
