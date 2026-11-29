@@ -66,3 +66,22 @@ test('with no lane, Codex is read where the launch leaves it and no Claude accou
   assert.match(result.harnesses.codex.authenticated.detail || '', new RegExp(`${home}/\\.codex/auth\\.json`))
   assert.deepEqual(result.harnesses.claude.accounts, [])
 })
+
+test('asked for usage, each harness and each declared Claude account carries its own seat; unasked, none is fetched', async t => {
+  const { root, config } = lane()
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const seats = [
+    { harness: 'claude', account: null, status: 'ok', windows: [] },
+    { harness: 'claude', account: 'team', status: 'exhausted', windows: [{ name: '5h', usedPercent: 100, resetsAtMs: 1 }] },
+    { harness: 'codex', account: null, status: 'unknown', reason: 'login expired' },
+  ]
+  let collected = 0
+  const deps = { config, run, collectSeatUsage: async () => { collected++; return seats }, usageCache: collect => collect() }
+  const plain = await probeSpawnAvailability({ env: {}, deps })
+  assert.equal(collected, 0)
+  assert.equal(plain.harnesses.codex.usage, undefined)
+  const withUsage = await probeSpawnAvailability({ env: {}, usage: true, deps })
+  assert.equal(withUsage.harnesses.codex.usage.reason, 'login expired')
+  assert.equal(withUsage.harnesses.claude.usage.status, 'ok')
+  assert.deepEqual(withUsage.harnesses.claude.accounts.map(a => [a.name, a.usage?.status ?? null]), [['max', null], ['team', 'exhausted']])
+})

@@ -6,6 +6,11 @@ import { promisify } from 'node:util'
 import { listModels } from './models.mjs'
 import { readDaemonConfig, readDaemonConfigForCwd, withDaemonModelAliases } from './permission-ledger.mjs'
 import { claudeAccountTokens, codexHomeFor } from './launch-credentials.mjs'
+import { collectSeatUsage, createSeatUsageCache } from './provider-usage.mjs'
+
+// Seat usage is asked of each provider, so it is cached in this daemon's
+// memory rather than fetched on every probe.
+const seatUsage = createSeatUsageCache()
 
 const execFileP = promisify(execFile)
 const DEFAULT_TIMEOUT_MS = 2500
@@ -137,12 +142,16 @@ function resolveContextCwd({ cwd } = {}) {
   return typeof cwd === 'string' && cwd.trim() ? path.resolve(cwd) : null
 }
 
-export async function probeSpawnAvailability({ cwd = null, env = process.env, now = new Date(), deps = {} } = {}) {
+// `usage: true` adds each seat's remaining allowance (provider-usage.mjs). It
+// is asked for by the surfaces where a person or agent chooses a seat; every
+// other caller keeps the probe that reads only local state.
+export async function probeSpawnAvailability({ cwd = null, env = process.env, now = new Date(), usage = false, deps = {} } = {}) {
   const contextCwd = resolveContextCwd({ cwd })
   const daemonConfig = contextCwd ? readDaemonConfigForCwd(contextCwd) : readDaemonConfig()
   const config = deps.config ?? withDaemonModelAliases({}, daemonConfig)
   const runner = {
-    run: deps.run || ((command, args, opts = {}) => run(command, args, { ...opts, env })),
+    // A caller's own env (muse usage under the launch's XDG_CONFIG_HOME) is kept.
+    run: deps.run || ((command, args, opts = {}) => run(command, args, { ...opts, env: opts.env || env })),
   }
   const [claudePath, codexPath, goosePath, cursorPath, musePath, agyPath] = await Promise.all([
     commandPath('claude', runner),
@@ -216,6 +225,17 @@ export async function probeSpawnAvailability({ cwd = null, env = process.env, no
       available: !!(goosePath && gooseAuth.ok),
       models: modelRows('goose', config, { cursorAvailable }),
     },
+  }
+  if (usage) {
+    const seats = await (deps.usageCache || seatUsage)(() => (deps.collectSeatUsage || collectSeatUsage)({
+      config, env, museConfigHome, musePath,
+      installed: { claude: !!claudePath, codex: !!codexPath, agy: !!agyPath, muse: !!musePath },
+      deps: { run: runner.run },
+    }))
+    const of = (harness, account = null) => seats.find(s => s.harness === harness && (s.account || null) === account) || null
+    for (const kind of ['codex', 'agy', 'muse']) if (of(kind)) harnesses[kind].usage = of(kind)
+    if (of('claude')) harnesses.claude.usage = of('claude')
+    harnesses.claude.accounts = harnesses.claude.accounts.map(account => (of('claude', account.name) ? { ...account, usage: of('claude', account.name) } : account))
   }
   return {
     schema: 1,
