@@ -281,8 +281,10 @@ test('a native checkout receives a browser edit without fast-forwarding onto its
   await git(['merge-base', '--is-ancestor', next.revision, resubmitted.revision])
   assert.equal(await git(['show', `${resubmitted.buildTree}:main.qmd`]), `${text}\nNative follow-up.\n`)
 
-  // Different incoming inputs have NOT been incorporated by the author.
-  // Do not manufacture accepted ancestry for that case.
+  // Different incoming inputs the author has NOT incorporated. Since 9aa094fd8
+  // a checkout that has moved MERGES accepted inputs it lacks, as a merge
+  // commit on its branch and on disk. What still holds: no accepted ancestry
+  // is claimed for inputs until they are actually in the checkout.
   const env = { ...process.env, GIT_INDEX_FILE: join(checkout, '.git', 'unseen.index') }
   writeFileSync(join(checkout, 'new-style.txt'), 'body { color: purple; }\n')
   const newStyle = (await git(['hash-object', '-w', 'new-style.txt'])).trim()
@@ -292,12 +294,18 @@ test('a native checkout receives a browser edit without fast-forwarding onto its
   const unseenSource = (await git(['commit-tree', `${laterSource}^{tree}`, '-p', laterSource, '-p', unseenInputs,
     '-m', `Different incoming inputs\n\n${buildTreeMessageBody(unseenInputs)}`])).trim()
   await git(['push', 'tlda', `${unseenSource}:refs/tlda/source/deck`])
-  assert.equal((await sync.headChanged(unseenSource)).status, 'observed')
-  const declinedAncestry = await sync.editClusterSettled()
-  await assert.rejects(git(['merge-base', '--is-ancestor', unseenSource, declinedAncestry.revision]), error => error.code === 1)
-  assert.equal((await git(['rev-parse', 'HEAD'])).trim(), nativeHead)
-  const retainedInputs = parseBuildTreeTrailer(await git(['log', '-1', '--format=%B', declinedAncestry.revision]))
-  assert.equal(await git(['show', `${retainedInputs}:assets/style.scss`]), 'body { color: black; }\n')
+  assert.equal((await sync.headChanged(unseenSource)).status, 'merged')
+  // On disk, with the native follow-up kept, before any ancestry is claimed.
+  assert.equal(readFileSync(join(checkout, 'assets/style.scss'), 'utf8'), 'body { color: purple; }\n')
+  assert.equal(readFileSync(join(checkout, 'main.qmd'), 'utf8'), `${text}\nNative follow-up.\n`)
+  const mergeCommit = (await git(['rev-parse', 'HEAD'])).trim()
+  assert.deepEqual((await git(['log', '-1', '--format=%P', mergeCommit])).trim().split(' '), [nativeHead, unseenInputs],
+    'a merge commit of the native history and the incoming inputs, not a reparenting')
+  const claimedAncestry = await sync.editClusterSettled()
+  await git(['merge-base', '--is-ancestor', unseenSource, claimedAncestry.revision])
+  const mergedInputs = parseBuildTreeTrailer(await git(['log', '-1', '--format=%B', claimedAncestry.revision]))
+  assert.equal(await git(['show', `${mergedInputs}:assets/style.scss`]), 'body { color: purple; }\n')
+  assert.equal(await git(['show', `${mergedInputs}:main.qmd`]), `${text}\nNative follow-up.\n`)
 })
 
 test('native settle cannot replace unknown accepted build inputs with its partial checkout', async t => {
