@@ -76,7 +76,11 @@ const syncFor = (working, remote) => createGitProjectSync({
   log: { info() {}, warn() {}, error() {} },
 })
 
-test('the MECHANISM: an untracked file in a zero-commit tree is refused as empty-checkout', async () => {
+// Since e00c263cd a settle captures the untracked files its document roots
+// reference, and Skip decided on 2026-11-29 that this applies to a checkout
+// with no commits too. So the first document in a zero-commit tree becomes a
+// proposal; an untracked file the roots do not reference still stays out.
+test('in a zero-commit tree, the untracked document root is captured and nothing else is', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-room-first-writer-'))
   const { remote, working } = await roomForAProjectWithNoRevision(root)
   const sync = syncFor(working, remote)
@@ -90,27 +94,19 @@ test('the MECHANISM: an untracked file in a zero-commit tree is refused as empty
   const refs = (await git(working, ['for-each-ref', '--format=%(refname)'])).stdout.trim()
   assert.equal(refs, '', 'the branch is unborn — there was no project head to start it from')
 
-  // The editor writes its document. A room's file arrives untracked; nothing in
-  // the system git-adds for it.
+  // The editor writes its document, untracked; beside it, a file nothing references.
   writeFileSync(join(working, 'main.md'), '# paper\n\nfirst words\n')
+  writeFileSync(join(working, 'scratch-notes.md'), 'not part of the document\n')
 
   const result = await sync.editClusterSettled()
-
-  // This layer is RIGHT to refuse. `settledCommit` stages tracked changes only,
-  // so an untracked file in a zero-commit tree is an empty tree with no HEAD.
-  // Asking the sync layer to publish it would be `add -A` in a repository the
-  // app does not own, which `d60d18573` removed on purpose.
-  //
-  // So this test pins the mechanism rather than the requirement: it is WHY the
-  // room stalled, and it must keep behaving this way. The requirement — that a
-  // room's first document actually reaches the remote — is the API test below,
-  // where the room stages what it owns before queueing it.
-  assert.equal(result?.status, 'empty-checkout',
-    `nothing tracked means nothing to commit, and that is correct here: ${JSON.stringify(result)}`)
+  assert.equal(result?.status, 'SubmittedToBuildQueue', `the first document is captured: ${JSON.stringify(result)}`)
 
   const proposals = (await git(remote, ['for-each-ref', '--format=%(objectname)', 'refs/tlda/proposals/'])).stdout
     .split('\n').filter(Boolean)
-  assert.equal(proposals.length, 0, 'and nothing was published')
+  assert.equal(proposals.length, 1, 'and published once')
+  const paths = (await git(remote, ['ls-tree', '-r', '--name-only', proposals[0]])).stdout.split('\n').filter(Boolean)
+  assert.ok(paths.includes('main.md'), `the root is in it: ${JSON.stringify(paths)}`)
+  assert.ok(!paths.includes('scratch-notes.md'), `an untracked file the roots do not reference is not: ${JSON.stringify(paths)}`)
 })
 
 test('a PERSON\'s checkout with an unstaged new file is still left alone', async () => {
