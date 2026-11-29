@@ -100,3 +100,18 @@ test('prose levels: the passage is two paragraphs; the first has two sentences, 
   // A model written before sentences were recorded has no prose levels rather than wrong ones.
   assert.deepEqual(proseParts(region, leaves.map(({ sentence, ...l }) => l)), [])
 })
+
+test('"Let X be Y and let Z denote W" is two clauses, not four: a complement does not strand the verb that takes it', () => {
+  // Split at each complement, this read "Let" | "$Y_1$, $Y_0$ be potential
+  // outcomes and" | "let" | "$D ...$ denote a binary treatment.", the same with
+  // plain names for the math, so the math was never the cause.
+  for (const [text, clauses] of [
+    ['Let $Y_1$, $Y_0$ be potential outcomes and let $D \\in \\{0,1\\}$ denote a binary treatment.',
+      ['Let $Y_1$, $Y_0$ be potential outcomes', 'and let $D \\in \\{0,1\\}$ denote a binary treatment.']],
+    ['Let Alice, Bob be potential outcomes and let Carol denote a binary treatment.',
+      ['Let Alice, Bob be potential outcomes', 'and let Carol denote a binary treatment.']],
+  ]) {
+    const got = structuralLeaves(text).filter(l => l.kind === 'clause').map(l => text.slice(l.start, l.end))
+    assert.deepEqual(got, clauses)
+  }
+})

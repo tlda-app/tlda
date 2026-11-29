@@ -115,7 +115,13 @@ def vpos_to_opos(vpos, segs):
     return segs[-1][3] if segs else 0
 
 
-_CLAUSE_DEPS = {"advcl", "relcl", "ccomp", "parataxis", "csubj", "acl"}
+# Not ccomp: a complement clause is an argument of its verb, not a clause of
+# its own. Splitting at one stranded the verb that takes it: "Let $Y_1$, $Y_0$
+# be potential outcomes and let $D$ denote ..." came back as "Let" | "$Y_1$,
+# $Y_0$ be potential outcomes and" | "let" | "$D$ denote ...", and so did the
+# same sentence with plain names for the math. A complement introduced by
+# "that" or "whether" still splits, at its mark.
+_CLAUSE_DEPS = {"advcl", "relcl", "parataxis", "csubj", "acl"}
 
 
 def split(text: str):
@@ -128,8 +134,16 @@ def split(text: str):
         head_clause = tok.dep_ in _CLAUSE_DEPS and tok.pos_ in ("VERB", "AUX")
         conj_verb = tok.dep_ == "conj" and tok.pos_ in ("VERB", "AUX")
         if head_clause or conj_verb:
-            left = min((t.idx for t in tok.subtree), default=tok.idx)
-            vstarts.add(left)
+            left_tok = min(tok.subtree, key=lambda t: t.idx, default=tok)
+            # A coordinated clause begins at its coordinator: "and let $D$
+            # denote ...", not "let $D$ denote ..." after a clause ending in
+            # "and". spaCy attaches the "and" to the first conjunct, outside
+            # this subtree, so take it when it sits immediately before.
+            if conj_verb and left_tok.i > 0:
+                before = doc[left_tok.i - 1]
+                if before.dep_ == "cc" and before.head == tok.head:
+                    left_tok = before
+            vstarts.add(left_tok.idx)
         elif tok.dep_ == "mark":
             vstarts.add(tok.idx)
 
