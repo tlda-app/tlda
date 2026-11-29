@@ -673,3 +673,44 @@ test.after(async () => {
   await closeProjectStore()
   rmSync(root, { recursive: true, force: true })
 })
+
+test('a filed Markdown upload names its uploaded links by bare name, never by host or server path', async () => {
+  const { app, calls } = stubApp()
+  const dep = writeUpload('1791406522700-using-tlda.md', '# Using\n')
+  const image = writeUpload('1791406522701-plot.png', 'png')
+  const body = [
+    `- [Using](https://tlda.example${dep.url}) and [again](${dep.url}#linking)`,
+    `- ![plot](${image.url}&download=1)`,
+    '- [elsewhere](https://other.example/api/file?path=%2Fapp%2Fpersist%2Fuploads%2Fz.png)',
+    '- [outside](/api/file?path=%2Fetc%2Fpasswd) and [relative](hosting.md)',
+    '',
+  ].join('\n')
+  const upload = writeUpload('1791406522702-README.md', body)
+  const res = await postParts(app, { sourcePath: 'docs/README.md', title: 'README.md', sourceUrl: upload.url })
+  assert.equal(res.status, 200, JSON.stringify(res.body))
+  const [, , submitted] = calls.find(([op]) => op === 'submitFiles')
+  const filed = submitted.files[0].content
+  assert.equal(filed, [
+    '- [Using](/api/file?path=1791406522700-using-tlda.md) and [again](/api/file?path=1791406522700-using-tlda.md#linking)',
+    '- ![plot](/api/file?path=1791406522701-plot.png&download=1)',
+    '- [elsewhere](https://other.example/api/file?path=%2Fapp%2Fpersist%2Fuploads%2Fz.png)',
+    '- [outside](/api/file?path=%2Fetc%2Fpasswd) and [relative](hosting.md)',
+    '',
+  ].join('\n'))
+  assert.ok(!filed.includes(encodeURIComponent(uploadsDir)) && !filed.includes('tlda.example'))
+
+  // A bare name clicked from the filed copy resolves inside the upload directory.
+  const again = await postParts(stubApp().app, { sourcePath: 'using-tlda.md', title: 'using-tlda.md', sourceUrl: '/api/file?path=1791406522700-using-tlda.md' })
+  assert.equal(again.status, 200, JSON.stringify(again.body))
+  assert.equal(again.body.projectPath, '1791406522700-using-tlda.md')
+  const escape = await postParts(stubApp().app, { sourcePath: 'x.md', title: 'x.md', sourceUrl: '/api/file?path=..' })
+  assert.notEqual(escape.status, 200)
+})
+
+test('/api/file reads a bare upload name inside the upload directory and nothing outside it', async () => {
+  const { resolveUploadPath, RESOLVED_UPLOAD_DIR } = await import('../server/routes/fleet.mjs')
+  const inside = p => p.startsWith(`${RESOLVED_UPLOAD_DIR}/`)
+  assert.equal(resolveUploadPath('1791406522700-using-tlda.md'), join(RESOLVED_UPLOAD_DIR, '1791406522700-using-tlda.md'))
+  assert.equal(resolveUploadPath(join(uploadsDir, 'a.md')), join(RESOLVED_UPLOAD_DIR, 'a.md'))
+  for (const escape of ['..', '../x.md', 'sub/../../x.md', '/etc/passwd', '.']) assert.equal(inside(resolveUploadPath(escape)), false, escape)
+})

@@ -27,7 +27,7 @@ import { join, basename, dirname, resolve, sep, isAbsolute } from 'path'
 import { promisify, isDeepStrictEqual } from 'util'
 import { configuredReadToken, requireRead, requireOperatorWrite } from '../lib/auth.mjs'
 import { requireTeachingOperation, teachingOverrideFromRequest } from '../../shared/teaching-guard.mjs'
-import { RESOLVED_UPLOAD_DIR } from './fleet.mjs'
+import { RESOLVED_UPLOAD_DIR, bareUploadLinks, resolveUploadPath } from './fleet.mjs'
 import { roomAccessFor } from '../lib/room-access.mjs'
 import {
   createProject, readProject, updateProject, listProjects, addProjectDocumentRoot,
@@ -835,11 +835,15 @@ async function addClickedAttachment(req, name, body) {
   const parsed = new URL(String(body?.sourceUrl || ''), 'https://tlda.invalid')
   const uploadPath = parsed.pathname === '/api/file' && parsed.searchParams.get('path')
   if (!uploadPath) throw new Error(`${name}: clicked file has no uploaded attachment URL`)
-  const upload = resolve(uploadPath)
+  const upload = resolveUploadPath(uploadPath)
   if (!upload.startsWith(`${RESOLVED_UPLOAD_DIR}${sep}`)) throw new Error(`${name}: clicked file is outside the upload directory`)
   const projectPath = basename(upload)
   if (projectPath.startsWith('.') || !/\.(md|markdown|lean)$/i.test(projectPath)) throw new Error(`${name}: clicked attachment is not a Markdown or Lean document`)
-  return fileClickedDocument(req, name, projectPath, () => readFile(upload, 'utf8'))
+  const markdown = /\.(md|markdown)$/i.test(projectPath)
+  return fileClickedDocument(req, name, projectPath, async () => {
+    const text = await readFile(upload, 'utf8')
+    return markdown ? bareUploadLinks(text) : text
+  })
 }
 
 // The bytes of a path as its sender meant it: the same read the
@@ -1125,7 +1129,7 @@ router.post('/:name/parts/transient', requireOperatorWrite, async (req, res) => 
     } else {
       const parsed = new URL(String(req.body?.sourceUrl || ''), 'https://tlda.invalid')
       const uploadPath = parsed.pathname === '/api/file' && parsed.searchParams.get('path')
-      const upload = uploadPath ? resolve(uploadPath) : ''
+      const upload = uploadPath ? resolveUploadPath(uploadPath) : ''
       if (!upload.startsWith(`${RESOLVED_UPLOAD_DIR}${sep}`) || !/\.(md|markdown|lean)$/i.test(upload)) {
         return res.status(400).json({ ok: false, error: `${name}: a transient part needs a shared Markdown or Lean upload or project document` })
       }

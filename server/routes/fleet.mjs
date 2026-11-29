@@ -82,6 +82,26 @@ const UPLOAD_DIR = loadServerConfig().uploadDir ||
 // writes to the SAME dir as /api/upload instead of an ephemeral container path
 // that Fly wipes on every deploy.
 export const RESOLVED_UPLOAD_DIR = path.resolve(UPLOAD_DIR)
+
+// An /api/file `path`: an absolute path, or a bare upload name, which names a
+// file in the upload directory. The bare form keeps the server's filesystem
+// path out of anything that stores the link.
+export function resolveUploadPath(value) {
+  const name = String(value || '')
+  return /^[^/\\]+$/.test(name) ? path.resolve(RESOLVED_UPLOAD_DIR, name) : path.resolve(name)
+}
+
+// This server's own upload links, absolute or server-relative, rewritten to
+// the bare-name form. A filed copy of a shared Markdown file then carries no
+// host name and no server path; /api/file resolves the name when it is served.
+export function bareUploadLinks(text) {
+  return String(text).replace(/(?:https?:\/\/[^\s()<>"'\]]+)?\/api\/file\?path=([^\s()<>"'&#\]]+)/g, (link, encoded) => {
+    let resolved
+    try { resolved = resolveUploadPath(decodeURIComponent(encoded)) } catch { return link }
+    if (!resolved.startsWith(`${RESOLVED_UPLOAD_DIR}${path.sep}`)) return link
+    return `/api/file?path=${encodeURIComponent(path.basename(resolved))}`
+  })
+}
 const MY_TASK_TASK_LIMIT = 20
 const MY_TASK_DELIVERY_LIMIT = 50
 const pendingShareTargetUploads = new Map()
@@ -811,7 +831,7 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
     const filePath = req.query.path
     if (!filePath) { res.status(400).send('Missing path'); return }
     try {
-      const resolved = path.resolve(filePath)
+      const resolved = resolveUploadPath(filePath)
       const inUploadDir = resolved === RESOLVED_UPLOAD_DIR ||
         resolved.startsWith(`${RESOLVED_UPLOAD_DIR}${path.sep}`)
       if (!inUploadDir) {
