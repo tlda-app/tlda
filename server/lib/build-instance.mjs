@@ -182,12 +182,14 @@ export async function cloneTree(from, into) {
   // failure in a bare `catch` — claiming the throw below reported it, which it
   // does not. Let the owner do its job.
   try {
-    await execFileAsync('cp', ['-Rc', from, into])
+    // `-p`: the clone keeps each file's mtime, which `ensure()` compares
+    // (a page SVG is stale when its DVI is newer). See tree-clone.mjs.
+    await execFileAsync('cp', ['-Rcp', from, into])
     return
   } catch (error) {
     if (!isCloneFlagUnsupported(error)) throw cloneFailure(from, into, error, false)
     try {
-      await execFileAsync('cp', ['--reflink=auto', '-RP', from, into])
+      await execFileAsync('cp', ['--reflink=auto', '-RPp', from, into])
       return
     } catch (retryError) {
       throw cloneFailure(from, into, retryError, true)

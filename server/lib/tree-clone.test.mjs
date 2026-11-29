@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { lstatSync, mkdtempSync, mkdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdtempSync, mkdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -128,6 +128,38 @@ test('linkTree seeds hard links and re-creates symlinks', async () => {
     const link = join(dest, 'static', 'book', 'page.html')
     assert.equal(lstatSync(link).isSymbolicLink(), true)
     assert.equal(readlinkSync(link), '../../app/book/page.html')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+// A page SVG is stale for ensure() when its DVI is newer. A clone that stamps
+// every file with the copy time can invert that order and re-render every page.
+function producedInOrder() {
+  const root = mkdtempSync(join(tmpdir(), 'tree-clone-mtime-'))
+  const src = join(root, 'src')
+  mkdirSync(src)
+  writeFileSync(join(src, 'paper.dvi'), 'dvi')
+  for (let page = 1; page <= 40; page++) writeFileSync(join(src, `paper-page-${page}.svg`), `page ${page}`)
+  const dvi = new Date('2026-01-01T00:00:00Z'), svg = new Date('2026-01-01T00:00:05Z')
+  utimesSync(join(src, 'paper.dvi'), dvi, dvi)
+  for (let page = 1; page <= 40; page++) utimesSync(join(src, `paper-page-${page}.svg`), svg, svg)
+  return { root, src }
+}
+function staleClonedPages(dest) {
+  const dvi = statSync(join(dest, 'paper.dvi')).mtimeMs
+  return Array.from({ length: 40 }, (_, i) => statSync(join(dest, `paper-page-${i + 1}.svg`)).mtimeMs).filter(t => t < dvi).length
+}
+
+test('cloneTree and copyTreeFallback keep each file\'s mtime, so cloned pages stay newer than their DVI', async () => {
+  const { root, src } = producedInOrder()
+  try {
+    for (const [name, copy] of [['cloneTree', cloneTree], ['copyTreeFallback', copyTreeFallback]]) {
+      const dest = join(root, name)
+      await copy(src, dest)
+      assert.equal(statSync(join(dest, 'paper.dvi')).mtimeMs, statSync(join(src, 'paper.dvi')).mtimeMs, name)
+      assert.equal(staleClonedPages(dest), 0, `${name}: no cloned page is older than its DVI`)
+    }
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { chmod, copyFile, link, lstat, mkdir, readdir, readlink, rm, symlink } from 'node:fs/promises'
+import { chmod, copyFile, link, lstat, mkdir, readdir, readlink, rm, symlink, utimes } from 'node:fs/promises'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 
@@ -63,10 +63,12 @@ export async function cloneTree(src, dest) {
     throw new Error(`cloneTree refuses to copy over an existing path: ${dest}`)
   }
   // Tier 1: the reflink attempt. `-P` on every `cp` tier: links are data,
-  // never followed.
+  // never followed. `-p` on every tier: a clone keeps each file's mtime, so
+  // `ensure()`'s make-like staleness (a page SVG against its DVI) reads the
+  // order the files were produced in, not the order `cp` happened to copy them.
   const attemptArgs = process.platform === 'darwin'
-    ? ['-cRP', src, dest]
-    : ['--reflink=always', '-RP', src, dest]
+    ? ['-cRPp', src, dest]
+    : ['--reflink=always', '-RPp', src, dest]
   const attempt = await runCp(attemptArgs)
   if (attempt.ok && existsSync(dest)) return { method: 'clone', fallbackReason: null }
   // A failed tier can leave a partial `dest`, and the next `cp -RP` answers
@@ -76,7 +78,7 @@ export async function cloneTree(src, dest) {
   // Tier 2: a plain byte copy at C speed. This is the tier Fly always takes
   // (overlayfs cannot reflink); it preserves links, modes, and dangling
   // links alike, with no Node version anywhere in it.
-  const plain = await runCp(['-RP', src, dest])
+  const plain = await runCp(['-RPp', src, dest])
   if (plain.ok && existsSync(dest)) {
     return { method: 'copy', fallbackReason: attempt.reason }
   }
@@ -118,6 +120,7 @@ export async function copyTreeFallback(src, dest) {
   if (stat.isFile()) {
     await copyFile(src, dest)
     await chmod(dest, stat.mode).catch(() => {})
+    await utimes(dest, stat.atime, stat.mtime)
     return
   }
   throw new Error(`copyTreeFallback refuses to copy non-file ${src}`)
