@@ -11,6 +11,7 @@ import { pretty_name_plain_text } from '../../shared/pretty_name.mjs'
 import { normalizeChatDisplayMathDelimiters } from '../../shared/chat-math-normalize.mjs'
 import { rewriteBareLocalPaths } from '../../shared/chat-local-link-safety.mjs'
 import { parseDocPlace } from '../../shared/doc-place.mjs'
+import { foldsPast } from '../../shared/chat-fold.mjs'
 // Utility functions. Agent lookups read from fleet-data directly.
 
 const _tldaToken = null // was from state.mjs (removed)
@@ -297,7 +298,7 @@ export function renderMarkdown(html, extraMacros) {
     code = code.replace(/^\n|\n$/g, '')
     const lang = detectLang(langHint, code)
     const lineCount = code.split('\n').length
-    const shouldFold = lineCount > 10
+    const shouldFold = foldsPast(lineCount, 10)
     const highlighted = (!shouldFold && lang) ? highlightSyntax(code, lang) : esc(code)
     const langLabel = (lang || langHint)
 

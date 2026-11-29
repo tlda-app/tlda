@@ -24,6 +24,7 @@ import { isDelegationHelpCall } from '../../shared/activity-tool-classification.
 import { delegateHelpMarkdown } from '../../shared/spawn-model-validation.mjs'
 import { normalizeChatDisplayMathDelimiters } from '../../shared/chat-math-normalize.mjs'
 import { formatShellCommand } from './format-shell-command.mjs'
+import { foldsPast } from '../../shared/chat-fold.mjs'
 import { isFullyMarked } from '../../shared/terminal-system-markers.mjs'
 import { log } from '../logger.ts'
 
@@ -278,7 +279,7 @@ export function foldCollapseShell(kind) {
 function renderMarkdownBlock(label, text, ctx, { fold = true } = {}) {
   const lines = String(text || '').split('\n')
   const h = ctx?.foldHeights?.toolMarkdown ?? 12
-  const shouldFold = fold && h > 0 && lines.length > h
+  const shouldFold = fold && foldsPast(lines.length, h)
   const maxH = shouldFold ? `max-height:${(h * 1.4).toFixed(1)}em;` : ''
   const foldStyle = shouldFold ? ` style="${maxH}"` : ''
   const foldCls = shouldFold ? ' code-collapsed' : ''
@@ -623,7 +624,7 @@ export function renderTaskCallCard(call, ctx, { expanded = false, details = fals
     : `Current owner: ${task?.agent ? label(task.agent) : loading ? 'loading…' : 'unavailable'}`
   const text = call.body || (loading ? 'Loading the message…' : call.input.file ? 'Message unavailable.' : 'No message supplied.')
   const body = resolveInlineAttachments(text, call.attachments, ctx.renderMarkdown || (value => value))
-  const long = text.split('\n').length > 12 || text.length > 800
+  const long = foldsPast(text.split('\n').length, 12) || text.length > 800
   const folded = long && !expanded
   const detail = `${call.toolName}\n${JSON.stringify(call.input, null, 2)}${call.result ? `\n\n${call.result}` : ''}${call.taskId ? `\n\nTask: ${call.taskId}` : ''}`
   return `<div class="tool-line tool-pretty-result task-call-card" data-tool-name="${esc(call.toolName)}"${call.callId ? ` data-tool-id="${esc(call.callId)}"` : ''}>`
@@ -1047,7 +1048,7 @@ export function renderEditDiff(input, ctx, opts = {}) {
     (input.new_string.match(/\n/g) || []).length + 1,
   )
   const h = ctx?.foldHeights?.diff ?? 0
-  const shouldFold = h > 0 && lineCount > h
+  const shouldFold = foldsPast(lineCount, h)
   const foldCls = shouldFold ? ' code-collapsed' : ''
   const foldStyle = shouldFold ? ` style="max-height:${(h * 1.4).toFixed(1)}em"` : ''
   const toggleHtml = shouldFold
@@ -1156,7 +1157,7 @@ export function renderUnifiedEditDiff(input, ctx, opts = {}) {
   }
   const lineCount = Math.max(lines.length, 1)
   const h = ctx?.foldHeights?.diff ?? 0
-  const shouldFold = h > 0 && lineCount > h
+  const shouldFold = foldsPast(lineCount, h)
   const foldCls = shouldFold ? ' code-collapsed' : ''
   const foldStyle = shouldFold ? ` style="max-height:${(h * 1.4).toFixed(1)}em"` : ''
   const toggleHtml = shouldFold
@@ -1203,7 +1204,7 @@ export function renderCodeCard(toolName, input, ctx) {
     const escaped = esc(cmd)
     const highlighted = highlightSyntax(escaped, 'bash')
     const h = ctx?.foldHeights?.bash ?? 10
-    const shouldFold = h > 0 && lines.length > h
+    const shouldFold = foldsPast(lines.length, h)
     const foldClass = shouldFold ? ' code-collapsed' : ''
     const foldStyle = shouldFold ? ` style="max-height:${(h * 1.4).toFixed(1)}em"` : ''
     const toggleHtml = shouldFold
@@ -1226,7 +1227,7 @@ export function renderCodeCard(toolName, input, ctx) {
     const escaped = esc(content)
     if (isTex) {
       const h = ctx?.foldHeights?.write ?? 10
-      const shouldFold = h > 0 && lines.length > h
+      const shouldFold = foldsPast(lines.length, h)
       const foldStyle = shouldFold ? ` style="max-height:${(h * 1.4).toFixed(1)}em"` : ''
       const name = filePath.split('/').pop() || 'file.tex'
       const uid = stableId('tex-write', filePath, content)
@@ -1247,7 +1248,7 @@ export function renderCodeCard(toolName, input, ctx) {
       const name = filePath.split('/').pop() || 'file.md'
       const chipClass = isScratch ? 'md-file-card scratch-card' : 'md-file-card'
       const h = ctx?.foldHeights?.md ?? 0
-      const shouldFold = h > 0 && lines.length > h
+      const shouldFold = foldsPast(lines.length, h)
       const maxH = shouldFold ? `max-height:${(h * 1.4).toFixed(1)}em;` : ''
       const foldStyle = shouldFold ? ` style="${maxH}"` : ''
       const toggleHtml = shouldFold
@@ -1263,7 +1264,7 @@ export function renderCodeCard(toolName, input, ctx) {
     </div>`
     }
     const h = ctx?.foldHeights?.write ?? 10
-    const shouldFold = h > 0 && lines.length > h
+    const shouldFold = foldsPast(lines.length, h)
     const highlighted = (!shouldFold && lang) ? highlightSyntax(escaped, lang) : escaped
     const foldClass = shouldFold ? ' code-collapsed' : ''
     const foldStyle = shouldFold ? ` style="max-height:${(h * 1.4).toFixed(1)}em"` : ''
