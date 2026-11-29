@@ -53,6 +53,7 @@ import { observedTerminalReport } from '../shared/observed-terminal.mjs'
 import './lib/observability/otel-node.mjs'
 import express from 'express'
 import { appAssetCacheControl, precompressedAssets } from './lib/app-assets.mjs'
+import { gzipHtmlResponses } from './lib/gzip-html-responses.mjs'
 import { createServer } from 'http'
 import { createServer as createHttpsServer } from 'https'
 import { createSecureContext } from 'tls'
@@ -6323,6 +6324,9 @@ app.post('/api/projects/:name/rename', requireOperatorWrite, express.json(), asy
     res.status(409).json({ ok: false, error: error.message, resumable: error.resumable === true, ...(error.phase ? { phase: error.phase, report: error.report } : {}) })
   }
 })
+
+// Every /docs HTML page assembled per request goes out gzipped (gzip-html-responses.mjs).
+app.use('/docs', gzipHtmlResponses)
 
 // A renamed project's former name: reads redirect to the current name,
 // writes are refused naming it (former-name-routes.mjs).
