@@ -1300,6 +1300,21 @@ export function createGitProjectSync({
     }
   }
 
+  // The newest commit on `inputs`' history, after its merge base with `head`,
+  // whose tree is already on `head`'s history: inputs this checkout holds
+  // under a different checkpoint commit. Null when there is none.
+  async function heldCheckpoint(head, inputs) {
+    let common
+    try { common = (await git(['merge-base', inputs, head])).stdout.trim() }
+    catch (error) { if (error.code === 1) return null; throw error }
+    const heldTrees = new Set((await git(['log', '--format=%T', `${common}..${head}`])).stdout.trim().split('\n').filter(Boolean))
+    for (const line of (await git(['log', '--format=%H %T', `${common}..${inputs}`])).stdout.trim().split('\n').filter(Boolean)) {
+      const [commit, tree] = line.split(' ')
+      if (heldTrees.has(tree)) return commit
+    }
+    return null
+  }
+
   async function containsBuildInputs(settled, inputs) {
     if (await isAncestor(inputs, settled)) return true
     // Independent room checkpoints can name distinct commits of identical
@@ -1498,9 +1513,9 @@ export function createGitProjectSync({
    * for any file both sides touched -- a report that is not about conflicts at
    * all and reads as one.
    */
-  async function combineWithAcceptedHead(accepted, revision) {
+  async function combineWithAcceptedHead(accepted, revision, { mergeBase = null } = {}) {
     try {
-      const result = await git(['merge-tree', '--write-tree', accepted, revision])
+      const result = await git(['merge-tree', '--write-tree', ...(mergeBase ? [`--merge-base=${mergeBase}`] : []), accepted, revision])
       const tree = String(result.stdout || '').trim().split('\n')[0]
       // THROWN, never returned as a conflict. Exit 0 means git merged the two
       // cleanly, so output that is not a tree id is this code being wrong --
@@ -2599,7 +2614,16 @@ export function createGitProjectSync({
       return null
     }
     if (await isAncestor(inputs, head)) return null
-    const merge = await combineWithAcceptedHead(inputs, head)
+    // Inputs can arrive under a new checkpoint commit whose tree, or an
+    // ancestor's, the checkout already holds (another accepted revision of
+    // unchanged inputs). Merged against git's merge base, the older base those
+    // checkpoints sit on, the person's later edits are set against edits they
+    // already hold and reported as a conflict. The newest checkpoint they hold
+    // is the base: the merge is then about what is new. When that is the
+    // inputs themselves there is nothing to merge.
+    const held = await heldCheckpoint(head, inputs)
+    if (held === inputs) return null
+    const merge = await combineWithAcceptedHead(inputs, head, held ? { mergeBase: held } : {})
     if (!merge.ok) {
       if (merge.status === 'unrelated-histories') {
         return {
