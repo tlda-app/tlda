@@ -289,6 +289,9 @@ async function applyOpened(press: (el: Element) => Promise<void>, settle: (pred:
   await press(document.querySelector('.ol-apply')!)
   await settle(() => Boolean(document.querySelector('.ol-opened-applied') || document.querySelector('.ol-opened-error')), 'the apply')
   assert.equal(document.querySelector('.ol-opened-error')?.textContent ?? null, null, 'the apply is accepted')
+  // What the person sees until the model re-derived at the new head arrives:
+  // the outline says it is being read again, and nothing in it opens.
+  await settle(() => !document.querySelector('.ol-refreshing'), 'the outline read at the revision just written')
 }
 
 const closeOpened = (press: (el: Element) => Promise<void>) => press(document.querySelector('.ol-opened [title="Close"]')!)
@@ -318,6 +321,15 @@ test('the same outline takes a second edit after apply and undo: apply → undo 
 
 test('the same outline takes the next edit after an apply: a sentence, then a term past it, both accepted and both kept', async (t) => {
   const { accepted, settle, press, textarea, type } = await mount(t, CHOSEN_DEPTH_PAPER, PASSAGE_SPAN)
+  // A loaded server: every outline reload after the first takes a while to
+  // arrive. A term opened before the reload pinned the revision before the
+  // sentence's apply, and its preview was refused with "reopen the span".
+  const served = globalThis.fetch
+  let modelReads = 0
+  globalThis.fetch = (async (input: any, init?: any) => {
+    if (String(input).includes('/outline-model?') && ++modelReads > 1) await new Promise(r => setTimeout(r, 400))
+    return served(input, init)
+  }) as typeof fetch
   const src = CHOSEN_DEPTH_PAPER['main.tex']
   const term = "\\tfrac{h^2}{2} f''(x)\\int u^2K(u)\\,du"
   const edited = "\\tfrac{h^2}{2}\\mu_2(K) f''(x)"

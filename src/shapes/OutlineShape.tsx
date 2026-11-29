@@ -77,6 +77,15 @@ export function OutlineComponent({ shape }: { shape: any }) {
   // Chosen depth: the model's display parts, and the one token opened for editing.
   const [depth, setDepth] = useState<DepthModel | null>(null)
   const [opened, setOpened] = useState<Opened | null>(null)
+  // True from an opened-token apply or undo until the model re-derived at the
+  // head it wrote has loaded. Until then the displayed model is the one before
+  // the edit: a token opened from it would pin the old revision and its preview
+  // would be refused, so nothing opens while this is set.
+  const [refreshing, setRefreshing] = useState(false)
+  const openFrom = (open: OpenSpec, text: string, what?: string) => {
+    if (refreshing) return
+    setOpened(openToken(open, text, depth, what))
+  }
 
   // `keepOpened` is the refresh after an opened-token apply or undo: the server
   // has re-derived the model at the new head, so the next opened token must be
@@ -91,11 +100,12 @@ export function OutlineComponent({ shape }: { shape: any }) {
         setRows(parseOutlineMd(j.markdown || ''))
         setDepth({ revision: j.revision || null, displays: Array.isArray(j.displays) ? j.displays : [], prose: Array.isArray(j.prose) ? j.prose : [] })
         if (!keepOpened) setOpened(null)
+        setRefreshing(false)
         setStatus('ready')
         setDirty(false)
         setApply(null)
       })
-      .catch((e) => { setStatus('error'); setErrMsg(String(e?.message || e)) })
+      .catch((e) => { setRefreshing(false); setStatus('error'); setErrMsg(String(e?.message || e)) })
   }, [doc, slug])
 
   useEffect(() => { load() }, [load])
@@ -222,6 +232,7 @@ export function OutlineComponent({ shape }: { shape: any }) {
         {/* body */}
         <div style={{ flex: 1, overflow: 'auto', padding: view === 'md' ? 0 : '4px 0' }}>
           {status === 'loading' && <div style={{ padding: 12, color: dim }}>loading…</div>}
+          {refreshing && <div className="ol-refreshing" style={{ padding: '4px 12px', color: dim, fontSize: 11 }}>reading the outline at the revision just written…</div>}
           {status === 'error' && <div style={{ padding: 12, color: '#c55' }}>no outline model for this slug<br /><span style={{ fontSize: 11, opacity: 0.7 }}>{errMsg}</span></div>}
 
           {status === 'ready' && view === 'outline' && (
@@ -268,7 +279,7 @@ export function OutlineComponent({ shape }: { shape: any }) {
                     </span>
                     {r.id && r.kind === 'clause' && (
                       <span className="ol-handle ol-open" style={{ ...hoverShow, cursor: 'pointer', color: dim, fontSize: 11 }}
-                        onPointerDown={(e) => { stopEventPropagation(e); setOpened(openToken({ leaf: r.id! }, r.body, depth)) }}
+                        onPointerDown={(e) => { stopEventPropagation(e); openFrom({ leaf: r.id! }, r.body) }}
                         title="Open this clause to edit it">open</span>
                     )}
                     {/* row actions */}
@@ -279,7 +290,7 @@ export function OutlineComponent({ shape }: { shape: any }) {
                   </div>
                   {r.id && r.kind === 'display' && (
                     <DisplayParts display={depth?.displays.find((d) => d.leaf === r.id)} level={r.level}
-                      onOpen={(open, text) => setOpened(openToken(open, text, depth))} />
+                      onOpen={(open, text) => openFrom(open, text)} />
                   )}
                 </div>
               ))}
@@ -289,7 +300,7 @@ export function OutlineComponent({ shape }: { shape: any }) {
           )}
 
           {status === 'ready' && view === 'depth' && (
-            <DepthView depth={depth} rows={rows} onOpen={(open, text, what) => setOpened(openToken(open, text, depth, what))} />
+            <DepthView depth={depth} rows={rows} onOpen={(open, text, what) => openFrom(open, text, what)} />
           )}
 
           {status === 'ready' && view === 'md' && (
@@ -298,7 +309,7 @@ export function OutlineComponent({ shape }: { shape: any }) {
         </div>
 
         {opened && status === 'ready' && (
-          <OpenedPanel doc={doc} slug={slug} opened={opened} setOpened={setOpened} onWritten={() => load(true)} />
+          <OpenedPanel doc={doc} slug={slug} opened={opened} setOpened={setOpened} onWritten={() => { setRefreshing(true); load(true) }} />
         )}
 
         {/* footer / apply */}
