@@ -29,6 +29,7 @@ import { diffWords, extractFlatWords } from './wordDiff'
 import { getViewerId } from './useYjsSync'
 import { htmlPageReloadUrl } from './html-page-navigation-helpers'
 import { watchHtmlPageReload, remapOnLateHtmlLoad, cancelHtmlReloadWatches, type HtmlReloadWatch } from './htmlReloadWatch'
+import { reloadVisibleFirst } from './reloadVisibleFirst'
 import { FORMATS_WITH_OWN_PAGE_INFO, HTML_PAGE_FORMATS } from '../shared/document-formats.mjs'
 import { captureDeckClusterAnchorPositions, resolveAnnotationSourceAnchor, type AnnotationSourceAnchor } from './annotationSourceAnchor'
 import { fetchCachedSvgPage } from './pageSvgCache'
@@ -482,6 +483,7 @@ async function reloadHtmlPages(editor: Editor, document: SvgDocument, requestRel
   const puts: DeckReloadPut[] = []
   let refreshed = 0
   const records: unknown[] = editor.store.allRecords()
+  const due: Array<{ shape: { id: TLShapeId }; currentUrl: string }> = []
   for (const record of records) {
     if (!isHtmlPageShapeRecord(record)) continue
     const shape = record
@@ -492,7 +494,17 @@ async function reloadHtmlPages(editor: Editor, document: SvgDocument, requestRel
     if (!pageShapeIds.has(shape.id) && !isCurrentProjectPreview && !isWritingView) continue
     const currentUrl = shape.props.url
     if (!currentUrl) continue
-
+    due.push({ shape, currentUrl })
+  }
+  // On-screen frames first (reloadVisibleFirst.ts). Measured on r45-deck-copy:
+  // the visible deck's new slide appeared 2.4-5.0 s after its reload began,
+  // while the hidden writing frame loaded beside it.
+  const view = editor.getViewportPageBounds()
+  const onScreen = (id: TLShapeId) => {
+    const bounds = editor.getShapePageBounds(id)
+    return !bounds || bounds.collides(view)
+  }
+  const put = ({ shape, currentUrl }: { shape: { id: TLShapeId }; currentUrl: string }) => {
     // Subscribe to the document we are about to request, BEFORE requesting it.
     // Both halves matter: after the mutation the load can fire unobserved, and
     // keying on the url is what stops an earlier navigation's load from
@@ -507,6 +519,12 @@ async function reloadHtmlPages(editor: Editor, document: SvgDocument, requestRel
     puts.push({ shapeId: shape.id, token: nextUrl.match(/_tldaReload=(\d+)/)?.[1] ?? null })
     refreshed += 1
   }
+  await reloadVisibleFirst(due, {
+    onScreen: entry => onScreen(entry.shape.id),
+    put: entry => { put(entry); return watches[watches.length - 1] },
+    settled: watch => watch.bounded,
+    stillWanted: () => !editor.isDisposed && isCurrent?.() !== false,
+  })
   const tPuts = deckReloadNowMs()
 
   console.log(`[Reload] Refreshed ${refreshed} html-page iframe(s)`)
