@@ -91,7 +91,7 @@ test('an index replacement arriving during a check is checked afterwards', async
   assert.equal(checks, 2)
 })
 
-test('an empty revision with object document roots captures its first staged document', async t => {
+test('an empty revision with object document roots captures its first document', async t => {
   const directory = await mkdtemp(path.join(tmpdir(), 'tlda-object-root-index-'))
   let manager
   t.after(async () => { await manager?.closeAll(); await rm(directory, { recursive: true, force: true }) })
@@ -108,10 +108,14 @@ test('an empty revision with object document roots captures its first staged doc
     log: { info() {}, warn: value => warnings.push(value), error: value => warnings.push(value) },
   })
   manager.bindSource('item', checkout, { documentRoots: [{ path: 'main.md', format: 'markdown' }] })
+  // Since e00c263cd a settle captures the untracked files its roots reference,
+  // and Skip decided on 2026-11-29 that this holds for a checkout with no
+  // commits too: the first document is captured at startup, with no `git add`.
+  // The object roots must still be read as paths (the crash this test caught
+  // said "Received an instance of Object").
   await manager.sync([{ name: 'item', mainFile: 'main.md' }])
-  assert.equal(await git(checkout, ['for-each-ref', '--format=%(objectname)', 'refs/tlda/project/item']), '', 'control: initial revision and membership are empty')
-  await git(checkout, ['add', 'main.md'])
   await until(() => submissions.length > 0 || warnings.some(value => value.includes('Received an instance of Object')))
+  assert.equal(await git(checkout, ['diff', '--cached', '--name-only']), '', 'nothing was left staged for the person')
   assert.ok(submissions.length > 0, warnings.join('\n'))
   const revision = await git(checkout, ['rev-parse', 'refs/tlda/project/item'])
   assert.equal(await git(checkout, ['show', `${revision}:main.md`]), 'First document')
