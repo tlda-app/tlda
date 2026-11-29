@@ -5,6 +5,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { listModels } from './models.mjs'
 import { readDaemonConfig, readDaemonConfigForCwd, withDaemonModelAliases } from './permission-ledger.mjs'
+import { claudeAccountTokens, codexHomeFor } from './launch-credentials.mjs'
 
 const execFileP = promisify(execFile)
 const DEFAULT_TIMEOUT_MS = 2500
@@ -43,7 +44,7 @@ async function commandPath(command, deps) {
   return r.ok ? r.stdout.trim().split('\n')[0] || null : null
 }
 
-function hasCodexAuth(authFile = path.join(os.homedir(), '.codex', 'auth.json')) {
+function hasCodexAuth(authFile) {
   let parsed
   try {
     parsed = JSON.parse(fs.readFileSync(authFile, 'utf8'))
@@ -60,6 +61,24 @@ function hasMuseAuth(authFile) {
     return auth.providers?.meta?.storage ? okResult({ authFile }) : failResult('not-authenticated')
   } catch (e) {
     return failResult(e.code === 'ENOENT' ? 'not-authenticated' : 'auth-unreadable')
+  }
+}
+
+// Each declared account a Claude launch can select, readable or not, so a
+// chooser can say why one cannot bill instead of leaving it out. The test is
+// the one the launch applies before it bills an account: its token file holds
+// a token (claude-center.mjs accountToken).
+function claudeAccountAuth(config, readFile) {
+  const { accounts, error } = claudeAccountTokens(config)
+  if (error) return { accounts: [], error }
+  return {
+    accounts: accounts.map(({ name, token }) => {
+      let held = ''
+      try { held = String(readFile(token)).trim() } catch (e) {
+        return { name, ...failResult(e.code === 'ENOENT' ? 'not-authenticated' : 'auth-unreadable', `no OAuth token readable at ${token}`) }
+      }
+      return held ? { name, ...okResult({ tokenFile: token }) } : { name, ...failResult('not-authenticated', `the token file ${token} is empty`) }
+    }),
   }
 }
 
@@ -137,7 +156,9 @@ export async function probeSpawnAvailability({ cwd = null, env = process.env, no
     claudePath ? hasClaudeAuth(runner) : Promise.resolve(failResult('binary-missing')),
     goosePath ? hasGooseAuth(runner) : Promise.resolve(failResult('binary-missing')),
   ])
-  const codexAuth = codexPath ? hasCodexAuth(deps.codexAuthFile) : failResult('binary-missing')
+  // The login a Codex launch from this config reads: its lane's CODEX_HOME.
+  const codexAuth = codexPath ? hasCodexAuth(deps.codexAuthFile || path.join(codexHomeFor(config, env), 'auth.json')) : failResult('binary-missing')
+  const claudeAccountsAuth = claudeAccountAuth(config, deps.readFile || (file => fs.readFileSync(file, 'utf8')))
   // agy keeps its token profile under the operator HOME with no documented
   // offline-readable marker, so auth is proven by doing: `agy models` exits 0
   // signed in (silent keyring) and nonzero otherwise. A timeout or failure is
@@ -174,6 +195,10 @@ export async function probeSpawnAvailability({ cwd = null, env = process.env, no
       kind: 'claude',
       binary: claudePath ? okResult({ path: claudePath }) : failResult('binary-missing'),
       authenticated: claudeAuth,
+      // The declared accounts a launch can select. The login above is the one
+      // a launch uses when it selects none.
+      accounts: claudeAccountsAuth.accounts,
+      ...(claudeAccountsAuth.error ? { accountsError: claudeAccountsAuth.error } : {}),
       available: !!(claudePath && claudeAuth.ok),
       models: modelRows('claude', config),
     },
