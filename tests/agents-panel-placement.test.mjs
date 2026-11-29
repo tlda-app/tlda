@@ -1,0 +1,49 @@
+// A parent placed by a subagent's more recent activity shows that time, starred.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { familyPlacementLeads, placedActivityCell } from '../src/shapes/FleetAgentDirectoryModel.ts'
+
+const now = Date.now()
+const minutes = m => now - m * 60_000
+
+test('the member that placed each family is found from the order the panel shows', () => {
+  // Active, newest first: lean's subagent at 1m places lean's family above survival at 1m.
+  const lean = { id: 'fleet:lean', _ts: minutes(27) }
+  const leanSub = { id: 'fleet:lean-sub', _ts: minutes(1) }
+  const leanSubSub = { id: 'fleet:lean-sub-sub', _ts: minutes(59) }
+  const survival = { id: 'fleet:survival', _ts: minutes(1.5) }
+  const loner = { id: 'fleet:loner', _ts: minutes(5) }
+  // The family is emitted root first at its best member's place (orderFleetAgentsByParent).
+  const shown = [lean, leanSub, leanSubSub, survival, loner]
+  const parents = new Map([['fleet:lean-sub', 'fleet:lean'], ['fleet:lean-sub-sub', 'fleet:lean-sub']])
+  // Placed by its subagent: the first member of lean's family in Active order.
+  const leads = familyPlacementLeads([leanSub, survival, loner, lean, leanSubSub], parents)
+  assert.equal(leads.get('fleet:lean')?.id, 'fleet:lean-sub')
+  assert.equal(leads.has('fleet:survival'), false, 'a row placed by its own time has no lead')
+  assert.equal(leads.has('fleet:loner'), false)
+  // A family whose root is its own first member has no lead either.
+  assert.equal(familyPlacementLeads(shown, parents).has('fleet:lean'), false)
+})
+
+test('the placed parent shows the subagent time starred, and says whose it is', () => {
+  const cell = placedActivityCell('27m', minutes(1), 'lean-sub')
+  assert.equal(cell?.text, '1m*')
+  assert.match(cell?.title || '', /^Placed here by lean-sub, active 1m; this agent itself 27m$/)
+  // Same displayed time: nothing to mark.
+  assert.equal(placedActivityCell('1m', minutes(1), 'lean-sub'), null)
+})
+
+// Read from the component's source, as agents-panel-held-order does: the panel's
+// data comes from the live fleet connection.
+test('the footer is the filter summary and its ×, with no "This project" button; rows get their placement lead', async () => {
+  const { readFileSync } = await import('node:fs')
+  const panel = readFileSync(new URL('../src/shapes/FleetAgentsShape.tsx', import.meta.url), 'utf8')
+  assert.doesNotMatch(panel, />This project</, 'the "This project" footer button is gone (it came with f6b317829, unasked)')
+  assert.doesNotMatch(panel, /project: \$\{currentDoc\}/, 'a project filter reads as its plain summary')
+  assert.match(panel, /<span role=\{filteredRoster\.error \? 'alert' : 'status'\}>\{filterSummary\}/)
+  assert.match(panel, /title="Clear agent filter" aria-label="Clear agent filter" onClick=\{\(\) => updatePanelFilter\(\{ \.\.\.EMPTY_AGENT_PANEL_FILTER \}\)\}>×<\/button>/)
+  // Skip asked for the project default (chat#10743780); it stays.
+  assert.match(panel, /defaultAgentPanelFilter\(currentDoc, getPref\('fleet-agents-default-scope'\)\)/)
+  assert.match(panel, /view\.sort === 'active' \? familyPlacementLeads\(shownAgents, childFolding\.parentByChildId\)/)
+  assert.match(panel, /placedByTs=\{placementLeads\.get\(item\.agent\.id\)\?\._ts\}/)
+})

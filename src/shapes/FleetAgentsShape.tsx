@@ -59,7 +59,7 @@ import {
   projectFleetAgentDirectoryFolding,
   toFleetAgentDirectoryRow,
 } from './FleetAgentDirectoryRow'
-import { fleetAgentModelLabel, fleetAgentModelCatalogOrder, fleetTableDeadRowToAgent, orderFleetAgentDirectory, projectFleetAgentDirectoryContext } from './FleetAgentDirectoryModel'
+import { familyPlacementLeads, fleetAgentModelLabel, fleetAgentModelCatalogOrder, fleetAgentVisibleName, fleetTableDeadRowToAgent, orderFleetAgentDirectory, placedActivityCell, projectFleetAgentDirectoryContext } from './FleetAgentDirectoryModel'
 import { FleetAgentHoverHost, useFleetAgentHoverActions } from './FleetAgentHoverCard'
 import { getSpawnMailbox, ensureFleetAgentsHeld } from '../fleet/fleet-data.mjs'
 import { confirmedMintAgent, mintOutcome, type MintOutcome } from '../fleet/mint-outcome'
@@ -273,6 +273,9 @@ type FleetAgentListItemProps = {
   childrenFolded: boolean
   knownProjects: readonly string[]
   clock: number
+  /** Under the Active sort, the subagent whose activity placed this parent's group. */
+  placedByTs?: number
+  placedByName?: string
   onCycle: (agentId: string, expanded: boolean, childCount: number, childrenFolded: boolean) => void
   startDrag: (e: React.PointerEvent, pillType: 'agent' | 'label' | 'team', value: string, displayName: string, color: string, onTap?: (ev: PointerEvent) => void) => void
 }
@@ -280,13 +283,19 @@ type FleetAgentListItemProps = {
 // One agent's row, re-rendered only when its agent, its tasks, its expand state
 // or the row clock changes, not on every agents update.
 const FleetAgentListItem = memo(function FleetAgentListItem({
-  agent, capability, spawnModels, tasks, contextPct, expanded, isChild, childCount, childrenFolded, knownProjects, clock, onCycle, startDrag,
+  agent, capability, spawnModels, tasks, contextPct, expanded, isChild, childCount, childrenFolded, knownProjects, clock, placedByTs, placedByName, onCycle, startDrag,
 }: FleetAgentListItemProps) {
   const editor = useEditor()
   const frame = useFleetInteractionFrame()
   // The clock is a dependency so relative times are formatted afresh on its
   // tick, and the daemon entry so a daemon going down shows at once.
-  const row = useMemo(() => toFleetAgentDirectoryRow(agent, { spawnModels }), [agent, capability, spawnModels, clock])
+  // A parent placed by a subagent shows the time that placed it, starred, so the
+  // order reads as it is: "1m*" above a sibling at "1m", not "27m" above it.
+  const row = useMemo(() => {
+    const base = toFleetAgentDirectoryRow(agent, { spawnModels })
+    const placed = placedByTs ? placedActivityCell(base.ago, placedByTs, placedByName || '') : null
+    return placed ? { ...base, ago: placed.text, agoTitle: placed.title } : base
+  }, [agent, capability, spawnModels, clock, placedByTs, placedByName])
   const taskText = tasks[0]?.title || tasks[0]?.description || ''
   const cycle = useCallback(() => onCycle(agent.id, expanded, childCount, childrenFolded), [onCycle, agent.id, expanded, childCount, childrenFolded])
   const loadAccounts = useCallback(() => fleetEphemeral('agent-accounts', { agent: agent.id }), [agent.id])
@@ -1067,6 +1076,12 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     () => projectFleetAgentDirectoryFolding(shownAgents, childFoldOverrides, { tasks }),
     [shownAgents, childFoldOverrides, tasks],
   )
+  // Under the Active sort a family sorts at its most recent member; the parent
+  // row then shows that member's time (FleetAgentListItem).
+  const placementLeads = useMemo(
+    () => view.sort === 'active' ? familyPlacementLeads(shownAgents, childFolding.parentByChildId) : new Map<string, any>(),
+    [view.sort, shownAgents, childFolding.parentByChildId],
+  )
 
   // Rows are memoized (FleetAgentListItem), so they no longer re-render on every
   // agents update; their relative times ("now", "3m", "activity unavailable:45s")
@@ -1242,6 +1257,8 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                   childrenFolded={childFolding.foldedParentIds.has(item.agent.id)}
                   knownProjects={projectContextNames}
                   clock={rowClock}
+                  placedByTs={placementLeads.get(item.agent.id)?._ts}
+                  placedByName={placementLeads.has(item.agent.id) ? fleetAgentVisibleName(placementLeads.get(item.agent.id)) : undefined}
                   onCycle={cycleAgentState}
                   startDrag={startDrag}
                 />
@@ -1400,27 +1417,10 @@ function FleetAgentsInner({ shape }: { shape: any }) {
               )}
             </span>
           </span>
-          {filteredRoster.active ? (
-            <div className="fleet-agents-applied-filter" title={filterSummary}>
-              <span role={filteredRoster.error ? 'alert' : 'status'}>
-                {scopedToCurrentProject ? `project: ${currentDoc}` : filterSummary}
-                {filteredRoster.error ? ` · ${filteredRoster.error}` : filteredRoster.loading ? ' · Loading…' : filteredRoster.hasMore ? ' · More agents to search' : ''}
-              </span>
-              <button
-                type="button"
-                title={scopedToCurrentProject ? 'Show agents from all projects' : 'Clear agent filter'}
-                aria-label={scopedToCurrentProject ? 'Show all projects' : 'Clear agent filter'}
-                onClick={() => updatePanelFilter({ ...EMPTY_AGENT_PANEL_FILTER })}
-              >{scopedToCurrentProject ? 'All' : '×'}</button>
-            </div>
-          ) : currentDoc ? (
-            <button
-              type="button"
-              className="fleet-agents-scope-btn"
-              title={`Filter to agents in ${currentDoc}`}
-              onClick={() => updatePanelFilter({ ...EMPTY_AGENT_PANEL_FILTER, project: currentDoc })}
-            >This project</button>
-          ) : null}
+          {filteredRoster.active && <div className="fleet-agents-applied-filter" title={filterSummary}>
+            <span role={filteredRoster.error ? 'alert' : 'status'}>{filterSummary}{filteredRoster.error ? ` · ${filteredRoster.error}` : filteredRoster.loading ? ' · Loading…' : filteredRoster.hasMore ? ' · More agents to search' : ''}</span>
+            <button type="button" title="Clear agent filter" aria-label="Clear agent filter" onClick={() => updatePanelFilter({ ...EMPTY_AGENT_PANEL_FILTER })}>×</button>
+          </div>}
         </div>
         </div>
       </div>

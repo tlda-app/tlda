@@ -634,6 +634,8 @@ function agentTimestamp(agent: any): number {
 
 export type FleetAgentDirectoryRowModel = {
   agent: any
+  /** Set when the Active cell shows another agent's time (placedActivityCell). */
+  agoTitle?: string
   id: string
   exactName: string
   displayName: string
@@ -847,6 +849,48 @@ export function projectFleetAgentDirectoryFolding(
   })
 
   return { visibleAgents, childCounts, foldedParentIds, parentByChildId }
+}
+
+/**
+ * Which member placed each family, in an order where a family sorts at its
+ * first member (orderFleetAgentsByParent): for each root whose first member in
+ * `ordered` is not the root itself, that member. Under the Active sort this is
+ * the subagent whose activity put the group where it is, while the parent's own
+ * row shows an older time; the row then shows the time that placed it.
+ */
+export function familyPlacementLeads(ordered: readonly any[], parentByChildId: ReadonlyMap<string, string>): Map<string, any> {
+  const rootOf = (id: string): string => {
+    const seen = new Set<string>([id])
+    let cur = id
+    for (let parent = parentByChildId.get(cur); parent && !seen.has(parent); parent = parentByChildId.get(cur)) {
+      seen.add(parent)
+      cur = parent
+    }
+    return cur
+  }
+  const placed = new Set<string>()
+  const leads = new Map<string, any>()
+  for (const agent of ordered) {
+    const root = rootOf(agent.id)
+    if (placed.has(root)) continue
+    placed.add(root)
+    if (root !== agent.id) leads.set(root, agent)
+  }
+  return leads
+}
+
+/**
+ * The Active cell of a parent placed by a subagent: that subagent's time,
+ * starred, with a title saying whose activity it is. Null when the times read
+ * the same, so a tie shows nothing extra.
+ */
+export function placedActivityCell(ownAgo: string, leadTs: number, leadName: string): { text: string, title: string } | null {
+  const leadAgo = formatFleetAgentRelativeTime(leadTs)
+  if (!leadAgo || leadAgo === ownAgo) return null
+  return {
+    text: `${leadAgo}*`,
+    title: `Placed here by ${leadName}, active ${leadAgo}${ownAgo ? `; this agent itself ${ownAgo}` : ''}`,
+  }
 }
 
 export type FleetAgentAccountChoice = {
