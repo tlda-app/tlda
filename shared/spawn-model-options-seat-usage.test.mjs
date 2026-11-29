@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { EXHAUSTED_SEAT_POLICY, flattenAvailableSpawnModels, seatUsageLines, seatUsageSummary } from './spawn-model-options.mjs'
+import { LOW_SEAT_PERCENT_LEFT, flattenAvailableSpawnModels, seatMintVerdict, seatUsageLines, seatUsageSummary } from './spawn-model-options.mjs'
 import { resolveFreshSpawnAvailabilityModels } from '../server/lib/spawn-availability-models.mjs'
 
 const NOW = Date.parse('2026-11-29T12:00:00Z')
@@ -12,7 +12,7 @@ test('a seat reads as what is left of its tightest window and when that window r
     { name: '5h', usedPercent: 40, resetsAtMs: NOW + 2 * HOUR + 10 * 60_000 },
     { name: 'weekly', usedPercent: 85, resetsAtMs: NOW + 50 * HOUR },
   ] }, NOW)
-  assert.deepEqual(ok, { exhausted: false, known: true, text: '15% left (weekly) · resets in 2d 2h', detail: '5h 40% used, weekly 85% used' })
+  assert.deepEqual(ok, { exhausted: false, known: true, leftPercent: 15, text: '15% left (weekly) · resets in 2d 2h', detail: '5h 40% used, weekly 85% used' })
   const exhausted = seatUsageSummary({ status: 'exhausted', windows: [{ name: 'weekly', usedPercent: 100, resetsAtMs: NOW + 3 * HOUR }] }, NOW)
   assert.deepEqual([exhausted.exhausted, exhausted.text], [true, 'exhausted · resets in 3h 0m'])
   const unknown = seatUsageSummary({ status: 'unknown', reason: 'this login cannot read usage (HTTP 403)' }, NOW)
@@ -46,8 +46,22 @@ test('each model carries the seat it launches on, so a chooser can show it', () 
   assert.equal(models.find(m => m.alias === 'opus').usage.status, 'unknown')
 })
 
-test('an exhausted seat is warned about, not refused, until Skip decides', () => {
-  assert.equal(EXHAUSTED_SEAT_POLICY, 'warn')
+// Skip, #10966819: "refuse. warn when low, refuse when empty unless passed some
+// kind of force arg".
+test('a mint onto an exhausted seat is refused unless forced; a low one warns; unknown and ok are silent', () => {
+  const NOW = Date.parse('2026-11-29T12:00:00Z')
+  const seat = (status, usedPercent) => ({ status, windows: [{ name: '5h', usedPercent, resetsAtMs: NOW + 3_600_000 }] })
+  const exhausted = seatMintVerdict(seat('exhausted', 100), { label: "gpt-6's", now: NOW })
+  assert.match(exhausted.refuse, /^gpt-6's seat is exhausted \(5h 100% used; exhausted · resets in 1h 0m\)\. .*Pass force to mint anyway\.$/)
+  assert.equal(exhausted.warn, undefined)
+  const forced = seatMintVerdict(seat('exhausted', 100), { force: true, label: "gpt-6's", now: NOW })
+  assert.equal(forced.refuse, undefined)
+  assert.match(forced.warn, /exhausted.*Minted anyway \(force\)/)
+  assert.match(seatMintVerdict(seat('ok', 100 - LOW_SEAT_PERCENT_LEFT), { now: NOW }).warn, /seat is low \(10% left · resets in 1h 0m\)/)
+  assert.equal(seatMintVerdict(seat('ok', 100 - LOW_SEAT_PERCENT_LEFT - 1), { now: NOW }), null, '11% left is not low')
+  assert.equal(seatMintVerdict({ status: 'unknown', reason: 'provider rate-limited this check (HTTP 429)' }), null)
+  assert.equal(seatMintVerdict(null), null, 'no reading is never a refusal')
+  assert.equal(LOW_SEAT_PERCENT_LEFT, 10)
 })
 
 test('the Mint UI\'s request asks the daemon for usage, and only when asked', async () => {

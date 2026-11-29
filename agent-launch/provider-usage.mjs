@@ -17,6 +17,10 @@ import path from 'node:path'
 import { agyAppDataDirFor, claudeAccountTokens, codexHomeFor } from './launch-credentials.mjs'
 
 const DEFAULT_TIMEOUT_MS = 5_000
+// `muse usage --json` is a local process, not an HTTP call: measured on the
+// Mini at load 28 it took 3.9-5.8 s, so the 5 s HTTP bound killed it about
+// half the time. Nothing waits on a refresh any more, so it gets room.
+const MUSE_USAGE_TIMEOUT_MS = 20_000
 const CLAUDE_USAGE_URL = 'https://api.anthropic.com/api/oauth/usage?at_wall=1&skip_spend=1'
 const CODEX_USAGE_URL = 'https://chatgpt.com/backend-api/wham/usage'
 const AGY_USAGE_URL = 'https://aicode.googleapis.com/v1alpha:fetchQuotaStatus'
@@ -161,7 +165,8 @@ async function agySeat(ctx) {
 
 async function museSeat(ctx) {
   const base = { harness: 'muse', label: 'Muse', source: 'muse usage --json' }
-  const r = await ctx.run(ctx.musePath || 'muse', ['usage', '--json'], { timeoutMs: ctx.timeoutMs, env: { ...ctx.env, ...(ctx.museConfigHome ? { XDG_CONFIG_HOME: ctx.museConfigHome } : {}) } })
+  const timeoutMs = ctx.museTimeoutMs || MUSE_USAGE_TIMEOUT_MS
+  const r = await ctx.run(ctx.musePath || 'muse', ['usage', '--json'], { timeoutMs, env: { ...ctx.env, ...(ctx.museConfigHome ? { XDG_CONFIG_HOME: ctx.museConfigHome } : {}) } })
   // Measured on the Mini: with an API-key login (META_API_KEY) Muse launches,
   // but `muse usage --json` exits 1 with "not logged in: run `muse login`
   // first" on stderr and nothing on stdout, which JSON.parse read as
@@ -169,7 +174,7 @@ async function museSeat(ctx) {
   const said = `${r?.stderr || ''}\n${r?.stdout || ''}`
   if (/not logged in/i.test(said)) return unknown(base, 'muse usage needs a `muse login` session (an API-key login cannot read usage)', ctx.now)
   // Killed with nothing said (no exit status, no output): it ran out of time.
-  if (!r?.ok && r?.status == null && !String(r?.stderr || '').trim()) return unknown(base, `muse usage --json did not finish within ${ctx.timeoutMs}ms`, ctx.now)
+  if (!r?.ok && r?.status == null && !String(r?.stderr || '').trim()) return unknown(base, `muse usage --json did not finish within ${timeoutMs}ms`, ctx.now)
   if (!r?.ok) return unknown(base, 'muse usage --json failed', ctx.now)
   // The JSON object is the last line that parses; anything Muse prints
   // before it (a notice, an update hint) is not the reading.

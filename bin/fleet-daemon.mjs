@@ -185,6 +185,8 @@ import {
 import { agentCapFromConfig, createAgentCapGate } from '../daemon/agent-cap.mjs'
 import { loadLocallyBoundProjects as loadBoundProjectMetadata } from '../daemon/locally-bound-projects.mjs'
 import { recipeForWake } from '../shared/bot-declaration.mjs'
+import { cachedSeatUsage } from '../agent-launch/availability.mjs'
+import { mintSeatVerdictFrom } from '../daemon/mint-seat-verdict.mjs'
 const log = createLogger('daemon')
 const recordSourceTiming = createSourceTimingLog(log)
 
@@ -2265,7 +2267,11 @@ const wakeMint = createDaemonWakeCore({
   }),
 })
 
-async function rpcMint(params = {}) {
+// What a mint resolves before anything else: where it runs, which model, whose
+// agent it is, and so which seat it lands on. rpcMint takes its launch from this,
+// and the seat check before a mint (seat-usage with `mint`) reads the same, so
+// the two cannot disagree about which seat a mint uses.
+function resolveMintPlan(params = {}) {
   const cwd = resolveMintCwd({
     cwd: params.cwd,
     project: params.project,
@@ -2292,27 +2298,6 @@ async function rpcMint(params = {}) {
         effort: params.effort,
       })
   const requester = params.requester || { id: 'localhost', human: true }
-  const spawnerGrant = permissionLedger.get(requester.id) || permissionLedger.grantFor(requester)
-  const defaultProfile = daemonConfig?.default || null
-  const grantConfig = defaultProfile
-    ? { ...spawnConfig, projectPermissionProfiles: { ...(spawnConfig.projectPermissionProfiles || {}), [cwd]: defaultProfile } }
-    : spawnConfig
-  const grant = resolveSpawnGrant({
-    permissionRequest: params.permissionRequest,
-    requester,
-    spawnerPermissionSet: compilePermissionGrant(grantConfig, spawnerGrant.permissionGrant, { cwd }),
-    spawnerPermissionProfile: permissionGrantProfileName(spawnerGrant.permissionGrant),
-    spawnerPermissionGrant: spawnerGrant.permissionGrant,
-    model: modelSpec.id,
-    kind: modelSpec.harness,
-    modelCap: modelSpec.cap || null,
-    config: grantConfig,
-    cwd,
-  })
-  const mintClampLine = permissionClampLine(grant.permissionClamp)
-  if (mintClampLine) {
-    log.warn(`mint ${params.friendly_name || params.name || '(unnamed)'}: ${mintClampLine}`)
-  }
   // Whose agent this is, and so which Claude account a new Claude agent bills:
   // an explicit account, else that person's (accounts.claude.people), else the
   // default. The account is recorded whenever one applies, the default
@@ -2335,6 +2320,47 @@ async function rpcMint(params = {}) {
   const mintClaudeCenter = mintCenter.source !== 'default' ? mintCenter.center
     : mintCenter.center !== undefined && claudeLaneAccount(spawnConfig.agentConfigDir, { accounts: spawnConfig.accounts }) ? mintCenter.center
       : undefined
+  return { cwd, daemonConfig, spawnConfig, explicitKind, requestedModelOptions, modelSpec, requester, forPerson, mintCenter, mintClaudeCenter }
+}
+
+// The seat-usage policy for a planned mint, from the reading this daemon holds:
+// never a wait (daemon/mint-seat-verdict.mjs).
+function mintSeatVerdictFor(plan, { force = false } = {}) {
+  return mintSeatVerdictFrom(plan, cachedSeatUsage({ cwd: plan.cwd }).seats, { force })
+}
+
+async function rpcMint(params = {}) {
+  const plan = resolveMintPlan(params)
+  const { cwd, daemonConfig, spawnConfig, explicitKind, requestedModelOptions, modelSpec, requester, forPerson, mintCenter, mintClaudeCenter } = plan
+  const spawnerGrant = permissionLedger.get(requester.id) || permissionLedger.grantFor(requester)
+  const defaultProfile = daemonConfig?.default || null
+  const grantConfig = defaultProfile
+    ? { ...spawnConfig, projectPermissionProfiles: { ...(spawnConfig.projectPermissionProfiles || {}), [cwd]: defaultProfile } }
+    : spawnConfig
+  const grant = resolveSpawnGrant({
+    permissionRequest: params.permissionRequest,
+    requester,
+    spawnerPermissionSet: compilePermissionGrant(grantConfig, spawnerGrant.permissionGrant, { cwd }),
+    spawnerPermissionProfile: permissionGrantProfileName(spawnerGrant.permissionGrant),
+    spawnerPermissionGrant: spawnerGrant.permissionGrant,
+    model: modelSpec.id,
+    kind: modelSpec.harness,
+    modelCap: modelSpec.cap || null,
+    config: grantConfig,
+    cwd,
+  })
+  const mintClampLine = permissionClampLine(grant.permissionClamp)
+  if (mintClampLine) {
+    log.warn(`mint ${params.friendly_name || params.name || '(unnamed)'}: ${mintClampLine}`)
+  }
+  // An exhausted seat refuses the mint unless the caller passed force; a low one
+  // mints with a warning on the reply. Every mint reaches this (delegate, CLI,
+  // Mint UI), before anything is reserved or launched.
+  const { verdict: seatVerdict } = mintSeatVerdictFor(plan, { force: params.force === true })
+  if (seatVerdict?.refuse) {
+    log.warn(`mint ${params.friendly_name || params.name || '(unnamed)'} refused: ${seatVerdict.refuse}`)
+    return { ok: false, reason: 'seat-exhausted', code: 'seat-exhausted', error: `mint refused: ${seatVerdict.refuse}` }
+  }
   const failIfNotFresh = !!params.failIfNotFresh || !!params.fail_if_not_fresh
   let preReservedBotFleetId = null
   const cleanupPreReservedBotSeat = async reason => {
@@ -2509,6 +2535,7 @@ async function rpcMint(params = {}) {
     effort: resolvedEffort,
     model_options: resolvedOptionMeta.modelOptions,
     launch_warnings: resolvedOptionMeta.launchWarnings || null,
+    seat_warning: seatVerdict?.warn || null,
     options_recorded: true,
     launch_metadata: {
       ...(modelSpec.alias ? { model: modelSpec.alias } : {}),
@@ -2805,6 +2832,20 @@ machineRpc.register({
   'notification-symptom': rpcNotificationSymptom,
   ...agentLauncher.handlers,
   'mint': rpcMint,
+  // The seat reading this daemon holds, answered at once. Given `mint` (the
+  // mint's model, kind, cwd, account), also what that mint would do: the same
+  // verdict rpcMint enforces, so a caller can refuse before reserving anything.
+  'seat-usage': (params = {}) => {
+    const held = cachedSeatUsage({ cwd: params?.cwd || null })
+    if (!params?.mint || typeof params.mint !== 'object') return held
+    try {
+      const { seat, verdict } = mintSeatVerdictFor(resolveMintPlan({ ...params.mint, requester: params.mint.requester || undefined }), { force: params.mint.force === true })
+      return { ...held, mint: { seat, verdict } }
+    } catch (e) {
+      // A model this daemon cannot resolve is the mint's own error to report.
+      return { ...held, mint: { seat: null, verdict: null, error: e.message || String(e) } }
+    }
+  },
   'wake': params => rpcWake(params, { cause: `server request${params?.fleet_operation?.sender ? ` from ${params.fleet_operation.sender}` : ''}` }),
   'app-surface': () => readAppSurface(),
   'agent-accounts': params => {
@@ -3399,4 +3440,7 @@ setInterval(() => {
 setInterval(() => {
   sweepNeverJoinedMints().catch(error => log.warn(`never-joined sweep failed: ${error?.message || error}`))
 }, 5 * 60 * 1000).unref?.()
+// The seat reading is read at startup, not on the first request: a mint right
+// after a restart then has one to refuse on. In the background; never awaited.
+cachedSeatUsage()
 connect()

@@ -3307,7 +3307,7 @@ async function performSpawnRelay(caller, msg) {
   const {
     name, agent, model, project: requestedProject, cwd: requestedCwd, respawn, fresh, refresh, effort, mode,
     permissionRequest, enroll, routeAgent,
-    iLikeToLiveDangerously, mailboxTarget, modelOptions,
+    iLikeToLiveDangerously, mailboxTarget, modelOptions, force,
     pretty_name: requestedPrettyName,
   } = normalizeSpawnRelayInput(msg)
   let project = requestedProject
@@ -3553,6 +3553,8 @@ async function performSpawnRelay(caller, msg) {
     mode: mode || undefined,
     permissionRequest: permissionRequest || undefined,
     acknowledgeNoSecurity: !!iLikeToLiveDangerously,
+    // An exhausted seat refuses the mint (the daemon's rpcMint) unless forced.
+    ...(force ? { force: true } : {}),
     requester: {
       id: caller.id,
       name: caller.friendly_name || caller.name || undefined,
@@ -5507,23 +5509,48 @@ app.get('/api/fleet/models', requireRead, async (req, res) => {
   res.json(listSpawnModels(withDaemonModelAliases({}, daemonConfig)))
 })
 
-// The seat reading the caller's mint daemon holds, answered from its memory
-// (agent-launch/availability.mjs cachedSeatUsage). A mint reads this, so it
-// never waits on a provider or on the daemon's local probes.
+// The seat reading a daemon holds, answered from its memory
+// (agent-launch/availability.mjs cachedSeatUsage): never a probe, and bounded
+// here so a daemon that is busy or reconnecting answers "no reading", not a
+// wait. With ?user= it is that caller's mint daemon, and ?model= / ?kind= ask
+// what a mint there would do (the verdict the daemon's mint enforces).
+// Without ?user= it is every connected daemon (`tlda agent models`).
+const SEAT_USAGE_ROUTE_TIMEOUT_MS = 1500
 app.get('/api/fleet/seat-usage', requireRead, async (req, res) => {
   const context = await resolveSpawnModelContext({ project: req.query.project, cwd: req.query.cwd })
   if (context.error) return res.status(404).json({ ok: false, error: context.error, seats: null })
-  const result = await resolveFreshSpawnAvailabilityModels({
-    userId: req.query.user,
-    project: context.project,
-    cwd: context.cwd,
-    operation: 'seat-usage',
-    fleetStore,
-    daemonConnections,
-    sendDaemonEphemeral: (machineId, op, params) => sendDaemonEphemeral(machineId, op, params),
-    resolveSpawnMachine,
-    onDaemonMissing: (machineId, context, detail) => logSpawnDaemonMiss(machineId, context, detail),
-  })
+  const bounded = (machineId, op, params) => sendDaemonEphemeral(machineId, op, params, { timeoutMs: SEAT_USAGE_ROUTE_TIMEOUT_MS })
+  if (!req.query.user) {
+    const machines = {}
+    await Promise.all([...daemonConnections.keys()].sort().map(async machineId => {
+      try {
+        machines[machineId] = await bounded(machineId, 'seat-usage', context.cwd ? { cwd: context.cwd } : {})
+      } catch (e) {
+        machines[machineId] = { ok: false, error: e.message || String(e), seats: null }
+      }
+    }))
+    return res.json({ ok: true, machines })
+  }
+  const mint = req.query.model || req.query.kind
+    ? { ...(req.query.model ? { model: String(req.query.model) } : {}), ...(req.query.kind ? { kind: String(req.query.kind) } : {}), ...(req.query.force === '1' ? { force: true } : {}) }
+    : null
+  let result
+  try {
+    result = await resolveFreshSpawnAvailabilityModels({
+      userId: req.query.user,
+      project: context.project,
+      cwd: context.cwd,
+      operation: 'seat-usage',
+      mint,
+      fleetStore,
+      daemonConnections,
+      sendDaemonEphemeral: bounded,
+      resolveSpawnMachine,
+      onDaemonMissing: (machineId, context, detail) => logSpawnDaemonMiss(machineId, context, detail),
+    })
+  } catch (e) {
+    result = { ok: false, error: e.message || String(e), seats: null }
+  }
   res.json(result)
 })
 

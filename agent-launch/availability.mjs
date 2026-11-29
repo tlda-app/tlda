@@ -149,6 +149,9 @@ function resolveContextCwd({ cwd } = {}) {
 // none is held yet; the mint path never waits (cachedSeatUsage).
 const SEAT_USAGE_WAIT_MS = 3000
 
+// Caches with a refresh scheduled but not yet started.
+const refreshing = new WeakSet()
+
 /**
  * The seat reading this daemon holds, answered at once. A missing or stale
  * one starts a background availability probe that refreshes it, so the next
@@ -156,8 +159,16 @@ const SEAT_USAGE_WAIT_MS = 3000
  */
 export function cachedSeatUsage({ cwd = null, cache = seatUsage, probe = probeSpawnAvailability } = {}) {
   const held = cache.peek()
-  if ((!held || !held.fresh) && !cache.refreshing()) {
-    void Promise.resolve().then(() => probe({ cwd, usage: true, usageWaitMs: Infinity })).catch(() => {})
+  if ((!held || !held.fresh) && !cache.refreshing() && !refreshing.has(cache)) {
+    refreshing.add(cache)
+    // After this turn, so the probe's synchronous start (config reads) never
+    // delays the reply that asked.
+    setImmediate(() => {
+      Promise.resolve()
+        .then(() => probe({ cwd, usage: true, usageWaitMs: Infinity }))
+        .catch(() => {})
+        .finally(() => refreshing.delete(cache))
+    })
   }
   return held ? { ok: true, seats: held.seats, observedAt: held.observedAt, fresh: held.fresh } : { ok: true, seats: null }
 }

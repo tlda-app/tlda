@@ -6743,3 +6743,6 @@ html[data-theme="dark"] .message-body .chat-mark-cut-atom { background: rgba(230
   pointer-events: auto;
   transition: none;
 }
+.fleet-agents-shape .fleet-agents-mint-anyway {
+  margin-left: 6px;
+}

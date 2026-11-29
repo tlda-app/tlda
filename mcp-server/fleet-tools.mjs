@@ -116,7 +116,7 @@ import { normalizeRefNumber as _normalizeRefNumber, refTypeForName as _refTypeFo
 import { harnessFromEnv, harnessHydratesMcpImages, harnessKindFromEnv } from './lib/harness-adapters.mjs';
 import { acquirePaneInputLock, readParkedWake, writeParkedWake, clearParkedWake } from '../shared/pane-input-lock.mjs';
 import { agyComposerRegion } from '../shared/agy-composer.mjs';
-import { EXHAUSTED_SEAT_POLICY, seatUsageLinesFromSeats, seatUsageSummary } from '../shared/spawn-model-options.mjs';
+import { seatUsageLinesFromSeats } from '../shared/spawn-model-options.mjs';
 import { timerSetEventIdFromAck, timerSetMessage } from './lib/timer-protocol.mjs';
 import WebSocket from 'ws';
 import {
@@ -739,13 +739,17 @@ async function getSpawnModelCatalog({ maxAgeMs = 60_000 } = {}) {
 const MINT_SEAT_USAGE_TIMEOUT_MS = 2000;
 
 // Each seat a mint from this agent can land on, as the mint daemon holds it.
-async function mintSeatUsage({ timeoutMs = MINT_SEAT_USAGE_TIMEOUT_MS } = {}) {
+// Given the mint's model, the reply also carries what the daemon's mint will do
+// with that seat (`mint.verdict`: refuse, warn, or nothing).
+async function mintSeatUsage({ timeoutMs = MINT_SEAT_USAGE_TIMEOUT_MS, model = null, cwd = null, force = false } = {}) {
   try {
-    const params = new URLSearchParams({ target: 'fresh-spawn-current', user: activeAgentId() || '', cwd: getAgentCwd() || '' });
+    const params = new URLSearchParams({ target: 'fresh-spawn-current', user: activeAgentId() || '', cwd: cwd || getAgentCwd() || '' });
+    if (model) params.set('model', model);
+    if (force) params.set('force', '1');
     const res = await fleetFetch(`${TLDA_FLEET_SERVER}/api/fleet/seat-usage?${params}`, { signal: AbortSignal.timeout(timeoutMs) });
     const data = await res.json();
     if (!data?.ok) return { error: data?.error || `HTTP ${res.status}` };
-    return { seats: data.seats, machine: data.machine_id || null };
+    return { seats: data.seats, machine: data.machine_id || null, mint: data.mint || null };
   } catch (e) {
     return { error: e?.name === 'TimeoutError' ? `no reply within ${timeoutMs}ms` : (e.message || String(e)) };
   }
@@ -758,16 +762,12 @@ function formatMintSeats(reading) {
   return lines.length ? [`Seats on ${reading.machine || 'the mint machine'}:`, ...lines].join('\n') : 'Seats: no usage reported';
 }
 
-// The warning, or the refusal while EXHAUSTED_SEAT_POLICY says refuse, for a
-// mint onto `alias`'s seat: the seat of the harness that model launches on.
-// A seat with no reading warns of nothing.
-function exhaustedSeatNotice(reading, alias, catalog) {
-  const kind = catalog?.models?.find(m => m.alias === alias)?.kind;
-  const seat = kind && reading?.seats?.find(s => s.harness === kind && !s.account);
-  const s = seatUsageSummary(seat);
-  if (!s?.exhausted) return null;
-  const text = `${alias}'s seat is exhausted (${s.detail}; ${s.text}). The agent cannot work until it resets.`;
-  return EXHAUSTED_SEAT_POLICY === 'refuse' ? { refuse: text } : { warn: `⚠️ ${text}` };
+// What the mint daemon says a mint onto this seat does: refuse (exhausted, no
+// force), warn (low, or exhausted and forced), or nothing. It is the verdict the
+// daemon's mint enforces, read before anything is reserved. No reading, or no
+// reply in time, is no verdict: the daemon still enforces at mint.
+function mintSeatNotice(reading) {
+  return reading?.mint?.verdict || null;
 }
 
 async function spawnMachineChoices() {
@@ -824,7 +824,7 @@ async function validateSpawnRequest(opts = {}) {
   const config = withDaemonModelAliases({}, daemonConfig);
   const reserved = new Set([
     'agent', 'fresh', 'refresh', 'respawn', 'name', 'model', 'cwd', 'permission',
-    'permissions', 'policy', 'permissionRequest', 'iLikeToLiveDangerously', 'mode', 'kind',
+    'permissions', 'policy', 'permissionRequest', 'iLikeToLiveDangerously', 'mode', 'kind', 'force',
   ]);
   const kwargs = { ...(opts.modelOptions && typeof opts.modelOptions === 'object' && !Array.isArray(opts.modelOptions) ? opts.modelOptions : {}) };
   for (const [key, value] of Object.entries(opts)) {
@@ -842,7 +842,7 @@ async function validateSpawnRequest(opts = {}) {
 function spawnModelOptionsFromArgs(opts = {}) {
   const reserved = new Set([
     'agent', 'fresh', 'refresh', 'respawn', 'name', 'model', 'cwd', 'permission',
-    'permissions', 'policy', 'permissionRequest', 'iLikeToLiveDangerously', 'mode', 'kind',
+    'permissions', 'policy', 'permissionRequest', 'iLikeToLiveDangerously', 'mode', 'kind', 'force',
   ]);
   const out = { ...(opts.modelOptions && typeof opts.modelOptions === 'object' && !Array.isArray(opts.modelOptions) ? opts.modelOptions : {}) };
   for (const [key, value] of Object.entries(opts)) {
@@ -2256,6 +2256,7 @@ export function getFleetTools() {
               name: { type: 'string', description: 'Agent name (auto-generated if omitted)' },
               cwd: { type: 'string', description: 'Working directory (inherits from caller if omitted)' },
               model: { type: 'string', description: 'Configured daemon model alias.' },
+              force: { type: 'boolean', description: 'Mint even though the seat this model launches on is exhausted. Without it, a mint onto an exhausted seat is refused with its usage and reset time; a low seat (10% or less left) mints with a warning.' },
               effort: {
                 type: 'string',
                 enum: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
@@ -4037,9 +4038,10 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
         const { error: modelError, warnings } = await validateSpawnRequest(spawnOpts);
         if (modelError) return { content: [{ type: 'text', text: modelError }], isError: true };
         mintWarnings = warnings;
-        const seatCatalog = await getSpawnModelCatalog();
-        const seatNotice = exhaustedSeatNotice(await mintSeatUsage(), spawnOpts.model || seatCatalog?.defaultAlias, seatCatalog);
-        if (seatNotice?.refuse) return { content: [{ type: 'text', text: `mint refused: ${seatNotice.refuse}` }], isError: true };
+        const force = spawnOpts.force === true;
+        const seatModel = spawnOpts.model || (await getSpawnModelCatalog())?.defaultAlias || null;
+        const seatNotice = mintSeatNotice(await mintSeatUsage({ model: seatModel, cwd: agentCwd, force }));
+        if (seatNotice?.refuse) return { content: [{ type: 'text', text: `mint refused: ${seatNotice.refuse} (\`force: true\` in \`mint\`)` }], isError: true };
         if (seatNotice?.warn) seatWarning = `${seatNotice.warn}\n`;
         spawnResult = await mcpFleetTransport.durable('spawn', {
           fresh: true,
@@ -4049,6 +4051,7 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
           effort: spawnOpts.effort,
           cwd: agentCwd,
           permissionRequest: spawnOpts.permissionRequest,
+          ...(spawnOpts.force === true ? { force: true } : {}),
           // The delegation travels with the mint. `agent` is filled in by the
           // server with the fleet id it allocates, which is why the client no
           // longer needs it back before the task can exist.

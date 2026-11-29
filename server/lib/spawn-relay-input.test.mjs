@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { inheritedMintPlace } from './spawn-relay-input.mjs'
+import { inheritedMintPlace, normalizeSpawnRelayInput } from './spawn-relay-input.mjs'
 
 // A successor minted to take over a seat, with neither cwd nor project named:
 // the daemon refused it ("Mint requires cwd or project") after the seat's name
@@ -17,4 +17,12 @@ test('an explicit cwd or project is never replaced', () => {
   assert.deepEqual(inheritedMintPlace(incumbent, { cwd: '/elsewhere' }), { cwd: '/elsewhere', project: undefined })
   assert.deepEqual(inheritedMintPlace(incumbent, { project: 'other' }), { cwd: undefined, project: 'other' })
   assert.deepEqual(inheritedMintPlace(null, {}), { cwd: undefined, project: undefined })
+})
+
+test('force is the mint\'s own flag, never a daemon model option', () => {
+  const forced = normalizeSpawnRelayInput({ fresh: true, model: 'gpt-6', force: true })
+  assert.equal(forced.force, true)
+  assert.equal(forced.modelOptions.force, undefined)
+  assert.equal(normalizeSpawnRelayInput({ fresh: true, model: 'gpt-6' }).force, false)
+  assert.equal(normalizeSpawnRelayInput({ fresh: true, force: 'yes' }).force, false, 'only an explicit true forces')
 })

@@ -85,7 +85,8 @@ export function seatUsageSummary(usage, now = Date.now()) {
   const left = tightest ? `${Math.max(0, Math.round(100 - tightest.usedPercent))}% left${windows.length > 1 ? ` (${tightest.name})` : ''}` : 'no usage this window'
   const stale = usage.stale ? ' · last good reading' : ''
   const exhausted = usage.status === 'exhausted'
-  return { exhausted, known: true, text: `${exhausted ? 'exhausted' : left}${reset}${stale}`, detail: windows.map(w => `${w.name} ${w.usedPercent}% used`).join(', ') }
+  const leftPercent = exhausted ? 0 : tightest ? Math.max(0, 100 - tightest.usedPercent) : 100
+  return { exhausted, known: true, leftPercent, text: `${exhausted ? 'exhausted' : left}${reset}${stale}`, detail: windows.map(w => `${w.name} ${w.usedPercent}% used`).join(', ') }
 }
 
 // One line per seat on a machine's `spawn-availability` reply (asked with usage):
@@ -117,7 +118,20 @@ export function seatUsageLinesFromSeats(seats, now = Date.now()) {
   return lines
 }
 
-// What happens when a mint targets an exhausted seat. 'warn' says so and mints;
-// 'refuse' would refuse unless the caller overrides. Which one is a product
-// decision taken to Skip; until then it warns.
-export const EXHAUSTED_SEAT_POLICY = 'warn'
+// What a mint onto a seat does (Skip, #10966819: "refuse. warn when low,
+// refuse when empty unless passed some kind of force arg").
+//   exhausted            -> refused, unless the caller passes force
+//   at most this % left  -> mints, with a warning
+//   unknown, or no seat  -> mints silently: an unread seat is never a refusal
+export const LOW_SEAT_PERCENT_LEFT = 10
+
+export function seatMintVerdict(seat, { force = false, label = 'this', now = Date.now() } = {}) {
+  const s = seatUsageSummary(seat, now)
+  if (!s?.known) return null
+  if (s.exhausted) {
+    const text = `${label} seat is exhausted (${s.detail}; ${s.text}). An agent minted on it cannot work until it resets.`
+    return force ? { warn: `⚠️ ${text} Minted anyway (force).`, seat: s } : { refuse: `${text} Pass force to mint anyway.`, seat: s }
+  }
+  if (s.leftPercent <= LOW_SEAT_PERCENT_LEFT) return { warn: `⚠️ ${label} seat is low (${s.text}).`, seat: s }
+  return null
+}

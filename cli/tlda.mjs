@@ -326,7 +326,7 @@ const VALUE_FLAGS = new Set([
 
 const SPAWN_BOOLEAN_FLAGS = new Set([
   'fresh', 'refresh', 'enroll', 'i-like-to-live-dangerously', 'list-models',
-  'fail-if-not-fresh',
+  'fail-if-not-fresh', 'force',
 ])
 
 const SPAWN_NON_MODEL_OPTION_FLAGS = new Set([
@@ -334,7 +334,7 @@ const SPAWN_NON_MODEL_OPTION_FLAGS = new Set([
   'kind', 'list-models', 'machine', 'mode', 'model', 'name', 'permissions',
   'policy', 'refresh', 'server', 'session', 'bot-script', 'bot-name',
   'bot-pid-file', 'bot-heartbeat-file', 'bot-wait-channel', 'fail-if-not-fresh',
-  'mint-id', 'bot-env', 'center',
+  'mint-id', 'bot-env', 'center', 'force',
 ])
 
 function getFlag(name, defaultVal = null) {
@@ -6261,6 +6261,8 @@ export async function runFleetSpawn(spawnArgs, {
       fresh: true,
       respawn: false,
       failIfNotFresh,
+      // An exhausted seat refuses the mint unless forced (the daemon's rpcMint).
+      ...(hasRawFlag(spawnArgs, 'force') ? { force: true } : {}),
       botScript: flagFromRaw(spawnArgs, 'bot-script') || undefined,
       botName: flagFromRaw(spawnArgs, 'bot-name') || undefined,
       botPidFile: flagFromRaw(spawnArgs, 'bot-pid-file') || undefined,
@@ -6268,8 +6270,13 @@ export async function runFleetSpawn(spawnArgs, {
       botWaitChannel: flagFromRaw(spawnArgs, 'bot-wait-channel') || undefined,
       botEnv: parseBotEnvFlag(flagFromRaw(spawnArgs, 'bot-env')),
     }, { onEvent: printMintLifecycleEvent })
+    if (result?.reason === 'seat-exhausted') {
+      console.error(red(`${result.error} (--force)`))
+      process.exit(1)
+    }
     if (!result?.ok) throw new Error(result?.error || result?.reason || `mint failed for ${name}`)
     printLocalDaemonOutcome(result)
+    if (result.seat_warning) console.warn(yellow(`  ${result.seat_warning}`))
     const agentId = result.agent_id || result.fleet_id || result.mint_id
     // The AGENT's name, not its tmux session. `rpcMint` returns the assigned
     // name as `name`, and this line used to prefer `tmux_session` over it — so
@@ -7228,7 +7235,8 @@ function usageAgent() {
 Usage:
   tlda agent list [--limit N]
   tlda agent cap [N|none]              ceiling on agents awake on this box; no argument reads it
-  tlda agent mint <name> [--model model] [--cwd path] [--permissions <profile>]
+  tlda agent mint <name> [--model model] [--cwd path] [--permissions <profile>] [--force]
+                                       --force mints even though the model's seat is exhausted
   tlda agent enlist --kind <codex|claude> <session-id> [name] [--permissions <profile>]
   tlda agent message <agent> <text>    break-glass; this machine only, see below
   tlda agent wake <agent> [--model model] [--permissions <profile>] [--center <account>]
@@ -7805,11 +7813,13 @@ async function cmdAgentModels() {
   if (catalog.defaultAlias) console.log(`default: ${catalog.defaultAlias}`)
   // Each seat's remaining allowance and reset, from every connected daemon.
   try {
-    const { seatUsageLines } = await import('../shared/spawn-model-options.mjs')
-    const data = await api('GET', '/api/fleet/spawn-availability?usage=1')
-    for (const [machine, capabilities] of Object.entries(data?.machines || {})) {
-      if (capabilities?.ok === false) { console.log(`seats on ${machine}: usage could not be read (${capabilities.error || 'no reply'})`); continue }
-      const lines = seatUsageLines(capabilities)
+    // The reading each daemon holds, answered from its memory: no probe.
+    const { seatUsageLinesFromSeats } = await import('../shared/spawn-model-options.mjs')
+    const data = await api('GET', '/api/fleet/seat-usage')
+    for (const [machine, reading] of Object.entries(data?.machines || {})) {
+      if (reading?.ok === false) { console.log(`seats on ${machine}: usage could not be read (${reading.error || 'no reply'})`); continue }
+      if (!reading?.seats) { console.log(`seats on ${machine}: no usage read yet; it is being read now`); continue }
+      const lines = seatUsageLinesFromSeats(reading.seats)
       console.log(lines.length ? [`seats on ${machine}:`, ...lines].join('\n') : `seats on ${machine}: no usage reported`)
     }
   } catch (e) {

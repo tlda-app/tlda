@@ -20,7 +20,7 @@ import {
 } from 'tldraw'
 import { fleetAgentsProps } from '../../shared/shapes/fleet-panel-schema.mjs'
 // @ts-ignore — shared vanilla module used by server + frontend.
-import { seatUsageSummary } from '../../shared/spawn-model-options.mjs'
+import { seatMintVerdict, seatUsageSummary } from '../../shared/spawn-model-options.mjs'
 import { Fragment, useState, useCallback, useMemo, useRef, useEffect, memo, forwardRef, useContext, type CSSProperties } from 'react'
 import { sameListItemProps, sortableAgent } from './fleet-agent-list-item'
 import { useHeldOrder } from './held-order'
@@ -223,6 +223,7 @@ interface OptimisticAgent extends MintOutcome {
   name?: string        // friendly_name the real agent will register with
   effort?: string
   modelOptions?: Record<string, string>
+  force?: boolean      // minted onto an exhausted seat with "Mint anyway"
   startedAt: number    // Date.now() at submit
 }
 
@@ -692,7 +693,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   }, [pendingMints])
 
   const requestMint = useCallback((opt: OptimisticAgent) => {
-    spawnAgent(opt.model || undefined, opt.project, opt.name, opt.modelOptions || {})
+    spawnAgent(opt.model || undefined, opt.project, opt.name, opt.modelOptions || {}, { force: opt.force === true })
       .then((result: any) => {
         const outcome = mintOutcome(result)
         if (outcome.status === 'error') setSpawnError(outcome.errorMessage || 'Mint failed before the agent joined.')
@@ -932,7 +933,11 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   // Each model's seat: remaining allowance and reset, from the daemon's probe.
   const seatLine = (alias: string) => seatUsageSummary(spawnModelInfo.models.find(model => model.alias === alias)?.usage)
   const selectedSpawnModel = parsedSpawn.model || defaultSpawnModel
-  const selectedSeat = selectedSpawnModel ? seatLine(selectedSpawnModel) : null
+  // What minting on that seat does (the rule the daemon's mint enforces): an
+  // exhausted seat needs "Mint anyway", a low one says so, an unread one is silent.
+  const selectedSeatVerdict = selectedSpawnModel
+    ? seatMintVerdict(spawnModelInfo.models.find(model => model.alias === selectedSpawnModel)?.usage, { label: `${selectedSpawnModel}'s` })
+    : null
   const segCandidates = segPos === 1 ? projectCandidateRows.filter(row => rawCandidates.includes(row.project)).map(row => row.project) : rawCandidates
   const selectedMintProject = parsedSpawn.project || defaultMintProject
   const highlightedCandidate = segCandidates[dropdownIdx] ?? (segPos === 1 ? selectedMintProject : undefined)
@@ -949,7 +954,13 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     : ''
   const spawnInvalid = projectInvalid || !!spawnError || mintProjectsLoading || !!mintProjectsError || !projectList.length
   const spawnTooltip = spawnError || mintProjectsError || spawnValidationError || (mintProjectsLoading ? 'Loading mint projects' : !projectList.length ? 'No active projects bound on the mint machine' : 'Mint agent')
-  const submitSpawn = useCallback(() => {
+  const submitSpawn = useCallback((opts?: { force?: boolean }) => {
+    const force = opts?.force === true
+    if (selectedSeatVerdict?.refuse && !force) {
+      // Refused here, before an optimistic card: the alert below offers "Mint anyway".
+      spawnInputRef.current?.focus()
+      return
+    }
     if (!canSubmitSpawn(spawnDoc, projectList, currentDoc)) {
       setSpawnError(`Project '${effectiveProject(spawnDoc, currentDoc)}' is unavailable on the mint machine`)
       spawnInputRef.current?.focus()
@@ -970,6 +981,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
       name: name || undefined,
       effort: options.effort || undefined,
       modelOptions: options,
+      ...(force ? { force: true } : {}),
       startedAt: Date.now(),
       status: 'spawning',
     }
@@ -977,7 +989,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
 
     requestMint(optimistic)
     closeFieldSelector()
-  }, [spawnDoc, projectList, currentDoc, parsedSpawn, defaultSpawnModel, requestMint, closeFieldSelector])
+  }, [spawnDoc, projectList, currentDoc, parsedSpawn, defaultSpawnModel, requestMint, closeFieldSelector, selectedSeatVerdict])
   const dropdownOpen = spawnFocused && !dropdownDismissed && segCandidates.length > 0
   const spawnDefaults = useMemo<[string, string, string]>(() => [
     defaultMintProject || projectList[0] || '',
@@ -1273,7 +1285,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                     >{label}</button>
                   ))}
                   <button type="button" className="fleet-agents-mint-field" disabled={spawnInvalid} title={spawnTooltip}
-                    onMouseDown={e => e.preventDefault()} onClick={submitSpawn}>Mint agent ↵</button>
+                    onMouseDown={e => e.preventDefault()} onClick={() => submitSpawn()}>Mint agent ↵</button>
                 </div>
                 <div className="fleet-agents-mint-choices" aria-label={`${SEG_LABELS[segPos - 1] || 'field'} choices`}>
                   {segPos === 1 && (mintProjectsLoading || mintProjectsError) ? (
@@ -1300,9 +1312,13 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                     <span className="fleet-agents-mint-empty">type to narrow</span>
                   )}
                 </div>
-                {selectedSeat?.exhausted && (
+                {selectedSeatVerdict && (
                   <div className="fleet-agents-mint-seat-warning" role="alert">
-                    {`${selectedSpawnModel}'s seat is exhausted (${selectedSeat.detail}; ${selectedSeat.text}). An agent minted on it cannot work until it resets.`}
+                    {selectedSeatVerdict.refuse ? selectedSeatVerdict.refuse.replace(' Pass force to mint anyway.', '') : selectedSeatVerdict.warn}
+                    {selectedSeatVerdict.refuse && (
+                      <button type="button" className="fleet-agents-mint-anyway"
+                        onMouseDown={e => { e.preventDefault(); submitSpawn({ force: true }) }}>Mint anyway</button>
+                    )}
                   </div>
                 )}
               </div>

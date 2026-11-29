@@ -8,6 +8,9 @@ export async function resolveFreshSpawnAvailabilityModels({
   // 'seat-usage' asks the caller's daemon for its held seat reading instead of
   // probing availability: answered from memory, never a probe (a mint reads it).
   operation = 'spawn-availability',
+  // With operation 'seat-usage': the mint to judge (model, kind, account), so
+  // the reply carries the verdict the daemon's mint will enforce.
+  mint = null,
   fleetStore,
   daemonConnections,
   sendDaemonEphemeral,
@@ -49,8 +52,17 @@ export async function resolveFreshSpawnAvailabilityModels({
       const reading = await sendDaemonEphemeral(route.machine_id, 'seat-usage', {
         daemon_env_name: route.env_name,
         ...(cwd ? { cwd } : {}),
+        ...(mint ? { mint: { ...mint, ...(cwd ? { cwd } : {}), requester: { id: caller.id, human: !!caller.human }, ...(caller.human ? { for: caller.id } : {}) } } : {}),
       })
-      return { ok: reading?.ok !== false, machine_id: route.machine_id, route: route.source || null, seats: reading?.seats ?? null, observedAt: reading?.observedAt ?? null, ...(reading?.error ? { error: reading.error } : {}) }
+      return {
+        ok: reading?.ok !== false,
+        machine_id: route.machine_id,
+        route: route.source || null,
+        seats: reading?.seats ?? null,
+        observedAt: reading?.observedAt ?? null,
+        ...(reading?.mint ? { mint: reading.mint } : {}),
+        ...(reading?.error ? { error: reading.error } : {}),
+      }
     }
     const capabilities = await sendDaemonEphemeral(route.machine_id, 'spawn-availability', {
       daemon_env_name: route.env_name,

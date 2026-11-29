@@ -834,9 +834,9 @@ export function respawnAgent(id) {
   return browserFleetTransport.durable('spawn', { agent: id, respawn: true })
 }
 
-export function spawnAgent(model, project, name, options = {}) {
+export function spawnAgent(model, project, name, options = {}, { force = false } = {}) {
   const modelOptions = options && typeof options === 'object' && !Array.isArray(options) ? options : {}
-  return browserFleetTransport.durable('spawn', { fresh: true, model, ...(project ? { project } : {}), ...(name ? { name } : {}), ...modelOptions })
+  return browserFleetTransport.durable('spawn', { fresh: true, model, ...(project ? { project } : {}), ...(name ? { name } : {}), ...modelOptions, ...(force ? { force: true } : {}) })
 }
 
 export function getSpawnMailbox(mailboxId) {
