@@ -91,7 +91,7 @@ test(`recorded append (activity#${recorded('append').id}) draws one block: Added
   // The task id stays behind Details, the existing toggle, until it is opened.
   const header = ['.task-call-action', '.task-call-title', '.task-call-owner'].map(s => card.querySelector(s).textContent).join(' ')
   assert.ok(!header.includes(call.taskId), header)
-  assert.equal(card.querySelector('[data-task-call-open="details"]').textContent, 'Details')
+  assert.equal(card.querySelector('[data-task-call-open="details"]').textContent, 'details')
 })
 
 for (const kind of ['delegate', 'report', 'close']) {

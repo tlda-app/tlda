@@ -75,7 +75,7 @@ test('long messages retain every line, with a several-line show-all fold and Det
   const closed = doc(renderTaskCallCard(call, ctx))
   assert.ok(closed.querySelector('.code-collapsed').textContent.includes('Line 20'))
   assert.equal(closed.querySelector('[data-task-call-open="message"]').textContent, 'show all')
-  assert.equal(closed.querySelector('[data-task-call-open="details"]').textContent, 'Details')
+  assert.equal(closed.querySelector('[data-task-call-open="details"]').textContent, 'details')
   const open = doc(renderTaskCallCard(call, ctx, { expanded: true, details: true }))
   assert.equal(open.querySelector('.code-collapsed'), null)
   assert.ok(open.querySelector('pre').textContent.includes('fleet:aaaa-123456'))
