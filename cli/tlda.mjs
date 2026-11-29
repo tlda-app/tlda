@@ -7803,6 +7803,18 @@ async function cmdAgentModels() {
     console.log(`${group}: ${items.join(', ')}`)
   }
   if (catalog.defaultAlias) console.log(`default: ${catalog.defaultAlias}`)
+  // Each seat's remaining allowance and reset, from every connected daemon.
+  try {
+    const { seatUsageLines } = await import('../shared/spawn-model-options.mjs')
+    const data = await api('GET', '/api/fleet/spawn-availability?usage=1')
+    for (const [machine, capabilities] of Object.entries(data?.machines || {})) {
+      if (capabilities?.ok === false) { console.log(`seats on ${machine}: usage could not be read (${capabilities.error || 'no reply'})`); continue }
+      const lines = seatUsageLines(capabilities)
+      console.log(lines.length ? [`seats on ${machine}:`, ...lines].join('\n') : `seats on ${machine}: no usage reported`)
+    }
+  } catch (e) {
+    console.log(`seats: usage could not be read (${e.message})`)
+  }
 }
 
 // A cloud worker's identity: minted like any agent, with its subscriptions, but

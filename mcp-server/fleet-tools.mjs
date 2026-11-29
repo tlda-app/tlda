@@ -116,6 +116,7 @@ import { normalizeRefNumber as _normalizeRefNumber, refTypeForName as _refTypeFo
 import { harnessFromEnv, harnessHydratesMcpImages, harnessKindFromEnv } from './lib/harness-adapters.mjs';
 import { acquirePaneInputLock, readParkedWake, writeParkedWake, clearParkedWake } from '../shared/pane-input-lock.mjs';
 import { agyComposerRegion } from '../shared/agy-composer.mjs';
+import { EXHAUSTED_SEAT_POLICY, flattenAvailableSpawnModels, seatUsageLines, seatUsageSummary } from '../shared/spawn-model-options.mjs';
 import { timerSetEventIdFromAck, timerSetMessage } from './lib/timer-protocol.mjs';
 import WebSocket from 'ws';
 import {
@@ -727,6 +728,37 @@ async function getSpawnModelCatalog({ maxAgeMs = 60_000 } = {}) {
   _spawnModelCatalog = data;
   _spawnModelCatalogAt = Date.now();
   return data;
+}
+
+// Each seat a mint from this agent can land on, with what is left and when it
+// resets: the same daemon probe the Mint UI reads. Null when it cannot be read;
+// a mint never waits on or fails for it.
+async function mintSeatUsage() {
+  try {
+    const params = new URLSearchParams({ target: 'fresh-spawn-current', user: activeAgentId() || '', usage: '1', cwd: getAgentCwd() || '' });
+    const res = await fleetFetch(`${TLDA_FLEET_SERVER}/api/fleet/spawn-availability?${params}`);
+    const data = await res.json();
+    if (!data?.ok || !data.capabilities) return { error: data?.error || `HTTP ${res.status}` };
+    return { capabilities: data.capabilities, models: flattenAvailableSpawnModels(data.capabilities).models, machine: data.machine_id || data.capabilities.machine || null };
+  } catch (e) {
+    return { error: e.message || String(e) };
+  }
+}
+
+function formatMintSeats(seats) {
+  if (!seats || seats.error) return `Seats: usage could not be read (${seats?.error || 'no reply'})`;
+  const lines = seatUsageLines(seats.capabilities);
+  return lines.length ? [`Seats on ${seats.machine || 'the mint machine'}:`, ...lines].join('\n') : 'Seats: no usage reported';
+}
+
+// The warning, or the refusal while EXHAUSTED_SEAT_POLICY says refuse, for a
+// mint onto `alias`'s seat. The policy is 'warn' until Skip decides.
+function exhaustedSeatNotice(seats, alias) {
+  const model = seats?.models?.find(m => m.alias === alias);
+  const s = seatUsageSummary(model?.usage);
+  if (!s?.exhausted) return null;
+  const text = `${alias}'s seat is exhausted (${s.detail}; ${s.text}). The agent cannot work until it resets.`;
+  return EXHAUSTED_SEAT_POLICY === 'refuse' ? { refuse: text } : { warn: `⚠️ ${text}` };
 }
 
 async function spawnMachineChoices() {
@@ -3860,6 +3892,8 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
             `Permission profiles: ${profiles.length ? profiles.join(', ') : '(none configured)'}`,
             formatSpawnMachinesSummary(machines),
             'Mint targets your own machine by default; an operator sets spawn_machine_id per minter.',
+            '',
+            formatMintSeats(await mintSeatUsage()),
           ].join('\n'),
         }],
       };
@@ -3988,11 +4022,15 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
       const operationId = args.operation_id || `${activeAgentId()}:mcp-mint-delegate:${crypto.randomUUID()}`;
       let spawnResult = null;
       let mintWarnings = [];
+      let seatWarning = '';
 
       try {
         const { error: modelError, warnings } = await validateSpawnRequest(spawnOpts);
         if (modelError) return { content: [{ type: 'text', text: modelError }], isError: true };
         mintWarnings = warnings;
+        const seatNotice = exhaustedSeatNotice(await mintSeatUsage(), spawnOpts.model || (await getSpawnModelCatalog())?.defaultAlias);
+        if (seatNotice?.refuse) return { content: [{ type: 'text', text: `mint refused: ${seatNotice.refuse}` }], isError: true };
+        if (seatNotice?.warn) seatWarning = `${seatNotice.warn}\n`;
         spawnResult = await mcpFleetTransport.durable('spawn', {
           fresh: true,
           name: agentName,
@@ -4019,7 +4057,7 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
       // both -- is in the outbox under one operation_id and will be retried. It
       // is no longer a point at which half the work is silently discarded.
       if (spawnResult?.queued) {
-        return { content: [{ type: 'text', text: `${formatModelOptionWarnings(mintWarnings, { agent: agentName }).map(line => `${line}\n`).join('')}Mint of ${agentName} with its task is queued durably (operation_id: ${spawnResult.operation_id}); it will be retried under that id. The delegation travels with the mint, so nothing is lost -- do not re-send.\ntask: ${headline}` }] };
+        return { content: [{ type: 'text', text: `${seatWarning}${formatModelOptionWarnings(mintWarnings, { agent: agentName }).map(line => `${line}\n`).join('')}Mint of ${agentName} with its task is queued durably (operation_id: ${spawnResult.operation_id}); it will be retried under that id. The delegation travels with the mint, so nothing is lost -- do not re-send.\ntask: ${headline}` }] };
       }
 
       const shellAgentId = spawnResult?.agent_id || spawnResult?.agentId || spawnResult?.agent?.id;
@@ -4043,7 +4081,7 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
       return {
         content: [{
           type: 'text',
-          text: `${rotationNotice}${formatModelOptionWarnings(mintWarnings, { agent: assignedName }).map(line => `${line}\n`).join('')}Minted ${assignedName} and ${args.handoff ? 'handed off' : 'delegated'} [${spawnResult.task_id}] to ${shellAgentId}: ${headline}\nmint_mailbox_id: ${spawnResult.mailbox_id || '(none)'}\nagent_id: ${shellAgentId}\nfriendly_name: ${assignedName}\nThe task is attached now; the agent is still starting and is notified when it joins. A launch failure retracts the task.${waitHint}`,
+          text: `${rotationNotice}${seatWarning}${formatModelOptionWarnings(mintWarnings, { agent: assignedName }).map(line => `${line}\n`).join('')}Minted ${assignedName} and ${args.handoff ? 'handed off' : 'delegated'} [${spawnResult.task_id}] to ${shellAgentId}: ${headline}\nmint_mailbox_id: ${spawnResult.mailbox_id || '(none)'}\nagent_id: ${shellAgentId}\nfriendly_name: ${assignedName}\nThe task is attached now; the agent is still starting and is notified when it joins. A launch failure retracts the task.${waitHint}`,
         }],
       };
     }

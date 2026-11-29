@@ -5518,6 +5518,8 @@ app.get('/api/fleet/spawn-availability', requireRead, async (req, res) => {
       userId: req.query.user,
       project: context.project,
       cwd: context.cwd,
+      // Each seat's remaining allowance, for the surfaces where a seat is chosen.
+      usage: req.query.usage === '1',
       fleetStore,
       daemonConnections,
       // Resilient: a mint models query shouldn't fail because the daemon WS is mid-reconnect.
@@ -5535,6 +5537,7 @@ app.get('/api/fleet/spawn-availability', requireRead, async (req, res) => {
     try {
       results[machineId] = await sendDaemonEphemeral(machineId, 'spawn-availability', {
         ...(context.cwd ? { cwd: context.cwd } : {}),
+        ...(req.query.usage === '1' ? { usage: true } : {}),
       })
     } catch (e) {
       results[machineId] = { ok: false, error: e.message || String(e) }

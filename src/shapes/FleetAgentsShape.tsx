@@ -19,6 +19,8 @@ import {
   type TLShapeId,
 } from 'tldraw'
 import { fleetAgentsProps } from '../../shared/shapes/fleet-panel-schema.mjs'
+// @ts-ignore — shared vanilla module used by server + frontend.
+import { seatUsageSummary } from '../../shared/spawn-model-options.mjs'
 import { Fragment, useState, useCallback, useMemo, useRef, useEffect, memo, forwardRef, useContext, type CSSProperties } from 'react'
 import { sameListItemProps, sortableAgent } from './fleet-agent-list-item'
 import { useHeldOrder } from './held-order'
@@ -927,6 +929,10 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     },
     [rawProjectList, projectParents, bookCollections, rawCandidates, currentDoc],
   )
+  // Each model's seat: remaining allowance and reset, from the daemon's probe.
+  const seatLine = (alias: string) => seatUsageSummary(spawnModelInfo.models.find(model => model.alias === alias)?.usage)
+  const selectedSpawnModel = parsedSpawn.model || defaultSpawnModel
+  const selectedSeat = selectedSpawnModel ? seatLine(selectedSpawnModel) : null
   const segCandidates = segPos === 1 ? projectCandidateRows.filter(row => rawCandidates.includes(row.project)).map(row => row.project) : rawCandidates
   const selectedMintProject = parsedSpawn.project || defaultMintProject
   const highlightedCandidate = segCandidates[dropdownIdx] ?? (segPos === 1 ? selectedMintProject : undefined)
@@ -1286,11 +1292,19 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                       disabled={!rawCandidates.includes(candidate)}
                       onMouseEnter={() => setDropdownIdx(segCandidates.indexOf(candidate))}
                       onMouseDown={(e) => { e.preventDefault(); acceptCandidate(candidate) }}
-                    >{candidate}</button>
+                    >{candidate}{segPos === 3 && seatLine(candidate) && (
+                      <span className={'fleet-agents-mint-seat' + (seatLine(candidate)!.exhausted ? ' is-exhausted' : '')}
+                        title={seatLine(candidate)!.detail}> · {seatLine(candidate)!.text}</span>
+                    )}</button>
                   )) : (
                     <span className="fleet-agents-mint-empty">type to narrow</span>
                   )}
                 </div>
+                {selectedSeat?.exhausted && (
+                  <div className="fleet-agents-mint-seat-warning" role="alert">
+                    {`${selectedSpawnModel}'s seat is exhausted (${selectedSeat.detail}; ${selectedSeat.text}). An agent minted on it cannot work until it resets.`}
+                  </div>
+                )}
               </div>
             )}
             <span className="fleet-agents-spawn-input-wrap">

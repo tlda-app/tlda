@@ -4,6 +4,7 @@ export async function resolveFreshSpawnAvailabilityModels({
   userId,
   cwd = null,
   project = null,
+  usage = false,
   fleetStore,
   daemonConnections,
   sendDaemonEphemeral,
@@ -44,6 +45,7 @@ export async function resolveFreshSpawnAvailabilityModels({
     const capabilities = await sendDaemonEphemeral(route.machine_id, 'spawn-availability', {
       daemon_env_name: route.env_name,
       ...(cwd ? { cwd } : {}),
+      ...(usage ? { usage: true } : {}),
     })
     const flattened = flattenAvailableSpawnModels(capabilities)
     return {

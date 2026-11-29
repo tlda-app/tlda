@@ -8,6 +8,14 @@ export type SpawnModelOptionSpec = {
   values: Record<string, { options?: Record<string, SpawnModelOptionSpec> }>
 }
 
+export type SeatUsage = {
+  status: 'ok' | 'exhausted' | 'unknown'
+  windows?: Array<{ name: string; usedPercent: number; resetsAtMs: number | null }>
+  reason?: string
+  stale?: boolean
+  observedAt?: number
+}
+
 export type AvailableSpawnModels = {
   aliases: string[]
   models: Array<{
@@ -18,6 +26,7 @@ export type AvailableSpawnModels = {
     level?: number | null
     description?: string
     options: Record<string, SpawnModelOptionSpec>
+    usage?: SeatUsage | null
   }>
   defaultAlias: string
   machine: string | null
@@ -46,6 +55,8 @@ export async function loadAvailableSpawnModels(
   const params = new URLSearchParams({
     target: 'fresh-spawn-current',
     user: userId,
+    // Each seat's remaining allowance and reset, shown beside its models.
+    usage: '1',
   })
   if (context.project) params.set('project', context.project)
   const r = await fetcher(`${DATABASE_HTTP}/api/fleet/spawn-availability?${params.toString()}`)

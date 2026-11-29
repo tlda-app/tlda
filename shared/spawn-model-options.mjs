@@ -20,6 +20,8 @@ export function flattenAvailableSpawnModels(capabilities) {
         level: typeof model.level === 'number' ? model.level : null,
         description: typeof model.description === 'string' ? model.description : '',
         options: model.options && typeof model.options === 'object' ? model.options : {},
+        // The seat this model launches on, when the probe was asked for usage.
+        usage: harness.usage || null,
       })
     }
   }
@@ -59,3 +61,50 @@ export function spawnModelsFromCapabilitiesResponse(data) {
     error: null,
   }
 }
+
+function untilText(targetMs, nowMs) {
+  const totalMin = Math.max(0, Math.round((targetMs - nowMs) / 60_000))
+  const days = Math.floor(totalMin / 1440)
+  const hours = Math.floor((totalMin % 1440) / 60)
+  const mins = totalMin % 60
+  return days > 0 ? `${days}d ${hours}h` : hours > 0 ? `${hours}h ${mins}m` : `${mins}m`
+}
+
+// What to tell a person or agent choosing a seat, from `spawn-availability`'s
+// per-seat `usage` (agent-launch/provider-usage.mjs). The tightest window is
+// the one that decides: its remaining share, and when that window resets.
+// `exhausted` is true only on a reading, never on an unknown.
+export function seatUsageSummary(usage, now = Date.now()) {
+  if (!usage) return null
+  if (usage.status !== 'ok' && usage.status !== 'exhausted') {
+    return { exhausted: false, known: false, text: 'usage unknown', detail: usage.reason || 'usage unknown' }
+  }
+  const windows = Array.isArray(usage.windows) ? usage.windows : []
+  const tightest = windows.reduce((worst, w) => (!worst || w.usedPercent > worst.usedPercent ? w : worst), null)
+  const reset = tightest?.resetsAtMs ? ` · resets in ${untilText(tightest.resetsAtMs, now)}` : ''
+  const left = tightest ? `${Math.max(0, Math.round(100 - tightest.usedPercent))}% left${windows.length > 1 ? ` (${tightest.name})` : ''}` : 'no usage this window'
+  const stale = usage.stale ? ' · last good reading' : ''
+  const exhausted = usage.status === 'exhausted'
+  return { exhausted, known: true, text: `${exhausted ? 'exhausted' : left}${reset}${stale}`, detail: windows.map(w => `${w.name} ${w.usedPercent}% used`).join(', ') }
+}
+
+// One line per seat on a machine's `spawn-availability` reply (asked with usage):
+// each available harness, and each declared Claude account under it.
+export function seatUsageLines(capabilities, now = Date.now()) {
+  const lines = []
+  const line = (label, usage) => {
+    const s = seatUsageSummary(usage, now)
+    if (s) lines.push(`- ${label}: ${s.text}${s.exhausted ? ' ⚠️' : ''}${s.known ? '' : ` — ${s.detail}`}`)
+  }
+  for (const [kind, harness] of Object.entries(capabilities?.harnesses || {})) {
+    if (!harness?.available) continue
+    line(kind === 'claude' ? 'claude (login in place)' : kind, harness.usage)
+    for (const account of harness.accounts || []) line(`claude account ${account.name}`, account.usage)
+  }
+  return lines
+}
+
+// What happens when a mint targets an exhausted seat. 'warn' says so and mints;
+// 'refuse' would refuse unless the caller overrides. Which one is a product
+// decision taken to Skip; until then it warns.
+export const EXHAUSTED_SEAT_POLICY = 'warn'

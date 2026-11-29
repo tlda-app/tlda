@@ -3287,6 +3287,17 @@ body.phone-mode .fleet-agents-shape .fleet-agents-body::-webkit-scrollbar-thumb 
   color: var(--text-dim);
   opacity: var(--fleet-agents-chrome-rest);
 }
+/* A model's seat: what is left and when it resets (spawn-availability usage). */
+.fleet-agents-shape .fleet-agents-mint-seat {
+  color: var(--text-dim);
+}
+.fleet-agents-shape .fleet-agents-mint-seat.is-exhausted {
+  color: var(--status-warning, #c77d00);
+}
+.fleet-agents-shape .fleet-agents-mint-seat-warning {
+  padding: 5px 7px;
+  color: var(--status-warning, #c77d00);
+}
 @media (pointer: coarse) {
   .fleet-agents-shape .fleet-agents-mint-field,
   :is(.fleet-agents-shape, .fleet-deck-library) .fleet-agents-mint-choice {
