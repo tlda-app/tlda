@@ -13,7 +13,7 @@
  * Each step writes output to server/projects/{name}/output/.
  */
 
-import { exec as execCb, execSync, spawn } from 'child_process'
+import { exec as execCb, execFileSync, execSync, spawn } from 'child_process'
 import { promisify } from 'util'
 // Same read as server/routes/projects.mjs and mcp-server/lib/pdfCoords.mjs — one
 // JSON file is the source of truth for page geometry, and this is how the
@@ -64,7 +64,7 @@ async function _gitRetryOnLock(fn, retries = 3, delayMs = 500) {
 }
 import { existsSync, readdirSync, writeFileSync, readFileSync, unlinkSync, renameSync, mkdirSync, cpSync, rmSync, statSync, realpathSync } from 'fs'
 import { createHash } from 'crypto'
-import { join, basename, dirname } from 'path'
+import { join, basename, dirname, relative } from 'path'
 import { tmpdir, homedir } from 'os'
 import { fileURLToPath } from 'url'
 import { updateProject, sourceDir, outputDir, projectDir, readProject, extractBuildErrors, sourceLifecycleStore } from './project-store.mjs'
@@ -503,6 +503,33 @@ export function pdfBoundingBox(buf) {
   return { w, h }
 }
 
+/**
+ * PDF size in bp from TeX's own `extractbb`, for a PDF whose /MediaBox is not
+ * in its plain bytes: PDF 1.5+ may keep page dictionaries in compressed object
+ * streams (`/ObjStm`), which the byte scan above cannot read. extractbb parses
+ * the file the way LaTeX's driver does. Measured on fine-balance's figures:
+ * TeX Live 2021's `extractbb 20210318` (the iMac build host) and 2025's
+ * extractbb.lua both size them. Throws, naming the cause, when it cannot.
+ */
+export function extractbbBoundingBox(path, { execFile = execFileSync } = {}) {
+  let out
+  try {
+    out = execFile('extractbb', ['-O', path], { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'pipe'] })
+  } catch (e) {
+    const said = String(e?.stderr || '').trim().split('\n')[0]
+    throw new Error(e?.code === 'ENOENT' ? 'extractbb is not on PATH' : `extractbb failed${said ? `: ${said}` : `: ${e?.message || e}`}`)
+  }
+  const m = String(out).match(/^%%HiResBoundingBox:\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)/m)
+  if (!m) throw new Error('extractbb printed no %%HiResBoundingBox')
+  // extractbb prints six decimals of floating-point noise (252.000007 for a
+  // 252 bp page); rounded to 1/1000 bp so the integer box is not a point wide.
+  const thousandths = value => Math.round(value * 1000) / 1000
+  const w = thousandths(parseFloat(m[3]) - parseFloat(m[1]))
+  const h = thousandths(parseFloat(m[4]) - parseFloat(m[2]))
+  if (!(w > 0) || !(h > 0)) throw new Error(`extractbb gave an empty box (${m.slice(1).join(' ')})`)
+  return { w, h }
+}
+
 export function figureBoundingBox(path, buf) {
   const ext = path.slice(path.lastIndexOf('.')).toLowerCase()
   if (ext === '.png') return pngBoundingBox(buf)
@@ -529,22 +556,30 @@ export function figureBoundingBox(path, buf) {
  * the sizing code. So the last writer is named in the build log rather than left
  * to be rediscovered: a comment does not reach the person it happens to.
  */
-export function generateRasterBoundingBoxes(buildDir, addLog) {
+export function generateRasterBoundingBoxes(buildDir, addLog, { pdfFallback = extractbbBoundingBox } = {}) {
   let count = 0
   const writtenBy = new Map()   // .bb path → the figure that wrote it
+  // A figure left unsized fails later as LaTeX's "File <name>.bb not found",
+  // which names the sidecar and not why; the reason is known here.
+  const unsized = []
   for (const figPath of findFiguresByExtension(buildDir, ['.png', '.jpg', '.jpeg', '.pdf'])) {
     const bbPath = figPath.replace(/\.[^.]+$/, '.bb')
-    if (figPath.toLowerCase().endsWith('.pdf') && existsSync(figPath.replace(/\.[^.]+$/, '.svg'))) continue
-    let box
+    const isPdf = figPath.toLowerCase().endsWith('.pdf')
+    if (isPdf && existsSync(figPath.replace(/\.[^.]+$/, '.svg'))) continue
+    let box = null
+    let reason = null
     try {
       box = figureBoundingBox(figPath, readFileSync(figPath))
     } catch (e) {
-      console.warn(`[build] could not read figure ${figPath}: ${e.message}`)
+      reason = `could not be read: ${e.message}`
+    }
+    if (!box && !reason && isPdf) {
+      try { box = pdfFallback(figPath) } catch (e) { reason = `no /MediaBox in its plain bytes, and ${e.message}` }
+    }
+    if (!box) {
+      unsized.push(`${relative(buildDir, figPath)} (${reason || 'no size could be read from the file'})`)
       continue
     }
-    // No box is not an error: an unreadable or exotic file simply keeps the
-    // behaviour it has today, which is LaTeX reporting it cannot be sized.
-    if (!box) continue
     const previous = writtenBy.get(bbPath)
     if (previous) {
       addLog(`Two figures share the stem "${basename(bbPath, '.bb')}" in ${dirname(bbPath)}: `
@@ -557,6 +592,7 @@ export function generateRasterBoundingBoxes(buildDir, addLog) {
     count++
   }
   if (count > 0) addLog(`Generated ${count} .bb file(s) for raster/PDF figures`)
+  if (unsized.length) addLog(`Could not size ${unsized.length} figure(s); LaTeX will report their .bb as not found: ${unsized.join('; ')}`)
 }
 
 // ─── Build state management ──────────────────────────────────────────────────
