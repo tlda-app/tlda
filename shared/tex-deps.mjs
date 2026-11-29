@@ -218,9 +218,10 @@ export function leanImportFiles(file, content, io) {
 }
 
 // Verification metadata that travels with attached companions: their Lake
-// package's config and toolchain, and README files under checks/.
+// package's config and toolchain, README files under checks/, and each
+// companion's Lean check record, whose status the paper shows.
 export const isChecksReadme = file => file.startsWith('checks/') && /^readme(?:\.[^/]*)?$/i.test(path.posix.basename(file))
-export const isLeanReadingFile = file => file.endsWith('.lean') || isChecksReadme(file)
+export const isLeanReadingFile = file => file.endsWith('.lean') || file.endsWith('.lean-check.json') || isChecksReadme(file)
   || [...LAKE_CONFIGS, 'lean-toolchain'].includes(path.posix.basename(file))
 
 function lakeSupportFiles(lean, io) {

@@ -84,6 +84,15 @@ public import Support.Late
   assert.equal(second.status, 'SubmittedToBuildQueue')
   const tree = parseBuildTreeTrailer(await git(remote, ['show', '-s', '--format=%B', second.revision]))
   for (const revision of [tree, second.revision]) assert.equal(await git(remote, ['show', `${revision}:Support/Late.lean`]), 'def lateFact := 1\n')
+  // The companion's first check record: a file no one has watched yet, written
+  // after the reading it records. It is part of the reading, so it settles.
+  const thirdSave = nextSave()
+  const record = `checks/${owner}/reading.lean.lean-check.json`
+  put(record, '{"version":1}\n')
+  const third = await thirdSave
+  assert.equal(third.status, 'SubmittedToBuildQueue')
+  const recordTree = parseBuildTreeTrailer(await git(remote, ['show', '-s', '--format=%B', third.revision]))
+  for (const revision of [recordTree, third.revision]) assert.equal(await git(remote, ['show', `${revision}:${record}`]), '{"version":1}\n')
 })
 
 for (const renderedPrimary of [false, true]) test(`${renderedPrimary ? 'rendered TeX primary with two declared Markdown siblings' : 'declared TeX roots'} admits untracked Lean readings into ordinary immutable snapshots`, async t => {
