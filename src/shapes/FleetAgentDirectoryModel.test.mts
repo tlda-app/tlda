@@ -195,10 +195,10 @@ test('explicit non-time sorts keep children in column order; Active retains fami
 
 test('Active remains the default and header clicks track the chosen column and direction', () => {
   const initial = normalizeAgentsView(undefined)
-  assert.deepEqual(initial, { sort: 'active', asc: false, scope: 'all' })
+  assert.deepEqual(initial, { sort: 'active', asc: false })
   assert.deepEqual(clickColumn(initial, 'active'), { ...initial, asc: true })
   const byModel = clickColumn(initial, 'model')
-  assert.deepEqual(byModel, { sort: 'model', asc: true, scope: 'all' })
+  assert.deepEqual(byModel, { sort: 'model', asc: true })
   assert.deepEqual(clickColumn(byModel, 'model'), { ...byModel, asc: false })
   assert.deepEqual(clickColumn(byModel, 'active'), initial)
 })

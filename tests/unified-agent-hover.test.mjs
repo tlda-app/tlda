@@ -10,6 +10,13 @@ import { createRoot } from 'react-dom/client'
 import { JSDOM } from 'jsdom'
 
 import { agentNameTitle, renderChatLine } from '../src/fleet/chat-render.mjs'
+
+// Names in agent lists open their card after the list delay, not chat's 450 ms
+// (c7aada44c, Skip found the cards disruptive there). Read from the source so
+// these tests follow it; past it, a card that should open has, and a check that
+// none opened means something.
+const LIST_HOVER_MS = Number(readFileSync(new URL('../src/shapes/FleetAgentDirectoryRow.tsx', import.meta.url), 'utf8')
+  .match(/export const AGENT_DIRECTORY_HOVER_SHOW_DELAY_MS = (\d+)/)[1]) + 10
 import { autoDereferenceChatHtml, loadTaskReferencePreview } from '../src/fleet/reference-preview.mjs'
 import { effectiveAgentMetadata } from '../src/fleet/daemon-capabilities.mjs'
 import { labelsForAgent } from '../shared/fleet-labels.mjs'
@@ -660,7 +667,7 @@ test('one shared FleetAgentHoverCard renders unified metadata across chat header
 
     // 3. Move to Agents panel directory row pill: same single card component and metadata.
     await env.hoverEnter(directoryWriterPill)
-    await env.advanceTime(460)
+    await env.advanceTime(LIST_HOVER_MS)
 
     panes = env.document.querySelectorAll('.fleet-skill-hover-pane')
     assert.equal(panes.length, 1)
@@ -678,7 +685,7 @@ test('one shared FleetAgentHoverCard renders unified metadata across chat header
 
     // 5. Human principal row omits agent-only model/options and skips /api/education/skills fetch.
     await env.hoverEnter(directoryHumanPill)
-    await env.advanceTime(460)
+    await env.advanceTime(LIST_HOVER_MS)
 
     panes = env.document.querySelectorAll('.fleet-skill-hover-pane')
     assert.equal(panes.length, 1)
@@ -753,7 +760,7 @@ test('FleetAgentHoverCard lists all 5+ active tasks without truncation, previews
 
     const pill = env.document.querySelector('.fleet-agents-col-name')
     await env.hoverEnter(pill)
-    await env.advanceTime(460)
+    await env.advanceTime(LIST_HOVER_MS)
 
     const card = env.document.querySelector('.fleet-skill-hover-pane')
     assert.ok(card)
@@ -806,7 +813,7 @@ test('FleetAgentHoverCard lists all 5+ active tasks without truncation, previews
     env.window.innerWidth = 560
     pill.dataset.testRect = '290,20,90,20'
     await env.hoverEnter(pill)
-    await env.advanceTime(460)
+    await env.advanceTime(LIST_HOVER_MS)
     const rightEdgeCard = env.document.querySelector('.fleet-skill-hover-pane')
     assert.ok(rightEdgeCard)
     const reopenedFourthRow = rightEdgeCard.querySelector('[data-task-id="fleet:task-004"]')
@@ -870,7 +877,7 @@ test('agent hover suppresses during drags and dismisses immediately on pointerdo
     // Suppressed when dragCoordinator.isActive is true.
     env.dragCoordinator.isActive = true
     await env.hoverEnter(pill, null)
-    await env.advanceTime(500)
+    await env.advanceTime(LIST_HOVER_MS)
     assert.equal(env.document.querySelector('.fleet-skill-hover-pane'), null)
     await env.hoverLeave(pill, null)
     env.dragCoordinator.isActive = false
@@ -878,14 +885,14 @@ test('agent hover suppresses during drags and dismisses immediately on pointerdo
     // Suppressed when a transient fleet pill is active.
     env.setActiveFleetPill(true)
     await env.hoverEnter(pill, null)
-    await env.advanceTime(500)
+    await env.advanceTime(LIST_HOVER_MS)
     assert.equal(env.document.querySelector('.fleet-skill-hover-pane'), null)
     await env.hoverLeave(pill, null)
     env.setActiveFleetPill(false)
 
     // Positive control: opens when no drag is active, then dismisses synchronously on pointerdown (both primary and secondary).
     await env.hoverEnter(pill, null)
-    await env.advanceTime(460)
+    await env.advanceTime(LIST_HOVER_MS)
     assert.ok(env.document.querySelector('.fleet-skill-hover-pane'))
 
     await env.pointerDown(pill, 2)
@@ -893,11 +900,11 @@ test('agent hover suppresses during drags and dismisses immediately on pointerdo
     assert.deepEqual(pointerDownButtons, [2], 'Row pointerdown handler still receives event cleanly')
     await env.hoverLeave(pill, null)
 
-    // Pending show timer is also cancelled immediately if pointerdown happens before 450ms elapses.
+    // Pending show timer is also cancelled immediately if pointerdown happens before the list delay elapses.
     await env.hoverEnter(pill, null)
     await env.advanceTime(100)
     await env.pointerDown(pill, 0)
-    await env.advanceTime(500)
+    await env.advanceTime(LIST_HOVER_MS)
     assert.equal(env.document.querySelector('.fleet-skill-hover-pane'), null, 'Pointerdown cancels pending show timer')
     assert.deepEqual(pointerDownButtons, [2, 0])
 
