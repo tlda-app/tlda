@@ -116,6 +116,8 @@ async function startServer(cleanups, dir) {
       ...process.env,
       HOST: '127.0.0.1',
       PORT: String(port),
+      // Plain HTTP whatever certificate the host holds (as dd473cdcf): these paths never exist.
+      TLDA_TLS_CERT: join(dir, 'no-tls', 'cert.pem'), TLDA_TLS_KEY: join(dir, 'no-tls', 'key.pem'),
       PROJECTS_DIR: join(dir, 'projects'),
       TLDA_FLEET_DB: join(dir, 'fleet.db'),
       TLDA_SOURCE_BINDING_REGISTRY_PATH: join(dir, 'bindings.json'),
@@ -343,7 +345,9 @@ test('a link from one deck to another brings the other deck forward, on the name
   // known and is not what these steps test, so they wait for the controls to
   // show plot-slide, 3 of 5.
   async function controlsOnPlotSlide(page) {
-    await page.waitForFunction(() => /^\s*3\s*\//.test(document.querySelector('.slides-nav-counter')?.textContent ?? ''), null, { timeout: 10_000 })
+    // "3 / 5" exactly: a bare "3 /" also matches the links deck's own "3 / 4",
+    // which let the step go before the controls had moved to block3-plot.
+    await page.waitForFunction(() => /^\s*3\s*\/\s*5\s*$/.test(document.querySelector('.slides-nav-counter')?.textContent ?? ''), null, { timeout: 10_000 })
       .catch(async () => assert.fail(`the controls show plot-slide, 3 of 5: ${await page.locator('.slides-nav-counter').allInnerTexts()}`))
   }
 
