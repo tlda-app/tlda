@@ -1,7 +1,8 @@
 import { parentPort, workerData } from 'node:worker_threads'
 import { isDeepStrictEqual } from 'node:util'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { appendFile, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import Database from 'better-sqlite3'
 import winkNLP from 'wink-nlp'
@@ -176,11 +177,12 @@ function readProjectPages(name) {
 // Build output and caches beside the documents are not documents.
 const SOURCE_SKIP_DIR = DOCUMENT_SEARCH_SKIP_DIR
 const MAX_SEARCH_FILE_BYTES = MAX_DOCUMENT_SEARCH_FILE_BYTES
-function sourceSearchFilesOf(sourceRoot) {
+function sourceSearchFilesOf(sourceRoot, phases = null) {
   const out = []
   const walk = (dir, rel) => {
     let entries
     try { entries = readdirSync(dir, { withFileTypes: true }) } catch { return }
+    if (phases) { phases.dirs += 1; phases.entries += entries.length }
     for (const entry of entries) {
       const path = rel ? `${rel}/${entry.name}` : entry.name
       if (entry.isDirectory()) {
@@ -209,12 +211,14 @@ function readSourceText(path) {
   return text
 }
 
-function readProjectSourceSearchEntries(project) {
+function readProjectSourceSearchEntries(project, phases = null) {
   const name = project?.name
   if (!name) return []
   const sourceRoot = resolve(projectsDir, name, 'source')
-  const files = sourceSearchFilesOf(sourceRoot)
-  return files.map((file, index) => {
+  let at = phases ? performance.now() : 0
+  const files = sourceSearchFilesOf(sourceRoot, phases)
+  if (phases) { const now = performance.now(); phases.walkMs += now - at; at = now }
+  const entries = files.map((file, index) => {
     let text = ''
     try {
       text = readSourceText(resolveContainedPath(sourceRoot, file))
@@ -233,6 +237,12 @@ function readProjectSourceSearchEntries(project) {
       text,
     }
   })
+  if (phases) {
+    phases.readMs += performance.now() - at
+    phases.files += entries.length
+    for (const entry of entries) phases.bytes += entry.text.length
+  }
+  return entries
 }
 
 // Tokenizing is ~10s per MB and, measured with phase timers, 99% of the cost of
@@ -382,6 +392,8 @@ function searchContent(query, options = {}) {
   const since = String(options.since || '').trim() || null
   const before = String(options.before || '').trim() || null
   const terms = q.toLowerCase().split(/\s+/).filter(Boolean)
+  const phases = { startedAt: performance.now(), listMs: 0, notesMs: 0, walkMs: 0, readMs: 0, matchMs: 0, passagesMs: 0,
+    projects: 0, notes: 0, dirs: 0, entries: 0, files: 0, bytes: 0, matchedFiles: 0 }
   // The project loop runs off the projects that have published source
   // (`projectsWithSource`, listed once a minute): the volume holds tens of
   // thousands of dirs (30,862 on the serving box — 418ms of readdir +
@@ -395,16 +407,21 @@ function searchContent(query, options = {}) {
     // rather than after: an out-of-window project costs no disk at all.
     .filter(p => withinSearchBound(projectSearchTimestamp(p), since, before))
     .slice(0, 200)
+  phases.listMs = performance.now() - phases.startedAt
+  phases.projects = projects.length
   const rows = []
   let pages = null
   let pagesFor = null
   _closureCache = new Map()
   for (const project of projects) {
+    let at = performance.now()
     // Tags: a note anchored to a line finds that place by its own words, read
     // with the paragraph it is on, so "the mean and the prior guess" finds a
     // passage that is all mathematics.
     const sourceRoot = resolve(projectsDir, project.name, 'source')
-    for (const note of readProjectNotes(project.name)) {
+    const notes = readProjectNotes(project.name)
+    phases.notes += notes.length
+    for (const note of notes) {
       let paragraph = ''
       try {
         const block = documentBlocks(readSourceText(resolveContainedPath(sourceRoot, note.file)))
@@ -436,17 +453,22 @@ function searchContent(query, options = {}) {
         score: 150 + (note.text.toLowerCase().includes(q.toLowerCase()) ? 80 : 0),
       })
     }
-    const entries = readProjectSourceSearchEntries(project)
+    phases.notesMs += performance.now() - at
+    const entries = readProjectSourceSearchEntries(project, phases)
     for (const entry of entries) {
+      at = performance.now()
       const hay = `${entry.title || ''} ${entry.label || ''} ${entry.text || ''}`.toLowerCase()
-      if (!terms.every(term => hay.includes(term))) continue
-      const score = documentSearchScore(entry, q, terms, currentProject)
+      const matched = terms.every(term => hay.includes(term))
+      const score = matched ? documentSearchScore(entry, q, terms, currentProject) : 0
+      phases.matchMs += performance.now() - at
       if (score <= 0) continue
+      phases.matchedFiles += 1
+      at = performance.now()
       const timestamp = projectSearchTimestamp(project)
       // The places in the file, not the file: up to three passages each, at
       // their line, with the page a card of that place shows.
       const passages = documentPassages(entry.text, terms, q.toLowerCase(), 3)
-      if (passages.length === 0) continue
+      if (passages.length === 0) { phases.passagesMs += performance.now() - at; continue }
       if (pages === null || pagesFor !== entry.project) { pages = readProjectPages(entry.project); pagesFor = entry.project }
       const cardPage = entry.file ? cardPageFor(entry.project, entry.file, pages) : null
       for (const passage of passages) {
@@ -472,11 +494,33 @@ function searchContent(query, options = {}) {
           score: score + passage.score,
         })
       }
+      phases.passagesMs += performance.now() - at
     }
   }
-  return rows
+  const result = rows
     .sort((a, b) => (b.score - a.score) || ((b.timestamp || '').localeCompare(a.timestamp || '')) || a.project.localeCompare(b.project))
     .slice(0, limit)
+  recordSlowDocumentSearch(phases, { terms: terms.length, queryChars: q.length, limit, bounded: !!(since || before), rows: rows.length })
+  return result
+}
+
+// The fleet store's [slowquery] logger wraps SQLite statements only, and this
+// search reads files, so a slow document search named nothing. One line per
+// search over the threshold: where the time went and how much was read. Counts
+// and timings only; never the query text or a path.
+const SLOWQUERY_LOG_FILE = join(homedir(), '.config', 'tlda', 'slowquery.log')
+const DOCUMENT_SEARCH_SLOW_MS = Number(process.env.TLDA_DOCUMENT_SEARCH_SLOW_MS || 250)
+function recordSlowDocumentSearch(phases, shape) {
+  const { startedAt, ...counts } = phases
+  const ms = performance.now() - startedAt
+  if (ms < DOCUMENT_SEARCH_SLOW_MS) return
+  const round = value => Number(value.toFixed(1))
+  const entry = { ts: new Date().toISOString(), kind: 'document-search', ms: round(ms), ...shape }
+  for (const [key, value] of Object.entries(counts)) entry[key] = key.endsWith('Ms') ? round(value) : value
+  console.warn(`[slowquery] document-search ${JSON.stringify(entry)}`)
+  appendFile(SLOWQUERY_LOG_FILE, JSON.stringify(entry) + '\n', err => {
+    if (err) console.warn(`[slowquery] document-search append failed: ${err.message}`)
+  })
 }
 
 function migrateLegacyProjectMetadata() {
