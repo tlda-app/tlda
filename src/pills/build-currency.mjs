@@ -72,6 +72,19 @@ export function wheelBuiltRows(builtSaves) {
 }
 
 /**
+ * Whether the wheel keeps the latest save's in-progress entry although the
+ * displayed pages already are that save. The doc-version sentinel reports a
+ * finished build before the re-read project record lists the save among its
+ * built saves; until that row arrives the entry stays, so the wheel never
+ * shows the previous save as the newest one.
+ * @param {{ state: string, savedRevision?: string | null, builtRows?: Array<{ key: string }> | null }} input
+ */
+export function wheelHoldsSaveEntry({ state, savedRevision = null, builtRows = null }) {
+  return state === 'current' && !!savedRevision && Array.isArray(builtRows) &&
+    !builtRows.some(row => row.key === savedRevision)
+}
+
+/**
  * The times the wheel shows for its listed rows, top first: a row whose save
  * shares its minute with another listed row carries its seconds.
  * @param {number[]} timestamps

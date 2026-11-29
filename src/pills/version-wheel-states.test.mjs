@@ -173,3 +173,20 @@ test('wheel distinguishes queue receipts from a save with no recorded build', ()
     assert.equal(shown({ state: 'killed', reason }, null), '1212bbb · superseded')
   }
 })
+
+test('the wheel keeps the finished save entry until its built row arrives', () => {
+  const rows = [{ key: REV_1207, hash: 'shadow1207', timestamp: Date.parse(at('12:07')) }]
+  const current = currency.describeBuildCurrency({ renderedRevision: REV_1212, renderedSeq: 2, savedRevision: REV_1212, savedSeq: 2, status: 'success', lastBuild: at('12:12'), now: now.getTime() })
+  assert.equal(current.state, 'current')
+  // Sentinel already shows the save; the record has not listed it yet.
+  assert.equal(currency.wheelHoldsSaveEntry({ state: current.state, savedRevision: REV_1212, builtRows: rows }), true)
+  assert.equal(currency.wheelSaveEntryText({ state: 'stale-building', savedHash: '1212bbb', savedTime: '12:12' }), '12:12 · building')
+  // The row arrives: the entry goes, and the row is the newest save.
+  assert.equal(currency.wheelHoldsSaveEntry({ state: current.state, savedRevision: REV_1212, builtRows: [{ key: REV_1212 }, ...rows] }), false)
+  // Only a rendered-equals-saved verdict holds; other states keep their own rule,
+  // and a record without built saves never holds.
+  for (const state of ['source-only', 'stale-dead', 'failed', 'building']) {
+    assert.equal(currency.wheelHoldsSaveEntry({ state, savedRevision: REV_1212, builtRows: rows }), false, state)
+  }
+  assert.equal(currency.wheelHoldsSaveEntry({ state: 'current', savedRevision: REV_1212, builtRows: null }), false)
+})

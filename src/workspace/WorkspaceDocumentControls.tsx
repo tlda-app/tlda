@@ -8,7 +8,7 @@ import { FleetNudgeGuides } from '../overlays/FleetNudgeGuides'
 import { FleetHUD } from '../overlays/FleetHUD'
 import { FleetMaximizedPanel } from '../overlays/FleetMaximizedPanel'
 import { FleetIconPill } from '../pills/FleetIconPill'
-import { describeBuildCurrency, shortRevision, wheelSaveEntryText, wheelBuiltRows, wheelRowTimes } from '../pills/build-currency.mjs'
+import { describeBuildCurrency, shortRevision, wheelSaveEntryText, wheelBuiltRows, wheelHoldsSaveEntry, wheelRowTimes } from '../pills/build-currency.mjs'
 import { useProjectRecord } from '../pills/project-record'
 import { timeShort } from '../../shared/time-short.mjs'
 import type { DocumentControlState } from '../documentControls'
@@ -114,7 +114,10 @@ function VersionStamp({ document }: { document: SvgDocument }) {
   // build failed). Normal building transients stay grey — no red flash on
   // every edit.
   const savedHash = shortRevision(saved?.sourceRevision) ?? (Number.isInteger(saved?.acceptSeq) ? `·${saved?.acceptSeq}` : null)
-  const showUnbuilt = (verdict.loud || verdict.state === 'stale-building' || verdict.state === 'stale-queued') && savedHash
+  // A finished build whose row has not arrived yet keeps its entry, named as
+  // still building, until the re-read record lists it.
+  const holding = wheelHoldsSaveEntry({ state: verdict.state, savedRevision: saved?.sourceRevision, builtRows })
+  const showUnbuilt = (verdict.loud || verdict.state === 'stale-building' || verdict.state === 'stale-queued' || holding) && savedHash
   // Every listed row's time, top first; rows that share a minute show seconds.
   // Without a build the wheel lists only the top row.
   const savedAt = showUnbuilt && saved?.acceptedAt ? Date.parse(saved.acceptedAt) : NaN
@@ -123,7 +126,7 @@ function VersionStamp({ document }: { document: SvgDocument }) {
   const displayTimes = Number.isFinite(savedAt) ? rowTimes.slice(1) : rowTimes
   const unbuiltEntry = showUnbuilt
     ? {
-        text: wheelSaveEntryText({ state: verdict.state, savedHash, savedTime: Number.isFinite(savedAt) ? rowTimes[0] : null }),
+        text: wheelSaveEntryText({ state: holding ? 'stale-building' : verdict.state, savedHash, savedTime: Number.isFinite(savedAt) ? rowTimes[0] : null }),
         title: verdict.label,
         red: verdict.loud,
       }
