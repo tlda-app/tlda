@@ -1452,6 +1452,10 @@ const agentStatus = createAgentStatus({
   getTranscriptEvidence: agentId => agySupervisor && isAgyAgent(agentId)
     ? agySupervisor.inspectIdleEvidence(agentId)
     : jsonlIngestor.inspectIdleEvidence(agentId),
+  // Claude sessions only: agy has no harness background tasks to read.
+  getBackgroundWork: (agentId, nowMs) => agySupervisor && isAgyAgent(agentId)
+    ? null
+    : jsonlIngestor.inspectBackgroundWork(agentId, nowMs),
 })
 
 function isAgyAgent(agentId) {

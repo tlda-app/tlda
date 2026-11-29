@@ -3,6 +3,7 @@ import { createHash } from 'crypto'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+import { pendingHarnessWork, readTranscriptWindow } from './harness-background-work.mjs'
 import { shellAttributionParts } from './shell-attribution-parts.mjs'
 
 import { ledgerSessionId, tailLedgerSessionInput } from '../agent-runtime/ledger-session-tail.mjs'
@@ -2177,6 +2178,20 @@ export function createJsonlIngestor({
       completedAtMs: completedTurnNow ? snapshot.completedAtMs : null }
   }
 
+  // The work a Claude session is waiting on (harness-background-work.mjs),
+  // read from the transcript this ingestor is bound to for the agent. Asked
+  // only when a hibernate is about to be confirmed, not on every scan.
+  function inspectBackgroundWork(agentId, nowMs = Date.now()) {
+    const watchedPath = agentPaths.get(agentId)
+    const pw = watchedPath ? pathWatchers.get(watchedPath) : null
+    if (!pw || pw.primaryAgentId !== agentId || !pw.jsonlPath) return null
+    try {
+      return pendingHarnessWork(readTranscriptWindow(fs, pw.jsonlPath, nowMs), nowMs)
+    } catch (error) {
+      return { unreadable: error.message }
+    }
+  }
+
   function teardown() {
     watcherGeneration++
     // An invalidated scan may not have attached its newly discovered files.
@@ -2244,6 +2259,7 @@ export function createJsonlIngestor({
     recordCommand,
     hasWatcherForAgent,
     inspectIdleEvidence,
+    inspectBackgroundWork,
     teardown,
     shutdown,
     saveCursors,

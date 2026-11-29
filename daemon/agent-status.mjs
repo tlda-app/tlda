@@ -64,6 +64,9 @@ export function createAgentStatus({
   getAgent = agentId => getAgents().find(row => row.id === agentId),
   getAdmit,
   getTranscriptEvidence = null,
+  // What a session is waiting on: open background tasks and a due wakeup
+  // (harness-background-work.mjs). Null when the harness has none to report.
+  getBackgroundWork = null,
   harnessForAgent,
   isConnected,
   statusScanMs,
@@ -581,7 +584,20 @@ export function createAgentStatus({
     }
     const idleSeconds = Math.max(0, Math.floor((now() - Math.max(facts.idleSince, facts.lastWorkAt ?? 0)) / 1000))
     if (idleSeconds < thresholdSeconds) return { ...hold('local-idle-threshold'), idleSeconds, thresholdSeconds }
-    return { held: false, reason: 'local-idle-confirmed', observedAtMs: now(), idleSeconds, thresholdSeconds }
+    // A session waiting on its own background job or wakeup has closed its
+    // turn and looks idle, and is not: hibernating it kills that work. Asked
+    // last, after every other gate, so its cost is paid once per hibernate.
+    const work = getBackgroundWork ? await getBackgroundWork(agentId, now()) : null
+    if (work?.unreadable) return { ...hold('background-work-unreadable'), detail: work.unreadable, idleSeconds, thresholdSeconds }
+    if (work?.openTasks?.length) {
+      return { ...hold('background-task-open'), tasks: work.openTasks.map(t => t.id), idleSeconds, thresholdSeconds }
+    }
+    if (work?.wakeupDueAtMs) return { ...hold('wakeup-scheduled'), wakeupDueAtMs: work.wakeupDueAtMs, idleSeconds, thresholdSeconds }
+    return {
+      held: false, reason: 'local-idle-confirmed', observedAtMs: now(), idleSeconds, thresholdSeconds,
+      // Open past the cap: a task that never reported, no longer holding the seat.
+      ...(work?.pastCap?.length ? { backgroundTasksPastCap: work.pastCap.map(t => t.id) } : {}),
+    }
   }
 
   return { armAgent, armAllObservable, armBySession, isArmed, noteToolActivity, consumeActivity, closeTurn, scanStatus, start, inspectIdle, invalidateIdle, declareActivity }
