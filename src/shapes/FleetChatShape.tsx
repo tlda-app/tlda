@@ -613,6 +613,72 @@ const TERM_THEME = {
   white: '#d4d4d4', brightWhite: '#ffffff',
 }
 
+// One xterm Terminal is kept for the peek and reused by the next pane that
+// opens. Only the display object is shared: each pane opens and closes its own
+// socket exactly as before, and a closed pane leaves the terminal reset and
+// detached, holding no agent's content.
+//
+// The reason is xterm's glyph-width cache. A new Terminal starts it empty, and
+// the agent's first frame then measures every distinct glyph by writing a span
+// and reading its offsetWidth: one forced layout of the whole page per glyph,
+// about 390 for one Claude Code screen. In Skip's tab (77 shapes) that was 97%
+// of the terminal's main-thread time, and one hover-open cost 0.4-0.9 s. A
+// reused Terminal keeps its cache and measures nothing.
+//
+// One instance, no pool: a second pane open at the same time (two pinned)
+// gets a fresh Terminal of its own, disposed when it closes, as before.
+type PeekTerminal = InstanceType<typeof import('xterm').Terminal>
+type PeekTerminalCtor = typeof import('xterm').Terminal
+type PeekTerminalLease = { term: PeekTerminal, release: () => void }
+type SharedPeekTerminal = { term: PeekTerminal, Terminal: PeekTerminalCtor, leased: boolean, reveal: { dispose: () => void } | null }
+let sharedPeekTerminal: SharedPeekTerminal | null = null
+
+function leasePeekTerminal(Terminal: PeekTerminalCtor, container: HTMLElement): PeekTerminalLease {
+  const shared = sharedPeekTerminal
+  if (shared && !shared.leased && shared.Terminal === Terminal && shared.term.element) {
+    shared.leased = true
+    // A detached terminal does not render, so its rows still hold the last
+    // agent's screen until the first render after it is back in the page.
+    // Keep it hidden until then; that render draws the reset buffer.
+    const element = shared.term.element
+    element.style.visibility = 'hidden'
+    container.appendChild(element)
+    shared.reveal = shared.term.onRender(() => {
+      element.style.visibility = ''
+      shared.reveal?.dispose()
+      shared.reveal = null
+    })
+    return { term: shared.term, release: () => releaseSharedPeekTerminal(shared) }
+  }
+  const term = new Terminal({
+    cols: PEEK_COLS,
+    rows: PEEK_ROWS,
+    fontSize: 11,
+    fontFamily: TERM_FONT,
+    theme: TERM_THEME,
+    scrollback: 200,
+    cursorBlink: false,
+    disableStdin: true,
+  })
+  term.open(container)
+  if (shared) return { term, release: () => term.dispose() }
+  const entry: SharedPeekTerminal = { term, Terminal, leased: true, reveal: null }
+  sharedPeekTerminal = entry
+  return { term, release: () => releaseSharedPeekTerminal(entry) }
+}
+
+// Clear everything the last agent left (screen, scrollback, modes, selection)
+// and take the terminal out of the page. The next lease resizes it to its own
+// agent's grid before anything is written.
+function releaseSharedPeekTerminal(entry: SharedPeekTerminal) {
+  entry.reveal?.dispose()
+  entry.reveal = null
+  entry.term.clearSelection()
+  entry.term.reset()
+  entry.term.element?.remove()
+  entry.leased = false
+}
+
 type TerminalOutputFrame = {
   data: string
   encoding?: string
@@ -760,17 +826,7 @@ function TerminalHoverPaneLoaded({ agentId, agentName, pinned, terminalInputAllo
   // rendered terminal visually (see the scale effect below).
   useEffect(() => {
     if (!containerRef.current) return
-    const term = new Terminal({
-      cols: PEEK_COLS,
-      rows: PEEK_ROWS,
-      fontSize: 11,
-      fontFamily: TERM_FONT,
-      theme: TERM_THEME,
-      scrollback: 200,
-      cursorBlink: false,
-      disableStdin: true,
-    })
-    term.open(containerRef.current)
+    const { term, release } = leasePeekTerminal(Terminal, containerRef.current)
     termRef.current = term
     try {
       term.resize(gridColsRef.current, gridRowsRef.current)
@@ -780,10 +836,10 @@ function TerminalHoverPaneLoaded({ agentId, agentName, pinned, terminalInputAllo
       term.write(`\r\nTerminal resize failed: ${message}\r\n`)
     }
     return () => {
-      term.dispose()
+      release()
       termRef.current = null
     }
-  }, [])
+  }, [Terminal])
 
   // Scale the fixed-grid terminal to fit the pane width (no horizontal scroll).
   useEffect(() => {
