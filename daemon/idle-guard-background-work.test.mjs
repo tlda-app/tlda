@@ -27,7 +27,7 @@ const monitorEvent = (atMs, id) => ({ type: 'queue-operation', operation: 'enque
 const wakeup = (atMs, dueMs) => ({ type: 'user', timestamp: iso(atMs), message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_w', content: 'Next wakeup scheduled' }] },
   toolUseResult: { scheduledFor: dueMs, clampedDelaySeconds: 1200, wasClamped: false } })
 
-function harness(t, records) {
+function harness(t, records, { unreadable = false } = {}) {
   let time = Date.parse('2026-11-29T15:00:00Z')
   const dir = mkdtempSync(join(tmpdir(), 'idle-guard-bg-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
@@ -45,7 +45,7 @@ function harness(t, records) {
     now: () => time,
     sendMsg() {},
     capturePane: async () => ({ stdout: '❯\n? for shortcuts' }),
-    getBackgroundWork: (agentId, nowMs) => pendingHarnessWork(readTranscriptWindow(fs, transcript, nowMs), nowMs),
+    getBackgroundWork: (agentId, nowMs) => (unreadable ? { unreadable: 'EACCES: transcript unreadable' } : pendingHarnessWork(readTranscriptWindow(fs, transcript, nowMs), nowMs)),
   })
   const admit = createEvidenceAdmission({ activity: status, now: () => time })
   return {
@@ -91,4 +91,14 @@ test('a wakeup due later holds the session; one already past does not', async t 
   const past = harness(t, [now => wakeup(now - 1000, now + 60_000)])
   const released = await past.idleFor(1_200_000)
   assert.equal(released.held, false, JSON.stringify(released))
+})
+
+test('an unreadable transcript holds only under the cap; past it the hibernate goes ahead and says why', async t => {
+  const recent = harness(t, [], { unreadable: true })
+  const held = await recent.idleFor(1_200_000)
+  assert.deepEqual([held.held, held.reason], [true, 'background-work-unreadable'], JSON.stringify(held))
+  const long = harness(t, [], { unreadable: true })
+  const released = await long.idleFor(BACKGROUND_TASK_CAP_MS + 60_000)
+  assert.equal(released.held, false, JSON.stringify(released))
+  assert.equal(released.backgroundWorkUnreadablePastCap, 'EACCES: transcript unreadable')
 })

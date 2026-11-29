@@ -3,6 +3,7 @@ import { promisify } from 'util'
 import { classifyPane, paneReadyForInput, paneAllowsCompletedTurn, shouldDisarm, THINKING_SCAN_LINES } from '../agent-runtime/status-classifier.mjs'
 import { isObservableDaemonProcessBinding } from '../agent-runtime/daemon-process-binding.mjs'
 import { captureTmuxPanes } from './tmux-pane-batch.mjs'
+import { BACKGROUND_TASK_CAP_MS } from './harness-background-work.mjs'
 
 const execFileP = promisify(execFile)
 
@@ -588,7 +589,11 @@ export function createAgentStatus({
     // turn and looks idle, and is not: hibernating it kills that work. Asked
     // last, after every other gate, so its cost is paid once per hibernate.
     const work = getBackgroundWork ? await getBackgroundWork(agentId, now()) : null
-    if (work?.unreadable) return { ...hold('background-work-unreadable'), detail: work.unreadable, idleSeconds, thresholdSeconds }
+    // An unreadable transcript is not evidence of work: it holds only while the
+    // session has been idle for less than the background-task cap, and past it
+    // the hibernate goes ahead with the reason named on its result.
+    const unreadablePastCap = work?.unreadable && idleSeconds * 1000 >= BACKGROUND_TASK_CAP_MS
+    if (work?.unreadable && !unreadablePastCap) return { ...hold('background-work-unreadable'), detail: work.unreadable, idleSeconds, thresholdSeconds }
     if (work?.openTasks?.length) {
       return { ...hold('background-task-open'), tasks: work.openTasks.map(t => t.id), idleSeconds, thresholdSeconds }
     }
@@ -597,6 +602,7 @@ export function createAgentStatus({
       held: false, reason: 'local-idle-confirmed', observedAtMs: now(), idleSeconds, thresholdSeconds,
       // Open past the cap: a task that never reported, no longer holding the seat.
       ...(work?.pastCap?.length ? { backgroundTasksPastCap: work.pastCap.map(t => t.id) } : {}),
+      ...(unreadablePastCap ? { backgroundWorkUnreadablePastCap: work.unreadable } : {}),
     }
   }
 
