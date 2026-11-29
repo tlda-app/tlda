@@ -247,6 +247,21 @@ function matchContext(glyphs, first, chars, start, end, measuredSpace) {
   return null
 }
 
+// A changed span, split at its word boundaries into the runs a rendered page
+// can verify (literal prose) and the runs it cannot (macros, citations, math).
+// Adjacent words of the same kind form one run.
+export function literalProseRuns(line, { colStart, colEnd }) {
+  const runs = []
+  for (const word of line.slice(colStart, colEnd).matchAll(/\S+/gu)) {
+    const start = colStart + word.index, end = start + word[0].length
+    const literal = literalProse.test(word[0])
+    const last = runs.at(-1)
+    if (last?.literal === literal) last.colEnd = end
+    else runs.push({ colStart: start, colEnd: end, literal })
+  }
+  return runs.map(run => ({ ...run, text: line.slice(run.colStart, run.colEnd) }))
+}
+
 export function renderedSpanOnPages(pages, source, line, info, records) {
   const layouts = new Map(pages.map(page => [page.number,page]))
   if (pages.length !== 1 || pages[0].number != null) {

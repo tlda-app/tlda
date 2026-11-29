@@ -4,6 +4,9 @@ import { watchDiffPages, type DiffPagePrompt, type DiffPageResult, type PageProo
 import { PDF_HEIGHT } from '../layoutConstants'
 import { diffHtmlPages } from '../htmlCompare'
 
+/** A changed run the page could not verify (a macro, citation or math); it is listed, never drawn. */
+export interface UnverifiedChange { pane: 'current' | 'historical'; file: string; line: number; pages: number[]; text: string; reason: string }
+
 function displayedPublication(editor: Editor | null) {
   const shape = editor?.getShape('shape:doc-version--sentinel' as TLShapeId)
   return shape?.props as { commitHash?: string; sourceRevision?: string; acceptSeq?: number; buildReadyAt?: number } | undefined
@@ -24,6 +27,7 @@ export function useWholeDocumentDiff(
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [pagePrompt, setPagePrompt] = useState<DiffPagePrompt | null>(null)
+  const [unverified, setUnverified] = useState<UnverifiedChange[]>([])
   const shapeIdsRef = useRef<Set<TLShapeId>>(new Set())
 
   const clear = useCallback(() => {
@@ -46,6 +50,7 @@ export function useWholeDocumentDiff(
       setLoading(false)
       setError(null)
       setPagePrompt(null)
+      setUnverified([])
       return
     }
 
@@ -54,6 +59,7 @@ export function useWholeDocumentDiff(
     const unsubscribe: (() => void)[] = []
     clear()
     setPagePrompt(null)
+    setUnverified([])
     setLoading(true)
     setError(null)
     const triggerId = `whole-doc:${activeHash}`
@@ -61,6 +67,7 @@ export function useWholeDocumentDiff(
     void (async () => {
       const collected: any[] = []
       const results: DiffPageResult[] = []
+      const unverifiedByKey = new Map<string, UnverifiedChange>()
       const editorNow = editorRef.current
       const currentOccurrence = { commitHash, sourceRevision, acceptSeq, buildReadyAt }
       function checkOccurrence() {
@@ -119,17 +126,22 @@ export function useWholeDocumentDiff(
             const reason = [problem?.error, problem?.detail].filter(Boolean).join(' — ')
             throw new Error(`Page ${page} (HTTP ${response.status})${reason ? ': ' + reason : ''}`)
           }
-          const body = await response.json() as { shapes?: unknown; pageProofs?: PageProof[] }
+          const body = await response.json() as { shapes?: unknown; pageProofs?: PageProof[]; unverified?: UnverifiedChange[] }
           // A missing shapes array is a malformed reply, never an empty page.
           if (!Array.isArray(body.shapes)) {
             throw new Error(`whole-document diff failed on page ${page}: malformed response (missing shapes)`)
           }
           if (!Array.isArray(body.pageProofs)) throw new Error('Missing TeX page verification in diff response')
+          // A source line crossing a page break is reported by both pages.
+          for (const change of body.unverified ?? []) {
+            unverifiedByKey.set(JSON.stringify([change.pane, change.file, change.line, change.text]), change)
+          }
           if (body.shapes.length || body.pageProofs.length) {
             results.push({ page, proofs: body.pageProofs, shapes: body.shapes as DiffPageResult['shapes'] })
           }
         }
         if (cancelled) return
+        setUnverified([...unverifiedByKey.values()])
         if (!editorNow) throw new Error('Editor unavailable at publish time')
         if (htmlCurrent.length) {
           if (collected.length) editorNow.createShapes(collected)
@@ -165,5 +177,5 @@ export function useWholeDocumentDiff(
   }, [visible, activeHash, commitHash, sourceRevision, acceptSeq, buildReadyAt, pages, pageCount, columnX, shadowYOffset, projectName, editorRef, clear])
 
   const toggle = useCallback(() => setVisible(value => !value), [])
-  return { wholeDocumentDiffVisible: visible, wholeDocumentDiffLoading: loading, wholeDocumentDiffError: error, wholeDocumentDiffPending: pagePrompt, toggleWholeDocumentDiff: toggle }
+  return { wholeDocumentDiffVisible: visible, wholeDocumentDiffLoading: loading, wholeDocumentDiffError: error, wholeDocumentDiffPending: pagePrompt, wholeDocumentDiffUnverified: unverified, toggleWholeDocumentDiff: toggle }
 }

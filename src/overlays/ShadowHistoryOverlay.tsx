@@ -17,6 +17,7 @@
 
 import { useCallback, useRef, useState } from 'react'
 import type { DiffPagePrompt } from '../historyPageProof'
+import type { UnverifiedChange } from '../hooks/useWholeDocumentDiff'
 import type { ShadowVersion, ShadowTimeBounds } from '../historyStore'
 import { SpaceTimeDots, type ChangelogCommit } from './SpaceTimeDots'
 import { timeShort } from '../../shared/time-short.mjs'
@@ -73,6 +74,7 @@ interface Props {
   wholeDocumentDiffLoading?: boolean
   wholeDocumentDiffError?: string | null
   wholeDocumentDiffPending?: DiffPagePrompt | null
+  wholeDocumentDiffUnverified?: readonly UnverifiedChange[]
   onToggleEditBridge?: () => void
   bridgeVisible?: boolean
   bridgeLoading?: boolean
@@ -95,7 +97,7 @@ interface Props {
 
 export function ShadowHistoryOverlay({
   timeBounds, activeVersion, loading, layoutError, onScrubTime, onStep, onClose, onRealign, onJumpOldest, changelog,
-  onToggleWholeDocumentDiff, wholeDocumentDiffVisible, wholeDocumentDiffLoading, wholeDocumentDiffError, wholeDocumentDiffPending,
+  onToggleWholeDocumentDiff, wholeDocumentDiffVisible, wholeDocumentDiffLoading, wholeDocumentDiffError, wholeDocumentDiffPending, wholeDocumentDiffUnverified,
   onToggleEditBridge, bridgeVisible, bridgeLoading, bridgeError, bridgeBuildCount,
   sourceRevisions, sourceRevisionsError, onSelectSourceRevision,
 }: Props) {
@@ -187,6 +189,18 @@ export function ShadowHistoryOverlay({
             ? ' to check the comparison. You can visit the two columns separately.'
             : ' to see the verified change.'}
         </div>
+      )}
+      {wholeDocumentDiffUnverified && wholeDocumentDiffUnverified.length > 0 && !wholeDocumentDiffError && (
+        <details className="shadow-history-error">
+          <summary>{wholeDocumentDiffUnverified.length} changed {wholeDocumentDiffUnverified.length === 1 ? 'passage is' : 'passages are'} unverified and not marked</summary>
+          <ul>
+            {wholeDocumentDiffUnverified.map(change => (
+              <li key={`${change.pane}:${change.file}:${change.line}:${change.text}`}>
+                {change.pane === 'current' ? 'Current' : 'Old'} {change.file}:{change.line}, page {change.pages.join('–')}: <code>{change.text}</code>
+              </li>
+            ))}
+          </ul>
+        </details>
       )}
       {/* Scrubber bar */}
       <div className="shadow-scrubber-bar">

@@ -1635,6 +1635,7 @@ router.post('/diff-region', requireRead, async (req, res) => {
   let placement
   const renderedPages = new Map()
   const pageProofs = []
+  const unverified = []
   const checkedMaps = new Set(historicalMap ? [historicalMap] : [])
   async function pageGeometry(version, localPage, globalPage) {
     const pane = version ? 'historical' : 'current'
@@ -1681,7 +1682,19 @@ router.post('/diff-region', requireRead, async (req, res) => {
             if (!publishedInput) throw new Error('displayed producing occurrence unavailable')
             const candidates = []
             for (const p of pages) candidates.push(await pageGeometry(side.version, p, side.globalPage(p)))
-            geometry = { pdfSpans: placement.renderedSpanOnPages(candidates, side.lines.join('\n'), side.lines[info.lineNum - 1], info, records) }
+            // Verification is per run: literal prose is placed on the
+            // measured glyphs, and a macro, citation or math run is reported
+            // unverified and drawn nowhere.
+            const line = side.lines[info.lineNum - 1]
+            const pdfSpans = []
+            for (const run of placement.literalProseRuns(line, info)) {
+              if (run.literal) {
+                pdfSpans.push(...placement.renderedSpanOnPages(candidates, side.lines.join('\n'), line, { ...info, colStart: run.colStart, colEnd: run.colEnd }, records))
+              } else {
+                unverified.push({ pane: side.version ? 'historical' : 'current', file: relHitFile, line: info.lineNum, pages: [...pages].map(p => side.globalPage(p)), text: run.text, reason: 'not literal prose' })
+              }
+            }
+            geometry = { pdfSpans }
           } catch (e) {
             return res.status(422).json({
               error: 'Incomplete TeX diff coverage',
@@ -1728,7 +1741,7 @@ router.post('/diff-region', requireRead, async (req, res) => {
   if (publishedInput && readPublishedAcceptSeq(outputDir(name)) !== req.body.currentOccurrence.acceptSeq) {
     return res.status(409).json({ error: 'Published TeX occurrence changed during comparison' })
   }
-  res.json(wantRecords ? { shapeIds, shapes, ...(strictTex ? { pageProofs } : {}) } : { shapeIds })
+  res.json(wantRecords ? { shapeIds, shapes, ...(strictTex ? { pageProofs, unverified } : {}) } : { shapeIds })
 })
 
 /**

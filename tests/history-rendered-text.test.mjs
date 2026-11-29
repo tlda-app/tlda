@@ -301,7 +301,7 @@ test('ordinary whole-document request uses the published source and each pane’
   const [missing,problem]=await post()
   assert.equal(missing,422);assert.match(problem.detail,/current.*notes\.tex:1.*ENOENT/);assert.equal(problem.shapes,undefined)
   const [same,empty]=await post(current)
-  assert.equal(same,200);assert.deepEqual(empty,{shapeIds:[],shapes:[],pageProofs:[]})
+  assert.equal(same,200);assert.deepEqual(empty,{shapeIds:[],shapes:[],pageProofs:[],unverified:[]})
   for (const revision of [old, current]) {
     const [status,body] = await post(revision,occurrence,revision,1,{currentOccurrence:undefined,historicalRevision:undefined})
     assert.equal(status,428)
@@ -328,4 +328,82 @@ test('ordinary whole-document request uses the published source and each pane’
   const [bblStatus,bblProblem]=await post(current)
   assert.equal(bblStatus,404);assert.equal(bblProblem.unsupported,'bbl-not-published')
   assert.equal(bblProblem.shapes,undefined)
+})
+
+test('a change mixing prose and math marks the verified prose and lists the math unverified', async t => {
+  const { execFileSync } = await import('node:child_process')
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } = await import('node:fs')
+  const { join } = await import('node:path')
+  const { tmpdir } = await import('node:os')
+  const { gzipSync } = await import('node:zlib')
+  const express = (await import('express')).default
+  const store = await import('../server/lib/project-store.mjs')
+  const rooms = await import('../server/lib/sync-rooms.mjs')
+  const { writeSentinel } = await import('../server/lib/sentinel.mjs')
+  const routes = (await import('../server/routes/history.mjs')).default
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'rendered-tex-mixed-'))
+  const oldPath = process.env.PATH
+  let server
+  t.after(async () => {
+    if (server) await new Promise(resolve => server.close(resolve))
+    rooms.closeAllRooms()
+    await store.closeProjectStore()
+    process.env.PATH = oldPath
+    rmSync(root,{recursive:true,force:true})
+  })
+  const projects = join(root,'projects')
+  await store.initProjectStore(projects)
+  rooms.initSyncRooms(projects)
+  const name = 'glyph-mixed', file = 'notes.tex'
+  await store.createProject({name,mainFile:file,format:'svg'})
+  await store.updateProject(name,{targets:[{texBase:'notes',mainFile:file,pages:1}]})
+  const src = store.sourceDir(name), out = store.outputDir(name), dir = store.projectDir(name)
+  const repo = join(dir,'shadow-repo'), bin = join(root,'bin')
+  for (const d of [src,out,repo,bin]) mkdirSync(d,{recursive:true})
+  const git = (...args) => execFileSync('git',args,{cwd:repo,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim()
+  git('init'); git('config','user.email','test@example.invalid'); git('config','user.name','fixture')
+  const commit = text => {
+    writeFileSync(join(repo,file),text)
+    git('add',file); git('commit','-m','synthetic revision')
+    return git('rev-parse','HEAD')
+  }
+  const oldInput = commit('before copper after\n')
+  git('commit','--allow-empty','-m','selected occurrence','-m','Tlda-Build-Tree: '+oldInput)
+  const old = git('rev-parse','HEAD')
+  const current = commit('before silver $x$ after\n')
+  const occurrence = {sourceRevision:current,commitHash:current,acceptSeq:41,buildReadyAt:12345}
+  await writeSentinel('doc-'+name,{...occurrence,timestamp:12345})
+  writeFileSync(join(out,'build.stamp'),'41')
+  writeFileSync(join(src,file),'before silver $x$ after\n')
+  const oldDir = join(dir,'history','shadow-'+old.slice(0,7))
+  mkdirSync(oldDir,{recursive:true})
+  const { checkoutHistoricalRenderInput } = await import('../server/lib/shadow-repo.mjs')
+  const extracted = await checkoutHistoricalRenderInput(name,old)
+  const producer = realpathSync(extracted)
+  t.after(() => rmSync(extracted,{recursive:true,force:true}))
+  const map = (input,y) => gzipSync(`SyncTeX Version:1\nInput:1:${input}\nUnit:1\nMagnification:1000\n{1\nx1,1:0,${Math.round(y*72.27/72*65536)}\n}\n`)
+  writeFileSync(join(out,'notes.synctex.gz'),map(join(src,file),18))
+  writeFileSync(join(oldDir,'notes.synctex.gz'),map(join(producer,file),27))
+  writeFileSync(join(oldDir,'notes.meta.json'),JSON.stringify({pages:1}))
+  writeFileSync(join(oldDir,'notes-page-1.svg'),svg([[2,27,'before'],[36,27,'copper'],[70,27,'after']]))
+  writeFileSync(join(out,'notes-page-1.svg'),svg([[40,18,'before'],[74,18,'silver'],[108,18,'x'],[118,18,'after']]))
+  writeFileSync(join(bin,'latexdiff'), "#!/bin/sh\nprintf '%s\\n' 'before \\DIFdel{copper}\\DIFadd{silver $x$} after'\n",{mode:0o755})
+  process.env.PATH = bin+':'+oldPath
+  const app=express();app.use(express.json());app.use('/api/projects/:name/history',routes)
+  server=app.listen(0,'127.0.0.1')
+  await new Promise(resolve=>server.once('listening',resolve))
+  const resp=await fetch(`http://127.0.0.1:${server.address().port}/api/projects/${name}/history/diff-region`,{
+    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+      hash7:old.slice(0,7),historicalRevision:old,page:1,pdfYMin:0,pdfYMax:792,triggerId:'whole-doc:'+old,publish:false,currentOccurrence:occurrence,
+    }),
+  })
+  const body = await resp.json()
+  assert.equal(resp.status,200,JSON.stringify(body))
+  assert.deepEqual(body.shapes.map(s=>[s.meta.diffType,s.x,s.y]),[
+    ['addition',(74+72)*(800/612),(18+72)*(800/612)-3],
+    ['deletion',(36+72)*(800/612)+848,(27+72)*(800/612)-3],
+  ])
+  assert.deepEqual(body.unverified,[
+    {pane:'current',file,line:1,pages:[1],text:'$x$',reason:'not literal prose'},
+  ])
 })
