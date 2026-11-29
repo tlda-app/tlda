@@ -14,7 +14,7 @@ const _execAsyncRaw = promisify(execCb)
 const execAsync = (cmd, opts = {}) => _execAsyncRaw(cmd, { maxBuffer: 50 * 1024 * 1024, ...opts })
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, copyFileSync, renameSync, cpSync, rmSync, symlinkSync, lstatSync, statSync } from 'fs'
-import { mkdtemp, readdir as readdirAsync, rm as rmAsync, cp as cpAsync } from 'fs/promises'
+import { mkdtemp, readdir as readdirAsync, rm as rmAsync, cp as cpAsync, lstat as lstatAsync, readlink as readlinkAsync, readFile as readFileAsync } from 'fs/promises'
 import { join, relative, basename, dirname, resolve } from 'path'
 import lockfile from 'proper-lockfile'
 
@@ -427,27 +427,77 @@ async function stageEverything(repoDir) {
   }
 }
 
+const missing = error => {
+  if (error?.code === 'ENOENT') return null
+  throw error
+}
+
+// Same entry, as git would record it: a link with the same target, or a file
+// with the same executable bit and the same bytes.
+async function sameVersionedEntry(source, from, to) {
+  const target = await lstatAsync(to).catch(missing)
+  if (!target) return false
+  if (source.isSymbolicLink()) return target.isSymbolicLink() && await readlinkAsync(from) === await readlinkAsync(to)
+  if (!source.isFile() || !target.isFile() || source.size !== target.size) return false
+  if (((source.mode ^ target.mode) & 0o111) !== 0) return false
+  const [a, b] = await Promise.all([readFileAsync(from), readFileAsync(to)])
+  return a.equals(b)
+}
+
 /**
- * Copy the versioned files into the shadow tree. Operating-system metadata
- * (`._*`, `.DS_Store`) is never versioned, and a file that vanishes between the
- * listing and the copy (ENOENT) is skipped and reported, not allowed to fail the
- * whole build version at its last step.
+ * Make `repoDir`'s tree (beside `.git` and `.gitignore`) hold exactly the
+ * versioned files of `scope`, as `copyVersionedFiles` into an emptied tree
+ * would, without rewriting files whose bytes are unchanged.
+ *
+ * Operating-system metadata (`._*`, `.DS_Store`) is never versioned, and a
+ * file that vanishes between the listing and the copy (ENOENT) is skipped and
+ * reported, not allowed to fail the whole build version at its last step.
+ * Every stale path is removed before anything is written, so a link or file
+ * left where the scope now needs a directory can never be written through.
  */
-export async function copyVersionedFiles(scope, srcDir, repoDir) {
-  const skipped = []
-  await Promise.all(
-    scope.filter(rel => !isOsMetadataPath(rel)).map(async (rel) => {
-      const from = join(srcDir, rel)
-      const to = join(repoDir, rel)
-      mkdirSync(dirname(to), { recursive: true })
-      try {
-        await cpAsync(from, to, { recursive: true, verbatimSymlinks: true })
-      } catch (error) {
-        if (error?.code !== 'ENOENT') throw error
-        skipped.push(rel)
+export async function syncVersionedFiles(scope, srcDir, repoDir) {
+  const wanted = new Map()
+  for (const rel of scope) if (!isOsMetadataPath(rel)) wanted.set(rel, null)
+  // Directories the scope's files sit in. Kept as directories, never as links.
+  const parents = new Set()
+  for (const rel of wanted.keys()) {
+    for (let at = rel.indexOf('/'); at !== -1; at = rel.indexOf('/', at + 1)) parents.add(rel.slice(0, at))
+  }
+  await Promise.all([...wanted.keys()].map(async rel => {
+    wanted.set(rel, await lstatAsync(join(srcDir, rel)).catch(missing))
+  }))
+  const unchanged = new Set()
+  async function prune(dir, prefix) {
+    for (const entry of await readdirAsync(dir, { withFileTypes: true })) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+      if (!prefix && (entry.name === '.git' || entry.name === '.gitignore')) continue
+      const path = join(dir, entry.name)
+      if (entry.isDirectory() && parents.has(rel)) {
+        await prune(path, rel)
+        continue
       }
-    }),
-  )
+      const source = wanted.get(rel)
+      if (source && await sameVersionedEntry(source, join(srcDir, rel), path)) {
+        unchanged.add(rel)
+        continue
+      }
+      await rmAsync(path, { recursive: true, force: true })
+    }
+  }
+  await prune(repoDir, '')
+  const skipped = []
+  await Promise.all([...wanted].map(async ([rel, source]) => {
+    if (unchanged.has(rel)) return
+    if (!source) { skipped.push(rel); return }
+    const to = join(repoDir, rel)
+    mkdirSync(dirname(to), { recursive: true })
+    try {
+      await cpAsync(join(srcDir, rel), to, { recursive: true, verbatimSymlinks: true })
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error
+      skipped.push(rel)
+    }
+  }))
   return { skipped: skipped.sort() }
 }
 
@@ -503,19 +553,11 @@ export async function commitSnapshot(name, sourceRevision = null, { forceEmpty =
       }
     }
 
-    // Clear existing non-.git, non-.gitignore content from the shadow repo.
-    // We rebuild from scope to handle removals, renames, etc. uniformly.
-    // Async fs avoids blocking the event loop on large source trees.
-    const repoEntries = await readdirAsync(repoDir)
-    await Promise.all(
-      repoEntries
-        .filter((entry) => entry !== '.git' && entry !== '.gitignore')
-        .map((entry) => rmAsync(join(repoDir, entry), { recursive: true, force: true })),
-    )
-
-    // Copy each versioned file from src into the shadow repo, preserving
-    // directory structure. mkdir each dirname first since cp is per-file.
-    const { skipped } = await copyVersionedFiles(scope, srcDir, repoDir)
+    // Make the shadow tree exactly the scope's bytes. Files whose bytes did not
+    // change are left in place, so `git add -A` below reads their stat cache
+    // instead of hashing every file again: deleting and re-copying the whole
+    // tree on every build made each version re-hash the project.
+    const { skipped } = await syncVersionedFiles(scope, srcDir, repoDir)
     if (skipped.length) {
       console.warn(`[shadow-repo] ${name}: ${skipped.length} file(s) vanished before they could be versioned and were skipped: ${skipped.slice(0, 5).join(', ')}${skipped.length > 5 ? ', …' : ''}`)
     }
