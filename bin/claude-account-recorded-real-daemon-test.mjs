@@ -20,7 +20,7 @@
 import assert from 'node:assert/strict'
 import { spawn as spawnProcess, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
-import { WebSocket } from 'ws'
+import { ResilientWS } from '../shared/fleet-transport.mjs'
 import { MintStore } from '../daemon/mint-store.mjs'
 import { agentAccountChoices } from '../daemon/wake-center.mjs'
 import { limitedAccounts, usageLimitMoveTarget } from '../server/lib/usage-limit-move.mjs'
@@ -39,7 +39,6 @@ const useTls = existsSync(`${process.env.HOME}/.config/tlda/localhost+2.pem`)
 if (useTls) process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'
 const proto = useTls ? 'https' : 'http'
 const wsProto = useTls ? 'wss' : 'ws'
-const wsOpts = useTls ? { rejectUnauthorized: false } : {}
 const base = `${proto}://localhost:${PORT}`
 const PEOPLE = { owner: 'fleet:owner-test' }
 
@@ -119,11 +118,24 @@ async function waitForDaemonConnected() {
   fail('real daemon did not connect')
 }
 
+// A browser's /ws/fleet socket, through the fleet transport. ResilientWS
+// accepts the local certificate itself; closing the transport, not the raw
+// socket, is what stops it reconnecting.
 function openFleet() {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(`${wsProto}://localhost:${PORT}/ws/fleet`, wsOpts)
-    ws.on('open', () => resolve(ws))
-    ws.on('error', reject)
+    let timer = null
+    const transport = new ResilientWS({
+      url: () => `${wsProto}://localhost:${PORT}/ws/fleet`,
+      label: 'claude-account-recorded-real-daemon-test',
+      onOpen: ws => { clearTimeout(timer); resolve({ ws, transport }) },
+      onMessage: () => {},
+      onClose: () => {},
+      connectAttemptTimeoutMs: 8_000,
+      log: () => {},
+    })
+    timer = setTimeout(() => { transport.close(); reject(new Error('/ws/fleet did not open within 30s')) }, 30_000)
+    timer.unref?.()
+    transport.connect()
   })
 }
 
@@ -146,12 +158,12 @@ function request(ws, type, body = {}, timeoutMs = 60_000) {
 
 // A person in the browser: register, then spawn on the same socket.
 async function mintAs(person, name) {
-  const ws = await openFleet()
+  const { ws, transport } = await openFleet()
   try {
     await request(ws, 'register', { agent_id: PEOPLE[person], name: `${person}-test`, human: true })
     return await request(ws, 'spawn', { name, model: 'sonnet', cwd: WORK_DIR, fresh: true }, 120_000)
   } finally {
-    ws.close()
+    transport.close()
   }
 }
 
