@@ -859,6 +859,23 @@ async function ensureFormat(ctx) {
 function biberParCacheDir(projDir) {
   return join(projDir, '.biber-par-cache')
 }
+// The bibliography tool's limit. Measured on balancing-act (build 89826, the
+// iMac at load 17): biber took 30 s with a cold PAR cache and 4 s warm, and a
+// cold run under build load overran 60 s three times. 180 s is three times the
+// limit that failed and six times the measured cold run.
+const BIBLIOGRAPHY_TIMEOUT_MS = 180_000
+
+// What a failed bibliography run says, and whether it ran out of time. `exec`
+// stops a command that exceeds its timeout with SIGTERM and reports only
+// `Command failed: …`; a cancelled build kills its children with SIGKILL.
+function bibliographyFailure(tool, error, timeoutMs = BIBLIOGRAPHY_TIMEOUT_MS) {
+  const timedOut = error?.killed === true && error?.signal === 'SIGTERM'
+  return {
+    timedOut,
+    line: timedOut ? `${tool} timed out after ${timeoutMs / 1000}s and was stopped` : String(error?.message || '').split('\n')[0],
+  }
+}
+
 function clearBiberParCache(parCacheDir, addLog) {
   try {
     rmSync(parCacheDir, { recursive: true, force: true })
@@ -1018,11 +1035,11 @@ export async function compileLaTeX(ctx) {
       signalBuildProgress(name, 'compiling', bibTool)
       let bibFailed = false
       try {
-        await run(bibCmd, { cwd: buildDir, timeout: 60000, env: biberEnv })
+        await run(bibCmd, { cwd: buildDir, timeout: BIBLIOGRAPHY_TIMEOUT_MS, env: biberEnv })
         addLog(`${bibTool} done — recompiling`)
       } catch (e) {
-        const errMsg = e.message || ''
-        addLog(`${bibTool} failed: ${errMsg.split('\n')[0]}`)
+        const failure = bibliographyFailure(bibTool, e)
+        addLog(`${bibTool} failed: ${failure.line}`)
         bibFailed = true
 
         // Detect biber corruption — clean state files + PAR cache and retry
@@ -1031,7 +1048,9 @@ export async function compileLaTeX(ctx) {
           // (Unicode::UCD error). Also fails with XML/malformed errors on bad .bcf.
           const isCorrupt = true // Always retry on biber failure — cleaning is safe
           if (isCorrupt) {
-            addLog('Biber failed — clearing PAR cache and retrying')
+            addLog(failure.timedOut
+              ? 'Biber timed out — retrying with its PAR cache kept (a timeout is slowness, not a corrupt cache; clearing it would make the retry start cold)'
+              : 'Biber failed — clearing PAR cache and retrying')
             // Clear stale biber outputs. Keep the .bcf: it's pdflatex's control
             // file (biber's required input, regenerated every compile) — deleting
             // it would make the retry fail with "cannot find control file".
@@ -1041,14 +1060,14 @@ export async function compileLaTeX(ctx) {
               const cacheF = join(projDir, 'build-cache', `${texBase}${ext}`)
               if (existsSync(cacheF)) { try { unlinkSync(cacheF) } catch {} }
             }
-            clearBiberParCache(parCacheDir, addLog)
+            if (!failure.timedOut) clearBiberParCache(parCacheDir, addLog)
             // Retry biber
             try {
-              await run(bibCmd, { cwd: buildDir, timeout: 60000, env: biberEnv })
+              await run(bibCmd, { cwd: buildDir, timeout: BIBLIOGRAPHY_TIMEOUT_MS, env: biberEnv })
               addLog('Biber retry succeeded')
               bibFailed = false
             } catch (e2) {
-              addLog(`Biber retry also failed: ${e2.message?.split('\n')[0]}`)
+              addLog(`Biber retry also failed: ${bibliographyFailure('biber', e2).line}`)
             }
           }
         }
@@ -1105,12 +1124,20 @@ export async function compileLaTeX(ctx) {
         }
         clearBiberParCache(parCacheDir, addLog)
         const bibCmd2 = `biber --output-directory="${buildDir}" "${texBase}"`
+        let recovered = false
         try {
-          await run(bibCmd2, { cwd: buildDir, timeout: 60000, env: biberEnv })
-          await run(cmd, { cwd: texDir, timeout: 120000, env })
-          addLog('biber recovery command completed — checking citations')
+          await run(bibCmd2, { cwd: buildDir, timeout: BIBLIOGRAPHY_TIMEOUT_MS, env: biberEnv })
+          recovered = true
         } catch (e) {
-          addLog(`biber recovery failed: ${e.message?.split('\n')[0]}`)
+          addLog(`biber recovery failed: ${bibliographyFailure('biber', e).line}`)
+        }
+        if (recovered) {
+          try {
+            await run(cmd, { cwd: texDir, timeout: 120000, env })
+            addLog('biber recovery command completed — checking citations')
+          } catch (e) {
+            addLog(`biber recovery failed: ${e.message?.split('\n')[0]}`)
+          }
         }
       }
 
