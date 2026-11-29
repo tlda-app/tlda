@@ -26,6 +26,8 @@ import type { PanelMaximizeControl } from '../shapes/FleetPanelChrome'
 import { asEditorContextValue, createIndexEditor, type IndexEditorShape } from './index-editor'
 import { useFleetIdentity } from '../fleet-data-adapter'
 import { isPhoneScreen } from '../phoneViewport'
+import { postLivePerf } from '../livePerfUpload'
+import { readPerfContext } from '../livePerfViewer'
 // @ts-ignore — vanilla JS module
 import { getDeviceId } from './fleet-data.mjs'
 
@@ -66,6 +68,42 @@ type StandaloneChatProps = {
   maximize?: PanelMaximizeControl
 }
 
+// Where the visual viewport and the maximized panel were, read-only, at each
+// visual-viewport event and each touch. On a phone the panel is placed from
+// visualViewport.offsetTop, and a report of the chat drawn shifted while
+// touches land by another position could not be reproduced in emulation,
+// which never moves the visual viewport inside the layout viewport; these
+// readings are what a mistap on the device looked like. Posted as live-perf
+// rows of kind 'index-chat-viewport', at most once per 10 s while there are any.
+type IndexViewportReading = {
+  t: number
+  cause: string
+  vvTop: number | null
+  vvHeight: number | null
+  innerHeight: number
+  scrollY: number
+  panelTop: number | null
+  touchY?: number
+  touchTarget?: string
+}
+const INDEX_VIEWPORT_READINGS_MAX = 40
+const INDEX_VIEWPORT_FLUSH_MS = 10_000
+
+function safeAreaInsetTop(): number | null {
+  const probe = document.createElement('div')
+  probe.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;padding-top:env(safe-area-inset-top)'
+  document.body.appendChild(probe)
+  const value = Number.parseFloat(getComputedStyle(probe).paddingTop)
+  probe.remove()
+  return Number.isFinite(value) ? value : null
+}
+
+function describeTarget(target: EventTarget | null): string | undefined {
+  if (!(target instanceof Element)) return undefined
+  const label = target.getAttribute('aria-label') || target.getAttribute('title')
+  return (label || `${target.tagName.toLowerCase()}${typeof target.className === 'string' && target.className ? '.' + target.className.trim().split(/\s+/)[0] : ''}`).slice(0, 60)
+}
+
 export function IndexChatPanel(props: Pick<StandaloneChatProps, 'filter' | 'trafficMode' | 'onFilterCommit'>) {
   const [maximized, setMaximized] = useState(false)
   // On a phone the maximized chat keeps clear of the notch and home indicator,
@@ -97,14 +135,48 @@ export function IndexChatPanel(props: Pick<StandaloneChatProps, 'filter' | 'traf
     const escape = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) setMaximized(false)
     }
+    const readings: IndexViewportReading[] = []
+    const safeTop = safeAreaInsetTop()
+    const read = (cause: string, touch?: { y: number, target: EventTarget | null }) => {
+      const panel = slot.current?.querySelector('.standalone-chat-panel')
+      readings.push({
+        t: Math.round(performance.now()),
+        cause,
+        vvTop: viewport ? Math.round(viewport.offsetTop * 10) / 10 : null,
+        vvHeight: viewport ? Math.round(viewport.height * 10) / 10 : null,
+        innerHeight: window.innerHeight,
+        scrollY: Math.round(window.scrollY * 10) / 10,
+        panelTop: panel ? Math.round(panel.getBoundingClientRect().top * 10) / 10 : null,
+        ...(touch ? { touchY: Math.round(touch.y), touchTarget: describeTarget(touch.target) } : {}),
+      })
+      if (readings.length > INDEX_VIEWPORT_READINGS_MAX) readings.splice(0, readings.length - INDEX_VIEWPORT_READINGS_MAX)
+    }
+    const flush = () => {
+      if (!readings.length) return
+      postLivePerf({ kind: 'index-chat-viewport', ...readPerfContext(), phone, safeAreaInsetTop: safeTop, readings: readings.splice(0) })
+    }
+    const onViewport = (event: Event) => {
+      measure()
+      read(`vv-${event.type}`)
+    }
+    const onTouch = (event: TouchEvent) => {
+      const touch = event.touches[0]
+      if (touch) read('touchstart', { y: touch.clientY, target: event.target })
+    }
     measure()
-    viewport?.addEventListener('resize', measure)
-    viewport?.addEventListener('scroll', measure)
+    read('maximize')
+    const flushTimer = window.setInterval(flush, INDEX_VIEWPORT_FLUSH_MS)
+    viewport?.addEventListener('resize', onViewport)
+    viewport?.addEventListener('scroll', onViewport)
+    document.addEventListener('touchstart', onTouch, { capture: true, passive: true })
     window.addEventListener('keydown', escape)
     return () => {
-      viewport?.removeEventListener('resize', measure)
-      viewport?.removeEventListener('scroll', measure)
+      viewport?.removeEventListener('resize', onViewport)
+      viewport?.removeEventListener('scroll', onViewport)
+      document.removeEventListener('touchstart', onTouch, { capture: true })
       window.removeEventListener('keydown', escape)
+      window.clearInterval(flushTimer)
+      flush()
       root.removeProperty('--index-chat-hud-top')
     }
   }, [maximized, phone])
