@@ -1436,8 +1436,9 @@ export function createGitProjectSync({
           indexLock = await fs.promises.open(indexLockPath, 'wx')
         } catch (error) {
           if (error.code !== 'EEXIST') throw error
+          const evidence = await indexLockEvidence(indexLockPath)
           return { ok: false, status: 'checkout-index-locked',
-            reason: `${project}: Git already holds ${indexLockPath}; the source branch and author index were not changed.` }
+            reason: `${evidence?.reason || `${project}: Git already holds ${indexLockPath}`}; the source branch and author index were not changed.` }
         }
         if (await rev('MERGE_HEAD')) return { ok: false, status: 'merge-in-progress' }
         const currentHead = await rev(workBranchRef)
@@ -2743,6 +2744,41 @@ export function createGitProjectSync({
     return state.onWorkBranch && !state.unproposed
   }
 
+  // A Git index lock blocking this checkout, as the person needs it, read at
+  // this moment: where it is, since when, and whether any process holds it open
+  // (lsof). Each claim is made only from a check that ran, and says when it
+  // ran; the removal command is offered only when that check found no holder.
+  async function indexLockEvidence(lockPath) {
+    let stat
+    try { stat = await fs.promises.stat(lockPath) } catch { return null }
+    const checkedAt = new Date()
+    let holders = null
+    let checkError = null
+    try {
+      const { stdout } = await execFileImpl('lsof', ['-F', 'pc', '--', lockPath], { timeout: 5000 })
+      holders = []
+      let current = null
+      for (const line of String(stdout || '').split('\n')) {
+        if (line.startsWith('p')) { current = { pid: Number(line.slice(1)), command: null }; holders.push(current) }
+        else if (line.startsWith('c') && current) current.command = line.slice(1)
+      }
+    } catch (error) {
+      // lsof exits 1 with nothing printed when no process has the file open.
+      if (error?.code === 1 && !String(error.stdout || '').trim()) holders = []
+      else checkError = String(error?.message || error).split('\n')[0]
+    }
+    const since = new Date(stat.mtimeMs)
+    const ageMinutes = Math.max(0, Math.round((checkedAt.getTime() - stat.mtimeMs) / 60_000))
+    const age = ageMinutes < 120 ? `${ageMinutes} min` : ageMinutes < 2880 ? `${Math.round(ageMinutes / 60)} h` : `${Math.round(ageMinutes / 1440)} days`
+    const head = `Git's index lock ${lockPath} has existed since ${since.toISOString()} (${age}), so no save from this checkout can be committed`
+    const detail = holders?.length === 0
+      ? `${head}. At ${checkedAt.toISOString()} no process held it open, so it is probably left by a git that stopped. If no git is running in ${sourceDir}: rm ${lockPath}`
+      : holders?.length
+        ? `${head}. At ${checkedAt.toISOString()} it was held open by ${holders.map(h => `${h.command || 'a process'} (pid ${h.pid})`).join(', ')}; saves go through once that finishes.`
+        : `${head}. Whether a process holds it could not be checked at ${checkedAt.toISOString()}: ${checkError}`
+    return { path: lockPath, since: since.toISOString(), checkedAt: checkedAt.toISOString(), holders, detail, reason: `${project}: ${detail}` }
+  }
+
   // What a reader needs to say whether this checkout holds content its project
   // lacks, read from git now: the branch it stands on, whether it holds
   // anything no proposal carries, and its last proposal, which the server
@@ -2762,14 +2798,20 @@ export function createGitProjectSync({
     const lastProposal = proposal.slice(0, proposal.indexOf('\0')) || null
     const message = proposal.slice(proposal.indexOf('\0') + 1)
     if (head !== workBranchRef) return { onWorkBranch: false, head, workBranch: workBranchRef, reason: notOnWorkBranchReason(head), lastProposal }
-    const unproposed = { onWorkBranch: true, unproposed: true, lastProposal }
-    if (status.some(line => !line.startsWith('# '))) return unproposed
+    // Unproposed, and why when the checkout can say: a Git index lock stops
+    // every settle before it commits, and the person can clear it.
+    const unproposed = async () => {
+      const lockPath = path.resolve(sourceDir, `${(await git(['rev-parse', '--git-path', 'index'])).stdout.trim()}.lock`)
+      const indexLock = await indexLockEvidence(lockPath)
+      return { onWorkBranch: true, unproposed: true, lastProposal, ...(indexLock ? { indexLock } : {}) }
+    }
+    if (status.some(line => !line.startsWith('# '))) return unproposed()
     const inputs = lastProposal && parseBuildTreeTrailer(message)
-    if (!inputs) return unproposed
+    if (!inputs) return unproposed()
     const [headTree, builtTree] = (await git(['rev-parse', 'HEAD^{tree}', `${inputs}^{tree}`])).stdout.trim().split('\n')
-    if (headTree !== builtTree) return unproposed
+    if (headTree !== builtTree) return unproposed()
     const captured = (await diskSourceMembers()).captureFiles
-    if (captured.length && (await git(['--literal-pathspecs', 'ls-files', '--others', '--exclude-standard', '-z', '--', ...captured])).stdout) return unproposed
+    if (captured.length && (await git(['--literal-pathspecs', 'ls-files', '--others', '--exclude-standard', '-z', '--', ...captured])).stdout) return unproposed()
     return { onWorkBranch: true, unproposed: false, lastProposal }
   }
 

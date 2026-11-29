@@ -43,6 +43,9 @@ export async function projectSyncHealth(project, { bindings = [], connected, ask
     }
     if (!state.onWorkBranch) return { ok: false, sync: 'not-on-work-branch', error: state.reason }
     if (state.unproposed) {
+      // A daemon that read a Git index lock blocking the checkout says so, with
+      // what it checked; one that sends no `indexLock` gets the general answer.
+      if (state.indexLock?.detail) return { ok: false, sync: 'unproposed', error: `${project}: your save was not published: ${state.indexLock.detail}` }
       return { ok: false, sync: 'unproposed', error: `${project}: your save was not published: this checkout holds changes no save has sent` }
     }
     if (state.lastProposal && !(await reached(state.lastProposal))) {
