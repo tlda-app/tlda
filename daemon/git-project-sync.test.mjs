@@ -116,8 +116,10 @@ test('a merge starting after the settle CAS cannot overwrite or lose the author 
   await git(checkout, ['add', '.'])
   await git(checkout, ['commit', '-qm', 'base'])
   await git(checkout, ['checkout', '-b', 'tlda/paper'])
+  // Left uncommitted, so the settle commits it and moves the branch: only a
+  // settle that publishes an index takes the author's lock, and that is the
+  // case a merge starting after the CAS must not lose.
   writeFileSync(join(checkout, 'main.tex'), '\\input{chapter}\nAuthored edit.\n')
-  await git(checkout, ['commit', '-qam', 'authored edit'])
   await git(checkout, ['worktree', 'add', upstream, 'main'])
   writeFileSync(join(upstream, 'chapter.tex'), 'latest shared input\n')
   await git(upstream, ['commit', '-qam', 'shared input on main'])

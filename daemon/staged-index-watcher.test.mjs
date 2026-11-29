@@ -132,7 +132,12 @@ for (const linked of [false, true]) {
     await git(base, ['config', 'user.name', 'Index test'])
     await git(base, ['config', 'user.email', 'index@example.test'])
     await writeFile(path.join(base, 'main.md'), '[Data](asset.csv)\n')
-    await git(base, ['add', 'main.md'])
+    // Ignored: since e00c263cd a settle captures an untracked file its roots
+    // reference, so a referenced asset reaches a revision through the staged
+    // index only when git ignores it and the person force-adds it. That is the
+    // path this test holds.
+    await writeFile(path.join(base, '.gitignore'), 'asset.csv\n')
+    await git(base, ['add', 'main.md', '.gitignore'])
     await git(base, ['commit', '-m', 'root naming absent asset'])
     const checkout = linked ? path.join(directory, 'item') : base
     if (linked) await git(base, ['worktree', 'add', '-b', 'tlda/item', checkout, 'main'])
@@ -157,15 +162,20 @@ for (const linked of [false, true]) {
     await manager.sync([{ name: 'item', mainFile: 'main.md' }])
     await delay(700)
     const initialRevision = await git(checkout, ['rev-parse', 'refs/tlda/project/item'])
-    const initialNotes = logs.filter(line => line.includes('settle via')).length
-    const initialSubmissions = submissions.length
+    const settlesBefore = logs.filter(line => line.includes('settle via')).length
     await writeFile(path.join(checkout, 'scratch.csv'), 'never,staged\n')
     await writeFile(path.join(checkout, 'asset.csv'), 'sample,value\n1,7\n')
-    await delay(700)
+    // The missing include is watched (e00c263cd), so creating it settles once
+    // on its own; ignored, it is not captured. Wait for that settle to run and
+    // go quiet: it takes the person's index lock while it publishes, and a
+    // `git add` landing inside it fails on index.lock.
+    await until(() => logs.filter(line => line.includes('settle via')).length > settlesBefore)
+    await delay(1000)
     assert.equal(await git(checkout, ['rev-parse', 'refs/tlda/project/item']), initialRevision, 'untracked creation does not submit')
+    const initialSubmissions = submissions.length
     let assetContent = 'sample,value\n1,7'
     if (!linked) indexReadFails = true
-    await git(checkout, ['add', 'asset.csv'])
+    await git(checkout, ['add', '-f', 'asset.csv'])
     if (!linked) {
       await until(() => warnings.some(value => value.includes('staged source changes cannot be read or watched: index read failed')))
       assert.equal(submissions.length, initialSubmissions, 'a failed index read must not trigger a submit')
@@ -173,7 +183,7 @@ for (const linked of [false, true]) {
       indexReadFails = false
       assetContent = 'sample,value\n1,11'
       await writeFile(path.join(checkout, 'asset.csv'), assetContent + '\n')
-      await git(checkout, ['add', 'asset.csv'])
+      await git(checkout, ['add', '-f', 'asset.csv'])
     }
     await until(() => submissions.length > initialSubmissions)
     const revision = await git(checkout, ['rev-parse', 'refs/tlda/project/item'])
@@ -183,8 +193,10 @@ for (const linked of [false, true]) {
     const settledHead = await git(checkout, ['rev-parse', 'HEAD'])
     await delay(1100)
     assert.equal(await git(checkout, ['rev-parse', 'HEAD']), settledHead, 'daemon index reset cannot repeat the settle')
-    assert.equal(logs.filter(line => line.includes('settle via')).length, initialNotes + 1, warnings.join('\n'))
-    assert.equal(submissions.length, initialSubmissions + 1)
+    // One submission for the staged asset, and the branch stays put. A count of
+    // settle attempts is not asserted: since e00c263cd a write to the watched
+    // include also settles on its own, which adds an attempt but no submission.
+    assert.equal(submissions.length, initialSubmissions + 1, warnings.join('\n'))
     await writeFile(path.join(checkout, 'main.md'), '[Data](asset.csv)\nordinary member edit\n')
     await until(() => submissions.length > initialSubmissions + 1)
     assert.match(await git(checkout, ['show', 'HEAD:main.md']), /ordinary member edit/)

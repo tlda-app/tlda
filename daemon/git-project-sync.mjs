@@ -1428,7 +1428,12 @@ export function createGitProjectSync({
     // Otherwise a merge can start after the CAS and lose its staged result to
     // our later reset. Compare the captured index after taking the lock so a
     // person's intervening staging is preserved too.
-    const updatesAuthorIndex = await currentBranchRef() === workBranchRef
+    // Only a settle that moves the branch has an index to publish. One that
+    // committed nothing (its tree is HEAD's, so nothing the person staged
+    // differs from HEAD) takes no lock: holding theirs for nothing is what made
+    // a `git add` right after a save fail on index.lock, since e00c263cd made
+    // writing a watched include settle on its own.
+    const updatesAuthorIndex = settled !== previousHead && await currentBranchRef() === workBranchRef
     const indexLockPath = `${indexPath}.lock`
     const publicationIndex = path.join(os.tmpdir(), `tlda-publish-${projectPart}-${process.pid}-${Date.now()}.index`)
     let indexLock = null
