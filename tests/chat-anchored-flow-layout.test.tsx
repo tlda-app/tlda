@@ -121,6 +121,22 @@ test('anchored chat rows render in flow with model sums confined to spacers', as
     configurable: true,
     get(this: HTMLElement) { return this.classList?.contains('fleet-chat-log-anchored') ? VIEWPORT_H : 0 },
   })
+  // A browser holds scrollTop inside the scroll range, which ends at the
+  // sensor's height; jsdom keeps whatever is assigned. Clamp as the browser
+  // does, so a scroll past the bottom lands at the bottom.
+  const nativeScrollTop = Object.getOwnPropertyDescriptor(dom.window.Element.prototype, 'scrollTop')!
+  Object.defineProperty(dom.window.Element.prototype, 'scrollTop', {
+    configurable: true,
+    get(this: Element) { return nativeScrollTop.get!.call(this) },
+    set(this: Element, value: number) {
+      const sensor = this.classList?.contains('fleet-chat-log-anchored')
+        ? this.querySelector<HTMLElement>('.fleet-chat-scroll-sensor')
+        : null
+      const extent = sensor ? Number.parseFloat(sensor.style.height) : Number.NaN
+      const max = Number.isFinite(extent) ? Math.max(0, extent - VIEWPORT_H) : Number.POSITIVE_INFINITY
+      nativeScrollTop.set!.call(this, Math.max(0, Math.min(value, max)))
+    },
+  })
   Object.defineProperty(dom.window.HTMLElement.prototype, 'offsetHeight', {
     configurable: true,
     get(this: HTMLElement) { return realHeights.get(this.getAttribute?.('data-chat-item-key') ?? '') ?? 0 },

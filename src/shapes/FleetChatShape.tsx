@@ -3022,6 +3022,10 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
 }, ref) {
   const scrollerRef = useRef<HTMLDivElement | null>(null)
   const sliceRef = useRef<HTMLDivElement | null>(null)
+  const sensorRef = useRef<HTMLDivElement | null>(null)
+  // The sensor's native bottom, in sensor scrollTop: where the model reaches
+  // the tail. See syncSensorExtent.
+  const sensorMaxRef = useRef(ANCHORED_SENSOR_HEIGHT)
   const heightByKeyRef = useRef<Map<string, number>>(new Map())
   const rowElsRef = useRef<Map<string, HTMLDivElement>>(new Map())
   // Rows reconcileRowHeights must measure on its next pass; see there.
@@ -3307,8 +3311,46 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     prefetchEarlierHistory(modelTopRef.current)
   }, [historyBoundary, prefetchEarlierHistory])
 
+  // The sensor ends where the model reaches the tail, so the reader's own
+  // scrolling stops at the newest message natively: the browser's ordinary
+  // edge (and its elastic bounce on a phone) instead of a scroll past the tail
+  // that onScroll then had to undo. Undoing it wrote scrollTop on every scroll
+  // event of a touch drag and its momentum glide, the one writer the scroll
+  // model forbids (docs/chat-rendering.md, "Who owns the scroll position"):
+  // the compositor painted the content past the bottom, the write snapped it
+  // back, and that write was itself a scroll event -- the high-frequency
+  // vibration with doubled text Skip saw on his phone at the bottom of a chat.
+  //
+  // A free gesture moves sensorTop and modelTop together, so the extent holds
+  // through it and is rewritten only when the model or the tail moves without
+  // the hand. The gap is never negative, so a model past the tail (rows
+  // shrinking below an off-tail reader) never clamps the native position
+  // under the reader.
+  const syncSensorExtent = useCallback((nextViewportHeight = viewportHeight) => {
+    const max = sensorTopRef.current + Math.max(0, tailTop(nextViewportHeight) - modelTopRef.current)
+    sensorMaxRef.current = max
+    const sensor = sensorRef.current
+    const height = `${Math.ceil(max + nextViewportHeight)}px`
+    if (sensor && sensor.style.height !== height) sensor.style.height = height
+  }, [tailTop, viewportHeight])
+
+  // Place the slice at the current sensor and model positions now, rather than
+  // on the render a frame later.
+  const syncSlice = useCallback(() => {
+    const slice = sliceRef.current
+    if (!slice) return
+    let total = 0
+    for (const key of itemKeys) total += heightByKeyRef.current.get(key) ?? ANCHORED_ESTIMATED_ROW_HEIGHT
+    slice.style.transform = `translateY(${sensorTopRef.current - modelTopRef.current + Math.max(0, viewportHeight - total)}px)`
+  }, [itemKeys, viewportHeight])
+
+  // Every render can move the tail (rows measured, arrivals) or the model
+  // (pins, anchoring); the extent follows both.
+  useLayoutEffect(() => { syncSensorExtent() })
+
   const recenterSensor = useCallback((el: HTMLDivElement) => {
     sensorTopRef.current = ANCHORED_SENSOR_MID
+    syncSensorExtent()
     el.scrollTop = ANCHORED_SENSOR_MID
     const slice = sliceRef.current
     if (slice) {
@@ -3316,7 +3358,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       for (const key of itemKeys) total += heightByKeyRef.current.get(key) ?? ANCHORED_ESTIMATED_ROW_HEIGHT
       slice.style.transform = `translateY(${ANCHORED_SENSOR_MID - modelTopRef.current + Math.max(0, viewportHeight - total)}px)`
     }
-  }, [itemKeys, viewportHeight])
+  }, [itemKeys, syncSensorExtent, viewportHeight])
 
   const scrollToTail = useCallback(() => {
     setModelTop(tailTop(), { forceTail: true })
@@ -4019,7 +4061,12 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   const onScroll = useCallback(() => {
     const el = scrollerRef.current
     if (!el) return
-    const nextSensorTop = el.scrollTop
+    const rawSensorTop = el.scrollTop
+    // Past the native bottom is the elastic overscroll of a touch browser,
+    // which reports it and then brings it back by itself. It is not movement:
+    // read at the edge, the return is not a gesture up.
+    const overscrolled = rawSensorTop > sensorMaxRef.current + 0.5
+    const nextSensorTop = Math.min(rawSensorTop, sensorMaxRef.current)
     // scrollTop increases as you move down the list, so nextSensorTop minus the
     // previous value is positive going down and modelTop must increase with it.
     // Subtracting the other way detaches the content from the finger — and only
@@ -4038,18 +4085,27 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       const gestureUp = delta < -0.5
       if (Math.abs(nextTop - previousTop) > 0.5) {
         setModelTop(nextTop, { fromGesture: true, gestureDown, gestureUp })
+      } else if (gestureDown) {
+        // Fully clamped at the tail, which the native bottom now prevents
+        // except when the tail moved up since the extent was written. Hold the
+        // content where it is by moving the slice with the sensor, and end the
+        // sensor here; never write scrollTop under the hand. A downward push
+        // against the tail edge is still bottom-bound intent: without it the
+        // reader parked at the edge with follow off could never re-engage.
+        setModelTop(previousTop, { fromGesture: true, gestureDown, gestureUp })
+        syncSlice()
+        syncSensorExtent()
       } else {
-        // Fully clamped: the model cannot move, but a downward push against
-        // the tail edge is still bottom-bound intent. Without this the reader
-        // parked at the edge with follow off can never re-engage, because no
-        // later downward gesture moves the model either — only up-then-down
-        // escapes. Upward no-ops (hard top) evaluate nothing, as before.
-        if (gestureDown) setModelTop(previousTop, { fromGesture: true, gestureDown, gestureUp })
+        // Hard top: upward no-ops evaluate nothing, as before.
         if (nextSensorTop !== ANCHORED_SENSOR_MID) recenterSensor(el)
       }
+    } else if (overscrolled && !tailModeRef.current) {
+      // Pushing into the bottom edge moves nothing natively; the overscroll is
+      // the push, and it re-engages as a clamped downward gesture did.
+      setModelTop(modelTopRef.current, { fromGesture: true, gestureDown: true, gestureUp: false })
     }
     if (nextSensorTop < ANCHORED_SENSOR_EDGE || nextSensorTop > ANCHORED_SENSOR_HEIGHT - ANCHORED_SENSOR_EDGE) recenterSensor(el)
-  }, [clampTop, recenterSensor, setModelTop])
+  }, [clampTop, recenterSensor, setModelTop, syncSensorExtent, syncSlice])
 
   // Rows render in flow at true heights; the model sums live ONLY in these
   // two spacers. A wrong estimate then shifts the rendered window uniformly
@@ -4097,7 +4153,9 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       }}
       onScroll={onScroll}
     >
-      <div className="fleet-chat-scroll-sensor" style={{ height: ANCHORED_SENSOR_HEIGHT }}>
+      {/* The height here is only the mount value React never rewrites;
+          syncSensorExtent owns it from the first layout. */}
+      <div ref={sensorRef} className="fleet-chat-scroll-sensor" style={{ height: ANCHORED_SENSOR_HEIGHT }}>
         <div
           ref={sliceRef}
           className="fleet-chat-anchored-slice"
