@@ -415,7 +415,7 @@ function PresentationModeSwitch({ document }: { document: SvgDocument }) {
 function SlideNavWrapper({ document }: { document: SvgDocument }) {
   const editor = useEditor()
   const linked = useLinkedDeckInView(editor, document)
-  if (linked) return <SlidesNavigator key={linked.pages[0].shapeId} editor={editor} document={linked} embedded />
+  if (linked) return <SlidesNavigator key={linked.pages[0].shapeId} editor={editor} document={linked} embedded linked />
   return <SlidesNavigator key="own" editor={editor} document={document} />
 }
 
@@ -522,7 +522,7 @@ function BookDeckNavWrapper({ document }: { document: SvgDocument }) {
     [document, deckFile],
   )
   const linked = useLinkedDeckInView(editor, document)
-  if (linked) return <SlidesNavigator key={linked.pages[0].shapeId} editor={editor} document={linked} embedded />
+  if (linked) return <SlidesNavigator key={linked.pages[0].shapeId} editor={editor} document={linked} embedded linked />
   if (!deckDocument?.deckLayout) return null
   return <SlidesNavigator key="own" editor={editor} document={deckDocument} embedded />
 }

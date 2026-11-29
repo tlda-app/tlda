@@ -67,6 +67,30 @@ interface SlidesNavigatorProps {
    * on the deck, and the deck behaves like every other page around it.
    */
   embedded?: boolean
+  /**
+   * The deck is another project's, brought forward by a link. The link put
+   * that deck's own Reveal on the slide it names, so that is the slide the
+   * controls start on.
+   */
+  linked?: boolean
+}
+
+/**
+ * The control box for the slide the deck's own Reveal is on, or -1 when its
+ * frame is not ready or the slide is not one of the boxes. The frame is the
+ * app's own (same origin), so this reads Reveal rather than asking it.
+ */
+function revealSlideIndex(shapeId: string | undefined, boxes: { indexh?: number; indexv?: number }[]): number {
+  if (!shapeId) return -1
+  let indices: { h?: number; v?: number } | null = null
+  try {
+    const reveal = (slideIframe(shapeId)?.contentWindow as (Window & {
+      Reveal?: { isReady?: () => boolean; getIndices?: () => { h?: number; v?: number } }
+    }) | null | undefined)?.Reveal
+    indices = reveal?.isReady?.() ? reveal.getIndices?.() ?? null : null
+  } catch { indices = null }
+  if (!indices || typeof indices.h !== 'number') return -1
+  return boxes.findIndex(box => box.indexh === indices!.h && (box.indexv ?? 0) === (indices!.v ?? 0))
 }
 
 // Fragment state per slide. A deck shares ONE shapeId across every slide, so the
@@ -194,7 +218,7 @@ function resetSlideFragmentsToStart(box: { shapeId: string; indexh?: number; ind
  */
 const landedDecks = new Set<string>()
 
-export function SlidesNavigator({ editor, document, embedded = false }: SlidesNavigatorProps) {
+export function SlidesNavigator({ editor, document, embedded = false, linked = false }: SlidesNavigatorProps) {
   const writingInView = useValue(`deck-writing-in-view-${document.name}`, () => {
     const viewed: unknown = spatialDeckStripInView(editor)?.shape
     return isDeckWritingShape(viewed) && viewed.meta.canonicalDeckShapeId === document.pages[0]?.shapeId
@@ -658,9 +682,17 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     if (initialNavKeyRef.current !== navKey) {
       initialNavKeyRef.current = navKey
       if (embedded) {
-        // The reader is already on the deck — take the slide in view and move nothing.
+        // The reader is already on the deck — take the slide in view and move
+        // nothing. A linked deck's slide is the one the link put its Reveal on:
+        // this navigator mounts once that deck's build has loaded, which can be
+        // after the camera has stopped, so the tracker below never runs, and the
+        // canvas point would be read against the build's predicted strip rather
+        // than the frame the link positioned the camera by.
+        const atReveal = linked
+          ? revealSlideIndex(document.pages[0]?.shapeId, slideBoxes(documentForFit(document, reportedRectsRef.current)))
+          : -1
         const vp = editor.getViewportPageBounds()
-        setCurrentSlide(slideIndexAtPoint(
+        setCurrentSlide(atReveal >= 0 ? atReveal : slideIndexAtPoint(
           documentForFit(document, reportedRectsRef.current),
           { x: (vp.minX + vp.maxX) / 2, y: (vp.minY + vp.maxY) / 2 },
         ))
@@ -711,7 +743,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         postDeckNavActive(deckShapeId, false)
       }
     }
-  }, [editor, document, parsedSlideCount, embedded])
+  }, [editor, document, parsedSlideCount, embedded, linked])
 
   const goToSlide = useCallback((index: number, animate = true, forcePreview = false) => {
     const clamped = Math.max(0, Math.min(index, totalSlides - 1))
