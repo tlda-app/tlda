@@ -280,11 +280,14 @@ export function searchDocHistory(db, query, options = {}) {
   const spans = []
   for (let i = 0; i < ids.length; i += 500) {
     const chunk = ids.slice(i, i + 500)
-    spans.push(...db.prepare(
+    // A paragraph common to many files and versions (a fence, a proof end)
+    // joins to more rows than a spread call takes as arguments.
+    const rows = db.prepare(
       `SELECT bb.block_id, bb.start_line, bb.end_line, p.project, p.file, p.first_seq, p.last_seq, p.removed_seq
          FROM doc_blob_blocks bb JOIN doc_presence p ON p.blob = bb.blob
         WHERE bb.block_id IN (${chunk.map(() => '?').join(',')})${projectSql ? ` AND ${projectSql}` : ''}`,
-    ).all(...chunk, ...projectParams))
+    ).all(...chunk, ...projectParams)
+    for (const row of rows) spans.push(row)
   }
 
   const places = new Map()
@@ -304,7 +307,7 @@ export function searchDocHistory(db, query, options = {}) {
     const open = place.spans.find(span => span.last_seq == null)
     const latest = open || place.spans.reduce((a, b) => (b.last_seq > a.last_seq ? b : a))
     const lastSeq = open ? head.seq : latest.last_seq
-    const firstSeq = Math.min(...place.spans.map(span => span.first_seq))
+    const firstSeq = place.spans.reduce((min, span) => Math.min(min, span.first_seq), Infinity)
     const builds = place.spans.reduce((n, span) => n + ((span.last_seq ?? head.seq) - span.first_seq + 1), 0)
     const first = versionAt(place.project, firstSeq)
     const last = open ? head : versionAt(place.project, lastSeq)

@@ -263,3 +263,27 @@ test('a backfill of a shadow repo with no commits records no versions instead of
     await done()
   }
 })
+
+test('a paragraph held by more files than a call takes arguments still answers', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'doc-history-wide-'))
+  try {
+    const store = new DocHistoryStore(join(dir, 'doc-history.db'))
+    // One shared paragraph in 150,000 files: more span rows than V8 accepts
+    // as spread arguments, which is what a common fence does on a real index.
+    const files = 150_000
+    const blobs = []
+    const tree = []
+    for (let i = 0; i < files; i++) {
+      const blob = i.toString(16).padStart(40, '0')
+      blobs.push({ blob, bytes: 20, blocks: [{ start: 1, end: 1, text: 'shared widebandparagraph' }] })
+      tree.push({ file: `f${i}.md`, blob })
+    }
+    store.recordDocVersion({ project: 'wide', seq: 1, hash: 'a'.repeat(40), ts: '2026-11-01T00:00:00.000Z', mode: 'tree', tree, blobs })
+    const result = store.searchDocHistory('widebandparagraph', { limit: 5 })
+    assert.equal(result.rows.length, 5)
+    assert.ok(result.rows.every(row => row.versionStatus === 'now'))
+    store.close()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
