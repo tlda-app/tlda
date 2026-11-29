@@ -192,7 +192,7 @@ test('two projects submit to their owning project remotes', async t => {
   await manager.closeAll()
 })
 
-test('an up-to-date immutable proposal still requests confirmed admission', async t => {
+test('an up-to-date immutable proposal is not resubmitted, and a forced rebuild requests its admission again', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-git-proposal-readmit-'))
   const checkout = join(root, 'checkout')
   const remote = join(root, 'paper.git')
@@ -215,25 +215,24 @@ test('an up-to-date immutable proposal still requests confirmed admission', asyn
   t.after(() => manager.closeAll())
   manager.bindSource('paper', checkout, { documentRoots: ['main.tex'] })
   await manager.sync([{ name: 'paper', mainFile: 'main.tex' }])
+  // Startup settles once (5408bf367: a restart must not eat an edit made while
+  // the daemon was down), and that settle submits and requests admission.
+  assert.equal(admissions.length, 1)
+  // Since 04ff8bf9e a submit of the revision already submitted is not pushed
+  // again: the watcher's echo of an explicit submit yields the same revision,
+  // and re-pushing it is what made every explicit submit echo.
   const first = await manager.submit('paper')
   const second = await manager.submit('paper')
+  assert.deepEqual([first.status, second.status], ['already-submitted', 'already-submitted'])
   assert.equal(first.revision, second.revision)
-  // THREE, not two, and the extra one is first: `sync()` starts the binding and
-  // `start()` now settles once, which submits because this fixture never pushes
-  // to the shared ref, so there is outstanding work the moment the daemon comes
-  // up. That is the behaviour 5408bf367 added deliberately -- a restart must not
-  // eat an edit made while the daemon was down -- and this expectation was
-  // written when startup submitted nothing.
-  //
-  // The property under test is unchanged and is now asserted more strongly than
-  // before: every admission names the SAME proposal ref, because the content
-  // never changes, so re-requesting admission for an up-to-date immutable
-  // proposal is what all three are doing.
-  assert.equal(admissions.length, 3)
-  assert.deepEqual(
-    admissions.map(item => item.proposalRef),
-    [first.proposalRef, first.proposalRef, first.proposalRef],
-  )
+  assert.equal(admissions.length, 1, 'no admission is requested again for the same revision')
+  // Re-requesting admission for an up-to-date immutable proposal is still
+  // possible, on purpose: a forced rebuild pushes the same revision again and
+  // asks for admission of the SAME proposal.
+  const rebuilt = await manager.submit('paper', { forceRebuild: true })
+  assert.equal(rebuilt.revision, first.revision)
+  assert.equal(admissions.length, 2)
+  assert.equal(admissions[1].proposalRef, admissions[0].proposalRef)
 })
 
 test('explicit submit confirms admission even when the shared tree is already equal', async t => {
