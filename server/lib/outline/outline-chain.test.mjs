@@ -115,3 +115,34 @@ test('"Let X be Y and let Z denote W" is two clauses, not four: a complement doe
     assert.deepEqual(got, clauses)
   }
 })
+
+test('a blank line ends a paragraph: no clause crosses one, and the prose levels see each paragraph', () => {
+  // The top of a paper, extracted with its preamble. spaCy ran sentences over
+  // the blank lines, so one clause went from \documentclass into the
+  // introduction and the depth view showed one paragraph for all of it.
+  const region = [
+    '\\documentclass[11pt]{article}',
+    '\\usepackage{amsmath}',
+    '\\begin{document}',
+    '\\maketitle',
+    '',
+    '\\section{Introduction}',
+    '',
+    'The introduction still needs an example. A comparison with earlier work is missing.',
+    '',
+    '\\section{Model}',
+    '',
+    'Let $Y_1$, $Y_0$ be potential outcomes and let $D$ denote a binary treatment. The researcher observes covariates $X$.',
+    '',
+  ].join('\n')
+  const leaves0 = structuralLeaves(region)
+  for (const l of leaves0.filter(l => l.kind === 'clause')) {
+    assert.doesNotMatch(region.slice(l.start, l.end), /\n[ \t]*\n/, 'a clause crosses a blank line')
+  }
+  const model = buildModel(region, leaves0)
+  let at = model.head.length
+  const leaves = model.leaves.map(l => { const o = { ...l, start: at, end: at + l.text.length }; at += l.text.length + l.joinerAfter.length; return o })
+  const paragraphs = proseParts(region, leaves).map(p => region.slice(p.start, p.end))
+  assert.ok(paragraphs.includes('The introduction still needs an example. A comparison with earlier work is missing.'), JSON.stringify(paragraphs))
+  assert.ok(paragraphs.includes('Let $Y_1$, $Y_0$ be potential outcomes and let $D$ denote a binary treatment. The researcher observes covariates $X$.'), JSON.stringify(paragraphs))
+})

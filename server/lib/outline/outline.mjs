@@ -121,7 +121,22 @@ export function structuralLeaves(text) {
   let lastLevel = 0    // level of the previous leaf — displays nest one deeper
 
   let sentence = 0     // ordinal of the spaCy sentence a clause belongs to
+  // A blank line ends a LaTeX paragraph, so no sentence crosses one. spaCy
+  // does not know that and ran sentences over them: on a passage from the top
+  // of a paper, one clause went from \documentclass across two blank lines into
+  // the introduction, and proseParts, which sees paragraph breaks only between
+  // clauses, merged them into one paragraph. Each blank-line-separated piece is
+  // parsed on its own.
   const emitProse = (start, end) => {
+    const run = text.slice(start, end)
+    let from = 0
+    for (const gap of run.matchAll(/\n[ \t\r]*\n/g)) {
+      emitParagraph(start + from, start + gap.index)
+      from = gap.index + gap[0].length
+    }
+    emitParagraph(start + from, end)
+  }
+  const emitParagraph = (start, end) => {
     const prose = text.slice(start, end)
     if (!prose.trim()) return
     for (const clauses of clauseSplit(prose, start)) {
