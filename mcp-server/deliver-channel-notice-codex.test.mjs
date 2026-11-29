@@ -287,6 +287,27 @@ test('a detached notice is submitted into a slowly digesting pane', { skip: skip
   }
 })
 
+// Detached delivery does not wait for the composer, but never submits a
+// notice on top of a person's draft: Enter would send their words too. It is
+// reported undelivered and the draft is left exactly as it was.
+test('a detached notice is never submitted on top of a draft already in the composer', { skip: skipWithoutTmux }, async () => {
+  const session = `codex-notice-draft-${process.pid}`
+  const draft = 'please wait for me, I am still writing'
+  startCodexPane(session)
+  try {
+    execFileSync('tmux', ['send-keys', '-t', session, '--', draft], { timeout: 5000 })
+    for (let i = 0; i < 50 && !capture(session).includes(draft); i++) execFileSync('sleep', ['0.1'])
+    assert.ok(capture(session).includes(draft), 'the draft is in the composer before the notice arrives')
+    await withEnv(session, async () => {
+      assert.equal(await deliverChannelNotice(NOTICE, { event_type: 'chat' }, {}), false, 'reported undelivered')
+    })
+    assert.deepEqual(received(session), [], 'nothing was submitted')
+    assert.match(capture(session), new RegExp(`^› ${draft}\\s*$`, 'm'), 'the draft is exactly as it was')
+  } finally {
+    killPane(session)
+  }
+})
+
 test('a detached notice is submitted mid-turn', { skip: skipWithoutTmux }, async () => {
   const session = `codex-notice-busy-${process.pid}`
   startCodexPane(session, 'busy')

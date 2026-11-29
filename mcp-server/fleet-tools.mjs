@@ -7985,20 +7985,25 @@ async function deliverTerminalNotice(harness, content, hold, meta = {}) {
         inspectDetached: ordinaryAgy, observeAttached: value => { attached = value; },
       })) return 'hold';
       // Detached, a notice is delivered without waiting for the composer
-      // (Skip, chat#10379712). It is never submitted on top of text already
-      // there: Enter would send that text too, and it is not ours to send. The
-      // notice is reported undelivered, so the broker's bounded retry and the
-      // unread mail are what remain.
-      if (harness === 'agy' && !attached && !ordinaryAgy) {
+      // (Skip, chat#10379712). It is never typed or submitted on top of text
+      // already there: Enter would send that text too, and it is not ours to
+      // send. The notice is reported undelivered, so the broker's bounded retry
+      // and the unread mail are what remain. Only text the reader actually sees
+      // counts; a composer it cannot read (a wrapped footer, a dialog) is
+      // delivered as before. Agy ordinary mail has its own path above.
+      if (!attached && ((harness === 'agy' && !ordinaryAgy) || harness === 'codex')) {
         let held = null;
-        try { held = agyComposerText(await tmuxCapturePaneStyled(session)); } catch {
+        try {
+          const pane = await tmuxCapturePaneStyled(session);
+          held = harness === 'codex' ? codexComposerText(pane) : agyComposerText(pane);
+        } catch {
           // Unread composer: no observed text to protect; delivery proceeds as before.
           held = null;
         }
         if (held && held.trim()) {
           const tail = held.trim().slice(-300);
           logEvent({ type: 'notice-not-submitted', harness, tmuxSession: session, reason: 'composer-holds-text', composerTail: tail, eventIds: meta.eventIds ?? null, brokerSeq: hold.seq ?? null, text: line });
-          process.stderr.write(`[fleet-channel] agy notice in ${session}: not submitted, because the composer already holds text this notice did not type: ${JSON.stringify(tail)}\n`);
+          process.stderr.write(`[fleet-channel] ${harness} notice in ${session}: not submitted, because the composer already holds text this notice did not type: ${JSON.stringify(tail)}\n`);
           return false;
         }
       }
