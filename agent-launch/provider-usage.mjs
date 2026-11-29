@@ -21,6 +21,7 @@ const DEFAULT_TIMEOUT_MS = 5_000
 // Mini at load 28 it took 3.9-5.8 s, so the 5 s HTTP bound killed it about
 // half the time. Nothing waits on a refresh any more, so it gets room.
 const MUSE_USAGE_TIMEOUT_MS = 20_000
+const MUSE_NO_USAGE_REASON = "Muse's server sent no usage data this time"
 const CLAUDE_USAGE_URL = 'https://api.anthropic.com/api/oauth/usage?at_wall=1&skip_spend=1'
 const CODEX_USAGE_URL = 'https://chatgpt.com/backend-api/wham/usage'
 const AGY_USAGE_URL = 'https://aicode.googleapis.com/v1alpha:fetchQuotaStatus'
@@ -183,10 +184,18 @@ async function museSeat(ctx) {
     try { parsed = JSON.parse(line.trim()); break } catch { /* not the JSON line */ }
   }
   if (!parsed) { try { parsed = JSON.parse(String(r.stdout).trim()) } catch { parsed = null } }
-  if (!parsed) return unknown(base, 'muse usage --json returned unparsable output', ctx.now)
+  // Not reproduced by hand (sequential or concurrent runs on the Mini all gave
+  // JSON), so the reason carries what Muse printed: the next one says what it was.
+  if (!parsed) {
+    const excerpt = String(r.stdout || '').replace(/\s+/g, ' ').trim().slice(0, 120)
+    return unknown(base, `muse usage --json returned unparsable output (exit 0, ${String(r.stdout || '').length} characters: ${JSON.stringify(excerpt)})`, ctx.now)
+  }
   const allowance = parsed?.allowance
-  // muse's code for a window with no turns yet: a reading, and nothing used.
-  if (!allowance && parsed?.reason === 'server_sent_no_usage') return seat(base, { windows: [], now: ctx.now })
+  // Muse's server answers this intermittently ("the server sent no usage data
+  // for this subscription"): measured on the Mini, it alternated with real
+  // readings showing the weekly window 72% used. Not a reading of zero; the
+  // seat cache answers it from the last good reading.
+  if (!allowance && parsed?.reason === 'server_sent_no_usage') return unknown(base, MUSE_NO_USAGE_REASON, ctx.now)
   if (!allowance) return unknown(base, 'muse reported no allowance', ctx.now)
   const window = (name, w) => (w && Number.isFinite(w.usedPercent) ? { name, usedPercent: w.usedPercent, resetsAtMs: Number.isFinite(w.resetsAtMs) ? w.resetsAtMs : null } : null)
   return seat(base, { windows: [window('window', allowance.window), window('weekly', allowance.weekly)].filter(Boolean), plan: nonEmpty(allowance.tier), now: ctx.now })
@@ -245,7 +254,9 @@ export function createSeatUsageCache({ ttlMs = 60_000, staleOnRateLimitMs = 30 *
       try {
         const seats = (await collect()).map(s => {
           if (s.status === 'ok' || s.status === 'exhausted') { lastGood.set(seatKey(s), s); return s }
-          const prev = /HTTP 429/.test(s.reason || '') && lastGood.get(seatKey(s))
+          // A provider that declined this one check (rate-limited, or Muse's
+          // server sending no data) is answered from the last good reading.
+          const prev = (/HTTP 429/.test(s.reason || '') || s.reason === MUSE_NO_USAGE_REASON) && lastGood.get(seatKey(s))
           return prev && now() - prev.observedAt <= staleOnRateLimitMs ? { ...prev, stale: true } : s
         })
         cached = { at: now(), value: seats }

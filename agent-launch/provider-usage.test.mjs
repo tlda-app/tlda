@@ -111,3 +111,30 @@ test('Muse: an API-key login that cannot read usage says so, and the JSON line i
   const [read] = await collectSeatUsage({ installed: { muse: true }, env: {}, deps: { run: withNotice, now: () => NOW } })
   assert.deepEqual([read.status, read.windows[0].usedPercent], ['ok', 40])
 })
+
+// Real `muse usage --json` output captured on the Mini, 2026-11-29: the same
+// subscription alternated between these two within a minute.
+const MUSE_READING = '{"schemaVersion":1,"allowance":{"tier":"Muse Code Power Usage","window":{"usedPercent":0,"resetsAtMs":1795998342000},"weekly":{"usedPercent":72,"resetsAtMs":1795996800000},"asOfMs":1795980356824,"source":"server"},"reason":null,"hint":null}\n'
+const MUSE_NO_DATA = '{"schemaVersion":1,"allowance":null,"reason":"server_sent_no_usage","hint":"the server sent no usage data for this subscription; this can happen before your first use in a new window"}\n'
+
+test('Muse: a no-data answer is not a reading of zero; the cache answers it from the last good one', async () => {
+  const muse = stdout => collectSeatUsage({ installed: { muse: true }, env: {}, deps: { run: async () => ({ ok: true, stdout, stderr: '' }), now: () => NOW } }).then(seats => seats[0])
+  const good = await muse(MUSE_READING)
+  assert.deepEqual([good.status, good.windows.map(w => w.usedPercent)], ['ok', [0, 72]])
+  const none = await muse(MUSE_NO_DATA)
+  assert.deepEqual([none.status, none.reason], ['unknown', "Muse's server sent no usage data this time"])
+  let clock = NOW
+  const cache = createSeatUsageCache({ ttlMs: 60_000, now: () => clock })
+  await cache(async () => [good])
+  clock += 120_000
+  await cache(async () => [none])
+  await new Promise(resolve => setImmediate(resolve))
+  const answered = await cache(async () => [none], { waitMs: 0 })
+  assert.deepEqual([answered[0].status, answered[0].stale, answered[0].windows[1].usedPercent], ['ok', true, 72])
+})
+
+test('Muse: output that will not parse says what it was', async () => {
+  const [seat] = await collectSeatUsage({ installed: { muse: true }, env: {}, deps: { run: async () => ({ ok: true, stdout: 'Updating muse…\n{"schemaVersion":', stderr: '' }), now: () => NOW } })
+  assert.equal(seat.status, 'unknown')
+  assert.match(seat.reason, /^muse usage --json returned unparsable output \(exit 0, 32 characters: "Updating muse… \{\\"schemaVersion\\":"\)$/)
+})
