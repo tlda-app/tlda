@@ -191,6 +191,9 @@ export function createGitProjectSync({
   // recovery settle can both be queued for one save and both run through this
   // chain; the second yields the same revision and must not push it again.
   let lastSubmittedRevision = null
+  // Phase marks of the room submit in flight (see the submitRoomFiles export).
+  let roomSubmitPhases = null
+  const markRoomSubmit = name => { roomSubmitPhases?.marks.push([name, Date.now()]) }
   // Diagnostic counter so consecutive settle outcomes for this project can
   // be grouped in the log (a settle that keeps returning without pushing
   // is otherwise indistinguishable from progress there).
@@ -1919,6 +1922,7 @@ export function createGitProjectSync({
       const result = onMaterialized?.(change)
       if (result && typeof result.then === 'function') throw new Error('onMaterialized must not return a promise')
     }
+    markRoomSubmit('entered')
     await adoptWorkBranch()
     // The room tree stands on its work branch like any other checkout. The
     // internal stand runs directly because this function already holds the
@@ -1942,6 +1946,7 @@ export function createGitProjectSync({
     // refuses loudly instead of submitting against a head that was never read.
     try {
       await fetchHead()
+      markRoomSubmit('fetched')
     } catch (error) {
       return { ok: false, status: 'fetch-failed', reason: `cannot fetch the accepted head: ${error?.message || error}` }
     }
@@ -2038,6 +2043,7 @@ export function createGitProjectSync({
         }
       })
     const baselineState = await settledCommit({ extraAdd: preserve, keepAbsent: true, deletions: deletedFiles })
+    markRoomSubmit('baseline')
     const baseline = baselineState ? baselineState.commit : null
     // Candidate base. A guarded SHA reuses the existing fixed-pin merge
     // judgment: `combineWithAcceptedHead` merges entirely in the object
@@ -2137,6 +2143,7 @@ export function createGitProjectSync({
     // Build the candidate tree in a scratch index (the same shape
     // `filteredProjectCommit` uses), leaving the working tree untouched until
     // the candidate object exists.
+    markRoomSubmit('base')
     const scratchDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'tlda-room-files-'))
     try {
       const env = { ...process.env, GIT_INDEX_FILE: path.join(scratchDir, 'index') }
@@ -2236,12 +2243,14 @@ export function createGitProjectSync({
         files,
         deletedFiles,
       )
+      markRoomSubmit('build-tree-overlay')
       const roomRevision = adoptingAccepted ? null : await filteredProjectCommit(candidate, {
         namesBuildTree: true,
         extraTrailers: hasExpectedRevision && materialize ? formatGuardedSourcePinTrailer(pin) : null,
         buildTreeCommit,
         baseTreeCommit: buildTreeBase || baseline,
       })
+      markRoomSubmit('room-commit')
       if (adoptingAccepted && await currentBranchRef() !== workBranchRef) return { ok: false, status: 'not-on-work-branch' }
       await git(['update-ref', workBranchRef, candidate, ...(adoptingAccepted ? [baselineState?.previousHead || '0'.repeat(40)] : [])])
       if (!adoptingAccepted) await git(['update-ref', localRef, roomRevision.commit])
@@ -2404,6 +2413,7 @@ export function createGitProjectSync({
         return { ok: true, status: 'already-submitted', revision: roomRevision.commit, dropped: [] }
       }
       const submitted = await pushRevision(roomRevision.commit, { members: [...files.map(file => file.path), ...deletedFiles], exact: hasExpectedRevision && materialize, buildTree: buildTreeCommit || candidate, explicitOperation: 'edit' })
+      markRoomSubmit('pushed')
       if (submitted?.ok) lastSubmittedRevision = roomRevision.commit
       return { ...submitted, dropped: [] }
     } finally {
@@ -3065,7 +3075,20 @@ export function createGitProjectSync({
     workBranchStatus,
     standOnWorkBranch: options => serialized(() => standOnWorkBranch(options)),
     submitCurrent: options => serialized(() => submitCurrent(options)),
-    submitRoomFiles: options => serialized(() => submitRoomFiles(options)),
+    // Timed for the browser-save path: how long the save waited behind this
+    // checkout's other git work, then where its own time went. Log only.
+    submitRoomFiles: options => {
+      const queuedAt = Date.now()
+      return serialized(async () => {
+        const startedAt = Date.now()
+        roomSubmitPhases = { startedAt, marks: [] }
+        try { return await submitRoomFiles(options) } finally {
+          const marks = roomSubmitPhases.marks.map(([name, at]) => `${name} ${at - startedAt}ms`).join(', ')
+          roomSubmitPhases = null
+          log.info?.(`[room-submit] ${project}: waited ${startedAt - queuedAt}ms behind this checkout's git work, then ${Date.now() - startedAt}ms (${marks || 'no marks'})`)
+        }
+      })
+    },
     headChanged: revision => serialized(() => headChanged(revision)),
     recover: options => serialized(() => recover(options)),
     settledAtLastProposal: () => serialized(settledAtLastProposal),

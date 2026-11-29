@@ -1096,7 +1096,9 @@ export function createSourceRoomDaemon({
 
   async function flushRoom(room) {
     const requested = { submission: room.submission, ...roomValue(room) }
+    const askedAt = Date.now()
     return serializedPublication(room.project, async () => {
+      room.publicationLockWaitMs = Date.now() - askedAt
       if (room.closed) return
       // A flush an editor asked for sends whatever the text is now; only a
       // timer's flush is superseded by later typing.
@@ -1194,13 +1196,16 @@ export function createSourceRoomDaemon({
     submission.nextAttemptAt = null
     persistRoom(room)
     try {
+      const stageManifestStart = Date.now()
       const sourceManifest = Array.isArray(submission.sourceManifest)
         ? submission.sourceManifest
         : await sourceManifestFor(room)
+      const stageManifest = Date.now() - stageManifestStart
       submission.sourceManifest = sourceManifest
       room.sourceManifest = sourceManifest
       persistRoom(room)
       const gitSync = gitSyncManagerForProject(room.project)
+      const submitStart = Date.now()
       const submitted = await gitSync.submitRoomFiles(room.project, {
         files: submission.workingPresent ? [{ path: room.filePath, content: Buffer.from(submission.content) }] : [],
         deletedFiles: submission.workingPresent ? [] : [room.filePath],
@@ -1208,6 +1213,7 @@ export function createSourceRoomDaemon({
         hasExpectedRevision: true,
         materialize: false,
       })
+      const submitMs = Date.now() - submitStart
       if (!submitted?.ok) throw new Error(submitted?.reason || `${room.project}: save was refused (${submitted?.status || 'unknown'})`)
       submission.state = 'queued'
       submission.submittedRevision = submitted.revision
@@ -1221,7 +1227,7 @@ export function createSourceRoomDaemon({
         if (room.flushWanted) armSubmission(room, pushDelayMs)
       } else room.flushWanted = false
       persistRoom(room)
-      log.info?.(`[source-room] ${room.project}:${room.filePath} flush stages: head ${stageHead - stage0}ms, reconcile ${stageReconcile - stageHead}ms, queue ${Date.now() - stageReconcile}ms (total ${Date.now() - stage0}ms to queued)`)
+      log.info?.(`[source-room] ${room.project}:${room.filePath} flush stages: publication lock wait ${room.publicationLockWaitMs ?? 'unmeasured'}ms, head ${stageHead - stage0}ms, reconcile ${stageReconcile - stageHead}ms, queue ${Date.now() - stageReconcile}ms (manifest ${stageManifest}ms, submit ${submitMs}ms) (total ${Date.now() - stage0}ms to queued)`)
       broadcast(room, { type: 'status', status: 'queued', sourceRevision: room.heldRevision, building: true })
     } catch (error) {
       await scheduleRetry(room, error?.message || String(error))
