@@ -3326,12 +3326,22 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   // the hand. The gap is never negative, so a model past the tail (rows
   // shrinking below an off-tail reader) never clamps the native position
   // under the reader.
+  //
+  // The height is exact. Rounded up, the native range ran a pixel or two past
+  // the tail, and a push into the bottom left the newest message resting that
+  // far too high. It is compared as the number written, not read back from
+  // style.height, which Chrome serializes at this size as `1.00006e+07px`.
+  const sensorHeightRef = useRef<{ el: HTMLDivElement, height: number } | null>(null)
   const syncSensorExtent = useCallback((nextViewportHeight = viewportHeight) => {
     const max = sensorTopRef.current + Math.max(0, tailTop(nextViewportHeight) - modelTopRef.current)
     sensorMaxRef.current = max
     const sensor = sensorRef.current
-    const height = `${Math.ceil(max + nextViewportHeight)}px`
-    if (sensor && sensor.style.height !== height) sensor.style.height = height
+    const height = max + nextViewportHeight
+    const written = sensorHeightRef.current
+    if (sensor && (written?.el !== sensor || written.height !== height)) {
+      sensorHeightRef.current = { el: sensor, height }
+      sensor.style.height = `${height}px`
+    }
   }, [tailTop, viewportHeight])
 
   // Place the slice at the current sensor and model positions now, rather than
