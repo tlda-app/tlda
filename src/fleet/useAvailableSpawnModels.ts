@@ -30,6 +30,8 @@ export type AvailableSpawnModels = {
   }>
   defaultAlias: string
   machine: string | null
+  // The resolved daemon's full key, e.g. "air:testing".
+  daemonKey: string | null
   route: string | null
   loading: boolean
   error: string | null
@@ -40,6 +42,7 @@ export const EMPTY_SPAWN_MODELS: AvailableSpawnModels = {
   models: [],
   defaultAlias: '',
   machine: null,
+  daemonKey: null,
   route: null,
   loading: false,
   error: null,
@@ -47,7 +50,7 @@ export const EMPTY_SPAWN_MODELS: AvailableSpawnModels = {
 
 export async function loadAvailableSpawnModels(
   userId: string,
-  contextOrFetch: { project?: string | null } | typeof fetch = {},
+  contextOrFetch: { project?: string | null; machine?: string | null } | typeof fetch = {},
   fetchFn: typeof fetch = fetch,
 ): Promise<Omit<AvailableSpawnModels, 'loading'>> {
   const context = typeof contextOrFetch === 'function' ? {} : contextOrFetch
@@ -59,6 +62,7 @@ export async function loadAvailableSpawnModels(
     usage: '1',
   })
   if (context.project) params.set('project', context.project)
+  if (context.machine) params.set('machine', context.machine)
   const r = await fetcher(`${DATABASE_HTTP}/api/fleet/spawn-availability?${params.toString()}`)
   if (!r.ok) throw new Error(String(r.status))
   const next = spawnModelsFromCapabilitiesResponse(await r.json())
@@ -67,6 +71,7 @@ export async function loadAvailableSpawnModels(
     models: next.models,
     defaultAlias: next.defaultAlias,
     machine: next.machine,
+    daemonKey: next.daemonKey,
     route: next.route,
     error: next.error,
   }
@@ -74,10 +79,11 @@ export async function loadAvailableSpawnModels(
 
 export function useAvailableSpawnModels(
   userId: string | null | undefined,
-  context: { project?: string | null } = {},
+  context: { project?: string | null; machine?: string | null } = {},
 ): AvailableSpawnModels {
   const [models, setModels] = useState<AvailableSpawnModels>(EMPTY_SPAWN_MODELS)
   const project = context.project || ''
+  const machine = context.machine || ''
 
   useEffect(() => {
     if (!userId) {
@@ -87,7 +93,7 @@ export function useAvailableSpawnModels(
 
     let cancelled = false
     setModels(prev => ({ ...prev, loading: true, error: null }))
-    loadAvailableSpawnModels(userId, { project: project || null })
+    loadAvailableSpawnModels(userId, { project: project || null, machine: machine || null })
       .then(next => {
         if (cancelled) return
         setModels({
@@ -95,6 +101,7 @@ export function useAvailableSpawnModels(
           models: next.models,
           defaultAlias: next.defaultAlias,
           machine: next.machine,
+          daemonKey: next.daemonKey,
           route: next.route,
           loading: false,
           error: next.error,
@@ -108,7 +115,7 @@ export function useAvailableSpawnModels(
         })
       })
     return () => { cancelled = true }
-  }, [userId, project])
+  }, [userId, project, machine])
 
   return models
 }

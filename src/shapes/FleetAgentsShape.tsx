@@ -45,6 +45,7 @@ import { fleetPointerEventPagePoint } from '../wm/fleet-interaction-frame'
 import { useFleetInteractionFrame } from '../wm/useFleetInteractionFrame'
 import { cancelWMDrop, finishWMDrop, updateWMDrop } from '../wm/drop-targets'
 import { useAvailableSpawnModels } from '../fleet/useAvailableSpawnModels'
+import { useConnectedDaemons } from '../fleet/useConnectedDaemons'
 import { ProjectContext } from '../PanelContext'
 import { activeMintToken, applyMintCandidate, parseMintInput } from '../fleet/mint-input'
 import { getPref, setPref, subscribePref } from '../preferences'
@@ -224,6 +225,7 @@ interface OptimisticAgent extends MintOutcome {
   effort?: string
   modelOptions?: Record<string, string>
   force?: boolean      // minted onto an exhausted seat with "Mint anyway"
+  machine?: string     // the connected daemon chosen in the panel; absent, the usual route
   startedAt: number    // Date.now() at submit
 }
 
@@ -702,7 +704,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   }, [pendingMints])
 
   const requestMint = useCallback((opt: OptimisticAgent) => {
-    spawnAgent(opt.model || undefined, opt.project, opt.name, opt.modelOptions || {}, { force: opt.force === true })
+    spawnAgent(opt.model || undefined, opt.project, opt.name, opt.modelOptions || {}, { force: opt.force === true, machine: opt.machine || null })
       .then((result: any) => {
         const outcome = mintOutcome(result)
         if (outcome.status === 'error') setSpawnError(outcome.errorMessage || 'Mint failed before the agent joined.')
@@ -840,7 +842,13 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   // Live project list — re-fetches on the server's `projects-updated` event so a
   // newly-created project shows up here without a manual reload.
   const allProjectChoices = useFleetProjectChoices()
-  const { projects: projectChoices, loading: mintProjectsFetching, error: mintProjectsError, refresh: refreshMintProjects } = useFleetMintProjects(userId)
+  // The machine a mint launches on. null is the usual route (sends no
+  // machine); a key is a connected daemon the person picked, which then
+  // decides the projects, models and seats offered, as delegate's mint.machine does.
+  const { machines: connectedDaemons, refresh: refreshConnectedDaemons } = useConnectedDaemons()
+  const [chosenMintMachine, setChosenMintMachine] = useState<string | null>(null)
+  const mintMachine = chosenMintMachine && connectedDaemons.includes(chosenMintMachine) ? chosenMintMachine : null
+  const { projects: projectChoices, loading: mintProjectsFetching, error: mintProjectsError, refresh: refreshMintProjects } = useFleetMintProjects(userId, mintMachine)
   // Waiting only when there is nothing to choose from yet: a background
   // refetch keeps the list it has and leaves Mint usable.
   const mintProjectsLoading = mintProjectsFetching && !projectChoices.length
@@ -856,7 +864,14 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   const defaultMintProject = projectList.includes(currentDoc) ? currentDoc : ''
   const parsedSpawn = useMemo(() => parseMintInput(spawnDoc), [spawnDoc])
   const spawnAvailabilityProject = parsedSpawn.project || currentDoc
-  const spawnModelInfo = useAvailableSpawnModels(userId, { project: spawnAvailabilityProject })
+  const spawnModelInfo = useAvailableSpawnModels(userId, { project: spawnAvailabilityProject, machine: mintMachine })
+  // The usual route's daemon, as the server last resolved it with none chosen.
+  // Picking it again goes back to sending no machine at all.
+  const [usualMintMachine, setUsualMintMachine] = useState<string | null>(null)
+  useEffect(() => {
+    if (!mintMachine && !spawnModelInfo.loading) setUsualMintMachine(spawnModelInfo.daemonKey)
+  }, [mintMachine, spawnModelInfo.loading, spawnModelInfo.daemonKey])
+  const shownMintMachine = mintMachine || usualMintMachine
   const orderKeyCacheRef = useRef<{
     knownProjects: readonly string[]
     spawnModels: typeof spawnModelInfo.models
@@ -910,8 +925,8 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   }, [])
   useOutsidePointerDown(fieldOpen, within(fieldSelectorRef), closeFieldSelector)
   useEffect(() => {
-    if (spawnFocused) void refreshMintProjects()
-  }, [spawnFocused, refreshMintProjects])
+    if (spawnFocused) { void refreshMintProjects(); refreshConnectedDaemons() }
+  }, [spawnFocused, refreshMintProjects, refreshConnectedDaemons])
   const openFieldSelector = (action: string) => {
     if (action !== 'filter' && action !== 'mint') return
     if (fieldOpen && fieldMode === action) { closeFieldSelector(); return }
@@ -991,6 +1006,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
       effort: options.effort || undefined,
       modelOptions: options,
       ...(force ? { force: true } : {}),
+      ...(mintMachine ? { machine: mintMachine } : {}),
       startedAt: Date.now(),
       status: 'spawning',
     }
@@ -998,7 +1014,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
 
     requestMint(optimistic)
     closeFieldSelector()
-  }, [spawnDoc, projectList, currentDoc, parsedSpawn, defaultSpawnModel, requestMint, closeFieldSelector, selectedSeatVerdict])
+  }, [spawnDoc, projectList, currentDoc, parsedSpawn, defaultSpawnModel, requestMint, closeFieldSelector, selectedSeatVerdict, mintMachine])
   const dropdownOpen = spawnFocused && !dropdownDismissed && segCandidates.length > 0
   const spawnDefaults = useMemo<[string, string, string]>(() => [
     defaultMintProject || projectList[0] || '',
@@ -1292,6 +1308,22 @@ function FleetAgentsInner({ shape }: { shape: any }) {
               onChange={updatePanelFilter} onClose={closeFieldSelector} />}
             {spawnFocused && !filterOpen && (
               <div className="fleet-agents-mint-picker" onPointerDown={stopEventPropagation}>
+                {connectedDaemons.length > 1 && (
+                  <div className="fleet-agents-mint-machines" role="radiogroup" aria-label="mint machine">
+                    <span className="fleet-agents-mint-machines-label">machine</span>
+                    {connectedDaemons.map(key => (
+                      <button
+                        key={key}
+                        type="button"
+                        role="radio"
+                        aria-checked={shownMintMachine === key}
+                        className={'fleet-agents-mint-choice' + (shownMintMachine === key ? ' is-active' : '')}
+                        title={key === usualMintMachine ? `${key} (your usual mint machine)` : `Mint on ${key}`}
+                        onMouseDown={e => { e.preventDefault(); setChosenMintMachine(key === usualMintMachine ? null : key) }}
+                      >{key}</button>
+                    ))}
+                  </div>
+                )}
                 <div className="fleet-agents-mint-fields" aria-label="mint agent fields">
                   {SEG_LABELS.slice(0, Object.keys(activeOptionSpecs).length ? 4 : 3).map((label, index) => (
                     <button

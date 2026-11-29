@@ -60,6 +60,7 @@ export async function resolveFreshSpawnAvailabilityModels({
       return {
         ok: reading?.ok !== false,
         machine_id: route.machine_id,
+        daemon_key: `${route.machine_id}:${route.env_name}`,
         route: route.source || null,
         seats: reading?.seats ?? null,
         observedAt: reading?.observedAt ?? null,
@@ -76,6 +77,7 @@ export async function resolveFreshSpawnAvailabilityModels({
     return {
       ok: true,
       machine_id: route.machine_id,
+      daemon_key: `${route.machine_id}:${route.env_name}`,
       route: route.source || null,
       context: {
         project: project ?? null,
@@ -89,6 +91,7 @@ export async function resolveFreshSpawnAvailabilityModels({
     return {
       ok: false,
       machine_id: route.machine_id,
+      daemon_key: `${route.machine_id}:${route.env_name}`,
       route: route.source || null,
       error: e.message || String(e),
       aliases: [],

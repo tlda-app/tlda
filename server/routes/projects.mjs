@@ -280,7 +280,7 @@ router.get('/', requireRead, async (req, res) => {
   let projects = readableProjects(req, await listProjectsWithLifecycleStatus())
   if (req.query.purpose === 'mint') {
     try {
-      const names = await req.app.locals.mintableProjectNames(req.query.user)
+      const names = await req.app.locals.mintableProjectNames(req.query.user, req.query.machine ? String(req.query.machine) : null)
       projects = projects.filter(project => names.has(project.name))
     } catch (error) {
       return res.status(409).json({ error: error.message, projects: [] })

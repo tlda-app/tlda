@@ -7634,10 +7634,11 @@ app.locals.projectsSyncHealth = names => computeProjectsSyncHealth(names, {
   reached: proposalReached,
   keptPublications: keptPublicationTransactions,
 })
-app.locals.mintableProjectNames = async userId => {
+// `machine`: a connected daemon the reader chose in the Mint panel; omitted, their usual route.
+app.locals.mintableProjectNames = async (userId, machine = null) => {
   const caller = userId && await fleetStore.getAgent(userId)
   if (!caller) throw new Error('Mint project choices require a registered reader')
-  const route = await resolveSpawnMachine({ caller, fresh: true, fleetStore, daemonConnections })
+  const route = await resolveSpawnMachine({ caller, fresh: true, machine, fleetStore, daemonConnections })
   return new Set(mintableProjects(await listProjects(), Object.values(readSourceBindingRegistry().bindings || {}), route)
     .map(project => project.name))
 }

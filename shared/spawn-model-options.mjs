@@ -47,6 +47,7 @@ export function spawnModelsFromCapabilitiesResponse(data) {
       models: [],
       defaultAlias: '',
       machine: data?.machine_id || null,
+      daemonKey: data?.daemon_key || null,
       route: data?.route || null,
       ok: false,
       error: data?.error || null,
@@ -56,6 +57,7 @@ export function spawnModelsFromCapabilitiesResponse(data) {
   return {
     ...flattenAvailableSpawnModels(data.capabilities),
     machine: data.machine_id || data.capabilities.machine || null,
+    daemonKey: data.daemon_key || null,
     route: data.route || null,
     ok: true,
     error: null,

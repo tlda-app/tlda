@@ -1132,7 +1132,7 @@ export async function fetchSharedDocs(): Promise<Array<{ doc: string; title: str
  */
 export interface FleetProjectChoice { name: string; title?: string; pickerParent?: string | null; archived?: boolean }
 
-function useFleetProjectListing(mintUserId?: string | null) {
+function useFleetProjectListing(mintUserId?: string | null, mintMachine?: string | null) {
   const [projects, setProjects] = useState<FleetProjectChoice[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -1142,14 +1142,14 @@ function useFleetProjectListing(mintUserId?: string | null) {
   // reader changes, and only then. A refetch for the same reader keeps the
   // list it has; blanking it on every project event disabled the Mint
   // button during every background rebuild.
-  useEffect(() => { setProjects([]) }, [mintUserId])
+  useEffect(() => { setProjects([]) }, [mintUserId, mintMachine])
 
   const refetch = useCallback(() => {
     const request = ++requestId.current
     if (mintUserId !== undefined && !mintUserId) { setProjects([]); setLoading(false); setError(''); return }
     setLoading(true)
     setError('')
-    const query = mintUserId ? `?purpose=mint&user=${encodeURIComponent(mintUserId)}` : ''
+    const query = mintUserId ? `?purpose=mint&user=${encodeURIComponent(mintUserId)}${mintMachine ? `&machine=${encodeURIComponent(mintMachine)}` : ''}` : ''
     return fetch(`/api/projects${query}`)
       .then(async r => {
         const data = await r.json()
@@ -1164,7 +1164,7 @@ function useFleetProjectListing(mintUserId?: string | null) {
       })
       .catch(e => { if (request === requestId.current) { setError(e.message); console.warn('[fleet] projects fetch failed:', e.message) } })
       .finally(() => { if (request === requestId.current) setLoading(false) })
-  }, [mintUserId])
+  }, [mintUserId, mintMachine])
 
   useEffect(() => {
     refetch()
@@ -1190,8 +1190,8 @@ export function useFleetProjectChoices(): FleetProjectChoice[] {
   return useFleetProjectListing().projects
 }
 
-export function useFleetMintProjects(userId: string | null | undefined) {
-  return useFleetProjectListing(userId || null)
+export function useFleetMintProjects(userId: string | null | undefined, machine?: string | null) {
+  return useFleetProjectListing(userId || null, machine || null)
 }
 
 /**

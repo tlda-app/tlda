@@ -22,9 +22,10 @@ test('pickers derive grouping from bindings, filter mint targets, and preserve r
     }
     app.locals.resolveClassroomPrincipal = () => null
     app.locals.projectPickerParents = () => ({ course: null, chapter: 'course', outside: null })
-    app.locals.mintableProjectNames = async user => {
+    app.locals.mintableProjectNames = async (user, machine) => {
       assert.equal(user, 'reader')
-      return new Set(['course', 'chapter'])
+      // A machine chosen in the Mint panel decides which projects it offers.
+      return machine === 'air:testing' ? new Set(['outside']) : new Set(['course', 'chapter'])
     }
     app.use('/api/projects', projectRoutes)
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -38,6 +39,7 @@ test('pickers derive grouping from bindings, filter mint targets, and preserve r
     assert.equal(allowed.find(row => row.name === 'chapter').pickerParent, 'course')
     assert.ok(allowed.every(row => !Object.hasOwn(row, 'sourceDir') && !Object.hasOwn(row, 'parentProject')))
     assert.deepEqual((await read('?purpose=mint&user=reader')).map(row => row.name).sort(), ['chapter', 'course'])
+    assert.deepEqual((await read('?purpose=mint&user=reader&machine=air%3Atesting')).map(row => row.name), ['outside'])
     assert.equal((await read()).length, 3, 'readable unbound documents remain readable')
     app.locals.projectPickerParents = () => ({ course: null, chapter: 'outside', outside: null })
     assert.equal((await read()).find(row => row.name === 'chapter').pickerParent, 'outside')
