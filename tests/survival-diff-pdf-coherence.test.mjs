@@ -387,8 +387,7 @@ test('loadSynctex and diff-region read coherent synctex + bbl from outputDir whe
     'const fs = require("fs"), path = require("path");',
     'const outArg = process.argv.find(a => a.startsWith("-output-directory="));',
     'const outDir = outArg.slice("-output-directory=".length);',
-    'const texFile = process.argv[process.argv.length - 1];',
-    'const texBase = path.basename(texFile, ".tex");',
+    'const texBase = process.argv.find(a => a.startsWith("-jobname=")).slice("-jobname=".length);',
     'const suppBuf = fs.readFileSync(path.join(outDir, "supplement.aux"));',
     'fs.writeFileSync(path.join(outDir, texBase + ".pdf"), Buffer.concat([Buffer.from("%PDF-1.4 pdflatex-rerun\\n"), suppBuf]));',
   ].join('\n'))
