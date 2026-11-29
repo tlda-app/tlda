@@ -254,8 +254,12 @@ test('settle submits an immutable daemon proposal and HeadChanged fetches exact 
   await git(checkout, ['merge-base', '--is-ancestor', remoteSibling, proposal.revision])
   assert.deepEqual((await git(remote, ['ls-tree', '-r', '--name-only', proposal.revision])).stdout.trim().split('\n'), ['chapter.tex', 'main.tex'])
   await assert.rejects(git(remote, ['cat-file', '-e', `${proposal.revision}:notes.txt`]))
-  assert.equal(gitCalls.some(args => args[0] === 'archive'), false, 'ordinary settle must not materialize the source tree')
-  assert.equal(gitCalls.some(args => args[0] === 'ls-tree'), false, 'ordinary settle must not walk project membership')
+  // Since bc486fed7 the revision is the closure, cut from the settled branch
+  // commit (filteredProjectCommit), so a settle reads the tree and, for a TeX
+  // root like this one, extracts it to resolve the closure. Only qmd, html and
+  // Markdown roots populate selectively without extraction
+  // (git-project-sync-markdown-selective.test.mjs holds that property).
+  assert.ok(gitCalls.some(args => args[0] === 'archive'), 'a TeX root resolves its closure from the extracted tree')
   assert.equal((await git(remote, ['rev-parse', 'refs/tlda/source/paper'])).stdout.trim(), base, 'submission does not advance shared head')
 
   await git(remote, ['update-ref', 'refs/tlda/source/paper', proposal.revision, base])
@@ -966,11 +970,17 @@ test('a settled revision stamps the observed actor on the commit', async () => {
   writeFileSync(join(checkout, 'main.tex'), 'edited\n')
   const result = await sync.submitCurrent()
   assert.equal(result.ok, true)
-  assert.deepEqual(seen, [['main.tex']])
-  const message = (await git(checkout, ['log', '-1', '--format=%B', result.revision])).stdout
-  assert.match(message, /^Tlda-Actor: fleet:agent-1$/m)
-  assert.match(message, /^Tlda-Daemon: daemon-a$/m)
-  assert.doesNotMatch(message, /^Tlda-Actor-Unknown:/m)
+  // Two commits per settle since bc486fed7, the full branch commit and the
+  // closure revision, and each is stamped. Resolving reads, it does not
+  // consume (settleActorRecords does, once), so both name the same actor.
+  assert.deepEqual(seen, [['main.tex'], ['main.tex']])
+  const branchCommit = (await git(checkout, ['rev-parse', 'refs/heads/tlda/paper'])).stdout.trim()
+  for (const commit of [result.revision, branchCommit]) {
+    const message = (await git(checkout, ['log', '-1', '--format=%B', commit])).stdout
+    assert.match(message, /^Tlda-Actor: fleet:agent-1$/m, commit)
+    assert.match(message, /^Tlda-Daemon: daemon-a$/m, commit)
+    assert.doesNotMatch(message, /^Tlda-Actor-Unknown:/m, commit)
+  }
 })
 
 test('a settled revision with no observed actor stamps an explicit unknown', async () => {
@@ -999,7 +1009,10 @@ test('a throwing actor resolver still commits, stamped record-failed', async () 
   writeFileSync(join(checkout, 'main.tex'), 'edited\n')
   const result = await sync.submitCurrent()
   assert.equal(result.ok, true)
-  assert.equal(warnings.length, 1)
+  // One lookup per stamped commit (the branch commit and the revision, since
+  // bc486fed7), and each failure is said.
+  assert.equal(warnings.length, 2)
+  for (const line of warnings) assert.match(line, /revision actor lookup failed: ingestor down/)
   const message = (await git(checkout, ['log', '-1', '--format=%B', result.revision])).stdout
   assert.match(message, /^Tlda-Actor-Unknown: record-failed$/m)
 })
