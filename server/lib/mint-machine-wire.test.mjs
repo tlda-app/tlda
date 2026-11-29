@@ -135,7 +135,7 @@ function mint(request, extra = {}) {
   return request({
     type: 'spawn', from: MINTER, operation_id: operationId, fresh: true, name: `minted-${randomUUID().slice(0, 6)}`,
     cwd: '/tmp', ...extra,
-    delegate: { from: MINTER, agent: null, message: 'work', allow_pending_agent: true, operation_id: operationId },
+    delegate: { from: MINTER, agent: null, message: 'work', description: 'work', allow_pending_agent: true, operation_id: operationId },
   })
 }
 
