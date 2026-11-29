@@ -2,7 +2,7 @@ import fs from 'fs'
 import path from 'path'
 import { compilePermissionGrant, permissionClampLine, permissionGrantProfileName, resolveSpawnGrant } from '../server/lib/permission-grants.mjs'
 import { detectSpawnStartupFailureTranscript } from '../agent-runtime/daemon-guards.mjs'
-import { probeSpawnAvailability } from './availability.mjs'
+import { cachedSeatUsage, probeSpawnAvailability } from './availability.mjs'
 import { newFleetId } from './identity.mjs'
 import { readDaemonConfigForCwd, withDaemonModelAliases } from './permission-ledger.mjs'
 import { resolveModelSpec } from './models.mjs'
@@ -743,6 +743,8 @@ export function createAgentLauncher({
       spawn,
       wake,
       'spawn-availability': (params = {}) => probeSpawnAvailability({ cwd: params?.cwd || null, usage: params?.usage === true }),
+      // The seat reading held in memory, answered at once; a mint reads this.
+      'seat-usage': (params = {}) => cachedSeatUsage({ cwd: params?.cwd || null }),
     },
     probeSpawnStartupFailure,
   }

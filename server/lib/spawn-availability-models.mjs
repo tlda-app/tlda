@@ -5,6 +5,9 @@ export async function resolveFreshSpawnAvailabilityModels({
   cwd = null,
   project = null,
   usage = false,
+  // 'seat-usage' asks the caller's daemon for its held seat reading instead of
+  // probing availability: answered from memory, never a probe (a mint reads it).
+  operation = 'spawn-availability',
   fleetStore,
   daemonConnections,
   sendDaemonEphemeral,
@@ -42,6 +45,13 @@ export async function resolveFreshSpawnAvailabilityModels({
     // only route.machine_id drops the env — sendDaemonEphemeral then has no env_name and rejects
     // with "No fleet-daemon connected for <machine>:(unknown)", which surfaced as the
     // mint UI's "models unavailable" even though the daemon is connected at mini:default.
+    if (operation === 'seat-usage') {
+      const reading = await sendDaemonEphemeral(route.machine_id, 'seat-usage', {
+        daemon_env_name: route.env_name,
+        ...(cwd ? { cwd } : {}),
+      })
+      return { ok: reading?.ok !== false, machine_id: route.machine_id, route: route.source || null, seats: reading?.seats ?? null, observedAt: reading?.observedAt ?? null, ...(reading?.error ? { error: reading.error } : {}) }
+    }
     const capabilities = await sendDaemonEphemeral(route.machine_id, 'spawn-availability', {
       daemon_env_name: route.env_name,
       ...(cwd ? { cwd } : {}),

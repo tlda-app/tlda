@@ -145,7 +145,24 @@ function resolveContextCwd({ cwd } = {}) {
 // `usage: true` adds each seat's remaining allowance (provider-usage.mjs). It
 // is asked for by the surfaces where a person or agent chooses a seat; every
 // other caller keeps the probe that reads only local state.
-export async function probeSpawnAvailability({ cwd = null, env = process.env, now = new Date(), usage = false, deps = {} } = {}) {
+// The Mint UI and `tlda agent models` wait this long for a seat reading when
+// none is held yet; the mint path never waits (cachedSeatUsage).
+const SEAT_USAGE_WAIT_MS = 3000
+
+/**
+ * The seat reading this daemon holds, answered at once. A missing or stale
+ * one starts a background availability probe that refreshes it, so the next
+ * read has it. Never waits on a provider or on the local probes.
+ */
+export function cachedSeatUsage({ cwd = null, cache = seatUsage, probe = probeSpawnAvailability } = {}) {
+  const held = cache.peek()
+  if ((!held || !held.fresh) && !cache.refreshing()) {
+    void Promise.resolve().then(() => probe({ cwd, usage: true, usageWaitMs: Infinity })).catch(() => {})
+  }
+  return held ? { ok: true, seats: held.seats, observedAt: held.observedAt, fresh: held.fresh } : { ok: true, seats: null }
+}
+
+export async function probeSpawnAvailability({ cwd = null, env = process.env, now = new Date(), usage = false, usageWaitMs = SEAT_USAGE_WAIT_MS, deps = {} } = {}) {
   const contextCwd = resolveContextCwd({ cwd })
   const daemonConfig = contextCwd ? readDaemonConfigForCwd(contextCwd) : readDaemonConfig()
   const config = deps.config ?? withDaemonModelAliases({}, daemonConfig)
@@ -231,8 +248,9 @@ export async function probeSpawnAvailability({ cwd = null, env = process.env, no
       config, env, museConfigHome, musePath,
       installed: { claude: !!claudePath, codex: !!codexPath, agy: !!agyPath, muse: !!musePath },
       deps: { run: runner.run },
-    }))
-    const of = (harness, account = null) => seats.find(s => s.harness === harness && (s.account || null) === account) || null
+    }), { waitMs: usageWaitMs })
+    // No reading yet (the refresh is still running): no usage on this reply.
+    const of = (harness, account = null) => seats?.find(s => s.harness === harness && (s.account || null) === account) || null
     for (const kind of ['codex', 'agy', 'muse']) if (of(kind)) harnesses[kind].usage = of(kind)
     if (of('claude')) harnesses.claude.usage = of('claude')
     harnesses.claude.accounts = harnesses.claude.accounts.map(account => (of('claude', account.name) ? { ...account, usage: of('claude', account.name) } : account))

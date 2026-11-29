@@ -80,6 +80,34 @@ test('the cache reuses a recent reading, and answers a rate-limited check from t
   assert.deepEqual(await cache(async () => { calls++; return limited }), good, 'within the TTL nothing is asked again')
   assert.equal(calls, 1)
   clock += 120_000
+  // Stale: the held reading is answered at once, and a refresh starts behind it.
+  assert.deepEqual(await cache(async () => { calls++; return limited }), good)
+  await new Promise(resolve => setImmediate(resolve))
   const answered = await cache(async () => { calls++; return limited })
-  assert.deepEqual([answered[0].status, answered[0].stale, answered[0].windows[0].usedPercent], ['ok', true, 30])
+  assert.deepEqual([answered[0].status, answered[0].stale, answered[0].windows[0].usedPercent], ['ok', true, 30], 'the rate-limited refresh kept the last good reading')
+  assert.equal(calls, 2)
+})
+
+test('a read never waits on a slow provider unless it asks to, and then only as long as it asked', async () => {
+  const cache = createSeatUsageCache({ ttlMs: 60_000 })
+  let finish
+  const slow = () => new Promise(resolve => { finish = () => resolve([{ harness: 'codex', status: 'ok', windows: [] }]) })
+  let t = Date.now()
+  assert.equal(await cache(slow, { waitMs: 0 }), null, 'nothing held yet: no reading, and no wait')
+  assert.ok(Date.now() - t < 50)
+  t = Date.now()
+  assert.equal(await cache(slow, { waitMs: 100 }), null, 'a bounded wait gives up at its bound')
+  assert.ok(Date.now() - t >= 90 && Date.now() - t < 500, `${Date.now() - t}ms`)
+  finish()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal((await cache(slow, { waitMs: 0 }))[0].status, 'ok', 'the background refresh is what the next read gets')
+})
+
+test('Muse: an API-key login that cannot read usage says so, and the JSON line is found after a notice', async () => {
+  const notLoggedIn = async () => ({ ok: false, stdout: '', stderr: 'muse usage: not logged in: run `muse login` first\n' })
+  const [seat] = await collectSeatUsage({ installed: { muse: true }, env: {}, deps: { run: notLoggedIn, now: () => NOW } })
+  assert.deepEqual([seat.harness, seat.status, seat.reason], ['muse', 'unknown', 'muse usage needs a `muse login` session (an API-key login cannot read usage)'])
+  const withNotice = async () => ({ ok: true, stdout: 'A newer muse is available.\n' + JSON.stringify({ allowance: { tier: 'pro', window: { usedPercent: 40, resetsAtMs: NOW + 3600_000 } } }) + '\n' })
+  const [read] = await collectSeatUsage({ installed: { muse: true }, env: {}, deps: { run: withNotice, now: () => NOW } })
+  assert.deepEqual([read.status, read.windows[0].usedPercent], ['ok', 40])
 })

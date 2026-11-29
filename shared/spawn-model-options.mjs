@@ -104,6 +104,19 @@ export function seatUsageLines(capabilities, now = Date.now()) {
   return lines
 }
 
+// The same lines from a daemon's held seat reading (the `seat-usage` reply):
+// one per seat, each declared Claude account by name.
+export function seatUsageLinesFromSeats(seats, now = Date.now()) {
+  const lines = []
+  for (const seat of seats || []) {
+    const s = seatUsageSummary(seat, now)
+    if (!s) continue
+    const label = seat.harness === 'claude' ? (seat.account ? `claude account ${seat.account}` : 'claude (login in place)') : seat.harness
+    lines.push(`- ${label}: ${s.text}${s.exhausted ? ' ⚠️' : ''}${s.known ? '' : ` — ${s.detail}`}`)
+  }
+  return lines
+}
+
 // What happens when a mint targets an exhausted seat. 'warn' says so and mints;
 // 'refuse' would refuse unless the caller overrides. Which one is a product
 // decision taken to Skip; until then it warns.

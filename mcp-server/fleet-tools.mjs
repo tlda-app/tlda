@@ -116,7 +116,7 @@ import { normalizeRefNumber as _normalizeRefNumber, refTypeForName as _refTypeFo
 import { harnessFromEnv, harnessHydratesMcpImages, harnessKindFromEnv } from './lib/harness-adapters.mjs';
 import { acquirePaneInputLock, readParkedWake, writeParkedWake, clearParkedWake } from '../shared/pane-input-lock.mjs';
 import { agyComposerRegion } from '../shared/agy-composer.mjs';
-import { EXHAUSTED_SEAT_POLICY, flattenAvailableSpawnModels, seatUsageLines, seatUsageSummary } from '../shared/spawn-model-options.mjs';
+import { EXHAUSTED_SEAT_POLICY, seatUsageLinesFromSeats, seatUsageSummary } from '../shared/spawn-model-options.mjs';
 import { timerSetEventIdFromAck, timerSetMessage } from './lib/timer-protocol.mjs';
 import WebSocket from 'ws';
 import {
@@ -733,29 +733,38 @@ async function getSpawnModelCatalog({ maxAgeMs = 60_000 } = {}) {
 // Each seat a mint from this agent can land on, with what is left and when it
 // resets: the same daemon probe the Mint UI reads. Null when it cannot be read;
 // a mint never waits on or fails for it.
-async function mintSeatUsage() {
+// How long a mint will wait for the seat reading. It is the daemon's held
+// reading, answered from memory, so this bounds only the round trip; a slow
+// or absent reply means no warning, never a held-up mint.
+const MINT_SEAT_USAGE_TIMEOUT_MS = 2000;
+
+// Each seat a mint from this agent can land on, as the mint daemon holds it.
+async function mintSeatUsage({ timeoutMs = MINT_SEAT_USAGE_TIMEOUT_MS } = {}) {
   try {
-    const params = new URLSearchParams({ target: 'fresh-spawn-current', user: activeAgentId() || '', usage: '1', cwd: getAgentCwd() || '' });
-    const res = await fleetFetch(`${TLDA_FLEET_SERVER}/api/fleet/spawn-availability?${params}`);
+    const params = new URLSearchParams({ target: 'fresh-spawn-current', user: activeAgentId() || '', cwd: getAgentCwd() || '' });
+    const res = await fleetFetch(`${TLDA_FLEET_SERVER}/api/fleet/seat-usage?${params}`, { signal: AbortSignal.timeout(timeoutMs) });
     const data = await res.json();
-    if (!data?.ok || !data.capabilities) return { error: data?.error || `HTTP ${res.status}` };
-    return { capabilities: data.capabilities, models: flattenAvailableSpawnModels(data.capabilities).models, machine: data.machine_id || data.capabilities.machine || null };
+    if (!data?.ok) return { error: data?.error || `HTTP ${res.status}` };
+    return { seats: data.seats, machine: data.machine_id || null };
   } catch (e) {
-    return { error: e.message || String(e) };
+    return { error: e?.name === 'TimeoutError' ? `no reply within ${timeoutMs}ms` : (e.message || String(e)) };
   }
 }
 
-function formatMintSeats(seats) {
-  if (!seats || seats.error) return `Seats: usage could not be read (${seats?.error || 'no reply'})`;
-  const lines = seatUsageLines(seats.capabilities);
-  return lines.length ? [`Seats on ${seats.machine || 'the mint machine'}:`, ...lines].join('\n') : 'Seats: no usage reported';
+function formatMintSeats(reading) {
+  if (!reading || reading.error) return `Seats: usage could not be read (${reading?.error || 'no reply'})`;
+  if (!reading.seats) return 'Seats: no usage read yet on the mint machine; it is being read now';
+  const lines = seatUsageLinesFromSeats(reading.seats);
+  return lines.length ? [`Seats on ${reading.machine || 'the mint machine'}:`, ...lines].join('\n') : 'Seats: no usage reported';
 }
 
 // The warning, or the refusal while EXHAUSTED_SEAT_POLICY says refuse, for a
-// mint onto `alias`'s seat. The policy is 'warn' until Skip decides.
-function exhaustedSeatNotice(seats, alias) {
-  const model = seats?.models?.find(m => m.alias === alias);
-  const s = seatUsageSummary(model?.usage);
+// mint onto `alias`'s seat: the seat of the harness that model launches on.
+// A seat with no reading warns of nothing.
+function exhaustedSeatNotice(reading, alias, catalog) {
+  const kind = catalog?.models?.find(m => m.alias === alias)?.kind;
+  const seat = kind && reading?.seats?.find(s => s.harness === kind && !s.account);
+  const s = seatUsageSummary(seat);
   if (!s?.exhausted) return null;
   const text = `${alias}'s seat is exhausted (${s.detail}; ${s.text}). The agent cannot work until it resets.`;
   return EXHAUSTED_SEAT_POLICY === 'refuse' ? { refuse: text } : { warn: `⚠️ ${text}` };
@@ -4028,7 +4037,8 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
         const { error: modelError, warnings } = await validateSpawnRequest(spawnOpts);
         if (modelError) return { content: [{ type: 'text', text: modelError }], isError: true };
         mintWarnings = warnings;
-        const seatNotice = exhaustedSeatNotice(await mintSeatUsage(), spawnOpts.model || (await getSpawnModelCatalog())?.defaultAlias);
+        const seatCatalog = await getSpawnModelCatalog();
+        const seatNotice = exhaustedSeatNotice(await mintSeatUsage(), spawnOpts.model || seatCatalog?.defaultAlias, seatCatalog);
         if (seatNotice?.refuse) return { content: [{ type: 'text', text: `mint refused: ${seatNotice.refuse}` }], isError: true };
         if (seatNotice?.warn) seatWarning = `${seatNotice.warn}\n`;
         spawnResult = await mcpFleetTransport.durable('spawn', {

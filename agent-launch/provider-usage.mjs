@@ -162,9 +162,23 @@ async function agySeat(ctx) {
 async function museSeat(ctx) {
   const base = { harness: 'muse', label: 'Muse', source: 'muse usage --json' }
   const r = await ctx.run(ctx.musePath || 'muse', ['usage', '--json'], { timeoutMs: ctx.timeoutMs, env: { ...ctx.env, ...(ctx.museConfigHome ? { XDG_CONFIG_HOME: ctx.museConfigHome } : {}) } })
+  // Measured on the Mini: with an API-key login (META_API_KEY) Muse launches,
+  // but `muse usage --json` exits 1 with "not logged in: run `muse login`
+  // first" on stderr and nothing on stdout, which JSON.parse read as
+  // unparsable. Usage needs a `muse login` session.
+  const said = `${r?.stderr || ''}\n${r?.stdout || ''}`
+  if (/not logged in/i.test(said)) return unknown(base, 'muse usage needs a `muse login` session (an API-key login cannot read usage)', ctx.now)
+  // Killed with nothing said (no exit status, no output): it ran out of time.
+  if (!r?.ok && r?.status == null && !String(r?.stderr || '').trim()) return unknown(base, `muse usage --json did not finish within ${ctx.timeoutMs}ms`, ctx.now)
   if (!r?.ok) return unknown(base, 'muse usage --json failed', ctx.now)
-  let parsed
-  try { parsed = JSON.parse(String(r.stdout).trim()) } catch { return unknown(base, 'muse usage --json returned unparsable output', ctx.now) }
+  // The JSON object is the last line that parses; anything Muse prints
+  // before it (a notice, an update hint) is not the reading.
+  let parsed = null
+  for (const line of String(r.stdout || '').trim().split('\n').reverse()) {
+    try { parsed = JSON.parse(line.trim()); break } catch { /* not the JSON line */ }
+  }
+  if (!parsed) { try { parsed = JSON.parse(String(r.stdout).trim()) } catch { parsed = null } }
+  if (!parsed) return unknown(base, 'muse usage --json returned unparsable output', ctx.now)
   const allowance = parsed?.allowance
   // muse's code for a window with no turns yet: a reading, and nothing used.
   if (!allowance && parsed?.reason === 'server_sent_no_usage') return seat(base, { windows: [], now: ctx.now })
@@ -211,13 +225,17 @@ const seatKey = s => `${s.harness}:${s.account || ''}`
  * good reading within `staleOnRateLimitMs`, marked with when that was.
  * In memory only: a daemon restart starts empty.
  */
+//
+// NEVER A WAIT ON THE PROBE unless the caller asks for one. A reading is
+// answered at once from memory; a stale or missing one starts a refresh in the
+// background. `waitMs` bounds how long a caller with no reading at all will
+// wait for that refresh (the Mint UI and the CLI, briefly); 0 never waits (a
+// mint). `peek()` reads what is held without starting anything.
 export function createSeatUsageCache({ ttlMs = 60_000, staleOnRateLimitMs = 30 * 60_000, now = Date.now } = {}) {
   let cached = null
   let inFlight = null
   const lastGood = new Map()
-  return async function usage(collect) {
-    if (cached && now() - cached.at < ttlMs) return cached.value
-    if (inFlight) return inFlight
+  function refresh(collect) {
     inFlight = (async () => {
       try {
         const seats = (await collect()).map(s => {
@@ -227,10 +245,26 @@ export function createSeatUsageCache({ ttlMs = 60_000, staleOnRateLimitMs = 30 *
         })
         cached = { at: now(), value: seats }
         return seats
+      } catch {
+        // A failed refresh keeps the last reading; the next read tries again.
+        return cached?.value ?? null
       } finally {
         inFlight = null
       }
     })()
     return inFlight
   }
+  async function usage(collect, { waitMs = Infinity } = {}) {
+    if (cached && now() - cached.at < ttlMs) return cached.value
+    const pending = inFlight || refresh(collect)
+    if (cached) return cached.value
+    if (waitMs <= 0) return null
+    if (waitMs === Infinity) return pending
+    let timer
+    const giveUp = new Promise(resolve => { timer = setTimeout(() => resolve(null), waitMs); timer.unref?.() })
+    try { return await Promise.race([pending, giveUp]) } finally { clearTimeout(timer) }
+  }
+  usage.peek = () => (cached ? { seats: cached.value, observedAt: cached.at, fresh: now() - cached.at < ttlMs } : null)
+  usage.refreshing = () => inFlight !== null
+  return usage
 }

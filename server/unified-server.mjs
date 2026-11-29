@@ -5507,6 +5507,26 @@ app.get('/api/fleet/models', requireRead, async (req, res) => {
   res.json(listSpawnModels(withDaemonModelAliases({}, daemonConfig)))
 })
 
+// The seat reading the caller's mint daemon holds, answered from its memory
+// (agent-launch/availability.mjs cachedSeatUsage). A mint reads this, so it
+// never waits on a provider or on the daemon's local probes.
+app.get('/api/fleet/seat-usage', requireRead, async (req, res) => {
+  const context = await resolveSpawnModelContext({ project: req.query.project, cwd: req.query.cwd })
+  if (context.error) return res.status(404).json({ ok: false, error: context.error, seats: null })
+  const result = await resolveFreshSpawnAvailabilityModels({
+    userId: req.query.user,
+    project: context.project,
+    cwd: context.cwd,
+    operation: 'seat-usage',
+    fleetStore,
+    daemonConnections,
+    sendDaemonEphemeral: (machineId, op, params) => sendDaemonEphemeral(machineId, op, params),
+    resolveSpawnMachine,
+    onDaemonMissing: (machineId, context, detail) => logSpawnDaemonMiss(machineId, context, detail),
+  })
+  res.json(result)
+})
+
 app.get('/api/fleet/spawn-availability', requireRead, async (req, res) => {
   const context = await resolveSpawnModelContext({ project: req.query.project, cwd: req.query.cwd })
   if (context.error) {
