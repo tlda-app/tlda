@@ -10312,8 +10312,14 @@ async function dispatchFleetWsMessage(ws, msg) {
       if (msg.eventType === 'agent') {
         const text = (msg.query || '').trim()
         const filtered = Array.isArray(searchAgent) ? searchAgent.filter(id => id !== noMatch) : resolvedAgentIds
+        // What a typed name finds: the agents it names exactly (an id, a label,
+        // a name held now or before), then those whose name contains it, so
+        // `slate` finds `slate-lead-neon`.
         const named = text
-          ? [...new Set(await fleetSearchStore.resolveAgentSelector({ fragment: text, _requestContext: searchRequestContext }))]
+          ? [...new Set([
+              ...await fleetSearchStore.resolveAgentSelector({ fragment: text, _requestContext: searchRequestContext }),
+              ...await fleetSearchStore.agentIdsByNameFragment(text, msg.limit || 50),
+            ])]
           : null
         const narrowed = searchAgent || resolvedAgentIds.length ? filtered : null
         const ids = named === null && narrowed === null

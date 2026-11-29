@@ -5089,6 +5089,21 @@ export class FleetStore {
     ).all(...values, Number(limit) + 1).map(row => row.id);
   }
 
+  // Agents whose current name contains `fragment`, case-insensitively, most
+  // recently seen first. This answers `type:agent`, which asks which agents a
+  // typed name finds; binding a name inside a filter (`from:`, `agent:`) stays
+  // exact and historical in resolveAgentSpans.
+  agentIdsByNameFragment(fragment, limit = 50) {
+    const text = String(fragment || '').trim().toLowerCase();
+    if (!text) return [];
+    return this.db.prepare(`
+      SELECT id FROM agents
+        WHERE friendly_name IS NOT NULL AND instr(lower(friendly_name), ?) > 0
+        ORDER BY coalesce(last_seen, registered_at, '') DESC, id
+        LIMIT ?
+    `).all(text, Math.max(1, Math.floor(Number(limit) || 50))).map(row => row.id);
+  }
+
   getAgentsByIds(ids = []) {
     const unique = [...new Set((ids || []).filter(Boolean).map(String))];
     if (!unique.length) return [];

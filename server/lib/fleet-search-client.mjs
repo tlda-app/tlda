@@ -7,6 +7,7 @@ import { loadServerConfig } from '../../shared/config.mjs'
 import { chainDocumentHistory } from './doc-history-index.mjs'
 
 const METHODS = [
+  'agentIdsByNameFragment',
   'agentIdsWithModels',
   'backfillDocHistory',
   'distinctAgentModels',

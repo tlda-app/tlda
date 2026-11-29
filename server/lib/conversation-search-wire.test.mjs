@@ -151,6 +151,16 @@ test('agent-only search returns resolved agent identities before conversation ro
     const named = await searchWire(port, 'type:agent chiefsoso')
     assert.deepEqual(named.results.map(row => row.agentId), ['fleet:chief'])
     assert.ok(named.results.every(row => row.type === 'project_agent'))
+    // Part of a name finds the agent: a prefix, a part after a hyphen or
+    // inside the name, in any case (chat#10972548: `slate type:agent` found
+    // nobody while `slate-lead-neon type:agent` found the agent).
+    for (const [query, expected] of [
+      ['type:agent chiefs', ['fleet:chief']],
+      ['type:agent SOSO', ['fleet:chief']],
+      ['type:agent ller', ['fleet:caller']],
+    ]) {
+      assert.deepEqual((await searchWire(port, query)).results.map(row => row.agentId), expected, query)
+    }
     for (const query of [
       'type:agent nonexistent-agent',
       'from:nonexistent-agent & type:agent',

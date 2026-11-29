@@ -13,6 +13,7 @@ const DOC_HISTORY_METHODS = {
   backfillDocHistory: ({ project, repoDir }) => backfillShadowRepo({ project, repoDir, store: docHistory, maxVersions: 1 }),
 }
 const METHODS = new Set([
+  'agentIdsByNameFragment',
   'agentIdsWithModels',
   'backfillDocHistory',
   'distinctAgentModels',
