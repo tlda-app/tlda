@@ -11,6 +11,7 @@ function daemonKey(machineId, envName) {
 }
 
 // Spawn routing is identity-based, not device-based:
+// - fresh spawn naming a machine: that connected daemon, nothing else
 // - fresh spawn: caller's configured fleet_prefs.spawn_machine_id
 // - anchored fresh spawn: anchor agent's known machine_id
 // - respawn/refresh: target agent's known machine_id
@@ -135,7 +136,31 @@ function documentedDefaultMachine(identity, daemonConnections) {
   )
 }
 
-export async function resolveSpawnMachine({ caller, targetAgent, fresh, respawn, refresh, fleetStore, daemonConnections, onDaemonMissing }) {
+// A machine the caller named for a fresh mint: one of the connected daemons,
+// by full key (`air:testing`) or by a machine id only one connected daemon
+// carries (`air`). Anything else is refused with the connected list.
+export function selectConnectedDaemon(machine, daemonConnections) {
+  const wanted = String(machine).trim()
+  const daemons = connectedDaemonAddresses(daemonConnections)
+  const keys = daemons.map(d => d.key).join(', ') || 'none'
+  const exact = daemons.find(d => d.key === wanted)
+  if (exact) return { machine_id: exact.machine_id, env_name: exact.env_name }
+  const byId = daemons.filter(d => d.machine_id === wanted)
+  if (byId.length === 1) return { machine_id: byId[0].machine_id, env_name: byId[0].env_name }
+  if (byId.length > 1) {
+    throw new Error(`machine "${wanted}" names ${byId.length} connected daemons (${byId.map(d => d.key).join(', ')}) — pick one by its full key`)
+  }
+  throw new Error(`machine "${wanted}" is not a connected daemon — connected: ${keys}`)
+}
+
+export async function resolveSpawnMachine({ caller, targetAgent, fresh, respawn, refresh, machine, fleetStore, daemonConnections, onDaemonMissing }) {
+  if (machine != null && machine !== '') {
+    if (typeof machine !== 'string' || !machine.trim()) throw new Error(`machine must be a connected daemon key, got ${JSON.stringify(machine)}`)
+    if (!fresh || respawn || refresh || targetAgent) {
+      throw new Error('machine selects where a fresh mint launches; a wake or anchored spawn goes where its agent lives')
+    }
+    return { ...selectConnectedDaemon(machine, daemonConnections), source: 'caller-selected-machine' }
+  }
   if ((respawn || refresh) && targetAgent) {
     const label = `target ${targetAgent.id || targetAgent.friendly_name || 'agent'}`
     const addr = knownAddress(targetAgent)

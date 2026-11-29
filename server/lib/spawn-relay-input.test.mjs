@@ -26,3 +26,10 @@ test('force is the mint\'s own flag, never a daemon model option', () => {
   assert.equal(normalizeSpawnRelayInput({ fresh: true, model: 'gpt-6' }).force, false)
   assert.equal(normalizeSpawnRelayInput({ fresh: true, force: 'yes' }).force, false, 'only an explicit true forces')
 })
+
+test('machine is the mint\'s route, never a daemon model option', () => {
+  const chosen = normalizeSpawnRelayInput({ fresh: true, model: 'gpt-6', machine: 'air:testing' })
+  assert.equal(chosen.machine, 'air:testing')
+  assert.equal(chosen.modelOptions.machine, undefined)
+  assert.equal(normalizeSpawnRelayInput({ fresh: true }).machine, undefined)
+})

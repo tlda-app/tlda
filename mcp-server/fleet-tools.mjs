@@ -741,10 +741,11 @@ const MINT_SEAT_USAGE_TIMEOUT_MS = 2000;
 // Each seat a mint from this agent can land on, as the mint daemon holds it.
 // Given the mint's model, the reply also carries what the daemon's mint will do
 // with that seat (`mint.verdict`: refuse, warn, or nothing).
-async function mintSeatUsage({ timeoutMs = MINT_SEAT_USAGE_TIMEOUT_MS, model = null, cwd = null, force = false } = {}) {
+async function mintSeatUsage({ timeoutMs = MINT_SEAT_USAGE_TIMEOUT_MS, model = null, cwd = null, force = false, machine = null } = {}) {
   try {
     const params = new URLSearchParams({ target: 'fresh-spawn-current', user: activeAgentId() || '', cwd: cwd || getAgentCwd() || '' });
     if (model) params.set('model', model);
+    if (machine) params.set('machine', machine);
     if (force) params.set('force', '1');
     const res = await fleetFetch(`${TLDA_FLEET_SERVER}/api/fleet/seat-usage?${params}`, { signal: AbortSignal.timeout(timeoutMs) });
     const data = await res.json();
@@ -824,7 +825,7 @@ async function validateSpawnRequest(opts = {}) {
   const config = withDaemonModelAliases({}, daemonConfig);
   const reserved = new Set([
     'agent', 'fresh', 'refresh', 'respawn', 'name', 'model', 'cwd', 'permission',
-    'permissions', 'policy', 'permissionRequest', 'iLikeToLiveDangerously', 'mode', 'kind', 'force',
+    'permissions', 'policy', 'permissionRequest', 'iLikeToLiveDangerously', 'mode', 'kind', 'force', 'machine',
   ]);
   const kwargs = { ...(opts.modelOptions && typeof opts.modelOptions === 'object' && !Array.isArray(opts.modelOptions) ? opts.modelOptions : {}) };
   for (const [key, value] of Object.entries(opts)) {
@@ -842,7 +843,7 @@ async function validateSpawnRequest(opts = {}) {
 function spawnModelOptionsFromArgs(opts = {}) {
   const reserved = new Set([
     'agent', 'fresh', 'refresh', 'respawn', 'name', 'model', 'cwd', 'permission',
-    'permissions', 'policy', 'permissionRequest', 'iLikeToLiveDangerously', 'mode', 'kind', 'force',
+    'permissions', 'policy', 'permissionRequest', 'iLikeToLiveDangerously', 'mode', 'kind', 'force', 'machine',
   ]);
   const out = { ...(opts.modelOptions && typeof opts.modelOptions === 'object' && !Array.isArray(opts.modelOptions) ? opts.modelOptions : {}) };
   for (const [key, value] of Object.entries(opts)) {
@@ -2256,6 +2257,7 @@ export function getFleetTools() {
               name: { type: 'string', description: 'Agent name (auto-generated if omitted)' },
               cwd: { type: 'string', description: 'Working directory (inherits from caller if omitted)' },
               model: { type: 'string', description: 'Configured daemon model alias.' },
+              machine: { type: 'string', description: 'Connected daemon to launch on, e.g. "air:testing" (delegate(help: true) lists them as Machines). Anything not connected is refused with the connected list. Omit for the usual route: your own machine.' },
               force: { type: 'boolean', description: 'Mint even though the seat this model launches on is exhausted. Without it, a mint onto an exhausted seat is refused with its usage and reset time; a low seat (10% or less left) mints with a warning.' },
               effort: {
                 type: 'string',
@@ -3901,7 +3903,7 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
             ...(catalog?.defaultAlias ? [`Default: ${catalog.defaultAlias}`] : []),
             `Permission profiles: ${profiles.length ? profiles.join(', ') : '(none configured)'}`,
             formatSpawnMachinesSummary(machines),
-            'Mint targets your own machine by default; an operator sets spawn_machine_id per minter.',
+            'Mint targets your own machine by default; mint.machine picks one of the machines above.',
             '',
             formatMintSeats(await mintSeatUsage()),
           ].join('\n'),
@@ -4040,7 +4042,11 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
         mintWarnings = warnings;
         const force = spawnOpts.force === true;
         const seatModel = spawnOpts.model || (await getSpawnModelCatalog())?.defaultAlias || null;
-        const seatNotice = mintSeatNotice(await mintSeatUsage({ model: seatModel, cwd: agentCwd, force }));
+        const machine = spawnOpts.machine == null || spawnOpts.machine === '' ? null : spawnOpts.machine;
+        if (machine != null && (typeof machine !== 'string' || !machine.trim())) {
+          return { content: [{ type: 'text', text: `mint.machine must be a connected daemon key such as "air:testing", got ${JSON.stringify(machine)}` }], isError: true };
+        }
+        const seatNotice = mintSeatNotice(await mintSeatUsage({ model: seatModel, cwd: agentCwd, force, machine }));
         if (seatNotice?.refuse) return { content: [{ type: 'text', text: `mint refused: ${seatNotice.refuse} (\`force: true\` in \`mint\`)` }], isError: true };
         if (seatNotice?.warn) seatWarning = `${seatNotice.warn}\n`;
         spawnResult = await mcpFleetTransport.durable('spawn', {
@@ -4052,6 +4058,7 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
           cwd: agentCwd,
           permissionRequest: spawnOpts.permissionRequest,
           ...(spawnOpts.force === true ? { force: true } : {}),
+          ...(machine ? { machine } : {}),
           // The delegation travels with the mint. `agent` is filled in by the
           // server with the fleet id it allocates, which is why the client no
           // longer needs it back before the task can exist.

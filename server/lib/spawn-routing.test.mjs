@@ -112,3 +112,81 @@ test('a route pointing at a disconnected daemon fails naming the key', async () 
     /No fleet daemon connected for "mini:testing"/,
   )
 })
+
+// A fresh mint may name its machine: one of the connected daemons, nothing else.
+test('a named machine routes a fresh mint there, over the own-machine default and a configured pref', async () => {
+  const route = await resolveSpawnMachine({
+    caller: { id: 'fleet:minter', human: false, route_daemon_key: 'mini:testing' },
+    fresh: true,
+    machine: 'air:testing',
+    fleetStore: { getFleetPref: async () => 'mini:testing' },
+    daemonConnections: daemonConnections(),
+  })
+  assert.deepEqual(route, { machine_id: 'air', env_name: 'testing', source: 'caller-selected-machine' })
+})
+
+test('a named machine may be a bare machine id only one connected daemon carries', async () => {
+  const route = await resolveSpawnMachine({
+    caller: { id: 'fleet:minter', human: false, route_daemon_key: 'mini:testing' },
+    fresh: true,
+    machine: 'air',
+    fleetStore: noPrefs,
+    daemonConnections: daemonConnections(),
+  })
+  assert.deepEqual(route, { machine_id: 'air', env_name: 'testing', source: 'caller-selected-machine' })
+})
+
+test('an unknown or disconnected named machine is refused with the connected list', async () => {
+  for (const machine of ['nowhere:testing', 'air:preview', 'studio']) {
+    await assert.rejects(
+      () => resolveSpawnMachine({
+        caller: { id: 'fleet:minter', human: false, route_daemon_key: 'mini:testing' },
+        fresh: true,
+        machine,
+        fleetStore: noPrefs,
+        daemonConnections: daemonConnections(),
+      }),
+      new RegExp(`machine "${machine}" is not a connected daemon — connected: mini:testing, air:testing$`),
+    )
+  }
+})
+
+test('a bare machine id carried by two connected daemons is refused naming both', async () => {
+  await assert.rejects(
+    () => resolveSpawnMachine({
+      caller: { id: 'fleet:minter', human: false },
+      fresh: true,
+      machine: 'air',
+      fleetStore: noPrefs,
+      daemonConnections: daemonConnections([['air', 'testing'], ['air', 'preview']]),
+    }),
+    /machine "air" names 2 connected daemons \(air:testing, air:preview\)/,
+  )
+})
+
+test('a named machine does not move a wake: it goes where its agent lives', async () => {
+  await assert.rejects(
+    () => resolveSpawnMachine({
+      caller: { id: 'fleet:minter', human: false },
+      targetAgent: { id: 'fleet:sleeper', route_daemon_key: 'air:testing' },
+      respawn: true,
+      machine: 'mini:testing',
+      fleetStore: noPrefs,
+      daemonConnections: daemonConnections(),
+    }),
+    /machine selects where a fresh mint launches/,
+  )
+})
+
+test('an omitted machine keeps the usual route', async () => {
+  for (const machine of [undefined, null, '']) {
+    const route = await resolveSpawnMachine({
+      caller: { id: 'fleet:minter', human: false, route_daemon_key: 'mini:testing' },
+      fresh: true,
+      machine,
+      fleetStore: noPrefs,
+      daemonConnections: daemonConnections(),
+    })
+    assert.deepEqual(route, { machine_id: 'mini', env_name: 'testing', source: 'agent-own-machine' })
+  }
+})

@@ -11,6 +11,8 @@ export async function resolveFreshSpawnAvailabilityModels({
   // With operation 'seat-usage': the mint to judge (model, kind, account), so
   // the reply carries the verdict the daemon's mint will enforce.
   mint = null,
+  // A connected daemon the caller chose; omitted, the caller's usual route.
+  machine = null,
   fleetStore,
   daemonConnections,
   sendDaemonEphemeral,
@@ -35,6 +37,7 @@ export async function resolveFreshSpawnAvailabilityModels({
       fresh: true,
       respawn: false,
       refresh: false,
+      machine,
       fleetStore,
       daemonConnections,
       onDaemonMissing,

@@ -15,7 +15,7 @@ export function normalizeSpawnRelayInput(msg = {}) {
   const {
     name, agent, model, project, cwd, respawn, fresh, refresh, effort, mode,
     permissionRequest, enroll, routeAgent,
-    iLikeToLiveDangerously, mailboxTarget, pretty_name, force,
+    iLikeToLiveDangerously, mailboxTarget, pretty_name, force, machine,
   } = msg || {}
   const spawnReservedKeys = new Set([
     'type', 'name', 'agent', 'model', 'project', 'cwd', 'respawn', 'fresh', 'refresh',
@@ -24,6 +24,8 @@ export function normalizeSpawnRelayInput(msg = {}) {
     'pretty_name',
     // Mint onto an exhausted seat anyway; never a model option.
     'force',
+    // The connected daemon a fresh mint launches on; routing, never a model option.
+    'machine',
     // Transport/composition metadata belongs to the server operation, never to
     // the model option namespace validated by the daemon.
     'delegate', 'operation_id', 'fleet_operation', 'id',
@@ -60,6 +62,7 @@ export function normalizeSpawnRelayInput(msg = {}) {
     mailboxTarget,
     pretty_name,
     force: force === true,
+    machine: machine == null || machine === '' ? undefined : machine,
     modelOptions,
   }
 }

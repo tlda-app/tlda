@@ -3307,7 +3307,7 @@ async function performSpawnRelay(caller, msg) {
   const {
     name, agent, model, project: requestedProject, cwd: requestedCwd, respawn, fresh, refresh, effort, mode,
     permissionRequest, enroll, routeAgent,
-    iLikeToLiveDangerously, mailboxTarget, modelOptions, force,
+    iLikeToLiveDangerously, mailboxTarget, modelOptions, force, machine,
     pretty_name: requestedPrettyName,
   } = normalizeSpawnRelayInput(msg)
   let project = requestedProject
@@ -3348,6 +3348,7 @@ async function performSpawnRelay(caller, msg) {
     fresh: !!fresh,
     respawn: shouldRespawn && !refresh,
     refresh: !!refresh,
+    machine,
     fleetStore,
     daemonConnections,
     onDaemonMissing: (machineId, context, detail) => logSpawnDaemonMiss(machineId, context, detail),
@@ -5542,6 +5543,7 @@ app.get('/api/fleet/seat-usage', requireRead, async (req, res) => {
       cwd: context.cwd,
       operation: 'seat-usage',
       mint,
+      machine: req.query.machine ? String(req.query.machine) : null,
       fleetStore,
       daemonConnections,
       sendDaemonEphemeral: bounded,
@@ -5567,6 +5569,7 @@ app.get('/api/fleet/spawn-availability', requireRead, async (req, res) => {
       cwd: context.cwd,
       // Each seat's remaining allowance, for the surfaces where a seat is chosen.
       usage: req.query.usage === '1',
+      machine: req.query.machine ? String(req.query.machine) : null,
       fleetStore,
       daemonConnections,
       // Resilient: a mint models query shouldn't fail because the daemon WS is mid-reconnect.

@@ -7237,6 +7237,7 @@ Usage:
   tlda agent cap [N|none]              ceiling on agents awake on this box; no argument reads it
   tlda agent mint <name> [--model model] [--cwd path] [--permissions <profile>] [--force]
                                        --force mints even though the model's seat is exhausted
+                                       mints on this machine; for another, delegate({ mint: { machine } })
   tlda agent enlist --kind <codex|claude> <session-id> [name] [--permissions <profile>]
   tlda agent message <agent> <text>    break-glass; this machine only, see below
   tlda agent wake <agent> [--model model] [--permissions <profile>] [--center <account>]
