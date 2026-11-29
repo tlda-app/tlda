@@ -27,7 +27,7 @@ const DIGEST = /^[0-9a-f]{64}$/
 const READING = /<metadata id="tlda-lean-reading">([^<]*)<\/metadata>/
 // The published manifest is built field by field, nested records included, so
 // nothing else the server says about the project can ride along.
-function publishedRecord(record, revision) {
+function publishedRecord(record, revision, texBase) {
   const text = (value, name) => {
     if (typeof value !== 'string' || !value) throw new Error(`Paper snapshot: the project record has no ${name}; nothing staged`)
     return value
@@ -36,22 +36,23 @@ function publishedRecord(record, revision) {
     if (!Number.isSafeInteger(value) || value < 1) throw new Error(`Paper snapshot: the project record's ${name} is ${JSON.stringify(value)}; nothing staged`)
     return value
   }
+  const staged = record.targets.find(target => target.texBase === texBase)
   return {
+    pages: count(staged?.pages, 'page count'),
     name: text(record.name, 'name'),
     title: text(record.title || record.name, 'title'),
     format: text(record.format, 'format'),
     sourceFormat: text(record.sourceFormat, 'source format'),
     renderer: text(record.renderer, 'renderer'),
     documentFormat: text(record.documentFormat, 'document format'),
-    pages: count(record.pages, 'page count'),
-    targets: record.targets.map(target => ({ texBase: text(target.texBase, 'target name'), pages: count(target.pages, 'target page count') })),
+    targets: record.targets.filter(target => target.texBase === texBase).map(target => ({ texBase: text(target.texBase, 'target name'), pages: count(target.pages, 'target page count') })),
     sourceRevision: revision,
   }
 }
 // The separate page list, likewise built field by field: pages and the view
 // kind the reader needs. Source mapping, renderer details and anything else
 // the build records stay out.
-function publishedDocumentManifest(manifest, project) {
+function publishedDocumentManifest(manifest, project, target) {
   if (manifest?.view?.kind !== 'svg-pages' || !Array.isArray(manifest.pages) || !manifest.pages.length) {
     throw new Error(`Paper snapshot: ${project}'s document manifest describes ${manifest?.view?.kind || 'no'} view with ${manifest?.pages?.length ?? 0} pages, not SVG pages; nothing staged`)
   }
@@ -62,7 +63,7 @@ function publishedDocumentManifest(manifest, project) {
   return {
     version: 1,
     kind: 'tlda-document',
-    pages: manifest.pages.map((page, index) => {
+    pages: manifest.pages.filter(page => page?.file?.startsWith?.(`${target.texBase}-page-`)).map((page, index) => {
       if (!safePath(page?.file) || !/\.svg$/.test(page.file) || page.file.includes('/')) throw new Error(`Paper snapshot: ${project}'s document manifest names page ${index + 1} as ${JSON.stringify(page?.file)}; nothing staged`)
       return { file: page.file, width: size(page.width, `page ${index + 1} width`), height: size(page.height, `page ${index + 1} height`) }
     }),
@@ -90,7 +91,7 @@ export function pageReading(svg) {
   return JSON.parse(unescapeXml(match[1]))
 }
 
-export async function stagePaperSnapshot({ serverUrl, project, revision, basePath, distDir, headers = {}, fetchImpl = fetch, into = null, includeUpstream = [] }) {
+export async function stagePaperSnapshot({ serverUrl, project, revision, basePath, distDir, headers = {}, fetchImpl = fetch, into = null, includeUpstream = [], target: texBase = null }) {
   if (!/^[a-z0-9][a-z0-9-]*$/.test(project || '')) throw new Error(`Paper snapshot: invalid project name ${JSON.stringify(project)}; nothing staged`)
   if (!COMMIT.test(revision || '')) throw new Error(`Paper snapshot: the revision must be a full 40-character commit, got ${JSON.stringify(revision)}; nothing staged`)
   if (typeof basePath !== 'string' || !basePath.startsWith('/') || !basePath.endsWith('/')) throw new Error(`Paper snapshot: basePath must be an absolute path ending in /, got ${JSON.stringify(basePath)}; nothing staged`)
@@ -109,10 +110,18 @@ export async function stagePaperSnapshot({ serverUrl, project, revision, basePat
   if (before.sourceRevision !== revision) {
     throw new Error(`Paper snapshot: ${project} serves revision ${before.sourceRevision || '(none)'} (build ${before.buildStatus || 'unknown'}), not the requested ${revision}; nothing staged`)
   }
-  if (before.buildStatus !== 'success' || before.documentFormat !== 'paged' || !Array.isArray(before.targets) || before.targets.length !== 1) {
-    throw new Error(`Paper snapshot: ${project} is not one successfully built paged document (buildStatus ${before.buildStatus}, documentFormat ${before.documentFormat}, ${before.targets?.length ?? 0} targets); nothing staged`)
+  if (before.buildStatus !== 'success' || before.documentFormat !== 'paged' || !Array.isArray(before.targets) || !before.targets.length) {
+    throw new Error(`Paper snapshot: ${project} is not a successfully built paged document (buildStatus ${before.buildStatus}, documentFormat ${before.documentFormat}, ${before.targets?.length ?? 0} targets); nothing staged`)
   }
-  const target = before.targets[0].texBase
+  // One snapshot is one document. A project that builds several stages one
+  // of them, named by its target; with one target, that is the one.
+  const names = before.targets.map(candidate => candidate.texBase)
+  if (texBase === null && names.length !== 1) {
+    throw new Error(`Paper snapshot: ${project} builds ${names.length} documents (${names.join(', ')}); name one with --target; nothing staged`)
+  }
+  const chosen = before.targets.find(candidate => candidate.texBase === (texBase ?? names[0]))
+  if (!chosen) throw new Error(`Paper snapshot: ${project} builds no target ${JSON.stringify(texBase)}; its targets are ${names.join(', ')}; nothing staged`)
+  const target = chosen.texBase
   const files = new Map()
   const put = (path, bytes) => {
     if (!safePath(path)) throw new Error(`Paper snapshot: refusing unsafe published path ${JSON.stringify(path)}; nothing staged`)
@@ -120,7 +129,10 @@ export async function stagePaperSnapshot({ serverUrl, project, revision, basePat
     files.set(path, bytes)
   }
 
-  const documentManifest = publishedDocumentManifest(JSON.parse((await get(docs('document-manifest.json'), 'the document manifest')).toString('utf8')), project)
+  const documentManifest = publishedDocumentManifest(JSON.parse((await get(docs('document-manifest.json'), 'the document manifest')).toString('utf8')), project, chosen)
+  if (documentManifest.pages.length !== chosen.pages) {
+    throw new Error(`Paper snapshot: ${project}'s document manifest lists ${documentManifest.pages.length} pages named ${target}-page-N.svg, but target ${target} has ${chosen.pages}; nothing staged`)
+  }
   put('document-manifest.json', Buffer.from(`${JSON.stringify(documentManifest, null, 2)}\n`))
 
   // Every citation, with the producing input and digest its page records.
@@ -195,7 +207,7 @@ export async function stagePaperSnapshot({ serverUrl, project, revision, basePat
     throw new Error(`Paper snapshot: ${project} was rebuilt while staging (build ${before.lastBuild} → ${after.lastBuild}, status ${after.buildStatus}); nothing staged`)
   }
 
-  put('manifest.json', Buffer.from(`${JSON.stringify({ documents: { [project]: publishedRecord(before, revision) } }, null, 2)}\n`))
+  put('manifest.json', Buffer.from(`${JSON.stringify({ documents: { [project]: publishedRecord(before, revision, target) } }, null, 2)}\n`))
   const referred = new Set(citations.map(citation => citation.label))
   for (const [path, bytes] of files) {
     if (!path.startsWith('source/')) continue

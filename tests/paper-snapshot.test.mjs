@@ -10,7 +10,7 @@ const sha = text => createHash('sha256').update(text).digest('hex')
 const revision = 'b'.repeat(40), input = 'c'.repeat(40)
 const lean = '-- ---- \\ref{lem:x} (statement) ----\n-- > A sentence, as in \\Cref{sec:only}.\ntheorem t : True := trivial\n'
 
-function server({ lean: served = lean, revisions = [revision, revision], extra = {}, secondInput = input, endLine = 3, buildDuring = null, mappings = null } = {}) {
+function server({ lean: served = lean, revisions = [revision, revision], extra = {}, secondInput = input, endLine = 3, buildDuring = null, mappings = null, supplement = false } = {}) {
   const entry = { path: 'checks/main/reading.lean', sha256: sha(lean), label: 'lem:x', part: '(statement)', startLine: 1, endLine,
     file: 'main.tex', paperSha256: 'd'.repeat(64), paperLine: 2, y: 10, anchor: 'lemma.1', status: 'matched',
     ...(mappings ? { check: { status: 'checked', name: 't', mappings } } : {}) }
@@ -19,16 +19,21 @@ function server({ lean: served = lean, revisions = [revision, revision], extra =
     return `<svg viewBox="0 0 612 792"><metadata id="tlda-lean-reading">${JSON.stringify(reading).replaceAll('&', '&amp;').replaceAll('<', '&lt;')}</metadata><text>page</text></svg>`
   }
   const records = revisions.map(sourceRevision => ({ name: 'paper', title: 'Paper', mainFile: 'main.tex', format: 'svg', pages: 2,
-    targets: [{ texBase: 'main', mainFile: 'main.tex', pages: 2, internal: { builder: 'private' } }], sourceFormat: 'tex', renderer: 'latex', documentFormat: 'paged',
+    targets: [{ texBase: 'main', mainFile: 'main.tex', pages: 2, internal: { builder: 'private' } },
+      ...(supplement ? [{ texBase: 'supp', mainFile: 'supp.tex', pages: 1 }] : [])], sourceFormat: 'tex', renderer: 'latex', documentFormat: 'paged',
     buildStatus: 'success', sourceRevision, lastBuild: '2026-11-26T10:00:00.000Z', builtSaves: [{ private: 'not published' }], directory: '/private/path' }))
   const routes = {
     // Fields a build records beyond the reader's page list, nested ones included.
     '/docs/paper/document-manifest.json': JSON.stringify({ version: 1, kind: 'tlda-document', source: { format: 'tex', root: 'main.tex' }, sourceMapping: 'synctex', internal: '/private/build',
-      pages: [{ file: 'main-page-1.svg', width: 612, height: 792, text: 'private extraction' }, { file: 'main-page-2.svg', width: 612, height: 792 }],
+      pages: [{ file: 'main-page-1.svg', width: 612, height: 792, text: 'private extraction' }, { file: 'main-page-2.svg', width: 612, height: 792 },
+        ...(supplement ? [{ file: 'supp-page-1.svg', width: 612, height: 792 }] : [])],
       view: { kind: 'svg-pages', capabilities: { sourceMapping: true } } }),
     '/docs/paper/main-page-1.svg': svgFor(1, input),
     '/docs/paper/main-page-2.svg': svgFor(2, secondInput),
     '/docs/paper/main.pdf': '%PDF-1.5 fixture',
+    '/docs/paper/supp-page-1.svg': '<svg viewBox="0 0 612 792"><text>the supplement</text></svg>',
+    '/docs/paper/supp.pdf': '%PDF-1.5 supplement',
+    '/docs/paper/supp-theorem-map.json': '{}',
     // The build's theorem map: one cited label with a cleveref record, one
     // without, and an uncited label whose details must not be published.
     '/docs/paper/main-theorem-map.json': JSON.stringify({
@@ -239,4 +244,30 @@ test('--include-upstream refuses the paper itself or an invalid name', async t =
   for (const name of ['paper', '../x', 'Up']) {
     await assert.rejects(stageWith(t, { includeUpstream: [name], routes: upstreamRoutes() }), /is not another project's name; nothing staged/)
   }
+})
+
+test('a project that builds several documents stages the one --target names, and only with a name', async t => {
+  const distDir = dist()
+  t.after(() => rmSync(distDir, { recursive: true, force: true }))
+  const at = () => ({ serverUrl: 'http://server', project: 'paper', revision, basePath: '/papers/paper/', distDir })
+  await assert.rejects(stagePaperSnapshot({ ...at(), fetchImpl: server({ supplement: true }).fetchImpl }),
+    /paper builds 2 documents \(main, supp\); name one with --target; nothing staged/)
+  await assert.rejects(stagePaperSnapshot({ ...at(), target: 'appendix', fetchImpl: server({ supplement: true }).fetchImpl }),
+    /paper builds no target "appendix"; its targets are main, supp; nothing staged/)
+
+  const supp = server({ supplement: true })
+  const { staging, snapshot } = await stagePaperSnapshot({ ...at(), target: 'supp', fetchImpl: supp.fetchImpl })
+  t.after(() => rmSync(staging, { recursive: true, force: true }))
+  assert.equal(snapshot.target, 'supp')
+  const staged = files(staging).filter(path => !path.startsWith('assets/'))
+  assert.ok(staged.includes('supp-page-1.svg') && staged.includes('supp.pdf'), 'the named document')
+  assert.ok(!staged.some(path => path.startsWith('main')), 'nothing of the other document')
+  assert.ok(!supp.requested.some(path => /main-page|main\.pdf|main-theorem-map/.test(path)), 'the other document is not read')
+  const record = JSON.parse(readFileSync(join(staging, 'manifest.json'), 'utf8')).documents.paper
+  assert.deepEqual([record.pages, record.targets], [1, [{ texBase: 'supp', pages: 1 }]])
+  assert.deepEqual(JSON.parse(readFileSync(join(staging, 'document-manifest.json'), 'utf8')).pages.map(page => page.file), ['supp-page-1.svg'])
+
+  const main = await stagePaperSnapshot({ ...at(), target: 'main', fetchImpl: server({ supplement: true }).fetchImpl })
+  t.after(() => rmSync(main.staging, { recursive: true, force: true }))
+  assert.deepEqual(main.snapshot.files.map(file => file.path).filter(path => /\.svg$|\.pdf$/.test(path)), ['main-page-1.svg', 'main-page-2.svg', 'main.pdf'])
 })
