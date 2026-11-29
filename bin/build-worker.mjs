@@ -23,7 +23,7 @@ import { candidateReadingChange, changedReadings, refreshReadingMaps } from '../
 import { acceptedReadingFiles } from '../server/lib/lean-reading.mjs'
 import { cloneTree, materializeBuildInstance } from '../server/lib/build-instance.mjs'
 import { assembleBuildTimings, normalizeBuildTimings } from '../server/lib/build-timings.mjs'
-import { parseBuildTreeTrailer } from '../shared/build-tree-trailers.mjs'
+import { parseBuildTreeTrailer, parseDocumentRootsTrailer, sameDocumentRoots } from '../shared/build-tree-trailers.mjs'
 import { installBuildInstanceCleanup } from '../server/lib/build-instance-cleanup.mjs'
 import { reclaimAfterBuild } from '../server/lib/reclaim-after-build.mjs'
 const instanceCleanup = installBuildInstanceCleanup()
@@ -329,14 +329,38 @@ export async function renderRelevance(msg, lifecycle) {
         sameBuildTree = diff.changed.length === 0 && diff.deleted.length === 0
       }
     }
-    const unchangedBuiltSource = sameBuildTree
+    // DECLARED ROOTS ARE A BUILD INPUT. A relink can change them (a new main
+    // file, a root dropped) while every changed file lies outside what the last
+    // render read -- fine-balance's relink deleted only the PDF root it dropped
+    // and decided `outside-tree`, rendering nothing for the new main file. The
+    // revision records the roots it was formed for; differing from the roots of
+    // the revision the last successful render was built from means render. A
+    // revision without the trailer (its writer predates it) proves nothing and
+    // keeps the existing decision; a previous render's revision without it,
+    // against one that has it, cannot show the roots are the same, so renders.
+    let rootsChanged = null
+    if (!forceRebuild && successfulBuildHead && (outsideTree || (sameBuildTree && scopeChangedFiles.length === 0))) {
+      try {
+        const current = parseDocumentRootsTrailer((await git.readCommitMeta(msg.sourceRevision)).message)
+        if (current) {
+          const previous = parseDocumentRootsTrailer((await git.readCommitMeta(successfulBuildHead)).message)
+          if (!previous || !sameDocumentRoots(previous, current)) {
+            rootsChanged = `declared document roots ${previous ? `changed from ${previous.join(', ')}` : 'not recorded on the last successful render'} to ${current.join(', ')}`
+          }
+        }
+      } catch (error) {
+        rootsChanged = `document roots could not be compared (${error.message})`
+      }
+      if (rootsChanged) console.log(`[build-worker] ${msg.name}: ${msg.sourceRevision.slice(0, 12)} renders: ${rootsChanged}`)
+    }
+    const unchangedBuiltSource = !rootsChanged && sameBuildTree
       && scopeChangedFiles.length === 0
       && existsSync(join(projectDir(msg.name), 'output'))
       && (project?.format !== 'qmd' || roots.every(root => !!retainedArtifact(msg.name, root, msg.branch || 'main')))
     return {
       inspectReading, successfulBuildHead,
-      skip: (unchangedBuiltSource || outsideTree) && !forceRebuild,
-      reason: forceRebuild ? 'forced-rebuild' : unchangedBuiltSource ? 'unchanged since the successful build' : decision.reason,
+      skip: (unchangedBuiltSource || (outsideTree && !rootsChanged)) && !forceRebuild,
+      reason: forceRebuild ? 'forced-rebuild' : unchangedBuiltSource ? 'unchanged since the successful build' : rootsChanged || decision.reason,
       changedFiles,
       scopeChangedFiles,
       // The last revision that actually built, which the scope set diffs

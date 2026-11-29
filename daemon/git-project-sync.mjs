@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { scanTexDependencyClosure, isLeanReadingFile } from '../shared/tex-deps.mjs'
-import { buildTreeMessageBody, parseBuildTreeTrailer } from '../shared/build-tree-trailers.mjs'
+import { buildTreeMessageBody, documentRootsMessageBody, parseBuildTreeTrailer, parseDocumentRootsTrailer, sameDocumentRoots } from '../shared/build-tree-trailers.mjs'
 import { diskMemberPaths, scanMarkdownDependencyClosure } from '../shared/markdown-deps.mjs'
 import { documentRootsIn, latexDocumentRootPaths } from '../shared/document-roots.mjs'
 import { redactProcessError, redactUrlCredentials } from '../shared/redact-url-credentials.mjs'
@@ -1088,9 +1088,14 @@ export function createGitProjectSync({
       const namedBuildTree = namesBuildTree && /^[0-9a-f]{40}$/i.test(buildTreeSource)
         ? buildTreeSource.toLowerCase()
         : null
-      const parentBuildTree = parent
-        ? parseBuildTreeTrailer((await git(['log', '-1', '--format=%B', parent])).stdout)
-        : null
+      const parentMessage = parent ? (await git(['log', '-1', '--format=%B', parent])).stdout : null
+      const parentBuildTree = parent ? parseBuildTreeTrailer(parentMessage) : null
+      // A parent formed for other document roots is not this revision, even over
+      // the same tree: a relink that only changes the main file must still reach
+      // a build. A parent that predates the roots trailer is judged by its tree
+      // alone, as before.
+      let parentRoots = null
+      try { parentRoots = parent ? parseDocumentRootsTrailer(parentMessage) : null } catch { parentRoots = [] }
       // A room overlays on the accepted inputs while its proposal is still
       // building. Repeating that overlay creates a new commit timestamp, not
       // new inputs. Reuse the proposal when both actual trees are unchanged;
@@ -1104,6 +1109,7 @@ export function createGitProjectSync({
         sameBuildInputs = previous.stdout.trim() === next.stdout.trim()
       }
       if (!extraTrailers && parent && sameBuildInputs
+          && (!parentRoots || sameDocumentRoots(parentRoots, candidates))
           && (!acceptedParent || await isAncestor(acceptedParent, parent))
           && (await git(['rev-parse', `${parent}^{tree}`])).stdout.trim() === tree) {
         return { commit: parent, tree, roots, members: [...members], dropped, changed: false }
@@ -1131,6 +1137,11 @@ export function createGitProjectSync({
       // and read either layout.
       const trailers = [await actorMessageBody([...members], tree)]
       if (buildTreeTrailer) trailers.push(buildTreeTrailer)
+      // The document roots this revision was formed for, beside the build tree
+      // it names, so a build can tell a change of declared roots from a change
+      // confined to files no previous render read (shared/build-tree-trailers.mjs).
+      const rootsTrailer = documentRootsMessageBody(candidates)
+      if (rootsTrailer) trailers.push(rootsTrailer)
       // CARRIED THROUGH THE FILTER. A revision derived from a commit that carried a guarded
       // source pin must still carry it: filtering writes this message from scratch, so a trailer
       // the caller put on the source commit is dropped unless it is handed over. `exact: true` on
