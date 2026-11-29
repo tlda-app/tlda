@@ -15,7 +15,7 @@ import { renameProjectFilesRows } from './project-rename-references.mjs'
 import { normalizeSourceManifest, sourceManifestContext } from '../../shared/source-manifest.mjs'
 import { normalizeDocumentRoots } from '../../shared/document-roots.mjs'
 import { resolveContainedPath } from './path-containment.mjs'
-import { documentBlocks, documentPassages, documentSearchExcerpt } from '../../shared/document-passages.mjs'
+import { PASSAGE_SCORE_MAX, documentBlocks, documentPassages, documentSearchExcerpt } from '../../shared/document-passages.mjs'
 import { documentProjectMatch } from '../../shared/fleet-search-query.mjs'
 import { DOCUMENT_SEARCH_EXTENSIONS, DOCUMENT_SEARCH_SKIP_DIR, MAX_DOCUMENT_SEARCH_FILE_BYTES, documentSearchExt } from '../../shared/document-search-files.mjs'
 import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
@@ -259,17 +259,28 @@ function indexedSourceSearchEntries(projects, terms, docHistoryPath, phases) {
   if (!current) console.warn(`[document-search] ${docHistoryPath} does not exist, so no project's source documents were searched (notes were)`)
   phases.unindexedProjects = current ? projects.length - current.indexed.length : projects.length
   const projectByName = new Map(projects.map(project => [project.name, project]))
-  for (const { project: name, file, text } of current?.files || []) {
+  for (const { project: name, file, blob } of current?.files || []) {
     const project = projectByName.get(name)
     let entries = byProject.get(name)
     if (!entries) byProject.set(name, entries = [])
-    entries.push({ sourceKind: 'source', index: entries.length, project: name, title: project.title || name, page: null, file, label: file, anchor: null, text })
+    entries.push({ sourceKind: 'source', index: entries.length, project: name, title: project.title || name, page: null, file, label: file, anchor: null, blob })
     phases.files += 1
-    phases.bytes += text.length
   }
   phases.indexMs = performance.now() - at
-  return byProject
+  return { byProject, text: current?.text || null }
 }
+
+// Rows in the order the search returns them: score, then the project's time,
+// then its name, then the order they were found in, which is the project's
+// place in the list, its notes before its files, and file and passage order.
+const comparePosition = (a, b) => {
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] - b[i]
+  return 0
+}
+const compareFound = (a, b) => (b.row.score - a.row.score)
+  || ((b.row.timestamp || '').localeCompare(a.row.timestamp || ''))
+  || a.row.project.localeCompare(b.row.project)
+  || comparePosition(a.position, b.position)
 
 // Tokenizing is ~10s per MB and, measured with phase timers, 99% of the cost of
 // documentAssociations — 134,118ms of a 135,610ms call, against 284ms for the
@@ -420,7 +431,7 @@ function searchContent(query, options = {}) {
   const terms = q.toLowerCase().split(/\s+/).filter(Boolean)
   if (!options.docHistoryPath) throw new Error('searchContent needs docHistoryPath, the doc-history.db its documents are read from')
   const phases = { startedAt: performance.now(), listMs: 0, indexMs: 0, notesMs: 0, matchMs: 0, passagesMs: 0,
-    index: null, projects: 0, unindexedProjects: 0, notes: 0, files: 0, bytes: 0, matchedFiles: 0 }
+    index: null, projects: 0, unindexedProjects: 0, notes: 0, files: 0, readFiles: 0, bytes: 0, matchedFiles: 0, rows: 0 }
   // The project loop runs off the projects that have published source
   // (`projectsWithSource`, listed once a minute): the volume holds tens of
   // thousands of dirs (30,862 on the serving box — 418ms of readdir +
@@ -436,12 +447,14 @@ function searchContent(query, options = {}) {
     .slice(0, 200)
   phases.listMs = performance.now() - phases.startedAt
   phases.projects = projects.length
-  const indexedEntries = indexedSourceSearchEntries(projects, terms, options.docHistoryPath, phases)
-  const rows = []
+  const indexed = indexedSourceSearchEntries(projects, terms, options.docHistoryPath, phases)
+  const found = []
+  const candidates = []
+  const phraseLower = q.toLowerCase()
   let pages = null
   let pagesFor = null
   _closureCache = new Map()
-  for (const project of projects) {
+  for (const [projectIndex, project] of projects.entries()) {
     let at = performance.now()
     // Tags: a note anchored to a line finds that place by its own words, read
     // with the paragraph it is on, so "the mean and the prior guess" finds a
@@ -449,7 +462,7 @@ function searchContent(query, options = {}) {
     const sourceRoot = resolve(projectsDir, project.name, 'source')
     const notes = readProjectNotes(project.name)
     phases.notes += notes.length
-    for (const note of notes) {
+    for (const [noteIndex, note] of notes.entries()) {
       let paragraph = ''
       try {
         const block = documentBlocks(readSourceText(resolveContainedPath(sourceRoot, note.file)))
@@ -461,7 +474,7 @@ function searchContent(query, options = {}) {
       if (pages === null || pagesFor !== project.name) { pages = readProjectPages(project.name); pagesFor = project.name }
       const cardPage = cardPageFor(project.name, note.file, pages)
       const snippet = documentSearchExcerpt(note.text, q, terms)
-      rows.push({
+      found.push({ position: [projectIndex, 0, noteIndex, 0], row: {
         source: 'project',
         type: 'document_content',
         id: `document:${project.name}:note:${note.id}`,
@@ -479,56 +492,79 @@ function searchContent(query, options = {}) {
         anchor: null,
         sourceKind: 'note',
         score: 150 + (note.text.toLowerCase().includes(q.toLowerCase()) ? 80 : 0),
-      })
+      } })
     }
     phases.notesMs += performance.now() - at
-    for (const entry of indexedEntries.get(project.name) || []) {
-      at = performance.now()
-      const hay = `${entry.title || ''} ${entry.label || ''} ${entry.text || ''}`.toLowerCase()
-      const matched = terms.every(term => hay.includes(term))
-      const score = matched ? documentSearchScore(entry, q, terms, currentProject) : 0
-      phases.matchMs += performance.now() - at
-      if (score <= 0) continue
-      phases.matchedFiles += 1
-      at = performance.now()
-      const timestamp = projectSearchTimestamp(project)
-      // The places in the file, not the file: up to three passages each, at
-      // their line, with the page a card of that place shows.
-      const passages = documentPassages(entry.text, terms, q.toLowerCase(), 3)
-      if (passages.length === 0) { phases.passagesMs += performance.now() - at; continue }
-      if (pages === null || pagesFor !== entry.project) { pages = readProjectPages(entry.project); pagesFor = entry.project }
-      const cardPage = entry.file ? cardPageFor(entry.project, entry.file, pages) : null
-      for (const passage of passages) {
-        const snippet = documentSearchExcerpt(passage.text, q, terms)
-        rows.push({
-          source: 'project',
-          type: 'document_content',
-          id: `document:${entry.project}:${entry.sourceKind}:${entry.page || entry.file || entry.index}:${passage.line}`,
-          timestamp,
-          project: entry.project,
-          doc: entry.project,
-          title: entry.title || entry.project,
-          text: snippet,
-          snippet,
-          page: entry.page,
-          file: entry.file || null,
-          line: passage.line,
-          endLine: passage.endLine,
-          cardUrl: cardPage ? `/docs/${entry.project}/${cardPage}` : null,
-          label: `${entry.label}:${passage.line}`,
-          anchor: entry.anchor,
-          sourceKind: entry.sourceKind,
-          score: score + passage.score,
-        })
-      }
-      phases.passagesMs += performance.now() - at
+    // The most any row of a file can score, from what is known without its
+    // text: every term is in it, the phrase may be, and so may the best passage.
+    for (const entry of indexed.byProject.get(project.name) || []) {
+      const bound = 80 + 12 * terms.length
+        + (entry.title?.toLowerCase?.().includes(phraseLower) ? 30 : 0)
+        + (entry.label?.toLowerCase?.().includes(phraseLower) ? 12 : 0)
+        + (project.name && currentProject && project.name === currentProject ? 35 : 0)
+        + PASSAGE_SCORE_MAX
+      candidates.push({ entry, project, position: [projectIndex, 1, entry.index, 0],
+        row: { score: bound, timestamp: projectSearchTimestamp(project), project: project.name } })
     }
   }
-  const result = rows
-    .sort((a, b) => (b.score - a.score) || ((b.timestamp || '').localeCompare(a.timestamp || '')) || a.project.localeCompare(b.project))
-    .slice(0, limit)
-  recordSlowDocumentSearch(phases, { terms: terms.length, queryChars: q.length, limit, bounded: !!(since || before), rows: rows.length })
-  return result
+  // Files in the order their best possible row would sort. Once the page is
+  // full and its last row sorts before the next file's best possible row, no
+  // file left can place a row on it, so their passages are never computed.
+  // The page is the one sorting every row would give.
+  candidates.sort(compareFound)
+  let page = found.sort(compareFound).slice(0, limit)
+  for (const candidate of candidates) {
+    if (page.length >= limit && compareFound(page[limit - 1], candidate) < 0) break
+    const { entry, project } = candidate
+    let at = performance.now()
+    entry.text = indexed.text(entry.blob)
+    phases.readFiles += 1
+    phases.bytes += entry.text.length
+    const hay = `${entry.title || ''} ${entry.label || ''} ${entry.text || ''}`.toLowerCase()
+    const matched = terms.every(term => hay.includes(term))
+    const score = matched ? documentSearchScore(entry, q, terms, currentProject) : 0
+    phases.matchMs += performance.now() - at
+    if (score <= 0) continue
+    phases.matchedFiles += 1
+    at = performance.now()
+    const timestamp = projectSearchTimestamp(project)
+    // The places in the file, not the file: up to three passages each, at
+    // their line, with the page a card of that place shows.
+    const passages = documentPassages(entry.text, terms, q.toLowerCase(), 3)
+    if (passages.length === 0) { phases.passagesMs += performance.now() - at; continue }
+    if (pages === null || pagesFor !== entry.project) { pages = readProjectPages(entry.project); pagesFor = entry.project }
+    const cardPage = entry.file ? cardPageFor(entry.project, entry.file, pages) : null
+    const fileRows = []
+    for (const [passageIndex, passage] of passages.entries()) {
+      const snippet = documentSearchExcerpt(passage.text, q, terms)
+      fileRows.push({ position: [candidate.position[0], 1, entry.index, passageIndex], row: {
+        source: 'project',
+        type: 'document_content',
+        id: `document:${entry.project}:${entry.sourceKind}:${entry.page || entry.file || entry.index}:${passage.line}`,
+        timestamp,
+        project: entry.project,
+        doc: entry.project,
+        title: entry.title || entry.project,
+        text: snippet,
+        snippet,
+        page: entry.page,
+        file: entry.file || null,
+        line: passage.line,
+        endLine: passage.endLine,
+        cardUrl: cardPage ? `/docs/${entry.project}/${cardPage}` : null,
+        label: `${entry.label}:${passage.line}`,
+        anchor: entry.anchor,
+        sourceKind: entry.sourceKind,
+        score: score + passage.score,
+      } })
+    }
+    phases.rows += fileRows.length
+    page = page.concat(fileRows).sort(compareFound).slice(0, limit)
+    phases.passagesMs += performance.now() - at
+  }
+  phases.rows += found.length
+  recordSlowDocumentSearch(phases, { terms: terms.length, queryChars: q.length, limit, bounded: !!(since || before) })
+  return page.map(item => item.row)
 }
 
 // The fleet store's [slowquery] logger wraps SQLite statements only, and this

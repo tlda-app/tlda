@@ -307,7 +307,7 @@ test('a current document read back from the index has the passages of the file i
     assert.deepEqual(hit.indexed, ['p'])
     assert.deepEqual(hit.files.map(f => f.file), ['doc.md'], 'a removed file is not current, and every term must be in the file')
     for (const terms of [['alpha', 'beta'], ['ab', 'cd'], ['title'], ['indented', 'tail']]) {
-      assert.deepEqual(documentPassages(hit.files[0].text, terms, terms.join(' ')), documentPassages(text, terms, terms.join(' ')), terms.join(' '))
+      assert.deepEqual(documentPassages(hit.text(hit.files[0].blob), terms, terms.join(' ')), documentPassages(text, terms, terms.join(' ')), terms.join(' '))
     }
     // No term of three characters narrows nothing: every current file.
     assert.deepEqual(read(['ab']).files.map(f => f.file), ['doc.md', 'other.md'])
