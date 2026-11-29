@@ -74,6 +74,10 @@ interface SlidesNavigatorProps {
    */
   linked?: boolean
 }
+// For a linked deck Reveal is the authority on its own slide: the link put it
+// there, and it opened in scroll view, whose layout is not the build's strip
+// the canvas boxes model. The controls follow Reveal's reports; nothing maps
+// the camera to a slide or sends that deck a slide from geometry.
 
 /**
  * The control box for the slide the deck's own Reveal is on, or -1 when its
@@ -85,9 +89,12 @@ function revealSlideIndex(shapeId: string | undefined, boxes: { indexh?: number;
   let indices: { h?: number; v?: number } | null = null
   try {
     const reveal = (slideIframe(shapeId)?.contentWindow as (Window & {
-      Reveal?: { isReady?: () => boolean; getIndices?: () => { h?: number; v?: number } }
+      Reveal?: { isReady?: () => boolean; getCurrentSlide?: () => Element | undefined; getIndices?: (slide?: Element) => { h?: number; v?: number } }
     }) | null | undefined)?.Reveal
-    indices = reveal?.isReady?.() ? reveal.getIndices?.() ?? null : null
+    // The slide's own address. In scroll view the argumentless getIndices()
+    // answers the page position, which is not the slide's h/v.
+    const slide = reveal?.isReady?.() ? reveal.getCurrentSlide?.() : undefined
+    indices = slide ? reveal?.getIndices?.(slide) ?? null : null
   } catch { indices = null }
   if (!indices || typeof indices.h !== 'number') return -1
   return boxes.findIndex(box => box.indexh === indices!.h && (box.indexv ?? 0) === (indices!.v ?? 0))
@@ -350,6 +357,7 @@ export function SlidesNavigator({ editor, document, embedded = false, linked = f
   // Panning and source-editor scrolling also select a slide. Keep Next and
   // the counter on the slide in view without refitting the reader's camera.
   useEffect(() => {
+    if (linked) return
     let camera = editor.getCamera()
     let timer: ReturnType<typeof setTimeout> | undefined
     const unsubscribe = editor.store.listen(() => {
@@ -387,7 +395,7 @@ export function SlidesNavigator({ editor, document, embedded = false, linked = f
       }, 100)
     })
     return () => { unsubscribe(); clearTimeout(timer) }
-  }, [editor, document, currentSlide, previewBoxes])
+  }, [editor, document, currentSlide, previewBoxes, linked])
   // Re-assert the selected address once the deck can hear it.
   //
   // The mount-time goto cannot land: measured on a fresh load, it reaches the
@@ -464,7 +472,9 @@ export function SlidesNavigator({ editor, document, embedded = false, linked = f
       // the navigator drives, so another copy's load cannot steer the canvas.
       const frame = slideIframe(box.shapeId)
       if (!frame?.contentWindow || e.source !== frame.contentWindow) return
-      frame.contentWindow.postMessage(
+      // A linked deck is on the slide its Reveal is on; re-addressing it here
+      // would send the slide this navigator guessed before the deck reported.
+      if (!linked) frame.contentWindow.postMessage(
         { type: 'tlda-slide-goto', indexh: box.indexh, indexv: box.indexv ?? 0 }, '*',
       )
       // This frame is newly up, so anything holding a reference to its document
@@ -568,7 +578,7 @@ export function SlidesNavigator({ editor, document, embedded = false, linked = f
     }
     window.addEventListener('message', onDeckExtent)
     return () => window.removeEventListener('message', onDeckExtent)
-  }, [document, currentSlide, editor, previewBoxes, noteRectSources])
+  }, [document, currentSlide, editor, previewBoxes, noteRectSources, linked])
 
   // Listen for fragment state reports from iframes
   useEffect(() => {
@@ -580,6 +590,14 @@ export function SlidesNavigator({ editor, document, embedded = false, linked = f
         const reporting = slideIframe(shapeId)
         if (e.source && reporting?.contentWindow && e.source !== reporting.contentWindow) return
         const boxes = controlBoxes()
+        let selected = currentSlide
+        if (linked && reporting && shapeId === document.pages[0]?.shapeId && typeof e.data.indexh === 'number') {
+          const index = boxes.findIndex(box => box.indexh === e.data.indexh && (box.indexv ?? 0) === (e.data.indexv ?? 0))
+          if (index >= 0 && index !== selected) {
+            selected = index
+            setCurrentSlide(index)
+          }
+        }
         const key = fragmentKeyForReport(e.data, boxes.some(b => b.indexh !== undefined))
         const storageKey = `${deckPositionKey(document.name)}:fragment:${key}`
         // The iframe's first report after a browser reload starts at zero.
@@ -608,7 +626,7 @@ export function SlidesNavigator({ editor, document, embedded = false, linked = f
         }
         pendingFragmentsRef.current.delete(key)
         if (!embedded) storeSlide(storageKey, current)
-        const here = boxes[currentSlide]
+        const here = boxes[selected]
         if (here && key === fragmentKeyForBox(here)) {
           setFragmentInfo({ current, total })
           if (!applyingRemoteFragmentRef.current && getRole() === 'presenter') {
@@ -619,7 +637,7 @@ export function SlidesNavigator({ editor, document, embedded = false, linked = f
     }
     window.addEventListener('message', handler)
     return () => window.removeEventListener('message', handler)
-  }, [currentSlide, controlBoxes, document.name, embedded])
+  }, [currentSlide, controlBoxes, document, embedded, linked])
 
   useEffect(() => {
     return onSlideFragment((signal) => {
