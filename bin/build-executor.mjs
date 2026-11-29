@@ -424,7 +424,8 @@ function handleJob(socket, frame) {
         writeFileSync(join(projectWorkspace, 'project.json'), JSON.stringify(job.project, null, 2))
         mark('cacheReconcileStart')
         cache = reconcileCache(projectWorkspace, job.publishedHead,
-          job.project?.format === 'svg' ? job.scopeHeads?.successfulBuildHead : null)
+          job.project?.format === 'svg' ? job.scopeHeads?.successfulBuildHead : null,
+          { clearedAt: job.project?.compilerCacheClearedAt || null })
         mark('cacheReconcileEnd')
         await materializeRevision(projectWorkspace, job, mark)
       })
@@ -441,7 +442,7 @@ function handleJob(socket, frame) {
         rsyncParent: RSYNC_PARENT,
         onCache: instanceProject => withFetchLock(
           projectWorkspace,
-          () => cacheFromInstanceAsync(projectWorkspace, instanceProject, job.sourceRevision),
+          () => cacheFromInstanceAsync(projectWorkspace, instanceProject, job.sourceRevision, { clearedAt: job.project?.compilerCacheClearedAt || null }),
         ),
       })
       socket.handoff = handoff

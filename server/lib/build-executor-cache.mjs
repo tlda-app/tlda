@@ -35,10 +35,26 @@ function companionFigureRelative(cacheRelative) {
  * beside `<stem>_cache` before `output/` is removed, because a knitr cache hit
  * emits figure markup without re-rendering plot files.
  */
-export function reconcileCache(projectWorkspace, publishedHead, retainedRenderHead = null) {
+//
+// `clearedAt` is the project record's `compilerCacheClearedAt`, stamped by
+// `tlda project clear-cache`. That command runs on the server and cannot reach
+// this workspace, which may be on another machine; the stamp rides the job
+// instead. A cache seeded before the stamp is discarded whole, knitr chunk
+// caches included, so the build after a clear starts as cold as the command says.
+export function reconcileCache(projectWorkspace, publishedHead, retainedRenderHead = null, { clearedAt = null } = {}) {
   const workspaceSource = join(projectWorkspace, 'source')
-  const knitrCacheKept = normalizeKnitrCacheKept(chunkCacheDirectories(workspaceSource))
   const marker = readSeedMarker(projectWorkspace)
+  if (clearedAt && !(marker?.clearedAt && marker.clearedAt >= clearedAt)) {
+    for (const item of CACHED_ITEMS) {
+      for (const relative of levelsFor(item)) rmSync(join(projectWorkspace, relative, item), { recursive: true, force: true })
+    }
+    for (const cacheRelative of chunkCacheDirectories(workspaceSource)) {
+      rmSync(join(workspaceSource, ...cacheRelative.split('/')), { recursive: true, force: true })
+    }
+    rmSync(join(projectWorkspace, SEED_MARKER), { force: true })
+    return { warm: false, reason: `the project's compiler caches were cleared at ${clearedAt}`, knitrCacheKept: normalizeKnitrCacheKept([]) }
+  }
+  const knitrCacheKept = normalizeKnitrCacheKept(chunkCacheDirectories(workspaceSource))
   // A source-only acceptance leaves the same published paper in place.
   if (marker?.revision && (marker.revision === publishedHead || marker.revision === retainedRenderHead)) {
     return { warm: true, reason: `cache holds ${marker.revision.slice(0, 12)}`, knitrCacheKept }
@@ -81,7 +97,7 @@ export function reconcileCache(projectWorkspace, publishedHead, retainedRenderHe
  * worker to remove its instance. A superseded build never enters this path:
  * it must not displace the cache that belongs to the published revision.
  */
-export function cacheFromInstance(projectWorkspace, instanceProject, revision) {
+export function cacheFromInstance(projectWorkspace, instanceProject, revision, { clearedAt = null } = {}) {
   // Invalidate before replacing any bytes. A failed copy (for example ENOSPC)
   // must not leave the previous revision's marker certifying a partial tree.
   rmSync(join(projectWorkspace, SEED_MARKER), { force: true })
@@ -126,7 +142,7 @@ export function cacheFromInstance(projectWorkspace, instanceProject, revision) {
     mkdirSync(join(to, '..'), { recursive: true })
     cpSync(from, to, { recursive: true, verbatimSymlinks: true })
   }
-  writeFileSync(join(projectWorkspace, SEED_MARKER), JSON.stringify({ version: 1, revision }))
+  writeFileSync(join(projectWorkspace, SEED_MARKER), JSON.stringify({ version: 1, revision, ...(clearedAt ? { clearedAt } : {}) }))
 }
 
 /**
@@ -134,7 +150,7 @@ export function cacheFromInstance(projectWorkspace, instanceProject, revision) {
  * loop (`cp -cRP` on APFS via `cloneTree` instead of synchronous byte copying
  * across 50–600 MB of `output/` and `<stem>_cache/`).
  */
-export async function cacheFromInstanceAsync(projectWorkspace, instanceProject, revision, { cloneImpl = cloneTree } = {}) {
+export async function cacheFromInstanceAsync(projectWorkspace, instanceProject, revision, { cloneImpl = cloneTree, clearedAt = null } = {}) {
   rmSync(join(projectWorkspace, SEED_MARKER), { force: true })
   for (const item of CACHED_ITEMS) {
     for (const relative of levelsFor(item)) {
@@ -166,5 +182,5 @@ export async function cacheFromInstanceAsync(projectWorkspace, instanceProject, 
     mkdirSync(join(to, '..'), { recursive: true })
     await cloneImpl(from, to)
   }
-  writeFileSync(join(projectWorkspace, SEED_MARKER), JSON.stringify({ version: 1, revision }))
+  writeFileSync(join(projectWorkspace, SEED_MARKER), JSON.stringify({ version: 1, revision, ...(clearedAt ? { clearedAt } : {}) }))
 }

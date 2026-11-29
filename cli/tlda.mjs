@@ -276,7 +276,7 @@ const COMMAND_HELP = {
   share:   'tlda project share [name|.]\n\n  Print a reachable viewer URL with the read-only token.\n    (no arg)  share the index page (root /)\n    .         share the project inferred from the current directory\n    <name>    share that specific project\n  Uses the configured remote server when active, otherwise Funnel/Tailscale/LAN.\n  Does not print localhost as a share URL for users on another machine.\n  Recipients can annotate but cannot present.',
   status:  'tlda project status [name]\n\n  Show build status for a project.',
   errors:  'tlda project errors [name] [--wait] [--revision <sha>] [--timeout <seconds>]\n\n  Report the last build of the project (LaTeX, Quarto or Markdown): its revision,\n  status, errors and warnings.\n  With --wait (-w), blocks until the current build finishes.\n  With --revision <sha>, waits for a finished build of that source revision (or of a\n  later one that contains it, when the bound checkout can tell), so an edit you just\n  saved is not answered with the previous build. --timeout bounds the wait (default 900 s).',
-  'clear-cache': 'tlda project clear-cache <name> [--dry-run]\n\n  Delete the compiler caches carried into the project\'s builds (knitr chunk\n  caches, _freeze, .quarto state). The next build starts cold. Output and\n  source are never touched.\n  With --dry-run, lists what would be deleted without deleting.',
+  'clear-cache': 'tlda project clear-cache <name> [--dry-run]\n\n  Delete the compiler caches carried into the project\'s builds (knitr chunk\n  caches, _freeze, .quarto state, LaTeX build-cache and biber PAR cache).\n  The build executor\'s copy is discarded at the project\'s next build, so\n  that build starts cold. Output and source are never touched.\n  With --dry-run, lists what would be deleted without deleting.',
   build:   'tlda build [name]\n\n  Submit the bound checkout and trigger its build.\n\ntlda build cancel <project>\n\n  Cancel the project\'s pending and running builds. Reports each submission,\n  revision and queue state. Running builds settle when the worker exits.\n\ntlda build <name> --accepted-revision <full SHA>\n\n  Retry the exact server-held accepted revision only when its recorded build failed or was killed.\n  Waits for this replacement attempt and returns its terminal outcome without submitting local edits.',
   delete:  'tlda project delete <name>\n\n  Delete a project and all its data.',
   rename:  'tlda project rename [project] [--title "Title"] [--dir <name-or-path>]\n  tlda project rename <project> --name <new-name>\n\n  Update a project\'s display title, its linked checkout directory, or both.\n  Pass a single directory name to rename in place, or a path to move it.\n\n  --name renames the project itself: on the server, and in every linked\n  checkout (refs, branch, binding; a course item\'s directory and file). The\n  old name stays reserved and its links lead to the new one. A rename that\n  stops partway is finished by running the same command again.',
@@ -4384,12 +4384,19 @@ async function cmdClearCache() {
     process.exit(1)
   }
   if (data.removed.length === 0) {
-    console.log(dryRun ? `No compiler caches held for "${name}".` : green(`No compiler caches held for "${name}" — nothing cleared.`))
-    return
+    console.log(dryRun ? `No compiler caches held on the server for "${name}".` : green(`No compiler caches held on the server for "${name}" — nothing cleared there.`))
+  } else {
+    console.log(dryRun ? `Would clear ${data.removed.length} cached item(s) on the server for "${name}":` : green(`Cleared ${data.removed.length} cached item(s) on the server for "${name}":`))
+    for (const entry of data.removed) {
+      console.log(`  ${entry.path} (${formatBytes(entry.bytes)})`)
+    }
   }
-  console.log(dryRun ? `Would clear ${data.removed.length} cached item(s) for "${name}":` : green(`Cleared ${data.removed.length} cached item(s) for "${name}":`))
-  for (const entry of data.removed) {
-    console.log(`  ${entry.path} (${formatBytes(entry.bytes)})`)
+  // The build executor's copy (build-cache, .biber-par-cache, _freeze, .quarto,
+  // chunk caches) lives where the server cannot reach; it goes at the next build.
+  if (data.executorWorkspace?.discardedAtNextBuild) {
+    console.log(`The build executor's cached copy for "${name}" is discarded at its next build (cleared at ${data.executorWorkspace.clearedAt}).`)
+  } else if (dryRun) {
+    console.log(`The build executor's cached copy for "${name}" would be discarded at its next build.`)
   }
 }
 

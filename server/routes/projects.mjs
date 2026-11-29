@@ -2793,7 +2793,17 @@ router.post('/:name/cache/clear', requireOperatorWrite, async (req, res) => {
   const dryRun = req.query.dryRun === 'true' || req.query.dryRun === '1'
   try {
     const result = clearCompilerCache(dir, { dryRun })
-    res.json({ project: req.params.name, dryRun: result.dryRun, removed: result.removed, totalBytes: result.totalBytes })
+    // The build executor carries its own copy of these caches, in a workspace
+    // this server cannot reach (it may be on another machine). The stamp rides
+    // the project record on the next job, and the executor discards a cache
+    // seeded before it (build-executor-cache.mjs reconcileCache). So that copy
+    // is discarded at the next build, not now, and the reply says so.
+    const clearedAt = dryRun ? null : new Date().toISOString()
+    if (clearedAt) await updateProject(req.params.name, { compilerCacheClearedAt: clearedAt })
+    res.json({
+      project: req.params.name, dryRun: result.dryRun, removed: result.removed, totalBytes: result.totalBytes,
+      executorWorkspace: { discardedAtNextBuild: !dryRun, clearedAt },
+    })
   } catch (error) {
     res.status(500).json({ error: error?.message || String(error) })
   }
