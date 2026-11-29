@@ -2964,7 +2964,7 @@ function withProjectLabel(labels, project) {
 // So a failure warns and the death stands, which is the weaker of the two bad
 // states -- a stopped delivery with a stray process, rather than a live row
 // nobody retired. The stray process announces itself at its next login.
-async function retireAgentOnOwningDaemon(agentId, reason = null, { retired = true } = {}) {
+async function retireAgentOnOwningDaemon(agentId, reason = null, { retired = true, cause = null } = {}) {
   try {
     if (!agentId || !fleetStore) return false
     const route = await fleetStore.getAgentDaemonRoute?.(agentId)
@@ -2982,7 +2982,7 @@ async function retireAgentOnOwningDaemon(agentId, reason = null, { retired = tru
     // take minutes; borrowing them here would mean a kill hanging for five and
     // a half minutes whenever the daemon is down, which is a worse failure than
     // the one being fixed.
-    await sendDaemonDurable(daemonKey, 'agent-retired', { agent_id: agentId, retired, reason },
+    await sendDaemonDurable(daemonKey, 'agent-retired', { agent_id: agentId, retired, reason, ...(cause ? { cause } : {}) },
       { attemptTimeoutMs: 10_000, totalDeadlineMs: 20_000 })
     return true
   } catch (e) {
@@ -2991,7 +2991,9 @@ async function retireAgentOnOwningDaemon(agentId, reason = null, { retired = tru
   }
 }
 
-async function markAgentDeadAndRetire(agentId, reason = null) {
+// `reason` is a code; `cause` is what the failing operation reported, carried
+// beside it so the daemon's record of the retirement says why.
+async function markAgentDeadAndRetire(agentId, reason = null, { cause = null } = {}) {
   if (!agentId) return
   // Who to tell if a process turns up for this identity afterwards, read
   // BEFORE the death. `markDead` retires the agent's tasks, so the party who
@@ -3024,11 +3026,11 @@ async function markAgentDeadAndRetire(agentId, reason = null) {
   if (noticeOwner) {
     await fleetStore.updateAgentMeta?.(agentId, { retiredNoticeOwner: { id: noticeOwner, reason: reason || null } })
   }
-  await retireAgentOnOwningDaemon(agentId, reason)
+  await retireAgentOnOwningDaemon(agentId, reason, { cause })
   await fleetBroker?.deleteAgentConsumers(agentId)
 }
 
-async function failServerMintShell(agentId, reason) {
+async function failServerMintShell(agentId, reason, { cause = null } = {}) {
   if (!agentId) return
   spawnLibrarian.failPending(agentId, reason || 'launch-failed')
   const shell = await fleetStore.getAgent?.(agentId)
@@ -3050,7 +3052,7 @@ async function failServerMintShell(agentId, reason) {
         task,
         fromAgentId: null,
         toAgentId: handedOffBy,
-        message: `The successor minted to take this task (${agentId}) did not start (${reason || 'mint-launch-failed'}), so the task is back with you.`,
+        message: `The successor minted to take this task (${agentId}) did not start (${reason || 'mint-launch-failed'}${cause ? `: ${cause}` : ''}), so the task is back with you.`,
         eventMetadata: { transfer: true, previous_agent: agentId, handoff_returned: true, reason: reason || 'mint-launch-failed' },
         taskMetadataPatch: { handoff_from: undefined },
       })
@@ -3058,7 +3060,7 @@ async function failServerMintShell(agentId, reason) {
     }
     await fleetStore.retractTask?.(task.id, { retractedBy: 'mint-launch-failed' })
   }
-  await markAgentDeadAndRetire(agentId, reason || 'mint-launch-failed')
+  await markAgentDeadAndRetire(agentId, reason || 'mint-launch-failed', { cause })
   // F3(a): the launch failed server-side — tell the owning daemon so it can
   // examine its mint row now (a live process emits the P1 leaked-alive
   // verdict) rather than waiting for the sweep. Unawaited by design: the
@@ -3582,7 +3584,7 @@ async function performSpawnRelay(caller, msg) {
         }
         if (pendingAgentId && result?.ok === false) {
           if (!isIndeterminateSpawnOutcome(result)) {
-            await failServerMintShell(pendingAgentId, result.code || result.reason || 'launch-failed')
+            await failServerMintShell(pendingAgentId, result.code || result.reason || 'launch-failed', { cause: result.error || null })
           }
         }
         const resolvedAgentId = pendingAgentId || targetAgentId || result?.fleet_id || result?.agent_id || null
@@ -3625,7 +3627,7 @@ async function performSpawnRelay(caller, msg) {
             error: e.message || 'previous daemon RPC execution outcome is indeterminate after process restart; operation was not replayed',
           }
         } else {
-          if (pendingAgentId) await failServerMintShell(pendingAgentId, 'launch-failed')
+          if (pendingAgentId) await failServerMintShell(pendingAgentId, 'launch-failed', { cause: e.message || String(e) })
           const settled = mailboxLibrarian.fail(mailbox.id, e.message || 'launch-failed', {
             reason: e.code || 'launch-failed',
             error: e.message || String(e),
@@ -3655,7 +3657,7 @@ async function performSpawnRelay(caller, msg) {
         }
       }
       if (result?.ok === false && result.reason !== 'spawning') {
-        if (pendingAgentId) await failServerMintShell(pendingAgentId, result.reason || result.error || 'launch-failed')
+        if (pendingAgentId) await failServerMintShell(pendingAgentId, result.reason || 'launch-failed', { cause: result.error || null })
         const settled = mailboxLibrarian.fail(mailbox.id, result.error || result.reason || 'launch-failed', result)
         if (settled) deliverSpawnMailboxCompletion(settled, 'failed', { ...result, error: result.error || result.reason || 'launch-failed' })
         if (settled) deliverSpawnOutcomeFailure(settled, { ...result, error: result.error || result.reason || 'launch-failed' }, pendingAgentId)
@@ -3708,7 +3710,7 @@ async function performSpawnRelay(caller, msg) {
       }
       broadcastState()
     } catch (e) {
-      if (pendingAgentId) await failServerMintShell(pendingAgentId, 'launch-failed')
+      if (pendingAgentId) await failServerMintShell(pendingAgentId, 'launch-failed', { cause: e.message || String(e) })
       const settled = mailboxLibrarian.fail(mailbox.id, e.message || 'launch-failed', {
         reason: e.code || 'launch-failed',
         error: e.message || String(e),

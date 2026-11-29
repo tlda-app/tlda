@@ -2749,6 +2749,7 @@ async function rpcAgentRetired(params = {}) {
   log.info(
     `agent retired: ${facts.friendlyName || agentId} session=${facts.processState?.tmux_session || '(none recorded)'} `
     + `kill=${killed?.already_unavailable ? 'already-absent' : 'sent'}${params.reason ? ` reason=${params.reason}` : ''}`
+    + `${params.cause ? ` cause=${JSON.stringify(String(params.cause))}` : ''}`
   )
   return { ok: true, retired: true, killed }
 }
