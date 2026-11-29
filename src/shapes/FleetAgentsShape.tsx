@@ -21,6 +21,9 @@ import {
 import { fleetAgentsProps } from '../../shared/shapes/fleet-panel-schema.mjs'
 import { Fragment, useState, useCallback, useMemo, useRef, useEffect, memo, forwardRef, useContext, type CSSProperties } from 'react'
 import { sameListItemProps, sortableAgent } from './fleet-agent-list-item'
+import { useHeldOrder } from './held-order'
+
+const agentId = (agent: any) => String(agent.id)
 // @ts-ignore — vanilla JS module
 import { daemonCapabilityFor } from '../fleet/daemon-capabilities.mjs'
 import { Virtuoso } from 'react-virtuoso'
@@ -379,6 +382,9 @@ export function usePillDrag() {
   const editor = useEditor()
   const frame = useFleetInteractionFrame()
   const dragRef = useRef<DragState | null>(null)
+  // True from a press on a name until the drag ends or is cancelled: a person
+  // holding a name, whom the list must not move out from under.
+  const [grabbing, setGrabbing] = useState(false)
   const pendingTouchCleanupRef = useRef<(() => void) | null>(null)
   const heldTouchActionRef = useRef<{ el: HTMLElement; prev: string } | null>(null)
   const directoryTouchCleanupRef = useRef<(() => void) | null>(null)
@@ -401,6 +407,7 @@ export function usePillDrag() {
     restoreHeldTouchAction()
     const drag = dragRef.current
     dragRef.current = null
+    setGrabbing(false)
     cancelWMDrop()
     if (drag?.pillId) {
       // Delete (and so record) before clearing ACTIVE, so the record shows the
@@ -414,6 +421,7 @@ export function usePillDrag() {
 
   const claimActiveDrag = useCallback((initialDrag: DragState) => {
     dragRef.current = initialDrag
+    setGrabbing(true)
 
     // Claim the shared drag coordinator — one global listener pair handles
     // move/up events, eliminating capture-phase registration races.
@@ -483,6 +491,7 @@ export function usePillDrag() {
         restoreHeldTouchAction()
         const drag = dragRef.current
         dragRef.current = null
+        setGrabbing(false)
         if (!drag) return
         if (!drag.started || !drag.pillId) {
           drag.onTap?.(ev)
@@ -596,7 +605,7 @@ export function usePillDrag() {
     claimActiveDrag(initialDrag)
   }, [claimActiveDrag])
 
-  return { startDrag }
+  return { startDrag, grabbing }
 }
 
 
@@ -645,7 +654,9 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     : totals.awake, [agents, frameId, totals.awake])
   const chatAgents = useFleetChatAgents(frameId)
   const tasks = useFleetTasks(frameId)
-  const { startDrag } = usePillDrag()
+  const { startDrag, grabbing } = usePillDrag()
+  // Pointer over the panel: the rows hold their places while it is.
+  const [panelHovered, setPanelHovered] = useState(false)
   const [expandedId, setExpandedId] = useState<string | null>(null)
 
   // Optimistic spawn cards — transient per-device state, not shared.
@@ -1029,9 +1040,14 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   }, [directoryContext, view, orderKeys, tasks, contextPercent, getTasksForAgent])
 
   const [childFoldOverrides, setChildFoldOverrides] = useState<Record<string, boolean>>({})
+  // While the panel is hovered or a name is held, rows keep their places and
+  // their values refresh in place; an explicit sort still reorders at once, and
+  // rows a filter edit adds take their sorted slot. Passive order resumes when
+  // the interaction ends.
+  const shownAgents = useHeldOrder(sortedAgents, panelHovered || grabbing, `${view.sort}:${view.asc}`, agentId)
   const childFolding = useMemo(
-    () => projectFleetAgentDirectoryFolding(sortedAgents, childFoldOverrides, { tasks }),
-    [sortedAgents, childFoldOverrides, tasks],
+    () => projectFleetAgentDirectoryFolding(shownAgents, childFoldOverrides, { tasks }),
+    [shownAgents, childFoldOverrides, tasks],
   )
 
   // Rows are memoized (FleetAgentListItem), so they no longer re-render on every
@@ -1108,6 +1124,8 @@ function FleetAgentsInner({ shape }: { shape: any }) {
       <div
         ref={containerRef}
         className={`fleet-shape fleet-agents-shape${readabilityProfile.faint ? ' fleet-faint' : ''}`}
+        onPointerEnter={() => setPanelHovered(true)}
+        onPointerLeave={() => setPanelHovered(false)}
         style={{
           ...styleVars,
           width: '100%',

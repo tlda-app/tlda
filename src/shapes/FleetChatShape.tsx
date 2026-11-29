@@ -100,6 +100,9 @@ import { dropPillOnTarget, commitRegisteredChatFilterDrop, chatInsertBus, filter
 import { fleetFilterForPillDrop } from './fleet-pill-drop-filter'
 import { agentDisplayLabel, agentExactName, consumePendingVoiceClaim, createFleetShape, isFleetShapeForOwnerKey, nudgeFleetPanelResize, nudgeFleetPanelTranslate } from './fleet-utils'
 import { usePillDrag, type FleetPillDropData } from './FleetAgentsShape'
+import { useHeldOrder } from './held-order'
+
+const filterRowId = (row: { id: string }) => row.id
 import { FleetPanelButtonGroup, type PanelMaximizeControl } from './FleetPanelChrome'
 import { ChatToFile } from './ChatToFile'
 import { ChatComposer, type VoiceTargetHandle } from './ChatComposer'
@@ -10148,7 +10151,11 @@ export function FleetChatFilterMode({
       /* offline or playback session without live fleet server */
     })
   }, [])
-  const filterRows = useMemo(() => sortFleetAgentDirectoryRowsByRecency(getFleetAgentDirectoryRows(choiceAgents)), [choiceAgents])
+  const sortedFilterRows = useMemo(() => sortFleetAgentDirectoryRowsByRecency(getFleetAgentDirectoryRows(choiceAgents)), [choiceAgents])
+  // Open is hovering, for the picker's whole lifetime and on touch screens too:
+  // a person choosing a name must not have it move. Values still refresh; rows a
+  // query or scope change adds take their place in the recency order.
+  const filterRows = useHeldOrder(sortedFilterRows, true, 'picker', filterRowId)
   const awakeChoiceCount = useMemo(() => filterRows.filter(row => !row.dimmed).length, [filterRows])
   const visibleFilterRows = useMemo(() => {
     const q = choiceQuery.trim().toLowerCase()
