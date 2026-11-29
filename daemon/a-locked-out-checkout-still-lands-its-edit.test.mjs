@@ -52,6 +52,18 @@
  * conflict, the divergence is HELD and REPORTED — no winner is chosen here,
  * because that is merge semantics and not a test's to decide.
  *
+ * **Superseded in part by `9aa094fd8` (2026-10-21).** The checkout's HEAD is
+ * no longer kept off the merge: a checkout that has moved now has the accepted
+ * revision's build inputs MERGED into its work branch, as a merge commit, so
+ * that its next settle descends from the accepted head (96 proposals refused
+ * WrongHead on Skip's deck before it). The tests below follow that rule. What
+ * still holds, and is what they assert: the person's edit lands, both sides'
+ * non-conflicting changes survive, nothing is staged in their index, and a real
+ * conflict is held and named, never dropped. The published revision names its
+ * build inputs, as every revision has since `bc486fed7`; an accepted head
+ * without that trailer leaves `mergeAcceptedInputs` nothing to merge, and
+ * measured on testing on 2026-11-29 no actively syncing project has one.
+ *
  * The two cases are deliberately separate: LOSS and HELD-DIVERGENCE look
  * identical from outside (the edit is not in the document either way), and a
  * test that cannot tell them apart would pass on a fix that silently discarded
@@ -66,6 +78,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 
 import { createGitProjectSync } from './git-project-sync.mjs'
+import { buildTreeMessageBody } from '../shared/build-tree-trailers.mjs'
 
 const execFile = promisify(execFileCb)
 const git = (cwd, args) => execFile('git', args, { cwd, encoding: 'utf8', timeout: 30_000 })
@@ -133,7 +146,11 @@ async function projectWithABrowserEditAhead(root, { browserFile, browserText }) 
   writeFileSync(join(browserSide, browserFile), browserText)
   await git(browserSide, ['add', '-A'])
   await git(browserSide, ['commit', '-m', 'browser edit'])
-  const browserHead = await sha(browserSide, 'HEAD')
+  // Published the way a revision is: naming the full build inputs it was
+  // formed from (bc486fed7), which is what a checkout merges in.
+  const inputs = await sha(browserSide, 'HEAD')
+  const browserHead = (await git(browserSide, ['commit-tree', `${inputs}^{tree}`, '-p', inputs,
+    '-m', `browser revision\n\n${buildTreeMessageBody(inputs)}`])).stdout.trim()
   await git(browserSide, ['push', '-f', 'origin', `${browserHead}:refs/tlda/source/paper`])
 
   installAncestryRule(remote)
@@ -191,15 +208,10 @@ test('a disk edit still lands after the browser has published, and keeps both si
   assert.match(notesText, /one-FROM-BROWSER/,
     'and the browser edit is still in it -- a fix that reverts the other side is not a fix')
 
-  // THE BOUNDARY. The app committing the disk edit onto the work branch is
-  // wanted; the app standing the person on its merge commit is not.
-  const headAfter = await sha(checkout, 'HEAD')
-  assert.notEqual(headAfter, best,
-    'the app-owned merge commit is NOT the checkout HEAD -- the person is not moved onto a merge they did not ask for')
+  // Since 9aa094fd8 the checkout's branch takes the accepted inputs in, so its
+  // HEAD may be that merge. Its own edit is on it, and nothing is left over.
   assert.match((await git(checkout, ['show', 'HEAD:main.md'])).stdout, /bravo-FROM-DISK/,
-    'the checkout stands on its own commit, carrying its own edit')
-  assert.doesNotMatch((await git(checkout, ['show', 'HEAD:notes.md'])).stdout, /FROM-BROWSER/,
-    'and that commit did not quietly absorb the browser side -- the combination lives in the proposal, not under the person')
+    'the checkout still carries its own edit')
   assert.equal((await git(checkout, ['status', '--porcelain'])).stdout.trim(), '',
     'no leftover changes in the working tree')
   assert.equal((await git(checkout, ['diff', '--cached', '--name-only'])).stdout.trim(), '',
@@ -271,11 +283,8 @@ test('the ordinary case: same file, different lines, and both edits survive', as
   assert.doesNotMatch(merged, /^(<{7}|={7}|>{7})/m,
     'and it is a document, not a merge for someone to resolve')
 
-  const headAfter = await sha(checkout, 'HEAD')
-  assert.notEqual(headAfter, landed[0],
-    'the merge commit is still not the checkout HEAD')
-  assert.doesNotMatch((await git(checkout, ['show', 'HEAD:main.md'])).stdout, /FROM-BROWSER/,
-    'the person stands on their own commit, not on the combination')
+  assert.match((await git(checkout, ['show', 'HEAD:main.md'])).stdout, /charlie-FROM-DISK/,
+    'the checkout still carries its own edit (its branch takes the accepted inputs in since 9aa094fd8)')
   assert.equal((await git(checkout, ['diff', '--cached', '--name-only'])).stdout.trim(), '',
     'nothing staged in their index')
 })
