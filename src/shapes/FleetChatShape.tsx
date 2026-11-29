@@ -2273,19 +2273,54 @@ function collapseControlY(control: HTMLElement | null): number | null {
   return control.getBoundingClientRect().top - scroller.getBoundingClientRect().top
 }
 
+// Every open card floats its own control, and a chat can hold many open cards
+// in each of many open panels. Placed one card at a time, each read of the
+// painted boxes paid for the `top` the card before it had just written: one
+// forced layout per card per frame, which locked Skip's tab with 23 panels
+// open. So placements are queued, and one pass reads every queued card before
+// it writes any of them.
+type FloatingPlacement = () => (() => void) | null
+const pendingPlacements = new Set<FloatingPlacement>()
+let placementFrame = 0
+let placementMicrotask = false
+function flushPlacements() {
+  placementFrame = 0
+  placementMicrotask = false
+  const queued = [...pendingPlacements]
+  pendingPlacements.clear()
+  const writes: Array<() => void> = []
+  for (const read of queued) {
+    const write = read()
+    if (write) writes.push(write)
+  }
+  for (const write of writes) write()
+}
+function queuePlacement(read: FloatingPlacement, now = false) {
+  pendingPlacements.add(read)
+  // Mounting: every card mounted by one commit is placed together, before the
+  // browser paints the commit.
+  if (now) {
+    if (!placementMicrotask) {
+      placementMicrotask = true
+      queueMicrotask(() => { if (placementMicrotask) flushPlacements() })
+    }
+    return
+  }
+  if (!placementFrame) placementFrame = requestAnimationFrame(flushPlacements)
+}
+
 function useFloatingCollapse(host: HTMLElement) {
   const ref = useRef<HTMLButtonElement>(null)
   useLayoutEffect(() => {
     const scroller = foldScroller(host)
     if (!scroller) return
-    let frame = 0
-    const place = () => {
-      frame = 0
+    // Reads only; the write it returns runs after every queued card is read.
+    const place: FloatingPlacement = () => {
       const btn = ref.current
       // Hidden while the middle is closed, and there is nothing to float then.
-      if (!btn || btn.offsetParent === null) return
+      if (!btn || btn.offsetParent === null) return null
       const shell = btn.closest('.semantic-operation-expanded-shell') as HTMLElement | null
-      if (!shell) return
+      if (!shell) return null
       const shellRect = shell.getBoundingClientRect()
       const scrollerRect = scroller.getBoundingClientRect()
       // The control is rotated, so its painted height is its layout WIDTH. Use
@@ -2297,10 +2332,11 @@ function useFloatingCollapse(host: HTMLElement) {
       const lo = painted / 2
       const hi = Math.max(shellRect.height - painted / 2, lo)
       const centre = Math.min(Math.max(middle - shellRect.top, lo), hi)
-      btn.style.top = `${Math.round(centre - btn.offsetHeight / 2)}px`
+      const top = `${Math.round(centre - btn.offsetHeight / 2)}px`
+      return btn.style.top === top ? null : () => { btn.style.top = top }
     }
-    const schedule = () => { if (!frame) frame = requestAnimationFrame(place) }
-    place()
+    const schedule = () => queuePlacement(place)
+    queuePlacement(place, true)
     scroller.addEventListener('scroll', schedule, { passive: true })
     // The card grows when the thread body arrives and when the middle opens,
     // and neither of those is a scroll. Opening the middle is a class toggle
@@ -2312,7 +2348,7 @@ function useFloatingCollapse(host: HTMLElement) {
     return () => {
       scroller.removeEventListener('scroll', schedule)
       observer.disconnect()
-      if (frame) cancelAnimationFrame(frame)
+      pendingPlacements.delete(place)
     }
   }, [host])
   return ref

@@ -235,7 +235,16 @@ function useHudPanelChrome(editor: Editor) {
     for (const event of ['pointerover', 'pointerout']) owner.addEventListener(event, pointerChanged, true)
     for (const event of ['focusin', 'focusout']) owner.addEventListener(event, schedule, true)
     window.addEventListener('resize', scheduleContext)
-    window.addEventListener('scroll', schedule, true)
+    // Only a scroll of the document or of a box that contains the anchor can
+    // move it. Every chat log's scroll reaches this capture listener, and
+    // measuring every panel's chrome for each of them was a forced layout per
+    // open panel per scrolled frame in Skip's tab (23 panels).
+    const scrolled = (event: Event) => {
+      const target = event.target
+      if (target instanceof Node && !target.contains(anchor)) return
+      schedule()
+    }
+    window.addEventListener('scroll', scrolled, true)
     window.visualViewport?.addEventListener('resize', schedule)
     window.visualViewport?.addEventListener('scroll', schedule)
     measure()
@@ -250,7 +259,7 @@ function useHudPanelChrome(editor: Editor) {
       for (const event of ['pointerover', 'pointerout']) owner.removeEventListener(event, pointerChanged, true)
       for (const event of ['focusin', 'focusout']) owner.removeEventListener(event, schedule, true)
       window.removeEventListener('resize', scheduleContext)
-      window.removeEventListener('scroll', schedule, true)
+      window.removeEventListener('scroll', scrolled, true)
       window.visualViewport?.removeEventListener('resize', schedule)
       window.visualViewport?.removeEventListener('scroll', schedule)
     }
