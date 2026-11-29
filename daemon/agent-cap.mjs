@@ -184,9 +184,30 @@ export function createAgentCapGate({
         await stopAndVerify(`${operation} failed before its harness was observed.${probeError ? ` Census failed: ${probeError}.` : ''}`)
       }
     }
+    // One session holds at most one starting or retained reservation. A
+    // retained slot names a session whose cleanup could not be verified; a
+    // second launch into that session can only fail the same way and would
+    // hold a second slot for the same pane, so it is refused before it starts.
+    function claimSession(session) {
+      for (const other of inFlight) {
+        if (other === slot || other.session !== session || !(other.retained || other.starting)) continue
+        throw Object.assign(new Error(
+          `${operation} refused: tmux session ${session} already holds a cap reservation from `
+          + `${other.operation} ${other.name || '(unnamed)'}`
+          + (other.retained
+            ? ` whose termination could not be verified (${other.retainedReason}). It is released when a census shows `
+              + `${other.paneId ? `pane ${other.paneId}` : `session ${session}`} gone.`
+            : ' that is still starting.'),
+        ), { code: 'launch-session-reserved' })
+      }
+      slot.session = session
+    }
     return {
-      setSession: session => { slot.session = session },
-      markStarting: session => { slot.session = session; slot.starting = true },
+      setSession: claimSession,
+      markStarting: session => { claimSession(session); slot.starting = true },
+      // The launcher declined without creating or respawning a pane, so this
+      // launch owns nothing in the session and has nothing to terminate.
+      markNotStarted: () => { if (!slot.paneId) slot.starting = false },
       setPane: paneId => { slot.paneId = paneId; slot.starting = true },
       release: () => underAdmissionLock(() => { if (!slot.retained) inFlight.delete(slot) }),
       accountForFailure,

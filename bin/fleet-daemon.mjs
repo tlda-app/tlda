@@ -2246,6 +2246,7 @@ const wakeMint = createDaemonWakeCore({
       },
       onBeforeProcessStart: ({ tmuxSession }) => slot?.markStarting(tmuxSession),
       onProcessCreated: ({ paneId }) => slot?.setPane(paneId),
+      onProcessNotStarted: () => slot?.markNotStarted(),
     })
     facts = {
       ...facts,

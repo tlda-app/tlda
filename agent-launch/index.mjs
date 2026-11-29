@@ -530,6 +530,9 @@ async function spawnPreparedCommand(params, spawnFn, cleanupCommand, ...args) {
     // spawnTmux records the pane as soon as it creates/respawns it, including
     // when later setup throws. Cleanup may target only that observed pane.
     if (report.paneId) params.onProcessCreated?.({ tmuxSession: args[0], paneId: report.paneId })
+    // spawnTmux returns false only when it declined: the session already has
+    // a live pane, or respawning its dead pane failed. Neither created a process.
+    else if (launched === false) params.onProcessNotStarted?.({ tmuxSession: args[0] })
     if (!launched) cleanupCommand?.()
   }
 }

@@ -453,3 +453,53 @@ test('the legacy spawn hook releases on an early validation return or exception'
   await assert.rejects(launcher.handlers.spawn({ name: 'throwing' }), /project read failed/)
   assert.equal(released, 2)
 })
+
+test('a session holding a retained reservation refuses a second launch instead of leaking another slot', async () => {
+  const state = { probed: true, names: [], uncertain: [], panesProbed: true, paneIds: ['%43'], sessionNames: ['fleet-uncertain'] }
+  const terminated = []
+  const gate = createAgentCapGate({
+    readCap: () => 3, runtimeTimeoutMs: 1, probe: async () => state,
+    terminate: async ownership => { terminated.push(ownership); return { confirmedGone: false, reason: 'tmux verification timed out' } },
+  })
+  const launchInto = (name, session) => gate.run('wake', { name }, async slot => {
+    slot.markStarting(session)
+    slot.setPane('%43')
+    throw new Error('harness exited during startup')
+  })
+  await assert.rejects(launchInto('first', 'fleet-uncertain'), error => error.reservationRetained === true)
+  for (let attempt = 0; attempt < 5; attempt++) {
+    await assert.rejects(launchInto(`again-${attempt}`, 'fleet-uncertain'), error => {
+      assert.equal(error.code, 'launch-session-reserved')
+      assert.match(error.message, /tmux session fleet-uncertain already holds a cap reservation from wake first/)
+      assert.match(error.message, /termination could not be verified \(tmux verification timed out\)/)
+      assert.match(error.message, /released when a census shows pane %43 gone/)
+      return true
+    })
+  }
+  assert.equal(terminated.length, 1, 'a refused launch created nothing and asks for no termination')
+  // One slot is held for the one retained session; the other two remain.
+  const a = await gate.reserve('mint', { name: 'a' })
+  const b = await gate.reserve('mint', { name: 'b' })
+  await assert.rejects(gate.reserve('mint', { name: 'c' }), error => error.code === 'cap-refused')
+  await a.release()
+  await b.release()
+})
+
+test('a launch the launcher declined owns nothing and frees its slot', async () => {
+  const terminated = []
+  const gate = createAgentCapGate({
+    readCap: () => 1, runtimeTimeoutMs: 1,
+    probe: async () => ({ probed: true, names: [], uncertain: [], panesProbed: true, paneIds: ['%7'], sessionNames: ['fleet-bare'] }),
+    terminate: async ownership => { terminated.push(ownership); return { confirmedGone: false, reason: 'not owned' } },
+  })
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await assert.rejects(gate.run('wake', { name: 'bare' }, async slot => {
+      slot.markStarting('fleet-bare')
+      slot.markNotStarted()
+      throw new Error('wake declined to replace it')
+    }), /wake declined to replace it/)
+  }
+  assert.deepEqual(terminated, [])
+  const after = await gate.reserve('mint', { name: 'after' })
+  await after.release()
+})

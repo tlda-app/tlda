@@ -348,6 +348,7 @@ export function createDaemonMintCore({
         },
         onBeforeProcessStart: ({ tmuxSession }) => slot?.markStarting?.(tmuxSession),
         onProcessCreated: ({ paneId }) => slot?.setPane?.(paneId),
+        onProcessNotStarted: () => slot?.markNotStarted?.(),
       }).catch(async error => {
         // A launch whose session was killed under it fails on its own terms
         // (an agy kickoff reports wake-settle-timeout against the vanished

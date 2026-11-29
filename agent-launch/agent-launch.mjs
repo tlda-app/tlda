@@ -455,6 +455,7 @@ export function createAgentLauncher({
             slot?.markStarting?.(tmuxSession)
           },
           onProcessCreated: ({ paneId }) => slot?.setPane?.(paneId),
+          onProcessNotStarted: () => slot?.markNotStarted?.(),
         })
       } catch (e) {
         if (shouldWriteLedgerRow) await permissionLedger.markDead(preallocatedAgentId).catch(() => {})
