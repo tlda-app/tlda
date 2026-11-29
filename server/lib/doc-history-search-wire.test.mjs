@@ -80,7 +80,7 @@ function request(ws, id, type, payload) {
 // A server with the project, its shadow history, and (when `index`) that
 // history in the document index. Everything lives in one temp directory
 // outside the checkout, its config included.
-async function withServer({ index, projectAgent = false, competition = false }, fn) {
+async function withServer({ index, projectAgent = false, competition = false, staleDiskFile = false }, fn) {
   const dir = mkdtempSync(join(tmpdir(), 'tlda-doc-history-wire-'))
   const configDir = join(dir, 'config')
   mkdirSync(configDir)
@@ -93,6 +93,10 @@ async function withServer({ index, projectAgent = false, competition = false }, 
   mkdirSync(join(projectDir, 'source', 'decks'), { recursive: true })
   writeFileSync(join(projectDir, 'project.json'), JSON.stringify({ name: PROJECT, title: PROJECT, format: 'quarto', mainFile: DECK, createdAt: '2026-11-10T16:00:00.000Z' }))
   writeFileSync(join(projectDir, 'source', DECK), DECK_V2)
+  // A file left in the live source tree that no build committed: on testing
+  // (2026-11-29) such files are served from the disk fallback with no source
+  // revision, and the head manifest does not list them.
+  if (staleDiskFile) writeFileSync(join(projectDir, 'source', 'stale-notes.md'), 'The potential outcome distributions, in a file no build committed.\n')
   const repo = join(projectDir, 'shadow-repo')
   mkdirSync(repo)
   execFileSync('git', ['init', '-q'], { cwd: repo })
@@ -304,9 +308,10 @@ async function assertPlainSearchUnchanged(ws) {
   }
 }
 
-// The expectation is today's answer: with no index the same search gives it.
-test('CONTROL: with no index, the plain search answers the pinned rows', { timeout: 180_000 }, async () => {
-  await withServer({ index: false }, assertPlainSearchUnchanged)
+// The documents are what the builds committed. A disk scan answered the
+// stale file as well; the index never held it.
+test('a file in the live source tree that no build committed is not a document', { timeout: 180_000 }, async () => {
+  await withServer({ index: true, staleDiskFile: true }, assertPlainSearchUnchanged)
 })
 
 test('a plain search with no `type:` is unchanged by the index', { timeout: 180_000 }, async () => {

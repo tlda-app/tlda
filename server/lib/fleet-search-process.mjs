@@ -74,4 +74,6 @@ process.on('disconnect', () => {
   process.exit(0)
 })
 
-process.send?.({ kind: 'ready' })
+// The index file this child reads and feeds, so the document search reads the
+// same one rather than re-deriving the fleet store's default path.
+process.send?.({ kind: 'ready', docHistoryPath: docHistory.dbPath })

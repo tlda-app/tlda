@@ -10451,7 +10451,10 @@ async function dispatchFleetWsMessage(ws, msg) {
         // own fields rather than in the filter AST, so nothing else applies them
         // here — a `since: 1d` header sat over rows from weeks earlier. Bounding
         // in the store also means an out-of-window project costs no file reads.
+        // The search child names the doc-history.db it feeds when it starts.
+        if (!fleetSearchStore.docHistoryPath) await fleetSearchStore.ready()
         let documentRows = await applyRowFilters(await searchProjectContent(msg.query || '', {
+          docHistoryPath: fleetSearchStore.docHistoryPath,
           limit: msg.limit || 50,
           currentProject: msg.currentProject || null,
           projectFilter,
