@@ -170,7 +170,11 @@ test('a symlink pointing OUT of the repository ships nothing and does not wedge 
     `nothing from outside the repository was carried in (saw ${JSON.stringify(paths)})`)
 })
 
-test('link-time filtering refuses a closure member absent from the immutable tree', async () => {
+// Filtering to the closure used to happen at link time, by rewriting the branch
+// (`standOnWorkBranch({ refilter: true })`). d9986078f deliberately removed that:
+// a link leaves the branch whole, and the closure is cut as a revision by every
+// settle (filteredProjectCommit). The refusal is the same check, on that path.
+test('filtering to the closure refuses a member absent from the immutable tree', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-immutable-link-check-'))
   const { remote, checkout } = await repoWithASymlinkedFigureDir(root)
 
@@ -197,7 +201,7 @@ test('link-time filtering refuses a closure member absent from the immutable tre
   })
 
   await assert.rejects(
-    () => sync.standOnWorkBranch({ refilter: true }),
+    () => sync.submitCurrent(),
     /immutable closure member is absent: scratch\/book\/figs\/plot\.png/,
   )
   const refs = (await git(remote, ['for-each-ref', '--format=%(objectname)', 'refs/tlda/proposals/'])).stdout.trim()
