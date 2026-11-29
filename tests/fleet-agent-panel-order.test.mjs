@@ -66,11 +66,11 @@ test('each column orders by what it shows, and blank cells sort last in either d
   assert.deepEqual(order('active', true), ['d', 'c', 'a', 'b'])
 })
 
-test('equal displayed activity buckets keep their order until an agent enters a new one', () => {
+test('Active order is the activity time the label shows, whatever bucket or entry time a row carries', () => {
   const row = (id, ts, band = 'now', entered = ts) => ({ id, _ts: ts, _band: band, _bandEnteredAt: entered })
-  const enteredLater = row('later', 100, 'now', 300)
-  assert.ok(agentPanelActivityOrder(enteredLater, row('b', 200)) < 0, 'same-bucket entry order is preserved')
-  assert.ok(agentPanelActivityOrder(row('older', 10, '1m', 500), row('b', 200)) > 0, 'different buckets use recency, not entry time')
+  assert.ok(agentPanelActivityOrder(row('later', 100, 'now', 300), row('b', 200)) > 0, 'when a row entered its bucket does not decide')
+  assert.ok(agentPanelActivityOrder(row('newer', 300, '1m'), row('b', 200)) < 0, 'newer activity sorts first')
+  assert.equal(Math.sign(agentPanelActivityOrder(row('x', 5), row('y', 5))) || 0, 0, 'equal times tie, and agentPanelColumnOrder breaks it by id')
 })
 
 test('the project an agent is labelled with', () => {

@@ -775,7 +775,7 @@ export function sortFleetAgentDirectoryRows(rows: FleetAgentDirectoryRowModel[])
 
 export function sortFleetAgentDirectoryRowsByRecency(rows: FleetAgentDirectoryRowModel[]): FleetAgentDirectoryRowModel[] {
   return [...rows].sort((a, b) =>
-    b.lastActiveAt - a.lastActiveAt || a.displayName.localeCompare(b.displayName)
+    b.lastActiveAt - a.lastActiveAt || a.displayName.localeCompare(b.displayName) || a.id.localeCompare(b.id)
   )
 }
 

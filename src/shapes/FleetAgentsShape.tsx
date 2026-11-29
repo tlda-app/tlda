@@ -996,41 +996,23 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     return matches.length > 0 ? matches : []
   }, [activeTasks])
 
-  // Per-agent state for the "Active" sort: the agent's current *displayed* time
-  // bucket ("now"/"1m"/"2m"/…) and WHEN it entered it. The Active sort is a stable
-  // sort keyed on that displayed bucket — agents in the same bucket keep their
-  // order (no reshuffling while everyone reads "now"), and an agent only moves
-  // when its displayed value actually ticks over, jumping to the TOP of the new
-  // bucket.
-  const bandStateRef = useRef<Map<string, { band: string; enteredAt: number }>>(new Map())
   // Each agent's sortable copy, kept while its row object and bucket are the same.
   const sortableRef = useRef<WeakMap<object, any>>(new WeakMap())
 
   const contextPercent = useFleetContext(null, frameId)
 
   const sortedAgents = useMemo(() => {
-    const now = Date.now()
-    const liveIds = new Set<string>()
     const list: any[] = []
     for (const a of directoryContext.agents) {
       // The same time the Active column shows (toFleetAgentDirectoryRow).
       const raw = a.last_active || a.last_seen || a.registered_at
       const parsed = raw ? new Date(raw).getTime() : 0
       const ts = Number.isFinite(parsed) ? parsed : 0
-      // The band IS the displayed time bucket — same value the row shows.
+      // The displayed time bucket: it decides when the row's copy is renewed,
+      // not where the row sorts (agentPanelActivityOrder reads `ts`).
       const band = formatFleetAgentRelativeTime(ts)
-      liveIds.add(a.id)
-      const prev = bandStateRef.current.get(a.id)
-      if (!prev) {
-        bandStateRef.current.set(a.id, { band, enteredAt: ts })
-      } else if (prev.band !== band) {
-        bandStateRef.current.set(a.id, { band, enteredAt: band === 'now' ? Math.max(now, ts) : ts })
-      }
-      const enteredAt = bandStateRef.current.get(a.id)!.enteredAt
-      list.push(sortableAgent(sortableRef.current, a, ts, band, enteredAt))
+      list.push(sortableAgent(sortableRef.current, a, ts, band, ts))
     }
-    // Drop state for agents that have left the list so the map doesn't grow.
-    for (const id of bandStateRef.current.keys()) if (!liveIds.has(id)) bandStateRef.current.delete(id)
     const taskOf = (agent: any) => {
       const task = getTasksForAgent(agent.id)[0]
       if (!task) return null

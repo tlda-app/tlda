@@ -41,12 +41,17 @@ export function agentPanelSortDescription(view: Pick<AgentPanelView, 'sort' | 'a
   }
 }
 
-type ActivityOrderAgent = { id: string; _band: string; _ts: number; _bandEnteredAt: number }
+type ActivityOrderAgent = { id: string; _ts: number }
 
-/** Keep equal displayed activity buckets stable until an agent enters a new one. */
+/**
+ * The Active column's order: the timestamp its recency label shows, and only
+ * that. It used to key on when an agent entered its displayed bucket, stamped
+ * with the client clock whenever the list was recomputed, so an update to some
+ * other agent could re-bucket two rows and swap them. Ties fall to the id
+ * (agentPanelColumnOrder), so the order is total and nothing else moves a row.
+ */
 export function agentPanelActivityOrder(a: ActivityOrderAgent, b: ActivityOrderAgent, direction = -1): number {
-  if (a._band !== b._band) return direction * (a._ts - b._ts)
-  return direction * (a._bandEnteredAt - b._bandEnteredAt) || direction * (a._ts - b._ts)
+  return direction * (a._ts - b._ts)
 }
 
 /** What each column shows for an agent, as its sort reads it. Empty means the cell is blank. */
