@@ -79,7 +79,15 @@ export function seatUsageSummary(usage, now = Date.now()) {
   if (usage.status !== 'ok' && usage.status !== 'exhausted') {
     return { exhausted: false, known: false, text: 'usage unknown', detail: usage.reason || 'usage unknown' }
   }
-  const windows = Array.isArray(usage.windows) ? usage.windows : []
+  const read = Array.isArray(usage.windows) ? usage.windows : []
+  // A window whose reset time has passed says nothing about the seat now: its
+  // allowance has come back since the reading. When that leaves an exhausted
+  // reading with no exhausted window (or any reading with no window), the seat
+  // reads as unknown, which never refuses a mint, until it is read again.
+  const windows = read.filter(w => !(Number.isFinite(w?.resetsAtMs) && w.resetsAtMs <= now))
+  if (windows.length < read.length && (usage.status === 'exhausted' ? !windows.some(w => w.usedPercent >= 100) : !windows.length)) {
+    return { exhausted: false, known: false, text: 'usage unknown', detail: 'the last reading is past its reset time; it is being read again' }
+  }
   const tightest = windows.reduce((worst, w) => (!worst || w.usedPercent > worst.usedPercent ? w : worst), null)
   const reset = tightest?.resetsAtMs ? ` · resets in ${untilText(tightest.resetsAtMs, now)}` : ''
   const left = tightest ? `${Math.max(0, Math.round(100 - tightest.usedPercent))}% left${windows.length > 1 ? ` (${tightest.name})` : ''}` : 'no usage this window'

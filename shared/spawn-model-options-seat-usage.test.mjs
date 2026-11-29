@@ -78,3 +78,16 @@ test('the Mint UI\'s request asks the daemon for usage, and only when asked', as
   await resolveFreshSpawnAvailabilityModels(common)
   assert.deepEqual(sent.map(p => p.usage ?? false), [true, false], JSON.stringify(sent))
 })
+
+test('a reading past its reset time never refuses: the window it was exhausted in has come back', () => {
+  const NOW = Date.parse('2026-11-29T12:00:00Z')
+  const exhausted = resetsAtMs => ({ status: 'exhausted', windows: [{ name: 'weekly', usedPercent: 100, resetsAtMs }, { name: '5h', usedPercent: 40, resetsAtMs: NOW + 3_600_000 }] })
+  assert.ok(seatMintVerdict(exhausted(NOW + 60_000), { now: NOW }).refuse, 'before its reset it refuses')
+  const after = seatUsageSummary(exhausted(NOW - 60_000), NOW)
+  assert.deepEqual([after.known, after.exhausted, after.detail], [false, false, 'the last reading is past its reset time; it is being read again'])
+  assert.equal(seatMintVerdict(exhausted(NOW - 60_000), { now: NOW }), null, 'after its reset it is unknown: no refusal')
+  // An ok reading only drops its past windows; the rest still count.
+  const low = { status: 'ok', windows: [{ name: 'weekly', usedPercent: 99, resetsAtMs: NOW - 1 }, { name: '5h', usedPercent: 95, resetsAtMs: NOW + 3_600_000 }] }
+  assert.equal(seatUsageSummary(low, NOW).leftPercent, 5)
+  assert.match(seatMintVerdict(low, { now: NOW }).warn, /seat is low \(5% left/)
+})
