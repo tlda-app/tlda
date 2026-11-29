@@ -291,35 +291,43 @@ test('a projection requires its declared owner in the same checkout', async t =>
   }), /bound to another checkout/)
 })
 
-test('a projection revision descends from its accepted filtered head', async t => {
-  const root = mkdtempSync(join(tmpdir(), 'tlda-projection-revision-'))
+// A projection is cut from its owner's revision, and since 771b33556 a qmd
+// owner's revision carries only its own closure. So a projection carries only
+// what its owner's closure reaches: a deck the book includes projects, and one
+// it does not is refused by name. No live binding projects outside its owner's
+// closure, as of 2026-11-29 (0 of 79 testing bindings have a source owner).
+async function bookAndDeck(t, root, bookText) {
   const checkout = join(root, 'shared')
-  const remotes = {
-    book: join(root, 'book.git'),
-    deck: join(root, 'deck.git'),
-  }
+  const remotes = { book: join(root, 'book.git'), deck: join(root, 'deck.git') }
   await git(root, ['init', '--bare', remotes.book])
   await git(root, ['init', '--bare', remotes.deck])
   await git(root, ['init', '-b', 'main', checkout])
   await git(checkout, ['config', 'user.name', 'fixture'])
   await git(checkout, ['config', 'user.email', 'fixture@example.test'])
-  writeFileSync(join(checkout, 'book.qmd'), '# Book\n')
+  writeFileSync(join(checkout, 'book.qmd'), bookText)
   await import('node:fs').then(fs => fs.promises.mkdir(join(checkout, 'decks')))
   writeFileSync(join(checkout, 'decks', 'probability.qmd'), '# Probability\n')
   await git(checkout, ['add', '-A'])
   await git(checkout, ['commit', '-m', 'base'])
-
-  const manager = managerOver(t, root, { remoteUrlFor: project => remotes[project] })
+  // Admission is confirmed, as the daemon's server callback does: the watcher's
+  // settle and the explicit submit can both publish one revision, and a second
+  // push of an existing immutable proposal is then confirmed rather than failed.
+  const admitted = []
+  const manager = managerOver(t, root, { remoteUrlFor: project => remotes[project], onProposalSubmitted: async event => { admitted.push(event) } })
   manager.bindSource('book', checkout, { documentRoots: ['book.qmd'] })
   manager.bindSource('deck', checkout, { sourceOwner: 'book', documentRoots: ['decks/probability.qmd'] })
   await manager.sync([{ name: 'book', mainFile: 'book.qmd' }, { name: 'deck', mainFile: 'decks/probability.qmd' }])
   await manager.standOnWorkBranch('book')
-
   const acceptedTree = (await git(checkout, ['rev-parse', 'HEAD^{tree}'])).stdout.trim()
   const acceptedProjection = (await git(checkout, ['commit-tree', acceptedTree, '-m', 'accepted projection'])).stdout.trim()
   await git(checkout, ['push', '-q', remotes.deck, `${acceptedProjection}:refs/tlda/source/deck`])
-
   writeFileSync(join(checkout, 'decks', 'probability.qmd'), '# Probability\n\nEdited\n')
+  return { checkout, remotes, manager, acceptedProjection }
+}
+
+test('a projection of a deck its owner includes descends from its accepted filtered head', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-projection-revision-'))
+  const { checkout, remotes, manager, acceptedProjection } = await bookAndDeck(t, root, '# Book\n\n{{< include decks/probability.qmd >}}\n')
   const submitted = await manager.submit('book')
   await manager.closeAll()
 
@@ -331,6 +339,16 @@ test('a projection revision descends from its accepted filtered head', async t =
   assert.match((await git(checkout, ['ls-tree', '-r', '--name-only', projectionProposal])).stdout, /^decks\/probability\.qmd$/m)
   assert.equal((await git(checkout, ['branch', '--list', 'tlda/deck'])).stdout.trim(), '',
     'the projection creates no work branch')
+})
+
+test('a projection of a deck outside its owner\'s closure is refused by name', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-projection-outside-'))
+  const { remotes, manager } = await bookAndDeck(t, root, '# Book\n')
+  await assert.rejects(() => manager.submit('book'),
+    /deck: none of its documents is on the branch \(decks\/probability\.qmd not found\)/)
+  await manager.closeAll()
+  assert.equal((await git(remotes.deck, ['for-each-ref', '--format=%(objectname)', 'refs/tlda/proposals/'])).stdout.trim(), '',
+    'nothing was published for the deck')
 })
 
 test('THE SILENT FAILURE the rejection prevents: the second project never syncs', async () => {
