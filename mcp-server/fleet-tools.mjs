@@ -7976,6 +7976,24 @@ async function deliverTerminalNotice(harness, content, hold, meta = {}) {
       if (await waitingForTypist(harness, composerEmpty, hold, {
         inspectDetached: ordinaryAgy, observeAttached: value => { attached = value; },
       })) return 'hold';
+      // Detached, a notice is delivered without waiting for the composer
+      // (Skip, chat#10379712). It is never submitted on top of text already
+      // there: Enter would send that text too, and it is not ours to send. The
+      // notice is reported undelivered, so the broker's bounded retry and the
+      // unread mail are what remain.
+      if (harness === 'agy' && !attached && !ordinaryAgy) {
+        let held = null;
+        try { held = agyComposerText(await tmuxCapturePaneStyled(session)); } catch {
+          // Unread composer: no observed text to protect; delivery proceeds as before.
+          held = null;
+        }
+        if (held && held.trim()) {
+          const tail = held.trim().slice(-300);
+          logEvent({ type: 'notice-not-submitted', harness, tmuxSession: session, reason: 'composer-holds-text', composerTail: tail, eventIds: meta.eventIds ?? null, brokerSeq: hold.seq ?? null, text: line });
+          process.stderr.write(`[fleet-channel] agy notice in ${session}: not submitted, because the composer already holds text this notice did not type: ${JSON.stringify(tail)}\n`);
+          return false;
+        }
+      }
       // Count copies before the write so finishAttachedNotice can recognize
       // a notice the harness takes between reads.
       if (attached) {

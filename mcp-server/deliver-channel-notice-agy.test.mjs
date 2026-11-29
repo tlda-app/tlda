@@ -226,8 +226,10 @@ test('a long notification shown collapsed is confirmed by its placeholder', { sk
 })
 
 // Text already in the composer (a stray character, a draft) does not hold
-// a notice back: it is pasted after the text and submitted with it.
-test('a notification is submitted even when the composer already holds text', { skip: skipWithoutTmux }, async () => {
+// a notice back, and is not sent with it either: Enter would submit that text
+// too. The notice is reported undelivered, so the broker's bounded retry and
+// the unread mail remain, and the text is left exactly where it was.
+test('a notification is not submitted on top of text already in the composer', { skip: skipWithoutTmux }, async () => {
   const session = `agy-notice-occupied-${process.pid}`
   execFileSync('tmux', [
     'new-session', '-d', '-s', session,
@@ -237,9 +239,11 @@ test('a notification is submitted even when the composer already holds text', { 
   try {
     await withEnv('agy', session, async () => {
       const delivered = await deliverChannelNotice(NOTICE, { event_type: 'chat' })
-      assert.equal(delivered, true)
+      assert.equal(delivered, false)
     })
-    assert.match(capture(session), new RegExp(`${PANE_MARKER}.*agy channel notice`))
+    const pane = capture(session)
+    assert.doesNotMatch(pane, new RegExp(PANE_MARKER), pane)
+    assert.match(pane, /^> leftover draft\s*$/m, pane)
   } finally {
     killPane(session)
   }
