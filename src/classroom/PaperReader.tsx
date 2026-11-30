@@ -186,7 +186,9 @@ function PaperPages({ paper, recenter }: { paper: Paper; recenter: boolean }) {
     // A claim whose block declares one Lean endpoint opens its interface;
     // its source is one step further. Any other block opens its source.
     const card: CardKey = { page: page.file, path: entry.path, line: entry.startLine, endLine: entry.endLine, label: entry.label }
-    void (entry.check?.name ? openInterface(editor, paper, pages, { ...card, view: 'interface' }, { recenter }) : openCard(editor, paper, pages, card, { recenter }))
+    // Either card returns to where the reader was: an interface takes the
+    // camera itself, and a source opened directly is given it here.
+    void (entry.check?.name ? openInterface(editor, paper, pages, { ...card, view: 'interface' }, { recenter }) : openCard(editor, paper, pages, card, { recenter, returnCamera: editor.getCamera() }))
       .then(() => keep(editor, paper)).catch(failure => setRefused(current => ({ ...current, [key]: (failure as Error).message })))
   }, [editor, paper, pages, recenter])
   // Source takes the interface's place: one step deeper, where the reader is
