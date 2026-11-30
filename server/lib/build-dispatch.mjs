@@ -302,6 +302,54 @@ export function isViewedFromViewing(viewingEntries, project) {
   return false
 }
 
+/**
+ * What the viewing presence held for `project` when a build's viewed verdict
+ * was taken: how many open connections report anything, how many of them name
+ * the project, and how long ago the freshest of those reported. The verdict
+ * itself (isViewedFromViewing) answers yes or no; this says why, so a build
+ * left in background while someone reads its project shows which half failed:
+ * no report naming it, a report older than the lease, or a fresh report the
+ * verdict ignored.
+ */
+export function viewingEvidence(viewingEntries, project, now = Date.now()) {
+  let connections = 0
+  let naming = 0
+  let freshestAgeMs = null
+  for (const [, context] of viewingEntries || []) {
+    connections += 1
+    if (context?.doc !== project) continue
+    naming += 1
+    if (!Number.isFinite(context.updatedAt)) continue
+    const age = now - context.updatedAt
+    if (freshestAgeMs === null || age < freshestAgeMs) freshestAgeMs = age
+  }
+  return { connections, naming, freshestAgeMs }
+}
+
+export function describeViewingEvidence(project, evidence) {
+  if (!evidence) return 'viewing presence unavailable to the scheduler'
+  const { connections, naming, freshestAgeMs } = evidence
+  if (naming === 0) return `none of ${connections} open viewing connection(s) name ${project}`
+  const age = freshestAgeMs === null ? 'with no report time' : `freshest reported ${(freshestAgeMs / 1000).toFixed(1)}s ago`
+  return `${naming} of ${connections} open viewing connection(s) name ${project}, ${age} (lease ${VIEWING_PRESENCE_MAX_AGE_MS / 1000}s)`
+}
+
+let viewingEntriesProvider = null
+
+// The live viewing contexts, for the evidence above. Same injection shape as
+// the viewed provider below; the server owns presence.
+export function setBuildViewingEntriesProvider(provider) {
+  viewingEntriesProvider = typeof provider === 'function' ? provider : null
+}
+
+function evidenceFor(project) {
+  if (!viewingEntriesProvider) return null
+  try { return viewingEvidence(viewingEntriesProvider(), project) } catch (error) {
+    console.error(`[build] viewing evidence for ${project} could not be read: ${error?.message || error}`)
+    return null
+  }
+}
+
 let isViewedProvider = null
 
 // Same injection shape as the visible-sources hint above: the server owns
@@ -1591,11 +1639,34 @@ function describePriorityOutcome(outcome) {
   return ` — scheduling change failed (${outcome.reason || JSON.stringify(outcome.failures || []) || 'unknown'}), build runs on at its current class`
 }
 
-function logPriorityChanges(changes) {
-  for (const change of changes || []) {
-    console.log(`[build:${change.name}] ${change.viewed ? 'promoted to viewed' : 'demoted to background'}`
-      + ` (${change.previous} → ${change.osPriority})${describePriorityOutcome(change.outcome)}`)
+// The last not-promoted line per running build, so a tab reporting every few
+// seconds logs a build's state once rather than once per report.
+const notPromotedLogged = new Map() // build id → evidence key last logged
+
+/**
+ * Log every scheduling change, and every background build whose project a
+ * viewing connection names but which stayed background. Each line carries the
+ * viewing evidence the verdict was taken on. Exported for its test.
+ */
+export function reportViewingVerdicts({ changes = [], running = [], evidenceFor: evidence = evidenceFor, log = console.log } = {}) {
+  for (const change of changes) {
+    const why = change.viewed ? '' : `; ${describeViewingEvidence(change.name, evidence(change.name))}`
+    log(`[build:${change.name}] ${change.viewed ? 'promoted to viewed' : 'demoted to background'}`
+      + ` (${change.previous} → ${change.osPriority})${describePriorityOutcome(change.outcome)}${why}`)
   }
+  const live = new Set()
+  for (const build of running) {
+    live.add(build.id)
+    if (build.viewed || !(build.osPriority > 0)) continue
+    const found = evidence(build.name)
+    if (!found || found.naming === 0) continue
+    const fresh = found.freshestAgeMs !== null && found.freshestAgeMs <= VIEWING_PRESENCE_MAX_AGE_MS
+    const key = `${found.naming}|${found.connections}|${fresh}`
+    if (notPromotedLogged.get(build.id) === key) continue
+    notPromotedLogged.set(build.id, key)
+    log(`[build:${build.name}] ${build.sourceRevision}: not promoted, stays background (${build.osPriority}); ${describeViewingEvidence(build.name, found)}`)
+  }
+  for (const id of notPromotedLogged.keys()) if (!live.has(id)) notPromotedLogged.delete(id)
 }
 
 // Publication has already installed the HTML before this work is scheduled.
@@ -2023,7 +2094,7 @@ export async function notifyBuildViewingChanged() {
   if (!activeDispatcher) return []
   try {
     const changes = await activeDispatcher.reprioritizeRunning()
-    logPriorityChanges(changes)
+    reportViewingVerdicts({ changes, running: activeDispatcher.runningPriorities?.() || [] })
     return changes
   } catch (error) {
     console.error(`[build] viewing reprioritization failed: ${error?.message || error}`)

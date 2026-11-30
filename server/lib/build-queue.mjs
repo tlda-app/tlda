@@ -631,6 +631,11 @@ export function createBuildQueue({
     return changes
   }
 
+  // Each running build's current scheduling verdict, for the viewing
+  // diagnostic: which builds are background right now, and since when unasked.
+  const runningPriorities = () => [...running].map(([id, job]) => ({
+    id, name: job.name, sourceRevision: job.sourceRevision, viewed: job.viewed, osPriority: job.osPriority,
+  }))
   const isBuilding = project => store.list().some(row => row.project === project && ['pending', 'running'].includes(row.state))
   const isBuildKindPending = (project, kind = 'build') => store.list().some(row => (
     row.project === project && row.kind === kind && ['pending', 'running'].includes(row.state)
@@ -645,6 +650,7 @@ export function createBuildQueue({
   return {
     admitBuild,
     reprioritizeRunning,
+    runningPriorities,
     publishedHeadChanged,
     recover,
     killBuild,

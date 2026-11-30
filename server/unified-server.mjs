@@ -134,7 +134,7 @@ import { createGitSyncManager } from '../daemon/git-sync-manager.mjs'
 import { clearSourceEditsForAgent, recordSourceEditActivity, recordSourceEditTurnEnded } from './lib/source-edit-activity.mjs'
 import { killAllBuilds, setShadowMirrorHandler, adoptShadowHistoryRef, setCacheFailureNotifier } from './lib/build-runner.mjs'
 import { createShadowMirrorRpcHandler } from './lib/shadow-mirror-rpc.mjs'
-import { admitProposal, buildQueueDatabase, withBuildAdmissionsHeld, buildWorkState, initBuildDispatcher, keptPublicationTransactions, isViewedFromViewing, killAllDispatchedBuilds, notifyBuildViewingChanged, recoverBuildPublications, recoverProposalBuilds, serializedPublication, setAdmissionOutcomeNotifier, setBuildHeadNotifier, setBuildIsViewedProvider } from './lib/build-dispatch.mjs'
+import { admitProposal, buildQueueDatabase, withBuildAdmissionsHeld, buildWorkState, initBuildDispatcher, keptPublicationTransactions, isViewedFromViewing, killAllDispatchedBuilds, notifyBuildViewingChanged, recoverBuildPublications, recoverProposalBuilds, serializedPublication, setAdmissionOutcomeNotifier, setBuildHeadNotifier, setBuildIsViewedProvider, setBuildViewingEntriesProvider } from './lib/build-dispatch.mjs'
 import { migrateAllProjectParts } from './lib/migrate-project-parts.mjs'
 import { createGitHttpHandler } from './lib/git-http.mjs'
 import { parseHistorySeedRef } from '../shared/history-seed-ref.mjs'
@@ -761,6 +761,7 @@ setBuildHeadNotifier(async (project, revision, acceptSeq = null) => {
 // `viewingPresence` is declared below; this closure only runs at build
 // time, long after module init.
 setBuildIsViewedProvider((project, document) => isViewedFromViewing(viewingPresence.connectionContexts(), project, document))
+setBuildViewingEntriesProvider(() => viewingPresence.connectionContexts())
 setAdmissionOutcomeNotifier(detail => publishAdmissionOutcome(detail))
 
 /**
