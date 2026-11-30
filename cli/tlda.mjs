@@ -84,6 +84,7 @@ import {
   withDaemonModelAliases,
 } from '../agent-launch/permission-ledger.mjs'
 import { createLocalAgentLedger } from '../agent-launch/local-agent-ledger.mjs'
+import { bindLinkedProjectLane } from '../agent-launch/paper-lane.mjs'
 import { MintStore } from '../daemon/mint-store.mjs'
 import { resolveWakeModelOverride } from '../daemon/wake-model.mjs'
 import { restartMcpTarget, restartMcpErrorDisposition, RESTART_MCP_MAX_ATTEMPTS, RESTART_MCP_CALL_TIMEOUT_MS } from './lib/restart-mcp-target.mjs'
@@ -1868,6 +1869,22 @@ async function cmdLink() {
     process.exit(1)
   }
   await cmdCreate()
+  await bindLinkedPaperLane(getPositional(0))
+}
+
+// A linked project with a TeX root is a paper; its checkout runs on the math lane.
+async function bindLinkedPaperLane(name) {
+  const record = await api('GET', `/api/projects/${encodeURIComponent(name)}`)
+  const checkoutDir = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim()
+  const result = bindLinkedProjectLane({ project: record?.project || record, checkoutDir })
+  if (!result) return
+  if (result.action === 'wrote' || result.action === 'appended') {
+    console.log(dim(`  Paper lane: agentConfigDir: ${result.agentConfigDir} (${result.file})`))
+  } else if (result.action === 'kept') {
+    console.log(dim(`  Paper lane: kept agentConfigDir: ${result.agentConfigDir}${result.file ? ` (${result.file})` : ''}`))
+  } else {
+    console.warn(yellow(`  Paper lane not set: ${result.file} governs this checkout and sets no agentConfigDir; agents here launch on the base lane.`))
+  }
 }
 
 async function cmdUnlink() {

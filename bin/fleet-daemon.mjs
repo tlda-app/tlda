@@ -54,6 +54,7 @@
 
 import { retiredRefusal } from '../daemon/retired-refusal.mjs'
 import { claudeAccountApplies, claudeLaneAccount, resolveMintClaudeCenter } from '../agent-launch/claude-center.mjs'
+import { paperBaseLaneWarning } from '../agent-launch/paper-lane.mjs'
 import { agentAccountChoices, mintForPerson, recordWakeClaudeCenter, resolveWakeClaudeCenter } from '../daemon/wake-center.mjs'
 import { createRestart } from '../daemon/restart-core.mjs'
 import { readAppSurface } from '../daemon/app-surface.mjs'
@@ -2339,6 +2340,11 @@ function mintSeatVerdictFor(plan, { force = false } = {}) {
 async function rpcMint(params = {}) {
   const plan = resolveMintPlan(params)
   const { cwd, daemonConfig, spawnConfig, explicitKind, requestedModelOptions, modelSpec, requester, forPerson, mintCenter, mintClaudeCenter } = plan
+  const paperLaneWarning = paperBaseLaneWarning({
+    project: params.project, cwd, bindings: sourceSync.bindingRecords(),
+    agentConfigDir: spawnConfig.agentConfigDir, accounts: spawnConfig.accounts,
+  })
+  if (paperLaneWarning) log.warn(paperLaneWarning)
   const spawnerGrant = permissionLedger.get(requester.id) || permissionLedger.grantFor(requester)
   const defaultProfile = daemonConfig?.default || null
   const grantConfig = defaultProfile
