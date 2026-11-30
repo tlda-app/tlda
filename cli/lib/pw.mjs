@@ -1559,6 +1559,18 @@ function rewriteSnapshot(rest) {
   return resolveArtifactFilename(rest)
 }
 
+// `mousewheel <dx> <dy>` takes two numeric positionals and no options, but
+// playwright-cli's argv parser reads a negative delta as clustered short
+// flags (`-250` → "Unknown options: --0, --2, --5") and sends nothing.
+// Terminate option parsing with `--` before the first negative delta, the
+// same spelling `pw mousewheel -- -250 0` already needed by hand.
+export function rewriteMousewheel(rest) {
+  if (rest.includes('--')) return rest
+  const i = rest.findIndex(a => /^-\d+(\.\d+)?$/.test(a))
+  if (i === -1) return rest
+  return [...rest.slice(0, i), '--', ...rest.slice(i)]
+}
+
 function parseConsoleArgs(rest) {
   let level = null
   let clear = false
@@ -2148,6 +2160,8 @@ export async function cmdPw(args, repoRoot) {
       const rewritten = rewriteSnapshot(rest)
       if (rewritten.resolved) console.error(`pw: artifact filename resolved to ${rewritten.resolved}`)
       code = forward('snapshot', rewritten.args)
+    } else if (verb === 'mousewheel') {
+      code = forward('mousewheel', rewriteMousewheel(rest))
     } else if (verb === 'console') {
       code = forwardConsole(rest)
     } else {
