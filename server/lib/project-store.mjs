@@ -87,6 +87,39 @@ export async function listProjects() {
 }
 
 
+// A project's documents are exactly its declared roots; `mainFile` is only the
+// document opened by default (Skip, 2026-11-30: "all docs were supposed to be
+// equal"). A record from before that rule implies its main file as a root: with
+// no roots declared at all, or with declared roots that leave it out, which the
+// daemon used to make up for by adding a TeX primary only when it happened to
+// know `mainFile` (and when it did not, eiv-paper published 3 of its 118 files).
+// This writes the main file into the roots of every such active record, once:
+// the rule is the only test, so a migrated record is never touched again.
+// Projections are their owner's to declare and are left alone.
+export async function declareMainFileRoots({ log = console } = {}) {
+  const changed = []
+  for (const project of await listProjects()) {
+    if (!project?.name || project.archived || project.sourceOwner || !project.mainFile) continue
+    const declared = Array.isArray(project.documentRoots) ? project.documentRoots : []
+    const paths = declared.map(root => typeof root === 'string' ? root : root?.path)
+    if (paths.includes(project.mainFile)) continue
+    let updated
+    try {
+      const documentRoots = normalizeDocumentRoots([...declared, project.mainFile], { existing: declared })
+      updated = await updateProject(project.name, { documentRoots }, { expected: { documentRoots: project.documentRoots, mainFile: project.mainFile } })
+    } catch (error) {
+      // A record that changed under this, or will not normalize, is left as it
+      // is and said; the server still starts, and the next start tries again.
+      log.warn?.(`[project-store] ${project.name}: main file ${project.mainFile} not declared as a root: ${error?.message || error}`)
+      continue
+    }
+    if (!updated) continue
+    changed.push(project.name)
+    log.info?.(`[project-store] ${project.name}: declared its main file ${project.mainFile} as a document root (roots were ${JSON.stringify(paths)})`)
+  }
+  return changed
+}
+
 export async function readProjectMeta() {
   if (!projectFilesDb) throw new Error('project store is not initialized')
   return projectFilesDb.projectMeta()
