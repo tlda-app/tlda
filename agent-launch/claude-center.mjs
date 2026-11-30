@@ -239,8 +239,19 @@ export function resolveClaudeCenterLaunch({ agentConfigDir, home = os.homedir(),
     if (!lane) return unsupported()
     return { center, agentConfigDir, oauthToken: selectedToken() }
   }
-  // A fresh launch already in the selected account's tree is left as it is.
-  if (!lane || lane.account === account) return null
+  if (!lane) return null
+  // A fresh launch already in the selected account's tree keeps its tree and
+  // gets that account's token. No lane carries a Claude login of its own (a
+  // lane's would be the Keychain entry Claude Code-credentials-<sha256 of its
+  // CLAUDE_CONFIG_DIR, first 8 hex>, and none exists on the Mini or the Air), so a
+  // fresh launch was authenticated only by a token the login shell happened to
+  // export (~/.zshenv on the Mini), and came up logged out on the Air. Read on
+  // a fresh launch, a missing token leaves the launch as it was rather than
+  // refusing it.
+  if (lane.account === account) {
+    if (explicit) return { center, agentConfigDir, oauthToken: selectedToken() }
+    try { return { center, agentConfigDir, oauthToken: accountToken(account) } } catch { return null }
+  }
   const accountDir = path.join(account.configRoot, lane.relative)
   if (!fs.existsSync(path.join(accountDir, 'claude'))) {
     throw new Error(`Claude account is '${center}' but lane '${lane.relative}' has no copy for it at ${accountDir}; generate it or select another account`)

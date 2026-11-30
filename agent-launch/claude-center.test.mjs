@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { claudeAccounts, claudeAccountConfigRoots, claudeCenterChoices, claudeLaneAccount, counterpartConfigDirs, readClaudeCenter, resolveClaudeCenterLaunch, resolveMintClaudeCenter, validateClaudeCenter } from './claude-center.mjs'
@@ -24,12 +24,15 @@ function fixture(t, { center = 'team', teamLane = true, token = 'team-token-valu
 test('center defaults to max when no switch file exists', t => {
   const { home, lane } = fixture(t, { center: null })
   assert.equal(readClaudeCenter(home), 'max')
-  assert.equal(resolveClaudeCenterLaunch({ agentConfigDir: lane, home }), null)
+  assert.equal(resolveClaudeCenterLaunch({ agentConfigDir: lane, home }).center, 'max')
 })
 
-test('max center leaves the launch untouched', t => {
+test('a fresh max-lane launch keeps its tree and gets the max token; with no token file it is untouched', t => {
   const { home, lane } = fixture(t, { center: 'max' })
-  assert.equal(resolveClaudeCenterLaunch({ agentConfigDir: lane, home }), null)
+  const token = readFileSync(path.join(home, '.claude', '.fleet-oauth-token'), 'utf8').trim()
+  assert.deepEqual(resolveClaudeCenterLaunch({ agentConfigDir: lane, home }), { center: 'max', agentConfigDir: lane, oauthToken: token })
+  rmSync(path.join(home, '.claude', '.fleet-oauth-token'))
+  assert.equal(resolveClaudeCenterLaunch({ agentConfigDir: lane, home }), null, 'no max token file: the launch is as before')
 })
 
 test('team center maps a fresh lane launch to its team tree and token', t => {
