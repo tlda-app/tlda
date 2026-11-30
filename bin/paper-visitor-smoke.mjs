@@ -359,6 +359,19 @@ for (const { device, snapshot } of pending) {
       await settle(500)
       const returned = { url: page.url(), card: await page.locator(`.paper-lean-close[data-card="${sourceId}"]`).count(), at: await citation.boundingBox() }
       visitChecks.browserBack = { pass: returned.url === app && returned.card === 1 && near(returned.at, kept), kept, after: returned.at, url: returned.url, sourceCardOpen: returned.card === 1 }
+      // A reload at once after a pan keeps the pan: a visitor who scrolls and
+      // reloads (or leaves) within a moment must come back to where they were.
+      const point = await wheelPoint()
+      await page.mouse.move(point.x, point.y)
+      await page.mouse.wheel(0, 150)
+      await settle(100)
+      const moment = await citation.boundingBox()
+      await page.reload(NAVIGATION)
+      await ready()
+      await settle(500)
+      const quick = await citation.boundingBox()
+      const panned = !!(moment && returned.at && Math.abs(moment.y - returned.at.y) > 2)
+      visitChecks.quickReload = { pass: panned && near(quick, moment), before: returned.at, panned: moment, after: quick }
     } catch (error) {
       visitChecks.navigation = { pass: false, detail: error.message.split('\n')[0] }
     }
@@ -388,7 +401,7 @@ for (const device of devicesRun) for (const snapshot of snapshots.map(short)) {
   const claimsSeen = rows.filter(row => row.kind === 'claim')
   const complete = rows.some(row => row.kind === 'complete')
   const loaded = visits.filter(visit => visit.loaded)
-  const navigations = loaded.flatMap(visit => ['reload', 'browserBack', 'navigation'].map(step => visit[step]).filter(Boolean))
+  const navigations = loaded.flatMap(visit => ['reload', 'browserBack', 'quickReload', 'navigation'].map(step => visit[step]).filter(Boolean))
   const checks = {
     load: visits.length > 0 && visits.every(visit => visit.loaded),
     labels: claimsSeen.length > 0 && claimsSeen.every(row => row.labels.pass),
