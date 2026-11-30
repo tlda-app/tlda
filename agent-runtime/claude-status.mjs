@@ -10,7 +10,7 @@ const METADATA_TYPES = new Set(['attachment', 'api-request', 'api-request-blob',
 
 export function createClaudeStatusState() {
   return { sessionId: null, turnId: null, records: new Set(), tools: new Set(), correlated: false,
-    ended: false, errored: false, hookOK: true, queued: 0, queueUnknown: false, idleCompaction: null, awaited: new Set() }
+    ended: false, errored: false, hookOK: true, queue: [], queueUnknown: false, idleCompaction: null, awaited: new Set() }
 }
 
 export function extractClaudeStatusFacts(record, state, sessionId) {
@@ -25,13 +25,33 @@ export function extractClaudeStatusFacts(record, state, sessionId) {
     state.correlated = false
     return { ...base, turn: 'unknown' }
   }
+  // Claude Code's input queue lives in its process. A process that exits with
+  // input still queued (a seat hibernated while notifications waited) writes
+  // no dequeue or remove for it, and the resumed process starts empty:
+  // guidance held 97 such enqueues across its 11-17 resume and could never be
+  // confirmed idle again. The SessionStart hook's record of a resume or
+  // startup marks the new process, so what was queued before it is gone.
+  // Claude writes that record late, after queue operations of the new
+  // process, so it drops only what was enqueued before its own time; and a
+  // dequeue or remove takes the newest entry, which is the new process's.
+  // Compaction keeps the process, and its queue.
+  if (record.type === 'attachment' && record.attachment?.hookEvent === 'SessionStart'
+    && /:(resume|startup)$/.test(String(record.attachment.hookName || ''))) {
+    const startedAtMs = Date.parse(record.timestamp)
+    state.queue = Number.isFinite(startedAtMs) ? state.queue.filter(atMs => atMs >= startedAtMs) : []
+    state.queueUnknown = false
+    return { ts: record.timestamp, pendingInput: state.queue.length > 0 }
+  }
   if (record.type === 'queue-operation') {
-    if (record.operation === 'enqueue') state.queued++
-    else if (record.operation === 'dequeue' || record.operation === 'remove') {
-      if (state.queued > 0) state.queued--
+    if (record.operation === 'enqueue') {
+      const atMs = Date.parse(record.timestamp)
+      state.queue.push(Number.isFinite(atMs) ? atMs : -Infinity)
+      if (state.queue.length > MAX_TURN_RECORDS) state.queue.shift()
+    } else if (record.operation === 'dequeue' || record.operation === 'remove') {
+      if (state.queue.length > 0) state.queue.pop()
       else state.queueUnknown = true
     } else return unknown()
-    return { ...base, pendingInput: state.queued > 0 || state.queueUnknown, work: true }
+    return { ...base, pendingInput: state.queue.length > 0 || state.queueUnknown, work: true }
   }
   const needsIdentity = record.type === 'assistant' || record.type === 'user'
     || (record.type === 'system' && ['stop_hook_summary', 'turn_duration'].includes(record.subtype))
@@ -61,8 +81,8 @@ export function extractClaudeStatusFacts(record, state, sessionId) {
     state.ended = false
     state.errored = false
     state.hookOK = true
-    if (state.queued === 0) state.queueUnknown = false
-    return { ts: record.timestamp, turnId: record.uuid, turn: 'open', pendingInput: state.queued > 0 || state.queueUnknown }
+    if (state.queue.length === 0) state.queueUnknown = false
+    return { ts: record.timestamp, turnId: record.uuid, turn: 'open', pendingInput: state.queue.length > 0 || state.queueUnknown }
   }
   if (!state.turnId) {
     // Between turns Claude Code writes notices of its own while it waits for
@@ -116,7 +136,7 @@ export function extractClaudeStatusFacts(record, state, sessionId) {
   }
   if (record.type === 'system' && record.subtype === 'turn_duration') {
     const complete = state.correlated && state.ended && state.hookOK && state.tools.size === 0
-      && state.queued === 0 && !state.queueUnknown && state.awaited.size === 0 && id(record.uuid)
+      && state.queue.length === 0 && !state.queueUnknown && state.awaited.size === 0 && id(record.uuid)
     const outcome = complete && state.errored ? 'error' : undefined
     state.turnId = null
     state.records.clear()

@@ -198,3 +198,40 @@ test('a turn that ended in an API error closes for idle, marked as an error', ()
     { type: 'system', subtype: 'api_retry', uuid: 'retry', parentUuid: 'user-a', error: 'boom' },
     h2 => h2.end('retry'), h2 => h2.duration()]), false)
 })
+
+test('input still queued when the process exited is gone after a resume, so the next turn can close', () => {
+  // guidance, 2026-11-17: 97 notifications enqueued while its process was
+  // going away, none dequeued or removed, then SessionStart:resume.
+  const sessionStart = (hookName, type = 'hook_success') => ({ type: 'attachment', uuid: `start-${hookName}`, parentUuid: 'prior', attachment: { type, hookEvent: 'SessionStart', hookName } })
+  for (const [hookName, closes] of [['SessionStart:resume', true], ['SessionStart:startup', true], ['SessionStart:compact', false]]) {
+    const h = harness()
+    for (let i = 0; i < 97; i++) h.read({ type: 'queue-operation', operation: 'enqueue', content: 'notification', timestamp: '2026-11-13T22:59:32.222Z' })
+    h.read({ ...sessionStart(hookName), timestamp: '2026-11-17T14:16:18.200Z' })
+    h.read({ type: 'queue-operation', operation: 'enqueue', content: 'notification', timestamp: '2026-11-17T14:16:22.708Z' })
+    h.read({ type: 'queue-operation', operation: 'dequeue', timestamp: '2026-11-17T14:16:22.727Z' })
+    assert.equal(h.start().pendingInput, !closes, hookName)
+    h.end()
+    assert.equal(h.duration().turn, closes ? 'close' : 'unknown', hookName)
+  }
+  // Claude writes the resume record late: enqueues of the new process can come
+  // before it in the file. Only what was queued before the resume is gone.
+  const late = harness()
+  const at = minute => `2026-11-29T06:${minute}:00.000Z`
+  late.read({ type: 'queue-operation', operation: 'enqueue', timestamp: at(10) })
+  late.read({ type: 'queue-operation', operation: 'enqueue', timestamp: at(30) })
+  late.read({ type: 'queue-operation', operation: 'dequeue', timestamp: at(31) })
+  late.read({ type: 'queue-operation', operation: 'enqueue', timestamp: at(32) })
+  late.read({ type: 'queue-operation', operation: 'enqueue', timestamp: at(33) })
+  late.read({ ...sessionStart('SessionStart:resume', 'hook_cancelled'), timestamp: at(29) })
+  assert.equal(late.start().pendingInput, true, 'the two enqueued after the resume are still waiting')
+  late.read({ type: 'queue-operation', operation: 'remove', timestamp: at(38) })
+  late.read({ type: 'queue-operation', operation: 'remove', timestamp: at(38) })
+  late.end()
+  assert.equal(late.duration().turn, 'close', 'and once both are absorbed the turn closes')
+  // A failed hook still records the new process.
+  const cancelled = harness()
+  cancelled.read({ type: 'queue-operation', operation: 'enqueue', timestamp: '2026-11-17T14:00:00.000Z' })
+  cancelled.read({ ...sessionStart('SessionStart:resume', 'hook_cancelled'), timestamp: '2026-11-17T14:16:18.200Z' })
+  cancelled.start(); cancelled.end()
+  assert.equal(cancelled.duration().turn, 'close')
+})
