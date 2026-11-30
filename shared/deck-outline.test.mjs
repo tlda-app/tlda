@@ -720,3 +720,14 @@ test('inline R code inside math survives cleaning and an outline round trip', ()
   assert.ok(preview.ok, JSON.stringify(preview.errors))
   assert.ok(preview.summary.unchanged, JSON.stringify(preview.summary))
 })
+
+test('an unbuilt outline names a repeated heading as Pandoc does: the first repeat is -1', () => {
+  // A course deck's "# Normal Approximation" section and its "## Normal
+  // Approximation" slide built as normal-approximation and
+  // normal-approximation-1; the outline called the slide -2, so its picture
+  // never matched a built slide.
+  const source = '# Normal Approximation\n\n## The Normal Distribution\n\n- a\n\n## Normal Approximation\n\n- b\n\n## Normal Approximation\n\n- c\n'
+  const outline = parseDeckOutline({ source })
+  const ids = [outline.sections[0].id, ...outline.sections[0].slides.map(slide => slide.id)]
+  assert.deepEqual(ids, ['normal-approximation', 'the-normal-distribution', 'normal-approximation-1', 'normal-approximation-2'])
+})

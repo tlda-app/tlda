@@ -1378,9 +1378,11 @@ export function parseDeckOutline(input = {}, extraOpts = {}) {
 
   let currentSection = null
   const usedGeneratedIds = new Set()
+  // Pandoc's rule, so an unbuilt outline names a repeated heading as the deck
+  // will: the first repeat of `base` is `base-1`.
   const uniqueId = (base) => {
     let candidate = base || 'slide'
-    let suffix = 1
+    let suffix = 0
     while (usedGeneratedIds.has(candidate)) {
       suffix++
       candidate = `${base}-${suffix}`
