@@ -19,7 +19,11 @@ const execFile = promisify(execFileCb)
 const git = (cwd, args) => execFile('git', args, { cwd, encoding: 'utf8', timeout: 30_000 })
 const quiet = { info() {}, warn() {}, error() {} }
 
-test('rendered primary changes refresh admission without replacing declared Markdown siblings', async t => {
+// The declared roots decide which TeX document's companions are admitted;
+// `mainFile` is only the document opened by default and changes nothing
+// (2026-11-30: a runtime that did not know mainFile published 3 of eiv-paper's
+// 118 files). Declared Markdown siblings are never replaced.
+test('declared roots, not mainFile, decide admission, without replacing declared Markdown siblings', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-rendered-roots-'))
   const dir = join(root, 'work'), remote = join(root, 'server.git')
   await git(root, ['init', '--bare', '-b', 'main', remote])
@@ -42,17 +46,17 @@ test('rendered primary changes refresh admission without replacing declared Mark
     createProjectSync: options => (sync = createGitProjectSync(options)),
   })
   t.after(async () => { await manager.closeAll(); rmSync(root, { recursive: true, force: true }) })
-  const documentRoots = ['notes.md', 'review.md']
-  manager.bindSource('paper', dir, { documentRoots })
-  for (const mainFile of ['a.tex', 'b.tex', null]) {
-    await manager.sync([{ name: 'paper', mainFile, documentRoots }], { prepareOnly: true })
+  const bind = documentRoots => manager.bindSource('paper', dir, { documentRoots })
+  for (const [roots, mainFile] of [[['notes.md', 'review.md', 'a.tex'], 'a.tex'], [['notes.md', 'review.md', 'a.tex'], 'b.tex'], [['notes.md', 'review.md', 'b.tex'], null]]) {
+    bind(roots)
+    await manager.sync([{ name: 'paper', mainFile, documentRoots: roots }], { prepareOnly: true })
     const watched = await sync.watchedMembers()
-    assert.equal(watched.includes('checks/a/reading.lean'), mainFile === 'a.tex')
-    assert.equal(watched.includes('checks/b/reading.lean'), mainFile === 'b.tex')
+    assert.equal(watched.includes('checks/a/reading.lean'), roots.includes('a.tex'), `${roots} with mainFile ${mainFile}`)
+    assert.equal(watched.includes('checks/b/reading.lean'), roots.includes('b.tex'), `${roots} with mainFile ${mainFile}`)
     assert.ok(watched.includes('notes.md'))
     assert.ok(watched.includes('review.md'))
+    assert.deepEqual(JSON.parse(readFileSync(bindingsFile, 'utf8')).paper.documentRoots, roots)
   }
-  assert.deepEqual(JSON.parse(readFileSync(bindingsFile, 'utf8')).paper.documentRoots, documentRoots)
 })
 
 test('a binding whose roots differ from the server record takes the server\'s roots on sync', { timeout: 60_000 }, async t => {

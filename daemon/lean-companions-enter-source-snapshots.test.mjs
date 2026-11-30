@@ -39,8 +39,10 @@ for (const { owner, declared, title } of watcherCases) test(`the initialized wat
   await git(checkout, ['commit', '-qm', 'paper without checks directory'])
   await git(checkout, ['checkout', '-b', 'tlda/paper'])
   const sync = createGitProjectSync({ sourceDir: checkout, project: 'paper', daemonId: 'test', bindingId: 'paper', remote,
-    documentRoots: declared ? ['notes.md', 'review.md'] : [],
-    mainFile: declared ? 'supplementary_appendix.tex' : 'paper.tex', log: { info() {}, warn() {} } })
+    // The TeX document is declared beside its Markdown siblings: roots alone
+    // decide what a project publishes (mainFile no longer implies a primary).
+    documentRoots: declared ? ['notes.md', 'review.md', 'supplementary_appendix.tex'] : [],
+    log: { info() {}, warn() {} } })
   assert.equal((await sync.editClusterSettled()).status, 'SubmittedToBuildQueue')
   const watchedMembers = new Set((await sync.watchedMembers()).map(file => join(checkout, file)))
   assert.ok(watchedMembers.has(join(checkout, 'appendix_e.tex')))

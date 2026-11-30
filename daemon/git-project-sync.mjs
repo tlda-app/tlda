@@ -7,7 +7,7 @@ import { promisify } from 'node:util'
 import { isLeanReadingFile } from '../shared/tex-deps.mjs'
 import { buildTreeMessageBody, documentRootsMessageBody, parseBuildTreeTrailer, parseDocumentRootsTrailer, sameDocumentRoots } from '../shared/build-tree-trailers.mjs'
 import { scanMarkdownDependencyClosure } from '../shared/markdown-deps.mjs'
-import { documentRootsIn, latexDocumentRootPaths } from '../shared/document-roots.mjs'
+import { documentRootsIn } from '../shared/document-roots.mjs'
 import { redactProcessError, redactUrlCredentials } from '../shared/redact-url-credentials.mjs'
 import { isGeneratedSourceHistoryPath, isQuartoRenderOutput, isSourceFilePath } from '../shared/source-manifest.mjs'
 import { computeDocClosure } from '../shared/qmd-doc-closure.mjs'
@@ -140,7 +140,6 @@ export function createGitProjectSync({
   branch = 'main',
   documentRoots = [],
   declaredOnlyRoots = [],
-  mainFile = null,
   log = console,
   onSubmitted = null,
   onMirrorArrived = () => {},
@@ -201,20 +200,19 @@ export function createGitProjectSync({
   // is otherwise indistinguishable from progress there).
   let settleCycle = 0
   let configuredRoots = []
-  let renderedMainFile = mainFile
-  function setDocumentRoots(values = [], { mainFile = renderedMainFile } = {}) {
-    renderedMainFile = mainFile
-    const declared = values
+  // A project's documents are exactly its declared roots (Skip, 2026-11-30:
+  // "all docs were supposed to be equal"); `mainFile` is only the document
+  // opened by default and adds nothing here. It used to add a TeX primary when
+  // the declarations held none, and only when this runtime had been told it:
+  // a runtime started from the bindings file was not, and eiv-paper published 3
+  // of its 118 files. The server declares main files as roots
+  // (project-store declareMainFileRoots), so nothing here depends on which
+  // start path ran.
+  function setDocumentRoots(values = []) {
+    configuredRoots = [...new Set(values
       .map(value => typeof value?.path === 'string' && value.path ? value.path : value)
       .map(value => String(value || '').replace(/\\/g, '/').replace(/^\/+/, ''))
-      .filter(Boolean)
-    // The rendered TeX primary remains a document when declarations contain
-    // only its lazily served Markdown siblings. Use the build's existing root
-    // selection rule, without replacing those siblings or inferring disk roots.
-    const rendered = declared.length > 0 && /\.tex$/i.test(mainFile || '')
-      ? latexDocumentRootPaths(declared.filter(file => /\.tex$/i.test(file)), { mainFile })
-      : []
-    configuredRoots = [...new Set([...declared, ...rendered])]
+      .filter(Boolean))]
   }
   setDocumentRoots(documentRoots)
   // Roots the project declares with a format no extension infers (a filed

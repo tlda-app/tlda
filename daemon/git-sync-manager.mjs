@@ -650,7 +650,6 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       remote: projectRemoteUrl(item.project),
       documentRoots: item.documentRoots || [],
       declaredOnlyRoots: item.declaredOnlyRoots || [],
-      mainFile: item.mainFile || null,
       preserveAcceptedBuildTree,
       log,
       // sourceDir rides along because the members in `event` are project-relative
@@ -1055,9 +1054,8 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     if (runtimes.has(item.project)) {
       const runtime = runtimes.get(item.project)
       if (Object.hasOwn(item, 'mainFile') && (item.mainFile ?? null) !== (runtime.item.mainFile ?? null)) {
+        // The default document changed; the roots do not depend on it.
         runtime.item.mainFile = item.mainFile
-        runtime.sync.setDocumentRoots(item.documentRoots || [], { mainFile: item.mainFile })
-        return runtime.refreshWatchedMembers().then(() => runtime)
       }
       return Promise.resolve(runtime)
     }
@@ -1155,7 +1153,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       runtime.cancelBranchRefusal()
       Object.assign(runtime.item, value)
       runtime.item[bindingGeneration] = generation
-      runtime.sync.setDocumentRoots(value.documentRoots || [], { mainFile: runtime.item.mainFile })
+      runtime.sync.setDocumentRoots(value.documentRoots || [])
       runtime.sync.setDeclaredOnlyRoots?.(value.declaredOnlyRoots || [])
     }
     // A binding change resets the recovery-probe backoff timing, so the next
@@ -1614,8 +1612,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         bindingId: item.bindingId,
         remote: projectRemoteUrl(item.project),
         documentRoots: item.documentRoots || [],
-        mainFile: item.mainFile || null,
-        log,
+          log,
         // No callback, no confirmation: a failed push then stays failed
         // (git-project-sync refuses to read a missing callback as admission).
         onSubmitted: onProposalSubmitted ? event => onProposalSubmitted({ project: item.project, sourceDir: item.sourceDir, ...event }) : null,
