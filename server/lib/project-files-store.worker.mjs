@@ -20,7 +20,6 @@ import { documentProjectMatch } from '../../shared/fleet-search-query.mjs'
 import { DOCUMENT_SEARCH_EXTENSIONS, DOCUMENT_SEARCH_SKIP_DIR, MAX_DOCUMENT_SEARCH_FILE_BYTES, documentSearchExt } from '../../shared/document-search-files.mjs'
 import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
 import { checkpointProjectPartWriteback } from './project-part-writeback.mjs'
-import { DocHistoryStore } from './doc-history-store.mjs'
 
 const projectsDir = workerData.projectsDir
 const searchOnly = Boolean(workerData.searchOnly)
@@ -178,11 +177,12 @@ function readProjectPages(name) {
 // Build output and caches beside the documents are not documents.
 const SOURCE_SKIP_DIR = DOCUMENT_SEARCH_SKIP_DIR
 const MAX_SEARCH_FILE_BYTES = MAX_DOCUMENT_SEARCH_FILE_BYTES
-function sourceSearchFilesOf(sourceRoot) {
+function sourceSearchFilesOf(sourceRoot, phases = null) {
   const out = []
   const walk = (dir, rel) => {
     let entries
     try { entries = readdirSync(dir, { withFileTypes: true }) } catch { return }
+    if (phases) { phases.dirs += 1; phases.entries += entries.length }
     for (const entry of entries) {
       const path = rel ? `${rel}/${entry.name}` : entry.name
       if (entry.isDirectory()) {
@@ -211,12 +211,14 @@ function readSourceText(path) {
   return text
 }
 
-function readProjectSourceSearchEntries(project) {
+function readProjectSourceSearchEntries(project, phases = null) {
   const name = project?.name
   if (!name) return []
   const sourceRoot = resolve(projectsDir, name, 'source')
-  const files = sourceSearchFilesOf(sourceRoot)
-  return files.map((file, index) => {
+  let at = phases ? performance.now() : 0
+  const files = sourceSearchFilesOf(sourceRoot, phases)
+  if (phases) { const now = performance.now(); phases.walkMs += now - at; at = now }
+  const entries = files.map((file, index) => {
     let text = ''
     try {
       text = readSourceText(resolveContainedPath(sourceRoot, file))
@@ -235,40 +237,12 @@ function readProjectSourceSearchEntries(project) {
       text,
     }
   })
-}
-
-// The search reads a project's documents from the historical document index
-// (doc-history.db, beside fleet.db): the files of its newest indexed version
-// that hold the query's terms. Walking and reading every project's source
-// tree on each query cost ~35 ms a project, ~3 s a search on testing
-// (2026-11-29), and the one search worker queued every search behind it.
-let _docHistory = null
-function docHistoryAt(path) {
-  if (_docHistory?.dbPath !== path) {
-    _docHistory?.close()
-    _docHistory = new DocHistoryStore(path)
+  if (phases) {
+    phases.readMs += performance.now() - at
+    phases.files += entries.length
+    for (const entry of entries) phases.bytes += entry.text.length
   }
-  return _docHistory
-}
-
-function indexedSourceSearchEntries(projects, terms, docHistoryPath, phases) {
-  const at = performance.now()
-  const current = docHistoryAt(docHistoryPath).currentDocumentFiles({ projects: projects.map(project => project.name), terms })
-  const byProject = new Map()
-  phases.index = current ? 'present' : 'missing'
-  if (!current) console.warn(`[document-search] ${docHistoryPath} does not exist, so no project's source documents were searched (notes were)`)
-  phases.unindexedProjects = current ? projects.length - current.indexed.length : projects.length
-  const projectByName = new Map(projects.map(project => [project.name, project]))
-  for (const { project: name, file, text } of current?.files || []) {
-    const project = projectByName.get(name)
-    let entries = byProject.get(name)
-    if (!entries) byProject.set(name, entries = [])
-    entries.push({ sourceKind: 'source', index: entries.length, project: name, title: project.title || name, page: null, file, label: file, anchor: null, text })
-    phases.files += 1
-    phases.bytes += text.length
-  }
-  phases.indexMs = performance.now() - at
-  return byProject
+  return entries
 }
 
 // Tokenizing is ~10s per MB and, measured with phase timers, 99% of the cost of
@@ -418,9 +392,8 @@ function searchContent(query, options = {}) {
   const since = String(options.since || '').trim() || null
   const before = String(options.before || '').trim() || null
   const terms = q.toLowerCase().split(/\s+/).filter(Boolean)
-  if (!options.docHistoryPath) throw new Error('searchContent needs docHistoryPath, the doc-history.db its documents are read from')
-  const phases = { startedAt: performance.now(), listMs: 0, indexMs: 0, notesMs: 0, matchMs: 0, passagesMs: 0,
-    index: null, projects: 0, unindexedProjects: 0, notes: 0, files: 0, bytes: 0, matchedFiles: 0 }
+  const phases = { startedAt: performance.now(), listMs: 0, notesMs: 0, walkMs: 0, readMs: 0, matchMs: 0, passagesMs: 0,
+    projects: 0, notes: 0, dirs: 0, entries: 0, files: 0, bytes: 0, matchedFiles: 0 }
   // The project loop runs off the projects that have published source
   // (`projectsWithSource`, listed once a minute): the volume holds tens of
   // thousands of dirs (30,862 on the serving box — 418ms of readdir +
@@ -436,7 +409,6 @@ function searchContent(query, options = {}) {
     .slice(0, 200)
   phases.listMs = performance.now() - phases.startedAt
   phases.projects = projects.length
-  const indexedEntries = indexedSourceSearchEntries(projects, terms, options.docHistoryPath, phases)
   const rows = []
   let pages = null
   let pagesFor = null
@@ -482,7 +454,8 @@ function searchContent(query, options = {}) {
       })
     }
     phases.notesMs += performance.now() - at
-    for (const entry of indexedEntries.get(project.name) || []) {
+    const entries = readProjectSourceSearchEntries(project, phases)
+    for (const entry of entries) {
       at = performance.now()
       const hay = `${entry.title || ''} ${entry.label || ''} ${entry.text || ''}`.toLowerCase()
       const matched = terms.every(term => hay.includes(term))

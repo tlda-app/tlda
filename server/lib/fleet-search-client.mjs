@@ -311,7 +311,6 @@ export class FleetSearchClient {
   // stub the child, and must drive this handler rather than a copy of it.
   _onChildMessage(worker, message) {
     if (message?.kind === 'ready') {
-      if (message.docHistoryPath) this.docHistoryPath = message.docHistoryPath
       worker.isReady = true
       worker.resolveReady()
       this._drain()

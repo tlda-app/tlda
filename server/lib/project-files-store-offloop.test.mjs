@@ -5,10 +5,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 
-import { execFileSync } from 'node:child_process'
-
-import { DocHistoryStore } from './doc-history-store.mjs'
-import { indexShadowCommit } from './doc-history-index.mjs'
 import { ProjectFilesStoreClient } from './project-files-store-client.mjs'
 import {
   closeProjectStore,
@@ -23,27 +19,6 @@ import {
   updateProject,
   updateClientSourceManifest,
 } from './project-store.mjs'
-
-// The document search reads a project's documents from the document index,
-// fed from a commit of its files as a build's shadow commit is. Each project's
-// source tree is committed as it stands and indexed through the real feeder.
-async function indexSources(root, names) {
-  const docHistoryPath = join(root, '..', 'doc-history.db')
-  const store = new DocHistoryStore(docHistoryPath)
-  const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' }
-  try {
-    for (const name of names) {
-      const repoDir = join(root, name, 'source')
-      execFileSync('git', ['init', '-q'], { cwd: repoDir })
-      execFileSync('git', ['add', '-A'], { cwd: repoDir })
-      execFileSync('git', ['commit', '-q', '--allow-empty', '-m', 'build'], { cwd: repoDir, env })
-      await indexShadowCommit({ project: name, repoDir, store })
-    }
-  } finally {
-    store.close()
-  }
-  return docHistoryPath
-}
 
 test('project files worker preserves migration, ordering, atomic replace, and loop responsiveness', async () => {
   const tempRoot = mkdtempSync(join(tmpdir(), 'tlda-project-files-worker-'))
@@ -79,13 +54,12 @@ test('project files worker preserves migration, ordering, atomic replace, and lo
     await assert.rejects(client.replace('legacy', ['next.tex', 'next.tex']))
     assert.deepEqual(await client.read('legacy'), ['a.tex', 'z.tex'])
 
-    const docHistoryPath = await indexSources(root, ['legacy'])
-    const searchRows = await client.searchContent(String.raw`\int spectral banana calculus`, { currentProject: 'legacy', docHistoryPath })
+    const searchRows = await client.searchContent(String.raw`\int spectral banana calculus`, { currentProject: 'legacy' })
     assert.equal(searchRows.length, 1)
     assert.equal(searchRows[0].type, 'document_content')
     assert.equal(searchRows[0].project, 'legacy')
     assert.equal(searchRows[0].sourceKind, 'source')
-    assert.equal((await client.searchContent('rendered-only phrase', { docHistoryPath })).length, 0)
+    assert.equal((await client.searchContent('rendered-only phrase')).length, 0)
 
     let ticks = 0
     const timer = setInterval(() => { ticks += 1 }, 1)
@@ -174,17 +148,15 @@ test('document content search obeys since/before on the timestamp its rows carry
   }
   write('recent', '2026-08-27T00:00:00.000Z')
   write('ancient', '2026-08-09T00:00:00.000Z')
-  const docHistoryPath = await indexSources(root, ['recent', 'ancient'])
   const client = new ProjectFilesStoreClient(root)
   try {
     await client.ready()
     const names = (rows) => rows.map(row => row.project).sort()
     // Unbounded first: the control. Without it a bounded empty result proves nothing.
-    assert.deepEqual(names(await client.searchContent('quartolinkgroups', { docHistoryPath })), ['ancient', 'recent'])
-    assert.deepEqual(names(await client.searchContent('quartolinkgroups', { since: '2026-08-26T00:00:00.000Z', docHistoryPath })), ['recent'])
-    assert.deepEqual(names(await client.searchContent('quartolinkgroups', { before: '2026-08-26T00:00:00.000Z', docHistoryPath })), ['ancient'])
+    assert.deepEqual(names(await client.searchContent('quartolinkgroups')), ['ancient', 'recent'])
+    assert.deepEqual(names(await client.searchContent('quartolinkgroups', { since: '2026-08-26T00:00:00.000Z' })), ['recent'])
+    assert.deepEqual(names(await client.searchContent('quartolinkgroups', { before: '2026-08-26T00:00:00.000Z' })), ['ancient'])
     assert.deepEqual(names(await client.searchContent('quartolinkgroups', {
-      docHistoryPath,
       since: '2026-08-01T00:00:00.000Z',
       before: '2026-08-26T00:00:00.000Z',
     })), ['ancient'])
@@ -197,7 +169,9 @@ test('document content search obeys since/before on the timestamp its rows carry
 test('document content search covers linked projects, not every volume dir', async () => {
   // The searchable set is the linked projects: a revision store and published
   // source. A cruft dir with a readable project.json and matching source but
-  // no revision store contributes nothing, even when the index holds its text.
+  // no revision store contributes nothing. Its source is read from disk, not
+  // from a manifest: the manifest has no writer, and a project linked after it
+  // stopped being written searched as empty.
   const tempRoot = mkdtempSync(join(tmpdir(), 'tlda-document-search-manifest-'))
   const root = join(tempRoot, 'projects')
   const write = (name, linked) => {
@@ -208,13 +182,12 @@ test('document content search covers linked projects, not every volume dir', asy
   }
   write('tracked', true)
   write('cruft-unmanifested', false)
-  const docHistoryPath = await indexSources(root, ['tracked', 'cruft-unmanifested'])
   const client = new ProjectFilesStoreClient(root)
   try {
     await client.ready()
     const listed = (await client.listProjects()).map(p => p.name).sort()
     assert.deepEqual(listed, ['cruft-unmanifested', 'tracked'], 'the cruft dir exists on the volume')
-    const rows = await client.searchContent('manifestloopneedle', { docHistoryPath })
+    const rows = await client.searchContent('manifestloopneedle')
     assert.deepEqual(rows.map(row => row.project).sort(), ['tracked'], 'only the linked project contributes rows')
     assert.equal(rows[0].line, 1, 'a hit is a place: the line its passage starts on')
   } finally {
@@ -272,13 +245,11 @@ test('readProject and listProjects do not queue behind searchContent or document
     writeFileSync(join(sourceDir, 'main.qmd'), 'estimator variance sample size power allocation ')
     writeFileSync(join(sourceDir, '_output', 'rendered.html'), 'outputonlyneedle should be skipped by SOURCE_SKIP_DIR')
     writeFileSync(join(sourceDir, '_extensions', 'template.html'), 'extensiononlyneedle should be skipped by SOURCE_SKIP_DIR')
-    const docHistoryPath = await indexSources(root, ['paper'])
     const client = new ProjectFilesStoreClient(root)
     try {
       await client.ready()
-      assert.equal((await client.searchContent('estimator variance', { docHistoryPath })).length, 1, 'control: the source text is found')
-      assert.deepEqual(await client.searchContent('outputonlyneedle', { docHistoryPath }), [])
-      assert.deepEqual(await client.searchContent('extensiononlyneedle', { docHistoryPath }), [])
+      assert.deepEqual(await client.searchContent('outputonlyneedle'), [])
+      assert.deepEqual(await client.searchContent('extensiononlyneedle'), [])
       assert.deepEqual(await client.documentAssociations('paper', [{ id: 'primary', kind: 'primary' }]), [])
 
       const heavyShared = Array.from({ length: 12 }, (_, idx) => ({
