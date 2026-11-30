@@ -1,0 +1,128 @@
+// The disk members a checkout's document roots reach: what a settle captures
+// and what the watcher watches (git-project-sync's diskSourceMembers).
+//
+// The walk is synchronous file-system work over the whole closure (TeX and
+// Lean companions, Markdown and Quarto inputs), and run on the daemon's main
+// thread it froze everything: measured on the Mini 2026-11-30, one walk held
+// the event loop 177.7 s (readFileUtf8, realpath, lstat, maskLean,
+// leanImportFiles, diskMemberPaths), every awake agent's liveness flapped
+// awake->dying, the broker went 178 s without publishing, and a SIGTERM
+// waited it out. So the walk runs in a worker thread (walkDiskSourceMembers
+// below); computeDiskSourceMembers is the same walk, unchanged.
+import fs from 'node:fs'
+import path from 'node:path'
+import { Worker } from 'node:worker_threads'
+import { scanTexDependencyClosure, isLeanReadingFile } from '../shared/tex-deps.mjs'
+import { diskMemberPaths, scanMarkdownDependencyClosure } from '../shared/markdown-deps.mjs'
+import { documentRootsIn } from '../shared/document-roots.mjs'
+import { scanQuartoConfigInputs } from '../shared/qmd-doc-closure.mjs'
+import { deriveCourseBookSpec } from '../shared/course-book-spec.mjs'
+import { qmdChunkSourcedFiles, qmdDeckRenderRoots } from '../shared/qmd-deck-roots.mjs'
+import { bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from '../shared/quarto-project-config.mjs'
+import { readClosureConfig } from '../shared/closure-config.mjs'
+
+export const isBookLevelPath = file => file === '_quarto.yml' || /^(?:bin|shared|_extensions)(?:\/|$)/.test(file)
+
+/**
+ * `tracked` is the checkout's tracked file list, read by the caller with git
+ * when it is needed (an undeclared checkout with a checks directory).
+ */
+export async function computeDiskSourceMembers({ sourceDir, configuredRoots, tracked = [] }) {
+  const captureFiles = new Set()
+  const watchFiles = new Set()
+  let roots = configuredRoots.filter(file => /\.(?:tex|md|markdown|qmd)$/i.test(file))
+  // Undeclared documents keep their ordinary branch-derived membership.
+  // A new checks directory needs the same graph to find its TeX owners
+  // before Git knows the companion. Only its Lean inputs extend capture.
+  if (!configuredRoots.length && fs.existsSync(path.join(sourceDir, 'checks'))) {
+    const realRoot = fs.realpathSync.native(sourceDir)
+    const discovered = await documentRootsIn(tracked, file => diskMemberPaths(file, realRoot)
+      ? fs.promises.readFile(path.join(realRoot, file), 'utf8') : null)
+    roots = discovered.map(root => root.path).filter(file => /\.tex$/i.test(file))
+  }
+  if (!roots.length) return { captureFiles: [], watchFiles: [] }
+  const closureConfig = readClosureConfig(sourceDir)
+  const config = findQuartoProjectConfigSync(sourceDir, { eligible: isAnyProjectConfig, fallback: true })
+  const manifestItems = config ? bookRootsFrom(config.parsed) : []
+  for (const root of roots) {
+    if (/\.tex$/i.test(root)) {
+      const closure = scanTexDependencyClosure(root, sourceDir, { exclude: closureConfig.excludes, documentRoots: roots })
+      const realRoot = fs.realpathSync.native(sourceDir)
+      const excluded = rel => closureConfig.excludes.some(prefix => rel === prefix || rel.startsWith(`${prefix}/`))
+      for (const file of closure.files) {
+        if (!configuredRoots.length && !isLeanReadingFile(file)) continue
+        for (const member of diskMemberPaths(file, realRoot, excluded) || []) {
+          if (!isBookLevelPath(member)) captureFiles.add(member)
+          watchFiles.add(member)
+        }
+      }
+      continue
+    }
+    const closure = scanMarkdownDependencyClosure(root, sourceDir, {
+      diskCapture: true,
+      exclude: [...closureConfig.excludes, ...manifestItems.filter(item => item !== root)],
+    })
+    for (const file of closure.captureFiles) if (!isBookLevelPath(file)) captureFiles.add(file)
+    for (const file of closure.watchFiles) watchFiles.add(file)
+    if (/\.qmd$/i.test(root)) {
+      // Configuration names build inputs even when the document never
+      // mentions them. Capture these in the full build tree; the filtered
+      // revision's book-owned membership rules remain in filteredProjectCommit.
+      const inputs = scanQuartoConfigInputs(sourceDir, root, { deriveCourseBookSpec, qmdDeckRenderRoots, qmdChunkSourcedFiles })
+      const realRoot = fs.realpathSync.native(sourceDir)
+      for (const file of inputs.files) {
+        for (const member of diskMemberPaths(file, realRoot) || []) {
+          captureFiles.add(member)
+          watchFiles.add(member)
+        }
+      }
+      for (const item of inputs.missing) {
+        if (item.path && !item.path.includes('*')) {
+          for (const member of diskMemberPaths(item.path, realRoot) || []) watchFiles.add(member)
+        }
+      }
+    }
+  }
+  return { captureFiles: [...captureFiles], watchFiles: [...watchFiles] }
+}
+
+// One persistent worker, started on first use. It keeps the daemon alive only
+// while a walk is in flight. A worker that fails rejects every walk it held,
+// with what it said, and the next walk starts a new one.
+let worker = null
+let nextId = 0
+const pending = new Map()
+
+function walker() {
+  if (worker) return worker
+  const current = new Worker(new URL('./disk-source-members.worker.mjs', import.meta.url))
+  current.unref()
+  const failAll = error => {
+    if (worker === current) worker = null
+    const held = [...pending.values()]
+    pending.clear()
+    for (const walk of held) walk.reject(error)
+  }
+  current.on('message', ({ id, result, error }) => {
+    const walk = pending.get(id)
+    if (!walk) return
+    pending.delete(id)
+    if (!pending.size) current.unref()
+    if (error) walk.reject(Object.assign(new Error(error.message), { stack: error.stack }))
+    else walk.resolve(result)
+  })
+  current.on('error', error => failAll(error))
+  current.on('exit', code => failAll(new Error(`the closure walk worker exited (code ${code}) with ${pending.size} walk(s) in flight`)))
+  worker = current
+  return current
+}
+
+export function walkDiskSourceMembers(args) {
+  const current = walker()
+  const id = ++nextId
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject })
+    current.ref()
+    current.postMessage({ id, args })
+  })
+}

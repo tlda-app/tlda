@@ -394,9 +394,14 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     }
   }
 
+  // The sweep and the sync-state read walk bindings' closures; a slow one is
+  // what to look at when the daemon stalls (2026-11-30: 177 s on the Mini).
+  const SLOW_SYNC_READ_MS = 2000
   async function recoverySweep() {
     if (recoverySweepInFlight || !fetchViewing) return
     recoverySweepInFlight = true
+    const sweepStarted = Date.now()
+    let swept = 0
     try {
       const viewed = liveViewedDocs(await fetchViewing())
       const now = Date.now()
@@ -407,6 +412,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         if (failure && now < failure.nextProbeAt) continue
         let dirty
         try {
+          swept += 1
           dirty = await runtime.sync.dirtyTrackedMembers()
         } catch (error) {
           // The executor closes before the manager during daemon shutdown.
@@ -429,6 +435,8 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       log.warn(`recovery sweep failed: ${error.message}`)
     } finally {
       recoverySweepInFlight = false
+      const took = Date.now() - sweepStarted
+      if (took >= SLOW_SYNC_READ_MS) log.warn?.(`recovery sweep read ${swept} viewed binding(s) in ${took}ms`)
     }
   }
   const recoveryTimer = automaticEdits && fetchViewing ? setInterval(() => { void recoverySweep() }, Math.max(250, Number(recoverySweepMs) || 1500)) : null
@@ -1687,6 +1695,13 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
   // pass in flight however many readers ask while it runs.
   const syncStatesInflight = new Map()
   async function readSyncStates() {
+    const started = Date.now()
+    try { return await readSyncStatesUntimed() } finally {
+      const took = Date.now() - started
+      if (took >= SLOW_SYNC_READ_MS) log.warn?.(`source sync states read for ${runtimes.size} binding(s) in ${took}ms`)
+    }
+  }
+  async function readSyncStatesUntimed() {
     const projects = [...runtimes.keys()]
     const states = {}
     let next = 0

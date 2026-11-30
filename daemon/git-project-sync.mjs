@@ -6,15 +6,16 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { scanTexDependencyClosure, isLeanReadingFile } from '../shared/tex-deps.mjs'
 import { buildTreeMessageBody, documentRootsMessageBody, parseBuildTreeTrailer, parseDocumentRootsTrailer, sameDocumentRoots } from '../shared/build-tree-trailers.mjs'
-import { diskMemberPaths, scanMarkdownDependencyClosure } from '../shared/markdown-deps.mjs'
+import { scanMarkdownDependencyClosure } from '../shared/markdown-deps.mjs'
 import { documentRootsIn, latexDocumentRootPaths } from '../shared/document-roots.mjs'
 import { redactProcessError, redactUrlCredentials } from '../shared/redact-url-credentials.mjs'
 import { isGeneratedSourceHistoryPath, isQuartoRenderOutput, isSourceFilePath } from '../shared/source-manifest.mjs'
-import { computeDocClosure, scanQuartoConfigInputs } from '../shared/qmd-doc-closure.mjs'
+import { computeDocClosure } from '../shared/qmd-doc-closure.mjs'
 import { deriveCourseBookSpec } from '../shared/course-book-spec.mjs'
 import { DECK_PROFILE, SUPPLEMENTAL_PROFILE, qmdChunkSourcedFiles, qmdDeckRenderRoots } from '../shared/qmd-deck-roots.mjs'
 import { BOOK_NAMES, QUARTO_NAMES, bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from '../shared/quarto-project-config.mjs'
 import { readClosureConfig } from '../shared/closure-config.mjs'
+import { isBookLevelPath, walkDiskSourceMembers } from './disk-source-members.mjs'
 import { renamedToIn } from '../shared/project-renamed.mjs'
 
 import { formatActorTrailers, parseActorTrailers } from '../shared/revision-actor-trailers.mjs'
@@ -39,7 +40,6 @@ function recordedSourceOperation(message) {
     .filter(Boolean)
   return recorded.length === 1 && SOURCE_OPERATIONS.has(recorded[0]) ? recorded[0] : null
 }
-const isBookLevelPath = file => file === '_quarto.yml' || /^(?:bin|shared|_extensions)(?:\/|$)/.test(file)
 // The subject `filteredProjectCommit` writes on every revision-chain commit.
 // Named once because it is also how a work branch that is REALLY the chain is
 // recognised during migration — see adoptWorkBranch. Two copies of this string
@@ -146,6 +146,8 @@ export function createGitProjectSync({
   onMirrorArrived = () => {},
   runGit = null,
   execFileImpl = execFile,
+  // The closure walk, off the main thread by default; a test can run it inline.
+  walkDiskSourceMembersImpl = walkDiskSourceMembers,
   resolveActor = null,
   settleActor = null,
   preserveAcceptedBuildTree = false,
@@ -2949,67 +2951,13 @@ export function createGitProjectSync({
   }
 
   async function diskSourceMembers() {
-    // Reuse the membership walk, not a second file registry. A missing include
-    // is watched so creating it after the root save can settle on its own.
-    // Book-level content remains pinned to the immutable base in the filter;
-    // auto-capture cannot introduce a room's shared/bin/extension override.
-    const captureFiles = new Set()
-    const watchFiles = new Set()
-    let roots = configuredRoots.filter(file => /\.(?:tex|md|markdown|qmd)$/i.test(file))
-    // Undeclared documents keep their ordinary branch-derived membership.
-    // A new checks directory needs the same graph to find its TeX owners
-    // before Git knows the companion. Only its Lean inputs extend capture.
-    if (!configuredRoots.length && fs.existsSync(path.join(sourceDir, 'checks'))) {
-      const tracked = (await git(['ls-files', '--cached', '-z'])).stdout.split('\0').filter(Boolean)
-      const realRoot = fs.realpathSync.native(sourceDir)
-      const discovered = await documentRootsIn(tracked, file => diskMemberPaths(file, realRoot)
-        ? fs.promises.readFile(path.join(realRoot, file), 'utf8') : null)
-      roots = discovered.map(root => root.path).filter(file => /\.tex$/i.test(file))
-    }
-    if (!roots.length) return { captureFiles: [], watchFiles: [] }
-    const closureConfig = readClosureConfig(sourceDir)
-    const config = findQuartoProjectConfigSync(sourceDir, { eligible: isAnyProjectConfig, fallback: true })
-    const manifestItems = config ? bookRootsFrom(config.parsed) : []
-    for (const root of roots) {
-      if (/\.tex$/i.test(root)) {
-        const closure = scanTexDependencyClosure(root, sourceDir, { exclude: closureConfig.excludes, documentRoots: roots })
-        const realRoot = fs.realpathSync.native(sourceDir)
-        const excluded = rel => closureConfig.excludes.some(prefix => rel === prefix || rel.startsWith(`${prefix}/`))
-        for (const file of closure.files) {
-          if (!configuredRoots.length && !isLeanReadingFile(file)) continue
-          for (const member of diskMemberPaths(file, realRoot, excluded) || []) {
-            if (!isBookLevelPath(member)) captureFiles.add(member)
-            watchFiles.add(member)
-          }
-        }
-        continue
-      }
-      const closure = scanMarkdownDependencyClosure(root, sourceDir, {
-        diskCapture: true,
-        exclude: [...closureConfig.excludes, ...manifestItems.filter(item => item !== root)],
-      })
-      for (const file of closure.captureFiles) if (!isBookLevelPath(file)) captureFiles.add(file)
-      for (const file of closure.watchFiles) watchFiles.add(file)
-      if (/\.qmd$/i.test(root)) {
-        // Configuration names build inputs even when the document never
-        // mentions them. Capture these in the full build tree; the filtered
-        // revision's book-owned membership rules remain in filteredProjectCommit.
-        const inputs = scanQuartoConfigInputs(sourceDir, root, { deriveCourseBookSpec, qmdDeckRenderRoots, qmdChunkSourcedFiles })
-        const realRoot = fs.realpathSync.native(sourceDir)
-        for (const file of inputs.files) {
-          for (const member of diskMemberPaths(file, realRoot) || []) {
-            captureFiles.add(member)
-            watchFiles.add(member)
-          }
-        }
-        for (const item of inputs.missing) {
-          if (item.path && !item.path.includes('*')) {
-            for (const member of diskMemberPaths(item.path, realRoot) || []) watchFiles.add(member)
-          }
-        }
-      }
-    }
-    return { captureFiles: [...captureFiles], watchFiles: [...watchFiles] }
+    // Reuse the membership walk, not a second file registry. It runs in a
+    // worker (daemon/disk-source-members.mjs): synchronous on this thread, a
+    // walk over a large tree froze the daemon for minutes.
+    const tracked = !configuredRoots.length && fs.existsSync(path.join(sourceDir, 'checks'))
+      ? (await git(['ls-files', '--cached', '-z'])).stdout.split('\0').filter(Boolean)
+      : []
+    return walkDiskSourceMembersImpl({ sourceDir, configuredRoots, tracked })
   }
 
   async function watchedMembers() {
