@@ -16,7 +16,8 @@ import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 
 import { createGitProjectSync } from './git-project-sync.mjs'
-import { computeDiskSourceMembers } from './disk-source-members.mjs'
+import { computeDiskSourceMembers, walkTexDependencyClosure } from './disk-source-members.mjs'
+import { scanTexDependencyClosure } from '../shared/tex-deps.mjs'
 
 const execFile = promisify(execFileCb)
 const git = (cwd, args) => execFile('git', args, { cwd, encoding: 'utf8', timeout: 30_000 })
@@ -85,6 +86,28 @@ test('a closure walk through a large local Lean library leaves the event loop ru
   const measured = JSON.parse(stdout.trim().split('\n').at(-1))
   assert.ok(measured.members >= LIBRARY, `the walk reached the Lean library: ${JSON.stringify(measured)}`)
   assert.ok(measured.longestGapMs < MAX_LOOP_GAP_MS, `the event loop was blocked for ${measured.longestGapMs}ms during a ${measured.ms}ms walk`)
+})
+
+test('a settle projecting a tree through a large local Lean library leaves the event loop running', async t => {
+  // projectRevision is the settle's filteredProjectCommit: it walks the TeX
+  // closure again over the settled tree it extracted. Measured on the Mini
+  // 2026-11-30 at 13 s per settle of a paper with a large Lean library.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'tlda-closure-walk-probe-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const probe = fileURLToPath(new URL('./test-support/closure-walk-loop-probe.mjs', import.meta.url))
+  const module = fileURLToPath(new URL('./git-project-sync.mjs', import.meta.url))
+  const { stdout } = await execFile(process.execPath, ['--import', 'tsx', probe, join(root, 'checkout'), module, String(LIBRARY), 'revision'], { encoding: 'utf8', timeout: 300_000 })
+  const measured = JSON.parse(stdout.trim().split('\n').at(-1))
+  assert.ok(measured.members >= LIBRARY, `the projection reached the Lean library: ${JSON.stringify(measured)}`)
+  assert.ok(measured.longestGapMs < MAX_LOOP_GAP_MS, `the event loop was blocked for ${measured.longestGapMs}ms during a ${measured.ms}ms projection`)
+})
+
+test('the TeX closure in the worker answers exactly what it answers inline', async t => {
+  const checkout = await largeTree(t)
+  const options = { documentRoots: ['main.tex'] }
+  const inline = scanTexDependencyClosure('main.tex', checkout, options)
+  assert.ok(inline.assets.length >= LIBRARY, 'the closure reached the Lean library')
+  assert.deepEqual(await walkTexDependencyClosure('main.tex', checkout, options), inline)
 })
 
 test('the walk in the worker answers exactly what the same walk answers inline', async t => {

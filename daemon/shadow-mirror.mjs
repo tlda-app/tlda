@@ -3,7 +3,7 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { promisify } from 'util'
-import { scanTexDependencyClosure } from '../shared/tex-deps.mjs'
+import { walkTexDependencyClosure } from './disk-source-members.mjs'
 import { markdownReferencedSeedPaths, scanMarkdownDependencyClosure } from '../shared/markdown-deps.mjs'
 import { isQuartoRenderOutput, isSourceFilePath } from '../shared/source-manifest.mjs'
 
@@ -370,7 +370,7 @@ export async function prepareProjectHistorySeed({ project, sourceDir, seedBranch
             missing: fs.existsSync(path.join(treeDir, root)) ? [] : [{ path: root }],
           }
         : /\.tex$/i.test(root)
-          ? scanTexDependencyClosure(root, treeDir)
+          ? await walkTexDependencyClosure(root, treeDir)
           : /\.(?:md|markdown)$/i.test(root)
             ? scanMarkdownDependencyClosure(root, treeDir)
             : { files: [root], missing: fs.existsSync(path.join(treeDir, root)) ? [] : [{ path: root }] }

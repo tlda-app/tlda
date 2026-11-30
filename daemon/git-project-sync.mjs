@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { scanTexDependencyClosure, isLeanReadingFile } from '../shared/tex-deps.mjs'
+import { isLeanReadingFile } from '../shared/tex-deps.mjs'
 import { buildTreeMessageBody, documentRootsMessageBody, parseBuildTreeTrailer, parseDocumentRootsTrailer, sameDocumentRoots } from '../shared/build-tree-trailers.mjs'
 import { scanMarkdownDependencyClosure } from '../shared/markdown-deps.mjs'
 import { documentRootsIn, latexDocumentRootPaths } from '../shared/document-roots.mjs'
@@ -15,7 +15,7 @@ import { deriveCourseBookSpec } from '../shared/course-book-spec.mjs'
 import { DECK_PROFILE, SUPPLEMENTAL_PROFILE, qmdChunkSourcedFiles, qmdDeckRenderRoots } from '../shared/qmd-deck-roots.mjs'
 import { BOOK_NAMES, QUARTO_NAMES, bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from '../shared/quarto-project-config.mjs'
 import { readClosureConfig } from '../shared/closure-config.mjs'
-import { isBookLevelPath, walkDiskSourceMembers } from './disk-source-members.mjs'
+import { isBookLevelPath, walkDiskSourceMembers, walkTexDependencyClosure } from './disk-source-members.mjs'
 import { renamedToIn } from '../shared/project-renamed.mjs'
 
 import { formatActorTrailers, parseActorTrailers } from '../shared/revision-actor-trailers.mjs'
@@ -913,7 +913,7 @@ export function createGitProjectSync({
           if (scanned.has(document)) continue
           scanned.add(document)
           const closure = /\.tex$/i.test(document)
-            ? scanTexDependencyClosure(document, extracted, {
+            ? await walkTexDependencyClosure(document, extracted, {
                 documentRoots: candidates,
                 companionRoot: /\.tex$/i.test(candidate) ? candidate : document,
               })
@@ -1213,7 +1213,7 @@ export function createGitProjectSync({
         for (const root of generatedRoots) {
           if (/\.pdf$/i.test(root)) continue
           const closure = /\.tex$/i.test(root)
-            ? scanTexDependencyClosure(root, extracted, { documentRoots: configuredRoots })
+            ? await walkTexDependencyClosure(root, extracted, { documentRoots: configuredRoots })
             : scanMarkdownDependencyClosure(root, extracted)
           for (const file of closure.files) documentRoots.add(file)
         }

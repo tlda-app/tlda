@@ -9,6 +9,11 @@
 // awake->dying, the broker went 178 s without publishing, and a SIGTERM
 // waited it out. So the walk runs in a worker thread (walkDiskSourceMembers
 // below); computeDiskSourceMembers is the same walk, unchanged.
+//
+// The settle's projection (git-project-sync's filteredProjectCommit) walks the
+// same TeX closure again, over the settled tree it extracted, and blocked the
+// loop 13 s per settle on the Mini (2026-11-30). It runs in the same worker
+// (walkTexDependencyClosure below).
 import fs from 'node:fs'
 import path from 'node:path'
 import { Worker } from 'node:worker_threads'
@@ -117,12 +122,22 @@ function walker() {
   return current
 }
 
-export function walkDiskSourceMembers(args) {
+function inWorker(job, args) {
   const current = walker()
   const id = ++nextId
   return new Promise((resolve, reject) => {
     pending.set(id, { resolve, reject })
     current.ref()
-    current.postMessage({ id, args })
+    current.postMessage({ id, job, args })
   })
+}
+
+export const walkDiskSourceMembers = args => inWorker('diskSourceMembers', args)
+
+// scanTexDependencyClosure(mainFile, sourceDir, options), off the main thread.
+// `onCompanions` is a callback and cannot cross to the worker; callers that
+// need it scan inline.
+export function walkTexDependencyClosure(mainFile, sourceDir, options = {}) {
+  if (options.onCompanions) throw new Error('walkTexDependencyClosure cannot carry onCompanions to its worker')
+  return inWorker('texClosure', [mainFile, sourceDir, options])
 }

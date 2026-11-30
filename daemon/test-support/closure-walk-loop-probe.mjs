@@ -1,7 +1,9 @@
 // Child process for a-closure-walk-does-not-freeze-the-daemon.test.mjs: builds a
-// checkout whose Lean companions import a local Lean library, runs the daemon's
-// watchedMembers() on it (the closure walk every settle and startup runs), and
-// prints the walk's duration and the longest event-loop gap a 10 ms ticker saw.
+// checkout whose Lean companions import a local Lean library, runs one of the
+// daemon's closure walks on it, and prints the walk's duration and the longest
+// event-loop gap a 10 ms ticker saw. The walk is `watched` (watchedMembers(), the
+// disk walk every settle and startup runs; the default) or `revision`
+// (projectRevision(HEAD), the walk over the settled tree every settle submits).
 // A plain process, because the walk's blocking measured inside the test runner
 // did not match the daemon's (7.5 s walk, 49 ms gap there; 8-15 s gaps here).
 import fs from 'node:fs'
@@ -9,7 +11,7 @@ import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 
-const [dir, modulePath, libraryArg] = process.argv.slice(2)
+const [dir, modulePath, libraryArg, walk = 'watched'] = process.argv.slice(2)
 const LIBRARY = Number(libraryArg) || 300
 const COMPANIONS = 20
 fs.rmSync(dir, { recursive: true, force: true })
@@ -30,13 +32,19 @@ fs.writeFileSync(path.join(dir, 'main.tex'), `${main}\\end{document}\n`)
 const git = args => promisify(execFile)('git', args, { cwd: dir })
 for (const args of [['init', '-qb', 'main'], ['config', 'user.name', 'fixture'], ['config', 'user.email', 'fixture@example.test'], ['add', 'main.tex', 'checks'], ['commit', '-qm', 'root and Lean checks'], ['checkout', '-qb', 'tlda/paper']]) await git(args)
 
+// The settled tree holds what is committed, so the revision walk needs the parts
+// committed for the companions to attach.
+if (walk === 'revision') for (const args of [['add', 'parts'], ['commit', '-qm', 'parts']]) await git(args)
+
 const { createGitProjectSync } = await import(modulePath)
 const sync = createGitProjectSync({ sourceDir: dir, project: 'paper', daemonId: 'probe', bindingId: 'paper', documentRoots: ['main.tex'], log: { info() {}, warn() {}, error() {} } })
 let last = Date.now()
 let longest = 0
 const ticker = setInterval(() => { const now = Date.now(); longest = Math.max(longest, now - last); last = now }, 10)
 const started = Date.now()
-const members = await sync.watchedMembers()
+const members = walk === 'revision'
+  ? (await sync.projectRevision((await git(['rev-parse', 'HEAD'])).stdout.trim())).members
+  : await sync.watchedMembers()
 const ms = Date.now() - started
 clearInterval(ticker)
 console.log(JSON.stringify({ ms, longestGapMs: Math.max(longest, Date.now() - last), members: members.length }))
