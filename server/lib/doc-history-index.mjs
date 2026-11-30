@@ -361,18 +361,31 @@ export function searchDocHistory(db, query, options = {}) {
 /**
  * The documents of `projects` as they are now, for the current-source search:
  * each file present in its project's newest indexed version whose text holds
- * every term of three characters or more, with that text rebuilt from its
- * indexed paragraphs at their own lines. Shorter terms cannot be matched by
+ * every term of three characters or more. Shorter terms cannot be matched by
  * the trigram index, so they narrow nothing here; the caller checks every term
- * against the text it gets back. With no term of three characters, every
- * present file of those projects is returned.
+ * against the text. With no term of three characters, every present file of
+ * those projects is returned.
  *
- * The text differs from the file only where the file has lines of whitespace,
- * which come back empty: `documentBlocks` treats both as the break between
- * paragraphs, so the paragraphs, their lines and the passages are the same.
+ * `text(blob)` rebuilds a file's text from its indexed paragraphs at their own
+ * lines, for the files the caller reads. The text differs from the file only
+ * where the file has lines of whitespace, which come back empty:
+ * `documentBlocks` treats both as the break between paragraphs, so the
+ * paragraphs, their lines and the passages are the same.
  */
 export function currentDocumentFiles(db, { projects = [], terms = [] } = {}) {
-  if (!projects.length) return { files: [], indexed: [] }
+  const paragraphs = db.prepare(
+    `SELECT bb.start_line, b.text FROM doc_blob_blocks bb JOIN doc_blocks b ON b.id = bb.block_id
+      WHERE bb.blob = ? ORDER BY bb.start_line`,
+  )
+  const text = blob => {
+    const lines = []
+    for (const { start_line: start, text: paragraph } of paragraphs.iterate(blob)) {
+      while (lines.length < start - 1) lines.push('')
+      for (const line of paragraph.split('\n')) lines.push(line)
+    }
+    return lines.join('\n')
+  }
+  if (!projects.length) return { files: [], indexed: [], text }
   const scope = JSON.stringify([...new Set(projects)])
   // Which of them the index has a version of at all: a project it never
   // indexed has no current files here, which is not the same as none matching.
@@ -396,7 +409,7 @@ export function currentDocumentFiles(db, { projects = [], terms = [] } = {}) {
         if (!files || files.has(key)) found.set(key, row)
       }
       files = found
-      if (!files.size) return { files: [], indexed }
+      if (!files.size) return { files: [], indexed, text }
     }
   } else {
     files = new Map()
@@ -405,21 +418,9 @@ export function currentDocumentFiles(db, { projects = [], terms = [] } = {}) {
     )
     for (const row of present.iterate(scope)) files.set(`${row.project}\0${row.file}`, row)
   }
-  const paragraphs = db.prepare(
-    `SELECT bb.start_line, b.text FROM doc_blob_blocks bb JOIN doc_blocks b ON b.id = bb.block_id
-      WHERE bb.blob = ? ORDER BY bb.start_line`,
-  )
-  const out = []
-  for (const { project, file, blob } of files.values()) {
-    const lines = []
-    for (const { start_line: start, text } of paragraphs.iterate(blob)) {
-      while (lines.length < start - 1) lines.push('')
-      for (const line of text.split('\n')) lines.push(line)
-    }
-    out.push({ project, file, text: lines.join('\n') })
-  }
+  const out = [...files.values()].map(({ project, file, blob }) => ({ project, file, blob }))
   out.sort((a, b) => a.project.localeCompare(b.project) || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0))
-  return { files: out, indexed }
+  return { files: out, indexed, text }
 }
 
 /**

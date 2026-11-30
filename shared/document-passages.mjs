@@ -11,6 +11,9 @@
  */
 const MAX_SPAN = 3
 
+/** The most a passage can add to its file's score: the phrase, in one paragraph. */
+export const PASSAGE_SCORE_MAX = 80 + (MAX_SPAN - 1) * 15
+
 export function documentBlocks(text) {
   const lines = String(text || '').split('\n')
   const blocks = []
