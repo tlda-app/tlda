@@ -662,7 +662,8 @@ body.phone-mode .fleet-chat-shape:has(.fleet-filter-mode) .fleet-btn-group .flee
 }
 .fleet-chat-shape .fleet-filter-see-strip .fleet-filter-group-container,
 .fleet-inbox-shape .fleet-filter-see-strip .fleet-filter-group-container {
-  flex-wrap: nowrap;
+  /* A long preview wraps onto centered lines rather than clipping. */
+  justify-content: center;
 }
 .fleet-chat-shape .fleet-filter-see-label,
 .fleet-inbox-shape .fleet-filter-see-label {
