@@ -193,25 +193,48 @@ for (const { device, snapshot } of pending) {
   const press = async locator => touch ? locator.tap() : locator.click()
   // The paper is a canvas, not a scrolling document: scroll it as a visitor
   // would, until the citation is on screen.
+  // Where to turn the wheel: a point on the paper itself, not on a citation
+  // link or a card. A link or a card takes the wheel, so the paper would not
+  // move (on a phone the links lie across the claim's own line).
+  const wheelPoint = async () => {
+    const { width, height } = page.viewportSize()
+    const candidates = [[0.5, 0.5], [0.5, 0.35], [0.5, 0.65], [0.3, 0.5], [0.3, 0.25], [0.3, 0.75], [0.15, 0.5]]
+    for (const [fx, fy] of candidates) {
+      const x = Math.round(width * fx), y = Math.round(height * fy)
+      const free = await page.evaluate(([x, y]) => {
+        const hit = document.elementFromPoint(x, y)
+        return !!hit && !hit.closest('.paper-lean-citation, .paper-lean-citation-group, .paper-lean-card-actions, .paper-lean-close, iframe, button, a, input')
+      }, [x, y])
+      if (free) return { x, y }
+    }
+    return { x: Math.round(width * 0.5), y: Math.round(height * 0.5) }
+  }
   const reveal = async locator => {
     const { width, height } = page.viewportSize()
-    // A visit opens at the paper's start, and a late claim in a long paper
-    // can be 40,000 px down: 600 px a step needs room for well over 60.
-    for (let i = 0; i < 200; i++) {
+    // A visit opens at the paper's start, and a late claim in a long paper on
+    // a phone can be 120,000 px down. Scroll in steps of up to 2,400 px for as
+    // long as the paper moves; it is stuck only if five steps move nothing.
+    let last = null, still = 0
+    for (let i = 0; i < 1000; i++) {
       const box = await locator.boundingBox()
       if (!box) return false
       const centre = box.y + box.height / 2
       // On screen: wholly inside the viewport, clear of its top and bottom edges.
       if (box.y >= height * 0.05 && box.y + box.height <= height * 0.95 && box.x >= 0 && box.x + box.width <= width) return true
-      await page.mouse.move(width / 2, height / 2)
-      await page.mouse.wheel(0, Math.max(-600, Math.min(600, centre - height / 2)))
+      still = last !== null && Math.abs(box.y - last) < 1 ? still + 1 : 0
+      if (still >= 5) return false
+      last = box.y
+      const point = await wheelPoint()
+      await page.mouse.move(point.x, point.y)
+      await page.mouse.wheel(0, Math.max(-2400, Math.min(2400, centre - height / 2)))
       await settle(120)
     }
     return false
   }
   const panAway = async citation => {
     const { width, height } = page.viewportSize()
-    await page.mouse.move(width / 2, height / 2)
+    const point = await wheelPoint()
+    await page.mouse.move(point.x, point.y)
     for (let i = 0; i < 4; i++) { await page.mouse.wheel(0, 150); await settle(80) }
     await settle(300)
     return citation.boundingBox()
