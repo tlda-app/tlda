@@ -342,28 +342,3 @@ test('a short page is the head of a long one: stopping at the page changes no ro
     rmSync(tempRoot, { recursive: true, force: true })
   }
 })
-
-test('a project the index holds no version of is searched from its source tree, and only that project', async () => {
-  const tempRoot = mkdtempSync(join(tmpdir(), 'tlda-document-search-unindexed-'))
-  const root = join(tempRoot, 'projects')
-  const write = (name, files) => {
-    mkdirSync(join(root, name, '.source-lifecycle'), { recursive: true })
-    mkdirSync(join(root, name, 'source'), { recursive: true })
-    writeFileSync(join(root, name, 'project.json'), JSON.stringify({ name, title: name }))
-    for (const [file, text] of Object.entries(files)) writeFileSync(join(root, name, 'source', file), text)
-  }
-  write('indexed', { 'main.md': 'unindexedneedle in a built file' })
-  write('never-built', { 'main.md': 'unindexedneedle in a project the index never saw' })
-  const docHistoryPath = await indexSources(root, ['indexed'])
-  // Left in the indexed project's tree after its build: the index decides there.
-  writeFileSync(join(root, 'indexed', 'source', 'stale.md'), 'unindexedneedle in a file no build committed')
-  const client = new ProjectFilesStoreClient(root)
-  try {
-    await client.ready()
-    const rows = await client.searchContent('unindexedneedle', { docHistoryPath })
-    assert.deepEqual(rows.map(row => `${row.project}:${row.file}`).sort(), ['indexed:main.md', 'never-built:main.md'])
-  } finally {
-    await client.close()
-    rmSync(tempRoot, { recursive: true, force: true })
-  }
-})

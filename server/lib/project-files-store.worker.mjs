@@ -256,19 +256,9 @@ function indexedSourceSearchEntries(projects, terms, docHistoryPath, phases) {
   const current = docHistoryAt(docHistoryPath).currentDocumentFiles({ projects: projects.map(project => project.name), terms })
   const byProject = new Map()
   phases.index = current ? 'present' : 'missing'
-  if (!current) console.warn(`[document-search] ${docHistoryPath} does not exist, so every project's source was read from disk`)
+  if (!current) console.warn(`[document-search] ${docHistoryPath} does not exist, so no project's source documents were searched (notes were)`)
+  phases.unindexedProjects = current ? projects.length - current.indexed.length : projects.length
   const projectByName = new Map(projects.map(project => [project.name, project]))
-  // A project the index holds no version of (never built since the index
-  // existed, or its backfill has not reached it) is read from its source tree
-  // as before, so it is not left out of search. Only those projects.
-  const indexedNames = new Set(current?.indexed || [])
-  for (const project of projects) {
-    if (indexedNames.has(project.name)) continue
-    const entries = readProjectSourceSearchEntries(project)
-    byProject.set(project.name, entries)
-    phases.unindexedProjects += 1
-    phases.files += entries.length
-  }
   for (const { project: name, file, blob } of current?.files || []) {
     const project = projectByName.get(name)
     let entries = byProject.get(name)
@@ -527,7 +517,7 @@ function searchContent(query, options = {}) {
     if (page.length >= limit && compareFound(page[limit - 1], candidate) < 0) break
     const { entry, project } = candidate
     let at = performance.now()
-    if (entry.blob) entry.text = indexed.text(entry.blob)
+    entry.text = indexed.text(entry.blob)
     phases.readFiles += 1
     phases.bytes += entry.text.length
     const hay = `${entry.title || ''} ${entry.label || ''} ${entry.text || ''}`.toLowerCase()
