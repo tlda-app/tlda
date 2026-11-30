@@ -55,6 +55,14 @@ export function CompactCitationGroup({ right, top, children }: { right: number; 
     <span className="paper-lean-citation-prefix" aria-hidden="true">Lean · </span>{children}</div>
 }
 
+// Citations that cannot sit beside their page (a phone reading the page at
+// full width): one short "Lean" link per citation, stacked down the page's
+// right margin, level with the passage, so no link is drawn across the
+// paper's text. Each keeps its claim's name in its title and label.
+export function MarginCitationGroup({ right, top, children }: { right: number; top: number; children: ReactNode }) {
+  return <div className="paper-lean-citation-group paper-lean-citation-margin" style={{ right, top }}>{children}</div>
+}
+
 // One citation in a compact row: its own link, at least 24 px each way,
 // named for its claim, with the warning mark a single link shows.
 export function CitationMember({ entry, name, text, refusal, tabbable, onOpen }: { entry: ReadingEntry; name: string | null; text: string; refusal: string | null; tabbable: boolean; onOpen: () => void }) {

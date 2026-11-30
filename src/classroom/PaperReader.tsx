@@ -7,7 +7,7 @@ import { PAGE_GAP } from '../layoutConstants'
 import { readingFraction, readingPage, type ReadingEntry, type ReadingPage } from '../leanReading'
 import { CLASSROOM_SHAPE_UTILS } from './classroomShapeUtils'
 import { LEAN_LINE, LEAN_TEXT_LEFT, leanQuoteWarning, leanCheckEvidence, leanInterfacePage, leanPage, upstreamPassagePage, type LeanReference, type UpstreamPassage } from './paperLeanSource'
-import { CitationGroup, CitationLink, CitationMember, CompactCitationGroup, citationText, shortName } from './paperLeanCitation'
+import { CitationGroup, CitationLink, CitationMember, CompactCitationGroup, MarginCitationGroup, citationText, shortName } from './paperLeanCitation'
 import { besideOpenCards, cardId, textWidth, type CardKey } from './paperLeanCard'
 
 // A published paper: one immutable snapshot of one paged document, read by a
@@ -374,6 +374,8 @@ function citationGroups(pages: LoadedPage[]) {
 // the current zoom, are drawn as one group (merged: true): no link is ever
 // drawn over another.
 const LINK_HEIGHT = 20
+// A margin link is one compact-row link high (paperLean.css).
+const MARGIN_LINK_HEIGHT = 24
 type CitationPoint = ReturnType<typeof citationGroups>[number][1][number]
 function closeGroupsMerged(groups: ReturnType<typeof citationGroups>, zoom: number) {
   const merged: { place: string; points: CitationPoint[]; merged: boolean }[] = []
@@ -442,11 +444,27 @@ function LeanCitations({ editor, paper, pages, refused, onOpen }: { editor: Edit
   const zoom = useValue('paper zoom', () => editor.getZoomLevel(), [editor])
   const groups = useMemo(() => citationGroups(pages), [pages])
   const { w: viewportWidth, h: viewportHeight } = editor.getViewportScreenBounds()
+  // Margin stacks run down one column, top to bottom: a stack starts below
+  // the one above it, so no link is drawn over another.
+  let marginBottom = -Infinity
   return <div className="paper-lean-citations" aria-label="Lean citations">{closeGroupsMerged(groups, zoom).map(({ place, points: group, merged }) => {
     const at = editor.pageToViewport({ x: group[0].x, y: group[0].y })
     // Off screen, a citation leaves the tab order: Tab never lands on something unseen.
     const inView = at.y - 10 >= 0 && at.y + 10 <= viewportHeight && at.x + 4 < viewportWidth
     const nameOf = (point: CitationPoint) => paper.references[point.entry.label]?.name || null
+    const refusalAt = (point: CitationPoint) => refused[`${point.page.file}#${point.entry.path}:${point.entry.startLine}`] || null
+    // Beside the page there is room for the full links; where there is not
+    // (the page's edge at or near the screen's), they move into its margin.
+    const besideWidth = merged
+      ? Math.max(...group.map(point => fullLinkWidth(nameOf(point), !!(refusalAt(point) || leanQuoteWarning(point.entry.status)))))
+      : group.reduce((sum, point) => sum + fullLinkWidth(nameOf(point), !!(refusalAt(point) || leanQuoteWarning(point.entry.status))) + 4, 0)
+    if (at.x + 4 + besideWidth > viewportWidth - 4) {
+      const top = Math.max(at.y - 12, marginBottom)
+      marginBottom = top + MARGIN_LINK_HEIGHT * group.length
+      return <MarginCitationGroup key={`${place}:${group.map(point => point.key).join(',')}`} right={Math.max(4, viewportWidth - Math.min(at.x, viewportWidth) + 4)} top={top}>{group.map(point =>
+        <CitationMember key={point.key} entry={point.entry} name={nameOf(point)} text="Lean" tabbable={inView} refusal={refusalAt(point)}
+          onOpen={() => onOpen(point.page, point.entry)} />)}</MarginCitationGroup>
+    }
     if (merged) {
       // Nearby passages' citations, compact: "Lean · Thm 1 · 2", one link per
       // citation, ending where the widest of them would end drawn alone.

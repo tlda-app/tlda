@@ -15,6 +15,7 @@
 .paper-lean-citation-compact{gap:0;align-items:center}
 .paper-lean-citation-prefix{font-size:12px;line-height:24px;padding-left:4px;color:var(--tl-color-text,#222);opacity:.7;white-space:pre}
 .paper-lean-citation-member{min-width:24px;line-height:24px;padding:0 2px}
+.paper-lean-citation-margin{flex-direction:column;align-items:flex-end;gap:0}
 /* A Lean interface card's own controls: as light as the citations. */
 .paper-lean-card-actions{position:absolute;display:flex;gap:4px;pointer-events:none}
 .paper-lean-action{pointer-events:auto;border:0;background:transparent;cursor:pointer;font-family:inherit;font-size:12px;line-height:26px;padding:0 6px;color:var(--tl-color-text,#222);opacity:.7;white-space:nowrap}
