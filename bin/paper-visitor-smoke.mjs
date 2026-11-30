@@ -172,7 +172,9 @@ for (const { device, snapshot } of pending) {
   // would, until the citation is on screen.
   const reveal = async locator => {
     const { width, height } = page.viewportSize()
-    for (let i = 0; i < 60; i++) {
+    // A visit opens at the paper's start, and a late claim in a long paper
+    // can be 40,000 px down: 600 px a step needs room for well over 60.
+    for (let i = 0; i < 200; i++) {
       const box = await locator.boundingBox()
       if (!box) return false
       const centre = box.y + box.height / 2
