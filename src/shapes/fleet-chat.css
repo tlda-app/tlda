@@ -2649,6 +2649,41 @@ html.mousemove .fleet-chat-shape .lifecycle-card:hover > .drag-handle {
 }
 .fleet-agents-shape .fleet-agents-footer:has(.fleet-agents-spawn-btns.is-open) {
   opacity: 1;
+  /* Clicked in, the field is the footer, edge to edge: no box inside the
+     footer's box (Skip, chat#10977293). The footer's top border and the
+     panel's sides are its edges. */
+  padding: 0;
+}
+/* The whole footer is the field, at rest too, edge to edge with no box of its
+   own: composer buttons on the left, the filter as ghost text, and the awake
+   count inside it on the right until the field is clicked into. */
+.fleet-agents-shape .fleet-agents-footer:has(.fleet-agents-spawn-btns) {
+  padding: 0;
+}
+.fleet-agents-shape .fleet-agents-spawn-input-wrap > .fleet-agents-awake-count {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  margin: 0;
+  z-index: 2;
+  pointer-events: none;
+  color: var(--text-dim);
+  /* The field's own size, so the count reads as part of its ghost text. */
+  font-size: calc(var(--fleet-base-font, 11px) * 0.727273);
+}
+@media (max-width: 600px) {
+  .fleet-agents-shape .fleet-agents-spawn-input-wrap > .fleet-agents-awake-count {
+    font-size: calc(var(--fleet-base-font, 11px) * 1.454545);
+  }
+}
+.fleet-agents-shape .fleet-agents-spawn-btns:not(.is-open) .fleet-agents-spawn-search {
+  padding-right: 6.5em;
+}
+.fleet-agents-shape .fleet-agents-spawn-btns .fleet-agents-spawn-search:not(.is-invalid),
+.fleet-agents-shape .fleet-agents-spawn-btns .fleet-agents-spawn-search:not(.is-invalid):focus {
+  border-color: transparent;
+  border-radius: 0;
 }
 /* --- Agent row (expandable 1→3 lines) --- */
 
@@ -3351,9 +3386,6 @@ body.phone-mode .fleet-agents-shape .fleet-agents-body::-webkit-scrollbar-thumb 
 .fleet-agents-shape .fleet-agents-spawn-btns:not(.is-open) {
   flex: 1 1 8em;
   min-width: min(8em, 100%);
-}
-.fleet-agents-shape .fleet-agents-spawn-btns:not(.is-open) .fleet-agents-spawn-search {
-  padding-left: 4px;
 }
 .fleet-agents-shape .fleet-agents-mint-picker {
   position: absolute;

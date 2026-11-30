@@ -775,7 +775,9 @@ function FleetAgentsInner({ shape }: { shape: any }) {
       setPanelFilter(defaultAgentPanelFilter(currentDoc, defaultScope))
     }
   }, [currentDoc, defaultScope])
-  const [fieldMode, setFieldMode] = useState<'mint' | 'filter'>('mint')
+  // The field is a filter, as Skip specified (chat#10975481): the mint button
+  // switches it to mint only until the mint is made or the field closes.
+  const [fieldMode, setFieldMode] = useState<'mint' | 'filter'>('filter')
   const [fieldOpen, setFieldOpen] = useState(false)
   const filterOpen = fieldOpen && fieldMode === 'filter'
   const spawnFocused = fieldOpen && fieldMode === 'mint'
@@ -917,6 +919,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   const [dropdownDismissed, setDropdownDismissed] = useState(false)
   const closeFieldSelector = useCallback(() => {
     setFieldOpen(false)
+    setFieldMode('filter')
     setDropdownIdx(-1)
     setDropdownDismissed(true)
     if (fieldSelectorRef.current?.contains(document.activeElement)) {
@@ -1290,7 +1293,6 @@ function FleetAgentsInner({ shape }: { shape: any }) {
         </button>}
 
         <div className="fleet-agents-footer" onPointerDown={stopEventPropagation} onTouchStart={stopEventPropagation} onTouchEnd={stopEventPropagation}>
-          {!fieldOpen && <span className="fleet-agents-awake-count">{awakeCount} awake</span>}
           <span ref={fieldSelectorRef} className={'fleet-agents-spawn-btns' + (fieldOpen ? ' is-open' : '')} onPointerDown={stopEventPropagation}
             onBlur={e => {
               if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
@@ -1378,7 +1380,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                 className={'fleet-agents-spawn-search' + (spawnFocused && !filterOpen && spawnInvalid ? ' is-invalid' : '')}
                 value={fieldMode === 'filter' ? filterQuery : spawnDoc}
                 title={filterOpen ? 'Type to narrow filter values' : spawnFocused ? spawnTooltip : undefined}
-                aria-label={!fieldOpen ? 'Mint or filter agents' : fieldMode === 'filter' ? `Find ${filterField} filter values` : 'Mint agent'}
+                aria-label={!fieldOpen ? 'Filter agents' : fieldMode === 'filter' ? `Find ${filterField} filter values` : 'Mint agent'}
                 aria-invalid={(spawnFocused && !filterOpen && spawnInvalid) || undefined}
                 aria-describedby={spawnFocused && !filterOpen && spawnInvalid ? 'fleet-agents-spawn-error' : undefined}
                 autoCapitalize="off"
@@ -1429,18 +1431,24 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                     }
                   }
                 }}
-                placeholder={!fieldOpen ? 'Mint or filter' : filterOpen ? `find ${filterField}` : ''}
+                // At rest the field shows the filter it applies, as ghost text.
+                placeholder={!fieldOpen ? (filteredRoster.active ? filterSummary : 'filter agents') : filterOpen ? `find ${filterField}` : ''}
               />
-              {fieldOpen && <PersistentCornerButtonSlider className="fleet-composer-gutter fleet-agents-field-actions" onSelect={openFieldSelector}>
-                <button type="button" className="fleet-agents-field-button"
-                  data-composer-rail-action="filter" data-composer-rail-label="Filter"
-                  title="Filter agents" aria-label="Filter agents" aria-expanded={filterOpen}
-                  onClick={e => { if (e.detail === 0) openFieldSelector('filter') }}><AgentFilterGlyph /></button>
+              {/* The chat composer's own buttons, at the field's left, at rest too:
+                  they switch the field's mode whether or not it is open. */}
+              <PersistentCornerButtonSlider className="fleet-composer-gutter fleet-agents-field-actions" onSelect={openFieldSelector}>
                 <button type="button" className="fleet-agents-field-button"
                   data-composer-rail-action="mint" data-composer-rail-label="Mint"
                   title="Mint" aria-label="Mint" aria-expanded={spawnFocused && !filterOpen}
                   onClick={e => { if (e.detail === 0) openFieldSelector('mint') }}><MintGlyph /></button>
-              </PersistentCornerButtonSlider>}
+                <button type="button" className="fleet-agents-field-button"
+                  data-composer-rail-action="filter" data-composer-rail-label="Filter"
+                  title="Filter agents" aria-label="Filter agents" aria-expanded={filterOpen}
+                  onClick={e => { if (e.detail === 0) openFieldSelector('filter') }}><AgentFilterGlyph /></button>
+              </PersistentCornerButtonSlider>
+              {/* The footer is the field (chat#10978782): the awake count sits inside it,
+                  on the right, and gives way when the field is clicked into. */}
+              {!fieldOpen && <span className="fleet-agents-awake-count">{awakeCount} awake</span>}
               {spawnFocused && !filterOpen && <span className="fleet-agents-spawn-ghost"><span style={{ visibility: 'hidden' }}>{spawnDoc}</span>{getGhostCompletion(spawnDoc, projectList, catName, defaultMintProject, spawnModels, defaultSpawnModel, activeOptionSpecs)}</span>}
               {spawnFocused && !filterOpen && (spawnInvalid || spawnNotice) && (
                 <span id="fleet-agents-spawn-error" className={'fleet-agents-spawn-error' + (!spawnInvalid ? ' fleet-agents-spawn-notice' : '')} role={spawnInvalid ? 'alert' : 'status'}>
@@ -1449,9 +1457,9 @@ function FleetAgentsInner({ shape }: { shape: any }) {
               )}
             </span>
           </span>
-          {filteredRoster.active && <div className="fleet-agents-applied-filter" title={filterSummary}>
-            <span role={filteredRoster.error ? 'alert' : 'status'}>{filterSummary}{filteredRoster.error ? ` · ${filteredRoster.error}` : filteredRoster.loading ? ' · Loading…' : filteredRoster.hasMore ? ' · More agents to search' : ''}</span>
-            <button type="button" title="Clear agent filter" aria-label="Clear agent filter" onClick={() => updatePanelFilter({ ...EMPTY_AGENT_PANEL_FILTER })}>×</button>
+          {/* The filter itself is the field's ghost text; only a failure to apply it needs a line. */}
+          {filteredRoster.error && <div className="fleet-agents-applied-filter" role="alert" title={filterSummary}>
+            <span>{filterSummary} · {filteredRoster.error}</span>
           </div>}
         </div>
         </div>

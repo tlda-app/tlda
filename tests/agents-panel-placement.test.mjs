@@ -35,13 +35,19 @@ test('the placed parent shows the subagent time starred, and says whose it is', 
 
 // Read from the component's source, as agents-panel-held-order does: the panel's
 // data comes from the live fleet connection.
-test('the footer is the filter summary and its ×, with no "This project" button; rows get their placement lead', async () => {
+test('the footer is one composer-style field showing the filter as ghost text, with no "This project" button; rows get their placement lead', async () => {
   const { readFileSync } = await import('node:fs')
   const panel = readFileSync(new URL('../src/shapes/FleetAgentsShape.tsx', import.meta.url), 'utf8')
   assert.doesNotMatch(panel, />This project</, 'the "This project" footer button is gone (it came with f6b317829, unasked)')
   assert.doesNotMatch(panel, /project: \$\{currentDoc\}/, 'a project filter reads as its plain summary')
-  assert.match(panel, /<span role=\{filteredRoster\.error \? 'alert' : 'status'\}>\{filterSummary\}/)
-  assert.match(panel, /title="Clear agent filter" aria-label="Clear agent filter" onClick=\{\(\) => updatePanelFilter\(\{ \.\.\.EMPTY_AGENT_PANEL_FILTER \}\)\}>×<\/button>/)
+  // The field is the footer (chat#10975495): composer buttons, mint then filter,
+  // at rest too, and the applied filter as the field's ghost text. No filter row.
+  assert.match(panel, /placeholder=\{!fieldOpen \? \(filteredRoster\.active \? filterSummary : 'filter agents'\)/)
+  assert.match(panel, /<PersistentCornerButtonSlider className="fleet-composer-gutter fleet-agents-field-actions" onSelect=\{openFieldSelector\}>\s+<button[^>]*\s+data-composer-rail-action="mint"[\s\S]*?data-composer-rail-action="filter"/)
+  assert.doesNotMatch(panel, /\{fieldOpen && <PersistentCornerButtonSlider/, 'the buttons show at rest')
+  assert.match(panel, /useState<'mint' \| 'filter'>\('filter'\)/, 'the field is a filter until mint is chosen')
+  assert.match(panel, /setFieldOpen\(false\)\s+setFieldMode\('filter'\)/, 'closing returns it to filter')
+  assert.doesNotMatch(panel, /title="Clear agent filter"/, 'no filter row with its own ×')
   // Skip asked for the project default (chat#10743780); it stays.
   assert.match(panel, /defaultAgentPanelFilter\(currentDoc, getPref\('fleet-agents-default-scope'\)\)/)
   assert.match(panel, /view\.sort === 'active' \? familyPlacementLeads\(shownAgents, childFolding\.parentByChildId\)/)
