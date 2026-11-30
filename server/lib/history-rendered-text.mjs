@@ -8,6 +8,9 @@ const attributes = {
   g: ['id'], a: ['xlink:href', 'xlink:title'], style: ['type'],
   text: ['class', 'x', 'y'], tspan: ['x', 'y', 'fill'],
   rect: ['x', 'y', 'width', 'height'], metadata: ['id'],
+  // hyperref anchors: dvisvgm writes one named view per link target. A view
+  // draws nothing, so it is admitted only directly inside the page's defs.
+  defs: [], view: ['id', 'viewBox'],
 }
 const fail = message => { throw new Error(message) }
 const tight = text => text.replace(/\s+/gu, '')
@@ -40,7 +43,9 @@ export function positionedPage(svg, number) {
     const allowed = attributes[el.nodeName]
     if (el.namespaceURI !== root.namespaceURI || !Array.isArray(allowed) ||
         Array.from(el.attributes).some(a => !allowed.includes(a.name))) fail('unsupported SVG layout')
-    if (el !== root && !['svg','g','a'].includes(el.parentNode.nodeName) &&
+    if (el.nodeName === 'defs' ? el.parentNode !== root : el.nodeName === 'view' ? el.parentNode.nodeName !== 'defs'
+      : el.parentNode.nodeName === 'defs') fail('unsupported SVG nesting')
+    if (el !== root && !['svg','g','a','defs'].includes(el.parentNode.nodeName) &&
         !(el.nodeName === 'tspan' && el.parentNode.nodeName === 'text')) fail('unsupported SVG nesting')
     if (el.hasAttribute('fill') && !/^#(?:[a-f\d]{3}|[a-f\d]{6})$/i.test(el.getAttribute('fill'))) fail('unsupported text fill')
     if (el !== root && el.nodeName === 'svg') fail('nested SVG viewport')
@@ -99,7 +104,9 @@ export function positionedPage(svg, number) {
         const glyph = font.glyphForCodePoint(c.codePointAt(0))
         const scale = style.size / font.unitsPerEm
         const width = glyph.advanceWidth * scale
-        if (!Number.isFinite(x+y+width) || !(width > 0)) fail('unmeasured glyph')
+        // Zero is a measured advance: TeX's \mapstochar and \not slash are
+        // zero-width by design and overprint the glyph that follows.
+        if (!Number.isFinite(x+y+width) || !(width >= 0)) fail('unmeasured glyph')
         glyphs.push({ c, spelling:texSpellings[c] ?? c, page:number, x, y, end: x + width, glyph, scale, size: style.size, fill: node.nodeType === 1 && node.getAttribute('fill') })
         x += width
       }

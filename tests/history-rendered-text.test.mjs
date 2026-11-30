@@ -407,3 +407,12 @@ test('a change mixing prose and math marks the verified prose and lists the math
     {pane:'current',file,line:1,pages:[1],text:'$x$',reason:'not literal prose'},
   ])
 })
+
+test('hyperref anchor views are admitted only as inert children of the page defs', () => {
+  const page = svg([[12,18,'First']])
+  const anchored = page.replace('<style>', "<defs><view id='loc7' viewBox='14.3998 56.2154 439.976 646.044'/></defs><style>")
+  assert.equal(positionedPage(anchored, 1).glyphs.length, positionedPage(page, 1).glyphs.length)
+  assert.throws(() => positionedPage(page.replace('<g id="page">', "<g id=\"page\"><view id='loc7' viewBox='0 0 1 1'/>"), 1), /nesting/)
+  assert.throws(() => positionedPage(anchored.replace('</defs>', "<rect x='0' y='0' width='1' height='1'/></defs>"), 1), /nesting/)
+  assert.throws(() => positionedPage(anchored.replace("<view id='loc7'", "<view id='loc7' style='x'"), 1), /layout/)
+})
