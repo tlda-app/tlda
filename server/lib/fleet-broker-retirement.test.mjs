@@ -93,6 +93,7 @@ test('retirement waits for an in-flight consumer creation before deleting the pa
   const h = await brokerHarness(t)
   h.holdCreation()
   const creating = h.broker.readerHealth('fleet:dead')
+  for (let i = 0; i < 100 && h.consumers.size === 0; i++) await new Promise(resolve => setImmediate(resolve))
   assert.equal(h.consumers.size, 1, 'the first creation is in flight')
   const retiring = h.broker.deleteAgentConsumers('fleet:dead')
   await new Promise(resolve => setImmediate(resolve))

@@ -35,6 +35,12 @@ export function notifyStreamConfigs({ maxBytes, maxAge, duplicateWindow }) {
 // that agent so one waits for an agent that is away. The MCP only binds to it.
 // Adding an identical config is a no-op.
 //
+// A new durable starts at the next notification (`DeliverPolicy.New`). The
+// streams keep acknowledged notices until max_age, so a durable that starts
+// at the first stored message would show a recreated agent its old notices
+// again. The server creates the durable before publishing, so the notice
+// that prompted it is still delivered.
+//
 // `ackWait` (server.yaml broker.ackWait) is how long the consumer waits for the
 // MCP to acknowledge a notification before delivering it again. The MCP
 // acknowledges once the harness has the notice, and hands it back itself when
@@ -44,7 +50,7 @@ export function notifyConsumerConfig(agentId, cls, ackWait) {
     durable_name: notifyDurable(agentId, cls),
     filter_subject: notifySubject(agentId, cls),
     ack_policy: AckPolicy.Explicit,
-    deliver_policy: DeliverPolicy.All,
+    deliver_policy: DeliverPolicy.New,
     ack_wait: parseDurationMs(ackWait) * 1e6,
     max_deliver: -1,
   }
@@ -144,7 +150,19 @@ export async function createFleetBroker(config, { connectImpl = connect, log = c
     let ready = ensured.get(agentId)
     if (!ready) {
       ready = (async () => {
-        for (const cls of NOTIFY_CLASSES) await jsm.consumers.add(NOTIFY_STREAM[cls], notifyConsumerConfig(agentId, cls, config.ackWait))
+        for (const cls of NOTIFY_CLASSES) {
+          const stream = NOTIFY_STREAM[cls]
+          const wanted = notifyConsumerConfig(agentId, cls, config.ackWait)
+          let existing = null
+          try {
+            existing = await jsm.consumers.info(stream, wanted.durable_name)
+          } catch (error) {
+            if (!(error instanceof JetStreamApiError) || error.status !== 404) throw error
+          }
+          // NATS cannot change a durable's deliver policy, and durables made
+          // before DeliverPolicy.New keep the one they were made with.
+          await jsm.consumers.add(stream, existing ? { ...wanted, deliver_policy: existing.config.deliver_policy } : wanted)
+        }
       })()
       ensured.set(agentId, ready)
     }
