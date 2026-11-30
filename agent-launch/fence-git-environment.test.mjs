@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import { execFile as execFileCb, execFileSync } from 'node:child_process'
 import { promisify } from 'node:util'
 import { fenceLaunchEnv, wrapSandboxCmd } from './fence.mjs'
+import { SHIM_DIR } from './gh-shim.mjs'
 
 const execFile = promisify(execFileCb)
 const darwinUserTemp = () => fs.realpathSync(
@@ -47,17 +48,17 @@ test('fence launch environment prefers Homebrew Git without enabling the xcrun c
     env: { PATH: '/usr/bin:/bin:/opt/homebrew/bin' },
     existsSync: file => file === '/opt/homebrew/bin/git',
   })
-  assert.equal(env.PATH, '/opt/homebrew/bin:/usr/bin:/bin:/opt/homebrew/bin')
+  assert.equal(env.PATH, `${SHIM_DIR}:/opt/homebrew/bin:/usr/bin:/bin:/opt/homebrew/bin`)
   assert.equal(Object.hasOwn(env, 'xcrun_nocache'), false)
   assert.equal(Object.hasOwn(env, 'DEVELOPER_DIR'), false)
 })
 
-test('fence launch environment preserves the inherited PATH when Homebrew Git is absent', () => {
+test('fence launch environment puts only the gh shim before the inherited PATH when Homebrew Git is absent', () => {
   const env = fenceLaunchEnv({
     env: { PATH: '/usr/bin:/bin' },
     existsSync: () => false,
   })
-  assert.equal(Object.hasOwn(env, 'PATH'), false)
+  assert.equal(env.PATH, `${SHIM_DIR}:/usr/bin:/bin`)
   assert.equal(Object.hasOwn(env, 'xcrun_nocache'), false)
 })
 

@@ -33,6 +33,22 @@ It does not provision credentials or change Git configuration. It adds environme
 token support and read-only helper operations; it need not replace a functioning
 standard Keychain route and cannot bypass an OS consent requirement.
 
+### Fenced agent shells
+
+A fenced agent shell's global Git configuration (`GIT_CONFIG_GLOBAL`, written by
+`agent-launch/fence.mjs`) runs this adapter with
+`--token-file ~/.config/tlda/credentials/overleaf/git-token`, so `git fetch` and
+`git ls-remote` to Overleaf need no command-local options there. The same file
+sends `https://github.com` requests to `bin/git-credential-github-app.mjs`, which
+answers with a short-lived installation token of the agent App assigned to the
+repository owner (`shared/github-app.mjs`).
+
+Overleaf is fetch-only for agents. Git sends a credential helper the same request
+for a fetch and a push, so the adapter reads the Git process that started the
+transport and withholds the credential from a push unless `TLDA_PUSH_APPROVAL_ID`
+carries a chat reference, the same reference the pre-push hook requires. If the
+process ancestry cannot be read, it withholds the credential.
+
 For an already authorized operation using the adapter, use this command-local route, replacing
 the helper path and project placeholder with the actual checked paths:
 

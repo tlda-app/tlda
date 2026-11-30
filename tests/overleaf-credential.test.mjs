@@ -4,15 +4,16 @@ import { spawnSync } from 'node:child_process'
 import { credential } from '../bin/git-credential-overleaf.mjs'
 const request = 'protocol=https\nhost=git.overleaf.com\n\n'
 const dummy = 'dummy-test-token'
+const fetching = { pushAncestor: () => ({ push: false }) }
 
 test('environment route supplies only the matching Overleaf credential', () => {
   const run = () => assert.fail('environment route must not query Keychain')
-  assert.equal(credential('get', request, { OVERLEAF_TOKEN: dummy }, run), `username=git\npassword=${dummy}\n\n`)
+  assert.equal(credential('get', request, { OVERLEAF_TOKEN: dummy }, run, undefined, fetching), `username=git\npassword=${dummy}\n\n`)
   for (const input of [request.replace('https', 'http'), request.replace('git.overleaf.com', 'other.example'), request + 'username=someone\n']) {
-    assert.equal(credential('get', input, { OVERLEAF_TOKEN: dummy }, run), '')
+    assert.equal(credential('get', input, { OVERLEAF_TOKEN: dummy }, run, undefined, fetching), '')
   }
   for (const op of ['store', 'erase']) assert.equal(credential(op, request, {}, run), '')
-  assert.equal(credential('get', request, { OVERLEAF_TOKEN: 'bad\nvalue' }, run), '')
+  assert.equal(credential('get', request, { OVERLEAF_TOKEN: 'bad\nvalue' }, run, undefined, fetching), '')
 })
 
 test('existing Keychain is queried through its helper without exposing output or storing', () => {
@@ -26,11 +27,11 @@ test('existing Keychain is queried through its helper without exposing output or
     assert.equal(opts.timeout, undefined, 'do not cut off pending macOS consent with a helper timeout')
     return { status: 0, stdout: `username=git\npassword=${dummy}\nextra=private\n` }
   }
-  assert.equal(credential('get', request, {}, run), `username=git\npassword=${dummy}\n\n`)
+  assert.equal(credential('get', request, {}, run, undefined, fetching), `username=git\npassword=${dummy}\n\n`)
   assert.equal(calls, 1)
   for (const result of [{ status: 1, stderr: dummy }, { status: 0, stdout: '' }, { status: null, error: new Error(dummy) }]) {
     const messages = []
-    assert.equal(credential('get', request, {}, () => result, message => messages.push(message)), '')
+    assert.equal(credential('get', request, {}, () => result, message => messages.push(message), fetching), '')
     assert.equal(messages.length, 1)
     assert.match(messages[0], /absent from this process/)
     assert.match(messages[0], result.status === 0 ? /returned no matching credential/ : /unavailable, denied, interrupted, or failed/)

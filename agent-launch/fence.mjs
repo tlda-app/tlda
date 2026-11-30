@@ -1,10 +1,12 @@
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import { randomUUID } from 'crypto'
+import { createHash, randomUUID } from 'crypto'
 import { execFileSync } from 'child_process'
+import { fileURLToPath } from 'url'
 import { harnessStateWriteRoots } from './harness-state-roots.mjs'
 import { stripRunner } from './permissions.mjs'
+import { SHIM_DIR } from './gh-shim.mjs'
 
 const FENCE_TEMP_ROOTS = [
   '/tmp',
@@ -345,21 +347,60 @@ function formatRunnerArg(arg, policy, cmd, files = {}) {
   return String(arg).replace(/\{(\w+)\}/g, (_m, key) => vals[key] ?? '')
 }
 
-export function fenceLaunchEnv({ env = process.env, existsSync = fs.existsSync } = {}) {
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+
+// The global Git configuration of a fenced shell. It carries no personal
+// settings, only the agent credential helpers: Overleaf from the machine's
+// token file (fetch only; the helper withholds it from an unapproved push) and
+// github.com from the agent App assigned to each repository owner. Helpers
+// are named by absolute path into the launching release, like every other
+// launch-time hook.
+export function fenceGitConfig({ root = REPO_ROOT, node = 'node', home = os.homedir() } = {}) {
+  const helper = (script, ...args) => {
+    const command = `!${[node, path.join(root, 'bin', script), ...args].map(sq).join(' ')}`
+    return `"${command.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+  }
+  return [
+    '[credential "https://git.overleaf.com"]',
+    `\thelper = ${helper('git-credential-overleaf.mjs', '--token-file', path.join(home, '.config', 'tlda', 'credentials', 'overleaf', 'git-token'))}`,
+    '\tusername = git',
+    '[credential "https://github.com"]',
+    `\thelper = ${helper('git-credential-github-app.mjs')}`,
+    '\tuseHttpPath = true',
+    '',
+  ].join('\n')
+}
+
+// Content-addressed, so daemons launching from different releases never
+// rewrite each other's file under a running agent.
+function writeFenceGitConfig(content) {
+  const file = path.join(TLDA_FENCE_TMP_ROOT, `gitconfig-${createHash('sha256').update(content).digest('hex').slice(0, 16)}`)
+  try {
+    if (fs.readFileSync(file, 'utf8') === content) return file
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
+  const temporary = `${file}.${randomUUID()}`
+  fs.writeFileSync(temporary, content, { mode: 0o644 })
+  fs.renameSync(temporary, file)
+  return file
+}
+
+export function fenceLaunchEnv({ env = process.env, existsSync = fs.existsSync, gitConfig = fenceGitConfig() } = {}) {
   const xdgConfig = path.join(TLDA_FENCE_TMP_ROOT, 'xdg')
   fs.mkdirSync(path.join(xdgConfig, 'git'), { recursive: true })
-  fs.closeSync(fs.openSync(path.join(TLDA_FENCE_TMP_ROOT, 'empty-gitconfig'), 'a'))
   fs.closeSync(fs.openSync(path.join(xdgConfig, 'git', 'ignore'), 'a'))
   const launchEnv = {
     TLDA_PERMISSION_GRANT: null,
     TLDA_PERMISSION_LEASE_FILE: null,
     TMPDIR: TLDA_FENCE_TMP_ROOT,
-    GIT_CONFIG_GLOBAL: path.join(TLDA_FENCE_TMP_ROOT, 'empty-gitconfig'),
+    GIT_CONFIG_GLOBAL: writeFenceGitConfig(gitConfig),
     GIT_CONFIG_NOSYSTEM: '1',
     XDG_CONFIG_HOME: xdgConfig,
   }
+  // The gh shim goes first so `gh` gets an agent App token.
   const homebrewGit = '/opt/homebrew/bin/git'
-  if (existsSync(homebrewGit)) launchEnv.PATH = `/opt/homebrew/bin:${env.PATH || ''}`
+  launchEnv.PATH = [SHIM_DIR, ...(existsSync(homebrewGit) ? ['/opt/homebrew/bin'] : []), env.PATH || ''].join(':')
   return launchEnv
 }
 

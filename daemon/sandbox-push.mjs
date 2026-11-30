@@ -1,11 +1,11 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { homedir } from 'node:os'
-import { createSign, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { execFile as execFileCb } from 'node:child_process'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import lockfile from 'proper-lockfile'
+import { installationToken as githubAppInstallationToken } from '../shared/github-app.mjs'
 
 const execFile = promisify(execFileCb)
 const worker = fileURLToPath(import.meta.url)
@@ -130,29 +130,9 @@ export async function installSandboxPush(cwd) {
 }
 
 async function installationToken() {
-  const directory = process.env.TLDA_GITHUB_CREDENTIAL_DIR
-    || path.join(homedir(), '.config/tlda/credentials/agents/github')
-  const now = Math.floor(Date.now() / 1000)
-  const b64 = value => Buffer.from(JSON.stringify(value)).toString('base64url')
-  const appId = (await fs.readFile(path.join(directory, 'tlda-sandbox.app-id'), 'utf8')).trim()
-  const unsigned = `${b64({ alg: 'RS256', typ: 'JWT' })}.${b64({ iat: now - 60, exp: now + 540, iss: appId })}`
-  const key = await fs.readFile(path.join(directory, 'tlda-sandbox.pem'))
-  const jwt = `${unsigned}.${createSign('RSA-SHA256').update(unsigned).sign(key).toString('base64url')}`
-  const api = async (route, method = 'GET') => {
-    const response = await fetch(`https://api.github.com${route}`, {
-      method, signal: AbortSignal.timeout(30000),
-      headers: { Authorization: `Bearer ${jwt}`, Accept: 'application/vnd.github+json' },
-    })
-    const data = await response.json()
-    if (!response.ok) throw new Error(`GitHub ${method} ${route}: HTTP ${response.status}: ${data.message}`)
-    return data
-  }
-  const installations = await api('/app/installations')
-  const installation = installations.find(item => item.account?.login === 'tlda-sandbox')
-  if (!installation) throw new Error('The sandbox App has no installation on tlda-sandbox')
-  const result = await api(`/app/installations/${installation.id}/access_tokens`, 'POST')
-  if (!result.token || result.permissions?.contents !== 'write') throw new Error('Sandbox App did not grant a token with contents:write')
-  return result.token
+  const { token, permissions } = await githubAppInstallationToken('tlda-sandbox')
+  if (permissions.contents !== 'write') throw new Error('Sandbox App did not grant a token with contents:write')
+  return token
 }
 
 function repositoryEnvironment() {

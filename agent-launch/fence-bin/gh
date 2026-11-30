@@ -1,0 +1,8 @@
+#!/usr/bin/env node
+// gh for fenced agent shells: resolves the repository owner the command acts
+// on, mints a short-lived installation token of the agent App assigned to that
+// owner (shared/github-app.mjs), and runs the real gh with it in GH_TOKEN.
+// The token travels only in the child's environment, never in argv or output.
+import { main } from '../gh-shim.mjs'
+
+process.exitCode = await main(process.argv.slice(2))
