@@ -287,3 +287,33 @@ test('a paragraph held by more files than a call takes arguments still answers',
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('a current document read back from the index has the passages of the file it indexed', async () => {
+  const { documentPassages } = await import('../../shared/document-passages.mjs')
+  const dir = mkdtempSync(join(tmpdir(), 'doc-history-current-'))
+  try {
+    const repo = join(dir, 'shadow')
+    mkdirSync(repo)
+    gitIn(repo, 'init', '-q')
+    // Whitespace-only lines, CRLF endings, a leading blank run and a paragraph
+    // of short words: what a rebuilt text must not change.
+    const text = '\n\n# Title line\r\n\r\n   \r\nalpha beta gamma\r\nab cd\n\t\n\n  indented alpha\nbeta tail\n'
+    commitBuild(repo, { 'doc.md': text, 'other.md': 'nothing here\n', 'gone.md': 'alpha beta\n' }, '2026-11-01T00:00:00Z')
+    commitBuild(repo, { 'gone.md': null }, '2026-11-02T00:00:00Z')
+    const store = new DocHistoryStore(join(dir, 'doc-history.db'))
+    await backfillShadowRepo({ project: 'p', repoDir: repo, store })
+    const read = terms => store.currentDocumentFiles({ projects: ['p', 'never-indexed'], terms })
+    const hit = read(['alpha', 'beta'])
+    assert.deepEqual(hit.indexed, ['p'])
+    assert.deepEqual(hit.files.map(f => f.file), ['doc.md'], 'a removed file is not current, and every term must be in the file')
+    for (const terms of [['alpha', 'beta'], ['ab', 'cd'], ['title'], ['indented', 'tail']]) {
+      assert.deepEqual(documentPassages(hit.files[0].text, terms, terms.join(' ')), documentPassages(text, terms, terms.join(' ')), terms.join(' '))
+    }
+    // No term of three characters narrows nothing: every current file.
+    assert.deepEqual(read(['ab']).files.map(f => f.file), ['doc.md', 'other.md'])
+    assert.deepEqual(read(['zzzzz']).files, [])
+    store.close()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

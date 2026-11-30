@@ -19,6 +19,7 @@ import Database from 'better-sqlite3'
 import {
   DOC_HISTORY_SCHEMA,
   clearDocHistoryProject,
+  currentDocumentFiles,
   docBlobsKnown,
   docHistoryState,
   recordDocVersion,
@@ -81,6 +82,12 @@ export class DocHistoryStore {
     if (db) return searchDocHistory(db, query, options)
     const heads = Object.fromEntries((options.headsFor || []).map(name => [String(name), null]))
     return { rows: [], heads, candidates: 0 }
+  }
+
+  // Null when there is no index file: no index is not an index with no matches.
+  currentDocumentFiles(options = {}) {
+    const db = this._open({ create: false })
+    return db ? currentDocumentFiles(db, options) : null
   }
 
   close() {
