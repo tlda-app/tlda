@@ -108,3 +108,11 @@ test('the message history is read once per agent; later messages keep the human 
   assert.match(await ctx.lineFor('fleet:a', { force: true }), /^\[presence\] Skip is here/)
   assert.equal(state.lookups, 1)
 })
+
+test('the last input is the newest across his tabs when the server reports it', () => {
+  const viewing = { doc: 'deck', lastInputAt: 1_000, lastInputAtAny: 60_000, updatedAt: 97_000 }
+  assert.equal(
+    describePresence({ name: 'Skip', here: true, viewing, agentId: 'fleet:b', nowMs: 100_000 }).line,
+    '[presence] Skip is here (browser open), viewing deck; last input 40 s ago, reported 3 s ago.',
+  )
+})

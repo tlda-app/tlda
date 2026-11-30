@@ -40,7 +40,7 @@ export function describePresence({ name, here, sinceMs = null, viewing = null, a
   const chatInView = !!agentId && Array.isArray(viewing?.chatTargetsInView) && viewing.chatTargetsInView.includes(agentId)
   const parts = [hint && `, ${hint}`, chatInView && '; chat with you in view'].filter(Boolean).join('')
   const evidence = [
-    Number.isFinite(viewing?.lastInputAt) && `last input ${ago(nowMs - viewing.lastInputAt)}`,
+    Number.isFinite(viewing?.lastInputAtAny ?? viewing?.lastInputAt) && `last input ${ago(nowMs - (viewing.lastInputAtAny ?? viewing.lastInputAt))}`,
     Number.isFinite(viewing?.updatedAt) && `reported ${ago(nowMs - viewing.updatedAt)}`,
   ].filter(Boolean).join(', ')
   return {

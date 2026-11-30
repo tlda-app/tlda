@@ -5,8 +5,12 @@
 // watching flipped to background priority every few seconds.
 //
 // Keyed by connection, dropped when the connection closes. A person's
-// "current" view (presence line, viewer(), /api/fleet/viewing) is the most
-// recent report among their open connections.
+// "current" view (presence line, viewer(), /api/fleet/viewing) is the tab with
+// the newest input among their open connections; a tab that reports no input,
+// or ties, is compared by its newest report. Ranking by report time alone let a
+// quiet tab that reported last stand in for the tab being used, so the person
+// read as idle for days while typing in another. `lastInputAtAny` is the
+// newest input across all of the person's tabs, whichever tab is the view.
 export function createViewingPresence({ now = Date.now } = {}) {
   const byConnection = new Map() // connection → { agent, context }
 
@@ -18,11 +22,20 @@ export function createViewingPresence({ now = Date.now } = {}) {
     return byConnection.delete(connection)
   }
 
+  const inputAt = context => (Number.isFinite(context.lastInputAt) ? context.lastInputAt : -Infinity)
+
   function latestByAgent() {
     const latest = new Map()
+    const newestInput = new Map()
     for (const { agent, context } of byConnection.values()) {
+      const at = inputAt(context)
+      if (at > (newestInput.get(agent) ?? -Infinity)) newestInput.set(agent, at)
       const prior = latest.get(agent)
-      if (!prior || context.updatedAt >= prior.updatedAt) latest.set(agent, context)
+      if (!prior || at > inputAt(prior) || (at === inputAt(prior) && context.updatedAt >= prior.updatedAt)) latest.set(agent, context)
+    }
+    for (const [agent, context] of latest) {
+      const any = newestInput.get(agent)
+      if (any > -Infinity) latest.set(agent, { ...context, lastInputAtAny: any })
     }
     return latest
   }
