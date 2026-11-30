@@ -10237,6 +10237,9 @@ export function FleetChatFilterMode({
   // Instead, poll the pill's screen position each frame and check against clause box rects.
   const toPaneRef = useRef<HTMLDivElement>(null)
   const fromPaneRef = useRef<HTMLDivElement>(null)
+  // The one SEE preview, centered over the To/From quadrant. Its clause boxes
+  // are the AND targets; the half the pill is over picks the added role.
+  const seeStripRef = useRef<HTMLDivElement>(null)
   const sendZoneRef = useRef<HTMLDivElement>(null)
   const groupZoneRef = useRef<HTMLDivElement>(null)
   // The DM zone publishes the legacy 'replace' role: renamed zone, unchanged commit.
@@ -10257,22 +10260,40 @@ export function FleetChatFilterMode({
 
     const EXIT_PAD = 30
 
-    // Box-direct check first: a point strictly inside a clause box always
-    // wins, even when sticky on a neighbor. Stacked boxes sit closer than
-    // EXIT_PAD, so without this the sticky halo makes adjacent clauses
-    // untargetable. Only the hovered pane renders boxes, so this is
-    // unambiguous; boundary points fall through to the sticky check below.
-    for (const [pane, paneRef] of [['to', toPaneRef], ['from', fromPaneRef]] as const) {
-      const paneEl = paneRef.current
-      if (!paneEl) continue
-      const boxes = paneEl.querySelectorAll('.fleet-filter-and-group')
-      for (let i = 0; i < boxes.length; i++) {
+    // Which half of the To/From quadrant holds the point: the SEE preview is
+    // centered across both, so the half, not the box, decides the role.
+    const inRect = (el: HTMLElement | null) => {
+      if (!el) return false
+      const r = el.getBoundingClientRect()
+      return screenPt.x >= r.x && screenPt.x <= r.x + r.width &&
+        screenPt.y >= r.y && screenPt.y <= r.y + r.height
+    }
+    const quadrantHalf = inRect(toPaneRef.current) ? 'to' as const
+      : inRect(fromPaneRef.current) ? 'from' as const
+        : null
+    // The SEE clause box under the point, as an index into the current filter.
+    // The trailing new-OR box is not an existing clause, so it never matches.
+    const seeClauseAt = (pad: number) => {
+      const boxes = seeStripRef.current?.querySelectorAll('.fleet-filter-and-group') ?? []
+      for (let i = 0; i < boxes.length && i < filter.length; i++) {
         const r = boxes[i].getBoundingClientRect()
-        if (screenPt.x > r.x && screenPt.x < r.x + r.width &&
-            screenPt.y > r.y && screenPt.y < r.y + r.height) {
-          lastGroupRef.current = { pane, idx: i, rect: DOMRect.fromRect(r) }
-          return { pane, idx: i }
+        if (screenPt.x >= r.x - pad && screenPt.x <= r.x + r.width + pad &&
+            screenPt.y >= r.y - pad && screenPt.y <= r.y + r.height + pad) {
+          return { idx: i, rect: DOMRect.fromRect(r) }
         }
+      }
+      return null
+    }
+
+    // Box-direct check first: a point strictly inside a clause box always
+    // wins, even when sticky on a neighbor. Adjacent boxes sit closer than
+    // EXIT_PAD, so without this the sticky halo makes adjacent clauses
+    // untargetable; boundary points fall through to the sticky check below.
+    if (quadrantHalf) {
+      const hit = seeClauseAt(0)
+      if (hit) {
+        lastGroupRef.current = { pane: quadrantHalf, idx: hit.idx, rect: hit.rect }
+        return { pane: quadrantHalf, idx: hit.idx }
       }
     }
 
@@ -10282,7 +10303,10 @@ export function FleetChatFilterMode({
       const r = last.rect
       if (screenPt.x >= r.x - EXIT_PAD && screenPt.x <= r.x + r.width + EXIT_PAD &&
           screenPt.y >= r.y - EXIT_PAD && screenPt.y <= r.y + r.height + EXIT_PAD) {
-        return { pane: last.pane as FleetFilterDropRole, idx: last.idx }
+        // A clause box straddles the To/From midline: crossing it keeps the
+        // clause but follows the half the pill is now over.
+        const pane = last.idx >= 0 && quadrantHalf ? quadrantHalf : last.pane as FleetFilterDropRole
+        return { pane, idx: last.idx }
       }
       lastGroupRef.current = null
     }
@@ -10311,21 +10335,15 @@ export function FleetChatFilterMode({
       return { pane, idx: -1 }
     }
     if (pane !== 'to' && pane !== 'from') return { pane, idx: -1 }
-    // Inside the to/from pane — check clause boxes. Panes stay quiet at rest;
-    // the hovered pane exposes its existing clauses as AND targets, so a drop
-    // on a clause AND-appends (idx >= 0) while whitespace OR-appends (-1).
-    const paneEl = pane === 'to' ? toPaneRef.current : fromPaneRef.current
-    const clauseEls = paneEl?.querySelectorAll('.fleet-filter-and-group') ?? []
-    for (let i = 0; i < clauseEls.length; i++) {
-      const r = clauseEls[i].getBoundingClientRect()
-      if (screenPt.x >= r.x - FLEET_DROP_ENTER_PAD && screenPt.x <= r.x + r.width + FLEET_DROP_ENTER_PAD &&
-          screenPt.y >= r.y - FLEET_DROP_ENTER_PAD && screenPt.y <= r.y + r.height + FLEET_DROP_ENTER_PAD) {
-        lastGroupRef.current = { pane, idx: i, rect: DOMRect.fromRect(r) }
-        return { pane, idx: i }
-      }
+    // Inside the To/From quadrant: a drop on one of SEE's clause boxes
+    // AND-appends to that clause (idx >= 0); anywhere else OR-appends (-1).
+    const hit = seeClauseAt(FLEET_DROP_ENTER_PAD)
+    if (hit) {
+      lastGroupRef.current = { pane, idx: hit.idx, rect: hit.rect }
+      return { pane, idx: hit.idx }
     }
     return { pane, idx: -1 }
-  }, [pillOver])
+  }, [pillOver, filter])
 
   // Compute preview DNF for each pane based on hovered AND group
   const toGroupIdx = hoveredGroup?.pane === 'to' ? hoveredGroup.idx : -1
@@ -10373,6 +10391,11 @@ export function FleetChatFilterMode({
     [dropPreviews, activePaneRole, filter],
   )
   const seeAdded = useMemo(() => addedPreviewTerms(filter, seeFilter), [filter, seeFilter])
+  const seeQuadrantRole = activePaneRole === 'to' || activePaneRole === 'from' ? activePaneRole : null
+  const seeQuadrantGhostRole = !seeQuadrantRole || !pillOver ? null
+    : pillOver.pillType === 'team'
+      ? (seeQuadrantRole === 'to' ? FLEET_TEAM_TO_ROLE : FLEET_TEAM_FROM_ROLE)
+      : seeQuadrantRole
 
   const sendNames = useMemo(
     () => sendTargetsPreview ?? sendTargets,
@@ -10594,8 +10617,8 @@ export function FleetChatFilterMode({
       onPointerDown={stopEventPropagation}
     >
       {pillOver ? (
-        /* R6 drop overlay: GROUP/DM left column; SEND + TO/FROM right column
-           with one centered SEE preview straddling the TO/FROM divider. */
+        /* R6 drop overlay: DM/GROUP left column; SEND + TO/FROM right column
+           with one SEE preview centered over the TO/FROM quadrant. */
         <div className="fleet-filter-drop-panes">
           <div
             ref={groupZoneRef}
@@ -10639,22 +10662,26 @@ export function FleetChatFilterMode({
             className={`fleet-filter-drop-pane fleet-filter-pane-to${hoveredGroup?.pane === 'to' ? ' fleet-filter-pane-active' : ''}`}
           >
             <span className="fleet-filter-pane-label">to</span>
-            {pillOver && hoveredGroup?.pane === 'to' && filter.length > 0 &&
-              renderDnfExpression(filter, { highlightIdx: toGroupIdx })}
-          </div>
-          <div className="fleet-filter-see-divider">
-            <div className="fleet-filter-see-strip">
-              <span className="fleet-filter-see-label">See</span>
-              {renderDnfExpression(seeFilter, { dashedKeys: seeAdded })}
-            </div>
           </div>
           <div
             ref={fromPaneRef}
             className={`fleet-filter-drop-pane fleet-filter-pane-from${hoveredGroup?.pane === 'from' ? ' fleet-filter-pane-active' : ''}`}
           >
             <span className="fleet-filter-pane-label">from</span>
-            {pillOver && hoveredGroup?.pane === 'from' && filter.length > 0 &&
-              renderDnfExpression(filter, { highlightIdx: fromGroupIdx })}
+          </div>
+          <div className="fleet-filter-see-divider">
+            <div ref={seeStripRef} className="fleet-filter-see-strip">
+              <span className="fleet-filter-see-label">See</span>
+              {seeQuadrantRole && filter.length > 0 && seeAdded.size > 0
+                // Over To or From: the current clauses, with the held term
+                // ghosted into the hovered clause or into a new OR clause.
+                ? renderDnfExpression(filter, {
+                  highlightIdx: seeQuadrantRole === 'to' ? toGroupIdx : fromGroupIdx,
+                  ghostRole: seeQuadrantGhostRole ?? undefined,
+                  ghostValue: pillOver.value,
+                })
+                : renderDnfExpression(seeFilter, { dashedKeys: seeAdded })}
+            </div>
           </div>
         </div>
       ) : (

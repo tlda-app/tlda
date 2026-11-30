@@ -38,7 +38,7 @@ test('R6 overlay stylesheet carries the five zones, divider, and SEE strip', () 
   assert.ok(declarationsFor(rules, 'fleet-filter-name-pill').length > 0, 'styles plain-name pills')
 })
 
-test('R6 keeps the narrow-safe left column and tiles four right-column tracks', () => {
+test('R6 keeps the narrow-safe left column and tiles six equal tracks', () => {
   const rules = styleRules()
   const panes = declarationsFor(rules, 'fleet-filter-drop-panes')
   assert.ok(panes.length > 0, 'drop-panes rule exists')
@@ -49,40 +49,45 @@ test('R6 keeps the narrow-safe left column and tiles four right-column tracks', 
   )
   const rows = panes.map(rule => rule.style.getPropertyValue('grid-template-rows')).join(' ')
   assert.ok(
-    rows.split(/\s+/).filter(Boolean).length >= 4,
-    `grid tiles send/to/divider/from tracks (saw rows: ${rows})`,
+    /repeat\(6, 1fr\)/.test(rows),
+    `grid tiles six equal tracks for the right thirds and left halves (saw rows: ${rows})`,
   )
 })
 
-test('SEE is the divider row: its own grid row, no box, and it cannot blow out narrow widths', () => {
-  // Skip, 11-29: the See preview "doesn't need a box", and "it is the divider".
+test('SEE is one preview centered over the To/From quadrant, with no box, and it cannot blow out narrow widths', () => {
+  // Skip, 11-30: "one preview in the center of the to/from quadrant".
   const rules = styleRules()
-  const strip = declarationsFor(rules, 'fleet-filter-see-strip').filter(rule => !rule.selectorText.includes(' :is('))
+  const divider = declarationsFor(rules, 'fleet-filter-see-divider')
+  const dividerValue = name => divider.map(rule => rule.style.getPropertyValue(name)).join(' ').trim()
+  assert.equal(dividerValue('grid-row'), '3 / 7', 'SEE spans the whole To/From quadrant')
+  assert.equal(dividerValue('align-items'), 'center', 'SEE is vertically centered in the quadrant')
+  assert.equal(dividerValue('border-top'), '', 'SEE draws no line')
+  const strip = declarationsFor(rules, 'fleet-filter-see-strip').filter(rule => !rule.selectorText.includes('group-container'))
   assert.ok(strip.length > 0, 'SEE strip rule exists')
   const value = name => strip.map(rule => rule.style.getPropertyValue(name)).join(' ').trim()
-  assert.ok(!value('position').includes('absolute'), `SEE sits in its own row, not over a line (saw position: ${value('position')})`)
   assert.equal(value('border'), '', 'SEE has no border')
   assert.equal(value('background'), '', 'SEE has no background')
   assert.ok(value('max-width').includes('100%'), `SEE never exceeds its track (saw max-width: ${value('max-width')})`)
   assert.ok(value('overflow-x').includes('auto') || value('overflow').includes('auto'), 'SEE scrolls instead of overflowing narrow widths')
-  const inner = declarationsFor(rules, 'fleet-filter-see-strip :is(')
-  assert.ok(inner.some(rule => rule.selectorText.includes('fleet-filter-chip') && /border: (none|medium)(;|$)/.test(rule.style.cssText)),
-    'terms inside SEE are quiet text, without chip borders')
 })
 
-test('Send, To and From take equal thirds; the divider row draws no line; the added-candidate mark stays', () => {
+test('Send, To and From take equal thirds; DM sits above Group; the added-candidate mark stays', () => {
   const rules = styleRules()
+  const rowOf = cls => declarationsFor(rules, cls).map(rule => rule.style.getPropertyValue('grid-row')).join(' ').trim()
+  const paneRow = cls => declarationsFor(rules, cls).filter(rule => !rule.selectorText.includes('active'))
+    .map(rule => rule.style.getPropertyValue('grid-row')).join(' ').trim()
   const panes = declarationsFor(rules, 'fleet-filter-drop-panes').map(rule => rule.style.getPropertyValue('grid-template-rows')).join(' ')
-  assert.ok(/1fr 1fr auto 1fr/.test(panes), `equal Send / To / From thirds with the See row between To and From (saw: ${panes})`)
-  const divider = declarationsFor(rules, 'fleet-filter-see-divider')
-  assert.ok(divider.length > 0, 'divider rule exists')
-  assert.equal(divider.map(rule => rule.style.getPropertyValue('border-top')).join('').trim(), '', 'the See row draws no line')
+  assert.ok(/repeat\(6, 1fr\)/.test(panes), `six equal tracks (saw: ${panes})`)
+  assert.equal(rowOf('fleet-filter-send-zone'), '1 / 3', 'Send is the top third')
+  assert.equal(paneRow('fleet-filter-pane-to'), '3 / 5', 'To is the middle third')
+  assert.equal(paneRow('fleet-filter-pane-from'), '5 / 7', 'From is the bottom third')
+  // Skip, 11-30: "DM and group chat should swap places".
+  assert.equal(rowOf('fleet-filter-dm-zone'), '1 / 4', 'DM is the top half of the left column')
+  assert.equal(rowOf('fleet-filter-group-zone'), '4 / 7', 'Group is the bottom half of the left column')
   const dashed = declarationsFor(rules, 'is-dashed')
   assert.ok(dashed.length > 0, 'dashed-candidate rule exists')
   const borderStyle = dashed.map(rule => rule.style.getPropertyValue('border-style')).join(' ')
-  assert.ok(borderStyle.includes('dashed'), `candidate mark is dashed outside SEE (saw: ${borderStyle})`)
-  const seeMark = declarationsFor(rules, 'fleet-filter-chip-ghost').filter(rule => rule.selectorText.includes('fleet-filter-see-strip'))
-  assert.ok(seeMark.some(rule => rule.style.getPropertyValue('text-decoration').includes('dashed')), 'an added term in SEE keeps a dashed underline')
+  assert.ok(borderStyle.includes('dashed'), `candidate mark is dashed (saw: ${borderStyle})`)
 })
 
 function mountFixture(width) {

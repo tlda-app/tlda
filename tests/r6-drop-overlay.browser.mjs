@@ -198,11 +198,11 @@ test('R6 split overlay: SEND addresses without touching the read filter (desktop
     await page.mouse.up()
   }
   // OR-drop onto TO/FROM whitespace: a live-computed point inside the pane,
-  // clear of the 8px neighbor pads, the centered label, and every exposed
-  // clause box. Clause centers AND-append instead.
+  // clear of the 8px neighbor pads, the centered label, and every clause box
+  // of the one SEE preview. Clause boxes AND-append instead.
   async function whitespacePoint(name) {
     const box = await zones[name].boundingBox()
-    const boxes = await zones[name].locator('.fleet-filter-and-group').evaluateAll(els =>
+    const boxes = await see.locator('.fleet-filter-and-group').evaluateAll(els =>
       els.map(el => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height } }))
     const clear = (x, y) =>
       x > box.x + 10 && x < box.x + box.width - 10 &&
@@ -215,8 +215,8 @@ test('R6 split overlay: SEND addresses without touching the read filter (desktop
     throw new Error(`no whitespace found in ${name} pane`)
   }
   async function dropOnWhitespace(name) {
-    // Hover the pane first so its clause boxes expose, then scan live
-    // whitespace and move there: computing before exposure races the render.
+    // Hover the pane first so SEE renders its result, then scan live
+    // whitespace and move there: computing before that races the render.
     await steerTo(zones[name])
     await assertEventually(
       async () => zones[name].evaluate(el => el.classList.contains('fleet-filter-pane-active')),
@@ -230,13 +230,20 @@ test('R6 split overlay: SEND addresses without touching the read filter (desktop
     )
     await page.mouse.up()
   }
-  const clauseBox = (name, idx) => zones[name].locator('.fleet-filter-and-group').nth(idx)
+  // SEE's clause boxes straddle the To/From midline: the upper part of a box
+  // is To, the lower part From.
+  const clauseBox = idx => see.locator('.fleet-filter-and-group').nth(idx)
   async function hoverClause(name, idx) {
-    const box = await clauseBox(name, idx).boundingBox()
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 8 })
+    const box = await clauseBox(idx).boundingBox()
+    const y = name === 'to' ? box.y + 3 : box.y + box.height - 3
+    await page.mouse.move(box.x + box.width / 2, y, { steps: 8 })
     await assertEventually(
-      async () => clauseBox(name, idx).evaluate(el => el.classList.contains('fleet-filter-and-group-highlight')),
+      async () => clauseBox(idx).evaluate(el => el.classList.contains('fleet-filter-and-group-highlight')),
       `${name} clause ${idx} highlighted`,
+    )
+    await assertEventually(
+      async () => zones[name].evaluate(el => el.classList.contains('fleet-filter-pane-active')),
+      `${name} active over clause ${idx}`,
     )
   }
 
@@ -275,21 +282,18 @@ test('R6 split overlay: SEND addresses without touching the read filter (desktop
   assert.deepEqual(await filterOf(), [...BASE_FILTER, [['to', DAN]], [['from', DAN]]])
   assert.deepEqual(await sendTargetsOf(), [DAN_OPUS, DAN], 'FROM never touches the explicit list')
 
-  // AND targets: quiet at rest, exposed only in the hovered pane mid-drag.
+  // One preview: the To/From halves never draw clauses of their own; SEE's
+  // clause boxes are the AND targets.
   await setFilter(BASE_FILTER)
-  await filterBtn.click()
-  await overlay.waitFor()
-  assert.equal(await zones.to.locator('.fleet-filter-and-group').count(), 0, 'TO quiet at rest')
-  assert.equal(await zones.from.locator('.fleet-filter-and-group').count(), 0, 'FROM quiet at rest')
   await openAndHold()
   await steerTo(zones.to)
   await assertEventually(
     async () => zones.to.evaluate(el => el.classList.contains('fleet-filter-pane-active')),
     'to active',
   )
-  assert.equal(await zones.to.locator('.fleet-filter-and-group').count(), 2, 'TO exposes its clauses')
-  assert.equal(await zones.from.locator('.fleet-filter-and-group').count(), 0, 'FROM stays quiet')
-  // AND-drop onto clause 0: term joins the clause, SEE previews it dashed.
+  assert.equal(await zones.to.locator('.fleet-filter-and-group').count(), 0, 'TO draws no clauses')
+  assert.equal(await zones.from.locator('.fleet-filter-and-group').count(), 0, 'FROM draws no clauses')
+  // AND-drop onto clause 0's To half: term joins the clause, SEE ghosts it.
   await hoverClause('to', 0)
   assert.equal(await see.locator('.fleet-filter-chip-ghost', { hasText: DAN }).count(), 1, 'AND term dashed in SEE')
   await page.mouse.up()
@@ -383,13 +387,14 @@ test('R6 overlay stays tiled and centered at narrow width', async t => {
   // Zones tile without overlap or gaps beyond pad tolerance.
   const boxes = {}
   for (const [name, zone] of Object.entries(zones)) boxes[name] = await zone.boundingBox()
-  assert.ok(Math.abs(boxes.group.y + boxes.group.height - boxes.dm.y) <= 2, 'group/dm tile vertically')
+  assert.ok(Math.abs(boxes.dm.y + boxes.dm.height - boxes.group.y) <= 2, 'DM above Group, tiled vertically')
   assert.ok(Math.abs(boxes.send.y + boxes.send.height - boxes.to.y) <= 2, 'send/to tile vertically')
+  assert.ok(Math.abs(boxes.to.y + boxes.to.height - boxes.from.y) <= 2, 'to/from tile vertically')
   assert.ok(Math.abs(boxes.group.x + boxes.group.width - boxes.send.x) <= 2, 'columns tile horizontally')
   for (const [name, box] of Object.entries(boxes)) {
     assert.ok(box.x >= -1 && box.x + box.width <= width + 1, `${name} inside the viewport`)
   }
-  // SEE straddles the divider: centered on the divider line, within its track.
+  // SEE is one preview centered in the To/From quadrant, within its track.
   const divider = overlay.locator('.fleet-filter-see-divider')
   const see = overlay.locator('.fleet-filter-see-strip')
   const dividerBox = await divider.boundingBox()
@@ -399,7 +404,7 @@ test('R6 overlay stays tiled and centered at narrow width', async t => {
     Math.abs(seeBox.x + seeBox.width / 2 - (dividerBox.x + dividerBox.width / 2)) <= 4,
     'SEE horizontally centered on the divider',
   )
-  assert.ok(Math.abs(seeBox.y + seeBox.height / 2 - dividerBox.y) <= 6, 'SEE vertically straddles the line')
+  assert.ok(Math.abs(seeBox.y + seeBox.height / 2 - (boxes.to.y + boxes.to.height)) <= 2, 'SEE vertically centered on the To/From midline')
   // A real drop still works narrow: SEND addresses without touching the
   // read filter and sends nothing.
   // (The layout drag above is still held; steer it onto SEND and release.)
@@ -408,11 +413,10 @@ test('R6 overlay stays tiled and centered at narrow width', async t => {
   assert.deepEqual(await filterOf(), BASE_FILTER, 'SEND leaves the read filter alone')
   assert.deepEqual(await sendTargetsOf(), [DAN_OPUS, DAN], 'SEND creates the explicit list')
   assert.equal(requests.filter(r => r.type === 'chat').length, 0, 'no chat request on SEND drop')
-  // AND targets expose on hover only, without breaking the narrow layout.
+  // Hovering To keeps the one preview centered, without breaking the narrow layout.
   await setFilter(BASE_FILTER)
   await chat.locator('.fleet-filter-btn').click()
   await overlay.waitFor()
-  assert.equal(await zones.to.locator('.fleet-filter-and-group').count(), 0, 'TO quiet at rest narrow')
   const nbox = await overlay.boundingBox()
   await startHeldDrag(page, danRow, { x: nbox.x + nbox.width / 2, y: nbox.y + nbox.height / 2 })
   const ntoBox = await zones.to.boundingBox()
@@ -421,22 +425,21 @@ test('R6 overlay stays tiled and centered at narrow width', async t => {
     async () => zones.to.evaluate(el => el.classList.contains('fleet-filter-pane-active')),
     'to active narrow',
   )
-  assert.equal(await zones.to.locator('.fleet-filter-and-group').count(), 2, 'TO exposes its clauses narrow')
-  assert.equal(await zones.from.locator('.fleet-filter-and-group').count(), 0, 'FROM stays quiet narrow')
-  assert.ok(await zones.from.isVisible(), 'FROM still visible with targets exposed')
+  assert.equal(await zones.to.locator('.fleet-filter-and-group').count(), 0, 'TO draws no clauses narrow')
+  assert.ok(await zones.from.isVisible(), 'FROM still visible while To is hovered')
   const noOverflow = await overlay.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1)
-  assert.ok(noOverflow, 'no overlay overflow with exposed targets')
+  assert.ok(noOverflow, 'no overlay overflow while To is hovered')
   const seeBox2 = await see.boundingBox()
   const dividerBox2 = await divider.boundingBox()
   assert.ok(seeBox2.width <= dividerBox2.width + 2, 'SEE still fits its track')
   assert.ok(
     Math.abs(seeBox2.x + seeBox2.width / 2 - (dividerBox2.x + dividerBox2.width / 2)) <= 4,
-    'SEE still centered with targets exposed',
+    'SEE still centered while To is hovered',
   )
-  // AND-drop onto clause 0 works narrow.
-  const nclause = zones.to.locator('.fleet-filter-and-group').first()
+  // AND-drop onto clause 0's To half works narrow.
+  const nclause = see.locator('.fleet-filter-and-group').first()
   const ncb = await nclause.boundingBox()
-  await page.mouse.move(ncb.x + ncb.width / 2, ncb.y + ncb.height / 2, { steps: 4 })
+  await page.mouse.move(ncb.x + ncb.width / 2, ncb.y + 3, { steps: 4 })
   await assertEventually(
     async () => nclause.evaluate(el => el.classList.contains('fleet-filter-and-group-highlight')),
     'clause highlighted narrow',
