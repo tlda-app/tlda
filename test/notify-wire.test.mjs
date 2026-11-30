@@ -85,6 +85,11 @@ writeFileSync(natsConf, readFileSync(join(import.meta.dirname, '..', 'config', '
 const dbPath = join(root, 'fleet.sqlite')
 // The MCP under test is this process: it reads these at import.
 Object.assign(process.env, { TLDA_CONFIG_DIR: configDir, TLDA_ENV: ENV_NAME, FLEET_ID: LIVE, FLEET_HARNESS: 'claude', TLDA_TOKEN: TOKEN })
+// Run from an agent session, these name that session: its daemon route, which
+// the test server refuses, and its tmux pane, whose notice-gate state on disk
+// would suppress this test's notices as already read.
+delete process.env.FLEET_DAEMON_KEY
+delete process.env.FLEET_TMUX_SESSION
 const { FleetStore } = await import('../server/lib/fleet-store.mjs')
 {
   const seed = new FleetStore(dbPath, { taskDoc: false })

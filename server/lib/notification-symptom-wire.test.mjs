@@ -141,7 +141,7 @@ async function withFleet({ daemonReply, recipientShell = null, withReader = fals
     env: {
       ...process.env,
       HOST: '127.0.0.1', PORT: String(port), PROJECTS_DIR: join(dir, 'projects'),
-      TLDA_FLEET_DB: dbPath, TLDA_CONFIG_DIR: configDir, TLDA_DEV_SERVER: '1', TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1',
+      TLDA_FLEET_DB: dbPath, TLDA_CONFIG_DIR: configDir, TLDA_ENV: 'notification-symptom-test', TLDA_DEV_SERVER: '1', TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1',
       TLDA_BROKER_PASSWORD: brokerPassword,
       TLDA_TLS_CERT: tlsCert, TLDA_TLS_KEY: tlsKey,
       // The shell tests age a reservation written before the server starts; a
