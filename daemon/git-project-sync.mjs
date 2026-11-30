@@ -2926,7 +2926,25 @@ export function createGitProjectSync({
           await git(['symbolic-ref', 'HEAD', workBranchRef])
           await git(['reset', '-q', '--mixed'])
         }
-        else if (projectHead) await git(['checkout', '-b', shortBranch, projectHead])
+        else if (projectHead) {
+          // A checkout with no commits may still carry history: branches it
+          // fetched (a collaborator's Overleaf remote, an origin). Starting
+          // the project branch from a server head that shares none of it puts
+          // tlda/<project> on an unrelated root, and nothing later can join
+          // them by itself (effect-variance, 2026-11-26). Refused, with what
+          // was found; joining two histories is a merge someone decides.
+          const unrelated = await branchesSharingNoHistoryWith(projectHead)
+          if (unrelated) {
+            return {
+              ok: false,
+              status: 'unrelated-root',
+              branch: workBranchRef,
+              head,
+              reason: `${project}: its history on the server (${projectHead.slice(0, 7)}) shares no commit with this repository's branches (${unrelated.slice(0, 5).join(', ')}${unrelated.length > 5 ? ', …' : ''}). Linking here would start ${shortBranch} on an unrelated root, so nothing was created. Joining the two histories is a merge to decide, not a link step.`,
+            }
+          }
+          await git(['checkout', '-b', shortBranch, projectHead])
+        }
         else await git(['checkout', '-b', shortBranch])
       }
       else if (branchTip === await rev(revisionRef)) await git(['checkout', '-B', shortBranch])
@@ -2941,6 +2959,26 @@ export function createGitProjectSync({
       }
     }
     return { ok: true, status: 'moved', branch: workBranchRef, from: head }
+  }
+
+  // The repository's own branches and remote-tracking branches (not the tlda
+  // remote's, which are this project's) when none of them shares a commit
+  // with `head`; null when one does, or when there are none at all (a truly
+  // empty checkout, which starts from the project's head as before).
+  async function branchesSharingNoHistoryWith(head) {
+    const refs = (await git(['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes'])).stdout
+      .split('\n').filter(Boolean)
+      .filter(ref => !ref.startsWith('refs/remotes/tlda/') && !ref.endsWith('/HEAD'))
+    if (!refs.length) return null
+    for (const ref of refs) {
+      try {
+        await git(['merge-base', head, ref])
+        return null
+      } catch (error) {
+        if (error?.code !== 1) throw error
+      }
+    }
+    return refs.map(ref => ref.replace(/^refs\/(heads|remotes)\//, ''))
   }
 
   async function members() {
