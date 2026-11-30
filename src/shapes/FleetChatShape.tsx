@@ -3426,8 +3426,18 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   }, [itemKeys, viewportHeight])
 
   // Every render can move the tail (rows measured, arrivals) or the model
-  // (pins, anchoring); the extent follows both.
-  useLayoutEffect(() => { syncSensorExtent() })
+  // (pins, anchoring); the extent follows both. tailTop() reads the last row's
+  // offsets, which forces a layout of the whole page, so a render that changed
+  // none of what the extent is computed from skips it: every chat panel
+  // re-renders on unrelated fleet updates, and each one paid that layout.
+  const sensorInputsRef = useRef<unknown[] | null>(null)
+  useLayoutEffect(() => {
+    const inputs = [sensorRef.current, sensorTopRef.current, modelTopRef.current, viewportHeight, heightVersion, scrollVersion, itemKeySignature, geometry.total]
+    const previous = sensorInputsRef.current
+    if (previous && inputs.every((value, i) => Object.is(value, previous[i]))) return
+    sensorInputsRef.current = inputs
+    syncSensorExtent()
+  })
 
   const recenterSensor = useCallback((el: HTMLDivElement) => {
     sensorTopRef.current = ANCHORED_SENSOR_MID
