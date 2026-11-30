@@ -317,3 +317,43 @@ test('a current document read back from the index has the passages of the file i
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('current files are found from the current versions, however long the history behind them', async () => {
+  // 20 files rewritten in each of 300 builds, every paragraph holding `the`.
+  // Joining the paragraphs that match to every blob and span that ever held
+  // them, then keeping the open spans, costs the whole history: on testing
+  // `the` did not finish in 60 s (2026-11-30). The plan has to start from the
+  // open spans and read each one's paragraphs by its blob, so the work is the
+  // current files whatever the history.
+  const { CURRENT_FILES_CONTAINING_SQL } = await import('./doc-history-index.mjs')
+  assert.equal(typeof CURRENT_FILES_CONTAINING_SQL, 'string', 'the current-files query is the one this test plans')
+  const dir = mkdtempSync(join(tmpdir(), 'doc-history-deep-'))
+  try {
+    const store = new DocHistoryStore(join(dir, 'doc-history.db'))
+    const FILES = 20
+    const VERSIONS = 300
+    const shared = Array.from({ length: 50 }, (_, k) => ({ start: 1 + 2 * k, end: 1 + 2 * k, text: `the shared paragraph ${k}` }))
+    for (let v = 1; v <= VERSIONS; v++) {
+      const tree = []
+      const blobs = []
+      for (let f = 0; f < FILES; f++) {
+        const blob = `${v.toString(16).padStart(20, '0')}${f.toString(16).padStart(20, '0')}`
+        blobs.push({ blob, bytes: 100, blocks: [...shared, { start: 101, end: 101, text: `the version ${v} of file ${f}` }] })
+        tree.push({ file: `f${f}.md`, blob })
+      }
+      store.recordDocVersion({ project: 'deep', seq: v, hash: v.toString(16).padStart(40, '0'), ts: new Date(Date.UTC(2026, 0, 1) + v * 60_000).toISOString(), mode: 'tree', tree, blobs })
+    }
+    store.db.exec('ANALYZE')
+    const plan = store.db.prepare(`EXPLAIN QUERY PLAN ${CURRENT_FILES_CONTAINING_SQL}`).all('["deep"]', '"the"').map(row => row.detail)
+    assert.match(plan[0], /^SEARCH p USING INDEX idx_doc_presence_open/, plan.join('\n'))
+    assert.ok(plan.some(step => /^SEARCH bb USING PRIMARY KEY \(blob=\?\)$/.test(step)), plan.join('\n'))
+    assert.ok(!plan.some(step => /idx_doc_blob_blocks_block/.test(step)), `no walk from a matching paragraph to the blobs holding it:\n${plan.join('\n')}`)
+    const current = store.currentDocumentFiles({ projects: ['deep'], terms: ['the'] })
+    assert.deepEqual(current.files.map(f => f.file), Array.from({ length: FILES }, (_, f) => `f${f}.md`).sort())
+    assert.ok(current.files.every(f => f.blob.startsWith(VERSIONS.toString(16).padStart(20, '0'))), 'the files as the last build left them')
+    assert.match(current.text(current.files[0].blob), new RegExp(`the version ${VERSIONS} of file`))
+    store.close()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

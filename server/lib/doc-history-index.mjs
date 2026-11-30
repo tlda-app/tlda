@@ -372,6 +372,16 @@ export function searchDocHistory(db, query, options = {}) {
  * `documentBlocks` treats both as the break between paragraphs, so the
  * paragraphs, their lines and the passages are the same.
  */
+// The current files of the projects in json array ?1 holding a paragraph that
+// matches FTS query ?2. The join order and the unary `+` are the point: the
+// open spans drive it, each one's paragraphs are read by its blob, and the
+// matching paragraph ids are a set looked up rather than a list walked.
+export const CURRENT_FILES_CONTAINING_SQL = `SELECT DISTINCT p.project, p.file, p.blob
+         FROM doc_presence p INDEXED BY idx_doc_presence_open
+         CROSS JOIN doc_blob_blocks bb ON bb.blob = p.blob
+        WHERE p.last_seq IS NULL AND p.project IN (SELECT value FROM json_each(?))
+          AND +bb.block_id IN (SELECT rowid FROM doc_blocks_fts WHERE doc_blocks_fts MATCH ?)`
+
 export function currentDocumentFiles(db, { projects = [], terms = [] } = {}) {
   const paragraphs = db.prepare(
     `SELECT bb.start_line, b.text FROM doc_blob_blocks bb JOIN doc_blocks b ON b.id = bb.block_id
@@ -394,17 +404,16 @@ export function currentDocumentFiles(db, { projects = [], terms = [] } = {}) {
   const ftsTerms = [...new Set(terms)].filter(term => [...term].length >= 3)
   let files = null
   if (ftsTerms.length) {
-    const containing = db.prepare(
-      `SELECT DISTINCT p.project, p.file, p.blob
-         FROM doc_blocks_fts
-         JOIN doc_blob_blocks bb ON bb.block_id = doc_blocks_fts.rowid
-         JOIN doc_presence p ON p.blob = bb.blob
-        WHERE doc_blocks_fts MATCH ? AND p.last_seq IS NULL
-          AND p.project IN (SELECT value FROM json_each(?))`,
-    )
+    // Driven from the current files, never from the matches: a common
+    // trigram matches paragraphs in every version ever indexed, and joining
+    // each of those to every blob and span that held it before keeping the
+    // open ones did not finish in 60 s for `the` on testing (2026-11-30). The
+    // matching paragraph ids are read once, as a set the current paragraphs
+    // are looked up in.
+    const containing = db.prepare(CURRENT_FILES_CONTAINING_SQL)
     for (const term of ftsTerms) {
       const found = new Map()
-      for (const row of containing.iterate(`"${term.replace(/"/g, '""')}"`, scope)) {
+      for (const row of containing.iterate(scope, `"${term.replace(/"/g, '""')}"`)) {
         const key = `${row.project}\0${row.file}`
         if (!files || files.has(key)) found.set(key, row)
       }
