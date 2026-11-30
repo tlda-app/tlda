@@ -779,8 +779,57 @@ export function latexErrorSummary(output) {
   return stop || null
 }
 
+// The environment every pdflatex run of a target uses. The format dump and the
+// compile must resolve `\input`, `\documentclass` and friends from the same
+// directories, or a preamble that inputs a source file can never be dumped.
+// TEXMFOUTPUT lets pdflatex write to buildDir whatever its cwd; TEXINPUTS lists
+// buildDir first so cached .aux/.bbl and build overrides win over srcDir.
+function texEnv({ buildDir, texDir, srcDir }) {
+  return {
+    ...process.env,
+    TEXMFOUTPUT: buildDir,
+    TEXINPUTS: `${buildDir}:${texDir}:${srcDir}:`,
+  }
+}
+
+// The format cache key: PRETEX, the preamble text, and the contents of every
+// file the dump read outside the TeX tree. `inputs` are { root, path }: root
+// 'source' is srcDir-relative; root 'build' is buildDir-relative, a file seeded
+// from build-cache, such as another target's .aux that \externaldocument bakes
+// into the format. Returns { key }, or { unreadable } naming the first input
+// that cannot be read.
+function formatCacheKey(preamble, { srcDir, buildDir }, inputs) {
+  const hash = createHash('sha256').update(PRETEX + '\n' + preamble)
+  const named = inputs.map(({ root, path }) => ({ root, path, name: root === 'build' ? `${path} (build dir)` : path }))
+  for (const { root, path, name } of named.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+    let content
+    try { content = readFileSync(join(root === 'build' ? buildDir : srcDir, path)) } catch (e) { return { unreadable: `${name} (${e.code || e.message})` } }
+    hash.update(`\0${name}\0${createHash('sha256').update(content).digest('hex')}`)
+  }
+  return { key: hash.digest('hex') }
+}
+
+// The files a format dump read outside the TeX tree, from its -recorder .fls:
+// INPUT lines under srcDir (texDir is inside it) or buildDir, relative to that
+// root. Relative lines are relative to the dump's cwd, buildDir. The generated
+// .hdr is the preamble itself, already in the key, and falls out.
+function formatInputs(flsPath, { srcDir, buildDir, fmtBase }) {
+  const inSource = { srcDir: buildDir, realSrcDir: realDirOf(srcDir) }
+  const inBuild = { srcDir: buildDir, realSrcDir: realDirOf(buildDir) }
+  const inputs = new Map()
+  for (const line of readFileSync(flsPath, 'utf8').split('\n')) {
+    if (!line.startsWith('INPUT ')) continue
+    const raw = line.slice(6).trim()
+    const source = relevantPathForInput(raw, inSource)
+    const build = source ? null : relevantPathForInput(raw, inBuild)
+    if (source) inputs.set(`source:${source}`, { root: 'source', path: source })
+    else if (build && build !== `${fmtBase}.hdr`) inputs.set(`build:${build}`, { root: 'build', path: build })
+  }
+  return [...inputs.values()]
+}
+
 async function ensureFormat(ctx) {
-  const { srcDir, buildDir, projDir, texBase, texPath, addLog, run } = ctx
+  const { srcDir, buildDir, projDir, texBase, texDir, addLog, run } = ctx
   const cacheDir = join(projDir, 'build-cache')
 
   const preamble = extractPreamble(ctx.texPath)
@@ -789,20 +838,30 @@ async function ensureFormat(ctx) {
     return null
   }
 
-  // Hash preamble + pretex to detect changes
-  const preambleHash = createHash('md5').update(PRETEX + '\n' + preamble).digest('hex')
   const fmtBase = `${texBase}-fmt`
   const fmtFile = join(cacheDir, `${fmtBase}.fmt`)
-  const hashFile = join(cacheDir, 'fmt-hash.txt')
+  // One key file per target: a paper's targets share build-cache, and a single
+  // shared key file let each target's dump invalidate the other's.
+  const keyFile = join(cacheDir, `${fmtBase}.key.json`)
 
-  // Check if cached format matches
-  let cachedHash = null
-  try { cachedHash = readFileSync(hashFile, 'utf8').trim() } catch {}
-
-  if (cachedHash === preambleHash && existsSync(fmtFile)) {
-    cpSync(fmtFile, join(buildDir, `${fmtBase}.fmt`))
-    addLog('Using cached format')
-    return fmtBase
+  // Reuse the cached format only if the preamble and every file the dump
+  // recorded reading outside the TeX tree are unchanged. An input that cannot
+  // be read is a rebuild, never a reuse.
+  let cached = null
+  if (existsSync(keyFile)) {
+    try { cached = JSON.parse(readFileSync(keyFile, 'utf8')) } catch (e) {
+      addLog(`Rebuilding format: its cache key ${keyFile} could not be read (${e.code || e.message})`)
+    }
+  }
+  if (cached && Array.isArray(cached.inputs) && existsSync(fmtFile)) {
+    const current = formatCacheKey(preamble, { srcDir, buildDir }, cached.inputs)
+    if (current.unreadable) {
+      addLog(`Rebuilding format: recorded preamble input ${current.unreadable} cannot be read`)
+    } else if (current.key === cached.key) {
+      cpSync(fmtFile, join(buildDir, `${fmtBase}.fmt`))
+      addLog('Using cached format')
+      return fmtBase
+    }
   }
 
   // Build new format: write .hdr with pretex + preamble + \endofdump
@@ -813,9 +872,9 @@ async function ensureFormat(ctx) {
 
   try {
     await run(
-      `pdflatex -ini -interaction=nonstopmode -output-format=dvi ` +
+      `pdflatex -ini -recorder -interaction=nonstopmode -output-format=dvi ` +
       `-jobname="${fmtBase}" "&pdflatex" mylatexformat.ltx "${fmtBase}.hdr"`,
-      { cwd: buildDir, timeout: 60000 },
+      { cwd: buildDir, timeout: 60000, env: texEnv({ buildDir, texDir, srcDir }) },
     )
   } catch (e) {
     // Say what could not be resolved, not which command exited nonzero. The
@@ -834,10 +893,23 @@ async function ensureFormat(ctx) {
 
   addLog(`Format built in ${((Date.now() - fmtStart) / 1000).toFixed(1)}s`)
 
-  // Cache the format + hash
+  // Cache the format under a key over what it read. Without a readable record
+  // of its inputs the key could not cover them, so the format serves this
+  // build and is not cached.
+  const flsPath = join(buildDir, `${fmtBase}.fls`)
+  let inputs
+  try { inputs = formatInputs(flsPath, { srcDir, buildDir, fmtBase }) } catch (e) {
+    addLog(`Format not cached: its input record ${flsPath} could not be read (${e.code || e.message})`)
+    return fmtBase
+  }
+  const { key, unreadable } = formatCacheKey(preamble, { srcDir, buildDir }, inputs)
+  if (unreadable) {
+    addLog(`Format not cached: recorded preamble input ${unreadable} cannot be read`)
+    return fmtBase
+  }
   mkdirSync(cacheDir, { recursive: true })
   cpSync(join(buildDir, `${fmtBase}.fmt`), fmtFile)
-  writeFileSync(hashFile, preambleHash)
+  writeFileSync(keyFile, JSON.stringify({ key, inputs }))
 
   return fmtBase
 }
@@ -914,13 +986,7 @@ export async function compileLaTeX(ctx) {
   // Try to use precompiled preamble format
   const fmtBase = await ensureFormat(ctx)
 
-  // TEXMFOUTPUT lets pdflatex write to buildDir even with cwd=srcDir.
-  // TEXINPUTS ensures pdflatex finds .aux/.bbl in buildDir alongside srcDir.
-  const env = {
-    ...process.env,
-    TEXMFOUTPUT: buildDir,
-    TEXINPUTS: `${buildDir}:${texDir}:${srcDir}:`,
-  }
+  const env = texEnv({ buildDir, texDir, srcDir })
 
   // Per-project biber PAR cache. PAR_GLOBAL_TEMP makes biber unpack its runtime
   // into this doc's own dir, so a corrupt cache is isolated to one project and
