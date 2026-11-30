@@ -4187,8 +4187,14 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
         syncSlice()
         syncSensorExtent()
       } else {
-        // Hard top: upward no-ops evaluate nothing, as before.
-        if (nextSensorTop !== ANCHORED_SENSOR_MID) recenterSensor(el)
+        // Hard top: an upward push moves nothing and changes no intent. Hold the
+        // content by moving the slice with the sensor, as the tail branch does;
+        // never write scrollTop under the hand. Recentring here wrote it on
+        // every other scroll event of a touch drag, and a chat shorter than its
+        // panel vibrated 20px under the finger. The sensor drifts up instead,
+        // and the edge check below recentres it only a million pixels out.
+        syncSlice()
+        syncSensorExtent()
       }
     } else if (overscrolled && !tailModeRef.current) {
       // Pushing into the bottom edge moves nothing natively; the overscroll is
