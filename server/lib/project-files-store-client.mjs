@@ -26,6 +26,17 @@ export class ProjectFilesStoreClient {
     // and go to the replacement worker.
     this._searchQueue = []
     this._searchRunning = null
+    this._watchSearchReady(search.ready)
+  }
+
+  // A replacement worker loads its NLP model before it can answer; that time
+  // is not the query's, so a request waits for it here rather than on the clock.
+  _watchSearchReady(ready) {
+    this._searchIsReady = false
+    ready.then(() => {
+      this._searchIsReady = true
+      this._drainSearch()
+    }, () => {})
   }
 
   _searchCall(method, payload) {
@@ -37,7 +48,7 @@ export class ProjectFilesStoreClient {
   }
 
   _drainSearch() {
-    if (this._searchRunning || !this._searchQueue.length || this._closed) return
+    if (this._searchRunning || !this._searchQueue.length || this._closed || !this._searchIsReady) return
     const request = this._searchQueue.shift()
     const id = ++this._seq
     this._searchRunning = { ...request, id, startedAt: performance.now() }
@@ -76,7 +87,9 @@ export class ProjectFilesStoreClient {
     const old = this._searchWorker
     // A fresh worker before the old one is ended: the exit of the old one
     // must not look like a crash of the store.
-    this._searchWorker = this._spawnWorker({ projectsDir: this._projectsDir, searchOnly: true }).worker
+    const replacement = this._spawnWorker({ projectsDir: this._projectsDir, searchOnly: true })
+    this._searchWorker = replacement.worker
+    this._watchSearchReady(replacement.ready)
     old.removeAllListeners('exit')
     old.removeAllListeners('error')
     old.terminate().catch(() => {})
