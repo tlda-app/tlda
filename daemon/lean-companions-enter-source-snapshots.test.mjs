@@ -97,7 +97,7 @@ public import Support.Late
   for (const revision of [recordTree, third.revision]) assert.equal(await git(remote, ['show', `${revision}:${record}`]), '{"version":1}\n')
 })
 
-for (const renderedPrimary of [false, true]) test(`${renderedPrimary ? 'rendered TeX primary with two declared Markdown siblings' : 'declared TeX roots'} admits untracked Lean readings into ordinary immutable snapshots`, async t => {
+for (const renderedPrimary of [false, true]) test(`${renderedPrimary ? 'a TeX root declared beside two Markdown siblings' : 'declared TeX roots'} admits untracked Lean readings into ordinary immutable snapshots`, async t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-lean-snapshot-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const checkout = join(root, 'checkout'), remote = join(root, 'server.git')
@@ -142,9 +142,10 @@ lemma reflexive (x : Nat) : x = x := rfl
   put('checks/old/reading.lean', String.raw`-- ---- \ref{lemma:paper} ----`)
   put('checks/paper/unrelated.lean', 'import Mathlib\n')
   put('checks/body/wrong-owner.lean', String.raw`-- ---- \ref{lemma:paper} ----`)
-  const documentRoots = renderedPrimary ? ['notes.md', 'review.md'] : ['paper.tex', 'appendix.tex']
-  const sync = createGitProjectSync({ sourceDir: checkout, project: 'paper', daemonId: 'test', bindingId: 'paper', remote,
-    documentRoots, mainFile: renderedPrimary ? 'paper.tex' : null })
+  // The TeX document is declared beside its Markdown siblings, not implied by
+  // mainFile: roots alone decide what a project publishes.
+  const documentRoots = renderedPrimary ? ['notes.md', 'review.md', 'paper.tex'] : ['paper.tex', 'appendix.tex']
+  const sync = createGitProjectSync({ sourceDir: checkout, project: 'paper', daemonId: 'test', bindingId: 'paper', remote, documentRoots })
   const watched = await sync.watchedMembers()
   assert.ok(watched.includes('checks/paper/reading.lean'))
   assert.equal(watched.includes('checks/appendix/another-name.lean'), !renderedPrimary)
