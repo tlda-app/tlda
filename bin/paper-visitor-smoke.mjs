@@ -81,16 +81,18 @@ const write = row => {
 const say = (ok, device, snapshot, check, detail) =>
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${device.padEnd(7)} ${short(snapshot)} ${check}${ok ? '' : `  -- ${JSON.stringify(detail).slice(0, 600)}`}`)
 
-// The lines a \ref marker delimits: from the marker to the line before the
-// next marker, or to the file's last line. A marker may carry a part after
-// the reference, as in "-- ---- \ref{lem:x} (statement) ----".
+// The lines a claim cites: the range its page's reading record gives (the
+// build ends a claim at its declaration, not at the next marker or the end of
+// the file), which must begin exactly at the claim's own \ref marker. A
+// marker may carry a part, as in "-- ---- \ref{lem:x} (statement) ----".
 const MARKER = /^-- ---- \\ref\{([^}]+)\}(?: [^-].*?)? ----$/
-function markedLines(text, label) {
+const READING = /<metadata id="tlda-lean-reading">([^<]*)<\/metadata>/
+const unescapeXml = text => text.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&quot;', '"').replaceAll('&apos;', "'").replaceAll('&amp;', '&')
+function markedLines(text, label, recorded) {
   const lines = text.replace(/\n$/, '').split('\n')
-  const markers = lines.flatMap((line, i) => { const match = MARKER.exec(line); return match ? [{ label: match[1], line: i + 1 }] : [] })
-  const at = markers.findIndex(marker => marker.label === label)
-  if (at < 0) return null
-  return { start: markers[at].line, end: at + 1 < markers.length ? markers[at + 1].line - 1 : lines.length }
+  const marker = lines.findIndex(line => MARKER.exec(line)?.[1] === label) + 1
+  if (!marker || !recorded || recorded.start !== marker || recorded.end < marker || recorded.end > lines.length) return null
+  return recorded
 }
 
 const settle = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -132,6 +134,14 @@ for (const { device, snapshot } of pending) {
   const json = async file => (await page.request.get(new URL(file, snapshot).href)).json()
   const inventory = await json('paper-snapshot.json')
   const references = await json('references.json')
+  // Each cited claim's recorded range, from the pages this snapshot serves.
+  const recordedRanges = new Map()
+  for (const { file } of (await json('document-manifest.json')).pages) {
+    const match = READING.exec(await (await page.request.get(new URL(file, snapshot).href)).text())
+    for (const entry of match ? JSON.parse(unescapeXml(match[1])).entries || [] : []) {
+      if (!recordedRanges.has(entry.label)) recordedRanges.set(entry.label, { start: entry.startLine, end: entry.endLine })
+    }
+  }
   const leanFiles = new Map()
   const lean = async path => {
     if (!leanFiles.has(path)) leanFiles.set(path, await (await page.request.get(new URL(`source/${path}`, snapshot).href)).text())
@@ -225,7 +235,7 @@ for (const { device, snapshot } of pending) {
 
       // 2. Source hop: exactly this claim's lines of this snapshot's file.
       const text = await lean(path)
-      const want = markedLines(text, label)
+      const want = markedLines(text, label, recordedRanges.get(label))
       await page.locator(`.paper-lean-card-actions[data-card="${cardId}"] button`, { hasText: 'Source' }).dispatchEvent('click')
       let sourceId = null
       try {
