@@ -264,6 +264,15 @@ for (const { device, snapshot } of pending) {
       lastOpen = { label, citation, sourceId, before }
     } catch (error) {
       row.error = error.message.split('\n')[0]
+      // What the page held when the claim failed: whether the reader still
+      // drew this citation, how many it drew, and what was on screen.
+      const shot = join(a.out, `${device}-${label.replace(/[^\w.-]+/g, '_')}.png`)
+      row.observed = await page.evaluate(wanted => ({
+        ready: document.documentElement.dataset.paperReady ?? null,
+        citations: document.querySelectorAll('.paper-lean-citation').length,
+        thisCitation: document.querySelectorAll(`.paper-lean-citation[data-label="${CSS.escape(wanted)}"]`).length,
+      }), label).catch(probe => ({ probeFailed: probe.message.split('\n')[0] }))
+      row.screenshot = await page.screenshot({ path: shot, timeout: 15000 }).then(() => shot).catch(() => null)
     }
     write(row)
     say(row.labels.pass && row.source.pass && row.back.pass, device, snapshot, `claim ${label}`, row)
