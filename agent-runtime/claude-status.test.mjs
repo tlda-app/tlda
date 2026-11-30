@@ -42,10 +42,10 @@ test('pending tools veto completion until their actual results arrive', () => {
   assert.equal(h.duration().turn, 'close')
 })
 
-test('quota/error, failed hooks, queued input and mismatched ancestry all hold', () => {
-  for (const kind of ['quota', 'hook', 'queue', 'old-turn']) {
+test('failed hooks, queued input and mismatched ancestry all hold', () => {
+  for (const kind of ['hook', 'queue', 'old-turn']) {
     const h = harness(); h.start()
-    h.end(kind === 'old-turn' ? 'some-previous-turn' : 'user-a', kind === 'quota' ? { isApiErrorMessage: true } : {})
+    h.end(kind === 'old-turn' ? 'some-previous-turn' : 'user-a')
     let parent = 'answer'
     if (kind === 'hook') {
       h.read({ type: 'system', subtype: 'stop_hook_summary', uuid: 'hook', parentUuid: parent, hookErrors: ['failed'], preventedContinuation: false, stopReason: '' })
@@ -164,7 +164,37 @@ test('the usage-limit refusal closes its turn unless a tool is still open', () =
   assert.equal(completedAtEnd([h => h.start(),
     { type: 'assistant', uuid: 'tool', parentUuid: 'user-a', message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'call-a', name: 'Bash' }] } },
     refusal('tool'), h => h.duration()]), false)
-  // Other API errors still hold.
+  // Other API errors close the turn for idle too (below), never as success.
   assert.equal(completedAtEnd([h => h.start(),
-    { ...refusal('user-a'), apiError: 'overloaded', error: 'server_error' }, h => h.duration()]), false)
+    { ...refusal('user-a'), apiError: 'overloaded', error: 'server_error' }, h => h.duration()]), true)
+})
+
+test('a turn that ended in an API error closes for idle, marked as an error', () => {
+  // Measured shape: the API-error assistant record is Claude Code's final
+  // reply (stop_sequence, synthetic model), followed by its own
+  // turn_duration. The close carries outcome 'error'; a successful close
+  // carries none.
+  const apiError = (parentUuid, extra = {}) => ({ type: 'assistant', uuid: 'answer', parentUuid,
+    isApiErrorMessage: true, error: 'server_error', apiError: 'overloaded', apiErrorStatus: 529,
+    message: { model: '<synthetic>', stop_reason: 'stop_sequence', content: [{ type: 'text', text: 'API error' }] }, ...extra })
+  const h = harness(); h.start()
+  assert.notEqual(h.read(apiError('user-a')).turn, 'close', 'the error record alone does not close: turn_duration declares the end')
+  const closed = h.duration()
+  assert.equal(closed.turn, 'close')
+  assert.equal(closed.outcome, 'error')
+  const clean = harness(); clean.start(); clean.end()
+  assert.equal(clean.duration().outcome, undefined, 'a successful close carries no outcome')
+  // Real 429s may omit apiError altogether; the record is still final.
+  assert.equal(completedAtEnd([h2 => h2.start(),
+    { type: 'assistant', uuid: 'answer', parentUuid: 'user-a', isApiErrorMessage: true, apiErrorStatus: 429,
+      message: { model: '<synthetic>', stop_reason: 'stop_sequence', content: [{ type: 'text', text: 'rate limited' }] } },
+    h2 => h2.duration()]), true)
+  // A tool still open when the error arrives holds, as with the usage limit.
+  assert.equal(completedAtEnd([h2 => h2.start(),
+    { type: 'assistant', uuid: 'tool', parentUuid: 'user-a', message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'call-a', name: 'Bash' }] } },
+    apiError('tool'), h2 => h2.duration()]), false)
+  // An error flag on a non-assistant record is not a turn ending.
+  assert.equal(completedAtEnd([h2 => h2.start(),
+    { type: 'system', subtype: 'api_retry', uuid: 'retry', parentUuid: 'user-a', error: 'boom' },
+    h2 => h2.end('retry'), h2 => h2.duration()]), false)
 })

@@ -28,10 +28,19 @@ export function extractMuseStatusFacts(record, state) {
       return { ts, turn: 'open', turnId: p.run_id, pendingInput: state.pendingIntents.size > 0 }
     }
     if (e.kind === 'terminal') {
-      const complete = p.run_id === state.runId && e.terminal === 'completed'
+      // A failed or cancelled run is over exactly as a completed one is:
+      // measured in real stores, an API error writes its durable terminal
+      // (terminal: 'failed', the API error as reason) and nothing follows
+      // until the next input. It counts as completed for idle purposes only;
+      // the outcome rides the fact so the close is never read as success.
+      // An unrecognized terminal names no outcome anyone has measured, so it
+      // still holds.
+      const ended = e.terminal === 'completed' || e.terminal === 'failed' || e.terminal === 'cancelled'
+      const complete = ended && p.run_id === state.runId
         && state.pendingIntents.size === 0 && state.tasks.size === 0
       state.runId = null
-      return { ts, turn: complete ? 'close' : 'unknown', turnId: p.run_id }
+      return { ts, turn: complete ? 'close' : 'unknown', turnId: p.run_id,
+        ...(complete && e.terminal !== 'completed' ? { outcome: e.terminal } : {}) }
     }
     // Later activity always invalidates an earlier terminal, including queued
     // inbox deliveries, compaction and background execution updates.

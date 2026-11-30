@@ -10,7 +10,7 @@ const METADATA_TYPES = new Set(['attachment', 'api-request', 'api-request-blob',
 
 export function createClaudeStatusState() {
   return { sessionId: null, turnId: null, records: new Set(), tools: new Set(), correlated: false,
-    ended: false, hookOK: true, queued: 0, queueUnknown: false, idleCompaction: null, awaited: new Set() }
+    ended: false, errored: false, hookOK: true, queued: 0, queueUnknown: false, idleCompaction: null, awaited: new Set() }
 }
 
 export function extractClaudeStatusFacts(record, state, sessionId) {
@@ -59,6 +59,7 @@ export function extractClaudeStatusFacts(record, state, sessionId) {
     state.tools.clear()
     state.correlated = true
     state.ended = false
+    state.errored = false
     state.hookOK = true
     if (state.queued === 0) state.queueUnknown = false
     return { ts: record.timestamp, turnId: record.uuid, turn: 'open', pendingInput: state.queued > 0 || state.queueUnknown }
@@ -78,12 +79,15 @@ export function extractClaudeStatusFacts(record, state, sessionId) {
     state.records.add(record.uuid)
     state.awaited.delete(record.uuid)
   }
-  // The usage-limit refusal is Claude Code's own final reply: nothing runs
-  // after it until the limit resets or someone writes. A tool still open
-  // when it arrives holds the turn as any open tool does.
-  const usageLimit = record.type === 'assistant' && record.isApiErrorMessage === true
-    && record.apiError === 'usage_limit_reached'
-  if ((!usageLimit && (record.isApiErrorMessage === true || record.is_error === true || record.error))
+  // An API-error assistant record is Claude Code's own final reply, usage
+  // limit or any other API failure: measured in real transcripts, it carries
+  // stop_sequence and its own turn_duration follows, after which nothing
+  // runs until someone writes. It therefore ends the turn exactly as a
+  // successful reply does, for idle purposes; the close is marked as an
+  // error so it is never read as success. A tool still open when it arrives
+  // holds the turn as any open tool does (the turn_duration gate below).
+  const apiErrorFinal = record.type === 'assistant' && record.isApiErrorMessage === true
+  if ((!apiErrorFinal && (record.isApiErrorMessage === true || record.is_error === true || record.error))
     || (record.type === 'system' && record.subtype === 'compact_boundary')) return unknown()
   if (record.type === 'user' && results.length) {
     const closed = results.map(block => block.tool_use_id)
@@ -98,8 +102,10 @@ export function extractClaudeStatusFacts(record, state, sessionId) {
     const stop = record.message?.stop_reason
     // A stop sequence ends the reply the same way end_turn does; Claude Code
     // writes it for ordinary short replies and follows it with turn_duration.
-    const final = stop === 'end_turn' || stop === 'stop_sequence'
+    const final = stop === 'end_turn' || stop === 'stop_sequence' || apiErrorFinal
     if (stop != null && stop !== 'tool_use' && !final) return unknown()
+    if (apiErrorFinal) state.errored = true
+    else if (final) state.errored = false
     state.ended = final && opened.length === 0
     return { ...base, openedToolIds: opened, work: true }
   }
@@ -111,10 +117,12 @@ export function extractClaudeStatusFacts(record, state, sessionId) {
   if (record.type === 'system' && record.subtype === 'turn_duration') {
     const complete = state.correlated && state.ended && state.hookOK && state.tools.size === 0
       && state.queued === 0 && !state.queueUnknown && state.awaited.size === 0 && id(record.uuid)
+    const outcome = complete && state.errored ? 'error' : undefined
     state.turnId = null
     state.records.clear()
     state.awaited.clear()
-    return { ...base, turn: complete ? 'close' : 'unknown' }
+    state.errored = false
+    return { ...base, turn: complete ? 'close' : 'unknown', ...(outcome ? { outcome } : {}) }
   }
   // These records carry transcript metadata, not an idle verdict. Their UUID
   // ancestry still participates in correlation above.

@@ -34,6 +34,8 @@ export const AGY_STEP_USER = 14
 export const AGY_STEP_ASSISTANT = 15
 export const AGY_STEP_TOOL = 132
 export const AGY_STEP_NOTICE = 101
+// The row a turn that died on an API error ends on (measured below).
+export const AGY_STEP_ERROR = 17
 
 // agy streams a step into its row rather than inserting it complete. Measured
 // on a live turn 2026-10-30 (2,031 reads at 200ms over one real turn, 32 rows,
@@ -58,6 +60,8 @@ export const AGY_STEP_NOTICE = 101
 // already had a higher idx above it, so "something came after it" does not
 // mean a row is done.
 export const AGY_STEP_DONE = 3
+// A settled row at 6 was cancelled (the task-notice reader reads it so).
+export const AGY_STEP_CANCELLED = 6
 const AGY_SETTLED_STATUSES = Object.freeze([AGY_STEP_DONE, 6, 7])
 export function agyStepIsSettled(step) {
   return AGY_SETTLED_STATUSES.includes(step?.status)
@@ -501,6 +505,31 @@ export function agyStepCompletesTurn(step) {
   return !protoFields(response).some((f) => f.field === 7 && f.bytes)
 }
 
+// Does this step end its turn for IDLE purposes — success, harness/API
+// error, or cancellation? Returns the outcome, or null while the turn may
+// still be running. Only the idle paths ask: an errored or cancelled
+// ending counts as completed there and nowhere as success.
+//
+// Measured over all 590 conversation databases on this machine
+// (2026-11-29): 28 conversations end on a settled step_type 17 row, every
+// sampled one carrying an API error (RESOURCE_EXHAUSTED 429). Mid-turn the
+// same row often precedes a retry (of 1,059 such rows, most are followed by
+// more work), so it counts only as the store's last word — the question
+// both callers ask of it (the live tick admits it in step order, where a
+// following step reopens the turn; the present-tense read only ever sees
+// the newest row). An assistant row settled cancelled (status 6) is
+// stricter: all 18 such rows are followed only by a new turn's opener or
+// by nothing. An errored ASSISTANT row (status 7) was seen 4 times, each
+// followed by the type-17 row that is the real last word, so it is not an
+// ending of its own.
+export function agyStepEndsTurnForIdle(step) {
+  if (agyStepCompletesTurn(step)) return 'completed'
+  if (!agyStepIsSettled(step)) return null
+  if (step?.step_type === AGY_STEP_ERROR) return 'error'
+  if (step?.step_type === AGY_STEP_ASSISTANT && step.status === AGY_STEP_CANCELLED) return 'cancelled'
+  return null
+}
+
 // One step → one daemon evidence envelope, or null to stay silent. Same
 // contract and same 'transcript' source the Claude ingestor and
 // codex-activity's harnessFactsToEnvelope already use, so every existing
@@ -532,10 +561,12 @@ export function agyStepEnvelope(step, { agentId, transcriptBinding, turnId }) {
     const name = textField(nested(payload, 5, 4), 2)
     return name ? { ...bound, activity: 'active', tool: humanToolName(name) } : { ...bound, activity: 'active' }
   }
-  if (step.step_type !== AGY_STEP_ASSISTANT || typeof turnId !== 'string') return null
-  return agyStepCompletesTurn(step)
-    ? { ...bound, activity: 'idle', turnId, completed: true }
-    : { ...bound, activity: 'thinking', turnId, pendingInput: false }
+  if (typeof turnId !== 'string') return null
+  const outcome = agyStepEndsTurnForIdle(step)
+  if (outcome) return { ...bound, activity: 'idle', turnId, completed: true,
+    ...(outcome !== 'completed' ? { outcome } : {}) }
+  if (step.step_type !== AGY_STEP_ASSISTANT) return null
+  return { ...bound, activity: 'thinking', turnId, pendingInput: false }
 }
 
 // The evidence binding for one agy conversation. Distinct from the Claude
@@ -990,7 +1021,7 @@ export function agyIdleEvidence(agent, { lastSeen, home = os.homedir(), transcri
     // first-sight rule exists to stop. This answers a different question --
     // what is true of the store now -- and the caller still requires a pane
     // that does not contradict it.
-    completedTurnNow = agyStepCompletesTurn(newest)
+    completedTurnNow = agyStepEndsTurnForIdle(newest) != null
     // When that turn ended, from the step itself: a restart cannot move it.
     const endedAtMs = completedTurnNow ? Date.parse(agyStepTimestamp(newest.step_payload)) : NaN
     if (Number.isFinite(endedAtMs)) completedAtMs = endedAtMs

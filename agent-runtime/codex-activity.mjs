@@ -517,7 +517,8 @@ export function harnessFactsToEnvelope(facts, agentId) {
       pendingInput: facts.pendingInput === true }
   }
   if (facts.turn === 'close' && typeof facts.turnId === 'string') {
-    return { agentId, source: 'transcript', atMs, activity: 'idle', turnId: facts.turnId, completed: true }
+    return { agentId, source: 'transcript', atMs, activity: 'idle', turnId: facts.turnId, completed: true,
+      ...(typeof facts.outcome === 'string' ? { outcome: facts.outcome } : {}) }
   }
   if (facts.tool === 'open' && typeof facts.toolName === 'string') {
     return { agentId, source: 'transcript', atMs, activity: 'active', tool: facts.toolName,

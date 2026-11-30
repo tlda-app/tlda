@@ -337,6 +337,12 @@ async function agyHarness({ seed = [] } = {}) {
   }
 }
 
+// An API-error row (step_type 17): how a turn that died on an API error
+// (RESOURCE_EXHAUSTED 429 in the measured corpus) ends its conversation.
+function errorStep(idx, atMs, status = 3) {
+  return { idx, step_type: 17, status, payload: stamp(atMs) }
+}
+
 // One ordinary turn: prompt, tool call, tool-driven reply, final prose.
 function agyTurn(startMs, { finish = true } = {}) {
   const steps = [
@@ -709,6 +715,64 @@ test('the agy store answers the present-tense question from its own rows', async
       { lastSeen: midTurn.lastSeen, home: midTurn.home },
     ).completedTurnNow, false, 'a conversation that has not finished must not look finished')
   } finally { midTurn.cleanup() }
+})
+
+test('an agy turn that ended in an API error reads as ended, present tense and live', async () => {
+  // Measured shape (590 conversation stores on this machine): turns that die
+  // on an API error end on a settled step_type 17 row carrying the error.
+  // Mid-turn the same row can precede a retry, so it only counts as the
+  // store's last word -- which is the question both paths ask of it.
+  const cold = await agyHarness({ seed: [...agyTurn(1_000_000, { finish: false }), errorStep(4, 1_000_400)] })
+  try {
+    await cold.tick()
+    assert.equal(agyIdleEvidence(
+      { id: 'fleet:a', tmux_session: 'fleet-a', session_id: 'conv-a', cwd: '/example/work', metadata: { kind: 'agy' } },
+      { lastSeen: cold.lastSeen, home: cold.home },
+    ).completedTurnNow, true, 'a store ending on an API-error row ended its turn')
+    assert.equal((await cold.inspect()).reason, 'local-idle-threshold')
+    cold.advance(25 * 60_000)
+    assert.equal((await cold.inspect()).held, false)
+  } finally { cold.cleanup() }
+
+  const live = await agyHarness()
+  try {
+    live.write(agyTurn(live.now(), { finish: false }))
+    await live.tick()
+    live.advance(1000)
+    live.write([errorStep(4, live.now())])
+    await live.tick()
+    assert.equal((await live.inspect()).reason, 'local-idle-threshold', 'the live error row closes the watched turn')
+    live.advance(25 * 60_000)
+    assert.equal((await live.inspect()).held, false)
+  } finally { live.cleanup() }
+
+  // An error row the turn recovered from does not end it: work after the
+  // error is the store's last word, not the error.
+  const recovered = await agyHarness({ seed: [
+    userStep(0, 1_000_000), errorStep(1, 1_000_100),
+    assistantStep(2, 1_000_200, { requestsTool: true }), toolStep(3, 1_000_300),
+  ] })
+  try {
+    await recovered.tick()
+    assert.equal(agyIdleEvidence(
+      { id: 'fleet:a', tmux_session: 'fleet-a', session_id: 'conv-a', cwd: '/example/work', metadata: { kind: 'agy' } },
+      { lastSeen: recovered.lastSeen, home: recovered.home },
+    ).completedTurnNow, false)
+  } finally { recovered.cleanup() }
+})
+
+test('a cancelled agy step ends its turn for idle', async () => {
+  // Status 6 is agy's settled-cancelled. Measured: an assistant row settled
+  // cancelled is followed only by a new turn's opener or by nothing.
+  const h = await agyHarness({ seed: [...agyTurn(1_000_000, { finish: false }),
+    assistantStep(4, 1_000_400, { prose: 'working on it', status: 6 })] })
+  try {
+    await h.tick()
+    assert.equal(agyIdleEvidence(
+      { id: 'fleet:a', tmux_session: 'fleet-a', session_id: 'conv-a', cwd: '/example/work', metadata: { kind: 'agy' } },
+      { lastSeen: h.lastSeen, home: h.home },
+    ).completedTurnNow, true)
+  } finally { h.cleanup() }
 })
 
 test('a cold agy agent reaches idle without any replayed status', async () => {
