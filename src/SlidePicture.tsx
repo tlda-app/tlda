@@ -38,7 +38,8 @@ export function SlidePicture({ project, file, slideId, title, documentPath, deck
   const expected = deck && slide && pixels ? pictureKey(deck, slide, pixels) : null
   const current = !!picture && picture.key === expected
   const workKey = JSON.stringify([scope, expected])
-  const error = failure?.scope === workKey || failure?.scope === scope ? failure.message : null
+  const absent = deck && !slide ? `The built deck at ${deck.url.split('?')[0]} has no slide with id "${slideId}".` : null
+  const error = failure?.scope === workKey || failure?.scope === scope ? failure.message : absent
   const active = visible && pageVisible
 
   useEffect(() => {
@@ -92,7 +93,7 @@ export function SlidePicture({ project, file, slideId, title, documentPath, deck
         onLoad={event => onLoad?.(picture, event.currentTarget)} />}
     </button>
     {picture && children?.(picture, current)}
-    {!current && <span className="slide-picture-status" role="status">{error ? (picture ? 'Update unavailable' : 'Picture unavailable') : picture ? 'Updating…' : 'Loading picture…'}</span>}
+    {!current && <span className="slide-picture-status" role="status">{absent && !picture ? 'Not in the built deck' : error ? (picture ? 'Update unavailable' : 'Picture unavailable') : picture ? 'Updating…' : 'Loading picture…'}</span>}
     {error && <button type="button" className="slide-picture-retry" title={error} onClick={event => { event.stopPropagation(); setEpoch(n => n + 1) }}>Retry</button>}
   </div>
 }
