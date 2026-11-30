@@ -108,8 +108,11 @@ export function leanCheckRecordPath(companionPath) {
   return `${companionPath}.lean-check.json`
 }
 
-// A declaration that names something: `example` names nothing.
-const NAMED = /^(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable|unsafe|partial|nonrec)\s+)*(?:theorem|lemma|def|abbrev|instance|opaque|axiom)\s+([^\s:({\[]+)/u
+// A declaration a check can record: a theorem or lemma, as scripts/lean-check.mjs
+// records them. A definition, structure or instance is not a claim, so a block
+// of them has no endpoint and is read as source, never as a pending check;
+// `example` names nothing.
+const NAMED = /^(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable|unsafe|partial|nonrec)\s+)*(?:theorem|lemma)\s+([^\s:({\[]+)/u
 
 /**
  * The one named declaration a reading block makes, with the namespaces open
