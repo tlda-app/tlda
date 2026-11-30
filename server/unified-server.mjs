@@ -625,6 +625,24 @@ lagProfiler.start().catch(e => {
   recordServerPerfEvent('lag-profiler-start-failed', { error: e?.message || String(e) })
 })
 
+// One line per fleet-search over TLDA_SEARCH_REQUEST_LOG_MS (default 1000),
+// to stdout and slowquery.log beside the store's, the search pool's and the
+// document search's lines. requestId joins it to their lines for the same
+// search. Leg timings and counts only: no query text.
+function recordSlowFleetSearch(clock, context, outcome) {
+  const ms = performance.now() - clock.startedAt
+  if (ms < Number(process.env.TLDA_SEARCH_REQUEST_LOG_MS || 1000)) return
+  const phases = Object.fromEntries(Object.entries(clock.phases).map(([name, value]) => [name, Math.round(value)]))
+  const entry = {
+    ts: new Date().toISOString(), kind: 'fleet-search', ms: Math.round(ms), ...outcome, phases,
+    requestId: context?.requestId || null, caller: context?.caller || null, surface: context?.surface || null,
+  }
+  console.warn(`[slowquery] fleet-search ${JSON.stringify(entry)}`)
+  fs.appendFile(join(os.homedir(), '.config', 'tlda', 'slowquery.log'), JSON.stringify(entry) + '\n', err => {
+    if (err) console.warn(`[slowquery] fleet-search append failed: ${err.message}`)
+  })
+}
+
 async function measureHotOp(label, details, fn) {
   const start = performance.now()
   try {
@@ -9977,6 +9995,17 @@ async function dispatchFleetWsMessage(ws, msg) {
 
   // ---- fleet-search: unified search across fleet events + session JSONL text ----
   if (type === 'fleet-search') {
+    // Where a search's time went, by leg. The store calls log their own queue
+    // and run; this says which leg waited on them and what the handler spent
+    // around them (name stamping, filters, the reply), so a 40 s search with a
+    // 1 s document leg names the other 39 (2026-11-30).
+    const searchClock = { startedAt: performance.now(), at: performance.now(), phases: {} }
+    const lap = name => {
+      const now = performance.now()
+      searchClock.phases[name] = (searchClock.phases[name] || 0) + (now - searchClock.at)
+      searchClock.at = now
+    }
+    let searchContextForLog = null
     try {
       // Refuse oversized requests before resolving filters or starting a
       // worker query. Silent truncation breaks old clients' continuation tests.
@@ -10000,7 +10029,7 @@ async function dispatchFleetWsMessage(ws, msg) {
       }
       const taskCursor = normalizeTaskThreadCursor(msg.task_cursor)
       if (taskCursor && !msg.task_id) throw new Error('A task continuation cursor requires task_id.')
-      const searchRequestContext = {
+      const searchRequestContext = searchContextForLog = {
         requestId: `search:${randomUUID()}`,
         caller: String(msg.me || msg.agent || 'unknown'),
         surface: msg.searchSurface || (msg.historyOnly && msg.eventOnly ? 'thread-or-history' : 'search'),
@@ -10330,6 +10359,7 @@ async function dispatchFleetWsMessage(ws, msg) {
         return
       }
       const hasText = (msg.query || '').trim().length > 0;
+      lap('prepare')
       let results = resultKind === 'document' ? [] : await fleetSearchStore.searchAll(msg.query || '', {
         taskId: msg.task_id,
         taskCursor,
@@ -10346,6 +10376,7 @@ async function dispatchFleetWsMessage(ws, msg) {
         messageFilterAst: messageFilter,
         _requestContext: searchRequestContext,
       })
+      lap('fleet')
       let autoWindowSince = results.autoWindowSince || null
       let naturalResolvedIds = []
       if (hasText && (msg.naturalAgentQuery || msg.naturalAgentQueries?.length) && !searchAgent && !msg.filterExpression) {
@@ -10418,7 +10449,9 @@ async function dispatchFleetWsMessage(ws, msg) {
         }
         return out
       }
+      lap('agentNames')
       results = await applyRowFilters(results)
+      lap('rowFilters')
       if (resultKind === 'task') {
         // One row per task: the first row of each task the page reached, which
         // is its best match for a text query and its newest event otherwise.
@@ -10451,6 +10484,7 @@ async function dispatchFleetWsMessage(ws, msg) {
         const identityLimit = naturalMatchedAgent && !naturalAgentOnly ? 10 : resolvedAgentIds.length
         results = [...await agentIdentityRows(resolvedAgentIds.slice(0, identityLimit)), ...results]
       }
+      lap('identity')
       const excludesDocuments = (msg.eventType && resultKind !== 'document') || resultKind === 'task' || (messageFilter && filterExcludesSessions(messageFilter))
       if (hasText && !msg.historyOnly && !msg.eventOnly && !excludesDocuments) {
         // The date bound goes to this path too. `since`/`before` arrive as their
@@ -10510,7 +10544,9 @@ async function dispatchFleetWsMessage(ws, msg) {
           ]
         }
       }
+      lap('documents')
       results = await stampNames(results)
+      lap('stampNames')
       const context = {}
       // A context window without explicit timestamps means the caller's own
       // page: the first 10 fleet rows. The MCP client used to fetch those
@@ -10526,6 +10562,7 @@ async function dispatchFleetWsMessage(ws, msg) {
         await stampNames(ctx.before); await stampNames(ctx.after)
         context[ts] = ctx
       }
+      lap('context')
       // Which end of the matches a full page kept, so a caller can ask for
       // the rest instead of guessing. A text query is ranked. A history read
       // over an agent or a pair inside a time bound pages forward from the
@@ -10547,7 +10584,13 @@ async function dispatchFleetWsMessage(ws, msg) {
         unresolvedNames: [...unresolvedNames],
         ...(msg.task_id ? { task_id: msg.task_id, ...(taskCursor ? { task_cursor: taskCursor } : {}) } : {}),
       })
-    } catch (e) { error(e.message) }
+      lap('reply')
+      recordSlowFleetSearch(searchClock, searchContextForLog, { rows: results.length, ok: true })
+    } catch (e) {
+      lap('failed')
+      recordSlowFleetSearch(searchClock, searchContextForLog, { ok: false })
+      error(e.message)
+    }
     return
   }
 

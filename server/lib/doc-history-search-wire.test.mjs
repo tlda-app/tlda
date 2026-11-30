@@ -6,7 +6,7 @@
 //     the index existed.
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -316,4 +316,35 @@ test('a file in the live source tree that no build committed is not a document',
 
 test('a plain search with no `type:` is unchanged by the index', { timeout: 180_000 }, async () => {
   await withServer({ index: true }, assertPlainSearchUnchanged)
+})
+
+test('a slow search logs the time each leg took, joined to its store calls by request id', { timeout: 180_000 }, async () => {
+  const saved = { HOME: process.env.HOME, TLDA_SEARCH_REQUEST_LOG_MS: process.env.TLDA_SEARCH_REQUEST_LOG_MS }
+  const home = mkdtempSync(join(tmpdir(), 'tlda-search-legs-'))
+  mkdirSync(join(home, '.config', 'tlda'), { recursive: true })
+  // Every search is "slow" at 0 ms, so the one below is logged.
+  process.env.HOME = home
+  process.env.TLDA_SEARCH_REQUEST_LOG_MS = '0'
+  try {
+    await withServer({ index: true }, async ws => {
+      await search(ws, 'potential outcome distributions')
+      const read = () => readFileSync(join(home, '.config', 'tlda', 'slowquery.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+      let lines = []
+      for (let i = 0; i < 50 && !lines.some(e => e.kind === 'fleet-search'); i++) {
+        try { lines = read() } catch { lines = [] }
+        await new Promise(r => setTimeout(r, 20))
+      }
+      const legs = lines.find(e => e.kind === 'fleet-search')
+      assert.ok(legs, `a fleet-search line: ${JSON.stringify(lines)}`)
+      assert.equal(legs.ok, true)
+      for (const phase of ['prepare', 'fleet', 'documents', 'stampNames', 'reply']) assert.equal(typeof legs.phases[phase], 'number', phase)
+      const total = Object.values(legs.phases).reduce((a, b) => a + b, 0)
+      assert.ok(Math.abs(total - legs.ms) <= Object.keys(legs.phases).length + 1, `legs ${total} ms cover the search's ${legs.ms} ms`)
+      assert.match(legs.requestId, /^search:/)
+      assert.ok(lines.some(e => e.kind === 'fleet-search-request' && e.context?.requestId === legs.requestId), 'its store calls carry the same request id')
+    })
+  } finally {
+    for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value
+    rmSync(home, { recursive: true, force: true })
+  }
 })
