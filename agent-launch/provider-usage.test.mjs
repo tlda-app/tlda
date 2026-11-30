@@ -42,7 +42,7 @@ test('each seat a launch can use reports what is left and when it resets, read w
     // A setup-token login cannot read usage.
     return response(403, { error: 'scope' })
   }
-  const run = async command => (command === 'security'
+  const run = async (command, args) => (command === 'security' && (args || []).includes('Claude Code-credentials')
     ? { ok: true, stdout: JSON.stringify({ claudeAiOauth: { accessToken: 'default-login', expiresAt: NOW + 3_600_000 } }) }
     : { ok: false })
   const seats = await collectSeatUsage({ config, home: root, env: {}, installed: { claude: true, codex: true, agy: true }, deps: { fetchFn, run, now: () => NOW } })
@@ -62,6 +62,38 @@ test('each seat a launch can use reports what is left and when it resets, read w
   assert.ok(asked.some(([url, auth]) => url.endsWith('wham/usage') && auth === 'Bearer codex-token'))
   assert.ok(asked.every(([url]) => /oauth\/usage|wham\/usage/.test(url)), JSON.stringify(asked))
   assert.equal(JSON.stringify(seats).includes('codex-token'), false, 'no credential leaves the module')
+})
+
+test('agy: no token file but a Keychain login says so, without reading any secret', async t => {
+  const { root, config } = machine(t)
+  const commands = []
+  const run = async (command, args) => {
+    commands.push([command, ...(args || [])])
+    return command === 'security' && (args || []).includes('gemini')
+      ? { ok: true, stdout: 'keychain: "/Users/test/Library/Keychains/login.keychain-db"\nclass: "genp"\n', stderr: '' }
+      : { ok: false }
+  }
+  let fetched = false
+  const [seat] = await collectSeatUsage({
+    config, home: root, env: {}, installed: { agy: true },
+    deps: { run, fetchFn: async () => { fetched = true; throw new Error('must not fetch without a token') }, now: () => NOW },
+  })
+  assert.equal(seat.harness, 'agy')
+  assert.equal(seat.status, 'unknown')
+  if (process.platform === 'darwin') {
+    assert.equal(seat.reason, 'logged in via Keychain; usage unknown')
+    assert.deepEqual(commands, [['security', 'find-generic-password', '-s', 'gemini']])
+    assert.ok(!commands.flat().includes('-w'), 'presence only: the secret is never asked for')
+  } else {
+    assert.equal(seat.reason, 'no agy login found where a launch reads it')
+  }
+  assert.equal(fetched, false)
+  // No Keychain item: the old reason stands rather than inventing a login.
+  const [out] = await collectSeatUsage({
+    config, home: root, env: {}, installed: { agy: true },
+    deps: { run: async () => ({ ok: false, stdout: '', stderr: 'The specified item could not be found in the keychain.' }), now: () => NOW },
+  })
+  assert.deepEqual([out.status, out.reason], ['unknown', 'no agy login found where a launch reads it'])
 })
 
 test('a provider failure reads as unknown, never as a number', async t => {

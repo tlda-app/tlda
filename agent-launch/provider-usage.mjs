@@ -25,6 +25,12 @@ const MUSE_NO_USAGE_REASON = "Muse's server sent no usage data this time"
 const CLAUDE_USAGE_URL = 'https://api.anthropic.com/api/oauth/usage?at_wall=1&skip_spend=1'
 const CODEX_USAGE_URL = 'https://chatgpt.com/backend-api/wham/usage'
 const AGY_USAGE_URL = 'https://aicode.googleapis.com/v1alpha:fetchQuotaStatus'
+const AGY_KEYRING_REASON = 'logged in via Keychain; usage unknown'
+// The Keychain service agy's keyring login lives under (measured on the
+// Mini: the `gemini` generic-password item's modification tracks agy's
+// keyringAuth log lines). Presence is asked without `-w`, so no secret is
+// ever read here.
+const AGY_KEYCHAIN_SERVICE = 'gemini'
 
 /** A seat is exhausted when any of its windows is used up, or its provider says so. */
 function seat(base, { windows = [], limitReached = false, plan = null, now }) {
@@ -147,15 +153,34 @@ function agyWindows(j) {
   return fallback ? [fallback] : []
 }
 
+// agy 1.5.20+ keeps its login in the macOS Keychain (its log: "ChainedAuth:
+// authenticated via keyring"), so the old antigravity-oauth-token file can be
+// absent from the launch's app-data dir while a launch signs in fine. Presence
+// is asked of the Keychain by service name and exit code only — no `-w`, so
+// no secret is read and the metadata output is discarded. (Availability
+// proves agy auth by running `agy models`; that takes 13s+ under load on the
+// Mini, fine for an availability probe but needless here, where the only
+// question is whether a login exists at all.) Off macOS there is no such
+// item to ask about, so the old reason stands.
+async function agyKeyringLoginPresent(ctx) {
+  if (process.platform !== 'darwin' || typeof ctx.run !== 'function') return false
+  try {
+    const r = await ctx.run('security', ['find-generic-password', '-s', AGY_KEYCHAIN_SERVICE])
+    return r?.ok === true
+  } catch { return false }
+}
+
 async function agySeat(ctx) {
   const base = { harness: 'agy', label: 'agy (Gemini)', source: 'aicode.googleapis.com fetchQuotaStatus' }
+  const noFileLogin = async () => unknown(base,
+    await agyKeyringLoginPresent(ctx) ? AGY_KEYRING_REASON : 'no agy login found where a launch reads it', ctx.now)
   const tokenFile = path.join(agyAppDataDirFor(ctx.env, ctx.home), 'antigravity-oauth-token')
   let token
   try { token = JSON.parse(ctx.readFile(tokenFile))?.token || {} } catch {
-    return unknown(base, 'no agy login found where a launch reads it', ctx.now)
+    return noFileLogin()
   }
   const accessToken = nonEmpty(token.access_token)
-  if (!accessToken) return unknown(base, 'no agy login found where a launch reads it', ctx.now)
+  if (!accessToken) return noFileLogin()
   const expiry = typeof token.expiry === 'string' ? Date.parse(token.expiry) : NaN
   if (Number.isFinite(expiry) && ctx.now >= expiry) return unknown(base, 'login expired', ctx.now)
   const res = await fetchJson(ctx, AGY_USAGE_URL, { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' })
