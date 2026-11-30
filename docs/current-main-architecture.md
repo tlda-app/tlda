@@ -124,9 +124,9 @@ failures and is silent on success**, so the log answers "did something go wrong"
 and does not answer "did my edit get picked up".
 
 The daemon writes to `~/.config/tlda/fleet-daemon<env-suffix>.log`, which
-`tlda daemon log` tails. (`tlda logs` is listed in `TOP_LEVEL_COMMANDS` and has
-no case in the dispatch switch, so it falls through to the general help — it
-reads nothing.) On the settle path the daemon emits, all prefixed with the
+`tlda daemon log` tails. (The unified `tlda logs` command was retired with
+`cli/lib/unified-logs.mjs`; there is no top-level `logs` command.) On the
+settle path the daemon emits, all prefixed with the
 project name:
 
 | line | level | when |

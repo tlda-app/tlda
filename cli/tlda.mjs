@@ -108,8 +108,8 @@ import { bookSourceBindings, resolveBookProject, bookMainDirectory } from './lib
 // Noun routing. The CLI is organized under nouns (server / project / agent / config).
 // `tlda project <sub> …` and `tlda config <sub> …` forward transparently to the
 // sub's handler by splicing the noun out of argv, so every existing handler runs
-// unchanged. (server/agent self-dispatch and aren't spliced; `doctor` and `logs`
-// are their own top-level commands.)
+// unchanged. (server/agent self-dispatch and aren't spliced; `doctor` is its
+// own top-level command.)
 const PROJECT_SUBS = new Set([
   'open', 'push', 'promote', 'publish', 'list', 'ls', 'status', 'errors',
   'delete', 'rm', 'move', 'rename', 'share', 'scratch', 'link', 'unlink', 'add', 'merge', 'remote',
@@ -132,7 +132,6 @@ const TOP_LEVEL_COMMANDS = [
   ['system', 'show server, daemon, deploy stamp, and fleet runtime identity'],
   ['build', 'rebuild a project, or cancel its pending and running builds'],
   ['doctor', 'health check'],
-  ['logs', 'unified logs across all sources'],
   ['completions', 'output zsh completion script'],
 ]
 const PROJECT_COMMANDS = [
@@ -9296,7 +9295,7 @@ ${formatCommandRows(PROJECT_COMMANDS)}`)
       default:
         console.log(`tlda — collaborative LaTeX paper review
 
-${formatCommandRows(TOP_LEVEL_COMMANDS.map(([name, description]) => [`tlda ${name}${name === 'logs' ? ' [agent]' : name === 'daemon' ? ' [start|stop]' : name === 'doctor' ? ' [--fix]' : name === 'project' || name === 'deck-outline' || name === 'server' || name === 'agent' || name === 'config' || name === 'bot' ? ' <cmd>' : ''}`, description]))}
+${formatCommandRows(TOP_LEVEL_COMMANDS.map(([name, description]) => [`tlda ${name}${name === 'daemon' ? ' [start|stop]' : name === 'doctor' ? ' [--fix]' : name === 'project' || name === 'deck-outline' || name === 'server' || name === 'agent' || name === 'config' || name === 'bot' ? ' <cmd>' : ''}`, description]))}
 
 Run \`tlda <noun>\` (e.g. \`tlda project\`) to list that group's commands.
 Developer commands (hacking on tlda itself): \`tlda-dev --help\`
