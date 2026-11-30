@@ -51,6 +51,7 @@ import {
 import { agentSpanPredicate, conjunctiveSenderSpans, conjunctiveTimeWindow, filterExcludesSessions, hasConjunctiveId, messageFilterSqlCompiler } from './message-filter-sql.mjs';
 import { createTaskDocMaterializer } from './task-doc-materializer.mjs';
 import { CHAT_HISTORY_EVENT_TYPES, agentSpansCover, earlierBound, laterBound, resolveNameAt } from './fleet-history.mjs';
+import { appendSlowQueryLine } from './slowquery-log.mjs';
 
 export { CHAT_HISTORY_EVENT_TYPES } from './fleet-history.mjs';
 
@@ -79,8 +80,8 @@ const TRANSPORT_OPERATION_PRUNE_INTERVAL_MS = envNumber('TLDA_TRANSPORT_OPERATIO
 const TRANSPORT_OPERATION_PRUNE_BATCH_MAX = envNumber('TLDA_TRANSPORT_OPERATION_PRUNE_BATCH_MAX', 500);
 // Slow queries are appended here as JSON lines, alongside stdout. Readable after
 // the fact the way client.log is, so naming a slow query does not depend on
-// someone tailing `fly logs` at the instant it fires.
-const SLOWQUERY_LOG_FILE = path.join(os.homedir(), '.config', 'tlda', 'slowquery.log');
+// someone tailing `fly logs` at the instant it fires. The file and its size
+// cap are slowquery-log.mjs's.
 const WIRETAP_EVENT_TYPES = new Set(['chat', 'delegate', 'task_done']);
 
 function statementArgs(params) {
@@ -382,11 +383,7 @@ export class FleetStore {
               // in minutes. Two agents chasing a 1.5s query both lost it to the
               // rolled window on the same night. An instrument that requires a
               // witness is a stakeout, not an instrument.
-              fs.appendFile(
-                SLOWQUERY_LOG_FILE,
-                JSON.stringify({ ts: new Date().toISOString(), ms: Number(ms.toFixed(1)), rows: n, sql: flat, context }) + '\n',
-                err => { if (err) console.warn(`[slowquery] append failed: ${err.message}`); },
-              );
+              appendSlowQueryLine({ ts: new Date().toISOString(), ms: Number(ms.toFixed(1)), rows: n, sql: flat, context });
             }
             return r;
           };

@@ -1,8 +1,7 @@
 import { parentPort, workerData } from 'node:worker_threads'
 import { isDeepStrictEqual } from 'node:util'
 import { createHash } from 'node:crypto'
-import { appendFile, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import Database from 'better-sqlite3'
 import winkNLP from 'wink-nlp'
@@ -21,6 +20,7 @@ import { DOCUMENT_SEARCH_EXTENSIONS, DOCUMENT_SEARCH_SKIP_DIR, MAX_DOCUMENT_SEAR
 import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
 import { checkpointProjectPartWriteback } from './project-part-writeback.mjs'
 import { DocHistoryStore } from './doc-history-store.mjs'
+import { appendSlowQueryLine } from './slowquery-log.mjs'
 
 const projectsDir = workerData.projectsDir
 const searchOnly = Boolean(workerData.searchOnly)
@@ -586,7 +586,6 @@ function searchContent(query, options = {}) {
 // search reads files, so a slow document search named nothing. One line per
 // search over the threshold: where the time went and how much was read. Counts
 // and timings only; never the query text or a path.
-const SLOWQUERY_LOG_FILE = join(homedir(), '.config', 'tlda', 'slowquery.log')
 const DOCUMENT_SEARCH_SLOW_MS = Number(process.env.TLDA_DOCUMENT_SEARCH_SLOW_MS || 250)
 function recordSlowDocumentSearch(phases, shape) {
   const { startedAt, ...counts } = phases
@@ -596,9 +595,7 @@ function recordSlowDocumentSearch(phases, shape) {
   const entry = { ts: new Date().toISOString(), kind: 'document-search', ms: round(ms), ...shape }
   for (const [key, value] of Object.entries(counts)) entry[key] = key.endsWith('Ms') ? round(value) : value
   console.warn(`[slowquery] document-search ${JSON.stringify(entry)}`)
-  appendFile(SLOWQUERY_LOG_FILE, JSON.stringify(entry) + '\n', err => {
-    if (err) console.warn(`[slowquery] document-search append failed: ${err.message}`)
-  })
+  appendSlowQueryLine(entry, 'document-search')
 }
 
 function migrateLegacyProjectMetadata() {

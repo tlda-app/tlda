@@ -186,6 +186,7 @@ import { markAppReaderShell } from './lib/app-link-access.mjs'
 import { agentSpansCover, intersectAgentSpans, isChatHistoryEventType, resolveNameAt } from './lib/fleet-history.mjs'
 import { FleetStoreClient } from './lib/fleet-store-client.mjs'
 import { FleetSearchClient } from './lib/fleet-search-client.mjs'
+import { appendSlowQueryLine } from './lib/slowquery-log.mjs'
 import { agentsForTerminalWatchResume } from './lib/terminal-watch-resume.mjs'
 import { applyNativeTaskEvents } from './lib/native-task-wrapper.mjs'
 import { resolveMachine } from './lib/tailscale-peers.mjs'
@@ -638,9 +639,7 @@ function recordSlowFleetSearch(clock, context, outcome) {
     requestId: context?.requestId || null, caller: context?.caller || null, surface: context?.surface || null,
   }
   console.warn(`[slowquery] fleet-search ${JSON.stringify(entry)}`)
-  fs.appendFile(join(os.homedir(), '.config', 'tlda', 'slowquery.log'), JSON.stringify(entry) + '\n', err => {
-    if (err) console.warn(`[slowquery] fleet-search append failed: ${err.message}`)
-  })
+  appendSlowQueryLine(entry, 'fleet-search')
 }
 
 async function measureHotOp(label, details, fn) {

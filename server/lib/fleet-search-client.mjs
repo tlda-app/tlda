@@ -5,6 +5,7 @@ import { join } from 'node:path'
 
 import { loadServerConfig } from '../../shared/config.mjs'
 import { chainDocumentHistory } from './doc-history-index.mjs'
+import { appendSlowQueryLine } from './slowquery-log.mjs'
 
 const METHODS = [
   'agentIdsByNameFragment',
@@ -158,9 +159,6 @@ function recycleLogFile() {
 // Slow requests go beside the fleet store's [slowquery] lines and the
 // document search's, in the file those are read from.
 const slowRequestMs = () => Number(process.env.TLDA_SEARCH_REQUEST_LOG_MS || 1000)
-function slowQueryLogFile() {
-  return join(homedir(), '.config', 'tlda', 'slowquery.log')
-}
 
 function logSearchRecycle(entry) {
   let line
@@ -335,9 +333,7 @@ export class FleetSearchClient {
       }
       console.warn(`[fleet-search-request] ${elapsedMs.toFixed(1)}ms queued ${entry.queuedMs}ms ran ${entry.runMs}ms on worker ${entry.worker}`
         + `${entry.waitedBehind ? ` behind: ${entry.waitedBehind}` : ''} ${JSON.stringify(waiter.context || {})}`)
-      appendFile(slowQueryLogFile(), JSON.stringify(entry) + '\n', err => {
-        if (err) console.warn(`[fleet-search-request] slowquery-log append failed: ${err.message}`)
-      })
+      appendSlowQueryLine(entry, 'fleet-search-request')
     }
     if (message.error) {
       const error = new Error(message.error.message)
