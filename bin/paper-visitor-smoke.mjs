@@ -90,8 +90,7 @@ const READING = /<metadata id="tlda-lean-reading">([^<]*)<\/metadata>/
 const unescapeXml = text => text.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&quot;', '"').replaceAll('&apos;', "'").replaceAll('&amp;', '&')
 function markedLines(text, label, recorded) {
   const lines = text.replace(/\n$/, '').split('\n')
-  const marker = lines.findIndex(line => MARKER.exec(line)?.[1] === label) + 1
-  if (!marker || !recorded || recorded.start !== marker || recorded.end < marker || recorded.end > lines.length) return null
+  if (!recorded || MARKER.exec(lines[recorded.start - 1] || '')?.[1] !== label || recorded.end < recorded.start || recorded.end > lines.length) return null
   return recorded
 }
 
@@ -134,12 +133,13 @@ for (const { device, snapshot } of pending) {
   const json = async file => (await page.request.get(new URL(file, snapshot).href)).json()
   const inventory = await json('paper-snapshot.json')
   const references = await json('references.json')
-  // Each cited claim's recorded range, from the pages this snapshot serves.
+  // Each citation's reading record, from the pages this snapshot serves, by
+  // claim, file and first line: a claim in parts has one record per part.
   const recordedRanges = new Map()
   for (const { file } of (await json('document-manifest.json')).pages) {
     const match = READING.exec(await (await page.request.get(new URL(file, snapshot).href)).text())
     for (const entry of match ? JSON.parse(unescapeXml(match[1])).entries || [] : []) {
-      if (!recordedRanges.has(entry.label)) recordedRanges.set(entry.label, { start: entry.startLine, end: entry.endLine })
+      recordedRanges.set(`${entry.label}|${entry.path}|${entry.startLine}`, { start: entry.startLine, end: entry.endLine, endpoint: !!entry.check?.name, part: entry.part || '' })
     }
   }
   const leanFiles = new Map()
@@ -169,13 +169,19 @@ for (const { device, snapshot } of pending) {
   }
 
   // The claims are the citations the reader draws, one per cited label.
+  // Every citation the reader draws: a claim in parts draws one per part,
+  // each its own lines of its own file, and each is checked.
   const cited = await page.evaluate(() => {
     const seen = new Map()
-    for (const element of document.querySelectorAll('.paper-lean-citation')) if (!seen.has(element.dataset.label)) seen.set(element.dataset.label, element.dataset.path)
-    return [...seen].map(([label, path]) => ({ label, path }))
+    for (const element of document.querySelectorAll('.paper-lean-citation')) {
+      const lines = /, lines (\d+)–(\d+)/.exec(element.title || '')
+      const key = `${element.dataset.label}|${element.dataset.path}|${lines?.[1]}`
+      if (!seen.has(key)) seen.set(key, { key, label: element.dataset.label, path: element.dataset.path, lines: lines ? `${lines[1]}–${lines[2]}` : null })
+    }
+    return [...seen.values()]
   })
-  const done = new Set(journal.filter(row => row.kind === 'claim' && row.device === device && row.snapshot === short(snapshot)).map(row => row.label))
-  const todo = cited.filter(claim => !done.has(claim.label))
+  const done = new Set(journal.filter(row => row.kind === 'claim' && row.device === device && row.snapshot === short(snapshot)).map(row => row.key))
+  const todo = cited.filter(claim => !done.has(claim.key))
   const chunk = todo.slice(0, maxClaims)
   const press = async locator => touch ? locator.tap() : locator.click()
   // The paper is a canvas, not a scrolling document: scroll it as a visitor
@@ -211,32 +217,44 @@ for (const { device, snapshot } of pending) {
   }
 
   let lastOpen = null
-  for (const [index, { label, path }] of chunk.entries()) {
-    console.log(`      ${device} claim ${done.size + index + 1}/${cited.length} ${label}`)
+  for (const [index, { key, label, path, lines: citedLines }] of chunk.entries()) {
+    console.log(`      ${device} citation ${done.size + index + 1}/${cited.length} ${label} ${path}:${citedLines}`)
     const name = references[label]?.name || label
-    const row = { kind: 'claim', device, snapshot: short(snapshot), label, name, file: path, status: null,
+    const row = { kind: 'claim', device, snapshot: short(snapshot), key, label, name, file: path, lines: citedLines, status: null,
       labels: { pass: false }, source: { pass: false }, back: { pass: false } }
-    const citation = page.locator(`.paper-lean-citation[data-label="${label}"]`).first()
+    const citation = page.locator(`.paper-lean-citation[data-label="${label}"][title*="${path}, lines ${citedLines}"]`).first()
     try {
       if (!await reveal(citation)) throw new Error(`scrolling never brought the citation on screen (last at ${JSON.stringify(await citation.boundingBox())})`)
       const before = await citation.boundingBox()
+      // The pressed citation's own record: its title names its lines.
+      const recorded = citedLines && recordedRanges.get(`${label}|${path}|${Number(citedLines.split('–')[0])}`)
+      if (!recorded) throw new Error(`no reading record for ${label} at ${path} lines ${citedLines}`)
       await press(citation)
-      const card = page.locator('[data-shape-id^="shape:paper-lean-"][data-shape-id$="interface"]:not(.tl-shape-background)')
-        .filter({ has: page.locator(`iframe[title="${name} · Lean interface"]`) })
-      try { await card.locator('iframe').waitFor({ state: 'attached', timeout: 15000 }) } catch { throw new Error(`no interface card titled ${name} opened`) }
-      const cardId = await card.getAttribute('data-shape-id')
-      const view = await page.evaluate(html => {
-        const doc = new DOMParser().parseFromString(html, 'text/html')
-        return { heading: doc.querySelector('header b')?.textContent ?? null, text: doc.querySelector('[data-status]')?.textContent ?? null }
-      }, await card.locator('iframe').getAttribute('srcdoc'))
-      // 1. Label.
-      row.status = view.text
-      row.labels = { pass: view.heading === name && EXPECT[a.expect].test(view.text || ''), heading: view.heading }
+      // A claim whose block declares one Lean endpoint opens its interface,
+      // with the source one step further; any other block opens its source
+      // directly and shows no check (src/classroom/PaperReader.tsx).
+      if (recorded.endpoint) {
+        const card = page.locator('[data-shape-id^="shape:paper-lean-"][data-shape-id$="interface"]:not(.tl-shape-background)')
+          .filter({ has: page.locator(`iframe[title="${name} · Lean interface"]`) })
+        try { await card.locator('iframe').waitFor({ state: 'attached', timeout: 15000 }) } catch { throw new Error(`no interface card titled ${name} opened`) }
+        const cardId = await card.getAttribute('data-shape-id')
+        const view = await page.evaluate(html => {
+          const doc = new DOMParser().parseFromString(html, 'text/html')
+          return { heading: doc.querySelector('header b')?.textContent ?? null, text: doc.querySelector('[data-status]')?.textContent ?? null }
+        }, await card.locator('iframe').getAttribute('srcdoc'))
+        // 1. Label.
+        row.status = view.text
+        row.labels = { pass: view.heading === name && EXPECT[a.expect].test(view.text || ''), heading: view.heading }
+        await page.locator(`.paper-lean-card-actions[data-card="${cardId}"] button`, { hasText: 'Source' }).dispatchEvent('click')
+      } else {
+        // No endpoint, so no check to show: only --expect any accepts it.
+        row.status = 'source only (no single Lean endpoint)'
+        row.labels = { pass: a.expect === 'any', sourceOnly: true }
+      }
 
-      // 2. Source hop: exactly this claim's lines of this snapshot's file.
+      // 2. Source: exactly this claim's lines of this snapshot's file.
       const text = await lean(path)
-      const want = markedLines(text, label, recordedRanges.get(label))
-      await page.locator(`.paper-lean-card-actions[data-card="${cardId}"] button`, { hasText: 'Source' }).dispatchEvent('click')
+      const want = markedLines(text, label, recorded)
       let sourceId = null
       try {
         await page.waitForFunction(() => [...document.querySelectorAll('.paper-lean-close')].some(close => !close.dataset.card.endsWith('interface')), null, { timeout: 15000 })
@@ -260,7 +278,7 @@ for (const { device, snapshot } of pending) {
       // The card is headed by the claim's printed name when the paper gives
       // one, and by the file otherwise (src/classroom/paperLeanSource.tsx).
       const printed = references[label]?.name
-      const header = printed ? { heading: printed, where: `${path}, lines ${range} · ` } : { heading: path, where: `Lines ${range} · ` }
+      const header = printed ? { heading: [printed, recorded.part].filter(Boolean).join(' '), where: `${path}, lines ${range} · ` } : { heading: path, where: `Lines ${range} · ` }
       row.source = { pass: !!(want && shown && shown.heading === header.heading && shown.where?.startsWith(header.where)
         && markedRange === range && shown.marked.length === want.end - want.start + 1 && linesMatchFile),
         expected: want && `${path}, lines ${range}`, heading: shown?.heading, where: shown?.where, markedRange, linesMatchFile }
@@ -287,8 +305,8 @@ for (const { device, snapshot } of pending) {
       row.screenshot = await page.screenshot({ path: shot, timeout: 15000 }).then(() => shot).catch(() => null)
     }
     write(row)
-    say(row.labels.pass && row.source.pass && row.back.pass, device, snapshot, `claim ${label}`, row)
-    if (index < chunk.length - 1) await closeCards()
+    say(row.labels.pass && row.source.pass && row.back.pass, device, snapshot, `claim ${label} (${path}:${citedLines})`, row)
+    if (index < chunk.length - 1) { await closeCards(); lastOpen = null }
   }
 
   // Reload and browser Back, on the last claim this visit opened: the open
@@ -322,10 +340,10 @@ for (const { device, snapshot } of pending) {
     || snapshots.some(prefix => url.startsWith(prefix))
   const live = requests.filter(request => !allowed(request.url) || request.method !== 'GET' || /\/(api|docs|ws|fleet|mcp)\//.test(new URL(request.url).pathname))
   const network = { pass: live.length === 0 && sockets.length === 0 && workers === 0, requests: requests.length, offending: live.slice(0, 10), sockets, serviceWorkers: workers }
-  write({ ...visit, loaded: true, claims: chunk.map(claim => claim.label), cited: cited.length, pdf: pdfCheck, network, ...visitChecks, pageErrors })
+  write({ ...visit, loaded: true, claims: chunk.map(claim => claim.key), cited: cited.length, pdf: pdfCheck, network, ...visitChecks, pageErrors })
   for (const [check, result] of Object.entries({ network, ...visitChecks })) if (result && typeof result === 'object') say(result.pass, device, snapshot, check, result)
   if (pageErrors.length) say(false, device, snapshot, 'page errors', pageErrors)
-  if (cited.length && chunk.length === todo.length) write({ kind: 'complete', device, snapshot: short(snapshot), cited: cited.map(claim => claim.label) })
+  if (cited.length && chunk.length === todo.length) write({ kind: 'complete', device, snapshot: short(snapshot), cited: cited.map(claim => claim.key) })
   await context.close()
 }
 await browser?.close()
@@ -361,8 +379,8 @@ writeFileSync(join(a.out, 'results.json'), `${JSON.stringify({ base: base.href, 
 writeFileSync(join(a.out, 'checklist.md'), [`# Paper visitor smoke: ${base.href}`, '', `Claims expected ${a.expect}. ${incomplete ? 'Incomplete: claims remain unchecked.' : 'Complete.'}`, '',
   '| device | snapshot | claims checked | load | labels | source | back | pdf | network |', '|---|---|---|---|---|---|---|---|---|',
   ...summary.map(s => `| ${s.device} | ${s.snapshot} | ${s.claimsChecked}/${s.cited ?? '?'}${s.complete ? '' : ' (incomplete)'} | ${['load', 'labels', 'source', 'back', 'pdf', 'network'].map(c => s.checks[c] ? 'pass' : '**FAIL**').join(' | ')} |`), '',
-  `## Claims (${devicesRun[0]})`, '', '| snapshot | claim | name | Lean file | status | result |', '|---|---|---|---|---|---|',
-  ...claimRows.map(c => `| ${c.snapshot} | \`${c.label}\` | ${c.name} | \`${c.file}\` | ${c.status ?? '—'} | ${c.labels.pass && c.source.pass && c.back.pass ? 'pass' : `**FAIL**${c.error ? `: ${c.error}` : ''}`} |`), '',
+  `## Claims (${devicesRun[0]})`, '', '| snapshot | claim | name | Lean lines | status | result |', '|---|---|---|---|---|---|',
+  ...claimRows.map(c => `| ${c.snapshot} | \`${c.label}\` | ${c.name} | \`${c.file}:${c.lines}\` | ${c.status ?? '—'} | ${c.labels.pass && c.source.pass && c.back.pass ? 'pass' : `**FAIL**${c.error ? `: ${c.error}` : ''}`} |`), '',
   '## Advisory observations (not checks)', '', ...(advisories.length ? advisories.map(line => `- ${line}`) : ['- none']), ''].join('\n'))
 console.log(`\n${failed ? 'FAIL' : incomplete ? 'INCOMPLETE' : 'PASS'}; results in ${a.out}`)
 process.exit(failed ? 1 : incomplete ? 3 : 0)
