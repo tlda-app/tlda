@@ -316,7 +316,7 @@ const VALUE_FLAGS = new Set([
   'source', 'handout', 'solutions', 'solutions-version', 'handout-filter', 'solution-filter',
   'homework-root', 'homework', 'project-prefix', 'quarto-bin',
   'handout-generator', 'support-file', 'extension', 'work-dir',
-  'to', 'subdir', 'url', 'accepted-revision', 'tree',
+  'to', 'subdir', 'url', 'accepted-revision', 'tree', 'onto',
   'evidence-dir',
   // The preview destination's. A flag that is not here returns `true` rather
   // than its value, silently -- `--to-preview tlda-pic` gave `previewApp ===
