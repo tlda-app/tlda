@@ -160,14 +160,24 @@ function PaperPages({ paper, recenter }: { paper: Paper; recenter: boolean }) {
       setShown(true)
       document.documentElement.dataset.paperReady = 'true'
     })().catch(failure => { if (!abort.signal.aborted) setError((failure as Error).message) })
-    // The camera is kept as the reader moves, a moment after it settles.
+    // The camera is kept as the reader moves, a moment after it settles, and
+    // at once when the page is left or hidden: a reload or Back within that
+    // moment must not restore the camera from before the last move.
     let pending = 0
     const stopCamera = react('keep paper camera', () => {
       editor.getCamera()
       clearTimeout(pending)
-      pending = window.setTimeout(() => keep(editor, paper), 300)
+      pending = window.setTimeout(() => { pending = 0; keep(editor, paper) }, 300)
     })
-    return () => { abort.abort(); frames.stop(); stopCamera(); clearTimeout(pending); delete document.documentElement.dataset.paperReady }
+    const flush = () => { if (pending) { clearTimeout(pending); pending = 0; keep(editor, paper) } }
+    const flushIfHidden = () => { if (document.visibilityState === 'hidden') flush() }
+    window.addEventListener('pagehide', flush)
+    document.addEventListener('visibilitychange', flushIfHidden)
+    return () => {
+      abort.abort(); frames.stop(); stopCamera(); clearTimeout(pending)
+      window.removeEventListener('pagehide', flush); document.removeEventListener('visibilitychange', flushIfHidden)
+      delete document.documentElement.dataset.paperReady
+    }
   }, [editor, paper])
   useEffect(() => {
     if (!editor) return
