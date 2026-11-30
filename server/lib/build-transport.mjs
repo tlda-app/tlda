@@ -792,10 +792,10 @@ export function createRemoteTransport({
       })().catch(error => fail(`remote build for ${job.name} could not start: ${error.message}`))
 
       return {
-        cancel() {
+        cancel(reason = null) {
           cancelled = true
           killRsync()
-          send({ t: 'cancel' })
+          send({ t: 'cancel', ...(reason ? { reason } : {}) })
           // The executor kills its worker and answers with `exit`. If it is
           // already gone, the socket's own close settles this instead — which is
           // why `finish` is idempotent rather than relying on one of the two.

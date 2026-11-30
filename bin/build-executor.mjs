@@ -525,6 +525,9 @@ function handleJob(socket, frame) {
         onExit(code, signal, output) {
           if (terminalSent) return
           terminalSent = true
+          // The end of every worker, by revision: a cancelled or superseded
+          // build otherwise stops with no line saying it stopped.
+          console.log(`[build-executor] ${job.name} ${job.sourceRevision}: worker ended (${signal ? `signal ${signal}` : `exit code ${code}`})`)
           finishTiming('worker-exited-without-receipt')
           socket.job = null
           send({ t: 'exit', code, signal, output })
@@ -586,7 +589,10 @@ wss.on('connection', socket => {
     let frame
     try { frame = JSON.parse(raw.toString('utf8')) } catch { return }
     if (frame.t === 'job') return handleJob(socket, frame)
-    if (frame.t === 'cancel') return socket.buildHandle?.cancel?.()
+    if (frame.t === 'cancel') {
+      if (socket.job) console.log(`[build-executor] ${socket.job.project} ${socket.job.revision}: the server cancelled the build (${frame.reason || 'no reason sent'})`)
+      return socket.buildHandle?.cancel?.()
+    }
     if (frame.t === 'setPriority') {
       const outcome = (await socket.setBuildPriority?.(frame.value)) || { ok: false, reason: 'no-build-handle' }
       if (socket.readyState === socket.OPEN) socket.send(JSON.stringify({ t: 'priority-result', id: frame.id, outcome }))
@@ -598,6 +604,7 @@ wss.on('connection', socket => {
   })
   socket.on('close', () => {
     socket.finishBuildTiming?.('socket-closed')
+    if (socket.job) console.log(`[build-executor] ${socket.job.project} ${socket.job.revision}: the server connection closed; stopping the build`)
     // A server that went away leaves a render running for nothing. Killing the
     // worker's process group is what the fork transport's `cancel` does, and
     // the reason is the same: a build nobody is waiting for is a machine held.

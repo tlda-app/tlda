@@ -129,6 +129,10 @@ export function createBuildQueue({
     const saved = store.settle(row.id, terminal, result?.reason || result?.error || null)
     const stampedAt = Date.now()
     if (!saved) return
+    // Every row's end, by revision and reason. A build that was superseded or
+    // cancelled otherwise leaves no line naming what ended it.
+    const why = result?.reason ? ` — ${result.reason}${result.by ? ` by ${result.by}` : ''}` : ''
+    console.log(`[build-queue] ${row.project} ${row.revision}: ${terminal}${why}`)
     await recordDisposition(jobFromRow(saved), terminal, result)
     console.log(
       `[build-queue] ${row.project}: settle -- store write ${stampedAt - beforeStoreSettleAt}ms,`
@@ -143,13 +147,13 @@ export function createBuildQueue({
   async function thinPending(project = null) {
     if (shuttingDown) return
     const pending = store.list('pending', project)
-    const remove = new Set()
+    const remove = new Map() // ancestor row id → the revision that supersedes it
     for (const ancestor of pending) {
       for (const descendant of pending) {
         if (ancestor.id === descendant.id || ancestor.project !== descendant.project) continue
         if (remove.has(ancestor.id)) continue
         if (await isAncestor(ancestor.revision, descendant.revision, ancestor.project)) {
-          remove.add(ancestor.id)
+          remove.set(ancestor.id, descendant.revision)
           break
         }
       }
@@ -158,7 +162,7 @@ export function createBuildQueue({
     for (const row of pending) {
       if (shuttingDown) return
       if (!remove.has(row.id)) continue
-      await settle(row, 'killed', { reason: 'superseded', byPendingDescendant: true, thinned: true })
+      await settle(row, 'killed', { reason: 'superseded', by: remove.get(row.id), byPendingDescendant: true, thinned: true })
     }
   }
 
@@ -386,7 +390,7 @@ export function createBuildQueue({
       cancel(reason = 'cancelled') {
         cancelled = true
         job.cancelReason = reason
-        handle?.cancel()
+        handle?.cancel(reason)
       },
     }
     running.set(row.id, entry)
