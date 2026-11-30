@@ -412,15 +412,48 @@ router.get('/shadow/diff', requireRead, async (req, res) => {
   }
 
   try {
-    const { stdout } = await execFileAsync(
-      'git', ['diff', ref1, ref2],
-      { cwd: repoDir, timeout: 15000, maxBuffer: 10 * 1024 * 1024 },
-    )
-    res.json({ diff: stdout, ref1, ref2 })
+    res.json({ diff: await shadowDiff(repoDir, ref1, ref2), ref1, ref2 })
   } catch (e) {
+    if (e.tooLarge) return res.status(422).json(e.tooLarge)
     res.status(500).json({ error: `shadow diff failed: ${e.message}` })
   }
 })
+
+export const SHADOW_DIFF_MAX_BYTES = 10 * 1024 * 1024
+
+/**
+ * The text diff between two shadow refs, or an error carrying `tooLarge` when
+ * it exceeds `maxBytes`. The same request will exceed the limit every time,
+ * so the refusal says so and carries the size of the change -- files,
+ * insertions, deletions and the largest files -- read from git's numstat.
+ */
+export async function shadowDiff(repoDir, ref1, ref2, { maxBytes = SHADOW_DIFF_MAX_BYTES } = {}) {
+  try {
+    const { stdout } = await execFileAsync('git', ['diff', ref1, ref2], { cwd: repoDir, timeout: 15000, maxBuffer: maxBytes })
+    return stdout
+  } catch (e) {
+    if (e?.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw e
+    const { stdout } = await execFileAsync('git', ['diff', '--numstat', ref1, ref2], { cwd: repoDir, timeout: 15000, maxBuffer: 64 * 1024 * 1024 })
+    const files = stdout.split('\n').filter(Boolean).map(line => {
+      const [added, deleted, ...path] = line.split('\t')
+      const binary = added === '-'
+      return { path: path.join('\t'), added: binary ? null : Number(added), deleted: binary ? null : Number(deleted), binary }
+    })
+    const lines = f => (f.added || 0) + (f.deleted || 0)
+    const err = new Error('diff too large')
+    err.tooLarge = {
+      error: 'diff too large',
+      detail: `git diff ${ref1} ${ref2} exceeds ${maxBytes} bytes; this request will fail the same way on every retry`,
+      ref1, ref2, limitBytes: maxBytes, retryable: false,
+      files: files.length,
+      insertions: files.reduce((n, f) => n + (f.added || 0), 0),
+      deletions: files.reduce((n, f) => n + (f.deleted || 0), 0),
+      binaryFiles: files.filter(f => f.binary).length,
+      largest: [...files].sort((a, b) => lines(b) - lines(a)).slice(0, 10),
+    }
+    throw err
+  }
+}
 
 /**
  * GET /shadow/bridge?from=<hash>&to=<hash> — the builds between two versions,
