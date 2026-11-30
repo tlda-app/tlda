@@ -31,7 +31,7 @@ const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 const DOCUMENT_FILE = /\.(?:tex|md|qmd)$/i
 // The source operations the server admits (requireSourceOperation in
 // shared/teaching-guard.mjs), recorded on the revision commit that carries one.
-const SOURCE_OPERATIONS = new Set(['edit', 'rebuild', 'relink', 'base-propagation'])
+const SOURCE_OPERATIONS = new Set(['edit', 'rebuild', 'relink', 'base-propagation', 'reline'])
 const SOURCE_OPERATION_TRAILER = 'Tlda-Source-Operation'
 
 function recordedSourceOperation(message) {
@@ -2981,6 +2981,47 @@ export function createGitProjectSync({
     return refs.map(ref => ref.replace(/^refs\/(heads|remotes)\//, ''))
   }
 
+  // RELINE: the work branch moves to a chosen commit -- a rebuild on the
+  // collaborator's history, say -- the working tree follows, and the move is
+  // settled at once. Skip, 2026-11-30: "if chaos happens we can unfuck things."
+  //
+  // No server authority is needed: a revision's first parent is the previous
+  // revision, so the next one descends from the accepted head whatever the
+  // branch did, and every earlier revision (with the branch line it carried as
+  // its second parent) stays where it was. The old tip is that second parent of
+  // the revision before this one; nothing is copied to keep it.
+  //
+  // A dry run says what leaves and what arrives. Applying refuses, and moves
+  // nothing, while the checkout holds edits no settle has taken or files on
+  // disk that the commit would overwrite; it names them.
+  async function reline({ onto, apply = false } = {}) {
+    const branchStatus = await workBranchStatus()
+    if (!branchStatus.ok) return branchStatus
+    const target = onto ? await rev(onto) : null
+    if (!target) return { ok: false, status: 'unknown-commit', onto: onto || null, reason: `${project}: ${onto ? `${onto} names no commit in this checkout` : 'reline needs --onto <commit>'}; nothing moved` }
+    const from = await rev(workBranchRef)
+    if (target === from) return { ok: true, status: 'unchanged', from, onto: target }
+    const count = async range => Number((await git(['rev-list', '--count', range])).stdout.trim())
+    const leaving = await count(`${target}..${from}`)
+    const arriving = await count(`${from}..${target}`)
+    const pending = (await git(['status', '--porcelain', '-z', '--untracked-files=no'])).stdout.split('\0').filter(Boolean).map(line => line.slice(3))
+    const targetPaths = new Set((await git(['ls-tree', '-r', '-z', '--name-only', target])).stdout.split('\0').filter(Boolean))
+    const onDisk = (await git(['ls-files', '--others', '-z'])).stdout.split('\0').filter(Boolean)
+    const collisions = onDisk.filter(file => targetPaths.has(file))
+    const plan = { from, onto: target, leaving, arriving, pending, collisions }
+    if (!apply) return { ok: true, status: 'dry-run', ...plan }
+    const listed = files => `${files.slice(0, 20).join(', ')}${files.length > 20 ? `, and ${files.length - 20} more` : ''}`
+    if (pending.length) return { ok: false, status: 'unsettled-edits', ...plan, reason: `${project}: ${pending.length} tracked file(s) hold edits no settle has taken (${listed(pending)}); nothing moved` }
+    if (collisions.length) return { ok: false, status: 'untracked-collisions', ...plan, reason: `${project}: ${collisions.length} file(s) on disk that ${target.slice(0, 12)} tracks would be overwritten (${listed(collisions)}); nothing moved` }
+    // Two-tree read-tree: index and working tree go from the old tip's tree to
+    // the new one, as a checkout would, without leaving the branch.
+    await git(['read-tree', '-m', '-u', from, target])
+    await git(['update-ref', '-m', `tlda reline from ${from}`, workBranchRef, target, from])
+    log.info?.(`${project}: relined tlda/${projectPart} from ${from.slice(0, 12)} onto ${target.slice(0, 12)} (${leaving} commit(s) left the branch, ${arriving} arrived)`)
+    const settled = await settle({ explicitOperation: 'reline' })
+    return { ...settled, ok: settled?.ok !== false, status: settled?.ok === false ? settled.status : 'relined', settle: settled?.status || null, revision: settled?.revision || null, ...plan }
+  }
+
   async function members() {
     await adoptWorkBranch()
     const revision = await rev(localRef) || await rev(appliedRef) || await rev(fetchedRef)
@@ -3081,6 +3122,7 @@ export function createGitProjectSync({
       })
     },
     headChanged: revision => serialized(() => headChanged(revision)),
+    reline: options => serialized(() => reline(options)),
     recover: options => serialized(() => recover(options)),
     settledAtLastProposal: () => serialized(settledAtLastProposal),
     syncState: () => serialized(syncState),

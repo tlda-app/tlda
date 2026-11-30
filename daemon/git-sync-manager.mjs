@@ -1514,6 +1514,19 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     return result
   }
 
+  // `tlda project reline`: the work branch moves to a chosen commit and the
+  // move is settled (git-project-sync's reline says why no server authority is
+  // needed). The watched members follow the new tree.
+  async function reline(project, options = {}) {
+    const item = record(project)
+    if (!item) throw new Error(`project ${project} is not bound on this daemon`)
+    if (item.sourceOwner) return { ok: false, status: 'projection-owned', sourceOwner: item.sourceOwner, reason: `${project} is a projection of ${item.sourceOwner}; reline ${item.sourceOwner}` }
+    const runtime = await start(item)
+    const result = await withGitSlot(() => runtime.sync.reline(options))
+    if (result?.status === 'relined') await runtime.refreshWatchedMembers()
+    return result
+  }
+
   async function pollRemote(project) {
     const item = record(project)
     if (!item) return { skipped: true, reason: 'not-bound' }
@@ -1887,6 +1900,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     sync,
     headChanged: (project, ...args) => withProjectOperation(project, () => headChanged(project, ...args)),
     pollRemote: (project, ...args) => withProjectOperation(project, () => pollRemote(project, ...args)),
+    reline: (project, ...args) => withProjectOperation(project, () => reline(project, ...args)),
     standOnWorkBranch: (project, ...args) => withProjectOperation(project, () => standOnWorkBranch(project, ...args)),
     remoteOperation: (project, ...args) => withProjectOperation(project, () => remoteOperation(project, ...args)),
     syncStates: () => coalesceInflight(syncStatesInflight, 'all', readSyncStates),

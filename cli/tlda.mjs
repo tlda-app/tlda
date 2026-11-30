@@ -112,7 +112,7 @@ import { bookSourceBindings, resolveBookProject, bookMainDirectory } from './lib
 // own top-level command.)
 const PROJECT_SUBS = new Set([
   'open', 'push', 'promote', 'publish', 'list', 'ls', 'status', 'errors',
-  'delete', 'rm', 'move', 'rename', 'share', 'scratch', 'link', 'unlink', 'add', 'merge', 'remote',
+  'delete', 'rm', 'move', 'rename', 'share', 'scratch', 'link', 'unlink', 'add', 'merge', 'remote', 'reline',
   'repo-doctor', 'init-shadow', 'clear-cache', 'reconcile-lifecycle', 'merge-main',
 ])
 const REMOVED_PROJECT_SUBS = new Set(['create', 'preview', 'init', 'book'])
@@ -138,6 +138,7 @@ const PROJECT_COMMANDS = [
   ['link', 'Link an existing project, push files, build'],
   ['add', 'Add a file to the project as a document root'],
   ['merge', 'Land the project\'s version history on a real branch'],
+  ['reline', 'Move the project\'s branch onto a chosen commit'],
   ['merge-main', 'Merge a book item into course main, keeping its project open'],
   ['remote', 'Manage the linked Git repository remotes'],
   ['unlink', 'Detach a local checkout from a project'],
@@ -259,6 +260,7 @@ const command = args[0]
 
 // Per-command help (shown with --help)
 const COMMAND_HELP = {
+  reline:  'tlda project reline <project> --onto <commit> [--apply]\n\n  Move the project\'s work branch, tlda/<project>, onto a commit in its linked\n  checkout -- a rebuild on the collaborator\'s history, say -- and settle the move\n  at once. Without --apply it only reports: the commits that leave the branch and\n  arrive, tracked edits no settle has taken, and files on disk the commit would\n  overwrite. --apply refuses, moving nothing, while either of those last two is\n  non-empty. Earlier revisions stay in the project\'s history, and the branch\n  line they carried stays reachable through them.',
   'merge-main': 'tlda project merge-main <project>\n\n  Merge the accepted book-item branch into course main. Keep the project active,\n  its source binding, worktree and branch. Conflicts refuse without closing it.',
   scratch: 'tlda project scratch <file.md> [--title "Title"]\n\n  Publish a scratch markdown file as a standalone page.\n  Creates a markdown project and pushes the file.\n  Subsequent edits are auto-pushed by watch-all.\n\n  --title    Display title (default: first heading or filename)',
   book:    'tlda book link [dir]\n\n  Reads the Quarto book manifest in [dir] and creates one project per manifest item,\n  each on its own Git worktree under [dir]/_projects, with that item as its live root.\n  Append-only: an item whose project exists is left alone, an item whose branch exists\n  attaches to it, and a project is never removed when its item leaves the manifest.\n\n  A book is not a project. The manifest names the items; the items are the projects.\n  Nothing here creates or needs a project standing for the book itself.\n\ntlda book path <project>\n\n  Print only the directory containing the project\'s main QMD, using its existing\n  source binding and any already-mounted NFS export. Exact names or unique prefixes\n  are accepted; ambiguous names or checkouts fail. --list lists bound QMD projects\n  for shell completion. To enable bookcd in zsh, source cli/bookcd.zsh from the\n  installed tlda checkout in ~/.zshrc.\n\ntlda book complete <project>\n\n  Merge the book item\'s tlda/<project> branch into course main (if not already merged),\n  keep its compiled page readable in the book, unbind its watcher, and remove its\n  _projects/<project> worktree and branch.\n\ntlda book edit <project>\n\n  Recreate the _projects/<project> worktree and tlda/<project> branch for a completed\n  book item and re-link its watcher for active editing.',
@@ -5949,7 +5951,7 @@ export async function messageLocalAgent(name, text, {
 }
 
 async function callLocalDaemonLifecycle(op, params = {}, { socketPath = FLEET_DAEMON_SOCKET, timeoutMs = null, onEvent = null } = {}) {
-  const guarded = ['project-source-link', 'project-rebuild', 'project-publish-revision'].includes(op)
+  const guarded = ['project-source-link', 'project-source-reline', 'project-rebuild', 'project-publish-revision'].includes(op)
   try {
     return await callLocalDaemonRpc(op, guarded ? { ...params, teaching: cliTeachingOverride() } : params, { socketPath, timeoutMs, onEvent })
   } catch (error) {
@@ -9079,6 +9081,37 @@ async function cmdDevUrl() {
  * The operation itself is server/lib/merge-replay.mjs, which the server calls
  * too. Everything here is acquiring the two repositories and printing.
  */
+async function cmdProjectReline() {
+  const name = getPositional(0)
+  const onto = getFlag('onto')
+  if (!name || !onto) { console.error('Usage: tlda project reline <project> --onto <commit> [--apply]'); process.exit(1) }
+  const apply = hasFlag('apply')
+  if (apply) await cliQuietWindowPrecheck('reline', 'tlda project reline')
+  const result = await callLocalDaemonLifecycle('project-source-reline', { project: name, onto, apply })
+  const short = commit => String(commit || '').slice(0, 12)
+  if (result?.from && result?.onto) {
+    console.log(`tlda/${name}: ${short(result.from)} -> ${short(result.onto)}`)
+    console.log(`  ${result.leaving} commit(s) leave the branch, ${result.arriving} arrive`)
+    const show = (label, files) => {
+      if (!files?.length) return
+      console.log(`  ${files.length} ${label}:`)
+      for (const file of files.slice(0, 20)) console.log(`    ${file}`)
+      if (files.length > 20) console.log(`    … and ${files.length - 20} more`)
+    }
+    show('tracked file(s) with edits no settle has taken', result.pending)
+    show('file(s) on disk that the commit would overwrite', result.collisions)
+  }
+  if (result?.ok === false) throw new Error(result.reason || `reline refused: ${result.status}`)
+  if (result?.status === 'unchanged') { console.log(`tlda/${name} is already at ${short(result.onto)}; nothing to do.`); return }
+  if (result?.status === 'dry-run') {
+    console.log(result.pending.length || result.collisions.length
+      ? red('Not applicable as it stands: --apply would refuse until the files above are dealt with.')
+      : `Run again with --apply to move the branch.`)
+    return
+  }
+  console.log(`Relined. ${result.revision ? `Settled as revision ${short(result.revision)} (${result.settle}).` : `The settle answered ${result.settle || 'nothing'}.`}`)
+}
+
 async function cmdProjectMerge() {
   const targetRepo = resolve(getFlag('repo') || getFlag('dir') || '.')
   if (!existsSync(join(targetRepo, '.git'))) {
@@ -9258,6 +9291,7 @@ async function main() {
       case 'add':    await cmdProjectAdd(); break
       case 'merge':  await cmdProjectMerge(); break
       case 'merge-main': await cmdProjectMergeMain(); break
+      case 'reline': await cmdProjectReline(); break
       case 'remote': await finishCliOperation('project remote', cmdRemote); break
       case 'daemon': await cmdDaemon(); break
       case 'bot': await cmdBot(); break

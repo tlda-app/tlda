@@ -1147,6 +1147,13 @@ async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null
   return { ...result, workBranch, submission }
 }
 
+async function rpcRelineProjectSource({ project, onto, apply = false, teaching = {} }) {
+  if (!project) throw new Error('project is required')
+  // Moving a project's branch is a teaching operation, as a relink is.
+  if (apply) await daemonQuietWindowPrecheck('reline', project, teaching)
+  return sourceSync.reline(project, { onto, apply: apply === true })
+}
+
 async function rpcUnlinkProjectSource({ project, sourceDir }) {
   if (!project) throw new Error('project is required')
   const result = sourceSync.unbindSource(project, sourceDir)
@@ -2907,6 +2914,7 @@ function startLocalLifecycleRpc() {
           'project-rebuild': rpcRebuildProject,
           'project-publish-revision': rpcPublishProjectRevision,
           'project-git-remote': ({ project, operation, ...params }) => sourceSync.remoteOperation(project, operation, params),
+          'project-source-reline': rpcRelineProjectSource,
         }
         const handler = handlers[op]
         if (!handler) throw new Error(`unsupported local daemon op: ${op || '(missing)'}`)
