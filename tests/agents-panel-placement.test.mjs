@@ -53,3 +53,15 @@ test('the footer is one composer-style field showing the filter as ghost text, w
   assert.match(panel, /view\.sort === 'active' \? familyPlacementLeads\(shownAgents, childFolding\.parentByChildId\)/)
   assert.match(panel, /placedByTs=\{placementLeads\.get\(item\.agent\.id\)\?\._ts\}/)
 })
+
+test('the footer count reads x/y awake while a filter is applied, x the matching awake agents', async () => {
+  const { awakeCountLabel } = await import('../src/shapes/agent-panel-filter.ts')
+  assert.equal(awakeCountLabel(25, null), '25 awake', 'no filter: all awake')
+  assert.equal(awakeCountLabel(25, 3), '3/25 awake')
+  assert.equal(awakeCountLabel(25, 0), '0/25 awake', 'a filter matching no awake agent says so')
+  assert.equal(awakeCountLabel(25, 3, true), '3+/25 awake', 'more filtered rows to load: a lower bound')
+  const { readFileSync } = await import('node:fs')
+  const panel = readFileSync(new URL('../src/shapes/FleetAgentsShape.tsx', import.meta.url), 'utf8')
+  assert.match(panel, /filteredRoster\.active \? listedAgents\.filter\(\(agent: any\) => fleetAgentCategory\(agent\) === 'awake'\)\.length : null/)
+  assert.match(panel, /<span className="fleet-agents-awake-count">\{awakeLabel\}<\/span>/)
+})

@@ -2678,7 +2678,8 @@ html.mousemove .fleet-chat-shape .lifecycle-card:hover > .drag-handle {
   }
 }
 .fleet-agents-shape .fleet-agents-spawn-btns:not(.is-open) .fleet-agents-spawn-search {
-  padding-right: 6.5em;
+  /* Room for the longest count, "123+/456 awake", in the field's own monospace. */
+  padding-right: 16ch;
 }
 .fleet-agents-shape .fleet-agents-spawn-btns .fleet-agents-spawn-search:not(.is-invalid),
 .fleet-agents-shape .fleet-agents-spawn-btns .fleet-agents-spawn-search:not(.is-invalid):focus {

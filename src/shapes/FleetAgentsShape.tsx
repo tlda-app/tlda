@@ -65,7 +65,7 @@ import { FleetAgentHoverHost, useFleetAgentHoverActions } from './FleetAgentHove
 import { getSpawnMailbox, ensureFleetAgentsHeld } from '../fleet/fleet-data.mjs'
 import { confirmedMintAgent, mintOutcome, type MintOutcome } from '../fleet/mint-outcome'
 import { AgentPanelFilterPicker, AgentFilterGlyph, MintGlyph, type AgentFilterField } from './AgentPanelFilterPicker'
-import { EMPTY_AGENT_PANEL_FILTER, agentPanelFilterSummary, defaultAgentPanelFilter, isProjectOnlyFilter, type AgentPanelFilter } from './agent-panel-filter'
+import { EMPTY_AGENT_PANEL_FILTER, agentPanelFilterSummary, awakeCountLabel, defaultAgentPanelFilter, isProjectOnlyFilter, type AgentPanelFilter } from './agent-panel-filter'
 import { useAgentPanelFilter } from './useAgentPanelFilter'
 import { useOutsidePointerDown, within } from '../outside-pointerdown'
 
@@ -799,6 +799,11 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     return agents
   }, [agents, filteredRoster.active, filteredRoster.rows])
   const directoryContext = useMemo(() => projectFleetAgentDirectoryContext(listedAgents, false, { tasks }), [listedAgents, tasks])
+  const awakeLabel = useMemo(() => awakeCountLabel(
+    awakeCount,
+    filteredRoster.active ? listedAgents.filter((agent: any) => fleetAgentCategory(agent) === 'awake').length : null,
+    filteredRoster.active && filteredRoster.hasMore,
+  ), [awakeCount, filteredRoster.active, filteredRoster.hasMore, listedAgents])
   useEffect(() => {
     if (!frameId?.startsWith('shape:')) ensureFleetAgentsHeld(directoryContext.missingParentIds)
   }, [directoryContext, frameId])
@@ -1448,7 +1453,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
               </PersistentCornerButtonSlider>
               {/* The footer is the field (chat#10978782): the awake count sits inside it,
                   on the right, and gives way when the field is clicked into. */}
-              {!fieldOpen && <span className="fleet-agents-awake-count">{awakeCount} awake</span>}
+              {!fieldOpen && <span className="fleet-agents-awake-count">{awakeLabel}</span>}
               {spawnFocused && !filterOpen && <span className="fleet-agents-spawn-ghost"><span style={{ visibility: 'hidden' }}>{spawnDoc}</span>{getGhostCompletion(spawnDoc, projectList, catName, defaultMintProject, spawnModels, defaultSpawnModel, activeOptionSpecs)}</span>}
               {spawnFocused && !filterOpen && (spawnInvalid || spawnNotice) && (
                 <span id="fleet-agents-spawn-error" className={'fleet-agents-spawn-error' + (!spawnInvalid ? ' fleet-agents-spawn-notice' : '')} role={spawnInvalid ? 'alert' : 'status'}>
