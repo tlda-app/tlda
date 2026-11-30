@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import { CACHED_ITEMS, chunkCacheDirectories, levelsFor } from '../../shared/compiler-cache-items.mjs'
@@ -16,6 +16,75 @@ export function readSeedMarker(projectWorkspace) {
   const path = join(projectWorkspace, SEED_MARKER)
   if (!existsSync(path)) return null
   try { return JSON.parse(readFileSync(path, 'utf8')) } catch { return null }
+}
+
+// REPLACED WHOLE, NEVER EDITED IN PLACE. A concurrent build seeds its instance
+// by cloning these trees path by path while a publication refreshes them, and
+// an in-place refresh (remove, then copy) let that clone walk a half-removed
+// tree: survival-balancing on 2026-11-30 failed with `cp: … No such file or
+// directory` for dozens of `.biber-par-cache` files. A new tree is built beside
+// the old one and renamed into place; an old tree is renamed away before it is
+// deleted. Each change gives the path a new inode, which is what the reader
+// (`carryWhole` in build-instance.mjs) checks to know its copy is one tree.
+let sideSequence = 0
+function sidePath(path, kind) {
+  sideSequence += 1
+  return `${path}.${kind}-${process.pid}-${Date.now()}-${sideSequence}`
+}
+
+export function retireTree(path) {
+  if (!lstatSync(path, { throwIfNoEntry: false })) return
+  const retired = sidePath(path, 'retired')
+  try {
+    renameSync(path, retired)
+  } catch (error) {
+    // Another writer retired it first.
+    if (error?.code === 'ENOENT') return
+    throw error
+  }
+  rmSync(retired, { recursive: true, force: true })
+}
+
+function installTree(staged, path) {
+  // Two publications of one project can refresh at once. Whichever rename
+  // lands second finds the first's tree in place and retires it in turn, so
+  // the path always ends up holding one writer's whole tree.
+  for (let attempt = 1; ; attempt += 1) {
+    retireTree(path)
+    try {
+      renameSync(staged, path)
+      return
+    } catch (error) {
+      if (!['ENOTEMPTY', 'EEXIST'].includes(error?.code) || attempt >= 5) {
+        rmSync(staged, { recursive: true, force: true })
+        throw error
+      }
+    }
+  }
+}
+
+export async function replaceTree(path, fill) {
+  mkdirSync(dirname(path), { recursive: true })
+  const staged = sidePath(path, 'incoming')
+  try {
+    await fill(staged)
+  } catch (error) {
+    rmSync(staged, { recursive: true, force: true })
+    throw error
+  }
+  installTree(staged, path)
+}
+
+function replaceTreeSync(path, fill) {
+  mkdirSync(dirname(path), { recursive: true })
+  const staged = sidePath(path, 'incoming')
+  try {
+    fill(staged)
+  } catch (error) {
+    rmSync(staged, { recursive: true, force: true })
+    throw error
+  }
+  installTree(staged, path)
 }
 
 function companionFigureRelative(cacheRelative) {
@@ -46,10 +115,10 @@ export function reconcileCache(projectWorkspace, publishedHead, retainedRenderHe
   const marker = readSeedMarker(projectWorkspace)
   if (clearedAt && !(marker?.clearedAt && marker.clearedAt >= clearedAt)) {
     for (const item of CACHED_ITEMS) {
-      for (const relative of levelsFor(item)) rmSync(join(projectWorkspace, relative, item), { recursive: true, force: true })
+      for (const relative of levelsFor(item)) retireTree(join(projectWorkspace, relative, item))
     }
     for (const cacheRelative of chunkCacheDirectories(workspaceSource)) {
-      rmSync(join(workspaceSource, ...cacheRelative.split('/')), { recursive: true, force: true })
+      retireTree(join(workspaceSource, ...cacheRelative.split('/')))
     }
     rmSync(join(projectWorkspace, SEED_MARKER), { force: true })
     return { warm: false, reason: `the project's compiler caches were cleared at ${clearedAt}`, knitrCacheKept: normalizeKnitrCacheKept([]) }
@@ -77,7 +146,7 @@ export function reconcileCache(projectWorkspace, publishedHead, retainedRenderHe
   // DIFFERENT revision in place while the marker says the cache is cold.
   for (const item of CACHED_ITEMS) {
     for (const relative of levelsFor(item)) {
-      rmSync(join(projectWorkspace, relative, item), { recursive: true, force: true })
+      retireTree(join(projectWorkspace, relative, item))
     }
   }
   rmSync(join(projectWorkspace, SEED_MARKER), { force: true })
@@ -113,12 +182,10 @@ export function cacheFromInstance(projectWorkspace, instanceProject, revision, {
       // ABSENCE IS REPRESENTED, not skipped: the cache must mirror the instance,
       // so an item this revision did not produce is removed.
       if (!existsSync(from)) {
-        rmSync(to, { recursive: true, force: true })
+        retireTree(to)
         continue
       }
-      rmSync(to, { recursive: true, force: true })
-      mkdirSync(join(to, '..'), { recursive: true })
-      cpSync(from, to, { recursive: true, verbatimSymlinks: true })
+      replaceTreeSync(to, staged => cpSync(from, staged, { recursive: true, verbatimSymlinks: true }))
     }
   }
   // KNITR'S CHUNK CACHE, which `CACHED_ITEMS` cannot name: `<stem>_cache/`
@@ -133,14 +200,12 @@ export function cacheFromInstance(projectWorkspace, instanceProject, revision, {
     rmSync(join(workspaceSource, ...companion.split('/')), { recursive: true, force: true })
   }
   for (const stale of existing) {
-    if (!produced.has(stale)) rmSync(join(workspaceSource, stale), { recursive: true, force: true })
+    if (!produced.has(stale)) retireTree(join(workspaceSource, stale))
   }
   for (const relative of produced) {
     const from = join(instanceProject, 'source', relative)
     const to = join(workspaceSource, relative)
-    rmSync(to, { recursive: true, force: true })
-    mkdirSync(join(to, '..'), { recursive: true })
-    cpSync(from, to, { recursive: true, verbatimSymlinks: true })
+    replaceTreeSync(to, staged => cpSync(from, staged, { recursive: true, verbatimSymlinks: true }))
   }
   writeFileSync(join(projectWorkspace, SEED_MARKER), JSON.stringify({ version: 1, revision, ...(clearedAt ? { clearedAt } : {}) }))
 }
@@ -157,12 +222,10 @@ export async function cacheFromInstanceAsync(projectWorkspace, instanceProject, 
       const from = join(instanceProject, relative, item)
       const to = join(projectWorkspace, relative, item)
       if (!existsSync(from)) {
-        rmSync(to, { recursive: true, force: true })
+        retireTree(to)
         continue
       }
-      rmSync(to, { recursive: true, force: true })
-      mkdirSync(join(to, '..'), { recursive: true })
-      await cloneImpl(from, to)
+      await replaceTree(to, staged => cloneImpl(from, staged))
     }
   }
   const workspaceSource = join(projectWorkspace, 'source')
@@ -173,14 +236,12 @@ export async function cacheFromInstanceAsync(projectWorkspace, instanceProject, 
     rmSync(join(workspaceSource, ...companion.split('/')), { recursive: true, force: true })
   }
   for (const stale of existing) {
-    if (!produced.has(stale)) rmSync(join(workspaceSource, stale), { recursive: true, force: true })
+    if (!produced.has(stale)) retireTree(join(workspaceSource, stale))
   }
   for (const relative of produced) {
     const from = join(instanceProject, 'source', relative)
     const to = join(workspaceSource, relative)
-    rmSync(to, { recursive: true, force: true })
-    mkdirSync(join(to, '..'), { recursive: true })
-    await cloneImpl(from, to)
+    await replaceTree(to, staged => cloneImpl(from, staged))
   }
   writeFileSync(join(projectWorkspace, SEED_MARKER), JSON.stringify({ version: 1, revision, ...(clearedAt ? { clearedAt } : {}) }))
 }

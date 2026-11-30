@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 const execFileAsync = promisify(execFile)
@@ -197,6 +197,50 @@ export async function cloneTree(from, into) {
   }
 }
 
+function treeIdentity(path) {
+  const found = lstatSync(path, { throwIfNoEntry: false })
+  return found ? `${found.dev}:${found.ino}` : null
+}
+
+const CARRY_ATTEMPTS = 3
+
+/**
+ * Clone one tree of the shared executor workspace into this instance, as ONE
+ * tree. A publication of the same project may replace that tree while this
+ * clone walks it (build-executor-cache.mjs installs a new tree by rename and
+ * retires the old one by rename), and `cp` walks by path: a clone that
+ * straddles a replacement fails on a vanished file, or completes holding parts
+ * of both. Either shows as the path's identity changing across the clone, so
+ * the copy is discarded and taken again. Returns false when there is no tree
+ * to carry. Exported for its test; `clone` is the copy itself.
+ */
+export async function carryWhole(from, into, { clone = cloneTree, log = console.log } = {}) {
+  for (let attempt = 1; ; attempt += 1) {
+    const before = treeIdentity(from)
+    if (before === null) return false
+    let failure = null
+    try {
+      await clone(from, into)
+    } catch (error) {
+      failure = error
+    }
+    const after = treeIdentity(from)
+    if (after === before) {
+      // The tree stayed put, so a failure is the clone's own (a full disk, an
+      // unreadable path) and stands as it is.
+      if (failure) throw failure
+      return true
+    }
+    rmSync(into, { recursive: true, force: true })
+    if (after === null) return false
+    const why = `it was replaced during the clone${failure ? `, which failed: ${String(failure.message).split('\n')[0]}` : ''}`
+    if (attempt >= CARRY_ATTEMPTS) {
+      throw new Error(`[instance] ${from} changed during each of ${CARRY_ATTEMPTS} clones; last: ${why}`, { cause: failure || undefined })
+    }
+    log(`[instance] ${from}: ${why}; cloning it again (attempt ${attempt + 1} of ${CARRY_ATTEMPTS})`)
+  }
+}
+
 // Every rendered page the prior output holds, recursively: the book
 // assembles nested pages (chapters/*.html), which a top-level scan misses.
 function listPriorOutputPages(root, prefix = '') {
@@ -238,9 +282,10 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
 
   let mark = process.hrtime.bigint()
   let clonedTrees = 0
+  // Every carried tree comes from the shared workspace, which a concurrent
+  // publication of this project may be replacing: see `carryWhole`.
   const carry = async (from, into) => {
-    await cloneTree(from, into)
-    clonedTrees += 1
+    if (await carryWhole(from, into)) clonedTrees += 1
   }
   if (seedOutput && priorOutput && existsSync(priorOutput)) await carry(priorOutput, output)
   else mkdirSync(output, { recursive: true })
