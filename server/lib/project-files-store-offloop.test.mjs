@@ -367,3 +367,33 @@ test('a project the index holds no version of is searched from its source tree, 
     rmSync(tempRoot, { recursive: true, force: true })
   }
 })
+
+test('a document search that does not finish is stopped alone, and the searches behind it answer', async () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'tlda-document-search-deadline-'))
+  const root = join(tempRoot, 'projects')
+  mkdirSync(join(root, 'paper', '.source-lifecycle'), { recursive: true })
+  mkdirSync(join(root, 'paper', 'source'), { recursive: true })
+  writeFileSync(join(root, 'paper', 'project.json'), JSON.stringify({ name: 'paper', title: 'Paper' }))
+  writeFileSync(join(root, 'paper', 'source', 'main.md'), 'deadlineneedle in the paper')
+  const docHistoryPath = await indexSources(root, ['paper'])
+  const saved = ['TLDA_DOCUMENT_SEARCH_TIMEOUT_MS', 'TLDA_DOCUMENT_SEARCH_TEST_BLOCK_QUERY', 'TLDA_DOCUMENT_SEARCH_TEST_BLOCK_MS'].map(key => [key, process.env[key]])
+  process.env.TLDA_DOCUMENT_SEARCH_TIMEOUT_MS = '300'
+  process.env.TLDA_DOCUMENT_SEARCH_TEST_BLOCK_QUERY = 'never finishes'
+  process.env.TLDA_DOCUMENT_SEARCH_TEST_BLOCK_MS = '30000'
+  const client = new ProjectFilesStoreClient(root)
+  try {
+    await client.ready()
+    const started = performance.now()
+    const stuck = client.searchContent('never finishes', { docHistoryPath })
+    const behind = client.searchContent('deadlineneedle', { docHistoryPath })
+    await assert.rejects(stuck, /document search stopped: searchContent\(\) ran 300ms .* 1 document request\(s\) queued behind it run on the new one/)
+    const rows = await behind
+    assert.equal(rows.length, 1, 'the search queued behind the stuck one answers on the new worker')
+    assert.ok(performance.now() - started < 10_000, 'nobody waited for the stuck query to finish')
+    assert.equal((await client.readProject('paper')).title, 'Paper', 'the store is still up')
+  } finally {
+    await client.close()
+    for (const [key, value] of saved) if (value === undefined) delete process.env[key]; else process.env[key] = value
+    rmSync(tempRoot, { recursive: true, force: true })
+  }
+})

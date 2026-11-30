@@ -432,6 +432,11 @@ const withinSearchBound = (timestamp, since, before) => {
 }
 
 function searchContent(query, options = {}) {
+  // Test seam: hold the worker inside a synchronous call, as a slow query
+  // does, for the one query named.
+  if (process.env.TLDA_DOCUMENT_SEARCH_TEST_BLOCK_QUERY && query === process.env.TLDA_DOCUMENT_SEARCH_TEST_BLOCK_QUERY) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.TLDA_DOCUMENT_SEARCH_TEST_BLOCK_MS || 60_000))
+  }
   const q = normalizeSearchText(query)
   if (q.length < 2) return []
   const limit = Number(options.limit) > 0 ? Number(options.limit) : 50
