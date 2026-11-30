@@ -1072,6 +1072,25 @@ export async function compileLaTeX(ctx) {
           }
         }
       }
+      // bibunits writes one .aux per unit (bu1.aux, bu2.aux, ...), each naming
+      // its own \bibdata, and the main .aux may name none, so BibTeX on the main
+      // file alone leaves every unit's citations undefined. Run each unit too.
+      if (!useBiblatex) {
+        const units = readdirSync(buildDir).filter(f => /^bu\d+\.aux$/.test(f)).map(f => f.slice(0, -4)).sort()
+        if (units.length && bibFailed && !/\\bibdata\{/.test(readText(join(buildDir, `${texBase}.aux`)))) {
+          addLog(`bibtex: ${texBase}.aux names no \\bibdata (bibunits); its failure is expected`)
+          bibFailed = false
+        }
+        for (const unit of units) {
+          try {
+            await run(`BIBINPUTS="${texDir}:${srcDir}:" BSTINPUTS="${texDir}:${srcDir}:" bibtex "${unit}"`, { cwd: buildDir, timeout: BIBLIOGRAPHY_TIMEOUT_MS, env: biberEnv })
+            addLog(`bibtex ${unit} done`)
+          } catch (e) {
+            addLog(`bibtex ${unit} failed: ${bibliographyFailure('bibtex', e).line}`)
+            bibFailed = true
+          }
+        }
+      }
       // Recompile with bibliography — pdflatex may exit non-zero on warnings, that's fine
       try {
         await run(cmd, { cwd: texDir, timeout: 120000, env })
