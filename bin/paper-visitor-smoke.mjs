@@ -364,8 +364,13 @@ for (const { device, snapshot } of pending) {
       const point = await wheelPoint()
       await page.mouse.move(point.x, point.y)
       await page.mouse.wheel(0, 150)
-      await settle(100)
-      const moment = await citation.boundingBox()
+      // Reload as soon as the pan shows, well inside the reader's 300 ms
+      // settle: a slow phone can take longer than 100 ms to draw it.
+      let moment = await citation.boundingBox()
+      for (let waited = 0; waited < 250 && !(moment && returned.at && Math.abs(moment.y - returned.at.y) > 2); waited += 20) {
+        await settle(20)
+        moment = await citation.boundingBox()
+      }
       await page.reload(NAVIGATION)
       await ready()
       await settle(500)
