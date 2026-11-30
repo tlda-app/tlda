@@ -90,8 +90,13 @@ const READING = /<metadata id="tlda-lean-reading">([^<]*)<\/metadata>/
 const unescapeXml = text => text.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&quot;', '"').replaceAll('&apos;', "'").replaceAll('&amp;', '&')
 function markedLines(text, label, recorded) {
   const lines = text.replace(/\n$/, '').split('\n')
-  // A marker may qualify the label with its target ("appendix/lem:x").
-  const written = MARKER.exec(lines[recorded?.start - 1] || '')?.[1]
+  // The citation lies in its claim's block: the nearest marker at or above
+  // its first line is the claim's own (a block quoting the paper in several
+  // places is cited once per quote, each from its quote line). A marker may
+  // qualify the label with its target ("appendix/lem:x").
+  let at = (recorded?.start ?? 0) - 1
+  while (at >= 0 && !MARKER.test(lines[at])) at--
+  const written = at >= 0 ? MARKER.exec(lines[at])[1] : null
   if (!recorded || !(written === label || written?.endsWith(`/${label}`)) || recorded.end < recorded.start || recorded.end > lines.length) return null
   return recorded
 }
