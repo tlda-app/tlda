@@ -25,6 +25,7 @@ import { cloneTree, materializeBuildInstance } from '../server/lib/build-instanc
 import { assembleBuildTimings, normalizeBuildTimings } from '../server/lib/build-timings.mjs'
 import { parseBuildTreeTrailer, parseDocumentRootsTrailer, sameDocumentRoots } from '../shared/build-tree-trailers.mjs'
 import { installBuildInstanceCleanup } from '../server/lib/build-instance-cleanup.mjs'
+import { retainFailedBuildAux } from '../server/lib/failed-build-aux.mjs'
 import { reclaimAfterBuild } from '../server/lib/reclaim-after-build.mjs'
 const instanceCleanup = installBuildInstanceCleanup()
 const BUILD_HEARTBEAT_MS = Number(process.env.TLDA_BUILD_HEARTBEAT_MS) || 15_000
@@ -525,6 +526,15 @@ process.on('message', async (msg) => {
     // tell this attempt's landed diagnostics from a stale prior log: text
     // matching cannot — an identical failure with a failed publication looks
     // the same. Minimal payload: whether bytes landed, nothing else.
+    // The .aux files the failing pass read, before `finally` removes them
+    // with the instance. Bounded; see failed-build-aux.mjs.
+    try {
+      retainFailedBuildAux({ projectsDir: msg.projectsDir, project: msg.name, revision: msg.sourceRevision, instanceProject })
+    } catch (retainError) {
+      // Evidence for a later reader, never the failure itself: keeping it
+      // must not replace the build failure this path reports below.
+      console.error(`[build-worker] ${msg.name}: could not keep the failed build's .aux files: ${retainError?.message || retainError}`)
+    }
     let diagnostics = null
     try {
       const reason = e?.message || String(e)
