@@ -271,3 +271,19 @@ test('a project that builds several documents stages the one --target names, and
   t.after(() => rmSync(main.staging, { recursive: true, force: true }))
   assert.deepEqual(main.snapshot.files.map(file => file.path).filter(path => /\.svg$|\.pdf$/.test(path)), ['main-page-1.svg', 'main-page-2.svg', 'main.pdf'])
 })
+
+test('a claim the paper names without cleveref is named by its own environment and number; cleveref still wins', async t => {
+  const distDir = dist()
+  t.after(() => rmSync(distDir, { recursive: true, force: true }))
+  const map = JSON.stringify({
+    'lem:1': { label: 'lem:1', type: 'lem', number: '1', page: 1, cref: 'lemma', envName: 'Claim' },
+    'lem:2': { label: 'lem:2', type: 'prop', number: '5.1', page: 2, envName: 'Proposition' },
+    'sec:only': { label: 'sec:only', type: 'sec', number: '2', page: 2 },
+  })
+  const { fetchImpl } = server({ extra: { '/docs/paper/main-theorem-map.json': map } })
+  const { staging } = await stagePaperSnapshot({ serverUrl: 'http://server', project: 'paper', revision, basePath: '/papers/paper/', distDir, fetchImpl })
+  t.after(() => rmSync(staging, { recursive: true, force: true }))
+  assert.deepEqual(JSON.parse(readFileSync(join(staging, 'references.json'), 'utf8')), {
+    'lem:1': { page: 1, name: 'Lemma 1' }, 'lem:2': { page: 2, name: 'Proposition 5.1' }, 'sec:only': { page: 2 },
+  })
+})

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { declaredLabelTypes, labelIndexType } from '../shared/tex-label-types.mjs'
+import { declaredLabelNames, declaredLabelTypes, labelIndexType } from '../shared/tex-label-types.mjs'
 import { buildTheoremRefRegex } from '../shared/doc-refs.mjs'
 import { buildRefResolver, findRefs } from '../src/docLinks.ts'
 
@@ -51,4 +51,26 @@ test('chat references keep exact rendered regions and refresh target offsets aft
   assert.equal(resolve(findRefs('Corollary 3.1')[0]).page, 21)
   labels = labels.map(label => ({ ...label, page: label.page + 2 }))
   assert.equal(resolve(findRefs('Lemma S7.4')[0]).page, 171)
+})
+
+test('a label takes the printed name its own \\newtheorem gives its environment, whatever counter it shares', () => {
+  const names = declaredLabelNames([
+    String.raw`\newtheorem{theorem}{Theorem}[section]
+      \newtheorem{proposition}[theorem]{Proposition}
+      \newtheorem*{remark*}{Remark}
+      \newtheorem{fancy}{\textbf{Fancy}}`,
+    String.raw`\begin{proposition}\label{proposition:clt}
+        \begin{equation}\label{eq:inside}x=1\end{equation}
+        \begin{enumerate}\item\label{item:inside}a\end{enumerate}
+      \end{proposition}
+      \begin{theorem}\label{thm:main}\end{theorem}
+      \begin{fancy}\label{fancy:one}\end{fancy}
+      \section{A}\label{sec:a}`,
+  ])
+  assert.equal(names.get('proposition:clt'), 'Proposition', 'its own environment, not the shared theorem counter')
+  assert.equal(names.get('thm:main'), 'Theorem')
+  assert.equal(names.has('eq:inside'), false, 'an equation inside a proposition is not the proposition')
+  assert.equal(names.has('item:inside'), false, 'nor is a list item')
+  assert.equal(names.has('fancy:one'), false, 'a name that is not plain text is not guessed')
+  assert.equal(names.has('sec:a'), false, 'a label outside any theorem environment has none')
 })

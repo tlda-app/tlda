@@ -84,7 +84,7 @@ import { normalizeBuildTimings } from './build-timings.mjs'
 import { completedBuildEvent } from './build-completion.mjs'
 import { documentAxes, sourceFormat } from '../../shared/document-formats.mjs'
 import { orientationWarnings } from './orientation-warnings.mjs'
-import { sourceLabelTypes, labelIndexType } from '../../shared/tex-label-types.mjs'
+import { sourceLabelNames, sourceLabelTypes, labelIndexType } from '../../shared/tex-label-types.mjs'
 import { collectReadingBlocks, currentReadingIndex, leanReadingWarnings, leanReadingRefusalWarnings } from './lean-reading.mjs'
 import { parseAuxCrefTypes, parseAuxLabels, sourceCrefNames } from '../../shared/tex-aux-labels.mjs'
 
@@ -1643,7 +1643,7 @@ function formatCounts(added, deleted) {
 }
 
 /** Phase 6: Generate theorem-map.json from .aux file. */
-async function generateTheoremMap(ctx) {
+export async function generateTheoremMap(ctx) {
   const { texBase, texDir, srcDir, buildDir, outDir, addLog } = ctx
   const auxFile = join(buildDir, `${texBase}.aux`)
   if (!existsSync(auxFile)) {
@@ -1653,6 +1653,8 @@ async function generateTheoremMap(ctx) {
 
   const auxText = readFileSync(auxFile, 'utf8')
   const declaredTypes = sourceLabelTypes(ctx.texPath, srcDir)
+  // The paper's printed name for the theorem environment each label is in.
+  const declaredNames = sourceLabelNames(ctx.texPath, srcDir)
 
   // Parse \newlabel{LABEL}{{NUMBER}{PAGE}{TITLE}{...}} — skip @cref variants
   // Include ALL labels (theorems, equations, sections, figures, etc.)
@@ -1664,7 +1666,8 @@ async function generateTheoremMap(ctx) {
     const pageNum = parseInt(page, 10)
     if (isNaN(pageNum)) continue
     const type = labelIndexType(label, declaredTypes)
-    entries.push({ label, type, number: number.trim(), page: pageNum, title: title.trim() })
+    const envName = declaredNames.get(label)
+    entries.push({ label, type, number: number.trim(), page: pageNum, title: title.trim(), ...(envName ? { envName } : {}) })
   }
 
   if (entries.length === 0) {

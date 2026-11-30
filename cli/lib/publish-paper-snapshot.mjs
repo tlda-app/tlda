@@ -217,7 +217,10 @@ export async function stagePaperSnapshot({ serverUrl, project, revision, basePat
   for (const label of [...referred].sort()) {
     const record = theoremMap?.[label]
     if (!record || !Number.isSafeInteger(record.page)) continue
+    // What \Cref prints where the paper loads cleveref; otherwise the
+    // paper's own name for the claim's environment and its number.
     const name = crefDisplay({ type: record.cref, name: record.crefName, number: record.number })
+      || (record.envName && record.number ? `${record.envName} ${record.number}` : null)
     references[label] = { page: record.page, ...(name ? { name } : {}) }
   }
   put(REFERENCES_FILE, Buffer.from(`${JSON.stringify(references, null, 2)}\n`))
