@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { pushApprovalReference } from './overleaf-pre-push.mjs'
+import { pushApprovalFromEnv } from './overleaf-pre-push.mjs'
 
 // Whether this credential request serves a push. Git sends the same request
 // for fetch and push, so the answer comes from the Git process that started
@@ -41,12 +41,12 @@ export function credential(operation, input, env = process.env, run = spawnSync,
       || (fields.username && fields.username !== 'git')) return ''
   // Overleaf is fetch-only for agents. A push gets a credential only with the
   // same approval reference the pre-push hook requires.
-  if (!pushApprovalReference(env.TLDA_PUSH_APPROVAL_ID)) {
+  if (!pushApprovalFromEnv(env)) {
     const ancestry = pushAncestor()
     if (!ancestry || ancestry.push) {
       report(ancestry
-        ? `Overleaf credential withheld: this request serves a push (Git process ${ancestry.pid}) and TLDA_PUSH_APPROVAL_ID holds no chat reference. Pushing to Overleaf needs Skip's explicit approval; pass its chat id for this push as TLDA_PUSH_APPROVAL_ID='chat#<id>'.`
-        : 'Overleaf credential withheld: the Git process ancestry could not be read with ps, so this request cannot be shown to be a fetch rather than a push, and TLDA_PUSH_APPROVAL_ID holds no chat reference.')
+        ? `Overleaf credential withheld: this request serves a push (Git process ${ancestry.pid}) and neither TLDA_PUSH_APPROVAL_ID nor OVERLEAF_PUSH_APPROVED holds a chat reference. Pushing to Overleaf needs Skip's explicit approval; pass its chat id for this push as TLDA_PUSH_APPROVAL_ID='chat#<id>'.`
+        : 'Overleaf credential withheld: the Git process ancestry could not be read with ps, so this request cannot be shown to be a fetch rather than a push, and neither TLDA_PUSH_APPROVAL_ID nor OVERLEAF_PUSH_APPROVED holds a chat reference.')
       return ''
     }
   }

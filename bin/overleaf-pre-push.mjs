@@ -18,14 +18,21 @@ export function isOverleafRemote(name, destination) {
 }
 
 export function pushApprovalReference(value) {
-  const text = String(value || '').trim()
+  // Accepts chat#<id>, #<id> and a bare <id>.
+  const text = String(value || '').trim().replace(/^#(?=\d+$)/, '')
   const reference = parseCanonicalEventReference(/^\d+$/.test(text) ? `chat#${text}` : text)
   return reference?.type === 'chat' && Number.isSafeInteger(reference.id) && reference.id > 0
     ? `chat#${reference.id}`
     : null
 }
 
-export function checkPushApproval(remote, destination, approval = process.env.TLDA_PUSH_APPROVAL_ID) {
+// The push's approval reference, under either name an agent may use:
+// TLDA_PUSH_APPROVAL_ID, or OVERLEAF_PUSH_APPROVED (the name bash-guard reads).
+export function pushApprovalFromEnv(env = process.env) {
+  return pushApprovalReference(env.TLDA_PUSH_APPROVAL_ID) || pushApprovalReference(env.OVERLEAF_PUSH_APPROVED)
+}
+
+export function checkPushApproval(remote, destination, approval = pushApprovalFromEnv()) {
   if (!remote || !destination) {
     console.error('Push refused: the approval hook requires Git pre-push remote and destination arguments.')
     return 1

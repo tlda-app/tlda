@@ -1,8 +1,20 @@
-#!/usr/bin/env node
-// gh for fenced agent shells: resolves the repository owner the command acts
-// on, mints a short-lived installation token of the agent App assigned to that
-// owner (shared/github-app.mjs), and runs the real gh with it in GH_TOKEN.
-// The token travels only in the child's environment, never in argv or output.
-import { main } from '../gh-shim.mjs'
-
-process.exitCode = await main(process.argv.slice(2))
+#!/bin/sh
+# gh, first on a fenced agent shell's PATH and linkable from elsewhere.
+# Outside a fence (TLDA_FENCED_SHELL unset) it execs the next gh on PATH with
+# arguments and environment untouched. Inside one, agent-launch/gh-shim.mjs
+# runs gh with an agent GitHub App token for the repository owner.
+if [ "${TLDA_FENCED_SHELL:-}" = 1 ]; then
+  exec node "$(dirname "$(realpath "$0")")/../gh-shim.mjs" "$@"
+fi
+set -f
+old_ifs=$IFS
+IFS=:
+for dir in $PATH; do
+  if [ -n "$dir" ] && [ -x "$dir/gh" ] && ! [ "$dir/gh" -ef "$0" ]; then
+    IFS=$old_ifs
+    set +f
+    exec "$dir/gh" "$@"
+  fi
+done
+echo "gh shim: no gh executable on PATH besides this shim ($0). PATH=$PATH" >&2
+exit 127

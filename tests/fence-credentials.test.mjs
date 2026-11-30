@@ -11,7 +11,8 @@ import path from 'node:path'
 import http from 'node:http'
 import { spawn, spawnSync } from 'node:child_process'
 import { fenceGitConfig, fenceLaunchEnv } from '../agent-launch/fence.mjs'
-import { commandOwner } from '../agent-launch/gh-shim.mjs'
+import { commandOwner, main as ghShim, SHIM_DIR } from '../agent-launch/gh-shim.mjs'
+import { appForOwner } from '../shared/github-app.mjs'
 import { credential as githubCredential } from '../bin/git-credential-github-app.mjs'
 import { credential as overleafCredential, gitPushAncestor } from '../bin/git-credential-overleaf.mjs'
 
@@ -54,6 +55,7 @@ test('fenceLaunchEnv points Git at the generated config and puts the gh shim fir
   const env = fenceLaunchEnv({ env: { PATH: '/usr/bin:/bin' }, existsSync: () => false })
   assert.equal(fs.readFileSync(env.GIT_CONFIG_GLOBAL, 'utf8'), fenceGitConfig())
   assert.equal(env.PATH.split(':')[0], path.join(root, 'agent-launch', 'fence-bin'))
+  assert.equal(env.TLDA_FENCED_SHELL, '1')
 })
 
 test('the GitHub helper chooses the App from the repository owner and answers nothing else', async () => {
@@ -75,6 +77,22 @@ test('the GitHub helper chooses the App from the repository owner and answers no
   for (const op of ['store', 'erase']) assert.equal(await githubCredential(op, 'protocol=https\nhost=github.com\npath=tlda-sandbox/tlda\n\n', { mint }), '')
 })
 
+test('qtm285 gets no GitHub credential: no agent shell may hold a token that can publish the course site', async () => {
+  assert.equal(appForOwner('qtm285'), null)
+  const mint = async () => assert.fail('no token may be minted for qtm285')
+  for (const repo of ['qtm285/qtm285.github.io.git', 'QTM285/pages-topology-test']) {
+    assert.equal(await githubCredential('get', `protocol=https\nhost=github.com\npath=${repo}\n\n`, { mint }), '')
+  }
+  const reports = []
+  const fake = fakeGh()
+  const status = await ghShim(['api', '/repos/qtm285/qtm285.github.io'], {
+    env: { TLDA_FENCED_SHELL: '1', PATH: fake.dir }, mint, run: fake.run, stderr: { write: m => reports.push(m) },
+  })
+  assert.equal(status, 0)
+  assert.equal(fake.calls[0].env.GH_TOKEN, undefined)
+  assert.match(reports.join(''), /owner qtm285 has no agent GitHub App/)
+})
+
 test('the Overleaf helper withholds the token from a push unless an approval reference is supplied', () => {
   const request = 'protocol=https\nhost=git.overleaf.com\n\n'
   const env = { OVERLEAF_TOKEN: dummy }
@@ -87,6 +105,11 @@ test('the Overleaf helper withholds the token from a push unless an approval ref
   assert.match(reports.pop(), /could not be read/)
   assert.equal(ask({ push: true, pid: 42 }, { TLDA_PUSH_APPROVAL_ID: 'please' }), '')
   assert.equal(ask({ push: true, pid: 42 }, { TLDA_PUSH_APPROVAL_ID: 'chat#123456' }), `username=git\npassword=${dummy}\n\n`)
+  // bash-guard's name and format work too.
+  for (const value of ['chat#123456', '#123456']) {
+    assert.equal(ask({ push: true, pid: 42 }, { OVERLEAF_PUSH_APPROVED: value }), `username=git\npassword=${dummy}\n\n`)
+  }
+  assert.equal(ask({ push: true, pid: 42 }, { OVERLEAF_PUSH_APPROVED: 'yes' }), '')
   assert.equal(reports.every(m => !m.includes(dummy)), true)
 })
 
@@ -118,6 +141,61 @@ fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(gitPushAncestor()) + '\
   const [fetch, push] = fs.readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line))
   assert.deepEqual(fetch, { push: false })
   assert.equal(push.push, true)
+})
+
+// A stand-in gh for the shim to find on PATH: records its argv and whether a
+// token reached it, and nothing else.
+function fakeGh() {
+  const dir = tmp()
+  const file = path.join(dir, 'gh')
+  fs.writeFileSync(file, `#!/bin/sh\nprintf 'args=%s\\n' "$*"\nprintf 'token=%s\\n' "\${GH_TOKEN:+set}"\nprintf 'marker=%s\\n' "\${SHIM_MARKER:-}"\n`, { mode: 0o755 })
+  const calls = []
+  return { dir, file, calls, run: (cmd, args, opts) => { calls.push({ cmd, args, env: opts.env }); return { status: 0 } } }
+}
+
+test('outside a fence the gh shim, even through a symlink, execs the next gh with argv and environment untouched', () => {
+  const fake = fakeGh()
+  const linkDir = tmp()
+  fs.symlinkSync(path.join(SHIM_DIR, 'gh'), path.join(linkDir, 'gh'))
+  const env = { HOME: os.homedir(), PATH: `${linkDir}:${SHIM_DIR}:${fake.dir}:/usr/bin:/bin`, SHIM_MARKER: 'kept' }
+  const args = ['api', '/repos/tlda-sandbox/tlda', '--jq', '.a b']
+  const result = spawnSync(path.join(linkDir, 'gh'), args, { encoding: 'utf8', env })
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.stdout, `args=${args.join(' ')}\ntoken=\nmarker=kept\n`)
+  assert.equal(result.stderr, '')
+  // No process in between: a shell that execs the shim ends up as gh itself,
+  // so gh reports the shell's own pid.
+  const pidDir = tmp()
+  fs.writeFileSync(path.join(pidDir, 'gh'), '#!/bin/sh\necho "$$"\n', { mode: 0o755 })
+  const pid = spawnSync('/bin/sh', ['-c', `echo "$$"; exec ${JSON.stringify(path.join(linkDir, 'gh'))} x`], {
+    encoding: 'utf8', env: { HOME: os.homedir(), PATH: `${linkDir}:${pidDir}:/usr/bin:/bin` },
+  })
+  assert.equal(pid.status, 0, pid.stderr)
+  const [shellPid, ghPid] = pid.stdout.trim().split('\n')
+  assert.equal(ghPid, shellPid)
+})
+
+test('inside a fence the gh shim hands the real gh an App token for a mapped owner and none otherwise', async () => {
+  const minted = []
+  const mint = async owner => { minted.push(owner); return { token: dummy } }
+  const fake = fakeGh()
+  const env = { TLDA_FENCED_SHELL: '1', PATH: `${SHIM_DIR}:${fake.dir}` }
+  assert.equal(await ghShim(['pr', 'list', '-R', 'tlda-sandbox/tlda'], { env, mint, run: fake.run, stderr: { write: () => {} } }), 0)
+  assert.equal(fake.calls[0].cmd, fake.file)
+  assert.deepEqual(fake.calls[0].args, ['pr', 'list', '-R', 'tlda-sandbox/tlda'])
+  assert.equal(fake.calls[0].env.GH_TOKEN, dummy)
+  assert.deepEqual(minted, ['tlda-sandbox'])
+  // Outside a fence the in-process path mints nothing either.
+  assert.equal(await ghShim(['pr', 'list', '-R', 'tlda-sandbox/tlda'], { env: { PATH: fake.dir }, mint, run: fake.run }), 0)
+  assert.equal(fake.calls[1].env.GH_TOKEN, undefined)
+  assert.deepEqual(minted, ['tlda-sandbox'])
+  // The real fenced process: an owner with no App gets gh without a token and one note.
+  const result = spawnSync(path.join(SHIM_DIR, 'gh'), ['api', '/repos/tlda-app/tlda'], {
+    encoding: 'utf8', env: { HOME: os.homedir(), TLDA_FENCED_SHELL: '1', PATH: `${SHIM_DIR}:${fake.dir}:${process.env.PATH}` },
+  })
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.stdout, 'args=api /repos/tlda-app/tlda\ntoken=\nmarker=\n')
+  assert.match(result.stderr, /owner tlda-app has no agent GitHub App/)
 })
 
 test('gh shim resolves the owner from --repo, GH_REPO, an api path, then the remotes gh would pick', () => {
@@ -181,6 +259,17 @@ test('live: a fenced ls-remote authenticates to Overleaf and each owner\'s priva
   }
 })
 
+test('live: the fenced gh shim reaches a private repository with an App token', { skip: !live && 'set TLDA_LIVE_CREDENTIALS=1' }, () => {
+  const env = { ...process.env, ...fenceLaunchEnv() }
+  delete env.GH_TOKEN; delete env.GITHUB_TOKEN
+  const ok = spawnSync('gh', ['api', '/repos/tlda-sandbox/tlda', '--jq', '.private'], { encoding: 'utf8', env })
+  assert.equal(ok.status, 0, ok.stderr)
+  assert.equal(ok.stdout.trim(), 'true')
+  // Control: the same command outside a fence has no token.
+  const outside = spawnSync('gh', ['api', '/repos/tlda-sandbox/tlda', '--jq', '.private'], { encoding: 'utf8', env: { ...env, TLDA_FENCED_SHELL: '' } })
+  assert.notEqual(outside.status, 0)
+})
+
 test('live: an unapproved Overleaf push is refused before Overleaf sees a credential', { skip: !live && 'set TLDA_LIVE_CREDENTIALS=1' }, () => {
   // A project id that does not exist: even a broken refusal cannot change a paper.
   const url = 'https://git.overleaf.com/000000000000000000000000'
@@ -189,6 +278,7 @@ test('live: an unapproved Overleaf push is refused before Overleaf sees a creden
   spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'x'])
   const env = { ...gitEnv(fenceLaunchEnv().GIT_CONFIG_GLOBAL) }
   delete env.TLDA_PUSH_APPROVAL_ID
+  delete env.OVERLEAF_PUSH_APPROVED
   const push = spawnSync('git', ['-C', dir, 'push', url, 'HEAD:refs/heads/master'], { encoding: 'utf8', env })
   assert.notEqual(push.status, 0)
   assert.match(push.stderr, /Overleaf credential withheld: this request serves a push/)

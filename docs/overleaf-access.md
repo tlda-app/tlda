@@ -41,12 +41,19 @@ A fenced agent shell's global Git configuration (`GIT_CONFIG_GLOBAL`, written by
 `git ls-remote` to Overleaf need no command-local options there. The same file
 sends `https://github.com` requests to `bin/git-credential-github-app.mjs`, which
 answers with a short-lived installation token of the agent App assigned to the
-repository owner (`shared/github-app.mjs`).
+repository owner (`shared/github-app.mjs`). No App is assigned to `qtm285`:
+publishing the live course site needs Skip's word, so a fenced shell never holds
+a token that can push there.
+
+`agent-launch/fence-bin/gh` is first on a fenced shell's PATH. With
+`TLDA_FENCED_SHELL=1` it runs gh with the same per-owner App token in `GH_TOKEN`;
+elsewhere it execs the next `gh` on PATH with arguments and environment untouched.
 
 Overleaf is fetch-only for agents. Git sends a credential helper the same request
 for a fetch and a push, so the adapter reads the Git process that started the
 transport and withholds the credential from a push unless `TLDA_PUSH_APPROVAL_ID`
-carries a chat reference, the same reference the pre-push hook requires. If the
+or `OVERLEAF_PUSH_APPROVED` carries a chat reference, the same reference the
+pre-push hook requires. If the
 process ancestry cannot be read, it withholds the credential.
 
 For an already authorized operation using the adapter, use this command-local route, replacing

@@ -16,8 +16,9 @@ The reference belongs to the push, not its commits:
 TLDA_PUSH_APPROVAL_ID='chat#<approval-message-id>' git push overleaf
 ```
 
-Replace the placeholder with the id of the actual approval. A positive numeric
-id is also accepted. Do not export a default reference in a shell profile.
+Replace the placeholder with the id of the actual approval. `#<id>` and a
+positive numeric id are also accepted, and so is the same reference in
+`OVERLEAF_PUSH_APPROVED`, the name the agent command guard reads. Do not export a default reference in a shell profile.
 The helper checks reference syntax, not the message's existence or meaning;
 forgery, reuse and approval of individual commits are outside its scope.
 

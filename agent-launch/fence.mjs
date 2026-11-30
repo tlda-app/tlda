@@ -397,6 +397,8 @@ export function fenceLaunchEnv({ env = process.env, existsSync = fs.existsSync, 
     GIT_CONFIG_GLOBAL: writeFenceGitConfig(gitConfig),
     GIT_CONFIG_NOSYSTEM: '1',
     XDG_CONFIG_HOME: xdgConfig,
+    // Tells the gh shim it is in a fenced shell; elsewhere it runs gh untouched.
+    TLDA_FENCED_SHELL: '1',
   }
   // The gh shim goes first so `gh` gets an agent App token.
   const homebrewGit = '/opt/homebrew/bin/git'

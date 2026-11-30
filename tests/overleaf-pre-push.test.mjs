@@ -32,7 +32,7 @@ test('remote and reference recognition, without contacting any service', () => {
 test('real local git pushes refuse missing approval and preserve existing hooks and primary tracking', t => {
   const root = mkdtempSync(path.join(tmpdir(), 'tlda-overleaf-approval-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_') && key !== 'TLDA_PUSH_APPROVAL_ID'))
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_') && key !== 'TLDA_PUSH_APPROVAL_ID' && key !== 'OVERLEAF_PUSH_APPROVED'))
   Object.assign(env, { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0' })
   const repo = path.join(root, 'paper')
   const run = (cwd, args, extra = {}) => {
@@ -122,5 +122,17 @@ test('real local git pushes refuse missing approval and preserve existing hooks 
   assert.equal(readFileSync(stdinLog, 'utf8'), `refs/heads/main ${secondHead} refs/heads/main ${head}\n`)
   assert.deepEqual([git('config', 'branch.main.remote'), git('config', 'branch.main.merge')], ['origin', 'refs/heads/main'])
   outcomes.push({ action: 'explicit reference plus existing hook refusal', exit: existingDenied.status, remoteUnchanged: true, existingHookBytesUnchanged: true })
+  rmSync(refuse)
+  // bash-guard's variable and format are accepted too; its malformed values are not.
+  for (const approval of ['yes', 'chat#', 'report#12345']) {
+    const refused = run(repo, ['push', 'overleaf', 'main'], { OVERLEAF_PUSH_APPROVED: approval })
+    assert.notEqual(refused.status, 0)
+    assert.equal(targetHead('overleaf').stdout.trim(), head)
+  }
+  // Deliberately fabricated syntax control on a local remote, as above.
+  const guardNamed = run(repo, ['push', 'overleaf', 'main'], { OVERLEAF_PUSH_APPROVED: '#12345' })
+  assert.equal(guardNamed.status, 0, guardNamed.stderr)
+  assert.equal(targetHead('overleaf').stdout.trim(), secondHead)
+  outcomes.push({ action: 'overleaf push with OVERLEAF_PUSH_APPROVED=#<id>', exit: guardNamed.status })
   t.diagnostic(JSON.stringify({ surface: 'real git push to disposable local bare remotes only', outcomes }))
 })

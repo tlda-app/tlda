@@ -10,8 +10,10 @@ import path from 'node:path'
 import { homedir } from 'node:os'
 import { createSign } from 'node:crypto'
 
+// qtm285 (classroom-agents) is deliberately absent: publishing to the live
+// course site needs Skip's word, so no agent shell may hold a token that can
+// push there.
 export const OWNER_APPS = Object.freeze({
-  'qtm285': 'classroom-agents',
   'tlda-labs': 'tlda-labs-agents',
   'davidahirshberg': 'davidahirshberg-agents',
   'tlda-sandbox': 'tlda-sandbox',

@@ -1,12 +1,17 @@
-// The fenced-shell gh shim (agent-launch/fence-bin/gh). See that file.
+// gh for fenced agent shells, run by agent-launch/fence-bin/gh when
+// TLDA_FENCED_SHELL=1: resolves the repository owner the command acts on,
+// mints a short-lived installation token of the agent App assigned to that
+// owner (shared/github-app.mjs), and runs the real gh with it in GH_TOKEN.
+// The token travels only in the child's environment, never in argv or output.
 import fs from 'node:fs'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { constants as osConstants } from 'node:os'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { appForOwner, githubOwner, installationToken, OWNER_APPS } from '../shared/github-app.mjs'
 
 export const SHIM_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fence-bin')
+const SHIM = path.join(SHIM_DIR, 'gh')
 
 function repoOwner(value) {
   // gh accepts OWNER/REPO, HOST/OWNER/REPO and URLs.
@@ -63,13 +68,15 @@ export function commandOwner(args, { env = process.env, cwd = process.cwd(), run
   return apiOwner(args) || remoteOwner(cwd, run)
 }
 
+// The first gh on PATH that is not this shim, by file identity, so a symlink
+// to the shim (~/.claude/bin/gh) is skipped too.
 export function realGh(env = process.env) {
-  const shim = fs.realpathSync(SHIM_DIR)
+  const shim = fs.realpathSync(SHIM)
   for (const dir of String(env.PATH || '').split(path.delimiter)) {
     if (!dir) continue
     const candidate = path.join(dir, 'gh')
     try {
-      if (fs.realpathSync(dir) === shim) continue
+      if (fs.realpathSync(candidate) === shim) continue
       fs.accessSync(candidate, fs.constants.X_OK)
       return candidate
     } catch (error) {
@@ -87,7 +94,7 @@ export async function main(args, { env = process.env, cwd = process.cwd(), run =
     return 127
   }
   const childEnv = { ...env }
-  if (!env.GH_TOKEN && !env.GITHUB_TOKEN) {
+  if (env.TLDA_FENCED_SHELL === '1' && !env.GH_TOKEN && !env.GITHUB_TOKEN) {
     const owner = commandOwner(args, { env, cwd, run })
     if (owner && appForOwner(owner)) {
       try {
@@ -107,4 +114,8 @@ export async function main(args, { env = process.env, cwd = process.cwd(), run =
   }
   if (result.signal) return 128 + (osConstants.signals[result.signal] || 0)
   return result.status ?? 1
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.exitCode = await main(process.argv.slice(2))
 }
