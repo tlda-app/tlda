@@ -15,6 +15,19 @@ Push `main` by name, not `HEAD`: the shared checkout is often on a feature
 branch, and `HEAD` would deploy that branch's tip. The hook refuses any sha that
 is not canonical `main`.
 
+## Before you deploy
+
+- **Deploy only when the person working in the app has been idle for 15 minutes
+  or more.** Judge it by their presence (the roster's last-input time), not by
+  how quiet the chat looks. A deploy restarts the served app and the machine
+  daemon. For several minutes afterwards the stores are cold, and fleet search
+  and daemon RPCs can time out while they refill, which stalls the person's
+  open session.
+- **Deploy through one deployer.** Two agents pushing independently cannot
+  check each other's timing or each other's restarts.
+- Read `/api/build-info` and `/api/health` after the push, and confirm the
+  machine daemon reports the pushed sha, as described under Verify.
+
 ## Teaching-time refusal
 
 The guarded receive hooks read one deployment-owned schedule at
