@@ -176,7 +176,8 @@ for (const { device, snapshot } of pending) {
       const box = await locator.boundingBox()
       if (!box) return false
       const centre = box.y + box.height / 2
-      if (centre > height * 0.2 && centre < height * 0.8 && box.x >= 0 && box.x + box.width <= width) return true
+      // On screen: wholly inside the viewport, clear of its top and bottom edges.
+      if (box.y >= height * 0.05 && box.y + box.height <= height * 0.95 && box.x >= 0 && box.x + box.width <= width) return true
       await page.mouse.move(width / 2, height / 2)
       await page.mouse.wheel(0, Math.max(-600, Math.min(600, centre - height / 2)))
       await settle(120)
@@ -244,7 +245,11 @@ for (const { device, snapshot } of pending) {
       const range = want && `${want.start}–${want.end}`
       const markedRange = shown?.marked.length ? `${shown.marked[0]}–${shown.marked.at(-1)}` : null
       const linesMatchFile = shown ? JSON.stringify(shown.lines) === JSON.stringify(expectedLines) : false
-      row.source = { pass: !!(want && shown && shown.heading === name && shown.where?.startsWith(`${path}, lines ${range} · `)
+      // The card is headed by the claim's printed name when the paper gives
+      // one, and by the file otherwise (src/classroom/paperLeanSource.tsx).
+      const printed = references[label]?.name
+      const header = printed ? { heading: printed, where: `${path}, lines ${range} · ` } : { heading: path, where: `Lines ${range} · ` }
+      row.source = { pass: !!(want && shown && shown.heading === header.heading && shown.where?.startsWith(header.where)
         && markedRange === range && shown.marked.length === want.end - want.start + 1 && linesMatchFile),
         expected: want && `${path}, lines ${range}`, heading: shown?.heading, where: shown?.where, markedRange, linesMatchFile }
 
