@@ -90,7 +90,9 @@ const READING = /<metadata id="tlda-lean-reading">([^<]*)<\/metadata>/
 const unescapeXml = text => text.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&quot;', '"').replaceAll('&apos;', "'").replaceAll('&amp;', '&')
 function markedLines(text, label, recorded) {
   const lines = text.replace(/\n$/, '').split('\n')
-  if (!recorded || MARKER.exec(lines[recorded.start - 1] || '')?.[1] !== label || recorded.end < recorded.start || recorded.end > lines.length) return null
+  // A marker may qualify the label with its target ("appendix/lem:x").
+  const written = MARKER.exec(lines[recorded?.start - 1] || '')?.[1]
+  if (!recorded || !(written === label || written?.endsWith(`/${label}`)) || recorded.end < recorded.start || recorded.end > lines.length) return null
   return recorded
 }
 
