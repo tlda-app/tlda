@@ -407,9 +407,12 @@ export function classifyFleetComposerTrafficMode(filter, trafficMode, humanLabel
   return 'custom'
 }
 
+// Tap order follows the rail left to right: Chat only, DM, DM tools, All.
 export function nextFleetComposerTrafficMode(currentMode) {
+  if (currentMode === 'dm-chat') return 'dm-quiet'
   if (currentMode === 'dm-quiet') return 'dm'
   if (currentMode === 'dm') return 'agent'
+  if (currentMode === 'agent') return 'dm-chat'
   return 'dm-quiet'
 }
 

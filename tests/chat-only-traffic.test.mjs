@@ -82,10 +82,10 @@ test('the rail classifies chat only and leaves the existing modes as they were',
   assert.deepEqual(filterForFleetComposerTrafficMode('dm-chat', 'skip', 'astra'), dmFilter)
 })
 
-test('the tap cycle over the existing modes is unchanged', () => {
+test('a tap cycles through Chat only too, in rail order', () => {
   assert.equal(nextFleetComposerTrafficMode('dm-quiet'), 'dm')
   assert.equal(nextFleetComposerTrafficMode('dm'), 'agent')
-  assert.equal(nextFleetComposerTrafficMode('agent'), 'dm-quiet')
+  assert.equal(nextFleetComposerTrafficMode('agent'), 'dm-chat')
   assert.equal(nextFleetComposerTrafficMode('custom'), 'dm-quiet')
   assert.equal(nextFleetComposerTrafficMode('dm-chat'), 'dm-quiet')
 })
