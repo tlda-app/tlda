@@ -339,6 +339,11 @@ test('retained TeX opens in the workspace HUD and Follow leaves Vim in control o
       const { backgroundColor, backdropFilter } = getComputedStyle(el)
       return [backgroundColor, backdropFilter]
     }), ['rgba(0, 0, 0, 0)', 'none'])
+    const edge = el => {
+      const { borderTopWidth, borderTopStyle, borderTopColor, borderTopLeftRadius } = getComputedStyle(el)
+      return [borderTopWidth, borderTopStyle, borderTopColor, borderTopLeftRadius]
+    }
+    assert.deepEqual(await library.evaluate(edge), await panel.evaluate(edge))
   } finally {
     await browser.close()
     canvas.close()
