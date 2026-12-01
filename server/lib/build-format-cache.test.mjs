@@ -96,3 +96,26 @@ test('a changed .aux that \\externaldocument read during the dump invalidates th
   assert.ok(!logs.includes('Using cached format'), JSON.stringify(logs))
   assert.ok(logs.some(l => l.startsWith('Format built in')), JSON.stringify(logs))
 })
+
+// On a cold build-cache the first xr pass dumps the format before the sibling
+// target has written its .aux, so \externaldocument finds whatever stale copy
+// sits in the source dir. Once the build dir holds the fresh .aux it comes
+// first on TEXINPUTS; a format keyed only on the stale file's content would be
+// reused for good, since that file never changes (idiosyncratic-randomization
+// tracks a stale supplementary_appendix.aux at its root).
+test('a file that now precedes a recorded input on TEXINPUTS invalidates the cached format', { skip: !PDFLATEX && 'no pdflatex' }, async t => {
+  const { srcDir, root, build } = paper(t)
+  writeFileSync(join(srcDir, 'main.tex'), '\\documentclass{article}\n\\usepackage{xr}\n\\externaldocument[s:]{supp}\n\\begin{document}\n\\ref{s:x}\n\\end{document}\n')
+  writeFileSync(join(srcDir, 'supp.aux'), '\\newlabel{x}{{9}{1}}\n')
+  let logs = await build()
+  assert.ok(logs.some(l => l.startsWith('Format built in')), JSON.stringify(logs))
+  assert.ok((await build()).includes('Using cached format'), 'control: an unchanged search path reuses the format')
+
+  mkdirSync(join(root, 'build-cache'), { recursive: true })
+  writeFileSync(join(root, 'build-cache', 'supp.aux'), '\\newlabel{x}{{2}{1}}\n')
+  logs = await build()
+  assert.ok(!logs.includes('Using cached format'), JSON.stringify(logs))
+  assert.ok(logs.some(l => l.startsWith('Rebuilding format: ') && l.includes('supp.aux')), JSON.stringify(logs))
+  assert.ok(logs.some(l => l.startsWith('Format built in')), JSON.stringify(logs))
+  assert.ok((await build()).includes('Using cached format'), 'the rebuilt format, keyed on the build dir copy, is reused')
+})

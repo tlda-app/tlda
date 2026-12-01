@@ -828,6 +828,30 @@ function formatInputs(flsPath, { srcDir, buildDir, fmtBase }) {
   return [...inputs.values()]
 }
 
+// A recorded source input that another file would now hide on the dump's
+// search path (cwd and TEXINPUTS: buildDir, texDir, srcDir). The .fls records
+// where a name resolved, not the name, so try each name the file could have
+// been asked for -- relative to srcDir, or to texDir when it lies under it --
+// in every directory ahead of the one that would have found it under that
+// name. The content key cannot see this: the hidden file is unchanged, and
+// what the dump would read now is a different file. Returns a description of
+// the first such input, or null.
+function shadowedFormatInput(inputs, { srcDir, texDir, buildDir }) {
+  const texRel = relative(srcDir, texDir)
+  for (const { root, path } of inputs) {
+    if (root !== 'source') continue
+    const found = join(srcDir, path)
+    const candidates = [join(buildDir, path), join(texDir, path)]
+    if (texRel && !texRel.startsWith('..') && path.startsWith(`${texRel}/`)) {
+      candidates.push(join(buildDir, path.slice(texRel.length + 1)))
+    }
+    for (const candidate of candidates) {
+      if (candidate !== found && existsSync(candidate)) return `${candidate} now precedes recorded input ${path} on TEXINPUTS`
+    }
+  }
+  return null
+}
+
 async function ensureFormat(ctx) {
   const { srcDir, buildDir, projDir, texBase, texDir, addLog, run } = ctx
   const cacheDir = join(projDir, 'build-cache')
@@ -855,8 +879,11 @@ async function ensureFormat(ctx) {
   }
   if (cached && Array.isArray(cached.inputs) && existsSync(fmtFile)) {
     const current = formatCacheKey(preamble, { srcDir, buildDir }, cached.inputs)
+    const shadowed = current.unreadable ? null : shadowedFormatInput(cached.inputs, { srcDir, texDir, buildDir })
     if (current.unreadable) {
       addLog(`Rebuilding format: recorded preamble input ${current.unreadable} cannot be read`)
+    } else if (shadowed) {
+      addLog(`Rebuilding format: ${shadowed}`)
     } else if (current.key === cached.key) {
       cpSync(fmtFile, join(buildDir, `${fmtBase}.fmt`))
       addLog('Using cached format')
