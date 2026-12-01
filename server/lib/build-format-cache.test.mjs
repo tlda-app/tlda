@@ -20,7 +20,7 @@ function realPdflatex() {
 const PDFLATEX = realPdflatex()
 
 // A paper whose preamble reads two source files: a class beside it and an
-// \input from the source dir (survival-response and idiosyncratic-randomization).
+// \input from the source dir (two real papers).
 function paper(t) {
   const root = mkdtempSync(join(tmpdir(), 'tlda-fmt-cache-'))
   setBuildReporter({ broadcastSignal() {} })
@@ -81,7 +81,7 @@ test('editing a file the preamble read invalidates the cached format; editing on
 
 // Another target's .aux reaches this target's build dir from the shared
 // build-cache, and \externaldocument reads it during the dump, so its labels
-// are baked into the format (idiosyncratic-randomization's manuscript).
+// are baked into the format (a real paper's manuscript).
 test('a changed .aux that \\externaldocument read during the dump invalidates the cached format', { skip: !PDFLATEX && 'no pdflatex' }, async t => {
   const { srcDir, root, build } = paper(t)
   writeFileSync(join(srcDir, 'main.tex'), '\\documentclass{article}\n\\usepackage{xr}\n\\externaldocument[s:]{supp}\n\\begin{document}\n\\ref{s:x}\n\\end{document}\n')
@@ -101,7 +101,7 @@ test('a changed .aux that \\externaldocument read during the dump invalidates th
 // target has written its .aux, so \externaldocument finds whatever stale copy
 // sits in the source dir. Once the build dir holds the fresh .aux it comes
 // first on TEXINPUTS; a format keyed only on the stale file's content would be
-// reused for good, since that file never changes (idiosyncratic-randomization
+// reused for good, since that file never changes (a real paper
 // tracks a stale supplementary_appendix.aux at its root).
 test('a file that now precedes a recorded input on TEXINPUTS invalidates the cached format', { skip: !PDFLATEX && 'no pdflatex' }, async t => {
   const { srcDir, root, build } = paper(t)

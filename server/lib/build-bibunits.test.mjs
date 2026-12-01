@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { compileLaTeX, setBuildReporter } from './build-runner.mjs'
 
-// A bibunits paper (survival-response's arXiv_v2.tex): the main .aux names no
+// A bibunits paper (a real paper's main file): the main .aux names no
 // \bibdata, and bu1.aux and bu2.aux each name their own. BibTeX on the main
 // file alone fails and leaves every citation undefined.
 test('a bibunits document runs BibTeX on each unit, and the main file naming no \\bibdata is not a failure', async t => {

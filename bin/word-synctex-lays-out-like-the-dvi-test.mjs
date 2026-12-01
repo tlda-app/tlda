@@ -6,7 +6,7 @@
 //   stale .bbl     -- the word compile found a stale <texBase>.bbl in the
 //                     source dir instead of the build's fresh one, and set the
 //                     manuscript 2 pages longer than its DVI from the
-//                     references on (idiosyncratic-randomization: 56 vs 54).
+//                     references on (a real two-target paper: 56 vs 54).
 //   no format      -- when the preamble format could not be built, the target
 //                     compiled through the PRETEX wrapper but the word compile
 //                     ran the bare .tex: no draft graphics, no .bb rules, and
