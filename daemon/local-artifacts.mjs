@@ -22,7 +22,9 @@ export function createLocalArtifacts({ getServerUrl, getFleetServerUrl, resolveA
     assertChatAttachmentPathAllowed(abs)
     const stat = await fs.promises.stat(abs)
     if (!stat.isFile()) throw new Error(`Document is not a file: ${abs}`)
-    return { text: await fs.promises.readFile(abs, 'utf8') }
+    // `path` is where the file was found, so a server can tell a file of a
+    // bound checkout from the sender's own.
+    return { text: await fs.promises.readFile(abs, 'utf8'), path: abs }
   }
 
   async function resolveFile({ path: filePath, cwd, server_url }) {

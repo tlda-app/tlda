@@ -31,7 +31,7 @@ test('owning daemon reads shared text relative to the routed agent cwd', async (
     })
     assert.deepEqual(
       await artifacts.handlers['read-document-text']({ agent_id: 'fleet:owner', path: 'note.md' }),
-      { text: 'daemon-owned spectral note' },
+      { text: 'daemon-owned spectral note', path: join(cwd, 'note.md') },
     )
     await assert.rejects(
       artifacts.handlers['read-document-text']({ agent_id: 'fleet:other', path: 'note.md' }),
@@ -82,7 +82,7 @@ test('a person\'s path is read without an agent cwd only when it is absolute', a
       getFleetServerUrl: () => 'http://unused',
       resolveAgentCwd: () => null,
     })
-    assert.deepEqual(await artifacts.handlers['read-document-text']({ path: join(dir, 'todo.md') }), { text: 'person todo' })
+    assert.deepEqual(await artifacts.handlers['read-document-text']({ path: join(dir, 'todo.md') }), { text: 'person todo', path: join(dir, 'todo.md') })
     await assert.rejects(artifacts.handlers['read-document-text']({ path: 'todo.md' }), /not an absolute path/)
   } finally {
     rmSync(dir, { recursive: true, force: true })

@@ -868,7 +868,10 @@ async function readMessageDocument(req, body) {
       ? await readHumanMessagePath({ fleetStore, sendDaemonEphemeral, daemonConnections: req.app?.locals?.daemonConnections, resolveSpawnMachine, sender, machine: event.metadata?.context?.machine, path: filePath })
       : await readSharedDocumentThroughOwner({ fleetStore, sendDaemonEphemeral, document: { authorId: event.from, path: filePath } })
     if (typeof read?.text !== 'string') throw new Error('the sender did not return readable text')
-    return { eventId, filePath, text: read.text }
+    // Where the sender's daemon found the file. Absent from a daemon that
+    // predates reporting it.
+    const resolvedPath = typeof read.path === 'string' && read.path.startsWith('/') ? read.path : null
+    return { eventId, filePath, text: read.text, resolvedPath }
   } catch (error) {
     if (error.status) throw error
     const status = error.code === 'NO_ROUTE' ? 404 : 502
@@ -881,8 +884,7 @@ async function readMessageDocument(req, body) {
 // shared project's bytes, a bound checkout, an upload) and ahead of the
 // viewed project's accepted source — when the sender's copy cannot be read,
 // that failure is the answer, never a different project's bytes.
-async function addClickedMessageDocument(req, name, body) {
-  const read = await readMessageDocument(req, body)
+async function addClickedMessageDocument(req, name, body, read) {
   if (!read) return null
   const relative = read.filePath.replace(/\\/g, '/').replace(/^(\.\/)+/, '')
   if (!relative || relative.startsWith('/') || relative.split('/').some(part => !part || part === '..' || part.startsWith('.')) || !/\.(md|markdown)$/i.test(relative)) {
@@ -1061,12 +1063,19 @@ router.post('/:name/parts', requireOperatorWrite, async (req, res) => {
     }
     // Once the checkout identifies the file, a failed submission is an error;
     // falling back to the upload would silently replace the reader's source.
-    const local = await submitClickedProjectFile(req, name, req.body?.sourcePath)
+    let local = await submitClickedProjectFile(req, name, req.body?.sourcePath)
+    const message = local || req.body?.sourceUrl ? null : await readMessageDocument(req, req.body)
+    // A path the sender wrote relative to its own directory can name a file of
+    // this project's own checkout. Then that file is the document, opened live,
+    // not the sender's bytes filed again under the path as written: 2026-12-01,
+    // a wireframe named from the course root was filed into its own project as
+    // `_projects/<project>/notes/wireframe.md`, a second, frozen copy.
+    if (message?.resolvedPath) local = await submitClickedProjectFile(req, name, message.resolvedPath)
     const filed = (local
       ? null
       : req.body?.sourceUrl
         ? await addClickedAttachment(req, name, req.body)
-        : (await addClickedMessageDocument(req, name, req.body)) || await findAcceptedBranchMarkdown(name, req.body?.sourcePath))
+        : (await addClickedMessageDocument(req, name, req.body, message)) || await findAcceptedBranchMarkdown(name, req.body?.sourcePath))
     const projectPath = local?.path || filed.projectPath
     if (filed) {
       // Checkout adoption declares its document through the owning daemon.

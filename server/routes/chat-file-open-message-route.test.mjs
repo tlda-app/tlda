@@ -10,12 +10,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import projectRoutes from './projects.mjs'
-import { closeProjectStore, initProjectStore, projectPartsRoot, readProjectPartsManifest, sourceDir, sourceLifecycleStore } from '../lib/project-store.mjs'
+import { closeProjectStore, initProjectStore, projectPartsRoot, readProject, readProjectPartsManifest, sourceDir, sourceLifecycleStore, updateProject } from '../lib/project-store.mjs'
 
 const SENDER_BYTES = '# Sender notes\n\nas written in the sender checkout.\n'
 const EVENT_ID = 7
 
-async function withPartsServer({ sender, machine = null, namedPath = 'notes/shared.md' }, fn) {
+async function withPartsServer({ sender, machine = null, namedPath = 'notes/shared.md', readPath = null, checkout = null }, fn) {
   const root = mkdtempSync(join(tmpdir(), 'tlda-chat-file-open-'))
   const app = express()
   app.use(express.json())
@@ -31,7 +31,28 @@ async function withPartsServer({ sender, machine = null, namedPath = 'notes/shar
     getAgentDaemonRoute: async () => ({ daemon_key: 'owner:test' }),
     liveHumans: async () => [],
   }
-  app.locals.sendDaemonEphemeral = async (key, op, params) => { reads.push({ key, op, params }); return { text: SENDER_BYTES } }
+  app.locals.sendDaemonEphemeral = async (key, op, params) => { reads.push({ key, op, params }); return { text: SENDER_BYTES, ...(readPath ? { path: readPath } : {}) } }
+  // The project's bound checkout, as adoptClickedSourceDocument answers for it:
+  // a path inside `checkout.root` is that checkout's file, adopted under its
+  // project-relative path with the checkout's own bytes; anything else is not.
+  const adoptions = []
+  if (checkout) {
+    app.locals.adoptClickedSourceDocument = async (project, path) => {
+      adoptions.push({ project, path })
+      if (!path.startsWith(`${checkout.root}/`)) return null
+      const relative = path.slice(checkout.root.length + 1)
+      const dest = join(sourceDir(project), relative)
+      mkdirSync(dirname(dest), { recursive: true })
+      writeFileSync(dest, checkout.bytes)
+      const git = await (await sourceLifecycleStore(project)).gitRepository()
+      const head = await git.head(project)
+      const revision = await git.acceptRevision({ project, parent: head, files: [{ path: relative, content: checkout.bytes }] })
+      await git.advanceHead(project, revision, head)
+      const current = await readProject(project)
+      await updateProject(project, { documentRoots: [...(current.documentRoots || []), { path: relative, format: 'markdown' }] })
+      return { tracked: true, path: relative, wasTracked: true, submission: { ok: true, revision } }
+    }
+  }
   app.locals.daemonConnections = new Map(machine ? [[`${machine}:test`, { _machineId: machine, readyState: 1 }]] : [])
   // The room daemon's half, honestly: the bytes land in project source and the
   // lifecycle advances past a real revision holding them.
@@ -60,7 +81,7 @@ async function withPartsServer({ sender, machine = null, namedPath = 'notes/shar
       body: JSON.stringify({ name: 'recovered', mainFile: 'main.md', format: 'markdown' }),
     })
     assert.equal(created.status, 201)
-    await fn(base, { submissions, reads })
+    await fn(base, { submissions, reads, adoptions })
   } finally {
     if (server.listening) await new Promise(resolve => server.close(resolve))
     await closeProjectStore()
@@ -151,5 +172,46 @@ test('an absolute human-message preview uses the named path and the sending mach
     const part = (await readProjectPartsManifest('recovered')).parts.find(row => row.id === result.partId)
     assert.equal(readFileSync(join(projectPartsRoot('recovered'), part.path), 'utf8'), SENDER_BYTES)
     assert.deepEqual(submissions, [])
+  })
+})
+
+// 2026-12-01: an agent working in the course repository named a project's
+// wireframe by its path from there, `_projects/<project>/notes/wireframe.md`.
+// Clicking the chip inside that project filed the agent's bytes under that path:
+// a second, frozen copy that never showed the wireframe's later edits. A file
+// the project's own checkout holds is that project's document, opened live.
+test('a message path that resolves into the project checkout opens that live file, not a copy', async () => {
+  const checkout = { root: '/fixture/course/_projects/recovered', bytes: '# Wireframe\n\nthe checkout copy, edited since.\n' }
+  await withPartsServer({
+    sender: agent,
+    namedPath: '_projects/recovered/notes/wireframe.md',
+    readPath: `${checkout.root}/notes/wireframe.md`,
+    checkout,
+  }, async (base, { submissions, adoptions }) => {
+    const response = await fetch(`${base}/recovered/parts`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sourcePath: '_projects/recovered/notes/wireframe.md', event: EVENT_ID }),
+    })
+    const result = await response.json()
+    assert.equal(response.status, 200, JSON.stringify(result))
+    assert.deepEqual(adoptions, [{ project: 'recovered', path: `${checkout.root}/notes/wireframe.md` }])
+    assert.equal(result.outputFile, 'notes/wireframe.html', 'the project-relative document, not the sender-relative path')
+    assert.deepEqual(submissions, [], 'the sender bytes are not filed')
+    const roots = (await readProject('recovered')).documentRoots.map(root => root.path ?? root)
+    assert.ok(!roots.some(path => path.startsWith('_projects/')), `no sender-relative root: ${JSON.stringify(roots)}`)
+  })
+})
+
+test('a message path outside every checkout of the project still files the sender bytes', async () => {
+  const checkout = { root: '/fixture/course/_projects/recovered', bytes: 'unused' }
+  await withPartsServer({ sender: agent, readPath: '/fixture/elsewhere/notes/shared.md', checkout }, async (base, { submissions, adoptions }) => {
+    const response = await fetch(`${base}/recovered/parts`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sourcePath: 'notes/shared.md', event: EVENT_ID }),
+    })
+    assert.equal(response.status, 200)
+    assert.equal(adoptions.length, 1)
+    assert.equal(submissions.length, 1)
+    assert.equal(submissions[0].payload.files[0].content, SENDER_BYTES)
   })
 })
