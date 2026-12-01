@@ -7384,6 +7384,14 @@ app.use('/docs', async (req, res, next) => {
           const sourceBytes = await fs.promises.readFile(join(column.sourceRoot, column.sourceFile))
           const source = sourceBytes.toString('utf8')
           markdownTiming.mark()
+          if (column.format === 'tex-source') {
+            // A TeX root this project's build does not compile: its live source.
+            const { renderUnbuiltSourceHtml } = await import('./lib/unbuilt-source-page.mjs')
+            const html = injectBridge(renderUnbuiltSourceHtml({ source, title: column.title, sourceFile: column.sourceFile, builder: column.builder }), `/docs/${name}/`)
+            res.set('Cache-Control', 'no-cache')
+            markdownTiming.finish()
+            return res.type('html').send(injectChapterTitle(html, column.title, null, null))
+          }
           if (column.format === 'lean') {
             // A filed Lean document: the same live page, coloured Lean rather
             // than Markdown. The bridge and title are the Markdown page's.

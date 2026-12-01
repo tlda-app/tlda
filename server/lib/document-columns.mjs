@@ -9,6 +9,7 @@ import { readSourceScanText } from './source-scan-text.mjs'
 import { normalizeDocumentRoots } from '../../shared/document-roots.mjs'
 import { isSourcePart } from '../../shared/project-parts.mjs'
 import { sourcePartOutputFile } from './source-parts-index.mjs'
+import { documentAxes } from '../../shared/document-formats.mjs'
 
 export { titleFromMarkdown }
 
@@ -97,6 +98,38 @@ export async function declaredLeanColumns(name, { project, srcDir = getSourceDir
   return columns
 }
 
+// A TeX root's page when the project's build does not compile TeX (a TeX root
+// in a Quarto or deck project): its source, served lazily like a Lean
+// document. The extension stays in the page name, as Lean's does, so it never
+// collides with a built `<name>.html` beside it.
+export function unbuiltSourcePageFile(path) {
+  return `${String(path || '').replace(/\\/g, '/').replace(/^\/+/, '')}.html`
+}
+
+export async function unbuiltTexColumns(name, { project, srcDir = getSourceDir(name), outputFile = null }) {
+  const builder = documentAxes(project).renderer
+  if (builder === 'latex') return []
+  const columns = []
+  for (const root of Array.isArray(project.documentRoots) ? project.documentRoots : []) {
+    if (root?.format !== 'svg' || typeof root.path !== 'string' || !/\.tex$/i.test(root.path)) continue
+    const sourceFile = root.path.replace(/\\/g, '/').replace(/^\.?\//, '')
+    if (!sourceFile || sourceFile.startsWith('/') || sourceFile.split('/').includes('..')) continue
+    const file = unbuiltSourcePageFile(sourceFile)
+    if (outputFile !== null && file !== outputFile) continue
+    try {
+      await readSourceScanText(join(srcDir, sourceFile))
+    } catch (error) {
+      if (error?.code === 'ENOENT') continue
+      throw error
+    }
+    columns.push({
+      id: sourceFile, format: 'tex-source', builder, sourceFile, sourceRoot: srcDir, outputFile: file, file,
+      width: DEFAULT_COLUMN_WIDTH, height: DEFAULT_COLUMN_HEIGHT, title: posix.basename(sourceFile), metadata: {},
+    })
+  }
+  return columns
+}
+
 // Any project — regardless of its own top-level format — can have markdown
 // parts, and every part always renders through the markdown renderer. This
 // is the one place that reads the parts manifest into renderable columns;
@@ -147,7 +180,10 @@ export async function listLazyMarkdownColumns(name, { project = null, srcDir = g
   // A shared document's transient part is served at its own address only; it
   // is never listed as one of the project's documents.
   const transient = outputFile === null ? [] : selected(await listProjectPartColumns(name, { srcDir, transient: 'only' }))
-  const lean = await declaredLeanColumns(name, { project, srcDir, outputFile })
+  const lean = [
+    ...await declaredLeanColumns(name, { project, srcDir, outputFile }),
+    ...await unbuiltTexColumns(name, { project, srcDir, outputFile }),
+  ]
   if (project.format === 'markdown') return [...selected(await listDocumentColumns(name, { project, srcDir })), ...transient, ...lean]
   const parts = [...selected(await listProjectPartColumns(name, { srcDir })), ...transient, ...lean]
   // A built QMD/TeX page usually has no Markdown counterpart. Do not scan

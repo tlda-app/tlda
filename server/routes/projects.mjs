@@ -73,7 +73,7 @@ import { measureProjectInfoSync, measureProjectInfoWait } from '../lib/http-proj
 import { NO_SOURCE_LOOKUP_MESSAGE, projectHasSourceLookup } from '../../shared/source-lookup.mjs'
 import { resolveSpawnMachine } from '../lib/spawn-routing.mjs'
 import { basenameOf, pageOffsetFor, projectTargets, resolveLineAcrossRoots } from '../../shared/root-lookup.mjs'
-import { markdownColumnFileForSource, markdownProjectRootColumn, listProjectPartColumns, pageInfoFromDocumentColumns, listLazyMarkdownColumns, markdownDocumentColumnForOutputFile, declaredLeanColumns } from '../lib/document-columns.mjs'
+import { unbuiltSourcePageFile, markdownColumnFileForSource, markdownProjectRootColumn, listProjectPartColumns, pageInfoFromDocumentColumns, listLazyMarkdownColumns, markdownDocumentColumnForOutputFile, declaredLeanColumns } from '../lib/document-columns.mjs'
 import { extractQuartoProjectMacros } from '../lib/quarto-macros.mjs'
 import { createRecordingRouter, recordingDecidesByRoom as decidesByRoom } from './recordings.mjs'
 export { sendRecordingAudio } from './recordings.mjs'
@@ -82,7 +82,7 @@ import { isManagedSourcePath, normalizeSourceManifest, referencedRootsFromPaths,
 import historyRoutes from './history.mjs'
 import { getRoomRecords, getRecord, putShape, updateShape, deleteShape, onShapeChange, getOrCreateRoom, broadcastSignal, getLastSignal, onSignal, replaceRoomSnapshot, getShapesAt, emitGlobalEvent, onGlobalEvent, UntypedRoomRecordError, LockedSourceCardError } from '../lib/sync-rooms.mjs'
 import { getActiveEnvName, getFleetServerUrl, getServerUrl } from '../../shared/config.mjs'
-import { FORMATS_WITH_OWN_PAGE_INFO } from '../../shared/document-formats.mjs'
+import { FORMATS_WITH_OWN_PAGE_INFO, documentAxes } from '../../shared/document-formats.mjs'
 import { gitBlobId } from '../../shared/git-blob-id.mjs'
 import { writeSentinel } from '../lib/sentinel.mjs'
 import { scanMarkdownDeps } from '../../shared/markdown-deps.mjs'
@@ -1748,6 +1748,9 @@ router.get('/:name/files', requireRead, async (req, res) => {
     return res.json({ files, documents })
   }
   const rootDocuments = await projectDocumentRoots(req.params.name)
+  // A TeX root in a project whose build does not compile TeX is listed at its
+  // source page (unbuiltTexColumns), not at pages that will never exist.
+  const texUnbuilt = documentAxes(project).renderer !== 'latex'
   const documents = []
   for (const root of rootDocuments) {
     if (root.format === 'markdown') {
@@ -1755,6 +1758,13 @@ router.get('/:name/files', requireRead, async (req, res) => {
       if (document && !documents.some(existing => existing.sourceFile === document.sourceFile)) {
         documents.push({ sourceFile: document.sourceFile, outputFile: document.outputFile, title: document.title, format: 'markdown' })
       }
+      continue
+    }
+    const unbuilt = root.format === 'svg' && texUnbuilt
+      ? unbuiltSourcePageFile(root.path.replace(/\\/g, '/').replace(/^\.?\//, ''))
+      : null
+    if (unbuilt) {
+      documents.push({ sourceFile: root.path, outputFile: unbuilt, title: root.path.split('/').pop(), format: 'tex-source' })
       continue
     }
     const rootBase = root.path.split('/').pop()

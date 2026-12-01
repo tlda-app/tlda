@@ -531,17 +531,27 @@ function DocumentApp() {
       }
       if (PAGES_FROM !== 'files' && route?.mode === 'app' && route.project === projectName && route.location
         && !manifest.pages.some(page => presentationLocationMatchesPage(route, page.source?.file, `${fullBasePath}${page.file}`))) {
-        const response = await fetch(`${ASSET_BASE}/api/projects/${encodeURIComponent(projectName)}/markdown-preview?page=${encodeURIComponent(route.location)}`, { signal })
-        if (!response.ok) {
-          const result = await response.json()
-          throw new Error(result.error || `Could not open ${route.location}: HTTP ${response.status}`)
-        }
-        const preview = await response.json()
-        if (gen !== loadGeneration) return
         // The workspace opens, and the page lands on its canvas: live when it
         // is a project document, else shown at once and linked (see
         // routedProjectDocument). Not a detached read-only page.
-        setPendingRoutedDocument({ project: projectName, location: route.location, file: preview.file, title: preview.title })
+        const listing = await fetch(`${ASSET_BASE}/api/projects/${encodeURIComponent(projectName)}/files`, { signal })
+          .then(response => response.ok ? response.json() : null).catch(() => null)
+        const listed = Array.isArray(listing?.documents)
+          ? listing.documents.find((document: { outputFile?: string }) => document.outputFile === route.location)
+          : null
+        if (listed) {
+          if (gen !== loadGeneration) return
+          setPendingRoutedDocument({ project: projectName, location: route.location, file: listed.sourceFile, title: listed.title })
+        } else {
+          const response = await fetch(`${ASSET_BASE}/api/projects/${encodeURIComponent(projectName)}/markdown-preview?page=${encodeURIComponent(route.location)}`, { signal })
+          if (!response.ok) {
+            const result = await response.json()
+            throw new Error(result.error || `Could not open ${route.location}: HTTP ${response.status}`)
+          }
+          const preview = await response.json()
+          if (gen !== loadGeneration) return
+          setPendingRoutedDocument({ project: projectName, location: route.location, file: preview.file, title: preview.title })
+        }
       }
       const targets = config.targets?.map(t => ({
         name: t.texBase,
