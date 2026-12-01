@@ -51,9 +51,9 @@ test('an offered account is an explicit move with unknown remaining usage', asyn
   try {
     assert.deepEqual(asked, ['fleet:limited'])
     assert.equal(view.host.querySelector('time')?.dateTime, LIMITED.at)
-    assert.match(view.host.textContent || '', /reset time unknown/i)
+    assert.match(view.host.textContent || '', /its reset time was not stated/i)
     assert.match(view.host.textContent || '', /remaining usage on team is unknown/i)
-    assert.match(view.host.querySelector('[role="button"]')?.textContent || '', /move to team/i)
+    assert.match(view.host.querySelector('[role="button"]')?.textContent || '', /move it to team/i)
   } finally { await view.unmount() }
 })
 
@@ -90,9 +90,9 @@ test('a failed move shows the server error verbatim in the red variant', async (
   try {
     await click(view.host.querySelector('.fleet-dead-reanimate')!)
     const notice = view.host.querySelector('div')!
-    assert.equal(notice.className, 'fleet-dead-agent-notice fleet-dead-agent-notice-error')
+    assert.equal(notice.className, 'fleet-dead-agent-notice fleet-usage-limit-notice fleet-dead-agent-notice-error')
     assert.equal(notice.querySelector('.fleet-dead-reanimate-status')!.textContent, error)
-    assert.equal(notice.querySelector('.fleet-dead-reanimate')!.textContent, 'move to team?', 'it can be tried again')
+    assert.equal(notice.querySelector('.fleet-dead-reanimate')!.textContent, 'move it to team', 'it can be tried again')
   } finally { await view.unmount() }
 })
 
@@ -107,7 +107,7 @@ test('a reported refusal remains visible while the lookup is pending, empty or u
     const view = await mount({ target: LIMITED, loadOffer, move: assert.fail })
     try {
       assert.match(view.host.textContent || '', /limited hit its usage limit/)
-      assert.match(view.host.textContent || '', /reset time unknown/i)
+      assert.match(view.host.textContent || '', /its reset time was not stated/i)
       assert.equal(view.host.querySelector('time')?.dateTime, LIMITED.at)
       assert.equal(view.host.querySelector('[role="button"]'), null)
     } finally { await view.unmount() }
@@ -137,7 +137,7 @@ test('the target is a live limited agent; dead agents and humans are left to the
   const resolve = (label: string, agents: Row[]) => agents.find(agent => agent.friendly_name === label)
   const name = (agent: Row) => agent.friendly_name
   const limit = { at: LIMITED.at, text: "You've hit your 5-hour limit" }
-  assert.deepEqual(usageLimitedTarget(['limited'], [{ id: 'fleet:limited', friendly_name: 'limited', usage_limit: limit }], resolve, name), LIMITED)
+  assert.deepEqual(usageLimitedTarget(['limited'], [{ id: 'fleet:limited', friendly_name: 'limited', usage_limit: limit }], resolve, name), { ...LIMITED, text: limit.text })
   assert.equal(usageLimitedTarget(['gone'], [{ id: 'fleet:gone', friendly_name: 'gone', dead: true, usage_limit: limit }], resolve, name), null)
   assert.equal(usageLimitedTarget(['skip'], [{ id: 'fleet:skip', friendly_name: 'skip', human: true, usage_limit: limit }], resolve, name), null)
   assert.equal(usageLimitedTarget(['fine'], [{ id: 'fleet:fine', friendly_name: 'fine', usage_limit: null }], resolve, name), null)
@@ -180,5 +180,28 @@ test('an agent with no recorded account gets no move offer, and the notice says 
     assert.match(view.host.textContent || '', /hit its usage limit/i)
     assert.equal(view.host.querySelector('[role="button"]'), null, 'no move is offered')
     assert.equal(view.host.querySelector('.fleet-dead-reanimate-status')?.textContent, `No account move can be offered: ${error}`)
+  } finally { await view.unmount() }
+})
+
+// Skip, 2026-12-01 (chat#11020020): the agent's own line read "You've hit
+// your 5-hour limit · resets 5:10am (America/New_York)" while the card under
+// it said "Reset time unknown", in a run of fragments that was neither a
+// paragraph nor a list.
+const REFUSAL = "You've hit your 5-hour limit · resets 5:10am (America/New_York)"
+const OBSERVED = '2026-12-01T07:55:00.000Z' // 2:55 AM in New York
+
+test('the card reads the reset from the refusal itself, in one paragraph', async () => {
+  const view = await mount({
+    target: { id: 'fleet:jr', name: 'tuesday-deck-writer-jr', at: OBSERVED, text: REFUSAL },
+    loadOffer: async () => ({ ok: true, usage_limit_move: 'max' }),
+    move: async () => ({ ok: true }),
+  })
+  try {
+    const text = (view.host.textContent || '').replace(/\s+/g, ' ')
+    assert.match(text, /^tuesday-deck-writer-jr hit its 5-hour usage limit at \S.*; it resets at \S.*\. You can move it to max now; remaining usage on max is unknown\.$/)
+    assert.doesNotMatch(text, /reset time|not stated/i)
+    const times = [...view.host.querySelectorAll('time')].map(time => time.dateTime)
+    assert.deepEqual(times, [OBSERVED, '2026-12-01T10:10:00.000Z'], 'resets at 5:10 AM New York time, 10:10 UTC')
+    assert.equal(view.host.querySelectorAll('br, p, li').length, 0, 'one paragraph, no forced lines')
   } finally { await view.unmount() }
 })

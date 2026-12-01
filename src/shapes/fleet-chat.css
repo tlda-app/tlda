@@ -6653,6 +6653,10 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
   color: var(--text-dim);
   opacity: var(--ui-tone-active);
 }
+.fleet-chat-shape .fleet-usage-limit-notice {
+  display: block;
+  line-height: 1.45;
+}
 .fleet-chat-shape .fleet-dead-agent-notice-error {
   color: #d56a6a;
 }
