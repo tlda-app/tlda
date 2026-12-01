@@ -16,7 +16,7 @@ import { isLinearizeRequested, runQueryTriggeredLinearize } from './linearizeDec
 import { DECK_FRAME_OUTSET, deckLayout, documentForFit, fitZoomForBox, slideCamera, withMeasuredHeights, type DeckSlideRect } from './loaders/deckLayout'
 import type { SvgDocument } from './svgDocumentLoader'
 import { isDeckWritingShape, reconcileDeckWritingShape, writingLayoutForDocument } from './loaders/deckWriting'
-import { spatialDeckStripInView } from './shapes/document-pages'
+import { nonDeckDocumentInView, spatialDeckStripInView } from './shapes/document-pages'
 import { getFleetLayoutDocumentBounds } from './shapes/fleet-layout-context'
 import { isTwoMarginLayoutShape } from './shapes/fleet-layout-plan'
 import { isMyFleetShape } from './shapes/fleet-ownership'
@@ -231,6 +231,22 @@ export function SlidesNavigator({ editor, document, embedded = false, linked = f
     const viewed: unknown = spatialDeckStripInView(editor)?.shape
     return isDeckWritingShape(viewed) && viewed.meta.canonicalDeckShapeId === document.pages[0]?.shapeId
   }, [editor, document])
+  // A deck is one document of its project. While the reader is at another one
+  // -- a Markdown column, a chapter -- the deck's controls, keys and canvas
+  // recolor are not theirs: the navigator stays mounted, keeping the deck's
+  // reported layout and fragment state for the return, and does nothing.
+  // Empty canvas (a writer's side margin, the moment before the store
+  // hydrates) is still the deck's. Embedded navigators are mounted only while
+  // their deck is in view, so they never need this.
+  const away = useValue(`deck-away-${document.name}`, () => {
+    if (embedded) return false
+    const strip = spatialDeckStripInView(editor)?.shape
+    if (strip) {
+      const own = document.pages[0]?.shapeId
+      return !(strip.id === own || (isDeckWritingShape(strip) && (strip as { meta: { canonicalDeckShapeId?: unknown } }).meta.canonicalDeckShapeId === own))
+    }
+    return nonDeckDocumentInView(editor)
+  }, [editor, document, embedded])
   const [currentSlide, setCurrentSlide] = useState(0)
   const [fragmentInfo, setFragmentInfo] = useState<{ current: number; total: number } | null>(null)
   /** Bumped each time the deck announces itself, i.e. once per deck frame load. */
@@ -677,7 +693,6 @@ export function SlidesNavigator({ editor, document, embedded = false, linked = f
         editor.store.update(page.shapeId, (s) => ({ ...s, ...updates }))
       }
     }
-    if (!embedded) window.document.body.classList.add('slides-mode')
     // The handshake: this navigator's presence is what hides the deck's native
     // controls. Mounting claims the deck; unmounting releases it back to native.
     const deckShapeId = document.pages[0]?.shapeId ?? ''
@@ -755,7 +770,6 @@ export function SlidesNavigator({ editor, document, embedded = false, linked = f
       }
     }
     return () => {
-      if (!embedded) window.document.body.classList.remove('slides-mode')
       window.document.documentElement.style.removeProperty('--tlda-slide-background')
       if (deckShapeId) {
         setDeckNavActive(deckShapeId, false)
@@ -763,6 +777,12 @@ export function SlidesNavigator({ editor, document, embedded = false, linked = f
       }
     }
   }, [editor, document, parsedSlideCount, embedded, linked])
+
+  useEffect(() => {
+    if (embedded || away) return
+    window.document.body.classList.add('slides-mode')
+    return () => window.document.body.classList.remove('slides-mode')
+  }, [embedded, away])
 
   const goToSlide = useCallback((index: number, animate = true, forcePreview = false) => {
     const clamped = Math.max(0, Math.min(index, totalSlides - 1))
@@ -989,7 +1009,7 @@ export function SlidesNavigator({ editor, document, embedded = false, linked = f
       if (target >= 0) goToSlide(target)
       return true
     },
-  }, () => (controlBoxes()[currentSlide]?.shapeId ?? ''), `${document.name} ${currentSlide} ${deckLoads} ${writingInView}`)
+  }, () => (away ? null : controlBoxes()[currentSlide]?.shapeId ?? ''), `${document.name} ${currentSlide} ${deckLoads} ${writingInView} ${away}`)
 
   const twoMarginViewBeforeSwitch = () => {
     if (!editor.getCurrentPageShapes().some(shape => isMyFleetShape(shape) && isTwoMarginLayoutShape(shape))) return undefined
@@ -1204,7 +1224,7 @@ export function SlidesNavigator({ editor, document, embedded = false, linked = f
   // document.body portal does not work in tldraw — Skip's repair.
   return (
     <>
-      {nav}
+      {away ? null : nav}
       <style>{`
         .slides-arrangement-button {
           pointer-events: auto;

@@ -40,6 +40,30 @@ export function isCanvasPageShape(s: unknown): boolean {
 }
 
 /**
+ * Whether a document page that is not a deck overlaps the viewport: a
+ * chapter, a paper page, a Markdown column. A deck is one document of a
+ * project, so while another document is on screen the deck owns nothing --
+ * not the navigator, its keys and controls, nor the HUD's geometry.
+ */
+export function nonDeckDocumentInView(editor: Editor): boolean {
+  const viewport = editor.getViewportPageBounds()
+  for (const shape of editor.getCurrentPageShapes()) {
+    const type = shape.type as string
+    if (type !== 'svg-page' && type !== 'html-page') continue
+    if (isDeckWritingShape(shape)) continue
+    // The strip, and the stale per-slide shapes rooms still carry beside it.
+    const url = String((shape as { props?: { url?: unknown } }).props?.url || '')
+    if (url.includes('_tldaDeck=1') || url.includes('_tldaH=')) continue
+    const b = editor.getShapePageBounds(shape.id as TLShapeId)
+    if (!b) continue
+    if (Math.min(viewport.maxX, b.x + b.w) - Math.max(viewport.minX, b.x) <= 0) continue
+    if (Math.min(viewport.maxY, b.y + b.h) - Math.max(viewport.minY, b.y) <= 0) continue
+    return true
+  }
+  return false
+}
+
+/**
  * The deck strip in view, if any, standalone or inside a book.
  *
  * A deck inside a book is reached by panning, not by teleporting, so no wrap
@@ -91,6 +115,9 @@ export function spatialDeckStripInView(editor: Editor): {
     }
   }
   if (!best) {
+    // Another document on screen is the viewed document, however near a
+    // deck's writing view may be: the deck owns only its own view.
+    if (nonDeckDocumentInView(editor)) return null
     // A writer can pan fully into a side margin. Keep tracking the nearest
     // arrangement of that deck instead of reverting to the preview's top HUD.
     // Decks without a writing companion retain their existing overlap rule.
