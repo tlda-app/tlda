@@ -321,17 +321,23 @@ function publishFile(src, dest) {
 }
 
 /**
- * Generate stub PDFs from SVG figures so LaTeX draft mode reads correct dimensions.
- * For each .svg file, creates a minimal PDF (just a MediaBox) with matching dimensions.
- * Only creates a PDF if one doesn't already exist or is older than the SVG.
+ * Size SVG figures for the DVI compile: a `.bb` from each SVG's dimensions,
+ * and, for an SVG with no PDF beside it, a minimal stub PDF (just a MediaBox)
+ * so `\includegraphics` has a file to find.
+ *
+ * A real PDF beside the SVG is left alone. This runs in the build's source
+ * tree, which publication swaps into the project's source, and the served PDF
+ * is compiled from there: overwriting the figure's PDF printed it as a blank
+ * box. The DVI never reads it -- PRETEX's `\DeclareGraphicsRule{.pdf}{eps}{.bb}`
+ * sizes a PDF figure from the `.bb` written here -- so a real PDF with a
+ * broken MediaBox cannot misplace it either.
  */
 function generateStubPdfs(buildDir, addLog) {
   let count = 0
+  let kept = 0
   const svgFiles = findSvgFigures(buildDir)
   for (const svgPath of svgFiles) {
     const pdfPath = svgPath.replace(/\.svg$/, '.pdf')
-    // Always generate stub from SVG dimensions — never trust existing PDFs.
-    // Real figure PDFs may have wrong/unreadable MediaBox (e.g. corrupted cairo output).
     // Parse SVG dimensions
     const head = readFileSync(svgPath, 'utf8').slice(0, 500)
     let w, h
@@ -359,7 +365,8 @@ function generateStubPdfs(buildDir, addLog) {
     const pdf = hdr + obj1 + obj2 + obj3 +
       `xref\n0 4\n0000000000 65535 f \n${pad(off1)} 00000 n \n${pad(off2)} 00000 n \n${pad(off3)} 00000 n \n` +
       `trailer<</Size 4/Root 1 0 R>>\nstartxref\n${xrefOffset}\n%%EOF`
-    writeFileSync(pdfPath, pdf)
+    if (isRealPdf(pdfPath, pdf)) kept++
+    else writeFileSync(pdfPath, pdf)
     // Write .bb file for graphicx in DVI mode — latex cannot read PDF MediaBox,
     // so without this it falls back to a square placeholder (width × width).
     const bbPath = svgPath.replace(/\.svg$/, '.bb')
@@ -367,7 +374,19 @@ function generateStubPdfs(buildDir, addLog) {
     writeFileSync(bbPath, bb)
     count++
   }
-  if (count > 0) addLog(`Generated ${count} stub PDF(s) + .bb files from SVG figures`)
+  if (count > 0) addLog(`Generated .bb files for ${count} SVG figure(s): ${count - kept} stub PDF(s), ${kept} real PDF(s) kept`)
+}
+
+// A PDF at the stub's path that is not the stub itself. The stub pass runs over
+// texDir and then srcDir, which contains it, so the second pass meets the
+// first pass's stubs; those are rewritten, not counted as kept.
+function isRealPdf(pdfPath, stub) {
+  let size
+  try { size = statSync(pdfPath).size } catch (e) {
+    if (e.code === 'ENOENT') return false
+    throw e
+  }
+  return size !== stub.length || readFileSync(pdfPath, 'latin1') !== stub
 }
 
 /** Recursively find .svg files in a directory (skipping node_modules, hidden dirs). */
