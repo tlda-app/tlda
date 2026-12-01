@@ -19,7 +19,7 @@ import path from 'path'
 import os from 'os'
 import { fileURLToPath } from 'url'
 import { randomUUID } from 'crypto'
-import { listProjects } from '../lib/project-store.mjs'
+import { listProjects, projectRevisionActors } from '../lib/project-store.mjs'
 import { deriveBookCollections } from '../lib/book-collections.mjs'
 import { bookPickerParents } from '../../shared/project-picker.mjs'
 import { shadowRepoDir } from '../lib/shadow-repo.mjs'
@@ -752,7 +752,10 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
           projectParents = bookPickerParents(knownProjects, projectParents, collections)
         }
       }
-      const page = await readFleetRoster(fleetStore, req.query, { projectAgent: projectAgentForClient, knownProjects, projectParents, signal: controller.signal })
+      // Only real projects reach the filesystem; the query's name is the client's.
+      const projectWorkers = async projects => (await Promise.all(projects
+        .filter(name => knownProjects.includes(name)).map(projectRevisionActors))).flat()
+      const page = await readFleetRoster(fleetStore, req.query, { projectAgent: projectAgentForClient, knownProjects, projectParents, projectWorkers, signal: controller.signal })
       await observeRosterChannelHealth(page.agents, channelHealth, { signal: controller.signal })
       if (!controller.signal.aborted) res.json(page)
     } catch (e) {

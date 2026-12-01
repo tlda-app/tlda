@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createSourceGitStore } from './source-git-store.mjs'
+import { formatActorTrailers } from '../../shared/revision-actor-trailers.mjs'
 
 function repo() {
   const dir = mkdtempSync(join(tmpdir(), 'tlda-git-store-'))
@@ -149,6 +150,35 @@ test('a deletion is a path nobody named, not a path someone listed as deleted', 
     assert.deepEqual((await store.readManifest(two)).map(entry => entry.path), ['main.tex'])
     assert.equal(await store.readRevisionFile(two, 'scratch.tex'), null)
     assert.equal((await store.readRevisionFile(one, 'scratch.tex')).toString(), 'notes', 'the old revision still has it')
+    rmSync(dir, { recursive: true, force: true })
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true })
+    throw error
+  }
+})
+
+test('revisionActors reads the Tlda-Actor of accepted revisions that changed the given paths', async () => {
+  const { dir, store } = repo()
+  try {
+    const message = trailers => `source revision\n\n${trailers}`
+    const first = await store.acceptRevision({ project: 'item', files: [{ path: 'deck.qmd', content: 'a' }],
+      message: message(formatActorTrailers({ actor: 'fleet:lead', daemon: 'mini' })) })
+    const second = await store.acceptRevision({ project: 'item', parent: first, files: [{ path: 'deck.qmd', content: 'b' }],
+      message: message(formatActorTrailers({ unknown: 'no-observed-edit' })) })
+    const third = await store.acceptRevision({ project: 'item', parent: second, files: [{ path: 'deck.qmd', content: 'c' }],
+      message: message(formatActorTrailers({ actor: 'skip' })) })
+    // Accepted but never made the head: not part of the project's history.
+    await store.acceptRevision({ project: 'item', parent: third, files: [{ path: 'deck.qmd', content: 'd' }],
+      message: message(formatActorTrailers({ actor: 'fleet:refused' })) })
+    // A later revision that changed only another document.
+    const older = await store.acceptRevision({ project: 'item', parent: third, files: [{ path: 'deck.qmd', content: 'c' }, { path: 'chapter.qmd', content: 'x' }],
+      message: message(formatActorTrailers({ actor: 'fleet:book-only' })) })
+    assert.deepEqual(await store.revisionActors('item', ['deck.qmd']), [], 'no accepted head, no actors')
+    await store.advanceHead('item', older, null)
+    assert.deepEqual((await store.revisionActors('item', ['deck.qmd'])).sort(), ['fleet:lead', 'skip'])
+    assert.deepEqual((await store.revisionActors('item', ['deck.qmd', 'chapter.qmd'])).sort(), ['fleet:book-only', 'fleet:lead', 'skip'])
+    assert.deepEqual(await store.revisionActors('item', []), [], 'no paths, no actors')
+    assert.deepEqual(await store.revisionActors('other', ['deck.qmd']), [])
     rmSync(dir, { recursive: true, force: true })
   } catch (error) {
     rmSync(dir, { recursive: true, force: true })

@@ -24,6 +24,7 @@
 // by hand to clear it.
 import { spawn } from 'node:child_process'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { parseActorTrailers } from '../../shared/revision-actor-trailers.mjs'
 
 const NULL_SHA = '0000000000000000000000000000000000000000'
 
@@ -279,6 +280,32 @@ export function createSourceGitStore({ gitDir }) {
     } catch {
       return { date: null, message: '' }
     }
+  }
+
+  /**
+   * The actors recorded on a project's accepted source history: the
+   * `Tlda-Actor` trailer of each revision reachable from its head that changed
+   * one of `paths`, the same stamp a build card is addressed by. Unique, in no
+   * particular order; a project with no accepted head, or no paths, has none.
+   *
+   * Paths, not the whole history: a book item's repository carries the book's
+   * history from before the item existed (validity-dec01, 2026-11-30: about
+   * 4,000 revisions by 110 actors, of which two touched the deck).
+   */
+  async function revisionActors(project, paths) {
+    if (!paths?.length) return []
+    let out
+    try {
+      out = await git(['log', '--format=%B%x00', refFor('source', project), '--', ...paths])
+    } catch {
+      return []
+    }
+    const actors = new Set()
+    for (const message of out.split('\0')) {
+      const { actor } = parseActorTrailers(message)
+      if (actor) actors.add(actor)
+    }
+    return [...actors]
   }
 
   /** One file's bytes out of one revision, without materialising the rest. */
@@ -542,6 +569,7 @@ export function createSourceGitStore({ gitDir }) {
     blobSize,
     readBlobBytes,
     readCommitMeta,
+    revisionActors,
     bundleSince,
 
     head: project => readRef('source', project),

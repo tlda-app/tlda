@@ -206,3 +206,32 @@ test('exact activity removes noncandidates before talked-to probes', async () =>
   assert.deepEqual(calls, ['sleeper'])
   assert.deepEqual(ids(page), ['sleeper'])
 })
+
+test('a book item\'s project filter finds the agents who worked on it, not every agent of its book', async () => {
+  // Skip, 2026-11-30: viewing a deck that is one item of a book, the Agents
+  // panel's default project scope showed no agents. The agent editing the deck
+  // is attached to the book, and a project's scope reaches only its descendants.
+  const bookRoster = [
+    row('lead', { metadata: { model: 'opus', project: 'book' } }),
+    row('bystander', { metadata: { model: 'opus', project: 'book' } }),
+    row('named-writer', { metadata: { model: 'opus', project: 'elsewhere' } }),
+  ]
+  const bookStore = { ...store, getFleetTableSnapshot: async () => ({ roster: bookRoster, pendingShells: [], wholeFleet: { total: 3, dead: 0 } }) }
+  const bookContext = { knownProjects: ['book', 'item', 'elsewhere'], projectParents: { item: 'book' } }
+  assert.deepEqual(ids(await readFleetRoster(bookStore, { project: 'item' }, bookContext)), [], 'attribution alone finds nobody')
+  const asked = []
+  // Revision trailers name an agent by fleet id or by name.
+  const projectWorkers = async projects => { asked.push(...projects); return projects.includes('item') ? ['lead', 'named-writer'] : [] }
+  assert.deepEqual(ids(await readFleetRoster(bookStore, { project: 'item' }, { ...bookContext, projectWorkers })), ['lead', 'named-writer'])
+  assert.deepEqual(asked, ['item'])
+  // The book's scope keeps its attributed agents and adds its items' workers.
+  asked.length = 0
+  assert.deepEqual(ids(await readFleetRoster(bookStore, { project: 'book' }, { ...bookContext, projectWorkers })), ['bystander', 'lead', 'named-writer'])
+  assert.deepEqual(asked.sort(), ['book', 'item'])
+  // Workers compose with the name grammar like any other candidate.
+  assert.deepEqual(ids(await readFleetRoster(bookStore, { project: 'item', filter: 'named-writer' }, { ...bookContext, projectWorkers })), ['named-writer'])
+  // No project filter, no history read.
+  asked.length = 0
+  await readFleetRoster(bookStore, {}, { ...bookContext, projectWorkers })
+  assert.deepEqual(asked, [])
+})

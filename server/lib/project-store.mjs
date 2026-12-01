@@ -22,6 +22,7 @@ import {
 } from './project-parts-scanner.mjs'
 import { resolveContainedPath } from './path-containment.mjs'
 import { createSourceLifecycleStore } from './source-lifecycle.mjs'
+import { createSourceGitStore } from './source-git-store.mjs'
 import { ProjectFilesStoreClient } from './project-files-store-client.mjs'
 import { resolveFromProjects } from './project-former-names.mjs'
 import { formatForDocumentPath } from '../../shared/document-roots.mjs'
@@ -576,6 +577,21 @@ export function sourceDir(name) {
 
 export function outputDir(name) {
   return join(projectDir(name), 'output')
+}
+
+/**
+ * Who has worked on a project's documents: the actors recorded on accepted
+ * source revisions that changed one of its declared document roots.
+ * Read-only: a project with no revision repository has none, and this never
+ * creates one (sourceLifecycleStore's gitRepository() would).
+ */
+export async function projectRevisionActors(name) {
+  const project = await readProject(name)
+  if (!project) return []
+  const gitDir = join(liveProjectDir(name), '.source-lifecycle', 'git')
+  if (!existsSync(join(gitDir, 'HEAD'))) return []
+  const roots = normalizeDocumentRoots([...(project.documentRoots || []), project.mainFile], { existing: project.documentRoots })
+  return createSourceGitStore({ gitDir }).revisionActors(name, roots.map(root => root.path))
 }
 
 // Dormant authority store for the lifecycle rollout. Current ingress paths do

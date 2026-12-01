@@ -240,7 +240,7 @@ export async function historyFilteredFleetRosterPage(store, candidates, {
 }
 
 // Shared by the ordinary roster route and scoped hosted discovery.
-export async function readFleetRoster(fleetStore, query = {}, { allowIds = null, projectAgent = agent => agent, knownProjects = [], projectParents = {}, signal = null } = {}) {
+export async function readFleetRoster(fleetStore, query = {}, { allowIds = null, projectAgent = agent => agent, knownProjects = [], projectParents = {}, projectWorkers = null, signal = null } = {}) {
   // No store means nothing was counted, including the dead. `null` says so;
   // `0` would be the same unmeasured zero this route just stopped reporting.
   if (!fleetStore) return { totals: { awake: 0, hibernating: 0, dead: null, total: null }, agents: [], shown: 0, matched: 0 }
@@ -304,7 +304,14 @@ export async function readFleetRoster(fleetStore, query = {}, { allowIds = null,
   const hasPanelFilter = Boolean(query.project || historyFilter)
   const candidates = filterAst || hasPanelFilter ? [...servedRoster, ...pendingShells] : roster
   const selectedProjects = query.project ? fleetProjectDescendants(String(query.project), projectParents) : null
-  const projectCandidates = candidates.filter(agent => !selectedProjects || selectedProjects.has(fleetAgentProject(agent, knownProjects)))
+  // A project's agents are those attributed to it and those who have worked on
+  // it: an agent attached to a book that edits one of the book's items is
+  // working on that item, and the item's own scope has to find it.
+  const workers = selectedProjects && projectWorkers ? new Set(await projectWorkers([...selectedProjects])) : null
+  checkCancelled()
+  const projectCandidates = candidates.filter(agent => !selectedProjects
+    || selectedProjects.has(fleetAgentProject(agent, knownProjects))
+    || (workers && [agent.id, agent.name, agent.friendly_name].some(key => key && workers.has(key))))
   const page = historyFilter
     ? await historyFilteredFleetRosterPage(fleetStore, projectCandidates, {
       filterAst, limit, cursor: query.cursor, human, signal,
