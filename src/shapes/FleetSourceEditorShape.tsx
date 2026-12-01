@@ -382,8 +382,10 @@ const SETTINGS: Array<{ pref: 'source-editor-motion' | 'source-save-trigger' | '
   ] },
 ]
 
-// How long after the last key the editor's place is read for the rest of the app.
-const AFTER_INPUT_MS = 80
+// How long after the last key the editor's place is read for the rest of the app:
+// a real pause, then the browser's idle time (Skip: "maybe it should chill a little").
+const AFTER_INPUT_MS = 500
+const AFTER_INPUT_IDLE_TIMEOUT_MS = 500
 
 const sourceEditorHistoryKeymap = Prec.highest(keymap.of([
   { key: 'Mod-z', run: undo, preventDefault: true },
@@ -2310,14 +2312,18 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
 	                const view = update.view
 	                afterInput.timer = setTimeout(() => {
 	                  afterInput.timer = null
-	                  const { lines, laser, outline } = afterInput
-	                  afterInput.lines = afterInput.laser = afterInput.outline = false
-	                  if (lines) noteEditorLines(view)
-	                  if (laser) updateCursorLaserFromView(view)
-	                  if (outline) {
-	                    setOutlineSelection(selectionOutlineSpan(view.state, fileRef.current))
-	                    setOutlineExtractError('')
+	                  const read = () => {
+	                    const { lines, laser, outline } = afterInput
+	                    afterInput.lines = afterInput.laser = afterInput.outline = false
+	                    if (lines) noteEditorLines(view)
+	                    if (laser) updateCursorLaserFromView(view)
+	                    if (outline) {
+	                      setOutlineSelection(selectionOutlineSpan(view.state, fileRef.current))
+	                      setOutlineExtractError('')
+	                    }
 	                  }
+	                  if (typeof requestIdleCallback === 'function') requestIdleCallback(read, { timeout: AFTER_INPUT_IDLE_TIMEOUT_MS })
+	                  else read()
 	                }, AFTER_INPUT_MS)
 	              }
 	              if (update.selectionSet && !voiceApplyingRef.current && voiceSessionRef.current?.view === update.view) {

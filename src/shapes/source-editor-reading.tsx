@@ -2,6 +2,7 @@ import { EditorState, Prec, StateEffect, StateField, type Extension, type Range 
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view'
 import { createRoot, type Root } from 'react-dom/client'
 import { parseDeckOutline, type DeckOutlineItem, type DeckOutlineNote } from '../../shared/deck-outline.mjs'
+import { parseDeckOutlineOffThread } from './deck-outline-parse'
 import { createOutlineRichHtmlRenderer, escapeHtml, extractQmdMacros, type KatexMacroMap } from '../deckOutlineRichText'
 import { SlidePicture } from '../SlidePicture'
 
@@ -85,8 +86,9 @@ class ReadingPicture extends WidgetType {
 }
 
 export function outlineReading(options: ReadingOptions): Extension {
-  const readSource = (source: string, previous?: { macroKey: string; rendered: Map<string, string> }) => {
-    const outline = parseDeckOutline({ source, sourceFile: options.file })
+  const readSource = (source: string, previous?: { macroKey: string; rendered: Map<string, string> }) =>
+    rowsFrom(parseDeckOutline({ source, sourceFile: options.file }), source, previous)
+  const rowsFrom = (outline: ReturnType<typeof parseDeckOutline>, source: string, previous?: { macroKey: string; rendered: Map<string, string> }) => {
     const rows = new Map<number, { text: string; kind: string; endLine: number; slideLine: number }>()
     const pictures = new Map<number, { id: string; title: string }>()
     const notes = (entries: DeckOutlineNote[], slideLine: number) => {
@@ -197,25 +199,51 @@ export function outlineReading(options: ReadingOptions): Extension {
     // boundary as omitted setup source, including after Notes reconfiguration.
     provide: f => Prec.low(EditorView.decorations.from(f, value => value.decorations)),
   })
-  const REFRESH_DELAY_MS = 150
+  // A real pause, then the browser's idle time: Skip, 2026-12-01, "150ms is not
+  // a lot, maybe it should chill a little". The parse itself runs in a worker,
+  // so a key pressed while it runs lands at once; only mapping its result to
+  // rows and decorations is done here, and a result for a document that has
+  // changed since is dropped -- the next pause reads again.
+  const REFRESH_QUIET_MS = 600
+  const REFRESH_IDLE_TIMEOUT_MS = 1000
   const refresher = ViewPlugin.fromClass(class {
     view: EditorView
     timer: ReturnType<typeof setTimeout> | null = null
+    idle: number | null = null
+    reading = 0
+    destroyed = false
     constructor(view: EditorView) { this.view = view }
     update(update: ViewUpdate) {
       if (!update.state.field(field, false)?.stale) return
-      if (!update.docChanged && this.timer) return
+      if (!update.docChanged && (this.timer || this.idle !== null)) return
+      this.cancel()
+      this.timer = setTimeout(() => {
+        this.timer = null
+        if (typeof requestIdleCallback === 'function') this.idle = requestIdleCallback(() => { this.idle = null; this.run() }, { timeout: REFRESH_IDLE_TIMEOUT_MS })
+        else this.run()
+      }, REFRESH_QUIET_MS)
+    }
+    cancel() {
       if (this.timer) clearTimeout(this.timer)
-      this.timer = setTimeout(() => this.run(), REFRESH_DELAY_MS)
+      if (this.idle !== null && typeof cancelIdleCallback === 'function') cancelIdleCallback(this.idle)
+      this.timer = null
+      this.idle = null
     }
     run() {
-      this.timer = null
       const value = this.view.state.field(field, false)
       if (!value?.stale) return
-      const source = readSource(this.view.state.doc.toString(), value.source)
-      this.view.dispatch({ effects: refresh.of({ source, stale: false, ...decorate(this.view.state, source) }) })
+      const doc = this.view.state.doc
+      const source = doc.toString()
+      const reading = ++this.reading
+      void parseDeckOutlineOffThread(source, options.file).then(outline => {
+        if (this.destroyed || reading !== this.reading || this.view.state.doc !== doc) return
+        const current = this.view.state.field(field, false)
+        if (!current?.stale) return
+        const read = rowsFrom(outline, source, current.source)
+        this.view.dispatch({ effects: refresh.of({ source: read, stale: false, ...decorate(this.view.state, read) }) })
+      }, () => {})
     }
-    destroy() { if (this.timer) clearTimeout(this.timer) }
+    destroy() { this.destroyed = true; this.cancel() }
   })
   return [field, refresher, EditorState.transactionFilter.of(tr => {
     // Move a caret across omitted source without making that source an atomic
