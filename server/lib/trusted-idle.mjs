@@ -20,6 +20,33 @@ export function trustedIdleMs({ nowMs, aliveSinceMs, lastActivityAtMs = null, id
 // four cloud agents down, likely mid-turn, and each kill waited for a daemon
 // that does not exist).
 export function trustedIdleCandidate(agent, { daemonless }) {
-  if (!agent || agent.dead || agent.human || agent.metadata?.shell) return false
-  return !daemonless(agent.route_daemon_key)
+  return trustedIdleExclusion(agent, { daemonless }) === null
+}
+
+function trustedIdleExclusion(agent, { daemonless }) {
+  if (!agent) return 'no-roster-row'
+  if (agent.dead) return 'dead'
+  if (agent.human) return 'human'
+  if (agent.metadata?.shell) return 'shell'
+  if (daemonless(agent.route_daemon_key)) return 'no-daemon-session'
+  return null
+}
+
+// One alive agent's entry in the trusted-idle map: its idle seconds, or the
+// reason it has none, so a reader can tell an agent that is not idle from one
+// that was not measured.
+export function trustedIdleEntry({ agent, runtime, evidence, nowMs, lastActivityAtMs = null, daemonless }) {
+  const excluded = trustedIdleExclusion(agent, { daemonless })
+  if (excluded) return { excluded }
+  if (runtime?.status !== 'awake') return { excluded: `status-${runtime?.status ?? 'unknown'}` }
+  if (runtime.activity === 'thinking' || runtime.activity === 'compacting') return { excluded: runtime.activity }
+  const aliveSinceMs = Number(evidence?.alive_since_ms)
+  if (!Number.isFinite(aliveSinceMs)) return { excluded: 'no-alive-since' }
+  const idleMs = trustedIdleMs({
+    nowMs,
+    aliveSinceMs,
+    lastActivityAtMs,
+    idleSinceMs: runtime.activity === 'idle' ? evidence?.idle_since_ms ?? null : null,
+  })
+  return { idleSeconds: Math.floor(idleMs / 1000) }
 }

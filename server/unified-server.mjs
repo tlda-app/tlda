@@ -143,7 +143,7 @@ import { listProposalRefs, parseDaemonProposalRef } from './lib/git-proposals.mj
 import { createSourceProposalAdmissionConnectionDispatcher, createSourceProposalAdmissionHandler } from './lib/source-proposal-admission.mjs'
 import { admitDaemonHeartbeat } from './lib/daemon-heartbeat-admission.mjs'
 import { annotateIdleFreshness } from './lib/trusted-idle-freshness.mjs'
-import { trustedIdleCandidate, trustedIdleMs } from './lib/trusted-idle.mjs'
+import { trustedIdleEntry } from './lib/trusted-idle.mjs'
 import projectRoutes from './routes/projects.mjs'
 import { createInFlightRequestTracker } from './lib/in-flight-request-tracker.mjs'
 import { attachProjectInfoObservation } from './lib/http-project-info-observation.mjs'
@@ -2457,29 +2457,28 @@ async function emitTurnEnded(agentId, startedAtMs) {
 // The roster scan cost a full getAllAgents() plus a projection per row to
 // discover a handful of agents the main thread already had in a Set. One
 // bounded getAgentsByIds instead — the same inversion as the roster count.
+// Every alive agent gets an idle figure or the reason it has none.
 async function getTrustedIdleSeconds() {
-  const now = Date.now()
-  const result = {}
+  const nowMs = Date.now()
+  const idleSecondsByAgent = {}
+  const excludedByAgent = {}
   const candidates = runtimeStatusStore.aliveAgentIds()
-  if (!candidates.length) return result
-  for (const agent of await fleetStore.getAgentsByIds(candidates)) {
-    if (!trustedIdleCandidate(agent, { daemonless })) continue
-    const agentId = agent.id
-    const runtime = runtimeStatusStore.project(agent)
-    if (runtime.status !== 'awake') continue
-    if (runtime.activity === 'thinking' || runtime.activity === 'compacting') continue
-    const evidence = runtimeStatusStore.evidenceFor(agentId)
-    const aliveSince = Number(evidence?.alive_since_ms)
-    if (!Number.isFinite(aliveSince)) continue
-    const idleMs = trustedIdleMs({
-      nowMs: now,
-      aliveSinceMs: aliveSince,
+  if (!candidates.length) return { idleSecondsByAgent, excludedByAgent }
+  const rows = new Map((await fleetStore.getAgentsByIds(candidates)).map(agent => [agent.id, agent]))
+  for (const agentId of candidates) {
+    const agent = rows.get(agentId) || null
+    const entry = trustedIdleEntry({
+      agent,
+      runtime: agent ? runtimeStatusStore.project(agent) : null,
+      evidence: runtimeStatusStore.evidenceFor(agentId),
+      nowMs,
       lastActivityAtMs: _lastDaemonActivityAt.get(agentId) ?? null,
-      idleSinceMs: runtime.activity === 'idle' ? evidence?.idle_since_ms ?? null : null,
+      daemonless,
     })
-    result[agentId] = Math.floor(idleMs / 1000)
+    if (entry.excluded) excludedByAgent[agentId] = entry.excluded
+    else idleSecondsByAgent[agentId] = entry.idleSeconds
   }
-  return result
+  return { idleSecondsByAgent, excludedByAgent }
 }
 
 // Pending targeted agent deltas for broadcastState(). A live-state tick must
@@ -5634,17 +5633,20 @@ app.get('/api/fleet/prefs', requireRead, async (req, res) => {
 // a consumer can decline a stale map. The server never withholds the map.
 app.get('/api/fleet/trusted-idle', requireRead, async (_req, res) => {
   const nowMs = Date.now()
-  const idleSecondsByAgent = await getTrustedIdleSeconds()
+  const { idleSecondsByAgent, excludedByAgent } = await getTrustedIdleSeconds()
   const touchAtMsByAgent = {}
   for (const agentId of Object.keys(idleSecondsByAgent)) {
     touchAtMsByAgent[agentId] = _lastDaemonActivityAt.get(agentId) ?? null
   }
-  res.json(annotateIdleFreshness({
-    idleSecondsByAgent,
-    touchAtMsByAgent,
-    daemonPipeTouchAtMs: _lastDaemonPipeTouchAtMs,
-    nowMs,
-  }))
+  res.json({
+    ...annotateIdleFreshness({
+      idleSecondsByAgent,
+      touchAtMsByAgent,
+      daemonPipeTouchAtMs: _lastDaemonPipeTouchAtMs,
+      nowMs,
+    }),
+    excludedByAgent,
+  })
 })
 
 app.get('/api/fleet/prefs/:key', requireRead, async (req, res) => {

@@ -41,3 +41,24 @@ test('a cloud-routed agent is not offered as idle: there is no session to hibern
     assert.equal(trustedIdleCandidate(agent, { daemonless }), false)
   }
 })
+
+// 2026-12-01: about twenty awake agents were missing from the map with no
+// word why, so a reader could not tell "not idle" from "never measured".
+test('every alive agent gets an idle figure or the reason it has none', async () => {
+  const { trustedIdleEntry } = await import('./trusted-idle.mjs')
+  const daemonless = key => key === 'cloud:x'
+  const agent = { id: 'fleet:a', route_daemon_key: 'mini:testing' }
+  const evidence = { alive_since_ms: now - 50 * minute, idle_since_ms: now - 40 * minute }
+  const entry = overrides => trustedIdleEntry({ agent, runtime: { status: 'awake', activity: 'idle' }, evidence, nowMs: now, daemonless, ...overrides })
+  assert.deepEqual(entry({}), { idleSeconds: 40 * 60 })
+  assert.deepEqual(entry({ runtime: { status: 'awake', activity: 'thinking' } }), { excluded: 'thinking' })
+  assert.deepEqual(entry({ runtime: { status: 'awake', activity: 'compacting' } }), { excluded: 'compacting' })
+  assert.deepEqual(entry({ runtime: { status: 'hibernating', activity: 'unknown' } }), { excluded: 'status-hibernating' })
+  assert.deepEqual(entry({ evidence: {} }), { excluded: 'no-alive-since' })
+  assert.deepEqual(entry({ agent: null, runtime: null }), { excluded: 'no-roster-row' })
+  assert.deepEqual(entry({ agent: { ...agent, human: true } }), { excluded: 'human' })
+  assert.deepEqual(entry({ agent: { ...agent, route_daemon_key: 'cloud:x' } }), { excluded: 'no-daemon-session' })
+  // An unknown reading is measured, from the alive run (the daemon holds the
+  // hibernate itself until it confirms idle).
+  assert.deepEqual(entry({ runtime: { status: 'awake', activity: 'unknown' } }), { idleSeconds: 50 * 60 })
+})
