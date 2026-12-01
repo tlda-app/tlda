@@ -1044,17 +1044,12 @@ export async function compileLaTeX(ctx) {
   // written (OUTPUT); we parse it after a successful build to populate
   // the project's relevant-files set, which the server uses to filter
   // source proposal events.
-  let cmd
-  if (fmtBase) {
-    cmd = `pdflatex --output-format=dvi -synctex=1 -recorder -interaction=nonstopmode ` +
-      `-output-directory="${buildDir}" -fmt="${fmtBase}" "${texBase}.tex"`
-  } else {
+  if (!fmtBase) {
     addLog('No format available — using pretex wrapper')
     const wrapperContent = PRETEX + '\n\\input{' + texBase + '.tex}\n'
     writeFileSync(join(buildDir, `${texBase}-wrapped.tex`), wrapperContent)
-    cmd = `pdflatex --output-format=dvi -synctex=1 -recorder -interaction=nonstopmode ` +
-      `-output-directory="${buildDir}" -jobname="${texBase}" "${texBase}-wrapped.tex"`
   }
+  const cmd = pdflatexCommand({ fmtBase, texBase, outputDir: buildDir, recorder: true })
 
   const compileStart = Date.now()
   addLog(`Compiling${fmtBase ? ' (fmt)' : ''}...`)
@@ -1277,7 +1272,21 @@ export async function compileLaTeX(ctx) {
     const m = logText.match(/Output written on .+\((\d+) pages?/)
     if (m) expectedPages = parseInt(m[1])
   }
-  return { expectedPages }
+  return { expectedPages, fmtBase }
+}
+
+/**
+ * The pdflatex invocation for one target. With a format the preamble (and
+ * PRETEX) is in the .fmt; without one, compileLaTeX has written
+ * `<texBase>-wrapped.tex` into the build dir, which prepends PRETEX and
+ * inputs the target under its own jobname.
+ */
+function pdflatexCommand({ fmtBase, texBase, outputDir, recorder = false }) {
+  const head = `pdflatex --output-format=dvi -synctex=1${recorder ? ' -recorder' : ''} -interaction=nonstopmode ` +
+    `-output-directory="${outputDir}"`
+  return fmtBase
+    ? `${head} -fmt="${fmtBase}" "${texBase}.tex"`
+    : `${head} -jobname="${texBase}" "${texBase}-wrapped.tex"`
 }
 
 /** Phase 3: Extract macros from preamble. */
@@ -1347,40 +1356,40 @@ export async function extractSynctex(ctx) {
   }
 }
 
-/** Extra highlighter index: compile a generated one-word-per-source-line tree. */
-async function extractWordSynctex(ctx) {
-  const { texBase, mainFile, srcDir, buildDir, outDir, addLog, run } = ctx
+/**
+ * Extra highlighter index: compile a generated one-word-per-source-line tree.
+ *
+ * The word index is only usable if it lays out exactly like the DVI the reader
+ * sees, so this compile reproduces the target's compile rather than a cousin of
+ * it: the same format, or the same PRETEX wrapper when there is none, and the
+ * same auxiliary inputs. The generated tree drops .aux/.bbl/.toc, so the
+ * target's buildDir comes right after it on TEXINPUTS -- its .aux, .bbl and xr
+ * siblings' .aux are the ones the published DVI was set from. Reading those,
+ * one pass already has final labels, citations and page breaks.
+ */
+export async function extractWordSynctex(ctx) {
+  const { texBase, mainFile, srcDir, buildDir, outDir, fmtBase, addLog, run } = ctx
   const wordSrcDir = join(buildDir, 'word-synctex-source')
   const wordBuildDir = join(buildDir, 'word-synctex-build')
   mkdirSync(wordBuildDir, { recursive: true })
+  const started = Date.now()
 
   try {
     const wordMap = generateWordSynctexSourceTree(srcDir, mainFile, wordSrcDir)
     const mapPath = join(wordBuildDir, `${texBase}-word-map.json`)
     writeFileSync(mapPath, JSON.stringify(wordMap))
 
-    const fmtBase = `${texBase}-fmt`
-    const fmtPath = join(buildDir, `${fmtBase}.fmt`)
-    const useFormat = existsSync(fmtPath)
-    if (useFormat) cpSync(fmtPath, join(wordBuildDir, `${fmtBase}.fmt`))
+    if (fmtBase) cpSync(join(buildDir, `${fmtBase}.fmt`), join(wordBuildDir, `${fmtBase}.fmt`))
 
-    const texDir = join(wordSrcDir, dirname(mainFile))
+    const wordTexDir = join(wordSrcDir, dirname(mainFile))
     const env = {
       ...process.env,
       TEXMFOUTPUT: wordBuildDir,
-      TEXINPUTS: `${wordBuildDir}:${texDir}:${wordSrcDir}:${srcDir}:`,
+      TEXINPUTS: `${wordBuildDir}:${wordTexDir}:${wordSrcDir}:${buildDir}:${join(srcDir, dirname(mainFile))}:${srcDir}:`,
     }
-    const cmd = useFormat
-      ? `pdflatex --output-format=dvi -synctex=1 -interaction=nonstopmode ` +
-        `-output-directory="${wordBuildDir}" -fmt="${fmtBase}" "${texBase}.tex"`
-      : `pdflatex --output-format=dvi -synctex=1 -interaction=nonstopmode ` +
-        `-output-directory="${wordBuildDir}" "${texBase}.tex"`
-
-    try { await run(cmd, { cwd: texDir, timeout: 120000, env }) } catch (e) {
-      addLog(`Word synctex compile exited with warnings (continuing): ${e.message.split('\n')[0]}`)
-    }
-    try { await run(cmd, { cwd: texDir, timeout: 120000, env }) } catch (e) {
-      addLog(`Word synctex second pass exited with warnings (continuing): ${e.message.split('\n')[0]}`)
+    const cmd = pdflatexCommand({ fmtBase, texBase, outputDir: wordBuildDir })
+    try { await run(cmd, { cwd: wordTexDir, timeout: 120000, env }) } catch (e) {
+      addLog(`Word synctex compile exited with errors (continuing): ${e.message.split('\n')[0]}`)
     }
 
     const synctexPath = join(wordBuildDir, `${texBase}.synctex.gz`)
@@ -1391,7 +1400,7 @@ async function extractWordSynctex(ctx) {
 
     publishFile(mapPath, join(outDir, `${texBase}-word-map.json`))
     publishFile(synctexPath, join(outDir, `${texBase}-word.synctex.gz`))
-    addLog(`Word synctex${useFormat ? ' (fmt)' : ''}: ${wordMap.lineMap.length} generated source lines`)
+    addLog(`Word synctex${fmtBase ? ' (fmt)' : ''}: ${wordMap.lineMap.length} generated source lines in ${((Date.now() - started) / 1000).toFixed(1)}s`)
     return true
   } catch (e) {
     addLog(`Word synctex failed (non-fatal): ${e.message}`)
@@ -2723,7 +2732,8 @@ async function _runBuildInner(name, { sourceRevision = null, readingInput = null
       // Phase 1: LaTeX compilation
       status.phase = 'compiling'
       signalBuildProgress(name, mainFiles.length > 1 ? `compiling ${tBase}` : 'compiling', null)
-      const { expectedPages } = await compileLaTeX(tCtx)
+      const { expectedPages, fmtBase } = await compileLaTeX(tCtx)
+      tCtx.fmtBase = fmtBase
 
       // Phase 2: Publish DVI for on-demand SVG builds, then signal reload.
       // SVGs are built lazily when pages are first requested.
@@ -2784,7 +2794,9 @@ async function _runBuildInner(name, { sourceRevision = null, readingInput = null
       await extractMacros(tCtx)
       status.phase = 'extracting'
       const hasSynctex = await extractSynctex(tCtx)
-      if (hasSynctex) await extractWordSynctex(tCtx)
+      // An earlier xr pass's word index is overwritten by the final pass's
+      // before anyone can rely on it, so only the final pass builds one.
+      if (hasSynctex && isFinalPass) await extractWordSynctex(tCtx)
       if (hasSynctex) await computeProofPairing(tCtx)
       await generateTheoremMap(tCtx)
       if (isFinalPass && /^[a-f0-9]{40}$/.test(sourceRevision) && /^[a-f0-9]{40}$/.test(readingInput) && Number.isSafeInteger(acceptSeq) && acceptSeq > 0) {
