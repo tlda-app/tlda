@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, openSync, closeSync, fsyncSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, openSync, closeSync, fsyncSync, readFileSync as defaultReadFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { spawn } from 'node:child_process'
 import { createSourceGitStore } from './source-git-store.mjs'
@@ -71,6 +71,32 @@ function syncFile(path) {
   try { fsyncSync(fd) } finally { closeSync(fd) }
 }
 
+// The parsed journal of each operations.json, keyed by the file's identity.
+// Every write is an atomic rename, which gives the file a new inode, so a
+// write by this process or any other changes the key and the next read parses
+// the new bytes. Reading and parsing on every call was a synchronous main-
+// thread cost proportional to the file: 1.6 s of a 2.2 s server stall on
+// testing (2026-12-01), on an 8.1 MB journal.
+const journalCache = new Map()
+
+function deepFreeze(value) {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value)
+    for (const key of Object.keys(value)) deepFreeze(value[key])
+  }
+  return value
+}
+
+function fileIdentity(path) {
+  try {
+    const stat = statSync(path, { bigint: true })
+    return `${stat.ino}:${stat.size}:${stat.mtimeNs}`
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null
+    throw error
+  }
+}
+
 function atomicJson(path, value) {
   mkdirSync(dirname(path), { recursive: true })
   const pending = `${path}.pending-${process.pid}-${randomUUID()}`
@@ -78,6 +104,9 @@ function atomicJson(path, value) {
   syncFile(pending)
   renameSync(pending, path)
   syncFile(dirname(path))
+  // The writer hands rows of `value` back to its caller, so the cache does not
+  // keep it; the next read parses what was written.
+  journalCache.delete(path)
 }
 
 function stableValue(value) {
@@ -88,7 +117,7 @@ function stableValue(value) {
   return value
 }
 
-export function createSourceLifecycleStore({ root, project = 'project' }) {
+export function createSourceLifecycleStore({ root, project = 'project', readFileSync = defaultReadFileSync }) {
   const gitDir = join(root, 'git')
   const operationsPath = join(root, 'operations.json')
   let gitPromise = null
@@ -103,9 +132,27 @@ export function createSourceLifecycleStore({ root, project = 'project' }) {
     return gitPromise
   }
 
+  // The parsed journal as it is on disk now, frozen and shared by every
+  // reader. Writers take `journal()`, a private copy. Readers are handed the
+  // frozen rows themselves: copying them cost more than parsing (10.4 MB of
+  // rows across testing's 246 projects, 369 ms of a 413 ms sweep).
+  function currentJournal() {
+    const identity = fileIdentity(operationsPath)
+    if (!identity) {
+      journalCache.delete(operationsPath)
+      return null
+    }
+    const cached = journalCache.get(operationsPath)
+    if (cached?.identity === identity) return cached.value
+    const value = deepFreeze(JSON.parse(readFileSync(operationsPath, 'utf8')))
+    journalCache.set(operationsPath, { identity, value })
+    return value
+  }
+
   function journal() {
-    if (!existsSync(operationsPath)) return { version: 1, revisionLifecycle: {} }
-    const value = JSON.parse(readFileSync(operationsPath, 'utf8'))
+    const current = currentJournal()
+    if (!current) return { version: 1, revisionLifecycle: {} }
+    const value = structuredClone(current)
     return { ...value, version: 1, revisionLifecycle: value.revisionLifecycle || {} }
   }
 
@@ -152,7 +199,7 @@ export function createSourceLifecycleStore({ root, project = 'project' }) {
       return content == null ? null : { path, content, sourceRevision: head }
     },
     listRevisionLifecycles(name = project) {
-      return Object.values(journal().revisionLifecycle)
+      return Object.values(currentJournal()?.revisionLifecycle || {})
         .filter(lifecycle => lifecycle?.project === name)
         .sort((a, b) => (a.acceptSeq ?? 0) - (b.acceptSeq ?? 0))
     },
