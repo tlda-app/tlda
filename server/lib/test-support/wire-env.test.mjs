@@ -45,6 +45,8 @@ test('CONTROL: the check sees which module a file imports first', () => {
 test('every wire test imports it before anything else', () => {
   const files = execFileSync('git', ['ls-files', '*wire*.test.mjs', '*wire*.test.ts', '*wire*.test.tsx'], { cwd: repoRoot, encoding: 'utf8' })
     .split('\n').filter(Boolean)
+    // This guard's own file matches the pattern; it tests the helper, it is not a wire test.
+    .filter(file => file !== 'server/lib/test-support/wire-env.test.mjs')
   assert.ok(files.length > 40, `expected the repository's wire tests, found ${files.length}`)
   const offenders = files.filter(file => !scrubsFirst(file, readFileSync(join(repoRoot, file), 'utf8')))
     .map(file => `${file}: first import is not ${relative(dirname(file), helper)}`)
