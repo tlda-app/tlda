@@ -260,8 +260,10 @@ export function stepCueTarget(cue, reveal) {
   var at = rev && typeof rev.getIndices === 'function' ? rev.getIndices(slide) : null
   var place = { indexh: at && typeof at.h === 'number' ? at.h : null, indexv: at && typeof at.v === 'number' ? at.v : 0 }
   // A cycling cue (Skip, 2026-12-01: "sample sample sample + add mean ...
-  // click cues that cycle through these options"): each click goes to its
-  // next listed step after the one the slide shows, and stays on its last.
+  // click cues that cycle through these options"; "it should cycle"): each
+  // click goes to its next listed step after the one the slide shows, and
+  // past its last step -- or with the slide already past its run -- wraps to
+  // its first.
   // The shown step is read from the slide's visible fragments, so Back, or
   // another cue, leaves it right.
   var steps = stepCueSteps(cue)
@@ -278,7 +280,7 @@ export function stepCueTarget(cue, reveal) {
       }
     }
     var reached = 0
-    var next = listed[listed.length - 1]
+    var next = listed[0]
     for (var c = 0; c < listed.length; c++) {
       if (listed[c] <= shown) reached = c + 1
       else { next = listed[c]; break }

@@ -207,18 +207,21 @@ function cyclingDeck() {
   return { dom, moves, show, cue, position }
 }
 
-test('a cycling cue runs through its own steps, one per click, and stays on its last', () => {
+test('a cycling cue runs through its own steps, one per click, and wraps to its first', () => {
   const deck = cyclingDeck()
   try {
     assert.equal(deck.position(0), '', 'no position before its run starts')
     for (let i = 0; i < 4; i++) deck.cue(0).click()
-    assert.deepEqual(deck.moves, [0, 1, 2, 2], 'steps 1, 2, 3, then stays on 3')
-    assert.equal(deck.position(0), '3/3')
+    assert.deepEqual(deck.moves, [0, 1, 2, 0], 'steps 1, 2, 3, then back to 1')
+    assert.equal(deck.position(0), '1/3')
     deck.moves.length = 0
     for (let i = 0; i < 4; i++) deck.cue(1).click()
-    assert.deepEqual(deck.moves, [3, 4, 5, 5], 'the second cue runs steps 4, 5, 6 and stays on 6')
-    assert.equal(deck.position(1), '3/3')
+    assert.deepEqual(deck.moves, [3, 4, 5, 3], 'the second cue runs steps 4, 5, 6 and wraps to 4')
+    assert.equal(deck.position(1), '1/3')
     assert.equal(deck.position(0), '3/3', 'the first cue is past its run')
+    deck.moves.length = 0
+    deck.cue(0).click()
+    assert.deepEqual(deck.moves, [0], 'a cue whose run is behind the slide starts it again')
     assert.equal(deck.dom.window.document.querySelectorAll('[data-cue-satisfied="true"]').length, 0, 'cycling cues stay clickable')
   } finally {
     deck.dom.window.close()
@@ -272,7 +275,7 @@ test('on the canvas, a cycling cue asks the navigator for its next step each cli
     await act(async () => root.render(createElement(Navigator)))
     const label = () => deckDoc.querySelectorAll<HTMLElement>('.step-cue-label')[0]
     for (let i = 0; i < 4; i++) await act(async () => label().click())
-    assert.deepEqual(calls, [1, 2, 3, 3])
+    assert.deepEqual(calls, [1, 2, 3, 1])
   } finally {
     await act(async () => root.unmount())
     dom.window.close()
