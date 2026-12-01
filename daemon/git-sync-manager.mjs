@@ -1511,6 +1511,14 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     ))
     await runtime.refreshWatchedMembers()
     await reportHeadConflict(runtime, project, result)
+    // The accepted head was merged into a checkout holding its own unaccepted
+    // commit: that edit lost the race to another participant's and is now a
+    // clean rebase of it. Propose it at once, through the one settle path, as
+    // the in-app editor re-submits after a head change and as a WrongHead
+    // push already does -- not on the person's next edit, which left it
+    // unpublished and unannounced (docs/what-sync-owes.md B1, B3).
+    const member = item.mainFile || item.documentRoots?.[0]
+    if (result?.ok && result.status === 'merged' && member) runtime.cluster.note(path.join(item.sourceDir, member), 'head-merged')
     if (result?.ok && runtime.remoteBridge && revision) await runtime.remoteBridge.publish(revision)
     return result
   }

@@ -10,6 +10,12 @@
  * per commit of the checkout: every later browser edit is a new head, and one
  * unresolved conflict is one message. A successful settle clears it, so a
  * later conflict is said again.
+ *
+ * **And a checkout that lost the race with a disjoint edit lands it.** The
+ * in-app editor re-submits after a head change; a checkout merged the accepted
+ * head in and then waited for the person's next edit, its own edit unpublished
+ * and unannounced. A participant of the same kind re-proposes at once
+ * (docs/what-sync-owes.md B1, B3).
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -122,6 +128,8 @@ test('a head that conflicts with the checkout\'s saved commit is said once, and 
   await committedEditInA(a, text => text.replace('bravo', 'bravo-FROM-A'), 'A edits bravo')
   const result = await manager.headChanged('paper', first)
   assert.equal(result?.status, 'conflicted', `the head cannot be merged: ${JSON.stringify(result)}`)
+  await new Promise(resolve => setTimeout(resolve, 1500))
+  assert.equal((await git(remote, ['for-each-ref', '--format=%(refname)', 'refs/tlda/proposals/daemon-a'])).stdout.trim(), '', 'a conflicted checkout proposes nothing')
   assert.equal(reports.length, 1, `the conflict is said once: ${JSON.stringify(reports)}`)
   assert.match(String(reports[0].reason || ''), /paper\.md/, 'naming the file')
 
@@ -148,4 +156,46 @@ test('a head that conflicts with the checkout\'s saved commit is said once, and 
   await committedEditInA(a, text => text.replace('delta', 'delta-FROM-A'), 'A edits delta')
   await manager.headChanged('paper', third)
   assert.equal(reports.length, 2, `a new conflict after a good settle is said: ${JSON.stringify(reports.map(r => r.status))}`)
+})
+
+test('a checkout whose saved edit lost the race to a disjoint accepted edit re-proposes it at once, and both land', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'tlda-head-disjoint-')))
+  const { remote, a, b } = await twoNativeCheckouts(root)
+  const reports = []
+  const watcher = testWatcher()
+  const manager = createGitSyncManager({
+    bindingsFile: join(root, 'bindings.json'), daemonId: 'daemon-a', server: 'http://unused.test',
+    remoteUrlFor: () => remote, quietMs: 10, watch: watcher.watch, log: quiet,
+    onSyncRefused: async report => { reports.push(report) },
+  })
+  t.after(() => manager.closeAll())
+  manager.bindSource('paper', a, { documentRoots: ['paper.md'] })
+  await manager.sync([{ name: 'paper', mainFile: 'paper.md' }])
+  const proposalsOf = async () => (await git(remote, ['for-each-ref', '--format=%(refname)', 'refs/tlda/proposals/daemon-a'])).stdout.trim().split('\n').filter(Boolean)
+
+  // A saves; its proposal goes up on the old base and waits.
+  writeFileSync(join(a, 'paper.md'), readFileSync(join(a, 'paper.md'), 'utf8').replace('hotel', 'hotel-FROM-A'))
+  watcher.change('change', 'paper.md')
+  let deadline = Date.now() + 20_000
+  while (Date.now() < deadline && (await proposalsOf()).length === 0) await new Promise(resolve => setTimeout(resolve, 200))
+  const before = await proposalsOf()
+  assert.equal(before.length, 1, 'A\'s save was proposed')
+
+  // Another participant's edit of a different line is accepted first.
+  const accepted = await acceptedEditFromB(remote, b, text => text.replace('bravo', 'bravo-FROM-B'))
+  const result = await manager.headChanged('paper', accepted)
+  assert.equal(result?.status, 'merged', `the accepted head merges into A: ${JSON.stringify(result)}`)
+
+  // With no further edit, A proposes its rebased edit.
+  deadline = Date.now() + 20_000
+  while (Date.now() < deadline && (await proposalsOf()).length === before.length) await new Promise(resolve => setTimeout(resolve, 200))
+  const fresh = (await proposalsOf()).filter(ref => !before.includes(ref))
+  assert.equal(fresh.length, 1, 'A re-proposed without another edit')
+  const proposed = (await git(remote, ['show', `${fresh[0]}:paper.md`])).stdout
+  assert.match(proposed, /bravo-FROM-B/, 'carrying the accepted edit')
+  assert.match(proposed, /hotel-FROM-A/, 'and its own')
+  await acceptNewestProposal(remote, 'daemon-a')
+  const published = (await git(remote, ['show', 'refs/tlda/source/paper:paper.md'])).stdout
+  assert.ok(/bravo-FROM-B/.test(published) && /hotel-FROM-A/.test(published), `both edits are published:\n${published}`)
+  assert.deepEqual(reports, [], 'nothing to report: no conflict')
 })
