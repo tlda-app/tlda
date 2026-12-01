@@ -27,7 +27,7 @@ const {codeFolding, foldEffect, unfoldEffect} = await import('@codemirror/langua
 const {outlineReading} = await import('../src/shapes/source-editor-reading')
 const {quartoLockExtension} = await import('../src/shapes/source-editor-lock')
 const {foldToDepth, quartoCodeFolding, structuralFolds} = await import('../src/shapes/source-editor-fold')
-const readingField = (extension: Extension) => (extension as readonly Extension[])[0] as StateField<{ source: object }>
+const readingField = (extension: Extension) => (extension as readonly Extension[])[0] as StateField<{ source: object; stale: boolean }>
 
 const scaffoldDeck = ['---', 'title: Deck metadata', '---', '# Section', '## Slide',
   '<!-- author-only comment -->', '::: {.hidden}', '```{r}', '#| include: false', 'hidden_setup()', '```', ':::',
@@ -132,7 +132,7 @@ test('reading decorations keep the original text editable in the same editor and
   } finally { view.destroy() }
 })
 
-test('reading selection exposes every line in a range, and remote insertion remaps rendered headings', () => {
+test('reading selection exposes every line in a range, and remote insertion remaps rendered headings', async () => {
   const source='# Section\n\n## A {#a}\n\n- One\n\n## B {#b}\n'
   const view=new EditorView({parent:document.body,state:EditorState.create({doc:source,
     extensions:[markdown(),outlineReading({project:'deck',file:'deck.qmd',pictures:false,macros:{},jump:()=>{}})]})})
@@ -140,6 +140,7 @@ test('reading selection exposes every line in a range, and remote insertion rema
     view.dispatch({selection:{anchor:view.state.doc.line(3).from,head:view.state.doc.line(5).to}})
     assert.equal(view.dom.querySelector('.cm-outline-reading-beat'),null)
     view.dispatch({changes:{from:0,insert:'\n'},selection:{anchor:0}})
+    await new Promise(resolve=>setTimeout(resolve,300))
     const text=[...view.dom.querySelectorAll('.cm-outline-reading-slide')].map(e=>e.textContent)
     assert.deepEqual(text,['A','B'])
     assert.equal(view.state.doc.toString(),'\n'+source)
@@ -258,7 +259,7 @@ test('slide unfold controls survive reading reconfiguration before the folding e
   } finally {view.destroy()}
 })
 
-test('typing in a selected row defers parsing until departure and preserves hidden boundaries and history', () => {
+test('typing in a selected row never parses; leaving it re-reads after the pause, keeping hidden boundaries and history', async () => {
   const source='# Section\n## Slide\n- Ordinary beat\n<!-- hidden -->\n::: {.notes}\n- `reference`: Speaker words\n:::\n## Next\n- Last\n'
   for (const target of ['## Slide', '- Ordinary beat', '- `reference`: Speaker words']) {
     const extension=outlineReading({project:'deck',file:'deck.qmd',pictures:false,notes:true,macros:{},jump:()=>{}})
@@ -275,7 +276,9 @@ test('typing in a selected row defers parsing until departure and preserves hidd
       assert.doesNotMatch(view.contentDOM.textContent||'',/hidden|\.notes/)
       assert.match(view.contentDOM.textContent||'',/xxxxxxxx/)
       view.dispatch({selection:{anchor:0}})
-      assert.notEqual(view.state.field(field).source,parsed)
+      assert.equal(view.state.field(field).source,parsed,'leaving the row parses nothing inside the transaction')
+      await new Promise(resolve=>setTimeout(resolve,300))
+      assert.notEqual(view.state.field(field).source,parsed,'the pause re-reads the source')
       assert.match(view.contentDOM.textContent||'',/xxxxxxxx/,'leaving renders the current row, not the old parsed text')
       assert.equal(undo(view),true)
       assert.equal(view.state.doc.toString(),source)
@@ -285,29 +288,46 @@ test('typing in a selected row defers parsing until departure and preserves hidd
   }
 })
 
-test('structural edits, other-row updates and selection ranges invalidate deferred reading immediately', () => {
+test('structural edits, other-row updates and selection ranges mark the reading stale and parse nothing in the transaction', () => {
   for (const insert of ['\n', '#', ':::', '<!--', '-->', '---', '```', '~~~', '$$', '\\newcommand', '\\DeclareMathOperator']) {
     const source='# Section\n## Slide\n- Ordinary beat\n## Next\n'
     const extension=outlineReading({project:'deck',file:'deck.qmd',pictures:false,macros:{},jump:()=>{}})
     const field=readingField(extension)
     let state=EditorState.create({doc:source,selection:{anchor:source.indexOf('beat')+4},extensions:[extension]})
-    state=state.update({changes:{from:state.selection.main.head,insert:'x'}}).state
     const parsed=state.field(field).source
+    state=state.update({changes:{from:state.selection.main.head,insert:'x'}}).state
     state=state.update({changes:{from:state.selection.main.head,insert}}).state
-    assert.notEqual(state.field(field).source,parsed,insert)
+    assert.equal(state.field(field).source,parsed,insert)
+    assert.equal(state.field(field).stale,true,insert)
   }
   const source='# Section\n## Slide\n- Ordinary beat\n## Next\n'
   const extension=outlineReading({project:'deck',file:'deck.qmd',pictures:false,macros:{},jump:()=>{}})
   const field=readingField(extension)
   let state=EditorState.create({doc:source,selection:{anchor:source.indexOf('beat')+4},extensions:[extension]})
-  state=state.update({changes:{from:state.selection.main.head,insert:'x'}}).state
-  let parsed=state.field(field).source
+  const parsed=state.field(field).source
   state=state.update({changes:{from:source.indexOf('Slide')+5,insert:'Remote'}}).state
-  assert.notEqual(state.field(field).source,parsed)
-  state=state.update({changes:{from:state.selection.main.head,insert:'x'}}).state
-  parsed=state.field(field).source
   state=state.update({selection:{anchor:0,head:state.doc.length}}).state
-  assert.notEqual(state.field(field).source,parsed)
+  assert.equal(state.field(field).source,parsed)
+  assert.equal(state.field(field).stale,true)
+})
+
+test('Outline mode: a keystroke never parses the deck; the reading follows once typing pauses', async () => {
+  // Skip, 2026-11-30: "it locks up all the time doing stuff synchronously so
+  // you fight it trying to type". The whole-deck parse and re-render run after
+  // the key, so the slide a keystroke creates is drawn after the pause.
+  const source='# Section\n\n## A {#a}\n\n- One\n'
+  const view=new EditorView({parent:document.body,state:EditorState.create({doc:source,
+    extensions:[markdown(),outlineReading({project:'deck',file:'deck.qmd',pictures:false,macros:{},jump:()=>{}})]})})
+  const slides=()=>[...view.dom.querySelectorAll('.cm-outline-reading-slide')].map(e=>e.textContent)
+  try {
+    assert.deepEqual(slides(),['A'])
+    const end=view.state.doc.length
+    view.dispatch({changes:{from:end,insert:'\n## Typed {#t}\n'},selection:{anchor:end+15},userEvent:'input'})
+    assert.deepEqual(slides(),['A'],'the keystroke draws nothing new: no parse ran inside it')
+    await new Promise(resolve=>setTimeout(resolve,300))
+    assert.deepEqual(slides(),['A','Typed'],'after the pause the new slide is read from the source')
+    assert.equal(view.state.doc.toString(),source+'\n## Typed {#t}\n')
+  } finally { view.destroy() }
 })
 
 test.after(()=>dom.window.close())

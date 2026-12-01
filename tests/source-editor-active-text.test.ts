@@ -19,7 +19,12 @@ function listener(face='outline',held=false,remote=false) {
     setConflictDocText:(s:string)=>conflict.push(s),conflictMarkersAfterChanges,setSourceHasConflictMarkers:()=>{},
     sourceRoomRemoteUpdateRef:{current:remote},savedTextRef,setStatus:()=>{},setStatusText:()=>{},
     trackedAnchorStatusText:()=>'',sourceWindowRef:{current:{}},writeTimerRef:{current:null},
-    queueWrite:()=>writes.push(fullSourceRef.current)}
+    queueWrite:()=>writes.push(fullSourceRef.current),
+    // The editor's place for the rest of the app is read after keys pause; inert here.
+    afterInput:{timer:null,lines:false,laser:false,outline:false},AFTER_INPUT_MS:0,
+    noteEditorLines:()=>{},updateCursorLaserFromView:()=>{},setOutlineSelection:()=>{},selectionOutlineSpan:()=>null,
+    setOutlineExtractError:()=>{},fileRef:{current:'deck.qmd'},voiceApplyingRef:{current:false},voiceSessionRef:{current:null},
+    notifyAccumulatorCursorMoved:()=>{}}
   const run=new Function('env',`const {${Object.keys(env).join(',')}}=env; let currentHasConflictMarkers=false; return ${listenerCode}`)(env)
   return{run,preview,conflict,writes,fullSourceRef,savedTextRef}
 }

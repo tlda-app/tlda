@@ -382,6 +382,9 @@ const SETTINGS: Array<{ pref: 'source-editor-motion' | 'source-save-trigger' | '
   ] },
 ]
 
+// How long after the last key the editor's place is read for the rest of the app.
+const AFTER_INPUT_MS = 80
+
 const sourceEditorHistoryKeymap = Prec.highest(keymap.of([
   { key: 'Mod-z', run: undo, preventDefault: true },
   { key: 'Mod-y', mac: 'Mod-Shift-z', run: redo, preventDefault: true },
@@ -2258,6 +2261,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
         loadedSourceRevisionRef.current = sourceRevision
         let currentHasConflictMarkers = hasConflictMarkers(editorText)
         setSourceHasConflictMarkers(currentHasConflictMarkers)
+        const afterInput = { timer: null as ReturnType<typeof setTimeout> | null, lines: false, laser: false, outline: false }
         const startState = EditorState.create({
           doc: editorText,
           extensions: [
@@ -2292,23 +2296,33 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
             EditorView.lineWrapping,
             sourceEditorTheme,
             foldStillness(cancelFollowForFold),
-            // The selection "Extract to outline" would take.
-            EditorView.updateListener.of((update) => {
-              if (update.selectionSet || update.docChanged) {
-                setOutlineSelection(selectionOutlineSpan(update.state, fileRef.current))
-                setOutlineExtractError('')
-              }
-            }),
 	            EditorView.updateListener.of((update) => {
-	              if ((update.viewportChanged || update.selectionSet || update.docChanged) && motionRef.current !== 'follow') {
-	                noteEditorLines(update.view)
+	              // The editor's place for the rest of the app -- the visible
+	              // line band, the cursor laser on the document, the span
+	              // "Extract to outline" would take -- is read once keys pause,
+	              // never inside the keystroke: CodeMirror owns the key.
+	              const lines = (update.viewportChanged || update.selectionSet || update.docChanged) && motionRef.current !== 'follow'
+	              if (lines) afterInput.lines = true
+	              if (update.selectionSet) afterInput.laser = true
+	              if (update.selectionSet || update.docChanged) afterInput.outline = true
+	              if (afterInput.lines || afterInput.laser || afterInput.outline) {
+	                if (afterInput.timer) clearTimeout(afterInput.timer)
+	                const view = update.view
+	                afterInput.timer = setTimeout(() => {
+	                  afterInput.timer = null
+	                  const { lines, laser, outline } = afterInput
+	                  afterInput.lines = afterInput.laser = afterInput.outline = false
+	                  if (lines) noteEditorLines(view)
+	                  if (laser) updateCursorLaserFromView(view)
+	                  if (outline) {
+	                    setOutlineSelection(selectionOutlineSpan(view.state, fileRef.current))
+	                    setOutlineExtractError('')
+	                  }
+	                }, AFTER_INPUT_MS)
 	              }
-	              if (update.selectionSet) {
-	                updateCursorLaserFromView(update.view)
-	                if (!voiceApplyingRef.current && voiceSessionRef.current?.view === update.view) {
-	                  voiceSessionRef.current = { view: update.view }
-	                  notifyAccumulatorCursorMoved()
-	                }
+	              if (update.selectionSet && !voiceApplyingRef.current && voiceSessionRef.current?.view === update.view) {
+	                voiceSessionRef.current = { view: update.view }
+	                notifyAccumulatorCursorMoved()
 	              }
 	              if (!update.docChanged) return
 	              const currentText = update.state.doc.toString()
@@ -2373,6 +2387,7 @@ export function FleetSourceEditorComponent({ shape }: { shape: any }) {
         }
         view.dom.addEventListener('focusout', handleWriteOnBlur)
 	        cmKeydownCleanupRef.current = () => {
+	          if (afterInput.timer) clearTimeout(afterInput.timer)
 	          view.dom.removeEventListener('keydown', handleNativeKeydown, { capture: true })
 	          view.dom.removeEventListener('focusin', handleVoiceFocus)
 	          view.dom.removeEventListener('focusout', handleWriteOnBlur)
