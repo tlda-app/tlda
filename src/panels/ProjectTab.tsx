@@ -8,7 +8,10 @@ import {
   currentSpatialDocument,
   getSavedSpatialMapView,
   openSpatialDocument,
+  placeSpatialDocument,
   saveSpatialMapView,
+  spatialDocumentIdentity,
+  spatialDocumentShapeId,
   spatialWorldBounds,
   spatialWorldDocuments,
   spatialMapActivationSource,
@@ -72,6 +75,32 @@ export function ProjectTab({ query = '' }: { query?: string }) {
     if (node.documentRef.kind !== 'primary' && !node.documentRef.path) continue
     mapRows.push({ key: node.id, title: node.title, nodeId: node.id })
   }
+  // A declared root that is not on the map yet -- a lazy Markdown note beside
+  // a deck -- is still one of the project's documents, and this panel is the
+  // way onto it. Removing these rows (64046b3d2) left such a document with no
+  // way onto the canvas at all. An SVG output is a TeX target the primary
+  // build places itself, so it has no unplaced path here.
+  // The primary document's map node carries no path; its pages' URLs do.
+  const primaryPaths = useValue('project-tab-primary-paths', () => {
+    const prefix = `/docs/${encodeURIComponent(project?.projectName ?? '')}/`
+    return editor.getCurrentPageShapes().flatMap(anyShape => {
+      const shape = anyShape as { type: string, meta?: Record<string, unknown>, props: unknown }
+      if (shape.type !== 'html-page' || shape.meta?.spatialWorldDocument || shape.meta?.temporaryMarkdownColumn) return []
+      const url = String((shape.props as { url?: unknown }).url || '')
+      const pathname = url ? new URL(url, window.location.href).pathname : ''
+      return pathname.startsWith(prefix) ? [decodeURIComponent(pathname.slice(prefix.length))] : []
+    })
+  }, [editor, project?.projectName])
+  const placedPaths = new Set([
+    ...primaryPaths,
+    ...nodes.flatMap(node => node.documentRef.path ? [node.documentRef.path] : []),
+  ].flatMap(path => [path, path.replace(/^_book\//, '')]))
+  const unplacedDocuments = projectDocuments.filter(document =>
+    document.format !== 'svg' &&
+    !placedPaths.has(document.outputFile) &&
+    !placedPaths.has(document.outputFile.replace(/^_book\//, '')) &&
+    (!normalizedQuery || document.title.toLowerCase().includes(normalizedQuery)),
+  )
   const visibleProjectRows = mapRows
     .filter(row => !normalizedQuery || row.title.toLowerCase().includes(normalizedQuery))
     .sort((a, b) => {
@@ -120,6 +149,40 @@ export function ProjectTab({ query = '' }: { query?: string }) {
     )
   }, [editor, nodes, project?.projectName])
 
+  const openUnplaced = useCallback((document: ProjectDocument) => {
+    if (!project?.projectName) return
+    const source = spatialMapActivationSource(editor, nodes)
+    if (!source) return
+    const url = `/docs/${encodeURIComponent(project.projectName)}/${document.outputFile}`
+    const identity = spatialDocumentIdentity(document.title, url, { materializedFile: document.outputFile })
+    const shapeId = spatialDocumentShapeId(identity)
+    if (!editor.getShape(shapeId)) {
+      const bounds = placeSpatialDocument(editor, identity, source, { w: 800, h: 1200 }, editor.getViewportPageBounds().center)
+      editor.createShape({
+        id: shapeId,
+        type: 'html-page',
+        x: bounds.x,
+        y: bounds.y,
+        isLocked: true,
+        props: { w: 800, h: 1200, url },
+        meta: {
+          spatialWorldDocument: true,
+          spatialWorldIdentity: identity,
+          spatialWorldTitle: document.title,
+          materializedDoc: project.projectName,
+          materializedFile: document.outputFile,
+        },
+      } as never)
+    }
+    const target = spatialWorldDocuments(editor, project.projectName, project.title).find(node => node.id === shapeId)
+    if (!target) return
+    recordPlaceDeparture(editor)
+    selectSpatialWorldNode(target.id)
+    clearSavedSpatialMapView(editor)
+    suppressFleetHudCameraTracking()
+    openSpatialDocument(editor, source, target, editor.getCamera(), readingPositionStore(project.projectName))
+  }, [editor, nodes, project?.projectName, project?.title])
+
   return (
     <div className="doc-panel-content project-tab">
       {panel?.onTogglePreviewUpdates && (
@@ -146,7 +209,7 @@ export function ProjectTab({ query = '' }: { query?: string }) {
           onNavigate={toggleMap}
         />
       )}
-      {visibleProjectRows.length === 0 && <div className="panel-empty">No documents found</div>}
+      {visibleProjectRows.length === 0 && unplacedDocuments.length === 0 && <div className="panel-empty">No documents found</div>}
       {visibleProjectRows.map(row => (
         <button
           type="button"
@@ -158,6 +221,16 @@ export function ProjectTab({ query = '' }: { query?: string }) {
           }}
         >
           {row.title}
+        </button>
+      ))}
+      {unplacedDocuments.map(document => (
+        <button
+          type="button"
+          key={document.sourceFile}
+          className="project-document-row"
+          onClick={() => openUnplaced(document)}
+        >
+          {document.title}
         </button>
       ))}
     </div>
