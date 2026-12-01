@@ -1198,14 +1198,24 @@ export function createGitProjectSync({
     if (generated.length) await git(['update-index', '--force-remove', '--', ...generated], { env })
   }
 
+  // A copy of an index keeps the original's mtime. Git trusts an entry's stat
+  // data only when the entry is older than the index file that holds it; a copy
+  // stamped "now" makes an entry recorded in the same second as a later
+  // same-size edit look current, and `git add -u` then commits without the edit.
+  async function copyIndex(bytes, mtime, destination) {
+    await fs.promises.writeFile(destination, bytes)
+    await fs.promises.utimes(destination, mtime, mtime)
+  }
+
   async function settledCommit({ extraAdd = [], keepAbsent = false, deletions = [] } = {}) {
     const previousHead = await rev(workBranchRef)
     const head = await rev('HEAD')
     const indexPath = path.resolve(sourceDir, (await git(['rev-parse', '--git-path', 'index'])).stdout.trim())
     const previousIndex = fs.existsSync(indexPath) ? await fs.promises.readFile(indexPath) : null
+    const previousIndexMtime = previousIndex && (await fs.promises.stat(indexPath)).mtime
     const tmpIndex = path.join(os.tmpdir(), `tlda-settle-${projectPart}-${process.pid}-${Date.now()}.index`)
     try {
-      if (previousIndex) await fs.promises.writeFile(tmpIndex, previousIndex)
+      if (previousIndex) await copyIndex(previousIndex, previousIndexMtime, tmpIndex)
       const env = { ...process.env, GIT_INDEX_FILE: tmpIndex }
       // `-u` is the untracked exclusion: `add -A -- .` swept every untracked file
       // in the checkout — scratch files, editor droppings, anything they had not
@@ -1435,7 +1445,13 @@ export function createGitProjectSync({
           return { ok: false, status: 'checkout-index-changed',
             reason: `${project}: the checkout branch or index changed while source was settling; the newer branch and author index were preserved.` }
         }
-        await git(['read-tree', settled], { env: { ...process.env, GIT_INDEX_FILE: publicationIndex } })
+        // A one-tree `read-tree -m` over the person's own index keeps the stat
+        // data of every entry the settled tree leaves unchanged. A bare
+        // `read-tree` drops all of it, and the next `git diff`, `git add -u` or
+        // `git status` re-hashes the whole tracked tree: 2-3.5 s of every deck
+        // settle on a 477 MB course checkout.
+        if (currentIndex) await copyIndex(currentIndex, (await fs.promises.stat(indexPath)).mtime, publicationIndex)
+        await git(['read-tree', ...(currentIndex ? ['-m', '-i'] : []), settled], { env: { ...process.env, GIT_INDEX_FILE: publicationIndex } })
         await indexLock.writeFile(await fs.promises.readFile(publicationIndex))
       }
       try {
