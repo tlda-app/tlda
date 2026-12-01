@@ -6,7 +6,6 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { isLeanReadingFile } from '../shared/tex-deps.mjs'
 import { buildTreeMessageBody, documentRootsMessageBody, parseBuildTreeTrailer, parseDocumentRootsTrailer, sameDocumentRoots } from '../shared/build-tree-trailers.mjs'
-import { scanMarkdownDependencyClosure } from '../shared/markdown-deps.mjs'
 import { documentRootsIn } from '../shared/document-roots.mjs'
 import { redactProcessError, redactUrlCredentials } from '../shared/redact-url-credentials.mjs'
 import { isGeneratedSourceHistoryPath, isQuartoRenderOutput, isSourceFilePath } from '../shared/source-manifest.mjs'
@@ -15,7 +14,7 @@ import { deriveCourseBookSpec } from '../shared/course-book-spec.mjs'
 import { DECK_PROFILE, SUPPLEMENTAL_PROFILE, qmdChunkSourcedFiles, qmdDeckRenderRoots } from '../shared/qmd-deck-roots.mjs'
 import { BOOK_NAMES, QUARTO_NAMES, bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from '../shared/quarto-project-config.mjs'
 import { readClosureConfig } from '../shared/closure-config.mjs'
-import { isBookLevelPath, walkDiskSourceMembers, walkTexDependencyClosure } from './disk-source-members.mjs'
+import { DOCUMENT_FILE, isBookLevelPath, settledTreeWalks, walkDiskSourceMembers, walkMarkdownDependencyClosure } from './disk-source-members.mjs'
 import { renamedToIn } from '../shared/project-renamed.mjs'
 
 import { formatActorTrailers, parseActorTrailers } from '../shared/revision-actor-trailers.mjs'
@@ -25,10 +24,6 @@ import { gitHttpInvocation, sourceOperationGitOptions } from '../shared/git-http
 
 const execFile = promisify(execFileCb)
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
-// What this file means by a document: the candidate rule below, the
-// keep-scanning rule inside a closure, and the dropped-document report all ask
-// the same question, so they ask it in one place.
-const DOCUMENT_FILE = /\.(?:tex|md|qmd)$/i
 // The source operations the server admits (requireSourceOperation in
 // shared/teaching-guard.mjs), recorded on the revision commit that carries one.
 const SOURCE_OPERATIONS = new Set(['edit', 'rebuild', 'relink', 'base-propagation', 'reline'])
@@ -556,6 +551,10 @@ export function createGitProjectSync({
     const archive = path.join(archiveDir, 'tree.tar')
     const extracted = path.join(archiveDir, 'tree')
     await fs.promises.mkdir(extracted)
+    // Selective population below adds files to the tree between its rounds, but
+    // only Markdown walks run there, and they keep no memo; every TeX walk runs
+    // once the tree is whole.
+    const walks = settledTreeWalks(extracted)
     try {
       if (!selectiveEligible) {
         await git(['archive', '--format=tar', `--output=${archive}`, workingCommit])
@@ -743,7 +742,7 @@ export function createGitProjectSync({
           for (const candidate of candidates) {
             if (!/\.qmd$/i.test(candidate)) continue
             const dead = roundManifestItems.filter(item => item !== candidate)
-            const walk = scanMarkdownDependencyClosure(candidate, extracted, {
+            const walk = await walkMarkdownDependencyClosure(candidate, extracted, {
               exclude: [...roundClosureConfig.excludes, ...dead],
             })
             for (const item of walk.missing) consider(item.path)
@@ -752,18 +751,8 @@ export function createGitProjectSync({
           // reached document is walked in turn.
           for (const candidate of candidates) {
             if (!/\.(?:md|markdown)$/i.test(candidate)) continue
-            const pending = [candidate]
-            const scanned = new Set()
-            while (pending.length) {
-              const document = pending.shift()
-              if (scanned.has(document)) continue
-              scanned.add(document)
-              const walk = scanMarkdownDependencyClosure(document, extracted)
-              for (const file of walk.files) {
-                if (DOCUMENT_FILE.test(file) && !scanned.has(file)) pending.push(file)
-              }
-              for (const item of walk.missing) consider(item.path)
-            }
+            const walk = await walks.document(candidate, { markdownOnly: true })
+            for (const item of walk.missing) consider(item.path)
           }
           // Symlink targets of everything materialized: a target the walker
           // would admit (or read through) must be present before the final
@@ -852,7 +841,7 @@ export function createGitProjectSync({
           // The candidate itself is never excluded — it is this project's live root,
           // and it is a manifest item too.
           const deadItems = manifestItems.filter(item => item !== candidate)
-          const closure = scanMarkdownDependencyClosure(candidate, extracted, {
+          const closure = await walkMarkdownDependencyClosure(candidate, extracted, {
             exclude: [...closureConfig.excludes, ...deadItems],
           })
           for (const item of closure.missing || []) {
@@ -902,26 +891,9 @@ export function createGitProjectSync({
           closures.set(candidate, new Set(htmlFiles))
           continue
         }
-        const files = new Set()
-        const pending = [candidate]
-        const scanned = new Set()
-        const missing = []
-        while (pending.length) {
-          const document = pending.shift()
-          if (scanned.has(document)) continue
-          scanned.add(document)
-          const closure = /\.tex$/i.test(document)
-            ? await walkTexDependencyClosure(document, extracted, {
-                documentRoots: candidates,
-                companionRoot: /\.tex$/i.test(candidate) ? candidate : document,
-              })
-            : scanMarkdownDependencyClosure(document, extracted)
-          for (const file of closure.files) {
-            files.add(file)
-            if (DOCUMENT_FILE.test(file) && !scanned.has(file)) pending.push(file)
-          }
-          missing.push(...closure.missing)
-        }
+        const walked = await walks.document(candidate, { documentRoots: candidates })
+        const files = new Set(walked.files)
+        const missing = walked.missing
         // A missing dependency does not abort the checkpoint. shadow-mirror.mjs:148
         // makes this exact call in this repository already, and the reasoning is
         // written out there: "Throwing there aborts the whole checkpoint, so every
@@ -1176,6 +1148,7 @@ export function createGitProjectSync({
       const commit = (await git(args)).stdout.trim()
       return { commit, tree, roots, members: [...members], dropped, changed: true }
     } finally {
+      await walks.close()
       await fs.promises.rm(archiveDir, { recursive: true, force: true })
     }
   }
@@ -1201,9 +1174,10 @@ export function createGitProjectSync({
       // the inputs its existing dependency walker needs as well as the root.
       // This rare exception reads the immutable index, never a dirty checkout.
       const scratch = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'tlda-declared-inputs-'))
+      const extracted = path.join(scratch, 'source')
+      const walks = settledTreeWalks(extracted)
       try {
         const archive = path.join(scratch, 'tree.tar')
-        const extracted = path.join(scratch, 'source')
         await fs.promises.mkdir(extracted)
         const tree = (await git(['write-tree'], { env })).stdout.trim()
         await git(['archive', '--format=tar', `--output=${archive}`, tree])
@@ -1211,11 +1185,12 @@ export function createGitProjectSync({
         for (const root of generatedRoots) {
           if (/\.pdf$/i.test(root)) continue
           const closure = /\.tex$/i.test(root)
-            ? await walkTexDependencyClosure(root, extracted, { documentRoots: configuredRoots })
-            : scanMarkdownDependencyClosure(root, extracted)
+            ? await walks.tex(root, { documentRoots: configuredRoots })
+            : await walkMarkdownDependencyClosure(root, extracted)
           for (const file of closure.files) documentRoots.add(file)
         }
       } finally {
+        await walks.close()
         await fs.promises.rm(scratch, { recursive: true, force: true })
       }
     }

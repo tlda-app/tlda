@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import fs, { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { scanTexDependencyClosure, symbolicCompanionAssociations } from './tex-deps.mjs'
+import { createTexClosureMemo, scanTexDependencyClosure, symbolicCompanionAssociations } from './tex-deps.mjs'
 
 test('Lean files associate backwards with all unique active labels, not their filename', () => {
   const sources = [
@@ -304,6 +304,40 @@ test('roots that reach one defining file both attach; distinct definitions colli
     assert.deepEqual(found[document].refusals, [])
     assert.ok(found[document].associations.some(item => item.label === 'lemma:fixture' && item.file === 'appendix_e.tex'))
   }
+})
+
+// A paper and its supplement read the same companions under checks/. Walked
+// once per root, each root re-read, re-parsed and re-resolved every Lean file:
+// on the Mini 2026-11-30 a settle of a paper with ~950 Lean files spent about
+// 9 s per root doing it. One memo over an unchanged tree reads each once.
+test('roots sharing one memo read each Lean file once and answer what separate walks answer', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-lean-memo-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const put = (file, content) => {
+    mkdirSync(join(dir, file, '..'), { recursive: true })
+    writeFileSync(join(dir, file), content)
+  }
+  put('paper.tex', String.raw`\label{thm:main}`)
+  put('supplement.tex', String.raw`\label{lemma:aux}`)
+  put('checks/lakefile.toml', 'name = "checks"\n')
+  put('checks/Main.lean', 'import Lib.A\n-- ---- \\ref{thm:main} ----\n')
+  put('checks/Aux.lean', 'import Lib.A\n-- ---- \\ref{lemma:aux} ----\n')
+  put('checks/Lib/A.lean', 'import Lib.B\n')
+  put('checks/Lib/B.lean', 'def b := 1\n')
+  const documentRoots = ['paper.tex', 'supplement.tex']
+  const separate = documentRoots.map(root => scanTexDependencyClosure(root, dir, { documentRoots }))
+  const reads = new Map()
+  const readFileSync = fs.readFileSync
+  t.mock.method(fs, 'readFileSync', function (file, ...rest) {
+    if (String(file).endsWith('.lean')) reads.set(String(file), (reads.get(String(file)) || 0) + 1)
+    return readFileSync.call(this, file, ...rest)
+  })
+  const memo = createTexClosureMemo()
+  const shared = documentRoots.map(root => scanTexDependencyClosure(root, dir, { documentRoots, memo }))
+  assert.deepEqual(shared, separate)
+  assert.ok(separate[0].files.includes('checks/Lib/B.lean') && separate[1].files.includes('checks/Lib/B.lean'), 'both roots reach the shared library')
+  assert.equal(reads.size, 4, `every Lean file was read: ${[...reads.keys()].join(', ')}`)
+  assert.deepEqual([...reads].filter(([, count]) => count > 1), [], 'no Lean file was read twice')
 })
 
 // Overleaf templates commonly keep figures in a folder named by \graphicspath

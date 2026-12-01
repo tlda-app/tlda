@@ -93,7 +93,7 @@ function labelDefinitions(sources) {
 // the same label in a different file it is refused rather than guessed, and
 // `\ref{<target>/<label>}` chooses the target. Roots that reach the same
 // defining file agree, so both attach.
-export function symbolicCompanionReadings(sources, companions, { mainFile, siblings = [] } = {}) {
+export function symbolicCompanionReadings(sources, companions, { mainFile, siblings = [], blocksOf = companion => parseSymbolicBlocks(companion.content) } = {}) {
   const reached = sources.filter(({ file }) => /\.tex$/i.test(file) && !excludedReadingPath(file))
   if (!reached.some(({ file }) => file === mainFile)) return { associations: [], refusals: [] }
   const target = texTargetName(mainFile)
@@ -106,7 +106,7 @@ export function symbolicCompanionReadings(sources, companions, { mainFile, sibli
   for (const companion of companions) {
     if (!isCompanionPath(companion.file)) continue
     const seen = new Set()
-    for (const block of parseSymbolicBlocks(companion.content)) {
+    for (const block of blocksOf(companion)) {
       const written = block.label
       if (seen.has(written)) continue
       seen.add(written)
@@ -235,49 +235,54 @@ function lakeSupportFiles(lean, io) {
   }
   return files
 }
-function addSymbolicDependencies(root, sources, assets, exclude, mainFile, documentRoots, onCompanions) {
+// What a companion walk learns about one tree, so that every root walked over
+// the same tree resolves, reads and lists each file once. A scope is keyed by
+// the tree and the exclusions its answers depend on. Lifetime is the caller's:
+// one walk by default; a caller whose tree cannot change between walks (the
+// daemon's extracted settled tree) passes one memo to all of them.
+export const createTexClosureMemo = () => new Map()
+
+function memoScope(memo, realRoot, exclusions) {
+  const key = JSON.stringify([realRoot, exclusions])
+  if (!memo.has(key)) memo.set(key, { confined: new Map(), isFile: new Map(), read: new Map(), imports: new Map(), blocks: new Map(), checks: null })
+  return memo.get(key)
+}
+
+function remember(map, key, compute) {
+  if (!map.has(key)) map.set(key, compute())
+  return map.get(key)
+}
+
+function addSymbolicDependencies(root, sources, assets, exclude, mainFile, documentRoots, onCompanions, memo) {
   if (!fs.lstatSync(path.join(root, 'checks'), { throwIfNoEntry: false })?.isDirectory()) return
   let realRoot
   try { realRoot = fs.realpathSync.native(root) } catch { return }
   if (!exclude && !diskMemberPaths(CLOSURE_CONFIG_NAME, realRoot)) return
   const exclusions = exclude ?? readClosureConfig(realRoot).excludes
-  const { reached, siblings, excluded, confined } = symbolicPaperSources(realRoot, mainFile, documentRoots, exclusions, sources)
-  const companions = []
-  const readmes = []
-  const visit = rel => {
-    if (!confined(rel)) return
-    let entries
-    try { entries = fs.readdirSync(path.join(realRoot, rel), { withFileTypes: true }) } catch { return }
-    for (const entry of entries) {
-      const file = `${rel}/${entry.name}`
-      if (excluded(file) || isLakePath(file)) continue
-      // No directory-link traversal: it can cycle or alias the same companion.
-      if (entry.isDirectory()) {
-        if (!isGeneratedSourceHistoryPath(file + '/', noSiblingOutputs)) visit(file)
-      } else if (entry.name.endsWith('.lean') && confined(file)) {
-        try { companions.push({ file, content: fs.readFileSync(path.join(realRoot, file), 'utf8') }) } catch { /* Not a readable source. */ }
-      } else if (isChecksReadme(file) && confined(file)) {
-        readmes.push(file)
-      }
-    }
-  }
-  visit('checks')
+  const paper = symbolicPaperSources(realRoot, mainFile, documentRoots, exclusions, sources)
+  const { reached, siblings, excluded } = paper
+  const scope = memoScope(memo, realRoot, exclusions)
+  const confined = rel => remember(scope.confined, rel, () => paper.confined(rel))
+  const read = rel => remember(scope.read, rel, () => { try { return fs.readFileSync(path.join(realRoot, rel), 'utf8') } catch { return null } })
+  scope.checks ||= checksContents(realRoot, excluded, confined, read)
+  const { companions, readmes } = scope.checks
   if (!companions.length) return
-  const { associations, refusals } = symbolicCompanionReadings(reached, companions, { mainFile, siblings: siblings() })
+  const blocksOf = companion => remember(scope.blocks, companion.file, () => parseSymbolicBlocks(companion.content))
+  const { associations, refusals } = symbolicCompanionReadings(reached, companions, { mainFile, siblings: siblings(), blocksOf })
   if (associations.length || refusals.length) onCompanions?.({ sources: reached, companions, associations, refusals })
   if (!associations.length) return
-  const isFile = rel => {
+  const isFile = rel => remember(scope.isFile, rel, () => {
     if (!confined(rel)) return false
     try { return fs.statSync(path.join(realRoot, rel)).isFile() } catch { return false }
-  }
-  const io = { exists: isFile, read: rel => { try { return fs.readFileSync(path.join(realRoot, rel), 'utf8') } catch { return null } } }
+  })
+  const io = { exists: isFile, read }
   const admit = file => { for (const member of confined(file) || []) assets.add(member) }
   const pending = associations.map(item => item.path)
   // A companion's Lean check record is part of its reading: the status the
   // paper shows comes from it.
   for (const companion of new Set(pending)) {
-    const record = leanCheckRecordPath(companion), members = confined(record)
-    if (members && fs.statSync(path.join(realRoot, record), { throwIfNoEntry: false })?.isFile()) for (const member of members) assets.add(member)
+    const record = leanCheckRecordPath(companion)
+    if (isFile(record)) admit(record)
   }
   const seen = new Set()
   const lean = new Set()
@@ -293,9 +298,36 @@ function addSymbolicDependencies(root, sources, assets, exclude, mainFile, docum
     // Lean's module name identifies one local source file, found in its Lake
     // package's source directories. Do not search installed packages, .lake,
     // or sweep a module's sibling directory.
-    pending.push(...leanImportFiles(file, content, io))
+    pending.push(...remember(scope.imports, file, () => leanImportFiles(file, content, io)))
   }
   for (const file of [...lakeSupportFiles(lean, io), ...readmes]) if (isFile(file)) admit(file)
+}
+
+// The Lean companions and README files under checks/.
+function checksContents(realRoot, excluded, confined, read) {
+  const companions = []
+  const readmes = []
+  const visit = rel => {
+    if (!confined(rel)) return
+    let entries
+    try { entries = fs.readdirSync(path.join(realRoot, rel), { withFileTypes: true }) } catch { return }
+    for (const entry of entries) {
+      const file = `${rel}/${entry.name}`
+      if (excluded(file) || isLakePath(file)) continue
+      // No directory-link traversal: it can cycle or alias the same companion.
+      if (entry.isDirectory()) {
+        if (!isGeneratedSourceHistoryPath(file + '/', noSiblingOutputs)) visit(file)
+      } else if (entry.name.endsWith('.lean') && confined(file)) {
+        const content = read(file)
+        // null: not a readable source.
+        if (content !== null) companions.push({ file, content })
+      } else if (isChecksReadme(file) && confined(file)) {
+        readmes.push(file)
+      }
+    }
+  }
+  visit('checks')
+  return { companions, readmes }
 }
 
 
@@ -479,12 +511,12 @@ function scanTexSources(mainFile, root, allowed = null, tree) {
   return { main, tex, assets, missing, sources }
 }
 
-export function scanTexDependencyClosure(mainFile, sourceDir, { exclude, documentRoots = [mainFile], companionRoot = mainFile, onCompanions } = {}) {
+export function scanTexDependencyClosure(mainFile, sourceDir, { exclude, documentRoots = [mainFile], companionRoot = mainFile, onCompanions, memo = createTexClosureMemo() } = {}) {
   const root = path.resolve(sourceDir)
   const { main, tex, assets, missing, sources } = scanTexSources(mainFile, root)
   // A nested projection walk may resolve ordinary TeX edges from this file.
   // Only the full target walk can tell whether a companion's owner is unique.
-  if (companionRoot === mainFile) addSymbolicDependencies(root, sources, assets, exclude, main, documentRoots, onCompanions)
+  if (companionRoot === mainFile) addSymbolicDependencies(root, sources, assets, exclude, main, documentRoots, onCompanions, memo)
 
   return {
     mainFile: main,

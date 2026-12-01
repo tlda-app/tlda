@@ -16,7 +16,7 @@ import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 
 import { createGitProjectSync } from './git-project-sync.mjs'
-import { computeDiskSourceMembers, walkTexDependencyClosure } from './disk-source-members.mjs'
+import { computeDiskSourceMembers, documentClosure, settledTreeWalks, walkTexDependencyClosure } from './disk-source-members.mjs'
 import { scanTexDependencyClosure } from '../shared/tex-deps.mjs'
 
 const execFile = promisify(execFileCb)
@@ -100,6 +100,29 @@ test('a settle projecting a tree through a large local Lean library leaves the e
   const measured = JSON.parse(stdout.trim().split('\n').at(-1))
   assert.ok(measured.members >= LIBRARY, `the projection reached the Lean library: ${JSON.stringify(measured)}`)
   assert.ok(measured.longestGapMs < MAX_LOOP_GAP_MS, `the event loop was blocked for ${measured.longestGapMs}ms during a ${measured.ms}ms projection`)
+})
+
+test('a settle projecting a Markdown root that links many notes leaves the event loop running', async t => {
+  // filteredProjectCommit's Markdown walks ran on the main thread: here, 1500
+  // linked notes held the loop 3.0 s of a 6.7 s projection.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'tlda-closure-walk-probe-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const probe = fileURLToPath(new URL('./test-support/closure-walk-loop-probe.mjs', import.meta.url))
+  const module = fileURLToPath(new URL('./git-project-sync.mjs', import.meta.url))
+  const { stdout } = await execFile(process.execPath, ['--import', 'tsx', probe, join(root, 'checkout'), module, String(LIBRARY), 'markdown'], { encoding: 'utf8', timeout: 300_000 })
+  const measured = JSON.parse(stdout.trim().split('\n').at(-1))
+  assert.ok(measured.members > LIBRARY * 5, `the projection reached every note: ${JSON.stringify(measured)}`)
+  assert.ok(measured.longestGapMs < MAX_LOOP_GAP_MS, `the event loop was blocked for ${measured.longestGapMs}ms during a ${measured.ms}ms projection`)
+})
+
+test('a settled tree walked in the worker with one memo answers what fresh inline walks answer', async t => {
+  const checkout = await largeTree(t)
+  const documentRoots = ['main.tex', 'parts/p0.tex']
+  const walks = settledTreeWalks(checkout)
+  t.after(() => walks.close())
+  for (const root of documentRoots) {
+    assert.deepEqual(await walks.document(root, { documentRoots }), documentClosure(root, checkout, { documentRoots }))
+  }
 })
 
 test('the TeX closure in the worker answers exactly what it answers inline', async t => {

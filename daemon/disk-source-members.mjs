@@ -13,11 +13,14 @@
 // The settle's projection (git-project-sync's filteredProjectCommit) walks the
 // same TeX closure again, over the settled tree it extracted, and blocked the
 // loop 13 s per settle on the Mini (2026-11-30). It runs in the same worker
-// (walkTexDependencyClosure below).
+// (walkTexDependencyClosure below), as do its Markdown walks
+// (walkMarkdownDependencyClosure). Every TeX root of a settle reads the same
+// Lean companions under checks/, so the closures over one extracted tree share
+// what they learned about it (settledTreeWalks).
 import fs from 'node:fs'
 import path from 'node:path'
 import { Worker } from 'node:worker_threads'
-import { scanTexDependencyClosure, isLeanReadingFile } from '../shared/tex-deps.mjs'
+import { createTexClosureMemo, scanTexDependencyClosure, isLeanReadingFile } from '../shared/tex-deps.mjs'
 import { diskMemberPaths, scanMarkdownDependencyClosure } from '../shared/markdown-deps.mjs'
 import { documentRootsIn } from '../shared/document-roots.mjs'
 import { scanQuartoConfigInputs } from '../shared/qmd-doc-closure.mjs'
@@ -27,6 +30,39 @@ import { bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from '
 import { readClosureConfig } from '../shared/closure-config.mjs'
 
 export const isBookLevelPath = file => file === '_quarto.yml' || /^(?:bin|shared|_extensions)(?:\/|$)/.test(file)
+
+// What the settle means by a document: git-project-sync's candidate rule, the
+// keep-scanning rule inside documentClosure, and the dropped-document report
+// all ask the same question, so they ask it in one place.
+export const DOCUMENT_FILE = /\.(?:tex|md|qmd)$/i
+
+// A root's closure over a tree: each document it reaches is walked in turn, a
+// TeX document by the TeX walk (its companions attach only for a TeX root) and
+// any other by the Markdown walk; `markdownOnly` walks every one as Markdown.
+export function documentClosure(candidate, tree, { documentRoots = [candidate], markdownOnly = false, memo = createTexClosureMemo() } = {}) {
+  const files = new Set()
+  const pending = [candidate]
+  const scanned = new Set()
+  const missing = []
+  while (pending.length) {
+    const document = pending.shift()
+    if (scanned.has(document)) continue
+    scanned.add(document)
+    const closure = !markdownOnly && /\.tex$/i.test(document)
+      ? scanTexDependencyClosure(document, tree, {
+          documentRoots,
+          companionRoot: /\.tex$/i.test(candidate) ? candidate : document,
+          memo,
+        })
+      : scanMarkdownDependencyClosure(document, tree)
+    for (const file of closure.files) {
+      files.add(file)
+      if (DOCUMENT_FILE.test(file) && !scanned.has(file)) pending.push(file)
+    }
+    missing.push(...closure.missing)
+  }
+  return { files: [...files], missing }
+}
 
 /**
  * `tracked` is the checkout's tracked file list, read by the caller with git
@@ -49,9 +85,11 @@ export async function computeDiskSourceMembers({ sourceDir, configuredRoots, tra
   const closureConfig = readClosureConfig(sourceDir)
   const config = findQuartoProjectConfigSync(sourceDir, { eligible: isAnyProjectConfig, fallback: true })
   const manifestItems = config ? bookRootsFrom(config.parsed) : []
+  // One walk reads each companion once, whichever roots attach it.
+  const memo = createTexClosureMemo()
   for (const root of roots) {
     if (/\.tex$/i.test(root)) {
-      const closure = scanTexDependencyClosure(root, sourceDir, { exclude: closureConfig.excludes, documentRoots: roots })
+      const closure = scanTexDependencyClosure(root, sourceDir, { exclude: closureConfig.excludes, documentRoots: roots, memo })
       const realRoot = fs.realpathSync.native(sourceDir)
       const excluded = rel => closureConfig.excludes.some(prefix => rel === prefix || rel.startsWith(`${prefix}/`))
       for (const file of closure.files) {
@@ -140,4 +178,23 @@ export const walkDiskSourceMembers = args => inWorker('diskSourceMembers', args)
 export function walkTexDependencyClosure(mainFile, sourceDir, options = {}) {
   if (options.onCompanions) throw new Error('walkTexDependencyClosure cannot carry onCompanions to its worker')
   return inWorker('texClosure', [mainFile, sourceDir, options])
+}
+
+// scanMarkdownDependencyClosure(mainFile, sourceDir, options), off the main thread.
+export const walkMarkdownDependencyClosure = (mainFile, sourceDir, options = {}) =>
+  inWorker('markdownClosure', [mainFile, sourceDir, options])
+
+// The closures over one tree that its caller extracted and leaves unchanged
+// until it deletes it: they share one memo in the worker, so a companion is
+// read, parsed and resolved once for all of them. close() drops the memo; call
+// it before deleting the tree.
+let nextTreeMemo = 0
+export function settledTreeWalks(tree) {
+  const treeMemo = String(++nextTreeMemo)
+  return {
+    tex: (mainFile, options = {}) => walkTexDependencyClosure(mainFile, tree, { ...options, treeMemo }),
+    document: (candidate, options = {}) => inWorker('documentClosure', [candidate, tree, { ...options, treeMemo }]),
+    // A worker that has exited since took the memo with it.
+    close: () => worker ? inWorker('forgetTreeMemo', treeMemo) : undefined,
+  }
 }
