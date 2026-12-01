@@ -7288,7 +7288,12 @@ app.use('/docs', async (req, res, next) => {
       }
     }
 
-    const targets = Array.isArray(project?.targets) ? project.targets : []
+    // A LaTeX project's targets, and the TeX documents of a project whose
+    // record format is another (other-documents.mjs).
+    const targets = [
+      ...(Array.isArray(project?.targets) ? project.targets : []),
+      ...(Array.isArray(project?.otherTexTargets) ? project.otherTexTargets : []),
+    ]
     if (targets.length === 0) {
       return res.status(409).json({
         error: `${name} has no build targets, so no page can be addressed. It has not built yet, or its build did not record them.`,
@@ -7385,9 +7390,13 @@ app.use('/docs', async (req, res, next) => {
           const source = sourceBytes.toString('utf8')
           markdownTiming.mark()
           if (column.format === 'tex-source') {
-            // A TeX root this project's build does not compile: its live source.
-            const { renderUnbuiltSourceHtml } = await import('./lib/unbuilt-source-page.mjs')
-            const html = injectBridge(renderUnbuiltSourceHtml({ source, title: column.title, sourceFile: column.sourceFile, builder: column.builder }), `/docs/${name}/`)
+            // A TeX root of a project whose record format is another: its built
+            // pages when the last build compiled it, else its live source, unbuilt.
+            const { renderBuiltTexHtml, renderUnbuiltSourceHtml } = await import('./lib/unbuilt-source-page.mjs')
+            const page = column.built
+              ? renderBuiltTexHtml({ title: column.title, sourceFile: column.sourceFile, texBase: column.built.texBase, pages: column.built.pages })
+              : renderUnbuiltSourceHtml({ source, title: column.title, sourceFile: column.sourceFile, builder: column.builder })
+            const html = injectBridge(page, `/docs/${name}/`)
             res.set('Cache-Control', 'no-cache')
             markdownTiming.finish()
             return res.type('html').send(injectChapterTitle(html, column.title, null, null))

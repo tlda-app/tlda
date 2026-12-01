@@ -5,6 +5,8 @@ import { finalizeDocumentBuild } from './document-build-finalizer.mjs'
 import { withBuildLog } from './format-builders.mjs'
 import { buildAdapterFor } from './build-adapter-registry.mjs'
 import { normalizeBuildTimings } from './build-timings.mjs'
+import { buildOtherDocuments, stashOtherDocumentOutputs } from './other-documents.mjs'
+import { compileTexDocument } from './build-runner.mjs'
 
 /**
  * The one success boundary for every renderer adapter.
@@ -56,7 +58,19 @@ export async function buildDocument(project, context, services = {}) {
   // builder. `buildDocument` already holds the record -- it is this function's
   // first argument -- so passing it removes the re-read rather than adding a
   // source of truth.
-  const run = addLog => adapter.build({ ...context, project, log: addLog ?? context.log, view: adapter.view })
+  // A LaTeX project's TeX roots are its own adapter's targets; in a project of
+  // another format they are peer documents built in the same build
+  // (other-documents.mjs), with this build's one completion.
+  const stash = adapter.renderer === 'latex' ? null : stashOtherDocumentOutputs(context.name, project)
+  const run = async addLog => {
+    const built = await adapter.build({ ...context, project, log: addLog ?? context.log, view: adapter.view })
+    if (!stash || !built?.manifest || built.disposition === 'superseded') return built
+    return buildOtherDocuments(context.name, stash, built, {
+      sourceRevision: context.sourceRevision, acceptSeq: context.acceptSeq,
+      changedFiles: context.scopeChangedFiles ?? null, log: addLog ?? context.log ?? console.log,
+      compile: services.compileTexDocument || compileTexDocument,
+    })
+  }
   const beforeAdapterAt = Date.now()
   const result = adapter.ownsCompletion ? await run() : await withBuildLog(context.name, run)
   const afterAdapterAt = Date.now()

@@ -35,3 +35,36 @@ export function renderUnbuiltSourceHtml({ source, title, sourceFile, builder }) 
 </body>
 </html>`
 }
+
+/**
+ * A TeX document built in a project of another format: its pages, each the same live SVG the
+ * page renderer serves for a LaTeX project's own targets. Click-to-source and
+ * notes anchored to the TeX source need the per-document synctex a primary
+ * LaTeX document has; until that exists the page says so, and offers neither
+ * (no `data-source-line`, so the rendered-page Cmd-click finds nothing).
+ */
+export function renderBuiltTexHtml({ title, sourceFile, texBase, pages }) {
+  const depth = String(sourceFile).split('/').length - 1
+  const prefix = '../'.repeat(depth)
+  const images = Array.from({ length: Number(pages) || 0 }, (_, index) =>
+    `<img class="page" loading="lazy" alt="${escapeText(sourceFile)} page ${index + 1}" src="${prefix}${encodeURIComponent(texBase)}-page-${index + 1}.svg">`).join('\n')
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${escapeText(title)}</title>
+  <style>
+    html, body { background: transparent; }
+    body { margin: 0; padding: 32px 40px 80px; }
+    .tlda-tex-notice { font: 600 0.8rem/1.4 system-ui, sans-serif; color: #2f4b7c; background: rgba(90, 130, 200, 0.14);
+      border: 1px dashed rgba(47, 75, 124, 0.45); border-radius: 6px; padding: 8px 12px; margin-bottom: 20px; }
+    .page { display: block; width: 100%; height: auto; background: #fff; margin: 0 auto 24px; box-shadow: 0 1px 4px rgba(0,0,0,.25); }
+  </style>
+</head>
+<body data-tlda-tex-document>
+<div class="tlda-tex-notice" role="status">Click-to-source and notes anchored to the TeX source are not available for ${escapeText(sourceFile)} yet.</div>
+${images}
+</body>
+</html>`
+}

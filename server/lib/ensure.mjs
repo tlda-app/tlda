@@ -551,7 +551,10 @@ async function buildCurrentDvi(ctx) {
 async function targetMainFile(name, texBase) {
   const project = await readProject(name)
 
-  const targets = Array.isArray(project?.targets) ? project.targets : []
+  const targets = [
+    ...(Array.isArray(project?.targets) ? project.targets : []),
+    ...(Array.isArray(project?.otherTexTargets) ? project.otherTexTargets : []),
+  ]
   const target = targets.find(t => t?.texBase === texBase && t?.mainFile)
   if (target) return target.mainFile
 

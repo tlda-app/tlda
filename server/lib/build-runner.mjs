@@ -2609,6 +2609,185 @@ export function dviPaperSize(dviPath) {
   }
 }
 
+/**
+ * Compile LaTeX targets into `outDir`, every output prefixed by its texBase:
+ * the per-target phases of a LaTeX build, without its completion. `runBuild`
+ * calls this for a LaTeX project's targets; a project of another format calls
+ * it for its TeX roots (compileTexDocument), whose completion is the build's.
+ * Returns `{ discarded: true }` when a newer published build supersedes this
+ * one, else the targets in declared order and their total page count.
+ */
+async function compileLatexTargets({ name, ctx, status, mainFiles, srcDir, outDir, sourceRevision = null, acceptSeq = null, readingInput = null, readAcceptedReadings }) {
+  let totalPages = 0
+  const targetMeta = []   // [{ texBase, mainFile, expectedPages }]
+
+  // Order targets by xr dependency: documents pulled in by
+  // \externaldocument{X} must be built BEFORE the documents that
+  // reference them, since each pdflatex run reads X.aux at compile-time.
+  // Mutual cross-refs (cycle) preserve declared order and converge with a
+  // second pass.
+  const { ordered: orderedMainFiles, hasCycle, hasXrDeps } =
+    orderTargetsByXrDeps(mainFiles, srcDir)
+  if (orderedMainFiles.join(',') !== mainFiles.join(',')) {
+    ctx.addLog(`Targets reordered for xr deps: ${orderedMainFiles.join(' → ')}`)
+  }
+  const passCount = hasXrDeps ? 2 : 1
+  if (passCount > 1) ctx.addLog(`xr cross-refs detected — running ${passCount} passes`)
+
+  // Capture associations from the instance's named input before any TeX
+  // pass can write files. Render-only calls have no source attribution.
+  const readingBlocks = new Map()
+  const readingRefusals = []
+  if (readingInput && sourceRevision && existsSync(join(srcDir, 'checks'))) {
+    for (const root of mainFiles) {
+      try { readingBlocks.set(root, await collectReadingBlocks(srcDir, root, mainFiles, readAcceptedReadings, readingRefusals)) }
+      catch (error) { ctx.addLog(`Lean reading unavailable for ${root}: ${error.message}`) }
+    }
+  }
+  for (let pass = 0; pass < passCount; pass++) {
+  const isFinalPass = pass === passCount - 1
+  for (const mf of orderedMainFiles) {
+    const tBase = basename(mf, '.tex')
+    const tPath = join(srcDir, mf)
+    const tDir = join(srcDir, dirname(mf))
+    // Each target gets its own scratch buildDir; outDir is shared and
+    // collisions are avoided via texBase-prefixed filenames.
+    const tBuildDir = join(tmpdir(), `tlda-build-${name}-${tBase}-${Date.now()}`)
+    mkdirSync(tBuildDir, { recursive: true })
+
+    const tCtx = {
+      ...ctx,
+      mainFile: mf,
+      texBase: tBase,
+      texPath: tPath,
+      texDir: tDir,
+      buildDir: tBuildDir,
+      readingBlocks: isFinalPass ? readingBlocks.get(mf) : null, readingInput, sourceRevision,
+    }
+
+    convertScratchMarkdown(tDir, tCtx.addLog)
+
+    // Phase 1: LaTeX compilation
+    status.phase = 'compiling'
+    signalBuildProgress(name, mainFiles.length > 1 ? `compiling ${tBase}` : 'compiling', null)
+    const { expectedPages, fmtBase } = await compileLaTeX(tCtx)
+    tCtx.fmtBase = fmtBase
+
+    // Phase 2: Publish DVI for on-demand SVG builds, then signal reload.
+    // SVGs are built lazily when pages are first requested.
+    //
+    // Skip, 2026-08-18: "you just dont use a earlier build even if it ends
+    // later". A build that finishes after a newer one must not publish over
+    // it. The per-project lock in runBuild serializes builds and orders them
+    // by INVOCATION, which is not the same as ordering them by source: a
+    // build started from an older accepted revision can still be the last
+    // one to reach this line, and until now it overwrote the newer DVI and
+    // wiped the SVG cache, so every later page request re-rendered older
+    // text. The document went backwards and stayed there -- the sentinel is
+    // already guarded the same way, so it kept the newer hash and the
+    // viewer's reload observer saw nothing to correct.
+    //
+    // acceptSeq is the ordering key because it is the only one that orders:
+    // sourceRevision is a content hash and identifies without ranking, and
+    // wall-clock start times drift. This is the same comparison the sentinel
+    // (sentinel.mjs shouldSkipSentinelWrite) and the persistent build status
+    // already make -- of the three publish points this was the only one that
+    // made none, and it is the one he reads.
+    const publishedSeq = readPublishedAcceptSeq(outDir)
+    if (isSupersededByPublished(acceptSeq, publishedSeq)) {
+      ctx.addLog(`discarded: build for acceptSeq ${acceptSeq} finished after published acceptSeq ${publishedSeq}`)
+      return { discarded: true }
+    }
+    status.phase = 'converting'
+    const dviFile = join(tBuildDir, `${tBase}.dvi`)
+    publishFile(dviFile, join(outDir, `${tBase}.dvi`))
+    // Drop stale SVGs for THIS target only. Other targets' SVGs (different
+    // texBase prefix) are untouched.
+    const stalePagePrefix = `${tBase}-page-`
+    for (const f of readdirSync(outDir)) {
+      if (f.startsWith(stalePagePrefix) && /^.+-page-\d+\.svg$/.test(f)) {
+        try { unlinkSync(join(outDir, f)) } catch { /* a concurrent page request may have removed it first; a missing stale page is the goal */ }
+      }
+    }
+    tCtx.addLog(`DVI published (${tBase}) — signaling reload`)
+
+    // Phases 3-8: extract macros, synctex, proof pairing, theorem map,
+    // source map, relevant files (per-target, written under texBase prefix).
+    await extractMacros(tCtx)
+    status.phase = 'extracting'
+    const hasSynctex = await extractSynctex(tCtx)
+    // An earlier xr pass's word index is overwritten by the final pass's
+    // before anyone can rely on it, so only the final pass builds one.
+    if (hasSynctex && isFinalPass) await extractWordSynctex(tCtx)
+    if (hasSynctex) await computeProofPairing(tCtx)
+    await generateTheoremMap(tCtx)
+    if (isFinalPass && /^[a-f0-9]{40}$/.test(sourceRevision) && /^[a-f0-9]{40}$/.test(readingInput) && Number.isSafeInteger(acceptSeq) && acceptSeq > 0) {
+      tCtx.mapPublication = { project: name, sourceRevision, input: readingInput, acceptSeq, root: mf,
+        target: tBase, roots: mainFiles, pages: expectedPages ?? null }
+    }
+    await generateSourceMap(tCtx)
+    writeRelevantFiles(tCtx)
+
+    if (isFinalPass) {
+      targetMeta.push({ texBase: tBase, mainFile: mf, expectedPages: expectedPages ?? 0 })
+      totalPages += expectedPages ?? 0
+    }
+    saveBuildCache(tCtx)
+
+    // Clean up this target's scratch build dir before the next iteration.
+    try { rmSync(tBuildDir, { recursive: true, force: true }) } catch { /* scratch cleanup is best-effort; the temp dir is outside every published tree */ }
+  }
+  } // end pass loop
+
+  // Reorder targetMeta back into declared (reading) order — the loop
+  // iterates in topo / build order which puts xr-deps first. We want the
+  // primary first, dependents after.
+  targetMeta.sort((a, b) => mainFiles.indexOf(a.mainFile) - mainFiles.indexOf(b.mainFile))
+  return { targetMeta, totalPages, readingRefusals }
+}
+
+/**
+ * The TeX roots of a project whose record format is another -- a TeX paper
+ * beside a deck. They compile with the LaTeX adapter's own target
+ * phases into the project's output (texBase-prefixed, exactly where the live
+ * page renderer and synctex look), and report their targets; the versioning,
+ * reload, card and completion are the project build's, which this runs inside.
+ * Null when a newer published build superseded it.
+ */
+export async function compileTexDocument(name, { roots, sourceRevision = null, acceptSeq = null, log = console.log } = {}) {
+  const srcDir = sourceDir(name)
+  const outDir = outputDir(name)
+  const projDir = projectDir(name)
+  const project = await readProject(name)
+  if (!project) throw new Error(`Project "${name}" not found`)
+  for (const root of roots) {
+    if (!existsSync(join(srcDir, root))) throw new Error(`TeX root "${root}" not found in source`)
+  }
+  const buildId = `${name}-tex-${++buildIdCounter}`
+  const status = { building: true, buildId, phase: 'compiling', log: [] }
+  const ctx = {
+    name, project, buildId, srcDir, outDir, projDir,
+    run: (cmd, opts = {}) => trackedExec(buildId, cmd, opts),
+    addLog: (msg) => {
+      status.log.push(`[${new Date().toISOString()}] ${msg}`)
+      log(`[latex] ${msg}`)
+    },
+  }
+  ctx.mainFile = roots[0]
+  ctx.texBase = basename(ctx.mainFile, '.tex')
+  ctx.texPath = join(srcDir, ctx.mainFile)
+  ctx.texDir = join(srcDir, dirname(ctx.mainFile))
+  mkdirSync(outDir, { recursive: true })
+  try {
+    const compiled = await compileLatexTargets({ name, ctx, status, mainFiles: roots, srcDir, outDir, sourceRevision, acceptSeq })
+    if (compiled.discarded) return null
+    clearSynctexCache(name)
+    return compiled.targetMeta.map(t => ({ texBase: t.texBase, mainFile: t.mainFile, pages: t.expectedPages }))
+  } finally {
+    buildChildProcesses.delete(buildId)
+  }
+}
+
 export async function runBuild(name, { sourceRevision = null, readingInput = null, readAcceptedReadings, acceptSeq = null, view = null, timings = null } = {}) {
   // Serialize builds per project: wait for any in-flight build to finish before starting.
   while (_buildLocks.has(name)) {
@@ -2716,147 +2895,23 @@ async function _runBuildInner(name, { sourceRevision = null, readingInput = null
     //   outDir/<texBase>.dvi
     //   outDir/<texBase>-page-N.svg              (built lazily, by ensure)
     //   outDir/<texBase>-{lookup,macros,proof-info,source-map,theorem-map,relevant-files}.json
-    let totalPages = 0
-    const targetMeta = []   // [{ texBase, mainFile, expectedPages }]
-
-    // Order targets by xr dependency: documents pulled in by
-    // \externaldocument{X} must be built BEFORE the documents that
-    // reference them, since each pdflatex run reads X.aux at compile-time.
-    // Mutual cross-refs (cycle) preserve declared order and converge with a
-    // second pass.
-    const { ordered: orderedMainFiles, hasCycle, hasXrDeps } =
-      orderTargetsByXrDeps(mainFiles, srcDir)
-    if (orderedMainFiles.join(',') !== mainFiles.join(',')) {
-      ctx.addLog(`Targets reordered for xr deps: ${orderedMainFiles.join(' → ')}`)
+    const compiled = await compileLatexTargets({ name, ctx, status, mainFiles, srcDir, outDir, sourceRevision, acceptSeq, readingInput, readAcceptedReadings })
+    if (compiled.discarded) {
+      // Leaving early with the status still 'building' would strand the
+      // project there forever, since nothing later in this invocation runs.
+      // What is on disk is the newer build that wrote the stamp at its own
+      // finalization, and that build succeeded -- so 'success' describes the
+      // published state, not this discarded build. The per-project lock in
+      // runBuild means no other build can be mid-flight to contradict it.
+      try { await _reporter.updateProject(name, { buildStatus: 'success' }) }
+      catch (e) {
+        // Report, don't rethrow: throwing would route the discard into the
+        // failure path and publish 'failed' over artifacts that are fine.
+        console.error(`[build:${name}] failed to restore status after discard: ${e.message}`)
+      }
+      return
     }
-    const passCount = hasXrDeps ? 2 : 1
-    if (passCount > 1) ctx.addLog(`xr cross-refs detected — running ${passCount} passes`)
-
-    // Capture associations from the instance's named input before any TeX
-    // pass can write files. Render-only calls have no source attribution.
-    const readingBlocks = new Map()
-    const readingRefusals = []
-    if (readingInput && sourceRevision && existsSync(join(srcDir, 'checks'))) {
-      for (const root of mainFiles) {
-        try { readingBlocks.set(root, await collectReadingBlocks(srcDir, root, mainFiles, readAcceptedReadings, readingRefusals)) }
-        catch (error) { ctx.addLog(`Lean reading unavailable for ${root}: ${error.message}`) }
-      }
-    }
-    for (let pass = 0; pass < passCount; pass++) {
-    const isFinalPass = pass === passCount - 1
-    for (const mf of orderedMainFiles) {
-      const tBase = basename(mf, '.tex')
-      const tPath = join(srcDir, mf)
-      const tDir = join(srcDir, dirname(mf))
-      // Each target gets its own scratch buildDir; outDir is shared and
-      // collisions are avoided via texBase-prefixed filenames.
-      const tBuildDir = join(tmpdir(), `tlda-build-${name}-${tBase}-${Date.now()}`)
-      mkdirSync(tBuildDir, { recursive: true })
-
-      const tCtx = {
-        ...ctx,
-        mainFile: mf,
-        texBase: tBase,
-        texPath: tPath,
-        texDir: tDir,
-        buildDir: tBuildDir,
-        readingBlocks: isFinalPass ? readingBlocks.get(mf) : null, readingInput, sourceRevision,
-      }
-
-      convertScratchMarkdown(tDir, tCtx.addLog)
-
-      // Phase 1: LaTeX compilation
-      status.phase = 'compiling'
-      signalBuildProgress(name, mainFiles.length > 1 ? `compiling ${tBase}` : 'compiling', null)
-      const { expectedPages, fmtBase } = await compileLaTeX(tCtx)
-      tCtx.fmtBase = fmtBase
-
-      // Phase 2: Publish DVI for on-demand SVG builds, then signal reload.
-      // SVGs are built lazily when pages are first requested.
-      //
-      // Skip, 2026-08-18: "you just dont use a earlier build even if it ends
-      // later". A build that finishes after a newer one must not publish over
-      // it. The per-project lock in runBuild serializes builds and orders them
-      // by INVOCATION, which is not the same as ordering them by source: a
-      // build started from an older accepted revision can still be the last
-      // one to reach this line, and until now it overwrote the newer DVI and
-      // wiped the SVG cache, so every later page request re-rendered older
-      // text. The document went backwards and stayed there -- the sentinel is
-      // already guarded the same way, so it kept the newer hash and the
-      // viewer's reload observer saw nothing to correct.
-      //
-      // acceptSeq is the ordering key because it is the only one that orders:
-      // sourceRevision is a content hash and identifies without ranking, and
-      // wall-clock start times drift. This is the same comparison the sentinel
-      // (sentinel.mjs shouldSkipSentinelWrite) and the persistent build status
-      // already make -- of the three publish points this was the only one that
-      // made none, and it is the one he reads.
-      const publishedSeq = readPublishedAcceptSeq(outDir)
-      if (isSupersededByPublished(acceptSeq, publishedSeq)) {
-        ctx.addLog(`discarded: build for acceptSeq ${acceptSeq} finished after published acceptSeq ${publishedSeq}`)
-        // Leaving early with the status still 'building' (set at :1858) would
-        // strand the project there forever, since nothing later in this
-        // invocation runs. What is on disk is the newer build that wrote this
-        // stamp at its own finalization, and that build succeeded -- so
-        // 'success' is the honest description of the published state, not a
-        // claim about this discarded build. The per-project lock in runBuild
-        // means no other build can be mid-flight to contradict it.
-        try { await _reporter.updateProject(name, { buildStatus: 'success' }) }
-        catch (e) {
-          // Report, don't rethrow: this build is already being discarded, and
-          // throwing here would route it into the failure path and publish a
-          // 'failed' status over a project whose artifacts are fine. The status
-          // is descriptive, the discard is the decision, and the discard has
-          // already succeeded by the time we get here.
-          console.error(`[build:${name}] failed to restore status after discard: ${e.message}`)
-        }
-        return
-      }
-      status.phase = 'converting'
-      const dviFile = join(tBuildDir, `${tBase}.dvi`)
-      publishFile(dviFile, join(outDir, `${tBase}.dvi`))
-      // Drop stale SVGs for THIS target only. Other targets' SVGs (different
-      // texBase prefix) are untouched.
-      const stalePagePrefix = `${tBase}-page-`
-      for (const f of readdirSync(outDir)) {
-        if (f.startsWith(stalePagePrefix) && /^.+-page-\d+\.svg$/.test(f)) {
-          try { unlinkSync(join(outDir, f)) } catch {}
-        }
-      }
-      tCtx.addLog(`DVI published (${tBase}) — signaling reload`)
-
-      // Phases 3-8: extract macros, synctex, proof pairing, theorem map,
-      // source map, relevant files (per-target, written under texBase prefix).
-      await extractMacros(tCtx)
-      status.phase = 'extracting'
-      const hasSynctex = await extractSynctex(tCtx)
-      // An earlier xr pass's word index is overwritten by the final pass's
-      // before anyone can rely on it, so only the final pass builds one.
-      if (hasSynctex && isFinalPass) await extractWordSynctex(tCtx)
-      if (hasSynctex) await computeProofPairing(tCtx)
-      await generateTheoremMap(tCtx)
-      if (isFinalPass && /^[a-f0-9]{40}$/.test(sourceRevision) && /^[a-f0-9]{40}$/.test(readingInput) && Number.isSafeInteger(acceptSeq) && acceptSeq > 0) {
-        tCtx.mapPublication = { project: name, sourceRevision, input: readingInput, acceptSeq, root: mf,
-          target: tBase, roots: mainFiles, pages: expectedPages ?? null }
-      }
-      await generateSourceMap(tCtx)
-      writeRelevantFiles(tCtx)
-
-      if (isFinalPass) {
-        targetMeta.push({ texBase: tBase, mainFile: mf, expectedPages: expectedPages ?? 0 })
-        totalPages += expectedPages ?? 0
-      }
-      saveBuildCache(tCtx)
-
-      // Clean up this target's scratch build dir before the next iteration.
-      try { rmSync(tBuildDir, { recursive: true, force: true }) } catch {}
-    }
-    } // end pass loop
-
-    // Reorder targetMeta back into declared (reading) order — the loop
-    // iterates in topo / build order which puts xr-deps first. We want the
-    // primary first, dependents after.
-    targetMeta.sort((a, b) => mainFiles.indexOf(a.mainFile) - mainFiles.indexOf(b.mainFile))
+    const { targetMeta, totalPages, readingRefusals } = compiled
 
     // Project-level relevant-files union — daemon's source proposal filter
     // uses this to decide whether to rebuild. Combines every target's set.

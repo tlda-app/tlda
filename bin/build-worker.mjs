@@ -27,6 +27,7 @@ import { parseBuildTreeTrailer, parseDocumentRootsTrailer, sameDocumentRoots } f
 import { installBuildInstanceCleanup } from '../server/lib/build-instance-cleanup.mjs'
 import { retainFailedBuildAux } from '../server/lib/failed-build-aux.mjs'
 import { reclaimAfterBuild } from '../server/lib/reclaim-after-build.mjs'
+import { otherDocumentsRead } from '../server/lib/other-documents.mjs'
 const instanceCleanup = installBuildInstanceCleanup()
 const BUILD_HEARTBEAT_MS = Number(process.env.TLDA_BUILD_HEARTBEAT_MS) || 15_000
 
@@ -443,7 +444,7 @@ export async function renderRelevance(msg, lifecycle) {
 // Inspect includes only in the accepted build's materialized source. The
 // executor seed carries compiler caches, not necessarily any document source;
 // scanning it made an included-file edit appear unrelated and skip rendering.
-export function ordinarySourceRelevance(msg, relevance, acceptedSource) {
+export function ordinarySourceRelevance(msg, relevance, acceptedSource, otherDocumentsRead = () => false) {
   if (!relevance || relevance.skip || msg.kind === 'rebuild' || Array.isArray(msg.liveRoots)
     || relevance.ordinaryRoots.length === 0 || relevance.scopeChangedFiles.length === 0) return
   const { ordinaryRoots, scopeChangedFiles } = relevance
@@ -464,6 +465,12 @@ export function ordinarySourceRelevance(msg, relevance, acceptedSource) {
     scopeChangedFiles, liveRootsIsArray: false, rootDecisions, rootsToCompile, cacheMisses,
   })}`)
   if (rootsToCompile.length === 0) {
+    // A TeX document of this project (other-documents.mjs) builds in the same
+    // project build, so a change only it reads still renders.
+    if (otherDocumentsRead(scopeChangedFiles)) {
+      console.log(`[build-worker] ${msg.name}: ${scopeChangedFiles.join(', ')} read by the project's TeX document; rendering`)
+      return
+    }
     relevance.skip = true
     relevance.reason = `read by no root (${scopeChangedFiles.join(', ')})`
   }
@@ -641,7 +648,8 @@ process.on('message', async (msg) => {
         await cloneTree(priorOutput, instance.output)
       }
     }
-    if (isQmd) ordinarySourceRelevance(msg, relevance, join(instanceProject, 'source'))
+    if (isQmd) ordinarySourceRelevance(msg, relevance, join(instanceProject, 'source'),
+      changed => otherDocumentsRead(acceptedProject, changed, join(liveProject, 'output')))
     // Say what the silent half of the build just spent. Without this the gap
     // between "revision accepted" and the first Quarto line is unexplained
     // minutes, and a build doing invisible work is indistinguishable from one

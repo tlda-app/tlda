@@ -106,14 +106,25 @@ export function unbuiltSourcePageFile(path) {
   return `${String(path || '').replace(/\\/g, '/').replace(/^\/+/, '')}.html`
 }
 
-export async function unbuiltTexColumns(name, { project, srcDir = getSourceDir(name), outputFile = null }) {
-  const builder = documentAxes(project).renderer
-  if (builder === 'latex') return []
-  const columns = []
+// The TeX roots of a project whose record format is not LaTeX: peer documents
+// built beside the record format's roots (other-documents.mjs). Empty for a
+// LaTeX project, whose TeX roots are its own adapter's targets.
+export function otherTexRootPaths(project) {
+  if (!project || documentAxes(project).renderer === 'latex') return []
+  const paths = []
   for (const root of Array.isArray(project.documentRoots) ? project.documentRoots : []) {
     if (root?.format !== 'svg' || typeof root.path !== 'string' || !/\.tex$/i.test(root.path)) continue
-    const sourceFile = root.path.replace(/\\/g, '/').replace(/^\.?\//, '')
-    if (!sourceFile || sourceFile.startsWith('/') || sourceFile.split('/').includes('..')) continue
+    const path = root.path.replace(/\\/g, '/').replace(/^\.?\//, '')
+    if (!path || path.startsWith('/') || path.split('/').includes('..') || paths.includes(path)) continue
+    paths.push(path)
+  }
+  return paths
+}
+
+export async function unbuiltTexColumns(name, { project, srcDir = getSourceDir(name), outputFile = null }) {
+  const builder = documentAxes(project).renderer
+  const columns = []
+  for (const sourceFile of otherTexRootPaths(project)) {
     const file = unbuiltSourcePageFile(sourceFile)
     if (outputFile !== null && file !== outputFile) continue
     try {
@@ -122,8 +133,12 @@ export async function unbuiltTexColumns(name, { project, srcDir = getSourceDir(n
       if (error?.code === 'ENOENT') continue
       throw error
     }
+    // Built when the project's last build compiled it (otherTexTargets);
+    // otherwise the page is the source, marked unbuilt.
+    const built = (Array.isArray(project.otherTexTargets) ? project.otherTexTargets : [])
+      .find(target => target?.mainFile === sourceFile && target.texBase && Number(target.pages) > 0) || null
     columns.push({
-      id: sourceFile, format: 'tex-source', builder, sourceFile, sourceRoot: srcDir, outputFile: file, file,
+      id: sourceFile, format: 'tex-source', builder, built, sourceFile, sourceRoot: srcDir, outputFile: file, file,
       width: DEFAULT_COLUMN_WIDTH, height: DEFAULT_COLUMN_HEIGHT, title: posix.basename(sourceFile), metadata: {},
     })
   }

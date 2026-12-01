@@ -464,6 +464,7 @@ type HtmlPageShapeRecord = {
   }
   meta?: {
     temporaryMarkdownColumn?: boolean
+    spatialWorldDocument?: boolean
     materializedDoc?: string
   }
 }
@@ -487,8 +488,10 @@ async function reloadHtmlPages(editor: Editor, document: SvgDocument, requestRel
   for (const record of records) {
     if (!isHtmlPageShapeRecord(record)) continue
     const shape = record
+    // This project's other documents on the canvas -- a Markdown column, or a
+    // TeX document built beside a deck -- refresh with the build that rebuilt them.
     const isCurrentProjectPreview =
-      shape.meta?.temporaryMarkdownColumn === true &&
+      (shape.meta?.temporaryMarkdownColumn === true || shape.meta?.spatialWorldDocument === true) &&
       shape.meta?.materializedDoc === document.name
     const isWritingView = isDeckWritingShape(shape) && pageShapeIds.has(shape.meta.canonicalDeckShapeId as TLShapeId)
     if (!pageShapeIds.has(shape.id) && !isCurrentProjectPreview && !isWritingView) continue

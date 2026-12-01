@@ -20,6 +20,8 @@ export async function finalizeDocumentBuild(name, result, reporter) {
     lastBuild: builtAt,
     ...(result.recordLastBuildSuccess && { lastBuildSuccess: builtAt }),
     ...(result.targets && { targets: result.targets }),
+    // The TeX documents built beside this one (other-documents.mjs).
+    ...(result.otherTexTargets && { otherTexTargets: result.otherTexTargets }),
   })
   reporter.broadcastSignal(`doc-${name}`, 'signal:reload', { pages: manifest.pages.length, timestamp: Date.parse(builtAt) })
   return manifest
