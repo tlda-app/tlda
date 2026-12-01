@@ -864,6 +864,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
           cancelBranchRefusal()
           if (result.revision) await publishProjections(item.project, result.revision, { explicitOperation: 'edit' })
           refusalsTold.clear()
+          runtime.headConflictTold = null
           // Nothing pushed, so no admission announces it: a refused checkout
           // that came right without new content (a resolved conflict) ends here.
           if (result.status === 'equal-tree') await noticeSyncChanged()
@@ -993,7 +994,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     }
     // The refusal reporter and the sync notice ride on the runtime so the
     // recovery sweep can use the same paths a settle does.
-    runtime = { item, sync, cluster, watcher, indexWatcher, remoteBridge, remoteTimer: null, remotePollInFlight: false, refreshWatchedMembers, settleInFlight: false, reportSyncRefusal, noticeSyncChanged, cancelBranchRefusal, startRemotePolling, recoverStartup }
+    runtime = { item, sync, cluster, watcher, indexWatcher, remoteBridge, remoteTimer: null, remotePollInFlight: false, refreshWatchedMembers, settleInFlight: false, headConflictTold: null, reportSyncRefusal, noticeSyncChanged, cancelBranchRefusal, startRemotePolling, recoverStartup }
     runtimes.set(item.project, runtime)
     // Explicit room transactions can use the local runtime without publishing
     // its retained tree first. Ordinary startup runs this only after every
@@ -1498,6 +1499,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       // cluster nor post-mirror dirt is permission to publish those bytes.
       const result = await withGitSlot(() => runtime.sync.headChanged(revision))
       await runtime.refreshWatchedMembers()
+      await reportHeadConflict(runtime, project, result)
       return result
     }
     const result = await withGitSlot(() => runtime.cluster.serializeMirror(
@@ -1508,8 +1510,37 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       async () => Boolean((await execFile('git', ['status', '--porcelain', '-z', '--untracked-files=no'], { cwd: item.sourceDir, encoding: 'utf8' })).stdout),
     ))
     await runtime.refreshWatchedMembers()
+    await reportHeadConflict(runtime, project, result)
     if (result?.ok && runtime.remoteBridge && revision) await runtime.remoteBridge.publish(revision)
     return result
+  }
+
+  /**
+   * A new accepted head that cannot be merged into this checkout means the
+   * checkout's own saved commit will never be accepted as it stands. The merge
+   * attempt already composes the sentence; it used to be returned to a caller
+   * that discarded it, so the person heard nothing until their checkout
+   * changed again and a settle met the same conflict -- 19 minutes later on
+   * 2026-12-01, and never if it did not change again. Said through the settle
+   * path's own reporter, once per commit of this checkout: every later browser
+   * edit is a new head, and one unresolved conflict is one message. A
+   * successful settle, or a head that merges, clears it.
+   */
+  async function reportHeadConflict(runtime, project, result) {
+    if (!result || result.ok !== false) {
+      if (result?.ok) runtime.headConflictTold = null
+      return
+    }
+    if (result.status !== 'conflicted' && result.status !== 'unrelated-histories') return
+    const told = `${result.status}\n${result.revision || ''}`
+    if (runtime.headConflictTold === told) return
+    runtime.headConflictTold = told
+    log.warn?.(`${project}: the accepted revision ${String(result.head || '').slice(0, 7)} cannot be merged into this checkout: ${result.status}`)
+    try {
+      await runtime.reportSyncRefusal(result)
+    } catch (error) {
+      log.warn?.(`${project}: the conflict could not be reported: ${error?.message || error}`)
+    }
   }
 
   // `tlda project reline`: the work branch moves to a chosen commit and the
