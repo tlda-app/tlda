@@ -65,7 +65,7 @@ import { FleetAgentHoverHost, useFleetAgentHoverActions } from './FleetAgentHove
 import { getSpawnMailbox, ensureFleetAgentsHeld } from '../fleet/fleet-data.mjs'
 import { confirmedMintAgent, mintOutcome, type MintOutcome } from '../fleet/mint-outcome'
 import { AgentPanelFilterPicker, AgentFilterGlyph, MintGlyph, type AgentFilterField } from './AgentPanelFilterPicker'
-import { EMPTY_AGENT_PANEL_FILTER, agentPanelFilterSummary, awakeCountLabel, defaultAgentPanelFilter, isProjectOnlyFilter, type AgentPanelFilter } from './agent-panel-filter'
+import { EMPTY_AGENT_PANEL_FILTER, agentPanelFilterSummary, awakeCountLabel, initialAgentPanelFilter, isProjectOnlyFilter, type AgentPanelFilter } from './agent-panel-filter'
 import { useAgentPanelFilter } from './useAgentPanelFilter'
 import { useOutsidePointerDown, within } from '../outside-pointerdown'
 
@@ -756,25 +756,21 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   }, [frameId])
 
   const { id: userId } = useFleetIdentity()
-  const filterCustomizedRef = useRef(false)
-  const [defaultScope, setDefaultScope] = useState<'project' | 'all'>(() => getPref('fleet-agents-default-scope'))
-  const [panelFilter, setPanelFilter] = useState<AgentPanelFilter>(() => defaultAgentPanelFilter(currentDoc, getPref('fleet-agents-default-scope')))
+  // A filter the person set or cleared is stored and seeds every mount; until
+  // they make one, the panel follows the default scope for the current doc.
+  const seedPanelFilter = () => initialAgentPanelFilter(getPref('fleet-agents-filter'), currentDoc, getPref('fleet-agents-default-scope'))
+  const [panelFilter, setPanelFilter] = useState<AgentPanelFilter>(seedPanelFilter)
+  const panelFilterRef = useRef(panelFilter)
+  panelFilterRef.current = panelFilter
   const updatePanelFilter = useCallback((next: AgentPanelFilter | ((current: AgentPanelFilter) => AgentPanelFilter)) => {
-    filterCustomizedRef.current = true
-    setPanelFilter(next)
+    const value = typeof next === 'function' ? next(panelFilterRef.current) : next
+    setPanelFilter(value)
+    setPref('fleet-agents-filter', value)
   }, [])
-  useEffect(() => subscribePref(() => {
-    const scope = getPref('fleet-agents-default-scope')
-    setDefaultScope(scope)
-    if (!filterCustomizedRef.current) {
-      setPanelFilter(defaultAgentPanelFilter(currentDoc, scope))
-    }
-  }), [currentDoc])
   useEffect(() => {
-    if (!filterCustomizedRef.current) {
-      setPanelFilter(defaultAgentPanelFilter(currentDoc, defaultScope))
-    }
-  }, [currentDoc, defaultScope])
+    setPanelFilter(seedPanelFilter())
+    return subscribePref(() => setPanelFilter(seedPanelFilter()))
+  }, [currentDoc])
   // The field is a filter, as Skip specified (chat#10975481): the mint button
   // switches it to mint only until the mint is made or the field closes.
   const [fieldMode, setFieldMode] = useState<'mint' | 'filter'>('filter')

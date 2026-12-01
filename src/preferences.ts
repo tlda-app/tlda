@@ -88,6 +88,11 @@ const DEFAULTS = {
   // project by default so collaborators see who is working with them here;
   // power users can switch to 'all' for the whole fleet.
   'fleet-agents-default-scope': 'project' as 'project' | 'all',
+  // The Agents panel filter a person set or cleared themselves. Null until they
+  // do; from then on it seeds the panel on every mount, so a cleared filter
+  // stays cleared across reloads and document switches (Skip, 2026-11-30: "I
+  // have hit clear filter like a million times").
+  'fleet-agents-filter': null as import('./shapes/agent-panel-filter').AgentPanelFilter | null,
   // Default Traffic mode when opening or seeding a new chat panel.
   // 'dm' shows DM messages + tools/terminal prose without cross-agent chatter.
   'fleet-chat-default-mode': 'dm' as 'dm-chat' | 'dm-quiet' | 'dm' | 'agent',

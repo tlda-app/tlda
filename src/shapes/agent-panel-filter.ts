@@ -24,6 +24,19 @@ export function defaultAgentPanelFilter(
   return { ...EMPTY_AGENT_PANEL_FILTER }
 }
 
+/**
+ * The filter a panel opens with: the person's own stored choice when they have
+ * made one, which includes a cleared filter, and otherwise the default scope.
+ */
+export function initialAgentPanelFilter(
+  stored: Partial<AgentPanelFilter> | null | undefined,
+  currentProject: string,
+  scope: AgentPanelDefaultScope = 'project',
+): AgentPanelFilter {
+  if (stored && typeof stored === 'object') return { ...EMPTY_AGENT_PANEL_FILTER, ...stored }
+  return defaultAgentPanelFilter(currentProject, scope)
+}
+
 export function isProjectOnlyFilter(filter: AgentPanelFilter, project: string): boolean {
   return !!project
     && filter.project === project
