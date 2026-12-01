@@ -38,10 +38,10 @@ import {
 import { voiceControlStrings } from './tocVoiceState'
 import { FLEET_TOOL_DIMS, placeFleetShapeAtScreenPoint } from '../shapes/fleet-utils'
 import { getPref, setPref, subscribePref } from '../preferences'
-import { deckWritingShapeId } from '../loaders/deckWriting'
+import { deckWritingShapeId, isDeckWritingShape } from '../loaders/deckWriting'
 import { navigateToPage, navigateToAnchor, parseHeadings, renderTocTitle, stripTex, type TocLevel, type TocEntry } from './helpers'
 import { computeRealLevelFolded } from './tocFoldPolicy'
-import { documentInView } from './tocDocumentInView'
+import { documentInView, foreignDocumentUnderCentre } from './tocDocumentInView'
 import {
   computeSourceDocumentAccounting,
   parseExternalCardTarget,
@@ -121,8 +121,13 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
     })
   }, [doc])
 
+  // The document under the viewport that is not one of the project's own
+  // pages (see foreignDocumentUnderCentre), and its outline's version.
+  const foreignShapeIdRef = useRef<string | null>(null)
+  const [foreignOutlineVersion, setForeignOutlineVersion] = useState(0)
   useEffect(() => subscribeHtmlHeadingOutline(shapeId => {
     if (shapeId === doc?.pages[0]?.shapeId) setOutlineVersion(version => version + 1)
+    if (shapeId === foreignShapeIdRef.current) setForeignOutlineVersion(version => version + 1)
   }), [doc?.pages])
 
   // The documents on offer as a PDF, and there is one only when this is a LaTeX
@@ -497,6 +502,59 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
     items = items.filter(item => stripTex(item.title).toLowerCase().includes(normalizedQuery))
   }
 
+  // A document opened on the canvas beside the project's own pages (a note
+  // or chapter brought in from the Projects list or an app link) is a document
+  // of the project too: while it is under the viewport the outline is its own
+  // headings, never the deck's. Over a gap the last one holds, as below; the
+  // centre over one of the project's pages hands the outline back to them.
+  const ownPageShapeIds = useMemo(() => new Set((doc?.pages ?? []).flatMap(page => page.shapeId
+    ? [String(page.shapeId), deckWritingShapeId(String(page.shapeId))]
+    : [])), [doc?.pages])
+  const placeUnderCentre = useValue('toc-foreign-document-in-view', () => {
+    const centre = editor.getViewportPageBounds().center
+    const shapes = editor.getCurrentPageShapes().flatMap(shape => {
+      const type = shape.type as string
+      if (type !== 'html-page' && type !== 'svg-page') return []
+      const b = editor.getShapePageBounds(shape.id)
+      if (!b) return []
+      return [{
+        id: String(shape.id), type,
+        url: String((shape.props as { url?: unknown }).url || ''),
+        bounds: { minX: b.minX, minY: b.minY, maxX: b.maxX, maxY: b.maxY },
+        deckWriting: isDeckWritingShape(shape),
+      }]
+    })
+    const foreign = foreignDocumentUnderCentre(centre, shapes, ownPageShapeIds)
+    if (foreign) return `foreign:${foreign}`
+    const overOwn = shapes.some(shape => (ownPageShapeIds.has(shape.id) || shape.deckWriting || shape.url.includes('_tldaDeck=1'))
+      && centre.x >= shape.bounds.minX && centre.x <= shape.bounds.maxX && centre.y >= shape.bounds.minY && centre.y <= shape.bounds.maxY)
+    return overOwn ? 'own' : 'gap'
+  }, [editor, ownPageShapeIds])
+  const [heldForeign, setHeldForeign] = useState<string | null>(null)
+  const foreignShapeId = placeUnderCentre.startsWith('foreign:')
+    ? placeUnderCentre.slice('foreign:'.length)
+    : placeUnderCentre === 'gap' && heldForeign && editor.getShape(heldForeign as TLShapeId) ? heldForeign : null
+  foreignShapeIdRef.current = foreignShapeId
+  useEffect(() => { if (foreignShapeId !== heldForeign) setHeldForeign(foreignShapeId) }, [foreignShapeId, heldForeign])
+  const foreignOutline = useMemo(
+    () => (foreignShapeId ? getHtmlHeadingOutline(foreignShapeId) ?? [] : null),
+    [foreignShapeId, foreignOutlineVersion],
+  )
+  if (foreignShapeId && foreignOutline) {
+    const shape = editor.getShape(foreignShapeId as TLShapeId)
+    const navDoc = { pages: [{ shapeId: foreignShapeId, tldrawPageId: shape?.parentId }] } as unknown as Parameters<typeof navigateToAnchor>[1]
+    const levels = ['chapter', 'chapter', 'section', 'subsection', 'subsubsection'] as const
+    const go = (anchor: string) => { recordPlaceDeparture(editor); navigateToAnchor(editor, navDoc, 1, anchor) }
+    items = foreignOutline.map(entry => ({
+      level: levels[Math.max(1, Math.min(entry.level, 4))],
+      title: entry.title,
+      anchor: entry.id,
+      nav: () => go(entry.id),
+      center: () => go(entry.id),
+    }))
+    if (normalizedQuery) items = items.filter(item => stripTex(item.title).toLowerCase().includes(normalizedQuery))
+  }
+
   // In a project holding a deck and other documents, the outline is the one
   // for the document in view: the canvas page whose shape spans the
   // viewport's centre (for the deck, its strip or its Writing arrangement).
@@ -525,7 +583,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
   const inView = documentInView(documentNames, pageUnderCentre, heldDocument)
   useEffect(() => { if (inView.held !== heldDocument) setHeldDocument(inView.held) }, [inView.held, heldDocument])
   const pageInView = documentsOnCanvas ? inView.page : 1
-  const isOtherDocument = (i: number) => !!documentsOnCanvas && !normalizedQuery && (items[i]?.canvasPage ?? 1) !== pageInView
+  const isOtherDocument = (i: number) => !!documentsOnCanvas && !foreignShapeId && !normalizedQuery && (items[i]?.canvasPage ?? 1) !== pageInView
   const isDocumentTitleRow = (i: number) => i === 0 || items[i - 1]?.canvasPage !== items[i]?.canvasPage
 
   // Bipartite correspondence graph across documents in the project:
@@ -635,7 +693,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
     const emptySourcePages = new Set<number>()
     const emptySectionState = new Map<number, SourceSectionAccountingState>()
     const emptySummary = new Map<number, SourcePageAccountingSummary>()
-    if (!doc || items.length === 0) {
+    if (!doc || items.length === 0 || foreignShapeId) {
       return {
         byRow: map,
         sourcePages: emptySourcePages,

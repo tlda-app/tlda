@@ -23,3 +23,36 @@ export function documentInView(
   if (index >= 0) return { page: index + 1, held }
   return { page: 1, held: documents[0] ?? null }
 }
+
+export type CanvasDocumentShape = {
+  id: string
+  type: string
+  url: string
+  bounds: { minX: number; minY: number; maxX: number; maxY: number }
+  /** A deck's Writing arrangement, which belongs to the deck. */
+  deckWriting?: boolean
+}
+
+/**
+ * The document under the viewport's centre that is not one of the project's
+ * own pages: a note, chapter or other root opened on the canvas beside the
+ * deck (from the Projects list or an app link). Its outline is what the table
+ * of contents shows while it is in view. A deck strip or a deck's per-slide
+ * shape is never one; the project's own pages are left to `documentInView`.
+ *
+ * Pure: no editor, tested directly.
+ */
+export function foreignDocumentUnderCentre(
+  centre: { x: number; y: number },
+  shapes: ReadonlyArray<CanvasDocumentShape>,
+  ownShapeIds: ReadonlySet<string>,
+): string | null {
+  for (const shape of shapes) {
+    if (shape.type !== 'html-page' && shape.type !== 'svg-page') continue
+    if (ownShapeIds.has(shape.id) || shape.deckWriting) continue
+    if (!shape.url || shape.url.includes('_tldaDeck=1') || shape.url.includes('_tldaH=')) continue
+    const b = shape.bounds
+    if (centre.x >= b.minX && centre.x <= b.maxX && centre.y >= b.minY && centre.y <= b.maxY) return shape.id
+  }
+  return null
+}
