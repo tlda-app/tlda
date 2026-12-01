@@ -1793,10 +1793,23 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     if (operation === 'track-path') return remotes.trackPath(params.path)
     if (operation === 'adopt-document') {
       if (item.sourceOwner) throw new Error(`projection ${project} cannot adopt a checkout document`)
-      if (!/\.(md|markdown)$/i.test(String(params.path || ''))) {
+      // A link names its file relative to the project (`projectPath`); only
+      // this machine knows where the checkout is, so it is resolved here and
+      // must stay inside it, as `read-checkout-markdown` requires.
+      let clicked = params.path
+      if (params.projectPath !== undefined) {
+        const file = String(params.projectPath || '')
+        if (!file || path.isAbsolute(file) || file.split(/[\\/]/).includes('..')) {
+          throw new Error(`${project}: ${JSON.stringify(params.projectPath)} is not a project-relative path`)
+        }
+        const root = await fs.promises.realpath(item.sourceDir)
+        clicked = await fs.promises.realpath(path.join(root, file))
+        if (!clicked.startsWith(`${root}${path.sep}`)) throw new Error(`${project}: ${file} is outside the bound checkout`)
+      }
+      if (!/\.(md|markdown)$/i.test(String(clicked || ''))) {
         throw new Error(`${project}: clicked document is not Markdown`)
       }
-      const tracked = await remotes.trackPath(params.path)
+      const tracked = await remotes.trackPath(clicked)
       if (!tracked.inRepo || !tracked.tracked || !tracked.path) {
         throw new Error(`${project}: could not stage clicked document ${params.path}`)
       }

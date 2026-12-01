@@ -8,6 +8,7 @@ import { clearDocumentStores } from './stores'
 import { initToken, fetchAuthLevel, canPublishRecording, isPresentPermissionKnown, subscribeCanPresent } from './authToken'
 import { listenToProjectEvents } from './projectEvents'
 import { attachAppRecordingEditor, isAppRecordingOn, recordsByDefault, setAppRecording } from './recording/recorder'
+import { openPendingRoutedDocument, setPendingRoutedDocument } from './routedProjectDocument'
 import { isClassroomSurface } from './classroom/classroomSurface'
 import { WorkshopEffectsContext } from './workshopEffects'
 import { buildFailureReason, emptyDocumentNotice } from './documentBuildNotice'
@@ -33,7 +34,6 @@ import { isSubmissionRef } from './classroom/submissionRoute'
 import { PAGES_FROM, STORE_HTTP } from './activeConfig'
 import { fetchBookCollections, fetchDocConfig, fetchManifest, joinServedBase, type BookCollection, type BookCollectionMember, type BookCollectionError, type DocConfig } from './pageSource'
 import { requireProjectUpdate } from './projectUpdateResponse'
-import { previewHtmlOpeningLinksInNewTabs } from './previewLinkTarget'
 import type { BookMember, DerivedCollectionMember } from './BookContext'
 import { resolveBookMembers } from './bookCollection'
 import { LOG_AGE_CURVE, SpaceTimeDots, type ChangelogCommit } from './overlays/SpaceTimeDots'
@@ -170,7 +170,6 @@ type State =
     initialArchivedKeys?: string[]
   }
   | { phase: 'svg'; document: SvgDoc; roomId: string }
-  | { phase: 'markdown-preview'; file: string; title: string; html: string }
   | { phase: 'book'; bookName: string; members: BookMember[]; collection?: DerivedCollectionMember[]; manifestRev?: string }
 
 // What the development environment asks its own server about itself. Pages do
@@ -539,8 +538,10 @@ function DocumentApp() {
         }
         const preview = await response.json()
         if (gen !== loadGeneration) return
-        setState({ phase: 'markdown-preview', file: preview.file, title: preview.title, html: preview.html })
-        return
+        // The workspace opens, and the page lands on its canvas: live when it
+        // is a project document, else shown at once and linked (see
+        // routedProjectDocument). Not a detached read-only page.
+        setPendingRoutedDocument({ project: projectName, location: route.location, file: preview.file, title: preview.title })
       }
       const targets = config.targets?.map(t => ({
         name: t.texBase,
@@ -639,32 +640,6 @@ function DocumentApp() {
   }
 
   switch (state.phase) {
-    case 'markdown-preview':
-      return (
-        <div className="App markdown-preview">
-          <div className="markdown-preview-notice" role="status">
-            <strong>Read-only</strong> — {state.file}. This file is outside the document's rendered pages; editing and annotations are unavailable.
-          </div>
-          <iframe
-            title={state.title}
-            // A link in here could not be followed at all. `sandbox=""`
-            // forbids navigation, so a click left the frame at
-            // `chrome-error://chromewebdata/` -- reproduced on 2026-10-30 on
-            // both links of a Refine response, while the same URL opened at
-            // browser top level loaded Chrome's PDF viewer. The destination
-            // was never the problem, so no better URL could have fixed it.
-            //
-            // Popups, and only popups: a click opens a new tab and the preview
-            // stays where it was. Scripts, forms and top-level navigation
-            // remain forbidden, so nothing in the document can act on its own
-            // and a new tab needs a real click. Without
-            // `allow-popups-to-escape-sandbox` the opened tab would inherit
-            // this frame's opaque origin and fail the same way.
-            sandbox="allow-popups allow-popups-to-escape-sandbox"
-            srcDoc={previewHtmlOpeningLinksInNewTabs(state.html)}
-          />
-        </div>
-      )
     case 'loading':
       return (
         <div className="App">
@@ -791,7 +766,7 @@ function DocumentApp() {
           <DocumentRadio />
           <ErrorBoundary>
             <WorkshopEffectsContext.Provider value={!isClassroomSurface() || classroomRole === 'instructor'}>
-              <DocumentWithLayers document={state.document} roomId={state.roomId} initialCamera={initialCamera} onEditorMount={attachAppRecordingEditor} />
+              <DocumentWithLayers document={state.document} roomId={state.roomId} initialCamera={initialCamera} onEditorMount={editor => { attachAppRecordingEditor(editor); openPendingRoutedDocument(editor) }} />
             </WorkshopEffectsContext.Provider>
           </ErrorBoundary>
         </div>

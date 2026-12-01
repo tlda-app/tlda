@@ -805,6 +805,26 @@ async function submitClickedProjectFile(req, name, sourcePath) {
   return { path: adopted.path, staged: !adopted.wasTracked, revision: submission.revision }
 }
 
+// A Markdown file of the project's bound checkout that no root reaches yet,
+// named project-relative by an app link. The checkout's machine resolves and
+// stages it and declares it a root, exactly as for an absolute click path.
+async function adoptCheckoutProjectFile(req, name, checkoutPath) {
+  const relative = typeof checkoutPath === 'string' ? checkoutPath.trim() : ''
+  if (!relative) return null
+  if (relative.startsWith('/') || relative.includes('\\') || relative.split('/').some(part => !part || part === '.' || part === '..')
+    || !/\.(md|markdown)$/i.test(relative)) {
+    throw Object.assign(new Error(`${name}: ${JSON.stringify(checkoutPath)} is not a project-relative Markdown path`), { status: 400 })
+  }
+  const send = req.app?.locals?.sendProjectSourceDaemon
+  if (!send) throw new Error(`${name}: the project's checkout is unreachable from this server; ${relative} was not linked`)
+  const adopted = await send(name, 'project-git-remote', { operation: 'adopt-document', projectPath: relative })
+  const submission = adopted?.submission
+  if (!adopted?.tracked || !adopted.path || !submission?.ok || !submission.revision) {
+    throw new Error(`${name}: checkout document ${relative} was not submitted: ${JSON.stringify(submission || adopted)}`)
+  }
+  return { path: adopted.path, staged: true, revision: submission.revision }
+}
+
 // A Markdown file already committed in the project's accepted source revision
 // (a voice recording transcript, or a rehearsal document, written through
 // /source-room/files) is filed into the project by declaring it in
@@ -1063,7 +1083,8 @@ router.post('/:name/parts', requireOperatorWrite, async (req, res) => {
     }
     // Once the checkout identifies the file, a failed submission is an error;
     // falling back to the upload would silently replace the reader's source.
-    let local = await submitClickedProjectFile(req, name, req.body?.sourcePath)
+    let local = await adoptCheckoutProjectFile(req, name, req.body?.checkoutPath)
+      || await submitClickedProjectFile(req, name, req.body?.sourcePath)
     const message = local || req.body?.sourceUrl ? null : await readMessageDocument(req, req.body)
     // A path the sender wrote relative to its own directory can name a file of
     // this project's own checkout. Then that file is the document, opened live,
@@ -1132,6 +1153,20 @@ router.post('/:name/parts/transient', requireOperatorWrite, async (req, res) => 
     if (req.body?.sourceProject) {
       // Another project's document is a source Part, never a copy here.
       return res.status(400).json({ ok: false, error: `${name}: a document of ${req.body.sourceProject} opens as a source Part (POST /parts), not a transient copy` })
+    } else if (typeof req.body?.checkoutPath === 'string') {
+      // A file of this project's own checkout, opened from its app link before
+      // any root reaches it. POST /parts with the same checkoutPath links it.
+      const file = req.body.checkoutPath.trim()
+      if (!file || file.startsWith('/') || file.includes('\\') || file.split('/').some(part => !part || part === '.' || part === '..')
+        || !/\.(md|markdown)$/i.test(file)) {
+        return res.status(400).json({ ok: false, error: `${name}: ${JSON.stringify(req.body.checkoutPath)} is not a project-relative Markdown path` })
+      }
+      key = `checkout:${file}`
+      readMarkdown = async () => {
+        const text = await readProjectMarkdownSource(req, name, file)
+        if (text === null) throw Object.assign(new Error(`${name}: no Markdown source at ${file}`), { status: 404 })
+        return text
+      }
     } else if (Number.isSafeInteger(Number(req.body?.event)) && Number(req.body.event) > 0 && req.body?.sourcePath) {
       key = `message:${Number(req.body.event)}:${req.body.sourcePath}`
       readMarkdown = async () => (await readMessageDocument(req, req.body)).text
@@ -1953,6 +1988,23 @@ router.delete('/:name/remotes/:remote', requireOperatorWrite, async (req, res) =
  */
 // A reader entry may name Markdown outside the synchronized document closure.
 // Read it without adoption: viewing must not stage, submit or extend roots.
+// A project-relative Markdown file's current text: the accepted source when it
+// holds the file, else the bound checkout (a file no root reaches yet). Null
+// when neither has it.
+async function readProjectMarkdownSource(req, name, file) {
+  const lifecycle = await sourceLifecycleStore(name)
+  const current = await lifecycle.readCurrentFile(file)
+  if (current?.content != null) return current.content.toString('utf8')
+  const send = req.app?.locals?.sendProjectSourceDaemon
+  if (!send) return null
+  try {
+    return (await send(name, 'project-git-remote', { operation: 'read-checkout-markdown', file })).content
+  } catch (error) {
+    if (error.code === 'ENOENT' || /ENOENT/.test(error.message)) return null
+    throw error
+  }
+}
+
 router.get('/:name/markdown-preview', requireRead, async (req, res) => {
   const project = await readProject(req.params.name)
   if (!project) return res.status(404).json({ error: 'Project not found' })
@@ -1964,18 +2016,8 @@ router.get('/:name/markdown-preview', requireRead, async (req, res) => {
     ? ['.md', '.markdown'].map(extension => page.replace(/\.html$/i, extension))
     : [page]
   try {
-    const lifecycle = await sourceLifecycleStore(req.params.name)
-    const send = req.app?.locals?.sendProjectSourceDaemon
     for (const file of candidates) {
-      const current = await lifecycle.readCurrentFile(file)
-      let source = current?.content?.toString('utf8') ?? null
-      if (source === null && send) {
-        try {
-          source = (await send(req.params.name, 'project-git-remote', { operation: 'read-checkout-markdown', file })).content
-        } catch (error) {
-          if (error.code !== 'ENOENT' && !/ENOENT/.test(error.message)) throw error
-        }
-      }
+      const source = await readProjectMarkdownSource(req, req.params.name, file)
       if (source === null) continue
       const { renderMarkdownColumnHtml } = await import('../lib/build-markdown.mjs')
       const { titleFromMarkdown } = await import('../lib/document-columns.mjs')

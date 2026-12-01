@@ -12,7 +12,7 @@ import { htmlIframeElements, whenHtmlIframeLoaded } from '../htmlIframeRegistry'
 
 // `clicked` marks a click or Go: a use, which keeps the part recent in the
 // project's transient-part cache. A share is not marked.
-type TransientSource = { sourceUrl?: string; sourceProject?: string; sourcePath?: string; event?: string | number; title?: string; clicked?: boolean }
+type TransientSource = { sourceUrl?: string; sourceProject?: string; sourcePath?: string; checkoutPath?: string; event?: string | number; title?: string; clicked?: boolean }
 type Committed = Promise<{ ok: true; outputFile: string; projectPath?: string } | { ok: false; error: string }>
 
 export async function writeTransientPart(projectName: string, body: TransientSource) {
