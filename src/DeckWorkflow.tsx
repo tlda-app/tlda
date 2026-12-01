@@ -251,8 +251,10 @@ export function DeckWalkthrough({ shape }: { shape: { id: string; props: { url?:
     measure()
     return () => observer.disconnect()
   }, [enabled, shape.id, source, rects, viewportHeight])
+  // Parsed only when the deck's source or its measured slides change; a
+  // render for anything else (a keystroke elsewhere, the viewport) reuses it.
+  const blocks = useMemo(() => (enabled && source.loaded ? bindWalkthroughs(source.source, rects) : []), [enabled, source.loaded, source.source, rects])
   if (!enabled || !source.loaded) return null
-  const blocks = bindWalkthroughs(source.source, rects)
   return <HTMLContainer style={{ overflow: 'visible', pointerEvents: 'none' }}>
     <div ref={container}>
     {rects.map(rect => {
