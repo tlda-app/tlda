@@ -146,7 +146,7 @@ test('reading selection exposes every line in a range, and remote insertion rema
   } finally { view.destroy() }
 })
 
-test('formatted locked headings retain the existing transaction refusal', () => {
+test('an edit on a formatted locked heading lands; a lock never refuses a keystroke', () => {
   const source='# Section\n\n## Protected {#a .locked}\n\n- Do not alter\n'
   const notices:string[]=[]
   const view=new EditorView({parent:document.body,state:EditorState.create({doc:source,
@@ -156,8 +156,8 @@ test('formatted locked headings retain the existing transaction refusal', () => 
     view.dom.querySelector('.cm-outline-reading-slide')!.dispatchEvent(new dom.window.MouseEvent('mousedown',{bubbles:true,button:0}))
     const line=view.state.doc.line(3)
     view.dispatch({changes:{from:line.to,insert:' changed'},userEvent:'input.type'})
-    assert.equal(view.state.doc.toString(),source)
-    assert.match(notices.at(-1)||'',/locked/)
+    assert.equal(view.state.doc.line(3).text,line.text+' changed')
+    assert.deepEqual(notices,[])
   } finally { view.destroy() }
 })
 

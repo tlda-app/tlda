@@ -1,5 +1,5 @@
-import { EditorState, Transaction, type Extension, type StateEffect } from '@codemirror/state'
-import { EditorView } from '@codemirror/view'
+import { EditorState, Transaction, type ChangeSet, type Extension, type StateEffect } from '@codemirror/state'
+import { EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view'
 import {
   codeFolding,
   ensureSyntaxTree,
@@ -459,12 +459,11 @@ function editsOnlyWords(tr: Transaction): boolean {
 }
 
 /**
- * Folds follow the document's structure through every change.
+ * The fold repairs a structural change needs: folds whose span no longer
+ * matches the structure open or move, and (for changes that did not come from
+ * this editor's own input) newly arrived R chunks fold.
  */
-export const structuralFolds: Extension = EditorState.transactionExtender.of(tr => {
-  if (!tr.docChanged) return null
-  if (editsOnlyWords(tr)) return null
-  const state = tr.state
+function structuralFoldEffects(startState: EditorState, state: EditorState, changes: ChangeSet, fromUser: boolean): StateEffect<unknown>[] {
   const effects: StateEffect<unknown>[] = []
   const additions: { from: number; to: number }[] = []
   const folded = new Set<string>()
@@ -533,13 +532,13 @@ export const structuralFolds: Extension = EditorState.transactionExtender.of(tr 
     }
     effects.push(unfoldEffect.of({ from, to }))
   })
-  if (!tr.annotation(Transaction.userEvent)) {
+  if (!fromUser) {
     const head = state.selection.main.head
     const before = new Set<string>()
-    foldedRanges(tr.startState).between(0, tr.startState.doc.length, (from, to) => { before.add(rangeKey({ from, to })) })
-    const keptOpen = new Set(rChunkRanges(tr.startState)
+    foldedRanges(startState).between(0, startState.doc.length, (from, to) => { before.add(rangeKey({ from, to })) })
+    const keptOpen = new Set(rChunkRanges(startState)
       .filter(chunk => !before.has(rangeKey(chunk)))
-      .map(chunk => rangeKey({ from: tr.changes.mapPos(chunk.from, 1), to: tr.changes.mapPos(chunk.to, -1) })))
+      .map(chunk => rangeKey({ from: changes.mapPos(chunk.from, 1), to: changes.mapPos(chunk.to, -1) })))
     for (const chunk of rChunkRanges(state)) {
       const key = rangeKey(chunk)
       if (folded.has(key) || keptOpen.has(key) || (head > chunk.from && head <= chunk.to)) continue
@@ -551,7 +550,60 @@ export const structuralFolds: Extension = EditorState.transactionExtender.of(tr 
   // spans first, then give CodeMirror all additions in document order.
   additions.sort((a, b) => a.from - b.from || b.to - a.to)
   effects.push(...additions.map(range => foldEffect.of(range)))
+  return effects
+}
+
+/**
+ * Folds follow the document's structure through every change, inside the
+ * change's own transaction. Kept for state-only callers; the editor uses
+ * `deferredStructuralFolds`, which keeps this work off the keystroke.
+ */
+export const structuralFolds: Extension = EditorState.transactionExtender.of(tr => {
+  if (!tr.docChanged) return null
+  if (editsOnlyWords(tr)) return null
+  const effects = structuralFoldEffects(tr.startState, tr.state, tr.changes, !!tr.annotation(Transaction.userEvent))
   return effects.length ? { effects } : null
+})
+
+const STRUCTURAL_FOLD_DELAY_MS = 200
+
+/**
+ * The same fold repairs, after the keystroke instead of inside it. A
+ * structural change (Enter, a heading, a fence, a paste, a remote edit) is
+ * remembered; once edits pause, the repairs for everything since the last
+ * pass are computed against the current state and dispatched as their own
+ * transaction. CodeMirror maps the existing folds through each edit in the
+ * meantime, so nothing waits on this and nothing is refused.
+ */
+export const deferredStructuralFolds: Extension = ViewPlugin.fromClass(class {
+  pending: { startState: EditorState, changes: ChangeSet, fromUser: boolean } | null = null
+  timer: ReturnType<typeof setTimeout> | null = null
+  view: EditorView
+  constructor(view: EditorView) { this.view = view }
+  update(update: ViewUpdate) {
+    if (!update.docChanged) return
+    const structural = update.transactions.some(tr => tr.docChanged && !editsOnlyWords(tr))
+    const remote = update.transactions.some(tr => tr.docChanged && !tr.annotation(Transaction.userEvent))
+    if (this.pending) {
+      this.pending.changes = this.pending.changes.compose(update.changes)
+      if (remote) this.pending.fromUser = false
+    } else if (structural) {
+      this.pending = { startState: update.startState, changes: update.changes, fromUser: !remote }
+    } else {
+      return
+    }
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = setTimeout(() => this.run(), STRUCTURAL_FOLD_DELAY_MS)
+  }
+  run() {
+    this.timer = null
+    const pending = this.pending
+    this.pending = null
+    if (!pending) return
+    const effects = structuralFoldEffects(pending.startState, this.view.state, pending.changes, pending.fromUser)
+    if (effects.length) this.view.dispatch({ effects })
+  }
+  destroy() { if (this.timer) clearTimeout(this.timer) }
 })
 
 /**

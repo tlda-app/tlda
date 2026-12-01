@@ -35,13 +35,13 @@ async function room(text: string, { withFix = true, extra = [] as import('@codem
   const { yCollab } = await import('y-codemirror.next')
   const Y = await import('yjs')
   const { quartoEditing, foldRChunks } = await import('../src/shapes/source-editor-quarto')
-  const { structuralFolds } = await import('../src/shapes/source-editor-fold')
+  const { deferredStructuralFolds } = await import('../src/shapes/source-editor-fold')
   const server = new Y.Doc()
   server.getText('source').insert(0, text)
   const client = new Y.Doc()
   Y.applyUpdate(client, Y.encodeStateAsUpdate(server))
   const ytext = client.getText('source')
-  const editing = (quartoEditing() as import('@codemirror/state').Extension[]).filter(e => withFix || e !== structuralFolds)
+  const editing = (quartoEditing() as import('@codemirror/state').Extension[]).filter(e => withFix || e !== deferredStructuralFolds)
   const host = document.createElement('div')
   document.body.appendChild(host)
   const view = new EditorView({ state: EditorState.create({ doc: ytext.toString(), extensions: [yCollab(ytext, null), editing, ...extra] }), parent: host })
@@ -62,7 +62,12 @@ async function room(text: string, { withFix = true, extra = [] as import('@codem
   return { view, remote }
 }
 
+// The editor repairs folds after a structural edit once edits pause, never
+// inside the keystroke; read folds after that pause.
+const settle = () => new Promise(resolve => setTimeout(resolve, 260))
+
 async function folds(view: import('@codemirror/view').EditorView) {
+  await settle()
   const { foldedRanges } = await import('@codemirror/language')
   const doc = view.state.doc
   const out: Array<{ from: number; to: number; fromLine: number; fromCol: number; toLine: number; toCol: number }> = []
@@ -187,6 +192,19 @@ test('a fold that no longer stands on its opener is opened, not left on prose', 
   view.destroy()
 })
 
+test('a structural keystroke carries no fold work; the repair follows once typing pauses', async () => {
+  const { foldEffect, unfoldEffect } = await import('@codemirror/language')
+  const { view } = await room(SMALL)
+  const open = view.state.doc.line(3)
+  // Built as the keystroke is built: every transaction extender runs here.
+  const tr = view.state.update({ changes: { from: open.from, to: open.to - 1, insert: 'Words' }, userEvent: 'input.type' })
+  assert.deepEqual(tr.effects.filter(e => e.is(foldEffect) || e.is(unfoldEffect)), [], 'nothing about folds rides on the keystroke')
+  view.dispatch(tr)
+  const now = await folds(view)
+  assert.ok(!now.some(f => f.fromLine === 3), 'after the pause the fold on the rewritten line is opened')
+  view.destroy()
+})
+
 test('folds made for the reader by another editor\'s edit pause Follow, as every fold does', async () => {
   const { foldStillness } = await import('../src/shapes/source-editor-fold')
   let paused = 0
@@ -194,8 +212,10 @@ test('folds made for the reader by another editor\'s edit pause Follow, as every
   paused = 0
   const prose = view.state.doc.toString().indexOf('Prose.') + 'Prose.'.length
   remote([{ from: prose, to: prose, insert: ' Still prose.' }])
+  await settle()
   assert.equal(paused, 0, 'an edit that changes no fold leaves Follow alone')
   remote([{ from: prose, to: prose, insert: '\n\n```{r}\nhist(x)\n```' }])
+  await settle()
   assert.ok(paused > 0, 'an edit that folds a new chunk moves the layout, so it pauses Follow')
   view.destroy()
 })

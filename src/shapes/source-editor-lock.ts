@@ -294,51 +294,12 @@ export interface QuartoLockExtensionOptions {
 /**
  * CodeMirror extension for `.qmd` files:
  * - Gutter lock glyph (`🔒` on locked `#`/`##` headings, subtle `🔓` on hover for unlocked headings)
- * - `EditorState.changeFilter` refusing any non-toggle local edit inside a locked section or slide.
+ *
+ * A lock marks a heading; it never refuses a keystroke. Nothing may veto input
+ * in the editor (Skip, 2026-11-30: Enter in a locked slide did nothing).
  */
 export function quartoLockExtension(options: QuartoLockExtensionOptions = {}): Extension {
   const isEnabled = options.enabled ?? (() => true)
-  const isRemote = options.isRemoteSync ?? (() => false)
-
-  const lockFilter = EditorState.changeFilter.of(tr => {
-    if (!tr.docChanged) return true
-    if (!isEnabled()) return true
-    if (isRemote()) return true
-    if (tr.annotation(allowLockToggleAnnotation)) return true
-
-    const locks = getHeadingLocks(tr.startState).filter(h => h.ownLocked)
-    if (locks.length === 0) return true
-
-    let violated: ScannedHeadingLock | null = null
-    tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
-      if (violated) return
-      for (const lock of locks) {
-        if (toA < lock.from || fromA > lock.to) continue
-        // Allow inserting a pure newline right before a locked heading (e.g. `O` above it)
-        // so long as the insertion point itself is not inside an enclosing locked `#` section.
-        if (
-          fromA === lock.from &&
-          toA === lock.from &&
-          inserted.length > 0 &&
-          inserted.toString().endsWith('\n')
-        ) {
-          continue
-        }
-        violated = lock
-        return
-      }
-    })
-
-    if (violated) {
-      const found = violated as ScannedHeadingLock
-      const kind = found.level === 1 ? 'Section' : 'Slide'
-      options.onLockedRefusal?.(
-        `${kind} “${found.title}” is locked — click 🔒 in the gutter to unlock`,
-      )
-      return false
-    }
-    return true
-  })
 
   const lockGutter = gutter({
     class: 'cm-quarto-lock-gutter',
@@ -385,5 +346,5 @@ export function quartoLockExtension(options: QuartoLockExtensionOptions = {}): E
     },
   })
 
-  return [headingLocksField, lockFilter, lockGutter, quartoLockTheme]
+  return [headingLocksField, lockGutter, quartoLockTheme]
 }

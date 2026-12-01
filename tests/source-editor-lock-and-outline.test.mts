@@ -97,7 +97,7 @@ test('mapped locks agree with a full scan after body edits and structural bounda
   change(state.doc.length,state.doc.length,'## New {.locked}\n')
 })
 
-test('scanHeadingLocks & quartoLockExtension refuse local edits inside locked # sections and ## slides while allowing gutter unlock', () => {
+test('locks mark # sections and ## slides but never refuse a keystroke, Enter included; the gutter toggle still unlocks', () => {
   const doc = [
     '---',
     'title: "Test Deck"',
@@ -135,21 +135,25 @@ test('scanHeadingLocks & quartoLockExtension refuse local edits inside locked # 
   assert.equal(byTitle['Locked Slide'].ownLocked, true)
   assert.equal(byTitle['Open Slide'].locked, false)
 
-  // 1. Local edit inside inherited-locked slide is refused.
+  // 1. A local edit inside an inherited-locked slide lands, and nothing is refused.
   const inhBulletLine = state.doc.line(8)
-  const refusedInherited = state.update({
+  const inherited = state.update({
     changes: { from: inhBulletLine.from, to: inhBulletLine.to, insert: '- tampered' },
   })
-  assert.equal(refusedInherited.docChanged, false)
-  assert.match(notices.at(-1) || '', /Section “Locked Section” is locked/)
+  assert.equal(inherited.docChanged, true)
+  assert.equal(inherited.state.doc.line(8).text, '- tampered')
 
-  // 2. Local edit inside own-locked slide is refused.
+  // 2. Enter at the end of a bullet in an own-locked slide inserts the newline
+  //    (Skip, 2026-11-30: Enter in a locked slide did nothing).
   const lockedBulletLine = state.doc.line(13)
-  const refusedOwn = state.update({
-    changes: { from: lockedBulletLine.from, to: lockedBulletLine.to, insert: '- tampered' },
+  const enter = state.update({
+    changes: { from: lockedBulletLine.to, insert: '\n' },
+    selection: { anchor: lockedBulletLine.to + 1 },
+    userEvent: 'input',
   })
-  assert.equal(refusedOwn.docChanged, false)
-  assert.match(notices.at(-1) || '', /Slide “Locked Slide” is locked/)
+  assert.equal(enter.docChanged, true)
+  assert.equal(enter.state.doc.lines, state.doc.lines + 1)
+  assert.deepEqual(notices, [], 'no lock notice: nothing was refused')
 
   // 3. Local edit inside open slide succeeds.
   const openBulletLine = state.doc.line(16)
