@@ -861,6 +861,15 @@ async function ensureFormat(ctx) {
     addLog('Could not extract preamble — skipping format')
     return null
   }
+  // mylatexformat cannot dump a preamble with a filecontents environment: the
+  // dump typesets its body ("Missing \begin{document}"), wherever it sits and
+  // with or without PRETEX. Nor could a format stand in for it, since a format
+  // compile skips the preamble and the file would never be written
+  // (one paper's whole bibliography is one). The wrapper runs it.
+  if (/^[^%\n]*\\begin\s*\{filecontents\*?\}/m.test(preamble)) {
+    addLog('No format: the preamble writes files with filecontents, which a format would skip')
+    return null
+  }
 
   const fmtBase = `${texBase}-fmt`
   const fmtFile = join(cacheDir, `${fmtBase}.fmt`)

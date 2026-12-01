@@ -119,3 +119,19 @@ test('a file that now precedes a recorded input on TEXINPUTS invalidates the cac
   assert.ok(logs.some(l => l.startsWith('Format built in')), JSON.stringify(logs))
   assert.ok((await build()).includes('Using cached format'), 'the rebuilt format, keyed on the build dir copy, is reused')
 })
+
+// mylatexformat typesets a filecontents body during the dump, so the dump
+// fails on every build; and a format compile skips the preamble, so it could
+// not write the file anyway. The target goes straight to the PRETEX wrapper.
+test('a preamble with a filecontents environment is not dumped, and says why', { skip: !PDFLATEX && 'no pdflatex' }, async t => {
+  const { srcDir, build } = paper(t)
+  writeFileSync(join(srcDir, 'main.tex'), '\\begin{filecontents*}[overwrite]{refs.bib}\n@book{a,\n  title={T}}\n\\end{filecontents*}\n\\documentclass{article}\n\\begin{document}\nText.\n\\end{document}\n')
+  const logs = await build()
+  assert.ok(logs.includes('No format: the preamble writes files with filecontents, which a format would skip'), JSON.stringify(logs))
+  assert.ok(!logs.some(l => l.startsWith('Format creation failed') || l === 'Building preamble format...'), JSON.stringify(logs))
+  assert.ok(logs.includes('No format available — using pretex wrapper'), JSON.stringify(logs))
+
+  // A commented-out environment is not one: control that the dump still runs.
+  writeFileSync(join(srcDir, 'main.tex'), '% \\begin{filecontents*}{refs.bib}\n\\documentclass{article}\n\\begin{document}\nText.\n\\end{document}\n')
+  assert.ok((await build()).some(l => l.startsWith('Format built in')))
+})
