@@ -141,8 +141,30 @@ test('file-history, tools-used and cost-state bookkeeping inside a turn leave it
     { type: 'tools-used', tools: ['Bash'] },
     { type: 'cost-state', totalCostUSD: 0 },
     h => h.end(), h => h.duration()]), true)
-  // An unrecognized record type still holds.
-  assert.equal(completedAtEnd([h => h.start(), { type: 'brand-new-record' }, h => h.end(), h => h.duration()]), false)
+})
+
+test('a record type this reader does not know is read as bookkeeping and counted', () => {
+  const h = harness(), status = createTranscriptStatusState()
+  const records = [h => h.start(), { type: 'brand-new-record', v: 1 }, { type: 'brand-new-record', v: 1 },
+    { type: 'another-new-record', uuid: 'new-a', parentUuid: 'user-a' }, h => h.end('new-a'), h => h.duration()]
+  for (const record of records) applyTranscriptStatusFacts(status, typeof record === 'function' ? record(h) : h.read(record))
+  assert.equal(status.completed, true, 'the turn still closes, and an unknown record still carries its ancestry')
+  assert.deepEqual([...h.state.unrecognized], [['brand-new-record', 2], ['another-new-record', 1]])
+  // The types the reader gives meaning to still hold when they are malformed.
+  assert.equal(completedAtEnd([h => h.start(), { type: 'system', subtype: 'brand-new-subtype', uuid: 's', parentUuid: 'user-a' },
+    h => h.end('s'), h => h.duration()]), false)
+})
+
+// Claude Code 2.1.330's bookkeeping records, in the shapes it writes them
+// (measured 2026-12-01 in live transcripts): no uuid, no timestamp, a schema
+// version. Before they were listed, every Claude turn read unknown and no
+// Claude agent could be confirmed idle.
+test('data-flow and derived-from bookkeeping inside a turn leave its completion intact', () => {
+  assert.equal(completedAtEnd([h => h.start(),
+    { type: 'data-flow-records', v: 1, records: [], timestamp: undefined },
+    { type: 'data-flow-incomplete', v: 1, codes: [9], timestamp: undefined },
+    { type: 'derived-from', v: 1, sessions: [{ type: 'claude_code_session', id: 'session-a', via: 'resume' }], timestamp: undefined },
+    h => h.end(), h => h.duration()]), true)
 })
 
 test('a record written before its parent still lets the turn close once the parent arrives', () => {

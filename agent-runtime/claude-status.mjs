@@ -3,14 +3,23 @@
 // Correlation is limited to the current turn and discarded at the next input.
 const MAX_TURN_RECORDS = 4096
 const id = value => typeof value === 'string' && value.length > 0 && value.length <= 256
-// Records that carry transcript bookkeeping, not an idle verdict.
+// Records that carry transcript bookkeeping, not an idle verdict. Claude Code
+// 2.1.330 added data-flow-records, data-flow-incomplete and derived-from
+// (first written 2026-11-30T22:48Z); unlisted, each read as unknown inside a
+// turn, so no turn closed and no Claude agent could be confirmed idle.
 const METADATA_TYPES = new Set(['attachment', 'api-request', 'api-request-blob', 'api-request-shape', 'last-prompt',
   'ai-title', 'mode', 'permission-mode', 'atis-latch', 'tools-used', 'cost-state', 'file-history-delta',
-  'file-history-snapshot'])
+  'file-history-snapshot', 'data-flow-records', 'data-flow-incomplete', 'derived-from'])
+// The record types that carry turn meaning. Any other type is one a newer
+// Claude Code added: it is read as bookkeeping, like those above, and counted
+// in state.unrecognized so its reader can report it. Reading it as unknown
+// instead stopped every Claude turn from closing when 2.1.330 added three.
+const TURN_TYPES = new Set(['assistant', 'user', 'system', 'queue-operation'])
 
 export function createClaudeStatusState() {
   return { sessionId: null, turnId: null, records: new Set(), tools: new Set(), correlated: false,
-    ended: false, errored: false, hookOK: true, queue: [], queueUnknown: false, idleCompaction: null, awaited: new Set() }
+    ended: false, errored: false, hookOK: true, queue: [], queueUnknown: false, idleCompaction: null, awaited: new Set(),
+    unrecognized: new Map() }
 }
 
 export function extractClaudeStatusFacts(record, state, sessionId) {
@@ -19,7 +28,9 @@ export function extractClaudeStatusFacts(record, state, sessionId) {
   // File-history backups carry no sessionId, so they are recognized first.
   if (record.type === 'file-history-delta' || record.type === 'file-history-snapshot') return null
   if (record.sessionId !== sessionId) return { ts: record.timestamp, turn: 'unknown' }
-  if (state.sessionId !== sessionId) Object.assign(state, createClaudeStatusState(), { sessionId })
+  if (state.sessionId !== sessionId) Object.assign(state, createClaudeStatusState(), { sessionId, unrecognized: state.unrecognized })
+  const unrecognized = !TURN_TYPES.has(record.type) && !METADATA_TYPES.has(record.type)
+  if (unrecognized) state.unrecognized.set(String(record.type), (state.unrecognized.get(String(record.type)) || 0) + 1)
   const base = { ts: record.timestamp, turnId: state.turnId }
   const unknown = () => {
     state.correlated = false
@@ -146,6 +157,6 @@ export function extractClaudeStatusFacts(record, state, sessionId) {
   }
   // These records carry transcript metadata, not an idle verdict. Their UUID
   // ancestry still participates in correlation above.
-  if (METADATA_TYPES.has(record.type)) return null
+  if (METADATA_TYPES.has(record.type) || unrecognized) return null
   return unknown()
 }

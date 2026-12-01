@@ -886,9 +886,22 @@ function sendNext(w) {
   })
 }
 
+// A record type the Claude status reader does not know is read as bookkeeping
+// (agent-runtime/claude-status.mjs). Each one is reported the first time a
+// watch meets it, so a Claude Code release that adds one is seen.
+function reportUnrecognizedRecordTypes(w) {
+  for (const [recordType, count] of w.claudeStatusState?.unrecognized || []) {
+    w.reportedRecordTypes ||= new Set()
+    if (w.reportedRecordTypes.has(recordType)) continue
+    w.reportedRecordTypes.add(recordType)
+    send({ type: 'unrecognized-record', watchId: w.watchId, sessionId: w.sessionId, jsonlPath: w.jsonlPath, recordType, count })
+  }
+}
+
 function enqueueRecord(w, record, recordKey) {
   const daemonReceivedAtMs = Date.now()
   const outputs = extractRecordOutputsWithState(w, record, w.nativeTaskState)
+  reportUnrecognizedRecordTypes(w)
   for (const output of outputs) {
     if (output.type === 'codexStatus' || output.type === 'claudeStatus' || output.type === 'museStatus') output.recordKey = recordKey
     if (output.type !== 'activity') continue
@@ -925,6 +938,7 @@ function startWatch(msg) {
     pendingFlushOffset: null,
     nativeTaskState: createNativeTaskState(),
     claudeStatusState: createClaudeStatusState(),
+    reportedRecordTypes: new Set(),
     museStatusState: createMuseStatusState(),
     transcriptStatusState: createTranscriptStatusState(),
     drainRequests: [],
@@ -985,6 +999,7 @@ export async function primeTranscriptStatus(w, end) {
       applyTranscriptStatusFacts(w.transcriptStatusState, facts)
       if (++count % 500 === 0) await yieldToEventLoop()
     }
+    reportUnrecognizedRecordTypes(w)
   } finally {
     input.destroy()
   }

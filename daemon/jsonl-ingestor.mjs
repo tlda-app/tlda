@@ -295,6 +295,11 @@ export function createJsonlIngesterMessageHandler({
       return
     }
     const pw = msg?.watchId ? childWatchers.get(msg.watchId) : null
+    // Not a fault of the watch: the record was read as bookkeeping.
+    if (msg?.type === 'unrecognized-record') {
+      log.warn(`Claude transcript record type "${msg.recordType}" is not one agent-runtime/claude-status.mjs knows; read as bookkeeping (${msg.count} so far in ${path.basename(msg.jsonlPath || '')})`)
+      return
+    }
     if (msg?.type === 'warn') {
       if (pw) pw.statusHealthy = false
       log.warn(`${msg.warning || 'JSONL ingester warning'}${msg.jsonlPath ? ` for ${path.basename(msg.jsonlPath)}` : ''}`)
