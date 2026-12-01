@@ -161,3 +161,120 @@ test('on the canvas, a step cue asks the navigator for its own place, not the ne
     dom.window.close()
   }
 })
+
+// The Dec 1 spaghetti slide, in shape: six figure states as fragments --
+// sample, sample, sample + mean, then flip, flip, flip + mean -- and two cues
+// that each run through three of them (Skip: "sample sample sample+add mean;
+// with last sample randomize randomize randomize+add mean").
+const SPAGHETTI = `<section id="good-evidence">
+  <div class="r-stack">
+    <div class="fragment fade-out" data-fragment-index="0">population</div>
+    <div class="fragment current-visible" data-fragment-index="0">sample1</div>
+    <div class="fragment current-visible" data-fragment-index="1">sample2</div>
+    <div class="fragment current-visible" data-fragment-index="2">sample3</div>
+    <div class="fragment current-visible" data-fragment-index="3">flip1</div>
+    <div class="fragment current-visible" data-fragment-index="4">flip2</div>
+    <div class="fragment fade-in" data-fragment-index="5">flip3</div>
+  </div>
+  <ul>
+    <li>Everyone is equally likely to be sampled. <span class="step-cue" data-steps="1-3">Sample</span></li>
+    <li>Everyone sampled flips the same fair coin. <span class="step-cue" data-steps="4-6">Flip coins</span></li>
+  </ul>
+</section>`
+
+// A Reveal that does what Reveal does to fragments: shows every index up to f,
+// and tells its listeners.
+function cyclingDeck() {
+  const dom = new JSDOM(`<div class="reveal"><div class="slides">${SPAGHETTI}</div></div>`, { url: 'https://example.test/deck.html' })
+  const document = dom.window.document
+  const listeners = new Map<string, Array<() => void>>()
+  const moves: number[] = []
+  const show = (f: number) => {
+    for (const frag of document.querySelectorAll<HTMLElement>('.fragment')) {
+      frag.classList.toggle('visible', Number(frag.dataset.fragmentIndex) <= f)
+    }
+    for (const fn of listeners.get('fragmentshown') || []) fn()
+  }
+  const reveal = {
+    next: () => { throw new Error('a cycling cue never just advances') },
+    slide: (_h: number, _v: number, f: number) => { moves.push(f); show(f) },
+    getIndices: () => ({ h: 1, v: 0 }),
+    on: (event: string, fn: () => void) => { listeners.set(event, [...(listeners.get(event) || []), fn]) },
+  }
+  installDeckStepCues(document, reveal)
+  const cue = (n: number) => document.querySelectorAll<HTMLElement>('.step-cue-label')[n]
+  const position = (n: number) => document.querySelectorAll('.step-cue')[n].querySelector('.step-cue-position')?.textContent ?? null
+  return { dom, moves, show, cue, position }
+}
+
+test('a cycling cue runs through its own steps, one per click, and stays on its last', () => {
+  const deck = cyclingDeck()
+  try {
+    assert.equal(deck.position(0), '', 'no position before its run starts')
+    for (let i = 0; i < 4; i++) deck.cue(0).click()
+    assert.deepEqual(deck.moves, [0, 1, 2, 2], 'steps 1, 2, 3, then stays on 3')
+    assert.equal(deck.position(0), '3/3')
+    deck.moves.length = 0
+    for (let i = 0; i < 4; i++) deck.cue(1).click()
+    assert.deepEqual(deck.moves, [3, 4, 5, 5], 'the second cue runs steps 4, 5, 6 and stays on 6')
+    assert.equal(deck.position(1), '3/3')
+    assert.equal(deck.position(0), '3/3', 'the first cue is past its run')
+    assert.equal(deck.dom.window.document.querySelectorAll('[data-cue-satisfied="true"]').length, 0, 'cycling cues stay clickable')
+  } finally {
+    deck.dom.window.close()
+  }
+})
+
+test('going back leaves each cycling cue where the slide is', () => {
+  const deck = cyclingDeck()
+  try {
+    deck.show(4)
+    assert.equal(deck.position(0), '3/3')
+    assert.equal(deck.position(1), '2/3')
+    deck.show(0)
+    assert.equal(deck.position(0), '1/3', 'Back to the first sample')
+    assert.equal(deck.position(1), '')
+    deck.cue(0).click()
+    assert.deepEqual(deck.moves, [1], 'the next click goes to the second sample, not past it')
+    deck.cue(1).click()
+    assert.deepEqual(deck.moves, [1, 3], 'the other cue starts its own run')
+  } finally {
+    deck.dom.window.close()
+  }
+})
+
+test('on the canvas, a cycling cue asks the navigator for its next step each click', async () => {
+  const dom = new JSDOM('<div id="root"></div>', { url: 'https://example.test/' })
+  Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true })
+  const root = createRoot(document.getElementById('root')!)
+  const holder = document.createElement('div')
+  holder.dataset.shapeId = 'shape:deck'
+  const frame = document.createElement('iframe')
+  holder.append(frame)
+  document.body.append(holder)
+  const deckDoc = frame.contentDocument!
+  deckDoc.body.innerHTML = `<div class="reveal"><div class="slides">${SPAGHETTI}</div></div>`
+  installDeckStepCues(deckDoc, { next: () => {}, slide: () => {}, getIndices: () => ({ h: 1, v: 0 }) })
+  const calls: number[] = []
+  function Navigator() {
+    useDeckKeys({
+      advance: () => calls.push(-1),
+      retreat: () => {},
+      // The navigator's jump, as the deck shows it.
+      cue: (_at, step) => {
+        calls.push(step)
+        for (const frag of deckDoc.querySelectorAll<HTMLElement>('.fragment')) frag.classList.toggle('visible', Number(frag.dataset.fragmentIndex) < step)
+      },
+    }, () => 'shape:deck', 'shape:deck:0')
+    return null
+  }
+  try {
+    await act(async () => root.render(createElement(Navigator)))
+    const label = () => deckDoc.querySelectorAll<HTMLElement>('.step-cue-label')[0]
+    for (let i = 0; i < 4; i++) await act(async () => label().click())
+    assert.deepEqual(calls, [1, 2, 3, 3])
+  } finally {
+    await act(async () => root.unmount())
+    dom.window.close()
+  }
+})

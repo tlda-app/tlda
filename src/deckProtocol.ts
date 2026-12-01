@@ -182,14 +182,19 @@ export function useDeckKeys(keys: DeckKeys, deckShapeId: () => string | null, fr
       if (!cue || cue.getAttribute('data-cue-satisfied') === 'true') return
       event.preventDefault()
       event.stopPropagation()
-      // The deck's cue runtime stamps each cue with its own place
-      // (stepCueTarget); a cue with none -- no fragments on its slide --
-      // still means the next step.
-      const indexh = Number(cue.getAttribute('data-cue-indexh'))
-      const step = Number(cue.getAttribute('data-cue-step'))
+      // Where the cue goes now, asked of the deck's own cue runtime at the
+      // moment of the click (a cycling cue's next step depends on the steps
+      // shown); its stamped place when the page predates that. A cue with
+      // none -- no fragments on its slide -- still means the next step.
+      type CueTarget = { indexh: number | null; indexv: number; step: number }
+      const view = cue.ownerDocument?.defaultView as (Window & { __tldaStepCueTarget?: (cue: Element) => CueTarget | null }) | null
+      const live = view?.__tldaStepCueTarget?.(cue)
+      const indexh = live ? live.indexh : cue.hasAttribute('data-cue-indexh') ? Number(cue.getAttribute('data-cue-indexh')) : null
+      const step = live ? live.step : Number(cue.getAttribute('data-cue-step'))
+      const indexv = live ? live.indexv : Number(cue.getAttribute('data-cue-indexv')) || 0
       const { keys } = current.current
-      if (keys.cue && cue.hasAttribute('data-cue-indexh') && Number.isInteger(indexh) && Number.isInteger(step) && step > 0) {
-        keys.cue({ indexh, indexv: Number(cue.getAttribute('data-cue-indexv')) || 0 }, step)
+      if (keys.cue && indexh !== null && Number.isInteger(indexh) && Number.isInteger(step) && step > 0) {
+        keys.cue({ indexh, indexv }, step)
       } else {
         keys.advance()
       }

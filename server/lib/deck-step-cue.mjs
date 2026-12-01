@@ -67,6 +67,7 @@ export const STEP_CUE_CSS = [
   '.reveal .step-cue > .step-cue-label:hover, .step-cue > .step-cue-label:hover {',
   '  opacity: 0.65;',
   '}',
+  '.step-cue-position { padding-left: 0.3em; font-size: 0.75em; font-variant-numeric: tabular-nums; opacity: 0.8; }',
   '.reveal .step-cue[data-cue-satisfied="true"], .step-cue[data-cue-satisfied="true"],',
   '.reveal .step-cue[data-cue-satisfied="true"] > .step-cue-label, .step-cue[data-cue-satisfied="true"] > .step-cue-label {',
   '  opacity: 0 !important;',
@@ -217,6 +218,26 @@ export function findAssociatedFragment(cue) {
  * puts you. `fragment` is that step's Reveal fragment index. Null on a slide
  * with no fragments, where a cue still means the next slide.
  */
+/**
+ * The steps a cycling cue runs through, from `steps="1-3"` or `steps="4,5,6"`
+ * (pandoc writes it `data-steps`): fragment steps as the deck counts clicks,
+ * 1 being the first. Null for an ordinary cue.
+ */
+export function stepCueSteps(cue) {
+  var raw = cue && typeof cue.getAttribute === 'function' ? (cue.getAttribute('data-steps') || cue.getAttribute('steps')) : null
+  if (!raw) return null
+  var steps = []
+  var parts = String(raw).split(',')
+  for (var i = 0; i < parts.length; i++) {
+    var range = parts[i].trim().match(/^(\d+)(?:\s*-\s*(\d+))?$/)
+    if (!range) continue
+    var from = Number(range[1]), to = range[2] ? Number(range[2]) : from
+    for (var n = Math.min(from, to); n <= Math.max(from, to); n++) if (n >= 1 && steps.indexOf(n) < 0) steps.push(n)
+  }
+  steps.sort(function (a, b) { return a - b })
+  return steps.length ? steps : null
+}
+
 export function stepCueTarget(cue, reveal) {
   if (!cue || typeof cue.closest !== 'function') return null
   var slide = cue.closest('section')
@@ -235,6 +256,35 @@ export function stepCueTarget(cue, reveal) {
   }
   if (!indices.length) return null
   indices.sort(function (a, b) { return a - b })
+  var rev = reveal || (typeof window !== 'undefined' && window.Reveal) || null
+  var at = rev && typeof rev.getIndices === 'function' ? rev.getIndices(slide) : null
+  var place = { indexh: at && typeof at.h === 'number' ? at.h : null, indexv: at && typeof at.v === 'number' ? at.v : 0 }
+  // A cycling cue (Skip, 2026-12-01: "sample sample sample + add mean ...
+  // click cues that cycle through these options"): each click goes to its
+  // next listed step after the one the slide shows, and stays on its last.
+  // The shown step is read from the slide's visible fragments, so Back, or
+  // another cue, leaves it right.
+  var steps = stepCueSteps(cue)
+  if (steps) {
+    var listed = []
+    for (var l = 0; l < steps.length; l++) if (steps[l] <= indices.length) listed.push(steps[l])
+    if (!listed.length) return null
+    var shown = 0
+    for (var v = 0; v < indices.length; v++) {
+      for (var g = 0; g < fragments.length; g++) {
+        var gRaw = fragments[g].getAttribute('data-fragment-index')
+        var gIndex = gRaw === null || gRaw === '' ? g : Number(gRaw)
+        if (gIndex === indices[v] && fragments[g].classList.contains('visible')) { shown = v + 1; break }
+      }
+    }
+    var reached = 0
+    var next = listed[listed.length - 1]
+    for (var c = 0; c < listed.length; c++) {
+      if (listed[c] <= shown) reached = c + 1
+      else { next = listed[c]; break }
+    }
+    return { indexh: place.indexh, indexv: place.indexv, step: next, fragment: indices[next - 1], position: reached, count: listed.length }
+  }
   var step = 0
   var assoc = findAssociatedFragment(cue)
   if (assoc && assoc.closest('section') === slide) {
@@ -244,9 +294,7 @@ export function stepCueTarget(cue, reveal) {
   }
   if (step < 1) step = Math.min(own(slide.querySelectorAll('.step-cue')).indexOf(cue) + 1, indices.length)
   if (step < 1) return null
-  var rev = reveal || (typeof window !== 'undefined' && window.Reveal) || null
-  var at = rev && typeof rev.getIndices === 'function' ? rev.getIndices(slide) : null
-  return { indexh: at && typeof at.h === 'number' ? at.h : null, indexv: at && typeof at.v === 'number' ? at.v : 0, step: step, fragment: indices[step - 1] }
+  return { indexh: place.indexh, indexv: place.indexv, step: step, fragment: indices[step - 1] }
 }
 
 export function syncStepCues(root) {
@@ -255,7 +303,8 @@ export function syncStepCues(root) {
   var cues = scope.querySelectorAll('.step-cue')
   for (var i = 0; i < cues.length; i++) {
     var cue = cues[i]
-    var assoc = findAssociatedFragment(cue)
+    // A cycling cue stays on its slide to be clicked again, even past its end.
+    var assoc = stepCueSteps(cue) ? null : findAssociatedFragment(cue)
     var satisfied = !!(assoc && assoc.classList && typeof assoc.classList.contains === 'function' && assoc.classList.contains('visible'))
     if (satisfied) {
       cue.setAttribute('data-cue-satisfied', 'true')
@@ -324,6 +373,19 @@ export function initStepCues(root, reveal) {
         cue.setAttribute('data-cue-step', String(target.step))
         cue.setAttribute('data-cue-fragment', String(target.fragment))
       }
+      // A cycling cue says where it is in its run: "2/3" once it has started.
+      if (target && target.count) {
+        var labelEl = typeof cue.querySelector === 'function' ? cue.querySelector('.step-cue-label') : null
+        if (labelEl && doc && typeof doc.createElement === 'function') {
+          var pos = labelEl.querySelector('.step-cue-position')
+          if (!pos) {
+            pos = doc.createElement('span')
+            pos.className = 'step-cue-position'
+            labelEl.appendChild(pos)
+          }
+          pos.textContent = target.position > 0 ? target.position + '/' + target.count : ''
+        }
+      }
       if (cue.getAttribute('data-step-cue-bound') !== '1') {
         cue.setAttribute('data-step-cue-bound', '1')
         var stopOnly = function (ev) {
@@ -363,6 +425,10 @@ export function installDeckStepCues(doc, reveal) {
     }
   }
   var rev = reveal || (typeof window !== 'undefined' && window.Reveal) || (typeof Reveal !== 'undefined' ? Reveal : null)
+  // The app's canvas captures a cue's click before this page does, and asks
+  // the same question at that moment: where does this cue go now?
+  var view = targetDoc.defaultView || (typeof window !== 'undefined' ? window : null)
+  if (view) view.__tldaStepCueTarget = function (cue) { return stepCueTarget(cue, rev) }
   initStepCues(targetDoc, rev)
   if (rev && typeof rev.on === 'function' && !rev.__tldaStepCuesBound) {
     rev.__tldaStepCuesBound = true
@@ -381,6 +447,7 @@ export const DECK_STEP_CUE_RUNTIME_JS = [
   extractDeckSlideOutline.toString(),
   enrichDeckExtentSlide.toString(),
   findAssociatedFragment.toString(),
+  stepCueSteps.toString(),
   stepCueTarget.toString(),
   syncStepCues.toString(),
   placeDisplayMathCues.toString(),
