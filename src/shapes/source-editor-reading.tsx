@@ -343,8 +343,10 @@ export function outlineReading(options: ReadingOptions): Extension {
     return [tr, { selection: { anchor }, sequential: true }]
   }), EditorView.theme({
     '.cm-outline-reading-text': { fontFamily: 'var(--font-ui, sans-serif)', whiteSpace: 'normal', cursor: 'text', color: 'var(--text-bright)' },
-    '.cm-outline-reading-section': { fontWeight: '650', fontSize: '1.15em' },
-    '.cm-outline-reading-slide': { fontWeight: '600' },
+    // Section and slide headings mark the outline by size and weight together,
+    // so neither needs to be heavy (Skip, 2026-12-01: "heavy ... not our thing").
+    '.cm-outline-reading-section': { fontWeight: '600', fontSize: '1.15em' },
+    '.cm-outline-reading-slide': { fontWeight: '500' },
     '.cm-outline-reading-prefix': { whiteSpace: 'pre' },
     '.cm-outline-reading-picture': { width: 'min(100%, 320px)', margin: '6px 0 12px 20px' },
   })]

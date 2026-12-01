@@ -93,6 +93,8 @@ export function SlidePicture({ project, file, slideId, title, documentPath, deck
         onLoad={event => onLoad?.(picture, event.currentTarget)} />}
     </button>
     {picture && children?.(picture, current)}
+    {/* Until the picture arrives its slide is named, so a tile never reads blank. */}
+    {!picture && title && <span className="slide-picture-placeholder-title">{title}</span>}
     {!current && <span className="slide-picture-status" role="status">{absent && !picture ? 'Not in the built deck' : error ? (picture ? 'Update unavailable' : 'Picture unavailable') : picture ? 'Updating…' : 'Loading picture…'}</span>}
     {error && <button type="button" className="slide-picture-retry" title={error} onClick={event => { event.stopPropagation(); setEpoch(n => n + 1) }}>Retry</button>}
   </div>

@@ -101,7 +101,8 @@ test('Library keeps unchanged previews through pending refreshes and refreshes c
       innerHtml.set!.call(this, value)
     },
   })
-  let source = '## First {#first .library}\n\n- First point\n\n## Second {#second .library}\n\n- Second point\n'
+  // Speaker notes: the Library's rich text, now that a tile's only title is its picture's.
+  let source = '## First {#first .library}\n\n- First point\n\n::: {.notes}\nSay it *plainly*.\n:::\n\n## Second {#second .library}\n\n- Second point\n'
   let firstHtml = '<h2>First</h2><p>First point</p>'
   let secondHtml = '<h2>Second</h2><p>Second point</p>'
   let pending: ((response: Response) => void) | undefined
@@ -127,7 +128,7 @@ test('Library keeps unchanged previews through pending refreshes and refreshes c
     id: 'shape:library', typeName: 'shape', type: 'fleet-deck-library', parentId: 'page:page',
     x: 0, y: 0, rotation: 0, index: 'a1' as FleetDeckLibraryShape['index'],
     isLocked: false, opacity: 1, meta: {},
-    props: { w: 600, h: 600, layout: 'tiles', userId: 'reader', deviceId: 'device' },
+    props: { w: 600, h: 600, layout: 'tiles', showNotes: true, userId: 'reader', deviceId: 'device' },
   }
   const render = async (sourceRevision = '') => {
     await act(async () => {
@@ -164,7 +165,7 @@ test('Library keeps unchanged previews through pending refreshes and refreshes c
     assert.equal(initial[0].width, 512, 'later resize preserves two-times sizing rounded to 16 pixels')
     assert.equal(frames()[0], initial[0], 'resizing keeps the image element')
     assert.ok(geometryReads > 0, 'positive control: resize delivery measures actual displayed geometry')
-    assert.ok(richTextWrites > 0, 'positive control: Library titles write HTML on mount')
+    assert.ok(richTextWrites > 0, 'positive control: Library notes write HTML on mount')
     richTextWrites = 0
     await render()
     assert.equal(richTextWrites, 0, 'parent renders do not reparse unchanged Library text')

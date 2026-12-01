@@ -193,6 +193,13 @@
   z-index: 9;
   display: flex;
   gap: 3px;
+  /* Actions on hover: the picture is the tile, and Open sat over its heading. */
+  opacity: 0;
+  transition: opacity 90ms ease;
+}
+.fleet-deck-library-preview-box:hover > .fleet-deck-library-slide-copy,
+.fleet-deck-library-preview-box:focus-within > .fleet-deck-library-slide-copy {
+  opacity: 1;
 }
 
 .fleet-deck-library-block-zone {
@@ -249,7 +256,7 @@
 }
 
 .fleet-deck-library-fallback-title {
-  font-weight: 600;
+  font-weight: 500;
   font-size: 1em;
   margin-bottom: 5px;
   padding-right: 24px;
@@ -308,48 +315,18 @@
 }
 
 .fleet-deck-library-tile-head {
-  position: relative;
   display: flex;
   align-items: center;
-  gap: 5px;
-  min-height: 20px;
-  padding-right: 24px;
-}
-
-.fleet-deck-library-tile-head:hover > .fleet-deck-copy-btn,
-.fleet-deck-library-tile:hover .fleet-deck-library-tile-head > .fleet-deck-copy-btn {
-  opacity: 0.92;
-}
-
-.fleet-deck-library-tile-head > .fleet-deck-copy-btn {
-  position: absolute;
-  top: -1px;
-  right: 0;
-}
-
-.fleet-deck-library-tile-title {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 1em;
-  font-weight: 500;
-  color: var(--text-bright);
-  cursor: pointer;
+  min-height: 16px;
 }
 
 .fleet-deck-library-badge {
   flex: 0 0 auto;
-  font-size: 0.84em;
-  padding: 1px 4px;
+  font-size: 0.8em;
+  padding: 0 4px;
   border-radius: 3px;
-  background: var(--glass-4);
   color: var(--purple);
-}
-
-.fleet-deck-library-badge.is-placed {
-  color: var(--text-dim);
+  opacity: 0.8;
 }
 
 /* Fixed-height internally scrolling notes box under each tile so grid height stays uniform! */

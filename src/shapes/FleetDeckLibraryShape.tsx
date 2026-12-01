@@ -467,6 +467,9 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
 
   const effectiveScope: SlideScopeFilter =
     layout === 'stream' ? 'all' : scopeFilter
+  // The `.library` marker is worth its space only where placed and parked
+  // slides mix; in the `.library` view every slide is one.
+  const showsLibraryMarker = (slide: DeckOutlineSlideNode) => slide.library && effectiveScope !== 'library'
 
   const matchesQuery = useCallback(
     (slide: DeckOutlineSlideNode, notes: SlideCopyableNote[]) => {
@@ -813,31 +816,13 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
                   key={`${slide.id}:${slide.sourceLine}`}
                   className="fleet-deck-library-tile"
                 >
-                  <header className="fleet-deck-library-tile-head">
-                    <span
-                      className="fleet-deck-library-tile-title"
-                      title={
-                        !slide.library && effectiveProject === hostProject && !selectedRevision
-                          ? `${slide.title} — click to jump in deck`
-                          : slide.title
-                      }
-                      onClick={() => {
-                        if (!slide.library && effectiveProject === hostProject && !selectedRevision) {
-                          window.postMessage({ type: 'tlda-slide-activate', projectName: effectiveProject, slideId: slide.id }, window.location.origin)
-                        }
-                      }}
-                      dangerouslySetInnerHTML={renderRich(slide.title)}
-                    />
-                    <span
-                      className={`fleet-deck-library-badge${slide.library ? '' : ' is-placed'}`}
-                    >
-                      {slide.library ? '.library' : 'deck'}
-                    </span>
-                    {copyData.wholeSlideRaw && <UniversalCopyButton
-                      title="Copy slide"
-                      onCopy={() => handleCopyMaterial(copyData.wholeSlideRaw, 'slide', slide.id)}
-                    />}
-                  </header>
+                  {/* One title per tile: the slide's own, in its picture (or the
+                      fallback card). Clicking the picture goes to the slide, and
+                      Open and Copy show on hover. The marker says only what the
+                      view does not: a parked slide among placed ones. */}
+                  {showsLibraryMarker(slide) && <header className="fleet-deck-library-tile-head">
+                    <span className="fleet-deck-library-badge">.library</span>
+                  </header>}
 
                   <DeckLibrarySlidePreviewBox
                     slide={slide}
@@ -946,11 +931,7 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
                         className="fleet-deck-library-stream-slidetitle"
                         dangerouslySetInnerHTML={renderRich(slide.title)}
                       />
-                      <span
-                        className={`fleet-deck-library-badge${slide.library ? '' : ' is-placed'}`}
-                      >
-                        {slide.library ? '.library' : 'deck'}
-                      </span>
+                      {showsLibraryMarker(slide) && <span className="fleet-deck-library-badge">.library</span>}
                       {copyData.wholeSlideRaw && <UniversalCopyButton
                         title="Copy slide"
                         onCopy={() => handleCopyMaterial(copyData.wholeSlideRaw, 'slide', slide.id)}
@@ -1006,16 +987,9 @@ export function FleetDeckLibraryComponent({ shape }: { shape: FleetDeckLibrarySh
             <div className="fleet-deck-library-stream-right">
               {activeStreamSlideEntry && (
                 <>
-                  <div className="fleet-deck-library-stream-pinned-caption">
-                    <span
-                      dangerouslySetInnerHTML={renderRich(activeStreamSlideEntry.slide.title)}
-                    />
-                    <span
-                      className={`fleet-deck-library-badge${activeStreamSlideEntry.slide.library ? '' : ' is-placed'}`}
-                    >
-                      {activeStreamSlideEntry.slide.library ? '.library' : 'deck'}
-                    </span>
-                  </div>
+                  {showsLibraryMarker(activeStreamSlideEntry.slide) && <div className="fleet-deck-library-stream-pinned-caption">
+                    <span className="fleet-deck-library-badge">.library</span>
+                  </div>}
                   <DeckLibrarySlidePreviewBox
                     slide={activeStreamSlideEntry.slide}
                     deckHtmlPath={deckHtmlPath}

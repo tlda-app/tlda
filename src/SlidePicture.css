@@ -4,3 +4,4 @@
 .slide-picture-status, .slide-picture-retry { position: absolute; bottom: 4px; left: 4px; font: inherit; font-size: 11px; color: var(--text, #333); background: var(--bg-panel, #fff); padding: 3px 6px; border-radius: 3px; }
 .slide-picture-status { pointer-events: none; }
 .slide-picture-retry { left: auto; right: 4px; cursor: pointer; border: 1px solid var(--border, #aaa); }
+.slide-picture-placeholder-title { position: absolute; top: 8px; left: 10px; right: 10px; font-size: 12px; color: var(--text-dim, #777); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
