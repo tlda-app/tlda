@@ -11,7 +11,9 @@
  *      inner `.step-cue-label` (`padding-left: 0.35em; white-space: nowrap;
  *      pointer-events: auto;`) so adding a `.step-cue` at the end of a line
  *      contributes 0px to line-box width and never causes text wrapping.
- *    - Clicking/tapping `.step-cue` stops propagation and calls `Reveal.next()`.
+ *    - Clicking/tapping `.step-cue` stops propagation and goes to the cue's own
+ *      place (`stepCueTarget`): its slide at its fragment step. A cue on a
+ *      slide with no fragments calls `Reveal.next()`.
  *    - Associated fragment hiding: locates the next `.fragment` in document
  *      order on the same `<section>` slide. When that `.fragment` has `.visible`
  *      (checked on `ready`, `slidechanged`, `fragmentshown`, `fragmenthidden`),
@@ -203,6 +205,50 @@ export function findAssociatedFragment(cue) {
   return null
 }
 
+/**
+ * Where a cue takes you: its slide, and the fragment step it stands for.
+ * Clicked in order, a cue advanced one step -- so clicked out of order it
+ * landed one past wherever the deck was, not at its own place (Skip,
+ * 2026-12-01: "they're not putting you where you would expect"; "step cues
+ * on fragments"). A cue's step is its associated fragment's (the next one
+ * after it on its slide) when it has one; a cue written after the figure it
+ * steps -- a list of cues under an r-stack -- has none, and is the k-th step
+ * as the k-th cue on its slide, which is where clicking the cues in order
+ * puts you. `fragment` is that step's Reveal fragment index. Null on a slide
+ * with no fragments, where a cue still means the next slide.
+ */
+export function stepCueTarget(cue, reveal) {
+  if (!cue || typeof cue.closest !== 'function') return null
+  var slide = cue.closest('section')
+  if (!slide || typeof slide.querySelectorAll !== 'function') return null
+  var own = function (list) {
+    var kept = []
+    for (var i = 0; i < list.length; i++) if (list[i].closest('section') === slide) kept.push(list[i])
+    return kept
+  }
+  var fragments = own(slide.querySelectorAll('.fragment'))
+  var indices = []
+  for (var f = 0; f < fragments.length; f++) {
+    var raw = fragments[f].getAttribute('data-fragment-index')
+    var value = raw === null || raw === '' ? f : Number(raw)
+    if (indices.indexOf(value) < 0) indices.push(value)
+  }
+  if (!indices.length) return null
+  indices.sort(function (a, b) { return a - b })
+  var step = 0
+  var assoc = findAssociatedFragment(cue)
+  if (assoc && assoc.closest('section') === slide) {
+    var assocRaw = assoc.getAttribute('data-fragment-index')
+    var assocIndex = assocRaw === null || assocRaw === '' ? fragments.indexOf(assoc) : Number(assocRaw)
+    step = indices.indexOf(assocIndex) + 1
+  }
+  if (step < 1) step = Math.min(own(slide.querySelectorAll('.step-cue')).indexOf(cue) + 1, indices.length)
+  if (step < 1) return null
+  var rev = reveal || (typeof window !== 'undefined' && window.Reveal) || null
+  var at = rev && typeof rev.getIndices === 'function' ? rev.getIndices(slide) : null
+  return { indexh: at && typeof at.h === 'number' ? at.h : null, indexv: at && typeof at.v === 'number' ? at.v : 0, step: step, fragment: indices[step - 1] }
+}
+
 export function syncStepCues(root) {
   var scope = root || (typeof document !== 'undefined' ? document : null)
   if (!scope || typeof scope.querySelectorAll !== 'function') return
@@ -271,6 +317,13 @@ export function initStepCues(root, reveal) {
           cue.textContent = labelText
         }
       }
+      var target = stepCueTarget(cue, reveal)
+      if (target) {
+        if (target.indexh !== null) cue.setAttribute('data-cue-indexh', String(target.indexh))
+        cue.setAttribute('data-cue-indexv', String(target.indexv))
+        cue.setAttribute('data-cue-step', String(target.step))
+        cue.setAttribute('data-cue-fragment', String(target.fragment))
+      }
       if (cue.getAttribute('data-step-cue-bound') !== '1') {
         cue.setAttribute('data-step-cue-bound', '1')
         var stopOnly = function (ev) {
@@ -284,7 +337,10 @@ export function initStepCues(root, reveal) {
             if (ev && typeof ev.preventDefault === 'function') ev.preventDefault()
             if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation()
             var rev = reveal || (typeof window !== 'undefined' && window.Reveal) || (typeof Reveal !== 'undefined' ? Reveal : null)
-            if (rev && typeof rev.next === 'function') rev.next()
+            // To the cue's own place, not one step past wherever the deck is.
+            var to = stepCueTarget(cue, rev)
+            if (to && to.indexh !== null && rev && typeof rev.slide === 'function') rev.slide(to.indexh, to.indexv, to.fragment)
+            else if (rev && typeof rev.next === 'function') rev.next()
           })
         }
       }
@@ -325,6 +381,7 @@ export const DECK_STEP_CUE_RUNTIME_JS = [
   extractDeckSlideOutline.toString(),
   enrichDeckExtentSlide.toString(),
   findAssociatedFragment.toString(),
+  stepCueTarget.toString(),
   syncStepCues.toString(),
   placeDisplayMathCues.toString(),
   initStepCues.toString(),

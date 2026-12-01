@@ -1009,6 +1009,13 @@ export function SlidesNavigator({ editor, document, embedded = false, linked = f
       if (target >= 0) goToSlide(target)
       return true
     },
+    // A step cue goes to its own place -- its slide at its fragment step --
+    // the same jump the navigator's fragment list makes, not one step on.
+    cue: (at, step) => {
+      const index = controlBoxes().findIndex(b => b.indexh === at.indexh && (b.indexv ?? 0) === (at.indexv ?? 0))
+      if (index < 0) handleNext()
+      else handleSelectFragment(index, step)
+    },
   }, () => (away ? null : controlBoxes()[currentSlide]?.shapeId ?? ''), `${document.name} ${currentSlide} ${deckLoads} ${writingInView} ${away}`)
 
   const twoMarginViewBeforeSwitch = () => {

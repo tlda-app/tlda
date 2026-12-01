@@ -310,6 +310,7 @@ test('injectSlidesBridge and injectPublicationBridge wire step-cue head CSS, ins
     const s2 = document.getElementById('slide-2')
     const revealListeners = new Map()
     let nextCount = 0
+    const slideCalls = []
     window.Reveal = {
       isReady: () => true,
       isScrollView: () => true,
@@ -331,7 +332,7 @@ test('injectSlidesBridge and injectPublicationBridge wire step-cue head CSS, ins
       },
       getSlide: (h, v) => (h === 0 ? s0 : v === 1 ? s2 : s1),
       loadSlide: () => {},
-      slide: () => {},
+      slide: (h, v, f) => { slideCalls.push([h, v, f]) },
       navigateFragment: () => {},
       availableFragments: () => ({ prev: false, next: true }),
       getConfig: () => ({ view: 'scroll', width: 960, height: 700 }),
@@ -346,9 +347,10 @@ test('injectSlidesBridge and injectPublicationBridge wire step-cue head CSS, ins
     assert.equal(cues[0].textContent, '›')
     assert.equal(cues[1].textContent, '› Simulation')
 
-    // Verify clicking cue calls Reveal.next()
+    // Clicking a cue goes to its own place: its slide at its fragment's step.
     cues[1].dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }))
-    assert.equal(nextCount, 1)
+    assert.deepEqual(slideCalls, [[1, 1, 0]])
+    assert.equal(nextCount, 0)
 
     // Verify fragmentshown satisfies the associated cues
     const frag = s2.querySelector('.fragment')

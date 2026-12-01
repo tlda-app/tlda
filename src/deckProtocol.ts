@@ -124,6 +124,8 @@ export type DeckKeys = {
   retreat: () => void
   /** Up/Down within a vertical column; return false to leave the key alone. */
   column?: (step: 1 | -1) => boolean
+  /** A step cue's own place: its slide at that fragment step. */
+  cue?: (at: DeckAddress, step: number) => void
 }
 
 /**
@@ -150,9 +152,10 @@ export type DeckKeys = {
  * extent re-attaches exactly when needed. `deckShapeId` answering `null`
  * listens to nothing.
  *
- * Inline step cues use that same Advance action. Capture their click before
- * the standalone cue listener calls Reveal.next(): native scroll navigation
- * cannot advance the app's fixed strip or maintain its camera and slide state.
+ * Inline step cues go to their own place through the navigator (`cue`), or
+ * take the Advance action when they have none. Capture their click before the
+ * standalone cue listener moves Reveal itself: native scroll navigation cannot
+ * move the app's fixed strip or maintain its camera and slide state.
  */
 export function useDeckKeys(keys: DeckKeys, deckShapeId: () => string | null, frame: unknown): void {
   const current = useRef({ keys, deckShapeId })
@@ -179,7 +182,17 @@ export function useDeckKeys(keys: DeckKeys, deckShapeId: () => string | null, fr
       if (!cue || cue.getAttribute('data-cue-satisfied') === 'true') return
       event.preventDefault()
       event.stopPropagation()
-      current.current.keys.advance()
+      // The deck's cue runtime stamps each cue with its own place
+      // (stepCueTarget); a cue with none -- no fragments on its slide --
+      // still means the next step.
+      const indexh = Number(cue.getAttribute('data-cue-indexh'))
+      const step = Number(cue.getAttribute('data-cue-step'))
+      const { keys } = current.current
+      if (keys.cue && cue.hasAttribute('data-cue-indexh') && Number.isInteger(indexh) && Number.isInteger(step) && step > 0) {
+        keys.cue({ indexh, indexv: Number(cue.getAttribute('data-cue-indexv')) || 0 }, step)
+      } else {
+        keys.advance()
+      }
     }
     window.addEventListener('keydown', handler)
     deckDocument?.addEventListener('keydown', handler)
