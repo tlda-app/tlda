@@ -7,6 +7,7 @@
 // verdict to flip (the agent IS awake; that is the point), so what crosses
 // the wire IS the fix: asserted over the real daemon transport and a real
 // broker against a real server, reading the broadcast frame a subscriber actually receives.
+import './test-support/wire-env.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { mkdtempSync } from 'node:fs'

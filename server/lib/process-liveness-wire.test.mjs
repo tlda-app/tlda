@@ -4,6 +4,7 @@
 // server-side interpretation: alive means a confirmed process, false means a
 // confirmed absence. Asserted over the real daemon transport and a real broker against a real server,
 // reading the status the roster would show.
+import './test-support/wire-env.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { mkdtempSync } from 'node:fs'

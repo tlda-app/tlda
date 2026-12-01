@@ -1,3 +1,4 @@
+import '../server/lib/test-support/wire-env.mjs'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'

@@ -6,6 +6,7 @@
 // field: a span that the handler resolves and then does not pass on is dropped
 // in silence, with both ends still reading correctly on their own. So this is
 // the whole path, from the query string to the rows.
+import './test-support/wire-env.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { mkdtempSync } from 'node:fs'

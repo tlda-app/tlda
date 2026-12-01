@@ -1,6 +1,7 @@
 // Real unified-server routing and inbox proof. Callback acceptance is exercised
 // separately against a local receiver; this test requires production SSRF
 // checks to reject its deliberately non-public destination. No hosted turn runs.
+import './test-support/wire-env.mjs'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { execFileSync } from 'node:child_process'

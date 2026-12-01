@@ -4,6 +4,7 @@
 // name beside it binds at each message's timestamp, so `from:X & model:muse`
 // means X is muse today. That split is the whole hazard of this token: the
 // tests pin which side each half reads.
+import './test-support/wire-env.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { mkdtempSync, readFileSync } from 'node:fs'

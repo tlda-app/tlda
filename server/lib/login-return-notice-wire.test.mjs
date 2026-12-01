@@ -7,6 +7,7 @@
 // field by field, so a key that is not enumerated is dropped in silence with
 // both ends still grepping clean. So this asserts it over a real socket against
 // a real server.
+import './test-support/wire-env.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { mkdtempSync } from 'node:fs'

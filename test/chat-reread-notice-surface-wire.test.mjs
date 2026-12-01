@@ -7,6 +7,7 @@
 // suite rewrites the one sandbox file between sends to cover the default text,
 // custom text, the off switch, the surface gate, and the malformed-config
 // reason — all through the real handler (docs/spec/reread-notice.md).
+import '../server/lib/test-support/wire-env.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -58,6 +59,7 @@ const dbPath = join(root, 'fleet.sqlite')
 // Identity, fleet URL, and config dir are read at module scope, so the env
 // must be set before the first project import.
 process.env.FLEET_ID = SENDER
+process.env.FLEET_HARNESS = 'claude'
 process.env.TLDA_CONFIG_DIR = configDir
 process.env.TLDA_ENV = ENV_NAME
 const { FleetStore } = await import('../server/lib/fleet-store.mjs')

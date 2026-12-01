@@ -3,6 +3,7 @@
 // to the caller, and a successor that never starts gives the task back rather
 // than taking it down with it.
 // Real server and broker; the daemon is on the broker, answering `mint`.
+import './test-support/wire-env.mjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'

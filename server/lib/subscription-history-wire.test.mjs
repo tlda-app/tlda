@@ -13,6 +13,7 @@
 // page, which reads to the user as "there is nothing older" rather than as an
 // error — the scrollback simply stops.
 
+import './test-support/wire-env.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'

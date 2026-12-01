@@ -4,6 +4,7 @@
 //     version link;
 //   - a plain search with no `type:` answers exactly what it answered before
 //     the index existed.
+import './test-support/wire-env.mjs'
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'

@@ -8,6 +8,7 @@
 // public chapter (which shows its solutions on purpose), a clean handout and
 // its figures stay readable, and an authoring server with no course serves its
 // author exactly as before.
+import './test-support/wire-env.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'

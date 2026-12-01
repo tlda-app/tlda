@@ -2,6 +2,7 @@
 // client trusts. The fleet socket has always connected to it (it does not
 // verify a local certificate); the broker clients must too, or a daemon never
 // links and an agent is never notified while its fleet socket works.
+import '../server/lib/test-support/wire-env.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'

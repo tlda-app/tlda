@@ -1,5 +1,6 @@
 // Contact is not an app-enforced minter rule. Exercise the real chat, delegate
 // and task-append ingress with paper agents that did not mint one another.
+import '../server/lib/test-support/wire-env.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'

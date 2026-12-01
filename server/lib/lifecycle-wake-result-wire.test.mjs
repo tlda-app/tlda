@@ -2,6 +2,7 @@
 // the wake settles inside the reply window; past it, the reply is pending under
 // the operation id and the caller is messaged the outcome when it settles.
 // Real server and broker; the daemon is on the broker, answering `wake`.
+import './test-support/wire-env.mjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'

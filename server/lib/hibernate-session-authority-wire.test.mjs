@@ -12,6 +12,7 @@
 // written and no success ack, and the ledger-backed positive control acks
 // the kill with no status written either — the durable row appears only
 // when the daemon's verdict arrives over the same transport afterwards.
+import './test-support/wire-env.mjs'
 import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
 import { spawn } from 'node:child_process'

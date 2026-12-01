@@ -2,6 +2,7 @@
 // daemon it names; anything not connected is refused with the connected list;
 // omitted, the minter's usual route is unchanged.
 // Real server and broker; two daemons, mini and air, are on the broker.
+import './test-support/wire-env.mjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'

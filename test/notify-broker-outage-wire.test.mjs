@@ -6,6 +6,7 @@
 // the server says so (/api/health) and records the message as accepted, holds
 // the notification, and sends it once the broker is back -- and a sleeping
 // recipient is then woken through its daemon, as on any other notification.
+import '../server/lib/test-support/wire-env.mjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'

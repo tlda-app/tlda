@@ -3,6 +3,7 @@
 // outline contract on. The recipient is a dead agent, so accepted sends are
 // stored with a not-delivered receipt and wake nobody — this never touches
 // the live fleet.
+import '../server/lib/test-support/wire-env.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -60,6 +61,7 @@ const dbPath = join(root, 'fleet.sqlite')
 // must be set before the first project import — including FleetStore, which
 // would otherwise freeze the real config dir.
 process.env.FLEET_ID = SENDER
+process.env.FLEET_HARNESS = 'claude'
 process.env.TLDA_CONFIG_DIR = configDir
 process.env.TLDA_ENV = ENV_NAME
 const { FleetStore } = await import('../server/lib/fleet-store.mjs')

@@ -8,6 +8,7 @@
 // transport -> server -> fleet store -> subscription -> convertChatEvent -> renderer DOM.
 // Same harness as unknown-codex-tool-wire.test.mjs, which is the positive
 // control for the transport itself.
+import './test-support/wire-env.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'

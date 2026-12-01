@@ -1,6 +1,7 @@
 // Real unified-server chat → notification policy → Claude cloud CLI dispatch.
 // The provider is a stand-in `claude` on the server's PATH that records what it
 // was given; no cloud session is reached and no model turn runs.
+import './test-support/wire-env.mjs'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { execFileSync } from 'node:child_process'

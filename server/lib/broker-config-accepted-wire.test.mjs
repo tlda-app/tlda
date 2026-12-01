@@ -3,6 +3,7 @@
 // deploy and config apply verify: `up` only once the broker accepted this
 // server's login and the daemon link started, never just because the section
 // is present or a broker is listening.
+import './test-support/wire-env.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'

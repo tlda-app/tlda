@@ -4,6 +4,7 @@
 // agents sent Skip on 2026-11-23 after 22:00Z, fragments and all, recreated in
 // a temp project laid out like the real one (a LaTeX paper whose appendix pages
 // have no `.html`, and a notes outline that never reached the project).
+import '../server/lib/test-support/wire-env.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'

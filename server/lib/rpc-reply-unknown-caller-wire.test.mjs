@@ -7,6 +7,7 @@
 // This runs a real server on a real port with its own database, a real broker
 // and the real daemon transport, because the property is about the wire: the
 // server's own output must name the reply it acked with nobody waiting.
+import './test-support/wire-env.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'

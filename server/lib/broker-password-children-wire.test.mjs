@@ -1,6 +1,7 @@
 // The server hands no child its broker password: the search processes it forks
 // at startup, the first children it creates, are started without it, whether
 // server.yaml configures a broker or not.
+import './test-support/wire-env.mjs'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'

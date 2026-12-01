@@ -1,3 +1,4 @@
+import './test-support/wire-env.mjs'
 import assert from 'node:assert/strict'
 import https from 'node:https'
 import { spawn } from 'node:child_process'

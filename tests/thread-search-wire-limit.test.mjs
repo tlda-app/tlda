@@ -1,3 +1,4 @@
+import '../server/lib/test-support/wire-env.mjs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { semanticSearchRequest, threadSearchRequest, threadSearchRequests } from '../src/fleet/thread-search-request.mjs'

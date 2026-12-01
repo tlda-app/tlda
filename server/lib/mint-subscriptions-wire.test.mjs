@@ -2,6 +2,7 @@
 // mint's subscriptions when it reserves the shell; agent-launch then sent a
 // `subscribe` for each of them again, and `subscribe` adds a row every time, so
 // every minted agent held each default query twice.
+import './test-support/wire-env.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'

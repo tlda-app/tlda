@@ -1,3 +1,4 @@
+import './test-support/wire-env.mjs'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { mkdtempSync } from 'node:fs'

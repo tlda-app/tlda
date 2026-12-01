@@ -2,6 +2,7 @@
 // handler writes the row and then marks its mint subscriptions written; when
 // that second write carried only the mark, the upsert stored `human` as false,
 // and mail to that person was refused as "recipient has no daemon route".
+import './test-support/wire-env.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'

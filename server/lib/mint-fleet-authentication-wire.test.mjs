@@ -1,6 +1,7 @@
 // Where a deployment requires fleet authentication, the agent launcher's own
 // mint reaches the fleet socket with the operator credential the other fleet
 // clients send, and a launcher with none is still refused.
+import './test-support/wire-env.mjs'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'

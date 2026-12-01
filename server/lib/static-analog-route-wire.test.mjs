@@ -11,6 +11,7 @@
 // assets relative to its own directory, so a `/static/` prefix that served the
 // bytes itself would break every stylesheet on the page it is supposed to be
 // rescuing. Asserting the Location header is asserting that.
+import './test-support/wire-env.mjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'

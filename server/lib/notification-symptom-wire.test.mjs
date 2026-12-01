@@ -7,6 +7,7 @@
 // The server reports what the broker shows of the agent's reader and chooses no
 // remedy: `no-channel` when nobody is pulling its notifications. The daemon
 // decides what that means (daemon/notification-symptom-action.mjs).
+import './test-support/wire-env.mjs'
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'

@@ -13,6 +13,7 @@
 //
 // The broker transport between the daemon message and ingest is covered for a
 // result-bearing card by region-transfer-card-wire.test.mjs.
+import './test-support/wire-env.mjs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { JSDOM } from 'jsdom'

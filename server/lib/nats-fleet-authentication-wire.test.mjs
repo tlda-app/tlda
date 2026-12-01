@@ -2,6 +2,7 @@
 // reach the broker through /nats with the same credential /ws/fleet takes.
 // A real daemon transport carrying the operator token is admitted and
 // welcomed; with no token it never reaches the broker.
+import './test-support/wire-env.mjs'
 import assert from 'node:assert/strict'
 import { appendFileSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'

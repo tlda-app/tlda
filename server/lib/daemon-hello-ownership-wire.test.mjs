@@ -3,6 +3,7 @@
 // boot each hello names: while the registered daemon is still heard, a hello
 // from a different install or an older boot is refused and changes nothing,
 // and a newer boot of the same install takes over.
+import './test-support/wire-env.mjs'
 import assert from 'node:assert/strict'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'

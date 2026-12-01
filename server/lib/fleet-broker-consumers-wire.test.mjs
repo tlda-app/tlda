@@ -1,6 +1,7 @@
 // Notification durables on a real nats-server running the shipped
 // config/examples/nats-server.conf: how many the broker admits, and what a
 // recreated durable delivers.
+import './test-support/wire-env.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
