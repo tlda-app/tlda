@@ -132,31 +132,38 @@ export function outlineReading(options: ReadingOptions): Extension {
     return { rows, pictures, macroKey, rendered }
   }
   type ReadingSource = ReturnType<typeof readSource>
+  type ReadingRow = ReadingSource['rows'] extends Map<number, infer R> ? R : never
   const selectedRow = (state: EditorState, source: ReadingSource) => {
     if (state.selection.ranges.length !== 1 || !state.selection.main.empty) return null
     const number = state.doc.lineAt(state.selection.main.head).number
     for (const [start, row] of source.rows) if (number >= start && number <= row.endLine) return start
     return null
   }
-  const decorate = (state: EditorState, source: ReadingSource) => {
-    const ranges: Range<Decoration>[] = []
-    const visible: { from: number; to: number }[] = []
+  type Span = { from: number; to: number }
+  // Overlap with the region's inside. Rows sit one newline apart, and that
+  // newline is itself a hidden gap: counting shared endpoints would chain from
+  // row to gap to row across the whole deck. A region of no width (a pure
+  // deletion) holds whatever contains its point.
+  const overlaps = (item: Span, region: Span) => region.from === region.to
+    ? item.from <= region.from && item.to >= region.from
+    : item.from < region.to && item.to > region.from
+  // The decorations of the rows, scaffolding gaps and pictures that touch
+  // `span` (the whole document when omitted), and the full extent they cover.
+  // Gaps are found over the whole document: that is line arithmetic only.
+  const decorateSpan = (state: EditorState, source: ReadingSource, span?: Span) => {
+    const visible: Span[] = []
+    const rows: { number: number; row: ReadingRow; from: number; to: number }[] = []
     for (const [number, row] of source.rows) {
       const line = state.doc.line(number)
-      const end = state.doc.line(Math.max(number, row.endLine)).to
-      visible.push({ from: line.from, to: end })
-      const selected = state.selection.ranges.some(r => r.from <= end && r.to >= line.from)
-      if (!selected && line.length) {
-        const prefix = row.kind === 'beat' ? line.text.match(/^\s*(?:[-+*]|\d+[.)])\s+/)?.[0] || '' : ''
-        const html = `<span class="cm-outline-reading-prefix">${escapeHtml(prefix)}</span>${source.rendered.get(row.text)}`
-        ranges.push(Decoration.replace({ widget: new ReadingText(html, row.kind, number - row.slideLine, options.jump) }).range(line.from, end))
-      }
+      const to = state.doc.line(Math.max(number, row.endLine)).to
+      visible.push({ from: line.from, to })
+      rows.push({ number, row, from: line.from, to })
     }
     // The parser already decides what the reading outline contains. Source
     // between those blocks is scaffolding, not another row: front matter,
     // hidden/setup chunks, div fences, comments, and notes when switched off.
     // Keep it in the same document; Raw still exposes every byte.
-    const hidden: { from: number; to: number }[] = []
+    const hidden: Span[] = []
     if (visible.length) {
       let end = 0
       for (const row of visible.sort((a, b) => a.from - b.from)) {
@@ -165,35 +172,105 @@ export function outlineReading(options: ReadingOptions): Extension {
       }
       if (end < state.doc.length) hidden.push({ from: end, to: state.doc.length })
     }
-    for (const gap of hidden) ranges.push(Decoration.replace({ block: true, inclusive: false }).range(gap.from, gap.to))
-    if (options.pictures) for (const [number, picture] of source.pictures) {
-      ranges.push(Decoration.widget({ widget: new ReadingPicture(options, picture.id, picture.title), block: true, side: -1 }).range(state.doc.line(number).to))
+    const pictures = options.pictures
+      ? [...source.pictures].map(([number, picture]) => ({ picture, at: state.doc.line(number).to }))
+      : []
+    // Regions are whole rows or whole slides, so nothing drawn straddles one.
+    const region: Span | null = span ?? null
+    const inRegion = (item: Span) => !region || overlaps(item, region)
+    const ranges: Range<Decoration>[] = []
+    for (const { number, row, from, to } of rows) {
+      if (!inRegion({ from, to })) continue
+      const line = state.doc.line(number)
+      const selected = state.selection.ranges.some(r => r.from <= to && r.to >= from)
+      if (!selected && line.length) {
+        const prefix = row.kind === 'beat' ? line.text.match(/^\s*(?:[-+*]|\d+[.)])\s+/)?.[0] || '' : ''
+        const html = `<span class="cm-outline-reading-prefix">${escapeHtml(prefix)}</span>${source.rendered.get(row.text)}`
+        ranges.push(Decoration.replace({ widget: new ReadingText(html, row.kind, number - row.slideLine, options.jump) }).range(from, to))
+      }
     }
+    for (const gap of hidden) if (inRegion(gap)) ranges.push(Decoration.replace({ block: true, inclusive: false }).range(gap.from, gap.to))
+    for (const { picture, at } of pictures) if (inRegion({ from: at, to: at })) {
+      ranges.push(Decoration.widget({ widget: new ReadingPicture(options, picture.id, picture.title), block: true, side: -1 }).range(at))
+    }
+    return { ranges, hidden, region }
+  }
+  const decorate = (state: EditorState, source: ReadingSource) => {
+    const { ranges, hidden } = decorateSpan(state, source)
     return { decorations: Decoration.set(ranges, true), hidden }
+  }
+  // Rebuild only what `span` touches; every other decoration stays the same
+  // object, so CodeMirror compares and redraws that region alone. A whole-set
+  // rebuild made it diff and redraw every row of a long deck (Skip's: ~40 ms).
+  const redecorate = (state: EditorState, source: ReadingSource, decorations: DecorationSet, span: Span) => {
+    const { ranges, hidden, region } = decorateSpan(state, source, span)
+    const r = region ?? span
+    return {
+      decorations: decorations.update({ filterFrom: r.from, filterTo: r.to, filter: (from, to) => !overlaps({ from, to }, r), add: ranges, sort: true }),
+      hidden,
+    }
+  }
+  // A slide's beats are numbered from its heading, so an edit inside a slide
+  // reaches every later row of that slide: widen a span to whole slides.
+  const slideSpan = (state: EditorState, source: ReadingSource, span: Span): Span => {
+    const heads = [...source.rows].filter(([, row]) => row.kind === 'slide' || row.kind === 'section')
+      .map(([number]) => state.doc.line(number).from).sort((a, b) => a - b)
+    let from = 0, to = state.doc.length
+    for (const head of heads) { if (head <= span.from) from = head; else if (head > span.to) { to = head; break } }
+    return { from, to }
   }
   // CodeMirror owns the keystroke. An edit maps the rows already drawn through
   // the change and marks the reading stale; the whole-deck parse, the row
   // rendering and the re-decoration run once typing pauses, as their own
   // transaction. Skip, 2026-11-30: "it locks up all the time doing stuff
   // synchronously so you fight it trying to type".
-  type ReadingValue = { source: ReadingSource; stale: boolean; decorations: DecorationSet; hidden: { from: number; to: number }[] }
+  type ReadingValue = { source: ReadingSource; stale: boolean; dirty: Span | null; decorations: DecorationSet; hidden: Span[] }
   const refresh = StateEffect.define<ReadingValue>()
   const field = StateField.define<ReadingValue>({
     create(state) {
       const source = readSource(state.doc.toString())
-      return { source, stale: false, ...decorate(state, source) }
+      return { source, stale: false, dirty: null, ...decorate(state, source) }
     },
     update(value, tr) {
       for (const effect of tr.effects) if (effect.is(refresh)) return effect.value
       if (tr.docChanged) {
-        return { ...value, stale: true, decorations: value.decorations.map(tr.changes),
+        // Where the document changed, in its new coordinates: the span the next
+        // re-read redraws.
+        let dirty = value.dirty ? { from: tr.changes.mapPos(value.dirty.from, -1), to: tr.changes.mapPos(value.dirty.to, 1) } : null
+        tr.changes.iterChangedRanges((_fromA, _toA, fromB, toB) => {
+          dirty = dirty ? { from: Math.min(dirty.from, fromB), to: Math.max(dirty.to, toB) } : { from: fromB, to: toB }
+        })
+        // The caret's rows show as raw source, so where it was and where it is
+        // are redrawn too.
+        for (const r of [...tr.startState.selection.ranges.map(r => ({ from: tr.changes.mapPos(r.from, -1), to: tr.changes.mapPos(r.to, 1) })), ...tr.state.selection.ranges]) {
+          dirty = dirty ? { from: Math.min(dirty.from, r.from), to: Math.max(dirty.to, r.to) } : { from: r.from, to: r.to }
+        }
+        return { ...value, stale: true, dirty, decorations: value.decorations.map(tr.changes),
           hidden: value.hidden.map(gap => ({ from: tr.changes.mapPos(gap.from, 1), to: tr.changes.mapPos(gap.to, -1) })) }
       }
-      if (!tr.selection || value.stale) return value
+      if (!tr.selection) return value
+      if (value.stale) {
+        // The re-read redraws by the dirty span; the caret's old and new rows join it.
+        let dirty = value.dirty
+        for (const r of [...tr.startState.selection.ranges, ...tr.state.selection.ranges]) {
+          dirty = dirty ? { from: Math.min(dirty.from, r.from), to: Math.max(dirty.to, r.to) } : { from: r.from, to: r.to }
+        }
+        return { ...value, dirty }
+      }
       // The caret moved over a reading whose rows match the document: show the
-      // row it is now in as raw source. No parse; the rendered rows are kept.
-      if (selectedRow(tr.startState, value.source) === selectedRow(tr.state, value.source)) return value
-      return { ...value, ...decorate(tr.state, value.source) }
+      // row it is now in as raw source, and the row it left as reading. No
+      // parse; only those two rows are redrawn.
+      const before = selectedRow(tr.startState, value.source), after = selectedRow(tr.state, value.source)
+      if (before === after) return value
+      const rowSpan = (number: number | null): Span | null => {
+        if (number === null) return null
+        const row = value.source.rows.get(number)!
+        return { from: tr.state.doc.line(number).from, to: tr.state.doc.line(Math.max(number, row.endLine)).to }
+      }
+      const spans = [rowSpan(before), rowSpan(after), ...tr.startState.selection.ranges, ...tr.state.selection.ranges]
+        .filter((x): x is Span => !!x)
+      const span = { from: Math.min(...spans.map(x => x.from)), to: Math.max(...spans.map(x => x.to)) }
+      return { ...value, ...redecorate(tr.state, value.source, value.decorations, span) }
     },
     // A folded body's control must win where its range starts at the same
     // boundary as omitted setup source, including after Notes reconfiguration.
@@ -240,7 +317,12 @@ export function outlineReading(options: ReadingOptions): Extension {
         const current = this.view.state.field(field, false)
         if (!current?.stale) return
         const read = rowsFrom(outline, source, current.source)
-        this.view.dispatch({ effects: refresh.of({ source: read, stale: false, ...decorate(this.view.state, read) }) })
+        const state = this.view.state
+        // New macros re-render every row; otherwise only the edited slides change.
+        const next = current.dirty && read.macroKey === current.source.macroKey
+          ? redecorate(state, read, current.decorations, slideSpan(state, read, current.dirty))
+          : decorate(state, read)
+        this.view.dispatch({ effects: refresh.of({ source: read, stale: false, dirty: null, ...next }) })
       }, () => {})
     }
     destroy() { this.destroyed = true; this.cancel() }

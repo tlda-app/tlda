@@ -332,4 +332,44 @@ test('Outline mode: a keystroke never parses the deck; the reading follows once 
   } finally { view.destroy() }
 })
 
+test('Outline mode redraws only what an edit touched, and the result is what a full build draws', async () => {
+  const source=['---','title: Deck','---','# Section A','## Slide one {#one}','- First beat','- Second beat','','```{r}','#| include: false','x <- 1','```','## Slide two {#two}','- Third beat','# Section B','## Slide three {#three}','- Fourth beat','  - Child beat',''].join('\n')
+  const extension=outlineReading({project:'deck',file:'deck.qmd',pictures:false,macros:{},jump:()=>{}})
+  const field=readingField(extension) as unknown as StateField<{ decorations: import('@codemirror/view').DecorationSet }>
+  const view=new EditorView({parent:document.body,state:EditorState.create({doc:source,selection:{anchor:0},extensions:[markdown(),extension]})})
+  const list=(state: EditorState)=>{
+    const out:string[]=[]
+    state.field(field).decorations.between(0,state.doc.length,(from,to,deco)=>{
+      const w=(deco.spec as {widget?:{html?:string,kind?:string,slideOffset?:number}}).widget
+      out.push(`${from}-${to}:${w?.kind ?? 'gap'}:${w?.slideOffset ?? ''}:${w?.html ?? ''}`)
+    })
+    return out
+  }
+  const full=()=>list(EditorState.create({doc:view.state.doc,selection:view.state.selection,extensions:[markdown(),extension]}))
+  const settle=()=>new Promise(resolve=>setTimeout(resolve,900))
+  const at=(text:string)=>view.state.doc.toString().indexOf(text)
+  try {
+    const steps:Array<()=>void>=[
+      // A beat at the top of a slide renumbers the slide's later beats from its heading.
+      ()=>view.dispatch({changes:{from:at('- First beat'),insert:'- Zeroth beat\n'},userEvent:'input'}),
+      ()=>view.dispatch({changes:{from:at('- Second beat')+'- Second beat'.length,insert:'\n- Inserted beat'},userEvent:'input'}),
+      ()=>view.dispatch({changes:{from:at('## Slide two'),insert:'## New slide {#new}\n- New beat\n'},userEvent:'input'}),
+      ()=>view.dispatch({changes:{from:at('- Third beat'),to:at('- Third beat')+'- Third beat\n'.length},userEvent:'delete'}),
+      ()=>view.dispatch({changes:{from:at('First beat')+5,insert:' edited'},userEvent:'input.type'}),
+      ()=>view.dispatch({changes:{from:at('# Section B'),insert:'# Section Z\n## Slide z {#z}\n- Zed beat\n'},userEvent:'input'}),
+    ]
+    for (const [i,step] of steps.entries()) {
+      step()
+      view.dispatch({selection:{anchor:0}})
+      await settle()
+      assert.deepEqual(list(view.state),full(),`after edit ${i+1}`)
+    }
+    // Moving the caret between rows redraws those rows only, and still matches a full build.
+    for (const text of ['- Fourth beat','## Slide one','- Zed beat']) {
+      view.dispatch({selection:{anchor:at(text)+3}})
+      assert.deepEqual(list(view.state),full(),`caret on ${text}`)
+    }
+  } finally { view.destroy() }
+})
+
 test.after(()=>dom.window.close())
