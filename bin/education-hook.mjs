@@ -142,9 +142,11 @@ function httpGet(url, { timeoutMs = 1000 } = {}) {
   })
 }
 
-async function runEducationHook() {
+// The gate's verdict for one hook call: the object it prints, or null. Called in
+// process by tlda's policy-hook runner, and by the command line below.
+export async function evaluate(hookInput = {}) {
   const FLEET_ID = process.env.FLEET_ID
-  if (!FLEET_ID) process.exit(0)
+  if (!FLEET_ID) return null
   const harnessKind = String(process.env.FLEET_HARNESS || '').trim().toLowerCase()
 
   // Education state is GLOBAL — it follows the agent onto the fleet (todd/eliza
@@ -156,19 +158,8 @@ async function runEducationHook() {
       const { getFleetServerUrl } = await import('../shared/config.mjs')
       SERVER = getFleetServerUrl(envFromDaemonKey(process.env.FLEET_DAEMON_KEY))
     } catch {
-      process.exit(0)
+      return null
     }
-  }
-
-  setTimeout(() => process.exit(0), 12000).unref()
-
-  let hookInput = {}
-  try {
-    const chunks = []
-    for await (const chunk of process.stdin) chunks.push(chunk)
-    hookInput = JSON.parse(Buffer.concat(chunks).toString())
-  } catch {
-    process.exit(0)
   }
 
   const { toolName, toolInput, cwd } = extractHookCall(hookInput)
@@ -178,7 +169,7 @@ async function runEducationHook() {
   // on harnesses where `mcp-server/lib/education-gate.mjs` already enforces them.
   if (MCP_EDUCATION_GATED_HARNESSES.has(harnessKind)) {
     const { isMcpEducationGatedTool } = await import('../mcp-server/lib/education-gate.mjs')
-    if (isMcpEducationGatedTool(toolName, combinedInput)) process.exit(0)
+    if (isMcpEducationGatedTool(toolName, combinedInput)) return null
   }
 
   const surface = resolveAgentSurface(process.env)
@@ -200,12 +191,12 @@ async function runEducationHook() {
   // Shell read tools (`Bash`, Codex `exec_command`/`shell`, Agy `run_command`):
   // tracking-only. Ordinary shell commands make no gate request.
   if (readTracking && isShellReadTool(toolName)) {
-    if (!skillReads.length) process.exit(0)
+    if (!skillReads.length) return null
     const cmdText = extractShellCommandText(toolInput.command ?? toolInput.cmd ?? toolInput.CommandLine)
     const params = { tool: 'Bash', skill_reads: JSON.stringify(skillReads) }
     if (cmdText) params.command = cmdText
     await httpGet(buildUrl(params), { timeoutMs: 10000 })
-    process.exit(0)
+    return null
   }
 
   // Native file-read tools (`Read`, `read_file`, `view_file`): tracking-only, never block.
@@ -218,7 +209,7 @@ async function runEducationHook() {
       ?? ''
     const readFilePath = resolveAgainstCwd(rawReadPath, cwd)
     if (!skillReads.length && !/[/\\]skills[/\\][^/\\]+[/\\]SKILL\.md$/.test(readFilePath)) {
-      process.exit(0)
+      return null
     }
     const isPartialRange = skillReads.length > 0
       && skillReads.some(r => r.start > 1 || r.end < r.totalLines)
@@ -228,7 +219,7 @@ async function runEducationHook() {
     if (readFilePath && !isPartialRange) params.file = readFilePath
     if (skillReads.length) params.skill_reads = JSON.stringify(skillReads)
     await httpGet(buildUrl(params), { timeoutMs: 10000 })
-    process.exit(0)
+    return null
   }
 
   // Native Skill loader (`Skill` in Claude, `read_skill` in Muse): tracking-only.
@@ -237,7 +228,7 @@ async function runEducationHook() {
     const params = { tool: 'Skill' }
     if (loadedSkill) params.skill = String(loadedSkill)
     await httpGet(buildUrl(params), { timeoutMs: 10000 })
-    process.exit(0)
+    return null
   }
 
   // Edit/write tools (including multi-file `apply_patch` and Agy/Muse edit tools)
@@ -286,7 +277,7 @@ async function runEducationHook() {
     }
   }
 
-  if (owedSkills.length === 0) process.exit(0)
+  if (owedSkills.length === 0) return null
 
   const items = []
   const missing = []
@@ -308,10 +299,6 @@ async function runEducationHook() {
   }
 
   function fmtRange(r) { return r.start === r.end ? String(r.start) : `${r.start}-${r.end}` }
-  function block(reason) {
-    process.stdout.write(JSON.stringify({ decision: 'block', reason }))
-    process.exit(0)
-  }
 
   function missingWarning() {
     if (missing.length === 0) return ''
@@ -337,12 +324,11 @@ async function runEducationHook() {
         },
         systemMessage: 'Skill gate configuration warning: ' + missing.map(({ skill }) => skill).join(', '),
       }
-      process.stdout.write(JSON.stringify(result))
-      process.exit(0)
+      return result
     }
   }
 
-  if (items.length === 0) process.exit(0)
+  if (items.length === 0) return null
 
   let reason = missingWarning()
   if (reason) reason += '\n'
@@ -369,7 +355,23 @@ async function runEducationHook() {
   const chatToSkip = toolName === 'mcp__tlda__chat' && /\bskip\b/i.test(String(toolInput.to || ''))
   if (chatToSkip) reason += '\n\nThis message is to Skip, so it cannot be dismissed past: read the skill(s), then send it.'
   else reason += '\n\nIf a skill genuinely does not apply to what you are doing, call the tlda `dismiss` tool with `skills: [' + items.map(({ skill }) => '"' + skill + '"').join(', ') + ']` and a nonempty `reason` explaining why, then retry. The dismissal and reason are recorded and shown to Skip.'
-  block(reason)
+  return { decision: 'block', reason }
+}
+
+async function runEducationHook() {
+  if (!process.env.FLEET_ID) process.exit(0)
+  setTimeout(() => process.exit(0), 12000).unref()
+  let hookInput = {}
+  try {
+    const chunks = []
+    for await (const chunk of process.stdin) chunks.push(chunk)
+    hookInput = JSON.parse(Buffer.concat(chunks).toString())
+  } catch {
+    process.exit(0)
+  }
+  const verdict = await evaluate(hookInput)
+  if (verdict) process.stdout.write(JSON.stringify(verdict))
+  process.exit(0)
 }
 
 const isMain = (() => {
