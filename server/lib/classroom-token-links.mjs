@@ -23,3 +23,14 @@ export function carryClassroomTokenOnRelativeLinks(html, token) {
   return String(html).replace(/(\s(?:src|href)\s*=\s*)(["'])([^"']*)\2/gi,
     (whole, attribute, quote, link) => `${attribute}${quote}${withToken(link, token)}${quote}`)
 }
+
+/**
+ * `js` with every relative module specifier (`from './x.js'`, `import('./x.js')`)
+ * carrying `token`. Quarto's own page script imports its tab support this way,
+ * and a refused import stops the whole module, callouts and all.
+ */
+export function carryClassroomTokenOnRelativeImports(js, token) {
+  if (!token) return js
+  return String(js).replace(/(\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(["'])(\.\.?\/[^"']*)\2/g,
+    (whole, keyword, quote, link) => `${keyword}${quote}${withToken(link, token)}${quote}`)
+}
