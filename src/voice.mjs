@@ -1168,8 +1168,11 @@ function runVoiceLivenessWatchdog() {
   if (_deepgramAudioBacklog.bytes > 0) _backlogSince ??= now
   else _backlogSince = null
   const cause = voiceCause(now)
-  if (cause && cause !== _lastLoggedCause) vlog('voice cause', { word, cause, details: voiceCauseDetails(now) })
-  _lastLoggedCause = cause
+  // Logged when the kind of cause changes, not as its seconds count up: the same
+  // "no text yet for N s" was written once a second (Skip's log, 2026-12-02).
+  const causeKind = cause && `${word}: ${cause.replace(/\d+/g, '#')}`
+  if (causeKind && causeKind !== _lastLoggedCause) vlog('voice cause', { word, cause, details: voiceCauseDetails(now) })
+  _lastLoggedCause = causeKind
   if (word !== _lastStatusWord || cause) {
     _lastStatusWord = word
     showRecordingHud()
@@ -3838,6 +3841,10 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
       if (msg.status === 'connected' && _deepgramReadyEpoch !== _speechEpoch) return
       _deepgramRecognizerStatus = msg.status
       _deepgramRecognizerRelay = relay
+      // The bridge goes idle only after its own no-speech cutoff, so no text is owed
+      // for what it heard before. Noise sets off speech_started with no words and no
+      // utterance_end, and "waiting" otherwise ran on for minutes (Skip, 2026-12-02).
+      if (msg.status === 'idle') _speechHeardAt = null
       if (msg.status === 'connected') {
         hideDontSpeak()
       } else {
