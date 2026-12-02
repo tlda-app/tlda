@@ -3462,7 +3462,9 @@ body.phone-mode .fleet-agents-shape .fleet-agents-body::-webkit-scrollbar-thumb 
   color: var(--status-warning, #c77d00);
 }
 /* Shown only with more than one daemon connected: where the mint launches. */
-.fleet-agents-shape .fleet-agents-mint-machines {
+/* The mint's options as one labelled row: `machine: mini · effort: high ·
+   seat: team`. Each is a choice; clicking one offers its values below. */
+.fleet-agents-shape .fleet-agents-mint-options {
   grid-column: 1 / -1;
   display: flex;
   flex-wrap: wrap;
@@ -3471,12 +3473,34 @@ body.phone-mode .fleet-agents-shape .fleet-agents-body::-webkit-scrollbar-thumb 
   padding: 4px 6px;
   border-bottom: 1px solid rgba(128,128,128,0.12);
 }
-.fleet-agents-shape .fleet-agents-mint-machines-label {
-  padding: 0 4px;
+.fleet-agents-shape .fleet-agents-mint-option-sep {
   opacity: var(--fleet-agents-chrome-rest);
 }
-.fleet-agents-shape .fleet-agents-mint-machines .fleet-agents-mint-choice {
-  padding: 2px 7px;
+.fleet-agents-shape .fleet-agents-mint-option {
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  padding: 2px 6px;
+  cursor: pointer;
+  opacity: var(--fleet-agents-chrome-rest);
+}
+.fleet-agents-shape .fleet-agents-mint-option:hover,
+.fleet-agents-shape .fleet-agents-mint-option.is-active {
+  background: var(--glass-4);
+  color: var(--text-bright);
+  opacity: var(--fleet-agents-chrome-full);
+}
+.fleet-agents-shape .fleet-agents-mint-option.is-typed {
+  opacity: var(--fleet-agents-chrome-full);
+}
+.fleet-agents-shape .fleet-agents-mint-option-key {
+  opacity: 0.7;
+}
+/* An option's values, unfolded under it once completion names it. */
+.fleet-agents-shape .fleet-agents-mint-option-value {
+  padding-left: 14px;
 }
 .fleet-agents-shape .fleet-agents-mint-seat-warning {
   padding: 5px 7px;
@@ -3484,6 +3508,7 @@ body.phone-mode .fleet-agents-shape .fleet-agents-body::-webkit-scrollbar-thumb 
 }
 @media (pointer: coarse) {
   .fleet-agents-shape .fleet-agents-mint-field,
+  .fleet-agents-shape .fleet-agents-mint-option,
   :is(.fleet-agents-shape, .fleet-deck-library) .fleet-agents-mint-choice {
     min-height: 44px;
   }

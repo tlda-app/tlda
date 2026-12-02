@@ -31,8 +31,17 @@ export function flattenAvailableSpawnModels(capabilities) {
     ? preferredDefault
     : ''
 
+  // The Claude accounts a launch from this lane can bill to, each with its seat
+  // reading, and the one a launch selecting none uses. Empty off a lane.
+  const claude = harnesses.claude
+  const claudeAccounts = claude?.available ? (claude.accounts || [])
+    .filter(account => account?.name)
+    .map(account => ({ name: account.name, ok: account.ok !== false, usage: account.usage || null, reason: account.reason || null })) : []
+
   return {
     aliases,
+    claudeAccounts,
+    defaultClaudeAccount: claudeAccounts.length ? (claude.defaultAccount || null) : null,
     models: models.sort((a, b) => String(a.group || '').localeCompare(String(b.group || '')) || (a.level ?? 0) - (b.level ?? 0) || a.alias.localeCompare(b.alias)),
     defaultAlias,
     machine: capabilities?.machine || null,
@@ -44,6 +53,8 @@ export function spawnModelsFromCapabilitiesResponse(data) {
   if (!data?.ok || !data.capabilities) {
     return {
       aliases: [],
+      claudeAccounts: [],
+      defaultClaudeAccount: null,
       models: [],
       defaultAlias: '',
       machine: data?.machine_id || null,

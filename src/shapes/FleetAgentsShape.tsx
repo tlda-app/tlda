@@ -47,7 +47,7 @@ import { cancelWMDrop, finishWMDrop, updateWMDrop } from '../wm/drop-targets'
 import { useAvailableSpawnModels } from '../fleet/useAvailableSpawnModels'
 import { useConnectedDaemons } from '../fleet/useConnectedDaemons'
 import { ProjectContext } from '../PanelContext'
-import { activeMintToken, applyMintCandidate, parseMintInput } from '../fleet/mint-input'
+import { activeMintToken, applyMintCandidate, focusMintOption, mintOptionCandidates, mintOptionLabels, mintOptionSpecs, parseMintInput, splitMintOptions } from '../fleet/mint-input'
 import { getPref, setPref, subscribePref } from '../preferences'
 import { getReadabilityProfile, readabilityStyleVars } from '../readabilityProfile'
 import {
@@ -162,7 +162,7 @@ function getSegmentCandidates(input: string, projects: string[], models: string[
   if (pos === 1) pool = projects
   else if (pos === 2) pool = CAT_NAMES
   else if (pos === 3) pool = models
-  else if (pos === 4) pool = optionCandidates(prefix, optionSpecs)
+  else if (pos === 4) pool = mintOptionCandidates(prefix, optionSpecs)
   const typed = pos === 4 ? (prefix.includes(':') ? prefix.slice(prefix.indexOf(':') + 1) : prefix) : prefix
   const lower = typed.toLowerCase()
   const candidates = typed
@@ -226,6 +226,7 @@ interface OptimisticAgent extends MintOutcome {
   modelOptions?: Record<string, string>
   force?: boolean      // minted onto an exhausted seat with "Mint anyway"
   machine?: string     // the connected daemon chosen in the panel; absent, the usual route
+  seat?: string        // the Claude account chosen in the panel; absent, the daemon's choice
   startedAt: number    // Date.now() at submit
 }
 
@@ -704,7 +705,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   }, [pendingMints])
 
   const requestMint = useCallback((opt: OptimisticAgent) => {
-    spawnAgent(opt.model || undefined, opt.project, opt.name, opt.modelOptions || {}, { force: opt.force === true, machine: opt.machine || null })
+    spawnAgent(opt.model || undefined, opt.project, opt.name, opt.modelOptions || {}, { force: opt.force === true, machine: opt.machine || null, claudeCenter: opt.seat || null })
       .then((result: any) => {
         const outcome = mintOutcome(result)
         if (outcome.status === 'error') setSpawnError(outcome.errorMessage || 'Mint failed before the agent joined.')
@@ -849,8 +850,10 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   // machine); a key is a connected daemon the person picked, which then
   // decides the projects, models and seats offered, as delegate's mint.machine does.
   const { machines: connectedDaemons, refresh: refreshConnectedDaemons } = useConnectedDaemons()
-  const [chosenMintMachine, setChosenMintMachine] = useState<string | null>(null)
-  const mintMachine = chosenMintMachine && connectedDaemons.includes(chosenMintMachine) ? chosenMintMachine : null
+  // The machine is a mint option like effort and seat: `machine:<key>` in the
+  // mint text, offered when more than one daemon is connected.
+  const typedMintMachine = useMemo(() => parseMintInput(spawnDoc).options.machine || null, [spawnDoc])
+  const mintMachine = typedMintMachine && connectedDaemons.includes(typedMintMachine) ? typedMintMachine : null
   const { projects: projectChoices, loading: mintProjectsFetching, error: mintProjectsError, refresh: refreshMintProjects } = useFleetMintProjects(userId, mintMachine)
   // Waiting only when there is nothing to choose from yet: a background
   // refetch keeps the list it has and leaves Mint usable.
@@ -947,10 +950,22 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     () => activeSpawnOptions(selectedModelOptions, parsedSpawn.options || {}),
     [selectedModelOptions, parsedSpawn.options],
   )
+  const selectedModelKind = spawnModelInfo.models.find(model => model.alias === (parsedSpawn.model || defaultSpawnModel))?.kind || null
+  // Machine, the model's own options, seat: every option the mint offers, in row order.
+  const mintOptions = useMemo(() => mintOptionSpecs({
+    modelOptions: activeOptionSpecs,
+    machines: connectedDaemons,
+    defaultMachine: shownMintMachine,
+    accounts: selectedModelKind === 'claude' ? spawnModelInfo.claudeAccounts.map(account => account.name) : [],
+    defaultAccount: spawnModelInfo.defaultClaudeAccount,
+  }), [activeOptionSpecs, connectedDaemons, shownMintMachine, selectedModelKind, spawnModelInfo.claudeAccounts, spawnModelInfo.defaultClaudeAccount])
+  const mintLabels = useMemo(() => mintOptionLabels(mintOptions, parsedSpawn.options || {}), [mintOptions, parsedSpawn.options])
   const { pos: segPos, candidates: rawCandidates } = useMemo(
-    () => getSegmentCandidates(spawnDoc, projectList, spawnModels, activeOptionSpecs),
-    [spawnDoc, projectList, spawnModels, activeOptionSpecs],
+    () => getSegmentCandidates(spawnDoc, projectList, spawnModels, mintOptions),
+    [spawnDoc, projectList, spawnModels, mintOptions],
   )
+  const activeOptionKey = segPos === 4 ? (activeMintToken(spawnDoc).prefix.split(':')[0] || null) : null
+  const accountUsage = (name: string) => spawnModelInfo.claudeAccounts.find(account => account.name === name)?.usage
   const projectCandidateRows = useMemo(
     () => {
       const rows = bookPickerRows(rawProjectList, projectParents, bookCollections, project => rawCandidates.includes(project))
@@ -963,7 +978,11 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   const selectedSpawnModel = parsedSpawn.model || defaultSpawnModel
   // What minting on that seat does (the rule the daemon's mint enforces): an
   // exhausted seat needs "Mint anyway", a low one says so, an unread one is silent.
-  const selectedSeatVerdict = selectedSpawnModel
+  const chosenSeat = splitMintOptions(parsedSpawn.options || {}).seat
+  const seatIsDeclared = Boolean(chosenSeat && mintOptions.seat?.values?.[chosenSeat])
+  const selectedSeatVerdict = seatIsDeclared
+    ? seatMintVerdict(accountUsage(chosenSeat!), { label: `seat ${chosenSeat}'s` })
+    : selectedSpawnModel
     ? seatMintVerdict(spawnModelInfo.models.find(model => model.alias === selectedSpawnModel)?.usage, { label: `${selectedSpawnModel}'s` })
     : null
   const segCandidates = segPos === 1 ? projectCandidateRows.filter(row => rawCandidates.includes(row.project)).map(row => row.project) : rawCandidates
@@ -994,7 +1013,8 @@ function FleetAgentsInner({ shape }: { shape: any }) {
       spawnInputRef.current?.focus()
       return
     }
-    const { project, name, model, options } = parsedSpawn
+    const { project, name, model } = parsedSpawn
+    const { modelOptions: options } = splitMintOptions(parsedSpawn.options || {})
     setSpawnError('')
     setSpawnNotice('')
     setDropdownDismissed(true)
@@ -1011,6 +1031,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
       modelOptions: options,
       ...(force ? { force: true } : {}),
       ...(mintMachine ? { machine: mintMachine } : {}),
+      ...(seatIsDeclared ? { seat: chosenSeat } : {}),
       startedAt: Date.now(),
       status: 'spawning',
     }
@@ -1018,7 +1039,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
 
     requestMint(optimistic)
     closeFieldSelector()
-  }, [spawnDoc, projectList, currentDoc, parsedSpawn, defaultSpawnModel, requestMint, closeFieldSelector, selectedSeatVerdict, mintMachine])
+  }, [spawnDoc, projectList, currentDoc, parsedSpawn, defaultSpawnModel, requestMint, closeFieldSelector, selectedSeatVerdict, mintMachine, seatIsDeclared, chosenSeat])
   const dropdownOpen = spawnFocused && !dropdownDismissed && segCandidates.length > 0
   const spawnDefaults = useMemo<[string, string, string]>(() => [
     defaultMintProject || projectList[0] || '',
@@ -1311,24 +1332,29 @@ function FleetAgentsInner({ shape }: { shape: any }) {
               onChange={updatePanelFilter} onClose={closeFieldSelector} />}
             {spawnFocused && !filterOpen && (
               <div className="fleet-agents-mint-picker" onPointerDown={stopEventPropagation}>
-                {connectedDaemons.length > 1 && (
-                  <div className="fleet-agents-mint-machines" role="radiogroup" aria-label="mint machine">
-                    <span className="fleet-agents-mint-machines-label">machine</span>
-                    {connectedDaemons.map(key => (
-                      <button
-                        key={key}
-                        type="button"
-                        role="radio"
-                        aria-checked={shownMintMachine === key}
-                        className={'fleet-agents-mint-choice' + (shownMintMachine === key ? ' is-active' : '')}
-                        title={key === usualMintMachine ? `${key} (your usual mint machine)` : `Mint on ${key}`}
-                        onMouseDown={e => { e.preventDefault(); setChosenMintMachine(key === usualMintMachine ? null : key) }}
-                      >{key}</button>
+                {mintLabels.length > 0 && (
+                  <div className="fleet-agents-mint-options" aria-label="mint options">
+                    {mintLabels.map(({ key, value, typed }, index) => (
+                      <span key={key} className="fleet-agents-mint-option-wrap">
+                        {index > 0 && <span className="fleet-agents-mint-option-sep" aria-hidden="true">·</span>}
+                        <button
+                          type="button"
+                          className={'fleet-agents-mint-option' + (activeOptionKey === key ? ' is-active' : '') + (typed ? ' is-typed' : '')}
+                          title={`Choose ${key}`}
+                          onMouseDown={e => {
+                            e.preventDefault()
+                            setSpawnDoc(current => focusMintOption(current, key, spawnDefaults))
+                            setDropdownIdx(-1)
+                            setDropdownDismissed(false)
+                            spawnInputRef.current?.focus()
+                          }}
+                        ><span className="fleet-agents-mint-option-key">{key}:</span> {value || '—'}</button>
+                      </span>
                     ))}
                   </div>
                 )}
                 <div className="fleet-agents-mint-fields" aria-label="mint agent fields">
-                  {SEG_LABELS.slice(0, Object.keys(activeOptionSpecs).length ? 4 : 3).map((label, index) => (
+                  {SEG_LABELS.slice(0, Object.keys(mintOptions).length ? 4 : 3).map((label, index) => (
                     <button
                       key={label}
                       type="button"
@@ -1356,7 +1382,9 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                       disabled={!rawCandidates.includes(candidate)}
                       onMouseEnter={() => setDropdownIdx(segCandidates.indexOf(candidate))}
                       onMouseDown={(e) => { e.preventDefault(); acceptCandidate(candidate) }}
-                    >{candidate}{segPos === 3 && seatLine(candidate) && (
+                    >{segPos === 4 && /:./.test(candidate) ? <span className="fleet-agents-mint-option-value">{candidate.slice(candidate.indexOf(':') + 1)}</span> : candidate}{segPos === 4 && (activeOptionKey === 'seat' || candidate.startsWith('seat:')) && seatUsageSummary(accountUsage(candidate.replace(/^seat:/, ''))) && (
+                      <span className="fleet-agents-mint-seat"> · {seatUsageSummary(accountUsage(candidate.replace(/^seat:/, '')))!.text}</span>
+                    )}{segPos === 3 && seatLine(candidate) && (
                       <span className={'fleet-agents-mint-seat' + (seatLine(candidate)!.exhausted ? ' is-exhausted' : '')}
                         title={seatLine(candidate)!.detail}> · {seatLine(candidate)!.text}</span>
                     )}</button>
@@ -1420,7 +1448,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                       acceptCandidate(segCandidates[dropdownIdx])
                     } else {
                       // Staged: complete one token per Tab.
-                      const seg = getStagedTabCompletion(spawnDoc, projectList, catName, defaultMintProject, spawnModels, defaultSpawnModel, activeOptionSpecs)
+                      const seg = getStagedTabCompletion(spawnDoc, projectList, catName, defaultMintProject, spawnModels, defaultSpawnModel, mintOptions)
                       if (seg) { e.preventDefault(); setSpawnDoc(spawnDoc + seg); setDropdownDismissed(true) }
                     }
                   } else if (e.key === 'Enter') {
@@ -1450,7 +1478,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
               {/* The footer is the field (chat#10978782): the awake count sits inside it,
                   on the right, and gives way when the field is clicked into. */}
               {!fieldOpen && <span className="fleet-agents-awake-count">{awakeLabel}</span>}
-              {spawnFocused && !filterOpen && <span className="fleet-agents-spawn-ghost"><span style={{ visibility: 'hidden' }}>{spawnDoc}</span>{getGhostCompletion(spawnDoc, projectList, catName, defaultMintProject, spawnModels, defaultSpawnModel, activeOptionSpecs)}</span>}
+              {spawnFocused && !filterOpen && <span className="fleet-agents-spawn-ghost"><span style={{ visibility: 'hidden' }}>{spawnDoc}</span>{getGhostCompletion(spawnDoc, projectList, catName, defaultMintProject, spawnModels, defaultSpawnModel, mintOptions)}</span>}
               {spawnFocused && !filterOpen && (spawnInvalid || spawnNotice) && (
                 <span id="fleet-agents-spawn-error" className={'fleet-agents-spawn-error' + (!spawnInvalid ? ' fleet-agents-spawn-notice' : '')} role={spawnInvalid ? 'alert' : 'status'}>
                   {spawnInvalid ? spawnTooltip : spawnNotice}

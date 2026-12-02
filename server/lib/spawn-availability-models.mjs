@@ -71,6 +71,10 @@ export async function resolveFreshSpawnAvailabilityModels({
     const capabilities = await sendDaemonEphemeral(route.machine_id, 'spawn-availability', {
       daemon_env_name: route.env_name,
       ...(cwd ? { cwd } : {}),
+      // The server keeps no checkout directories; the daemon finds the
+      // project's own, so the reply carries that project's lane (its models and
+      // Claude accounts). An older daemon ignores it.
+      ...(!cwd && project ? { project } : {}),
       ...(usage ? { usage: true } : {}),
     })
     const flattened = flattenAvailableSpawnModels(capabilities)

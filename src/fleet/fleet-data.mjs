@@ -835,9 +835,9 @@ export function respawnAgent(id) {
 }
 
 // `machine`: a connected daemon key the person chose; omitted, the usual route.
-export function spawnAgent(model, project, name, options = {}, { force = false, machine = /** @type {string | null} */ (null) } = {}) {
+export function spawnAgent(model, project, name, options = {}, { force = false, machine = /** @type {string | null} */ (null), claudeCenter = /** @type {string | null} */ (null) } = {}) {
   const modelOptions = options && typeof options === 'object' && !Array.isArray(options) ? options : {}
-  return browserFleetTransport.durable('spawn', { fresh: true, model, ...(project ? { project } : {}), ...(name ? { name } : {}), ...modelOptions, ...(force ? { force: true } : {}), ...(machine ? { machine } : {}) })
+  return browserFleetTransport.durable('spawn', { fresh: true, model, ...(project ? { project } : {}), ...(name ? { name } : {}), ...modelOptions, ...(force ? { force: true } : {}), ...(machine ? { machine } : {}), ...(claudeCenter ? { claudeCenter } : {}) })
 }
 
 export function getSpawnMailbox(mailboxId) {

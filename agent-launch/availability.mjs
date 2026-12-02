@@ -6,6 +6,7 @@ import { promisify } from 'node:util'
 import { listModels } from './models.mjs'
 import { readDaemonConfig, readDaemonConfigForCwd, withDaemonModelAliases } from './permission-ledger.mjs'
 import { claudeAccountTokens, codexHomeFor } from './launch-credentials.mjs'
+import { readClaudeCenter } from './claude-center.mjs'
 import { collectSeatUsage, createSeatUsageCache } from './provider-usage.mjs'
 
 // Seat usage is asked of each provider, so it is cached in this daemon's
@@ -76,7 +77,13 @@ function hasMuseAuth(authFile) {
 function claudeAccountAuth(config, readFile) {
   const { accounts, error } = claudeAccountTokens(config)
   if (error) return { accounts: [], error }
+  // The account a launch selecting none bills to, so a chooser can say which.
+  let defaultAccount = null
+  if (accounts.length) {
+    try { defaultAccount = readClaudeCenter(os.homedir(), config.accounts) } catch { defaultAccount = null }
+  }
   return {
+    defaultAccount,
     accounts: accounts.map(({ name, token }) => {
       let held = ''
       try { held = String(readFile(token)).trim() } catch (e) {
@@ -235,6 +242,7 @@ export async function probeSpawnAvailability({ cwd = null, env = process.env, no
       // The declared accounts a launch can select. The login above is the one
       // a launch uses when it selects none.
       accounts: claudeAccountsAuth.accounts,
+      ...(claudeAccountsAuth.defaultAccount ? { defaultAccount: claudeAccountsAuth.defaultAccount } : {}),
       ...(claudeAccountsAuth.error ? { accountsError: claudeAccountsAuth.error } : {}),
       available: !!(claudePath && claudeAuth.ok),
       models: modelRows('claude', config),

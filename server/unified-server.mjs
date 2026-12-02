@@ -3331,7 +3331,7 @@ async function performSpawnRelay(caller, msg) {
   const {
     name, agent, model, project: requestedProject, cwd: requestedCwd, respawn, fresh, refresh, effort, mode,
     permissionRequest, enroll, routeAgent,
-    iLikeToLiveDangerously, mailboxTarget, modelOptions, force, machine,
+    iLikeToLiveDangerously, mailboxTarget, modelOptions, force, machine, claudeCenter,
     pretty_name: requestedPrettyName,
   } = normalizeSpawnRelayInput(msg)
   let project = requestedProject
@@ -3580,6 +3580,8 @@ async function performSpawnRelay(caller, msg) {
     acknowledgeNoSecurity: !!iLikeToLiveDangerously,
     // An exhausted seat refuses the mint (the daemon's rpcMint) unless forced.
     ...(force ? { force: true } : {}),
+    // The Claude account the person chose; the daemon refuses an undeclared one.
+    ...(claudeCenter ? { claudeCenter } : {}),
     requester: {
       id: caller.id,
       name: caller.friendly_name || caller.name || undefined,

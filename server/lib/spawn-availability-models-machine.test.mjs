@@ -54,3 +54,16 @@ test('the browser reads the resolved daemon key from the availability reply', as
   assert.equal(spawnModelsFromCapabilitiesResponse({ ok: true, machine_id: 'air', daemon_key: 'air:testing', capabilities: {} }).daemonKey, 'air:testing')
   assert.equal(spawnModelsFromCapabilitiesResponse({ ok: false, machine_id: 'air', daemon_key: 'air:testing', error: 'x' }).daemonKey, 'air:testing')
 })
+
+// The server keeps no checkout directories, so a project's availability named the
+// project to nobody and came back without the project's lane: no Claude accounts
+// to offer as seats. The daemon is told the project and finds its own checkout.
+test('a project with no known directory is named to the daemon, which finds its checkout', async () => {
+  const asked = []
+  await resolveFreshSpawnAvailabilityModels({
+    userId: 'fleet:reader', project: 'validity-dec01', cwd: null, fleetStore, daemonConnections, resolveSpawnMachine,
+    sendDaemonEphemeral: async (machineId, op, params) => { asked.push(params); return { ok: true, machine: machineId, models: [] } },
+  })
+  assert.equal(asked[0].project, 'validity-dec01')
+  assert.equal(asked[0].cwd, undefined)
+})

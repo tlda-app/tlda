@@ -16,8 +16,13 @@ export type SeatUsage = {
   observedAt?: number
 }
 
+export type ClaudeAccountChoice = { name: string; ok: boolean; usage: SeatUsage | null; reason: string | null }
+
 export type AvailableSpawnModels = {
   aliases: string[]
+  // Claude accounts (seats) a launch from the project's lane can bill to.
+  claudeAccounts: ClaudeAccountChoice[]
+  defaultClaudeAccount: string | null
   models: Array<{
     alias: string
     id?: string
@@ -39,6 +44,8 @@ export type AvailableSpawnModels = {
 
 export const EMPTY_SPAWN_MODELS: AvailableSpawnModels = {
   aliases: [],
+  claudeAccounts: [],
+  defaultClaudeAccount: null,
   models: [],
   defaultAlias: '',
   machine: null,
@@ -68,6 +75,8 @@ export async function loadAvailableSpawnModels(
   const next = spawnModelsFromCapabilitiesResponse(await r.json())
   return {
     aliases: next.aliases,
+    claudeAccounts: next.claudeAccounts || [],
+    defaultClaudeAccount: next.defaultClaudeAccount || null,
     models: next.models,
     defaultAlias: next.defaultAlias,
     machine: next.machine,
@@ -98,6 +107,8 @@ export function useAvailableSpawnModels(
         if (cancelled) return
         setModels({
           aliases: next.aliases,
+          claudeAccounts: next.claudeAccounts,
+          defaultClaudeAccount: next.defaultClaudeAccount,
           models: next.models,
           defaultAlias: next.defaultAlias,
           machine: next.machine,

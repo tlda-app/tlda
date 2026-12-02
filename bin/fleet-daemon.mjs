@@ -2853,6 +2853,12 @@ machineRpc.register({
   'sync-course-lock': rpcSyncCourseLock,
   'notification-symptom': rpcNotificationSymptom,
   ...agentLauncher.handlers,
+  // Availability for a project the server names without a directory: probed
+  // from the project's own checkout here, so its lane decides the answer.
+  'spawn-availability': (params = {}) => agentLauncher.handlers['spawn-availability']({
+    ...params,
+    cwd: params.cwd || (params.project ? sourceSync.getSourceDir(params.project) || null : null),
+  }),
   'mint': rpcMint,
   // The seat reading this daemon holds, answered at once. Given `mint` (the
   // mint's model, kind, cwd, account), also what that mint would do: the same
