@@ -504,14 +504,34 @@ const CHROME_MIN_MISSINGNESS_MARKER_MS = 100
 // current value; onresult discards callbacks from an older generation.
 // Prevents stale in-flight results from writing to the textarea after a send.
 let _speechEpoch = 0
+// The epoch that queued speech was carried into at an edit. Its text was spoken
+// before the edit, so it is delivered even inside the edit-suppress window.
+let _carriedSpeechEpoch = null
+// A tap or keystroke in the composer, or an interim arriving while he edits.
+// These are normal user actions, not message boundaries.
+function isEditBoundary(reason) {
+  return /^edit: /.test(reason || '') || reason === 'interim while editing'
+}
 function advanceSpeechEpoch(reason) {
-  // Captured PCM belongs to exactly one transcript/message epoch. Any boundary
-  // (send, target switch, reset, restart, and a tap in the composer, which Skip
-  // counts as accepting the transcript) invalidates the old audio eagerly.
-  // Cleared before the bump so the log names the epoch the speech belonged to;
-  // the composer says how much was not transcribed.
-  clearDeepgramAudioBacklog(reason)
+  // Captured PCM belongs to one transcript/message epoch. A message boundary
+  // (send, target switch, reset, restart) discards the old audio; the cleared
+  // amount is logged under the epoch the speech belonged to.
+  // An edit is not a boundary for speech. Skip, chat#11040210: never discard
+  // speech because of normal user actions ("blaming the tap is blaming the
+  // user"). Queued audio is carried into the new epoch and its text lands at
+  // the cursor the tap set.
+  const keep = isEditBoundary(reason)
+  if (!keep) clearDeepgramAudioBacklog(reason)
   _speechEpoch++
+  if (keep) {
+    const { frames, bytes } = _deepgramAudioBacklog.retag(_speechEpoch)
+    if (frames) {
+      _carriedSpeechEpoch = _speechEpoch
+      vlog('carried queued speech into new epoch', {
+        reason, frames, bytes, seconds: Math.round(bytes / PCM_BYTES_PER_SECOND * 100) / 100, epoch: _speechEpoch,
+      })
+    }
+  }
   // The bridge gates audio on `_deepgramReadyEpoch === _speechEpoch`, so an
   // advance the bridge is never told about closes that gate permanently: every
   // frame goes to the backlog and no transcript comes back. This used to be
@@ -2057,6 +2077,10 @@ function enterEdit(trigger = 'unknown') {
     resetDeepgramTextState({ preserveSubmittedCarry: true })
     setTextareaGlow(GLOW_AMBER)
     _left = _interim = _right = ''
+    // The edit re-partitions at the cursor, so the next _left need not extend
+    // the old one. Without this, every tap mid-text then speech was reported as
+    // "text that was in the composer went missing".
+    _asmPrevLeft = ''
     _span = null
     return
   }
@@ -3950,7 +3974,8 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
 
     if (_state !== 'speech') {
       const sinceUserEdit = _lastUserEditAt ? Date.now() - _lastUserEditAt : Infinity
-      if (msg.from_finalize || sinceUserEdit < DEEPGRAM_EDIT_SUPPRESS_MS) {
+      const carried = msg.epoch === _carriedSpeechEpoch && !msg.from_finalize
+      if (!carried && (msg.from_finalize || sinceUserEdit < DEEPGRAM_EDIT_SUPPRESS_MS)) {
         vlog('DROPPED transcript (user editing)', {
           final: !!msg.is_final,
           fromFinalize: !!msg.from_finalize,
@@ -5623,6 +5648,7 @@ export const __test = {
     _voiceDumping = false
     _speechEpoch = 0
     _lastUserEditAt = 0
+    _carriedSpeechEpoch = null
     _lastVoiceRetargetTextarea = null
     _lastVoiceRetargetAt = 0
     _deepgramWs = null

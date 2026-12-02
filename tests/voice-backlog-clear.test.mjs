@@ -68,7 +68,7 @@ test('PcmBacklog.clear reports and counts what it discarded', () => {
   assert.equal(snap.clearedBytes, 0.75 * PCM_BYTES_PER_SECOND)
 })
 
-test('a tap in the composer still retires queued speech, and the log says how much and why', async () => {
+test('a tap in the composer carries queued speech into the new epoch, and the log says how much', async () => {
   installBrowserGlobals()
   const voice = await import('../src/voice.mjs')
   const { __test, setVoiceTarget } = voice
@@ -96,21 +96,19 @@ test('a tap in the composer still retires queued speech, and the log says how mu
 
     __test.enterEdit({ type: 'click', isTrusted: true })
 
-    // Skip's rule (Nov 6, Nov 9): a tap counts as accepting the transcript. The
-    // epoch retires and the queued speech goes.
+    // The rule of Nov 6 and 9 (a tap accepts the transcript and the queued
+    // speech goes) is replaced. Skip, chat#11040210: never discard speech
+    // because of normal user actions; "blaming the tap is blaming the user".
+    // The epoch still advances, so the text lands at the cursor the tap set, and
+    // the queued speech goes with it.
     assert.equal(__test.state().speechEpoch, epoch + 1)
-    assert.equal(__test.backlogSnapshot().frames, 0)
     const after = __test.backlogSnapshot()
-    assert.equal(after.clearedFrames - before.clearedFrames, 2)
-
-    const [line] = discardLines(__test.voiceLogs())
-    assert.deepEqual(line, {
-      reason: 'edit: click',
-      frames: 2,
-      bytes: 1.5 * PCM_BYTES_PER_SECOND,
-      seconds: 1.5,
-      epoch,
-    })
+    assert.equal(after.frames, 2)
+    assert.equal(after.bytes, 1.5 * PCM_BYTES_PER_SECOND)
+    assert.equal(after.clearedFrames - before.clearedFrames, 0)
+    assert.deepEqual(discardLines(__test.voiceLogs()), [])
+    assert.ok(__test.voiceLogs().some(line => line.includes('carried queued speech into new epoch') && line.includes('edit: click')))
+    assert.equal(__test.pendingSpeechText(), null, 'nothing was lost')
   } finally {
     __test.setRecording(false)
   }

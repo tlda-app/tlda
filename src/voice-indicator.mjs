@@ -257,6 +257,12 @@ export class PcmBacklog {
     }
     return true
   }
+  // Carries everything queued into `epoch`, so it is delivered there rather
+  // than dropped as stale. Returns how much was carried.
+  retag(epoch) {
+    for (const chunk of this.chunks) chunk.epoch = epoch
+    return { frames: this.chunks.length, bytes: this.bytes }
+  }
   // Returns what was discarded, so the caller can say how much speech its
   // boundary threw away and why. Counted here so the totals cannot depend on
   // every caller remembering to add them up.

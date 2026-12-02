@@ -4,9 +4,10 @@ import { JSDOM } from 'jsdom'
 
 // Skip, 2026-12-02: "nothing he says is ever silently dropped". Every way said
 // speech is lost now says so, in the log and the mic details: queued
-// speech retired at a boundary (a tap counts as accepting the transcript, his
-// rule of Nov 6 and 9), a final said while he was editing, and queued speech
-// from an older epoch found when the queue drains.
+// speech retired at a message boundary, a final said while he was editing, and
+// queued speech from an older epoch found when the queue drains. A tap is not
+// a message boundary: Skip, chat#11040210, never discard speech because of
+// normal user actions. Queued speech is carried over and lands at the cursor.
 
 let mockGetUserMedia = async () => ({ getAudioTracks: () => [], getTracks: () => [] })
 let mockPermissionState = 'granted'
@@ -145,13 +146,34 @@ function recordingWithRelay() {
 
 const pending = () => document.getElementById('voice-pending')
 
-test('a tap in the composer retires queued speech, as Skip ruled, and says how much', async () => {
-  recordingWithRelay()
-  __test.deepgramMessage({ type: 'transcript', epoch: __test.state().speechEpoch, text: 'so the point is', is_final: false })
+test('a tap in the composer keeps queued speech, and its text lands at the cursor the tap set', async () => {
+  __test.resetForVoiceTest()
+  __test.forceDeepgram()
+  __test.setRecording(true)
+  const textarea = attachTarget()
+  const sent = []
+  __test.setRelaySocket({ readyState: 1, bufferedAmount: 0, send(data) { sent.push(data) } })
+  const first = __test.state().speechEpoch
+  __test.deepgramMessage({ type: 'transcript', epoch: first, text: 'first second', is_final: true })
+  assert.equal(textarea.value, 'first second')
+  // 30 s are queued behind a recognizer that has not yet taken them.
   __test.queueSpeech(30)
+  // He taps between the two words.
+  textarea.selectionStart = textarea.selectionEnd = 'first'.length
   __test.enterEdit({ type: 'click', isTrusted: true })
+  const next = __test.state().speechEpoch
+  assert.equal(next, first + 1)
+  assert.equal(__test.backlogSeconds(), 30, 'nothing is discarded')
+  assert.equal(__test.pendingSpeechText(), null)
+  // The bridge accepts the new epoch; the carried speech goes out under it.
+  const before = sent.filter(data => typeof data !== 'string').length
+  __test.deepgramMessage({ type: 'epoch_ready', epoch: next })
   assert.equal(__test.backlogSeconds(), 0)
-  assert.equal(__test.pendingSpeechText(), '~30 s not transcribed — queued speech discarded (edit: click)')
+  assert.ok(sent.filter(data => typeof data !== 'string').length > before, 'the carried audio was sent')
+  // Its text comes back at once, inside the edit-suppress window, and lands at the cursor.
+  __test.deepgramMessage({ type: 'transcript', epoch: next, text: 'and then', is_final: true })
+  assert.match(textarea.value, /^first ?and then ?second$/)
+  assert.equal(__test.pendingSpeechText(), null)
   __test.resetForVoiceTest()
 })
 
