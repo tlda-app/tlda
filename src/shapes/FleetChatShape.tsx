@@ -189,6 +189,7 @@ import { recognizeShapes } from '../handwritingRecognize'
 import { resolveViewerDeckSlide, type ViewerDeckShapeRecord } from '../loaders/bookDeckInView'
 import { applyChatMarks, cycleChatMark, eraseChatMark, markChatSelection, reyankChatMark, yankChatSelection, yankMarkFor, type YankReport } from '../fleet/chat-marks-dom'
 import { bulletsAskForDictation, pressIsOnTextRow } from '../touchFocusPolicy'
+import { tagTerminalFirstRender } from './terminalFirstRender'
 
 const DEFAULT_W = 400
 const DEFAULT_H = 600
@@ -645,7 +646,7 @@ const TERM_THEME = {
 // gets a fresh Terminal of its own, disposed when it closes, as before.
 type PeekTerminal = InstanceType<typeof import('xterm').Terminal>
 type PeekTerminalCtor = typeof import('xterm').Terminal
-type PeekTerminalLease = { term: PeekTerminal, release: () => void }
+type PeekTerminalLease = { term: PeekTerminal, release: () => void, surface: 'peek' | 'peek-second', fresh: boolean }
 type SharedPeekTerminal = { term: PeekTerminal, Terminal: PeekTerminalCtor, leased: boolean, reveal: { dispose: () => void } | null }
 let sharedPeekTerminal: SharedPeekTerminal | null = null
 
@@ -664,7 +665,7 @@ function leasePeekTerminal(Terminal: PeekTerminalCtor, container: HTMLElement): 
       shared.reveal?.dispose()
       shared.reveal = null
     })
-    return { term: shared.term, release: () => releaseSharedPeekTerminal(shared) }
+    return { term: shared.term, release: () => releaseSharedPeekTerminal(shared), surface: 'peek', fresh: false }
   }
   const term = new Terminal({
     cols: PEEK_COLS,
@@ -677,10 +678,10 @@ function leasePeekTerminal(Terminal: PeekTerminalCtor, container: HTMLElement): 
     disableStdin: true,
   })
   term.open(container)
-  if (shared) return { term, release: () => term.dispose() }
+  if (shared) return { term, release: () => term.dispose(), surface: 'peek-second', fresh: true }
   const entry: SharedPeekTerminal = { term, Terminal, leased: true, reveal: null }
   sharedPeekTerminal = entry
-  return { term, release: () => releaseSharedPeekTerminal(entry) }
+  return { term, release: () => releaseSharedPeekTerminal(entry), surface: 'peek', fresh: true }
 }
 
 // Clear everything the last agent left (screen, scrollback, modes, selection)
@@ -842,7 +843,8 @@ function TerminalHoverPaneLoaded({ agentId, agentName, pinned, terminalInputAllo
   // rendered terminal visually (see the scale effect below).
   useEffect(() => {
     if (!containerRef.current) return
-    const { term, release } = leasePeekTerminal(Terminal, containerRef.current)
+    const { term, release, surface, fresh } = leasePeekTerminal(Terminal, containerRef.current)
+    const tag = tagTerminalFirstRender(term, surface, fresh)
     termRef.current = term
     try {
       term.resize(gridColsRef.current, gridRowsRef.current)
@@ -852,6 +854,7 @@ function TerminalHoverPaneLoaded({ agentId, agentName, pinned, terminalInputAllo
       term.write(`\r\nTerminal resize failed: ${message}\r\n`)
     }
     return () => {
+      tag.dispose()
       release()
       termRef.current = null
     }

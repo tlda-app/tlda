@@ -24,6 +24,7 @@ import {
 import { useState, useEffect, useRef, useCallback } from 'react'
 import type { Terminal } from 'xterm'
 import { useXterm } from './lazyXterm'
+import { tagTerminalFirstRender } from './terminalFirstRender'
 import { FitAddon } from '@xterm/addon-fit'
 import 'xterm/css/xterm.css'
 import './TerminalShape.css'
@@ -191,6 +192,7 @@ function TerminalComponentLoaded({ shape, Terminal }: { shape: any; Terminal: ty
     term.loadAddon(fit)
     term.open(containerRef.current)
     fit.fit()
+    const tag = tagTerminalFirstRender(term, 'shape', true)
 
     termRef.current = term
     fitRef.current = fit
@@ -202,6 +204,7 @@ function TerminalComponentLoaded({ shape, Terminal }: { shape: any; Terminal: ty
     })
 
     return () => {
+      tag.dispose()
       term.dispose()
       termRef.current = null
       fitRef.current = null
