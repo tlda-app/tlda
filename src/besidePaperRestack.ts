@@ -4,7 +4,7 @@ import { BESIDE_PAPER_ROLE, besidePaperX, paperPageTop, stackBesidePaper } from 
 import { ColumnHandle } from './hooks/columnHandle'
 import { createPageColumnHandleSurfaceRequest, pageColumnHandleShapeMeta } from './wm/page-column-surface'
 import { requestManagedSurface } from './wm/managed-surfaces'
-import { getDeviceId, getHumanId, isDeviceReady } from './fleet/fleet-data.mjs'
+import { getDeviceId, getHumanId, isDeviceReady, whenDeviceReady } from './fleet/fleet-data.mjs'
 
 // The paper's Lean sections, kept beside their pages. They grow to their
 // content once they render; when one does, the sections below it move down so
@@ -55,9 +55,12 @@ export function watchBesidePaper(editor: Editor, parts: SvgPage[], paper: SvgPag
     if ((before.props as { h?: number }).h !== (after.props as { h?: number }).h) restack()
   })
 
-  // The handle needs its viewer's identity, as the history column's does.
+  // The handle needs its viewer's identity, as the history column's does;
+  // identity can resolve after the parts are laid out.
   let handle: ColumnHandle | null = null
-  if (isDeviceReady() && getHumanId() && getDeviceId()) {
+  let disposed = false
+  const createHandle = () => {
+    if (disposed || handle || !isDeviceReady() || !getHumanId() || !getDeviceId()) return
     const owner = { userId: getHumanId(), deviceId: getDeviceId() }
     const source = `paper-lean:${project}`
     handle = new ColumnHandle(editor, {
@@ -74,7 +77,9 @@ export function watchBesidePaper(editor: Editor, parts: SvgPage[], paper: SvgPag
     if (existing) editor.deleteShapes([existing.id])
     handle.create(baseX + offset.dx - 10, start + offset.dy)
   }
+  if (isDeviceReady()) createHandle()
+  else void whenDeviceReady().then(createHandle)
 
-  watched.set(editor, () => { stop(); handle?.destroy() })
+  watched.set(editor, () => { disposed = true; stop(); handle?.destroy() })
   restack()
 }
